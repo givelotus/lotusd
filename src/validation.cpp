@@ -3769,10 +3769,6 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
         flags |= SCRIPT_VERIFY_MINIMALDATA;
     }
 
-    if (IsPhononEnabled(consensusparams, pindex)) {
-        flags |= SCRIPT_ENFORCE_SIGCHECKS;
-    }
-
     // We make sure this node will have replay protection during the next hard
     // fork.
     if (IsReplayProtectionEnabled(
@@ -4276,7 +4272,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // deferred into Pass 2).
     int nSigChecksRet = 0;
     const bool fCacheResults = fJustCheck;
-    const bool fEnforceSigCheck = flags & SCRIPT_ENFORCE_SIGCHECKS;
     const bool skip_empty_script_cache =
         !fCacheResults &&
         !m_chainman.m_validation_cache.HasScriptCacheEntries();
@@ -4352,13 +4347,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                           "contains a non-BIP68-final transaction " +
                               tx.GetHash().ToString());
             break;
-        }
-
-        if (!fEnforceSigCheck) {
-            // Historically, there has been transactions with a very high
-            // sigcheck count, so we need to disable this check for such
-            // transactions.
-            nSigChecksTxLimiters[txIndex] = TxSigCheckLimiter::getDisabled();
         }
 
         if (fScriptChecks) {
