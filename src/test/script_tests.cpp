@@ -560,7 +560,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                     "P2PK, bad sig", 0)
             .PushSigECDSA(keys.key0)
             .DamagePush(10)
-            .SetScriptError(ScriptError::EVAL_FALSE));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     tests.push_back(TestBuilder(CScript() << OP_DUP << OP_HASH160
                                           << ToByteVector(keys.pubkey1C.GetID())
@@ -586,7 +586,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                     "P2PK anyonecanpay marked with normal hashtype", 0)
             .PushSigECDSA(keys.key1, SigHashType().withAnyoneCanPay())
             .EditPush(70, "81", "01")
-            .SetScriptError(ScriptError::EVAL_FALSE));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey0C) << OP_CHECKSIG,
@@ -644,7 +644,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .PushSigECDSA(keys.key0)
                         .PushSigECDSA(keys.key1)
                         .Num(0)
-                        .SetScriptError(ScriptError::EVAL_FALSE));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     tests.push_back(TestBuilder(CScript() << OP_2 << ToByteVector(keys.pubkey0C)
                                           << ToByteVector(keys.pubkey1C)
@@ -664,7 +664,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .PushSigECDSA(keys.key1)
                         .Num(0)
                         .PushRedeem()
-                        .SetScriptError(ScriptError::EVAL_FALSE));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey1C) << OP_CHECKSIG,
@@ -707,7 +707,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
             "P2PK NOT with bad sig with too much R padding but no DERSIG", 0)
             .PushSigECDSA(keys.key2, SigHashType(), 31, 32)
             .EditPush(1, "43021F", "44022000")
-            .DamagePush(10));
+            .DamagePush(10)
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey2C)
                                           << OP_CHECKSIG << OP_NOT,
                                 "P2PK NOT with bad sig with too much R padding",
@@ -779,24 +780,25 @@ BOOST_AUTO_TEST_CASE(script_build) {
             CScript() << ToByteVector(keys.pubkey1C) << OP_CHECKSIG << OP_NOT,
             "BIP66 example 4, with DERSIG, non-null DER-compliant signature",
             SCRIPT_VERIFY_DERSIG)
-            .Push("300602010102010101"));
+            .Push("300602010102010101")
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
                                           << OP_CHECKSIG << OP_NOT,
                                 "BIP66 example 4, with DERSIG and NULLFAIL",
-                                SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_NULLFAIL)
+                                SCRIPT_VERIFY_DERSIG)
                         .Num(0));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
                                           << OP_CHECKSIG << OP_NOT,
                                 "BIP66 example 4, with DERSIG and NULLFAIL, "
                                 "non-null DER-compliant signature",
-                                SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_NULLFAIL)
+                                SCRIPT_VERIFY_DERSIG)
                         .Push("300602010102010101")
                         .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey1C) << OP_CHECKSIG,
                     "BIP66 example 5, without DERSIG", 0)
             .Num(1)
-            .SetScriptError(ScriptError::EVAL_FALSE));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey1C) << OP_CHECKSIG,
                     "BIP66 example 5, with DERSIG", SCRIPT_VERIFY_DERSIG)
@@ -805,7 +807,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
                                           << OP_CHECKSIG << OP_NOT,
                                 "BIP66 example 6, without DERSIG", 0)
-                        .Num(1));
+                        .Num(1)
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
                                           << OP_CHECKSIG << OP_NOT,
                                 "BIP66 example 6, with DERSIG",
@@ -857,7 +860,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .Num(0)
                         .PushSigECDSA(keys.key2, SigHashType(), 33, 32)
                         .EditPush(1, "45022100", "440220")
-                        .SetScriptError(ScriptError::EVAL_FALSE));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << OP_2 << ToByteVector(keys.pubkey1C)
                                           << ToByteVector(keys.pubkey2C) << OP_2
                                           << OP_CHECKMULTISIG,
@@ -875,7 +878,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .Num(0)
                         .Num(0)
                         .PushSigECDSA(keys.key2, SigHashType(), 33, 32)
-                        .EditPush(1, "45022100", "440220"));
+                        .EditPush(1, "45022100", "440220")
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << OP_2 << ToByteVector(keys.pubkey1C)
                                           << ToByteVector(keys.pubkey2C) << OP_2
                                           << OP_CHECKMULTISIG << OP_NOT,
@@ -894,7 +898,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .PushSigECDSA(keys.key1, SigHashType(), 33, 32)
                         .EditPush(1, "45022100", "440220")
                         .Num(0)
-                        .SetScriptError(ScriptError::EVAL_FALSE));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << OP_2 << ToByteVector(keys.pubkey1C)
                                           << ToByteVector(keys.pubkey2C) << OP_2
                                           << OP_CHECKMULTISIG,
@@ -904,7 +908,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .PushSigECDSA(keys.key1, SigHashType(), 33, 32)
                         .EditPush(1, "45022100", "440220")
                         .Num(0)
-                        .SetScriptError(ScriptError::EVAL_FALSE));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << OP_2 << ToByteVector(keys.pubkey1C)
                                           << ToByteVector(keys.pubkey2C) << OP_2
                                           << OP_CHECKMULTISIG << OP_NOT,
@@ -912,7 +916,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .Num(0)
                         .PushSigECDSA(keys.key1, SigHashType(), 33, 32)
                         .EditPush(1, "45022100", "440220")
-                        .Num(0));
+                        .Num(0)
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << OP_2 << ToByteVector(keys.pubkey1C)
                                           << ToByteVector(keys.pubkey2C) << OP_2
                                           << OP_CHECKMULTISIG << OP_NOT,
@@ -921,7 +926,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .Num(0)
                         .PushSigECDSA(keys.key1, SigHashType(), 33, 32)
                         .EditPush(1, "45022100", "440220")
-                        .Num(0));
+                        .Num(0)
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey2C) << OP_CHECKSIG,
                     "P2PK with multi-byte hashtype, without DERSIG", 0)
@@ -971,7 +977,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         << ToByteVector(keys.pubkey0H) << OP_CHECKSIG << OP_NOT,
                     "P2PK NOT with invalid hybrid pubkey but no STRICTENC", 0)
             .PushSigECDSA(keys.key0)
-            .DamagePush(10));
+            .DamagePush(10)
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey0H)
                                           << OP_CHECKSIG << OP_NOT,
                                 "P2PK NOT with invalid hybrid pubkey",
@@ -1054,7 +1061,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
             "P2PK NOT with invalid sig and undefined hashtype but no STRICTENC",
             0)
             .PushSigECDSA(keys.key1, SigHashType(5))
-            .DamagePush(10));
+            .DamagePush(10)
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(
         TestBuilder(CScript()
                         << ToByteVector(keys.pubkey1) << OP_CHECKSIG << OP_NOT,
@@ -1133,7 +1141,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                     TEST_AMOUNT)
             .PushSigECDSA(keys.key0, SigHashType().withForkId(), 32, 32,
                           TEST_AMOUNT + SATOSHI)
-            .SetScriptError(ScriptError::EVAL_FALSE));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey0) << OP_CHECKSIG,
                     "P2PK INVALID FORKID", SCRIPT_VERIFY_STRICTENC, false,
@@ -1162,11 +1170,10 @@ BOOST_AUTO_TEST_CASE(script_build) {
                     false, TEST_AMOUNT)
             .PushSigECDSA(keys.key0, SigHashType().withForkId(), 32, 32,
                           TEST_AMOUNT, SCRIPT_ENABLE_SIGHASH_FORKID)
-            .SetScriptError(ScriptError::EVAL_FALSE));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     // Test OP_CHECKDATASIG
-    const uint32_t checkdatasigflags =
-        SCRIPT_VERIFY_STRICTENC | SCRIPT_VERIFY_NULLFAIL;
+    const uint32_t checkdatasigflags = SCRIPT_VERIFY_STRICTENC;
 
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey1C) << OP_CHECKDATASIG,
@@ -1180,12 +1187,6 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .PushDataSigECDSA(keys.key1, {})
                         .Num(1)
                         .SetScriptError(ScriptError::SIG_NULLFAIL));
-    tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
-                                          << OP_CHECKDATASIG << OP_NOT,
-                                "CHECKDATASIG without NULLFAIL flags",
-                                checkdatasigflags & ~SCRIPT_VERIFY_NULLFAIL)
-                        .PushDataSigECDSA(keys.key1, {})
-                        .Num(1));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
                                           << OP_CHECKDATASIG << OP_NOT,
                                 "CHECKDATASIG empty signature",
@@ -1237,7 +1238,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                     0)
             .PushDataSigECDSA(keys.key0, {})
             .DamagePush(10)
-            .Num(0));
+            .Num(0)
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey0H) << OP_CHECKDATASIG,
                     "CHECKDATASIG with invalid hybrid pubkey",
@@ -1261,13 +1263,6 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         .PushDataSigECDSA(keys.key1, {})
                         .Num(1)
                         .SetScriptError(ScriptError::SIG_NULLFAIL));
-    tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
-                                          << OP_CHECKDATASIGVERIFY << OP_TRUE,
-                                "CHECKDATASIGVERIFY without NULLFAIL flags",
-                                checkdatasigflags & ~SCRIPT_VERIFY_NULLFAIL)
-                        .PushDataSigECDSA(keys.key1, {})
-                        .Num(1)
-                        .SetScriptError(ScriptError::CHECKDATASIGVERIFY));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey1C)
                                           << OP_CHECKDATASIGVERIFY << OP_TRUE,
                                 "CHECKDATASIGVERIFY empty signature",
@@ -1327,7 +1322,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
             .PushDataSigECDSA(keys.key0, {})
             .DamagePush(10)
             .Num(0)
-            .SetScriptError(ScriptError::CHECKDATASIGVERIFY));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey0H)
                                           << OP_CHECKDATASIGVERIFY << OP_TRUE,
                                 "CHECKDATASIGVERIFY with invalid hybrid pubkey",
@@ -1358,7 +1353,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                                           << OP_CHECKSIG << OP_NOT,
                                 "CHECKSIG Schnorr mismatched key",
                                 SCRIPT_VERIFY_STRICTENC)
-                        .PushSigSchnorr(keys.key1));
+                        .PushSigSchnorr(keys.key1)
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     // CHECKSIGVERIFY and Schnorr
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey0)
@@ -1380,7 +1376,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                                 "CHECKSIGVERIFY Schnorr mismatched key",
                                 SCRIPT_VERIFY_STRICTENC)
                         .PushSigSchnorr(keys.key1)
-                        .SetScriptError(ScriptError::CHECKSIGVERIFY));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     // CHECKDATASIG and Schnorr
     tests.push_back(TestBuilder(CScript() << OP_0 << ToByteVector(keys.pubkey0)
@@ -1401,7 +1397,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                                           << OP_CHECKDATASIG << OP_NOT,
                                 "CHECKDATASIG Schnorr mismatched key",
                                 SCRIPT_VERIFY_STRICTENC)
-                        .PushDataSigSchnorr(keys.key1, {}));
+                        .PushDataSigSchnorr(keys.key1, {})
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << OP_1 << ToByteVector(keys.pubkey1)
                                           << OP_CHECKDATASIG,
                                 "CHECKDATASIG Schnorr other message",
@@ -1411,7 +1408,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
                                           << OP_CHECKDATASIG << OP_NOT,
                                 "CHECKDATASIG Schnorr wrong message",
                                 SCRIPT_VERIFY_STRICTENC)
-                        .PushDataSigSchnorr(keys.key1, {1}));
+                        .PushDataSigSchnorr(keys.key1, {1})
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     // CHECKDATASIGVERIFY and Schnorr
     tests.push_back(TestBuilder(CScript() << OP_0 << ToByteVector(keys.pubkey0)
@@ -1433,7 +1431,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                                 "CHECKDATASIGVERIFY Schnorr mismatched key",
                                 SCRIPT_VERIFY_STRICTENC)
                         .PushDataSigSchnorr(keys.key1, {})
-                        .SetScriptError(ScriptError::CHECKDATASIGVERIFY));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << OP_1 << ToByteVector(keys.pubkey1)
                                           << OP_CHECKDATASIGVERIFY << OP_1,
                                 "CHECKDATASIGVERIFY Schnorr other message",
@@ -1444,7 +1442,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                                 "CHECKDATASIGVERIFY Schnorr wrong message",
                                 SCRIPT_VERIFY_STRICTENC)
                         .PushDataSigSchnorr(keys.key1, {1})
-                        .SetScriptError(ScriptError::CHECKDATASIGVERIFY));
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     // CHECKMULTISIG 1-of-1 and Schnorr
     tests.push_back(TestBuilder(CScript() << OP_1 << ToByteVector(keys.pubkey0)
@@ -1505,17 +1503,12 @@ BOOST_AUTO_TEST_CASE(script_build) {
                                           << OP_CHECKSIG << OP_NOT,
                                 "Schnorr P2PK, bad sig", 0)
                         .PushSigSchnorr(keys.key0)
-                        .DamagePush(10));
+                        .DamagePush(10)
+                        .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey0)
                                           << OP_CHECKSIG << OP_NOT,
                                 "Schnorr P2PK, bad sig STRICTENC",
                                 SCRIPT_VERIFY_STRICTENC)
-                        .PushSigSchnorr(keys.key0)
-                        .DamagePush(10));
-    tests.push_back(TestBuilder(CScript() << ToByteVector(keys.pubkey0)
-                                          << OP_CHECKSIG << OP_NOT,
-                                "Schnorr P2PK, bad sig NULLFAIL",
-                                SCRIPT_VERIFY_NULLFAIL)
                         .PushSigSchnorr(keys.key0)
                         .DamagePush(10)
                         .SetScriptError(ScriptError::SIG_NULLFAIL));
@@ -1548,12 +1541,6 @@ BOOST_AUTO_TEST_CASE(script_build) {
         TestBuilder(CScript() << ToByteVector(keys.pubkey0H) << OP_CHECKSIG,
                     "Schnorr P2PK with hybrid pubkey but no STRICTENC", 0)
             .PushSigSchnorr(keys.key0));
-    tests.push_back(
-        TestBuilder(
-            CScript() << ToByteVector(keys.pubkey0H) << OP_CHECKSIG << OP_NOT,
-            "Schnorr P2PK NOT with damaged hybrid pubkey but no STRICTENC", 0)
-            .PushSigSchnorr(keys.key0)
-            .DamagePush(10));
 
     // Ensure sighash types get checked with schnorr
     tests.push_back(
@@ -1589,7 +1576,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                     "Schnorr P2PK anyonecanpay marked with normal hashtype", 0)
             .PushSigSchnorr(keys.key1, SigHashType().withAnyoneCanPay())
             .EditPush(64, "81", "01")
-            .SetScriptError(ScriptError::EVAL_FALSE));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
     tests.push_back(
         TestBuilder(CScript() << ToByteVector(keys.pubkey1) << OP_CHECKSIG,
                     "Schnorr P2PK with forkID",
@@ -1607,7 +1594,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                     SCRIPT_VERIFY_STRICTENC | SCRIPT_ENABLE_SIGHASH_FORKID)
             .PushSigSchnorr(keys.key1)
             .EditPush(64, "01", "41")
-            .SetScriptError(ScriptError::EVAL_FALSE));
+            .SetScriptError(ScriptError::SIG_NULLFAIL));
 
     {
         // There is a point with x = 7 + order but not x = 7.
@@ -1645,7 +1632,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
                         SCRIPT_VERIFY_STRICTENC)
                 .PushECDSASigFromParts(rdata, sdata)
                 .PushECDSARecoveredPubKey(rdata, sdata)
-                .SetScriptError(ScriptError::EVAL_FALSE));
+                .SetScriptError(ScriptError::SIG_NULLFAIL));
     }
     {
         std::vector<uint8_t> rdata = ParseHex(
@@ -1677,7 +1664,7 @@ BOOST_AUTO_TEST_CASE(script_build) {
     // New-multisig tests follow. New multisig will activate with a bunch of
     // related flags active from other upgrades, so we do tests with this group
     // of flags turned on:
-    uint32_t newmultisigflags = SCRIPT_VERIFY_NULLFAIL | SCRIPT_VERIFY_STRICTENC;
+    uint32_t newmultisigflags = SCRIPT_VERIFY_STRICTENC;
 
     // Tests of the legacy multisig (null dummy element). These show the desired
     // legacy behaviour that should be retained.
@@ -2151,8 +2138,8 @@ BOOST_AUTO_TEST_CASE(script_build) {
     // SigChecks tests follow. We want to primarily focus on behaviour with
     // the modern set of (relevant) flags.
     uint32_t sigchecksflags = 
-        SCRIPT_VERIFY_NULLFAIL | SCRIPT_VERIFY_STRICTENC |
-        SCRIPT_VERIFY_INPUT_SIGCHECKS | SCRIPT_VERIFY_P2SH;
+        SCRIPT_VERIFY_STRICTENC | SCRIPT_VERIFY_INPUT_SIGCHECKS |
+        SCRIPT_VERIFY_P2SH;
     // First, try some important use cases that we want to make sure are
     // supported but that have high density of sigchecks.
     tests.push_back(TestBuilder(CScript() << 1 << ToByteVector(keys.pubkey0C)
@@ -2478,7 +2465,8 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG12) {
         goodsig1, scriptPubKey12, gFlags,
         MutableTransactionSignatureChecker(&txTo12, 0, txFrom12.vout[0].nValue),
         &err));
-    BOOST_CHECK_MESSAGE(err == ScriptError::EVAL_FALSE, ScriptErrorString(err));
+    BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
+                        ScriptErrorString(err));
 
     CScript goodsig2 =
         sign_multisig(scriptPubKey12, key2, CTransaction(txTo12));
@@ -2493,7 +2481,8 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG12) {
         badsig1, scriptPubKey12, gFlags,
         MutableTransactionSignatureChecker(&txTo12, 0, txFrom12.vout[0].nValue),
         &err));
-    BOOST_CHECK_MESSAGE(err == ScriptError::EVAL_FALSE, ScriptErrorString(err));
+    BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
+                        ScriptErrorString(err));
 }
 
 BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
@@ -2558,7 +2547,8 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
         badsig1, scriptPubKey23, gFlags,
         TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
         &err));
-    BOOST_CHECK_MESSAGE(err == ScriptError::EVAL_FALSE, ScriptErrorString(err));
+    BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
+                        ScriptErrorString(err));
 
     keys.clear();
     keys.push_back(key2);
@@ -2568,7 +2558,8 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
         badsig2, scriptPubKey23, gFlags,
         TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
         &err));
-    BOOST_CHECK_MESSAGE(err == ScriptError::EVAL_FALSE, ScriptErrorString(err));
+    BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
+                        ScriptErrorString(err));
 
     keys.clear();
     keys.push_back(key3);
@@ -2578,7 +2569,8 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
         badsig3, scriptPubKey23, gFlags,
         TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
         &err));
-    BOOST_CHECK_MESSAGE(err == ScriptError::EVAL_FALSE, ScriptErrorString(err));
+    BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
+                        ScriptErrorString(err));
 
     keys.clear();
     keys.push_back(key4);
@@ -2588,7 +2580,8 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
         badsig4, scriptPubKey23, gFlags,
         TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
         &err));
-    BOOST_CHECK_MESSAGE(err == ScriptError::EVAL_FALSE, ScriptErrorString(err));
+    BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
+                        ScriptErrorString(err));
 
     keys.clear();
     keys.push_back(key1);
@@ -2598,7 +2591,8 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
         badsig5, scriptPubKey23, gFlags,
         TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
         &err));
-    BOOST_CHECK_MESSAGE(err == ScriptError::EVAL_FALSE, ScriptErrorString(err));
+    BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
+                        ScriptErrorString(err));
 
     keys.clear(); // Must have signatures
     CScript badsig6 = sign_multisig(scriptPubKey23, keys, txTo23);
