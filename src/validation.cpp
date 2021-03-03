@@ -3422,10 +3422,9 @@ std::optional<std::pair<ScriptError, std::string>> CScriptCheck::operator()() {
     if (!VerifyScript(scriptSig, m_tx_out.scriptPubKey, nFlags,
                       CachingTransactionSignatureChecker(
                           ptxTo, nIn, m_tx_out.nValue, cacheStore,
-                          *m_signature_cache, txdata,
-                          ((nFlags & SCRIPT_VERIFY_NULLFAIL) != 0)
-                              ? m_sig_collector
-                              : nullptr),
+                          // Deferred batch verification relies on NULLFAIL,
+                          // which Lotus enforces at every height.
+                          *m_signature_cache, txdata, m_sig_collector),
                       metrics, &error)) {
         return std::make_pair(error, std::move(debug_str));
     }
@@ -3751,7 +3750,6 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
     // null.
     if (IsDAAEnabled(consensusparams, pindex)) {
         flags |= SCRIPT_VERIFY_LOW_S;
-        flags |= SCRIPT_VERIFY_NULLFAIL;
     }
 
     // We make sure this node will have replay protection during the next hard
