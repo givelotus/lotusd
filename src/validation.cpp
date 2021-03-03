@@ -3730,11 +3730,6 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
         flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
     }
 
-    // Start enforcing CSV (BIP68, BIP112 and BIP113) rule.
-    if (DeploymentActiveAfter(pindex, chainman, Consensus::DEPLOYMENT_CSV)) {
-        flags |= SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
-    }
-
     // If the UAHF is enabled, we start accepting replay protected txns
     if (IsUAHFenabled(consensusparams, pindex)) {
         flags |= SCRIPT_ENABLE_SIGHASH_FORKID;
@@ -4001,10 +3996,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
     // Enforce BIP68 (sequence locks).
     int nLockTimeFlags = 0;
-    if (DeploymentActiveAt(*pindex, consensusParams,
-                           Consensus::DEPLOYMENT_CSV)) {
-        nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
-    }
 
     const uint32_t flags = GetNextBlockScriptFlags(pindex->pprev, m_chainman);
 
@@ -7393,20 +7384,11 @@ static bool ContextualCheckBlock(const CBlock &block,
                                  const CBlockIndex *pindexPrev) {
     const int nHeight = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
 
-    // Enforce BIP113 (Median Time Past).
-    bool enforce_locktime_median_time_past{false};
-    if (DeploymentActiveAfter(pindexPrev, chainman,
-                              Consensus::DEPLOYMENT_CSV)) {
-        assert(pindexPrev != nullptr);
-        enforce_locktime_median_time_past = true;
-    }
-
+    // Always enforce BIP113 (Median Time Past) from genesis.
     const int64_t nMedianTimePast =
         pindexPrev == nullptr ? 0 : pindexPrev->GetMedianTimePast();
 
-    const int64_t nLockTimeCutoff{enforce_locktime_median_time_past
-                                      ? nMedianTimePast
-                                      : block.GetBlockTime()};
+    const int64_t nLockTimeCutoff = nMedianTimePast;
 
     const Consensus::Params params = chainman.GetConsensus();
     // Check transactions:
