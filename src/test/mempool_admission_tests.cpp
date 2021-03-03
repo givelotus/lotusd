@@ -342,7 +342,7 @@ BOOST_AUTO_TEST_CASE(precomputed_checks_used_only_when_they_match) {
     wrong_script.spent_outputs[0].scriptPubKey = CScript() << OP_TRUE;
     // Different flags: ignored.
     auto wrong_flags = forged;
-    wrong_flags.standard.flags ^= SCRIPT_VERIFY_NULLFAIL;
+    wrong_flags.standard.flags ^= SCRIPT_VERIFY_CLEANSTACK;
     // Checks for a different transaction: ignored.
     auto wrong_tx = forged;
     wrong_tx.txid = TxId(uint256::ONE);
