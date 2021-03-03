@@ -99,7 +99,7 @@ static constexpr uint32_t MANDATORY_SCRIPT_VERIFY_FLAGS{
 static constexpr uint32_t STANDARD_SCRIPT_VERIFY_FLAGS{
     MANDATORY_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS |
     SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_DISALLOW_SEGWIT_RECOVERY |
-    SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_INPUT_SIGCHECKS};
+    SCRIPT_VERIFY_INPUT_SIGCHECKS};
 
 /**
  * For convenience, standard but not mandatory verify flags.
@@ -111,8 +111,7 @@ static constexpr uint32_t STANDARD_NOT_MANDATORY_VERIFY_FLAGS{
  * Used as the flags parameter to sequence and nLocktime checks in non-consensus
  * code.
  */
-static constexpr uint32_t STANDARD_LOCKTIME_VERIFY_FLAGS{
-    LOCKTIME_VERIFY_SEQUENCE};
+static constexpr uint32_t STANDARD_LOCKTIME_VERIFY_FLAGS{0};
 
 Amount GetDustThreshold(const CTxOut &txout, const CFeeRate &dustRelayFee);
 
