@@ -82,8 +82,7 @@ static constexpr unsigned int MAX_OP_RETURN_RELAY{223};
  * (see CheckInputScripts).
  */
 static constexpr uint32_t MANDATORY_SCRIPT_VERIFY_FLAGS{
-    SCRIPT_VERIFY_P2SH | SCRIPT_ENABLE_SIGHASH_FORKID |
-    SCRIPT_VERIFY_CLEANSTACK};
+    SCRIPT_ENABLE_SIGHASH_FORKID | SCRIPT_VERIFY_CLEANSTACK};
 
 /**
  * Standard script verification flags that standard transactions will comply

@@ -3719,11 +3719,8 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
 
     uint32_t flags = SCRIPT_VERIFY_NONE;
 
-    // Enforce P2SH (BIP16)
-    if (DeploymentActiveAfter(pindex, chainman, Consensus::DEPLOYMENT_P2SH)) {
-        flags |= SCRIPT_VERIFY_P2SH;
-        flags |= SCRIPT_VERIFY_CLEANSTACK;
-    }
+    // Always enforce CLEANSTACK
+    flags |= SCRIPT_VERIFY_CLEANSTACK;
 
     // If the UAHF is enabled, we start accepting replay protected txns
     if (IsUAHFenabled(consensusparams, pindex)) {
