@@ -195,7 +195,10 @@ class BaseNode(P2PInterface):
 class SendHeadersTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 2
-    extra_args = [["-noparkdeepreorg"], ["-noparkdeepreorg"]]
+    extra_args = [
+        ["-noparkdeepreorg", "-allownonstdtxnconsensus=1"],
+        ["-noparkdeepreorg", "-allownonstdtxnconsensus=1"],
+    ]
 
     def mine_blocks(self, count):
         """Mine count blocks and return the new tip."""
