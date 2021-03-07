@@ -35,6 +35,7 @@ class TransactionOrderingTest(BitcoinTestFramework):
     tip = None
     blocks = {}
     noban_tx_relay = True
+    extra_args = [['-allownonstdtxnconsensus=1']]
 
     def add_transactions_to_block(self, block, tx_list):
         block.vtx.extend(tx_list)

@@ -37,6 +37,7 @@ def unDERify(tx):
 
 class BIP66Test(BitcoinTestFramework):
     num_nodes = 1
+    extra_args = [['-allownonstdtxnconsensus=1']]
     noban_tx_relay = True
     setup_clean_chain = True
     rpc_timeout = 240
