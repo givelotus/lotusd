@@ -32,6 +32,7 @@ class MiningTest(BitcoinTestFramework):
     num_nodes = 2
     setup_clean_chain = True
     supports_cli = False
+    extra_args = [['-allownonstdtxnconsensus=1'], ['-allownonstdtxnconsensus=1']]
 
     def mine_chain(self):
         self.log.info("Create some old blocks")
