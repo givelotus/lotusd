@@ -73,7 +73,8 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 class AcceptBlockTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 2
-    extra_args = [["-noparkdeepreorg"], ["-minimumchainwork=0x10"]]
+    extra_args = [["-noparkdeepreorg", "-allownonstdtxnconsensus=1"],
+                       ["-minimumchainwork=0x10", "-allownonstdtxnconsensus=1"]]
 
     topology = "none"
 

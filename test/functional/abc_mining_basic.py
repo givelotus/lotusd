@@ -27,10 +27,12 @@ class AbcMiningRPCTest(BitcoinTestFramework):
     extra_args = [
         [
             "-enableminerfund",
+            "-allownonstdtxnconsensus=1",
         ],
         [
             "-enableminerfund",
             "-usecashaddr=0",
+            "-allownonstdtxnconsensus=1",
         ],
     ]
 

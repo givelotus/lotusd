@@ -50,8 +50,11 @@ class MinerFundTest(BitcoinTestFramework):
             "-enableminerfund",
             # Keep policy parking stable until the explicit unpark checks.
             "-automaticunparking=0",
+            "-allownonstdtxnconsensus=1",
         ],
-        [],
+        [
+            "-allownonstdtxnconsensus=1",
+        ],
     ]
 
     @staticmethod
