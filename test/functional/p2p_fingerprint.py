@@ -26,6 +26,7 @@ from test_framework.util import assert_equal
 class P2PFingerprintTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 1
+    extra_args = [['-allownonstdtxnconsensus=1']]
 
     # Build a chain of blocks on top of given one
     def build_chain(self, nblocks, prev_hash, prev_height, prev_median_time):

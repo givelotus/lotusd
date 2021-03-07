@@ -34,6 +34,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
     num_nodes = 1
     setup_clean_chain = True
     noban_tx_relay = True
+    extra_args = [["-allownonstdtxnconsensus=1"]]
 
     def run_test(self):
         # Add p2p connection to node0
