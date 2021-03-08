@@ -10,7 +10,6 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <common/system.h>
-#include <consensus/activation.h>
 #include <consensus/params.h>
 #include <pow/aserti32d.h>
 #include <primitives/blockhash.h>
