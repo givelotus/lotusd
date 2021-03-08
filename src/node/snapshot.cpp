@@ -665,8 +665,10 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     next->next_subsidy =
         GetBlockSubsidy(tip->nHeight + 1, *next->consensus_params);
 
-    next->miner_fund_active = IsAxionEnabled(*next->consensus_params, tip);
-    next->ctor_active = IsMagneticAnomalyEnabled(*next->consensus_params, tip);
+    // Lotus miner fund outputs are computed by BlockAssembler; canonical
+    // transaction order applies at every height.
+    next->miner_fund_active = false;
+    next->ctor_active = true;
     next->next_block_version = ComputeBlockVersion(tip, *next->consensus_params);
     if (chainparams.MineBlocksOnDemand()) {
         next->next_block_version = gArgs.GetIntArg("-blockversion", next->next_block_version);
