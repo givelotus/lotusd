@@ -50,7 +50,7 @@ BOOST_AUTO_TEST_CASE(publication_defers_overlay_and_mining_pins_its_generation) 
     const Amount fee = 2000 * SATOSHI;
     const auto first = MakeTransactionRef(CreateValidMempoolTransaction(
         m_coinbase_txns[0], 0, 1, coinbaseKey, spk,
-        m_coinbase_txns[0]->vout[0].nValue - fee, /*submit=*/true));
+        m_coinbase_txns[0]->vout[1].nValue - fee, /*submit=*/true));
     const auto pinned = publisher.Load();
     BOOST_REQUIRE(pinned);
     BOOST_REQUIRE_EQUAL(pinned->mempool_size, 1U);
@@ -63,7 +63,7 @@ BOOST_AUTO_TEST_CASE(publication_defers_overlay_and_mining_pins_its_generation) 
 
     const auto second = MakeTransactionRef(CreateValidMempoolTransaction(
         m_coinbase_txns[1], 0, 2, coinbaseKey, spk,
-        m_coinbase_txns[1]->vout[0].nValue - fee, /*submit=*/true));
+        m_coinbase_txns[1]->vout[1].nValue - fee, /*submit=*/true));
     const auto current = publisher.Load();
     BOOST_REQUIRE(current);
     BOOST_REQUIRE_EQUAL(current->mempool_size, 2U);
@@ -107,7 +107,7 @@ BOOST_AUTO_TEST_CASE(
     constexpr size_t kNumTxs = 4;
     CTransactionRef prev_tx = m_coinbase_txns[0];
     int prev_height = 1;
-    Amount cur_val = prev_tx->vout[0].nValue;
+    Amount cur_val = prev_tx->vout[1].nValue;
     for (size_t i = 0; i < kNumTxs; ++i) {
         cur_val -= 2000 * SATOSHI;
         CMutableTransaction mtx = CreateValidMempoolTransaction(
@@ -499,7 +499,7 @@ BOOST_AUTO_TEST_CASE(snapshot_template_rejects_unchecked_invalid_p2sh) {
     const CScript redeem = CScript() << OP_0;
     const CScript destination = GetScriptForDestination(ScriptHash(redeem));
     const auto parent = CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 1,
-        coinbaseKey, destination, m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI, true);
+        coinbaseKey, destination, m_coinbase_txns[0]->vout[1].nValue - 2000 * SATOSHI, true);
     CMutableTransaction bad;
     bad.vin.emplace_back(COutPoint(parent.GetId(), 0),
         CScript() << std::vector<uint8_t>(redeem.begin(), redeem.end()));

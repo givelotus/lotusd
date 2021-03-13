@@ -46,13 +46,15 @@ void SignP2PKH(CMutableTransaction &tx, const Wallet &wallet,
 void FundWallet(TestChain100Setup &setup, Wallet &wallet, size_t count,
                 size_t coinbase_index) {
     const CTransactionRef &coinbase = setup.m_coinbase_txns.at(coinbase_index);
-    const CScript coinbase_spk = coinbase->vout[0].scriptPubKey;
-    const Amount coinbase_value = coinbase->vout[0].nValue;
+    // A Lotus coinbase pays out in output 1; output 0 commits to the height.
+    const uint32_t payout = 1;
+    const CScript coinbase_spk = coinbase->vout[payout].scriptPubKey;
+    const Amount coinbase_value = coinbase->vout[payout].nValue;
     const Amount fee = 10000 * SATOSHI + int64_t(count) * 50 * SATOSHI;
     const Amount per_output = (coinbase_value - fee) / int64_t(count);
 
     CMutableTransaction tx;
-    tx.vin.emplace_back(COutPoint(coinbase->GetId(), 0));
+    tx.vin.emplace_back(COutPoint(coinbase->GetId(), payout));
     for (size_t i = 0; i < count; ++i) {
         tx.vout.emplace_back(per_output, wallet.script_pub_key);
     }
