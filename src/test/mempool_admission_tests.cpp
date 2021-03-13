@@ -227,7 +227,7 @@ BOOST_FIXTURE_TEST_CASE(rpc_barrier_survives_throw_after_callback_registration,
     const auto tx = MakeTransactionRef(CreateValidMempoolTransaction(
         coinbase, /*input_vout=*/0, /*input_height=*/1, coinbaseKey,
         GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())),
-        coinbase->vout[0].nValue - 10000 * SATOSHI, /*submit=*/false));
+        coinbase->vout[1].nValue - 10000 * SATOSHI, /*submit=*/false));
     // Prove that the ordinary authoritative path accepts the fixture before
     // substituting only its notification-barrier runner.
     const auto preflight = WITH_LOCK(cs_main,
