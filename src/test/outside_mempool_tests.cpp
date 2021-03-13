@@ -23,12 +23,14 @@ struct OutsideSetup : TestChain100Setup {
     CScript Script() const {
         return GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
     }
-    //! Spends output 0 of `parent`, paying `fee`.
+    //! Spends the payout of `parent`, paying `fee`: output 1 of a Lotus
+    //! coinbase, output 0 of anything else.
     CTransactionRef Spend(const CTransactionRef &parent, Amount fee,
                           bool submit) {
+        const uint32_t n = parent->IsCoinBase() ? 1 : 0;
         return MakeTransactionRef(CreateValidMempoolTransaction(
-            parent, /*input_vout=*/0, /*input_height=*/1, coinbaseKey,
-            Script(), parent->vout[0].nValue - fee, submit));
+            parent, /*input_vout=*/n, /*input_height=*/1, coinbaseKey,
+            Script(), parent->vout[n].nValue - fee, submit));
     }
     MempoolAcceptResult Outside(const CTransactionRef &tx,
                                 const OutsideMempoolArgs &args = {}) {
@@ -143,7 +145,7 @@ BOOST_AUTO_TEST_CASE(a_stale_ancestor_cant_revive_a_coin_the_chain_spent) {
     // the parent as an ancestor must not find that output unspent.
     const auto parent{CreateValidMempoolTransaction(
         m_coinbase_txns[6], 0, 1, coinbaseKey, Script(),
-        m_coinbase_txns[6]->vout[0].nValue - 10000 * SATOSHI, /*submit=*/false)};
+        m_coinbase_txns[6]->vout[1].nValue - 10000 * SATOSHI, /*submit=*/false)};
     const auto parent_ref{MakeTransactionRef(parent)};
     const auto mined_spend{CreateValidMempoolTransaction(
         parent_ref, 0, 1, coinbaseKey, Script(),
@@ -160,7 +162,7 @@ BOOST_AUTO_TEST_CASE(a_stale_ancestor_cant_revive_a_coin_the_chain_spent) {
     // chain's coin is what resolves.
     const auto unspent_parent{CreateValidMempoolTransaction(
         m_coinbase_txns[7], 0, 1, coinbaseKey, Script(),
-        m_coinbase_txns[7]->vout[0].nValue - 10000 * SATOSHI, /*submit=*/false)};
+        m_coinbase_txns[7]->vout[1].nValue - 10000 * SATOSHI, /*submit=*/false)};
     CreateAndProcessBlock({unspent_parent}, Script());
     args.ancestors = {MakeTransactionRef(unspent_parent)};
     const auto spend{Spend(MakeTransactionRef(unspent_parent), 10000 * SATOSHI, false)};
