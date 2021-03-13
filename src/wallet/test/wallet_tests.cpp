@@ -934,7 +934,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_async_broadcast_visible, TestChain100Setup) {
     key.MakeNewKey(true);
     AddKey(*wallet, key);
     const auto tx = MakeTransactionRef(
-        TestSimpleSpend(*m_coinbase_txns[0], 0, coinbaseKey,
+        TestSimpleSpend(*m_coinbase_txns[0], 1, coinbaseKey,
                         GetScriptForRawPubKey(key.GetPubKey())));
 
     // The wallet's notification worker has to wait for cs_wallet.
