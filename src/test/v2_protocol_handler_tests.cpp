@@ -855,21 +855,24 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out,
         GetScriptForDestination(ScriptHash(redeem_script));
 
     TxId block1_cb_txid;
+    // A Lotus coinbase pays out in output 1; output 0 commits to the height.
+    Amount block1_payout;
     TxId block101_txid;
     for (int b = 1; b <= 102; ++b) {
         std::shared_ptr<CBlock> blk =
             PrepareBlock(config, m_node, p2sh_spk);
         if (b == 1) {
             block1_cb_txid = blk->vtx[0]->GetId();
+            block1_payout = blk->vtx[0]->vout[1].nValue;
         } else if (b == 101) {
             CMutableTransaction mtx_101;
             mtx_101.nVersion = 2;
             mtx_101.vin.resize(1);
-            mtx_101.vin[0].prevout = COutPoint(block1_cb_txid, 0);
+            mtx_101.vin[0].prevout = COutPoint(block1_cb_txid, 1);
             mtx_101.vin[0].scriptSig = CScript() << ToByteVector(redeem_script);
             mtx_101.vout.resize(1);
             mtx_101.vout[0].nValue =
-                blk->vtx[0]->GetValueOut() - 10000 * SATOSHI;
+                block1_payout - 10000 * SATOSHI;
             mtx_101.vout[0].scriptPubKey = p2sh_spk;
             CTransactionRef tx_101 = MakeTransactionRef(std::move(mtx_101));
             block101_txid = tx_101->GetId();
@@ -883,7 +886,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out,
                 CScript() << ToByteVector(redeem_script);
             mtx_parent.vout.resize(1);
             mtx_parent.vout[0].nValue =
-                blk->vtx[0]->GetValueOut() - 20000 * SATOSHI;
+                block1_payout - 20000 * SATOSHI;
             mtx_parent.vout[0].scriptPubKey = p2sh_spk;
             CTransactionRef tx_parent =
                 MakeTransactionRef(std::move(mtx_parent));
@@ -902,7 +905,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out,
                 mtx_child.vin[0].nSequence = CTxIn::SEQUENCE_FINAL;
                 mtx_child.vout.resize(1);
                 mtx_child.vout[0].nValue =
-                    blk->vtx[0]->GetValueOut() - 30000 * SATOSHI;
+                    block1_payout - 30000 * SATOSHI;
                 mtx_child.vout[0].scriptPubKey = p2sh_spk;
                 CTransactionRef cand = MakeTransactionRef(std::move(mtx_child));
                 if (tx_parent->GetId() < cand->GetId()) {

@@ -52,7 +52,7 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
     CScript child_spk = GetScriptForDestination(PKHash(child_key.GetPubKey()));
 
     // Create a parent transaction and a child transaction spending the parent.
-    const Amount cb_val = m_coinbase_txns[0]->vout[0].nValue;
+    const Amount cb_val = m_coinbase_txns[0]->vout[1].nValue;
     CMutableTransaction parent_mtx = CreateValidMempoolTransaction(
         m_coinbase_txns[0], 0, 1, coinbaseKey, parent_spk,
         cb_val - 2000 * SATOSHI, /*submit=*/false);
@@ -137,7 +137,7 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
 
 BOOST_AUTO_TEST_CASE(atomic_batch_rejects_capacity_without_partial_admission) {
     const CScript spk = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
-    const Amount value = m_coinbase_txns[0]->vout[0].nValue;
+    const Amount value = m_coinbase_txns[0]->vout[1].nValue;
     const auto parent = MakeTransactionRef(CreateValidMempoolTransaction(
         m_coinbase_txns[0], 0, 1, coinbaseKey, spk, value - 2000 * SATOSHI, false));
     const auto child = MakeTransactionRef(CreateValidMempoolTransaction(
@@ -201,7 +201,7 @@ BOOST_AUTO_TEST_CASE(parallel_batch_decode_reports_earliest_error_without_admiss
     GlobalConfig config;
     const auto tx = CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 1,
         coinbaseKey, GetScriptForRawPubKey(coinbaseKey.GetPubKey()),
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI, false);
+        m_coinbase_txns[0]->vout[1].nValue - 2000 * SATOSHI, false);
     JSONRPCRequest req;
     req.context = &m_node; req.strMethod = "submitrawtxbatch";
     req.params = UniValue(UniValue::VARR);

@@ -161,7 +161,7 @@ BOOST_FIXTURE_TEST_CASE(a_connected_block_is_one_tip_section,
     const auto &coinbase{m_coinbase_txns.front()};
     const CMutableTransaction tx{CreateValidMempoolTransaction(
         coinbase, /*input_vout=*/0, /*input_height=*/1, coinbaseKey, script,
-        coinbase->vout[0].nValue - 10000 * SATOSHI)};
+        coinbase->vout[1].nValue - 10000 * SATOSHI)};
     const TxId txid{CTransaction{tx}.GetId()};
     uint64_t entry_id;
     {
@@ -579,7 +579,7 @@ struct TemplateChainSetup : WithTemplatePolicy, TestChain100Setup {
     CTransactionRef Spend(size_t coinbase, Amount fee, bool submit) {
         const auto &tx{m_coinbase_txns[coinbase]};
         return MakeTransactionRef(CreateValidMempoolTransaction(
-            tx, 0, 1, coinbaseKey, Script(), tx->vout[0].nValue - fee, submit));
+            tx, 1, 1, coinbaseKey, Script(), tx->vout[1].nValue - fee, submit));
     }
     std::set<TxId> Mined() {
         const auto block{node::BlockAssembler(GetConfig(),

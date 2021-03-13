@@ -239,7 +239,7 @@ BOOST_AUTO_TEST_CASE(
     constexpr size_t kNumTxs = 4;
     CTransactionRef prev_tx = m_coinbase_txns[0];
     int prev_height = 1;
-    Amount cur_val = prev_tx->vout[0].nValue;
+    Amount cur_val = prev_tx->vout[1].nValue;
     for (size_t i = 0; i < kNumTxs; ++i) {
         cur_val -= 2000 * SATOSHI;
         CMutableTransaction mtx = CreateValidMempoolTransaction(
@@ -305,7 +305,7 @@ BOOST_AUTO_TEST_CASE(lazy_mempool_snapshots_pin_historical_values) {
     std::vector<std::shared_ptr<const node::ChainAndMempoolSnapshot>> snapshots;
     std::vector<CTransactionRef> txs;
     CTransactionRef parent = m_coinbase_txns[0];
-    Amount value = parent->vout[0].nValue;
+    Amount value = parent->vout[1].nValue;
     for (size_t i = 0; i < 4; ++i) {
         value -= 2000 * SATOSHI;
         auto tx = MakeTransactionRef(CreateValidMempoolTransaction(
@@ -369,7 +369,7 @@ BOOST_AUTO_TEST_CASE(lazy_snapshot_materialization_avoids_chain_and_mempool_lock
     auto &pool = *m_node.mempool;
     CScript script = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
     CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 1, coinbaseKey,
-                                 script, 50 * COIN - 2000 * SATOSHI, true);
+                                 script, m_coinbase_txns[0]->vout[1].nValue - 2000 * SATOSHI, true);
     const auto snap = node::GetGlobalSnapshotPublisher().Load();
     std::promise<void> begin;
     auto start = begin.get_future();
@@ -394,7 +394,7 @@ BOOST_AUTO_TEST_CASE(chain_and_mempool_rebuild_publish_only_completed_state) {
     auto &publisher = node::GetGlobalSnapshotPublisher();
     CScript script = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
     CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 1, coinbaseKey,
-                                 script, 50 * COIN - 2000 * SATOSHI, true);
+                                 script, m_coinbase_txns[0]->vout[1].nValue - 2000 * SATOSHI, true);
     LOCK2(cs_main, pool.cs);
     node::PublishChainTipSnapshot(chainman, &pool);
     const auto before = publisher.Load();
