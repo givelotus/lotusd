@@ -25,6 +25,7 @@
 #include <config.h>
 #include <consensus/activation.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
@@ -7314,7 +7315,7 @@ static bool ContextualCheckBlock(const CBlock &block,
 
     // Enforce rule that the coinbase starts with serialized block height
     if (nHeight >= 1) {
-        CScript expect = CScript() << nHeight;
+        CScript expect = CScript() << COINBASE_PREFIX << nHeight;
         if (block.vtx[0]->vin[0].scriptSig.size() < expect.size() ||
             !std::equal(expect.begin(), expect.end(),
                         block.vtx[0]->vin[0].scriptSig.begin())) {

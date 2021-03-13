@@ -184,8 +184,8 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
 
     CScript pubKeyScript = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
     CMutableTransaction mempool_mtx = CreateValidMempoolTransaction(
-        m_coinbase_txns[0], 0, 1, coinbaseKey, pubKeyScript,
-        50 * COIN - 1000 * SATOSHI, /*submit=*/true);
+        m_coinbase_txns[0], 1, 1, coinbaseKey, pubKeyScript,
+        m_coinbase_txns[0]->vout[1].nValue - 1000 * SATOSHI, /*submit=*/true);
     const std::string mempool_txid = mempool_mtx.GetId().GetHex();
     const std::string confirmed_txid = m_coinbase_txns[1]->GetId().GetHex();
     const std::string spent_cb_txid = m_coinbase_txns[0]->GetId().GetHex();
@@ -248,8 +248,9 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
         call_rpc_params("gettxout", std::move(txout_mempool_params));
 
     UniValue txout_spent_params(UniValue::VARR);
+    // A Lotus coinbase pays out in output 1.
     txout_spent_params.push_back(spent_cb_txid);
-    txout_spent_params.push_back(0);
+    txout_spent_params.push_back(1);
     txout_spent_params.push_back(true);
     const UniValue txout_spent_res =
         call_rpc_params("gettxout", std::move(txout_spent_params));
