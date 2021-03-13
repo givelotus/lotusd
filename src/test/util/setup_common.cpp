@@ -391,6 +391,15 @@ CMutableTransaction TestChain100Setup::CreateValidMempoolTransaction(
     // Transaction we will submit to the mempool
     CMutableTransaction mempool_txn;
 
+    // A Lotus coinbase commits to its height in output 0 and pays out in
+    // output 1, where an eCash coinbase pays out in output 0. Spend the payout
+    // for callers that ask for the unspendable commitment.
+    if (input_transaction->IsCoinBase() && input_vout == 0 &&
+        input_transaction->vout.size() > 1 &&
+        input_transaction->vout[0].scriptPubKey.IsUnspendable()) {
+        input_vout = 1;
+    }
+
     // Create an input
     COutPoint outpoint_to_spend(input_transaction->GetId(), input_vout);
     CTxIn input(outpoint_to_spend);
