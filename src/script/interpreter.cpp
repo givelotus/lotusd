@@ -6,6 +6,7 @@
 
 #include <script/interpreter.h>
 
+#include <coins.h>
 #include <crypto/ripemd160.h>
 #include <crypto/sha256.h>
 #include <pubkey.h>
@@ -1610,8 +1611,29 @@ PrecomputedTransactionData::Compute(const T &txTo) {
 }
 
 template <class T>
-PrecomputedTransactionData::PrecomputedTransactionData(const T &txTo)
-    : PrecomputedTransactionData(Compute(txTo)) {}
+PrecomputedTransactionData::PrecomputedTransactionData(
+    const T &txTo, std::vector<CTxOut> &&spent_outputs) {
+    if constexpr (std::is_same_v<T, CTransaction>) {
+        // Reuse the midstate the transaction caches.
+        *this = txTo.GetPrecomputedData();
+    } else {
+        *this = Compute(txTo);
+    }
+    m_spent_outputs = std::move(spent_outputs);
+}
+
+template <class T>
+PrecomputedTransactionData
+PrecomputedTransactionData::FromCoinsView(const T &tx,
+                                          const CCoinsView &coins_view) {
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(tx.vin.size());
+    for (const CTxIn &input : tx.vin) {
+        const Coin coin = coins_view.GetCoin(input.prevout).value_or(Coin{});
+        spent_outputs.push_back(coin.GetTxOut());
+    }
+    return PrecomputedTransactionData(tx, std::move(spent_outputs));
+}
 
 // explicit instantiation
 template PrecomputedTransactionData
@@ -1619,7 +1641,13 @@ PrecomputedTransactionData::Compute(const CTransaction &txTo);
 template PrecomputedTransactionData
 PrecomputedTransactionData::Compute(const CMutableTransaction &txTo);
 template PrecomputedTransactionData::PrecomputedTransactionData(
-    const CMutableTransaction &txTo);
+    const CTransaction &txTo, std::vector<CTxOut> &&spent_outputs);
+template PrecomputedTransactionData PrecomputedTransactionData::FromCoinsView(
+    const CTransaction &txTo, const CCoinsView &coins_view);
+template PrecomputedTransactionData::PrecomputedTransactionData(
+    const CMutableTransaction &txTo, std::vector<CTxOut> &&spent_outputs);
+template PrecomputedTransactionData PrecomputedTransactionData::FromCoinsView(
+    const CMutableTransaction &txTo, const CCoinsView &coins_view);
 
 int SigHashCache::CacheIndex(const SigHashType &hash_type) const noexcept {
     return 6 * hash_type.hasForkId() + 3 * hash_type.hasAnyoneCanPay() +

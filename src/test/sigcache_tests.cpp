@@ -60,7 +60,8 @@ BOOST_AUTO_TEST_CASE(sig_pubkey_hash_variations) {
         "010000000122739e70fbee987a8be1788395a2f2e6ad18ccb7ff611cd798071539"
         "dde3c38e000000000151ffffffff010000000000000000016a00000000")};
     CTransaction dummyTx(deserialize, stream);
-    PrecomputedTransactionData txdata(dummyTx);
+    // spent_outputs can be empty here
+    PrecomputedTransactionData txdata(dummyTx, {});
     SignatureCache signature_cache{DEFAULT_SIGNATURE_CACHE_BYTES};
     CachingTransactionSignatureChecker checker(&dummyTx, 0, 0 * SATOSHI, true,
                                                signature_cache, txdata);
@@ -122,7 +123,7 @@ BOOST_AUTO_TEST_CASE(schnorr_batch_and_tls_sigcache) {
     CTransaction dummyTx(deserialize, stream);
     BOOST_CHECK_EQUAL(dummyTx.GetTotalSize(), GetSerializeSize(dummyTx));
 
-    PrecomputedTransactionData txdata(dummyTx);
+    PrecomputedTransactionData txdata(dummyTx.GetPrecomputedData());
     SignatureCache signature_cache{DEFAULT_SIGNATURE_CACHE_BYTES};
     lotus::v2::BatchSigCollector collector;
     CachingTransactionSignatureChecker batchChecker(
