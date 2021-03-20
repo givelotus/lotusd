@@ -202,11 +202,13 @@ inline void SerializeTransaction(const TxType &tx, Stream &s) {
     s << tx.nLockTime;
 }
 
+class CCoinsView;
 class CTransaction;
 
 /** Precompute sighash midstate to avoid quadratic hashing */
 struct PrecomputedTransactionData {
     uint256 hashPrevouts, hashSequence, hashOutputs;
+    std::vector<CTxOut> m_spent_outputs;
 
     PrecomputedTransactionData()
         : hashPrevouts(), hashSequence(), hashOutputs() {}
@@ -216,15 +218,19 @@ struct PrecomputedTransactionData {
     PrecomputedTransactionData &
     operator=(const PrecomputedTransactionData &txdata) = default;
 
-    template <class T> explicit PrecomputedTransactionData(const T &tx);
-
     /**
-     * Copy the midstate cached when the CTransaction was constructed instead
-     * of hashing again.
+     * Midstate plus the outputs spent by each input. A CTransaction copies
+     * the midstate it caches instead of hashing again.
      */
-    explicit PrecomputedTransactionData(const CTransaction &tx);
+    template <class T>
+    explicit PrecomputedTransactionData(const T &tx,
+                                        std::vector<CTxOut> &&spent_outputs);
 
-    /** Hash the midstate of tx. */
+    template <class T>
+    static PrecomputedTransactionData
+    FromCoinsView(const T &tx, const CCoinsView &coins_view);
+
+    /** Hash the context-free midstate of tx, without spent outputs. */
     template <class T> static PrecomputedTransactionData Compute(const T &tx);
 };
 
@@ -507,9 +513,6 @@ private:
      */
     Span<const uint8_t> SerializeToScratch() const;
 };
-
-inline PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction &tx)
-    : PrecomputedTransactionData(tx.GetPrecomputedData()) {}
 
 /**
  * A mutable version of CTransaction.
