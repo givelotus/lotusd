@@ -135,7 +135,9 @@ BOOST_AUTO_TEST_CASE(tx_valid) {
 
             std::map<COutPoint, CScript> mapprevOutScriptPubKeys;
             std::map<COutPoint, Amount> mapprevOutValues;
+            std::vector<CTxOut> spent_outputs;
             UniValue inputs = test[0].get_array();
+            spent_outputs.reserve(inputs.size());
             bool fValid = true;
             for (size_t inpIdx = 0; inpIdx < inputs.size(); inpIdx++) {
                 const UniValue &input = inputs[inpIdx];
@@ -149,12 +151,14 @@ BOOST_AUTO_TEST_CASE(tx_valid) {
                     break;
                 }
                 COutPoint outpoint = buildOutPoint(vinput);
-                mapprevOutScriptPubKeys[outpoint] =
-                    ParseScript(vinput[2].get_str());
+                const CScript scriptPubKey = ParseScript(vinput[2].get_str());
+                Amount nValue = Amount::zero();
+                mapprevOutScriptPubKeys[outpoint] = scriptPubKey;
                 if (vinput.size() >= 4) {
-                    mapprevOutValues[outpoint] =
-                        vinput[3].getInt<int64_t>() * SATOSHI;
+                    nValue = vinput[3].getInt<int64_t>() * SATOSHI;
+                    mapprevOutValues[outpoint] = nValue;
                 }
+                spent_outputs.push_back({nValue, scriptPubKey});
             }
             if (!fValid) {
                 BOOST_ERROR("Bad test: " << strTest);
@@ -180,7 +184,7 @@ BOOST_AUTO_TEST_CASE(tx_valid) {
                                 strTest);
             BOOST_CHECK(state.IsInvalid());
 
-            PrecomputedTransactionData txdata(tx);
+            PrecomputedTransactionData txdata(tx, std::move(spent_outputs));
             for (size_t i = 0; i < tx.vin.size(); i++) {
                 if (!mapprevOutScriptPubKeys.count(tx.vin[i].prevout)) {
                     BOOST_ERROR("Bad test: " << strTest);
@@ -234,7 +238,9 @@ BOOST_AUTO_TEST_CASE(tx_invalid) {
 
             std::map<COutPoint, CScript> mapprevOutScriptPubKeys;
             std::map<COutPoint, Amount> mapprevOutValues;
+            std::vector<CTxOut> spent_outputs;
             UniValue inputs = test[0].get_array();
+            spent_outputs.reserve(inputs.size());
             bool fValid = true;
             for (size_t inpIdx = 0; inpIdx < inputs.size(); inpIdx++) {
                 const UniValue &input = inputs[inpIdx];
@@ -248,12 +254,14 @@ BOOST_AUTO_TEST_CASE(tx_invalid) {
                     break;
                 }
                 COutPoint outpoint = buildOutPoint(vinput);
-                mapprevOutScriptPubKeys[outpoint] =
-                    ParseScript(vinput[2].get_str());
+                const CScript scriptPubKey = ParseScript(vinput[2].get_str());
+                Amount nValue;
+                mapprevOutScriptPubKeys[outpoint] = scriptPubKey;
                 if (vinput.size() >= 4) {
-                    mapprevOutValues[outpoint] =
-                        vinput[3].getInt<int64_t>() * SATOSHI;
+                    nValue = vinput[3].getInt<int64_t>() * SATOSHI;
+                    mapprevOutValues[outpoint] = nValue;
                 }
+                spent_outputs.push_back({nValue, scriptPubKey});
             }
             if (!fValid) {
                 BOOST_ERROR("Bad test: " << strTest);
@@ -267,7 +275,7 @@ BOOST_AUTO_TEST_CASE(tx_invalid) {
             TxValidationState state;
             fValid = CheckRegularTransaction(tx, state) && state.IsValid();
 
-            PrecomputedTransactionData txdata(tx);
+            PrecomputedTransactionData txdata(tx, std::move(spent_outputs));
             for (size_t i = 0; i < tx.vin.size() && fValid; i++) {
                 if (!mapprevOutScriptPubKeys.count(tx.vin[i].prevout)) {
                     BOOST_ERROR("Bad test: " << strTest);
@@ -485,18 +493,21 @@ BOOST_AUTO_TEST_CASE(test_big_transaction) {
     CTransaction tx(mtx);
 
     // check all inputs concurrently, with the cache
-    PrecomputedTransactionData txdata(tx);
     CCheckQueue<CScriptCheck> scriptcheckqueue(/*batch_size=*/128,
                                                /*worker_threads_num=*/20);
     CCheckQueueControl<CScriptCheck> control(scriptcheckqueue);
 
     std::vector<Coin> coins;
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(mtx.vin.size());
     for (size_t i = 0; i < mtx.vin.size(); i++) {
         CTxOut out;
         out.nValue = 1000 * SATOSHI;
         out.scriptPubKey = scriptPubKey;
+        spent_outputs.push_back(out);
         coins.emplace_back(std::move(out), 1, false);
     }
+    PrecomputedTransactionData txdata(tx, std::move(spent_outputs));
 
     SignatureCache signature_cache{DEFAULT_SIGNATURE_CACHE_BYTES};
 
@@ -1037,6 +1048,10 @@ BOOST_AUTO_TEST_CASE(precompute_and_script_checks_share_transaction_cache) {
     coins.AddCoin(previous, Coin{CTxOut{100 * SATOSHI, CScript() << OP_TRUE},
                                  1, false}, false);
     ValidationCache cache{1 << 20, 1 << 20};
+    // Deferred checks keep a reference to the data, so they need it with the
+    // spent outputs already attached.
+    const PrecomputedTransactionData with_spent_outputs{
+        tx, {CTxOut{100 * SATOSHI, CScript() << OP_TRUE}}};
     LOCK(cs_main);
     // Exercise the same checker used by mempool and block validation, then
     // its deferred script-worker variant, against the cache warmed above.
@@ -1046,8 +1061,8 @@ BOOST_AUTO_TEST_CASE(precompute_and_script_checks_share_transaction_cache) {
         int sigchecks = 0;
         std::vector<CScriptCheck> checks;
         BOOST_REQUIRE(CheckInputScripts(tx, state, coins, 0, false, false,
-            tx.GetPrecomputedData(), cache, sigchecks, limiter, nullptr,
-            deferred ? &checks : nullptr));
+            deferred ? with_spent_outputs : tx.GetPrecomputedData(), cache,
+            sigchecks, limiter, nullptr, deferred ? &checks : nullptr));
         for (auto &check : checks) BOOST_CHECK(!check().has_value());
         BOOST_CHECK(cached == &tx.GetPrecomputedData());
     }
@@ -1064,12 +1079,13 @@ BOOST_AUTO_TEST_CASE(cached_size_and_precomputed_data) {
         BOOST_CHECK_EQUAL(::GetSerializeSize(tx), ss.size());
         BOOST_CHECK_EQUAL(::GetSerializeSize(mtx), ss.size());
 
-        const PrecomputedTransactionData fresh{mtx};
+        const PrecomputedTransactionData fresh{
+            PrecomputedTransactionData::Compute(mtx)};
         const PrecomputedTransactionData &cached = tx.GetPrecomputedData();
         BOOST_CHECK(cached.hashPrevouts == fresh.hashPrevouts);
         BOOST_CHECK(cached.hashSequence == fresh.hashSequence);
         BOOST_CHECK(cached.hashOutputs == fresh.hashOutputs);
-        const PrecomputedTransactionData copied{tx};
+        const PrecomputedTransactionData copied{tx.GetPrecomputedData()};
         BOOST_CHECK(copied.hashOutputs == fresh.hashOutputs);
         BOOST_CHECK(PrecomputedTransactionData::Compute(tx).hashPrevouts ==
                     fresh.hashPrevouts);
@@ -1106,7 +1122,7 @@ BOOST_AUTO_TEST_CASE(cached_size_and_precomputed_data) {
             BOOST_CHECK_EQUAL(tx_moved.GetTotalSize(),
                               ::GetSerializeSize(mtx));
             BOOST_CHECK(tx_moved.GetPrecomputedData().hashSequence ==
-                        PrecomputedTransactionData{mtx}.hashSequence);
+                        PrecomputedTransactionData::Compute(mtx).hashSequence);
         }
     }
 }
@@ -1124,7 +1140,8 @@ BOOST_AUTO_TEST_CASE(precomputed_data_concurrent_first_use) {
             mtx.vout.emplace_back(int64_t(rng.rand32()) * SATOSHI,
                                   CScript() << rng.randbytes(25));
         }
-        const PrecomputedTransactionData fresh{mtx};
+        const PrecomputedTransactionData fresh{
+            PrecomputedTransactionData::Compute(mtx)};
         const CTransactionRef tx = MakeTransactionRef(mtx);
 
         std::atomic<bool> go{false};

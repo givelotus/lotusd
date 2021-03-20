@@ -313,6 +313,29 @@ static bool CheckInputsFromMempoolAndCache(
 
 namespace {
 
+/**
+ * Lotus signature hashes commit to the outputs every input spends, which the
+ * midstate cached in a CTransaction does not carry. Return txdata when it
+ * already has them, otherwise build complete data in storage from
+ * spent_output(i).
+ */
+template <typename SpentOutput>
+const PrecomputedTransactionData &
+WithSpentOutputs(const CTransaction &tx,
+                 const PrecomputedTransactionData &txdata,
+                 SpentOutput &&spent_output,
+                 std::optional<PrecomputedTransactionData> &storage) {
+    if (txdata.m_spent_outputs.size() == tx.vin.size()) {
+        return txdata;
+    }
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(tx.vin.size());
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        spent_outputs.push_back(spent_output(i));
+    }
+    return storage.emplace(tx, std::move(spent_outputs));
+}
+
 struct ParallelTxScriptError {
     TxValidationResult result{TxValidationResult::TX_CONSENSUS};
     ScriptError script_err{ScriptError::UNKNOWN};
@@ -330,13 +353,16 @@ template <typename SpentOutput>
 std::optional<ParallelTxScriptError>
 VerifyTxScriptsAgainst(const CTransaction &tx, SpentOutput &&spent_output,
                        const uint32_t flags, bool sigCacheStore,
-                       const PrecomputedTransactionData &txdata,
+                       const PrecomputedTransactionData &midstate,
                        SignatureCache &signature_cache, int &nSigChecksOut,
                        TxSigCheckLimiter &txLimitSigChecks,
                        CheckInputsLimiter *pBlockLimitSigChecks,
                        lotus::v2::BatchSigCollector *sig_collector,
                        bool consensus_only = false) {
     assert(!tx.IsCoinBase());
+    std::optional<PrecomputedTransactionData> full_txdata;
+    const PrecomputedTransactionData &txdata =
+        WithSpentOutputs(tx, midstate, spent_output, full_txdata);
 
     int nSigChecksTotal = 0;
     for (size_t i = 0; i < tx.vin.size(); i++) {
@@ -3470,13 +3496,16 @@ ValidationCache::ValidationCache(const size_t script_execution_cache_bytes,
 bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
                        const CCoinsViewCache &inputs, const uint32_t flags,
                        bool sigCacheStore, bool scriptCacheStore,
-                       const PrecomputedTransactionData &txdata,
+                       const PrecomputedTransactionData &midstate,
                        ValidationCache &validation_cache, int &nSigChecksOut,
                        TxSigCheckLimiter &txLimitSigChecks,
                        CheckInputsLimiter *pBlockLimitSigChecks,
                        std::vector<CScriptCheck> *pvChecks) {
     AssertLockHeld(cs_main);
     assert(!tx.IsCoinBase());
+    // Deferred checks keep a pointer to the data, so their caller must supply
+    // the spent outputs itself.
+    assert(!pvChecks || midstate.m_spent_outputs.size() == tx.vin.size());
 
     if (pvChecks) {
         pvChecks->reserve(tx.vin.size());
@@ -3502,6 +3531,14 @@ bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
         }
         return true;
     }
+
+    std::optional<PrecomputedTransactionData> full_txdata;
+    const PrecomputedTransactionData &txdata = WithSpentOutputs(
+        tx, midstate,
+        [&](size_t i) -> const CTxOut & {
+            return inputs.AccessCoin(tx.vin[i].prevout).GetTxOut();
+        },
+        full_txdata);
 
     int nSigChecksTotal = 0;
 
