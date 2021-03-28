@@ -30,8 +30,9 @@ void SignP2PKH(CMutableTransaction &tx, const Wallet &wallet,
     const CPubKey pub = wallet.key.GetPubKey();
     const std::vector<uint8_t> pubkey(pub.begin(), pub.end());
     for (size_t i = 0; i < tx.vin.size(); ++i) {
-        const uint256 hash = SignatureHash(wallet.script_pub_key, tx, i,
-                                           sighash_type, spent_amounts[i]);
+        uint256 hash;
+        Assert(SignatureHash(hash, std::nullopt, wallet.script_pub_key, tx, i,
+                             sighash_type, spent_amounts[i]));
         std::vector<uint8_t> sig;
         if (schnorr) {
             Assert(wallet.key.SignSchnorr(hash, sig));
@@ -60,8 +61,9 @@ void FundWallet(TestChain100Setup &setup, Wallet &wallet, size_t count,
     }
     // Coinbase outputs of TestChain100Setup are P2PK to coinbaseKey.
     const SigHashType sighash_type = SigHashType().withForkId();
-    const uint256 hash =
-        SignatureHash(coinbase_spk, tx, 0, sighash_type, coinbase_value);
+    uint256 hash;
+    Assert(SignatureHash(hash, std::nullopt, coinbase_spk, tx, 0, sighash_type,
+                         coinbase_value));
     std::vector<uint8_t> sig;
     Assert(setup.coinbaseKey.SignECDSA(hash, sig));
     sig.push_back(uint8_t(sighash_type.getRawSigHashType()));
