@@ -24,7 +24,8 @@ MutableTransactionSignatureCreator::MutableTransactionSignatureCreator(
 
 bool MutableTransactionSignatureCreator::CreateSig(
     const SigningProvider &provider, std::vector<uint8_t> &vchSig,
-    const CKeyID &address, const CScript &scriptCode) const {
+    const CKeyID &address, const std::optional<ScriptExecutionData> &execdata,
+    const CScript &scriptCode) const {
     CKey key;
     if (!provider.GetKey(address, key)) {
         return false;
@@ -39,7 +40,11 @@ bool MutableTransactionSignatureCreator::CreateSig(
         return false;
     }
 
-    uint256 hash = SignatureHash(scriptCode, m_txto, nIn, sigHashType, amount);
+    uint256 hash;
+    if (!SignatureHash(hash, execdata, scriptCode, m_txto, nIn, sigHashType,
+                       amount)) {
+        return false;
+    }
     if (!key.SignECDSA(hash, vchSig)) {
         return false;
     }
@@ -84,7 +89,7 @@ static bool GetPubKey(const SigningProvider &provider,
 static bool CreateSig(const BaseSignatureCreator &creator,
                       SignatureData &sigdata, const SigningProvider &provider,
                       std::vector<uint8_t> &sig_out, const CPubKey &pubkey,
-                      const CScript &scriptcode) {
+                      const CScript &scriptPubKey) {
     CKeyID keyid = pubkey.GetID();
     const auto it = sigdata.signatures.find(keyid);
     if (it != sigdata.signatures.end()) {
@@ -96,7 +101,9 @@ static bool CreateSig(const BaseSignatureCreator &creator,
         sigdata.misc_pubkeys.emplace(keyid,
                                      std::make_pair(pubkey, std::move(info)));
     }
-    if (creator.CreateSig(provider, sig_out, keyid, scriptcode)) {
+    if (creator.CreateSig(provider, sig_out, keyid,
+                          ScriptExecutionData(scriptPubKey),
+                          scriptPubKey)) {
         auto i = sigdata.signatures.emplace(keyid, SigPair(pubkey, sig_out));
         assert(i.second);
         return true;
@@ -254,8 +261,10 @@ public:
         : sigdata(sigdata_), checker(checker_) {}
     bool CheckSig(const std::vector<uint8_t> &scriptSig,
                   const std::vector<uint8_t> &vchPubKey,
+                  const std::optional<ScriptExecutionData> &execdata,
                   const CScript &scriptCode, uint32_t flags) const override {
-        if (checker.CheckSig(scriptSig, vchPubKey, scriptCode, flags)) {
+        if (checker.CheckSig(scriptSig, vchPubKey, execdata, scriptCode,
+                             flags)) {
             CPubKey pubkey(vchPubKey);
 
             sigdata.signatures.emplace(pubkey.GetID(),
@@ -283,14 +292,17 @@ struct Stacks {
 // Extracts signatures and scripts from incomplete scriptSigs. Please do not
 // extend this, use PSBT instead
 SignatureData DataFromTransaction(const CMutableTransaction &tx,
-                                  unsigned int nIn, const CTxOut &txout) {
+                                  unsigned int nIn,
+                                  const PrecomputedTransactionData &txdata) {
     SignatureData data;
     assert(tx.vin.size() > nIn);
     data.scriptSig = tx.vin[nIn].scriptSig;
     Stacks stack(data);
+    const CTxOut &txout = txdata.m_spent_outputs[nIn];
 
     // Get signatures
-    MutableTransactionSignatureChecker tx_checker(&tx, nIn, txout.nValue);
+    MutableTransactionSignatureChecker tx_checker(&tx, nIn, txout.nValue,
+                                                  txdata);
     SignatureExtractorChecker extractor_checker(data, tx_checker);
     if (VerifyScript(data.scriptSig, txout.scriptPubKey,
                      STANDARD_SCRIPT_VERIFY_FLAGS, extractor_checker)) {
@@ -326,8 +338,10 @@ SignatureData DataFromTransaction(const CMutableTransaction &tx,
                 // We either have a signature for this pubkey, or we have found
                 // a signature and it is valid
                 if (data.signatures.count(CPubKey(pubkey).GetID()) ||
-                    extractor_checker.CheckSig(sig, pubkey, next_script,
-                                               STANDARD_SCRIPT_VERIFY_FLAGS)) {
+                    extractor_checker.CheckSig(
+                        sig, pubkey,
+                        ScriptExecutionData(next_script),
+                        next_script, STANDARD_SCRIPT_VERIFY_FLAGS)) {
                     last_success_key = i + 1;
                     break;
                 }
@@ -401,6 +415,7 @@ public:
     DummySignatureChecker() = default;
     bool CheckSig(const std::vector<uint8_t> &scriptSig,
                   const std::vector<uint8_t> &vchPubKey,
+                  const std::optional<ScriptExecutionData> &execdata,
                   const CScript &scriptCode, uint32_t flags) const override {
         return true;
     }
@@ -420,6 +435,7 @@ public:
     }
     bool CreateSig(const SigningProvider &provider,
                    std::vector<uint8_t> &vchSig, const CKeyID &keyid,
+                   const std::optional<ScriptExecutionData> &execdata,
                    const CScript &scriptCode) const override {
         // Create a dummy signature that is a valid DER-encoding
         vchSig.assign(m_r_len + m_s_len + 7, '\000');
@@ -492,7 +508,7 @@ bool SignTransaction(CMutableTransaction &mtx, const SigningProvider *keystore,
         const CScript &prevPubKey = coinTxOut.scriptPubKey;
         const Amount amount = coinTxOut.nValue;
 
-        SignatureData sigdata = DataFromTransaction(mtx, i, coinTxOut);
+        SignatureData sigdata = DataFromTransaction(mtx, i, txdata);
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if ((sigHashType.getBaseType() != BaseSigHashType::SINGLE) ||
             (i < mtx.vout.size())) {
@@ -512,7 +528,8 @@ bool SignTransaction(CMutableTransaction &mtx, const SigningProvider *keystore,
         ScriptError serror = ScriptError::OK;
         if (!VerifyScript(
                 txin.scriptSig, prevPubKey, STANDARD_SCRIPT_VERIFY_FLAGS,
-                TransactionSignatureChecker(&txConst, i, amount), &serror)) {
+                TransactionSignatureChecker(&txConst, i, amount, txdata),
+                &serror)) {
             if (serror == ScriptError::INVALID_STACK_OPERATION) {
                 // Unable to sign input and verification failed (possible
                 // attempt to partially sign).

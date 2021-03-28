@@ -121,8 +121,9 @@ static bool EvalChecksig(const valtype &vchSig, const valtype &vchPubKey,
                          CScript::const_iterator pbegincodehash,
                          CScript::const_iterator pend, uint32_t flags,
                          const BaseSignatureChecker &checker,
-                         ScriptExecutionMetrics &metrics, ScriptError *serror,
-                         bool &fSuccess) {
+                         ScriptExecutionMetrics &metrics,
+                         const std::optional<ScriptExecutionData> &execdata,
+                         ScriptError *serror, bool &fSuccess) {
     if (!CheckTransactionSignatureEncoding(vchSig, flags, serror) ||
         !CheckPubKeyEncoding(vchPubKey, flags, serror)) {
         // serror is set
@@ -137,7 +138,8 @@ static bool EvalChecksig(const valtype &vchSig, const valtype &vchPubKey,
         // Remove signature for pre-fork scripts
         CleanupScriptCode(scriptCode, vchSig, flags);
 
-        fSuccess = checker.CheckSig(vchSig, vchPubKey, scriptCode, flags);
+        fSuccess =
+            checker.CheckSig(vchSig, vchPubKey, execdata, scriptCode, flags);
         metrics.nSigChecks += 1;
 
         if (!fSuccess) {
@@ -150,14 +152,25 @@ static bool EvalChecksig(const valtype &vchSig, const valtype &vchPubKey,
 ScriptInterpreter::ScriptInterpreter(std::vector<valtype> &stackIn,
                                      const CScript &scriptIn, uint32_t flags,
                                      const BaseSignatureChecker &checkerIn,
-                                     ScriptExecutionMetrics &metricsIn)
-    : stack(stackIn), script(scriptIn), checker(checkerIn), metrics(metricsIn) {
+                                     ScriptExecutionMetrics &metricsIn,
+                                     ScriptExecutionData &execdataIn)
+    : stack(stackIn), script(scriptIn), checker(checkerIn), metrics(metricsIn),
+      dummy_execdata{scriptIn}, execdata(execdataIn) {
     this->pc = scriptIn.begin();
     this->pend = scriptIn.end();
     this->pbegincodehash = scriptIn.begin();
+    this->opcode_pos = 0;
+    this->execdata.m_codeseparator_pos = 0xffff'ffff;
     this->flags = flags;
     this->script_error = ScriptError::UNKNOWN;
 }
+
+ScriptInterpreter::ScriptInterpreter(std::vector<valtype> &stackIn,
+                                     const CScript &scriptIn, uint32_t flags,
+                                     const BaseSignatureChecker &checkerIn,
+                                     ScriptExecutionMetrics &metricsIn)
+    : ScriptInterpreter(stackIn, scriptIn, flags, checkerIn, metricsIn,
+                        dummy_execdata) {}
 
 bool ScriptInterpreter::IsAtEnd() {
     return pc >= pend;
@@ -912,6 +925,7 @@ bool ScriptInterpreter::RunNextOpInner() {
             case OP_CODESEPARATOR: {
                 // Hash starts after the code separator
                 pbegincodehash = pc;
+                execdata.m_codeseparator_pos = opcode_pos;
             } break;
 
             case OP_CHECKSIG:
@@ -926,7 +940,8 @@ bool ScriptInterpreter::RunNextOpInner() {
 
                 bool fSuccess = false;
                 if (!EvalChecksig(vchSig, vchPubKey, pbegincodehash, pend,
-                                  flags, checker, metrics, serror, fSuccess)) {
+                                  flags, checker, metrics,
+                                  std::optional(execdata), serror, fSuccess)) {
                     return false;
                 }
                 popstack(stack);
@@ -1104,8 +1119,9 @@ bool ScriptInterpreter::RunNextOpInner() {
                         }
 
                         // Check signature
-                        if (!checker.CheckSig(vchSig, vchPubKey, scriptCode,
-                                              flags)) {
+                        if (!checker.CheckSig(vchSig, vchPubKey,
+                                              std::optional(execdata),
+                                              scriptCode, flags)) {
                             // This can fail if the signature is empty,
                             // which also is a NULLFAIL error as the
                             // bitfield should have been null in this
@@ -1155,6 +1171,7 @@ bool ScriptInterpreter::RunNextOpInner() {
 
                         // Check signature
                         bool fOk = checker.CheckSig(vchSig, vchPubKey,
+                                                    std::optional(execdata),
                                                     scriptCode, flags);
 
                         if (fOk) {
@@ -1446,13 +1463,16 @@ bool ScriptInterpreter::RunNextOpInner() {
         return set_error(serror, ScriptError::STACK_SIZE);
     }
 
+    ++opcode_pos;
     return true;
 }
 
 bool EvalScript(std::vector<valtype> &stack, const CScript &script,
                 uint32_t flags, const BaseSignatureChecker &checker,
-                ScriptExecutionMetrics &metrics, ScriptError *serror) {
-    ScriptInterpreter interpreter(stack, script, flags, checker, metrics);
+                ScriptExecutionMetrics &metrics, ScriptExecutionData &execdata,
+                ScriptError *serror) {
+    ScriptInterpreter interpreter(stack, script, flags, checker, metrics,
+                                  execdata);
     bool result = interpreter.RunUntilEnd();
     set_error(serror, interpreter.GetScriptError());
     return result;
@@ -1702,14 +1722,15 @@ void SigHashCache::Store(const SigHashType &hash_type,
 }
 
 template <class T>
-uint256 SignatureHashLegacy(const CScript &scriptCode, const T &txTo,
-                            uint32_t nIn, SigHashType sigHashType,
-                            SigHashCache *sighash_cache = nullptr) {
+bool SignatureHashLegacy(uint256 &sighashOut, const CScript &scriptCode,
+                         const T &txTo, uint32_t nIn, SigHashType sigHashType,
+                         SigHashCache *sighash_cache = nullptr) {
     // Check for invalid use of SIGHASH_SINGLE
     if ((sigHashType.getBaseType() == BaseSigHashType::SINGLE) &&
         (nIn >= txTo.vout.size())) {
         //  nOut out of range
-        return uint256::ONE;
+        sighashOut = uint256::ONE;
+        return true;
     }
 
     HashWriter ss{};
@@ -1718,7 +1739,8 @@ uint256 SignatureHashLegacy(const CScript &scriptCode, const T &txTo,
     if (sighash_cache && sighash_cache->Load(sigHashType, scriptCode, ss)) {
         // Add sighash type and hash.
         ss << sigHashType;
-        return ss.GetHash();
+        sighashOut = ss.GetHash();
+        return true;
     }
 
     // Wrapper to serialize only the necessary parts of the transaction being
@@ -1732,22 +1754,24 @@ uint256 SignatureHashLegacy(const CScript &scriptCode, const T &txTo,
         sighash_cache->Store(sigHashType, scriptCode, ss);
     }
     ss << sigHashType;
-    return ss.GetHash();
+    sighashOut = ss.GetHash();
+    return true;
 }
 
 template <class T>
-uint256 SignatureHashBIP143(const CScript &scriptCode, const T &txTo,
-                            uint32_t nIn, SigHashType sigHashType,
-                            const Amount amount,
-                            const PrecomputedTransactionData *cache,
-                            SigHashCache *sighash_cache = nullptr) {
+bool SignatureHashBIP143(uint256 &sighashOut, const CScript &scriptCode,
+                         const T &txTo, uint32_t nIn, SigHashType sigHashType,
+                         const Amount amount,
+                         const PrecomputedTransactionData *cache,
+                         SigHashCache *sighash_cache = nullptr) {
     HashWriter ss{};
 
     // Try to compute using cached SHA256 midstate.
     if (sighash_cache && sighash_cache->Load(sigHashType, scriptCode, ss)) {
         // Add sighash type and hash.
         ss << sigHashType;
-        return ss.GetHash();
+        sighashOut = ss.GetHash();
+        return true;
     }
 
     uint256 hashPrevouts;
@@ -1799,15 +1823,17 @@ uint256 SignatureHashBIP143(const CScript &scriptCode, const T &txTo,
     // Sighash type
     ss << sigHashType;
 
-    return ss.GetHash();
+    sighashOut = ss.GetHash();
+    return true;
 }
 
 template <class T>
-uint256 SignatureHash(const CScript &scriptCode, const T &txTo,
-                      unsigned int nIn, SigHashType sigHashType,
-                      const Amount amount,
-                      const PrecomputedTransactionData *cache, uint32_t flags,
-                      SigHashCache *sighash_cache) {
+bool SignatureHash(uint256 &sighashOut,
+                   const std::optional<ScriptExecutionData> &execdata,
+                   const CScript &scriptCode, const T &txTo, unsigned int nIn,
+                   SigHashType sigHashType, const Amount amount,
+                   const PrecomputedTransactionData *cache, uint32_t flags,
+                   SigHashCache *sighash_cache) {
     assert(nIn < txTo.vin.size());
 
     if (flags & SCRIPT_ENABLE_REPLAY_PROTECTION) {
@@ -1819,26 +1845,29 @@ uint256 SignatureHash(const CScript &scriptCode, const T &txTo,
     }
 
     if (!sigHashType.hasForkId() || !(flags & SCRIPT_ENABLE_SIGHASH_FORKID)) {
-        return SignatureHashLegacy(scriptCode, txTo, nIn, sigHashType,
-                                   sighash_cache);
+        return SignatureHashLegacy(sighashOut, scriptCode, txTo, nIn,
+                                   sigHashType, sighash_cache);
     }
 
-    return SignatureHashBIP143(scriptCode, txTo, nIn, sigHashType, amount,
-                               cache, sighash_cache);
+    return SignatureHashBIP143(sighashOut, scriptCode, txTo, nIn, sigHashType,
+                               amount, cache, sighash_cache);
 }
 
 // need to instantiate explicitly
-template uint256 SignatureHash(const CScript &scriptCode,
-                               const CTransaction &txTo, unsigned int nIn,
-                               SigHashType sigHashType, const Amount amount,
-                               const PrecomputedTransactionData *cache,
-                               uint32_t flags, SigHashCache *sighash_cache);
-template uint256 SignatureHash(const CScript &scriptCode,
-                               const CMutableTransaction &txTo,
-                               unsigned int nIn, SigHashType sigHashType,
-                               const Amount amount,
-                               const PrecomputedTransactionData *cache,
-                               uint32_t flags, SigHashCache *sighash_cache);
+template bool SignatureHash(uint256 &sighashOut,
+                            const std::optional<ScriptExecutionData> &execdata,
+                            const CScript &scriptCode, const CTransaction &txTo,
+                            unsigned int nIn, SigHashType sigHashType,
+                            const Amount amount,
+                            const PrecomputedTransactionData *cache,
+                            uint32_t flags, SigHashCache *sighash_cache);
+template bool SignatureHash(uint256 &sighashOut,
+                            const std::optional<ScriptExecutionData> &execdata,
+                            const CScript &scriptCode,
+                            const CMutableTransaction &txTo, unsigned int nIn,
+                            SigHashType sigHashType, const Amount amount,
+                            const PrecomputedTransactionData *cache,
+                            uint32_t flags, SigHashCache *sighash_cache);
 
 bool BaseSignatureChecker::VerifySignature(const std::vector<uint8_t> &vchSig,
                                            const CPubKey &pubkey,
@@ -1853,6 +1882,7 @@ bool BaseSignatureChecker::VerifySignature(const std::vector<uint8_t> &vchSig,
 template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckSig(
     const std::vector<uint8_t> &vchSigIn, const std::vector<uint8_t> &vchPubKey,
+    const std::optional<ScriptExecutionData> &execdata,
     const CScript &scriptCode, uint32_t flags) const {
     CPubKey pubkey(vchPubKey);
     if (!pubkey.IsValid()) {
@@ -1867,8 +1897,11 @@ bool GenericTransactionSignatureChecker<T>::CheckSig(
     SigHashType sigHashType = GetHashType(vchSig);
     vchSig.pop_back();
 
-    uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, sigHashType, amount,
-                                    this->txdata, flags, &m_sighash_cache);
+    uint256 sighash;
+    if (!SignatureHash(sighash, execdata, scriptCode, *txTo, nIn, sigHashType,
+                       amount, this->txdata, flags, &m_sighash_cache)) {
+        return false;
+    }
 
     if (!VerifySignature(vchSig, pubkey, sighash)) {
         return false;
@@ -1985,14 +2018,22 @@ bool VerifyScript(const CScript &scriptSig, const CScript &scriptPubKey,
     // scriptSig and scriptPubKey must be evaluated sequentially on the same
     // stack rather than being simply concatenated (see CVE-2010-5141)
     std::vector<valtype> stack, stackCopy;
-    if (!EvalScript(stack, scriptSig, flags, checker, metrics, serror)) {
-        // serror is set
-        return false;
+    {
+        ScriptExecutionData execdata{CScript()};  // unused in scriptSig
+        if (!EvalScript(stack, scriptSig, flags, checker, metrics, execdata,
+                        serror)) {
+            // serror is set
+            return false;
+        }
     }
     stackCopy = stack;
-    if (!EvalScript(stack, scriptPubKey, flags, checker, metrics, serror)) {
-        // serror is set
-        return false;
+    {
+        ScriptExecutionData execdata{scriptPubKey};
+        if (!EvalScript(stack, scriptPubKey, flags, checker, metrics, execdata,
+                        serror)) {
+            // serror is set
+            return false;
+        }
     }
     if (stack.empty()) {
         return set_error(serror, ScriptError::EVAL_FALSE);
@@ -2020,9 +2061,13 @@ bool VerifyScript(const CScript &scriptSig, const CScript &scriptPubKey,
         CScript pubKey2(pubKeySerialized.begin(), pubKeySerialized.end());
         popstack(stack);
 
-        if (!EvalScript(stack, pubKey2, flags, checker, metrics, serror)) {
-            // serror is set
-            return false;
+        {
+            ScriptExecutionData execdata{pubKey2};
+            if (!EvalScript(stack, pubKey2, flags, checker, metrics, execdata,
+                            serror)) {
+                // serror is set
+                return false;
+            }
         }
         if (stack.empty()) {
             return set_error(serror, ScriptError::EVAL_FALSE);

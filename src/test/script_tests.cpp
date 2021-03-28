@@ -133,11 +133,13 @@ struct ScriptTest : BasicTestingSetup {
             BuildCreditingTransaction(scriptPubKey, nValue)};
         const CMutableTransaction tx =
             BuildSpendingTransaction(scriptSig, txCredit);
-        BOOST_CHECK_MESSAGE(VerifyScript(scriptSig, scriptPubKey, flags,
-                                         MutableTransactionSignatureChecker(
-                                             &tx, 0, txCredit.vout[0].nValue),
-                                         &err) == expect,
-                            message);
+        const PrecomputedTransactionData txdata(tx, std::vector<CTxOut>(txCredit.vout.begin(), txCredit.vout.end()));
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(scriptSig, scriptPubKey, flags,
+                         MutableTransactionSignatureChecker(
+                             &tx, 0, txCredit.vout[0].nValue, txdata),
+                         &err) == expect,
+            message);
         BOOST_CHECK_MESSAGE(err == scriptError,
                             FormatScriptError(err) + " where " +
                                 FormatScriptError(scriptError) +
@@ -159,7 +161,7 @@ struct ScriptTest : BasicTestingSetup {
             BOOST_CHECK_MESSAGE(
                 VerifyScript(scriptSig, scriptPubKey, combined_flags,
                              MutableTransactionSignatureChecker(
-                                 &tx, 0, txCredit.vout[0].nValue),
+                                 &tx, 0, txCredit.vout[0].nValue, txdata),
                              &err) == expect,
                 message + strprintf(" (with %s flags %08x)",
                                     expect ? "removed" : "added",
@@ -346,8 +348,10 @@ public:
                  unsigned int lenR = 32, unsigned int lenS = 32,
                  Amount amount = Amount::zero(),
                  uint32_t sigFlags = SCRIPT_ENABLE_SIGHASH_FORKID) {
-        uint256 hash = SignatureHash(script, CTransaction(spendTx), 0,
-                                     sigHashType, amount, nullptr, sigFlags);
+        uint256 hash;
+        BOOST_CHECK(SignatureHash(
+            hash, std::optional(ScriptExecutionData(script)), script,
+            CTransaction(spendTx), 0, sigHashType, amount, nullptr, sigFlags));
         std::vector<uint8_t> vchSig = DoSignECDSA(key, hash, lenR, lenS);
         vchSig.push_back(static_cast<uint8_t>(sigHashType.getRawSigHashType()));
         DoPush(vchSig);
@@ -358,8 +362,10 @@ public:
     PushSigSchnorr(const CKey &key, SigHashType sigHashType = SigHashType(),
                    Amount amount = Amount::zero(),
                    uint32_t sigFlags = SCRIPT_ENABLE_SIGHASH_FORKID) {
-        uint256 hash = SignatureHash(script, CTransaction(spendTx), 0,
-                                     sigHashType, amount, nullptr, sigFlags);
+        uint256 hash;
+        BOOST_CHECK(SignatureHash(
+            hash, std::optional(ScriptExecutionData(script)), script,
+            CTransaction(spendTx), 0, sigHashType, amount, nullptr, sigFlags));
         std::vector<uint8_t> vchSig = DoSignSchnorr(key, hash);
         vchSig.push_back(static_cast<uint8_t>(sigHashType.getRawSigHashType()));
         DoPush(vchSig);
@@ -392,8 +398,10 @@ public:
         uint32_t sigFlags = SCRIPT_ENABLE_SIGHASH_FORKID) {
         // This calculates a pubkey to verify with a given ECDSA transaction
         // signature.
-        uint256 hash = SignatureHash(script, CTransaction(spendTx), 0,
-                                     sigHashType, amount, nullptr, sigFlags);
+        uint256 hash;
+        BOOST_CHECK(SignatureHash(hash, ScriptExecutionData(script), script,
+                                  CTransaction(spendTx), 0, sigHashType, amount,
+                                  nullptr, sigFlags));
 
         assert(rdata.size() <= 32);
         assert(sdata.size() <= 32);
@@ -2157,8 +2165,10 @@ BOOST_AUTO_TEST_CASE(script_cltv_truncated) {
 static CScript sign_multisig(const CScript &scriptPubKey,
                              const std::vector<CKey> &keys,
                              const CTransaction &transaction) {
-    uint256 hash = SignatureHash(scriptPubKey, transaction, 0, SigHashType(),
-                                 Amount::zero());
+    uint256 hash;
+    BOOST_CHECK(SignatureHash(
+        hash, std::optional(ScriptExecutionData(scriptPubKey)), scriptPubKey,
+        transaction, 0, SigHashType(), Amount::zero()));
 
     CScript result;
     //
@@ -2200,35 +2210,36 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG12) {
     const CTransaction txFrom12{
         BuildCreditingTransaction(scriptPubKey12, Amount::zero())};
     CMutableTransaction txTo12 = BuildSpendingTransaction(CScript(), txFrom12);
+    PrecomputedTransactionData txdata(txTo12, std::vector<CTxOut>(txFrom12.vout.begin(), txFrom12.vout.end()));
 
     CScript goodsig1 =
         sign_multisig(scriptPubKey12, key1, CTransaction(txTo12));
-    BOOST_CHECK(VerifyScript(
-        goodsig1, scriptPubKey12, gFlags,
-        MutableTransactionSignatureChecker(&txTo12, 0, txFrom12.vout[0].nValue),
-        &err));
+    BOOST_CHECK(VerifyScript(goodsig1, scriptPubKey12, gFlags,
+                             MutableTransactionSignatureChecker(
+                                 &txTo12, 0, txFrom12.vout[0].nValue, txdata),
+                             &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::OK, ScriptErrorString(err));
     txTo12.vout[0].nValue = 2 * SATOSHI;
-    BOOST_CHECK(!VerifyScript(
-        goodsig1, scriptPubKey12, gFlags,
-        MutableTransactionSignatureChecker(&txTo12, 0, txFrom12.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(goodsig1, scriptPubKey12, gFlags,
+                              MutableTransactionSignatureChecker(
+                                  &txTo12, 0, txFrom12.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
                         ScriptErrorString(err));
 
     CScript goodsig2 =
         sign_multisig(scriptPubKey12, key2, CTransaction(txTo12));
-    BOOST_CHECK(VerifyScript(
-        goodsig2, scriptPubKey12, gFlags,
-        MutableTransactionSignatureChecker(&txTo12, 0, txFrom12.vout[0].nValue),
-        &err));
+    BOOST_CHECK(VerifyScript(goodsig2, scriptPubKey12, gFlags,
+                             MutableTransactionSignatureChecker(
+                                 &txTo12, 0, txFrom12.vout[0].nValue, txdata),
+                             &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::OK, ScriptErrorString(err));
 
     CScript badsig1 = sign_multisig(scriptPubKey12, key3, CTransaction(txTo12));
-    BOOST_CHECK(!VerifyScript(
-        badsig1, scriptPubKey12, gFlags,
-        MutableTransactionSignatureChecker(&txTo12, 0, txFrom12.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(badsig1, scriptPubKey12, gFlags,
+                              MutableTransactionSignatureChecker(
+                                  &txTo12, 0, txFrom12.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
                         ScriptErrorString(err));
 }
@@ -2256,45 +2267,46 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
     // we can convert it to readonly transaction and use
     // TransactionSignatureChecker instead of MutableTransactionSignatureChecker
     const CTransaction txTo23(mutableTxTo23);
+    const PrecomputedTransactionData txdata(txTo23, std::vector<CTxOut>(txFrom23.vout.begin(), txFrom23.vout.end()));
 
     std::vector<CKey> keys;
     keys.push_back(key1);
     keys.push_back(key2);
     CScript goodsig1 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(VerifyScript(
-        goodsig1, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(VerifyScript(goodsig1, scriptPubKey23, gFlags,
+                             TransactionSignatureChecker(
+                                 &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                             &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::OK, ScriptErrorString(err));
 
     keys.clear();
     keys.push_back(key1);
     keys.push_back(key3);
     CScript goodsig2 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(VerifyScript(
-        goodsig2, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(VerifyScript(goodsig2, scriptPubKey23, gFlags,
+                             TransactionSignatureChecker(
+                                 &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                             &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::OK, ScriptErrorString(err));
 
     keys.clear();
     keys.push_back(key2);
     keys.push_back(key3);
     CScript goodsig3 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(VerifyScript(
-        goodsig3, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(VerifyScript(goodsig3, scriptPubKey23, gFlags,
+                             TransactionSignatureChecker(
+                                 &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                             &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::OK, ScriptErrorString(err));
 
     keys.clear();
     keys.push_back(key2);
     keys.push_back(key2); // Can't re-use sig
     CScript badsig1 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(!VerifyScript(
-        badsig1, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(badsig1, scriptPubKey23, gFlags,
+                              TransactionSignatureChecker(
+                                  &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
                         ScriptErrorString(err));
 
@@ -2302,10 +2314,10 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
     keys.push_back(key2);
     keys.push_back(key1); // sigs must be in correct order
     CScript badsig2 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(!VerifyScript(
-        badsig2, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(badsig2, scriptPubKey23, gFlags,
+                              TransactionSignatureChecker(
+                                  &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
                         ScriptErrorString(err));
 
@@ -2313,10 +2325,10 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
     keys.push_back(key3);
     keys.push_back(key2); // sigs must be in correct order
     CScript badsig3 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(!VerifyScript(
-        badsig3, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(badsig3, scriptPubKey23, gFlags,
+                              TransactionSignatureChecker(
+                                  &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
                         ScriptErrorString(err));
 
@@ -2324,10 +2336,10 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
     keys.push_back(key4);
     keys.push_back(key2); // sigs must match pubkeys
     CScript badsig4 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(!VerifyScript(
-        badsig4, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(badsig4, scriptPubKey23, gFlags,
+                              TransactionSignatureChecker(
+                                  &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
                         ScriptErrorString(err));
 
@@ -2335,19 +2347,19 @@ BOOST_AUTO_TEST_CASE(script_CHECKMULTISIG23) {
     keys.push_back(key1);
     keys.push_back(key4); // sigs must match pubkeys
     CScript badsig5 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(!VerifyScript(
-        badsig5, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(badsig5, scriptPubKey23, gFlags,
+                              TransactionSignatureChecker(
+                                  &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::SIG_NULLFAIL,
                         ScriptErrorString(err));
 
     keys.clear(); // Must have signatures
     CScript badsig6 = sign_multisig(scriptPubKey23, keys, txTo23);
-    BOOST_CHECK(!VerifyScript(
-        badsig6, scriptPubKey23, gFlags,
-        TransactionSignatureChecker(&txTo23, 0, txFrom23.vout[0].nValue),
-        &err));
+    BOOST_CHECK(!VerifyScript(badsig6, scriptPubKey23, gFlags,
+                              TransactionSignatureChecker(
+                                  &txTo23, 0, txFrom23.vout[0].nValue, txdata),
+                              &err));
     BOOST_CHECK_MESSAGE(err == ScriptError::INVALID_STACK_OPERATION,
                         ScriptErrorString(err));
 }
@@ -2397,7 +2409,8 @@ BOOST_AUTO_TEST_CASE(script_combineSigs) {
     // Single signature case:
     BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, 0,
                               SigHashType().withForkId()));
-    scriptSig = DataFromTransaction(txTo, 0, txFrom.vout[0]);
+    scriptSig = DataFromTransaction(
+        txTo, 0, PrecomputedTransactionData(txTo, std::vector(txFrom.vout)));
     combined = CombineSignatures(txFrom.vout[0], txTo, scriptSig, empty);
     BOOST_CHECK(combined.scriptSig == scriptSig.scriptSig);
     combined = CombineSignatures(txFrom.vout[0], txTo, empty, scriptSig);
@@ -2406,7 +2419,8 @@ BOOST_AUTO_TEST_CASE(script_combineSigs) {
     // Signing again will give a different, valid signature:
     BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, 0,
                               SigHashType().withForkId()));
-    scriptSig = DataFromTransaction(txTo, 0, txFrom.vout[0]);
+    scriptSig = DataFromTransaction(
+        txTo, 0, PrecomputedTransactionData(txTo, std::vector(txFrom.vout)));
     combined =
         CombineSignatures(txFrom.vout[0], txTo, scriptSigCopy, scriptSig);
     BOOST_CHECK(combined.scriptSig == scriptSigCopy.scriptSig ||
@@ -2420,7 +2434,8 @@ BOOST_AUTO_TEST_CASE(script_combineSigs) {
     txTo.vin[0].prevout = COutPoint(txFrom.GetId(), 0);
     BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, 0,
                               SigHashType().withForkId()));
-    scriptSig = DataFromTransaction(txTo, 0, txFrom.vout[0]);
+    scriptSig = DataFromTransaction(
+        txTo, 0, PrecomputedTransactionData(txTo, std::vector(txFrom.vout)));
     combined = CombineSignatures(txFrom.vout[0], txTo, scriptSig, empty);
     BOOST_CHECK(combined.scriptSig == scriptSig.scriptSig);
     combined = CombineSignatures(txFrom.vout[0], txTo, empty, scriptSig);
@@ -2428,7 +2443,8 @@ BOOST_AUTO_TEST_CASE(script_combineSigs) {
     scriptSigCopy = scriptSig;
     BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, 0,
                               SigHashType().withForkId()));
-    scriptSig = DataFromTransaction(txTo, 0, txFrom.vout[0]);
+    scriptSig = DataFromTransaction(
+        txTo, 0, PrecomputedTransactionData(txTo, std::vector(txFrom.vout)));
     combined =
         CombineSignatures(txFrom.vout[0], txTo, scriptSigCopy, scriptSig);
     BOOST_CHECK(combined.scriptSig == scriptSigCopy.scriptSig ||
@@ -2440,7 +2456,8 @@ BOOST_AUTO_TEST_CASE(script_combineSigs) {
     BOOST_CHECK(keystore.AddCScript(scriptPubKey));
     BOOST_CHECK(SignSignature(keystore, CTransaction(txFrom), txTo, 0,
                               SigHashType().withForkId()));
-    scriptSig = DataFromTransaction(txTo, 0, txFrom.vout[0]);
+    scriptSig = DataFromTransaction(
+        txTo, 0, PrecomputedTransactionData(txTo, std::vector(txFrom.vout)));
     combined = CombineSignatures(txFrom.vout[0], txTo, scriptSig, empty);
     BOOST_CHECK(combined.scriptSig == scriptSig.scriptSig);
     combined = CombineSignatures(txFrom.vout[0], txTo, empty, scriptSig);
@@ -2448,22 +2465,28 @@ BOOST_AUTO_TEST_CASE(script_combineSigs) {
 
     // A couple of partially-signed versions:
     std::vector<uint8_t> sig1;
-    uint256 hash1 = SignatureHash(scriptPubKey, CTransaction(txTo), 0,
-                                  SigHashType().withForkId(), Amount::zero());
+    uint256 hash1;
+    BOOST_CHECK(SignatureHash(hash1, ScriptExecutionData(scriptPubKey),
+                              scriptPubKey, CTransaction(txTo), 0,
+                              SigHashType().withForkId(), Amount::zero()));
     BOOST_CHECK(keys[0].SignECDSA(hash1, sig1));
     sig1.push_back(SIGHASH_ALL | SIGHASH_FORKID);
     std::vector<uint8_t> sig2;
-    uint256 hash2 = SignatureHash(
-        scriptPubKey, CTransaction(txTo), 0,
+    uint256 hash2;
+    BOOST_CHECK(SignatureHash(
+        hash2, ScriptExecutionData(scriptPubKey), scriptPubKey,
+        CTransaction(txTo), 0,
         SigHashType().withBaseType(BaseSigHashType::NONE).withForkId(),
-        Amount::zero());
+        Amount::zero()));
     BOOST_CHECK(keys[1].SignECDSA(hash2, sig2));
     sig2.push_back(SIGHASH_NONE | SIGHASH_FORKID);
     std::vector<uint8_t> sig3;
-    uint256 hash3 = SignatureHash(
-        scriptPubKey, CTransaction(txTo), 0,
+    uint256 hash3;
+    BOOST_CHECK(SignatureHash(
+        hash3, ScriptExecutionData(scriptPubKey), scriptPubKey,
+        CTransaction(txTo), 0,
         SigHashType().withBaseType(BaseSigHashType::SINGLE).withForkId(),
-        Amount::zero());
+        Amount::zero()));
     BOOST_CHECK(keys[2].SignECDSA(hash3, sig3));
     sig3.push_back(SIGHASH_SINGLE | SIGHASH_FORKID);
 
