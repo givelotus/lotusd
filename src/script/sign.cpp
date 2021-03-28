@@ -39,7 +39,10 @@ bool MutableTransactionSignatureCreator::CreateSig(
         return false;
     }
 
-    uint256 hash = SignatureHash(scriptCode, m_txto, nIn, sigHashType, amount);
+    uint256 hash;
+    if (!SignatureHash(hash, scriptCode, m_txto, nIn, sigHashType, amount)) {
+        return false;
+    }
     if (!key.SignECDSA(hash, vchSig)) {
         return false;
     }
