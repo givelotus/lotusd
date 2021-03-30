@@ -20,7 +20,7 @@ MutableTransactionSignatureCreator::MutableTransactionSignatureCreator(
     const CMutableTransaction &tx, unsigned int input_idx, const Amount &amount,
     SigHashType sig_hash_type, const PrecomputedTransactionData &txdata)
     : m_txto(tx), nIn(input_idx), amount(amount), sigHashType(sig_hash_type),
-      checker(&m_txto, nIn, amount, txdata) {}
+      checker(&m_txto, nIn, amount, txdata), m_txdata(txdata) {}
 
 bool MutableTransactionSignatureCreator::CreateSig(
     const SigningProvider &provider, std::vector<uint8_t> &vchSig,
@@ -42,7 +42,7 @@ bool MutableTransactionSignatureCreator::CreateSig(
 
     uint256 hash;
     if (!SignatureHash(hash, execdata, scriptCode, m_txto, nIn, sigHashType,
-                       amount)) {
+                       amount, &m_txdata)) {
         return false;
     }
     if (!key.SignECDSA(hash, vchSig)) {
