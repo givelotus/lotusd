@@ -589,6 +589,7 @@ add_library(script
 	script/sign.cpp
 	script/signingprovider.cpp
 	script/solver.cpp
+	script/taproot.cpp
 )
 
 target_link_libraries(script common)
