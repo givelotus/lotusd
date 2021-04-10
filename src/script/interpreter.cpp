@@ -13,6 +13,7 @@
 #include <script/bitfield.h>
 #include <script/script.h>
 #include <script/sigencoding.h>
+#include <script/taproot.h>
 #include <uint256.h>
 #include <util/bitmanip.h>
 
@@ -2093,6 +2094,64 @@ bool GenericTransactionSignatureChecker<T>::CheckSequence(
 template class GenericTransactionSignatureChecker<CTransaction>;
 template class GenericTransactionSignatureChecker<CMutableTransaction>;
 
+static bool VerifyTaprootSpend(std::vector<valtype> stack,
+                               const CScript &script_sig,
+                               const CScript &script_pubkey, uint32_t flags,
+                               const BaseSignatureChecker &checker,
+                               ScriptExecutionMetrics &metrics,
+                               ScriptError *serror) {
+    if (!IsPayToTaproot(script_pubkey)) {
+        return set_error(serror, ScriptError::SCRIPTTYPE_MALFORMED_SCRIPT);
+    }
+    valtype vch_pubkey =
+        valtype(script_pubkey.begin() + TAPROOT_INTRO_SIZE,
+                script_pubkey.begin() + TAPROOT_SIZE_WITHOUT_STATE);
+
+    if (stack.size() == 0) {
+        return set_error(serror, ScriptError::INVALID_STACK_OPERATION);
+    }
+    if (stack.size() >= 2 && !stack.back().empty() &&
+        stack.back()[0] == TAPROOT_ANNEX_TAG) {
+        return set_error(serror, ScriptError::TAPROOT_ANNEX_NOT_SUPPORTED);
+    }
+    if (stack.size() == 1) {
+        // Spend using single signature instead of executing script
+        const valtype &vch_sig = stacktop(-1);
+        const uint32_t sig_flags = flags | SCRIPT_TAPROOT_KEY_SPEND_PATH;
+        if (!CheckTransactionSignatureEncoding(vch_sig, sig_flags, serror) ||
+            !CheckPubKeyEncoding(vch_pubkey, sig_flags, serror)) {
+            // serror is set
+            return false;
+        }
+        if (vch_sig.empty() || !checker.CheckSig(vch_sig, vch_pubkey,
+                                                 std::nullopt, {}, sig_flags)) {
+            return set_error(serror,
+                             ScriptError::TAPROOT_VERIFY_SIGNATURE_FAILED);
+        }
+        return set_success(serror);
+    }
+    // Temporarily return UNKNOWN for script spend path
+    return set_error(serror, ScriptError::UNKNOWN);
+}
+
+static bool VerifyScriptType(std::vector<valtype> stack,
+                             const CScript &script_sig,
+                             const CScript &script_pubkey, uint32_t flags,
+                             const BaseSignatureChecker &checker,
+                             ScriptExecutionMetrics &metrics,
+                             ScriptError *serror) {
+    if (script_pubkey.size() == 1) {
+        return set_error(serror, ScriptError::SCRIPTTYPE_MALFORMED_SCRIPT);
+    }
+    if (script_pubkey[1] == TAPROOT_SCRIPTTYPE) { // Taproot script version
+        return VerifyTaprootSpend(stack, script_sig, script_pubkey, flags,
+                                  checker, metrics, serror);
+    } else {
+        // Script type not defined
+        return set_error(serror, ScriptError::SCRIPTTYPE_INVALID_TYPE);
+    }
+}
+
 bool VerifyScript(const CScript &scriptSig, const CScript &scriptPubKey,
                   uint32_t flags, const BaseSignatureChecker &checker,
                   ScriptExecutionMetrics &metricsOut, ScriptError *serror) {
@@ -2114,6 +2173,15 @@ bool VerifyScript(const CScript &scriptSig, const CScript &scriptPubKey,
             // serror is set
             return false;
         }
+    }
+    if (scriptPubKey.size() > 0 && scriptPubKey[0] == OP_SCRIPTTYPE) {
+        if (!VerifyScriptType(stack, scriptSig, scriptPubKey, flags, checker,
+                              metrics, serror)) {
+            // serror is set
+            return false;
+        }
+        metricsOut = metrics;
+        return set_success(serror);
     }
     stackCopy = stack;
     {
