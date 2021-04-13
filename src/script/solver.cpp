@@ -6,6 +6,7 @@
 #include <script/solver.h>
 
 #include <script/script.h>
+#include <script/taproot.h>
 
 #include <string>
 
@@ -23,6 +24,8 @@ std::string GetTxnOutputType(TxoutType t) {
             return "scripthash";
         case TxoutType::MULTISIG:
             return "multisig";
+        case TxoutType::TAPROOT:
+            return "taproot";
         case TxoutType::NULL_DATA:
             return "nulldata";
     } // no default case, so the compiler can warn about missing cases
@@ -102,6 +105,14 @@ TxoutType Solver(const CScript &scriptPubKey,
                                        scriptPubKey.begin() + 22);
         vSolutionsRet.push_back(hashBytes);
         return TxoutType::SCRIPTHASH;
+    }
+
+    // Taproot output:
+    // OP_SCRIPTTYPE OP_1 33 <33-byte commitment>
+    // or
+    // OP_SCRIPTTYPE OP_1 33 <33-byte commitment> 32 <32-byte state>
+    if (IsPayToTaproot(scriptPubKey)) {
+        return TxoutType::TAPROOT;
     }
 
     // Provably prunable, data-carrying output
