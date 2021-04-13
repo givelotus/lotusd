@@ -52,6 +52,10 @@ bool ExtractDestination(const CScript &scriptPubKey,
         addressRet = ScriptHash(uint160(vSolutions[0]));
         return true;
     }
+    if (whichType == TxoutType::TAPROOT) {
+        // Taproot doesn't has destinations for now
+        return false;
+    }
     // Multisig txns have more than one address...
     return false;
 }
