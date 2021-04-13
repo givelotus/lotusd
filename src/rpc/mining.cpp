@@ -1092,7 +1092,10 @@ static RPCHelpMan getblocktemplate() {
 
             std::string strMode = "template";
             UniValue lpval = NullUniValue;
-            CScript minerScriptPubKey = CScript() << OP_TRUE;
+            // Without a mineraddress, the coinbase output only tests block
+            // validity and is not part of the returned template, so it must
+            // be standard.
+            CScript minerScriptPubKey = CScript() << OP_RETURN;
             if (!request.params[0].isNull()) {
                 const UniValue &oparam = request.params[0].get_obj();
                 const UniValue &modeval = oparam.find_value("mode");
