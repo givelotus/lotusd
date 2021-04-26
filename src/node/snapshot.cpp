@@ -663,7 +663,7 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
         static_cast<uint32_t>(std::max<int64_t>(tip->GetMedianTimePast() + 1, now_time));
     next->next_nBits = GetNextWorkRequired(tip, &dummyHeader, chainparams);
     next->next_subsidy =
-        GetBlockSubsidy(tip->nHeight + 1, *next->consensus_params);
+        GetBlockSubsidy(next->next_nBits, *next->consensus_params);
 
     // Lotus miner fund outputs are computed by BlockAssembler; canonical
     // transaction order applies at every height.
