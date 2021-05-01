@@ -398,12 +398,16 @@ BOOST_AUTO_TEST_CASE(adaptive_policy_preserves_ecash_block_validity_limit) {
     while (::GetSerializeSize(tx) < MIN_TRANSACTION_SIZE) tx.vout[0].scriptPubKey << OP_NOP;
     CBlock block;
     block.nBits = 0x207fffff;
+    block.nHeaderVersion = 1;
+    block.hashExtendedMetadata = SerializeHash(block.vMetadata);
     block.vtx.assign(DEFAULT_MAX_BLOCK_SIZE / MIN_TRANSACTION_SIZE + 1, MakeTransactionRef(tx));
     block.vtx[0] = MakeTransactionRef(cb);
+    block.SetSize(::GetSerializeSize(block));
     BlockValidationState state;
     const BlockValidationOptions options(DEFAULT_MAX_BLOCK_SIZE, false, false);
     BOOST_CHECK(!CheckBlock(block, state, config.GetChainParams().GetConsensus(), options));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-blk-length");
+    // The Lotus header states the block size, which is checked first.
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-blk-size");
     controller.Reset(0);
 }
 

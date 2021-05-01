@@ -6825,7 +6825,7 @@ void PeerManagerImpl::ProcessMessage(
         int64_t currentTime = GetTime();
         int64_t nTimeOffset = nTime - currentTime;
         pfrom.nTimeOffset = nTimeOffset;
-        if (nTime < int64_t(m_chainparams.GenesisBlock().nTime)) {
+        if (nTime < int64_t(m_chainparams.GenesisBlock().GetBlockTime())) {
             // Ignore time offsets that are improbable (before the Genesis
             // block) and may underflow our adjusted time.
             Misbehaving(*peer, "Ignoring invalid timestamp in version message");
@@ -7661,7 +7661,7 @@ void PeerManagerImpl::ProcessMessage(
 
         // we must use CBlocks, as CBlockHeaders won't include the 0x00 nTx
         // count at the end
-        std::vector<CBlock> vHeaders;
+        std::vector<CBlockHeader> vHeaders;
         int nLimit = MAX_HEADERS_RESULTS;
         LogDebug(BCLog::NET, "getheaders %d to %s from peer=%d\n",
                  (pindex ? pindex->nHeight : -1),
@@ -7798,6 +7798,7 @@ void PeerManagerImpl::ProcessMessage(
         // Keep a CBlock for "optimistic" compactblock reconstructions (see
         // below)
         std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
+        pblock->vMetadata = cmpctblock.vMetadata;
         bool fBlockReconstructed = false;
 
         {
@@ -8079,8 +8080,7 @@ void PeerManagerImpl::ProcessMessage(
         headers.resize(nCount);
         for (unsigned int n = 0; n < nCount; n++) {
             vRecv >> headers[n];
-            // Ignore tx count; assume it is 0.
-            ReadCompactSize(vRecv);
+            // Note: Lotus doesn't have a superfluous size at the end
         }
 
         ProcessHeadersMessage(config, pfrom, *peer, std::move(headers),
@@ -10822,7 +10822,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             // many blocks, or if the peer doesn't want headers, just add all to
             // the inv queue.
             LOCK(peer->m_block_inv_mutex);
-            std::vector<CBlock> vHeaders;
+            std::vector<CBlockHeader> vHeaders;
             bool fRevertToInv =
                 ((!peer->m_prefers_headers &&
                   (!state.m_requested_hb_cmpctblocks ||
