@@ -658,8 +658,8 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     dummyHeader.hashPrevBlock = tip->GetBlockHash();
     const int64_t now_time =
         TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
-    dummyHeader.nTime =
-        static_cast<uint32_t>(std::max<int64_t>(tip->GetMedianTimePast() + 1, now_time));
+    dummyHeader.SetBlockTime(
+        uint64_t(std::max<int64_t>(tip->GetMedianTimePast() + 1, now_time)));
     next->next_nBits = GetNextWorkRequired(tip, &dummyHeader, chainparams);
     next->next_subsidy =
         GetBlockSubsidy(next->next_nBits, *next->consensus_params);
