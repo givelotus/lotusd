@@ -40,12 +40,12 @@
 namespace node {
 int64_t UpdateTime(CBlockHeader *pblock, const CChainParams &chainParams,
                    const CBlockIndex *pindexPrev, int64_t adjustedTime) {
-    int64_t nOldTime = pblock->nTime;
+    int64_t nOldTime = pblock->GetBlockTime();
     int64_t nNewTime{
         std::max<int64_t>(pindexPrev->GetMedianTimePast() + 1, adjustedTime)};
 
     if (nOldTime < nNewTime) {
-        pblock->nTime = nNewTime;
+        pblock->SetBlockTime(nNewTime);
     }
 
     // Updating time can change work required on testnet:
@@ -206,21 +206,29 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
 
     const Consensus::Params &consensusParams = chainParams.GetConsensus();
 
-    // Always mine version 1
-    pblock->nVersion = 1;
+    // Version must always be 1
+    pblock->nHeaderVersion = 1;
     // -regtest only: allow overriding block.nVersion with
     // -blockversion=N to test forking scenarios
     if (chainParams.MineBlocksOnDemand()) {
-        pblock->nVersion = gArgs.GetIntArg("-blockversion", pblock->nVersion);
+        pblock->nHeaderVersion =
+            gArgs.GetIntArg("-blockversion", pblock->nHeaderVersion);
     }
 
     // Fill in header.
     pblock->hashPrevBlock = pindexPrev->GetBlockHash();
-    pblock->nTime = TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
+    pblock->SetBlockTime(TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime()));
     UpdateTime(pblock, chainParams, pindexPrev,
                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime()));
     pblock->nBits = GetNextWorkRequired(pindexPrev, pblock, chainParams);
     pblock->nNonce = 0;
+    pblock->nHeight = nHeight;
+    if (nHeight % EPOCH_NUM_BLOCKS == 0) { // new epoch started
+        pblock->hashEpochBlock = pblock->hashPrevBlock;
+    } else {
+        pblock->hashEpochBlock = pindexPrev->hashEpochBlock;
+    }
+    pblock->hashExtendedMetadata = SerializeHash(pblock->vMetadata);
     m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
 
     bool shouldAddFinalizedTxs =
@@ -362,8 +370,11 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
     pblocktemplate->entries[0].fees = -1 * blockFitter.nFees;
     pblock->vtx[0] = pblocktemplate->entries[0].tx;
 
+    // The Lotus header and its metadata, then the transactions.
     uint64_t nSerializeSize =
-        80 + GetSizeOfCompactSize(pblock->vtx.size()) +
+        ::GetSerializeSize(pblock->GetBlockHeader()) +
+        ::GetSerializeSize(pblock->vMetadata) +
+        GetSizeOfCompactSize(pblock->vtx.size()) +
         pblock->vtx[0]->GetTotalSize() +
         (blockFitter.nBlockSize - BlockFitter::COINBASE_RESERVED_SIZE);
 
@@ -378,6 +389,8 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
     // The selected ordered transaction vector is the only source of this root.
     // An overlay count cannot prove transaction identity or mutation freedom.
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+    // Fill in size
+    pblock->SetSize(nSerializeSize);
     pblocktemplate->entries[0].sigChecks = 0;
 
     BlockValidationState state;
