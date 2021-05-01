@@ -23,7 +23,7 @@
 CBlockHeaderAndShortTxIDs::CBlockHeaderAndShortTxIDs(const CBlock &block,
                                                      const uint64_t nonce)
     : nonce(nonce), shorttxids(block.vtx.size() - 1), prefilledtxn(1),
-      header(block) {
+      header(block), vMetadata(block.vMetadata) {
     FillShortTxIDSelector();
     // TODO: Use our mempool prior to block acceptance to predictively fill more
     // than just the coinbase.
