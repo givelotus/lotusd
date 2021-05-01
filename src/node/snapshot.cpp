@@ -29,7 +29,6 @@
 #include <txmempool.h>
 #include <util/strencodings.h>
 #include <validation.h>
-#include <versionbits.h>
 
 #include <algorithm>
 #include <cstring>
@@ -669,7 +668,8 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     // transaction order applies at every height.
     next->miner_fund_active = false;
     next->ctor_active = true;
-    next->next_block_version = ComputeBlockVersion(tip, *next->consensus_params);
+    // Always mine version 1
+    next->next_block_version = 1;
     if (chainparams.MineBlocksOnDemand()) {
         next->next_block_version = gArgs.GetIntArg("-blockversion", next->next_block_version);
     }
