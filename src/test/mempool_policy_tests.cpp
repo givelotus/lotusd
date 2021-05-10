@@ -225,7 +225,9 @@ CMutableTransaction SpendOf(const COutPoint &prevout, int salt) {
     tx.vin[0].prevout = prevout;
     tx.vin[0].scriptSig = CScript() << salt;
     tx.vout.resize(1);
-    tx.vout[0].scriptPubKey = CScript() << OP_1;
+    // A Lotus TxId leaves out the scriptSig, so the salt goes in the output
+    // as well to keep the IDs apart.
+    tx.vout[0].scriptPubKey = CScript() << OP_1 << salt;
     tx.vout[0].nValue = 10 * COIN;
     return tx;
 }

@@ -202,7 +202,7 @@ static RPCHelpMan sendrawtransaction() {
             // Preserve the existing final wallet/indexer fence after relay.
             co_await WaitForRpcValidationQueues(
                 *CHECK_NONFATAL(node.validation_signals), executor);
-            co_return tx->GetHash().GetHex();
+            co_return tx->GetId().GetHex();
         },
     };
 }
