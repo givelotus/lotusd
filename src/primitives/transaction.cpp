@@ -6,6 +6,7 @@
 #include <primitives/transaction.h>
 
 #include <consensus/amount.h>
+#include <consensus/merkle.h>
 #include <crypto/hex_base.h>
 #include <hash.h>
 #include <lotus_v2/commitment.h>
@@ -169,8 +170,25 @@ static uint256 ComputeCMutableTransactionHash(const CMutableTransaction &tx) {
     return (HashWriter{} << tx).GetHash();
 }
 
+/**
+ * A Lotus txid commits to the inputs without their scriptSigs and to the
+ * outputs through two Merkle roots, so signatures cannot change it.
+ */
+static uint256 ComputeTxId(uint32_t nVersion, Span<const CTxIn> vin,
+                           Span<const CTxOut> vout, uint32_t nLockTime) {
+    HashWriter txid{};
+    size_t height;
+    txid << nVersion;
+    txid << TxInputsMerkleRoot(vin, height);
+    txid << uint8_t(height);
+    txid << TxOutputsMerkleRoot(vout, height);
+    txid << uint8_t(height);
+    txid << nLockTime;
+    return txid.GetHash();
+}
+
 TxId CMutableTransaction::GetId() const {
-    return TxId(ComputeCMutableTransactionHash(*this));
+    return TxId(ComputeTxId(nVersion, vin, vout, nLockTime));
 }
 
 TxHash CMutableTransaction::GetHash() const {
@@ -418,6 +436,8 @@ CTransaction::Layout CTransaction::Place(const TransactionWire &wire,
         wire.n_outputs};
     // Hash now, from the bytes this transaction keeps.
     layout.hash = HashSerialization(bytes);
+    layout.id = ComputeTxId(layout.nVersion, layout.vin, layout.vout,
+                            layout.nLockTime);
     uint8_t *wire_dst = reinterpret_cast<uint8_t *>(base + offsets.wire);
     if (!bytes.empty()) {
         std::memcpy(wire_dst, bytes.data(), bytes.size());
@@ -442,7 +462,7 @@ CTransaction::Layout CTransaction::OwnedLayout(const TransactionWire &wire) {
 
 CTransaction::CTransaction(const Layout &layout)
     : vin(layout.vin), vout(layout.vout), nVersion(layout.nVersion),
-      nLockTime(layout.nLockTime), hash(layout.hash),
+      nLockTime(layout.nLockTime), hash(layout.hash), id(layout.id),
       m_serialize_size(layout.serialize_size),
       m_long_script_bytes(layout.long_script_bytes),
       m_wire_data(layout.wire_data),
@@ -454,7 +474,7 @@ CTransaction::CTransaction(const Layout &layout)
  */
 CTransaction::CTransaction()
     : vin(), vout(), nVersion(CTransaction::CURRENT_VERSION), nLockTime(0),
-      hash(), m_serialize_size(sizeof(NULL_TRANSACTION_WIRE)),
+      hash(), id(), m_serialize_size(sizeof(NULL_TRANSACTION_WIRE)),
       m_long_script_bytes(0), m_wire_data(nullptr), m_owns_storage(false) {}
 
 CTransaction::CTransaction(const CMutableTransaction &tx)

@@ -12,13 +12,18 @@
 #include <primitives/block.h>
 #include <uint256.h>
 
-uint256 ComputeMerkleRoot(std::vector<uint256> hashes, bool *mutated = nullptr);
+uint256 ComputeMerkleRoot(std::vector<uint256> hashes, size_t &num_layers);
 
 /**
  * Compute the Merkle root of the transactions in a block.
- * *mutated is set to true if a duplicated subtree was found.
  */
-uint256 BlockMerkleRoot(const CBlock &block, bool *mutated = nullptr);
+uint256 BlockMerkleRoot(const CBlock &block);
+
+/** The leaf of a transaction in a block's Merkle tree: H(tx hash || txid). */
+uint256 BlockMerkleLeaf(const CTransaction &tx);
+
+uint256 TxInputsMerkleRoot(Span<const CTxIn> vin, size_t &num_layers);
+uint256 TxOutputsMerkleRoot(Span<const CTxOut> vout, size_t &num_layers);
 
 /**
  * Runs fn(i) for every i in [0, n_tasks), possibly on several threads, and
@@ -29,13 +34,13 @@ using MerkleTaskRunner =
     std::function<void(size_t n_tasks, const std::function<void(size_t)> &fn)>;
 
 /**
- * The same root and mutation flag as ComputeMerkleRoot over leaf(0) ...
- * leaf(n - 1), computed as independent subtrees of chunk_leaves leaves (a
- * power of two) passed to run, then combined. Each full subtree is exactly
- * the corresponding part of the tree; the last, partial one is completed by
- * hashing its root with itself once for every level that it lacks, which is
- * what ComputeMerkleRoot's duplication of an odd level's last node does.
- * Pairs never straddle subtrees, so mutation detection sees the same pairs.
+ * The same root as ComputeMerkleRoot over leaf(0) ... leaf(n - 1), computed
+ * as independent subtrees of chunk_leaves leaves (a power of two) passed to
+ * run, then combined. Each full subtree is exactly the corresponding part of
+ * the tree; the last, partial one is completed by hashing its root with a
+ * null hash once for every level that it lacks, which is what
+ * ComputeMerkleRoot's padding of an odd level does. *mutated, if given, is
+ * always set to false: null padding leaves no duplicated subtree.
  */
 uint256 ComputeMerkleRootChunked(size_t n,
                                  const std::function<uint256(size_t)> &leaf,

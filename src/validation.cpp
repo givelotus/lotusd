@@ -7053,7 +7053,11 @@ uint256 ValidationBlockMerkleRoot(const CBlock &block, bool *mutated,
     threads = std::min<size_t>(
         threads, std::max(1u, std::thread::hardware_concurrency()));
     if (block.vtx.size() < min_parallel_txs || threads <= 1) {
-        return BlockMerkleRoot(block, mutated);
+        // Padding an odd level with a null hash leaves no duplicated subtree.
+        if (mutated) {
+            *mutated = false;
+        }
+        return BlockMerkleRoot(block);
     }
     // Two subtrees per thread, handed out dynamically, absorb uneven speed.
     return BlockMerkleRootParallel(
@@ -7068,23 +7072,12 @@ static bool CheckMerkleRoot(const CBlock &block, BlockValidationState &state) {
         return true;
     }
 
-    bool mutated;
-    uint256 merkle_root = ValidationBlockMerkleRoot(block, &mutated);
+    uint256 merkle_root = ValidationBlockMerkleRoot(block, /*mutated=*/nullptr);
     if (block.hashMerkleRoot != merkle_root) {
         return state.Invalid(
             /*result=*/BlockValidationResult::BLOCK_MUTATED,
             /*reject_reason=*/"bad-txnmrklroot",
             /*debug_message=*/"hashMerkleRoot mismatch");
-    }
-
-    // Check for merkle tree malleability (CVE-2012-2459): repeating sequences
-    // of transactions in a block without affecting the merkle root of a block,
-    // while still invalidating it.
-    if (mutated) {
-        return state.Invalid(
-            /*result=*/BlockValidationResult::BLOCK_MUTATED,
-            /*reject_reason=*/"bad-txns-duplicate",
-            /*debug_message=*/"duplicate transaction");
     }
 
     block.m_checked_merkle_root = true;
@@ -7431,12 +7424,16 @@ static bool ContextualCheckBlock(const CBlock &block,
         }
     }
 
-    // Enforce rule that the coinbase starts with serialized block height
+    // Enforce rule that coinbase OP_RETURN starts with serialized block height
     if (nHeight >= 1) {
-        CScript expect = CScript() << COINBASE_PREFIX << nHeight;
-        if (block.vtx[0]->vin[0].scriptSig.size() < expect.size() ||
+        CScript expect = CScript() << OP_RETURN << COINBASE_PREFIX << nHeight;
+        if (block.vtx[0]->vout[0].scriptPubKey.size() < expect.size() ||
             !std::equal(expect.begin(), expect.end(),
-                        block.vtx[0]->vin[0].scriptSig.begin())) {
+                        block.vtx[0]->vout[0].scriptPubKey.begin())) {
+            LogPrintf("ERROR: block height missmatch in OP_RETURN: expected "
+                      "prefix %s, but output scriptPubKey is %s\n",
+                      HexStr(expect),
+                      HexStr(block.vtx[0]->vout[0].scriptPubKey));
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                                  "bad-cb-height",
                                  "block height mismatch in coinbase");
@@ -10802,8 +10799,7 @@ bool ReadCompatibilityCheckpointBlock(const node::BlockManager &blockman,
     if (!blockman.ReadBlock(block, index) || block.vtx.empty()) {
         return false;
     }
-    bool mutated{false};
-    return BlockMerkleRoot(block, &mutated) == block.hashMerkleRoot && !mutated;
+    return BlockMerkleRoot(block) == block.hashMerkleRoot;
 }
 
 } // namespace
