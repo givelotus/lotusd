@@ -8,75 +8,59 @@
 #include <algorithm>
 #include <cassert>
 
-/*     WARNING! If you're reading this because you're learning about crypto
-       and/or designing a new system that will use merkle trees, keep in mind
-       that the following merkle tree algorithm has a serious flaw related to
-       duplicate txids, resulting in a vulnerability (CVE-2012-2459).
-
-       The reason is that if the number of hashes in the list at a given level
-       is odd, the last one is duplicated before computing the next level (which
-       is unusual in Merkle trees). This results in certain sequences of
-       transactions leading to the same merkle root. For example, these two
-       trees:
-
-                    A               A
-                  /  \            /   \
-                B     C         B       C
-               / \    |        / \     / \
-              D   E   F       D   E   F   F
-             / \ / \ / \     / \ / \ / \ / \
-             1 2 3 4 5 6     1 2 3 4 5 6 5 6
-
-       for transaction lists [1,2,3,4,5,6] and [1,2,3,4,5,6,5,6] (where 5 and
-       6 are repeated) result in the same root hash A (because the hash of both
-       of (F) and (F,F) is C).
-
-       The vulnerability results from being able to send a block with such a
-       transaction list, with the same merkle root, and the same block hash as
-       the original without duplication, resulting in failed validation. If the
-       receiving node proceeds to mark that block as permanently invalid
-       however, it will fail to accept further unmodified (and thus potentially
-       valid) versions of the same block. We defend against this by detecting
-       the case where we would hash two identical hashes at the end of the list
-       together, and treating that identically to the block having an invalid
-       merkle root. Assuming no double-SHA256 collisions, this will detect all
-       known ways of changing the transactions without affecting the merkle
-       root.
-*/
-
-uint256 ComputeMerkleRoot(std::vector<uint256> hashes, bool *mutated) {
-    bool mutation = false;
+uint256 ComputeMerkleRoot(std::vector<uint256> hashes, size_t &num_layers) {
+    if (hashes.size() == 0) {
+        num_layers = 0;
+        return uint256();
+    }
+    num_layers = 1;
     while (hashes.size() > 1) {
-        if (mutated) {
-            for (size_t pos = 0; pos + 1 < hashes.size(); pos += 2) {
-                if (hashes[pos] == hashes[pos + 1]) {
-                    mutation = true;
-                }
-            }
-        }
+        num_layers++;
         if (hashes.size() & 1) {
-            hashes.push_back(hashes.back());
+            hashes.push_back(uint256());
         }
         SHA256D64(hashes[0].begin(), hashes[0].begin(), hashes.size() / 2);
         hashes.resize(hashes.size() / 2);
     }
-    if (mutated) {
-        *mutated = mutation;
-    }
-    if (hashes.size() == 0) {
-        return uint256();
-    }
     return hashes[0];
 }
 
-uint256 BlockMerkleRoot(const CBlock &block, bool *mutated) {
+uint256 BlockMerkleLeaf(const CTransaction &tx) {
+    HashWriter leaf_hash{};
+    leaf_hash << tx.GetHash();
+    leaf_hash << tx.GetId();
+    return leaf_hash.GetHash();
+}
+
+uint256 BlockMerkleRoot(const CBlock &block) {
     std::vector<uint256> leaves;
-    // capacity rounded up to even
-    leaves.reserve((block.vtx.size() + 1) & ~1ULL);
-    for (size_t s = 0; s < block.vtx.size(); s++) {
-        leaves.push_back(block.vtx[s]->GetId());
+    leaves.resize(block.vtx.size());
+    size_t num_layers;
+    for (size_t i = 0; i < block.vtx.size(); i++) {
+        leaves[i] = BlockMerkleLeaf(*block.vtx[i]);
     }
-    return ComputeMerkleRoot(std::move(leaves), mutated);
+    return ComputeMerkleRoot(std::move(leaves), num_layers);
+}
+
+uint256 TxInputsMerkleRoot(Span<const CTxIn> vin, size_t &num_layers) {
+    std::vector<uint256> leaves;
+    leaves.resize(vin.size());
+    for (size_t i = 0; i < vin.size(); i++) {
+        HashWriter leaf_hash{};
+        leaf_hash << vin[i].prevout;
+        leaf_hash << vin[i].nSequence;
+        leaves[i] = leaf_hash.GetHash();
+    }
+    return ComputeMerkleRoot(std::move(leaves), num_layers);
+}
+
+uint256 TxOutputsMerkleRoot(Span<const CTxOut> vout, size_t &num_layers) {
+    std::vector<uint256> leaves;
+    leaves.resize(vout.size());
+    for (size_t i = 0; i < vout.size(); i++) {
+        leaves[i] = SerializeHash(vout[i]);
+    }
+    return ComputeMerkleRoot(std::move(leaves), num_layers);
 }
 
 uint256 ComputeMerkleRootChunked(size_t n,
@@ -84,6 +68,12 @@ uint256 ComputeMerkleRootChunked(size_t n,
                                  bool *mutated, size_t chunk_leaves,
                                  const MerkleTaskRunner &run) {
     assert(chunk_leaves > 0 && (chunk_leaves & (chunk_leaves - 1)) == 0);
+    // Padding an odd level with a null hash leaves no duplicated subtree to
+    // detect.
+    if (mutated) {
+        *mutated = false;
+    }
+    size_t num_layers;
     const size_t n_chunks{(n + chunk_leaves - 1) / chunk_leaves};
     if (n_chunks <= 1) {
         std::vector<uint256> hashes;
@@ -91,28 +81,24 @@ uint256 ComputeMerkleRootChunked(size_t n,
         for (size_t i = 0; i < n; ++i) {
             hashes.push_back(leaf(i));
         }
-        return ComputeMerkleRoot(std::move(hashes), mutated);
+        return ComputeMerkleRoot(std::move(hashes), num_layers);
     }
     std::vector<uint256> roots(n_chunks);
-    // Not std::vector<bool>: tasks write their own elements concurrently.
-    std::vector<uint8_t> chunk_mutated(n_chunks, 0);
     run(n_chunks, [&](size_t c) {
         const size_t begin{c * chunk_leaves};
         const size_t end{std::min(n, begin + chunk_leaves)};
         std::vector<uint256> hashes;
-        // capacity rounded up to even, as BlockMerkleRoot does
         hashes.reserve(((end - begin) + 1) & ~size_t{1});
         for (size_t i = begin; i < end; ++i) {
             hashes.push_back(leaf(i));
         }
-        bool m{false};
-        uint256 root{
-            ComputeMerkleRoot(std::move(hashes), mutated ? &m : nullptr)};
+        size_t chunk_layers;
+        uint256 root{ComputeMerkleRoot(std::move(hashes), chunk_layers)};
         // Only the last chunk can be partial. ComputeMerkleRoot stops once
-        // its level has one node, after ceil(log2(size)) levels; in the
-        // whole tree that node is the odd last node of each remaining level
-        // below the chunk's height, so it is hashed with itself once per
-        // missing level. (No pair is formed, so no mutation check applies.)
+        // its level has one node, after ceil(log2(size)) levels. Every
+        // earlier chunk is full, so in the whole tree each remaining level
+        // below the chunk's height has an odd number of nodes and this node
+        // is paired with a null hash.
         size_t levels_done{0};
         while ((size_t{1} << levels_done) < end - begin) {
             ++levels_done;
@@ -122,21 +108,12 @@ uint256 ComputeMerkleRootChunked(size_t n,
             ++chunk_height;
         }
         for (size_t l = levels_done; l < chunk_height; ++l) {
-            uint256 pair[2]{root, root};
+            uint256 pair[2]{root, uint256()};
             SHA256D64(root.begin(), pair[0].begin(), 1);
         }
         roots[c] = root;
-        chunk_mutated[c] = m;
     });
-    bool top_mutated{false};
-    uint256 root{
-        ComputeMerkleRoot(std::move(roots), mutated ? &top_mutated : nullptr)};
-    if (mutated) {
-        *mutated = top_mutated ||
-                   std::any_of(chunk_mutated.begin(), chunk_mutated.end(),
-                               [](uint8_t m) { return m != 0; });
-    }
-    return root;
+    return ComputeMerkleRoot(std::move(roots), num_layers);
 }
 
 uint256 BlockMerkleRootParallel(const CBlock &block, bool *mutated,
@@ -148,6 +125,6 @@ uint256 BlockMerkleRootParallel(const CBlock &block, bool *mutated,
         chunk <<= 1;
     }
     return ComputeMerkleRootChunked(
-        n, [&](size_t i) -> uint256 { return block.vtx[i]->GetId(); }, mutated,
-        chunk, run);
+        n, [&](size_t i) -> uint256 { return BlockMerkleLeaf(*block.vtx[i]); },
+        mutated, chunk, run);
 }
