@@ -139,7 +139,7 @@ if(HAVE___INT128)
 	)
 endif()
 
-add_boost_unit_tests_to_suite(bitcoin test_bitcoin
+add_boost_unit_tests_to_suite(bitcoin test_lotus
 	fixture.cpp
 	jsonutil.cpp
 	scriptflags.cpp
@@ -377,19 +377,19 @@ function(add_boost_test_runners_with_upgrade_activated SUITE EXECUTABLE)
 	endforeach()
 endfunction()
 
-add_boost_test_runners_with_upgrade_activated(bitcoin test_bitcoin)
+add_boost_test_runners_with_upgrade_activated(bitcoin test_lotus)
 
-target_link_libraries(test_bitcoin rpcclient testutil)
+target_link_libraries(test_lotus rpcclient testutil)
 if(ENABLE_SNOWSTORM)
-	target_sources(test_bitcoin PRIVATE snowstorm_host_tests.cpp)
+	target_sources(test_lotus PRIVATE snowstorm_host_tests.cpp)
 endif()
 if(BUILD_CHRONIK)
-	target_link_libraries(test_bitcoin chronik_native_host_abc)
+	target_link_libraries(test_lotus chronik_native_host_abc)
 endif()
 if(TARGET bitcoinconsensus-shared)
-	target_link_libraries(test_bitcoin bitcoinconsensus-shared)
+	target_link_libraries(test_lotus bitcoinconsensus-shared)
 else()
-	target_link_libraries(test_bitcoin bitcoinconsensus)
+	target_link_libraries(test_lotus bitcoinconsensus)
 endif()
 
 add_subdirectory(fuzz)
