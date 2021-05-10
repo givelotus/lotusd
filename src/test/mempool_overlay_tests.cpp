@@ -32,19 +32,6 @@
 
 namespace {
 
-CTransactionRef MakeTestCoinbaseTx(int height, Amount value) {
-    CMutableTransaction mtx;
-    mtx.nVersion = 2;
-    mtx.vin.resize(1);
-    mtx.vin[0].prevout = COutPoint();
-    mtx.vin[0].scriptSig =
-        CScript() << height << OP_0 << std::vector<uint8_t>(64, 0x42);
-    mtx.vout.resize(1);
-    mtx.vout[0].nValue = value;
-    mtx.vout[0].scriptPubKey = CScript() << OP_TRUE;
-    return MakeTransactionRef(std::move(mtx));
-}
-
 CTransactionRef MakeTestSpendTx(const COutPoint &prevout, uint32_t locktime,
                                 Amount value_out, size_t num_outputs = 1) {
     CMutableTransaction mtx;
@@ -317,7 +304,9 @@ BOOST_AUTO_TEST_CASE(stacked_cow_overlays_and_chained_lookup) {
     BOOST_CHECK_EQUAL(net_inserted.size(), 2U); // tx1:1 and tx3:0
 }
 
-BOOST_AUTO_TEST_CASE(positional_merkle_root_and_syndromes) {
+// The sealed-block and overlay Merkle helpers build the eCash tree, which Lotus
+// blocks do not use, so only the syndromes and state roots are checked here.
+BOOST_AUTO_TEST_CASE(overlay_syndromes_and_state_roots) {
     lotus::v2::MerklixOverlayManager mgr_a;
     lotus::v2::MerklixOverlayManager mgr_b;
     lotus::v2::Hash parent_id{};
@@ -368,34 +357,7 @@ BOOST_AUTO_TEST_CASE(positional_merkle_root_and_syndromes) {
     BOOST_CHECK_EQUAL(decoded.roots[0], s_missing_1);
     BOOST_CHECK_EQUAL(decoded.roots[1], s_missing_2);
 
-    // 2. Verify O(log N) positional Merkle root matches standard BlockMerkleRoot
-    const CTransactionRef cb = MakeTestCoinbaseTx(200, 50 * COIN);
-    CBlock block;
-    block.vtx.push_back(cb);
-    for (const auto &[_, oentry] : spec_a.GetOrderedTxs()) {
-        block.vtx.push_back(
-            std::static_pointer_cast<const CTransaction>(oentry.tx_ref));
-    }
-    const uint256 expected_merkle = BlockMerkleRoot(block);
-
-    lotus::v2::Hash cb_txid{};
-    std::memcpy(cb_txid.data(), cb->GetId().begin(), 32);
-    const lotus::v2::Hash fast_merkle =
-        spec_a.ComputePositionalMerkleRoot(cb_txid);
-    uint256 fast_merkle_u256;
-    std::memcpy(fast_merkle_u256.begin(), fast_merkle.data(), 32);
-    BOOST_CHECK_EQUAL(fast_merkle_u256, expected_merkle);
-
-    // Verify left-spine branch authenticates both null_merkle_root and hashMerkleRoot
-    const auto &branch = spec_a.GetCoinbaseMerkleBranch();
-    BOOST_CHECK_LE(branch.size(), 16U);
-    BOOST_CHECK(lotus::v2::ComputeMerkleRootFromLeftSpine(lotus::v2::Hash{},
-                                                          branch) ==
-                spec_a.GetNullMerkleRoot());
-    BOOST_CHECK(lotus::v2::ComputeMerkleRootFromLeftSpine(cb_txid, branch) ==
-                fast_merkle);
-
-    // 3. Verify lazy UtxoRoot digest matches eager CommitStateRootInHeader mode
+    // 2. Verify lazy UtxoRoot digest matches eager CommitStateRootInHeader mode
     lotus::v2::MempoolOverlayLayer eager_layer(
         parent_id, nullptr, lotus::v2::GetInitialV2MonetaryState(), 200,
         1700000100);
