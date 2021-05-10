@@ -437,7 +437,7 @@ public:
 
     bool IsNull() const { return vin.empty() && vout.empty(); }
 
-    TxId GetId() const { return TxId(hash); }
+    TxId GetId() const { return TxId(id); }
     TxHash GetHash() const { return TxHash(hash); }
 
     /** Bytes used by the inputs, outputs and long scripts. */
@@ -484,6 +484,7 @@ private:
         Span<const CTxIn> vin;
         Span<const CTxOut> vout;
         uint256 hash;
+        uint256 id;
         uint32_t serialize_size;
         uint32_t long_script_bytes;
         const uint8_t *wire_data{nullptr};
@@ -498,6 +499,8 @@ private:
     explicit CTransaction(const Layout &layout);
 
     const uint256 hash;
+    /** Lotus txid, which commits to neither scriptSigs nor the hash above. */
+    const uint256 id;
     const uint32_t m_serialize_size;
     const uint32_t m_long_script_bytes;
     const uint8_t *const m_wire_data{nullptr};

@@ -57,9 +57,7 @@ static CBlock BuildBlockTestCase(FastRandomContext &ctx) {
     }
     block.vtx[2] = MakeTransactionRef(tx);
 
-    bool mutated;
-    block.hashMerkleRoot = BlockMerkleRoot(block, &mutated);
-    assert(!mutated);
+    block.hashMerkleRoot = BlockMerkleRoot(block);
     block.SetSize(::GetSerializeSize(block));
 
     GlobalConfig config;
@@ -149,8 +147,7 @@ BOOST_AUTO_TEST_CASE(SimpleRoundTripTest) {
             partialBlock.FillBlock(block2, {block.vtx[2]});
             partialBlock = tmp;
         }
-        bool mutated;
-        BOOST_CHECK(block.hashMerkleRoot != BlockMerkleRoot(block2, &mutated));
+        BOOST_CHECK(block.hashMerkleRoot != BlockMerkleRoot(block2));
 
         CBlock block3;
         BOOST_CHECK_EQUAL(partialBlock.FillBlock(block3, {block.vtx[1]}),
@@ -158,8 +155,7 @@ BOOST_AUTO_TEST_CASE(SimpleRoundTripTest) {
         BOOST_CHECK_EQUAL(block.GetHash().ToString(),
                           block3.GetHash().ToString());
         BOOST_CHECK_EQUAL(block.hashMerkleRoot.ToString(),
-                          BlockMerkleRoot(block3, &mutated).ToString());
-        BOOST_CHECK(!mutated);
+                          BlockMerkleRoot(block3).ToString());
     }
 }
 
@@ -257,8 +253,7 @@ BOOST_AUTO_TEST_CASE(NonCoinbasePreforwardRTTest) {
         // +2 because of partialBlock and block2
         expectUseCount(pool, block_tx2, 2);
 
-        bool mutated;
-        BOOST_CHECK(block.hashMerkleRoot != BlockMerkleRoot(block2, &mutated));
+        BOOST_CHECK(block.hashMerkleRoot != BlockMerkleRoot(block2));
         CBlock block3;
         PartiallyDownloadedBlock partialBlockCopy = partialBlock;
         BOOST_CHECK(partialBlock.FillBlock(block3, {block.vtx[0]}) ==
@@ -266,8 +261,7 @@ BOOST_AUTO_TEST_CASE(NonCoinbasePreforwardRTTest) {
         BOOST_CHECK_EQUAL(block.GetHash().ToString(),
                           block3.GetHash().ToString());
         BOOST_CHECK_EQUAL(block.hashMerkleRoot.ToString(),
-                          BlockMerkleRoot(block3, &mutated).ToString());
-        BOOST_CHECK(!mutated);
+                          BlockMerkleRoot(block3).ToString());
 
         // +3 because of partialBlock and block2 and block3
         expectUseCount(pool, block_tx2, 3);
@@ -326,10 +320,8 @@ BOOST_AUTO_TEST_CASE(SufficientPreforwardRTTest) {
         BOOST_CHECK(partialBlock.FillBlock(block2, {}) == READ_STATUS_OK);
         BOOST_CHECK_EQUAL(block.GetHash().ToString(),
                           block2.GetHash().ToString());
-        bool mutated;
         BOOST_CHECK_EQUAL(block.hashMerkleRoot.ToString(),
-                          BlockMerkleRoot(block2, &mutated).ToString());
-        BOOST_CHECK(!mutated);
+                          BlockMerkleRoot(block2).ToString());
 
         block.vtx.clear();
         block2.vtx.clear();
@@ -397,9 +389,7 @@ BOOST_AUTO_TEST_CASE(EmptyBlockRoundTripTest) {
     block.hashPrevBlock = BlockHash(rand_ctx.rand256());
     block.nBits = 0x207fffff;
 
-    bool mutated;
-    block.hashMerkleRoot = BlockMerkleRoot(block, &mutated);
-    assert(!mutated);
+    block.hashMerkleRoot = BlockMerkleRoot(block);
     block.SetSize(::GetSerializeSize(block));
 
     GlobalConfig config;
@@ -431,8 +421,7 @@ BOOST_AUTO_TEST_CASE(EmptyBlockRoundTripTest) {
         BOOST_CHECK_EQUAL(block.GetHash().ToString(),
                           block2.GetHash().ToString());
         BOOST_CHECK_EQUAL(block.hashMerkleRoot.ToString(),
-                          BlockMerkleRoot(block2, &mutated).ToString());
-        BOOST_CHECK(!mutated);
+                          BlockMerkleRoot(block2).ToString());
     }
 }
 
@@ -747,63 +736,6 @@ BOOST_AUTO_TEST_CASE(compactblock_overflow) {
         BOOST_CHECK_EXCEPTION(ss >> cb, std::ios_base::failure,
                               HasReason("non contiguous indexes"));
     }
-}
-
-BOOST_AUTO_TEST_CASE(SealedBlockPositionalMerkleSpineTest) {
-    CBlock block(BuildBlockTestCase(m_rng));
-    // Ensure non-coinbase transactions are in canonical CTOR order
-    std::sort(block.vtx.begin() + 1, block.vtx.end(),
-              [](const CTransactionRef &a, const CTransactionRef &b) {
-                  return a->GetId() < b->GetId();
-              });
-    block.hashMerkleRoot = BlockMerkleRoot(block);
-
-    std::vector<CTransactionRef> sorted_non_cb(block.vtx.begin() + 1,
-                                               block.vtx.end());
-    uint256 null_root;
-    std::vector<uint256> branch;
-    lotus::v2::ComputeNullMerkleRootAndBranch(sorted_non_cb, null_root, branch);
-    const lotus::v2::SealedBlock sb(block, {uint256{1}});
-
-    BOOST_CHECK(sb.VerifyMerkleSpine(null_root));
-    BOOST_CHECK_EQUAL(sb.coinbase_merkle_branch.size(), branch.size());
-    for (size_t i = 0; i < branch.size(); ++i) {
-        BOOST_CHECK_EQUAL(sb.coinbase_merkle_branch[i], branch[i]);
-    }
-
-    // Tampering with either the coinbase or the branch must fail spine verification
-    lotus::v2::SealedBlock tampered_branch = sb;
-    tampered_branch.coinbase_merkle_branch[0].begin()[0] ^= 0x01;
-    BOOST_CHECK(!tampered_branch.VerifyMerkleSpine(null_root));
-
-    lotus::v2::SealedBlock tampered_header = sb;
-    tampered_header.header.hashMerkleRoot.begin()[0] ^= 0x01;
-    BOOST_CHECK(!tampered_header.VerifyMerkleSpine(null_root));
-}
-
-BOOST_AUTO_TEST_CASE(SealedBlockReconstructionRetainsMerkleMutationCheck) {
-    CBlock block(BuildBlockTestCase(m_rng));
-    std::sort(block.vtx.begin() + 1, block.vtx.end(),
-              [](const CTransactionRef &a, const CTransactionRef &b) {
-                  return a->GetId() < b->GetId();
-              });
-    block.hashMerkleRoot = BlockMerkleRoot(block);
-    lotus::v2::MempoolOverlayLayer layer;
-    for (size_t i = 1; i < block.vtx.size(); ++i) {
-        BOOST_REQUIRE(AddTransactionToOverlay(layer, block.vtx[i], 0, 0));
-    }
-    const lotus::v2::SealedBlock sealed(block);
-    const auto reconstructed = sealed.ReconstructBlock(layer);
-    BOOST_REQUIRE(reconstructed);
-    BOOST_CHECK(!reconstructed->m_checked_merkle_root);
-    CBlock mutation(*reconstructed);
-    mutation.vtx.push_back(mutation.vtx.back());
-    BOOST_REQUIRE(mutation.hashMerkleRoot == BlockMerkleRoot(mutation));
-    BlockValidationState state;
-    BOOST_CHECK(!CheckBlock(mutation, state,
-        GetConfig().GetChainParams().GetConsensus(),
-        BlockValidationOptions(GetConfig()).withCheckPoW(false)));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-duplicate");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
