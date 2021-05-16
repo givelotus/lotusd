@@ -37,7 +37,7 @@ gen_json_header(JSON_HEADERS
 	data/intcode_invalid.json
 	data/script_tests.json
 	data/sighash.json
-	data/sighash_bip341.json
+	data/sighash_lotus.json
 	data/tx_invalid.json
 	data/tx_valid.json
 )
@@ -281,7 +281,7 @@ add_boost_unit_tests_to_suite(bitcoin test_lotus
 		utxo_fast_filter_tests.cpp
 		fee_hysteresis_tests.cpp
 		sigencoding_tests.cpp
-		sighash_bip341_tests.cpp
+		sighash_lotus_tests.cpp
 		sighash_tests.cpp
 		sighashtype_tests.cpp
 		sigcheckcount_tests.cpp
