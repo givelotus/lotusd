@@ -20,11 +20,14 @@ using namespace std::string_view_literals;
 
 static constexpr Currency BCHA{COIN, SATOSHI, 8, "BCHA"sv};
 static constexpr Currency XEC{100 * SATOSHI, SATOSHI, 2, "XEC"sv};
+static constexpr Currency CURRENCY_LOTUS{1000000 * SATOSHI, SATOSHI, 6, "XPI"sv};
 
 static_assert(BCHA.baseunit > 1 * SATOSHI,
               "BCHA base unit must be greater than 1 satoshi");
 static_assert(XEC.baseunit > 1 * SATOSHI,
               "XEC base unit must be greater than 1 satoshi");
+static_assert(CURRENCY_LOTUS.baseunit > 1 * SATOSHI,
+              "CURRENCY_LOTUS base unit must be greater than 1 satoshi");
 
 //! -1 until SetECash() is called, then 0 (BCHA) or 1 (XEC)
 static std::atomic<int> g_ecash{-1};
@@ -36,9 +39,9 @@ void Currency::SetECash(bool ecash) {
 const Currency &Currency::get() {
     const int ecash{g_ecash.load(std::memory_order_relaxed)};
     if (ecash >= 0) {
-        return ecash ? XEC : BCHA;
+        return ecash ? XEC : CURRENCY_LOTUS;
     }
-    return gArgs.GetBoolArg("-ecash", DEFAULT_ECASH) ? XEC : BCHA;
+    return gArgs.GetBoolArg("-ecash", DEFAULT_ECASH) ? XEC : CURRENCY_LOTUS;
 }
 
 std::string Amount::ToString() const {
