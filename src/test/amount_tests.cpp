@@ -190,7 +190,7 @@ BOOST_AUTO_TEST_CASE(BinaryOperatorTest) {
 BOOST_AUTO_TEST_CASE(ToStringTest) {
     CFeeRate feeRate{1 * SATOSHI};
     BOOST_CHECK_EQUAL(feeRate.ToString(),
-                      "0.01 " + Currency::getTicker() + "/kB");
+                      "0.000001 " + Currency::getTicker() + "/kB");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
