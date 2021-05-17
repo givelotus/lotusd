@@ -153,9 +153,8 @@ CTxOut CTxOut::FromV2Output(const lotus::v2::Output &out) {
 }
 
 std::string CTxOut::ToString() const {
-    const Amount xec = 100 * SATOSHI;
-    return strprintf("CTxOut(nValue=%d.%02d, scriptPubKey=%s)", nValue / xec,
-                     (nValue % xec) / SATOSHI,
+    return strprintf("CTxOut(nValue=%d.%06d, scriptPubKey=%s)", nValue / COIN,
+                     (nValue % COIN) / SATOSHI,
                      HexStr(scriptPubKey).substr(0, 30));
 }
 
