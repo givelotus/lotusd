@@ -31,7 +31,7 @@ from .authproxy import JSONRPCException
 from .descriptors import descsum_create
 from .jsonrpctools import ChronikElectrumClient
 from .log_messages import assert_no_drops, has_message, read_records
-from .messages import XEC, CTransaction, FromHex
+from .messages import COIN, XEC, CTransaction, FromHex
 from .p2p import P2P_SUBVERSION
 from .util import (
     EncodeDecimal,
@@ -164,6 +164,7 @@ class TestNode:
             "-debugexclude=libevent",
             "-debugexclude=leveldb",
             "-uacomment=" + self.name,
+            "-useecashprefix",
             # Lotus nodes default to -avalanche=0; the tests inherited from
             # Bitcoin ABC expect Avalanche on, as it was before 12.8.2.
             # feature_lotus_wire_defaults.py drops this to test the defaults.
@@ -1030,8 +1031,8 @@ class TestNode:
         # 107 = length of PUSH(longest_sig = 72 bytes), PUSH(pubkey = 33 bytes)
         billable_size_estimate += len(tx.vin) * 107
 
-        # relay_fee gives a value in XEC per kB.
-        return int(self.relay_fee() / 1000 * billable_size_estimate * XEC)
+        # relay_fee gives a value in XPI per kB.
+        return int(self.relay_fee() / 1000 * billable_size_estimate * COIN)
 
     def calculate_fee_from_txid(self, txid):
         ctx = FromHex(CTransaction(), self.getrawtransaction(txid))
