@@ -162,7 +162,7 @@ static const bool DEFAULT_PROXYRANDOMIZE = true;
 static const bool DEFAULT_REST_ENABLE = false;
 static constexpr bool DEFAULT_STOPAFTERBLOCKIMPORT{false};
 static constexpr bool DEFAULT_CHRONIK = false;
-static constexpr bool DEFAULT_USEASHADDR = true;
+static constexpr bool DEFAULT_USEASHADDR = false;
 // Lotus peers do not dial WebTransport; listen only when asked.
 static constexpr bool DEFAULT_P2P_WEBTRANSPORT = false;
 
@@ -3720,8 +3720,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         node.rpc_admission = std::make_unique<node::RpcAdmissionDispatcher>();
     }
 
-    // Encoded addresses using cashaddr instead of base58.
-    // We do this by default to avoid confusion with BTC addresses.
+    // By default, we use XAddress; this option will make it use the CashAddr
+    // format.
     config.SetCashAddrEncoding(
         args.GetBoolArg("-usecashaddr", DEFAULT_USEASHADDR));
 
