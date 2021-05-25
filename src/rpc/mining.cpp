@@ -1014,18 +1014,6 @@ static RPCHelpMan getblocktemplate() {
                      "compressed target of next block"},
                     {RPCResult::Type::NUM, "height",
                      "The height of the next block"},
-                    {RPCResult::Type::NUM, "templateid",
-                     "Monotonic template ID for submitsealedheader/submitsealedblock"},
-                    {RPCResult::Type::STR_HEX, "subtreearoot",
-                     "Merklix Subtree-A root for non-coinbase transactions"},
-                    {RPCResult::Type::STR_HEX, "merkleroot",
-                     "Positional SHA-256d Merkle root with default/mineraddress coinbase"},
-                    {RPCResult::Type::STR_HEX, "coinbasetxhex",
-                     "Serialized coinbase transaction in hex"},
-                    {RPCResult::Type::STR_HEX, "headerhex",
-                     "Serialized 80-byte CBlockHeader in hex (160 hex chars)"},
-                    {RPCResult::Type::NUM, "blocksize",
-                     "Total serialized block size in bytes"},
                     {RPCResult::Type::OBJ,
                      "rtt",
                      "The real-time target parameters. Only present after the "
@@ -1286,7 +1274,6 @@ static RPCHelpMan getblocktemplate() {
             static CBlockIndex *pindexPrev;
             static int64_t time_start;
             static std::unique_ptr<CBlockTemplate> pblocktemplate;
-            static uint64_t fallback_template_id{0};
             static CScript last_miner_script;
             if (pindexPrev != active_chain.Tip() ||
                 last_miner_script != minerScriptPubKey ||
@@ -1309,24 +1296,6 @@ static RPCHelpMan getblocktemplate() {
 
                 pindexPrev = pindexPrevNew;
                 last_miner_script = minerScriptPubKey;
-                fallback_template_id =
-                    node::GetGlobalSnapshotPublisher().AllocateTemplateId();
-
-                node::MiningTemplateSnapshot fb_tmpl{};
-                fb_tmpl.template_id = fallback_template_id;
-                fb_tmpl.prev_block_hash = pindexPrev->GetBlockHash();
-                fb_tmpl.next_height = pindexPrev->nHeight + 1;
-                fb_tmpl.nHeaderVersion = pblocktemplate->block.nVersion;
-                fb_tmpl.nBits = pblocktemplate->block.nBits;
-                fb_tmpl.parent_mtp = pindexPrev->GetMedianTimePast();
-                fb_tmpl.min_time = fb_tmpl.parent_mtp + 1;
-                for (size_t i = 1; i < pblocktemplate->block.vtx.size(); ++i) {
-                    fb_tmpl.non_coinbase_txs.push_back(
-                        pblocktemplate->block.vtx[i]);
-                }
-                fb_tmpl.template_valid = true;
-                node::GetGlobalSnapshotPublisher().RecordMiningTemplate(
-                    fb_tmpl);
             }
 
             CHECK_NONFATAL(pindexPrev);
@@ -1481,29 +1450,6 @@ static RPCHelpMan getblocktemplate() {
             result.pushKV("curtime", pblock->GetBlockTime());
             result.pushKV("bits", strprintf("%08x", pblock->nBits));
             result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);
-            result.pushKV("templateid", int64_t(fallback_template_id));
-            lotus::v2::TxOverlayArena tx_arena;
-            uint32_t tx_root_idx = lotus::v2::TxOverlayArena::kNullIdx;
-            for (size_t i = 1; i < pblock->vtx.size(); ++i) {
-                lotus::v2::Hash tid{};
-                lotus::v2::Hash thash{};
-                std::memcpy(tid.data(), pblock->vtx[i]->GetId().begin(), 32);
-                std::memcpy(thash.data(), pblock->vtx[i]->GetHash().begin(), 32);
-                tx_root_idx = tx_arena.InsertTxLeaf(tx_root_idx, tid, thash);
-            }
-            const lotus::v2::Hash sub_a = tx_arena.SubtreeARoot(tx_root_idx);
-            uint256 sub_a_uint;
-            std::memcpy(sub_a_uint.begin(), sub_a.data(), 32);
-            result.pushKV("subtreearoot", sub_a_uint.GetHex());
-            if (pblock->hashMerkleRoot.IsNull()) {
-                pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
-            }
-            result.pushKV("merkleroot", pblock->hashMerkleRoot.GetHex());
-            DataStream ss_fb_hdr{};
-            ss_fb_hdr << pblock->GetBlockHeader();
-            result.pushKV("coinbasetxhex", EncodeHexTx(*pblock->vtx[0]));
-            result.pushKV("headerhex", HexStr(ss_fb_hdr));
-            result.pushKV("blocksize", int64_t(::GetSerializeSize(*pblock)));
 
             if (isRTTEnabled(consensusParams, pindexPrev)) {
                 uint32_t nextTarget = pblock->nBits;
@@ -1546,6 +1492,98 @@ static RPCHelpMan getblocktemplate() {
             }
 
             co_return result;
+        },
+    };
+}
+
+static RPCHelpMan getrawunsolvedblock() {
+    return RPCHelpMan{
+        "getrawunsolvedblock",
+        "Get a serialized block candidate with coinbase sending to the "
+        "specified address",
+        {
+            {"address", RPCArg::Type::STR, RPCArg::Optional::NO,
+             "The address to send the newly generated coins to."},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ,
+            "",
+            "",
+            {
+                {RPCResult::Type::STR_HEX, "blockhex",
+                 "Serialized block as hex."},
+                {RPCResult::Type::STR_HEX, "target", "The difficulty target."},
+            },
+        },
+        RPCExamples{"\nCreate an unsolved block to to myaddress\n" +
+                    HelpExampleCli("getrawunsolvedblock", "\"myaddress\"") +
+                    "If you are running the Lotus wallet, you can get a new "
+                    "address to send the newly generated coins to with:\n" +
+                    HelpExampleCli("getnewaddress", "")},
+        [&](const RPCHelpMan &self, const Config &config,
+            const JSONRPCRequest &request) -> UniValue {
+            CTxDestination destination = DecodeDestination(
+                request.params[0].get_str(), config.GetChainParams());
+            if (!IsValidDestination(destination)) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                                   "Error: Invalid address");
+            }
+
+            const CChainParams &chainparams = config.GetChainParams();
+
+            NodeContext &node = EnsureAnyNodeContext(request.context);
+            const CConnman &connman = EnsureConnman(node);
+            if (connman.GetNodeCount(ConnectionDirection::Both) == 0) {
+                throw JSONRPCError(RPC_CLIENT_NOT_CONNECTED,
+                                   "Node is not connected!");
+            }
+
+            ChainstateManager &chainman = EnsureChainman(node);
+            if (chainman.IsInitialBlockDownload()) {
+                throw JSONRPCError(
+                    RPC_CLIENT_IN_INITIAL_DOWNLOAD, PACKAGE_NAME
+                    " is in initial sync and waiting for blocks...");
+            }
+
+            LOCK(cs_main);
+            const CTxMemPool &mempool = EnsureMemPool(node);
+            Chainstate &active_chainstate = chainman.ActiveChainstate();
+            CChain &active_chain = active_chainstate.m_chain;
+
+            // Store the pindexBest used before CreateNewBlock, to avoid races
+            CBlockIndex *pindexPrevNew = active_chain.Tip();
+
+            // Create new block with provided coinbase output script.
+            CScript coinbase_script = GetScriptForDestination(destination);
+            std::unique_ptr<CBlockTemplate> pblocktemplate =
+                BlockAssembler{config, active_chainstate, &mempool,
+                               node.avalanche.get()}
+                    .CreateNewBlock(coinbase_script);
+            if (!pblocktemplate) {
+                throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
+            }
+
+            // Need to update only after we know CreateNewBlock succeeded
+            CHECK_NONFATAL(pindexPrevNew);
+
+            // pointer for convenience
+            CBlock *pblock = &pblocktemplate->block;
+            // Update nTime (can update nBits on testnet)
+            int64_t adjustedTime =
+                TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
+            UpdateTime(pblock, chainparams, pindexPrevNew, adjustedTime);
+            pblock->nNonce = 0;
+            // Update merkle root so mining software need not touch it.
+            pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+
+            DataStream ssBlock{};
+            ssBlock << *pblock;
+            arith_uint256 hashTarget =
+                arith_uint256().SetCompact(pblock->nBits);
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("blockhex", HexStr(ssBlock));
+            result.pushKV("target", hashTarget.GetHex());
+            return result;
         },
     };
 }
@@ -1647,247 +1685,6 @@ static RPCHelpMan submitblock() {
                 ->SyncWithValidationInterfaceQueue();
 
             return BIP22ValidationResult(config, sc->state);
-        },
-    };
-}
-
-static RPCHelpMan submitsealedheader_impl(const char *method_name) {
-    return RPCHelpMan{
-        method_name,
-        "Submit a solved 80-byte block header and coinbase transaction "
-        "against a cached mining template snapshot without re-uploading the "
-        "non-coinbase transaction list.\n",
-        {
-            {"headerhex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
-             "The 80-byte solved block header in hex (160 hex chars)"},
-            {"coinbasetxhex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
-             "The serialized coinbase transaction in hex"},
-            {"templateid", RPCArg::Type::NUM, RPCArg::Default{0},
-             "Optional template ID returned by getblocktemplate (0 = latest "
-             "matching prev_block_hash)"},
-        },
-        {
-            RPCResult{"If the block was accepted", RPCResult::Type::NONE, "",
-                      ""},
-            RPCResult{"Otherwise", RPCResult::Type::STR, "",
-                      "According to BIP22"},
-        },
-        RPCExamples{
-            HelpExampleCli(method_name,
-                           "\"headerhex\" \"coinbasetxhex\" 1") +
-            HelpExampleRpc(method_name,
-                           "\"headerhex\", \"coinbasetxhex\", 1")},
-        [&](const RPCHelpMan &self, const Config &config,
-            const JSONRPCRequest &request) -> UniValue {
-            CBlockHeader header;
-            if (!DecodeHexBlockHeader(header, request.params[0].get_str())) {
-                throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
-                                   "Block header decode failed");
-            }
-
-            CMutableTransaction coinbase_mtx;
-            if (!DecodeHexTx(coinbase_mtx, request.params[1].get_str())) {
-                throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
-                                   "Coinbase transaction decode failed");
-            }
-            CTransactionRef coinbase_tx =
-                MakeTransactionRef(std::move(coinbase_mtx));
-            if (!coinbase_tx->IsCoinBase()) {
-                throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
-                                   "Provided transaction is not a coinbase");
-            }
-
-            uint64_t template_id = 0;
-            if (!request.params[2].isNull()) {
-                template_id = request.params[2].getInt<uint64_t>();
-            }
-
-            const auto tmpl_opt =
-                node::GetGlobalSnapshotPublisher().FindMiningTemplate(
-                    template_id, header.hashPrevBlock);
-            if (!tmpl_opt) {
-                throw JSONRPCError(RPC_VERIFY_ERROR,
-                                   "Template not found in snapshot history");
-            }
-
-            std::shared_ptr<CBlock> blockptr = std::make_shared<CBlock>();
-            CBlock &block = *blockptr;
-            static_cast<CBlockHeader &>(block) = header;
-            block.vtx.reserve(1 + tmpl_opt->non_coinbase_txs.size());
-            block.vtx.push_back(std::move(coinbase_tx));
-            block.vtx.insert(block.vtx.end(),
-                             tmpl_opt->non_coinbase_txs.begin(),
-                             tmpl_opt->non_coinbase_txs.end());
-
-            // Verify the positional SHA-256d Merkle root in O(log N) using the
-            // cached coinbase Merkle branch so CheckBlock can skip full O(N)
-            // BlockMerkleRoot rehashing.
-            tmpl_opt->EnsureTemplateRoots();
-            lotus::v2::Hash cb_txid_bytes{};
-            std::memcpy(cb_txid_bytes.data(), block.vtx[0]->GetId().begin(), 32);
-            const lotus::v2::Hash expected_mroot =
-                lotus::v2::ComputeMerkleRootFromLeftSpine(
-                    cb_txid_bytes, tmpl_opt->coinbase_merkle_branch);
-            if (tmpl_opt->merkle_cache_safe &&
-                std::memcmp(block.hashMerkleRoot.begin(), expected_mroot.data(),
-                            32) == 0) {
-                block.m_checked_merkle_root = true;
-            }
-
-            NodeContext &node = EnsureAnyNodeContext(request.context);
-            ChainstateManager &chainman = EnsureChainman(node);
-            const BlockHash hash = block.GetHash();
-            {
-                LOCK(cs_main);
-                const CBlockIndex *pindex =
-                    chainman.m_blockman.LookupBlockIndex(hash);
-                if (pindex) {
-                    if (pindex->IsValid(BlockValidity::SCRIPTS)) {
-                        return "duplicate";
-                    }
-                    if (pindex->nStatus.isInvalid()) {
-                        return "duplicate-invalid";
-                    }
-                }
-            }
-
-            bool new_block = false;
-            auto sc = std::make_shared<submitblock_StateCatcher>(hash);
-            CHECK_NONFATAL(chainman.m_options.signals)
-                ->RegisterSharedValidationInterface(sc);
-            bool accepted = chainman.ProcessNewBlock(
-                blockptr,
-                /*force_processing=*/true,
-                /*min_pow_checked=*/true,
-                /*new_block=*/&new_block, node.avalanche.get());
-            CHECK_NONFATAL(chainman.m_options.signals)
-                ->UnregisterSharedValidationInterface(sc);
-            if (!new_block && accepted) {
-                return "duplicate";
-            }
-
-            if (!sc->found) {
-                return "inconclusive";
-            }
-
-            CHECK_NONFATAL(chainman.m_options.signals)
-                ->SyncWithValidationInterfaceQueue();
-
-            return BIP22ValidationResult(config, sc->state);
-        },
-    };
-}
-
-static RPCHelpMan submitminedheader() {
-    return submitsealedheader_impl("submitminedheader");
-}
-
-static RPCHelpMan submitsealedheader() {
-    return submitsealedheader_impl("submitsealedheader");
-}
-
-static RPCHelpMan submitsealedblock() {
-    return submitsealedheader_impl("submitsealedblock");
-}
-
-static RPCHelpMan getrawunsolvedblock() {
-    return RPCHelpMan{
-        "getrawunsolvedblock",
-        "Assembles an unsolved block to a specified address (without PoW "
-        "grinding) and returns its serialized block hex, 80-byte header hex, "
-        "and coinbase transaction hex for external/parallel miners.\n",
-        {
-            {"address", RPCArg::Type::STR, RPCArg::Optional::NO,
-             "The address to send the newly generated lotus to."},
-        },
-        RPCResult{
-            RPCResult::Type::OBJ,
-            "",
-            "",
-            {
-                {RPCResult::Type::STR_HEX, "blockhex",
-                  "Full serialized unsolved block in hex"},
-                {RPCResult::Type::STR_HEX, "headerhex",
-                 "80-byte unsolved header in hex (160 hex chars)"},
-                {RPCResult::Type::STR_HEX, "coinbasetxhex",
-                 "Serialized coinbase transaction in hex"},
-                {RPCResult::Type::NUM, "templateid",
-                 "Template ID for submitsealedheader"},
-                {RPCResult::Type::STR_HEX, "bits", "Compact target nBits"},
-                {RPCResult::Type::STR_HEX, "target", "256-bit PoW target"},
-                {RPCResult::Type::NUM, "height", "Block height"},
-                {RPCResult::Type::NUM, "txcount",
-                 "Total transactions in block (including coinbase)"},
-            }},
-        RPCExamples{HelpExampleCli("getrawunsolvedblock", "\"myaddress\"") +
-                    HelpExampleRpc("getrawunsolvedblock", "\"myaddress\"")},
-        [&](const RPCHelpMan &self, const Config &config,
-            const JSONRPCRequest &request) -> UniValue {
-            CTxDestination destination = DecodeDestination(
-                request.params[0].get_str(), config.GetChainParams());
-            if (!IsValidDestination(destination)) {
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                                   "Error: Invalid address");
-            }
-
-            NodeContext &node = EnsureAnyNodeContext(request.context);
-            const CTxMemPool &mempool = EnsureMemPool(node);
-            ChainstateManager &chainman = EnsureChainman(node);
-            CScript coinbase_script = GetScriptForDestination(destination);
-
-            std::unique_ptr<CBlockTemplate> pblocktemplate;
-            int next_height = 0;
-            uint64_t template_id = 0;
-            {
-                LOCK(cs_main);
-                next_height = chainman.ActiveChain().Height() + 1;
-                pblocktemplate =
-                    BlockAssembler{config, chainman.ActiveChainstate(),
-                                   &mempool, node.avalanche.get()}
-                        .CreateNewBlock(coinbase_script);
-                if (!pblocktemplate) {
-                    throw JSONRPCError(RPC_INTERNAL_ERROR,
-                                       "Couldn't create new block");
-                }
-                template_id =
-                    node::GetGlobalSnapshotPublisher().AllocateTemplateId();
-                node::MiningTemplateSnapshot tmpl{};
-                tmpl.template_id = template_id;
-                tmpl.prev_block_hash = pblocktemplate->block.hashPrevBlock;
-                tmpl.next_height = next_height;
-                tmpl.nHeaderVersion = pblocktemplate->block.nVersion;
-                tmpl.nBits = pblocktemplate->block.nBits;
-                for (size_t i = 1; i < pblocktemplate->block.vtx.size(); ++i) {
-                    tmpl.non_coinbase_txs.push_back(
-                        pblocktemplate->block.vtx[i]);
-                }
-                tmpl.template_valid = true;
-                node::GetGlobalSnapshotPublisher().RecordMiningTemplate(tmpl);
-            }
-
-            CBlock &block = pblocktemplate->block;
-            if (block.hashMerkleRoot.IsNull()) {
-                block.hashMerkleRoot = BlockMerkleRoot(block);
-            }
-
-            DataStream ss_block{};
-            ss_block << block;
-            DataStream ss_hdr{};
-            ss_hdr << block.GetBlockHeader();
-
-            arith_uint256 hashTarget =
-                arith_uint256().SetCompact(block.nBits);
-
-            UniValue ret(UniValue::VOBJ);
-            ret.pushKV("blockhex", HexStr(ss_block));
-            ret.pushKV("headerhex", HexStr(ss_hdr));
-            ret.pushKV("coinbasetxhex", EncodeHexTx(*block.vtx[0]));
-            ret.pushKV("templateid", int64_t(template_id));
-            ret.pushKV("bits", strprintf("%08x", block.nBits));
-            ret.pushKV("target", hashTarget.GetHex());
-            ret.pushKV("height", next_height);
-            ret.pushKV("txcount", int64_t(block.vtx.size()));
-            return ret;
         },
     };
 }
@@ -2060,11 +1857,8 @@ void RegisterMiningRPCCommands(CRPCTable &t) {
         {"mining",      getmininginfo,         },
         {"mining",      prioritisetransaction, },
         {"mining",      getblocktemplate,      },
-        {"mining",      submitblock,           },
-        {"mining",      submitminedheader,     },
-        {"mining",      submitsealedheader,    },
-        {"mining",      submitsealedblock,     },
         {"mining",      getrawunsolvedblock,   },
+        {"mining",      submitblock,           },
         {"mining",      submitheader,          },
 
         {"generating",  generatetoaddress,     },
