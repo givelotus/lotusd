@@ -115,11 +115,11 @@ public:
         // Nov 15, 2023 12:00:00 UTC protocol upgrade
         consensus.cowperthwaiteHeight = 818669;
 
-        // Nov 15, 2026 12:00:00 UTC protocol upgrade
-        consensus.mengerActivationTime = 1794744000;
+        // May 15, 2025 12:00:00 UTC protocol upgrade
 
-        // May 15, 2027 12:00:00 UTC protocol upgrade
-        consensus.sandersActivationTime = 1810382400;
+        // May 15, 2026 12:00:00 UTC protocol upgrade
+        // 2021-12-21T15:59:00.000Z protocol upgrade
+        consensus.exodusActivationTime = 1640102340;
 
         /**
          * The message start string is designed to be unlikely to occur in
@@ -275,11 +275,11 @@ public:
         // Nov 15, 2023 12:00:00 UTC protocol upgrade
         consensus.cowperthwaiteHeight = 1584485;
 
-        // Nov 15, 2026 12:00:00 UTC protocol upgrade
-        consensus.mengerActivationTime = 1794744000;
+        // May 15, 2025 12:00:00 UTC protocol upgrade
 
-        // May 15, 2027 12:00:00 UTC protocol upgrade
-        consensus.sandersActivationTime = 1810382400;
+        // May 15, 2026 12:00:00 UTC protocol upgrade
+        // 2021-12-21T15:59:00.000Z protocol upgrade
+        consensus.exodusActivationTime = 1640102340;
 
         // "ltdk" with MSB set
         diskMagic[0] = 0xec;
@@ -410,11 +410,11 @@ public:
         // Nov 15, 2023 12:00:00 UTC protocol upgrade
         consensus.cowperthwaiteHeight = 0;
 
-        // Nov 15, 2026 12:00:00 UTC protocol upgrade
-        consensus.mengerActivationTime = 1794744000;
+        // May 15, 2025 12:00:00 UTC protocol upgrade
 
-        // May 15, 2027 12:00:00 UTC protocol upgrade
-        consensus.sandersActivationTime = 1810382400;
+        // May 15, 2026 12:00:00 UTC protocol upgrade
+        // 2021-12-21T15:59:00.000Z protocol upgrade
+        consensus.exodusActivationTime = 1640102340;
 
         // "lrdk" with MSB set
         diskMagic[0] = 0xec;
@@ -512,7 +512,7 @@ std::vector<int> CChainParams::GetAvailableSnapshotHeights() const {
 }
 
 std::optional<ChainType>
-GetNetworkForMagic(const CMessageHeader::MessageMagic &message) {
+GetNetworkForMagic(CMessageHeader::MessageMagic &message) {
     CChainParams::ChainOptions opts{};
     const auto mainnet_msg = CChainParams::Main(opts)->DiskMagic();
     const auto testnet_msg = CChainParams::TestNet(opts)->DiskMagic();
