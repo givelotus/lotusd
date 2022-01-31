@@ -62,6 +62,7 @@
 #include <node/caches.h>
 #include <node/chainstate.h>
 #include <node/chainstatemanager_args.h>
+#include <nng_interface/nng_interface.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
 #include <node/mempool_persist_args.h>
@@ -355,6 +356,10 @@ void Shutdown(NodeContext &node) {
     StopP2PWebSocketDialer();
 #ifdef ENABLE_WEBTRANSPORT
     StopNodeWebTransport();
+#endif
+
+    #if ENABLE_NNG
+    StopNngInterface();
 #endif
 
     StopTorControl();
@@ -3782,6 +3787,12 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         if (!chronik::Start(args, config, node, fReindexChronik)) {
             return false;
         }
+    }
+#endif
+
+#if ENABLE_NNG
+    if (!StartNngInterface(node, chainparams.GetConsensus())) {
+        return false;
     }
 #endif
 
