@@ -20,6 +20,7 @@ option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract te
 # snowstorm-frozen:option:end
 option(BUILD_WALLET "Activate the wallet functionality" ON)
 option(BUILD_ZMQ "Activate the ZeroMQ functionalities" ON)
+option(BUILD_BITCOIN_NNG "Activate the NNG functionalities" ON)
 option(BUILD_CLI "Build lotus-cli" ON)
 option(BUILD_TX "Build lotus-tx" ON)
 option(BUILD_QT "Build lotus-qt" ON)
@@ -88,6 +89,7 @@ native_add_cmake_flags(
 	"-DENABLE_SNOWSTORM=OFF"
 	"-DENABLE_HTTP2=OFF"
 	"-DENABLE_WEBTRANSPORT=OFF"
+	"-DBUILD_BITCOIN_NNG=OFF"
 	"-DENABLE_QRCODE=OFF"
 	"-DUSE_JEMALLOC=OFF"
 	"-DENABLE_CLANG_TIDY=OFF"
@@ -899,6 +901,11 @@ endif()
 if(BUILD_ZMQ)
 	add_subdirectory(zmq)
 	target_link_libraries(server zmq)
+endif()
+
+if(BUILD_BITCOIN_NNG)
+	add_subdirectory(nng_interface)
+	target_link_libraries(server nng_interface)
 endif()
 
 # RPC client support
