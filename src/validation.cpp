@@ -1469,9 +1469,13 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                              SCRIPT_CHARGE_REJECT_REASON);
     }
 
+    const uint32_t extraFlags = m_pool.m_require_standard
+                                    ? STANDARD_SCRIPT_VERIFY_FLAGS
+                                    : MANDATORY_SCRIPT_VERIFY_FLAGS;
+
     // Validate input scripts against standard script flags.
     const uint32_t scriptVerifyFlags =
-        ws.m_next_block_script_verify_flags | STANDARD_SCRIPT_VERIFY_FLAGS;
+        ws.m_next_block_script_verify_flags | extraFlags;
     if (!CheckInputScriptsReusing(
             tx, state, m_view, scriptVerifyFlags, /*sigCacheStore=*/true,
             /*scriptCacheStore=*/false, ws.m_precomputed,
