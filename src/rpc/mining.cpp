@@ -1446,7 +1446,12 @@ static RPCHelpMan getblocktemplate() {
             const uint64_t sigCheckLimit =
                 GetMaxBlockSigChecksCount(maxBlockSize);
             result.pushKV("sigchecklimit", sigCheckLimit);
-            result.pushKV("sizelimit", maxBlockSize);
+            uint64_t blockSizeLimit = DEFAULT_MAX_BLOCK_SIZE;
+            if (gArgs.IsArgSet("-blockmaxsize")) {
+                blockSizeLimit =
+                    gArgs.GetIntArg("-blockmaxsize", DEFAULT_MAX_BLOCK_SIZE);
+            }
+            result.pushKV("sizelimit", blockSizeLimit);
             result.pushKV("curtime", pblock->GetBlockTime());
             result.pushKV("bits", strprintf("%08x", pblock->nBits));
             result.pushKV("height", int64_t(pindexPrev->nHeight) + 1);
