@@ -358,7 +358,7 @@ void Shutdown(NodeContext &node) {
     StopNodeWebTransport();
 #endif
 
-    #if ENABLE_NNG
+#if ENABLE_NNG
     StopNngInterface();
 #endif
 
@@ -581,8 +581,12 @@ void SetupServerArgs(NodeContext &node) {
         "-rootcertificates=<file>",
         "-splash",
         "-uiplatform",
-        // TODO remove after the May 2026 upgrade
-        "-obolenskyactivationtime", "-exodusactivationtime", "-leviticusactivationtime", "-numbersactivationtime", "-deuteronomyactivationtime", "-joshuaactivationtime", "-judgesactivationtime", "-ruthactivationtime", "-firstsamuelactivationtime", "-secondsamuelactivationtime", "-firstkingsactivationtime", "-secondkingsactivationtime",
+        "-exodusactivationtime", "-leviticusactivationtime",
+        "-numbersactivationtime", "-deuteronomyactivationtime",
+        "-joshuaactivationtime", "-judgesactivationtime",
+        "-ruthactivationtime", "-firstsamuelactivationtime",
+        "-secondsamuelactivationtime", "-firstkingsactivationtime",
+        "-secondkingsactivationtime",
     };
 
     // Set all of the args and their help
@@ -3725,13 +3729,11 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         node.rpc_admission = std::make_unique<node::RpcAdmissionDispatcher>();
     }
 
-    // By default, we use XAddress; this option will make it use the CashAddr
-    // format.
+    // Use XAddress by default; -usecashaddr selects CashAddr.
     config.SetCashAddrEncoding(
         args.GetBoolArg("-usecashaddr", DEFAULT_USEASHADDR));
 
-    // Hidden Flag: Enable validation and addition of miner funding addresses
-    // for testing purposes
+    // Hidden flag for testing Lotus miner funding.
     config.SetEnableMinerFund(args.GetBoolArg(
         "-enableminerfund", chainparams.GetConsensus().enableMinerFund));
 
