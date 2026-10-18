@@ -5,6 +5,7 @@
 #ifndef BITCOIN_INTERFACES_CHAIN_H
 #define BITCOIN_INTERFACES_CHAIN_H
 
+#include <feerate.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
 #include <primitives/txid.h>
@@ -217,6 +218,9 @@ public:
 
     //! Estimate fee
     virtual CFeeRate estimateFee() const = 0;
+
+    //! Current local RPC admission floor; zero when the provider has no adaptive policy.
+    virtual CFeeRate rpcAdmissionFee() const { return CFeeRate{Amount::zero()}; }
 
     //! Relay current minimum fee (from -minrelaytxfee settings).
     virtual CFeeRate relayMinFee() = 0;
