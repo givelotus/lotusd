@@ -14,6 +14,51 @@ if(WIN32)
     target_link_libraries(lotus_v2_mdbx PUBLIC ntdll)
 endif()
 
+# Optimization (rolled into initial vendor commit): enable hardware SIMD
+# dispatch for BLAKE3 (NEON on aarch64/arm64; SSE2/SSE4.1/AVX2/AVX-512 on
+# x86_64) directly in lotus_v2_blake3.
+add_library(lotus_v2_blake3 STATIC
+    vendor/blake3/blake3.c
+    vendor/blake3/blake3_dispatch.c
+    vendor/blake3/blake3_portable.c
+)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|ARM64|aarch64|AArch64)$")
+    target_sources(lotus_v2_blake3 PRIVATE
+        vendor/blake3/blake3_neon.c
+    )
+    target_compile_definitions(lotus_v2_blake3 PRIVATE
+        BLAKE3_NO_SSE2 BLAKE3_NO_SSE41 BLAKE3_NO_AVX2 BLAKE3_NO_AVX512
+        BLAKE3_USE_NEON=1
+    )
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    target_sources(lotus_v2_blake3 PRIVATE
+        vendor/blake3/blake3_sse2.c
+        vendor/blake3/blake3_sse41.c
+        vendor/blake3/blake3_avx2.c
+        vendor/blake3/blake3_avx512.c
+    )
+    target_compile_definitions(lotus_v2_blake3 PRIVATE
+        BLAKE3_USE_NEON=0
+    )
+    if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        set_source_files_properties(vendor/blake3/blake3_sse2.c PROPERTIES COMPILE_OPTIONS "/arch:SSE2")
+        set_source_files_properties(vendor/blake3/blake3_sse41.c PROPERTIES COMPILE_OPTIONS "/arch:AVX")
+        set_source_files_properties(vendor/blake3/blake3_avx2.c PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        set_source_files_properties(vendor/blake3/blake3_avx512.c PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+    else()
+        set_source_files_properties(vendor/blake3/blake3_sse2.c PROPERTIES COMPILE_OPTIONS "-msse2")
+        set_source_files_properties(vendor/blake3/blake3_sse41.c PROPERTIES COMPILE_OPTIONS "-msse4.1")
+        set_source_files_properties(vendor/blake3/blake3_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx2")
+        set_source_files_properties(vendor/blake3/blake3_avx512.c PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512vl")
+    endif()
+else()
+    target_compile_definitions(lotus_v2_blake3 PRIVATE
+        BLAKE3_NO_SSE2 BLAKE3_NO_SSE41 BLAKE3_NO_AVX2 BLAKE3_NO_AVX512
+        BLAKE3_USE_NEON=0
+    )
+endif()
+target_include_directories(lotus_v2_blake3 PUBLIC vendor/blake3)
+
 # Compile the commitment primitives at their own introduction, before overlay
 # callers are added. Later foundation sources extend this target.
 add_library(lotus_v2_header STATIC tagged_hash.cpp)
