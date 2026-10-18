@@ -8,6 +8,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <config.h>
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <node/miner.h>
@@ -21,6 +22,7 @@
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <map>
 #include <thread>
 
 enum class ChainstateRole;
@@ -43,6 +45,10 @@ struct MinerTestingSetup : public TestingSetup {
                     const unsigned int invalid_rate,
                     const unsigned int branch_rate, const unsigned int max_size,
                     std::vector<std::shared_ptr<const CBlock>> &blocks);
+
+    //! Height of every block built here, so that a block built on a branch
+    //! commits to its own height rather than to the active tip's.
+    std::map<BlockHash, int> m_block_heights;
 };
 } // namespace validation_block_tests
 
@@ -79,7 +85,10 @@ struct TestSubscriber final : public CValidationInterface {
 
 // Disable reorg protection for this test.
 MinerTestingSetup::MinerTestingSetup()
-    : TestingSetup(ChainType::REGTEST, {"-parkdeepreorg=0"}) {}
+    : TestingSetup(ChainType::REGTEST, {"-parkdeepreorg=0"}) {
+    m_block_heights.emplace(
+        m_node.chainman->GetParams().GenesisBlock().GetHash(), 0);
+}
 
 std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
                                                  const BlockHash &prev_hash) {
@@ -98,11 +107,23 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
     // the same height can have a different hash. Another one that has the
     // coinbase reward in a P2SH with OP_TRUE as scriptPubKey to make it easy to
     // spend
+    // Coinbases commit to their height from genesis. These branches are built
+    // before submission, so the assembler's tip may differ from this block's
+    // parent: commit the branch height and claim its subsidy.
+    const int height = m_block_heights.at(prev_hash) + 1;
     CMutableTransaction txCoinbase(*pblock->vtx[0]);
+    txCoinbase.vin[0].scriptSig = CScript() << height << OP_0;
     txCoinbase.vout.resize(2);
     txCoinbase.vout[1].scriptPubKey = P2SH_OP_TRUE;
-    txCoinbase.vout[1].nValue = txCoinbase.vout[0].nValue;
+    txCoinbase.vout[1].nValue =
+        GetBlockSubsidy(height, config.GetChainParams().GetConsensus());
     txCoinbase.vout[0].nValue = Amount::zero();
+    // Pad the coinbase to the minimum transaction size, as the miner does.
+    const uint64_t coinbase_size = ::GetSerializeSize(txCoinbase);
+    if (coinbase_size < MIN_TX_SIZE) {
+        txCoinbase.vin[0].scriptSig
+            << std::vector<uint8_t>(MIN_TX_SIZE - coinbase_size - 1);
+    }
     pblock->vtx[0] = MakeTransactionRef(std::move(txCoinbase));
 
     return pblock;
@@ -116,6 +137,8 @@ MinerTestingSetup::FinalizeBlock(const Consensus::Params &params,
     while (!CheckProofOfWork(pblock->GetHash(), pblock->nBits, params)) {
         ++(pblock->nNonce);
     }
+    m_block_heights.emplace(pblock->GetHash(),
+                            m_block_heights.at(pblock->hashPrevBlock) + 1);
 
     return pblock;
 }

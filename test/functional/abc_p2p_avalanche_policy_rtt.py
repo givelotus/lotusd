@@ -90,7 +90,7 @@ class AvalancheRTTTest(BitcoinTestFramework):
         avakey.set(bytes.fromhex(node.getavalanchekey()))
 
         def check_and_accept_new_block(tip, expect_initially_accepted):
-            cb = create_coinbase(node.getblockcount())
+            cb = create_coinbase(node.getblockcount() + 1)
             block = create_block(int(tip, 16), cb, now)
             block.solve()
             assert_equal(node.submitblock(ToHex(block)), None)
