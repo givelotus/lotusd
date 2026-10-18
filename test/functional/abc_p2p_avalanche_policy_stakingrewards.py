@@ -27,7 +27,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, uint256_hex
 
-STAKING_REWARDS_COINBASE_RATIO_PERCENT = 10
+STAKING_REWARDS_COINBASE_RATIO_PERCENT = 25
 QUORUM_NODE_COUNT = 16
 
 
@@ -156,7 +156,9 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
                 else AvalancheVoteError.PARKED
             )
             assert_response(
-                poll_node, avakey, [AvalancheVote(expected_vote, block.hash_int)]
+                poll_node,
+                avakey,
+                [AvalancheVote(expected_vote, block.hash_int)],
             )
 
             # Vote yes on this block until the node accepts it
