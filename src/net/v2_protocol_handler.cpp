@@ -2995,6 +2995,15 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
+    // Expiry removals are not transaction inputs: take the block's sweep
+    // from the parent's tree, as validation does.
+    bool found_parent = false;
+    const auto parent_root = GetV2BlockUtxoRoot(parent_hash, &found_parent);
+    if (!found_parent && parent_height != 0) {
+        return;
+    }
+    undo_msg.expired_swept_coins =
+        V2BlockExpiredSweep(parent_root, block.vtx, block.nHeight);
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, payload, err)) {
         return;
