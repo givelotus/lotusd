@@ -44,7 +44,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
     peer_replacement_cooldown = 2000
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             f"-avaproofstakeutxoconfirmations={avaproof_stake_utxo_confirmations}",
             f"-avalancheconflictingproofcooldown={conflicting_proof_cooldown}",
             f"-avalanchepeerreplacementcooldown={peer_replacement_cooldown}",
@@ -345,7 +345,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=[
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 f"-avaproofstakeutxoconfirmations={self.avaproof_stake_utxo_confirmations}",
                 "-avacooldown=0",
                 "-avalancheconflictingproofcooldown=0",
@@ -394,7 +394,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
 
         # proof_4 is invalid and should be rejected
         stakes_4 = create_coinbase_stakes(node, [blocks[2]], stakes_key.key)
-        stakes_4[0]["amount"] -= 100000
+        stakes_4[0]["amount"] -= 10
         proof_4, proof_4_id = create_proof(stakes_4)
 
         # Create a helper to issue a poll and validate the responses
@@ -555,7 +555,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=[
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 f"-avaproofstakeutxoconfirmations={self.avaproof_stake_utxo_confirmations}",
                 "-avalancheconflictingproofcooldown=0",
                 "-avacooldown=0",
@@ -592,7 +592,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=[
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 f"-avaproofstakeutxoconfirmations={self.avaproof_stake_utxo_confirmations}",
                 f"-avalancheconflictingproofcooldown={self.conflicting_proof_cooldown}",
                 f"-avalanchepeerreplacementcooldown={self.peer_replacement_cooldown}",

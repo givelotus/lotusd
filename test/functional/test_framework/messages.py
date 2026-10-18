@@ -39,8 +39,8 @@ MAX_BLOOM_HASH_FUNCS = 50
 
 # 1,000,000 XEC in satoshis (legacy BCHA)
 COIN = 100000000
-# 1 XEC in satoshis
-XEC = 100
+# 1 XPI in satoshis, the unit RPC amounts are in (the name is inherited)
+XEC = 1000000
 MAX_MONEY = 21000000 * COIN
 
 # Maximum length of incoming protocol messages
@@ -429,7 +429,7 @@ class CTxOut:
 
     def __repr__(self):
         return (
-            f"CTxOut(nValue={self.nValue // XEC}.{self.nValue % XEC:02d} "
+            f"CTxOut(nValue={self.nValue // XEC}.{self.nValue % XEC:06d} "
             f"scriptPubKey={self.scriptPubKey.hex()})"
         )
 
