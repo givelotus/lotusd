@@ -56,7 +56,9 @@ class NetConstants:
     bypass_request_limits_permission_flags: Optional[str]
     getdata_supports_notfound: bool
     getdata_interval: int = GETDATA_TX_INTERVAL
-    inbound_peer_delay: int = 2  # seconds
+    # The node delays requests to an inbound (non-preferred) peer by 200 ms;
+    # mocktime moves in whole seconds, so one second covers it.
+    inbound_peer_delay: int = 1  # seconds
     overloaded_peer_delay: int = OVERLOADED_PEER_TX_DELAY
     max_getdata_in_flight: int = 1000
     max_peer_announcements: int = 5000
