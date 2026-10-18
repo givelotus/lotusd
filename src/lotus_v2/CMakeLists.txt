@@ -28,6 +28,8 @@ target_sources(lotus_v2_header PRIVATE blocksnap.cpp)
 target_sources(lotus_v2_header PRIVATE fast_sync.cpp)
 
 target_sources(lotus_v2_header PRIVATE signing.cpp)
+# Signing hashes transaction inputs with the v7 transaction codec.
+target_sources(lotus_v2_header PRIVATE transaction.cpp)
 target_link_libraries(lotus_v2_header PUBLIC secp256k1)
 
 target_sources(lotus_v2_header PRIVATE utxo_fast_filter.cpp)
