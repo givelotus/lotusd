@@ -1,0 +1,727 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <net/v2_protocol_handler.h>
+
+#include <blockencodings.h>
+#include <chain.h>
+#include <chainparams.h>
+#include <config.h>
+#include <consensus/merkle.h>
+#include <net.h>
+#include <net_processing.h>
+#include <netmessagemaker.h>
+#include <pow/pow.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <protocol.h>
+#include <script/script.h>
+#include <streams.h>
+#include <txmempool.h>
+#include <util/time.h>
+#include <validation.h>
+#include <validationinterface.h>
+
+#include <test/util/mining.h>
+#include <test/util/net.h>
+#include <test/util/random.h>
+#include <test/util/setup_common.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <vector>
+
+#include <script/signingprovider.h>
+#include <addresstype.h>
+
+using namespace lotus::v2::net;
+
+namespace {
+
+CService MakeTestIp(uint32_t i) {
+    struct in_addr s;
+    s.s_addr = i;
+    return CService(CNetAddr(s), Params().GetDefaultPort());
+}
+
+CScript MakeRedeemScriptForAttempt(uint32_t attempt) {
+    const std::vector<uint8_t> pad(48, 0x42);
+    return CScript() << int64_t(attempt) << pad << OP_2DROP << OP_TRUE;
+}
+
+CTransactionRef MakeNonCoinbaseTx(FastRandomContext &rng, uint8_t target_byte0,
+                                  Amount value = 10000 * SATOSHI) {
+    const CScript out_spk =
+        GetScriptForDestination(ScriptHash(CScript() << OP_TRUE));
+    for (uint32_t attempt = 0; attempt < 100000; ++attempt) {
+        const CScript redeem_script = MakeRedeemScriptForAttempt(attempt);
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.vin.resize(1);
+        mtx.vin[0].prevout = COutPoint(TxId(rng.rand256()), attempt);
+        mtx.vin[0].scriptSig = CScript() << ToByteVector(redeem_script);
+        mtx.vout.resize(1);
+        mtx.vout[0].nValue = value;
+        mtx.vout[0].scriptPubKey = out_spk;
+        CTransactionRef tx = MakeTransactionRef(std::move(mtx));
+        if (tx->GetId().begin()[0] == target_byte0) {
+            return tx;
+        }
+    }
+    return nullptr;
+}
+
+void FundTxInputInCoinsTip(ChainstateManager &chainman,
+                           const CTransaction &tx) {
+    LOCK(cs_main);
+    CCoinsViewCache &coins = chainman.ActiveChainstate().CoinsTip();
+    for (const CTxIn &txin : tx.vin) {
+        const CScript redeem_script =
+            MakeRedeemScriptForAttempt(txin.prevout.GetN());
+        const CScript p2sh_spk =
+            GetScriptForDestination(ScriptHash(redeem_script));
+        coins.AddCoin(
+            txin.prevout,
+            Coin(CTxOut(tx.GetValueOut() + 10000 * SATOSHI, p2sh_spk),
+                 /*nHeightIn=*/1, /*Coinbase=*/false),
+            /*possible_overwrite=*/true);
+    }
+}
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
+
+BOOST_AUTO_TEST_CASE(v2_protocol_message_types_and_headers) {
+    BOOST_CHECK_EQUAL(std::string(NetMsgType::SEALEDHEADER), "sealedheader");
+    BOOST_CHECK_EQUAL(std::string(NetMsgType::GETSHORTTX), "getshorttx");
+    BOOST_CHECK_EQUAL(std::string(NetMsgType::SHORTTX), "shorttx");
+
+    BOOST_CHECK(NetMsgType::IsBlockLike(NetMsgType::SEALEDHEADER));
+
+    CInv sealed_inv(MSG_SEALED_HEADER, uint256{1});
+    BOOST_CHECK(sealed_inv.IsMsgSealedHeader());
+    BOOST_CHECK(sealed_inv.IsGenBlkMsg());
+    BOOST_CHECK_EQUAL(sealed_inv.GetMessageType(), NetMsgType::SEALEDHEADER);
+
+    const auto &all_types = getAllNetMessageTypes();
+    for (const char *msg :
+         {NetMsgType::SEALEDHEADER, NetMsgType::GETSHORTTX, NetMsgType::SHORTTX}) {
+        BOOST_CHECK(std::find(all_types.begin(), all_types.end(),
+                              std::string(msg)) != all_types.end());
+
+        CMessageHeader hdr(Params().NetMagic(), msg, 42);
+        BOOST_CHECK(hdr.IsMessageTypeValid());
+        BOOST_CHECK_EQUAL(hdr.GetMessageType(), std::string(msg));
+    }
+
+
+}
+
+BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman = std::make_unique<ConnmanTestMsg>(config, 0x1337, 0x1337,
+                                                    *m_node.addrman);
+    auto peerman =
+        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                          *m_node.mempool, /*avalanche=*/nullptr, {});
+
+    CConnman::Options options;
+    options.m_msgproc = {peerman.get()};
+    options.nSendBufferMaxSize = 1024 * 1024;
+    connman->Init(options);
+
+    CAddress addr(MakeTestIp(0xa0b0c010), NODE_NONE);
+    CNode peer_node(/*id=*/101, /*sock=*/nullptr, addr,
+                    /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0,
+                    /*nLocalExtraEntropyIn=*/0, CAddress(), /*pszDest=*/"",
+                    ConnectionType::OUTBOUND_FULL_RELAY,
+                    /*inbound_onion=*/false);
+    connman->Handshake(
+        /*node=*/peer_node,
+        /*successfully_connected=*/true,
+        /*remote_services=*/ServiceFlags(NODE_NETWORK),
+        /*local_services=*/ServiceFlags(NODE_NETWORK),
+        /*version=*/PROTOCOL_VERSION,
+        /*relay_txs=*/true);
+
+    V2PeerProtocolHandler *v2_handler = peerman->GetV2ProtocolHandler();
+    BOOST_REQUIRE(v2_handler != nullptr);
+
+    // 1. Fallback path: send a sealedheader whose merkle root involves a missing
+    // transaction not in the local mempool or candidate overlay.
+    FastRandomContext rng(uint256{123});
+    std::shared_ptr<CBlock> fallback_block =
+        PrepareBlock(config, m_node, CScript() << OP_TRUE);
+    CTransactionRef missing_tx = MakeNonCoinbaseTx(rng, 0x12);
+    BOOST_REQUIRE(missing_tx != nullptr);
+    fallback_block->vtx.push_back(missing_tx);
+    {
+        LOCK(cs_main);
+        fallback_block->hashMerkleRoot = BlockMerkleRoot(*fallback_block);
+    }
+    while (!CheckProofOfWork(fallback_block->GetHash(), fallback_block->nBits,
+                             config.GetChainParams().GetConsensus())) {
+        ++fallback_block->nNonce;
+    }
+
+    {
+        LOCK(peer_node.cs_vSend);
+        peer_node.vSendMsg.clear();
+    }
+
+    SealedHeader fallback_sealed(*fallback_block);
+    DataStream fallback_stream{};
+    fallback_stream << fallback_sealed;
+    std::atomic<bool> interrupt{false};
+    peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
+                            fallback_stream, NodeClock::epoch + 1000us, interrupt);
+
+    const auto stats_after_miss = v2_handler->GetStats();
+    BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_received, 1U);
+    BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_reconstructed, 0U);
+    BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_fallback_getdata, 1U);
+    BOOST_CHECK(!peer_node.fDisconnect);
+
+    auto last_inv = v2_handler->GetLastFallbackInv();
+    BOOST_REQUIRE(last_inv.has_value());
+    BOOST_CHECK_EQUAL(last_inv->type, uint32_t(MSG_CMPCT_BLOCK));
+    BOOST_CHECK_EQUAL(last_inv->hash, fallback_block->GetHash());
+
+    {
+        LOCK(peer_node.cs_vSend);
+        BOOST_CHECK(!peer_node.vSendMsg.empty());
+        peer_node.vSendMsg.clear();
+    }
+
+    // 2. Fast-path O(1) reconstruction: prepare a valid V2 block on top of
+    // ActiveTip(), send only SealedHeader (header + coinbase_tx), and
+    // verify the chain tip advances by 1 without any getdata round trip.
+    int height_before = 0;
+    {
+        LOCK(cs_main);
+        height_before = m_node.chainman->ActiveChain().Height();
+    }
+
+    std::shared_ptr<CBlock> valid_block =
+        PrepareBlock(config, m_node, CScript() << OP_TRUE);
+    while (!CheckProofOfWork(valid_block->GetHash(), valid_block->nBits,
+                             config.GetChainParams().GetConsensus())) {
+        ++valid_block->nNonce;
+    }
+
+    SealedHeader valid_sealed(*valid_block);
+    DataStream valid_stream{};
+    valid_stream << valid_sealed;
+    peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
+                            valid_stream, NodeClock::epoch + 2000us, interrupt);
+
+    const auto stats_after_hit = v2_handler->GetStats();
+    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_received, 2U);
+    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_reconstructed, 1U);
+    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_fallback_getdata, 1U);
+
+    {
+        LOCK(cs_main);
+        BOOST_CHECK_EQUAL(m_node.chainman->ActiveChain().Height(),
+                          height_before + 1);
+        BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(),
+                          valid_block->GetHash());
+    }
+
+    // A requested compact header must be served through the public GETDATA path.
+    {
+        LOCK(peer_node.cs_vSend);
+        peer_node.vSendMsg.clear();
+    }
+    BOOST_REQUIRE(!peer_node.fPauseSend);
+    DataStream request{};
+    request << std::vector<CInv>{CInv(MSG_SEALED_HEADER, valid_block->GetHash())};
+    peerman->ProcessMessage(config, peer_node, NetMsgType::GETDATA,
+                            request, NodeClock::epoch + 3000us, interrupt);
+    size_t served_headers = 0;
+    {
+        V1TransportDeserializer decoder(config, peer_node.GetId());
+        LOCK(peer_node.cs_vSend);
+        for (const auto &chunk : peer_node.vSendMsg) {
+            Span<const uint8_t> bytes{chunk};
+            while (!bytes.empty()) {
+                BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
+                if (decoder.Complete()) {
+                    bool reject = false;
+                    auto message = decoder.GetMessage(NodeClock::epoch, reject);
+                    BOOST_CHECK(!reject);
+                    if (message.m_type == NetMsgType::SEALEDHEADER) {
+                        SealedHeader served;
+                        message.m_recv >> served;
+                        BOOST_CHECK_EQUAL(served.header.GetHash(), valid_block->GetHash());
+                        ++served_headers;
+                    }
+                }
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(served_headers, 1U);
+
+    peerman->FinalizeNode(config, peer_node);
+}
+
+BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman = std::make_unique<ConnmanTestMsg>(config, 0x466a, 0x466a,
+                                                    *m_node.addrman);
+    auto peerman =
+        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                          *m_node.mempool, /*avalanche=*/nullptr, {});
+
+    CConnman::Options options;
+    options.m_msgproc = {peerman.get()};
+    connman->Init(options);
+
+    CAddress addr(MakeTestIp(0xa0b0c040), NODE_NONE);
+    CNode peer_node(/*id=*/404, /*sock=*/nullptr, addr,
+                    /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0,
+                    /*nLocalExtraEntropyIn=*/0, CAddress(), /*pszDest=*/"",
+                    ConnectionType::OUTBOUND_FULL_RELAY,
+                    /*inbound_onion=*/false);
+    connman->Handshake(
+        /*node=*/peer_node,
+        /*successfully_connected=*/true,
+        /*remote_services=*/ServiceFlags(NODE_NETWORK),
+        /*local_services=*/ServiceFlags(NODE_NETWORK),
+        /*version=*/PROTOCOL_VERSION,
+        /*relay_txs=*/true);
+
+    V2PeerProtocolHandler *v2_handler = peerman->GetV2ProtocolHandler();
+    BOOST_REQUIRE(v2_handler != nullptr);
+
+    std::atomic<bool> interrupt{false};
+    auto cur_time = NodeClock::epoch + 100'000us;
+
+    // -------------------------------------------------------------------------
+    // Defect C1 Gate 1: Oversized coinbase_tx (> 10,000 bytes) in sealedheader
+    // must be rejected BEFORE AcceptBlockHeader, MatchCandidateOverlay, or
+    // GETDATA(MSG_CMPCT_BLOCK).
+    // -------------------------------------------------------------------------
+    std::shared_ptr<CBlock> base_block =
+        PrepareBlock(config, m_node, CScript() << OP_TRUE);
+    {
+        CMutableTransaction oversized_cb(*base_block->vtx[0]);
+        oversized_cb.vout.push_back(CTxOut(
+            0 * SATOSHI,
+            CScript() << OP_RETURN
+                      << std::vector<uint8_t>(
+                             V2PeerProtocolHandler::MAX_SEALEDHEADER_COINBASE_BYTES +
+                                 128,
+                             0xaa)));
+        SealedHeader oversized_sealed;
+        oversized_sealed.header = base_block->GetBlockHeader();
+        oversized_sealed.coinbase_tx =
+            MakeTransactionRef(std::move(oversized_cb));
+        BOOST_REQUIRE_GT(::GetSerializeSize(*oversized_sealed.coinbase_tx),
+                         V2PeerProtocolHandler::MAX_SEALEDHEADER_COINBASE_BYTES);
+
+        {
+            LOCK(peer_node.cs_vSend);
+            peer_node.vSendMsg.clear();
+        }
+        DataStream ss{};
+        ss << oversized_sealed;
+        peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER, ss,
+                                cur_time, interrupt);
+
+        const auto stats = v2_handler->GetStats();
+        BOOST_CHECK_EQUAL(stats.sealedheader_received, 1U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_rejected, 1U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_reconstructed, 0U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_fallback_getdata, 0U);
+        BOOST_CHECK(!v2_handler->GetLastFallbackInv().has_value());
+        {
+            LOCK(peer_node.cs_vSend);
+            BOOST_CHECK(peer_node.vSendMsg.empty());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Defect C1 Gate 2: Zero-PoW / invalid header sealedheader must be rejected by
+    // AcceptBlockHeader BEFORE MatchCandidateOverlay or GETDATA(MSG_CMPCT_BLOCK).
+    // -------------------------------------------------------------------------
+    {
+        SealedHeader bad_pow_sealed(*base_block);
+        // Set impossible difficulty target so CheckProofOfWork fails inside
+        // AcceptBlockHeader.
+        bad_pow_sealed.header.nBits = 0x03000001U;
+
+        DataStream ss{};
+        ss << bad_pow_sealed;
+        peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER, ss,
+                                cur_time + 100us, interrupt);
+
+        const auto stats = v2_handler->GetStats();
+        BOOST_CHECK_EQUAL(stats.sealedheader_received, 2U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_rejected, 2U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_reconstructed, 0U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_fallback_getdata, 0U);
+        BOOST_CHECK(!v2_handler->GetLastFallbackInv().has_value());
+        {
+            LOCK(peer_node.cs_vSend);
+            BOOST_CHECK(peer_node.vSendMsg.empty());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Defect C1 Gate 3: O(1) CandidateOverlayEntry subtree_a_root matching
+    // reconstructs a valid V2 block whose transactions live in the registered
+    // candidate overlay (not in the mempool).
+    // -------------------------------------------------------------------------
+    FastRandomContext rng(uint256{44});
+    CTransactionRef overlay_tx = MakeNonCoinbaseTx(rng, 0x34);
+    BOOST_REQUIRE(overlay_tx != nullptr);
+    FundTxInputInCoinsTip(*m_node.chainman, *overlay_tx);
+
+    std::shared_ptr<CBlock> overlay_block =
+        PrepareBlock(config, m_node, CScript() << OP_TRUE);
+    overlay_block->vtx.push_back(overlay_tx);
+    {
+        LOCK(cs_main);
+        overlay_block->hashMerkleRoot = BlockMerkleRoot(*overlay_block);
+    }
+    while (!CheckProofOfWork(overlay_block->GetHash(), overlay_block->nBits,
+                             config.GetChainParams().GetConsensus())) {
+        ++overlay_block->nNonce;
+    }
+
+    uint256 overlay_null_root;
+    std::vector<uint256> overlay_cb_branch;
+    lotus::v2::ComputeBlockCoinbaseMerkleBranch(
+        *overlay_block, overlay_null_root, overlay_cb_branch);
+
+    // Register candidate overlay & scoped transactions, test explicit
+    // MatchCandidateOverlay (including std::binary_search comparator lambda),
+    // then clear candidate overlay and test O(1) reconstruction directly from
+    // m_mempool.GetOverlayManager() frozen epoch layer!
+    v2_handler->RegisterCandidateOverlay(overlay_block->hashPrevBlock,
+                                         {overlay_tx});
+    v2_handler->RegisterCandidateOverlay(
+        BlockHash(overlay_block->hashMerkleRoot), {overlay_tx});
+    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
+                                      overlay_block->hashPrevBlock,
+                                      {overlay_tx});
+    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
+                                      overlay_block->GetHash(), {overlay_tx});
+    {
+        auto matched_explicit = v2_handler->MatchCandidateOverlay(
+            *overlay_block, overlay_block->vtx[0], overlay_cb_branch);
+        BOOST_REQUIRE(matched_explicit != nullptr);
+        BOOST_CHECK_EQUAL(matched_explicit->vtx.size(), 2U);
+        BOOST_CHECK(!matched_explicit->m_checked_merkle_root);
+        // A reconstructed block must still run the duplicate-tail mutation
+        // check: [coinbase,a,b] and [coinbase,a,b,b] share a Merkle root.
+        auto mutation = *matched_explicit;
+        auto tail = MakeNonCoinbaseTx(rng, 0x35);
+        mutation.vtx.push_back(tail);
+        mutation.hashMerkleRoot = BlockMerkleRoot(mutation);
+        mutation.vtx.push_back(tail);
+        BOOST_CHECK(mutation.hashMerkleRoot == BlockMerkleRoot(mutation));
+        BlockValidationState mutation_state;
+        BOOST_CHECK(!CheckBlock(mutation, mutation_state,
+            config.GetChainParams().GetConsensus(),
+            BlockValidationOptions(config).withCheckPoW(false)));
+        BOOST_CHECK_EQUAL(mutation_state.GetRejectReason(), "bad-txns-duplicate");
+
+        // Merkle root mismatch in explicit candidate loop
+        CBlockHeader bad_mr_hdr = *overlay_block;
+        bad_mr_hdr.hashMerkleRoot.begin()[0] ^= 0xFF;
+        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
+                        bad_mr_hdr, overlay_block->vtx[0], overlay_cb_branch) ==
+                    nullptr);
+
+        // Tampered coinbase Merkle branch in explicit candidate loop
+        std::vector<uint256> bad_branch = overlay_cb_branch;
+        bad_branch[0].begin()[0] ^= 0xFF;
+        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
+                        *overlay_block, overlay_block->vtx[0], bad_branch) ==
+                    nullptr);
+
+        // Coinbase txid collision with candidate tx
+        CBlock dup_cb_blk = *overlay_block;
+        dup_cb_blk.vtx[0] = overlay_tx;
+        dup_cb_blk.hashMerkleRoot = BlockMerkleRoot(dup_cb_blk);
+        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
+                        dup_cb_blk, overlay_tx, overlay_cb_branch) == nullptr);
+    }
+    v2_handler->ClearCandidateOverlays();
+    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
+                                      overlay_block->hashPrevBlock, {});
+    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
+                                      overlay_block->GetHash(), {});
+    {
+        TestMemPoolEntryHelper entry;
+        LOCK2(cs_main, m_node.mempool->cs);
+        const CBlockIndex *tip = m_node.chainman->ActiveTip();
+        m_node.mempool->SyncMerklixOverlayToTip(
+            overlay_block->hashPrevBlock, uint32_t(tip->nHeight + 2),
+            uint64_t(tip->GetMedianTimePast()));
+        m_node.mempool->addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(overlay_tx));
+    }
+    {
+        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
+                        *overlay_block, overlay_block->vtx[0],
+                        overlay_cb_branch) != nullptr);
+        CBlockHeader bad_mr_hdr = *overlay_block;
+        bad_mr_hdr.hashMerkleRoot.begin()[0] ^= 0xFF;
+        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
+                        bad_mr_hdr, overlay_block->vtx[0], overlay_cb_branch) ==
+                    nullptr);
+    }
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        const CBlockIndex *tip = m_node.chainman->ActiveTip();
+        m_node.mempool->SyncMerklixOverlayToTip(
+            overlay_block->hashPrevBlock, uint32_t(tip->nHeight + 1),
+            uint64_t(tip->GetMedianTimePast()));
+        m_node.mempool->FreezeEpochBatch();
+    }
+    {
+        CBlockHeader bad_mr_hdr = *overlay_block;
+        bad_mr_hdr.hashMerkleRoot.begin()[0] ^= 0xFF;
+        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
+                        bad_mr_hdr, overlay_block->vtx[0], overlay_cb_branch) ==
+                    nullptr);
+    }
+
+    SealedHeader overlay_sealed(*overlay_block);
+    DataStream overlay_ss{};
+    overlay_ss << overlay_sealed;
+    peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
+                            overlay_ss, cur_time + 200us, interrupt);
+
+    {
+        const auto stats = v2_handler->GetStats();
+        BOOST_CHECK_EQUAL(stats.sealedheader_received, 3U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_rejected, 2U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_reconstructed, 1U);
+        BOOST_CHECK_EQUAL(stats.sealedheader_fallback_getdata, 0U);
+        LOCK(cs_main);
+        BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(),
+                          overlay_block->GetHash());
+    }
+
+    // -------------------------------------------------------------------------
+    // Defect D2: Invalid transactions in SHORTTX must be rejected by
+    // ProcessTransaction and must NEVER pollute m_scoped_txs.
+    // -------------------------------------------------------------------------
+    cur_time += 2'000'000us;
+    {
+        const uint256 recon_ctx = rng.rand256();
+        v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON, recon_ctx,
+                                          {});
+
+        // Create an invalid transaction spending a non-existent UTXO (not in
+        // CoinsTip or mempool).
+        CTransactionRef invalid_tx = MakeNonCoinbaseTx(rng, 0x77);
+        BOOST_REQUIRE(invalid_tx != nullptr);
+
+        const auto [bad_k0, bad_k1] =
+            DeriveReconSipHashKey(ReconScope::BLOCK_RECON, recon_ctx, 0);
+        v2_handler->RecordPendingShortTxRequest(
+            peer_node.GetId(), ReconScope::BLOCK_RECON, recon_ctx, bad_k0,
+            bad_k1,
+            {ComputeMerklixShortId(bad_k0, bad_k1, invalid_tx->GetId())});
+
+        ShortTxResponse bad_shorttx;
+        bad_shorttx.scope = static_cast<uint8_t>(ReconScope::BLOCK_RECON);
+        bad_shorttx.context_id = recon_ctx;
+        bad_shorttx.txs = {invalid_tx};
+
+        DataStream ss{};
+        ss << bad_shorttx;
+        peerman->ProcessMessage(config, peer_node, NetMsgType::SHORTTX, ss,
+                                cur_time, interrupt);
+
+        // m_scoped_txs[BLOCK_RECON, recon_ctx] must remain completely empty!
+        const auto scoped_after_bad = v2_handler->GetScopedTransactions(
+            ReconScope::BLOCK_RECON, recon_ctx);
+        BOOST_CHECK(scoped_after_bad.empty());
+    }
+
+    // -------------------------------------------------------------------------
+    // Check default salts, scoped transaction bounds, and malformed frames.
+    // -------------------------------------------------------------------------
+    cur_time += 2'000'000us;
+    {
+        // Bounded m_scoped_txs eviction (MAX_TRACKED_RECON_SCOPES == 64)
+        for (size_t i = 0; i < V2PeerProtocolHandler::MAX_TRACKED_RECON_SCOPES + 2;
+             ++i) {
+            v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
+                                              rng.rand256(), {overlay_tx});
+        }
+        BOOST_CHECK(
+            v2_handler
+                ->GetScopedTransactions(ReconScope::BLOCK_RECON, rng.rand256())
+                .empty());
+
+        const uint256 z_ctx = rng.rand256();
+        v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON, z_ctx,
+                                          {overlay_tx});
+        BOOST_CHECK(
+            v2_handler
+                ->ResolveShortIds(ReconScope::BLOCK_RECON, z_ctx, 0, 0, {})
+                .empty());
+        const auto [zk0, zk1] =
+            DeriveReconSipHashKey(ReconScope::BLOCK_RECON, z_ctx, 0);
+        const uint64_t z_sid =
+            ComputeMerklixShortId(zk0, zk1, overlay_tx->GetId());
+        BOOST_CHECK_EQUAL(
+            v2_handler
+                ->ResolveShortIds(ReconScope::BLOCK_RECON, z_ctx, 0, 0, {z_sid})
+                .size(),
+            1U);
+
+        // Truncated streams for the active messages.
+        for (const auto *msg_type :
+             {NetMsgType::SEALEDHEADER, NetMsgType::GETSHORTTX, NetMsgType::SHORTTX}) {
+            DataStream trunc{};
+            trunc << uint8_t{0x01};
+            peerman->ProcessMessage(config, peer_node, msg_type, trunc,
+                                    cur_time, interrupt);
+        }
+
+        // Invalid SealedHeader (non-coinbase tx)
+        SealedHeader invalid_cb_sealed;
+        invalid_cb_sealed.header = overlay_block->GetBlockHeader();
+        invalid_cb_sealed.coinbase_tx = overlay_tx;
+        {
+            DataStream ss{};
+            ss << invalid_cb_sealed;
+            peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER, ss,
+                                    cur_time, interrupt);
+        }
+
+        // GETSHORTTX: invalid salt and zero salt resolving z_sid
+        {
+            ShortTxRequest sreq;
+            sreq.scope = static_cast<uint8_t>(ReconScope::BLOCK_RECON);
+            sreq.context_id = z_ctx;
+            sreq.short_ids = {z_sid};
+            sreq.salt_k0 = 12345ULL;
+            DataStream ss1{};
+            ss1 << sreq;
+            peerman->ProcessMessage(config, peer_node, NetMsgType::GETSHORTTX,
+                                    ss1, cur_time, interrupt);
+
+            sreq.salt_k0 = 0;
+            sreq.salt_k1 = 0;
+            DataStream ss2{};
+            ss2 << sreq;
+            peerman->ProcessMessage(config, peer_node, NetMsgType::GETSHORTTX,
+                                    ss2, cur_time, interrupt);
+        }
+
+        // SHORTTX: empty txs and coinbase tx rejection
+        {
+            ShortTxResponse sresp;
+            sresp.scope = static_cast<uint8_t>(ReconScope::BLOCK_RECON);
+            sresp.context_id = z_ctx;
+            DataStream ss1{};
+            ss1 << sresp;
+            peerman->ProcessMessage(config, peer_node, NetMsgType::SHORTTX, ss1,
+                                    cur_time, interrupt);
+
+            sresp.txs = {overlay_block->vtx[0]};
+            DataStream ss2{};
+            ss2 << sresp;
+            peerman->ProcessMessage(config, peer_node, NetMsgType::SHORTTX, ss2,
+                                    cur_time, interrupt);
+        }
+
+        // RegisterCandidateOverlay eviction at MAX_OVERLAYS_PER_PREV (16)
+        const BlockHash cap_prev(rng.rand256());
+        for (size_t i = 0; i < 18; ++i) {
+            v2_handler->RegisterCandidateOverlay(cap_prev, {overlay_tx});
+        }
+
+        // SetScopedTransactions cap at MAX_SCOPED_TXS (4096)
+        std::vector<CTransactionRef> many_txs;
+        many_txs.reserve(V2PeerProtocolHandler::MAX_SCOPED_TXS + 2);
+        CMutableTransaction base_mtx(*overlay_tx);
+        for (size_t i = 0; i < V2PeerProtocolHandler::MAX_SCOPED_TXS + 2; ++i) {
+            base_mtx.nLockTime = static_cast<uint32_t>(i + 1);
+            many_txs.push_back(MakeTransactionRef(base_mtx));
+        }
+        const uint256 cap_ctx = rng.rand256();
+        v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON, cap_ctx,
+                                          std::move(many_txs));
+        BOOST_CHECK_EQUAL(
+            v2_handler->GetScopedTransactions(ReconScope::BLOCK_RECON, cap_ctx)
+                .size(),
+            V2PeerProtocolHandler::MAX_SCOPED_TXS);
+
+        // Exhaust the shared peer rate limit through short-ID requests.
+        cur_time += 5'000'000us;
+        for (size_t i = 0;
+             i < V2PeerProtocolHandler::MAX_SYNC_MESSAGES_PER_WINDOW + 1; ++i) {
+            DataStream trunc{};
+            trunc << uint8_t{0x01};
+            peerman->ProcessMessage(config, peer_node, NetMsgType::GETSHORTTX,
+                                    trunc, cur_time, interrupt);
+        }
+        for (const auto *msg_type :
+             {NetMsgType::GETSHORTTX, NetMsgType::SHORTTX}) {
+            DataStream trunc{};
+            trunc << uint8_t{0x01};
+            peerman->ProcessMessage(config, peer_node, msg_type, trunc,
+                                    cur_time, interrupt);
+        }
+    }
+
+    peerman->FinalizeNode(config, peer_node);
+}
+
+
+BOOST_AUTO_TEST_CASE(ecash_rejects_v2_commitment_in_legacy_header) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman = std::make_unique<ConnmanTestMsg>(config, 91, 92,
+                                                   *m_node.addrman);
+    auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
+        *m_node.chainman, *m_node.mempool, nullptr, {});
+    auto *handler = peerman->GetV2ProtocolHandler();
+    BOOST_REQUIRE(handler != nullptr);
+    FastRandomContext rng(uint256{91});
+    const auto tx = MakeNonCoinbaseTx(rng, 0x45);
+    BOOST_REQUIRE(tx != nullptr);
+    auto block = PrepareBlock(config, m_node, CScript() << OP_TRUE);
+    block->vtx.push_back(tx);
+    handler->RegisterCandidateOverlay(block->hashPrevBlock, {tx});
+    const auto root = ComputeScopedMerklixRoot({tx});
+    lotus::v2::Hash subtree{};
+    std::copy(root.begin(), root.end(), subtree.begin());
+    block->hashMerkleRoot = lotus::v2::net::ComputeV2TxRootFromSubtreeA(
+        *block->vtx[0], subtree);
+    BOOST_REQUIRE(block->hashMerkleRoot != BlockMerkleRoot(*block));
+    BOOST_CHECK(handler->MatchCandidateOverlay(*block, block->vtx[0]) == nullptr);
+
+    // Exercise the speculative-overlay path independently of explicit candidates.
+    handler->ClearCandidateOverlays();
+    {
+        LOCK(m_node.mempool->cs);
+        TestMemPoolEntryHelper entry;
+        m_node.mempool->addUnchecked(entry.FromTx(tx));
+        block->hashMerkleRoot = lotus::v2::net::ComputeV2TxRootFromSubtreeA(
+            *block->vtx[0], m_node.mempool->GetMerklixOverlay()
+                                .GetSpeculativeOverlay().GetSubtreeARoot());
+    }
+    BOOST_REQUIRE(block->hashMerkleRoot != BlockMerkleRoot(*block));
+    BOOST_CHECK(handler->MatchCandidateOverlay(*block, block->vtx[0]) == nullptr);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
