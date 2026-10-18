@@ -413,7 +413,7 @@ class RawTransactionsTest(BitcoinTestFramework):
                 "vout": 1,
             }
         ]
-        outputs = {self.nodes[0].getnewaddress(): 4998000}
+        outputs = {self.nodes[0].getnewaddress(): Decimal("499.8")}
         rawtx = self.nodes[2].createrawtransaction(inputs, outputs)
         rawtx = pad_raw_tx(rawtx)
         rawtx = self.nodes[2].signrawtransactionwithwallet(rawtx)
@@ -431,7 +431,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         #####################################
 
         # make a tx by sending then generate 2 blocks; block1 has the tx in it
-        tx = self.nodes[2].sendtoaddress(self.nodes[1].getnewaddress(), 1000000)
+        tx = self.nodes[2].sendtoaddress(self.nodes[1].getnewaddress(), 100)
         block1, block2 = self.generate(self.nodes[2], 2)
         self.sync_all()
         # We should be able to get the raw transaction by providing the correct
@@ -541,14 +541,14 @@ class RawTransactionsTest(BitcoinTestFramework):
             # use balance deltas instead of absolute values
             bal = self.nodes[2].getbalance()
 
-            # send 1,200,000 XEC to msig adr
-            txId = self.nodes[0].sendtoaddress(mSigObj, 1200000)
+            # send 120 XPI to msig adr
+            txId = self.nodes[0].sendtoaddress(mSigObj, 120)
             self.sync_all()
             self.generate(self.nodes[0], 1)
             self.sync_all()
             # node2 has both keys of the 2of2 ms addr., tx should affect the
             # balance
-            assert_equal(self.nodes[2].getbalance(), bal + Decimal("1200000.00"))
+            assert_equal(self.nodes[2].getbalance(), bal + Decimal("120"))
 
             # 2of3 test from different nodes
             bal = self.nodes[2].getbalance()
@@ -564,7 +564,7 @@ class RawTransactionsTest(BitcoinTestFramework):
                 2, [addr1Obj["pubkey"], addr2Obj["pubkey"], addr3Obj["pubkey"]]
             )["address"]
 
-            txId = self.nodes[0].sendtoaddress(mSigObj, 2200000)
+            txId = self.nodes[0].sendtoaddress(mSigObj, 220)
             decTx = self.nodes[0].gettransaction(txId)
             rawTx = self.nodes[0].decoderawtransaction(decTx["hex"])
             self.sync_all()
@@ -580,7 +580,7 @@ class RawTransactionsTest(BitcoinTestFramework):
 
             txDetails = self.nodes[0].gettransaction(txId, True)
             rawTx = self.nodes[0].decoderawtransaction(txDetails["hex"])
-            vout = next(o for o in rawTx["vout"] if o["value"] == Decimal("2200000.00"))
+            vout = next(o for o in rawTx["vout"] if o["value"] == Decimal("220"))
 
             bal = self.nodes[0].getbalance()
             inputs = [
@@ -591,7 +591,7 @@ class RawTransactionsTest(BitcoinTestFramework):
                     "amount": vout["value"],
                 }
             ]
-            outputs = {self.nodes[0].getnewaddress(): 2190000}
+            outputs = {self.nodes[0].getnewaddress(): 219}
             rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
             rawTxPartialSigned = self.nodes[1].signrawtransactionwithwallet(
                 rawTx, inputs
@@ -609,7 +609,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             self.sync_all()
             assert_equal(
                 self.nodes[0].getbalance(),
-                bal + Decimal("50000000.00") + Decimal("2190000.00"),
+                bal + Decimal("5000") + Decimal("219"),
             )  # block reward + tx
 
             rawTxBlock = self.nodes[0].getblock(self.nodes[0].getbestblockhash())
@@ -630,7 +630,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             )["address"]
             mSigObjValid = self.nodes[2].getaddressinfo(mSigObj)
 
-            txId = self.nodes[0].sendtoaddress(mSigObj, 2200000)
+            txId = self.nodes[0].sendtoaddress(mSigObj, 220)
             decTx = self.nodes[0].gettransaction(txId)
             rawTx2 = self.nodes[0].decoderawtransaction(decTx["hex"])
             self.sync_all()
@@ -643,7 +643,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             txDetails = self.nodes[0].gettransaction(txId, True)
             rawTx2 = self.nodes[0].decoderawtransaction(txDetails["hex"])
             vout = next(
-                o for o in rawTx2["vout"] if o["value"] == Decimal("2200000.00")
+                o for o in rawTx2["vout"] if o["value"] == Decimal("220")
             )
 
             bal = self.nodes[0].getbalance()
@@ -656,7 +656,7 @@ class RawTransactionsTest(BitcoinTestFramework):
                     "amount": vout["value"],
                 }
             ]
-            outputs = {self.nodes[0].getnewaddress(): 2190000}
+            outputs = {self.nodes[0].getnewaddress(): 219}
             rawTx2 = self.nodes[2].createrawtransaction(inputs, outputs)
             rawTxPartialSigned1 = self.nodes[1].signrawtransactionwithwallet(
                 rawTx2, inputs
@@ -683,7 +683,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             # block reward + tx
             assert_equal(
                 self.nodes[0].getbalance(),
-                bal + Decimal("50000000.00") + Decimal("2190000.00"),
+                bal + Decimal("5000") + Decimal("219"),
             )
 
             # Sanity checks on verbose getrawtransaction output
@@ -704,12 +704,12 @@ class RawTransactionsTest(BitcoinTestFramework):
 
         # Basic signrawtransaction test
         addr = self.nodes[1].getnewaddress()
-        txid = self.nodes[0].sendtoaddress(addr, 10_000_000)
+        txid = self.nodes[0].sendtoaddress(addr, 1000)
         self.generate(self.nodes[0], 1)
         self.sync_all()
         vout = find_vout_for_address(self.nodes[1], txid, addr)
         rawTx = self.nodes[1].createrawtransaction(
-            [{"txid": txid, "vout": vout}], {self.nodes[1].getnewaddress(): 9_999_000}
+            [{"txid": txid, "vout": vout}], {self.nodes[1].getnewaddress(): Decimal("999.9")}
         )
         rawTxSigned = self.nodes[1].signrawtransactionwithwallet(rawTx)
         txId = self.nodes[1].sendrawtransaction(rawTxSigned["hex"])
@@ -861,21 +861,21 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.log.info("sendrawtransaction/testmempoolaccept with maxfeerate")
 
         # Test a transaction with a small fee.
-        txId = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 1000000)
+        txId = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 100)
         rawTx = self.nodes[0].getrawtransaction(txId, True)
-        vout = next(o for o in rawTx["vout"] if o["value"] == Decimal("1000000.00"))
+        vout = next(o for o in rawTx["vout"] if o["value"] == Decimal("100"))
 
         self.sync_all()
         inputs = [{"txid": txId, "vout": vout["n"]}]
-        # Fee 10,000 satoshis, (1,000,000 - (10000 sat * 0.01 XEC/sat)) =
-        # 999900
-        outputs = {self.nodes[0].getnewaddress(): Decimal("999900.00")}
+        # Fee 10,000 atoms, (100 - (10,000 atoms * 0.000001 XPI/atom)) =
+        # 99.99
+        outputs = {self.nodes[0].getnewaddress(): Decimal("99.99")}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         rawTxSigned = self.nodes[2].signrawtransactionwithwallet(rawTx)
         assert_equal(rawTxSigned["complete"], True)
-        # Fee 10,000 satoshis, ~200 b transaction, fee rate should land around 50 sat/byte = 500 XEC/kB
+        # Fee 10,000 satoshis, ~200 b transaction, fee rate should land around 50 atoms/byte = 0.05 XPI/kB
         # Thus, testmempoolaccept should reject
-        testres = self.nodes[2].testmempoolaccept([rawTxSigned["hex"]], 500.00)[0]
+        testres = self.nodes[2].testmempoolaccept([rawTxSigned["hex"]], 0.05)[0]
         assert_equal(testres["allowed"], False)
         assert_equal(testres["reject-reason"], "max-fee-exceeded")
         # and sendrawtransaction should throw
@@ -884,7 +884,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             "Fee exceeds maximum configured by user (e.g. -maxtxfee, maxfeerate)",
             self.nodes[2].sendrawtransaction,
             rawTxSigned["hex"],
-            10.00,
+            0.001,
         )
         # and the following calls should both succeed
         testres = self.nodes[2].testmempoolaccept(rawtxs=[rawTxSigned["hex"]])[0]
@@ -892,19 +892,19 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.nodes[2].sendrawtransaction(hexstring=rawTxSigned["hex"])
 
         # Test a transaction with a large fee.
-        txId = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 1000000)
+        txId = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 100)
         rawTx = self.nodes[0].getrawtransaction(txId, True)
-        vout = next(o for o in rawTx["vout"] if o["value"] == Decimal("1000000.00"))
+        vout = next(o for o in rawTx["vout"] if o["value"] == Decimal("100"))
 
         self.sync_all()
         inputs = [{"txid": txId, "vout": vout["n"]}]
-        # Fee 2,000,000 satoshis, (1,000,000 - (2,000,000 sat * 0.01 XEC/sat)) =
-        # 980000
-        outputs = {self.nodes[0].getnewaddress(): Decimal("980000.00")}
+        # Fee 2,000,000 atoms, (100 - (2,000,000 atoms * 0.000001 XPI/atom)) =
+        # 98
+        outputs = {self.nodes[0].getnewaddress(): Decimal("98")}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         rawTxSigned = self.nodes[2].signrawtransactionwithwallet(rawTx)
         assert_equal(rawTxSigned["complete"], True)
-        # Fee 2,000,000 satoshis, ~100 b transaction, fee rate should land around 20,000 sat/byte = 200,000 XEC/kB
+        # Fee 2,000,000 atoms, ~100 b transaction, fee rate should land around 20,000 atoms/byte = 20 XPI/kB
         # Thus, testmempoolaccept should reject
         testres = self.nodes[2].testmempoolaccept([rawTxSigned["hex"]])[0]
         assert_equal(testres["allowed"], False)
@@ -918,11 +918,11 @@ class RawTransactionsTest(BitcoinTestFramework):
         )
         # and the following calls should both succeed
         testres = self.nodes[2].testmempoolaccept(
-            rawtxs=[rawTxSigned["hex"]], maxfeerate="200000.00"
+            rawtxs=[rawTxSigned["hex"]], maxfeerate="20"
         )[0]
         assert_equal(testres["allowed"], True)
         self.nodes[2].sendrawtransaction(
-            hexstring=rawTxSigned["hex"], maxfeerate="200000.00"
+            hexstring=rawTxSigned["hex"], maxfeerate="20"
         )
 
         self.log.info(

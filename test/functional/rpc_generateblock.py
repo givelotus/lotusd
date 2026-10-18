@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test generateblock rpc."""
 
+from decimal import Decimal
+
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -58,10 +60,10 @@ class GenerateBlockTest(BitcoinTestFramework):
         # Generate some extra mempool transactions to verify they don't get
         # mined
         for _ in range(10):
-            node.sendtoaddress(address, 1000)
+            node.sendtoaddress(address, Decimal("0.1"))
 
         self.log.info("Generate block with txid")
-        txid = node.sendtoaddress(address, 1000000)
+        txid = node.sendtoaddress(address, 100)
         blockhash = self.generateblock(node, address, [txid])["hash"]
         block = node.getblock(blockhash, 1)
         assert_equal(len(block["tx"]), 2)
@@ -70,7 +72,7 @@ class GenerateBlockTest(BitcoinTestFramework):
         self.log.info("Generate block with raw tx")
         utxos = node.listunspent(addresses=[address])
         raw = node.createrawtransaction(
-            [{"txid": utxos[0]["txid"], "vout": utxos[0]["vout"]}], [{address: 1000000}]
+            [{"txid": utxos[0]["txid"], "vout": utxos[0]["vout"]}], [{address: 100}]
         )
         signed_raw = node.signrawtransactionwithwallet(raw)["hex"]
         blockhash = self.generateblock(node, address, [signed_raw])["hash"]
@@ -81,12 +83,12 @@ class GenerateBlockTest(BitcoinTestFramework):
 
         self.log.info("Fail to generate block with out of order txs")
         raw1 = node.createrawtransaction(
-            [{"txid": txid, "vout": 0}], [{address: 999900}]
+            [{"txid": txid, "vout": 0}], [{address: Decimal("99.99")}]
         )
         signed_raw1 = node.signrawtransactionwithwallet(raw1)["hex"]
         txid1 = node.sendrawtransaction(signed_raw1)
         raw2 = node.createrawtransaction(
-            [{"txid": txid1, "vout": 0}], [{address: 999000}]
+            [{"txid": txid1, "vout": 0}], [{address: Decimal("99.9")}]
         )
         signed_raw2 = node.signrawtransactionwithwallet(raw2)["hex"]
         txid2 = node.sendrawtransaction(signed_raw2)

@@ -94,9 +94,9 @@ class RESTTest(BitcoinTestFramework):
         self.generate(self.nodes[0], 1)
         self.generatetoaddress(self.nodes[1], COINBASE_MATURITY, not_related_address)
 
-        assert_equal(self.nodes[0].getbalance(), 50000000)
+        assert_equal(self.nodes[0].getbalance(), 5000)
 
-        txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 100000)
+        txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 10)
         self.sync_all()
 
         self.log.info("Test the /tx URI")
@@ -114,8 +114,8 @@ class RESTTest(BitcoinTestFramework):
 
         # Get the vin to later check for utxo (should be spent by then)
         spent = (json_obj["vin"][0]["txid"], json_obj["vin"][0]["vout"])
-        # Get n of 100_000 XEC outpoint
-        (n,) = filter_output_indices_by_value(json_obj["vout"], Decimal("100000"))
+        # Get n of 10 XPI outpoint
+        (n,) = filter_output_indices_by_value(json_obj["vout"], Decimal("10"))
         spending = (txid, n)
 
         self.log.info("Query an unspent TXO using the /getutxos URI")
@@ -123,7 +123,7 @@ class RESTTest(BitcoinTestFramework):
         self.generatetoaddress(self.nodes[1], 1, not_related_address)
         bb_hash = self.nodes[0].getbestblockhash()
 
-        assert_equal(self.nodes[1].getbalance(), Decimal("100000"))
+        assert_equal(self.nodes[1].getbalance(), Decimal("10"))
 
         # Check chainTip response
         json_obj = self.test_rest_request(f"/getutxos/{txid}-{n}")
@@ -131,7 +131,7 @@ class RESTTest(BitcoinTestFramework):
 
         # Make sure there is one utxo
         assert_equal(len(json_obj["utxos"]), 1)
-        assert_equal(json_obj["utxos"][0]["value"], Decimal("100000"))
+        assert_equal(json_obj["utxos"][0]["value"], Decimal("10"))
 
         self.log.info("Query a spent TXO using the /getutxos URI")
 
@@ -183,13 +183,13 @@ class RESTTest(BitcoinTestFramework):
         # found with or without /checkmempool.
 
         # Do a tx and don't sync
-        txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 100000)
+        txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 10)
         json_obj = self.test_rest_request(f"/tx/{txid}")
         # Get the spent output to later check for utxo (should be spent by
         # then)
         spent = (json_obj["vin"][0]["txid"], json_obj["vin"][0]["vout"])
-        # Get n of 100_000 XEC outpoint
-        (n,) = filter_output_indices_by_value(json_obj["vout"], Decimal("100000"))
+        # Get n of 10 XPI outpoint
+        (n,) = filter_output_indices_by_value(json_obj["vout"], Decimal("10"))
 
         json_obj = self.test_rest_request(f"/getutxos/{txid}-{n}")
         assert_equal(len(json_obj["utxos"]), 0)
