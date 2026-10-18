@@ -123,7 +123,7 @@ class MempoolPackagesTest(BitcoinTestFramework):
             if x == chain[-1]:
                 assert_equal(
                     mempool[x]["fees"]["modified"],
-                    mempool[x]["fees"]["base"] + satoshi_round(20.00),
+                    mempool[x]["fees"]["base"] + satoshi_round(0.002),
                 )
 
         # Check that node1's mempool is as expected

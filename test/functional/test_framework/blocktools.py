@@ -8,6 +8,7 @@ import time
 import unittest
 from typing import Optional, Union
 
+from .currency import RpcCurrency
 from .key import ECKey
 from .messages import (
     XEC,
@@ -105,7 +106,7 @@ def create_coinbase(
     pubkey: Optional[bytes] = None,
     *,
     script_pubkey: Optional[bytes] = None,
-    nValue: int = 50_000_000,
+    nValue: int = 5000,
 ) -> CTransaction:
     """Create a coinbase transaction, assuming no miner fees.
 
@@ -119,7 +120,7 @@ def create_coinbase(
     )
     coinbaseoutput = CTxOut()
     coinbaseoutput.nValue = nValue * XEC
-    if nValue == 50_000_000:
+    if nValue == 5000:
         halvings = int(height / 150)  # regtest
         coinbaseoutput.nValue >>= halvings
     if pubkey is not None:
@@ -235,6 +236,7 @@ def send_big_transactions(node, utxos, num, fee_multiplier):
     txids = []
     padding = "1" * 512
     addrHash = decode(node.getnewaddress())[2]
+    currency = RpcCurrency.from_node(node)
 
     for _ in range(num):
         ctx = CTransaction()
@@ -243,7 +245,7 @@ def send_big_transactions(node, utxos, num, fee_multiplier):
         ctx.vin.append(CTxIn(COutPoint(txid, int(utxo["vout"])), b""))
         ctx.vout.append(
             CTxOut(
-                int(satoshi_round(utxo["amount"] * XEC)),
+                currency.to_atoms(utxo["amount"]),
                 CScript([OP_DUP, OP_HASH160, addrHash, OP_EQUALVERIFY, OP_CHECKSIG]),
             )
         )

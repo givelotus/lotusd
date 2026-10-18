@@ -62,7 +62,7 @@ class CTORMiningTest(BitcoinTestFramework):
 
             outputs = {}
             # Calculate a unique fee for this transaction
-            fee = decimal.Decimal(random.randint(1000, 2000)) / decimal.Decimal(1e2)
+            fee = decimal.Decimal(random.randint(1000, 2000)) / decimal.Decimal(10**6)
 
             # NOTE: There will be 1 sigCheck per output (which equals the number
             # of inputs now).  We need this randomization to ensure the
@@ -72,8 +72,8 @@ class CTORMiningTest(BitcoinTestFramework):
             for _ in range(len(inputs)):
                 addr = mining_node.getnewaddress()
                 output = {
-                    # 50,000,000 XEC per coinbase
-                    addr: decimal.Decimal(50000000)
+                    # 5,000 XPI per coinbase
+                    addr: decimal.Decimal(5000)
                 }
                 outputs.update(output)
 
@@ -96,7 +96,7 @@ class CTORMiningTest(BitcoinTestFramework):
         for txn in tmpl["transactions"][1:]:
             txid = txn["txid"]
             txnMetadata = transactions[txid]
-            expectedFeeSats = int(txnMetadata["fee"] * 10**2)
+            expectedFeeSats = int(txnMetadata["fee"] * 10**6)
             expectedSigChecks = txnMetadata["sigchecks"]
 
             txid_decoded = int(txid, 16)
