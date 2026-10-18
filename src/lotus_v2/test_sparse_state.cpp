@@ -44,9 +44,8 @@ Coin MakeCoin(uint32_t index) {
 } // namespace
 
 int main() {
-    // Constants computed independently with Python blake3 1.0.11 and the
-    // reference tree rule (tools/lotus-v2-reference, utxo_tree.py) over this
-    // file's Coin encoding.
+    // Constants generated independently by generate_sparse_vectors.py with
+    // Python blake3 1.0.11 and a separate scalar tree implementation.
     const Coin c0 = MakeCoin(0);
     const Coin c47 = MakeCoin(48); // OutpointKey shares low 228 bits with c0.
     const Coin c1 = MakeCoin(1); // Opposite key bit 224 from c0.
@@ -58,7 +57,7 @@ int main() {
     Check(EncodeCoin(c0, encoded) && Hex(encoded.data(), encoded.size()) ==
               "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000000"
               "2d00e803000000000000011111111111111111111111111111111111111111111111111111111111111111010100"
-              "0700000000000000d20400000000000001",
+              "0700000000000000d2040000000000000102000000000000000007cd400100000000",
           "canonical Coin bytes including output length and metadata");
     Coin largest = MakeCoin(4);
     largest.output.flags = 1;
@@ -82,11 +81,11 @@ int main() {
     for (uint8_t i = 0; i < 16; ++i) full_path.push_back(i);
     largest.output.paths.push_back(std::move(full_path));
     std::sort(largest.output.paths.begin(), largest.output.paths.end());
-    Check(EncodeCoin(largest, encoded) && encoded.size() == MAX_COIN_BYTES,
-          "maximum valid Coin is exactly 868 bytes");
+    Check(EncodeCoin(largest, encoded) && encoded.size() == 885,
+          "maximum stateless V2 Coin is exactly 885 bytes");
     Hash leaf;
     Check(UtxoLeaf(c0, leaf) && Hex(leaf) ==
-              "6e383e9a5db630c665ea659ceef76bf8552f39dfaebe9dbd8db880034b8004e9",
+              "927c546dbc432596769cd2ff7261757a5536c17560c60f5ba4dd9ac5bb5d1ab6",
           "keyed leaf and Bytes(Coin) vector");
     Check(Hex(EmptyUtxoRoot()) ==
               "8006a077938a575c157a0d537fea697a65538c100ce5c6a8ad750e7226418e7c",
@@ -124,7 +123,7 @@ int main() {
           "absence mode 2 at single leaf");
 
     Check(set.Insert(c47) && Hex(set.Root()) ==
-              "bb9b07ff2c5ad420ce3fca84519fe31b96fa2e496e2c618dad7db8d4943b800c",
+              "76355be594a6e23bc54c209092d9c0cad35e7f2d60dc9c8721500e4488cc9538",
           "outputs of one transaction: one node at their split, bit 228");
     {
         Hash leaf47, pair;
@@ -140,7 +139,7 @@ int main() {
               VerifyCoinProof(c1.outpoint, divergent_top, set.Root()),
           "absence mode 3 at a top node the query leaves at bit 224");
     Check(set.Insert(c1) && Hex(set.Root()) ==
-              "1bcb423fef0e13f0bc70ac629d17deaf0fa58eabecfc0bb6a52a7cbe183d05f5",
+              "10cacfc00bcc3e3e3fce5f6cfac823b2a2aac5c5100907fd10d050ae49038fe2",
           "three-coin root with branch directions");
     const CoinProof divergent = set.Prove(c2.outpoint);
     Check(divergent.presence == ProofPresence::Divergent && divergent.node &&
@@ -234,10 +233,10 @@ int main() {
     metadata.creation_height++;
     UtxoSet changed;
     Check(changed.Insert(metadata) && changed.Insert(c47) && changed.Insert(c1) &&
-              Hex(changed.Root()) == "6f087dc0c8462bcafc6e56cebcc49b909ee161d6850634d50204369638f08d31",
+              Hex(changed.Root()) == "e34019d8b0b64d55078b469a35ae4d202c55f1d758fc5d7a82ca692a8def7e61",
           "coin metadata changes authenticated root");
     Check(set.Erase(c1.outpoint) && Hex(set.Root()) ==
-              "bb9b07ff2c5ad420ce3fca84519fe31b96fa2e496e2c618dad7db8d4943b800c",
+              "76355be594a6e23bc54c209092d9c0cad35e7f2d60dc9c8721500e4488cc9538",
           "delete promotes the remaining node unchanged");
     Check(set.Erase(c47.outpoint) && set.Root() == leaf, "delete collapses to single leaf");
     Check(set.Erase(c0.outpoint) && set.Root() == empty, "delete restores initial empty root");
@@ -257,7 +256,7 @@ int main() {
     for (unsigned i = 0; i < 32; ++i) chain[i] = i + 32;
     const Hash state = StateRoot(chain, 9, original, money);
     {
-        // The construction of tools/lotus-v2-reference/tests/test_utxo_proof.py:
+        // Shared with tools/lotus-v2-reference/tests/test_utxo_proof.py:
         // coin 0's proof cut after the top split, ending at the real node of
         // the twenty even coins. It folds to the true root; only the rule that
         // the query leaves the node's prefix rejects it.
@@ -270,7 +269,7 @@ int main() {
             c.output.value = 1000 + i;
             Check(forty.Insert(c), "forty-coin fixture");
         }
-        Check(Hex(forty.Root()) == "0481a8ff55f55e8c9fb7dcc2a137d733cfe5b19c7bf6a288b7370e3e5abe4655",
+        Check(Hex(forty.Root()) == "ae0b64b01c51be326ab018f8f8c86d7713c6e4b554a4917d3b13ef1e88354f22",
               "forty-coin root");
         Outpoint q{};
         q.tx_id[1] = 0x5a;
@@ -282,17 +281,17 @@ int main() {
         CoinProof forged;
         forged.presence = ProofPresence::Divergent;
         forged.node = UtxoProofNode{1, Hash{},
-                                    FromHex("be3db480cbdb913d8ad9c8687c904f42344c353ab40f00fa064fe47faaa04d90"),
-                                    FromHex("701ab3cf4f6f13248522570e920afccc14467c2f7171930f0abab178b29d7edf")};
+                                    FromHex("eb744290b6e453c36c518e3810612b6cbbcbdde014663a3f7ebdcd07e78db6b1"),
+                                    FromHex("6b95a2196abd2f69fd90e35615201d38529777f19fa0e4e3705ee567dc68d7a2")};
         forged.bitmap[0] = 1;
-        forged.siblings = {FromHex("03f0ce8ab1b287ad4b5373bb6d0521d5466b25447d82cb5a3e719192a5e58045")};
+        forged.siblings = {FromHex("33f8742dfff8c703cc99f46688849edc2838e07c0e64b77525a22f0db15dc4ae")};
         const CoinProof honest = forty.Prove(q);
         Check(honest.presence == ProofPresence::Present && VerifyCoinProof(q, honest, forty.Root()),
               "forty-coin member proof");
         Check(honest.siblings.back() == forged.siblings[0], "forgery reuses the top sibling");
         Check(!VerifyCoinProof(q, forged, forty.Root()), "a member is not absent below its top split");
     }
-    Check(Hex(state) == "5890b5f85a7c3452a2ff893cfe30f2f8a0e0d91fcdba5e5855eee5a85adb597b",
+    Check(Hex(state) == "63b02c15dd5b211939b9717df6da7913cf75de39342f3f8bae573112024591e0",
           "130-byte state envelope vector");
     money.ema_block_cost++;
     Check(StateRoot(chain, 9, original, money) != state, "monetary mutation changes state root");
