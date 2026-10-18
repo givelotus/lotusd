@@ -34,9 +34,11 @@
 #include <kernel/mempool_entry.h>
 #include <logging.h>
 #include <logging/values.h>
+#include <lotus_v2/fast_sync.h>
 #include <lotus_v2/signing.h>
 #include <merkleblock.h>
 #include <net_block_message_cache.h>
+#include <net/v2_protocol_handler.h>
 #include <netbase.h>
 #include <netmessagemaker.h>
 #include <node/blockstorage.h>
@@ -1023,7 +1025,13 @@ public:
                                  !m_tx_download_mutex);
     void UpdateLastBlockAnnounceTime(NodeId node,
                                      int64_t time_in_seconds) override;
-
+    void DiscouragePeer(NodeId peer_id,
+                        const std::string &reason = "") override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex) {
+        if (PeerRef peer = GetPeerRef(peer_id)) {
+            Misbehaving(*peer, reason);
+        }
+    }
 
 private:
     /**
@@ -3294,8 +3302,9 @@ PeerManagerImpl::PeerManagerImpl(CConnman &connman, AddrMan &addrman,
       m_txrelay_index{opts.txrelay_shortid_bits},
       m_v2_protocol_handler{m_chainman, m_mempool, m_connman, *this},
       m_block_messages{opts.block_message_cache_bytes} {
-    m_v2_protocol_handler.SetAvalancheProcessor(m_avalanche);
     m_v2_protocol_handler.SetTxRelayEpochProvider(this);
+    m_v2_protocol_handler.SetServeUtxoShards(
+        gArgs.GetBoolArg("-serveutxoshards", true));
     if (m_opts.parallel_admission) {
         m_tx_admission_queue = std::make_unique<node::TxAdmissionQueue>(
             node::TxAdmissionQueue::Limits{});
@@ -5979,6 +5988,17 @@ void PeerManagerImpl::ProcessTxBatch(
         return;
     }
 
+    if (ptxs.size() >= 16) {
+        std::vector<COutPoint> prefetch_outpoints;
+        prefetch_outpoints.reserve(ptxs.size() * 2);
+        for (const auto &ptx : ptxs) {
+            if (!ptx) continue;
+            for (const auto &in : ptx->vin) {
+                if (in.nFlags != 3) prefetch_outpoints.push_back(in.prevout);
+            }
+        }
+        m_chainman.PrefetchActiveOutpointsLockFree(prefetch_outpoints);
+    }
     // Restore the context-free work lost from the original P2P batch patch.
     // The staged admission thread already does its own unlocked precompute;
     // this path is used only when serial peer admission coalesces a burst.
@@ -6478,6 +6498,7 @@ void PeerManagerImpl::ProcessBlock(const Config &config, CNode &node,
     // receiving a body alone never certifies historical UTXO/script validity.
     if (accepted) {
         m_v2_protocol_handler.BlockDataReceived(hash);
+        m_v2_protocol_handler.NotifyReversePeelBlockReceived(hash, block);
     }
     if (new_block) {
         node.m_last_block_time = GetTime<std::chrono::seconds>();
@@ -6916,7 +6937,6 @@ void PeerManagerImpl::ProcessMessage(
         peer->m_their_services = nServices;
         m_v2_protocol_handler.SetPeerServices(pfrom.GetId(), nServices);
         if (m_avalanche) m_avalanche->setNodeMempoolBatchServices(pfrom.GetId(), nServices);
-        if (m_avalanche) m_avalanche->setNodeSupportsStateAnchor(pfrom.GetId(), (nServices & NODE_UTXO_SHARD) != 0);
         pfrom.SetAddrLocal(addrMe);
         {
             LOCK(pfrom.m_subver_mutex);
@@ -7015,7 +7035,7 @@ void PeerManagerImpl::ProcessMessage(
         int64_t currentTime = GetTime();
         int64_t nTimeOffset = nTime - currentTime;
         pfrom.nTimeOffset = nTimeOffset;
-        if (nTime < int64_t(m_chainparams.GenesisBlock().nTime)) {
+        if (nTime < int64_t(m_chainparams.GenesisBlock().GetBlockTime())) {
             // Ignore time offsets that are improbable (before the Genesis
             // block) and may underflow our adjusted time.
             Misbehaving(*peer, "Ignoring invalid timestamp in version message");
@@ -7835,7 +7855,7 @@ void PeerManagerImpl::ProcessMessage(
             // Just respond with an empty headers message, to tell the peer to
             // go away but not treat us as unresponsive.
             MakeAndPushMessage(pfrom, NetMsgType::HEADERS,
-                               std::vector<CBlock>());
+                               std::vector<CBlockHeader>());
             return;
         }
 
@@ -7864,9 +7884,7 @@ void PeerManagerImpl::ProcessMessage(
             }
         }
 
-        // we must use CBlocks, as CBlockHeaders won't include the 0x00 nTx
-        // count at the end
-        std::vector<CBlock> vHeaders;
+        std::vector<CBlockHeader> vHeaders;
         int nLimit = MAX_HEADERS_RESULTS;
         LogDebug(BCLog::NET, "getheaders %d to %s from peer=%d\n",
                  (pindex ? pindex->nHeight : -1),
@@ -8284,8 +8302,7 @@ void PeerManagerImpl::ProcessMessage(
         headers.resize(nCount);
         for (unsigned int n = 0; n < nCount; n++) {
             vRecv >> headers[n];
-            // Ignore tx count; assume it is 0.
-            ReadCompactSize(vRecv);
+            // Note: Lotus headers don't have a superfluous tx count at the end
         }
 
         ProcessHeadersMessage(config, pfrom, *peer, std::move(headers),
@@ -8566,8 +8583,9 @@ void PeerManagerImpl::ProcessMessage(
                             avalanche::StakeContenderId(inv.hash));
                     }
                 } break;
-                case MSG_AVA_STATE_ANCHOR: {
-                    vote = m_avalanche->getStateAnchorStatus(avalanche::StateAnchorId(inv.hash));
+                case MSG_AVA_TREASURY_CONTENDER: {
+                    vote = m_avalanche->getTreasuryContenderStatus(
+                        avalanche::TreasuryContenderId(inv.hash));
                 } break;
                 case MSG_AVA_MEMPOOL_BATCH: {
                     if (m_avalanche->isMempoolBatchKnown(inv.hash)) {
@@ -8892,6 +8910,7 @@ void PeerManagerImpl::ProcessMessage(
                             pindex->GetBlockHash());
 
                         m_avalanche->cleanupStakingRewards(pindex->nHeight);
+                        m_avalanche->cleanupTreasuryContenders(pindex->nHeight);
 
                         std::unique_ptr<node::CBlockTemplate> blockTemplate;
                         {
@@ -9026,24 +9045,38 @@ void PeerManagerImpl::ProcessMessage(
                 }
             }
 
-            if (auto pitem = std::get_if<const avalanche::StateAnchorId>(&item)) {
-                logVoteUpdate(u, "state_anchor", *pitem);
+            if (auto pitem =
+                    std::get_if<const avalanche::TreasuryContenderId>(&item)) {
+                const avalanche::TreasuryContenderId contenderId = *pitem;
+                logVoteUpdate(u, "treasury_contender", contenderId);
+
                 switch (u.getStatus()) {
-                    case avalanche::VoteStatus::Finalized:
-                        m_avalanche->finalizeStateAnchor(*pitem);
-                        m_avalanche->setRecentlyFinalized(*pitem);
-                        break;
-                    case avalanche::VoteStatus::Accepted:
-                        m_avalanche->acceptStateAnchor(*pitem);
-                        break;
                     case avalanche::VoteStatus::Rejected:
-                    case avalanche::VoteStatus::Invalid:
-                        m_avalanche->rejectStateAnchor(*pitem);
+                    case avalanche::VoteStatus::Invalid: {
+                        m_avalanche->rejectTreasuryContender(contenderId);
                         break;
-                    default: break;
+                    }
+                    case avalanche::VoteStatus::Finalized: {
+                        m_avalanche->setRecentlyFinalized(contenderId);
+                        m_avalanche->finalizeTreasuryContender(contenderId);
+                        break;
+                    }
+                    case avalanche::VoteStatus::Accepted: {
+                        m_avalanche->acceptTreasuryContender(contenderId);
+                        break;
+                    }
+                    case avalanche::VoteStatus::Stale:
+                        break;
                 }
-                continue;
             }
+            if (auto pitem =
+                    std::get_if<const avalanche::MempoolBatchVoteItem>(&item)) {
+                logVoteUpdate(u, "mempool_batch", pitem->GetId());
+                if (u.getStatus() == avalanche::VoteStatus::Finalized) {
+                    m_avalanche->setRecentlyFinalized(pitem->GetId());
+                }
+            }
+
             if (auto pitem =
                     std::get_if<const avalanche::MempoolBatchVoteItem>(&item)) {
                 logVoteUpdate(u, "mempool_batch", pitem->GetId());
@@ -9338,6 +9371,74 @@ void PeerManagerImpl::ProcessMessage(
 
         ReceivedAvalancheProof(pfrom, *peer, proof);
 
+        return;
+    }
+
+    if (msg_type == NetMsgType::AVABATCH) {
+        if (!m_avalanche) {
+            return;
+        }
+        avalanche::MempoolBatchAnnouncement announcement;
+        vRecv >> announcement;
+        if (announcement.tx_count == 0 || !announcement.IsValid()) {
+            return;
+        }
+        const bool known_prev = WITH_LOCK(
+            cs_main, return m_chainman.m_blockman.LookupBlockIndex(
+                                announcement.prev_block_hash) != nullptr);
+        if (!known_prev) {
+            return;
+        }
+        bool locally_accepted = false;
+        {
+            LOCK(m_mempool.cs);
+            const auto &spec =
+                m_mempool.GetMerklixOverlay().GetSpeculativeOverlay();
+            lotus::v2::Hash sub_a{};
+            std::memcpy(sub_a.data(), announcement.subtree_a_root.begin(), 32);
+            if (spec.GetTxCount() == announcement.tx_count &&
+                spec.GetSubtreeARoot() == sub_a) {
+                locally_accepted = true;
+                std::vector<CTransactionRef> ordered_txs;
+                ordered_txs.reserve(spec.GetTxCount());
+                for (const auto &[_, oentry] : spec.GetOrderedTxs()) {
+                    ordered_txs.push_back(
+                        std::static_pointer_cast<const CTransaction>(
+                            oentry.tx_ref));
+                }
+                m_v2_protocol_handler.RegisterCandidateOverlay(
+                    announcement.prev_block_hash, std::move(ordered_txs));
+            }
+        }
+        m_avalanche->registerMempoolBatch(announcement,
+                                          /*locallyAccepted=*/locally_accepted);
+        return;
+    }
+
+    if (msg_type == NetMsgType::AVATREASURY) {
+        if (!m_avalanche) {
+            return;
+        }
+        if (!m_v2_protocol_handler.CheckPeerRateLimit(pfrom.GetId(),
+                                                      time_received)) {
+            return;
+        }
+        BlockHash prevblockhash;
+        std::vector<CTxOut> outputs;
+        Amount totalReward;
+        try {
+            vRecv >> prevblockhash >> outputs >> totalReward;
+        } catch (const std::exception &) {
+            return;
+        }
+        const bool known_prev = WITH_LOCK(
+            cs_main, return m_chainman.m_blockman.LookupBlockIndex(
+                                prevblockhash) != nullptr);
+        if (!known_prev ||
+            !avalanche::IsValidTreasuryOutputs(outputs, totalReward)) {
+            return;
+        }
+        m_avalanche->addTreasuryContender(prevblockhash, outputs, totalReward);
         return;
     }
 
@@ -11038,16 +11139,23 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             // many blocks, or if the peer doesn't want headers, just add all to
             // the inv queue.
             LOCK(peer->m_block_inv_mutex);
-            std::vector<CBlock> vHeaders;
+            std::vector<CBlockHeader> vHeaders;
+            const bool is_hb_sealed_peer =
+                gArgs.GetBoolArg("-highbandwidthtx", false) &&
+                m_v2_protocol_handler.IsHighBandwidthShortTxPeer(pto->GetId());
             bool fRevertToInv =
                 ((!peer->m_prefers_headers &&
-                  (!state.m_requested_hb_cmpctblocks ||
+                  (!(state.m_requested_hb_cmpctblocks || is_hb_sealed_peer) ||
                    peer->m_blocks_for_headers_relay.size() > 1)) ||
                  peer->m_blocks_for_headers_relay.size() >
                      MAX_BLOCKS_TO_ANNOUNCE);
             // last header queued for delivery
             const CBlockIndex *pBestIndex = nullptr;
             // ensure pindexBestKnownBlock is up-to-date
+            if (auto known_hash =
+                    m_v2_protocol_handler.GetLastPeerKnownBlock(pto->GetId())) {
+                UpdateBlockAvailability(pto->GetId(), *known_hash);
+            }
             ProcessBlockAvailability(pto->GetId());
 
             if (!fRevertToInv) {
@@ -11086,9 +11194,11 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                         // Keep looking for the first new block.
                         continue;
                     } else if (pindex->pprev == nullptr ||
-                               PeerHasHeader(&state, pindex->pprev)) {
+                               PeerHasHeader(&state, pindex->pprev) ||
+                               (is_hb_sealed_peer &&
+                                pindex->pprev->pprev == nullptr)) {
                         // Peer doesn't have this header but they do have the
-                        // prior one. Start sending headers.
+                        // prior one (or the prior one is genesis).
                         fFoundStartingHeader = true;
                         vHeaders.push_back(pindex->GetBlockHeader());
                     } else {
@@ -11100,11 +11210,9 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 }
             }
             if (!fRevertToInv && !vHeaders.empty()) {
-                const bool use_sealed_header =
-                    vHeaders.size() == 1 && pBestIndex != nullptr &&
-                    m_v2_protocol_handler.IsHighBandwidthShortTxPeer(
-                        pto->GetId());
-                if (use_sealed_header) {
+                if (vHeaders.size() == 1 && is_hb_sealed_peer &&
+                    vHeaders.front().nHeaderVersion ==
+                        lotus::v2::kHeaderVersion) {
                     std::optional<CSerializedNetMsg> cached_sealed_msg;
                     {
                         LOCK(m_most_recent_block_mutex);

@@ -774,11 +774,12 @@ dependencies = [
  "karyon_net",
  "prost",
  "rustls",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.17",
  "tokio",
- "tokio-util",
+ "tower 0.5.2",
  "tower-http 0.5.2",
  "tower-service",
  "versions",
@@ -878,6 +879,7 @@ version = "0.1.0"
 dependencies = [
  "abc-rust-error",
  "abc-rust-lint",
+ "axum 0.7.9",
  "bitcoinsuite-core",
  "chronik-bridge",
  "chronik-db",
@@ -887,6 +889,7 @@ dependencies = [
  "chronik-util",
  "cxx",
  "cxx-build",
+ "getrandom 0.2.16",
  "thiserror 2.0.17",
  "tokio",
 ]
@@ -1932,7 +1935,7 @@ dependencies = [
  "hyper 1.7.0",
  "libc",
  "pin-project-lite",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tokio",
  "tower-service",
  "tracing",
@@ -2161,18 +2164,18 @@ dependencies = [
 
 [[package]]
 name = "karyon_async_rustls"
-version = "1.0.1"
+version = "1.0.0-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a9b6fc65eb42d932d9cf60b31ec357a2743b1c02d503b67cb93243cde53c1ae"
+checksum = "cd32c296f8c00c0181eda33bdc3ad42ff706a89bf0c0491cdf31ca998ecc4187"
 dependencies = [
  "tokio-rustls",
 ]
 
 [[package]]
 name = "karyon_core"
-version = "1.0.2"
+version = "1.0.0-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5c83813c0bdce892b6d5bb97575870f010a947a177d8a32ba554a9bbf818c77"
+checksum = "35eb4553e3fb6d8725e9a8415054fe02644ab60013d0bb6a729738f7e3fab436"
 dependencies = [
  "once_cell",
  "parking_lot",
@@ -2184,9 +2187,9 @@ dependencies = [
 
 [[package]]
 name = "karyon_jsonrpc"
-version = "1.0.3"
+version = "1.0.0-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8e0e22b5170a2ca05ec35e41f0ebf477f3a9cf299e9bb665217a9edc37c662b"
+checksum = "ed9e97b96e812c76a55cd87e303803849bd7afc623ef7b5cefe5ad3d82588766"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -2206,9 +2209,9 @@ dependencies = [
 
 [[package]]
 name = "karyon_jsonrpc_macro"
-version = "1.0.1"
+version = "1.0.0-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f09c6c3f4399fead9984a9d0002f42adf956d3e3078003a12644c07656d2e92"
+checksum = "82bbc6ea78d288d3cdeaa7b00b7c0a931b904cbe52087319d4a0f41a9c9dab4e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2218,9 +2221,9 @@ dependencies = [
 
 [[package]]
 name = "karyon_net"
-version = "1.0.2"
+version = "1.0.0-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b29b80a51ad7f1b87fa547716dbc34226a9f11343dbc37e0332e25c66d582e55"
+checksum = "c1dfe5c9e6eb2fd4aa08ba55c4562512f88ff9ebbd6a35c11358d495ea60ad3e"
 dependencies = [
  "async-tungstenite",
  "bincode 2.0.1",
@@ -2879,10 +2882,11 @@ dependencies = [
 
 [[package]]
 name = "pyo3"
-version = "0.27.2"
+version = "0.23.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab53c047fcd1a1d2a8820fe84f05d6be69e9526be40cb03b73f86b6b03e6d87d"
+checksum = "7778bffd85cf38175ac1f545509665d0b9b92a198ca7941f131f85f7a4f9a872"
 dependencies = [
+ "cfg-if",
  "indoc",
  "libc",
  "memoffset",
@@ -2896,18 +2900,19 @@ dependencies = [
 
 [[package]]
 name = "pyo3-build-config"
-version = "0.27.2"
+version = "0.23.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b455933107de8642b4487ed26d912c2d899dec6114884214a0b3bb3be9261ea6"
+checksum = "94f6cbe86ef3bf18998d9df6e0f3fc1050a8c5efa409bf712e661a4366e010fb"
 dependencies = [
+ "once_cell",
  "target-lexicon",
 ]
 
 [[package]]
 name = "pyo3-ffi"
-version = "0.27.2"
+version = "0.23.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c85c9cbfaddf651b1221594209aed57e9e5cff63c4d11d1feead529b872a089"
+checksum = "e9f1b4c431c0bb1c8fb0a338709859eed0d030ff6daa34368d3b152a63dfdd8d"
 dependencies = [
  "libc",
  "pyo3-build-config",
@@ -2915,9 +2920,9 @@ dependencies = [
 
 [[package]]
 name = "pyo3-macros"
-version = "0.27.2"
+version = "0.23.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a5b10c9bf9888125d917fb4d2ca2d25c8df94c7ab5a52e13313a07e050a3b02"
+checksum = "fbc2201328f63c4710f68abdf653c89d8dbc2858b88c5d88b0ff38a75288a9da"
 dependencies = [
  "proc-macro2",
  "pyo3-macros-backend",
@@ -2927,9 +2932,9 @@ dependencies = [
 
 [[package]]
 name = "pyo3-macros-backend"
-version = "0.27.2"
+version = "0.23.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03b51720d314836e53327f5871d4c0cfb4fb37cc2c4a11cc71907a86342c40f9"
+checksum = "fca6726ad0f3da9c9de093d6f116a93c1a38e417ed73bf138472cf4064f72028"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3002,7 +3007,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -3763,9 +3768,9 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "target-lexicon"
-version = "0.13.5"
+version = "0.12.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
 name = "tempdir"
@@ -3951,7 +3956,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "futures-util",
  "pin-project-lite",
  "tokio",
 ]

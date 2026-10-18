@@ -1,5 +1,3 @@
-#include <common/args.h>
-#include <lotus_v2/legacy_coin.h>
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2018 The Bitcoin Core developers
 // Copyright (c) 2017-2020 The Bitcoin developers
@@ -33,8 +31,6 @@
 #include <kernel/notifications_interface.h>
 #include <logging.h>
 #include <logging/timer.h>
-#include <lotus_v2/fee_hysteresis.h>
-#include <lotus_v2/signing.h>
 #include <logging/values.h>
 #include <minerfund.h>
 #include <node/blockstorage.h>
@@ -42,16 +38,23 @@
 #include <node/snapshot.h>
 #include <node/utxo_snapshot.h>
 #include <policy/block/minerfund.h>
+#include <policy/block/parkingpolicy.h>
 #include <policy/block/preconsensus.h>
 #include <policy/block/rtt.h>
 #include <policy/block/stakingrewards.h>
+#include <policy/block/treasury.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <lotus_v2/fast_sync.h>
+#include <lotus_v2/fee_hysteresis.h>
+#include <lotus_v2/tagged_hash.h>
+#include <lotus_v2/vm.h>
 #include <random.h>
 #include <reverse_iterator.h>
+#include <rpc/async_waiter.h>
 #include <script/script.h>
 #include <script/scriptcache.h>
 #include <script/sigcache.h>
@@ -81,8 +84,6 @@
 #include <string_view>
 #include <condition_variable>
 #include <deque>
-#include <functional>
-#include <mutex>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -174,6 +175,10 @@ std::optional<std::vector<int>> CalculatePrevHeights(const CBlockIndex &tip,
     std::vector<int> prev_heights;
     prev_heights.resize(tx.vin.size());
     for (size_t i = 0; i < tx.vin.size(); ++i) {
+        if (tx.vin[i].nFlags == 3) {
+            prev_heights[i] = 0;
+            continue;
+        }
         if (auto coin{coins.GetCoin(tx.vin[i].prevout)}) {
             // Assume all mempool transaction confirm in the next block.
             prev_heights[i] = coin->GetHeight() == MEMPOOL_HEIGHT
@@ -197,7 +202,6 @@ std::optional<LockPoints> CalculateLockPointsAtTip(CBlockIndex *tip,
                                                    const CCoinsView &coins_view,
                                                    const CTransaction &tx) {
     assert(tip);
-
     auto prev_heights{CalculatePrevHeights(*tip, coins_view, tx)};
     if (!prev_heights.has_value()) {
         return std::nullopt;
@@ -274,6 +278,9 @@ static bool CheckInputsFromMempoolAndCache(
 
     assert(!tx.IsCoinBase());
     for (const CTxIn &txin : tx.vin) {
+        if (txin.nFlags == 3) {
+            continue;
+        }
         const Coin &coin = view.AccessCoin(txin.prevout);
 
         // This coin was checked in PreChecks and MemPoolAccept
@@ -335,8 +342,7 @@ VerifyTxScriptsAgainst(const CTransaction &tx, SpentOutput &&spent_output,
                        SignatureCache &signature_cache, int &nSigChecksOut,
                        TxSigCheckLimiter &txLimitSigChecks,
                        CheckInputsLimiter *pBlockLimitSigChecks,
-                       lotus::v2::BatchSigCollector *sig_collector,
-                       bool consensus_only = false) {
+                       lotus::v2::BatchSigCollector *sig_collector) {
     assert(!tx.IsCoinBase());
 
     int nSigChecksTotal = 0;
@@ -345,13 +351,12 @@ VerifyTxScriptsAgainst(const CTransaction &tx, SpentOutput &&spent_output,
 
         CScriptCheck check(prev_txout, tx, signature_cache, i, flags,
                            sigCacheStore, txdata, &txLimitSigChecks,
-                           pBlockLimitSigChecks, sig_collector);
+                           pBlockLimitSigChecks, /*resolvedCoins=*/nullptr,
+                           sig_collector);
         if (auto result = check(); result.has_value()) {
             uint32_t mandatoryFlags =
                 flags & ~STANDARD_NOT_MANDATORY_VERIFY_FLAGS;
-            // Block flags are consensus requirements. The policy fallback is
-            // only meaningful for mempool checks that add standardness flags.
-            if (!consensus_only && flags != mandatoryFlags) {
+            if (flags != mandatoryFlags) {
                 CScriptCheck check2(prev_txout, tx, signature_cache, i,
                                     mandatoryFlags, sigCacheStore, txdata,
                                     nullptr, nullptr, nullptr);
@@ -385,15 +390,192 @@ std::optional<ParallelTxScriptError> VerifyTxScriptsFromResolvedCoins(
     CheckInputsLimiter *pBlockLimitSigChecks,
     lotus::v2::BatchSigCollector *sig_collector,
     bool consensus_only = false) {
+    assert(!tx.IsCoinBase());
     assert(resolved_inputs.size() == tx.vin.size());
-    return VerifyTxScriptsAgainst(
-        tx,
-        [&](size_t i) -> const CTxOut & {
+
+    if (tx.nVersion == 7 && !tx.vin.empty() && tx.vin.size() <= 16) {
+        static const lotus::v2::Hash kOpTrueBranchLeaf =
+            lotus::v2::BranchLeaf(std::array<uint8_t, 1>{0x4e});
+        bool fast_ok = true;
+        bool has_schnorr = false;
+        std::array<lotus::v2::Hash, 16> leaf_hashes{};
+        std::array<lotus::v2::Hash, 16> coin_leaves{};
+        std::array<bool, 16> is_schnorr_in{};
+        for (size_t i = 0; i < tx.vin.size(); ++i) {
+            const CTxIn &in = tx.vin[i];
+            if (in.nFlags != 1 || in.nPathIndex != 0 ||
+                in.vWitnesses.size() != 1 ||
+                !in.vWitnesses[0].siblings.empty() ||
+                resolved_inputs[i].IsSpent()) {
+                fast_ok = false;
+                break;
+            }
+            const CTxOut &prev_out = resolved_inputs[i].GetTxOut();
+            if ((prev_out.nFlags & 0x02U) != 0 ||
+                prev_out.scriptPubKey.size() != 45 ||
+                prev_out.scriptPubKey[0] != 0x00 ||
+                prev_out.scriptPubKey[9] != 0x01 ||
+                prev_out.scriptPubKey[42] != 0x01 ||
+                prev_out.scriptPubKey[43] != 0x01 ||
+                prev_out.scriptPubKey[44] != 0x00) {
+                fast_ok = false;
+                break;
+            }
+            const uint8_t *expected_branch = prev_out.scriptPubKey.data() + 10;
+            const auto &w = in.vWitnesses[0];
+            if (w.script.size() == 1 && w.script[0] == 0x4e &&
+                w.arguments.empty()) {
+                if (std::memcmp(expected_branch, kOpTrueBranchLeaf.data(),
+                                32) != 0) {
+                    fast_ok = false;
+                    break;
+                }
+                leaf_hashes[i] = kOpTrueBranchLeaf;
+                is_schnorr_in[i] = false;
+            } else if (w.script.size() == 34 && w.script[0] == 0x20 &&
+                       w.script[33] == 0xbb && w.arguments.size() == 1 &&
+                       (w.arguments[0].size() == 64 ||
+                        (w.arguments[0].size() == 65 &&
+                         w.arguments[0][64] == 0))) {
+                leaf_hashes[i] = lotus::v2::BranchLeaf(w.script);
+                if (std::memcmp(expected_branch, leaf_hashes[i].data(), 32) !=
+                    0) {
+                    fast_ok = false;
+                    break;
+                }
+                has_schnorr = true;
+                is_schnorr_in[i] = true;
+            } else {
+                fast_ok = false;
+                break;
+            }
+        }
+        if (fast_ok) {
+            if (!has_schnorr) {
+                nSigChecksOut = 0;
+                return std::nullopt;
+            }
+            for (size_t i = 0; i < tx.vin.size(); ++i) {
+                const CTxOut &prev_out = resolved_inputs[i].GetTxOut();
+                coin_leaves[i] = lotus::v2::CoinEntryLeaf(
+                    std::span<const uint8_t>(prev_out.scriptPubKey.data(), 45));
+            }
+            const lotus::v2::Hash coins_root = lotus::v2::IndexedTreeRoot(
+                std::span<const lotus::v2::Hash>(coin_leaves.data(),
+                                                 tx.vin.size()));
+            std::array<uint8_t, 138> preimage{};
+            const auto &chain_id = GetActiveV2ChainId();
+            std::memcpy(preimage.data(), chain_id.data(), 32);
+            preimage[32] = 0; // mode == 0
+            std::memcpy(preimage.data() + 33, tx.GetId().begin(), 32);
+            std::memcpy(preimage.data() + 65, coins_root.data(), 32);
+            preimage[97] = 1; // invocation.kind == 1
+            // preimage[102..105] = 0 (branch_index == 0)
+            lotus::v2::BatchSigCollector staged_sigs;
+            bool sigs_ok = true;
+            for (size_t i = 0; i < tx.vin.size(); ++i) {
+                if (!is_schnorr_in[i]) {
+                    continue;
+                }
+                for (size_t b = 0; b < 4; ++b) {
+                    preimage[98 + b] = static_cast<uint8_t>(i >> (8 * b));
+                }
+                std::memcpy(preimage.data() + 106, leaf_hashes[i].data(), 32);
+                const lotus::v2::Hash msg = lotus::v2::TaggedHash(
+                    lotus::v2::HashDomain::Sighash, preimage);
+                const auto &w = tx.vin[i].vWitnesses[0];
+                const std::span<const uint8_t> pubkey(w.script.data() + 1, 32);
+                const std::span<const uint8_t> sig64(w.arguments[0].data(), 64);
+                if (sig_collector != nullptr) {
+                    lotus::v2::BatchSigCollector *target =
+                        (tx.vin.size() == 1) ? sig_collector : &staged_sigs;
+                    if (!target->Add(pubkey, sig64, msg)) {
+                        sigs_ok = false;
+                        break;
+                    }
+                } else {
+                    if (lotus::v2::VerifyBip340Signature(
+                            pubkey, sig64, msg, false) !=
+                        lotus::v2::SignatureStatus::Valid) {
+                        sigs_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (sigs_ok) {
+                if (sig_collector != nullptr && tx.vin.size() > 1) {
+                    sig_collector->Merge(std::move(staged_sigs));
+                }
+                nSigChecksOut = 0;
+                return std::nullopt;
+            }
+        }
+    }
+
+    const bool has_v2_input = std::any_of(
+        tx.vin.begin(), tx.vin.end(),
+        [](const CTxIn &in) { return in.nFlags == 1 || in.nFlags == 3; });
+    std::shared_ptr<CScriptCheck::V2ResolvedCoins> v2_resolved_coins;
+    if (has_v2_input) {
+        v2_resolved_coins =
+            std::make_shared<CScriptCheck::V2ResolvedCoins>(tx.vin.size());
+        for (size_t j = 0; j < tx.vin.size(); ++j) {
+            if (tx.vin[j].nFlags == 3) {
+                (*v2_resolved_coins)[j] = std::nullopt;
+                continue;
+            }
+            assert(!resolved_inputs[j].IsSpent());
+            (*v2_resolved_coins)[j] =
+                resolved_inputs[j].GetTxOut().ToV2Output();
+        }
+    }
+
+    static const CTxOut kEmptyTxOut{};
+    int nSigChecksTotal = 0;
+    for (size_t i = 0; i < tx.vin.size(); i++) {
+        if (tx.vin[i].nFlags != 3) {
             assert(!resolved_inputs[i].IsSpent());
-            return resolved_inputs[i].GetTxOut();
-        },
-        flags, sigCacheStore, txdata, signature_cache, nSigChecksOut,
-        txLimitSigChecks, pBlockLimitSigChecks, sig_collector, consensus_only);
+        }
+        const CTxOut &prev_txout =
+            (tx.vin[i].nFlags == 3 ||
+             (v2_resolved_coins && tx.vin[i].nFlags == 1))
+                ? kEmptyTxOut
+                : resolved_inputs[i].GetTxOut();
+
+        CScriptCheck check(prev_txout, tx, signature_cache, i, flags,
+                           sigCacheStore, txdata, &txLimitSigChecks,
+                           pBlockLimitSigChecks, v2_resolved_coins,
+                           sig_collector);
+        if (auto result = check(); result.has_value()) {
+            uint32_t mandatoryFlags =
+                flags & ~STANDARD_NOT_MANDATORY_VERIFY_FLAGS;
+            // Block flags are consensus requirements. The policy fallback is
+            // only meaningful for mempool checks that add standardness flags.
+            if (!consensus_only && flags != mandatoryFlags) {
+                CScriptCheck check2(prev_txout, tx, signature_cache, i,
+                                    mandatoryFlags, sigCacheStore, txdata,
+                                    nullptr, nullptr, v2_resolved_coins,
+                                    nullptr);
+                auto mandatory_result = check2();
+                if (!mandatory_result.has_value()) {
+                    return ParallelTxScriptError{
+                        TxValidationResult::TX_NOT_STANDARD, result->first,
+                        strprintf("non-mandatory-script-verify-flag (%s)",
+                                  ScriptErrorString(result->first)),
+                        result->second};
+                }
+                result = mandatory_result;
+            }
+            return ParallelTxScriptError{
+                TxValidationResult::TX_CONSENSUS, result->first,
+                strprintf("mandatory-script-verify-flag-failed (%s)",
+                          ScriptErrorString(result->first)),
+                result->second};
+        }
+        nSigChecksTotal += check.GetScriptExecutionMetrics().nSigChecks;
+    }
+    nSigChecksOut = nSigChecksTotal;
+    return std::nullopt;
 }
 
 struct PipelinedBlockScriptJob {
@@ -610,7 +792,7 @@ thread_local ScriptPipelineBatch *g_active_script_pipeline{nullptr};
 /** Whether every input of tx spends, in view, exactly the given outputs. */
 bool SpentOutputsMatch(const CTransaction &tx, const CCoinsViewCache &view,
                        const std::vector<CTxOut> &spent_outputs) {
-    if (spent_outputs.size() != tx.vin.size()) {
+    if (tx.nVersion == 7 || spent_outputs.size() != tx.vin.size()) {
         return false;
     }
     for (size_t i = 0; i < tx.vin.size(); ++i) {
@@ -636,7 +818,7 @@ bool CheckInputScriptsReusing(
     const ScriptCheckOutcome *outcome, ValidationCache &validation_cache,
     int &nSigChecksOut) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
     AssertLockHeld(cs_main);
-    if (precomputed == nullptr || outcome == nullptr || !outcome->ran ||
+    if (tx.nVersion == 7 || precomputed == nullptr || outcome == nullptr || !outcome->ran ||
         outcome->flags != flags ||
         !SpentOutputsMatch(tx, inputs, precomputed->spent_outputs)) {
         return CheckInputScripts(tx, state, inputs, flags, sigCacheStore,
@@ -669,6 +851,185 @@ bool CheckInputScriptsReusing(
     return true;
 }
 
+
+
+struct BatchTxIdIndexSlot {
+    TxId txid;
+    size_t index{0};
+    bool occupied{false};
+};
+
+std::optional<LockPoints> CalculateLockPointsFromResolvedCoins(
+    CBlockIndex *tip, const CTransaction &tx,
+    const std::vector<Coin> &resolved_inputs) {
+    assert(tip);
+    std::vector<int> prev_heights(tx.vin.size());
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        if (tx.vin[i].nFlags == 3) {
+            prev_heights[i] = 0;
+            continue;
+        }
+        if (resolved_inputs[i].IsSpent()) {
+            return std::nullopt;
+        }
+        prev_heights[i] = resolved_inputs[i].GetHeight() == MEMPOOL_HEIGHT
+                              ? tip->nHeight + 1
+                              : resolved_inputs[i].GetHeight();
+    }
+    CBlockIndex next_tip;
+    next_tip.pprev = tip;
+    next_tip.nHeight = tip->nHeight + 1;
+    const auto [min_height, min_time] = CalculateSequenceLocks(
+        tx, STANDARD_LOCKTIME_VERIFY_FLAGS, prev_heights, next_tip);
+    return LockPoints{min_height, min_time};
+}
+
+static inline bool ExtractTokenIdAndValueFast(const CTxOut &txout,
+                                              uint256 &tok_id,
+                                              uint64_t &val) {
+    if (!txout.vBranches.empty()) {
+        if ((txout.nFlags & 0x01U) == 0) {
+            return false;
+        }
+        tok_id = txout.tokenId;
+        val = static_cast<uint64_t>(
+            std::max<int64_t>(0, txout.nValue / SATOSHI));
+        return true;
+    }
+    if (txout.scriptPubKey.size() >= 43) {
+        const uint8_t flags0 = txout.scriptPubKey[0];
+        const bool maybe_token =
+            ((flags0 & 0x01U) != 0 && (flags0 & 0xfcU) == 0) ||
+            (flags0 == 0x6a && txout.scriptPubKey.size() >= 44 &&
+             (txout.scriptPubKey[1] & 0x01U) != 0 &&
+             (txout.scriptPubKey[1] & 0xfcU) == 0);
+        if (!maybe_token) {
+            return false;
+        }
+        const lotus::v2::Output v2out = txout.ToV2Output();
+        if (v2out.HasToken()) {
+            std::memcpy(tok_id.begin(), v2out.token_id.data(), 32);
+            val = v2out.value;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CheckTxInputsFromResolvedCoins(const CTransaction &tx,
+                                    TxValidationState &state,
+                                    const std::vector<Coin> &resolved_inputs,
+                                    int nSpendHeight, Amount &txfee) {
+    Amount nValueIn = Amount::zero();
+    std::map<uint256, std::pair<__uint128_t, __uint128_t>> tokenTotals;
+    bool has_authority_input = false;
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        const auto &in = tx.vin[i];
+        if (in.nFlags == 3) {
+            has_authority_input = true;
+            continue;
+        }
+        const Coin &coin = resolved_inputs[i];
+        if (coin.IsSpent()) {
+            return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
+                                 "bad-txns-inputs-missingorspent",
+                                 strprintf("%s: inputs missing/spent", __func__));
+        }
+        if (coin.IsCoinBase() &&
+            nSpendHeight - coin.GetHeight() < COINBASE_MATURITY) {
+            return state.Invalid(
+                TxValidationResult::TX_PREMATURE_SPEND,
+                "bad-txns-premature-spend-of-coinbase",
+                strprintf("tried to spend coinbase at depth %d",
+                          nSpendHeight - coin.GetHeight()));
+        }
+        const CTxOut &prev_txout = coin.GetTxOut();
+        uint256 tok_id;
+        uint64_t tok_val = 0;
+        if (ExtractTokenIdAndValueFast(prev_txout, tok_id, tok_val)) {
+            if (prev_txout.nValue < Amount::zero()) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                     "bad-txns-inputvalues-outofrange");
+            }
+            tokenTotals[tok_id].first += tok_val;
+            continue;
+        }
+        nValueIn += prev_txout.nValue;
+        if (!MoneyRange(prev_txout.nValue) || !MoneyRange(nValueIn)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-inputvalues-outofrange");
+        }
+    }
+
+    for (const auto &out : tx.vout) {
+        uint256 tok_id;
+        uint64_t tok_val = 0;
+        if (ExtractTokenIdAndValueFast(out, tok_id, tok_val)) {
+            if (out.nValue < Amount::zero()) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                     "bad-txns-vout-negative");
+            }
+            tokenTotals[tok_id].second += tok_val;
+        }
+    }
+
+    if (!tokenTotals.empty() || has_authority_input) {
+        std::set<uint256> positiveTokenDeltas;
+        for (const auto &[tokenId, totals] : tokenTotals) {
+            if (totals.second > totals.first) {
+                positiveTokenDeltas.insert(tokenId);
+            }
+        }
+        for (const auto &in : tx.vin) {
+            if (in.nFlags != 3) {
+                continue;
+            }
+            if (positiveTokenDeltas.erase(uint256(in.prevout.GetTxId())) != 1) {
+                return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                     "bad-txns-mint-without-positive-delta");
+            }
+        }
+        if (!positiveTokenDeltas.empty()) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-token-inflation");
+        }
+    }
+
+    const Amount value_out = tx.GetValueOut();
+    if (nValueIn < value_out) {
+        return state.Invalid(
+            TxValidationResult::TX_CONSENSUS, "bad-txns-in-belowout",
+            strprintf("value in (%s) < value out (%s)", FormatMoney(nValueIn),
+                      FormatMoney(value_out)));
+    }
+
+    const Amount txfee_aux = nValueIn - value_out;
+    if (!MoneyRange(txfee_aux)) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-fee-outofrange");
+    }
+
+    txfee = txfee_aux;
+    return true;
+}
+
+bool AreInputsStandardFromResolvedCoins(
+    const CTransaction &tx, const std::vector<Coin> &resolved_inputs) {
+    if (tx.IsCoinBase()) {
+        return true;
+    }
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        if (tx.vin[i].nFlags == 3) {
+            continue;
+        }
+        const CTxOut &prev = resolved_inputs[i].GetTxOut();
+        std::vector<std::vector<uint8_t>> vSolutions;
+        if (Solver(prev.scriptPubKey, vSolutions) == TxoutType::NONSTANDARD) {
+            return false;
+        }
+    }
+    return true;
+}
 
 class MemPoolAccept {
 public:
@@ -768,6 +1129,7 @@ public:
             };
         }
 
+        /** Parameters for all-or-nothing batch validation/submission (testrawtxbatch / submitrawtxbatch). */
         static ATMPArgs
         RawTxBatch(const Config &config, int64_t accept_time,
                    std::vector<COutPoint> &coins_to_uncache, bool test_accept) {
@@ -842,6 +1204,17 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
+     * All-or-nothing batch validation and single-pass commit for
+     * testrawtxbatch and submitrawtxbatch.
+     */
+    PackageMempoolAcceptResult
+    AcceptRawTxBatch(
+        const std::vector<CTransactionRef> &txns, ATMPArgs &args,
+        const CFeeRate &max_raw_tx_fee_rate,
+        const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
      * Submission of a subpackage.
      * If subpackage size == 1, calls AcceptSingleTransaction() with adjusted
      * ATMPArgs to avoid package policy restrictions like no CPFP carve out
@@ -868,13 +1241,6 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 private:
-public:
-    PackageMempoolAcceptResult AcceptRawTxBatch(
-        const std::vector<CTransactionRef> &txns, ATMPArgs &args,
-        const CFeeRate &max_raw_tx_fee_rate,
-        const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-private:
-    using PendingMempoolNotification = ValidationSignals::MempoolAddedBatchItem;
     // All the intermediate state that gets passed between the various levels
     // of checking a given transaction.
     struct Workspace {
@@ -934,28 +1300,12 @@ private:
         // Pre-resolved input coins and lock points captured during Pass 1 of
         // batch validation so Pass 2 can validate scripts/signatures in parallel.
         std::vector<Coin> m_resolved_inputs;
+        std::vector<int32_t> m_batch_parent_indices;
+        bool m_has_mempool_parents{true};
         std::optional<LockPoints> m_lock_points;
-        std::vector<uint32_t> m_batch_parent_indices;
-        std::vector<CTxMemPool::txiter> m_mempool_parent_iters;
-        bool m_has_mempool_parents{false};
-        bool m_inputs_pre_resolved{false};
 
-        // Checks done outside the locks, reused where they match.
+        // Advisory legacy checks; native admission remains authoritative.
         const PrecomputedAdmissionChecks *m_precomputed{nullptr};
-    };
-
-    struct TxIdIndexSlot {
-        TxId txid;
-        size_t index{0};
-        bool occupied{false};
-    };
-
-    struct BatchLookupContext {
-        const std::vector<CTransactionRef> &txns;
-        const std::vector<TxIdIndexSlot> &txid_table;
-        size_t txid_mask{0};
-        size_t current_tx_idx{0};
-        mutable bool prefetched_cold_utxos{false};
     };
 
     // Run the policy checks on a given transaction, excluding any script
@@ -964,8 +1314,13 @@ private:
     // by a peer, only tests that are fast should be done here (to avoid CPU
     // DoS).
     bool PreChecks(ATMPArgs &args, Workspace &ws,
-                   bool defer_script_checks = false,
-                   const BatchLookupContext *batch_ctx = nullptr)
+                   bool defer_script_checks = false)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
+
+    bool PreChecksBatch(ATMPArgs &args, Workspace &ws, size_t ws_idx,
+                        const std::vector<CTransactionRef> &txns,
+                        const std::vector<BatchTxIdIndexSlot> &txid_table,
+                        size_t txid_mask, bool mempool_nonempty)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
     bool FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws)
@@ -982,9 +1337,10 @@ private:
     // Returns true if the transaction is in the mempool after any size
     // limiting is performed, false otherwise.
     bool Finalize(const ATMPArgs &args, Workspace &ws,
-        std::vector<PendingMempoolNotification> *deferred_notifications = nullptr,
-        std::span<const CTxMemPool::txiter> batch_parent_iters = {},
-        CTxMemPool::txiter *out_iter = nullptr)
+                  std::vector<ValidationSignals::MempoolAddedBatchItem>
+                      *batch_signals = nullptr,
+                  const std::vector<CTxMemPool::txiter> *batch_iters = nullptr,
+                  CTxMemPool::txiter *out_iter = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
     // Submit all transactions to the mempool and call ConsensusScriptChecks to
@@ -994,7 +1350,8 @@ private:
     // temporarily exceeded.
     bool SubmitPackage(const ATMPArgs &args, std::vector<Workspace> &workspaces,
                        PackageValidationState &package_state,
-                       std::map<TxId, MempoolAcceptResult> &results)
+                       std::map<TxId, MempoolAcceptResult> &results,
+                       bool scripts_already_verified = false)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
     // Compare a package's feerate against minimum allowed.
@@ -1055,8 +1412,7 @@ private:
 };
 
 bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
-                              bool defer_script_checks,
-                              const BatchLookupContext *batch_ctx) {
+                              bool defer_script_checks) {
     AssertLockHeld(cs_main);
     AssertLockHeld(m_pool.cs);
     const CTransaction &tx = *ws.m_ptx;
@@ -1081,9 +1437,14 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         return false;
     }
 
+    const bool is_v2_native_tx =
+        std::any_of(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) {
+            return in.nFlags != 0 && !in.vWitnesses.empty();
+        });
+
     // Rather not work on nonstandard transactions (unless -testnet)
     std::string reason;
-    if (m_pool.m_opts.require_standard &&
+    if (m_pool.m_opts.require_standard && !is_v2_native_tx &&
         !IsStandardTx(tx, m_pool.m_opts.max_datacarrier_bytes,
                       m_pool.m_opts.permit_bare_multisig,
                       m_pool.m_opts.dust_relay_feerate, reason)) {
@@ -1093,11 +1454,10 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     // Only accept nLockTime-using transactions that can be mined in the next
     // block; we don't want our mempool filled up with transactions that can't
     // be mined yet.
-    CBlockIndex *const tip = Assert(m_active_chainstate.m_chain.Tip());
     TxValidationState ctxState;
     if (!ContextualCheckTransactionForCurrentBlock(
-            *tip, args.m_config.GetChainParams().GetConsensus(), tx,
-            ctxState)) {
+            *Assert(m_active_chainstate.m_chain.Tip()),
+            args.m_config.GetChainParams().GetConsensus(), tx, ctxState)) {
         // We copy the state from a dummy to ensure we don't increase the
         // ban score of peer for transaction that could be valid in the future.
         return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND,
@@ -1106,8 +1466,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     }
 
     // Is it already in the memory pool?
-    if (!args.m_outside && !m_pool.mapTx.empty() &&
-        m_pool.mapTx.count(txid) != 0) {
+    if (!args.m_outside && m_pool.exists(txid)) {
         return state.Invalid(TxValidationResult::TX_DUPLICATE,
                              "txn-already-in-mempool");
     }
@@ -1116,6 +1475,9 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     // A body validated outside the mempool may conflict with it.
     if (!args.m_outside && !m_pool.mapNextTx.empty()) {
         for (const CTxIn &txin : tx.vin) {
+            if (txin.nFlags == 3) {
+                continue;
+            }
             if (const auto ptxConflicting = m_pool.GetConflictTx(txin.prevout)) {
                 if (m_pool.isAvalancheFinalizedPreConsensus(
                         ptxConflicting->GetId())) {
@@ -1130,240 +1492,18 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         }
     }
 
-    const CCoinsViewCache &coins_cache = m_active_chainstate.CoinsTip();
-
-    if (defer_script_checks) {
-        const bool pool_has_txs = !m_pool.mapTx.empty();
-
-        ws.m_resolved_inputs.resize(tx.vin.size());
-        ws.m_batch_parent_indices.clear();
-        ws.m_mempool_parent_iters.clear();
-        ws.m_has_mempool_parents = false;
-
-        for (size_t i = 0; i < tx.vin.size(); ++i) {
-            const COutPoint &prevout = tx.vin[i].prevout;
-            const TxId &prev_txid = prevout.GetTxId();
-            const uint32_t prev_n = prevout.GetN();
-            bool found_input = false;
-            bool in_batch_or_mempool_tx = false;
-
-            // 1. O(1) lookup in flat intra-batch parent table (zero map churn)
-            if (batch_ctx != nullptr && !batch_ctx->txid_table.empty()) {
-                size_t tslot = prev_txid.GetUint64(0) & batch_ctx->txid_mask;
-                while (batch_ctx->txid_table[tslot].occupied) {
-                    if (batch_ctx->txid_table[tslot].txid == prev_txid) {
-                        const size_t parent_idx =
-                            batch_ctx->txid_table[tslot].index;
-                        if (parent_idx < batch_ctx->current_tx_idx) {
-                            in_batch_or_mempool_tx = true;
-                            const CTransaction &parent_tx =
-                                *batch_ctx->txns[parent_idx];
-                            if (prev_n < parent_tx.vout.size() &&
-                                !parent_tx.vout[prev_n].IsNull()) {
-                                ws.m_resolved_inputs[i] = Coin(
-                                    parent_tx.vout[prev_n], MEMPOOL_HEIGHT,
-                                    false);
-                                ws.m_has_mempool_parents = true;
-                                const uint32_t pidx =
-                                    static_cast<uint32_t>(parent_idx);
-                                if (std::find(
-                                        ws.m_batch_parent_indices.begin(),
-                                        ws.m_batch_parent_indices.end(),
-                                        pidx) ==
-                                    ws.m_batch_parent_indices.end()) {
-                                    ws.m_batch_parent_indices.push_back(pidx);
-                                }
-                                found_input = true;
-                            }
-                        }
-                        break;
-                    }
-                    tslot = (tslot + 1) & batch_ctx->txid_mask;
-                }
-            }
-
-            // 2. Single-probe lookup in confirmed CoinsTip() RAM cache
-            // (checked before mapTx.find so confirmed inputs skip mempool index
-            // lookups even when the mempool is non-empty).
-            if (!found_input && !in_batch_or_mempool_tx) {
-                if (const Coin *cached_coin = coins_cache.PeekCoin(prevout)) {
-                    ws.m_resolved_inputs[i] = *cached_coin;
-                    found_input = true;
-                }
-            }
-
-            // 3. Check existing mempool transactions if not in batch or CoinsTip() cache
-            if (!found_input && !in_batch_or_mempool_tx && pool_has_txs) {
-                auto pit = m_pool.mapTx.find(prev_txid);
-                if (pit != m_pool.mapTx.end()) {
-                    in_batch_or_mempool_tx = true;
-                    const CTransaction &parent_tx = (*pit)->GetTx();
-                    if (prev_n < parent_tx.vout.size() &&
-                        !parent_tx.vout[prev_n].IsNull()) {
-                        ws.m_resolved_inputs[i] = Coin(
-                            parent_tx.vout[prev_n], MEMPOOL_HEIGHT, false);
-                        ws.m_has_mempool_parents = true;
-                        if (std::find(ws.m_mempool_parent_iters.begin(),
-                                      ws.m_mempool_parent_iters.end(),
-                                      pit) ==
-                            ws.m_mempool_parent_iters.end()) {
-                            ws.m_mempool_parent_iters.push_back(pit);
-                        }
-                        found_input = true;
-                    }
-                }
-            }
-
-            // 4. Cold disk UTXO fallback (lazily triggers one-time batch readahead)
-            if (!found_input && !in_batch_or_mempool_tx) {
-                if (batch_ctx != nullptr && !batch_ctx->prefetched_cold_utxos &&
-                    batch_ctx->txns.size() >= 8) {
-                    batch_ctx->prefetched_cold_utxos = true;
-                    std::vector<COutPoint> cold_outpoints;
-                    for (size_t k = batch_ctx->current_tx_idx;
-                         k < batch_ctx->txns.size(); ++k) {
-                        for (const auto &in : batch_ctx->txns[k]->vin) {
-                            const TxId &ptxid = in.prevout.GetTxId();
-                            bool in_b = false;
-                            if (!batch_ctx->txid_table.empty()) {
-                                size_t ts =
-                                    ptxid.GetUint64(0) & batch_ctx->txid_mask;
-                                while (batch_ctx->txid_table[ts].occupied) {
-                                    if (batch_ctx->txid_table[ts].txid ==
-                                        ptxid) {
-                                        in_b = true;
-                                        break;
-                                    }
-                                    ts = (ts + 1) & batch_ctx->txid_mask;
-                                }
-                            }
-                            if (!in_b &&
-                                !coins_cache.HaveCoinInCache(in.prevout) &&
-                                (!pool_has_txs ||
-                                 m_pool.mapTx.count(ptxid) == 0)) {
-                                cold_outpoints.push_back(in.prevout);
-                            }
-                        }
-                    }
-                    if (cold_outpoints.size() >= 8) {
-                        m_active_chainstate.CoinsDB().PrefetchOutpointsAsync(
-                            cold_outpoints);
-                    }
-                }
-                coins_to_uncache.push_back(prevout);
-                const Coin &coin = coins_cache.AccessCoin(prevout);
-                if (!coin.IsSpent()) {
-                    ws.m_resolved_inputs[i] = coin;
-                    found_input = true;
-                }
-            }
-
-            if (!found_input) {
-                for (size_t out = 0; out < tx.vout.size(); out++) {
-                    if (coins_cache.HaveCoinInCache(COutPoint(txid, out))) {
-                        return state.Invalid(TxValidationResult::TX_DUPLICATE,
-                                             "txn-already-known");
-                    }
-                }
-                return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
-                                     "bad-txns-inputs-missingorspent");
-            }
-        }
-
-        // Evaluate BIP68 sequence locks directly from pre-resolved inputs
-        LockPoints lock_points{-1, -1};
-        if (tx.nVersion >= 2) {
-            std::vector<int> prev_heights(tx.vin.size());
-            for (size_t i = 0; i < tx.vin.size(); ++i) {
-                const uint32_t h = ws.m_resolved_inputs[i].GetHeight();
-                prev_heights[i] = (h == MEMPOOL_HEIGHT)
-                                      ? (tip->nHeight + 1)
-                                      : static_cast<int>(h);
-            }
-            CBlockIndex next_tip;
-            next_tip.pprev = tip;
-            next_tip.nHeight = tip->nHeight + 1;
-            const auto [min_height, min_time] = CalculateSequenceLocks(
-                tx, STANDARD_LOCKTIME_VERIFY_FLAGS, prev_heights, next_tip);
-            lock_points = LockPoints{min_height, min_time};
-            if (!EvaluateSequenceLocks(
-                    next_tip, {lock_points.height, lock_points.time})) {
-                return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND,
-                                     "non-BIP68-final");
-            }
-        }
-
-        // Evaluate CheckTxInputs directly over pre-resolved inputs
-        const int nSpendHeight = tip->nHeight + 1;
-        Amount nValueIn = Amount::zero();
-        for (size_t i = 0; i < tx.vin.size(); ++i) {
-            const Coin &coin = ws.m_resolved_inputs[i];
-            assert(!coin.IsSpent());
-            if (coin.IsCoinBase() &&
-                nSpendHeight - static_cast<int>(coin.GetHeight()) <
-                    COINBASE_MATURITY) {
-                return state.Invalid(
-                    TxValidationResult::TX_PREMATURE_SPEND,
-                    "bad-txns-premature-spend-of-coinbase",
-                    strprintf("tried to spend coinbase at depth %d",
-                              nSpendHeight -
-                                  static_cast<int>(coin.GetHeight())));
-            }
-            const CTxOut &prev_out = coin.GetTxOut();
-            nValueIn += prev_out.nValue;
-            if (!MoneyRange(prev_out.nValue) || !MoneyRange(nValueIn)) {
-                return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                     "bad-txns-inputvalues-outofrange");
-            }
-        }
-
-        const Amount value_out = tx.GetValueOut();
-        if (nValueIn < value_out) {
-            return state.Invalid(
-                TxValidationResult::TX_CONSENSUS, "bad-txns-in-belowout",
-                strprintf("value in (%s) < value out (%s)",
-                          FormatMoney(nValueIn), FormatMoney(value_out)));
-        }
-
-        const Amount txfee_aux = nValueIn - value_out;
-        if (!MoneyRange(txfee_aux)) {
-            return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                 "bad-txns-fee-outofrange");
-        }
-        ws.m_base_fees = txfee_aux;
-
-        // Evaluate AreInputsStandard directly over pre-resolved inputs
-        if (m_pool.m_opts.require_standard) {
-            std::vector<std::vector<uint8_t>> vSolutions;
-            for (size_t i = 0; i < tx.vin.size(); ++i) {
-                vSolutions.clear();
-                const CTxOut &prev = ws.m_resolved_inputs[i].GetTxOut();
-                if (Solver(prev.scriptPubKey, vSolutions) ==
-                    TxoutType::NONSTANDARD) {
-                    return state.Invalid(
-                        TxValidationResult::TX_INPUTS_NOT_STANDARD,
-                        "bad-txns-nonstandard-inputs");
-                }
-            }
-        }
-
-        ws.m_modified_fees = ws.m_base_fees;
-        if (!m_pool.mapDeltas.empty()) {
-            m_pool.ApplyDelta(txid, ws.m_modified_fees);
-        }
-        ws.m_lock_points = lock_points;
-        ws.m_inputs_pre_resolved = true;
-        return true;
-    }
-
     if (args.m_outside) {
         m_view.SetBackend(*Assert(m_outside_view));
     } else {
         m_view.SetBackend(m_viewmempool);
     }
 
+    const CCoinsViewCache &coins_cache = m_active_chainstate.CoinsTip();
     // Do all inputs exist?
     for (const CTxIn &txin : tx.vin) {
+        if (txin.nFlags == 3) {
+            continue;
+        }
         if (!coins_cache.HaveCoinInCache(txin.prevout)) {
             coins_to_uncache.push_back(txin.prevout);
         }
@@ -1388,12 +1528,6 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
             return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
                                  "bad-txns-inputs-missingorspent");
         }
-    }
-
-    // Are the actual inputs available?
-    if (!m_view.HaveInputs(tx)) {
-        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
-                             "bad-txns-inputs-spent");
     }
 
     // Bring the best block into scope.
@@ -1432,7 +1566,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     }
 
     // Check for non-standard pay-to-script-hash in inputs
-    if (m_pool.m_opts.require_standard &&
+    if (m_pool.m_opts.require_standard && !is_v2_native_tx &&
         !AreInputsStandard(tx, m_view, ws.m_next_block_script_verify_flags)) {
         return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD,
                              "bad-txns-nonstandard-inputs");
@@ -1449,6 +1583,19 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
                              SCRIPT_CHARGE_REJECT_REASON);
     }
 
+    if (defer_script_checks) {
+        ws.m_resolved_inputs.resize(tx.vin.size());
+        for (size_t i = 0; i < tx.vin.size(); ++i) {
+            if (tx.vin[i].nFlags == 3) {
+                ws.m_resolved_inputs[i] =
+                    Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+            } else {
+                ws.m_resolved_inputs[i] = m_view.AccessCoin(tx.vin[i].prevout);
+            }
+        }
+        return true;
+    }
+
     // Validate input scripts against standard script flags.
     const uint32_t scriptVerifyFlags =
         ws.m_next_block_script_verify_flags | STANDARD_SCRIPT_VERIFY_FLAGS;
@@ -1462,6 +1609,172 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     }
 
     return FinalizeDeferredPreChecks(args, ws);
+}
+
+bool MemPoolAccept::PreChecksBatch(
+    ATMPArgs &args, Workspace &ws, size_t ws_idx,
+    const std::vector<CTransactionRef> &txns,
+    const std::vector<BatchTxIdIndexSlot> &txid_table, size_t txid_mask,
+    bool mempool_nonempty) {
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_pool.cs);
+    const CTransaction &tx = *ws.m_ptx;
+    const TxId &txid = ws.m_ptx->GetId();
+    std::vector<COutPoint> &coins_to_uncache = args.m_coins_to_uncache;
+    TxValidationState &state = ws.m_state;
+
+    if (ws.m_regular_tx_checked) {
+        if (!ws.m_regular_tx_valid) {
+            state = ws.m_regular_tx_state;
+            return false;
+        }
+    } else if (!CheckRegularTransaction(tx, state)) {
+        return false;
+    }
+
+    const bool is_v2_native_tx =
+        std::any_of(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) {
+            return in.nFlags != 0 && !in.vWitnesses.empty();
+        });
+
+    std::string reason;
+    if (m_pool.m_opts.require_standard && !is_v2_native_tx &&
+        !IsStandardTx(tx, m_pool.m_opts.max_datacarrier_bytes,
+                      m_pool.m_opts.permit_bare_multisig,
+                      m_pool.m_opts.dust_relay_feerate, reason)) {
+        return state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason);
+    }
+
+    CBlockIndex *const tip = Assert(m_active_chainstate.m_chain.Tip());
+    TxValidationState ctxState;
+    if (!ContextualCheckTransactionForCurrentBlock(
+            *tip, args.m_config.GetChainParams().GetConsensus(), tx,
+            ctxState)) {
+        return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND,
+                             ctxState.GetRejectReason(),
+                             ctxState.GetDebugMessage());
+    }
+
+    if (mempool_nonempty) {
+        if (m_pool.mapTx.find(txid) != m_pool.mapTx.end()) {
+            return state.Invalid(TxValidationResult::TX_DUPLICATE,
+                                 "txn-already-in-mempool");
+        }
+        for (const CTxIn &txin : tx.vin) {
+            if (txin.nFlags == 3) {
+                continue;
+            }
+            if (const auto ptxConflicting =
+                    m_pool.GetConflictTx(txin.prevout)) {
+                if (m_pool.isAvalancheFinalizedPreConsensus(
+                        ptxConflicting->GetId())) {
+                    return state.Invalid(TxValidationResult::TX_CONFLICT,
+                                         "finalized-tx-conflict");
+                }
+                return state.Invalid(
+                    TxValidationResult::TX_AVALANCHE_RECONSIDERABLE,
+                    "txn-mempool-conflict");
+            }
+        }
+    }
+
+    ws.m_resolved_inputs.resize(tx.vin.size());
+    ws.m_batch_parent_indices.assign(tx.vin.size(), -1);
+    ws.m_has_mempool_parents = false;
+    const CCoinsViewCache &coins_cache = m_active_chainstate.CoinsTip();
+
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        const CTxIn &txin = tx.vin[i];
+        if (txin.nFlags == 3) {
+            ws.m_resolved_inputs[i] =
+                Coin(CTxOut(Amount::zero(), CScript()), 1, false);
+            continue;
+        }
+        bool resolved = false;
+        if (!txid_table.empty()) {
+            const TxId &prev_txid = txin.prevout.GetTxId();
+            size_t tslot = prev_txid.GetUint64(0) & txid_mask;
+            while (txid_table[tslot].occupied) {
+                if (txid_table[tslot].txid == prev_txid) {
+                    const size_t parent_idx = txid_table[tslot].index;
+                    if (parent_idx < ws_idx) {
+                        const CTransaction &parent_tx = *txns[parent_idx];
+                        const uint32_t n = txin.prevout.GetN();
+                        if (n < parent_tx.vout.size() &&
+                            !parent_tx.vout[n].IsNull()) {
+                            ws.m_resolved_inputs[i] =
+                                Coin(parent_tx.vout[n], MEMPOOL_HEIGHT, false);
+                            ws.m_batch_parent_indices[i] =
+                                static_cast<int32_t>(parent_idx);
+                            ws.m_has_mempool_parents = true;
+                            resolved = true;
+                        }
+                    }
+                    break;
+                }
+                tslot = (tslot + 1) & txid_mask;
+            }
+        }
+        if (!resolved && mempool_nonempty) {
+            auto mit = m_pool.mapTx.find(txin.prevout.GetTxId());
+            if (mit != m_pool.mapTx.end()) {
+                const CTransaction &ptx = (*mit)->GetTx();
+                const uint32_t n = txin.prevout.GetN();
+                if (n < ptx.vout.size() && !ptx.vout[n].IsNull()) {
+                    ws.m_resolved_inputs[i] =
+                        Coin(ptx.vout[n], MEMPOOL_HEIGHT, false);
+                    ws.m_has_mempool_parents = true;
+                    resolved = true;
+                }
+            }
+        }
+        if (!resolved) {
+            if (!coins_cache.HaveCoinInCache(txin.prevout)) {
+                coins_to_uncache.push_back(txin.prevout);
+            }
+            const Coin &coin = coins_cache.AccessCoin(txin.prevout);
+            if (!coin.IsSpent()) {
+                ws.m_resolved_inputs[i] = coin;
+                resolved = true;
+            }
+        }
+        if (!resolved) {
+            for (size_t out = 0; out < tx.vout.size(); out++) {
+                if (coins_cache.HaveCoinInCache(COutPoint(txid, out))) {
+                    return state.Invalid(TxValidationResult::TX_DUPLICATE,
+                                         "txn-already-known");
+                }
+            }
+            return state.Invalid(TxValidationResult::TX_MISSING_INPUTS,
+                                 "bad-txns-inputs-missingorspent");
+        }
+    }
+
+    const std::optional<LockPoints> lock_points{
+        CalculateLockPointsFromResolvedCoins(tip, tx, ws.m_resolved_inputs)};
+    if (!lock_points.has_value() ||
+        !CheckSequenceLocksAtTip(tip, *lock_points)) {
+        return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND,
+                             "non-BIP68-final");
+    }
+
+    if (!CheckTxInputsFromResolvedCoins(tx, state, ws.m_resolved_inputs,
+                                        tip->nHeight + 1, ws.m_base_fees)) {
+        return false;
+    }
+
+    if (m_pool.m_opts.require_standard && !is_v2_native_tx &&
+        !AreInputsStandardFromResolvedCoins(tx, ws.m_resolved_inputs)) {
+        return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD,
+                             "bad-txns-nonstandard-inputs");
+    }
+
+    ws.m_modified_fees = ws.m_base_fees;
+    if (!m_pool.mapDeltas.empty()) {
+        m_pool.ApplyDelta(txid, ws.m_modified_fees);
+    }
+    ws.m_lock_points = lock_points;
+    return true;
 }
 
 bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
@@ -1570,9 +1883,10 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs &args, Workspace &ws) {
     return true;
 }
 
-bool MemPoolAccept::Finalize(const ATMPArgs &args, Workspace &ws,
-    std::vector<PendingMempoolNotification> *deferred_notifications,
-    std::span<const CTxMemPool::txiter> batch_parent_iters,
+bool MemPoolAccept::Finalize(
+    const ATMPArgs &args, Workspace &ws,
+    std::vector<ValidationSignals::MempoolAddedBatchItem> *batch_signals,
+    const std::vector<CTxMemPool::txiter> *batch_iters,
     CTxMemPool::txiter *out_iter) {
     AssertLockHeld(cs_main);
     AssertLockHeld(m_pool.cs);
@@ -1583,29 +1897,37 @@ bool MemPoolAccept::Finalize(const ATMPArgs &args, Workspace &ws,
     // Store transaction in memory
     CTxMemPoolEntry *pentry = ws.m_entry.release();
     auto entry = CTxMemPoolEntryRef::acquire(pentry);
-    const auto newit = m_pool.addUnchecked(entry, !ws.m_inputs_pre_resolved,
-                                         batch_parent_iters);
-    if (out_iter) *out_iter = newit;
-
+    CTxMemPool::txiter it = m_pool.addUnchecked(
+        entry, ws.m_has_mempool_parents,
+        ws.m_batch_parent_indices.empty() ? nullptr
+                                          : &ws.m_batch_parent_indices,
+        batch_iters);
+    if (out_iter != nullptr) {
+        *out_iter = it;
+    }
     if (m_pool.m_opts.signals) {
         // Every subscriber gets the notification. Only the coins are optional.
-        std::shared_ptr<const std::vector<Coin>> coins;
+        std::shared_ptr<const std::vector<Coin>> spent_coins_ptr;
         if (m_pool.m_opts.signals->HasSpentCoinsSubscribers()) {
-            auto spentCoins = ws.m_resolved_inputs.empty()
-                ? GetSpentCoins(ws.m_ptx, m_view)
-                : std::optional<std::vector<Coin>>(
-                      std::move(ws.m_resolved_inputs));
-            Assume(spentCoins.has_value());
-            if (spentCoins.has_value()) {
-                coins = std::make_shared<const std::vector<Coin>>(
-                    std::move(*spentCoins));
+            if (!ws.m_resolved_inputs.empty()) {
+                spent_coins_ptr = std::make_shared<const std::vector<Coin>>(
+                    std::move(ws.m_resolved_inputs));
+            } else {
+                auto spentCoins = GetSpentCoins(ws.m_ptx, m_view);
+                Assume(spentCoins.has_value());
+                if (spentCoins.has_value()) {
+                    spent_coins_ptr = std::make_shared<const std::vector<Coin>>(
+                        std::move(*spentCoins));
+                }
             }
         }
-        const auto seq = m_pool.GetAndIncrementSequence();
-        if (deferred_notifications) {
-            deferred_notifications->push_back({ws.m_ptx, std::move(coins), seq});
+        const uint64_t seq = m_pool.GetAndIncrementSequence();
+        if (batch_signals != nullptr) {
+            batch_signals->push_back(ValidationSignals::MempoolAddedBatchItem{
+                ws.m_ptx, std::move(spent_coins_ptr), seq});
         } else {
-            m_pool.m_opts.signals->TransactionAddedToMempool(ws.m_ptx, std::move(coins), seq);
+            m_pool.m_opts.signals->TransactionAddedToMempool(
+                ws.m_ptx, std::move(spent_coins_ptr), seq);
         }
     }
 
@@ -1629,23 +1951,40 @@ bool MemPoolAccept::Finalize(const ATMPArgs &args, Workspace &ws,
 bool MemPoolAccept::SubmitPackage(
     const ATMPArgs &args, std::vector<Workspace> &workspaces,
     PackageValidationState &package_state,
-    std::map<TxId, MempoolAcceptResult> &results) {
+    std::map<TxId, MempoolAcceptResult> &results,
+    bool scripts_already_verified) {
     AssertLockHeld(cs_main);
     AssertLockHeld(m_pool.cs);
+    CTxMemPool::ScopedSnapshotDefer snap_defer(m_pool);
+    const CBlockIndex *tip = m_active_chainstate.m_chain.Tip();
+    if (tip) {
+        m_pool.SyncMerklixOverlayToTip(
+            tip->GetBlockHash(), static_cast<uint64_t>(tip->nHeight + 1),
+            static_cast<uint64_t>(tip->GetMedianTimePast()));
+    }
     // Sanity check: none of the transactions should be in the mempool.
     assert(std::all_of(
         workspaces.cbegin(), workspaces.cend(),
         [this](const auto &ws) { return !m_pool.exists(ws.m_ptx->GetId()); }));
 
     bool all_submitted = true;
+    std::vector<ValidationSignals::MempoolAddedBatchItem> batch_signals;
+    if (m_pool.m_opts.signals && workspaces.size() > 1) {
+        batch_signals.reserve(workspaces.size());
+    }
+    auto *batch_signals_ptr =
+        (m_pool.m_opts.signals && workspaces.size() > 1) ? &batch_signals
+                                                         : nullptr;
+    std::vector<CTxMemPool::txiter> batch_iters(workspaces.size());
     // ConsensusScriptChecks adds to the script cache and is therefore
     // consensus-critical; CheckInputsFromMempoolAndCache asserts that
     // transactions only spend coins available from the mempool or UTXO set.
     // Submit each transaction to the mempool immediately after calling
     // ConsensusScriptChecks to make the outputs available for subsequent
     // transactions.
-    for (Workspace &ws : workspaces) {
-        if (!ConsensusScriptChecks(args, ws)) {
+    for (size_t idx = 0; idx < workspaces.size(); ++idx) {
+        Workspace &ws = workspaces[idx];
+        if (!scripts_already_verified && !ConsensusScriptChecks(args, ws)) {
             results.emplace(ws.m_ptx->GetId(),
                             MempoolAcceptResult::Failure(ws.m_state));
             // Since PreChecks() passed, this should never fail.
@@ -1664,7 +2003,8 @@ bool MemPoolAccept::SubmitPackage(
         // Instead, allow the mempool to temporarily bypass limits, the maximum
         // package size) while submitting transactions individually and then
         // trim at the very end.
-        if (!Finalize(args, ws)) {
+        if (!Finalize(args, ws, batch_signals_ptr, &batch_iters,
+                      &batch_iters[idx])) {
             results.emplace(ws.m_ptx->GetId(),
                             MempoolAcceptResult::Failure(ws.m_state));
             // Since LimitMempoolSize() won't be called, this should never fail.
@@ -1675,15 +2015,22 @@ bool MemPoolAccept::SubmitPackage(
         }
     }
 
+    if (batch_signals_ptr != nullptr && !batch_signals.empty()) {
+        m_pool.m_opts.signals->TransactionsAddedToMempoolBatch(
+            std::move(batch_signals));
+    }
+
     // It may or may not be the case that all the transactions made it into the
     // mempool. Regardless, make sure we haven't exceeded max mempool size.
     m_pool.LimitSize(m_active_chainstate.CoinsTip());
 
     std::vector<TxId> all_package_txids;
-    all_package_txids.reserve(workspaces.size());
-    std::transform(workspaces.cbegin(), workspaces.cend(),
-                   std::back_inserter(all_package_txids),
-                   [](const auto &ws) { return ws.m_ptx->GetId(); });
+    if (args.m_package_feerates) {
+        all_package_txids.reserve(workspaces.size());
+        std::transform(workspaces.cbegin(), workspaces.cend(),
+                       std::back_inserter(all_package_txids),
+                       [](const auto &ws) { return ws.m_ptx->GetId(); });
+    }
 
     // Add successful results. The returned results may change later if
     // LimitMempoolSize() evicts them.
@@ -1899,6 +2246,12 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(
                                             effective_feerate, single_txid);
     }
 
+    if (tip) {
+        m_pool.SyncMerklixOverlayToTip(
+            tip->GetBlockHash(), static_cast<uint64_t>(tip->nHeight + 1),
+            static_cast<uint64_t>(tip->GetMedianTimePast()));
+    }
+
     if (!Finalize(args, ws)) {
         // The only possible failure reason is fee-related (mempool full).
         // Failed for fee reasons. Provide the effective feerate and which txns
@@ -2034,6 +2387,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(
     return PackageMempoolAcceptResult(package_state, std::move(results));
 }
 
+
 PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
     const std::vector<CTransactionRef> &txns, ATMPArgs &args,
     const CFeeRate &max_raw_tx_fee_rate,
@@ -2048,7 +2402,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
         return PackageMempoolAcceptResult(package_state, {});
     }
 
-    std::vector<TxIdIndexSlot> txid_table;
+    std::vector<BatchTxIdIndexSlot> txid_table;
     size_t txid_mask = 0;
 
     if (batch_count > 1) {
@@ -2100,6 +2454,9 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
         for (size_t i = 0; i < batch_count; ++i) {
             const auto &tx = txns[i];
             for (const auto &input : tx->vin) {
+                if (input.nFlags == 3) {
+                    continue;
+                }
                 const TxId &prev_txid = input.prevout.GetTxId();
                 size_t tslot = prev_txid.GetUint64(0) & txid_mask;
                 while (txid_table[tslot].occupied) {
@@ -2153,169 +2510,180 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
     }
 
     std::map<TxId, MempoolAcceptResult> results;
-    std::vector<PendingMempoolNotification> deferred_notifications;
-    if (!args.m_test_accept && m_pool.m_opts.signals) {
-        deferred_notifications.reserve(workspaces.size());
+    LOCK(m_pool.cs);
+    CTxMemPool::ScopedSnapshotDefer snap_defer(m_pool);
+
+    auto cleanup_views = []() {};
+
+    // Prefetch only uncached disk UTXO pages in sorted key order before Pass 1.
+    if (txns.size() >= 8) {
+        CCoinsViewCache &coins_tip = m_active_chainstate.CoinsTip();
+        std::vector<COutPoint> batch_outpoints;
+        batch_outpoints.reserve(txns.size() * 2);
+        for (const auto &tx : txns) {
+            for (const auto &in : tx->vin) {
+                if (in.nFlags != 3 && !coins_tip.HaveCoinInCache(in.prevout)) {
+                    batch_outpoints.push_back(in.prevout);
+                }
+            }
+        }
+        if (!batch_outpoints.empty()) {
+            coins_tip.PrefetchOutpointsAsync(batch_outpoints);
+        }
     }
 
-    {
-        LOCK(m_pool.cs);
-        CTxMemPool::ScopedSnapshotDefer snap_defer(m_pool);
+    const bool mempool_nonempty = !m_pool.mapTx.empty();
 
-        // Pass 1: Sequential UTXO dependency resolution & fast policy/input checks.
-        BatchLookupContext batch_ctx{txns, txid_table, txid_mask, 0, false};
-        for (size_t idx = 0; idx < workspaces.size(); ++idx) {
-            batch_ctx.current_tx_idx = idx;
-            Workspace &ws = workspaces[idx];
-            if (!PreChecks(args, ws, /*defer_script_checks=*/true,
-                           &batch_ctx)) {
+    // Pass 1: Single-wave UTXO dependency resolution & fast policy/input checks.
+    for (size_t ws_idx = 0; ws_idx < workspaces.size(); ++ws_idx) {
+        Workspace &ws = workspaces[ws_idx];
+        if (!PreChecksBatch(args, ws, ws_idx, txns, txid_table, txid_mask,
+                            mempool_nonempty)) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX,
+                                  "transaction failed");
+            results.emplace(ws.m_ptx->GetId(),
+                            MempoolAcceptResult::Failure(ws.m_state));
+            return PackageMempoolAcceptResult(package_state,
+                                              std::move(results));
+        }
+    }
+
+    // Pass 2: Static UTXO Dependency-Graph Multi-Core Parallel Script & Batch
+    // Signature Validation using the pre-resolved coins captured in Pass 1.
+    ValidationCache &val_cache = GetValidationCache();
+    std::vector<size_t> uncached_ws_indices;
+    uncached_ws_indices.reserve(workspaces.size());
+    for (size_t idx = 0; idx < workspaces.size(); ++idx) {
+        Workspace &ws = workspaces[idx];
+        const CTransaction &tx = *ws.m_ptx;
+        const uint32_t scriptVerifyFlags =
+            ws.m_next_block_script_verify_flags | STANDARD_SCRIPT_VERIFY_FLAGS;
+        ScriptCacheKey hashCacheEntry(
+            tx, scriptVerifyFlags, val_cache.ScriptExecutionCacheHasher());
+        ScriptCacheElement elem(hashCacheEntry, 0);
+        if (val_cache.m_script_execution_cache.get(elem, /*erase=*/true)) {
+            TxSigCheckLimiter txLimiter;
+            if (!txLimiter.consume_and_check(elem.nSigChecks)) {
+                ws.m_state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                   "too-many-sigchecks");
                 package_state.Invalid(PackageValidationResult::PCKG_TX,
                                       "transaction failed");
                 results.emplace(ws.m_ptx->GetId(),
                                 MempoolAcceptResult::Failure(ws.m_state));
+                cleanup_views();
+                return PackageMempoolAcceptResult(package_state,
+                                                  std::move(results));
+            }
+            ws.m_sig_checks_standard = elem.nSigChecks;
+
+        } else {
+            uncached_ws_indices.push_back(idx);
+        }
+    }
+
+    if (!uncached_ws_indices.empty()) {
+        const size_t n_uncached = uncached_ws_indices.size();
+        const unsigned int hw_threads =
+            std::max(1u, std::thread::hardware_concurrency());
+        const size_t num_workers =
+            (n_uncached >= 2)
+                ? std::min<size_t>(n_uncached, static_cast<size_t>(hw_threads))
+                : 1;
+        std::vector<std::optional<ParallelTxScriptError>> ws_errors(n_uncached);
+        std::vector<lotus::v2::BatchSigCollector> worker_collectors(
+            num_workers);
+        std::atomic<size_t> next_k{0};
+        std::atomic<size_t> min_failed_k{n_uncached};
+
+        auto worker_fn = [&](size_t tid) {
+            lotus::v2::BatchSigCollector &local_sigs = worker_collectors[tid];
+            while (true) {
+                const size_t k = next_k.fetch_add(1, std::memory_order_relaxed);
+                if (k >= n_uncached ||
+                    k > min_failed_k.load(std::memory_order_relaxed)) {
+                    break;
+                }
+                Workspace &ws = workspaces[uncached_ws_indices[k]];
+                const CTransaction &tx = *ws.m_ptx;
+                const uint32_t scriptVerifyFlags =
+                    ws.m_next_block_script_verify_flags |
+                    STANDARD_SCRIPT_VERIFY_FLAGS;
+
+                TxSigCheckLimiter txLimiter;
+                auto err = VerifyTxScriptsFromResolvedCoins(
+                    tx, ws.m_resolved_inputs, scriptVerifyFlags,
+                    /*sigCacheStore=*/true, tx.GetPrecomputedData(),
+                    val_cache.m_signature_cache, ws.m_sig_checks_standard,
+                    txLimiter, nullptr, &local_sigs);
+                if (err.has_value()) {
+                    ws_errors[k] = std::move(err);
+                    size_t prev = min_failed_k.load(std::memory_order_relaxed);
+                    while (k < prev &&
+                           !min_failed_k.compare_exchange_weak(
+                               prev, k, std::memory_order_relaxed)) {
+                    }
+                }
+            }
+        };
+
+        util::GetParallelRangeExecutor().Run(
+            num_workers, 1, [&](size_t begin, size_t end) {
+                for (size_t tid = begin; tid < end; ++tid) worker_fn(tid);
+            });
+
+        for (size_t k = 0; k < n_uncached; ++k) {
+            if (ws_errors[k].has_value()) {
+                Workspace &ws = workspaces[uncached_ws_indices[k]];
+                ws.m_state.Invalid(ws_errors[k]->result,
+                                   ws_errors[k]->reject_reason,
+                                   ws_errors[k]->debug_message);
+                package_state.Invalid(PackageValidationResult::PCKG_TX,
+                                      "transaction failed");
+                results.emplace(ws.m_ptx->GetId(),
+                                MempoolAcceptResult::Failure(ws.m_state));
+                cleanup_views();
                 return PackageMempoolAcceptResult(package_state,
                                                   std::move(results));
             }
         }
 
-        // Pass 2: Static UTXO Dependency-Graph Multi-Core Parallel Script & Batch
-        // Signature Validation using the pre-resolved coins captured in Pass 1.
-        ValidationCache &val_cache = GetValidationCache();
-        std::vector<size_t> uncached_ws_indices;
-        uncached_ws_indices.reserve(workspaces.size());
-        for (size_t idx = 0; idx < workspaces.size(); ++idx) {
-            Workspace &ws = workspaces[idx];
-            const CTransaction &tx = *ws.m_ptx;
-            const uint32_t scriptVerifyFlags =
-                ws.m_next_block_script_verify_flags |
-                STANDARD_SCRIPT_VERIFY_FLAGS;
-            ScriptCacheKey hashCacheEntry(
-                tx, scriptVerifyFlags, val_cache.ScriptExecutionCacheHasher());
-            ScriptCacheElement elem(hashCacheEntry, 0);
-            if (val_cache.m_script_execution_cache.get(elem, /*erase=*/true)) {
-                TxSigCheckLimiter txLimiter;
-                if (!txLimiter.consume_and_check(elem.nSigChecks)) {
-                    ws.m_state.Invalid(TxValidationResult::TX_CONSENSUS,
-                                       "too-many-sigchecks");
-                    package_state.Invalid(PackageValidationResult::PCKG_TX,
-                                          "transaction failed");
-                    results.emplace(ws.m_ptx->GetId(),
-                                    MempoolAcceptResult::Failure(ws.m_state));
-                    return PackageMempoolAcceptResult(package_state,
-                                                      std::move(results));
-                }
-                ws.m_sig_checks_standard = elem.nSigChecks;
-            } else {
-                uncached_ws_indices.push_back(idx);
-            }
+        lotus::v2::BatchSigCollector combined_sigs;
+        for (auto &wc : worker_collectors) {
+            combined_sigs.Merge(std::move(wc));
         }
-
-        if (!uncached_ws_indices.empty()) {
-            const size_t n_uncached = uncached_ws_indices.size();
-            const unsigned int hw_threads =
-                std::max(1u, std::thread::hardware_concurrency());
-            const size_t num_workers =
-                (n_uncached >= 2)
-                    ? std::min<size_t>(n_uncached,
-                                       static_cast<size_t>(hw_threads))
-                    : 1;
-            std::vector<std::optional<ParallelTxScriptError>> ws_errors(
-                n_uncached);
-            std::vector<lotus::v2::BatchSigCollector> worker_collectors(
-                num_workers);
-            std::atomic<size_t> next_k{0};
-            std::atomic<size_t> min_failed_k{n_uncached};
-
-            auto worker_fn = [&](size_t tid) {
-                lotus::v2::BatchSigCollector &local_sigs =
-                    worker_collectors[tid];
-                while (true) {
-                    const size_t k =
-                        next_k.fetch_add(1, std::memory_order_relaxed);
-                    if (k >= n_uncached ||
-                        k > min_failed_k.load(std::memory_order_relaxed)) {
-                        break;
-                    }
+        if (!combined_sigs.Empty()) {
+            if (!combined_sigs.VerifyAll()) {
+                for (size_t k = 0; k < n_uncached; ++k) {
                     Workspace &ws = workspaces[uncached_ws_indices[k]];
                     const CTransaction &tx = *ws.m_ptx;
                     const uint32_t scriptVerifyFlags =
                         ws.m_next_block_script_verify_flags |
                         STANDARD_SCRIPT_VERIFY_FLAGS;
                     TxSigCheckLimiter txLimiter;
+                    int dummy_sigchecks = 0;
                     auto err = VerifyTxScriptsFromResolvedCoins(
                         tx, ws.m_resolved_inputs, scriptVerifyFlags,
-                        /*sigCacheStore=*/true, ws.m_ptx->GetPrecomputedData(),
-                        val_cache.m_signature_cache, ws.m_sig_checks_standard,
-                        txLimiter, nullptr, &local_sigs);
+                        /*sigCacheStore=*/false, tx.GetPrecomputedData(),
+                        val_cache.m_signature_cache, dummy_sigchecks, txLimiter,
+                        nullptr, nullptr);
                     if (err.has_value()) {
-                        ws_errors[k] = std::move(err);
-                        size_t prev =
-                            min_failed_k.load(std::memory_order_relaxed);
-                        while (k < prev &&
-                               !min_failed_k.compare_exchange_weak(
-                                   prev, k, std::memory_order_relaxed)) {
-                        }
+                        ws.m_state.Invalid(err->result, err->reject_reason,
+                                           err->debug_message);
+                        package_state.Invalid(PackageValidationResult::PCKG_TX,
+                                              "transaction failed");
+                        results.emplace(
+                            ws.m_ptx->GetId(),
+                            MempoolAcceptResult::Failure(ws.m_state));
+                        cleanup_views();
+                        return PackageMempoolAcceptResult(package_state,
+                                                          std::move(results));
                     }
                 }
-            };
-
-            util::GetParallelRangeExecutor().Run(
-                num_workers, 1, [&](size_t begin, size_t end) {
-                    for (size_t tid = begin; tid < end; ++tid) worker_fn(tid);
-                });
-
-            for (size_t k = 0; k < n_uncached; ++k) {
-                if (ws_errors[k].has_value()) {
-                    Workspace &ws = workspaces[uncached_ws_indices[k]];
-                    ws.m_state.Invalid(ws_errors[k]->result,
-                                       ws_errors[k]->reject_reason,
-                                       ws_errors[k]->debug_message);
-                    package_state.Invalid(PackageValidationResult::PCKG_TX,
-                                          "transaction failed");
-                    results.emplace(ws.m_ptx->GetId(),
-                                    MempoolAcceptResult::Failure(ws.m_state));
-                    return PackageMempoolAcceptResult(package_state,
-                                                      std::move(results));
-                }
-            }
-
-            lotus::v2::BatchSigCollector combined_sigs;
-            for (auto &wc : worker_collectors) {
-                combined_sigs.Merge(std::move(wc));
-            }
-            if (!combined_sigs.Empty()) {
-                if (!combined_sigs.VerifyAll()) {
-                    for (size_t k = 0; k < n_uncached; ++k) {
-                        Workspace &ws = workspaces[uncached_ws_indices[k]];
-                        const CTransaction &tx = *ws.m_ptx;
-                        const uint32_t scriptVerifyFlags =
-                            ws.m_next_block_script_verify_flags |
-                            STANDARD_SCRIPT_VERIFY_FLAGS;
-                        TxSigCheckLimiter txLimiter;
-                        int dummy_sigchecks = 0;
-                        auto err = VerifyTxScriptsFromResolvedCoins(
-                            tx, ws.m_resolved_inputs, scriptVerifyFlags,
-                            /*sigCacheStore=*/false, ws.m_ptx->GetPrecomputedData(),
-                            val_cache.m_signature_cache, dummy_sigchecks,
-                            txLimiter, nullptr, nullptr);
-                        if (err.has_value()) {
-                            ws.m_state.Invalid(err->result, err->reject_reason,
-                                               err->debug_message);
-                            package_state.Invalid(
-                                PackageValidationResult::PCKG_TX,
-                                "transaction failed");
-                            results.emplace(
-                                ws.m_ptx->GetId(),
-                                MempoolAcceptResult::Failure(ws.m_state));
-                            return PackageMempoolAcceptResult(
-                                package_state, std::move(results));
-                        }
-                    }
-                } else {
-                    val_cache.m_signature_cache.SetBatch(combined_sigs);
-                }
+            } else {
+                val_cache.m_signature_cache.SetBatch(combined_sigs);
             }
         }
+    }
 
         for (Workspace &ws : workspaces) {
             if (!FinalizeDeferredPreChecks(args, ws)) {
@@ -2385,34 +2753,84 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptRawTxBatch(
                                               std::move(results));
         }
 
-        // No size trimming or script execution can partially accept a batch:
-        // both were completed under the same chain/pool locks above.
-        std::vector<CTxMemPool::txiter> batch_iters(workspaces.size());
-        std::vector<CTxMemPool::txiter> parent_iters;
-        for (size_t idx = 0; idx < workspaces.size(); ++idx) {
-            Workspace &ws = workspaces[idx];
-            parent_iters.assign(ws.m_mempool_parent_iters.begin(),
-                                ws.m_mempool_parent_iters.end());
-            for (uint32_t parent_idx : ws.m_batch_parent_indices) {
-                assert(parent_idx < idx);
-                parent_iters.push_back(batch_iters[parent_idx]);
-            }
-            const bool inserted = Finalize(args, ws, &deferred_notifications,
-                                           parent_iters, &batch_iters[idx]);
-            assert(inserted);
-            const TxId &id = ws.m_ptx->GetId();
-            results.emplace(id, MempoolAcceptResult::Success(ws.m_vsize, ws.m_base_fees,
-                CFeeRate(ws.m_modified_fees, static_cast<uint32_t>(ws.m_vsize)), {id}));
+        const Amount max_raw_tx_fee =
+            max_raw_tx_fee_rate.GetFee(ws.m_vsize);
+        if (max_raw_tx_fee != Amount::zero() &&
+            ws.m_base_fees > max_raw_tx_fee) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX,
+                                  "max-fee-exceeded");
+            ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                               "max-fee-exceeded");
+            results.emplace(ws.m_ptx->GetId(),
+                            MempoolAcceptResult::Failure(ws.m_state));
+            cleanup_views();
+            return PackageMempoolAcceptResult(package_state,
+                                              std::move(results));
         }
-        assert(m_pool.DynamicMemoryUsage() <=
-               static_cast<size_t>(m_pool.m_opts.max_size_bytes));
-    } // release m_pool.cs before dispatching ValidationInterface notifications
 
-    if (m_pool.m_opts.signals && !deferred_notifications.empty()) {
-        m_pool.m_opts.signals->TransactionsAddedToMempoolBatch(
-            std::move(deferred_notifications));
+        // Pure V7 inputs execute the same fixed VM profile under policy and
+        // consensus flags. Legacy/mixed compatibility inputs must earn the
+        // exact consensus-flags cache entry independently.
+        const auto &tx = *ws.m_ptx;
+        const bool native_only = tx.nVersion == 7 &&
+            std::all_of(tx.vin.begin(), tx.vin.end(), [](const auto &in) {
+                return in.nFlags == 1 || in.nFlags == 3;
+            });
+        if (!native_only) {
+            TxSigCheckLimiter limiter;
+            int consensus_sigchecks = 0;
+            const auto error = VerifyTxScriptsFromResolvedCoins(tx, ws.m_resolved_inputs,
+                ws.m_next_block_script_verify_flags, true, tx.GetPrecomputedData(),
+                val_cache.m_signature_cache, consensus_sigchecks, limiter, nullptr, nullptr);
+            if (error || consensus_sigchecks != ws.m_sig_checks_standard) {
+                ws.m_state.Invalid(TxValidationResult::TX_CONSENSUS,
+                    error ? error->reject_reason : "inconsistent-consensus-sigchecks");
+                package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
+                results.emplace(tx.GetId(), MempoolAcceptResult::Failure(ws.m_state));
+                cleanup_views();
+                return PackageMempoolAcceptResult(package_state, std::move(results));
+            }
+        }
+        if (!args.m_test_accept) {
+            ScriptCacheKey consensusKey(
+                *ws.m_ptx, ws.m_next_block_script_verify_flags,
+                val_cache.ScriptExecutionCacheHasher());
+            val_cache.m_script_execution_cache.insert(
+                ScriptCacheElement{consensusKey, ws.m_sig_checks_standard});
+        }
     }
 
+    // Reserve the whole batch before SubmitPackage can insert entries and
+    // subsequently trim individual members to satisfy the pool limit.
+    std::vector<const CTxMemPoolEntry *> staged_entries;
+    staged_entries.reserve(workspaces.size());
+    for (const Workspace &ws : workspaces) {
+        staged_entries.push_back(ws.m_entry.get());
+    }
+    if (!m_pool.CanFitRawTxBatch(staged_entries)) {
+        package_state.Invalid(PackageValidationResult::PCKG_POLICY,
+                              "mempool full");
+        cleanup_views();
+        return PackageMempoolAcceptResult(package_state, {});
+    }
+
+    if (args.m_test_accept) {
+        for (Workspace &ws : workspaces) {
+            const TxId &ws_txid = ws.m_ptx->GetId();
+            const CFeeRate effective_feerate{
+                ws.m_modified_fees, static_cast<uint32_t>(ws.m_vsize)};
+            results.emplace(ws_txid,
+                            MempoolAcceptResult::Success(
+                                ws.m_vsize, ws.m_base_fees, effective_feerate,
+                                std::vector<TxId>{ws_txid}));
+        }
+        cleanup_views();
+        return PackageMempoolAcceptResult(package_state, std::move(results));
+    }
+
+    SubmitPackage(args, workspaces, package_state, results,
+                  /*scripts_already_verified=*/true);
+    cleanup_views();
     return PackageMempoolAcceptResult(package_state, std::move(results));
 }
 
@@ -2522,6 +2940,9 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptPackage(const Package &package,
     // to the mempool.
     const CCoinsViewCache &coins_tip_cache = m_active_chainstate.CoinsTip();
     for (const auto &input : child->vin) {
+        if (input.nFlags == 3) {
+            continue;
+        }
         if (!coins_tip_cache.HaveCoinInCache(input.prevout)) {
             args.m_coins_to_uncache.push_back(input.prevout);
         }
@@ -2533,7 +2954,8 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptPackage(const Package &package,
     m_view.SetBackend(m_active_chainstate.CoinsTip());
     const auto package_or_confirmed = [this, &unconfirmed_parent_txids](
                                           const auto &input) {
-        return unconfirmed_parent_txids.count(input.prevout.GetTxId()) > 0 ||
+        return input.nFlags == 3 ||
+               unconfirmed_parent_txids.count(input.prevout.GetTxId()) > 0 ||
                m_view.HaveCoin(input.prevout);
     };
     if (!std::all_of(child->vin.begin(), child->vin.end(),
@@ -2751,9 +3173,8 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
         active_chainstate.m_chainman.GetConfig(), accept_time, bypass_limits,
         coins_to_uncache, test_accept, heightOverride);
     args.m_limits = limits;
-    MempoolAcceptResult result =
-        MemPoolAccept(pool, active_chainstate)
-            .AcceptSingleTransaction(tx, args, precomputed);
+    MempoolAcceptResult result = MemPoolAccept(pool, active_chainstate)
+                                     .AcceptSingleTransaction(tx, args, precomputed);
     if (!test_accept) {
         RecordMempoolAdmission(result);
     }
@@ -2849,10 +3270,14 @@ void ComputeAdmissionChecks(const CTransaction &tx,
                             uint32_t next_block_script_flags,
                             ValidationCache &validation_cache,
                             PrecomputedAdmissionChecks &out) {
+    out.standard = {};
+    out.consensus = {};
     out.txid = tx.GetId();
     out.regular_tx_checked = true;
     out.regular_tx_valid = CheckRegularTransaction(tx, out.regular_tx_state);
-    if (!out.regular_tx_valid || tx.IsCoinBase() ||
+    // Native deferred records and structural inputs require the existing
+    // authoritative native verifier, not a legacy spent-output outcome.
+    if (tx.nVersion == 7 || !out.regular_tx_valid || tx.IsCoinBase() ||
         out.spent_outputs.size() != tx.vin.size()) {
         return;
     }
@@ -2890,12 +3315,9 @@ void PrecomputeSingleTxData(const CTransaction &tx,
     out.regular_tx_checked = true;
     out.regular_tx_valid = CheckRegularTransaction(tx, out.regular_tx_state);
     if (out.regular_tx_valid) {
-        // Populate the transaction-owned cache before cs_main. Every later
-        // batch/block script check binds this same storage by reference.
         (void)tx.GetPrecomputedData();
     }
 }
-
 
 PackageMempoolAcceptResult
 ProcessRawTxBatch(
@@ -2947,7 +3369,7 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
     while (table_size < n * 2) {
         table_size *= 2;
     }
-    std::vector<TxIdIndexSlot> table(table_size);
+    std::vector<BatchTxIdIndexSlot> table(table_size);
     for (size_t i = 0; i < n; ++i) {
         const auto &id = txs[i]->GetId();
         size_t slot = id.GetUint64(0) & (table_size - 1);
@@ -2958,21 +3380,24 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
             table[slot] = {id, i, true};
         }
     }
-    BatchLookupContext context{txs, table, table_size - 1};
     std::unordered_set<COutPoint, SaltedOutpointHasher> claimed;
     for (size_t i = 0; i < n; ++i) {
         const auto &tx = txs[i];
+        // Native deferred/structural inputs use authoritative Phase C only.
+        if (tx->nVersion == 7) {
+            continue;
+        }
         if (std::any_of(tx->vin.begin(), tx->vin.end(), [&](const auto &input) {
                 return !claimed.insert(input.prevout).second;
             })) {
             continue;
         }
-        context.current_tx_idx = i;
         auto args =
             ATMPArgs::SingleAccept(m_active_chainstate.m_chainman.GetConfig(),
                                    GetTime(), false, fetched[i], false, 0);
         Workspace ws(tx, script_flags);
-        if (!PreChecks(args, ws, /*defer_script_checks=*/true, &context)) {
+        if (!PreChecksBatch(args, ws, i, txs, table, table_size - 1,
+                            /*mempool_nonempty=*/m_pool.size() != 0)) {
             continue;
         }
         // Serialized-size relay minimum is independent of script
@@ -2999,6 +3424,12 @@ PrecomputeMempoolAdmission(ChainstateManager &chainman,
                            const CTransactionRef &tx,
                            const MempoolAdmissionLimits &limits) {
     AssertLockNotHeld(cs_main);
+    // Native scripts deliberately use authoritative admission only. Do not
+    // acquire staging locks or allocate spent-output tables for a skipped tx.
+    if (tx->nVersion == 7) {
+        PrecomputedAdmissionChecks checks;
+        return checks;
+    }
     std::vector<PrecomputedAdmissionChecks> checks(1);
     std::vector<std::vector<COutPoint>> fetched(1);
     bool verify = false;
@@ -3050,8 +3481,12 @@ std::vector<std::optional<MempoolAcceptResult>> AcceptToMemoryPoolStaged(
     std::vector<std::vector<COutPoint>> fetched(n);
     uint32_t script_flags = 0;
 
-    // Phase A: resolve spent outputs under the locks.
-    {
+    // Native entries are never eligible for legacy advisory precomputation.
+    // Mixed batches retain ordinary staging; every batch still runs Phase C.
+    const bool has_legacy = std::any_of(txs.begin(), txs.end(),
+        [](const auto &tx) { return tx->nVersion != 7; });
+    // Phase A: resolve spent outputs under the locks only when useful.
+    if (has_legacy) {
         const auto start = SteadyClock::now();
         LOCK(cs_main);
         const auto acquired = SteadyClock::now();
@@ -3191,11 +3626,534 @@ const CBlockIndex *Chainstate::SnapshotBase() {
     return m_cached_snapshot_base;
 }
 
+bool Chainstate::IsSnapSyncEnabled() const {
+    AssertLockHeld(::cs_main);
+    const bool snap =
+        m_snapsync_enabled_override.value_or(gArgs.GetBoolArg("-snapsync", true));
+    const bool rev = m_reversesync_enabled_override.value_or(
+        gArgs.GetBoolArg("-reversesync", true));
+    return snap && rev;
+}
+
+bool Chainstate::IsReverseSyncEnabled() const {
+    AssertLockHeld(::cs_main);
+    return IsSnapSyncEnabled();
+}
+
+static bool ContextualCheckBlock(const CBlock &block, BlockValidationState &state,
+                                 const ChainstateManager &chainman,
+                                 const CBlockIndex *pindexPrev);
+
+bool Chainstate::ActivateVerifiedFastSyncPivot(
+    CBlockIndex *pindex_pivot,
+    const std::vector<lotus::v2::Coin> &coins,
+    const lotus::v2::MonetaryState &monetary_state,
+    std::string &error) {
+    AssertLockHeld(::cs_main);
+    if (!IsSnapSyncEnabled()) { error = "snapsync disabled"; return false; }
+    if (!pindex_pivot || !HasCoinsViews()) {
+        error = "Missing pivot or coins view";
+        return false;
+    }
+    lotus::v2::UtxoSet verified;
+    std::vector<std::pair<COutPoint, ::Coin>> installed;
+    installed.reserve(coins.size());
+    for (const auto &coin : coins) {
+        if (coin.creation_height > static_cast<uint64_t>(pindex_pivot->nHeight) ||
+            !verified.Insert(coin)) {
+            error = "Invalid or duplicate pivot coin";
+            return false;
+        }
+        uint256 txid;
+        std::copy(coin.outpoint.tx_id.begin(), coin.outpoint.tx_id.end(), txid.begin());
+        installed.emplace_back(COutPoint{TxId{txid}, coin.outpoint.index},
+            ::Coin{CTxOut::FromV2Output(coin.output), uint32_t(coin.creation_height),
+                   coin.coinbase});
+    }
+    const auto root = lotus::v2::StateRoot(GetActiveV2ChainId(),
+        pindex_pivot->nHeight, verified.Root(), monetary_state);
+    if (root != pindex_pivot->GetBlockHeader().ToV2Header().state_root) {
+        error = "Pivot state does not match authenticated header";
+        return false;
+    }
+    const BlockHash pivot_hash = pindex_pivot->GetBlockHash();
+    // Persist the authenticated native snapshot before publishing the atomic
+    // chainstate marker. An interruption before the marker leaves an unused
+    // snapshot; after it, startup can reconstruct provisional history.
+    if (!ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins, monetary_state, true)) {
+        error = "Failed to persist authenticated pivot state";
+        return false;
+    }
+    uint256 marker_root;
+    std::copy(root.begin(), root.end(), marker_root.begin());
+    CoinsDB().InstallFastSyncSnapshot(pivot_hash, marker_root, installed);
+    m_coins_views->InitCache();
+
+    if (!pindex_pivot->IsValid(BlockValidity::SCRIPTS) ||
+        !pindex_pivot->HaveNumChainTxs()) {
+        m_fast_sync_pivot_base = pindex_pivot;
+        if (!pindex_pivot->HaveNumChainTxs()) {
+            pindex_pivot->m_chain_tx_count =
+                static_cast<unsigned int>(pindex_pivot->nHeight + 1);
+            m_blockman.m_dirty_blockindex.insert(pindex_pivot);
+        }
+    }
+
+    if (m_chain.Tip() != pindex_pivot) {
+        m_chain.SetTip(*pindex_pivot);
+        setBlockIndexCandidates.insert(pindex_pivot);
+        PruneBlockIndexCandidates();
+        if (m_mempool) {
+            LOCK(m_mempool->cs);
+            m_mempool->ConnectBlockReset(
+                pivot_hash, static_cast<uint64_t>(pindex_pivot->nHeight + 1),
+                static_cast<uint64_t>(pindex_pivot->GetMedianTimePast()));
+        }
+        UpdateTip(pindex_pivot);
+    } else if (m_mempool) {
+        LOCK(m_mempool->cs);
+        m_mempool->ConnectBlockReset(
+            pivot_hash, static_cast<uint64_t>(pindex_pivot->nHeight + 1),
+            static_cast<uint64_t>(pindex_pivot->GetMedianTimePast()));
+    }
+
+    ActivateFastSyncPivot(pindex_pivot->nHeight);
+    node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    return true;
+}
+
+bool Chainstate::PeelFastSyncBlock(
+    const BlockHash &block_hash,
+    const lotus::v2::BlockUndoMessage &undo_msg,
+    const CBlock *optional_block,
+    FastSyncPeelResult &result_out,
+    std::string &err_out) {
+    AssertLockHeld(::cs_main);
+    if (!IsReverseSyncEnabled()) { err_out = "reverse sync disabled"; return false; }
+    if (!IsFastSyncActive()) {
+        err_out = "Fast-sync reverse peeling is not active";
+        return false;
+    }
+
+    CBlockIndex *pindex = m_blockman.LookupBlockIndex(block_hash);
+    if (!pindex || pindex->nHeight <= 0 || !pindex->pprev) {
+        err_out = "Valid non-genesis block not found";
+        return false;
+    }
+    if (pindex->nHeight != GetEarliestVerifiedHeight()) {
+        err_out = strprintf(
+            "Block height %d does not match earliest_verified_height %d",
+            pindex->nHeight, GetEarliestVerifiedHeight());
+        return false;
+    }
+
+    lotus::v2::Hash expected_block_id{};
+    std::memcpy(expected_block_id.data(), block_hash.begin(), 32);
+    if (undo_msg.block_id != expected_block_id) {
+        err_out = "BLOCKUNDO block_id mismatch";
+        return false;
+    }
+
+    lotus::v2::MonetaryState parent_mon_state{};
+    try {
+        parent_mon_state = lotus::v2::DecodeMonetaryState(
+            std::vector<uint8_t>(undo_msg.parent_monetary_state.begin(),
+                                 undo_msg.parent_monetary_state.end()));
+    } catch (const std::exception &e) {
+        err_out = strprintf("Invalid parent_monetary_state: %s", e.what());
+        return false;
+    }
+
+    CBlock disk_block;
+    const CBlock *block_ptr = optional_block;
+    if (block_ptr) {
+        if (block_ptr->GetHash() != block_hash) {
+            err_out = "Provided block hash does not match target block_hash";
+            return false;
+        }
+    } else {
+        if (!m_blockman.ReadBlock(disk_block, *pindex)) {
+            err_out = "Failed to read block";
+            return false;
+        }
+        block_ptr = &disk_block;
+    }
+    const CBlock &block = *block_ptr;
+    BlockValidationState blk_state;
+    if (!CheckBlock(*block_ptr, blk_state,
+            m_chainman.GetConsensus(),
+            BlockValidationOptions(m_chainman.GetConfig()))) {
+        err_out = strprintf("Invalid block in reverse peel: %s",
+                blk_state.ToString());
+        return false;
+    }
+
+    BlockValidationState contextual_state;
+    if (!ContextualCheckBlock(block, contextual_state, m_chainman, pindex->pprev)) {
+        err_out = "Invalid peeled block context: " + contextual_state.ToString();
+        return false;
+    }
+
+    std::vector<lotus::v2::Coin> current_coins;
+    lotus::v2::MonetaryState current_mon_state{};
+    if (!GetV2BlockStateCoinsAndMonetary(
+            block_hash, static_cast<uint64_t>(pindex->nHeight), current_coins,
+            current_mon_state)) {
+        err_out = "Current block V2 state not found";
+        return false;
+    }
+    lotus::v2::UtxoSet current_utxo;
+    for (const auto &c : current_coins) {
+        if (!current_utxo.Insert(c)) {
+            err_out = "Failed to populate current UTXO set";
+            return false;
+        }
+    }
+
+    const uint64_t height = static_cast<uint64_t>(pindex->nHeight);
+    const uint64_t parent_mtp =
+        static_cast<uint64_t>(pindex->pprev->GetMedianTimePast());
+
+    struct V2OutpointLess {
+        bool operator()(const lotus::v2::Outpoint &a,
+                        const lotus::v2::Outpoint &b) const {
+            if (a.tx_id != b.tx_id) {
+                return a.tx_id < b.tx_id;
+            }
+            return a.index < b.index;
+        }
+    };
+
+    std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess>
+        created_coins;
+    std::map<lotus::v2::Outpoint, size_t, V2OutpointLess> created_tx_index;
+    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
+        const CTransaction &tx = *block.vtx[tx_i];
+        lotus::v2::Hash txid{};
+        std::memcpy(txid.data(), tx.GetId().begin(), 32);
+        for (size_t j = 0; j < tx.vout.size(); ++j) {
+            if (tx.vout[j].scriptPubKey.IsUnspendable()) {
+                continue;
+            }
+            const lotus::v2::Output v2out = tx.vout[j].ToV2Output();
+            if (!v2out.IsBurn()) {
+                const lotus::v2::Outpoint op{txid, static_cast<uint32_t>(j)};
+                lotus::v2::Coin coin{op, v2out, height, parent_mtp,
+                                     tx.IsCoinBase()};
+                created_coins.emplace(op, std::move(coin));
+                created_tx_index.emplace(op, tx_i);
+            }
+        }
+    }
+
+    std::set<lotus::v2::Outpoint, V2OutpointLess> all_spent;
+    std::set<lotus::v2::Outpoint, V2OutpointLess> intra_spent;
+    std::vector<lotus::v2::Outpoint> prior_spent_order;
+    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
+        const CTransaction &tx = *block.vtx[tx_i];
+        if (tx.IsCoinBase()) {
+            continue;
+        }
+        for (const auto &txin : tx.vin) {
+            if (txin.nFlags == 3) {
+                continue;
+            }
+            lotus::v2::Outpoint op{};
+            std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
+            op.index = txin.prevout.GetN();
+            if (!all_spent.insert(op).second) {
+                err_out = "Duplicate input outpoint in block";
+                return false;
+            }
+            auto it_created = created_tx_index.find(op);
+            if (it_created != created_tx_index.end()) {
+                if (it_created->second == tx_i) {
+                    err_out = "Invalid intra-block self-spend";
+                    return false;
+                }
+                intra_spent.insert(op);
+            } else {
+                prior_spent_order.push_back(op);
+            }
+        }
+    }
+
+    if (undo_msg.prior_spent_coins.size() != prior_spent_order.size()) {
+        err_out =
+            "BLOCKUNDO prior_spent_coins count does not match prior_spent";
+        return false;
+    }
+    for (size_t i = 0; i < undo_msg.prior_spent_coins.size(); ++i) {
+        const auto &coin = undo_msg.prior_spent_coins[i];
+        std::vector<uint8_t> encoded_coin;
+        if (!(coin.outpoint == prior_spent_order[i]) ||
+            !lotus::v2::EncodeCoin(coin, encoded_coin) ||
+            coin.output.IsBurn() || coin.creation_height >= height) {
+            err_out = "Invalid coin in BLOCKUNDO prior_spent_coins";
+            return false;
+        }
+    }
+
+    std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess> current_view;
+    for (const auto &c : current_utxo.Coins()) {
+        current_view.emplace(c.outpoint, c);
+    }
+    lotus::v2::UtxoSet parent_utxo = current_utxo;
+    for (const auto &intra_op : intra_spent) {
+        if (current_view.count(intra_op) > 0) {
+            err_out = "Intra-block spent coin present in end-of-block UTXO";
+            return false;
+        }
+    }
+    size_t net_outputs_removed = 0;
+    for (const auto &[op, expected_coin] : created_coins) {
+        if (intra_spent.count(op) > 0) {
+            continue;
+        }
+        const auto it_actual = current_view.find(op);
+        std::vector<uint8_t> b1, b2;
+        if (it_actual == current_view.end() ||
+            !lotus::v2::EncodeCoin(it_actual->second, b1) ||
+            !lotus::v2::EncodeCoin(expected_coin, b2) || b1 != b2) {
+            err_out = "Net block output missing or mismatched in UTXO_h";
+            return false;
+        }
+        if (!parent_utxo.Erase(op)) {
+            err_out = "Failed to remove net block output";
+            return false;
+        }
+        ++net_outputs_removed;
+    }
+    for (const auto &coin : undo_msg.prior_spent_coins) {
+        if (current_view.count(coin.outpoint) > 0 ||
+            !parent_utxo.Insert(coin)) {
+            err_out = "Failed to restore prior-block spent coin";
+            return false;
+        }
+    }
+
+    CBlockIndex *parent_index = pindex->pprev;
+    const lotus::v2::Header parent_hdr =
+        parent_index->GetBlockHeader().ToV2Header();
+    const lotus::v2::Hash expected_parent_state_root = lotus::v2::StateRoot(
+        GetActiveV2ChainId(), static_cast<uint64_t>(parent_index->nHeight),
+        parent_utxo.Root(), parent_mon_state);
+    if (expected_parent_state_root != parent_hdr.state_root) {
+        err_out = "Peeled parent StateRoot mismatch against parent header";
+        return false;
+    }
+
+    const lotus::v2::MonetaryState expected_current_mon =
+        AdvanceV2BlockMonetaryState(block, parent_mon_state);
+    if (lotus::v2::EncodeMonetaryState(expected_current_mon) !=
+        lotus::v2::EncodeMonetaryState(current_mon_state)) {
+        err_out = "Forward monetary transition mismatch from parent state";
+        return false;
+    }
+
+    // Forward-verify all transaction inputs, sequence locks, fees, scripts,
+    // and locally construct CBlockUndo from the StateRoot-authenticated parent
+    // coins before persisting rev*.dat.
+    {
+        CCoinsView coins_dummy;
+        CCoinsViewCache parent_view(&coins_dummy);
+        parent_view.SetBestBlock(parent_index->GetBlockHash());
+        for (const auto &sc : undo_msg.prior_spent_coins) {
+            const COutPoint outp(TxId(uint256(Span<const uint8_t>(
+                                     sc.outpoint.tx_id.data(), 32))),
+                                 sc.outpoint.index);
+            parent_view.AddCoin(
+                outp,
+                Coin(CTxOut::FromV2Output(sc.output),
+                     static_cast<uint32_t>(sc.creation_height), sc.coinbase),
+                /*possible_overwrite=*/false);
+        }
+        try {
+            for (const auto &ptx : block.vtx) {
+                AddCoins(parent_view, *ptx, pindex->nHeight);
+            }
+        } catch (const std::logic_error &) {
+            err_out = "Duplicate transaction output overwrite in peeled block";
+            return false;
+        }
+
+        const Consensus::Params &consensusParams =
+            m_chainman.GetParams().GetConsensus();
+        int nLockTimeFlags = 0;
+        if (DeploymentActiveAt(*pindex, consensusParams,
+                               Consensus::DEPLOYMENT_CSV)) {
+            nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
+        }
+        const uint32_t script_flags =
+            GetNextBlockScriptFlags(parent_index, m_chainman);
+        const bool fEnforceSigCheck =
+            (script_flags & SCRIPT_ENFORCE_SIGCHECKS) != 0;
+        CheckInputsLimiter sigchecks_block_limiter(
+            GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE));
+
+        CBlockUndo blockundo;
+        if (!block.vtx.empty()) {
+            blockundo.vtxundo.resize(block.vtx.size() - 1);
+        }
+        Amount nFees = Amount::zero();
+        std::vector<int> prevheights;
+        size_t tx_undo_idx = 0;
+
+        for (const auto &ptx : block.vtx) {
+            const CTransaction &tx = *ptx;
+            if (tx.IsCoinBase()) {
+                continue;
+            }
+            Amount txfee = Amount::zero();
+            TxValidationState tx_state;
+            if (!Consensus::CheckTxInputs(tx, tx_state, parent_view,
+                                          pindex->nHeight, txfee)) {
+                err_out = "Forward input check failed on peeled block: " +
+                          tx_state.ToString();
+                return false;
+            }
+            nFees += txfee;
+            if (!MoneyRange(nFees)) {
+                err_out = "Accumulated fee out of range in peeled block";
+                return false;
+            }
+
+            prevheights.resize(tx.vin.size());
+            for (size_t j = 0; j < tx.vin.size(); ++j) {
+                prevheights[j] =
+                    (tx.vin[j].nFlags == 3 ||
+                     (tx.vin[j].nSequence &
+                      CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG))
+                        ? 0
+                        : parent_view.AccessCoin(tx.vin[j].prevout).GetHeight();
+            }
+            if (!SequenceLocks(tx, nLockTimeFlags, prevheights, *pindex)) {
+                err_out = "Non-BIP68-final transaction in peeled block";
+                return false;
+            }
+
+            PrecomputedTransactionData txdata(tx);
+            TxSigCheckLimiter tx_sigcheck_limiter =
+                fEnforceSigCheck ? TxSigCheckLimiter()
+                                 : TxSigCheckLimiter::getDisabled();
+            int nSigChecksTx = 0;
+            if (!CheckInputScripts(tx, tx_state, parent_view, script_flags,
+                                   /*cacheSigStore=*/false,
+                                   /*cacheFullScriptStore=*/false, txdata,
+                                   m_chainman.m_validation_cache, nSigChecksTx,
+                                   tx_sigcheck_limiter, &sigchecks_block_limiter,
+                                   /*pvChecks=*/nullptr)) {
+                err_out = "Forward script verification failed on peeled block: " +
+                          tx_state.ToString();
+                return false;
+            }
+
+            SpendCoins(parent_view, tx, blockundo.vtxundo.at(tx_undo_idx),
+                       pindex->nHeight);
+            ++tx_undo_idx;
+        }
+
+        const Amount blockReward =
+            nFees + GetBlockSubsidy(pindex->nHeight, consensusParams);
+        if (!block.vtx.empty() && block.vtx[0]->GetValueOut() > blockReward) {
+            err_out = "Coinbase pays too much in peeled block";
+            return false;
+        }
+
+        if (!pindex->nStatus.hasUndo()) {
+            BlockValidationState undo_state;
+            if (!m_blockman.WriteBlockUndo(blockundo, undo_state, *pindex)) {
+                err_out = "Failed to write local CBlockUndo for peeled block";
+                return false;
+            }
+        }
+    }
+
+    if (!ImportV2BlockStateCoinsAndMonetary(parent_index->GetBlockHash(),
+                                          parent_utxo.Coins(), parent_mon_state,
+                                          /*is_tip=*/false)) {
+        err_out = "Failed to persist authenticated peeled parent state";
+        return false;
+    }
+    // Update block storage and CBlockIndex accounting for the peeled block
+    // and step m_fast_sync_pivot_base / m_chain_tx_count backwards.
+    if (!pindex->nStatus.hasData()) {
+        FlatFilePos blockPos = m_blockman.WriteBlock(block, pindex->nHeight);
+        if (blockPos.IsNull()) {
+            err_out = "Failed to store reverse-verified block";
+            return false;
+        }
+        pindex->nFile = blockPos.nFile;
+        pindex->nDataPos = blockPos.nPos;
+        pindex->nSize = ::GetSerializeSize(block);
+        pindex->nStatus = pindex->nStatus.withData();
+    }
+    if (pindex->nTx == 0) {
+        pindex->nTx = block.vtx.size();
+    }
+    pindex->RaiseValidity(BlockValidity::TRANSACTIONS);
+    // Parent commitments authenticate the reconstruction; complete execution
+    // provenance is established only after peeling reaches genesis.
+    m_blockman.m_dirty_blockindex.insert(pindex);
+    // Publish progress only after the historical body/index and authenticated
+    // predecessor snapshot exist. An interrupted earlier attempt can be replayed.
+    if (!m_blockman.FlushBlockFile(pindex->nFile, false, false)) {
+        err_out = "Failed to flush reverse-verified block";
+        return false;
+    }
+    m_blockman.WriteBlockIndexDB();
+    if (parent_index->nHeight > 0) {
+        uint256 root;
+        const auto parent_root = parent_index->GetBlockHeader().ToV2Header().state_root;
+        std::copy(parent_root.begin(), parent_root.end(), root.begin());
+        CoinsDB().SetFastSyncProgress(parent_index->GetBlockHash(), root);
+    }
+    if (!RecordReversePeeledBlock(parent_index->nHeight)) {
+        err_out = "Failed to update earliest_verified_height";
+        return false;
+    }
+
+    if (parent_index->nHeight == 0) {
+        m_fast_sync_pivot_base = nullptr;
+        for (int h_idx = 1; h_idx <= m_chain.Height(); ++h_idx) {
+            CBlockIndex *blk = m_chain[h_idx];
+            if (blk && blk->nTx > 0 && blk->pprev &&
+                blk->pprev->m_chain_tx_count > 0) {
+                blk->m_chain_tx_count =
+                    blk->pprev->m_chain_tx_count + blk->nTx;
+                blk->RaiseValidity(BlockValidity::SCRIPTS);
+                m_blockman.m_dirty_blockindex.insert(blk);
+            }
+        }
+        m_blockman.WriteBlockIndexDB();
+        CoinsDB().ClearFastSyncSnapshot();
+    }
+
+    node::PublishChainTipSnapshot(m_chainman, m_mempool);
+
+    result_out.peeled_blockhash = block_hash;
+    result_out.parent_blockhash = parent_index->GetBlockHash();
+    result_out.parent_height = parent_index->nHeight;
+    result_out.earliest_verified_height = GetEarliestVerifiedHeight();
+    result_out.fast_sync_active = IsFastSyncActive();
+    result_out.intra_block_spends = intra_spent.size();
+    result_out.prior_spends_restored = undo_msg.prior_spent_coins.size();
+    result_out.net_outputs_removed = net_outputs_removed;
+    err_out.clear();
+    return true;
+}
+
 void Chainstate::InitCoinsDB(size_t cache_size_bytes, bool in_memory,
                              bool should_wipe, std::string leveldb_name) {
     if (m_from_snapshot_blockhash) {
         leveldb_name += node::SNAPSHOT_CHAINSTATE_SUFFIX;
     }
+
+    SetV2StatePersistDir(
+        in_memory ? std::string{}
+                  : fs::PathToString(m_chainman.m_options.datadir / "v2_state"));
+    const CBlock &genesis = m_chainman.GetParams().GenesisBlock();
+    RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
 
     m_coins_views = std::make_unique<CoinsViews>(
         DBParams{.path = m_chainman.m_options.datadir / leveldb_name,
@@ -3395,6 +4353,11 @@ void SpendCoins(CCoinsViewCache &view, const CTransaction &tx, CTxUndo &txundo,
 
     txundo.vprevout.reserve(tx.vin.size());
     for (const CTxIn &txin : tx.vin) {
+        if (txin.nFlags == 3) {
+            txundo.vprevout.emplace_back(CTxOut(Amount::zero(), CScript()), 1,
+                                         false);
+            continue;
+        }
         txundo.vprevout.emplace_back();
         bool is_spent = view.SpendCoin(txin.prevout, &txundo.vprevout.back());
         assert(is_spent);
@@ -3412,6 +4375,11 @@ GetSpentCoins(const CTransactionRef &ptx, const CCoinsViewCache &coins_view) {
     std::vector<Coin> spent_coins;
     spent_coins.reserve(ptx->vin.size());
     for (const CTxIn &input : ptx->vin) {
+        if (input.nFlags == 3) {
+            spent_coins.emplace_back(CTxOut(Amount::zero(), CScript()), 1,
+                                     false);
+            continue;
+        }
         auto coin{coins_view.GetCoin(input.prevout)};
         if (!coin.has_value()) {
             return std::nullopt;
@@ -3424,10 +4392,210 @@ GetSpentCoins(const CTransactionRef &ptx, const CCoinsViewCache &coins_view) {
 std::optional<std::pair<ScriptError, std::string>> CScriptCheck::operator()() {
     const CScript &scriptSig = ptxTo->vin[nIn].scriptSig;
     ScriptError error{ScriptError::UNKNOWN};
-    auto debug_str = strprintf("input %i of %s, spending %s:%i", nIn,
-                               ptxTo->GetId().ToString(),
-                               ptxTo->vin[nIn].prevout.GetTxId().ToString(),
-                               ptxTo->vin[nIn].prevout.GetN());
+    auto make_debug_str = [&]() {
+        return strprintf("input %i of %s, spending %s:%i", nIn,
+                         ptxTo->GetId().ToString(),
+                         ptxTo->vin[nIn].prevout.GetTxId().ToString(),
+                         ptxTo->vin[nIn].prevout.GetN());
+    };
+    if (ptxTo->vin[nIn].nFlags == 1 || ptxTo->vin[nIn].nFlags == 3) {
+        if (ptxTo->vin[nIn].vWitnesses.empty()) {
+            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+        }
+        if (!m_resolved_coins && ptxTo->nVersion == 7 &&
+            ptxTo->vin[nIn].nFlags == 1 && ptxTo->vin[nIn].nPathIndex == 0 &&
+            ptxTo->vin[nIn].vWitnesses.size() == 1 &&
+            ptxTo->vin[nIn].vWitnesses[0].siblings.empty() &&
+            ptxTo->vin[nIn].vWitnesses[0].script.size() == 1 &&
+            ptxTo->vin[nIn].vWitnesses[0].script[0] == 0x4e &&
+            ptxTo->vin[nIn].vWitnesses[0].arguments.empty() &&
+            (m_tx_out.nFlags & 0x02U) == 0) {
+            static const lotus::v2::Hash kOpTrueBranchLeaf =
+                lotus::v2::BranchLeaf(std::array<uint8_t, 1>{0x4e});
+            if (m_tx_out.nFlags == 0 && m_tx_out.vBranches.size() == 1 &&
+                m_tx_out.vPaths.size() == 1 &&
+                m_tx_out.vPaths[0].size() == 1 &&
+                m_tx_out.vPaths[0][0] == 0 &&
+                m_tx_out.vBranches[0] == kOpTrueBranchLeaf) {
+                return std::nullopt;
+            }
+            if (m_tx_out.scriptPubKey.size() == 45 &&
+                m_tx_out.scriptPubKey[0] == 0x00 &&
+                m_tx_out.scriptPubKey[9] == 0x01 &&
+                m_tx_out.scriptPubKey[42] == 0x01 &&
+                m_tx_out.scriptPubKey[43] == 0x01 &&
+                m_tx_out.scriptPubKey[44] == 0x00 &&
+                std::memcmp(m_tx_out.scriptPubKey.data() + 10,
+                            kOpTrueBranchLeaf.data(), 32) == 0) {
+                return std::nullopt;
+            }
+        }
+
+        static constexpr lotus::v2::VmProfile kDefaultVmProfile{
+            10000, 65535, 8192, 1000, 1000, 65536, 64, 1000000};
+        static const lotus::v2::VmCostProfile kDefaultVmCost = []() {
+            lotus::v2::VmCostProfile c{};
+            c.max_invocation_cost = 1000000;
+            c.structural_byte_cost = 1;
+            for (auto &op : c.opcode) {
+                op.base = 1;
+            }
+            return c;
+        }();
+
+        struct CachedPreparedVm {
+            const CTransaction *tx_ptr{nullptr};
+            TxHash tx_hash{};
+            std::weak_ptr<const V2ResolvedCoins> resolved_wp;
+            lotus::v2::Transaction v2tx;
+            lotus::v2::PreparedVmTransaction prepared_vm;
+            lotus::v2::SigningPreparationStatus status{
+                lotus::v2::SigningPreparationStatus::InvalidWitness};
+        };
+        thread_local CachedPreparedVm tl_cache;
+
+        lotus::v2::ResolvedCoins fallback_resolved;
+        const lotus::v2::Transaction *v2tx_ptr = nullptr;
+        lotus::v2::PreparedVmTransaction *prepared_vm_ptr = nullptr;
+        lotus::v2::Transaction local_v2tx;
+        lotus::v2::PreparedVmTransaction local_prepared_vm;
+
+        auto extract_known_v2_ids = [&](lotus::v2::IdentityDigests &ids) {
+            std::memcpy(ids.txid.data(), ptxTo->GetId().begin(), 32);
+            std::memcpy(ids.txhash.data(), ptxTo->GetHash().begin(), 32);
+            std::memcpy(ids.outputs_root.data(),
+                        ptxTo->GetOutputsHash().begin(), 32);
+            if (ptxTo->nVersion != 7) {
+                ids.txid[0] ^= uint8_t(ptxTo->nVersion & 0xffU);
+                ids.txhash[0] ^= uint8_t(ptxTo->nVersion & 0xffU);
+            }
+        };
+
+        if (m_resolved_coins) {
+            if (tl_cache.tx_ptr != ptxTo ||
+                tl_cache.tx_hash != ptxTo->GetHash() ||
+                tl_cache.resolved_wp.lock() != m_resolved_coins) {
+                tl_cache.tx_ptr = ptxTo;
+                tl_cache.tx_hash = ptxTo->GetHash();
+                tl_cache.resolved_wp = m_resolved_coins;
+                tl_cache.v2tx = ptxTo->ToV2Transaction();
+                lotus::v2::IdentityDigests precomputed_ids{};
+                extract_known_v2_ids(precomputed_ids);
+                std::string prep_err;
+                tl_cache.status = tl_cache.prepared_vm.PrepareChecked(
+                    tl_cache.v2tx, lotus::v2::DefaultTxProfile,
+                    GetActiveV2ChainId(), *m_resolved_coins, kDefaultVmCost,
+                    prep_err, &precomputed_ids);
+            }
+            if (tl_cache.status != lotus::v2::SigningPreparationStatus::Ready) {
+                return std::make_pair(ScriptError::EVAL_FALSE,
+                                      make_debug_str());
+            }
+            v2tx_ptr = &tl_cache.v2tx;
+            prepared_vm_ptr = &tl_cache.prepared_vm;
+        } else {
+            local_v2tx = ptxTo->ToV2Transaction();
+            fallback_resolved.resize(local_v2tx.inputs.size());
+            if (ptxTo->vin[nIn].nFlags == 1 && nIn < fallback_resolved.size()) {
+                fallback_resolved[nIn] = m_tx_out.ToV2Output();
+            }
+            lotus::v2::IdentityDigests precomputed_ids{};
+            extract_known_v2_ids(precomputed_ids);
+            std::string prep_err;
+            if (local_prepared_vm.PrepareChecked(
+                    local_v2tx, lotus::v2::DefaultTxProfile,
+                    GetActiveV2ChainId(), fallback_resolved, kDefaultVmCost,
+                    prep_err, &precomputed_ids) !=
+                lotus::v2::SigningPreparationStatus::Ready) {
+                return std::make_pair(ScriptError::EVAL_FALSE,
+                                      make_debug_str());
+            }
+            v2tx_ptr = &local_v2tx;
+            prepared_vm_ptr = &local_prepared_vm;
+        }
+
+        const lotus::v2::Transaction &v2tx = *v2tx_ptr;
+        lotus::v2::PreparedVmTransaction &prepared_vm = *prepared_vm_ptr;
+        const lotus::v2::ResolvedCoins &resolved =
+            m_resolved_coins ? *m_resolved_coins : fallback_resolved;
+
+        if (ptxTo->vin[nIn].nFlags == 1) {
+            if (nIn >= resolved.size() || !resolved[nIn].has_value()) {
+                return std::make_pair(ScriptError::EVAL_FALSE,
+                                      make_debug_str());
+            }
+            const lotus::v2::Output &v2out = *resolved[nIn];
+            if (ptxTo->vin[nIn].nPathIndex >= v2out.paths.size()) {
+                return std::make_pair(ScriptError::EVAL_FALSE,
+                                      make_debug_str());
+            }
+            const auto &path = v2out.paths[ptxTo->vin[nIn].nPathIndex];
+            if (path.size() != ptxTo->vin[nIn].vWitnesses.size()) {
+                return std::make_pair(ScriptError::EVAL_FALSE,
+                                      make_debug_str());
+            }
+            for (size_t j = 0; j < path.size(); ++j) {
+                const auto &w = ptxTo->vin[nIn].vWitnesses[j];
+                const auto ctx =
+                    prepared_vm.Invocation(nIn, j, {}, m_sig_collector);
+                const lotus::v2::VmChargedResult vm_res =
+                    lotus::v2::EvaluateVmCharged(
+                        w.script, w.arguments, kDefaultVmProfile,
+                        prepared_vm.Cost(),
+                        static_cast<uint16_t>(v2tx.inputs.size()),
+                        static_cast<uint16_t>(v2tx.outputs.size()), &ctx);
+                if ((vm_res.invocation.status != lotus::v2::VmStatus::Success &&
+                     vm_res.invocation.status !=
+                         lotus::v2::VmStatus::AutomaticSuccess) ||
+                    !vm_res.charged) {
+                    return std::make_pair(ScriptError::EVAL_FALSE,
+                                          make_debug_str());
+                }
+            }
+            return std::nullopt;
+        }
+
+        // Mint input (nFlags == 3)
+        if (ptxTo->vin[nIn].vWitnesses.size() != 1) {
+            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+        }
+        const lotus::v2::Hash32 &token_id = v2tx.inputs[nIn].prev_txid;
+        __uint128_t in_tokens = 0;
+        __uint128_t out_tokens = 0;
+        for (const auto &rc : resolved) {
+            if (rc.has_value() && rc->HasToken() && rc->token_id == token_id) {
+                in_tokens += rc->value;
+            }
+        }
+        for (const auto &out : v2tx.outputs) {
+            if (out.HasToken() && out.token_id == token_id) {
+                out_tokens += out.value;
+            }
+        }
+        if (out_tokens <= in_tokens) {
+            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+        }
+        const __uint128_t amount = out_tokens - in_tokens;
+        lotus::v2::PositiveDelta delta{};
+        for (size_t b = 0; b < delta.size(); ++b) {
+            delta[b] = static_cast<uint8_t>(amount >> (8 * b));
+        }
+        const auto &w = ptxTo->vin[nIn].vWitnesses[0];
+        const auto ctx =
+            prepared_vm.Invocation(nIn, 0, delta, m_sig_collector);
+        const lotus::v2::VmChargedResult vm_res =
+            lotus::v2::EvaluateVmCharged(
+                w.script, w.arguments, kDefaultVmProfile, prepared_vm.Cost(),
+                static_cast<uint16_t>(v2tx.inputs.size()),
+                static_cast<uint16_t>(v2tx.outputs.size()), &ctx);
+        if ((vm_res.invocation.status != lotus::v2::VmStatus::Success &&
+             vm_res.invocation.status !=
+                 lotus::v2::VmStatus::AutomaticSuccess) ||
+            !vm_res.charged) {
+            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+        }
+        return std::nullopt;
+    }
     if (!VerifyScript(scriptSig, m_tx_out.scriptPubKey, nFlags,
                       CachingTransactionSignatureChecker(
                           ptxTo, nIn, m_tx_out.nValue, cacheStore,
@@ -3436,7 +4604,7 @@ std::optional<std::pair<ScriptError, std::string>> CScriptCheck::operator()() {
                               ? m_sig_collector
                               : nullptr),
                       metrics, &error)) {
-        return std::make_pair(error, std::move(debug_str));
+        return std::make_pair(error, make_debug_str());
     }
     if ((pTxLimitSigChecks &&
          !pTxLimitSigChecks->consume_and_check(metrics.nSigChecks)) ||
@@ -3446,7 +4614,7 @@ std::optional<std::pair<ScriptError, std::string>> CScriptCheck::operator()() {
         // succeeded), but remove the ScriptError::OK which could be
         // misinterpreted.
         return std::make_pair(ScriptError::SIGCHECKS_LIMIT_EXCEEDED,
-                              std::move(debug_str));
+                              make_debug_str());
     }
     return std::nullopt;
 }
@@ -3511,10 +4679,32 @@ bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
 
     int nSigChecksTotal = 0;
 
+    const bool has_v2_input = std::any_of(
+        tx.vin.begin(), tx.vin.end(),
+        [](const CTxIn &in) { return in.nFlags == 1 || in.nFlags == 3; });
+    std::shared_ptr<CScriptCheck::V2ResolvedCoins> resolved_coins;
+    if (has_v2_input) {
+        resolved_coins =
+            std::make_shared<CScriptCheck::V2ResolvedCoins>(tx.vin.size());
+        for (size_t j = 0; j < tx.vin.size(); ++j) {
+            if (tx.vin[j].nFlags == 3) {
+                (*resolved_coins)[j] = std::nullopt;
+                continue;
+            }
+            const Coin &c = inputs.AccessCoin(tx.vin[j].prevout);
+            assert(!c.IsSpent());
+            (*resolved_coins)[j] = c.GetTxOut().ToV2Output();
+        }
+    }
+
     for (size_t i = 0; i < tx.vin.size(); i++) {
-        const COutPoint &prevout = tx.vin[i].prevout;
-        const Coin &coin = inputs.AccessCoin(prevout);
-        assert(!coin.IsSpent());
+        CTxOut prev_txout;
+        if (tx.vin[i].nFlags != 3) {
+            const COutPoint &prevout = tx.vin[i].prevout;
+            const Coin &coin = inputs.AccessCoin(prevout);
+            assert(!coin.IsSpent());
+            prev_txout = coin.GetTxOut();
+        }
 
         // We very carefully only pass in things to CScriptCheck which are
         // clearly committed to by tx's hash. This provides a sanity
@@ -3523,9 +4713,9 @@ bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
         // of CScriptCheck.
 
         // Verify signature
-        CScriptCheck check(
-            coin.GetTxOut(), tx, validation_cache.m_signature_cache, i, flags,
-            sigCacheStore, txdata, &txLimitSigChecks, pBlockLimitSigChecks);
+        CScriptCheck check(prev_txout, tx, validation_cache.m_signature_cache,
+                           i, flags, sigCacheStore, txdata, &txLimitSigChecks,
+                           pBlockLimitSigChecks, resolved_coins);
 
         // If pvChecks is not null, defer the check execution to the caller.
         if (pvChecks) {
@@ -3546,9 +4736,10 @@ bool CheckInputScripts(const CTransaction &tx, TxValidationState &state,
                 // NOT_STANDARD instead of CONSENSUS to avoid downstream users
                 // splitting the network between upgraded and non-upgraded nodes
                 // by banning CONSENSUS-failing data providers.
-                CScriptCheck check2(coin.GetTxOut(), tx,
+                CScriptCheck check2(prev_txout, tx,
                                     validation_cache.m_signature_cache, i,
-                                    mandatoryFlags, sigCacheStore, txdata);
+                                    mandatoryFlags, sigCacheStore, txdata,
+                                    nullptr, nullptr, resolved_coins);
                 auto mandatory_result = check2();
                 if (!mandatory_result.has_value()) {
                     return state.Invalid(
@@ -3677,6 +4868,9 @@ DisconnectResult ApplyBlockUndo(CBlockUndo &&blockUndo, const CBlock &block,
         }
 
         for (size_t j = 0; j < tx.vin.size(); j++) {
+            if (tx.vin[j].nFlags == 3) {
+                continue;
+            }
             const COutPoint &out = tx.vin[j].prevout;
             DisconnectResult res =
                 UndoCoinSpend(std::move(txundo.vprevout[j]), view, out);
@@ -3765,7 +4959,7 @@ static bool IsBIP30Repeat(const CBlockIndex &index) {
 bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                               CBlockIndex *pindex, CCoinsViewCache &view,
                               BlockValidationOptions options, Amount *blockFees,
-                              bool fJustCheck, bool force_script_checks) {
+                              bool fJustCheck) {
     AssertLockHeld(cs_main);
     assert(pindex);
 
@@ -3817,16 +5011,16 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // Special case for the genesis block, skipping connection of its
     // transactions (its coinbase is unspendable)
     if (block_hash == consensusParams.hashGenesisBlock) {
+        RecordV2BlockState(block, block_hash, BlockHash(), 0, 0);
         if (!fJustCheck) {
             view.SetBestBlock(pindex->GetBlockHash());
-            UpdateConnectedBlockSmtState(block, pindex);
         }
 
         return true;
     }
 
     bool fScriptChecks = true;
-    if (!force_script_checks && !m_chainman.AssumedValidBlock().IsNull()) {
+    if (!m_chainman.AssumedValidBlock().IsNull()) {
         // We've been configured with the hash of a block which has been
         // externally verified to have a valid history. A suitable default value
         // is included with the software and updated from time to time. Because
@@ -3959,6 +5153,17 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         fEnforceBIP30 &&
         (!pindexBIP34height ||
          !(pindexBIP34height->GetBlockHash() == consensusParams.BIP34Hash));
+
+    // Lotus V2 coinbases (nVersion == 7, nFlags == 2) commit to
+    // COutPoint(TxId(hashPrevBlock), pindex->nHeight) in vin[0].prevout from
+    // height 1, guaranteeing unique coinbase TxIDs without LevelDB cache-miss
+    // lookups on every output. AddCoins below still enforces !possible_overwrite.
+    const bool fV2UniqueCoinbase =
+        !block.vtx.empty() && block.vtx[0]->nVersion == 7 &&
+        !block.vtx[0]->vin.empty() && block.vtx[0]->vin[0].nFlags == 2 &&
+        block.vtx[0]->vin[0].prevout ==
+            COutPoint(TxId(hashPrevBlock),
+                      static_cast<uint32_t>(pindex->nHeight));
 
     // TODO: Remove BIP30 checking from block height 1,983,702 on, once we have
     // a consensus change that ensures coinbases at those heights can not
@@ -4160,7 +5365,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         block_spent_outpoints.reserve(block.vtx.size() * 2);
         for (size_t i = 1; i < block.vtx.size(); ++i) {
             for (const auto &in : block.vtx[i]->vin) {
-                if (!view.HaveCoinInCache(in.prevout)) {
+                if (in.nFlags != 3 && !view.HaveCoinInCache(in.prevout)) {
                     block_spent_outpoints.push_back(in.prevout);
                 }
             }
@@ -4176,42 +5381,76 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     };
     std::vector<PendingBlockTxCheck> pending_script_txs;
     std::vector<int> prevalidated_overlay_sigchecks;
-    if (!fJustCheck && fScriptChecks && m_mempool && block.vtx.size() > 1 &&
-        pindex->pprev != nullptr && pindex->pprev->pprev != nullptr &&
-        GetNextBlockScriptFlags(pindex->pprev, m_chainman) ==
-            GetNextBlockScriptFlags(pindex->pprev->pprev, m_chainman)) {
+    uint256 expectedStateRoot;
+    bool used_overlay_state_root = false;
+    if (m_mempool && !block.vtx.empty() && pindex->pprev != nullptr) {
         TRY_LOCK(m_mempool->cs, lock_mempool);
         if (lock_mempool) {
-            const auto &spec =
-                m_mempool->GetMerklixOverlay().GetSpeculativeOverlay();
-            const auto &ordered = spec.GetOrderedTxs();
-            if (ordered.size() == block.vtx.size() - 1) {
-                std::vector<int> sigchecks;
-                sigchecks.reserve(ordered.size());
-                size_t idx = 1;
-                bool all_match = true;
-                for (const auto &[_, oentry] : ordered) {
-                    if (block.vtx[idx].get() != oentry.tx_ref.get() ||
-                        oentry.sigchecks < 0) {
-                        all_match = false;
-                        break;
-                    }
-                    const auto entry = m_mempool->mapTx.find(block.vtx[idx]->GetId());
-                    ScriptCacheKey cached_key(*block.vtx[idx], flags,
-                        m_chainman.m_validation_cache.ScriptExecutionCacheHasher());
-                    ScriptCacheElement cached(cached_key, 0);
-                    if (entry == m_mempool->mapTx.end() ||
-                        (*entry)->GetSharedTx().get() != block.vtx[idx].get() ||
-                        !m_chainman.m_validation_cache.m_script_execution_cache.get(cached, false) ||
-                        cached.nSigChecks != oentry.sigchecks) {
-                        all_match = false;
-                        break;
-                    }
-                    sigchecks.push_back(int(oentry.sigchecks));
-                    ++idx;
+            lotus::v2::Hash prev_id{};
+            std::memcpy(prev_id.data(), hashPrevBlock.begin(), 32);
+            const auto &mgr = m_mempool->GetMerklixOverlay();
+            const auto &spec = mgr.GetSpeculativeOverlay();
+            std::shared_ptr<const lotus::v2::SmtNode> base_utxo;
+            lotus::v2::MonetaryState base_mon{};
+            const bool has_snap =
+                GetV2BlockStateSnapshot(hashPrevBlock, base_utxo, base_mon);
+            if (mgr.IsAnchoredAt(
+                    prev_id, uint64_t(pindex->nHeight),
+                    uint64_t(pindex->pprev->GetMedianTimePast())) &&
+                (has_snap || pindex->nHeight <= 1) &&
+                spec.GetBaseUtxoRoot() == base_utxo &&
+                block.vtx.size() == spec.GetTxCount() + 1 &&
+                !block.hashMerkleRoot.IsNull() &&
+                block.hashMerkleRoot ==
+                    ComputeV2TxRootFromSubtreeA(*block.vtx[0],
+                                                spec.GetSubtreeARoot())) {
+                const BlockHash block_hash = pindex->GetBlockHash();
+                try {
+                    expectedStateRoot = ComputeV2StateRootFromOverlay(
+                        *block.vtx[0], spec, block.nBits, uint64_t(pindex->nHeight),
+                        uint64_t(pindex->pprev->GetMedianTimePast()), false,
+                        &block_hash, &block.hashStateRoot);
+                } catch (const V2StateCacheError &error) {
+                    return state.Error(error.what());
                 }
-                if (all_match) {
-                    prevalidated_overlay_sigchecks = std::move(sigchecks);
+                used_overlay_state_root = true;
+
+                if (!fJustCheck && fScriptChecks && block.vtx.size() > 1 &&
+                    pindex->pprev->pprev != nullptr &&
+                    GetNextBlockScriptFlags(pindex->pprev, m_chainman) ==
+                        GetNextBlockScriptFlags(pindex->pprev->pprev,
+                                                m_chainman)) {
+                    const auto &ordered = spec.GetOrderedTxs();
+                    if (ordered.size() == block.vtx.size() - 1) {
+                        std::vector<int> sigchecks;
+                        sigchecks.reserve(ordered.size());
+                        size_t idx = 1;
+                        bool all_match = true;
+                        for (const auto &[_, oentry] : ordered) {
+                            if (block.vtx[idx].get() != oentry.tx_ref.get() ||
+                                oentry.sigchecks < 0) {
+                                all_match = false;
+                                break;
+                            }
+                            const auto entry = m_mempool->mapTx.find(block.vtx[idx]->GetId());
+                            ScriptCacheKey cached_key(*block.vtx[idx], flags,
+                                m_chainman.m_validation_cache.ScriptExecutionCacheHasher());
+                            ScriptCacheElement cached(cached_key, 0);
+                            if (entry == m_mempool->mapTx.end() ||
+                                (*entry)->GetSharedTx().get() != block.vtx[idx].get() ||
+                                !m_chainman.m_validation_cache.m_script_execution_cache.get(cached, false) ||
+                                cached.nSigChecks != oentry.sigchecks) {
+                                all_match = false;
+                                break;
+                            }
+                            sigchecks.push_back(int(oentry.sigchecks));
+                            ++idx;
+                        }
+                        if (all_match) {
+                            prevalidated_overlay_sigchecks =
+                                std::move(sigchecks);
+                        }
+                    }
                 }
             }
         }
@@ -4249,6 +5488,10 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         prevheights.resize(tx.vin.size());
         bool inputs_ok = true;
         for (size_t j = 0; j < tx.vin.size(); j++) {
+            if (tx.vin[j].nFlags == 3) {
+                prevheights[j] = 0;
+                continue;
+            }
             if (!view.SpendCoin(tx.vin[j].prevout, &txundo.vprevout[j])) {
                 spent_partial_in_count = j;
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
@@ -4515,18 +5758,11 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
 
         for (size_t k = 0; k < n_pending; ++k) {
             if (tx_errors[k].has_value()) {
-                if (tx_errors[k]->script_err ==
-                    ScriptError::SIGCHECKS_LIMIT_EXCEEDED) {
-                    state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                  "too-many-sigchecks",
-                                  tx_errors[k]->debug_message);
-                } else {
-                    state.Invalid(
-                        BlockValidationResult::BLOCK_CONSENSUS,
-                        strprintf("mandatory-script-verify-flag-failed (%s)",
-                                  ScriptErrorString(tx_errors[k]->script_err)),
-                        tx_errors[k]->debug_message);
-                }
+                state.Invalid(
+                    BlockValidationResult::BLOCK_CONSENSUS,
+                    strprintf("mandatory-script-verify-flag-failed (%s)",
+                              ScriptErrorString(tx_errors[k]->script_err)),
+                    tx_errors[k]->debug_message);
                 break;
             }
         }
@@ -4570,11 +5806,17 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                         BlockValidationResult::BLOCK_CONSENSUS,
                         strprintf("mandatory-script-verify-flag-failed (%s)",
                                   ScriptErrorString(ScriptError::EVAL_FALSE)),
-                        "Batch signature verification failed");
+                        "V2 batch signature verification failed");
                 }
             } else if (fCacheResults) {
-                m_chainman.m_validation_cache.m_signature_cache.SetBatch(
-                    combined_sigs);
+                for (const auto &litem : combined_sigs.LegacyItems()) {
+                    if (litem.store_in_cache) {
+                        uint256 entry;
+                        std::memcpy(entry.begin(), litem.cache_entry.data(), 32);
+                        m_chainman.m_validation_cache.m_signature_cache.Set(
+                            entry);
+                    }
+                }
             }
         }
 
@@ -4604,6 +5846,26 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         Ticks<SecondsDouble>(m_chainman.time_verify),
         Ticks<MillisecondsDouble>(m_chainman.time_verify) /
             m_chainman.num_blocks_total);
+
+    if (!used_overlay_state_root) {
+        try {
+            expectedStateRoot = ComputeV2BlockStateRoot(
+                block, hashPrevBlock, uint64_t(pindex->nHeight),
+                uint64_t(pindex->pprev->GetMedianTimePast()), false);
+        } catch (const V2StateCacheError &error) {
+            return state.Error(error.what());
+        }
+    }
+    const bool requireStateRoot =
+        !block.hashStateRoot.IsNull() ||
+        !consensusParams.allowNullStateRoot ||
+        gArgs.GetBoolArg("-strictstateroot", false);
+    if (block.nHeaderVersion == lotus::v2::kHeaderVersion &&
+        requireStateRoot &&
+        block.hashStateRoot != expectedStateRoot) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-stateroot", "hashStateRoot mismatch");
+    }
 
     if (fJustCheck) {
         return true;
@@ -4637,7 +5899,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     // add this block to the view's block chain
     view.SetBestBlock(pindex->GetBlockHash());
     commit_direct_tip = true;
-    UpdateConnectedBlockSmtState(block, pindex);
 
     const auto time_5{SteadyClock::now()};
     m_chainman.time_index += time_5 - time_4;
@@ -4854,6 +6115,13 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                     // entries).
                     const auto empty_cache{(mode == FlushStateMode::ALWAYS) ||
                                            fCacheLarge || fCacheCritical};
+                    // Recovery and the next block also need the native parent
+                    // snapshot. Publish it before any partial coins batch can
+                    // advance DB_HEAD_BLOCKS or terminate through fault injection.
+                    if (!FlushV2BlockStatesToDisk()) {
+                        throw std::runtime_error(
+                            "Unable to persist native block states before coins flush");
+                    }
                     const auto flush_start{SteadyClock::now()};
                     empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                     full_flush_completed = true;
@@ -4931,7 +6199,7 @@ static void UpdateTipLog(const CCoinsViewCache &coins_tip,
         .Field(BCLog::LogField::SourceFunction, func_name)
         .Field(BCLog::LogField::BlockHash, tip->GetBlockHash())
         .Field(BCLog::LogField::Height, tip->nHeight)
-        .Field(BCLog::LogField::Version, uint32_t(tip->nVersion))
+        .Field(BCLog::LogField::Version, uint32_t(tip->nHeaderVersion))
         .Field(BCLog::LogField::Log2Work,
                log(tip->nChainWork.getdouble()) / log(2.0))
         .Field(BCLog::LogField::ChainTxCount, tip->GetChainTxCount())
@@ -4997,6 +6265,7 @@ void Chainstate::UpdateTip(const CBlockIndex *pindexNew,
     node::SetTipMetrics(pindexNew->nHeight, pindexNew->GetBlockTime());
 
     node::PublishChainTipSnapshot(m_chainman, m_mempool);
+    GetRPCBlockChangeWaiter().NotifyAll();
 
     UpdateTipLog(coins_tip, pindexNew, params, __func__, "");
 }
@@ -5075,6 +6344,7 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
     }
 
     if (m_mempool) {
+        CTxMemPool::ScopedSnapshotDefer snap_defer(*m_mempool);
         // If this block is deactivating a fork, we move all mempool
         // transactions in front of disconnectpool for reprocessing in a future
         // updateMempoolForReorg call
@@ -5096,6 +6366,7 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
             pindexDelete->pprev->GetBlockHash(),
             static_cast<uint64_t>(pindexDelete->pprev->nHeight + 1),
             static_cast<uint64_t>(pindexDelete->pprev->GetMedianTimePast()));
+        snap_defer.CancelFlush();
     }
 
     m_chain.SetTip(*pindexDelete->pprev);
@@ -5224,9 +6495,9 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
             !m_filterParkingPoliciesApplied.contains(blockhash)) {
             m_filterParkingPoliciesApplied.insert(blockhash);
 
-            const Amount blockReward =
-                blockFees +
+            const Amount blockSubsidy =
                 GetBlockSubsidy(pindexNew->nHeight, consensusParams);
+            const Amount blockReward = blockFees + blockSubsidy;
 
             std::vector<std::unique_ptr<ParkingPolicy>> parkingPolicies;
             parkingPolicies.emplace_back(std::make_unique<MinerFundPolicy>(
@@ -5252,16 +6523,23 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                     }
                 }
 
-                parkingPolicies.emplace_back(
-                    std::make_unique<StakingRewardsPolicy>(
-                        *avalanche, consensusParams, *pindexNew,
-                        blockConnecting, blockReward));
-
-                if (m_mempool) {
+                if (avalanche->isQuorumEstablished()) {
                     parkingPolicies.emplace_back(
-                        std::make_unique<PreConsensusPolicy>(
-                            *avalanche, *pindexNew, blockConnecting, m_mempool,
-                            &disconnectpool));
+                        std::make_unique<StakingRewardsPolicy>(
+                            *avalanche, consensusParams, *pindexNew,
+                            blockConnecting, blockSubsidy));
+
+                    parkingPolicies.emplace_back(
+                        std::make_unique<TreasuryPolicy>(
+                            *avalanche, consensusParams, *pindexNew,
+                            blockConnecting, blockSubsidy));
+
+                    if (m_mempool) {
+                        parkingPolicies.emplace_back(
+                            std::make_unique<PreConsensusPolicy>(
+                                *avalanche, *pindexNew, blockConnecting,
+                                m_mempool, &disconnectpool));
+                    }
                 }
             }
 
@@ -5342,6 +6620,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                  m_chainman.num_blocks_total);
     // Remove conflicting transactions from the mempool.
     if (m_mempool) {
+        CTxMemPool::ScopedSnapshotDefer snap_defer(*m_mempool);
         disconnectpool.removeForBlock(blockConnecting.vtx, *m_mempool);
 
         // If this block is activating a fork, we move all mempool transactions
@@ -5359,6 +6638,7 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
             pindexNew->GetBlockHash(),
             static_cast<uint64_t>(pindexNew->nHeight + 1),
             static_cast<uint64_t>(pindexNew->GetMedianTimePast()));
+        snap_defer.CancelFlush();
     }
 
     // Update m_chain & related variables.
@@ -5667,8 +6947,6 @@ bool Chainstate::ActivateBestChainStep(
     if (m_mempool) {
         AssertLockHeld(m_mempool->cs);
     }
-
-    node::ScopedChainSnapshotDefer snapshot_defer(m_chainman, m_mempool);
 
     const CBlockIndex *pindexOldTip = m_chain.Tip();
     const CBlockIndex *pindexFork = m_chain.FindFork(pindexMostWork);
@@ -6162,7 +7440,6 @@ bool ChainstateManager::NotifyHeaderTip() {
             fNotify = true;
             fInitialBlockDownload = IsInitialBlockDownload();
             m_last_notified_header = pindexHeader;
-            node::PublishBestHeaderSnapshot(*this);
         }
     }
 
@@ -6525,8 +7802,6 @@ bool Chainstate::UnwindBlock(BlockValidationState &state, CBlockIndex *pindex,
         LOCK(MempoolMutex());
         // Declared before `deferred`, so that it ends after the re-admissions.
         MempoolTipSection tip_section{*this};
-
-        node::ScopedChainSnapshotDefer snapshot_defer(m_chainman, m_mempool);
 
         constexpr int maxDisconnectPoolBlocks = 10;
         bool ret = false;
@@ -6906,7 +8181,6 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
         LOCK(cs_avalancheFinalizedBlockIndex);
         m_avalancheFinalizedBlockIndex = pindex;
     }
-
     node::PublishChainTipSnapshot(m_chainman, m_mempool);
 
     if (m_chainman.m_options.signals) {
@@ -6917,8 +8191,12 @@ bool Chainstate::AvalancheFinalizeBlock(CBlockIndex *pindex,
 }
 
 void Chainstate::ClearAvalancheFinalizedBlock() {
-    LOCK(cs_avalancheFinalizedBlockIndex);
-    m_avalancheFinalizedBlockIndex = nullptr;
+    {
+        LOCK(cs_avalancheFinalizedBlockIndex);
+        m_avalancheFinalizedBlockIndex = nullptr;
+    }
+    LOCK(::cs_main);
+    node::PublishChainTipSnapshot(m_chainman, m_mempool);
 }
 
 bool Chainstate::IsBlockAvalancheFinalized(const CBlockIndex *pindex) const {
@@ -6994,7 +8272,21 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock &block,
                            prev_tx_sum(*pindex))
                     .Field(BCLog::LogField::BugReportURL, PACKAGE_BUGREPORT);
             }
+            const bool was_fast_sync_base =
+                (m_active_chainstate &&
+                 pindex == m_active_chainstate->FastSyncPivotBase());
             pindex->m_chain_tx_count = prev_tx_sum(*pindex);
+            if (was_fast_sync_base) {
+                for (int h = pindex->nHeight + 1; h <= ActiveChain().Height();
+                     ++h) {
+                    CBlockIndex *desc = ActiveChain()[h];
+                    if (desc && desc->nTx > 0 && desc->pprev) {
+                        desc->m_chain_tx_count =
+                            desc->nTx + desc->pprev->m_chain_tx_count;
+                        m_blockman.m_dirty_blockindex.insert(desc);
+                    }
+                }
+            }
             if (pindex->nSequenceId == 0) {
                 // We assign a sequence is when transaction are received to
                 // prevent a miner from being able to broadcast a block but not
@@ -7044,6 +8336,23 @@ static bool CheckBlockHeader(const CBlockHeader &block,
                              "high-hash", "proof of work failed");
     }
 
+    if (block.nHeaderVersion != lotus::v2::kHeaderVersion) {
+        LogPrintf("ERROR: expected block version %u but got %u\n",
+                  lotus::v2::kHeaderVersion, block.nHeaderVersion);
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
+                             "bad-blk-version", "block version must be 2");
+    }
+
+    // Check if claimed size is excessive
+    if (block.GetSize() > validationOptions.getExcessiveBlockSize()) {
+        LogPrintf(
+            "ERROR: block has excessive size %u, which is above the limit %u\n",
+            block.GetSize(), validationOptions.getExcessiveBlockSize());
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-size",
+                             "block header has excessive claimed size");
+    }
+
     return true;
 }
 
@@ -7066,23 +8375,10 @@ void RunOnValidationWorkers(size_t max_threads, size_t n_tasks,
 }
 
 uint256 ValidationBlockMerkleRoot(const CBlock &block, bool *mutated,
-                                  size_t min_parallel_txs, size_t threads) {
-    if (threads == 0) {
-        threads = block.vtx.size() >= PARALLEL_MERKLE_LARGE_TXS
-                      ? PARALLEL_MERKLE_THREADS_LARGE
-                      : PARALLEL_MERKLE_THREADS;
-    }
-    threads = std::min<size_t>(
-        threads, std::max(1u, std::thread::hardware_concurrency()));
-    if (block.vtx.size() < min_parallel_txs || threads <= 1) {
-        return BlockMerkleRoot(block, mutated);
-    }
-    // Two subtrees per thread, handed out dynamically, absorb uneven speed.
-    return BlockMerkleRootParallel(
-        block, mutated, 2 * threads,
-        [threads](size_t n_tasks, const std::function<void(size_t)> &fn) {
-            RunOnValidationWorkers(threads, n_tasks, fn);
-        });
+                                  size_t /*min_parallel_txs*/, size_t /*threads*/) {
+    // Preserve native TransactionRoot and duplicate-TxId detection. Parallel
+    // native hashing is a separate optimization, not SHA256D chunk reuse.
+    return BlockMerkleRoot(block, mutated);
 }
 
 static bool CheckMerkleRoot(const CBlock &block, BlockValidationState &state) {
@@ -7091,13 +8387,7 @@ static bool CheckMerkleRoot(const CBlock &block, BlockValidationState &state) {
     }
 
     bool mutated;
-    uint256 merkle_root = ValidationBlockMerkleRoot(block, &mutated);
-    if (block.hashMerkleRoot != merkle_root) {
-        return state.Invalid(
-            /*result=*/BlockValidationResult::BLOCK_MUTATED,
-            /*reject_reason=*/"bad-txnmrklroot",
-            /*debug_message=*/"hashMerkleRoot mismatch");
-    }
+    uint256 merkle_root = BlockMerkleRoot(block, &mutated);
 
     // Check for merkle tree malleability (CVE-2012-2459): repeating sequences
     // of transactions in a block without affecting the merkle root of a block,
@@ -7107,6 +8397,13 @@ static bool CheckMerkleRoot(const CBlock &block, BlockValidationState &state) {
             /*result=*/BlockValidationResult::BLOCK_MUTATED,
             /*reject_reason=*/"bad-txns-duplicate",
             /*debug_message=*/"duplicate transaction");
+    }
+
+    if (block.hashMerkleRoot != merkle_root) {
+        return state.Invalid(
+            /*result=*/BlockValidationResult::BLOCK_MUTATED,
+            /*reject_reason=*/"bad-txnmrklroot",
+            /*debug_message=*/"hashMerkleRoot mismatch");
     }
 
     block.m_checked_merkle_root = true;
@@ -7145,18 +8442,27 @@ bool CheckBlock(const CBlock &block, BlockValidationState &state,
 
     // Size limits.
     auto nMaxBlockSize = validationOptions.getExcessiveBlockSize();
-
+    if (!block.IsNull() && nMaxBlockSize >= DEFAULT_MAX_BLOCK_SIZE &&
+        !gArgs.IsArgSet("-excessiveblocksize") &&
+        gArgs.GetBoolArg("-adaptiveblocksize", true)) {
+        nMaxBlockSize = std::max(
+            nMaxBlockSize, lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
+    }
 
     // Bail early if there is no way this block is of reasonable size.
     if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > nMaxBlockSize) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-blk-length", "size limits failed");
+                             "bad-blk-size-mismatch", "size limits failed");
     }
 
     auto currentBlockSize = ::GetSerializeSize(block);
-    if (currentBlockSize > nMaxBlockSize) {
+    if (currentBlockSize != block.GetSize()) {
+        LogPrintf("ERROR: block size mismatch: claims to have size %u, but "
+                  "has %u\n",
+                  block.GetSize(), currentBlockSize);
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-blk-length", "size limits failed");
+                             "bad-blk-size-mismatch",
+                             "block does not have the size it claims to have");
     }
 
     // And a valid coinbase.
@@ -7338,6 +8644,14 @@ static bool ContextualCheckBlockHeader(
                              "time-too-old", "block's timestamp is too early");
     }
 
+    if (block.nHeight != uint64_t(pindexPrev->nHeight + 1)) {
+        LogPrintf("ERROR: expected block height %d but got %u\n",
+                  pindexPrev->nHeight + 1, block.nHeight);
+        return state.Invalid(
+            BlockValidationResult::BLOCK_INVALID_HEADER, "bad-blk-height",
+            "block height is not one higher than previous block");
+    }
+
     // Check timestamp
     if (block.Time() > now + std::chrono::seconds{MAX_FUTURE_BLOCK_TIME}) {
         return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE,
@@ -7404,15 +8718,29 @@ static bool ContextualCheckBlock(const CBlock &block,
         }
     }
 
-    // Enforce rule that the coinbase starts with serialized block height
+    // Enforce rule that the coinbase commits to parent block and height
     if (nHeight >= 1) {
-        CScript expect = CScript() << nHeight;
-        if (block.vtx[0]->vin[0].scriptSig.size() < expect.size() ||
-            !std::equal(expect.begin(), expect.end(),
-                        block.vtx[0]->vin[0].scriptSig.begin())) {
-            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                 "bad-cb-height",
-                                 "block height mismatch in coinbase");
+        if (block.vtx[0]->vin[0].nFlags == 2 &&
+            !block.vtx[0]->vin[0].prevout.IsNull() && pindexPrev != nullptr) {
+            lotus::v2::Hash32 parent_id{};
+            std::memcpy(parent_id.data(),
+                        pindexPrev->GetBlockHash().begin(), 32);
+            std::string cb_err;
+            if (!lotus::v2::CheckCoinbaseContext(
+                    block.vtx[0]->ToV2Transaction(), parent_id,
+                    uint64_t(nHeight), cb_err)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-cb-height", cb_err);
+            }
+        } else {
+            CScript expect = CScript() << nHeight;
+            if (block.vtx[0]->vin[0].scriptSig.size() < expect.size() ||
+                !std::equal(expect.begin(), expect.end(),
+                            block.vtx[0]->vin[0].scriptSig.begin())) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-cb-height",
+                                     "block height mismatch in coinbase");
+            }
         }
     }
 
@@ -7544,7 +8872,11 @@ bool ChainstateManager::AcceptBlockHeader(
         return state.Invalid(BlockValidationResult::BLOCK_HEADER_LOW_WORK,
                              "too-little-chainwork");
     }
+    const CBlockIndex *prev_best_header = m_best_header;
     CBlockIndex *pindex{m_blockman.AddToBlockIndex(block, m_best_header)};
+    if (m_best_header != prev_best_header && m_active_chainstate) {
+        node::PublishChainTipSnapshot(*this, m_active_chainstate->GetMempool());
+    }
 
     if (ppindex) {
         *ppindex = pindex;
@@ -7780,8 +9112,9 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock> &pblock,
         // they will most likely connect on the tip of the background chain.
         std::optional<int> snapshot_base_height = GetSnapshotBaseHeight();
         const bool is_background_block =
-            snapshot_base_height && BackgroundSyncInProgress() &&
-            pindex->nHeight <= snapshot_base_height;
+            ActiveChain().Contains(pindex) ||
+            (snapshot_base_height && BackgroundSyncInProgress() &&
+             pindex->nHeight <= snapshot_base_height);
         const CBlockIndex *pindexFork = ActiveChain().FindFork(pindex);
         if (!is_background_block && pindexFork &&
             pindexFork->nHeight + 1 < ActiveHeight()) {
@@ -8010,6 +9343,70 @@ bool Chainstate::LoadChainTip() {
     const CCoinsViewCache &coins_cache = CoinsTip();
     // Never called when the coins view is empty
     assert(!coins_cache.GetBestBlock().IsNull());
+    if (const auto marker = CoinsDB().GetFastSyncSnapshot()) {
+        auto *pivot = m_blockman.LookupBlockIndex(marker->first);
+        if (!pivot) return false;
+        const auto root = pivot->GetBlockHeader().ToV2Header().state_root;
+        if (!std::equal(root.begin(), root.end(), marker->second.begin())) return false;
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        if (!GetV2BlockStateCoinsAndMonetary(marker->first, pivot->nHeight, coins, monetary))
+            return false;
+        lotus::v2::UtxoSet verified;
+        for (const auto &coin : coins) if (!verified.Insert(coin)) return false;
+        if (lotus::v2::StateRoot(GetActiveV2ChainId(), pivot->nHeight,
+                               verified.Root(), monetary) != root) return false;
+        CBlockIndex *live_tip =
+            m_blockman.LookupBlockIndex(coins_cache.GetBestBlock());
+        if (!live_tip || live_tip->GetAncestor(pivot->nHeight) != pivot) return false;
+        const auto progress = CoinsDB().GetFastSyncProgress();
+        if (!progress) return false;
+        CBlockIndex *frontier = m_blockman.LookupBlockIndex(progress->first);
+        if (!frontier || frontier->nHeight <= 0 ||
+            frontier->nHeight > pivot->nHeight ||
+            pivot->GetAncestor(frontier->nHeight) != frontier) return false;
+        const auto frontier_root = frontier->GetBlockHeader().ToV2Header().state_root;
+        if (!std::equal(frontier_root.begin(), frontier_root.end(), progress->second.begin()))
+            return false;
+        if (!GetV2BlockStateCoinsAndMonetary(progress->first, frontier->nHeight,
+                                           coins, monetary)) return false;
+        lotus::v2::UtxoSet verified_frontier;
+        for (const auto &coin : coins) if (!verified_frontier.Insert(coin)) return false;
+        if (lotus::v2::StateRoot(GetActiveV2ChainId(), frontier->nHeight,
+                                verified_frontier.Root(), monetary) != frontier_root)
+            return false;
+        m_fast_sync_pivot_base = pivot;
+        ActivateFastSyncPivot(frontier->nHeight);
+        // Block-index loading cannot derive transaction counts through missing
+        // pre-pivot bodies. Restore the same provisional estimate installed at
+        // activation, then link downloaded descendants for normal validation.
+        if (!pivot->HaveNumChainTxs()) pivot->m_chain_tx_count = pivot->nHeight + 1;
+        // A process interruption can leave durable block/index descendants
+        // ahead of the last UTXO flush. Rebuild candidates for all downloaded
+        // descendants of the authenticated pivot so ActivateBestChain can
+        // reconnect them using normal validation, rather than losing that work.
+        auto descendants = m_blockman.GetAllBlockIndices();
+        std::sort(descendants.begin(), descendants.end(),
+                  CBlockIndexHeightOnlyComparator());
+        for (CBlockIndex *descendant : descendants) {
+            if (descendant->nHeight < pivot->nHeight ||
+                descendant->GetAncestor(pivot->nHeight) != pivot) continue;
+            if (descendant != pivot) {
+                if (!descendant->nTx || !descendant->IsValid(BlockValidity::TRANSACTIONS) ||
+                    !descendant->pprev->HaveNumChainTxs()) continue;
+                descendant->m_chain_tx_count = descendant->pprev->m_chain_tx_count + descendant->nTx;
+            }
+            auto range = m_blockman.m_blocks_unlinked.equal_range(descendant->pprev);
+            for (auto it = range.first; it != range.second;) {
+                if (it->second == descendant) it = m_blockman.m_blocks_unlinked.erase(it);
+                else ++it;
+            }
+            TryAddBlockIndexCandidate(descendant);
+        }
+        if (!live_tip->HaveNumChainTxs() ||
+            (live_tip != pivot && !live_tip->IsValid(BlockValidity::SCRIPTS))) return false;
+        setBlockIndexCandidates.insert(live_tip);
+    }
     const CBlockIndex *tip = m_chain.Tip();
 
     if (tip && tip->GetBlockHash() == coins_cache.GetBestBlock()) {
@@ -8023,38 +9420,6 @@ bool Chainstate::LoadChainTip() {
         return false;
     }
     m_chain.SetTip(*pindex);
-    if (auto saved = CoinsDB().GetFastSyncSnapshot()) {
-        auto *pivot = m_blockman.LookupBlockIndex(saved->first);
-        if (!pivot || !m_chain.Contains(pivot) || !IsSnapSyncEnabled()) {
-            LogError("Cannot resume provisional SnapSync pivot; enable -snapsync and -reversesync or reindex");
-            return false;
-        }
-        FastSyncBlockState state;
-        std::string error;
-        if (!ExportV2BlockStateCoinsAndMonetary(pivot, state, error)) {
-            LogError("Cannot reconstruct SnapSync restart state: %s", error);
-            return false;
-        }
-        uint256 root;
-        std::copy(state.utxo_root.begin(), state.utxo_root.end(), root.begin());
-        if (root != saved->second) {
-            LogError("SnapSync restart state does not match authenticated pivot root");
-            return false;
-        }
-        SetFastSyncStateAnchor(saved->first, state.utxo_root);
-        ++m_deferred_fast_sync_generation;
-        m_deferred_fast_sync_published = false;
-        m_reverse_peel_smt_root = state.smt_root;
-        m_reverse_peel_utxo = std::move(state.utxo);
-        m_earliest_verified_block = pivot;
-        m_earliest_verified_height = pivot->nHeight;
-        m_fast_sync_pivot_height = pivot->nHeight;
-        m_peeled_blocks_count = 0;
-        m_pending_undo_coin_checks.clear();
-        m_reverse_checked_blocks.clear();
-        m_fast_sync_active = pivot->nHeight > 0;
-        UpdateFastSyncPivotBase(pivot);
-    }
     PruneBlockIndexCandidates();
 
     tip = m_chain.Tip();
@@ -8118,7 +9483,8 @@ VerifyDBResult CVerifyDB::VerifyDB(Chainstate &chainstate,
     LogInfoEvent(BCLog::ALL, "chain_verification_started",
                  "Verification progress: 0%");
 
-    const bool is_snapshot_cs{chainstate.m_from_snapshot_blockhash};
+    const bool is_snapshot_cs{chainstate.m_from_snapshot_blockhash.has_value() ||
+                              chainstate.FastSyncPivotBase() != nullptr};
 
     for (pindex = chainstate.m_chain.Tip(); pindex && pindex->pprev;
          pindex = pindex->pprev) {
@@ -8140,17 +9506,12 @@ VerifyDBResult CVerifyDB::VerifyDB(Chainstate &chainstate,
             break;
         }
 
-        if (!chainstate.m_from_snapshot_blockhash && chainstate.SnapshotBase() &&
-            pindex->nHeight <= chainstate.SnapshotBase()->nHeight) {
-            // A provisional quorum-anchored snapshot is not a claim that its
-            // history has been checked. Reverse verification owns this range.
-            skipped_no_block_data = true;
-            break;
-        }
         if ((chainstate.m_blockman.IsPruneMode() || is_snapshot_cs) &&
-            !pindex->nStatus.hasData()) {
-            // If pruning or running under an assumeutxo snapshot, only go
-            // back as far as we have data.
+            (!pindex->nStatus.hasData() ||
+             (chainstate.FastSyncPivotBase() != nullptr &&
+              pindex->nHeight <= chainstate.FastSyncPivotBase()->nHeight))) {
+            // If pruning or running under an assumeutxo snapshot or fast-sync
+            // pivot, only go back as far as we have connected block/undo data.
             LogInfoEvent(BCLog::ALL, "chain_verification_no_data",
                      "VerifyDB(): block verification stopping at height {height} (no data). This could be due to pruning or use of an assumeutxo snapshot.")
             .Field(BCLog::LogField::Height, pindex->nHeight);
@@ -8634,6 +9995,9 @@ bool ChainstateManager::LoadBlockIndex() {
             }
         }
     }
+    if (m_active_chainstate) {
+        node::PublishChainTipSnapshot(*this, m_active_chainstate->GetMempool());
+    }
     return true;
 }
 
@@ -8710,7 +10074,7 @@ void ChainstateManager::LoadExternalBlockFile(
 
                 // Read size.
                 blkdat >> nSize;
-                if (nSize < 80) {
+                if (nSize < lotus::v2::HEADER_SIZE) {
                     continue;
                 }
             } catch (const std::exception &) {
@@ -9219,6 +10583,7 @@ void ChainstateManager::CheckBlockIndex() {
             rangeUnlinked.first++;
         }
         if (pindex->pprev && pindex->nStatus.hasData() &&
+            pindex != snap_base &&
             pindexFirstNeverProcessed != nullptr &&
             pindexFirstInvalid == nullptr) {
             // If this block has block data available, some parent was never
@@ -9981,6 +11346,58 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         return false;
     }
 
+    // The verified legacy coin set alone is not enough to execute a native
+    // successor: native SMT leaves also bind creation MTP, and monetary history
+    // is not carried in the legacy snapshot file. Authenticate both against the
+    // already trusted anchor header before publishing any native state.
+    if (!au_data.native_monetary_state) {
+        LogPrintf("[snapshot] missing native monetary anchor state\n");
+        return false;
+    }
+    std::vector<lotus::v2::Coin> native_coins;
+    native_coins.reserve(maybe_stats->coins_count);
+    lotus::v2::UtxoSet verified_native;
+    std::unique_ptr<CCoinsViewCursor> cursor{snapshot_coinsdb->Cursor()};
+    while (cursor->Valid()) {
+        COutPoint outpoint;
+        Coin coin;
+        if (!cursor->GetKey(outpoint) || !cursor->GetValue(coin)) {
+            LogPrintf("[snapshot] unable to read native anchor coins\n");
+            return false;
+        }
+        const CBlockIndex *creation =
+            snapshot_start_block->GetAncestor(coin.GetHeight());
+        if (!creation) {
+            LogPrintf("[snapshot] missing creation header for native coin\n");
+            return false;
+        }
+        lotus::v2::Outpoint native_outpoint{};
+        std::copy_n(outpoint.GetTxId().begin(), 32, native_outpoint.tx_id.begin());
+        native_outpoint.index = outpoint.GetN();
+        lotus::v2::Coin native_coin{
+            native_outpoint, coin.GetTxOut().ToV2Output(), coin.GetHeight(),
+            creation->pprev ? uint64_t(creation->pprev->GetMedianTimePast()) : 0,
+            coin.IsCoinBase()};
+        if (!verified_native.Insert(native_coin)) {
+            LogPrintf("[snapshot] invalid native anchor coin\n");
+            return false;
+        }
+        native_coins.push_back(std::move(native_coin));
+        cursor->Next();
+    }
+    const auto native_root = lotus::v2::StateRoot(
+        GetActiveV2ChainId(), base_height, verified_native.Root(),
+        *au_data.native_monetary_state);
+    if (native_root != snapshot_start_block->GetBlockHeader().ToV2Header().state_root) {
+        LogPrintf("[snapshot] native anchor state does not match header\n");
+        return false;
+    }
+    if (!ImportV2BlockStateCoinsAndMonetary(
+            base_blockhash, native_coins, *au_data.native_monetary_state)) {
+        LogPrintf("[snapshot] failed to persist native anchor state\n");
+        return false;
+    }
+
     snapshot_chainstate.m_chain.SetTip(*snapshot_start_block);
 
     // The remainder of this function requires modifying data protected by
@@ -10452,6 +11869,7 @@ std::optional<int> ChainstateManager::GetSnapshotBaseHeight() const {
 
 void ChainstateManager::RecalculateBestHeader() {
     AssertLockHeld(cs_main);
+    const CBlockIndex *prev_best_header = m_best_header;
     m_best_header = ActiveChain().Tip();
     for (auto &entry : m_blockman.m_block_index) {
         if (!(entry.second.nStatus.isInvalid()) &&
@@ -10459,7 +11877,9 @@ void ChainstateManager::RecalculateBestHeader() {
             m_best_header = &entry.second;
         }
     }
-    node::PublishBestHeaderSnapshot(*this);
+    if (m_best_header != prev_best_header && m_active_chainstate) {
+        node::PublishChainTipSnapshot(*this, m_active_chainstate->GetMempool());
+    }
 }
 
 bool ChainstateManager::ValidatedSnapshotCleanup() {
@@ -10601,1318 +12021,4 @@ ChainstateManager::GetPruneRange(const Chainstate &chainstate,
     int prune_end = std::min(last_height_can_prune, max_prune);
 
     return {prune_start, prune_end};
-}
-
-namespace {
-
-lotus::v2::Hash BlockHashToV2Hash(const BlockHash &block_hash) {
-    lotus::v2::Hash out{};
-    std::copy_n(block_hash.begin(), 32, out.begin());
-    return out;
-}
-
-lotus::v2::Outpoint OutPointToV2Outpoint(const COutPoint &outpoint) {
-    lotus::v2::Outpoint out{};
-    std::copy_n(outpoint.GetTxId().begin(), 32, out.tx_id.begin());
-    out.index = outpoint.GetN();
-    return out;
-}
-
-COutPoint V2OutpointToOutPoint(const lotus::v2::Outpoint &outpoint) {
-    uint256 txid_u256;
-    std::copy_n(outpoint.tx_id.begin(), 32, txid_u256.begin());
-    return COutPoint(TxId(txid_u256), outpoint.index);
-}
-
-lotus::v2::Coin LegacyCoinToV2Coin(const COutPoint &outpoint,
-                                   const ::Coin &coin) {
-    lotus::v2::Coin v2_coin{};
-    v2_coin.outpoint = OutPointToV2Outpoint(outpoint);
-    v2_coin.creation_height = static_cast<uint64_t>(coin.GetHeight());
-    v2_coin.coinbase = coin.IsCoinBase();
-    v2_coin.creation_parent_mtp = 0;
-    v2_coin.output = lotus::v2::LegacyStateOutput(coin.GetTxOut());
-    return v2_coin;
-}
-
-lotus::v2::MonetaryState ComputeMonetaryStateFromSmt(
-    const std::shared_ptr<const lotus::v2::SmtNode> &smt_root,
-    uint64_t height) {
-    lotus::v2::MonetaryState mon{};
-    mon.bootstrap_reserve = smt_root ? smt_root->total_value : 0;
-    mon.tail_subsidy = height;
-    mon.prev_work[0] = 1;
-    return mon;
-}
-
-void PopulateUtxoSetFromSmt(
-    const std::shared_ptr<const lotus::v2::SmtNode> &node,
-    lotus::v2::UtxoSet &utxo_set) {
-    if (!node || node->count == 0) {
-        return;
-    }
-    if (node->IsLeaf()) {
-        if (node->coin) {
-            utxo_set.Insert(*node->coin);
-        }
-        return;
-    }
-    if (node->child[0]) {
-        PopulateUtxoSetFromSmt(node->child[0], utxo_set);
-    }
-    if (node->child[1]) {
-        PopulateUtxoSetFromSmt(node->child[1], utxo_set);
-    }
-}
-
-lotus::v2::Hash ComputeGenesisUtxoRoot(const CBlock &) {
-    return lotus::v2::EmptyUtxoRoot();
-}
-
-void ApplyCompatibilitySmtDelta(
-    std::shared_ptr<const lotus::v2::SmtNode> &smt_root,
-    const CBlock &block, uint64_t height) {
-    std::unordered_map<COutPoint, lotus::v2::Coin, SaltedOutpointHasher>
-        created_in_block;
-    std::vector<COutPoint> created_order;
-    std::unordered_set<COutPoint, SaltedOutpointHasher> spent_in_block;
-    std::vector<lotus::v2::Outpoint> net_erased;
-
-    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
-        const CTransaction &tx = *block.vtx[tx_i];
-        const TxId txid = tx.GetId();
-        for (size_t out_i = 0; out_i < tx.vout.size(); ++out_i) {
-            if (tx.vout[out_i].scriptPubKey.IsUnspendable()) {
-                continue;
-            }
-            const COutPoint outpoint(txid, static_cast<uint32_t>(out_i));
-            lotus::v2::Coin v2_c{};
-            v2_c.outpoint = OutPointToV2Outpoint(outpoint);
-            v2_c.creation_height = height;
-            v2_c.coinbase = tx.IsCoinBase();
-            v2_c.creation_parent_mtp = 0;
-            v2_c.output = lotus::v2::LegacyStateOutput(tx.vout[out_i]);
-            created_in_block.emplace(outpoint, std::move(v2_c));
-            created_order.push_back(outpoint);
-        }
-    }
-
-    for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
-        const CTransaction &tx = *block.vtx[tx_i];
-        for (const CTxIn &txin : tx.vin) {
-            spent_in_block.insert(txin.prevout);
-            if (created_in_block.find(txin.prevout) == created_in_block.end()) {
-                net_erased.push_back(OutPointToV2Outpoint(txin.prevout));
-            }
-        }
-    }
-
-    std::vector<lotus::v2::Coin> net_inserted;
-    net_inserted.reserve(created_order.size());
-    for (const COutPoint &outpoint : created_order) {
-        if (spent_in_block.find(outpoint) == spent_in_block.end()) {
-            auto it = created_in_block.find(outpoint);
-            if (it != created_in_block.end()) {
-                net_inserted.push_back(std::move(it->second));
-            }
-        }
-    }
-
-    lotus::v2::SmtBatchUpdateParallel(smt_root, net_erased, net_inserted);
-}
-
-/** Private Coins view for canonical ABC undo against an immutable SMT root. */
-class CompatibilityUndoView final : public CCoinsView {
-public:
-    CompatibilityUndoView(std::shared_ptr<const lotus::v2::SmtNode> &root,
-                          const BlockHash &block, uint32_t parent_height)
-        : m_root(root), m_block(block), m_parent_height(parent_height) {}
-
-    std::optional<Coin> GetCoin(const COutPoint &outpoint) const override {
-        const auto coin = lotus::v2::SmtFind(m_root, OutPointToV2Outpoint(outpoint));
-        if (!coin) {
-            return std::nullopt;
-        }
-        return Coin(lotus::v2::LegacyTxOutput(coin->output),
-                    static_cast<uint32_t>(coin->creation_height), coin->coinbase);
-    }
-
-    BlockHash GetBestBlock() const override { return m_block; }
-
-    void BatchWrite(CoinsViewCacheCursor &cursor, const BlockHash &block) override {
-        std::vector<lotus::v2::Outpoint> erased;
-        std::vector<lotus::v2::Coin> inserted;
-        for (auto *entry = cursor.Begin(); entry != cursor.End();
-             entry = cursor.NextAndMaybeErase(*entry)) {
-            if (!entry->second.IsDirty()) {
-                continue;
-            }
-            const auto &coin = entry->second.coin;
-            if (coin.IsSpent()) {
-                erased.push_back(OutPointToV2Outpoint(entry->first));
-            } else {
-                auto converted = LegacyCoinToV2Coin(entry->first, coin);
-                lotus::v2::Hash leaf;
-                if (coin.GetHeight() == 0 || coin.GetHeight() > m_parent_height ||
-                    !lotus::v2::UtxoLeaf(converted, leaf)) {
-                    throw std::invalid_argument("invalid compatibility undo coin");
-                }
-                inserted.push_back(std::move(converted));
-            }
-        }
-        lotus::v2::SmtBatchUpdateParallel(m_root, erased, inserted);
-        m_block = block;
-    }
-
-private:
-    std::shared_ptr<const lotus::v2::SmtNode> &m_root;
-    BlockHash m_block;
-    const uint32_t m_parent_height;
-};
-
-bool ReadCompatibilityCheckpointBlock(const node::BlockManager &blockman,
-                                      const CBlockIndex &index, CBlock &block) {
-    if (!blockman.ReadBlock(block, index) || block.vtx.empty()) {
-        return false;
-    }
-    bool mutated{false};
-    return BlockMerkleRoot(block, &mutated) == block.hashMerkleRoot && !mutated;
-}
-
-} // namespace
-
-bool Chainstate::IsSnapSyncEnabled() const {
-    AssertLockHeld(::cs_main);
-    const bool snap =
-        m_snapsync_enabled_override.value_or(gArgs.GetBoolArg("-snapsync", true));
-    const bool rev = m_reversesync_enabled_override.value_or(
-        gArgs.GetBoolArg("-reversesync", true));
-    return snap && rev;
-}
-
-bool Chainstate::IsReverseSyncEnabled() const {
-    AssertLockHeld(::cs_main);
-    return IsSnapSyncEnabled();
-}
-
-int Chainstate::GetFastSyncMaxPeelBlocks() const {
-    AssertLockHeld(::cs_main);
-    if (m_max_peel_blocks_override.has_value()) {
-        return std::max(0, *m_max_peel_blocks_override);
-    }
-    return std::max<int>(
-        0, gArgs.GetIntArg("-reversesynchorizon", kDefaultFastSyncUndoHorizon));
-}
-
-void Chainstate::CacheFastSyncBlockState(
-    const BlockHash &block_hash,
-    std::shared_ptr<const lotus::v2::SmtNode> smt_root,
-    const lotus::v2::MonetaryState &monetary, const lotus::v2::Hash &utxo_root,
-    uint64_t height, bool authenticated_anchor) {
-    AssertLockHeld(::cs_main);
-    FastSyncBlockState cached_state;
-    cached_state.smt_root = std::move(smt_root);
-    cached_state.monetary = monetary;
-    cached_state.utxo_root = utxo_root;
-    cached_state.height = height;
-    cached_state.authenticated_anchor = authenticated_anchor;
-
-    const bool already_present =
-        m_fast_sync_block_states.find(block_hash) !=
-        m_fast_sync_block_states.end();
-    m_fast_sync_block_states[block_hash] = std::move(cached_state);
-    if (authenticated_anchor) m_fast_sync_state_anchors[block_hash] = utxo_root;
-
-    if (!already_present) {
-        m_fast_sync_state_fifo.push_back(block_hash);
-        const size_t capacity = MAX_CACHED_FAST_SYNC_STATES + UsesDeferredFastSyncTree();
-        while (m_fast_sync_state_fifo.size() > capacity) {
-            const BlockHash oldest = m_fast_sync_state_fifo.front();
-            m_fast_sync_state_fifo.pop_front();
-            if (oldest != m_tip_smt_blockhash) {
-                m_fast_sync_block_states.erase(oldest);
-            }
-        }
-    }
-}
-
-bool Chainstate::UsesDeferredFastSyncTree() const {
-    AssertLockHeld(cs_main);
-    return m_chainman.m_options.defer_snapsync_tree && !m_from_snapshot_blockhash &&
-           !m_fast_sync_active && !m_fast_sync_pivot_base &&
-           this == &m_chainman.ActiveChainstate();
-}
-
-bool Chainstate::DeferredFastSyncTreeReady() const {
-    AssertLockHeld(cs_main);
-    const auto *index = m_chain.Tip();
-    if (!m_deferred_fast_sync_published || !index ||
-        m_tip_smt_blockhash != index->GetBlockHash()) {
-        return false;
-    }
-    for (size_t depth = 0; index && depth <= MAX_CACHED_FAST_SYNC_STATES;
-         ++depth, index = index->pprev) {
-        if (!m_fast_sync_block_states.contains(index->GetBlockHash())) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Chainstate::ExportServableFastSyncBlockState(
-    const CBlockIndex *pindex, FastSyncBlockState &out_state, std::string &error) {
-    AssertLockHeld(cs_main);
-    if (!UsesDeferredFastSyncTree()) {
-        return ExportV2BlockStateCoinsAndMonetary(
-            pindex, out_state, error, /*populate_utxo_set=*/false);
-    }
-    if (!pindex || !m_chain.Contains(pindex) || !DeferredFastSyncTreeReady()) {
-        error = "deferred SnapSync tree is warming up";
-        return false;
-    }
-    const auto *cached = GetFastSyncBlockState(pindex->GetBlockHash());
-    if (!cached ||
-        m_chain.Height() - pindex->nHeight > int(MAX_CACHED_FAST_SYNC_STATES)) {
-        error = "requested block is outside deferred SnapSync history";
-        return false;
-    }
-    out_state = *cached;
-    error.clear();
-    return true;
-}
-
-void Chainstate::UpdateConnectedBlockSmtState(const CBlock &block,
-                                              const CBlockIndex *pindex) {
-    AssertLockHeld(::cs_main);
-    if (!pindex) {
-        return;
-    }
-    if (UsesDeferredFastSyncTree()) {
-        // VerifyDB also calls ConnectBlock using a temporary Coins view.
-        if (!m_deferred_fast_sync_published || pindex->pprev != m_chain.Tip()) {
-            return;
-        }
-    } else if (!IsSnapSyncEnabled()) {
-        return;
-    }
-
-    std::shared_ptr<const lotus::v2::SmtNode> smt_root;
-    if (pindex->nHeight == 0) {
-        m_tip_smt_root.reset();
-        m_tip_smt_blockhash = pindex->GetBlockHash();
-        CacheFastSyncBlockState(pindex->GetBlockHash(), nullptr,
-            ComputeMonetaryStateFromSmt(nullptr, 0), lotus::v2::EmptyUtxoRoot(), 0);
-        return;
-    } else if (pindex->pprev) {
-        const BlockHash parent_hash = pindex->pprev->GetBlockHash();
-        if (m_tip_smt_blockhash == parent_hash) {
-            smt_root = m_tip_smt_root;
-        } else {
-            auto parent_it = m_fast_sync_block_states.find(parent_hash);
-            if (parent_it == m_fast_sync_block_states.end()) {
-                return;
-            }
-            smt_root = parent_it->second.smt_root;
-        }
-    } else {
-        return;
-    }
-
-    ApplyCompatibilitySmtDelta(smt_root, block, pindex->nHeight);
-    const uint64_t height = static_cast<uint64_t>(pindex->nHeight);
-    const lotus::v2::Hash utxo_root = lotus::v2::SmtRoot(smt_root);
-    const lotus::v2::MonetaryState monetary =
-        ComputeMonetaryStateFromSmt(smt_root, height);
-
-    m_tip_smt_root = smt_root;
-    m_tip_smt_blockhash = pindex->GetBlockHash();
-    CacheFastSyncBlockState(pindex->GetBlockHash(), std::move(smt_root),
-                            monetary, utxo_root, height);
-}
-
-bool Chainstate::BuildFastSyncCheckpoint(
-    DBBackgroundHandle &handle, const node::BlockManager &blockman,
-    const CBlockIndex &checkpoint, const CBlockIndex &target,
-    const std::function<bool()> &stop,
-    std::vector<std::pair<BlockHash, FastSyncBlockState>> &states,
-    std::string &error,
-    const std::function<const CBlockIndex *()> &select_target,
-    FastSyncBuildTimings *timings) {
-    AssertLockNotHeld(cs_main);
-    constexpr size_t COIN_BATCH_SIZE{4096};
-    const auto in_range = [&](const CBlockIndex &tip) {
-        const int64_t distance = int64_t(tip.nHeight) - checkpoint.nHeight;
-        return checkpoint.nHeight >= 0 && distance >= 0 &&
-               distance <= int(MAX_CACHED_FAST_SYNC_STATES) &&
-               tip.GetAncestor(checkpoint.nHeight) == &checkpoint;
-    };
-    if (!in_range(target)) {
-        error = "checkpoint is not within the catch-up range";
-        return false;
-    }
-
-    std::vector<std::pair<BlockHash, FastSyncBlockState>> staged;
-    staged.reserve(MAX_CACHED_FAST_SYNC_STATES + 1);
-    std::shared_ptr<const lotus::v2::SmtNode> root;
-    try {
-        std::vector<lotus::v2::Coin> batch;
-        batch.reserve(COIN_BATCH_SIZE);
-        FastSyncBuildTimings measured;
-        const auto flush_batch = [&] {
-            const auto started = SteadyClock::now();
-            const size_t before = root ? root->count : 0;
-            lotus::v2::SmtBatchUpdateParallel(root, {}, batch);
-            const size_t after = root ? root->count : 0;
-            if (after != before + batch.size()) {
-                throw std::invalid_argument("invalid or duplicate checkpoint coin");
-            }
-            batch.clear();
-            measured.build += SteadyClock::now() - started;
-        };
-        const auto scan_started = SteadyClock::now();
-        if (stop() || !CCoinsViewDB::ScanCheckpoint(
-                handle, checkpoint.GetBlockHash(),
-                [&](const COutPoint &outpoint, const Coin &coin) {
-                    if (batch.empty() && stop()) {
-                        return false;
-                    }
-                    if (coin.GetHeight() == 0 ||
-                        coin.GetHeight() > uint32_t(checkpoint.nHeight)) {
-                        throw std::invalid_argument("invalid checkpoint coin height");
-                    }
-                    batch.push_back(LegacyCoinToV2Coin(outpoint, coin));
-                    if (batch.size() == COIN_BATCH_SIZE) {
-                        flush_batch();
-                    }
-                    return true;
-                })) {
-            error = "checkpoint is stale, unavailable or interrupted";
-            return false;
-        }
-        flush_batch();
-        measured.scan = SteadyClock::now() - scan_started - measured.build;
-        const auto checkpoint_root = lotus::v2::SmtRoot(root);
-        const auto *replay_tip = select_target ? select_target() : &target;
-        if (!replay_tip || !in_range(*replay_tip) ||
-            replay_tip->GetAncestor(target.nHeight) != &target) {
-            error = "active tip moved beyond checkpoint catch-up range";
-            return false;
-        }
-        const auto forward_started = SteadyClock::now();
-        const int distance = replay_tip->nHeight - checkpoint.nHeight;
-        for (int offset = 1; offset <= distance; ++offset) {
-            const auto *index = replay_tip->GetAncestor(checkpoint.nHeight + offset);
-            CBlock block;
-            if (stop() || !ReadCompatibilityCheckpointBlock(blockman, *index, block)) {
-                error = "failed reading checkpoint catch-up block";
-                return false;
-            }
-            ApplyCompatibilitySmtDelta(root, block, index->nHeight);
-        }
-
-        measured.forward = SteadyClock::now() - forward_started;
-
-        const auto reverse_started = SteadyClock::now();
-        CBlock block;
-        const auto *index = replay_tip;
-        for (size_t depth = 0; depth <= MAX_CACHED_FAST_SYNC_STATES; ++depth) {
-            if (stop()) {
-                error = "checkpoint reconstruction interrupted";
-                return false;
-            }
-            const uint64_t height = index->nHeight;
-            const auto hash = lotus::v2::SmtRoot(root);
-            if (index == &checkpoint && hash != checkpoint_root) {
-                error = "checkpoint root changed after catch-up and unwind";
-                return false;
-            }
-            FastSyncBlockState state;
-            state.smt_root = root;
-            state.utxo_root = hash;
-            state.monetary = ComputeMonetaryStateFromSmt(root, height);
-            state.height = height;
-            staged.emplace_back(index->GetBlockHash(), std::move(state));
-
-            if (!index->pprev || depth == MAX_CACHED_FAST_SYNC_STATES) {
-                break;
-            }
-            CBlockUndo undo;
-            if (IsBIP30Repeat(*index) ||
-                !ReadCompatibilityCheckpointBlock(blockman, *index, block) ||
-                !blockman.ReadBlockUndo(undo, *index)) {
-                error = "checkpoint undo unavailable at " +
-                        index->GetBlockHash().ToString();
-                return false;
-            }
-            CompatibilityUndoView base(root, index->GetBlockHash(), index->pprev->nHeight);
-            CCoinsViewCache view(&base);
-            if (ApplyBlockUndo(std::move(undo), block, index, view) !=
-                DisconnectResult::OK) {
-                error = "checkpoint undo inconsistent at " +
-                        index->GetBlockHash().ToString();
-                return false;
-            }
-            view.Flush(/*reallocate_cache=*/false);
-            index = index->pprev;
-        }
-        measured.reverse = SteadyClock::now() - reverse_started;
-        if (timings) {
-            *timings = measured;
-        }
-    } catch (const std::exception &e) {
-        error = e.what();
-        return false;
-    }
-
-    states = std::move(staged);
-    error.clear();
-    return true;
-}
-
-bool ChainstateManager::CanAdvertiseFastSyncService() const {
-    LOCK(cs_main);
-    const auto *chainstate = m_active_chainstate;
-    return chainstate && (!chainstate->UsesDeferredFastSyncTree() ||
-                          chainstate->DeferredFastSyncTreeReady());
-}
-
-bool ChainstateManager::WarmDeferredFastSyncTree(const std::function<bool()> &stop) {
-    AssertLockNotHeld(cs_main);
-    struct HistoryProtection {
-        node::BlockManager &blockman;
-        bool active{false};
-        ~HistoryProtection() {
-            if (active) {
-                LOCK(cs_main);
-                blockman.m_prune_locks.erase("deferred-snapsync");
-            }
-        }
-    } history{m_blockman};
-    Chainstate *original;
-    uint64_t generation;
-    const CBlockIndex *checkpoint;
-    const CBlockIndex *target;
-    std::shared_ptr<DBBackgroundHandle> handle;
-    const auto started = SteadyClock::now();
-    SteadyClock::duration flush{};
-    SteadyClock::duration capture_hold{};
-    {
-        LOCK(cs_main);
-        const auto capture_started = SteadyClock::now();
-        original = m_active_chainstate;
-        if (stop() || !original || !original->UsesDeferredFastSyncTree() ||
-            m_blockman.LoadingBlocks() || IsInitialBlockDownload() ||
-            !original->CanFlushToDisk() || original->DeferredFastSyncTreeReady()) {
-            return false;
-        }
-        target = original->m_chain.Tip();
-        if (!target || (target->nHeight > 0 && !target->IsValid(BlockValidity::SCRIPTS))) {
-            return false;
-        }
-
-        const int earliest = std::max(
-            1, target->nHeight - int(Chainstate::MAX_CACHED_FAST_SYNC_STATES) + 1);
-        for (const auto *index = target; index->nHeight >= earliest; index = index->pprev) {
-            if (!index->nStatus.hasData() || !index->nStatus.hasUndo()) {
-                LogWarning("Deferred SnapSync history unavailable at %d", index->nHeight);
-                return true;
-            }
-        }
-        m_blockman.UpdatePruneLock("deferred-snapsync", {.height_first = earliest});
-        history.active = true;
-        LogInfoEvent(BCLog::ALL, "deferred_snapsync_validated_tip",
-                     "Reconstructing SnapSync state after ordinary initial download")
-            .Field(BCLog::LogField::BlockHash, target->GetBlockHash())
-            .Field(BCLog::LogField::Height, target->nHeight);
-        checkpoint = m_blockman.LookupBlockIndex(original->CoinsDB().GetBestBlock());
-        if (!checkpoint || !original->m_chain.Contains(checkpoint) ||
-            target->nHeight - checkpoint->nHeight > int(Chainstate::MAX_CACHED_FAST_SYNC_STATES)) {
-            BlockValidationState state;
-            const auto flush_started = SteadyClock::now();
-            if (!original->FlushStateToDisk(state, FlushStateMode::ALWAYS)) {
-                LogWarning("Deferred SnapSync checkpoint flush failed: %s", state.ToString());
-                return true;
-            }
-            flush = SteadyClock::now() - flush_started;
-            if (original->CoinsDB().GetBestBlock() != target->GetBlockHash()) {
-                LogWarning("Deferred SnapSync checkpoint flush left a stale tip");
-                return true;
-            }
-            checkpoint = target;
-        }
-        generation = original->m_deferred_fast_sync_generation;
-        handle = original->CoinsDB().GetBackgroundHandle();
-        capture_hold = SteadyClock::now() - capture_started;
-    }
-
-    // An MDBX reader prevents old pages from being reused. Bound its lifetime,
-    // and allow a DB resize/close to detach without waiting for a full scan.
-    constexpr auto MAX_BUILD_TIME = std::chrono::minutes{10};
-    const auto cancelled = [&] {
-        return stop() || !handle->IsOpen() || SteadyClock::now() - started >= MAX_BUILD_TIME;
-    };
-    const auto current_tip = [&]() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
-        -> const CBlockIndex * {
-        AssertLockHeld(cs_main);
-        if (m_active_chainstate != original || !original->UsesDeferredFastSyncTree() ||
-            m_blockman.LoadingBlocks() || !original->CanFlushToDisk() ||
-            original->m_deferred_fast_sync_generation != generation ||
-            original->CoinsDB().GetBackgroundHandle() != handle) {
-            return nullptr;
-        }
-        return original->m_chain.Tip();
-    };
-    const auto select_target = [&] {
-        LOCK(cs_main);
-        return current_tip();
-    };
-
-    std::vector<std::pair<BlockHash, Chainstate::FastSyncBlockState>> states;
-    Chainstate::FastSyncBuildTimings timings;
-    std::string error;
-    if (!Chainstate::BuildFastSyncCheckpoint(
-            *handle, m_blockman, *checkpoint, *target, cancelled, states, error,
-            select_target, &timings)) {
-        if (!stop()) {
-            LogWarning("Deferred SnapSync reconstruction will retry: %s", error);
-        }
-        return true;
-    }
-
-    decltype(Chainstate::m_fast_sync_block_states) replacement;
-    decltype(replacement) retired;
-    replacement.reserve(states.size());
-    std::deque<BlockHash> recent;
-    for (auto it = states.rbegin(); it != states.rend(); ++it) {
-        recent.push_back(it->first);
-        replacement.emplace(it->first, std::move(it->second));
-    }
-    const BlockHash &built_hash = states.front().first;
-    const auto publish_started = SteadyClock::now();
-    SteadyClock::duration publish_wait{};
-    SteadyClock::duration publish_hold{};
-    const CBlockIndex *published;
-    {
-        LOCK(cs_main);
-        const auto publish_acquired = SteadyClock::now();
-        publish_wait = publish_acquired - publish_started;
-        published = current_tip();
-        if (cancelled() || !published || published->GetBlockHash() != built_hash) {
-            LogWarning("Deferred SnapSync tip changed before publication");
-            return true;
-        }
-        const auto &built_root = replacement.at(built_hash).smt_root;
-        auto &live_states = original->m_fast_sync_block_states;
-        // Keep each map's hasher salt and retire old nodes outside cs_main.
-        // Reserve both destinations before transferring any nodes.
-        retired.reserve(live_states.size());
-        live_states.reserve(replacement.size());
-        while (!live_states.empty()) {
-            retired.insert(live_states.extract(live_states.begin()));
-        }
-        while (!replacement.empty()) {
-            live_states.insert(replacement.extract(replacement.begin()));
-        }
-        original->m_tip_smt_root = built_root;
-        original->m_tip_smt_blockhash = built_hash;
-        original->m_fast_sync_state_fifo.swap(recent);
-        original->m_deferred_fast_sync_published = true;
-        publish_hold = SteadyClock::now() - publish_acquired;
-    }
-
-    const auto milliseconds = [](auto duration) {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
-    };
-    LogInfoEvent(BCLog::ALL, "deferred_snapsync_serving_ready",
-                 "SnapSync recent state is ready to serve")
-        .Field(BCLog::LogField::BlockHash, built_hash)
-        .Field(BCLog::LogField::Height, published->nHeight)
-        .Field(BCLog::LogField::CheckpointHeight, checkpoint->nHeight)
-        .Field(BCLog::LogField::Roots, states.size())
-        .Field(BCLog::LogField::CaptureHoldMs, milliseconds(capture_hold))
-        .Field(BCLog::LogField::FlushMs, milliseconds(flush))
-        .Field(BCLog::LogField::ScanMs, milliseconds(timings.scan))
-        .Field(BCLog::LogField::TreeMs, milliseconds(timings.build))
-        .Field(BCLog::LogField::ForwardMs, milliseconds(timings.forward))
-        .Field(BCLog::LogField::UndoMs, milliseconds(timings.reverse))
-        .Field(BCLog::LogField::PublishWaitMs, milliseconds(publish_wait))
-        .Field(BCLog::LogField::PublishHoldMs, milliseconds(publish_hold))
-        .Field(BCLog::LogField::TotalMs, milliseconds(SteadyClock::now() - started));
-    return false;
-}
-
-void Chainstate::UpdateFastSyncPivotBase(CBlockIndex *new_base) {
-    AssertLockHeld(::cs_main);
-    if (!new_base || new_base->nHeight <= 0) {
-        m_fast_sync_pivot_base = nullptr;
-        for (int h = 0; h <= m_chain.Height(); ++h) {
-            CBlockIndex *idx = m_chain[h];
-            if (!idx) {
-                continue;
-            }
-            if (h == 0) {
-                idx->m_chain_tx_count = idx->nTx;
-            } else if (idx->pprev && idx->pprev->m_chain_tx_count > 0 &&
-                       idx->nTx > 0) {
-                idx->m_chain_tx_count = idx->pprev->m_chain_tx_count + idx->nTx;
-            }
-            if (idx->pprev) {
-                auto range =
-                    m_blockman.m_blocks_unlinked.equal_range(idx->pprev);
-                for (auto it = range.first; it != range.second;) {
-                    if (it->second == idx) {
-                        it = m_blockman.m_blocks_unlinked.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-            m_blockman.m_dirty_blockindex.insert(idx);
-        }
-        if (m_chain.Tip()) {
-            setBlockIndexCandidates.insert(m_chain.Tip());
-            PruneBlockIndexCandidates();
-        }
-        return;
-    }
-
-    m_fast_sync_pivot_base = new_base;
-    if (new_base->pprev && new_base->pprev->m_chain_tx_count > 0 &&
-        new_base->nTx > 0) {
-        new_base->m_chain_tx_count =
-            new_base->pprev->m_chain_tx_count + new_base->nTx;
-    } else if (new_base->m_chain_tx_count == 0) {
-        new_base->m_chain_tx_count = std::max<unsigned int>(
-            static_cast<unsigned int>(new_base->nHeight + 1), new_base->nTx);
-    }
-    m_blockman.m_dirty_blockindex.insert(new_base);
-
-    for (int h = new_base->nHeight + 1; h <= m_chain.Height(); ++h) {
-        CBlockIndex *idx = m_chain[h];
-        if (!idx || !idx->pprev) {
-            continue;
-        }
-        if (idx->nTx > 0 && idx->pprev->m_chain_tx_count > 0) {
-            idx->m_chain_tx_count = idx->pprev->m_chain_tx_count + idx->nTx;
-        }
-        auto range = m_blockman.m_blocks_unlinked.equal_range(idx->pprev);
-        for (auto it = range.first; it != range.second;) {
-            if (it->second == idx) {
-                it = m_blockman.m_blocks_unlinked.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        m_blockman.m_dirty_blockindex.insert(idx);
-    }
-
-    if (m_chain.Tip()) {
-        setBlockIndexCandidates.insert(m_chain.Tip());
-        PruneBlockIndexCandidates();
-    }
-}
-
-void Chainstate::SetFastSyncStateAnchor(const BlockHash &block_hash,
-                                        const lotus::v2::Hash &utxo_root) {
-    AssertLockHeld(::cs_main);
-    m_fast_sync_state_anchors[block_hash] = utxo_root;
-}
-
-std::optional<lotus::v2::Hash>
-Chainstate::GetFastSyncStateAnchor(const BlockHash &block_hash) const {
-    AssertLockHeld(::cs_main);
-    auto it = m_fast_sync_state_anchors.find(block_hash);
-    if (it != m_fast_sync_state_anchors.end()) {
-        return it->second;
-    }
-    auto state_it = m_fast_sync_block_states.find(block_hash);
-    if (state_it != m_fast_sync_block_states.end() && state_it->second.authenticated_anchor) {
-        return state_it->second.utxo_root;
-    }
-    return std::nullopt;
-}
-
-const Chainstate::FastSyncBlockState *
-Chainstate::GetFastSyncBlockState(const BlockHash &block_hash) const {
-    AssertLockHeld(::cs_main);
-    auto it = m_fast_sync_block_states.find(block_hash);
-    if (it == m_fast_sync_block_states.end()) {
-        return nullptr;
-    }
-    return &it->second;
-}
-
-bool Chainstate::ExportV2BlockStateCoinsAndMonetary(
-    const CBlockIndex *pindex, FastSyncBlockState &out_state,
-    std::string &error, bool populate_utxo_set) {
-    AssertLockHeld(::cs_main);
-    if (!pindex) {
-        error = "null block index";
-        return false;
-    }
-    auto cached_it = m_fast_sync_block_states.find(pindex->GetBlockHash());
-    if (cached_it != m_fast_sync_block_states.end()) {
-        out_state = cached_it->second;
-        if (populate_utxo_set && out_state.utxo.Coins().empty() &&
-            out_state.smt_root) {
-            PopulateUtxoSetFromSmt(out_state.smt_root, out_state.utxo);
-        }
-        error.clear();
-        return true;
-    }
-    if (!m_chain.Contains(pindex) || !m_chain.Tip()) {
-        error = "requested block is not on the active chain";
-        return false;
-    }
-
-    std::shared_ptr<const lotus::v2::SmtNode> smt_root;
-    const CBlockIndex *tip = m_chain.Tip();
-    if (m_tip_smt_blockhash == tip->GetBlockHash()) {
-        smt_root = m_tip_smt_root;
-    } else {
-        auto tip_it = m_fast_sync_block_states.find(tip->GetBlockHash());
-        if (tip_it != m_fast_sync_block_states.end()) {
-            smt_root = tip_it->second.smt_root;
-            m_tip_smt_root = smt_root;
-            m_tip_smt_blockhash = tip->GetBlockHash();
-        } else {
-            if (!CanFlushToDisk()) {
-                error = "failed flushing CoinsTip before UTXO export";
-                return false;
-            }
-            CoinsTip().Flush();
-
-            std::vector<lotus::v2::Coin> initial_coins;
-            std::unique_ptr<CCoinsViewCursor> pcursor(CoinsDB().Cursor());
-            if (!pcursor) {
-                error = "failed opening CoinsDB cursor";
-                return false;
-            }
-            while (pcursor->Valid()) {
-                COutPoint key;
-                ::Coin coin;
-                if (pcursor->GetKey(key) && pcursor->GetValue(coin)) {
-                    if (!coin.IsSpent() &&
-                        !coin.GetTxOut().scriptPubKey.IsUnspendable()) {
-                        initial_coins.push_back(LegacyCoinToV2Coin(key, coin));
-                    }
-                }
-                pcursor->Next();
-            }
-            lotus::v2::SmtBatchUpdateParallel(smt_root, {}, initial_coins);
-            m_tip_smt_root = smt_root;
-            m_tip_smt_blockhash = tip->GetBlockHash();
-            const uint64_t tip_height = static_cast<uint64_t>(tip->nHeight);
-            const lotus::v2::Hash tip_root = lotus::v2::SmtRoot(smt_root);
-            const lotus::v2::MonetaryState tip_monetary =
-                ComputeMonetaryStateFromSmt(smt_root, tip_height);
-            CacheFastSyncBlockState(tip->GetBlockHash(), smt_root, tip_monetary,
-                                    tip_root, tip_height);
-        }
-    }
-
-    // If pindex is an ancestor of the active tip, unwind blocks from Tip() down
-    // to pindex using ReadBlock + ReadBlockUndo and SmtBatchUpdateParallel.
-    const CBlockIndex *cur = tip;
-    while (cur && cur != pindex) {
-        if (cur->pprev) {
-            auto parent_it =
-                m_fast_sync_block_states.find(cur->pprev->GetBlockHash());
-            if (parent_it != m_fast_sync_block_states.end()) {
-                smt_root = parent_it->second.smt_root;
-                cur = cur->pprev;
-                continue;
-            }
-        }
-
-        CBlock block;
-        if (!m_blockman.ReadBlock(block, *cur)) {
-            error = "failed reading block " + cur->GetBlockHash().ToString() +
-                    " while unwinding UTXO state";
-            return false;
-        }
-        CBlockUndo block_undo;
-        if (cur->nHeight > 0 && !m_blockman.ReadBlockUndo(block_undo, *cur)) {
-            error = "failed reading block undo " +
-                    cur->GetBlockHash().ToString() +
-                    " while unwinding UTXO state";
-            return false;
-        }
-        if (cur->nHeight > 0 &&
-            block_undo.vtxundo.size() + 1 != block.vtx.size()) {
-            error = "inconsistent block undo size at " +
-                    cur->GetBlockHash().ToString();
-            return false;
-        }
-
-        std::unordered_set<COutPoint, SaltedOutpointHasher> created_in_block;
-        std::vector<lotus::v2::Outpoint> unwind_erased;
-        std::vector<lotus::v2::Coin> unwind_inserted;
-
-        for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
-            const CTransaction &tx = *block.vtx[tx_i];
-            const TxId txid = tx.GetId();
-            for (size_t out_i = 0; out_i < tx.vout.size(); ++out_i) {
-                if (tx.vout[out_i].scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                const COutPoint outpoint(txid, static_cast<uint32_t>(out_i));
-                created_in_block.insert(outpoint);
-                unwind_erased.push_back(OutPointToV2Outpoint(outpoint));
-            }
-        }
-
-        for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
-            const CTransaction &tx = *block.vtx[tx_i];
-            const CTxUndo &tx_undo = block_undo.vtxundo[tx_i - 1];
-            if (tx_undo.vprevout.size() != tx.vin.size()) {
-                error = "inconsistent tx undo input count";
-                return false;
-            }
-            for (size_t in_i = 0; in_i < tx.vin.size(); ++in_i) {
-                if (created_in_block.find(tx.vin[in_i].prevout) !=
-                    created_in_block.end()) {
-                    continue;
-                }
-                const ::Coin &spent = tx_undo.vprevout[in_i];
-                if (spent.IsSpent() ||
-                    spent.GetTxOut().scriptPubKey.IsUnspendable()) {
-                    continue;
-                }
-                unwind_inserted.push_back(
-                    LegacyCoinToV2Coin(tx.vin[in_i].prevout, spent));
-            }
-        }
-
-        lotus::v2::SmtBatchUpdateParallel(smt_root, unwind_erased,
-                                          unwind_inserted);
-        cur = cur->pprev;
-    }
-
-    FastSyncBlockState state;
-    state.smt_root = smt_root;
-    state.height = static_cast<uint64_t>(pindex->nHeight);
-    state.utxo_root = lotus::v2::SmtRoot(smt_root);
-    state.monetary = ComputeMonetaryStateFromSmt(smt_root, state.height);
-
-    state.authenticated_anchor = pindex->IsValid(BlockValidity::SCRIPTS) ||
-        (m_fast_sync_pivot_base && pindex == m_fast_sync_pivot_base);
-    CacheFastSyncBlockState(pindex->GetBlockHash(), smt_root, state.monetary,
-                            state.utxo_root, state.height, state.authenticated_anchor);
-    if (populate_utxo_set && smt_root) {
-        PopulateUtxoSetFromSmt(smt_root, state.utxo);
-    }
-    out_state = std::move(state);
-    error.clear();
-    return true;
-}
-
-bool Chainstate::ActivateVerifiedFastSyncPivot(
-    CBlockIndex *pivot_index, const lotus::v2::UtxoRootsMessage &roots_msg,
-    const std::vector<lotus::v2::UtxoShardMessage> &shards,
-    std::string &error) {
-    AssertLockHeld(::cs_main);
-    if (!IsSnapSyncEnabled()) {
-        error = "snapsync / reverse sync is disabled (-snapsync=0 or -reversesync=0); using traditional sync";
-        return false;
-    }
-    if (!pivot_index) {
-        error = "null pivot block index";
-        return false;
-    }
-    if (pivot_index->nStatus.isInvalid() ||
-        (m_chain.Tip() && pivot_index->nChainWork < m_chain.Tip()->nChainWork)) {
-        error = "invalid or lower-work snapshot pivot";
-        return false;
-    }
-    if (m_mempool) {
-        LOCK(m_mempool->cs);
-        if (m_mempool->size() != 0) {
-            error = "snapshot activation requires an empty mempool";
-            return false;
-        }
-    }
-    if (!CanFlushToDisk()) {
-        error = "chainstate coins views not initialized";
-        return false;
-    }
-
-    const lotus::v2::Hash expected_pivot_id =
-        BlockHashToV2Hash(pivot_index->GetBlockHash());
-    const std::optional<lotus::v2::Hash> expected_anchor =
-        GetFastSyncStateAnchor(pivot_index->GetBlockHash());
-
-    lotus::v2::UtxoSet verified_utxo;
-    lotus::v2::MonetaryState verified_monetary;
-    if (!lotus::v2::AssembleAndVerifyFastSyncPivot(
-            expected_pivot_id, static_cast<uint64_t>(pivot_index->nHeight),
-            expected_anchor, roots_msg, shards, verified_utxo,
-            verified_monetary, error)) {
-        return false;
-    }
-
-    // Validate the entire legacy representation before touching persistent state.
-    try {
-        for (const auto &c : verified_utxo.Coins()) {
-            auto out = lotus::v2::LegacyTxOutput(c.output);
-            if (c.creation_height == 0 || c.creation_height > uint64_t(pivot_index->nHeight) ||
-                c.creation_parent_mtp != 0 || out.scriptPubKey.IsUnspendable()) {
-                error = "invalid legacy pivot coin";
-                return false;
-            }
-        }
-    } catch (const std::exception &e) { error = e.what(); return false; }
-
-    std::vector<std::pair<COutPoint, ::Coin>> replacement;
-    replacement.reserve(verified_utxo.Coins().size());
-    for (const auto &c : verified_utxo.Coins()) {
-        replacement.emplace_back(V2OutpointToOutPoint(c.outpoint),
-            ::Coin(lotus::v2::LegacyTxOutput(c.output), int32_t(c.creation_height), c.coinbase));
-    }
-    // Persist header identities first; one MDBX commit then installs coins,
-    // best-block identity and a restart marker together. Never use partial
-    // forward-connect batches to replace an unrelated snapshot state.
-    CoinsTip().Flush();
-    m_blockman.WriteBlockIndexDB();
-    uint256 root_id;
-    const auto verified_root = verified_utxo.Root();
-    std::copy(verified_root.begin(), verified_root.end(), root_id.begin());
-    CoinsDB().InstallFastSyncSnapshot(pivot_index->GetBlockHash(), root_id, replacement);
-    ++m_deferred_fast_sync_generation;
-    m_deferred_fast_sync_published = false;
-    { auto reset = CoinsTip().CreateResetGuard(); }
-    CoinsTip().SetBestBlock(pivot_index->GetBlockHash());
-
-    m_chain.SetTip(*pivot_index);
-    if (m_mempool) {
-        LOCK(m_mempool->cs);
-        // The pool was empty, so the tip move is all a policy is told: one
-        // section, begun and ended here, marks it.
-        m_mempool->Policy().BeginTipSection();
-        m_mempool->Policy().EndTipSection(/*changed=*/true,
-                                          pivot_index->GetBlockHash(),
-                                          pivot_index->nHeight);
-    }
-    UpdateFastSyncPivotBase(pivot_index);
-    m_chainman.RecalculateBestHeader();
-
-    std::shared_ptr<const lotus::v2::SmtNode> pivot_smt;
-    lotus::v2::SmtBatchUpdateParallel(pivot_smt, {}, verified_utxo.Coins());
-    const uint64_t pivot_height = static_cast<uint64_t>(pivot_index->nHeight);
-    const lotus::v2::Hash pivot_utxo_root = lotus::v2::SmtRoot(pivot_smt);
-
-    m_tip_smt_root = pivot_smt;
-    m_tip_smt_blockhash = pivot_index->GetBlockHash();
-    m_reverse_peel_smt_root = pivot_smt;
-    CacheFastSyncBlockState(pivot_index->GetBlockHash(), std::move(pivot_smt),
-                            verified_monetary, pivot_utxo_root, pivot_height);
-
-    m_reverse_peel_utxo = std::move(verified_utxo);
-    m_earliest_verified_block = pivot_index;
-    m_earliest_verified_height = pivot_index->nHeight;
-    m_fast_sync_pivot_height = pivot_index->nHeight;
-    m_peeled_blocks_count = 0;
-    m_pending_undo_coin_checks.clear();
-    m_reverse_checked_blocks.clear();
-    m_fast_sync_active = (pivot_index->nHeight > 0);
-
-    BlockValidationState flush_state;
-    if (!FlushStateToDisk(flush_state, FlushStateMode::ALWAYS)) {
-        error = flush_state.ToString(); return false;
-    }
-    node::PublishChainTipSnapshot(m_chainman, m_mempool);
-    error.clear();
-    return true;
-}
-
-bool Chainstate::PeelFastSyncBlock(
-    const CBlock &block, CBlockIndex *pindex,
-    const std::vector<lotus::v2::Coin> &spent_coins, std::string &error) {
-    AssertLockHeld(::cs_main);
-    if (!IsReverseSyncEnabled()) {
-        error = "reverse sync is disabled (-reversesync=0 or -snapsync=0); using traditional sync";
-        return false;
-    }
-    if (!m_fast_sync_active || !m_reverse_peel_utxo.has_value()) {
-        error = "fast sync reverse peeling is not active";
-        return false;
-    }
-    if (!pindex || pindex != m_earliest_verified_block ||
-        pindex->nHeight != m_earliest_verified_height) {
-        error = "block index does not match earliest_verified_height";
-        return false;
-    }
-    if (pindex->nHeight <= 0 || !pindex->pprev) {
-        error = "cannot reverse-peel genesis block";
-        return false;
-    }
-    if (block.GetHash() != pindex->GetBlockHash()) {
-        error = "block hash mismatch against pindex";
-        return false;
-    }
-
-    BlockValidationState block_state;
-    if (!CheckBlock(block, block_state, m_chainman.GetConsensus(),
-                    BlockValidationOptions(m_chainman.GetConfig())
-                        .withCheckPoW(true)
-                        .withCheckMerkleRoot(true)) ||
-        !ContextualCheckBlockHeader(block, block_state, m_blockman, m_chainman,
-                                    pindex->pprev, pindex->Time()) ||
-        !ContextualCheckBlock(block, block_state, m_chainman, pindex->pprev)) {
-        error = "historical block validation failed: " + block_state.ToString();
-        return false;
-    }
-
-    try {
-        for (const auto &c : spent_coins) {
-            auto out = lotus::v2::LegacyTxOutput(c.output);
-            if (c.creation_height == 0 || c.creation_height > uint64_t(pindex->nHeight) ||
-                c.creation_parent_mtp != 0 || out.scriptPubKey.IsUnspendable()) {
-                error = "invalid legacy undo coin";
-                return false;
-            }
-        }
-    } catch (const std::exception &e) { error = e.what(); return false; }
-
-    std::vector<lotus::v2::BlockCreatedOutput> block_outputs;
-    std::vector<lotus::v2::Outpoint> block_spent_outpoints;
-    std::vector<lotus::v2::Outpoint> smt_erased_outputs;
-    std::set<COutPoint> created_in_block;
-    std::unordered_map<COutPoint, lotus::v2::BlockCreatedOutput,
-                       SaltedOutpointHasher>
-        created_output_map;
-    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
-        const CTransaction &tx = *block.vtx[tx_i];
-        const TxId txid = tx.GetId();
-        for (size_t out_i = 0; out_i < tx.vout.size(); ++out_i) {
-            if (tx.vout[out_i].scriptPubKey.IsUnspendable()) continue;
-            const COutPoint outpoint(txid, static_cast<uint32_t>(out_i));
-            lotus::v2::BlockCreatedOutput created{};
-            created.outpoint = OutPointToV2Outpoint(outpoint);
-            created.output = lotus::v2::LegacyStateOutput(tx.vout[out_i]);
-            created.is_coinbase = tx.IsCoinBase();
-            block_outputs.push_back(created);
-            if (!tx.vout[out_i].scriptPubKey.IsUnspendable()) {
-                created_in_block.insert(outpoint);
-                smt_erased_outputs.push_back(created.outpoint);
-                created_output_map.emplace(outpoint, std::move(created));
-            }
-        }
-    }
-
-    // Verify any pending cross-block undo coin checks scheduled for this block
-    // height by higher peeled blocks before mutating any state.
-    const uint64_t current_height_u64 = static_cast<uint64_t>(pindex->nHeight);
-    auto pending_it = m_pending_undo_coin_checks.find(current_height_u64);
-    if (pending_it != m_pending_undo_coin_checks.end()) {
-        for (const lotus::v2::Coin &expected_coin : pending_it->second) {
-            const COutPoint expected_outpoint =
-                V2OutpointToOutPoint(expected_coin.outpoint);
-            auto found_it = created_output_map.find(expected_outpoint);
-            if (found_it == created_output_map.end() ||
-                !(found_it->second.output == expected_coin.output) ||
-                found_it->second.is_coinbase != expected_coin.coinbase) {
-                error =
-                    "cross-block undo coin creation_height/output mismatch against creating block";
-                return false;
-            }
-        }
-    }
-
-    std::vector<COutPoint> all_inputs;
-    std::vector<COutPoint> prior_inputs;
-    for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
-        const CTransaction &tx = *block.vtx[tx_i];
-        for (const CTxIn &txin : tx.vin) {
-            all_inputs.push_back(txin.prevout);
-            block_spent_outpoints.push_back(OutPointToV2Outpoint(txin.prevout));
-            if (created_in_block.count(txin.prevout) == 0) {
-                prior_inputs.push_back(txin.prevout);
-            }
-        }
-    }
-
-    // Build an isolated CCoinsViewCache containing all prior-block spent coins
-    // so we can run full CheckTxInputs + VerifyScript on every transaction in
-    // the block before mutating the reverse-peel UTXO state.
-    CCoinsView dummy_base;
-    CCoinsViewCache peel_coins_view(&dummy_base);
-    std::vector<lotus::v2::Coin> prior_spent_v2_coins;
-    if (spent_coins.size() == prior_inputs.size()) {
-        prior_spent_v2_coins.reserve(prior_inputs.size());
-        for (size_t i = 0; i < prior_inputs.size(); ++i) {
-            const lotus::v2::Coin &v2_c = spent_coins[i];
-            if (!(v2_c.outpoint == OutPointToV2Outpoint(prior_inputs[i]))) {
-                error = "undo prior spent coin outpoint mismatch";
-                return false;
-            }
-            if (v2_c.creation_height >= current_height_u64) {
-                error = "undo prior spent coin creation_height >= block height";
-                return false;
-            }
-            prior_spent_v2_coins.push_back(v2_c);
-            ::Coin legacy_c(lotus::v2::LegacyTxOutput(v2_c.output),
-                            static_cast<int32_t>(v2_c.creation_height),
-                            v2_c.coinbase);
-            peel_coins_view.AddCoin(prior_inputs[i], std::move(legacy_c),
-                                    /*possible_overwrite=*/true);
-        }
-    } else if (spent_coins.size() == all_inputs.size()) {
-        for (size_t i = 0; i < all_inputs.size(); ++i) {
-            const lotus::v2::Coin &v2_c = spent_coins[i];
-            if (!(v2_c.outpoint == OutPointToV2Outpoint(all_inputs[i]))) {
-                error = "undo spent coin outpoint mismatch";
-                return false;
-            }
-            if (created_in_block.count(all_inputs[i]) == 0) {
-                if (v2_c.creation_height >= current_height_u64) {
-                    error =
-                        "undo prior spent coin creation_height >= block height";
-                    return false;
-                }
-                prior_spent_v2_coins.push_back(v2_c);
-                ::Coin legacy_c(lotus::v2::LegacyTxOutput(v2_c.output),
-                                static_cast<int32_t>(v2_c.creation_height),
-                                v2_c.coinbase);
-                peel_coins_view.AddCoin(all_inputs[i], std::move(legacy_c),
-                                        /*possible_overwrite=*/true);
-            }
-        }
-    } else {
-        error = "undo spent coins count mismatch";
-        return false;
-    }
-
-    std::optional<lotus::v2::Hash> expected_parent_anchor =
-        GetFastSyncStateAnchor(pindex->pprev->GetBlockHash());
-    if (!expected_parent_anchor.has_value() && pindex->pprev->nHeight == 0) {
-        expected_parent_anchor =
-            ComputeGenesisUtxoRoot(m_chainman.GetParams().GenesisBlock());
-    }
-
-    auto verified_parent_utxo = *m_reverse_peel_utxo;
-    lotus::v2::Hash parent_utxo_root{};
-    if (!lotus::v2::VerifyAndPeelReverseBlock(
-            static_cast<uint64_t>(pindex->nHeight), /*parent_mtp=*/0,
-            block_outputs, block_spent_outpoints, spent_coins,
-            verified_parent_utxo, expected_parent_anchor, parent_utxo_root,
-            error)) {
-        return false;
-    }
-
-    // A root match proves the transferred bytes, not ABC script/UTXO validity.
-    // Reconstruct the parent view and run the same consensus transition as
-    // ordinary forward validation, including CTOR, sequence locks and sigchecks.
-    CCoinsView parent_base;
-    CCoinsViewCache parent_view(&parent_base);
-    try {
-        for (const auto &c : verified_parent_utxo.Coins()) {
-            if (c.creation_height >= current_height_u64 ||
-                c.creation_height > uint64_t(std::numeric_limits<int32_t>::max()) ||
-                c.creation_height == 0) {
-                error = "invalid historical coin creation height";
-                return false;
-            }
-            auto out = lotus::v2::LegacyTxOutput(c.output);
-            if (out.scriptPubKey.IsUnspendable()) {
-                error = "unspendable output in historical UTXO set";
-                return false;
-            }
-            parent_view.AddCoin(V2OutpointToOutPoint(c.outpoint),
-                ::Coin(std::move(out), int32_t(c.creation_height), c.coinbase), false);
-        }
-    } catch (const std::exception &e) {
-        error = e.what();
-        return false;
-    }
-    parent_view.SetBestBlock(pindex->pprev->GetBlockHash());
-    BlockValidationState full_state;
-    if (!ConnectBlock(block, full_state, pindex, parent_view,
-            BlockValidationOptions(m_chainman.GetConfig()), nullptr,
-            /*fJustCheck=*/true, /*force_script_checks=*/true)) {
-        error = "historical ConnectBlock failed: " + full_state.ToString();
-        return false;
-    }
-
-    // Construct the ordinary on-disk undo record from the authenticated prior
-    // coins and deterministic intra-block outputs after full validation.
-    CBlockUndo block_undo;
-    block_undo.vtxundo.resize(block.vtx.size() - 1);
-    for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
-        for (const auto &in : block.vtx[tx_i]->vin) {
-            auto created = created_output_map.find(in.prevout);
-            if (created != created_output_map.end()) {
-                block_undo.vtxundo[tx_i - 1].vprevout.emplace_back(
-                    lotus::v2::LegacyTxOutput(created->second.output),
-                    pindex->nHeight, created->second.is_coinbase);
-            } else {
-                const auto *coin = verified_parent_utxo.Find(OutPointToV2Outpoint(in.prevout));
-                assert(coin);
-                block_undo.vtxundo[tx_i - 1].vprevout.emplace_back(
-                    lotus::v2::LegacyTxOutput(coin->output),
-                    int32_t(coin->creation_height), coin->coinbase);
-            }
-        }
-    }
-
-    if (!pindex->nStatus.hasData()) {
-        FlatFilePos block_pos = m_blockman.WriteBlock(block, pindex->nHeight);
-        if (block_pos.IsNull()) { error = "failed writing historical block"; return false; }
-        m_chainman.ReceivedBlockTransactions(block, pindex, block_pos);
-    }
-    if (!pindex->nStatus.hasUndo() && pindex->nHeight > 0) {
-        BlockValidationState undo_state;
-        if (!m_blockman.WriteBlockUndo(block_undo, undo_state, *pindex)) {
-            error = "failed writing historical undo: " + undo_state.ToString();
-            return false;
-        }
-    }
-
-    // Creation provenance is resolved by lower blocks. Do not claim complete
-    // script validation while any transferred input provenance remains pending.
-    if (pending_it != m_pending_undo_coin_checks.end()) m_pending_undo_coin_checks.erase(pending_it);
-    for (const auto &c : prior_spent_v2_coins) m_pending_undo_coin_checks[c.creation_height].push_back(c);
-    *m_reverse_peel_utxo = std::move(verified_parent_utxo);
-    m_reverse_checked_blocks.push_back(pindex);
-    m_blockman.m_dirty_blockindex.insert(pindex);
-
-    lotus::v2::SmtBatchUpdateParallel(m_reverse_peel_smt_root,
-                                      smt_erased_outputs,
-                                      prior_spent_v2_coins);
-    const uint64_t parent_height = static_cast<uint64_t>(pindex->pprev->nHeight);
-    const lotus::v2::MonetaryState parent_monetary =
-        ComputeMonetaryStateFromSmt(m_reverse_peel_smt_root, parent_height);
-    CacheFastSyncBlockState(pindex->pprev->GetBlockHash(),
-                            m_reverse_peel_smt_root, parent_monetary,
-                            parent_utxo_root, parent_height, false);
-
-    m_earliest_verified_block = pindex->pprev;
-    m_earliest_verified_height = pindex->pprev->nHeight;
-    ++m_peeled_blocks_count;
-    // Until input provenance reaches genesis, this remains a provisional
-    // reconstruction. Keep the authenticated pivot as the reorg floor.
-    if (m_earliest_verified_height == 0) UpdateFastSyncPivotBase(nullptr);
-
-    const int max_peel_blocks = GetFastSyncMaxPeelBlocks();
-    if (m_earliest_verified_height == 0) {
-        assert(m_pending_undo_coin_checks.empty());
-        for (auto *verified : m_reverse_checked_blocks) {
-            verified->RaiseValidity(BlockValidity::SCRIPTS);
-            m_blockman.m_dirty_blockindex.insert(verified);
-        }
-        m_reverse_checked_blocks.clear();
-        m_blockman.WriteBlockIndexDB();
-        CoinsDB().ClearFastSyncSnapshot();
-    }
-    if (m_earliest_verified_height == 0 ||
-        (max_peel_blocks > 0 && m_peeled_blocks_count >= max_peel_blocks)) {
-        m_fast_sync_active = false;
-        m_reverse_peel_utxo.reset();
-        m_reverse_peel_smt_root.reset();
-        // Retain unresolved provenance when stopping at a shallow horizon.
-    }
-
-    node::PublishChainTipSnapshot(m_chainman, m_mempool);
-    error.clear();
-    return true;
 }
