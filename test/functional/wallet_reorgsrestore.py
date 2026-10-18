@@ -29,7 +29,7 @@ class ReorgsRestoreTest(BitcoinTestFramework):
     def run_test(self):
         # Send a tx from which to conflict outputs later
         txid_conflict_from = self.nodes[0].sendtoaddress(
-            self.nodes[0].getnewaddress(), Decimal("10000000")
+            self.nodes[0].getnewaddress(), Decimal("1000")
         )
         self.generate(self.nodes[0], 1)
 
@@ -40,7 +40,7 @@ class ReorgsRestoreTest(BitcoinTestFramework):
 
         # Send a tx to be unconfirmed later
         txid = self.nodes[0].sendtoaddress(
-            self.nodes[0].getnewaddress(), Decimal("10000000")
+            self.nodes[0].getnewaddress(), Decimal("1000")
         )
         tx = self.nodes[0].gettransaction(txid)
         self.generate(self.nodes[0], 4, sync_fun=self.no_op)
@@ -53,7 +53,7 @@ class ReorgsRestoreTest(BitcoinTestFramework):
         nA = next(
             tx_out["vout"]
             for tx_out in self.nodes[0].gettransaction(txid_conflict_from)["details"]
-            if tx_out["amount"] == Decimal("10000000")
+            if tx_out["amount"] == Decimal("1000")
         )
         inputs = []
         inputs.append({"txid": txid_conflict_from, "vout": nA})
@@ -62,8 +62,8 @@ class ReorgsRestoreTest(BitcoinTestFramework):
 
         # Create a conflicted tx broadcast on node0 chain and conflicting tx
         # broadcast on node1 chain. Both spend from txid_conflict_from
-        outputs_1[self.nodes[0].getnewaddress()] = Decimal("9999980")
-        outputs_2[self.nodes[0].getnewaddress()] = Decimal("9999980")
+        outputs_1[self.nodes[0].getnewaddress()] = Decimal("999.998")
+        outputs_2[self.nodes[0].getnewaddress()] = Decimal("999.998")
         conflicted = self.nodes[0].signrawtransactionwithwallet(
             self.nodes[0].createrawtransaction(inputs, outputs_1)
         )

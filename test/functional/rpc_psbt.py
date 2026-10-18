@@ -30,7 +30,7 @@ class PSBTTest(BitcoinTestFramework):
     def run_test(self):
         # Create and fund a raw tx for sending 10 BTC
         psbtx1 = self.nodes[0].walletcreatefundedpsbt(
-            [], {self.nodes[2].getnewaddress(): 10000000}
+            [], {self.nodes[2].getnewaddress(): 1000}
         )["psbt"]
 
         # If inputs are specified, do not automatically add more:
@@ -40,12 +40,12 @@ class PSBTTest(BitcoinTestFramework):
             "Insufficient funds",
             self.nodes[0].walletcreatefundedpsbt,
             [{"txid": utxo1["txid"], "vout": utxo1["vout"]}],
-            {self.nodes[2].getnewaddress(): 90000000},
+            {self.nodes[2].getnewaddress(): 9000},
         )
 
         psbtx1 = self.nodes[0].walletcreatefundedpsbt(
             [{"txid": utxo1["txid"], "vout": utxo1["vout"]}],
-            {self.nodes[2].getnewaddress(): 90000000},
+            {self.nodes[2].getnewaddress(): 9000},
             0,
             {"add_inputs": True},
         )["psbt"]
@@ -73,7 +73,7 @@ class PSBTTest(BitcoinTestFramework):
         utxo1 = self.nodes[0].listunspent()[0]
         psbtx1 = self.nodes[0].walletcreatefundedpsbt(
             [{"txid": utxo1["txid"], "vout": utxo1["vout"]}],
-            {self.nodes[2].getnewaddress(): 1_000_000},
+            {self.nodes[2].getnewaddress(): 100},
             0,
             {"lockUnspents": True},
         )["psbt"]
@@ -82,7 +82,7 @@ class PSBTTest(BitcoinTestFramework):
         # Locks are ignored for manually selected inputs
         self.nodes[0].walletcreatefundedpsbt(
             [{"txid": utxo1["txid"], "vout": utxo1["vout"]}],
-            {self.nodes[2].getnewaddress(): 1_000_000},
+            {self.nodes[2].getnewaddress(): 100},
             0,
         )
 
@@ -97,7 +97,7 @@ class PSBTTest(BitcoinTestFramework):
 
         # fund those addresses
         rawtx = self.nodes[0].createrawtransaction(
-            [], {p2sh: 10000000, p2pkh: 10000000}
+            [], {p2sh: 1000, p2pkh: 1000}
         )
         rawtx = self.nodes[0].fundrawtransaction(rawtx, {"changePosition": 0})
         signed_tx = self.nodes[0].signrawtransactionwithwallet(rawtx["hex"])["hex"]
@@ -117,7 +117,7 @@ class PSBTTest(BitcoinTestFramework):
         # spend single key from node 1
         rawtx = self.nodes[1].walletcreatefundedpsbt(
             [{"txid": txid, "vout": p2pkh_pos}],
-            {self.nodes[1].getnewaddress(): 9990000},
+            {self.nodes[1].getnewaddress(): 999},
         )["psbt"]
         walletprocesspsbt_out = self.nodes[1].walletprocesspsbt(rawtx)
         # Make sure it has UTXOs
@@ -129,25 +129,25 @@ class PSBTTest(BitcoinTestFramework):
         )
 
         inputs = [{"txid": txid, "vout": p2sh_pos}, {"txid": txid, "vout": p2pkh_pos}]
-        output = {self.nodes[1].getnewaddress(): 29_990_000}
+        output = {self.nodes[1].getnewaddress(): 2999}
 
         self.log.info(
-            "Test walletcreatefundedpsbt feeRate of 100,000 XEC/kB produces a "
+            "Test walletcreatefundedpsbt feeRate of 10 XPI/kB produces a "
             "total fee at or slightly below -maxtxfee"
         )
         res = self.nodes[1].walletcreatefundedpsbt(
-            inputs, output, 0, {"feeRate": 100_000, "add_inputs": True}
+            inputs, output, 0, {"feeRate": 10, "add_inputs": True}
         )
-        assert_approx(res["fee"], 65000, 5000)
+        assert_approx(res["fee"], Decimal("6.5"), Decimal("0.5"))
 
         self.log.info(
-            "Test walletcreatefundedpsbt feeRate of 10,000,000 XEC/kB  produces "
+            "Test walletcreatefundedpsbt feeRate of 1,000 XPI/kB  produces "
             "a total fee well above -maxtxfee and raises RPC error"
         )
         # previously this was silently capped at -maxtxfee
         for bool_add, output_ in (
             (True, output),
-            (False, {self.nodes[1].getnewaddress(): 1_000_000}),
+            (False, {self.nodes[1].getnewaddress(): 100}),
         ):
             assert_raises_rpc_error(
                 -4,
@@ -156,13 +156,13 @@ class PSBTTest(BitcoinTestFramework):
                 inputs,
                 output_,
                 0,
-                {"feeRate": 10_000_000, "add_inputs": bool_add},
+                {"feeRate": 1000, "add_inputs": bool_add},
             )
 
         self.log.info("Test various PSBT operations")
         # partially sign multisig things with node 1
         psbtx = self.nodes[1].walletcreatefundedpsbt(
-            [{"txid": txid, "vout": p2sh_pos}], {self.nodes[1].getnewaddress(): 9990000}
+            [{"txid": txid, "vout": p2sh_pos}], {self.nodes[1].getnewaddress(): 999}
         )["psbt"]
         walletprocesspsbt_out = self.nodes[1].walletprocesspsbt(psbtx)
         psbtx = walletprocesspsbt_out["psbt"]
@@ -178,7 +178,7 @@ class PSBTTest(BitcoinTestFramework):
         # check that walletprocesspsbt fails to decode a non-psbt
         rawtx = self.nodes[1].createrawtransaction(
             [{"txid": txid, "vout": p2pkh_pos}],
-            {self.nodes[1].getnewaddress(): 9990000},
+            {self.nodes[1].getnewaddress(): 999},
         )
         assert_raises_rpc_error(
             -22, "TX decode failed", self.nodes[1].walletprocesspsbt, rawtx
@@ -186,7 +186,7 @@ class PSBTTest(BitcoinTestFramework):
 
         # Convert a non-psbt to psbt and make sure we can decode it
         rawtx = self.nodes[0].createrawtransaction(
-            [], {self.nodes[1].getnewaddress(): 10000000}
+            [], {self.nodes[1].getnewaddress(): 1000}
         )
         rawtx = self.nodes[0].fundrawtransaction(rawtx)
         new_psbt = self.nodes[0].converttopsbt(rawtx["hex"])
@@ -209,16 +209,16 @@ class PSBTTest(BitcoinTestFramework):
         # Create outputs to nodes 1 and 2
         node1_addr = self.nodes[1].getnewaddress()
         node2_addr = self.nodes[2].getnewaddress()
-        txid1 = self.nodes[0].sendtoaddress(node1_addr, 13000000)
-        txid2 = self.nodes[0].sendtoaddress(node2_addr, 13000000)
+        txid1 = self.nodes[0].sendtoaddress(node1_addr, 1300)
+        txid2 = self.nodes[0].sendtoaddress(node2_addr, 1300)
         blockhash = self.generate(self.nodes[0], 6)[0]
-        vout1 = find_output(self.nodes[1], txid1, 13000000, blockhash=blockhash)
-        vout2 = find_output(self.nodes[2], txid2, 13000000, blockhash=blockhash)
+        vout1 = find_output(self.nodes[1], txid1, 1300, blockhash=blockhash)
+        vout2 = find_output(self.nodes[2], txid2, 1300, blockhash=blockhash)
 
         # Create a psbt spending outputs from nodes 1 and 2
         psbt_orig = self.nodes[0].createpsbt(
             [{"txid": txid1, "vout": vout1}, {"txid": txid2, "vout": vout2}],
-            {self.nodes[0].getnewaddress(): 25999000},
+            {self.nodes[0].getnewaddress(): Decimal("2599.9")},
         )
 
         # Update psbts, should only have data for one input and not the other
@@ -252,7 +252,7 @@ class PSBTTest(BitcoinTestFramework):
         # when attempting BnB coin selection
         self.nodes[0].walletcreatefundedpsbt(
             [],
-            [{self.nodes[2].getnewaddress(): unspent["amount"] + 1000000}],
+            [{self.nodes[2].getnewaddress(): unspent["amount"] + 100}],
             block_height + 2,
             {"changeAddress": self.nodes[1].getnewaddress()},
             False,
@@ -262,7 +262,7 @@ class PSBTTest(BitcoinTestFramework):
         # transaction):
         psbtx_info = self.nodes[0].walletcreatefundedpsbt(
             [{"txid": unspent["txid"], "vout": unspent["vout"]}],
-            [{self.nodes[2].getnewaddress(): unspent["amount"] + 1000000}],
+            [{self.nodes[2].getnewaddress(): unspent["amount"] + 100}],
             0,
             {"add_inputs": True},
         )
@@ -275,18 +275,18 @@ class PSBTTest(BitcoinTestFramework):
         # Make sure unsafe inputs are included if specified
         self.nodes[2].createwallet(wallet_name="unsafe")
         wunsafe = self.nodes[2].get_wallet_rpc("unsafe")
-        self.nodes[0].sendtoaddress(wunsafe.getnewaddress(), 2_000_000)
+        self.nodes[0].sendtoaddress(wunsafe.getnewaddress(), 200)
         self.sync_mempools()
         assert_raises_rpc_error(
             -4,
             "Insufficient funds",
             wunsafe.walletcreatefundedpsbt,
             [],
-            [{self.nodes[0].getnewaddress(): 1_000_000}],
+            [{self.nodes[0].getnewaddress(): 100}],
         )
         wunsafe.walletcreatefundedpsbt(
             [],
-            [{self.nodes[0].getnewaddress(): 1_000_000}],
+            [{self.nodes[0].getnewaddress(): 100}],
             0,
             {"include_unsafe": True},
         )
@@ -369,20 +369,20 @@ class PSBTTest(BitcoinTestFramework):
         # Test that psbts with p2pkh outputs are created properly
         p2pkh = self.nodes[0].getnewaddress()
         psbt = self.nodes[1].walletcreatefundedpsbt(
-            [], [{p2pkh: 1000000}], 0, {"includeWatching": True}, True
+            [], [{p2pkh: 100}], 0, {"includeWatching": True}, True
         )
         self.nodes[0].decodepsbt(psbt["psbt"])
 
         # Send to all types of addresses
         addr1 = self.nodes[1].getnewaddress("")  # originally bech32
-        txid1 = self.nodes[0].sendtoaddress(addr1, 11000000)
-        vout1 = find_output(self.nodes[0], txid1, 11000000)
+        txid1 = self.nodes[0].sendtoaddress(addr1, 1100)
+        vout1 = find_output(self.nodes[0], txid1, 1100)
         addr2 = self.nodes[1].getnewaddress("")  # originally legacy
-        txid2 = self.nodes[0].sendtoaddress(addr2, 11000000)
-        vout2 = find_output(self.nodes[0], txid2, 11000000)
+        txid2 = self.nodes[0].sendtoaddress(addr2, 1100)
+        vout2 = find_output(self.nodes[0], txid2, 1100)
         addr3 = self.nodes[1].getnewaddress("")  # originally p2sh-segwit
-        txid3 = self.nodes[0].sendtoaddress(addr3, 11000000)
-        vout3 = find_output(self.nodes[0], txid3, 11000000)
+        txid3 = self.nodes[0].sendtoaddress(addr3, 1100)
+        vout3 = find_output(self.nodes[0], txid3, 1100)
         self.sync_all()
 
         def test_psbt_input_keys(psbt_input, keys):
@@ -396,7 +396,7 @@ class PSBTTest(BitcoinTestFramework):
                 {"txid": txid2, "vout": vout2},
                 {"txid": txid3, "vout": vout3},
             ],
-            {self.nodes[0].getnewaddress(): 32999000},
+            {self.nodes[0].getnewaddress(): Decimal("3299.9")},
         )
         decoded = self.nodes[1].decodepsbt(psbt)
         test_psbt_input_keys(decoded["inputs"][0], [])
@@ -420,7 +420,7 @@ class PSBTTest(BitcoinTestFramework):
         # Two PSBTs with a common input should not be joinable
         psbt1 = self.nodes[1].createpsbt(
             [{"txid": txid1, "vout": vout1}],
-            {self.nodes[0].getnewaddress(): Decimal("10999000")},
+            {self.nodes[0].getnewaddress(): Decimal("1099.9")},
         )
         assert_raises_rpc_error(
             -8, "exists in multiple PSBTs", self.nodes[1].joinpsbts, [psbt1, updated]
@@ -428,12 +428,12 @@ class PSBTTest(BitcoinTestFramework):
 
         # Join two distinct PSBTs
         addr4 = self.nodes[1].getnewaddress("")
-        txid4 = self.nodes[0].sendtoaddress(addr4, 5000000)
-        vout4 = find_output(self.nodes[0], txid4, 5000000)
+        txid4 = self.nodes[0].sendtoaddress(addr4, 500)
+        vout4 = find_output(self.nodes[0], txid4, 500)
         self.generate(self.nodes[0], 6)
         psbt2 = self.nodes[1].createpsbt(
             [{"txid": txid4, "vout": vout4}],
-            {self.nodes[0].getnewaddress(): Decimal("4999000")},
+            {self.nodes[0].getnewaddress(): Decimal("499.9")},
         )
         psbt2 = self.nodes[1].walletprocesspsbt(psbt2)["psbt"]
         psbt2_decoded = self.nodes[0].decodepsbt(psbt2)
@@ -472,12 +472,12 @@ class PSBTTest(BitcoinTestFramework):
 
         # Newly created PSBT needs UTXOs and updating
         addr = self.nodes[1].getnewaddress("")
-        txid = self.nodes[0].sendtoaddress(addr, 7000000)
+        txid = self.nodes[0].sendtoaddress(addr, 700)
         blockhash = self.generate(self.nodes[0], 6)[0]
-        vout = find_output(self.nodes[0], txid, 7000000, blockhash=blockhash)
+        vout = find_output(self.nodes[0], txid, 700, blockhash=blockhash)
         psbt = self.nodes[1].createpsbt(
             [{"txid": txid, "vout": vout}],
-            {self.nodes[0].getnewaddress(""): Decimal("6999000")},
+            {self.nodes[0].getnewaddress(""): Decimal("699.9")},
         )
         analyzed = self.nodes[0].analyzepsbt(psbt)
         assert (
@@ -501,9 +501,9 @@ class PSBTTest(BitcoinTestFramework):
 
         # Check fee and size things
         assert (
-            analyzed["fee"] == Decimal("1000")
+            analyzed["fee"] == Decimal("0.1")
             and analyzed["estimated_vsize"] == 191
-            and analyzed["estimated_feerate"] == Decimal("5235.60")
+            and analyzed["estimated_feerate"] == Decimal("0.52356")
         )
 
         # After signing and finalizing, needs extracting
@@ -561,7 +561,7 @@ class PSBTTest(BitcoinTestFramework):
 
         addrs = [wallet.getnewaddress() for _ in range(2)]
         for addr in addrs:
-            def_wallet.sendtoaddress(addr, 1_000_000)
+            def_wallet.sendtoaddress(addr, 100)
         self.generatetoaddress(node, 1, def_wallet.getnewaddress())
         node.syncwithvalidationinterfacequeue()
         ins = [
@@ -570,7 +570,7 @@ class PSBTTest(BitcoinTestFramework):
         ]
         assert_equal(len(ins), 2)
 
-        raw = node.createrawtransaction(ins, [{wallet.getnewaddress(): 1_999_900}])
+        raw = node.createrawtransaction(ins, [{wallet.getnewaddress(): Decimal("199.99")}])
         signed = wallet.walletprocesspsbt(
             node.converttopsbt(raw), True, "SINGLE|FORKID"
         )["psbt"]

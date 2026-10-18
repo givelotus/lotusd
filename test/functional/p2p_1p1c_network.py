@@ -17,8 +17,8 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_greater_than, fill_mempool
 from test_framework.wallet import MiniWallet, MiniWalletMode
 
-# 1sat/vB feerate denominated in XEC/KvB
-FEERATE_1SAT_VB = Decimal("10")
+# 1sat/vB feerate denominated in XPI/KvB
+FEERATE_1SAT_VB = Decimal("0.001")
 
 
 class PackageRelayTest(BitcoinTestFramework):

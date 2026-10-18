@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the wallet accounts properly when there are cloned transactions with malleated scriptsigs."""
 
+from decimal import Decimal
+
 import io
 
 from test_framework.messages import XEC, CTransaction
@@ -34,19 +36,19 @@ class TxnMallTest(BitcoinTestFramework):
         self.disconnect_nodes(1, 2)
 
     def run_test(self):
-        # All nodes should start with 1,250,000,000 XEC:
-        starting_balance = 1250000000
+        # All nodes should start with 125,000 XPI:
+        starting_balance = 125000
         for i in range(3):
             assert_equal(self.nodes[i].getbalance(), starting_balance)
 
-        self.nodes[0].settxfee(1000)
+        self.nodes[0].settxfee(Decimal("0.1"))
 
         node0_address1 = self.nodes[0].getnewaddress()
-        node0_txid1 = self.nodes[0].sendtoaddress(node0_address1, 1219000000)
+        node0_txid1 = self.nodes[0].sendtoaddress(node0_address1, 121900)
         node0_tx1 = self.nodes[0].gettransaction(node0_txid1)
 
         node0_address2 = self.nodes[0].getnewaddress()
-        node0_txid2 = self.nodes[0].sendtoaddress(node0_address2, 29000000)
+        node0_txid2 = self.nodes[0].sendtoaddress(node0_address2, 2900)
         node0_tx2 = self.nodes[0].gettransaction(node0_txid2)
 
         assert_equal(
@@ -58,8 +60,8 @@ class TxnMallTest(BitcoinTestFramework):
         node1_address = self.nodes[1].getnewaddress()
 
         # Send tx1, and another transaction tx2 that won't be cloned
-        txid1 = self.nodes[0].sendtoaddress(node1_address, 40000000)
-        txid2 = self.nodes[0].sendtoaddress(node1_address, 20000000)
+        txid1 = self.nodes[0].sendtoaddress(node1_address, 4000)
+        txid2 = self.nodes[0].sendtoaddress(node1_address, 2000)
 
         # Construct a clone of tx1, to be malleated
         rawtx1 = self.nodes[0].getrawtransaction(txid1, 1)
@@ -88,10 +90,10 @@ class TxnMallTest(BitcoinTestFramework):
         clone_tx = CTransaction()
         clone_tx.deserialize(io.BytesIO(bytes.fromhex(clone_raw)))
         if (
-            rawtx1["vout"][0]["value"] == 40000000
-            and clone_tx.vout[0].nValue != 40000000 * XEC
-            or rawtx1["vout"][0]["value"] != 40000000
-            and clone_tx.vout[0].nValue == 40000000 * XEC
+            rawtx1["vout"][0]["value"] == 4000
+            and clone_tx.vout[0].nValue != 4000 * XEC
+            or rawtx1["vout"][0]["value"] != 4000
+            and clone_tx.vout[0].nValue == 4000 * XEC
         ):
             (clone_tx.vout[0], clone_tx.vout[1]) = (clone_tx.vout[1], clone_tx.vout[0])
 
@@ -115,7 +117,7 @@ class TxnMallTest(BitcoinTestFramework):
         # matured block, minus tx1 and tx2 amounts, and minus transaction fees:
         expected = starting_balance + node0_tx1["fee"] + node0_tx2["fee"]
         if self.options.mine_block:
-            expected += 50000000
+            expected += 5000
         expected += tx1["amount"] + tx1["fee"]
         expected += tx2["amount"] + tx2["fee"]
         assert_equal(self.nodes[0].getbalance(), expected)
@@ -152,10 +154,10 @@ class TxnMallTest(BitcoinTestFramework):
         assert_equal(tx2["confirmations"], 1)
 
         # Check node0's total balance; should be same as before the clone, +
-        # 100,000,000 XEC for 2 matured, less possible orphaned matured subsidy
-        expected += 100000000
+        # 10,000 XPI for 2 matured, less possible orphaned matured subsidy
+        expected += 10000
         if self.options.mine_block:
-            expected -= 50000000
+            expected -= 5000
         assert_equal(self.nodes[0].getbalance(), expected)
 
 

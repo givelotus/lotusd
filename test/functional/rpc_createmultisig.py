@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test multisig RPCs"""
 
+from decimal import Decimal
+
 import decimal
 import itertools
 import json
@@ -126,7 +128,7 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
 
         height = node0.getblockchaininfo()["blocks"]
         assert 150 < height < 350
-        total = 149 * 50000000 + (height - 149 - 100) * 25000000
+        total = 149 * 5000 + (height - 149 - 100) * 2500
         assert bal1 == 0
         assert bal2 == self.moved
         assert bal0 + bal1 + bal2 == total
@@ -168,7 +170,7 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
         assert maddw == madd
         assert mredeemw == mredeem
 
-        txid = node0.sendtoaddress(madd, 40000000)
+        txid = node0.sendtoaddress(madd, 4000)
 
         tx = node0.getrawtransaction(txid, True)
         vout = [
@@ -190,7 +192,7 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
 
         self.generate(node0, 1)
 
-        outval = value - decimal.Decimal("10.00")
+        outval = value - decimal.Decimal("0.001")
         rawtx = node2.createrawtransaction(
             [{"txid": txid, "vout": vout}], [{self.final: outval}]
         )

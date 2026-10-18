@@ -31,8 +31,8 @@ class InvalidateAvalancheProofTest(BitcoinTestFramework):
             "-avalancheconflictingproofcooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
-            "-avaminquorumstake=250000000",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaminquorumstake=25000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminavaproofsnodecount=0",
         ]
     ]

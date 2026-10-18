@@ -35,13 +35,13 @@ class CreateWalletWatchonlyTest(BitcoinTestFramework):
         self.generatetoaddress(node, COINBASE_MATURITY + 1, a1)
 
         # send 1 btc to our watch-only address
-        txid = def_wallet.sendtoaddress(wo_addr, 1000000)
+        txid = def_wallet.sendtoaddress(wo_addr, 100)
         self.generate(self.nodes[0], 1)
 
         # getbalance
         self.log.info("include_watchonly should default to true for watch-only wallets")
         self.log.info("Testing getbalance watch-only defaults")
-        assert_equal(wo_wallet.getbalance(), 1000000)
+        assert_equal(wo_wallet.getbalance(), 100)
         assert_equal(len(wo_wallet.listtransactions()), 1)
         assert_equal(wo_wallet.getbalance(include_watchonly=False), 0)
 
@@ -81,7 +81,7 @@ class CreateWalletWatchonlyTest(BitcoinTestFramework):
 
         self.log.info("Testing walletcreatefundedpsbt watch-only defaults")
         inputs = []
-        outputs = [{a1: 500000}]
+        outputs = [{a1: 50}]
         options = {"changeAddress": wo_change}
         no_wo_options = {"changeAddress": wo_change, "includeWatching": False}
 
