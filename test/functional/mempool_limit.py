@@ -16,7 +16,7 @@ from test_framework.util import (
     assert_raises_rpc_error,
     fill_mempool,
 )
-from test_framework.wallet import DEFAULT_FEE, MiniWallet
+from test_framework.wallet import DEFAULT_FEE, DEFAULT_FEE_ATOMS, MiniWallet
 
 
 class MempoolLimitTest(BitcoinTestFramework):
@@ -47,8 +47,8 @@ class MempoolLimitTest(BitcoinTestFramework):
         self.restart_node(0, extra_args=self.extra_args[0])
 
         # Restarting the node resets mempool minimum feerate
-        assert_equal(node.getmempoolinfo()["minrelaytxfee"], Decimal("10"))
-        assert_equal(node.getmempoolinfo()["mempoolminfee"], Decimal("10"))
+        assert_equal(node.getmempoolinfo()["minrelaytxfee"], Decimal("0.001"))
+        assert_equal(node.getmempoolinfo()["mempoolminfee"], Decimal("0.001"))
 
         fill_mempool(self, node, self.wallet)
         current_info = node.getmempoolinfo()
@@ -64,7 +64,7 @@ class MempoolLimitTest(BitcoinTestFramework):
         # happen in the middle of package evaluation, as it can invalidate the coins cache.
         mempool_evicted_tx = self.wallet.send_self_transfer(
             from_node=node,
-            fee=(mempoolmin_feerate / 1000) * evicted_size + Decimal("10"),
+            fee=(mempoolmin_feerate / 1000) * evicted_size + Decimal("0.001"),
             target_size=evicted_size,
             confirmed_only=True,
         )
@@ -77,7 +77,7 @@ class MempoolLimitTest(BitcoinTestFramework):
         # coin is no longer available, but the cache could still contains the tx.
         cpfp_parent = self.wallet.create_self_transfer(
             utxo_to_spend=mempool_evicted_tx["new_utxo"],
-            fee_rate=mempoolmin_feerate - Decimal("10"),
+            fee_rate=mempoolmin_feerate - Decimal("0.001"),
             confirmed_only=True,
         )
         package_hex.append(cpfp_parent["hex"])
@@ -159,8 +159,8 @@ class MempoolLimitTest(BitcoinTestFramework):
 
         relayfee = node.getnetworkinfo()["relayfee"]
         self.log.info("Check that mempoolminfee is minrelaytxfee")
-        assert_equal(node.getmempoolinfo()["minrelaytxfee"], Decimal("10"))
-        assert_equal(node.getmempoolinfo()["mempoolminfee"], Decimal("10"))
+        assert_equal(node.getmempoolinfo()["minrelaytxfee"], Decimal("0.001"))
+        assert_equal(node.getmempoolinfo()["mempoolminfee"], Decimal("0.001"))
 
         fill_mempool(self, node, self.wallet)
 
@@ -186,7 +186,7 @@ class MempoolLimitTest(BitcoinTestFramework):
         # bumped by the child.
         tx_poor = miniwallet.create_self_transfer(fee_rate=relayfee)
         tx_rich = miniwallet.create_self_transfer(fee=0, fee_rate=0)
-        node.prioritisetransaction(tx_rich["txid"], 0, int(DEFAULT_FEE * XEC))
+        node.prioritisetransaction(tx_rich["txid"], 0, DEFAULT_FEE_ATOMS)
         package_txns = [tx_rich, tx_poor]
         coins = [tx["new_utxo"] for tx in package_txns]
         # DEFAULT_FEE
@@ -200,7 +200,7 @@ class MempoolLimitTest(BitcoinTestFramework):
         package_vsize = tx_poor["tx"].billable_size() + tx_child["tx"].billable_size()
         mempoolmin_feerate = node.getmempoolinfo()["mempoolminfee"]
         child_fee_sats = max(
-            int(DEFAULT_FEE * XEC),
+            DEFAULT_FEE_ATOMS,
             ceil(2 * mempoolmin_feerate * package_vsize * XEC / 1000),
         )
         tx_child = miniwallet.create_self_transfer_multi(
@@ -276,10 +276,10 @@ class MempoolLimitTest(BitcoinTestFramework):
 
         mempoolmin_feerate = node.getmempoolinfo()["mempoolminfee"]
         current_mempool = node.getrawmempool(verbose=False)
-        worst_feerate_xecvb = Decimal("21000000000000")
+        worst_feerate_xpivb = Decimal("2100000000")
         for txid in current_mempool:
             entry = node.getmempoolentry(txid)
-            worst_feerate_xecvb = min(worst_feerate_xecvb, entry["fees"]["modified"])
+            worst_feerate_xpivb = min(worst_feerate_xpivb, entry["fees"]["modified"])
 
         # Needs to be large enough to trigger eviction
         target_size_each = 50000
@@ -287,9 +287,9 @@ class MempoolLimitTest(BitcoinTestFramework):
         assert_greater_than(target_size_each * 2, remaining_mempool_bytes)
 
         # Should be a true CPFP: parent's feerate is just below mempool min feerate
-        parent_fee = mempoolmin_feerate / 1000 * target_size_each - Decimal("10")
+        parent_fee = mempoolmin_feerate / 1000 * target_size_each - Decimal("0.001")
         # Parent + child is above mempool minimum feerate
-        child_fee = worst_feerate_xecvb / 1000 * target_size_each - Decimal("10")
+        child_fee = worst_feerate_xpivb / 1000 * target_size_each - Decimal("0.001")
         # However, when eviction is triggered, these transactions should be at the bottom.
         # This assertion assumes parent and child are the same size.
         tx_parent_just_below = miniwallet.create_self_transfer(
@@ -304,7 +304,7 @@ class MempoolLimitTest(BitcoinTestFramework):
         assert tx_child_just_above["txid"] not in node.getrawmempool()
         # This package ranks below the lowest tx in the mempool
         assert_greater_than(
-            worst_feerate_xecvb,
+            worst_feerate_xpivb,
             (parent_fee + child_fee)
             / (
                 tx_parent_just_below["tx"].billable_size()

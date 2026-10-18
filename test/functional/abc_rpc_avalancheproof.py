@@ -37,7 +37,7 @@ from test_framework.wallet_util import bytes_to_wif
 
 AVALANCHE_MAX_PROOF_STAKES = 1000
 
-PROOF_DUST_THRESHOLD = 1000000.0
+PROOF_DUST_THRESHOLD = 100.0
 """Minimum amount per UTXO in a proof (in coins, not in satoshis)"""
 
 # From delegation.h
@@ -157,7 +157,7 @@ class AvalancheProofTest(BitcoinTestFramework):
         )
         assert_equal(decoded_proof["proofid"], uint256_hex(proofobj.proofid))
         assert_equal(decoded_proof["limitedid"], uint256_hex(proofobj.limited_proofid))
-        assert_equal(decoded_proof["staked_amount"], Decimal("50000000.00"))
+        assert_equal(decoded_proof["staked_amount"], Decimal("5000"))
         assert_equal(decoded_proof["score"], 5000)
         assert_equal(decoded_proof["stakes"][0]["txid"], stakes[0]["txid"])
         assert_equal(decoded_proof["stakes"][0]["vout"], stakes[0]["vout"])
@@ -368,7 +368,7 @@ class AvalancheProofTest(BitcoinTestFramework):
                 node,
                 [blockhashes[0]],
                 addrkey0.key,
-                amount=f"{PROOF_DUST_THRESHOLD * 0.9999:.2f}",
+                amount=f"{PROOF_DUST_THRESHOLD * 0.9999:.6f}",
             ),
         )
 
@@ -380,7 +380,7 @@ class AvalancheProofTest(BitcoinTestFramework):
                 {
                     "txid": "0" * 64,
                     "vout": 0,
-                    "amount": 10000000,
+                    "amount": 1000,
                     "height": 42,
                     "iscoinbase": False,
                     "privatekey": addrkey0.key,
