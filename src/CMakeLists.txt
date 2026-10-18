@@ -331,7 +331,9 @@ if(USE_JEMALLOC)
 	else()
 		find_package(Jemalloc 3.6.0 REQUIRED)
 		# Install the allocator into executables, not embeddable shared libraries.
-		link_libraries("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:Jemalloc::jemalloc>")
+		# A test that replaces the global allocation functions opts out with the
+		# NO_JEMALLOC target property, since both would define them.
+		link_libraries("$<$<AND:$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>,$<NOT:$<BOOL:$<TARGET_PROPERTY:NO_JEMALLOC>>>>:Jemalloc::jemalloc>")
 	endif()
 endif()
 
