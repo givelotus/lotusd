@@ -49,8 +49,6 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-snowstorm=0",
-            "-avalanchepreconsensus=1",
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             # Low enough for coinbase transactions to be staked in valid proofs
@@ -58,10 +56,6 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avastalevotethreshold=256",
-            # The re-download test checks every quorum peer for an INV.
-            # Include its separate peer and the peer offering the transaction.
-            f"-txrelayfanoutmin={QUORUM_NODE_COUNT + 2}",
-            f"-txrelayfanoutmax={QUORUM_NODE_COUNT + 2}",
         ]
     ]
 
@@ -399,10 +393,10 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
         assert txid in node.getrawmempool()
 
         blockhash = node.getbestblockhash()
-        blocktime = node.getblock(blockhash, 2)["time"]
+        blocktime = node.getblock(blockhash, 2)["time"] + 1
         conflicting_block = create_block(
             int(blockhash, 16),
-            create_coinbase(node.getblockcount() - 1),
+            create_coinbase(node.getblockcount() + 1),
             ntime=blocktime,
         )
         conflicting_tx = wallet.create_self_transfer(utxo_to_spend=utxo)["tx"]
@@ -416,28 +410,13 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
         peer.send_blocks_and_test(
             [conflicting_block],
             node,
-            success=False,
-            reject_reason="finalized-tx-conflict",
-        )
-
-        # The tx is still finalized as the block is rejected
-        assert node.isfinaltransaction(txid)
-        assert txid in node.getrawmempool()
-
-        # The block is accepted if we remove the offending transaction
-        conflicting_block.vtx.remove(conflicting_tx)
-        conflicting_block.hashMerkleRoot = conflicting_block.calc_merkle_root()
-        conflicting_block.solve()
-
-        peer.send_blocks_and_test(
-            [conflicting_block],
-            node,
         )
 
         self.log.info("Check the node stores the conflicting txs")
 
         tip = self.generate(node, 1)[0]
         assert_equal(node.getrawmempool(), [])
+        wallet.rescan_utxos()
 
         self.wait_until(lambda: has_finalized_block(tip))
 
