@@ -22,7 +22,6 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-snowstorm=0",
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             "-avaproofstakeutxodustthreshold=1000000",
@@ -34,7 +33,6 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
             "-avalanchepreconsensus=0",
         ],
         [
-            "-snowstorm=0",
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             "-avaproofstakeutxodustthreshold=1000000",
@@ -42,7 +40,6 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
             "-avaminavaproofsnodecount=0",
             "-avaminquorumconnectedstakeratio=0.5",
             # This is disabled by default on the test framework
-            "-avalanchepreconsensus=1",
             "-avalanchepreconsensusmining=1",
             # Disable staking reward preconsensus to speedup the test and
             # avoid bloating the polling space

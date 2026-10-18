@@ -8,7 +8,6 @@ openssl_packages = openssl
 # P2P over WebTransport (HTTP/3 / QUIC); ngtcp2 needs openssl >= 3.5
 webtransport_packages = nghttp3 ngtcp2
 
-bdb_packages=bdb
 sqlite_packages=sqlite
 
 zmq_packages=zeromq
