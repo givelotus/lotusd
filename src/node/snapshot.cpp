@@ -943,6 +943,7 @@ void MiningTemplateSnapshot::EnsureRoots() const {
             v2_base_state.mon_state = tip_mon_state;
             v2_base_state.height = uint64_t(next_height);
             v2_base_state.parent_mtp = uint64_t(parent_mtp);
+            ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root, {});
         } else {
             v2_base_state = BuildV2TemplateBaseState(
                 non_coinbase_txs, prev_block_hash, uint64_t(next_height),
@@ -976,6 +977,8 @@ void MiningTemplateSnapshot::EnsureRoots() const {
                         overlay.GetSumNonCbEffectiveCost();
                     v2_base_state.height = uint64_t(next_height);
                     v2_base_state.parent_mtp = uint64_t(parent_mtp);
+                    ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
+                                               non_coinbase_txs);
                     roots_ready = true;
                     return;
                 }
@@ -1008,6 +1011,8 @@ void MiningTemplateSnapshot::EnsureRoots() const {
             overlay.GetSumNonCbEffectiveCost();
         v2_base_state.height = uint64_t(next_height);
         v2_base_state.parent_mtp = uint64_t(parent_mtp);
+        ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
+                                   non_coinbase_txs);
         roots_ready = true;
         return;
     }

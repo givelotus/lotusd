@@ -227,6 +227,9 @@ struct V2TemplateBaseState {
     size_t non_cb_tx_count{0};
     uint64_t height{0};
     uint64_t parent_mtp{0};
+    // The block's expiry sweep, already taken out of the tree above
+    // (ApplyV2TemplateExpirySweep).
+    std::vector<lotus::v2::Coin> expired_sweep;
 };
 
 void SetV2StatePersistDir(const std::string &dir_path);
@@ -296,6 +299,15 @@ V2TemplateBaseState BuildV2TemplateBaseState(
     const BlockHash &hashPrevBlock,
     uint64_t nHeight,
     uint64_t nParentMtp);
+/**
+ * Take the block's expiry sweep, V2BlockExpiredSweep over the parent's tree
+ * parent_root less the template's transactions' spends, out of the
+ * template's tree, and record it in base.expired_sweep.
+ */
+void ApplyV2TemplateExpirySweep(
+    V2TemplateBaseState &base,
+    const std::shared_ptr<const lotus::v2::SmtNode> &parent_root,
+    std::span<const CTransactionRef> non_coinbase_txs);
 uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
@@ -315,6 +327,18 @@ bool ImportV2BlockStateCoinsAndMonetary(
 lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     const CBlock &block,
     const lotus::v2::MonetaryState &parent_mon_state);
+/**
+ * The expired coins the block at nHeight sweeps, in sweep order: the coins of
+ * the UTXO tree `utxo_root` due at nHeight that the block's transactions
+ * don't spend, at most MAX_EXPIRY_SWEEPS_PER_BLOCK (SelectExpiredSweep).
+ * utxo_root may be the tree before or after the block's transactions, since
+ * a coin a block creates is never due in it. Validation, the block builders
+ * and every state-root path take the sweep from here.
+ */
+std::vector<lotus::v2::Coin>
+V2BlockExpiredSweep(const std::shared_ptr<const lotus::v2::SmtNode> &utxo_root,
+                    std::span<const CTransactionRef> transactions,
+                    uint64_t nHeight);
 std::shared_ptr<const lotus::v2::SmtNode>
 GetV2BlockUtxoRoot(const BlockHash &blockHash, bool *found_out = nullptr);
 std::optional<CTxOut>
