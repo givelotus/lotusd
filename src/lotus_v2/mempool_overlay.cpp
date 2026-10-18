@@ -12,6 +12,8 @@
 #include <atomic>
 #include <cassert>
 #include <cstring>
+#include <optional>
+#include <queue>
 #include <thread>
 
 namespace lotus::v2 {
@@ -129,21 +131,40 @@ Hash ComputeTxNodeHash(unsigned depth, const Hash &left, const Hash &right) {
     return TaggedHash(HashDomain::TxRoot, buf);
 }
 
+uint32_t ClampExpirationHeight32(uint64_t exp_height) noexcept {
+    return static_cast<uint32_t>(
+        std::min<uint64_t>(exp_height, UINT32_MAX));
+}
+
 std::shared_ptr<const SmtNode> MakeSmtLeaf(
     const Coin &coin, const Hash &key, const Hash &leaf_hash) {
+    Coin stored = coin;
+    if (stored.expiration_height == 0) {
+        stored.expiration_height = ComputeUtxoExpirationHeight(
+            stored.creation_height, stored.coinbase, stored.fee_per_output);
+    }
     auto node = std::make_shared<SmtNode>();
     node->digest = leaf_hash;
     node->count = 1;
-    node->total_value = coin.output.value;
+    node->total_value = stored.output.value;
+    node->min_expiration_height =
+        ClampExpirationHeight32(stored.expiration_height);
     node->key = key;
-    node->coin = std::make_shared<const Coin>(coin);
+    node->coin = std::make_shared<const Coin>(std::move(stored));
     return node;
+}
+
+uint32_t ChildMinExpiration(const std::shared_ptr<const SmtNode> &a,
+                            const std::shared_ptr<const SmtNode> &b) noexcept {
+    return std::min(a ? a->min_expiration_height : UINT32_MAX,
+                    b ? b->min_expiration_height : UINT32_MAX);
 }
 
 // Recompute an interior node's aggregates from its two children.
 void SumSmtChildren(SmtNode &node) noexcept {
     node.count = node.child[0]->count + node.child[1]->count;
     node.total_value = node.child[0]->total_value + node.child[1]->total_value;
+    node.min_expiration_height = ChildMinExpiration(node.child[0], node.child[1]);
     node.key = node.child[0]->key;
 }
 
@@ -184,7 +205,8 @@ SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
             if (rejected) *rejected = true;
             return node;
         }
-        if (node->digest == leaf_hash) {
+        const uint64_t coin_exp = ComputeUtxoExpirationHeight(coin);
+        if (node->digest == leaf_hash && node->min_expiration_height == coin_exp) {
             return node;
         }
         return MakeSmtLeaf(coin, key, leaf_hash);
@@ -439,6 +461,79 @@ Hash SmtRoot(const std::shared_ptr<const SmtNode> &root) {
     if (!root) return EmptyUtxoRoot();
     const UtxoSubtree top = root->Subtree();
     return UtxoTopRoot(&top);
+}
+
+std::vector<Coin> SmtCollectExpired(
+    const std::shared_ptr<const SmtNode> &root, uint64_t block_height,
+    size_t max_sweeps, size_t *leaf_visits,
+    const std::function<bool(const Outpoint &)> &excluded) {
+    if (leaf_visits) {
+        *leaf_visits = 0;
+    }
+    if (!root || max_sweeps == 0 ||
+        root->min_expiration_height > block_height) {
+        return {};
+    }
+    // Best-first over a lower bound of each entry's expiration: a subtree's
+    // (u32-clamped, so never above the truth) minimum, or a leaf's exact
+    // height. Leaves therefore come out in nondecreasing expiration.
+    struct Entry {
+        uint64_t bound;
+        const SmtNode *node;
+        bool operator>(const Entry &other) const {
+            return bound > other.bound;
+        }
+    };
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> heap;
+    auto push = [&](const SmtNode *node) {
+        if (!node) {
+            return;
+        }
+        const uint64_t bound =
+            node->IsLeaf() ? ComputeUtxoExpirationHeight(*node->coin)
+                           : uint64_t{node->min_expiration_height};
+        if (bound <= block_height) {
+            heap.push({bound, node});
+        }
+    };
+    push(root.get());
+    auto next = [&]() -> std::optional<ExpiryCandidate> {
+        while (!heap.empty()) {
+            const Entry top = heap.top();
+            heap.pop();
+            if (top.node->IsLeaf()) {
+                if (leaf_visits) {
+                    ++*leaf_visits;
+                }
+                if (excluded && excluded(top.node->coin->outpoint)) {
+                    continue;
+                }
+                return ExpiryCandidate{top.bound, top.node->key,
+                                       *top.node->coin};
+            }
+            push(top.node->child[0].get());
+            push(top.node->child[1].get());
+        }
+        return std::nullopt;
+    };
+    return SelectExpiredSweep(next, block_height, max_sweeps);
+}
+
+ExpirySweepResult SmtSweepExpired(
+    std::shared_ptr<const SmtNode> &root, uint64_t block_height,
+    uint64_t total_block_fees_atoms, size_t max_sweeps) {
+    ExpirySweepResult res{};
+    res.swept_coins = SmtCollectExpired(root, block_height, max_sweeps);
+    res.swept_count = res.swept_coins.size();
+    for (const Coin &coin : res.swept_coins) {
+        if (!coin.output.HasToken()) {
+            res.burned_value_atoms += coin.output.value;
+        }
+        SmtErase(root, coin.outpoint);
+    }
+    res.cleaning_crew_bounty_atoms =
+        ComputeCleaningCrewBounty(res.swept_count, total_block_fees_atoms);
+    return res;
 }
 
 Hash EmptyTxRoot() {
@@ -1199,6 +1294,9 @@ UtxoOverlayArena::ExportSmtNode(uint32_t node_idx) const {
     smt->depth = n.depth;
     if (n.is_leaf) {
         smt->total_value = n.coin ? n.coin->output.value : 0;
+        smt->min_expiration_height =
+            n.coin ? ClampExpirationHeight32(ComputeUtxoExpirationHeight(*n.coin))
+                   : UINT32_MAX;
         smt->coin = n.coin;
         return smt;
     }
@@ -1207,16 +1305,22 @@ UtxoOverlayArena::ExportSmtNode(uint32_t node_idx) const {
     smt->child[1] =
         (n.child[1] != kNullIdx) ? ExportSmtNode(n.child[1]) : n.base_child[1];
     smt->total_value = smt->child[0]->total_value + smt->child[1]->total_value;
+    smt->min_expiration_height = ChildMinExpiration(smt->child[0], smt->child[1]);
     return smt;
 }
 
 uint32_t UtxoOverlayArena::MakeLeaf(const Coin &coin, const Hash &key,
                                     const Hash &leaf_hash) {
+    Coin stored = coin;
+    if (stored.expiration_height == 0) {
+        stored.expiration_height = ComputeUtxoExpirationHeight(
+            stored.creation_height, stored.coinbase, stored.fee_per_output);
+    }
     UtxoOverlayNode leaf{};
     leaf.digest = leaf_hash;
     leaf.count = 1;
     leaf.key = key;
-    leaf.coin = std::make_shared<const Coin>(coin);
+    leaf.coin = std::make_shared<const Coin>(std::move(stored));
     leaf.is_leaf = true;
     return AllocNode(leaf);
 }
@@ -1964,6 +2068,8 @@ void MerklixOverlayManager::ReanchorExistingTxs(
                 for (auto &coin : entry.created_coins) {
                     coin.creation_height = next_height;
                     coin.creation_parent_mtp = parent_mtp;
+                    coin.expiration_height = ComputeUtxoExpirationHeight(
+                        next_height, coin.coinbase, coin.fee_per_output);
                 }
                 batch.push_back(std::move(entry));
             }
@@ -1985,6 +2091,8 @@ void MerklixOverlayManager::ReanchorExistingTxs(
         for (auto &coin : entry.created_coins) {
             coin.creation_height = next_height;
             coin.creation_parent_mtp = parent_mtp;
+            coin.expiration_height = ComputeUtxoExpirationHeight(
+                next_height, coin.coinbase, coin.fee_per_output);
         }
         batch.push_back(std::move(entry));
     }
