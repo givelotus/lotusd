@@ -619,12 +619,28 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     std::vector<lotus::v2::Coin> ordered_created;
     ordered_created.reserve(block.vtx.size() * 2);
 
+    // CTOR may place a child before its parent. Fee lookup must include all
+    // block-created values, while the coalesced state update stays unchanged.
+    for (const auto &transaction : block.vtx) {
+        lotus::v2::Hash id{};
+        std::copy_n(transaction->GetId().begin(), 32, id.begin());
+        for (size_t index = 0; index < transaction->vout.size(); ++index) {
+            if (transaction->vout[index].scriptPubKey.IsUnspendable()) continue;
+            const auto output = transaction->vout[index].ToV2Output();
+            if (!output.IsBurn()) {
+                const lotus::v2::Outpoint outpoint{id, uint32_t(index)};
+                block_created.emplace(outpoint, lotus::v2::Coin{outpoint, output});
+            }
+        }
+    }
     for (const auto &ptx : block.vtx) {
         const CTransaction &tx = *ptx;
         const uint64_t linear_cost =
-            ::GetSerializeSize(tx) +
+            uint64_t(tx.GetTotalSize()) +
             uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
         tx_linear_costs.push_back(linear_cost);
+        uint64_t resolved_in_value = 0;
+        bool all_inputs_resolved = !tx.IsCoinBase();
         if (!tx.IsCoinBase()) {
             for (const auto &txin : tx.vin) {
                 if (txin.nFlags != 3) {
@@ -632,11 +648,51 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
                     std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(),
                                 32);
                     op.index = txin.prevout.GetN();
+                    if (all_inputs_resolved) {
+                        auto it_bc = block_created.find(op);
+                        if (it_bc != block_created.end()) {
+                            if (!it_bc->second.output.HasToken()) {
+                                resolved_in_value += it_bc->second.output.value;
+                            }
+                        } else if (auto found =
+                                       lotus::v2::SmtFind(state.utxo_root, op)) {
+                            if (!found->output.HasToken()) {
+                                resolved_in_value += found->output.value;
+                            }
+                        } else {
+                            all_inputs_resolved = false;
+                        }
+                    }
                     block_spent.insert(op);
                     ordered_spent.push_back(op);
                 }
             }
         }
+        size_t spendable_outputs = 0;
+        uint64_t native_out_value = 0;
+        for (size_t j = 0; j < tx.vout.size(); ++j) {
+            if (tx.vout[j].scriptPubKey.IsUnspendable()) {
+                continue;
+            }
+            const lotus::v2::Output v2out = tx.vout[j].ToV2Output();
+            if (!v2out.HasToken()) {
+                native_out_value += v2out.value;
+            }
+            if (!v2out.IsBurn()) {
+                ++spendable_outputs;
+            }
+        }
+        const uint64_t tx_fee_atoms =
+            (all_inputs_resolved && resolved_in_value >= native_out_value)
+                ? (resolved_in_value - native_out_value)
+                : 0;
+        const uint64_t fee_per_output =
+            tx.IsCoinBase() ? 0
+                            : lotus::v2::ComputeTxFeePerSpendableOutput(
+                                  tx_fee_atoms, spendable_outputs);
+        const uint64_t exp_height = lotus::v2::ComputeUtxoExpirationHeight(
+            nHeight, tx.IsCoinBase(), fee_per_output);
+
         lotus::v2::Hash txid{};
         std::memcpy(txid.data(), tx.GetId().begin(), 32);
         for (size_t j = 0; j < tx.vout.size(); ++j) {
@@ -650,7 +706,9 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
                     v2out,
                     nHeight,
                     nParentMtp,
-                    tx.IsCoinBase()};
+                    tx.IsCoinBase(),
+                    fee_per_output,
+                    exp_height};
                 block_created[coin.outpoint] = coin;
                 ordered_created.push_back(std::move(coin));
             }
@@ -681,6 +739,13 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         for (const auto &coin : state.inserted_coins) {
             SmtInsert(state.utxo_root, coin);
         }
+    }
+
+    // The block's expiry sweep, after its own spends.
+    for (const auto &exp_coin :
+         V2BlockExpiredSweep(state.utxo_root, block.vtx, nHeight)) {
+        SmtErase(state.utxo_root, exp_coin.outpoint);
+        state.erased_outpoints.push_back(exp_coin.outpoint);
     }
 
     const lotus::v2::MonetaryInteger envelope_cost =
@@ -716,6 +781,7 @@ void ExtractOverlayTxData(
     const CTransaction &tx,
     uint64_t nHeight,
     uint64_t nParentMtp,
+    int64_t fee_sats,
     lotus::v2::Hash &tx_id,
     lotus::v2::Hash &tx_hash,
     uint64_t &linear_cost,
@@ -742,6 +808,17 @@ void ExtractOverlayTxData(
 
     created_coins.clear();
     created_coins.reserve(tx.vout.size());
+    size_t spendable_outputs = 0;
+    for (const auto &output : tx.vout) {
+        if (!output.scriptPubKey.IsUnspendable() &&
+            !output.ToV2Output().IsBurn()) ++spendable_outputs;
+    }
+    const uint64_t fee_share = tx.IsCoinBase() ? 0 :
+        lotus::v2::ComputeTxFeePerSpendableOutput(
+            fee_sats > 0 ? static_cast<uint64_t>(fee_sats) : 0,
+            spendable_outputs);
+    const uint64_t exp_height = lotus::v2::ComputeUtxoExpirationHeight(
+        nHeight, tx.IsCoinBase(), fee_share);
     for (size_t j = 0; j < tx.vout.size(); ++j) {
         if (tx.vout[j].scriptPubKey.IsUnspendable()) {
             continue;
@@ -753,7 +830,9 @@ void ExtractOverlayTxData(
                 v2out,
                 nHeight,
                 nParentMtp,
-                tx.IsCoinBase()};
+                tx.IsCoinBase(),
+                fee_share,
+                exp_height};
             created_coins.push_back(std::move(coin));
         }
     }
@@ -993,6 +1072,12 @@ uint256 ComputeV2StateRootFromOverlay(
             }
         }
     }
+    // The overlay's tree is after the block's spends.
+    const std::vector<lotus::v2::Coin> swept =
+        V2BlockExpiredSweep(overlay.GetUtxoRoot(), {}, nHeight);
+    for (const auto &coin : swept) {
+        SmtErase(final_utxo_root, coin.outpoint);
+    }
     const lotus::v2::Hash utxo_digest = SmtRoot(final_utxo_root);
 
     const uint64_t cb_linear_cost =
@@ -1024,6 +1109,9 @@ uint256 ComputeV2StateRootFromOverlay(
         next_state.mon_state = next_mon_state;
         next_state.parent_hash = BlockHash{parent_raw};
         next_state.erased_outpoints = overlay.GetNetErasedOutpoints();
+        for (const auto &coin : swept) {
+            next_state.erased_outpoints.push_back(coin.outpoint);
+        }
         next_state.inserted_coins = overlay.GetNetInsertedCoins();
         for (auto &c : cb_coins) {
             next_state.inserted_coins.push_back(std::move(c));
@@ -1064,7 +1152,7 @@ bool AddTransactionToOverlay(lotus::v2::MempoolOverlayLayer &overlay,
     std::vector<lotus::v2::Outpoint> spent;
     std::vector<lotus::v2::Coin> created;
     ExtractOverlayTxData(*ptx, overlay.GetHeight(), overlay.GetParentMtp(),
-                         tx_id, tx_hash, linear_cost, spent, created);
+                         fee_sats, tx_id, tx_hash, linear_cost, spent, created);
     return overlay.AddTransaction(tx_id, tx_hash, linear_cost, spent, created,
                                   fee_sats, sigchecks, ptx,
                                   OverlayPayloadBytes(ptx));
@@ -1100,7 +1188,7 @@ size_t AddTransactionsToOverlayBatch(
                 continue;
             }
             auto &e = entries[i];
-            ExtractOverlayTxData(*ptx, nHeight, nParentMtp, e.tx_id, e.tx_hash,
+            ExtractOverlayTxData(*ptx, nHeight, nParentMtp, fee_sats, e.tx_id, e.tx_hash,
                                  e.linear_cost, e.spent_outpoints,
                                  e.created_coins);
             e.fee_sats = fee_sats;
@@ -1198,6 +1286,7 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             }
         }
     }
+    const std::shared_ptr<const SmtNode> parent_root = base.utxo_root;
     for (const auto &ptx : non_coinbase_txs) {
         const CTransaction &tx = *ptx;
         const uint64_t linear_cost =
@@ -1235,7 +1324,30 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             }
         }
     }
+    ApplyV2TemplateExpirySweep(base, parent_root, non_coinbase_txs);
     return base;
+}
+
+void ApplyV2TemplateExpirySweep(
+    V2TemplateBaseState &base, const std::shared_ptr<const SmtNode> &parent_root,
+    std::span<const CTransactionRef> non_coinbase_txs) {
+    base.expired_sweep =
+        V2BlockExpiredSweep(parent_root, non_coinbase_txs, base.height);
+    if (base.expired_sweep.empty()) {
+        return;
+    }
+    if (base.utxo_arena) {
+        auto arena =
+            std::make_shared<lotus::v2::UtxoOverlayArena>(*base.utxo_arena);
+        for (const auto &coin : base.expired_sweep) {
+            arena->EraseOutpoint(coin.outpoint);
+        }
+        base.utxo_arena = std::move(arena);
+    } else {
+        for (const auto &coin : base.expired_sweep) {
+            SmtErase(base.utxo_root, coin.outpoint);
+        }
+    }
 }
 
 uint256 ComputeV2StateRootFromTemplate(
@@ -1426,6 +1538,34 @@ lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
         /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
         capped_cost);
     return transition.state;
+}
+
+std::vector<lotus::v2::Coin>
+V2BlockExpiredSweep(const std::shared_ptr<const SmtNode> &utxo_root,
+                    std::span<const CTransactionRef> transactions,
+                    uint64_t nHeight) {
+    if (!utxo_root || utxo_root->min_expiration_height > nHeight) {
+        return {};
+    }
+    std::unordered_set<lotus::v2::Outpoint, lotus::v2::OutpointHasher> spent;
+    for (const CTransactionRef &tx : transactions) {
+        if (tx->IsCoinBase()) {
+            continue;
+        }
+        for (const CTxIn &txin : tx->vin) {
+            if (txin.nFlags == 3) {
+                continue;
+            }
+            lotus::v2::Outpoint op{};
+            std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
+            op.index = txin.prevout.GetN();
+            spent.insert(op);
+        }
+    }
+    return lotus::v2::SmtCollectExpired(
+        utxo_root, nHeight, lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK,
+        /*leaf_visits=*/nullptr,
+        [&](const lotus::v2::Outpoint &op) { return spent.count(op) > 0; });
 }
 
 std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,
