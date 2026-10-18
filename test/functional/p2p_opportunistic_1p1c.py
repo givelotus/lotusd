@@ -16,8 +16,8 @@ from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, assert_greater_than, fill_mempool
 from test_framework.wallet import MiniWallet, MiniWalletMode
 
-# 1sat/vB feerate denominated in XEC/KvB
-FEERATE_1SAT_VB = Decimal("10")
+# 1sat/vB feerate denominated in XPI/KvB
+FEERATE_1SAT_VB = Decimal("0.001")
 # Number of seconds to wait to ensure no getdata is received
 GETDATA_WAIT = 60
 
@@ -254,7 +254,7 @@ class PackageRelayTest(BitcoinTestFramework):
         # consensus error).
         hex_orphan_no_sig = node.createrawtransaction(
             [{"txid": coin["txid"], "vout": coin["vout"]}],
-            {address: coin["value"] - Decimal("100")},
+            {address: coin["value"] - Decimal("0.01")},
         )
         tx_orphan_bad_sig = FromHex(CTransaction(), (hex_orphan_no_sig))
         tx_orphan_bad_sig.vin[0].scriptSig = CScript([b"garbage"])
