@@ -35,7 +35,7 @@ class ReceivedByTest(BitcoinTestFramework):
 
         # Send from node 0 to 1
         addr = self.nodes[1].getnewaddress()
-        txid = self.nodes[0].sendtoaddress(addr, 100000)
+        txid = self.nodes[0].sendtoaddress(addr, 10)
         self.sync_all()
 
         # Check not listed in listreceivedbyaddress because has 0 confirmations
@@ -51,7 +51,7 @@ class ReceivedByTest(BitcoinTestFramework):
             {
                 "address": addr,
                 "label": "",
-                "amount": Decimal("100000"),
+                "amount": Decimal("10"),
                 "confirmations": 10,
                 "txids": [
                     txid,
@@ -65,7 +65,7 @@ class ReceivedByTest(BitcoinTestFramework):
             {
                 "address": addr,
                 "label": "",
-                "amount": Decimal("100000"),
+                "amount": Decimal("10"),
                 "confirmations": 10,
                 "txids": [
                     txid,
@@ -96,7 +96,7 @@ class ReceivedByTest(BitcoinTestFramework):
         expected = {
             "address": addr,
             "label": "",
-            "amount": Decimal("100000"),
+            "amount": Decimal("10"),
             "confirmations": 10,
             "txids": [
                 txid,
@@ -126,13 +126,13 @@ class ReceivedByTest(BitcoinTestFramework):
         # Right now 2 entries
         assert_equal(len(res), 2 + num_cb_reward_addresses)
         other_addr = self.nodes[1].getnewaddress()
-        txid2 = self.nodes[0].sendtoaddress(other_addr, 100000)
+        txid2 = self.nodes[0].sendtoaddress(other_addr, 10)
         self.generate(self.nodes[0], 1)
         # Same test as above should still pass
         expected = {
             "address": addr,
             "label": "",
-            "amount": Decimal("100000"),
+            "amount": Decimal("10"),
             "confirmations": 11,
             "txids": [
                 txid,
@@ -145,7 +145,7 @@ class ReceivedByTest(BitcoinTestFramework):
         expected = {
             "address": other_addr,
             "label": "",
-            "amount": Decimal("100000"),
+            "amount": Decimal("10"),
             "confirmations": 1,
             "txids": [
                 txid2,
@@ -169,7 +169,7 @@ class ReceivedByTest(BitcoinTestFramework):
 
         # Send from node 0 to 1
         addr = self.nodes[1].getnewaddress()
-        txid = self.nodes[0].sendtoaddress(addr, 100000)
+        txid = self.nodes[0].sendtoaddress(addr, 10)
         self.sync_all()
 
         # Check balance is 0 because of 0 confirmations
@@ -178,13 +178,13 @@ class ReceivedByTest(BitcoinTestFramework):
 
         # Check balance is 0.1
         balance = self.nodes[1].getreceivedbyaddress(addr, 0)
-        assert_equal(balance, Decimal("100000"))
+        assert_equal(balance, Decimal("10"))
 
         # Bury Tx under 10 block so it will be returned by the default
         # getreceivedbyaddress
         self.generate(self.nodes[1], 10)
         balance = self.nodes[1].getreceivedbyaddress(addr)
-        assert_equal(balance, Decimal("100000"))
+        assert_equal(balance, Decimal("10"))
 
         # Trying to getreceivedby for an address the wallet doesn't own should
         # return an error
@@ -203,7 +203,7 @@ class ReceivedByTest(BitcoinTestFramework):
         ][0]
         balance_by_label = self.nodes[1].getreceivedbylabel(label)
 
-        txid = self.nodes[0].sendtoaddress(addr, 100000)
+        txid = self.nodes[0].sendtoaddress(addr, 10)
         self.sync_all()
 
         # listreceivedbylabel should return received_by_label_json because of 0
@@ -226,13 +226,13 @@ class ReceivedByTest(BitcoinTestFramework):
             {"label": label},
             {
                 "label": received_by_label_json["label"],
-                "amount": received_by_label_json["amount"] + Decimal("100000"),
+                "amount": received_by_label_json["amount"] + Decimal("10"),
             },
         )
 
         # getreceivedbylabel should return updated receive total
         balance = self.nodes[1].getreceivedbylabel(label)
-        assert_equal(balance, balance_by_label + Decimal("100000"))
+        assert_equal(balance, balance_by_label + Decimal("10"))
 
         # Create a new label named "mynewlabel" that has a 0 balance
         address = self.nodes[1].getnewaddress()
