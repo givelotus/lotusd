@@ -58,7 +58,7 @@ namespace {
                                                bool forPoll = false) {
             auto r = p.voteRecords.getReadView();
             return p.getInvsForNextPoll(r, DEFAULT_AVALANCHE_MAX_ELEMENT_POLL,
-                forPoll, p.nodeSupportsStateAnchor(peer), p.nodeSupportsMempoolBatch(peer));
+                forPoll, p.nodeSupportsMempoolBatch(peer));
         }
 
         static NodeId getSuitableNodeToQuery(Processor &p) {
@@ -310,8 +310,11 @@ struct BlockProvider {
         const BlockHash blockHash = block.GetHash();
 
         LOCK(cs_main);
-        return Assert(fixture->m_node.chainman)
+        auto *index = Assert(fixture->m_node.chainman)
             ->m_blockman.LookupBlockIndex(blockHash);
+        BOOST_REQUIRE(index);
+        BOOST_REQUIRE_EQUAL(fixture->m_node.chainman->ActiveTip()->GetBlockHash(), blockHash);
+        return index;
     }
 
     uint256 getVoteItemId(const CBlockIndex *pindex) const {
@@ -604,7 +607,6 @@ BOOST_AUTO_TEST_CASE(private_batch_polls_require_epoch_capability) {
     processor.setNodeMempoolBatchServices(capable, ServiceFlags(NODE_AVALANCHE | NODE_MERKLIX_EPOCH));
     processor.setNodeMempoolBatchServices(stock, NODE_AVALANCHE);
     processor.setNodeMempoolBatchServices(shard_only, ServiceFlags(NODE_AVALANCHE | NODE_UTXO_SHARD));
-    processor.setNodeSupportsStateAnchor(shard_only, true);
     AnyVoteItem batch = MempoolBatchVoteItem(GetRandHash());
     VoteRecord record(true);
     AvalancheTest::addVoteRecord(processor, batch, record);
@@ -615,8 +617,6 @@ BOOST_AUTO_TEST_CASE(private_batch_polls_require_epoch_capability) {
     AvalancheTest::addVoteRecord(processor, block, record);
     AnyVoteItem stake = StakeContenderId(GetRandHash());
     AvalancheTest::addVoteRecord(processor, stake, record);
-    AnyVoteItem anchor = StateAnchorId(GetRandHash());
-    AvalancheTest::addVoteRecord(processor, anchor, record);
     auto count = [](const std::vector<CInv> &invs, uint32_t type) {
         return std::count_if(invs.begin(), invs.end(), [type](const CInv &inv) { return inv.type == type; });
     };
@@ -626,11 +626,9 @@ BOOST_AUTO_TEST_CASE(private_batch_polls_require_epoch_capability) {
         BOOST_CHECK_EQUAL(count(invs, MSG_BLOCK), 1);
         BOOST_CHECK_EQUAL(count(invs, MSG_AVA_PROOF), 1);
         BOOST_CHECK_EQUAL(count(invs, MSG_AVA_STAKE_CONTENDER), 1);
-        BOOST_CHECK_EQUAL(count(invs, MSG_AVA_STATE_ANCHOR), peer == shard_only ? 1 : 0);
     }
     auto invs = AvalancheTest::getInvsForPeer(processor, capable);
     BOOST_CHECK_EQUAL(count(invs, MSG_AVA_MEMPOOL_BATCH), 1);
-    BOOST_CHECK_EQUAL(count(invs, MSG_AVA_STATE_ANCHOR), 0);
     // Repeated stock-peer polls must not reserve any inflight batch slots.
     for (int i = 0; i < AVALANCHE_MAX_INFLIGHT_POLL + 1; ++i)
         AvalancheTest::getInvsForPeer(processor, stock, true);
@@ -850,7 +848,8 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(vote_item_register, P, VoteItemProviders) {
     auto registerNewVote = [&](const Response &resp) {
         runEventLoop();
         auto nodeid = avanodes[nextNodeIndex++ % avanodes.size()]->GetId();
-        BOOST_CHECK(registerVotes(nodeid, resp, updates));
+        std::string error;
+        BOOST_CHECK_MESSAGE(registerVotes(nodeid, resp, updates, error), error);
     };
 
     // Let's vote for this item a few times.
@@ -2042,7 +2041,7 @@ BOOST_AUTO_TEST_CASE(quorum_detection_parameter_validation) {
             // Min stake is out of range
             {"-1", "0", "0", false},
             {"-0.01", "0", "0", false},
-            {"21000000000000.01", "0", "0", false},
+            {"2100000000.000001", "0", "0", false},
 
             // Min connected ratio is out of range
             {"0", "-1", "0", false},
@@ -2058,7 +2057,7 @@ BOOST_AUTO_TEST_CASE(quorum_detection_parameter_validation) {
             {"1", "0.1", "0", true},
             {"10", "0.5", "0", true},
             {"10", "1", "0", true},
-            {"21000000000000.00", "0", "0", true},
+            {"2100000000.000000", "0", "0", true},
             {"0", "0", "1", true},
             {"0", "0", "100", true},
         };
@@ -3291,5 +3290,118 @@ BOOST_AUTO_TEST_CASE(stake_contender_local_winners) {
             0);
     }
 }
+
+BOOST_AUTO_TEST_CASE(quorum_node_count_and_circulating_supply_gate) {
+    setArg("-persistavapeers", "0");
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    Chainstate &active_chainstate = chainman.ActiveChainstate();
+    const CBlockIndex *chaintip =
+        WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
+    const BlockHash tipHash = chaintip->GetBlockHash();
+
+    // 1. Validate parameter range checks for -avaminquorumnodes and
+    // -avaminquorumsupplypermille
+    {
+        setArg("-avaminquorumnodes", "-1");
+        bilingual_str error;
+        BOOST_CHECK(Processor::MakeProcessor(
+                        *m_node.args, *m_node.chain, m_node.connman.get(),
+                        chainman, m_node.mempool.get(), *m_node.scheduler,
+                        error) == nullptr);
+        BOOST_CHECK(!error.empty());
+        setArg("-avaminquorumnodes", "8");
+    }
+    {
+        setArg("-avaminquorumsupplypermille", "1001");
+        bilingual_str error;
+        BOOST_CHECK(Processor::MakeProcessor(
+                        *m_node.args, *m_node.chain, m_node.connman.get(),
+                        chainman, m_node.mempool.get(), *m_node.scheduler,
+                        error) == nullptr);
+        BOOST_CHECK(!error.empty());
+        setArg("-avaminquorumsupplypermille", "0");
+    }
+
+    // 2. Test -avaminquorumnodes=10 gate
+    {
+        setArg("-avaminquorumnodes", "10");
+        setArg("-avaminquorumsupplypermille", "0");
+        bilingual_str error;
+        auto processor = Processor::MakeProcessor(
+            *m_node.args, *m_node.chain, m_node.connman.get(), chainman,
+            m_node.mempool.get(), *m_node.scheduler, error);
+        BOOST_REQUIRE(processor != nullptr);
+
+        auto proof =
+            buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE * 10);
+        processor->withPeerManager([&](avalanche::PeerManager &pm) {
+            BOOST_CHECK(pm.registerProof(proof));
+            for (NodeId n = 0; n < 9; n++) {
+                BOOST_CHECK(pm.addNode(n, proof->getId(),
+                                       DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+            }
+        });
+        // 9 nodes < 10 required
+        BOOST_CHECK(!processor->isQuorumEstablished());
+
+        // Add 10th node -> quorum established
+        processor->withPeerManager([&](avalanche::PeerManager &pm) {
+            BOOST_CHECK(pm.addNode(9, proof->getId(),
+                                   DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+        });
+        BOOST_CHECK(processor->isQuorumEstablished());
+
+        // Remove 10th node -> drops below minQuorumNodes again
+        processor->withPeerManager(
+            [&](avalanche::PeerManager &pm) { BOOST_CHECK(pm.removeNode(9)); });
+        BOOST_CHECK(!processor->isQuorumEstablished());
+    }
+
+    // 3. Test -avaminquorumsupplypermille gate (10 permille = 1.0% of supply)
+    {
+        setArg("-avaminquorumnodes", "8");
+        setArg("-avaminquorumsupplypermille", "10");
+        // Set circulating supply to 200 * PROOF_DUST_THRESHOLD -> 1% (10
+        // permille) is 2 * PROOF_DUST_THRESHOLD.
+        const uint64_t supplySatoshis =
+            200ULL * uint64_t(PROOF_DUST_THRESHOLD / SATOSHI);
+        SetV2BlockCirculatingSupplyForTest(tipHash, supplySatoshis);
+
+        bilingual_str error;
+        auto processor = Processor::MakeProcessor(
+            *m_node.args, *m_node.chain, m_node.connman.get(), chainman,
+            m_node.mempool.get(), *m_node.scheduler, error);
+        BOOST_REQUIRE(processor != nullptr);
+
+        // Register 1 proof with MIN_VALID_PROOF_SCORE (1 * PROOF_DUST_THRESHOLD
+        // < 1% of 200 * PROOF_DUST_THRESHOLD)
+        auto proof1 = buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE);
+        processor->withPeerManager([&](avalanche::PeerManager &pm) {
+            BOOST_CHECK(pm.registerProof(proof1));
+            for (NodeId n = 0; n < 8; n++) {
+                BOOST_CHECK(pm.addNode(n, proof1->getId(),
+                                       DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+            }
+        });
+        // Node count (8) is met, but staked supply < required (2 *
+        // PROOF_DUST_THRESHOLD)
+        BOOST_CHECK(!processor->isQuorumEstablished());
+
+        // Register a second proof with MIN_VALID_PROOF_SCORE (total 2 *
+        // PROOF_DUST_THRESHOLD >= 1% of 200 * PROOF_DUST_THRESHOLD)
+        auto proof2 = buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE);
+        processor->withPeerManager([&](avalanche::PeerManager &pm) {
+            BOOST_CHECK(pm.registerProof(proof2));
+            BOOST_CHECK(pm.addNode(8, proof2->getId(),
+                                   DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+        });
+        BOOST_CHECK(processor->isQuorumEstablished());
+
+        SetV2BlockCirculatingSupplyForTest(tipHash, 0);
+        setArg("-avaminquorumsupplypermille", "0");
+    }
+}
+
+
 
 BOOST_AUTO_TEST_SUITE_END()
