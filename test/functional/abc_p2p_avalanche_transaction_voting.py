@@ -52,7 +52,7 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             # Low enough for coinbase transactions to be staked in valid proofs
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avastalevotethreshold=256",
@@ -396,7 +396,7 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
         blocktime = node.getblock(blockhash, 2)["time"]
         conflicting_block = create_block(
             int(blockhash, 16),
-            create_coinbase(node.getblockcount() - 1),
+            create_coinbase(node.getblockcount() + 1),
             ntime=blocktime,
         )
         conflicting_tx = wallet.create_self_transfer(utxo_to_spend=utxo)["tx"]
