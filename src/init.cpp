@@ -960,6 +960,12 @@ void SetupServerArgs(NodeContext &node) {
                              "getrawtransaction rpc call (default: %d)",
                              DEFAULT_TXINDEX),
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-strictstateroot",
+                   "Require a non-null V2 block state root on regtest too "
+                   "(default: 0; the root is always required on mainnet and "
+                   "testnet, and always checked when it is non-null)",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::DEBUG_TEST);
 #if ENABLE_CHRONIK
     argsman.AddArg(
         "-chronik",
@@ -998,7 +1004,8 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::CHRONIK);
 #endif
     argsman.AddArg("-chroniktokenindex",
-                   "Enable token indexing in Chronik (default: 1)",
+                   "Enable SLP/ALP token indexing in Chronik (default: 1; "
+                   "not supported on Lotus V2 nodes, default 0)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::CHRONIK);
     argsman.AddArg("-chroniklokadidindex",
                    "Enable LOKAD ID indexing in Chronik (default: 1)",
@@ -2221,6 +2228,37 @@ void SetupServerArgs(NodeContext &node) {
                   testnetChainParams->GetConsensus().enableStakingRewards,
                   regtestChainParams->GetConsensus().enableStakingRewards),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
+    argsman.AddArg(
+        "-avalanchetreasury",
+        strprintf("Enable the avalanche treasury feature (default: %u, "
+                  "testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus().enableStakingRewards,
+                  testnetChainParams->GetConsensus().enableStakingRewards,
+                  regtestChainParams->GetConsensus().enableStakingRewards),
+        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
+    argsman.AddArg(
+        "-avalanchedefaulttreasury",
+        strprintf("Enable the built-in default node-developer treasury payout "
+                  "slate when no contender has been finalized (default: %u, "
+                  "testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus().enableDefaultTreasury,
+                  testnetChainParams->GetConsensus().enableDefaultTreasury,
+                  regtestChainParams->GetConsensus().enableDefaultTreasury),
+        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
+    argsman.AddArg(
+        "-avalancheusedefaulttreasury",
+        strprintf("Alias for -avalanchedefaulttreasury (default: %u, "
+                  "testnet: %u, regtest: %u)",
+                  defaultChainParams->GetConsensus().enableDefaultTreasury,
+                  testnetChainParams->GetConsensus().enableDefaultTreasury,
+                  regtestChainParams->GetConsensus().enableDefaultTreasury),
+        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
+    argsman.AddArg(
+        "-avalanchetreasuryaddress=<addr[:weight]>",
+        "Override the built-in default node-developer treasury destinations "
+        "with one or more weighted addresses or hex scriptPubKeys "
+        "(repeatable or comma-separated; default weight: 100)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg("-avalanchestakingpreconsensus",
                    strprintf("Enable the avalanche staking rewards "
                              "preconsensus feature (default: %u)",
@@ -2270,6 +2308,20 @@ void SetupServerArgs(NodeContext &node) {
                   " message before we consider we have a usable quorum"
                   " (default: %s)",
                   AVALANCHE_DEFAULT_MIN_AVAPROOFS_NODE_COUNT),
+        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
+        OptionsCategory::AVALANCHE);
+    argsman.AddArg(
+        "-avaminquorumnodes",
+        strprintf("Minimum number of connected avalanche nodes required for a "
+                  "usable quorum (default: %u)",
+                  AVALANCHE_DEFAULT_MIN_QUORUM_NODES),
+        ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
+        OptionsCategory::AVALANCHE);
+    argsman.AddArg(
+        "-avaminquorumsupplypermille",
+        strprintf("Minimum staked ratio in permille (1/1000ths) of circulating "
+                  "supply required for a usable quorum (default: %u)",
+                  AVALANCHE_DEFAULT_MIN_QUORUM_SUPPLY_PERMILLE),
         ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION,
         OptionsCategory::AVALANCHE);
     argsman.AddArg(

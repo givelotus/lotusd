@@ -414,6 +414,7 @@ mod tests {
                     genesis: [2; 32],
                     profile: [3; 32],
                 },
+                chronik_db::v2_branch::Bounds::new(32_000_000).unwrap(),
             )
             .unwrap();
             db.initialize_genesis(test_block(
@@ -426,6 +427,7 @@ mod tests {
                     height: 0,
                 },
                 vec![ConfirmedTx {
+                    pos: chronik_db::v2_branch::TxPos::default(),
                     location: loc([2; 32], 0, 4),
                     outputs: vec![output(), output()],
                     spends: vec![],
@@ -491,7 +493,6 @@ mod tests {
                         },
                         arguments_count: 0,
                     }],
-                    resolved_creation: None,
                 })
                 .collect(),
         }
@@ -576,6 +577,7 @@ mod tests {
                 child,
                 parent,
                 vec![ConfirmedTx {
+                    pos: chronik_db::v2_branch::TxPos::default(),
                     location: loc([6; 32], 1, 7),
                     outputs: vec![],
                     spends: vec![SpentInput {
