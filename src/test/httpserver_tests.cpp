@@ -2,12 +2,25 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <http_work_queue_budget.h>
 #include <httpserver.h>
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(httpserver_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(suspended_http_work_has_a_separate_budget) {
+    HTTPWorkQueueBudget budget;
+    BOOST_REQUIRE(budget.TryEnqueue(1));
+    BOOST_CHECK(!budget.TryEnqueue(1));
+    BOOST_REQUIRE(budget.TrySuspend(1));
+    BOOST_REQUIRE(budget.TryEnqueue(1));
+    BOOST_CHECK(!budget.TrySuspend(1));
+    BOOST_CHECK_EQUAL(budget.Finish(), 1U);
+    budget.Resume();
+    BOOST_CHECK_EQUAL(budget.Finish(), 0U);
+}
 
 BOOST_AUTO_TEST_CASE(test_query_parameters) {
     std::string uri{};
