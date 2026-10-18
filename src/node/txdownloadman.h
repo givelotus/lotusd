@@ -32,7 +32,7 @@ class TxDownloadManagerImpl;
 static constexpr DataRequestParameters TX_REQUEST_PARAMS{
     .max_peer_request_in_flight = 100,
     .max_peer_announcements = 5000,
-    .nonpref_peer_delay = std::chrono::seconds{2},
+    .nonpref_peer_delay = std::chrono::milliseconds{200},
     .overloaded_peer_delay = std::chrono::seconds{2},
     .getdata_interval = std::chrono::seconds{60},
     .bypass_request_limits_permissions = NetPermissionFlags::Relay,
