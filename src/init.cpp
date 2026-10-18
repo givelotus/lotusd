@@ -68,6 +68,7 @@
 #include <node/metrics.h>
 #include <node/metrics_collectors.h>
 #include <node/miner.h>
+#include <node/mining_pool.h>
 #include <node/peerman_args.h>
 #include <node/snowstorm.h>
 #include <node/txadmission.h>
@@ -245,6 +246,7 @@ static void ShutdownNotify(const ArgsManager &args) {
 
 void Interrupt(NodeContext &node) {
     node.stop_deferred_snapsync.store(true, std::memory_order_relaxed);
+    node::InterruptMiningPool(node);
 #if HAVE_SYSTEM
     ShutdownNotify(*node.args);
 #endif
@@ -309,6 +311,7 @@ void Shutdown(NodeContext &node) {
     StopHTTPServer();
     // HTTP/RPC handlers have drained; no producer still waits on this owner.
     node.rpc_admission.reset();
+    node::StopMiningPool(node);
     // After the HTTP server: no scrape is in progress. Recording continues
     // harmlessly into the (still allocated) metrics until exit.
     StopHTTPMetrics();
@@ -1838,6 +1841,28 @@ void SetupServerArgs(NodeContext &node) {
                    "Override block version to test forking scenarios",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg("-miningpool=<0|1>",
+                   strprintf("Enable built-in HTTP/SSE mining pool engine when "
+                             "RPC is enabled (default: %d)",
+                             lotus::v2::node::DEFAULT_MINING_POOL_ENABLED),
+                   ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg(
+        "-pooladdress=<addr>",
+        "Fallback Lotus address or script hex for built-in mining pool "
+        "newsletter/unclaimed shares",
+        ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg(
+        "-poolpplnswindow=<n>",
+        strprintf("Number of shares in the built-in mining pool sliding PPLNS "
+                  "window (default: %u)",
+                  lotus::v2::node::DEFAULT_POOL_PPLNS_WINDOW),
+        ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg(
+        "-pooltargetspacing=<sec>",
+        strprintf("Target seconds between worker shares for automatic vardiff "
+                  "in the built-in mining pool (default: %d)",
+                  lotus::v2::node::DEFAULT_POOL_TARGET_SPACING_SEC),
+        ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
 
     argsman.AddArg("-server", "Accept command line and JSON-RPC commands",
                    ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
@@ -3185,6 +3210,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
      * be ready later).  Warmup mode will be completed when initialisation is
      * finished.
      */
+    node::StartMiningPool(node, config);
     if (args.GetBoolArg("-server", false)) {
         uiInterface.InitMessage_connect(SetRPCWarmupStatus);
         if (!AppInitServers(config, httpRPCRequestProcessor, node)) {
