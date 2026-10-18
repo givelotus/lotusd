@@ -222,9 +222,23 @@ void CCoinsViewCache::EmplaceCoinInternalDANGER(COutPoint &&outpoint,
 }
 
 void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
-              bool check_for_overwrite) {
+              bool check_for_overwrite, uint64_t nTxFeeAtoms) {
     bool fCoinbase = tx.IsCoinBase();
     const TxId txid = tx.GetId();
+    size_t spendable_outputs = 0;
+    if (!fCoinbase) {
+        for (const auto &out : tx.vout) {
+            if (!out.scriptPubKey.IsUnspendable() && (out.nFlags & 0x02) == 0) {
+                ++spendable_outputs;
+            }
+        }
+    }
+    const uint64_t fee_per_output =
+        fCoinbase ? 0
+                  : lotus::v2::ComputeTxFeePerSpendableOutput(
+                        nTxFeeAtoms, spendable_outputs);
+    const uint64_t exp_height = lotus::v2::ComputeUtxoExpirationHeight(
+        static_cast<uint64_t>(std::max(0, nHeight)), fCoinbase, fee_per_output);
     for (size_t i = 0; i < tx.vout.size(); ++i) {
         const COutPoint outpoint(txid, i);
         bool overwrite =
@@ -232,8 +246,10 @@ void AddCoins(CCoinsViewCache &cache, const CTransaction &tx, int nHeight,
         // Coinbase transactions can always be overwritten,
         // in order to correctly deal with the pre-BIP30 occurrences of
         // duplicate coinbase transactions.
-        cache.AddCoin(outpoint, Coin(tx.vout[i], nHeight, fCoinbase),
-                      overwrite);
+        cache.AddCoin(
+            outpoint,
+            Coin(tx.vout[i], nHeight, fCoinbase, fee_per_output, exp_height),
+            overwrite);
     }
 }
 
@@ -259,6 +275,16 @@ bool CCoinsViewCache::SpendCoin(const COutPoint &outpoint, Coin *moveout) {
         it->second.coin.Clear();
     }
     return true;
+}
+
+void CCoinsViewCache::UpdateCoinFeeLifespan(const COutPoint &outpoint,
+                                            uint64_t fee_per_output,
+                                            uint64_t exp_height) {
+    auto it = cacheCoins.find(outpoint);
+    if (it != cacheCoins.end() && !it->second.coin.IsSpent()) {
+        it->second.coin.nFeePerOutput = fee_per_output;
+        it->second.coin.nExpirationHeight = exp_height;
+    }
 }
 
 static const Coin coinEmpty;
