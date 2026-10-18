@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -33,7 +34,8 @@ namespace lotus::v2 {
  */
 struct SmtNode {
     Hash digest{};
-    size_t count{0};
+    uint32_t count{0};
+    uint32_t min_expiration_height{UINT32_MAX};
     uint64_t total_value{0};
     Hash key{};
     std::shared_ptr<const Coin> coin;
@@ -66,6 +68,19 @@ size_t SmtBatchUpdateParallel(
 std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
                                     const Outpoint &outpoint);
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root);
+// The coins a block at block_height sweeps from the tree (SelectExpiredSweep),
+// leaving out any coin `excluded` names (the block's own spends). A
+// best-first walk over the subtrees' minimum expiration heights reads only
+// the leaves selection needs; leaf_visits, if given, counts them.
+std::vector<Coin> SmtCollectExpired(
+    const std::shared_ptr<const SmtNode> &root, uint64_t block_height,
+    size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK,
+    size_t *leaf_visits = nullptr,
+    const std::function<bool(const Outpoint &)> &excluded = {});
+ExpirySweepResult SmtSweepExpired(
+    std::shared_ptr<const SmtNode> &root, uint64_t block_height,
+    uint64_t total_block_fees_atoms = 0,
+    size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK);
 
 /**
  * Contiguous arena node for the radix-256 Transaction Commitment Subtree A
