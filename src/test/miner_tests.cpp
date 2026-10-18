@@ -759,7 +759,7 @@ void MinerTestingSetup::CreateNewBlock_validity() {
                     AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey));
 
     // Build a spendable chain under the current development consensus rules.
-    // Historical mainnet nonces no longer satisfy these rules.
+    // Historical mainnet nonces no longer satisfy the 120-second ASERT target.
     int baseheight = 0;
     std::vector<CTransactionRef> txFirst;
     for (int i = 0; i < MINER_FIXTURE_BLOCKS; ++i) {
