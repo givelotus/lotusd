@@ -79,3 +79,6 @@ else()
     )
 endif()
 target_include_directories(lotus_v2_blake3 PUBLIC vendor/blake3)
+
+# Tagged hashes are BLAKE3.
+target_link_libraries(lotus_v2_header PUBLIC lotus_v2_blake3)
