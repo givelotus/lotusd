@@ -77,6 +77,8 @@ pub struct ChronikServerParams {
     pub subscription_limiter: SubscriptionLimiterRef,
     /// Shared async task registry for cooperative shutdown
     pub tasks: Arc<ChronikTasks>,
+    /// Optional V2 branch & explorer HTTP state
+    pub v2_state: Option<crate::v2::V2HttpState>,
 }
 
 /// Chronik HTTP server, holding all the data/handles required to serve an
@@ -90,6 +92,7 @@ pub struct ChronikServer {
     settings: ChronikSettings,
     subscription_limiter: SubscriptionLimiterRef,
     tasks: Arc<ChronikTasks>,
+    v2_state: Option<crate::v2::V2HttpState>,
 }
 
 /// Errors for [`ChronikServer`].
@@ -141,6 +144,7 @@ impl ChronikServer {
             settings: params.settings,
             subscription_limiter: params.subscription_limiter,
             tasks: params.tasks,
+            v2_state: params.v2_state,
         })
     }
 
@@ -187,6 +191,7 @@ impl ChronikServer {
             self.pause_notify.clone(),
             self.settings.clone(),
             self.subscription_limiter.clone(),
+            self.v2_state.clone(),
         )
     }
 
@@ -196,6 +201,7 @@ impl ChronikServer {
         pause_notify: PauseNotifyRef,
         settings: ChronikSettings,
         subscription_limiter: SubscriptionLimiterRef,
+        v2_state: Option<crate::v2::V2HttpState>,
     ) -> Router {
         let enable_cors = settings.enable_cors;
         let mut router = Router::new()
@@ -307,7 +313,11 @@ impl ChronikServer {
             )
             .route("/ws", routing::get(handle_ws))
             .route("/pause", routing::get(handle_pause))
-            .route("/resume", routing::get(handle_resume))
+            .route("/resume", routing::get(handle_resume));
+        if let Some(v2_state) = v2_state {
+            router = router.merge(crate::v2::router(v2_state));
+        }
+        let mut router = router
             .fallback(handlers::handle_not_found)
             .layer(axum::middleware::from_fn(record_request_metrics))
             .layer(Extension(indexer))
