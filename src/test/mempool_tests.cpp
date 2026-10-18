@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <txmempool.h>
+#include <node/snapshot.h>
 
 #include <chainparams.h>
 #include <common/args.h>
@@ -1009,6 +1010,102 @@ BOOST_AUTO_TEST_CASE(unchecked_long_chain_storage) {
     }
 
     BOOST_CHECK_EQUAL(m_node.mempool->size(), 100UL);
+}
+
+BOOST_AUTO_TEST_CASE(bulk_clear_requires_exact_unique_transaction_set) {
+    CTxMemPool &pool = *m_node.mempool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    std::vector<CTransactionRef> txs;
+    for (uint32_t i = 0; i < 2; ++i) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(TxId{uint256{uint8_t(i + 1)}}, 0);
+        tx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+        txs.push_back(MakeTransactionRef(tx));
+        pool.addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(txs.back()));
+    }
+    const auto updates = pool.GetTransactionsUpdated();
+    const auto sequence = pool.GetSequence();
+    BOOST_CHECK(!pool.TryClearAllForConnectedBlock({txs[0], txs[0], txs[0]}));
+    BOOST_CHECK_EQUAL(pool.size(), 2U);
+    BOOST_CHECK_EQUAL(pool.GetTransactionsUpdated(), updates);
+    BOOST_CHECK_EQUAL(pool.GetSequence(), sequence);
+}
+
+BOOST_AUTO_TEST_CASE(bulk_clear_preserves_fee_history_and_frozen_epochs) {
+    CTxMemPool &pool = *m_node.mempool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    CMutableTransaction tx;
+    tx.vin.emplace_back(TxId{uint256{uint8_t(1)}}, 0);
+    tx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+    auto ref = MakeTransactionRef(tx);
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(ref));
+    pool.TrimToSize(0);
+    BOOST_REQUIRE_GT(pool.GetRollingMinimumFeeRate(), 0);
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(ref));
+    pool.FreezeEpochBatch();
+    const auto fee = pool.GetRollingMinimumFeeRate();
+    const auto updates = pool.GetTransactionsUpdated();
+    const auto sequence = pool.GetSequence();
+    BOOST_REQUIRE(pool.TryClearAllForConnectedBlock({ref, ref}));
+    BOOST_CHECK_EQUAL(pool.GetRollingMinimumFeeRate(), fee);
+    BOOST_CHECK_EQUAL(pool.GetTransactionsUpdated(), updates + 1);
+    BOOST_CHECK_EQUAL(pool.GetSequence(), sequence + 1);
+    BOOST_CHECK_EQUAL(pool.GetMerklixOverlay().GetFrozenEpochs().size(), 1U);
+    BOOST_CHECK_EQUAL(pool.GetMerklixOverlay().GetSpeculativeOverlay().GetTxCount(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(bulk_clear_matches_staged_block_removal_state) {
+    CTxMemPool &pool = *m_node.mempool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper helper;
+    std::vector<CTransactionRef> txs;
+    for (uint32_t i = 0; i < 3; ++i) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(TxId{uint256{uint8_t(i + 1)}}, 0);
+        tx.vout.emplace_back(1000 * SATOSHI, CScript() << OP_TRUE);
+        txs.push_back(MakeTransactionRef(tx));
+    }
+    const auto exercise = [&](bool bulk) EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs) {
+        pool.clear(true);
+        pool.GetUtxoFastFilter().ClearAll();
+        pool.addUnchecked(helper.Fee(1000 * SATOSHI).FromTx(txs[0]));
+        pool.TrimToSize(0);
+        for (const auto &tx : txs) {
+            pool.addUnchecked(helper.Fee(1000 * SATOSHI).FromTx(tx));
+            pool.AddUnbroadcastTx(tx->GetId());
+        }
+        pool.FreezeEpochBatch();
+        const auto updates = pool.GetTransactionsUpdated();
+        const auto sequence = pool.GetSequence();
+        const auto before = node::GetGlobalSnapshotPublisher().Load();
+        {
+            CTxMemPool::ScopedSnapshotDefer defer(pool);
+            if (bulk) {
+                auto block_txs = txs;
+                block_txs.insert(block_txs.begin(), txs[0]);
+                BOOST_REQUIRE(pool.TryClearAllForConnectedBlock(block_txs));
+            } else {
+                CTxMemPool::setEntries all;
+                for (auto it = pool.mapTx.begin(); it != pool.mapTx.end(); ++it) all.insert(it);
+                pool.RemoveStaged(all, MemPoolRemovalReason::BLOCK);
+                pool.updateFeeForBlock();
+            }
+        }
+        const auto after = node::GetGlobalSnapshotPublisher().Load();
+        const auto &overlay = pool.GetMerklixOverlay();
+        return std::make_tuple(pool.size(), pool.mapNextTx.size(),
+            pool.GetTotalTxSize(), pool.GetTotalFee(), pool.DynamicMemoryUsage(),
+            pool.GetTransactionsUpdated() - updates, pool.GetSequence() - sequence,
+            pool.GetRollingMinimumFeeRate(), pool.GetUnbroadcastTxCount(),
+            pool.GetUtxoFastFilter().MempoolSpentCount(),
+            pool.GetUtxoFastFilter().UnspentCount(), overlay.GetFrozenEpochs().size(),
+            overlay.GetSpeculativeOverlay().GetTxCount(), after->mempool_size);
+    };
+    const auto staged = exercise(false);
+    const auto bulk = exercise(true);
+    BOOST_CHECK(staged == bulk);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
