@@ -44,20 +44,20 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
         self.headers_fork = [FromHex(CBlockHeader(), h) for h in self.headers_fork]
 
         self.log.info(
-            "Feed historical non-ASERT headers (height 1 accepted, height 2 rejected with bad-diffbits under genesis-active ASERT)"
+            "Feed historical non-ASERT headers (heights 1..4 accepted, height 5 rejected with bad-diffbits under Lotus V2 genesis-active ASERT)"
         )
         peer_checkpoint = self.nodes[0].add_p2p_connection(P2PInterface())
         with self.nodes[0].assert_debug_log(["bad-diffbits"]):
             peer_checkpoint.send_without_ping(msg_headers(self.headers))
             peer_checkpoint.wait_for_disconnect()
         assert {
-            "height": 1,
-            "hash": self.headers[0].hash_hex,
-            "branchlen": 1,
+            "height": 4,
+            "hash": self.headers[3].hash_hex,
+            "branchlen": 4,
             "status": "headers-only",
         } in self.nodes[0].getchaintips()
 
-        self.log.info("Feed fork headers on node 1 (succeeds under ASERT)")
+        self.log.info("Feed fork headers on node 1 (succeeds under 120s ASERT)")
         peer_before_checkpoint = self.nodes[1].add_p2p_connection(P2PInterface())
         peer_before_checkpoint.send_and_ping(msg_headers(self.headers_fork))
         assert {
