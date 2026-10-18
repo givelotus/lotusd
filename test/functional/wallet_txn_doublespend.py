@@ -33,8 +33,8 @@ class TxnMallTest(BitcoinTestFramework):
         self.disconnect_nodes(1, 2)
 
     def run_test(self):
-        # All nodes should start with 1,250,000,000 XEC:
-        starting_balance = 1250000000
+        # All nodes should start with 125,000 XPI:
+        starting_balance = 125000
 
         # All nodes should be out of IBD.
         # If the nodes are not all out of IBD, that can interfere with
@@ -48,11 +48,11 @@ class TxnMallTest(BitcoinTestFramework):
 
         # Assign coins to foo and bar addresses:
         node0_address_foo = self.nodes[0].getnewaddress()
-        fund_foo_txid = self.nodes[0].sendtoaddress(node0_address_foo, 1219000000)
+        fund_foo_txid = self.nodes[0].sendtoaddress(node0_address_foo, 121900)
         fund_foo_tx = self.nodes[0].gettransaction(fund_foo_txid)
 
         node0_address_bar = self.nodes[0].getnewaddress()
-        fund_bar_txid = self.nodes[0].sendtoaddress(node0_address_bar, 29000000)
+        fund_bar_txid = self.nodes[0].sendtoaddress(node0_address_bar, 2900)
         fund_bar_tx = self.nodes[0].gettransaction(fund_bar_txid)
 
         assert_equal(
@@ -63,27 +63,27 @@ class TxnMallTest(BitcoinTestFramework):
         # Coins are sent to node1_address
         node1_address = self.nodes[1].getnewaddress()
 
-        # First: use raw transaction API to send 1,240,000,000 XEC to
+        # First: use raw transaction API to send 124,000 XPI to
         # node1_address, but don't broadcast:
-        doublespend_fee = Decimal("-20000")
+        doublespend_fee = Decimal("-2")
         rawtx_input_0 = {}
         rawtx_input_0["txid"] = fund_foo_txid
-        rawtx_input_0["vout"] = find_output(self.nodes[0], fund_foo_txid, 1219000000)
+        rawtx_input_0["vout"] = find_output(self.nodes[0], fund_foo_txid, 121900)
         rawtx_input_1 = {}
         rawtx_input_1["txid"] = fund_bar_txid
-        rawtx_input_1["vout"] = find_output(self.nodes[0], fund_bar_txid, 29000000)
+        rawtx_input_1["vout"] = find_output(self.nodes[0], fund_bar_txid, 2900)
         inputs = [rawtx_input_0, rawtx_input_1]
         change_address = self.nodes[0].getnewaddress()
         outputs = {}
-        outputs[node1_address] = 1240000000
-        outputs[change_address] = 1248000000 - 1240000000 + doublespend_fee
+        outputs[node1_address] = 124000
+        outputs[change_address] = 124800 - 124000 + doublespend_fee
         rawtx = self.nodes[0].createrawtransaction(inputs, outputs)
         doublespend = self.nodes[0].signrawtransactionwithwallet(rawtx)
         assert_equal(doublespend["complete"], True)
 
-        # Create two spends using 1 50,000,000 XEC coin each
-        txid1 = self.nodes[0].sendtoaddress(node1_address, 40000000)
-        txid2 = self.nodes[0].sendtoaddress(node1_address, 20000000)
+        # Create two spends using 1 5,000 XPI coin each
+        txid1 = self.nodes[0].sendtoaddress(node1_address, 4000)
+        txid2 = self.nodes[0].sendtoaddress(node1_address, 2000)
 
         # Have node0 mine a block:
         if self.options.mine_block:
@@ -94,12 +94,12 @@ class TxnMallTest(BitcoinTestFramework):
         tx1 = self.nodes[0].gettransaction(txid1)
         tx2 = self.nodes[0].gettransaction(txid2)
 
-        # Node0's balance should be starting balance, plus 50,000,000 XEC for
+        # Node0's balance should be starting balance, plus 5,000 XPI for
         # another matured block, minus 40,000,000, minus 20,000,000, and minus
         # transaction fees:
         expected = starting_balance + fund_foo_tx["fee"] + fund_bar_tx["fee"]
         if self.options.mine_block:
-            expected += 50000000
+            expected += 5000
         expected += tx1["amount"] + tx1["fee"]
         expected += tx2["amount"] + tx2["fee"]
         assert_equal(self.nodes[0].getbalance(), expected)
@@ -154,8 +154,8 @@ class TxnMallTest(BitcoinTestFramework):
         # negative):
         expected = (
             starting_balance
-            + 100000000
-            - 1240000000
+            + 10000
+            - 124000
             + fund_foo_tx["fee"]
             + fund_bar_tx["fee"]
             + doublespend_fee
@@ -164,7 +164,7 @@ class TxnMallTest(BitcoinTestFramework):
 
         # Node1's balance should be its initial balance (1250 for 25 block
         # rewards) plus the doublespend:
-        assert_equal(self.nodes[1].getbalance(), 1250000000 + 1240000000)
+        assert_equal(self.nodes[1].getbalance(), 125000 + 124000)
 
 
 if __name__ == "__main__":

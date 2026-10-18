@@ -40,7 +40,7 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         self._test_init_index_after_reorg()
 
     def block_sanity_check(self, block_info):
-        block_subsidy = 50_000_000
+        block_subsidy = 5000
         assert_equal(
             block_info["prevout_spent"] + block_subsidy,
             block_info["new_outputs_ex_coinbase"]
@@ -118,16 +118,16 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         for hash_option in index_hash_options:
             # Genesis block is unspendable
             res4 = index_node.gettxoutsetinfo(hash_option, 0)
-            assert_equal(res4["total_unspendable_amount"], 50_000_000)
+            assert_equal(res4["total_unspendable_amount"], 5000)
             assert_equal(
                 res4["block_info"],
                 {
-                    "unspendable": 50_000_000,
+                    "unspendable": 5000,
                     "prevout_spent": 0,
                     "new_outputs_ex_coinbase": 0,
                     "coinbase": 0,
                     "unspendables": {
-                        "genesis_block": 50_000_000,
+                        "genesis_block": 5000,
                         "bip30": 0,
                         "scripts": 0,
                         "unclaimed_rewards": 0,
@@ -138,14 +138,14 @@ class CoinStatsIndexTest(BitcoinTestFramework):
 
             # Test an older block height that included a normal tx
             res5 = index_node.gettxoutsetinfo(hash_option, 102)
-            assert_equal(res5["total_unspendable_amount"], 50_000_000)
+            assert_equal(res5["total_unspendable_amount"], 5000)
             assert_equal(
                 res5["block_info"],
                 {
                     "unspendable": 0,
-                    "prevout_spent": 50_000_000,
-                    "new_outputs_ex_coinbase": Decimal("49999700.00"),
-                    "coinbase": Decimal("50000300.00"),
+                    "prevout_spent": 5000,
+                    "new_outputs_ex_coinbase": Decimal("4999.97"),
+                    "coinbase": Decimal("5000.03"),
                     "unspendables": {
                         "genesis_block": 0,
                         "bip30": 0,
@@ -160,17 +160,17 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         tx1_txid, tx1_vout = self.wallet.send_to(
             from_node=node,
             scriptPubKey=self.wallet.get_scriptPubKey(),
-            amount=21_000_000 * XEC,
+            amount=2100 * XEC,
         )
 
-        # Find the right position of the 21 MegXEC output
+        # Find the right position of the 2,100 XPI output
         tx1_out_21 = self.wallet.get_utxo(txid=tx1_txid, vout=tx1_vout)
 
         # Generate and send another tx with an OP_RETURN output (which is
         # unspendable)
         tx2 = self.wallet.create_self_transfer(utxo_to_spend=tx1_out_21)["tx"]
         tx2.vout = [
-            CTxOut(int(20_990_000 * XEC), CScript([OP_RETURN] + [OP_FALSE] * 50))
+            CTxOut(int(2099 * XEC), CScript([OP_RETURN] + [OP_FALSE] * 50))
         ]
         tx2_hex = tx2.serialize().hex()
         self.nodes[0].sendrawtransaction(tx2_hex)
@@ -181,18 +181,18 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         for hash_option in index_hash_options:
             # Check all amounts were registered correctly
             res6 = index_node.gettxoutsetinfo(hash_option, 108)
-            assert_equal(res6["total_unspendable_amount"], Decimal("70990000.00"))
+            assert_equal(res6["total_unspendable_amount"], Decimal("7099"))
             assert_equal(
                 res6["block_info"],
                 {
-                    "unspendable": Decimal("20990000.00"),
-                    "prevout_spent": 71_000_000,
-                    "new_outputs_ex_coinbase": Decimal("49999990.00"),
-                    "coinbase": Decimal("50010010.00"),
+                    "unspendable": Decimal("2099"),
+                    "prevout_spent": 7100,
+                    "new_outputs_ex_coinbase": Decimal("4999.999"),
+                    "coinbase": Decimal("5001.001"),
                     "unspendables": {
                         "genesis_block": 0,
                         "bip30": 0,
-                        "scripts": Decimal("20990000.00"),
+                        "scripts": Decimal("2099"),
                         "unclaimed_rewards": 0,
                     },
                 },
@@ -201,8 +201,8 @@ class CoinStatsIndexTest(BitcoinTestFramework):
 
         # Create a coinbase that does not claim full subsidy and also
         # has two outputs
-        cb = create_coinbase(109, nValue=35_000_000)
-        cb.vout.append(CTxOut(5_000_000 * XEC, CScript([OP_FALSE])))
+        cb = create_coinbase(109, nValue=3500)
+        cb.vout.append(CTxOut(500 * XEC, CScript([OP_FALSE])))
 
         # Generate a block that includes previous coinbase
         tip = self.nodes[0].getbestblockhash()
@@ -214,19 +214,19 @@ class CoinStatsIndexTest(BitcoinTestFramework):
 
         for hash_option in index_hash_options:
             res7 = index_node.gettxoutsetinfo(hash_option, 109)
-            assert_equal(res7["total_unspendable_amount"], Decimal("80990000.00"))
+            assert_equal(res7["total_unspendable_amount"], Decimal("8099"))
             assert_equal(
                 res7["block_info"],
                 {
-                    "unspendable": 10_000_000,
+                    "unspendable": 1000,
                     "prevout_spent": 0,
                     "new_outputs_ex_coinbase": 0,
-                    "coinbase": 40_000_000,
+                    "coinbase": 4000,
                     "unspendables": {
                         "genesis_block": 0,
                         "bip30": 0,
                         "scripts": 0,
-                        "unclaimed_rewards": 10_000_000,
+                        "unclaimed_rewards": 1000,
                     },
                 },
             )

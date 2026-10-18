@@ -21,17 +21,17 @@ class ListTransactionsTest(BitcoinTestFramework):
         # Leave IBD
         self.generate(self.nodes[0], 1)
         # Simple send, 0 to 1:
-        txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 100000)
+        txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 10)
         self.sync_all()
         assert_array_result(
             self.nodes[0].listtransactions(),
             {"txid": txid},
-            {"category": "send", "amount": Decimal("-100000"), "confirmations": 0},
+            {"category": "send", "amount": Decimal("-10"), "confirmations": 0},
         )
         assert_array_result(
             self.nodes[1].listtransactions(),
             {"txid": txid},
-            {"category": "receive", "amount": Decimal("100000"), "confirmations": 0},
+            {"category": "receive", "amount": Decimal("10"), "confirmations": 0},
         )
         # mine a block, confirmations should change:
         blockhash = self.generate(self.nodes[0], 1)[0]
@@ -41,7 +41,7 @@ class ListTransactionsTest(BitcoinTestFramework):
             {"txid": txid},
             {
                 "category": "send",
-                "amount": Decimal("-100000"),
+                "amount": Decimal("-10"),
                 "confirmations": 1,
                 "blockhash": blockhash,
                 "blockheight": blockheight,
@@ -52,7 +52,7 @@ class ListTransactionsTest(BitcoinTestFramework):
             {"txid": txid},
             {
                 "category": "receive",
-                "amount": Decimal("100000"),
+                "amount": Decimal("10"),
                 "confirmations": 1,
                 "blockhash": blockhash,
                 "blockheight": blockheight,
@@ -60,65 +60,65 @@ class ListTransactionsTest(BitcoinTestFramework):
         )
 
         # send-to-self:
-        txid = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 200000)
+        txid = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 20)
         assert_array_result(
             self.nodes[0].listtransactions(),
             {"txid": txid, "category": "send"},
-            {"amount": Decimal("-200000")},
+            {"amount": Decimal("-20")},
         )
         assert_array_result(
             self.nodes[0].listtransactions(),
             {"txid": txid, "category": "receive"},
-            {"amount": Decimal("200000")},
+            {"amount": Decimal("20")},
         )
 
         # sendmany from node1: twice to self, twice to node2:
         send_to = {
-            self.nodes[0].getnewaddress(): 110000,
-            self.nodes[1].getnewaddress(): 220000,
-            self.nodes[0].getnewaddress(): 330000,
-            self.nodes[1].getnewaddress(): 440000,
+            self.nodes[0].getnewaddress(): 11,
+            self.nodes[1].getnewaddress(): 22,
+            self.nodes[0].getnewaddress(): 33,
+            self.nodes[1].getnewaddress(): 44,
         }
         txid = self.nodes[1].sendmany("", send_to)
         self.sync_all()
         assert_array_result(
             self.nodes[1].listtransactions(),
-            {"category": "send", "amount": Decimal("-110000")},
+            {"category": "send", "amount": Decimal("-11")},
             {"txid": txid},
         )
         assert_array_result(
             self.nodes[0].listtransactions(),
-            {"category": "receive", "amount": Decimal("110000")},
+            {"category": "receive", "amount": Decimal("11")},
             {"txid": txid},
         )
         assert_array_result(
             self.nodes[1].listtransactions(),
-            {"category": "send", "amount": Decimal("-220000")},
+            {"category": "send", "amount": Decimal("-22")},
             {"txid": txid},
         )
         assert_array_result(
             self.nodes[1].listtransactions(),
-            {"category": "receive", "amount": Decimal("220000")},
+            {"category": "receive", "amount": Decimal("22")},
             {"txid": txid},
         )
         assert_array_result(
             self.nodes[1].listtransactions(),
-            {"category": "send", "amount": Decimal("-330000")},
+            {"category": "send", "amount": Decimal("-33")},
             {"txid": txid},
         )
         assert_array_result(
             self.nodes[0].listtransactions(),
-            {"category": "receive", "amount": Decimal("330000")},
+            {"category": "receive", "amount": Decimal("33")},
             {"txid": txid},
         )
         assert_array_result(
             self.nodes[1].listtransactions(),
-            {"category": "send", "amount": Decimal("-440000")},
+            {"category": "send", "amount": Decimal("-44")},
             {"txid": txid},
         )
         assert_array_result(
             self.nodes[1].listtransactions(),
-            {"category": "receive", "amount": Decimal("440000")},
+            {"category": "receive", "amount": Decimal("44")},
             {"txid": txid},
         )
 
@@ -132,7 +132,7 @@ class ListTransactionsTest(BitcoinTestFramework):
             self.nodes[0].importaddress(
                 multisig["redeemScript"], "watchonly", False, True
             )
-            txid = self.nodes[1].sendtoaddress(multisig["address"], 100000)
+            txid = self.nodes[1].sendtoaddress(multisig["address"], 10)
             self.generate(self.nodes[1], 1)
             assert_equal(
                 len(
@@ -162,7 +162,7 @@ class ListTransactionsTest(BitcoinTestFramework):
                 self.nodes[0].listtransactions(
                     label="watchonly", count=100, include_watchonly=True
                 ),
-                {"category": "receive", "amount": Decimal("100000")},
+                {"category": "receive", "amount": Decimal("10")},
                 {"txid": txid, "label": "watchonly"},
             )
 

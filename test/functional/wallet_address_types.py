@@ -93,7 +93,7 @@ class AddressTypeTest(BitcoinTestFramework):
         # the PSBT logic. However, this does test consistency between the PSBT reported
         # fingerprints/paths and the descriptor logic.
         psbt = self.nodes[node].createpsbt(
-            [{"txid": utxo["txid"], "vout": utxo["vout"]}], [{address: 100.00}]
+            [{"txid": utxo["txid"], "vout": utxo["vout"]}], [{address: 0.01}]
         )
         psbt = self.nodes[node].walletprocesspsbt(psbt, False, "ALL|FORKID", True)
         decode = self.nodes[node].decodepsbt(psbt["psbt"])
@@ -153,7 +153,7 @@ class AddressTypeTest(BitcoinTestFramework):
 
     def test_change_output_type(self, node_sender, destinations, expected_type):
         txid = self.nodes[node_sender].sendmany(
-            dummy="", amounts=dict.fromkeys(destinations, 1000.00)
+            dummy="", amounts=dict.fromkeys(destinations, 0.1)
         )
         tx = self.nodes[node_sender].gettransaction(txid=txid, verbose=True)["decoded"]
 
@@ -240,7 +240,7 @@ class AddressTypeTest(BitcoinTestFramework):
             old_balances = self.get_balances()
             self.log.debug(f"Old balances are {old_balances}")
             to_send = (old_balances[from_node] / (COINBASE_MATURITY + 1)).quantize(
-                Decimal("0.01")
+                Decimal("0.000001")
             )
             sends = {}
             addresses = {}

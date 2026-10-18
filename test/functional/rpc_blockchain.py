@@ -292,7 +292,7 @@ class BlockchainTest(BitcoinTestFramework):
         node = self.nodes[0]
         res = node.gettxoutsetinfo()
 
-        assert_equal(res["total_amount"], Decimal("8725000000.00"))
+        assert_equal(res["total_amount"], Decimal("872500"))
         assert_equal(res["transactions"], HEIGHT)
         assert_equal(res["height"], HEIGHT)
         assert_equal(res["txouts"], HEIGHT)
@@ -544,7 +544,7 @@ class BlockchainTest(BitcoinTestFramework):
 
         miniwallet = MiniWallet(node)
 
-        fee_per_byte = Decimal("0.1")
+        fee_per_byte = Decimal("0.00001")
         fee_per_kb = 1000 * fee_per_byte
 
         miniwallet.send_self_transfer(fee_rate=fee_per_kb, from_node=node)
