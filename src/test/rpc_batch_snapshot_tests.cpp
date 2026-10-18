@@ -10,6 +10,7 @@
 #include <core_io.h>
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
+#include <lotus_v2/commitment.h>
 #include <minerfund.h>
 #include <node/snapshot.h>
 #include <pow/pow.h>
@@ -20,6 +21,7 @@
 #include <script/solver.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
+#include <test/util/native_snapshot_setup.h>
 #include <txmempool.h>
 #include <univalue.h>
 #include <util/strencodings.h>
@@ -38,31 +40,21 @@
 #include <thread>
 #include <vector>
 
-BOOST_FIXTURE_TEST_SUITE(rpc_batch_snapshot_tests, TestChain100Setup)
+BOOST_FIXTURE_TEST_SUITE(rpc_batch_snapshot_tests, NativeSnapshotChainSetup)
 
 BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
     GlobalConfig config;
-    CKey parent_key;
-    parent_key.MakeNewKey(true);
-    CScript parent_spk =
-        GetScriptForDestination(PKHash(parent_key.GetPubKey()));
-
-    CKey child_key;
-    child_key.MakeNewKey(true);
-    CScript child_spk = GetScriptForDestination(PKHash(child_key.GetPubKey()));
-
-    // Create a parent transaction and a child transaction spending the parent.
-    const Amount cb_val = m_coinbase_txns[0]->vout[0].nValue;
-    CMutableTransaction parent_mtx = CreateValidMempoolTransaction(
-        m_coinbase_txns[0], 0, 1, coinbaseKey, parent_spk,
-        cb_val - 2000 * SATOSHI, /*submit=*/false);
-    CTransactionRef parent_tx = MakeTransactionRef(parent_mtx);
-
-    CMutableTransaction child_mtx = CreateValidMempoolTransaction(
-        parent_tx, 0, 101, parent_key, child_spk, cb_val - 4000 * SATOSHI,
-        /*submit=*/false);
-    CTransactionRef child_tx = MakeTransactionRef(child_mtx);
-
+    const Amount value = m_coinbase_txns[0]->vout[0].nValue;
+    const auto parent_mtx = CreateNativeMempoolTransaction(
+        m_coinbase_txns[0], 0, value - 2000 * SATOSHI);
+    const auto parent_tx = MakeTransactionRef(parent_mtx);
+    const auto child_mtx = CreateNativeMempoolTransaction(
+        parent_tx, 0, value - 4000 * SATOSHI);
+    const auto child_tx = MakeTransactionRef(child_mtx);
+    // Both genuine coinbase-funded spends passed admission. Reset only the
+    // fixture pool before exercising the RPC's all-or-nothing transitions.
+    BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 2U);
+    m_node.mempool->clear(true);
     // Also create an invalid transaction spending a nonexistent outpoint.
     CMutableTransaction invalid_mtx = child_mtx;
     invalid_mtx.vin[0].prevout = COutPoint(TxId(uint256::ONE), 0);
@@ -136,13 +128,15 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
 }
 
 BOOST_AUTO_TEST_CASE(atomic_batch_rejects_capacity_without_partial_admission) {
-    const CScript spk = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
     const Amount value = m_coinbase_txns[0]->vout[0].nValue;
-    const auto parent = MakeTransactionRef(CreateValidMempoolTransaction(
-        m_coinbase_txns[0], 0, 1, coinbaseKey, spk, value - 2000 * SATOSHI, false));
-    const auto child = MakeTransactionRef(CreateValidMempoolTransaction(
-        parent, 0, 101, coinbaseKey, spk, value - 4000 * SATOSHI, false));
+    const auto parent = MakeTransactionRef(CreateNativeMempoolTransaction(
+        m_coinbase_txns[0], 0, value - 2000 * SATOSHI));
+    const auto child = MakeTransactionRef(CreateNativeMempoolTransaction(
+        parent, 0, value - 4000 * SATOSHI));
+    BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 2U);
+    m_node.mempool->clear(true);
     auto options = m_node.mempool->m_opts;
+    const auto ordinary_capacity = options.max_size_bytes;
     options.max_size_bytes = 1;
     CTxMemPool small_pool(GetConfig(), options);
     {
@@ -154,6 +148,18 @@ BOOST_AUTO_TEST_CASE(atomic_batch_rejects_capacity_without_partial_admission) {
     }
     BOOST_CHECK_EQUAL(small_pool.size(), 0U);
     BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+
+    // The same batch must actually validate/admit when capacity is available.
+    options.max_size_bytes = ordinary_capacity;
+    options.signals = nullptr;
+    CTxMemPool roomy_pool(GetConfig(), options);
+    {
+        LOCK(cs_main);
+        const auto control = ProcessRawTxBatch(m_node.chainman->ActiveChainstate(),
+                                               roomy_pool, {parent, child}, false);
+        BOOST_REQUIRE_MESSAGE(control.m_state.IsValid(), control.m_state.ToString());
+        BOOST_CHECK_EQUAL(roomy_pool.size(), 2U);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(atomic_batch_capacity_accounts_for_parent_child_links) {
@@ -199,9 +205,10 @@ BOOST_AUTO_TEST_CASE(atomic_batch_capacity_accounts_for_parent_child_links) {
 
 BOOST_AUTO_TEST_CASE(parallel_batch_decode_reports_earliest_error_without_admission) {
     GlobalConfig config;
-    const auto tx = CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 1,
-        coinbaseKey, GetScriptForRawPubKey(coinbaseKey.GetPubKey()),
-        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI, false);
+    const auto tx = CreateNativeMempoolTransaction(m_coinbase_txns[0], 0,
+        m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI);
+    BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 1U);
+    m_node.mempool->clear(true);
     JSONRPCRequest req;
     req.context = &m_node; req.strMethod = "submitrawtxbatch";
     req.params = UniValue(UniValue::VARR);
@@ -261,51 +268,9 @@ BOOST_AUTO_TEST_CASE(batch_decode_preserves_order_after_reused_worker_failures) 
     }
 }
 
-BOOST_AUTO_TEST_CASE(batch_resolved_inputs_consensus_differential) {
-    FastRandomContext rng(true);
-    auto options = m_node.mempool->m_opts;
-    options.require_standard = false;
-    CTxMemPool pool(GetConfig(), options);
-    LOCK(cs_main);
-    auto &chainstate = m_node.chainman->ActiveChainstate();
-    CBlockIndex *tip = chainstate.m_chain.Tip();
-    CBlockIndex next;
-    next.pprev = tip;
-    next.nHeight = tip->nHeight + 1;
-    for (unsigned trial = 0; trial < 500; ++trial) {
-        CMutableTransaction mtx;
-        mtx.nVersion = 2;
-        std::vector<int> heights;
-        const unsigned count = 1 + rng.randrange(4);
-        for (unsigned i = 0; i < count; ++i) {
-            const COutPoint op{TxId(rng.rand256()), i};
-            uint32_t sequence = rng.randrange(128);
-            if (trial % 3 == 0) sequence |= CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG;
-            if (trial % 7 == 0) sequence |= CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG;
-            mtx.vin.emplace_back(op, CScript(), sequence);
-            const unsigned height = rng.randrange(tip->nHeight + 1);
-            heights.push_back(height);
-            chainstate.CoinsTip().AddCoin(op,
-                Coin{CTxOut{1000000 * SATOSHI, CScript() << OP_TRUE},
-                     height, trial % 11 == 0}, false);
-        }
-        mtx.vout.emplace_back(static_cast<int64_t>(count * 1000000 - 10000) * SATOSHI,
-                              CScript() << std::vector<uint8_t>(80, 0)
-                                        << OP_DROP << OP_TRUE);
-        const auto tx = MakeTransactionRef(mtx);
-        TxValidationState expected_state;
-        Amount expected_fee{};
-        const bool expected = SequenceLocks(*tx, STANDARD_LOCKTIME_VERIFY_FLAGS,
-                                             heights, next) &&
-            Consensus::CheckTxInputs(*tx, expected_state, chainstate.CoinsTip(),
-                                     next.nHeight, expected_fee);
-        const auto result = ProcessRawTxBatch(chainstate, pool, {tx}, true);
-        const auto it = result.m_tx_results.find(tx->GetId());
-        BOOST_REQUIRE(it != result.m_tx_results.end());
-        BOOST_CHECK_EQUAL(it->second.m_result_type ==
-                          MempoolAcceptResult::ResultType::VALID, expected);
-        BOOST_CHECK_EQUAL(pool.size(), 0U);
-    }
-}
+// The eCash resolved-input/BIP68 differential belongs to the legacy V2
+// transaction interface. Native V7 admission uses authenticated disk/overlay
+// inputs and is covered by the native admission/VM suites; do not retain a
+// legacy CCoinsTip fixture here as an empty or systematically rejected pass.
 
 BOOST_AUTO_TEST_SUITE_END()
