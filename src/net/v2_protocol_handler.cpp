@@ -11,6 +11,7 @@
 #include <crypto/siphash.h>
 #include <logging.h>
 #include <lotus_v2/blocksnap.h>
+#include <lotus_v2/set_reconciliation.h>
 #include <lotus_v2/tagged_hash.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
@@ -22,6 +23,8 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_set>
+
+
 
 namespace lotus::v2::net {
 
