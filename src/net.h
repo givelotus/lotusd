@@ -1042,20 +1042,6 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_added_nodes_mutex);
 
     /**
-     * Attempts to open a connection. Currently only used from tests.
-     *
-     * @param[in]   address     Address of node to try connecting to
-     * @param[in]   conn_type   ConnectionType::OUTBOUND,
-     *                          ConnectionType::BLOCK_RELAY,
-     *                          ConnectionType::ADDR_FETCH, or
-     *                          ConnectionType::FEELER
-     * @return      bool        Returns false if there are no available
-     *                          slots for this connection:
-     *                          - conn_type not a supported ConnectionType
-     *                          - Max total outbound connection capacity filled
-     *                          - Max connection capacity for type is filled
-     */
-    /**
      * Accept an inbound peer that connected over WebSocket (/p2p/ws).
      * Subject to the same limits, bans and eviction as TCP inbound peers.
      *
@@ -1069,6 +1055,20 @@ public:
                              const CAddress &addr, const CAddress &addr_bind,
                              std::shared_ptr<WebSocketTransportInfo> info);
 
+    /**
+     * Attempts to open a connection. Currently only used from tests.
+     *
+     * @param[in]   address     Address of node to try connecting to
+     * @param[in]   conn_type   ConnectionType::OUTBOUND,
+     *                          ConnectionType::BLOCK_RELAY,
+     *                          ConnectionType::ADDR_FETCH, or
+     *                          ConnectionType::FEELER
+     * @return      bool        Returns false if there are no available
+     *                          slots for this connection:
+     *                          - conn_type not a supported ConnectionType
+     *                          - Max total outbound connection capacity filled
+     *                          - Max connection capacity for type is filled
+     */
     bool AddConnection(const std::string &address, ConnectionType conn_type)
         EXCLUSIVE_LOCKS_REQUIRED(!m_unused_i2p_sessions_mutex);
 
@@ -1235,6 +1235,14 @@ private:
     CNode *ConnectNode(CAddress addrConnect, const char *pszDest,
                        bool fCountFailure, ConnectionType conn_type)
         EXCLUSIVE_LOCKS_REQUIRED(!m_unused_i2p_sessions_mutex);
+    /**
+     * Open an outbound P2P connection over WebSocket to `url` (ws:// or
+     * wss://), via the dialer set with SetWebSocketDialer(). `wss_addr` is
+     * the NET_WSS address the URL was made from, if any.
+     */
+    CNode *ConnectWebSocketNode(const std::string &url,
+                                const CAddress *wss_addr, bool fCountFailure,
+                                ConnectionType conn_type);
     ;
     void AddWhitelistPermissionFlags(
         NetPermissionFlags &flags, std::optional<CNetAddr> addr,
