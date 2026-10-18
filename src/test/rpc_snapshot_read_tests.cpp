@@ -8,7 +8,9 @@
 #include <core_io.h>
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
+#include <lotus_v2/commitment.h>
 #include <minerfund.h>
+#include <node/miner.h>
 #include <node/snapshot.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
@@ -17,9 +19,11 @@
 #include <script/solver.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
+#include <test/util/native_snapshot_setup.h>
 #include <txmempool.h>
 #include <univalue.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 #include <validation.h>
 
 #include <boost/asio/co_spawn.hpp>
@@ -36,26 +40,39 @@
 #include <thread>
 #include <vector>
 
-BOOST_FIXTURE_TEST_SUITE(rpc_snapshot_read_tests, TestChain100Setup)
+BOOST_FIXTURE_TEST_SUITE(rpc_snapshot_read_tests, NativeSnapshotChainSetup)
 
 BOOST_AUTO_TEST_CASE(snapshot_graph_ids_preserve_rpc_order_and_mining_dependencies) {
     // The graph is deliberately unchecked: this exercises snapshot graph
     // capture/selection, not script or consensus acceptance. A has two outputs
     // spent by join, so join must have only one dependency edge to A.
-    CMutableTransaction parent_a;
-    parent_a.vin.emplace_back(COutPoint(m_coinbase_txns[0]->GetId(), 0));
-    parent_a.vout.emplace_back(100000 * SATOSHI, CScript() << OP_TRUE);
-    parent_a.vout.emplace_back(100000 * SATOSHI, CScript() << OP_TRUE);
-    auto pad = [](CMutableTransaction &tx) {
-        while (::GetSerializeSize(tx) < MIN_TX_SIZE) {
-            tx.vout[0].scriptPubKey << OP_NOP;
-        }
+    auto make_in = [&](const COutPoint &prevout) {
+        CTxIn in(prevout);
+        in.nFlags = 1;
+        in.nPathIndex = 0;
+        lotus::v2::BranchWitness w;
+        w.script = program;
+        in.vWitnesses = {w};
+        return in;
     };
-    pad(parent_a);
+    auto make_out = [&](Amount val) {
+        lotus::v2::Output out;
+        out.value = static_cast<uint64_t>(val / SATOSHI);
+        out.branches = {lotus::v2::BranchLeaf(program)};
+        out.paths = {{0}};
+        return CTxOut::FromV2Output(out);
+    };
+    CMutableTransaction parent_a;
+    parent_a.nVersion = 7;
+    parent_a.nV2Lock = 0;
+    parent_a.vin.push_back(make_in(COutPoint(m_coinbase_txns[0]->GetId(), 0)));
+    parent_a.vout.push_back(make_out(100000 * SATOSHI));
+    parent_a.vout.push_back(make_out(100000 * SATOSHI));
     CMutableTransaction parent_b = parent_a;
     parent_b.vin[0].prevout = COutPoint(m_coinbase_txns[1]->GetId(), 0);
     auto distinguish_order = [](const TxId &fixed, CMutableTransaction &other) {
-        for (uint32_t nonce = 0; nonce < 256; ++nonce) {
+        for (uint32_t nonce = 1; nonce < 90; ++nonce) {
+            other.nV2Lock = (uint64_t(nonce) << 8) | 1;
             other.nLockTime = nonce;
             const auto id = other.GetId();
             if ((fixed < id) != (std::memcmp(fixed.begin(), id.begin(), 32) < 0)) {
@@ -68,14 +85,17 @@ BOOST_AUTO_TEST_CASE(snapshot_graph_ids_preserve_rpc_order_and_mining_dependenci
     const auto a = MakeTransactionRef(parent_a);
     const auto b = MakeTransactionRef(parent_b);
     CMutableTransaction join_tx;
-    join_tx.vin.emplace_back(COutPoint(a->GetId(), 0));
-    join_tx.vin.emplace_back(COutPoint(a->GetId(), 1));
-    join_tx.vin.emplace_back(COutPoint(b->GetId(), 0));
-    join_tx.vout.emplace_back(290000 * SATOSHI, CScript() << OP_TRUE);
+    join_tx.nVersion = 7;
+    join_tx.nV2Lock = 0;
+    join_tx.vin.push_back(make_in(COutPoint(a->GetId(), 0)));
+    join_tx.vin.push_back(make_in(COutPoint(a->GetId(), 1)));
+    join_tx.vin.push_back(make_in(COutPoint(b->GetId(), 0)));
+    join_tx.vout.push_back(make_out(290000 * SATOSHI));
     CMutableTransaction other_tx;
-    other_tx.vin.emplace_back(COutPoint(b->GetId(), 1));
-    other_tx.vout.emplace_back(98000 * SATOSHI, CScript() << OP_TRUE);
-    pad(other_tx);
+    other_tx.nVersion = 7;
+    other_tx.nV2Lock = 0;
+    other_tx.vin.push_back(make_in(COutPoint(b->GetId(), 1)));
+    other_tx.vout.push_back(make_out(98000 * SATOSHI));
     BOOST_REQUIRE(distinguish_order(join_tx.GetId(), other_tx));
     const auto join = MakeTransactionRef(join_tx);
     const auto other = MakeTransactionRef(other_tx);
@@ -132,10 +152,10 @@ BOOST_AUTO_TEST_CASE(snapshot_graph_ids_preserve_rpc_order_and_mining_dependenci
 
     // A cannot be mined at the minimum fee; join must remain blocked despite
     // its higher fee. The independent B -> other edge must unblock normally.
-    BOOST_CHECK(!pinned->overlay_all_fit_candidate);
-    const auto &tmpl = pinned->GetMiningTemplate();
+    pinned->EnsureMiningTemplate();
+    const auto &tmpl = pinned->mining_template;
     auto expected = std::vector<TxId>{b->GetId(), other->GetId()};
-    if (pinned->ctor_active) std::sort(expected.begin(), expected.end());
+    std::sort(expected.begin(), expected.end());
     std::vector<TxId> selected;
     for (const auto &tx : tmpl.non_coinbase_txs) selected.push_back(tx->GetId());
     BOOST_CHECK(selected == expected);
@@ -182,10 +202,8 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
         return call_rpc_params(method, UniValue(UniValue::VARR));
     };
 
-    CScript pubKeyScript = GetScriptForRawPubKey(coinbaseKey.GetPubKey());
-    CMutableTransaction mempool_mtx = CreateValidMempoolTransaction(
-        m_coinbase_txns[0], 0, 1, coinbaseKey, pubKeyScript,
-        50 * COIN - 1000 * SATOSHI, /*submit=*/true);
+    const auto mempool_mtx = CreateNativeMempoolTransaction(
+        m_coinbase_txns[0], 0, m_coinbase_txns[0]->vout[0].nValue - 1000 * SATOSHI);
     const std::string mempool_txid = mempool_mtx.GetId().GetHex();
     const std::string confirmed_txid = m_coinbase_txns[1]->GetId().GetHex();
     const std::string spent_cb_txid = m_coinbase_txns[0]->GetId().GetHex();
@@ -326,6 +344,64 @@ BOOST_AUTO_TEST_CASE(lockfree_rpc_reads_while_cs_main_and_mempool_locked) {
     BOOST_CHECK(rawtx_blk_res.find_value("in_active_chain").get_bool());
     BOOST_CHECK_EQUAL(rawtx_blk_res.find_value("confirmations").getInt<int>(),
                       99);
+}
+
+BOOST_FIXTURE_TEST_CASE(mempool_info_preserves_deferred_overlay_for_root_readers,
+                        NativeSnapshotChainSetup) {
+    CTxMemPool &pool = *m_node.mempool;
+    // Keep a reference to the manager itself, without invoking its flushing
+    // accessor again until the explicit root-read phase below.
+    auto &manager = WITH_LOCK(pool.cs, return pool.GetMerklixOverlay());
+    BOOST_REQUIRE_EQUAL(
+        WITH_LOCK(pool.cs, return manager.GetSpeculativeOverlay().GetTxCount()),
+        0U);
+    std::vector<lotus::v2::TxIdentityPair> identities;
+    CTransactionRef previous = m_coinbase_txns[0];
+    for (size_t i = 0; i < 3; ++i) {
+        const auto tx = CreateNativeMempoolTransaction(
+            previous, 0, previous->vout[0].nValue - 1000 * SATOSHI);
+        previous = MakeTransactionRef(tx);
+        lotus::v2::TxIdentityPair identity;
+        std::memcpy(identity.tx_id.data(), previous->GetId().begin(), 32);
+        std::memcpy(identity.tx_hash.data(), previous->GetHash().begin(), 32);
+        identities.push_back(identity);
+
+        JSONRPCRequest request;
+        request.context = &m_node;
+        request.strMethod = "getmempoolinfo";
+        request.params = UniValue(UniValue::VARR);
+        const auto snapshot = node::GetGlobalSnapshotPublisher().Load();
+        BOOST_REQUIRE(snapshot);
+        const auto result = tableRPC.execute(GlobalConfig{}, request);
+        BOOST_CHECK_EQUAL(result["size"].getInt<uint64_t>(), i + 1);
+        BOOST_CHECK_EQUAL(result["bytes"].getInt<uint64_t>(), snapshot->mempool_bytes);
+        BOOST_CHECK_EQUAL(result["usage"].getInt<uint64_t>(), snapshot->mempool_usage);
+        UniValue expected(UniValue::VOBJ);
+        expected.pushKV("total_fee", snapshot->total_fee);
+        BOOST_CHECK_EQUAL(result["total_fee"].write(), expected["total_fee"].write());
+        // Status polling must not drain deferred transactions or construct
+        // whole-mempool roots as an unrelated read side effect.
+        BOOST_CHECK_EQUAL(
+            WITH_LOCK(pool.cs, return manager.GetSpeculativeOverlay().GetTxCount()),
+            0U);
+    }
+    // The first real mining snapshot read must still construct the complete
+    // commitment from this pinned generation after scalar polling did no work.
+    const auto snapshot = node::GetGlobalSnapshotPublisher().Load();
+    BOOST_REQUIRE(snapshot);
+    snapshot->EnsureMiningTemplate();
+    snapshot->mining_template.EnsureRoots();
+    BOOST_CHECK_EQUAL(snapshot->mining_template.non_coinbase_txs.size(),
+                      identities.size());
+    BOOST_CHECK(snapshot->mining_template.subtree_a_root ==
+                lotus::v2::TransactionSubtreeARoot(identities));
+    // Its actual root consumer drained all accepted transactions, with exactly
+    // the same transaction commitment as an independent construction.
+    LOCK(pool.cs);
+    const auto &overlay = pool.GetMerklixOverlay().GetSpeculativeOverlay();
+    BOOST_CHECK_EQUAL(overlay.GetTxCount(), identities.size());
+    BOOST_CHECK(overlay.GetSubtreeARoot() ==
+                lotus::v2::TransactionSubtreeARoot(identities));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
