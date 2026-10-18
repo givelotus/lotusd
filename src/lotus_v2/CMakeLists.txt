@@ -91,4 +91,6 @@ target_link_libraries(lotus_v2_header PRIVATE bitcoinconsensus)
 
 target_sources(lotus_v2_header PRIVATE header.cpp)
 
+target_sources(lotus_v2_header PRIVATE monetary.cpp)
+
 target_sources(lotus_v2_header PRIVATE transaction.cpp)
