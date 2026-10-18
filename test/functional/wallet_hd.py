@@ -61,9 +61,9 @@ class WalletHDTest(BitcoinTestFramework):
             else:
                 assert_equal(hd_info["hdkeypath"], f"m/0'/0'/{str(i)}'")
                 assert_equal(hd_info["hdmasterfingerprint"], hd_fingerprint)
-            self.nodes[0].sendtoaddress(hd_add, 1000000)
+            self.nodes[0].sendtoaddress(hd_add, 100)
             self.generate(self.nodes[0], 1)
-        self.nodes[0].sendtoaddress(non_hd_add, 1000000)
+        self.nodes[0].sendtoaddress(non_hd_add, 100)
         self.generate(self.nodes[0], 1)
 
         # create an internal key (again)
@@ -76,7 +76,7 @@ class WalletHDTest(BitcoinTestFramework):
             assert_equal(change_addrV["hdkeypath"], "m/0'/1'/1'")
 
         self.sync_all()
-        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 1000000) + 1000000)
+        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 100) + 100)
 
         self.log.info("Restore backup ...")
         self.stop_node(1)
@@ -113,7 +113,7 @@ class WalletHDTest(BitcoinTestFramework):
 
         # Needs rescan
         self.restart_node(1, extra_args=self.extra_args[1] + ["-rescan"])
-        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 1000000) + 1000000)
+        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 100) + 100)
 
         # Try a RPC based rescan
         self.stop_node(1)
@@ -133,7 +133,7 @@ class WalletHDTest(BitcoinTestFramework):
         self.connect_nodes(0, 1)
         self.sync_all()
         # Wallet automatically scans blocks older than key on startup
-        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 1000000) + 1000000)
+        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 100) + 100)
         out = self.nodes[1].rescanblockchain(0, 1)
         assert_equal(out["start_height"], 0)
         assert_equal(out["stop_height"], 1)
@@ -146,15 +146,15 @@ class WalletHDTest(BitcoinTestFramework):
         out = self.nodes[1].rescanblockchain()
         assert_equal(out["start_height"], 0)
         assert_equal(out["stop_height"], self.nodes[1].getblockcount())
-        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 1000000) + 1000000)
+        assert_equal(self.nodes[1].getbalance(), (NUM_HD_ADDS * 100) + 100)
 
         # send a tx and make sure its using the internal chain for the
         # changeoutput
-        txid = self.nodes[1].sendtoaddress(self.nodes[0].getnewaddress(), 1000000)
+        txid = self.nodes[1].sendtoaddress(self.nodes[0].getnewaddress(), 100)
         outs = self.nodes[1].gettransaction(txid=txid, verbose=True)["decoded"]["vout"]
         keypath = ""
         for out in outs:
-            if out["value"] != 1000000:
+            if out["value"] != 100:
                 keypath = self.nodes[1].getaddressinfo(
                     out["scriptPubKey"]["addresses"][0]
                 )["hdkeypath"]
@@ -292,7 +292,7 @@ class WalletHDTest(BitcoinTestFramework):
             # Send a transaction to addr, which is out of the initial keypool.
             # The wallet that has set a new seed (restore_rpc) should not
             # detect this transaction.
-            txid = self.nodes[0].sendtoaddress(addr, 1000000)
+            txid = self.nodes[0].sendtoaddress(addr, 100)
             origin_rpc.sendrawtransaction(self.nodes[0].gettransaction(txid)["hex"])
             self.generate(self.nodes[0], 1)
             origin_rpc.gettransaction(txid)
@@ -309,7 +309,7 @@ class WalletHDTest(BitcoinTestFramework):
             # this transaction and generate 3 new keys from the initial seed.
             # The previous transaction (out_of_kp_txid) should still not be
             # detected as a rescan is required.
-            txid = self.nodes[0].sendtoaddress(last_addr, 1000000)
+            txid = self.nodes[0].sendtoaddress(last_addr, 100)
             origin_rpc.sendrawtransaction(self.nodes[0].gettransaction(txid)["hex"])
             self.generate(self.nodes[0], 1)
             origin_rpc.gettransaction(txid)

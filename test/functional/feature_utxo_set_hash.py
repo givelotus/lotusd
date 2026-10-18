@@ -45,7 +45,7 @@ class UTXOSetHashTest(BitcoinTestFramework):
 
         # Create a spending transaction and mine a block which includes it
         tx = create_transaction(
-            node, spending.vtx[0].txid_hex, node.getnewaddress(), amount=49_000_000
+            node, spending.vtx[0].txid_hex, node.getnewaddress(), amount=4900
         )
         txid = node.sendrawtransaction(hexstring=tx.serialize().hex(), maxfeerate=0)
 
