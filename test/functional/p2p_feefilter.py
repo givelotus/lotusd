@@ -52,8 +52,8 @@ class FeeFilterTest(BitcoinTestFramework):
     # See issue #16499
     extra_args = [
         [
-            "-minrelaytxfee=1",
-            "-mintxfee=1",
+            "-minrelaytxfee=0.0001",
+            "-mintxfee=0.0001",
         ]
     ] * num_nodes
 
@@ -92,7 +92,7 @@ class FeeFilterTest(BitcoinTestFramework):
 
         self.log.info("Test txs paying 0.2 sat/byte are received by test connection")
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("2.00"), from_node=node1)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.0002"), from_node=node1)[
                 "txid"
             ]
             for _ in range(3)
@@ -105,7 +105,7 @@ class FeeFilterTest(BitcoinTestFramework):
 
         self.log.info("Test txs paying 0.15 sat/byte are received by test connection")
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("1.50"), from_node=node1)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.00015"), from_node=node1)[
                 "txid"
             ]
             for _ in range(3)
@@ -117,7 +117,7 @@ class FeeFilterTest(BitcoinTestFramework):
             "Test txs paying 0.1 sat/byte are no longer received by test connection"
         )
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("1.00"), from_node=node1)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.0001"), from_node=node1)[
                 "txid"
             ]
             for _ in range(3)
@@ -132,7 +132,7 @@ class FeeFilterTest(BitcoinTestFramework):
         # is eligible for relay, the prior transactions from node1 are eligible
         # as well.
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("200.00"), from_node=node0)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.02"), from_node=node0)[
                 "txid"
             ]
         ]
@@ -144,7 +144,7 @@ class FeeFilterTest(BitcoinTestFramework):
         self.log.info("Remove fee filter and check txs are received again")
         conn.send_and_ping(msg_feefilter(0))
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("200.00"), from_node=node1)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.02"), from_node=node1)[
                 "txid"
             ]
             for _ in range(3)
