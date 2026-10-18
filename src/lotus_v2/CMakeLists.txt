@@ -88,3 +88,5 @@ target_link_libraries(lotus_v2_header PUBLIC util)
 
 target_sources(lotus_v2_header PRIVATE fee_hysteresis.cpp)
 target_link_libraries(lotus_v2_header PRIVATE bitcoinconsensus)
+
+target_sources(lotus_v2_header PRIVATE header.cpp)
