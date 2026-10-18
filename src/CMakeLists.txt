@@ -1124,7 +1124,7 @@ endif()
 add_executable(lotusd bitcoind.cpp)
 target_link_libraries(lotusd server)
 generate_windows_version_info(lotusd
-	DESCRIPTION "Bitcoin node with a JSON-RPC server"
+	DESCRIPTION "Lotus node with a JSON-RPC server"
 )
 add_to_symbols_check(lotusd)
 add_to_security_check(lotusd)

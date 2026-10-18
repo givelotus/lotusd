@@ -415,7 +415,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             dest="usecli",
             default=False,
             action="store_true",
-            help="use lotus-cli instead of RPC for all commands",
+            help="use bitcoin-cli instead of RPC for all commands",
         )
         parser.add_argument(
             "--perf",
@@ -1455,9 +1455,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             raise SkipTest("bitcoin-wallet has not been compiled")
 
     def skip_if_no_cli(self):
-        """Skip the running test if lotus-cli has not been compiled."""
+        """Skip the running test if bitcoin-cli has not been compiled."""
         if not self.is_cli_compiled():
-            raise SkipTest("lotus-cli has not been compiled.")
+            raise SkipTest("bitcoin-cli has not been compiled.")
 
     def skip_if_no_snowstorm(self):
         if not self.config["components"].getboolean("ENABLE_SNOWSTORM", fallback=False):
@@ -1489,7 +1489,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             raise SkipTest("Chronik Electrum interface has not been compiled.")
 
     def is_cli_compiled(self):
-        """Checks whether lotus-cli was compiled."""
+        """Checks whether bitcoin-cli was compiled."""
         return self.config["components"].getboolean("ENABLE_CLI")
 
     def is_wallet_compiled(self):
