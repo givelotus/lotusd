@@ -14,6 +14,8 @@ variants.
 - `test_address()` is called to call getaddressinfo for an address on node1
   and test the values returned."""
 
+from decimal import Decimal
+
 from test_framework.address import key_to_p2pkh
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.descriptors import descsum_create
@@ -500,10 +502,10 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         )
 
         test_address(wpriv, address, solvable=True, ismine=True)
-        txid = w0.sendtoaddress(address, 49999996.00)
+        txid = w0.sendtoaddress(address, 4999.9996)
         self.generatetoaddress(self.nodes[0], 6, w0.getnewaddress())
         tx = wpriv.createrawtransaction(
-            [{"txid": txid, "vout": 0}], {w0.getnewaddress(): 49999000}
+            [{"txid": txid, "vout": 0}], {w0.getnewaddress(): Decimal("4999.9")}
         )
         signed_tx = wpriv.signrawtransactionwithwallet(tx)
         w1.sendrawtransaction(signed_tx["hex"])
@@ -568,7 +570,7 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         )
 
         assert_equal(wmulti_priv.getwalletinfo()["keypoolsize"], 1000)
-        txid = w0.sendtoaddress(addr, 10000000)
+        txid = w0.sendtoaddress(addr, 1000)
         self.generate(self.nodes[0], 6)
 
         self.nodes[1].createwallet(
@@ -617,11 +619,11 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         assert_equal(wmulti_pub.getwalletinfo()["keypoolsize"], 999)
 
         # generate some utxos for next tests
-        txid = w0.sendtoaddress(addr, 10000000)
+        txid = w0.sendtoaddress(addr, 1000)
         vout = find_vout_for_address(self.nodes[0], txid, addr)
 
         addr2 = wmulti_pub.getnewaddress("")
-        txid2 = w0.sendtoaddress(addr2, 10_000_000)
+        txid2 = w0.sendtoaddress(addr2, 1000)
         vout2 = find_vout_for_address(self.nodes[0], txid2, addr2)
 
         self.generate(self.nodes[0], 6)
@@ -712,7 +714,7 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         )
 
         rawtx = self.nodes[1].createrawtransaction(
-            [{"txid": txid, "vout": vout}], {w0.getnewaddress(): 9999000}
+            [{"txid": txid, "vout": vout}], {w0.getnewaddress(): Decimal("999.9")}
         )
         tx_signed_1 = wmulti_priv1.signrawtransactionwithwallet(rawtx)
         assert_equal(tx_signed_1["complete"], False)
@@ -753,7 +755,7 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         assert_equal(res[0]["success"], True)
 
         rawtx = self.nodes[1].createrawtransaction(
-            [{"txid": txid2, "vout": vout2}], {w0.getnewaddress(): 9_999_000}
+            [{"txid": txid2, "vout": vout2}], {w0.getnewaddress(): Decimal("999.9")}
         )
         tx = wmulti_priv3.signrawtransactionwithwallet(rawtx)
         assert_equal(tx["complete"], True)

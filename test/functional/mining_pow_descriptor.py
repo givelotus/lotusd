@@ -18,7 +18,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
         return "ecash"
 
     def expected_currency(self):
-        return ("XEC", "100", 2)
+        return ("XPI", "1000000", 6)
 
     def expected_pow(self):
         return {

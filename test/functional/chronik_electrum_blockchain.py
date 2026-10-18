@@ -2003,7 +2003,7 @@ class ChronikElectrumBlockchain(BitcoinTestFramework):
             10,
         )
 
-        self.restart_node(0, extra_args=self.extra_args[0] + ["-minrelaytxfee=42"])
+        self.restart_node(0, extra_args=self.extra_args[0] + ["-minrelaytxfee=0.0042"])
         self.client = self.node.get_chronik_electrum_client(name="client")
         self.wallet.rescan_utxos()
 

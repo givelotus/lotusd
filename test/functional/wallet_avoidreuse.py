@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the avoid_reuse and setwalletflag features."""
 
+from decimal import Decimal
+
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_approx, assert_equal, assert_raises_rpc_error
 
@@ -10,7 +12,7 @@ from test_framework.util import assert_approx, assert_equal, assert_raises_rpc_e
 def reset_balance(node, discardaddr):
     """Throw away all owned coins by the node so it gets a balance of 0."""
     balance = node.getbalance(avoid_reuse=False)
-    if balance > 500000:
+    if balance > 50:
         node.sendtoaddress(
             address=discardaddr,
             amount=balance,
@@ -58,20 +60,20 @@ def assert_unspent(
     if total_count is not None:
         assert_equal(stats["total"]["count"], total_count)
     if total_sum is not None:
-        assert_approx(stats["total"]["sum"], total_sum, 1000)
+        assert_approx(stats["total"]["sum"], total_sum, Decimal("0.1"))
     if reused_supported is not None:
         assert_equal(stats["reused"]["supported"], reused_supported)
     if reused_count is not None:
         assert_equal(stats["reused"]["count"], reused_count)
     if reused_sum is not None:
-        assert_approx(stats["reused"]["sum"], reused_sum, 0.001)
+        assert_approx(stats["reused"]["sum"], reused_sum, 0.0000001)
 
 
 def assert_balances(node, mine):
     """Make assertions about a node's getbalances output"""
     got = node.getbalances()["mine"]
     for k, v in mine.items():
-        assert_approx(got[k], v, 1000)
+        assert_approx(got[k], v, Decimal("0.1"))
 
 
 class AvoidReuseTest(BitcoinTestFramework):
@@ -171,8 +173,8 @@ class AvoidReuseTest(BitcoinTestFramework):
 
         reset_balance(node, node.getnewaddress())
         addr = node.getnewaddress()
-        txid = node.sendtoaddress(addr, 1000000)
-        out = node.listunspent(minconf=0, query_options={"minimumAmount": 2000000})
+        txid = node.sendtoaddress(addr, 100)
+        out = node.listunspent(minconf=0, query_options={"minimumAmount": 200})
         assert_equal(len(out), 1)
         assert_equal(out[0]["txid"], txid)
         changeaddr = out[0]["address"]
@@ -193,8 +195,8 @@ class AvoidReuseTest(BitcoinTestFramework):
     def test_sending_from_reused_address_without_avoid_reuse(self):
         """
         Test the same as test_sending_from_reused_address_fails, except send
-        the 10MM XEC with the avoid_reuse flag set to false. This means the
-        10MM XEC send should succeed, where it fails in
+        the 1,000 XPI with the avoid_reuse flag set to false. This means the
+        1,000 XPI send should succeed, where it fails in
         test_sending_from_reused_address_fails.
         """
         self.log.info("Test sending from reused address with avoid_reuse=false")
@@ -202,104 +204,104 @@ class AvoidReuseTest(BitcoinTestFramework):
         fundaddr = self.nodes[1].getnewaddress()
         retaddr = self.nodes[0].getnewaddress()
 
-        self.nodes[0].sendtoaddress(fundaddr, 10000000)
+        self.nodes[0].sendtoaddress(fundaddr, 1000)
         self.generate(self.nodes[0], 1)
 
-        # listunspent should show 1 single, unused 10MM XEC output
+        # listunspent should show 1 single, unused 1,000 XPI output
         assert_unspent(
             self.nodes[1],
             total_count=1,
-            total_sum=10000000,
+            total_sum=1000,
             reused_supported=True,
             reused_count=0,
         )
-        # getbalances should show no used, 10MM XEC trusted
-        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 10000000})
+        # getbalances should show no used, 1,000 XPI trusted
+        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 1000})
         # node 0 should not show a used entry, as it does not enable
         # avoid_reuse
         assert "used" not in self.nodes[0].getbalances()["mine"]
 
-        self.nodes[1].sendtoaddress(retaddr, 5000000)
+        self.nodes[1].sendtoaddress(retaddr, 500)
         self.generate(self.nodes[0], 1)
 
-        # listunspent should show 1 single, unused 5MM XEC output
+        # listunspent should show 1 single, unused 500 XPI output
         assert_unspent(
             self.nodes[1],
             total_count=1,
-            total_sum=5000000,
+            total_sum=500,
             reused_supported=True,
             reused_count=0,
         )
-        # getbalances should show no used, 5MM XEC trusted
-        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 5000000})
+        # getbalances should show no used, 500 XPI trusted
+        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 500})
 
-        self.nodes[0].sendtoaddress(fundaddr, 10000000)
+        self.nodes[0].sendtoaddress(fundaddr, 1000)
         self.generate(self.nodes[0], 1)
 
-        # listunspent should show 2 total outputs (5MM, 10MM XEC), one unused
-        # (5MM), one reused (10MM)
+        # listunspent should show 2 total outputs (500, 1,000 XPI), one unused
+        # (500 XPI), one reused (1,000 XPI)
         assert_unspent(
             self.nodes[1],
             total_count=2,
-            total_sum=15000000,
+            total_sum=1500,
             reused_count=1,
-            reused_sum=10000000,
+            reused_sum=1000,
         )
-        # getbalances should show 10MM used, 5MM XEC trusted
-        assert_balances(self.nodes[1], mine={"used": 10000000, "trusted": 5000000})
+        # getbalances should show 1,000 XPI used, 500 XPI trusted
+        assert_balances(self.nodes[1], mine={"used": 1000, "trusted": 500})
 
-        self.nodes[1].sendtoaddress(address=retaddr, amount=10000000, avoid_reuse=False)
+        self.nodes[1].sendtoaddress(address=retaddr, amount=1000, avoid_reuse=False)
 
-        # listunspent should show 1 total outputs (5MM XEC), unused
-        assert_unspent(self.nodes[1], total_count=1, total_sum=5000000, reused_count=0)
-        # getbalances should show no used, 5MM XEC trusted
-        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 5000000})
+        # listunspent should show 1 total outputs (500 XPI), unused
+        assert_unspent(self.nodes[1], total_count=1, total_sum=500, reused_count=0)
+        # getbalances should show no used, 500 XPI trusted
+        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 500})
 
-        # node 1 should now have about 5MM XEC left (for both cases)
-        assert_approx(self.nodes[1].getbalance(), 5000000, 1000)
-        assert_approx(self.nodes[1].getbalance(avoid_reuse=False), 5000000, 1000)
+        # node 1 should now have about 500 XPI left (for both cases)
+        assert_approx(self.nodes[1].getbalance(), 500, Decimal("0.1"))
+        assert_approx(self.nodes[1].getbalance(avoid_reuse=False), 500, Decimal("0.1"))
 
     def test_sending_from_reused_address_fails(self):
         """
         Test the simple case where [1] generates a new address A, then
-        [0] sends 10MM XEC to A.
-        [1] spends 5MM XEC from A. (leaving roughly 5MM XEC useable)
-        [0] sends 10MM XEC to A again.
-        [1] tries to spend 10MM XEC (fails; dirty).
-        [1] tries to spend 4MM XEC (succeeds; change address sufficient)
+        [0] sends 1,000 XPI to A.
+        [1] spends 500 XPI from A. (leaving roughly 500 XPI useable)
+        [0] sends 1,000 XPI to A again.
+        [1] tries to spend 1,000 XPI (fails; dirty).
+        [1] tries to spend 400 XPI (succeeds; change address sufficient)
         """
         self.log.info("Test sending from reused address fails")
 
         fundaddr = self.nodes[1].getnewaddress(label="")
         retaddr = self.nodes[0].getnewaddress()
 
-        self.nodes[0].sendtoaddress(fundaddr, 10000000)
+        self.nodes[0].sendtoaddress(fundaddr, 1000)
         self.generate(self.nodes[0], 1)
 
-        # listunspent should show 1 single, unused 10MM XEC output
+        # listunspent should show 1 single, unused 1,000 XPI output
         assert_unspent(
             self.nodes[1],
             total_count=1,
-            total_sum=10000000,
+            total_sum=1000,
             reused_supported=True,
             reused_count=0,
         )
-        # getbalances should show no used, 10MM XEC trusted
-        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 10000000})
+        # getbalances should show no used, 1,000 XPI trusted
+        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 1000})
 
-        self.nodes[1].sendtoaddress(retaddr, 5000000)
+        self.nodes[1].sendtoaddress(retaddr, 500)
         self.generate(self.nodes[0], 1)
 
-        # listunspent should show 1 single, unused 5MM XEC output
+        # listunspent should show 1 single, unused 500 XPI output
         assert_unspent(
             self.nodes[1],
             total_count=1,
-            total_sum=5000000,
+            total_sum=500,
             reused_supported=True,
             reused_count=0,
         )
-        # getbalances should show no used, 5MM XEC trusted
-        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 5000000})
+        # getbalances should show no used, 500 XPI trusted
+        assert_balances(self.nodes[1], mine={"used": 0, "trusted": 500})
 
         if not self.options.descriptors:
             # For the second send, we transmute it to a related single-key address
@@ -308,48 +310,48 @@ class AvoidReuseTest(BitcoinTestFramework):
             # name for consistency.
             new_fundaddr = fundaddr
 
-            self.nodes[0].sendtoaddress(new_fundaddr, 10000000)
+            self.nodes[0].sendtoaddress(new_fundaddr, 1000)
             self.generate(self.nodes[0], 1)
 
-            # listunspent should show 2 total outputs (5MM, 10MM XEC), one unused
-            # (5MM), one reused (10MM)
+            # listunspent should show 2 total outputs (500, 1,000 XPI), one unused
+            # (500 XPI), one reused (1,000 XPI)
             assert_unspent(
                 self.nodes[1],
                 total_count=2,
-                total_sum=15000000,
+                total_sum=1500,
                 reused_count=1,
-                reused_sum=10000000,
+                reused_sum=1000,
             )
-            # getbalances should show 10MM used, 5MM XEC trusted
-            assert_balances(self.nodes[1], mine={"used": 10000000, "trusted": 5000000})
+            # getbalances should show 1,000 XPI used, 500 XPI trusted
+            assert_balances(self.nodes[1], mine={"used": 1000, "trusted": 500})
 
-            # node 1 should now have a balance of 5MM (no dirty) or 15MM
+            # node 1 should now have a balance of 500 XPI (no dirty) or 1,500 XPI
             # (including dirty)
-            assert_approx(self.nodes[1].getbalance(), 5000000, 1000)
-            assert_approx(self.nodes[1].getbalance(avoid_reuse=False), 15000000, 1000)
+            assert_approx(self.nodes[1].getbalance(), 500, Decimal("0.1"))
+            assert_approx(self.nodes[1].getbalance(avoid_reuse=False), 1500, Decimal("0.1"))
 
             assert_raises_rpc_error(
-                -6, "Insufficient funds", self.nodes[1].sendtoaddress, retaddr, 10000000
+                -6, "Insufficient funds", self.nodes[1].sendtoaddress, retaddr, 1000
             )
 
-            self.nodes[1].sendtoaddress(retaddr, 4000000)
+            self.nodes[1].sendtoaddress(retaddr, 400)
 
-            # listunspent should show 2 total outputs (1MM, 10MM XEC), one unused
-            # (1MM), one reused (10MM)
+            # listunspent should show 2 total outputs (100, 1,000 XPI), one unused
+            # (100 XPI), one reused (1,000 XPI)
             assert_unspent(
                 self.nodes[1],
                 total_count=2,
-                total_sum=11000000,
+                total_sum=1100,
                 reused_count=1,
-                reused_sum=10000000,
+                reused_sum=1000,
             )
-            # getbalances should show 10MM used, 1MM XEC trusted
-            assert_balances(self.nodes[1], mine={"used": 10000000, "trusted": 1000000})
+            # getbalances should show 1,000 XPI used, 100 XPI trusted
+            assert_balances(self.nodes[1], mine={"used": 1000, "trusted": 100})
 
-            # node 1 should now have about 1MM XEC left (no dirty) and 11MM
+            # node 1 should now have about 100 XPI left (no dirty) and 1,100 XPI
             # (including dirty)
-            assert_approx(self.nodes[1].getbalance(), 1000000, 1000)
-            assert_approx(self.nodes[1].getbalance(avoid_reuse=False), 11000000, 1000)
+            assert_approx(self.nodes[1].getbalance(), 100, Decimal("0.1"))
+            assert_approx(self.nodes[1].getbalance(avoid_reuse=False), 1100, Decimal("0.1"))
 
     def test_getbalances_used(self):
         """
@@ -367,31 +369,31 @@ class AvoidReuseTest(BitcoinTestFramework):
 
         # send multiple transactions, reusing one address
         for _ in range(11):
-            self.nodes[0].sendtoaddress(new_addr, 1000000)
+            self.nodes[0].sendtoaddress(new_addr, 100)
 
         self.generate(self.nodes[0], 1)
 
         # send transaction that should not use all the available outputs
         # per the current coin selection algorithm
-        self.nodes[1].sendtoaddress(ret_addr, 5000000)
+        self.nodes[1].sendtoaddress(ret_addr, 500)
 
         # getbalances and listunspent should show the remaining outputs
         # in the reused address as used/reused
         assert_unspent(
             self.nodes[1],
             total_count=2,
-            total_sum=6000000,
+            total_sum=600,
             reused_count=1,
-            reused_sum=1000000,
+            reused_sum=100,
         )
-        assert_balances(self.nodes[1], mine={"used": 1000000, "trusted": 5000000})
+        assert_balances(self.nodes[1], mine={"used": 100, "trusted": 500})
 
     def test_full_destination_group_is_preferred(self):
         """
-        Test the case where [1] only has 11 outputs of 1MM XEC in the same
-        reused address and tries to send a small payment of 500,000 XEC.
+        Test the case where [1] only has 11 outputs of 100 XPI in the same
+        reused address and tries to send a small payment of 50 XPI.
         The wallet should use 10 outputs from the reused address as inputs and
-        not a single 1MM XEC input, in order to join several outputs from
+        not a single 100 XPI input, in order to join several outputs from
         the reused address.
         """
         self.log.info(
@@ -404,15 +406,15 @@ class AvoidReuseTest(BitcoinTestFramework):
         new_addr = self.nodes[1].getnewaddress()
         ret_addr = self.nodes[0].getnewaddress()
 
-        # Send 11 outputs of 1MM XEC to the same, reused address in the wallet
+        # Send 11 outputs of 100 XPI to the same, reused address in the wallet
         for _ in range(11):
-            self.nodes[0].sendtoaddress(new_addr, 1000000)
+            self.nodes[0].sendtoaddress(new_addr, 100)
 
         self.generate(self.nodes[0], 1)
 
         # Sending a transaction that is smaller than each one of the
         # available outputs
-        txid = self.nodes[1].sendtoaddress(address=ret_addr, amount=500000)
+        txid = self.nodes[1].sendtoaddress(address=ret_addr, amount=50)
         inputs = self.nodes[1].getrawtransaction(txid, 1)["vin"]
 
         # The transaction should use 10 inputs exactly
@@ -420,8 +422,8 @@ class AvoidReuseTest(BitcoinTestFramework):
 
     def test_all_destination_groups_are_used(self):
         """
-        Test the case where [1] only has 22 outputs of 1MM XEC in the same
-        reused address and tries to send a payment of 20,5MM XEC.
+        Test the case where [1] only has 22 outputs of 100 XPI in the same
+        reused address and tries to send a payment of 2,050 XPI.
         The wallet should use all 22 outputs from the reused address as inputs.
         """
         self.log.info("Test that all destination groups are used")
@@ -432,15 +434,15 @@ class AvoidReuseTest(BitcoinTestFramework):
         new_addr = self.nodes[1].getnewaddress()
         ret_addr = self.nodes[0].getnewaddress()
 
-        # Send 22 outputs of 1MM XEC to the same, reused address in the wallet
+        # Send 22 outputs of 100 XPI to the same, reused address in the wallet
         for _ in range(22):
-            self.nodes[0].sendtoaddress(new_addr, 1000000)
+            self.nodes[0].sendtoaddress(new_addr, 100)
 
         self.generate(self.nodes[0], 1)
 
         # Sending a transaction that needs to use the full groups
         # of 10 inputs but also the incomplete group of 2 inputs.
-        txid = self.nodes[1].sendtoaddress(address=ret_addr, amount=20500000)
+        txid = self.nodes[1].sendtoaddress(address=ret_addr, amount=2050)
         inputs = self.nodes[1].getrawtransaction(txid, 1)["vin"]
 
         # The transaction should use 22 inputs exactly

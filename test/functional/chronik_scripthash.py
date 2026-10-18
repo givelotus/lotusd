@@ -120,7 +120,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                         ),
                         block_height=0,
                         is_coinbase=True,
-                        sats=50_000_000 * XEC,
+                        sats=5000 * XEC,
                         is_final=False,
                     )
                 ],
