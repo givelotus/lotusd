@@ -2032,7 +2032,7 @@ BOOST_AUTO_TEST_CASE(quorum_detection_parameter_validation) {
             // Min stake is out of range
             {"-1", "0", "0", false},
             {"-0.01", "0", "0", false},
-            {"21000000000000.01", "0", "0", false},
+            {"2100000000.000001", "0", "0", false},
 
             // Min connected ratio is out of range
             {"0", "-1", "0", false},
@@ -2048,7 +2048,7 @@ BOOST_AUTO_TEST_CASE(quorum_detection_parameter_validation) {
             {"1", "0.1", "0", true},
             {"10", "0.5", "0", true},
             {"10", "1", "0", true},
-            {"21000000000000.00", "0", "0", true},
+            {"2100000000.000000", "0", "0", true},
             {"0", "0", "1", true},
             {"0", "0", "100", true},
         };

@@ -57,7 +57,7 @@ class WalletTest(BitcoinTestFramework):
         self.generate(self.nodes[0], 1, sync_fun=self.no_op)
 
         walletinfo = self.nodes[0].getwalletinfo()
-        assert_equal(walletinfo["immature_balance"], 50000000)
+        assert_equal(walletinfo["immature_balance"], 5000)
         assert_equal(walletinfo["balance"], 0)
 
         self.sync_all(self.nodes[0:3])
@@ -67,8 +67,8 @@ class WalletTest(BitcoinTestFramework):
             sync_fun=lambda: self.sync_all(self.nodes[0:3]),
         )
 
-        assert_equal(self.nodes[0].getbalance(), 50000000)
-        assert_equal(self.nodes[1].getbalance(), 50000000)
+        assert_equal(self.nodes[0].getbalance(), 5000)
+        assert_equal(self.nodes[1].getbalance(), 5000)
         assert_equal(self.nodes[2].getbalance(), 0)
 
         # Check that only first and second nodes have UTXOs
@@ -84,23 +84,23 @@ class WalletTest(BitcoinTestFramework):
         txout = self.nodes[0].gettxout(
             txid=confirmed_txid, n=confirmed_index, include_mempool=False
         )
-        assert_equal(txout["value"], 50000000)
+        assert_equal(txout["value"], 5000)
         txout = self.nodes[0].gettxout(
             txid=confirmed_txid, n=confirmed_index, include_mempool=True
         )
-        assert_equal(txout["value"], 50000000)
+        assert_equal(txout["value"], 5000)
 
-        # Send 21,000,000 XEC from 0 to 2 using sendtoaddress call.
-        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 11000000)
+        # Send 2,100 XPI from 0 to 2 using sendtoaddress call.
+        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 1100)
         mempool_txid = self.nodes[0].sendtoaddress(
-            self.nodes[2].getnewaddress(), 10000000
+            self.nodes[2].getnewaddress(), 1000
         )
 
         self.log.info("test gettxout (second part)")
         # utxo spent in mempool should be visible if you exclude mempool
         # but invisible if you include mempool
         txout = self.nodes[0].gettxout(confirmed_txid, confirmed_index, False)
-        assert_equal(txout["value"], 50000000)
+        assert_equal(txout["value"], 5000)
         txout = self.nodes[0].gettxout(confirmed_txid, confirmed_index, True)
         assert txout is None
         # new utxo from mempool should be invisible if you exclude mempool
@@ -112,7 +112,7 @@ class WalletTest(BitcoinTestFramework):
         # note the mempool tx will have randomly assigned indices
         # but 10 will go to node2 and the rest will go to node0
         balance = self.nodes[0].getbalance()
-        assert_equal({txout1["value"], txout2["value"]}, {10000000, balance})
+        assert_equal({txout1["value"], txout2["value"]}, {1000, balance})
         walletinfo = self.nodes[0].getwalletinfo()
         assert_equal(walletinfo["immature_balance"], 0)
 
@@ -142,7 +142,7 @@ class WalletTest(BitcoinTestFramework):
             "Insufficient funds",
             self.nodes[2].sendtoaddress,
             self.nodes[2].getnewaddress(),
-            20000000,
+            2000,
         )
         assert_equal([unspent_0], self.nodes[2].listlockunspent())
         self.nodes[2].lockunspent(True, [unspent_0])
@@ -192,7 +192,7 @@ class WalletTest(BitcoinTestFramework):
         unspent_0 = self.nodes[1].listunspent()[0]
         self.nodes[1].lockunspent(False, [unspent_0])
         tx = self.nodes[1].createrawtransaction(
-            [unspent_0], {self.nodes[1].getnewaddress(): 1000000}
+            [unspent_0], {self.nodes[1].getnewaddress(): 100}
         )
         tx = self.nodes[1].fundrawtransaction(tx)["hex"]
         self.nodes[1].fundrawtransaction(tx, {"lockUnspents": True})
@@ -217,8 +217,8 @@ class WalletTest(BitcoinTestFramework):
 
         # node0 should end up with 100 btc in block rewards plus fees, but
         # minus the 21 plus fees sent to node2
-        assert_equal(self.nodes[0].getbalance(), 100000000 - 21000000)
-        assert_equal(self.nodes[2].getbalance(), 21000000)
+        assert_equal(self.nodes[0].getbalance(), 10000 - 2100)
+        assert_equal(self.nodes[2].getbalance(), 2100)
 
         # Node0 should have two unspent outputs.
         # Create a couple of transactions to send them to node2, submit them through
@@ -232,7 +232,7 @@ class WalletTest(BitcoinTestFramework):
             inputs = []
             outputs = {}
             inputs.append({"txid": utxo["txid"], "vout": utxo["vout"]})
-            outputs[self.nodes[2].getnewaddress()] = utxo["amount"] - 3000000
+            outputs[self.nodes[2].getnewaddress()] = utxo["amount"] - 300
             raw_tx = self.nodes[0].createrawtransaction(inputs, outputs)
             txns_to_send.append(self.nodes[0].signrawtransactionwithwallet(raw_tx))
 
@@ -244,7 +244,7 @@ class WalletTest(BitcoinTestFramework):
         self.generate(self.nodes[1], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
 
         assert_equal(self.nodes[0].getbalance(), 0)
-        assert_equal(self.nodes[2].getbalance(), 94000000)
+        assert_equal(self.nodes[2].getbalance(), 9400)
 
         # Verify that a spent output cannot be locked anymore
         spent_0 = {"txid": node0utxos[0]["txid"], "vout": node0utxos[0]["vout"]}
@@ -256,59 +256,59 @@ class WalletTest(BitcoinTestFramework):
             [spent_0],
         )
 
-        # Send 10,000,000 XEC normal
+        # Send 1,000 XPI normal
         old_balance = self.nodes[2].getbalance()
         address = self.nodes[0].getnewaddress("test")
-        fee_per_byte = Decimal("1000") / 1000
+        fee_per_byte = Decimal("0.1") / 1000
         self.nodes[2].settxfee(fee_per_byte * 1000)
-        txid = self.nodes[2].sendtoaddress(address, 10000000, "", "", False)
+        txid = self.nodes[2].sendtoaddress(address, 1000, "", "", False)
         self.generate(self.nodes[2], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
         ctx = FromHex(CTransaction(), self.nodes[2].gettransaction(txid)["hex"])
 
         node_2_bal = self.check_fee_amount(
             self.nodes[2].getbalance(),
-            old_balance - Decimal("10000000"),
+            old_balance - Decimal("1000"),
             fee_per_byte,
             ctx.billable_size(),
         )
-        assert_equal(self.nodes[0].getbalance(), Decimal("10000000"))
+        assert_equal(self.nodes[0].getbalance(), Decimal("1000"))
 
-        # Send 10,000,000 XEC with subtract fee from amount
-        txid = self.nodes[2].sendtoaddress(address, 10000000, "", "", True)
+        # Send 1,000 XPI with subtract fee from amount
+        txid = self.nodes[2].sendtoaddress(address, 1000, "", "", True)
         self.generate(self.nodes[2], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
-        node_2_bal -= Decimal("10000000")
+        node_2_bal -= Decimal("1000")
         assert_equal(self.nodes[2].getbalance(), node_2_bal)
         node_0_bal = self.check_fee_amount(
             self.nodes[0].getbalance(),
-            Decimal("20000000"),
+            Decimal("2000"),
             fee_per_byte,
             count_bytes(self.nodes[2].gettransaction(txid)["hex"]),
         )
 
         self.log.info("Test sendmany")
 
-        # Sendmany 10,000,000 XEC
-        txid = self.nodes[2].sendmany("", {address: 10000000}, 0, "", [])
+        # Sendmany 1,000 XPI
+        txid = self.nodes[2].sendmany("", {address: 1000}, 0, "", [])
         self.generate(self.nodes[2], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
-        node_0_bal += Decimal("10000000")
+        node_0_bal += Decimal("1000")
         ctx = FromHex(CTransaction(), self.nodes[2].gettransaction(txid)["hex"])
         node_2_bal = self.check_fee_amount(
             self.nodes[2].getbalance(),
-            node_2_bal - Decimal("10000000"),
+            node_2_bal - Decimal("1000"),
             fee_per_byte,
             ctx.billable_size(),
         )
         assert_equal(self.nodes[0].getbalance(), node_0_bal)
 
-        # Sendmany 10,000,000 XEC with subtract fee from amount
-        txid = self.nodes[2].sendmany("", {address: 10000000}, 0, "", [address])
+        # Sendmany 1,000 XPI with subtract fee from amount
+        txid = self.nodes[2].sendmany("", {address: 1000}, 0, "", [address])
         self.generate(self.nodes[2], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
-        node_2_bal -= Decimal("10000000")
+        node_2_bal -= Decimal("1000")
         assert_equal(self.nodes[2].getbalance(), node_2_bal)
         ctx = FromHex(CTransaction(), self.nodes[2].gettransaction(txid)["hex"])
         node_0_bal = self.check_fee_amount(
             self.nodes[0].getbalance(),
-            node_0_bal + Decimal("10000000"),
+            node_0_bal + Decimal("1000"),
             fee_per_byte,
             ctx.billable_size(),
         )
@@ -322,11 +322,11 @@ class WalletTest(BitcoinTestFramework):
         # 2. hex-changed one output to 0.0
         # 3. sign and send
         # 4. check if recipient (node0) can list the zero value tx
-        usp = self.nodes[1].listunspent(query_options={"minimumAmount": "49998000"})[0]
+        usp = self.nodes[1].listunspent(query_options={"minimumAmount": "4999.8"})[0]
         inputs = [{"txid": usp["txid"], "vout": usp["vout"]}]
         outputs = {
-            self.nodes[1].getnewaddress(): 49998000,
-            self.nodes[0].getnewaddress(): 11110000,
+            self.nodes[1].getnewaddress(): Decimal("4999.8"),
+            self.nodes[0].getnewaddress(): 1111,
         }
 
         rawTx = (
@@ -362,7 +362,7 @@ class WalletTest(BitcoinTestFramework):
         self.sync_all(self.nodes[0:3])
 
         txid_not_broadcast = self.nodes[0].sendtoaddress(
-            self.nodes[2].getnewaddress(), 2000000
+            self.nodes[2].getnewaddress(), 200
         )
         tx_obj_not_broadcast = self.nodes[0].gettransaction(txid_not_broadcast)
         # mine a block, tx should not be in there
@@ -374,13 +374,13 @@ class WalletTest(BitcoinTestFramework):
         # balance
         self.nodes[1].sendrawtransaction(tx_obj_not_broadcast["hex"])
         self.generate(self.nodes[1], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
-        node_2_bal += 2000000
+        node_2_bal += 200
         tx_obj_not_broadcast = self.nodes[0].gettransaction(txid_not_broadcast)
         assert_equal(self.nodes[2].getbalance(), node_2_bal)
 
         # create another tx
         txid_not_broadcast = self.nodes[0].sendtoaddress(
-            self.nodes[2].getnewaddress(), 2000000
+            self.nodes[2].getnewaddress(), 200
         )
 
         # restart the nodes with -walletbroadcast=1
@@ -396,25 +396,25 @@ class WalletTest(BitcoinTestFramework):
         self.generate(
             self.nodes[0], 1, sync_fun=lambda: self.sync_blocks(self.nodes[0:3])
         )
-        node_2_bal += 2000000
+        node_2_bal += 200
 
         # tx should be added to balance because after restarting the nodes tx
         # should be broadcasted
         assert_equal(self.nodes[2].getbalance(), node_2_bal)
 
         # send a tx with value in a string (PR#6380 +)
-        txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "2000000")
+        txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "200")
         tx_obj = self.nodes[0].gettransaction(txid)
-        assert_equal(tx_obj["amount"], Decimal("-2000000"))
+        assert_equal(tx_obj["amount"], Decimal("-200"))
 
-        txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "10000")
+        txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "1")
         tx_obj = self.nodes[0].gettransaction(txid)
-        assert_equal(tx_obj["amount"], Decimal("-10000"))
+        assert_equal(tx_obj["amount"], Decimal("-1"))
 
         # check if JSON parser can handle scientific notation in strings
-        txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "1e3")
+        txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "1e-1")
         tx_obj = self.nodes[0].gettransaction(txid)
-        assert_equal(tx_obj["amount"], Decimal("-1000"))
+        assert_equal(tx_obj["amount"], Decimal("-0.1"))
 
         # General checks for errors from incorrect inputs
         # This will raise an exception because the amount is negative
@@ -505,7 +505,7 @@ class WalletTest(BitcoinTestFramework):
         # Import address and private key to check correct behavior of spendable unspents
         # 1. Send some coins to generate new UTXO
         address_to_import = self.nodes[2].getnewaddress()
-        txid = self.nodes[0].sendtoaddress(address_to_import, 1000000)
+        txid = self.nodes[0].sendtoaddress(address_to_import, 100)
         self.generate(self.nodes[0], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
 
         # 2. Import address from node2 to node1
@@ -624,7 +624,7 @@ class WalletTest(BitcoinTestFramework):
         # Test getaddressinfo 'ischange' field on change address.
         self.generate(self.nodes[0], 1, sync_fun=self.no_op)
         destination = self.nodes[1].getnewaddress()
-        txid = self.nodes[0].sendtoaddress(destination, 123000)
+        txid = self.nodes[0].sendtoaddress(destination, Decimal("12.3"))
         tx = self.nodes[0].gettransaction(txid=txid, verbose=True)["decoded"]
         assert len(tx["vout"]) > 1
         for vout in tx["vout"]:
