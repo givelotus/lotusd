@@ -46,9 +46,9 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         [
             f"-avalancheconflictingproofcooldown={conflicting_proof_cooldown}",
             "-avacooldown=0",
-            "-avaminquorumstake=250000000",
+            "-avaminquorumstake=25000",
             "-avaminquorumconnectedstakeratio=0.9",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminavaproofsnodecount=0",
             "-avalanchepeerreplacementcooldown=0",
         ]
@@ -72,7 +72,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         def assert_avalancheinfo(expected):
             assert_equal(node.getavalancheinfo(), expected)
 
-        coinbase_amount = Decimal("25000000.00")
+        coinbase_amount = Decimal("2500")
 
         self.log.info("The test node has no proof")
 
