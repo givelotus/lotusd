@@ -2,7 +2,7 @@
 #ifndef LOTUS_V2_COMMITMENT_H
 #define LOTUS_V2_COMMITMENT_H
 
-#include "tagged_hash.h"
+#include "header.h"
 
 #include <array>
 #include <cstdint>
