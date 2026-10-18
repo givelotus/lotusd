@@ -4,6 +4,7 @@
 """Test avalanche transaction finalization."""
 
 import time
+from decimal import Decimal
 
 from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE
 from test_framework.avatools import (
@@ -38,7 +39,7 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             # Low enough for coinbase transactions to be staked in valid proofs
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             # So we can build arbitrary size txs using several OP_RETURN outputs
@@ -347,8 +348,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             "Check the finalization of tx when the fee is below blockmintxfee"
         )
 
-        # Fee rate in XEC/kB
-        blockmintxfee = 20
+        # Fee rate in XPI/kB
+        blockmintxfee = Decimal("0.002")
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
@@ -365,8 +366,9 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         self.finalize_tip()
 
         txs = []
-        # Fee rate in XEC/kB
-        for fee_rate in range(blockmintxfee - 5, blockmintxfee + 5, 1):
+        # Fee rates in XPI/kB, from 5 steps below blockmintxfee to 4 above
+        for step in range(-5, 5):
+            fee_rate = blockmintxfee + step * Decimal("0.0001")
             # Make sure to not include unconfirmed utxos! Otherwise may create
             # unexpected tx dependencies
             tx = self.wallet.send_self_transfer(
@@ -462,7 +464,8 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
         self.generate(self.wallet, num_txs)
         self.finalize_tip()
 
-        low_feerate = 1000
+        # Fee rates in XPI/kB
+        low_feerate = Decimal("0.1")
         high_feerate = 2 * low_feerate
         very_high_feerate = 2 * high_feerate
 

@@ -45,14 +45,14 @@ class NetTest(BitcoinTestFramework):
     num_nodes = 2
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
-            "-minrelaytxfee=10",
+            "-minrelaytxfee=0.001",
         ],
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
-            "-minrelaytxfee=5",
+            "-minrelaytxfee=0.0005",
         ],
     ]
     supports_cli = False
@@ -141,8 +141,8 @@ class NetTest(BitcoinTestFramework):
         # other node
         assert_equal(peer_info[0][0]["addrbind"], peer_info[1][0]["addr"])
         assert_equal(peer_info[1][0]["addrbind"], peer_info[0][0]["addr"])
-        assert_equal(peer_info[0][0]["minfeefilter"], Decimal("5.00"))
-        assert_equal(peer_info[1][0]["minfeefilter"], Decimal("10.00"))
+        assert_equal(peer_info[0][0]["minfeefilter"], Decimal("0.0005"))
+        assert_equal(peer_info[1][0]["minfeefilter"], Decimal("0.001"))
         # check the `servicesnames` field
         for info in peer_info:
             assert_net_servicesnames(
