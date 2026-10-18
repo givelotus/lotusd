@@ -234,11 +234,9 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
         const bool avoid_policy_inputs{
             m_mempool->Policy().RestrictsOrdinarySelection(pindexPrev->GetBlockHash())};
         m_used_policy_overlay =
-            IsMagneticAnomalyEnabled(consensusParams, pindexPrev) &&
             !shouldAddFinalizedTxs && !m_skip_policy_overlay &&
             addPolicyOverlay(*m_mempool, pindexPrev->GetBlockHash());
         if (!m_used_policy_overlay && !avoid_policy_inputs && !shouldAddFinalizedTxs &&
-            IsMagneticAnomalyEnabled(consensusParams, pindexPrev) &&
             !fPrintPriority &&
             m_mempool->mapDeltas.empty() && !spec_overlay.HasDoubleSpends() &&
             spec_overlay.GetTxCount() > 0 &&
@@ -297,10 +295,8 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
 
     // Canonical ordering is naturally enforced when using the radix tree or
     // the CTOR-sorted Merklix speculative overlay.
-    if (!shouldAddFinalizedTxs && !use_speculative_overlay &&
-        IsMagneticAnomalyEnabled(consensusParams, pindexPrev)) {
-        // If magnetic anomaly is enabled, we make sure transaction are
-        // canonically ordered.
+    if (!shouldAddFinalizedTxs && !use_speculative_overlay) {
+        // We make sure transactions are canonically ordered.
         std::sort(std::begin(pblocktemplate->entries) + 1,
                   std::end(pblocktemplate->entries),
                   [](const CBlockTemplateEntry &a, const CBlockTemplateEntry &b)
