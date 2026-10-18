@@ -57,7 +57,7 @@ class ProofInventoryTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=2",
             "-avacooldown=0",
             "-persistavapeers=0",
@@ -155,7 +155,7 @@ class ProofInventoryTest(BitcoinTestFramework):
             ],
         )
 
-        self.restart_node(0, ["-avaproofstakeutxodustthreshold=1000000"])
+        self.restart_node(0, ["-avaproofstakeutxodustthreshold=100"])
 
         peer = node.add_p2p_connection(P2PInterface())
         msg = msg_avaproof()
@@ -337,7 +337,7 @@ class ProofInventoryTest(BitcoinTestFramework):
                     "vout": utxo.n,
                 }
             ],
-            outputs={ADDRESS_ECREG_UNSPENDABLE: 25_000_000 - 250.00},
+            outputs={ADDRESS_ECREG_UNSPENDABLE: 2500 - 0.025},
         )
         signed_tx = node.signrawtransactionwithkey(
             hexstring=raw_tx,

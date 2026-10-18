@@ -98,7 +98,7 @@ class MempoolPersistTest(BitcoinTestFramework):
         assert_equal(fees["base"], fees["modified"])
         self.nodes[0].prioritisetransaction(txid=last_txid, fee_delta=1000)
         fees = self.nodes[0].getmempoolentry(txid=last_txid)["fees"]
-        assert_equal(fees["base"] + Decimal("10.0"), fees["modified"])
+        assert_equal(fees["base"] + Decimal("0.001"), fees["modified"])
 
         self.log.info(
             "Check the total base fee is unchanged after prioritisetransaction"
@@ -154,7 +154,7 @@ class MempoolPersistTest(BitcoinTestFramework):
 
         self.log.debug("Verify prioritization is loaded correctly")
         fees = self.nodes[0].getmempoolentry(txid=last_txid)["fees"]
-        assert_equal(fees["base"] + Decimal("10.00"), fees["modified"])
+        assert_equal(fees["base"] + Decimal("0.001"), fees["modified"])
 
         self.log.debug("Verify all fields are loaded correctly")
         assert_equal(last_entry, self.nodes[0].getmempoolentry(txid=last_txid))
@@ -163,7 +163,7 @@ class MempoolPersistTest(BitcoinTestFramework):
             txid=tx_prioritised_not_submitted["txid"]
         )
         assert_equal(
-            entry_prioritised_before_restart["fees"]["base"] + Decimal("99.99"),
+            entry_prioritised_before_restart["fees"]["base"] + Decimal("0.009999"),
             entry_prioritised_before_restart["fees"]["modified"],
         )
 
@@ -210,7 +210,7 @@ class MempoolPersistTest(BitcoinTestFramework):
         )
         assert_equal(2, self.nodes[0].getmempoolinfo()["unbroadcastcount"])
         fees = self.nodes[0].getmempoolentry(txid=last_txid)["fees"]
-        assert_equal(fees["base"] + Decimal("10.00"), fees["modified"])
+        assert_equal(fees["base"] + Decimal("0.001"), fees["modified"])
 
         self.log.debug(
             "Stop-start node0. Verify that it has the transactions in its mempool."
@@ -320,13 +320,13 @@ class MempoolPersistTest(BitcoinTestFramework):
         # For transactions that already existed, priority should be changed
         entry_node01 = self.nodes[1].getmempoolentry(tx_node01["txid"])
         assert_equal(
-            entry_node01["fees"]["base"] + 1_000_000, entry_node01["fees"]["modified"]
+            entry_node01["fees"]["base"] + 100, entry_node01["fees"]["modified"]
         )
         # Deltas for not-yet-submitted transactions should be applied as well (prioritisation is stackable).
         self.nodes[1].sendrawtransaction(tx_node01_secret["hex"])
         entry_node01_secret = self.nodes[1].getmempoolentry(tx_node01_secret["txid"])
         assert_equal(
-            entry_node01_secret["fees"]["base"] + 5_000_000,
+            entry_node01_secret["fees"]["base"] + 500,
             entry_node01_secret["fees"]["modified"],
         )
         self.stop_nodes()

@@ -21,7 +21,7 @@ class AvalancheMetricsTest(BitcoinTestFramework):
     extra_args = [
         [
             "-metrics",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             f"-avacooldown={COOLDOWN_MS}",
             "-avaminquorumstake=0",

@@ -99,7 +99,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         handled properly."""
         self.log.info("Test fundrawtxn changePosition option")
         rawmatch = self.nodes[2].createrawtransaction(
-            [], {self.nodes[2].getnewaddress(): 50000000}
+            [], {self.nodes[2].getnewaddress(): 5000}
         )
         rawmatch = self.nodes[2].fundrawtransaction(
             rawmatch, changePosition=1, subtractFeeFromOutputs=[0]
@@ -110,7 +110,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         wwatch = self.nodes[3].get_wallet_rpc("wwatch")
         watchonly_address = self.nodes[0].getnewaddress()
         watchonly_pubkey = self.nodes[0].getaddressinfo(watchonly_address)["pubkey"]
-        self.watchonly_amount = Decimal(200000000)
+        self.watchonly_amount = Decimal(20000)
         wwatch.importpubkey(watchonly_pubkey, "", True)
         self.watchonly_txid = self.nodes[0].sendtoaddress(
             watchonly_address, self.watchonly_amount
@@ -129,9 +129,9 @@ class RawTransactionsTest(BitcoinTestFramework):
             self.watchonly_amount / 10,
         )
 
-        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 1500000)
-        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 1000000)
-        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 5000000)
+        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 150)
+        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 100)
+        self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 500)
 
         self.generate(self.nodes[0], 1)
 
@@ -140,7 +140,7 @@ class RawTransactionsTest(BitcoinTestFramework):
     def test_simple(self):
         self.log.info("Test fundrawtxn")
         inputs = []
-        outputs = {self.nodes[0].getnewaddress(): 1000000}
+        outputs = {self.nodes[0].getnewaddress(): 100}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
         rawtxfund = self.nodes[2].fundrawtransaction(rawTx)
@@ -151,7 +151,7 @@ class RawTransactionsTest(BitcoinTestFramework):
     def test_simple_two_coins(self):
         self.log.info("Test fundrawtxn with 2 coins")
         inputs = []
-        outputs = {self.nodes[0].getnewaddress(): 2200000}
+        outputs = {self.nodes[0].getnewaddress(): 220}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
 
@@ -165,8 +165,8 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.log.info("Test fundrawtxn with 2 outputs")
         inputs = []
         outputs = {
-            self.nodes[0].getnewaddress(): 2600000,
-            self.nodes[1].getnewaddress(): 2500000,
+            self.nodes[0].getnewaddress(): 260,
+            self.nodes[1].getnewaddress(): 250,
         }
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
@@ -182,10 +182,10 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_change(self):
         self.log.info("Test fundrawtxn with a vin > required amount")
-        utx = get_unspent(self.nodes[2].listunspent(), 5000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 500)
 
         inputs = [{"txid": utx["txid"], "vout": utx["vout"]}]
-        outputs = {self.nodes[0].getnewaddress(): 1000000}
+        outputs = {self.nodes[0].getnewaddress(): 100}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
         assert_equal(utx["txid"], dec_tx["vin"][0]["txid"])
@@ -204,12 +204,12 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_no_change(self):
         self.log.info("Test fundrawtxn not having a change output")
-        utx = get_unspent(self.nodes[2].listunspent(), 5000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 500)
 
         inputs = [{"txid": utx["txid"], "vout": utx["vout"]}]
         outputs = {
             self.nodes[0].getnewaddress(): (
-                Decimal(5000000) - self.test_no_change_fee - self.fee_tolerance
+                Decimal(500) - self.test_no_change_fee - self.fee_tolerance
             )
         }
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
@@ -229,10 +229,10 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_invalid_option(self):
         self.log.info("Test fundrawtxn with an invalid option")
-        utx = get_unspent(self.nodes[2].listunspent(), 5000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 500)
 
         inputs = [{"txid": utx["txid"], "vout": utx["vout"]}]
-        outputs = {self.nodes[0].getnewaddress(): Decimal(4000000)}
+        outputs = {self.nodes[0].getnewaddress(): Decimal(400)}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
         assert_equal(utx["txid"], dec_tx["vin"][0]["txid"])
@@ -255,10 +255,10 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_invalid_change_address(self):
         self.log.info("Test fundrawtxn with an invalid change address")
-        utx = get_unspent(self.nodes[2].listunspent(), 5000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 500)
 
         inputs = [{"txid": utx["txid"], "vout": utx["vout"]}]
-        outputs = {self.nodes[0].getnewaddress(): Decimal(4000000)}
+        outputs = {self.nodes[0].getnewaddress(): Decimal(400)}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
         assert_equal(utx["txid"], dec_tx["vin"][0]["txid"])
@@ -273,10 +273,10 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_valid_change_address(self):
         self.log.info("Test fundrawtxn with a provided change address")
-        utx = get_unspent(self.nodes[2].listunspent(), 5000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 500)
 
         inputs = [{"txid": utx["txid"], "vout": utx["vout"]}]
-        outputs = {self.nodes[0].getnewaddress(): Decimal(4000000)}
+        outputs = {self.nodes[0].getnewaddress(): Decimal(400)}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
         assert_equal(utx["txid"], dec_tx["vin"][0]["txid"])
@@ -299,10 +299,10 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_coin_selection(self):
         self.log.info("Test fundrawtxn with a vin < required amount")
-        utx = get_unspent(self.nodes[2].listunspent(), 1000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 100)
 
         inputs = [{"txid": utx["txid"], "vout": utx["vout"]}]
-        outputs = {self.nodes[0].getnewaddress(): 1000000}
+        outputs = {self.nodes[0].getnewaddress(): 100}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
 
         # 4-byte version + 1-byte vin count + 36-byte prevout then script_len
@@ -341,14 +341,14 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_two_vin(self):
         self.log.info("Test fundrawtxn with 2 vins")
-        utx = get_unspent(self.nodes[2].listunspent(), 1000000)
-        utx2 = get_unspent(self.nodes[2].listunspent(), 5000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 100)
+        utx2 = get_unspent(self.nodes[2].listunspent(), 500)
 
         inputs = [
             {"txid": utx["txid"], "vout": utx["vout"]},
             {"txid": utx2["txid"], "vout": utx2["vout"]},
         ]
-        outputs = {self.nodes[0].getnewaddress(): 6000000}
+        outputs = {self.nodes[0].getnewaddress(): 600}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
         assert_equal(utx["txid"], dec_tx["vin"][0]["txid"])
@@ -385,16 +385,16 @@ class RawTransactionsTest(BitcoinTestFramework):
 
     def test_two_vin_two_vout(self):
         self.log.info("Test fundrawtxn with 2 vins and 2 vouts")
-        utx = get_unspent(self.nodes[2].listunspent(), 1000000)
-        utx2 = get_unspent(self.nodes[2].listunspent(), 5000000)
+        utx = get_unspent(self.nodes[2].listunspent(), 100)
+        utx2 = get_unspent(self.nodes[2].listunspent(), 500)
 
         inputs = [
             {"txid": utx["txid"], "vout": utx["vout"]},
             {"txid": utx2["txid"], "vout": utx2["vout"]},
         ]
         outputs = {
-            self.nodes[0].getnewaddress(): 6000000,
-            self.nodes[0].getnewaddress(): 1000000,
+            self.nodes[0].getnewaddress(): 600,
+            self.nodes[0].getnewaddress(): 100,
         }
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
         dec_tx = self.nodes[2].decoderawtransaction(rawTx)
@@ -431,7 +431,7 @@ class RawTransactionsTest(BitcoinTestFramework):
                 "vout": 0,
             }
         ]
-        outputs = {self.nodes[0].getnewaddress(): 1000000}
+        outputs = {self.nodes[0].getnewaddress(): 100}
         rawTx = self.nodes[2].createrawtransaction(inputs, outputs)
 
         assert_raises_rpc_error(
@@ -442,12 +442,12 @@ class RawTransactionsTest(BitcoinTestFramework):
         """Compare fee of a standard pubkeyhash transaction."""
         self.log.info("Test fundrawtxn p2pkh fee")
         inputs = []
-        outputs = {self.nodes[1].getnewaddress(): 1100000}
+        outputs = {self.nodes[1].getnewaddress(): 110}
         rawTx = self.nodes[0].createrawtransaction(inputs, outputs)
         fundedTx = self.nodes[0].fundrawtransaction(rawTx)
 
         # Create same transaction over sendtoaddress.
-        txId = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 1100000)
+        txId = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 110)
         signedFee = self.nodes[0].getrawmempool(True)[txId]["fees"]["base"]
 
         # Compare fee.
@@ -460,12 +460,12 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.log.info("Test fundrawtxn p2pkh fee with multiple outputs")
         inputs = []
         outputs = {
-            self.nodes[1].getnewaddress(): 1100000,
-            self.nodes[1].getnewaddress(): 1200000,
-            self.nodes[1].getnewaddress(): 100000,
-            self.nodes[1].getnewaddress(): 1300000,
-            self.nodes[1].getnewaddress(): 200000,
-            self.nodes[1].getnewaddress(): 300000,
+            self.nodes[1].getnewaddress(): 110,
+            self.nodes[1].getnewaddress(): 120,
+            self.nodes[1].getnewaddress(): 10,
+            self.nodes[1].getnewaddress(): 130,
+            self.nodes[1].getnewaddress(): 20,
+            self.nodes[1].getnewaddress(): 30,
         }
         rawtx = self.nodes[0].createrawtransaction(inputs, outputs)
         fundedTx = self.nodes[0].fundrawtransaction(rawtx)
@@ -491,12 +491,12 @@ class RawTransactionsTest(BitcoinTestFramework):
         )["address"]
 
         inputs = []
-        outputs = {mSigObj: 1100000}
+        outputs = {mSigObj: 110}
         rawTx = self.nodes[0].createrawtransaction(inputs, outputs)
         fundedTx = self.nodes[0].fundrawtransaction(rawTx)
 
         # Create same transaction over sendtoaddress.
-        txId = self.nodes[0].sendtoaddress(mSigObj, 1100000)
+        txId = self.nodes[0].sendtoaddress(mSigObj, 110)
         signedFee = self.nodes[0].getrawmempool(True)[txId]["fees"]["base"]
 
         # Compare fee.
@@ -532,12 +532,12 @@ class RawTransactionsTest(BitcoinTestFramework):
         )["address"]
 
         inputs = []
-        outputs = {mSigObj: 1100000}
+        outputs = {mSigObj: 110}
         rawTx = self.nodes[0].createrawtransaction(inputs, outputs)
         fundedTx = self.nodes[0].fundrawtransaction(rawTx)
 
         # Create same transaction over sendtoaddress.
-        txId = self.nodes[0].sendtoaddress(mSigObj, 1100000)
+        txId = self.nodes[0].sendtoaddress(mSigObj, 110)
         signedFee = self.nodes[0].getrawmempool(True)[txId]["fees"]["base"]
 
         # Compare fee.
@@ -568,13 +568,13 @@ class RawTransactionsTest(BitcoinTestFramework):
         if not self.options.descriptors:
             wmulti.importaddress(mSigObj)
 
-        # Send 1,200,000 XEC to msig addr.
-        self.nodes[0].sendtoaddress(mSigObj, 1200000)
+        # Send 120 XPI to msig addr.
+        self.nodes[0].sendtoaddress(mSigObj, 120)
         self.generate(self.nodes[0], 1)
 
         oldBalance = self.nodes[1].getbalance()
         inputs = []
-        outputs = {self.nodes[1].getnewaddress(): 1100000}
+        outputs = {self.nodes[1].getnewaddress(): 110}
         funded_psbt = wmulti.walletcreatefundedpsbt(
             inputs=inputs,
             outputs=outputs,
@@ -587,7 +587,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.generate(self.nodes[2], 1)
 
         # Make sure funds are received at node1.
-        assert_equal(oldBalance + Decimal("1100000.00"), self.nodes[1].getbalance())
+        assert_equal(oldBalance + Decimal("110"), self.nodes[1].getbalance())
 
         wmulti.unloadwallet()
 
@@ -623,7 +623,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.nodes[1].getnewaddress()
         self.nodes[1].getrawchangeaddress()
         inputs = []
-        outputs = {self.nodes[0].getnewaddress(): 1099997.00}
+        outputs = {self.nodes[0].getnewaddress(): 109.9997}
         rawtx = self.nodes[1].createrawtransaction(inputs, outputs)
         # fund a transaction that does not require a new key for the change
         # output
@@ -631,7 +631,7 @@ class RawTransactionsTest(BitcoinTestFramework):
 
         # fund a transaction that requires a new key for the change output
         # creating the key must be impossible because the wallet is locked
-        outputs = {self.nodes[0].getnewaddress(): 1100000}
+        outputs = {self.nodes[0].getnewaddress(): 110}
         rawtx = self.nodes[1].createrawtransaction(inputs, outputs)
         assert_raises_rpc_error(
             -4,
@@ -652,13 +652,13 @@ class RawTransactionsTest(BitcoinTestFramework):
             "walletpassphrase",
             self.nodes[1].sendtoaddress,
             self.nodes[0].getnewaddress(),
-            1200000,
+            120,
         )
 
         oldBalance = self.nodes[0].getbalance()
 
         inputs = []
-        outputs = {self.nodes[0].getnewaddress(): 1100000}
+        outputs = {self.nodes[0].getnewaddress(): 110}
         rawTx = self.nodes[1].createrawtransaction(inputs, outputs)
         fundedTx = self.nodes[1].fundrawtransaction(rawTx)
 
@@ -669,7 +669,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.generate(self.nodes[1], 1)
 
         # Make sure funds are received at node1.
-        assert_equal(oldBalance + Decimal("51100000.00"), self.nodes[0].getbalance())
+        assert_equal(oldBalance + Decimal("5110"), self.nodes[0].getbalance())
 
     def test_many_inputs_fee(self):
         """Multiple (~19) inputs tx test | Compare fee."""
@@ -682,14 +682,14 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.generate(self.nodes[1], 1)
 
         for _ in range(20):
-            self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 10000)
+            self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 1)
         self.generate(self.nodes[0], 1)
 
         # Fund a tx with ~20 small inputs.
         inputs = []
         outputs = {
-            self.nodes[0].getnewaddress(): 150000,
-            self.nodes[0].getnewaddress(): 40000,
+            self.nodes[0].getnewaddress(): 15,
+            self.nodes[0].getnewaddress(): 4,
         }
         rawTx = self.nodes[1].createrawtransaction(inputs, outputs)
         fundedTx = self.nodes[1].fundrawtransaction(rawTx)
@@ -714,7 +714,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.generate(self.nodes[1], 1)
 
         for _ in range(20):
-            self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 10000)
+            self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 1)
         self.generate(self.nodes[0], 1)
 
         # Fund a tx with ~20 small inputs.
@@ -722,8 +722,8 @@ class RawTransactionsTest(BitcoinTestFramework):
 
         inputs = []
         outputs = {
-            self.nodes[0].getnewaddress(): 150000,
-            self.nodes[0].getnewaddress(): 40000,
+            self.nodes[0].getnewaddress(): 15,
+            self.nodes[0].getnewaddress(): 4,
         }
         rawTx = self.nodes[1].createrawtransaction(inputs, outputs)
         fundedTx = self.nodes[1].fundrawtransaction(rawTx)
@@ -731,7 +731,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.nodes[1].sendrawtransaction(fundedAndSignedTx["hex"])
         self.generate(self.nodes[1], 1)
         assert_equal(
-            oldBalance + Decimal("50190000.00"), self.nodes[0].getbalance()
+            oldBalance + Decimal("5019"), self.nodes[0].getbalance()
         )  # 0.19+block reward
 
     def test_op_return(self):
@@ -831,7 +831,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         assert_equal(len(self.nodes[3].listunspent(1)), 1)
 
         inputs = []
-        outputs = {self.nodes[3].getnewaddress(): 1000000}
+        outputs = {self.nodes[3].getnewaddress(): 100}
         rawTx = self.nodes[3].createrawtransaction(inputs, outputs)
         # uses self.min_relay_tx_fee (set by settxfee)
         result = self.nodes[3].fundrawtransaction(rawTx)
@@ -857,7 +857,7 @@ class RawTransactionsTest(BitcoinTestFramework):
             "Fee exceeds maximum configured by user (e.g. -maxtxfee, maxfeerate)",
             self.nodes[3].fundrawtransaction,
             rawTx,
-            feeRate=1000000,
+            feeRate=100,
         )
         # allow this transaction to be underfunded by 10 bytes. This is due
         # to the first transaction possibly being overfunded by up to .9
@@ -874,13 +874,13 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.log.info("Test fundrawtxn does not reuse addresses")
 
         rawTx = self.nodes[3].createrawtransaction(
-            inputs=[], outputs={self.nodes[3].getnewaddress(): 1000000}
+            inputs=[], outputs={self.nodes[3].getnewaddress(): 100}
         )
         result3 = self.nodes[3].fundrawtransaction(rawTx)
         res_dec = self.nodes[0].decoderawtransaction(result3["hex"])
         changeaddress = ""
         for out in res_dec["vout"]:
-            if out["value"] > 1000000.0:
+            if out["value"] > 100:
                 changeaddress += out["scriptPubKey"]["addresses"][0]
         assert changeaddress != ""
         nextaddr = self.nodes[3].getnewaddress()
@@ -895,7 +895,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         assert_equal(len(self.nodes[3].listunspent(1)), 1)
 
         inputs = []
-        outputs = {self.nodes[2].getnewaddress(): 1000000}
+        outputs = {self.nodes[2].getnewaddress(): 100}
         rawTx = self.nodes[3].createrawtransaction(inputs, outputs)
 
         # uses self.min_relay_tx_fee (set by settxfee)
@@ -931,7 +931,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         inputs = []
         outputs = {
             self.nodes[2].getnewaddress(): value
-            for value in (1000000.0, 1100000.0, 1200000.0, 1300000.0)
+            for value in (100, 110, 120, 130)
         }
         rawTx = self.nodes[3].createrawtransaction(inputs, outputs)
 
@@ -986,11 +986,11 @@ class RawTransactionsTest(BitcoinTestFramework):
         )
 
         addr = self.nodes[0].getnewaddress()
-        txid = self.nodes[0].sendtoaddress(addr, 10000000)
+        txid = self.nodes[0].sendtoaddress(addr, 1000)
         vout = find_vout_for_address(self.nodes[0], txid, addr)
 
         rawtx = self.nodes[0].createrawtransaction(
-            [{"txid": txid, "vout": vout}], [{self.nodes[0].getnewaddress(): 5000000}]
+            [{"txid": txid, "vout": vout}], [{self.nodes[0].getnewaddress(): 500}]
         )
         fundedtx = self.nodes[0].fundrawtransaction(rawtx, subtractFeeFromOutputs=[0])
         signedtx = self.nodes[0].signrawtransactionwithwallet(fundedtx["hex"])
@@ -1004,15 +1004,15 @@ class RawTransactionsTest(BitcoinTestFramework):
 
         # We receive unconfirmed funds from external keys (unsafe outputs).
         addr = wallet.getnewaddress()
-        txid1 = self.nodes[2].sendtoaddress(addr, 6_000_000)
-        txid2 = self.nodes[2].sendtoaddress(addr, 4_000_000)
+        txid1 = self.nodes[2].sendtoaddress(addr, 600)
+        txid2 = self.nodes[2].sendtoaddress(addr, 400)
         self.sync_all()
         vout1 = find_vout_for_address(wallet, txid1, addr)
         vout2 = find_vout_for_address(wallet, txid2, addr)
 
         # Unsafe inputs are ignored by default.
         rawtx = wallet.createrawtransaction(
-            [], [{self.nodes[2].getnewaddress(): 5_000_000}]
+            [], [{self.nodes[2].getnewaddress(): 500}]
         )
         assert_raises_rpc_error(
             -4, "Insufficient funds", wallet.fundrawtransaction, rawtx
@@ -1030,7 +1030,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         # And we can also use them once they're confirmed.
         self.generate(self.nodes[0], 1)
         rawtx = wallet.createrawtransaction(
-            [], [{self.nodes[2].getnewaddress(): 3_000_000}]
+            [], [{self.nodes[2].getnewaddress(): 300}]
         )
         fundedtx = wallet.fundrawtransaction(rawtx, include_unsafe=True)
         tx_dec = wallet.decoderawtransaction(fundedtx["hex"])

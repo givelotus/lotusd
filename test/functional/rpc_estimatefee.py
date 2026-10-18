@@ -13,8 +13,8 @@ class EstimateFeeTest(BitcoinTestFramework):
     num_nodes = 3
     extra_args = [
         [],
-        ["-minrelaytxfee=1000"],
-        ["-mintxfee=20", "-maxtxfee=25"],
+        ["-minrelaytxfee=0.1"],
+        ["-mintxfee=0.002", "-maxtxfee=0.0025"],
     ]
 
     requires = {"wallet"}
@@ -27,30 +27,30 @@ class EstimateFeeTest(BitcoinTestFramework):
             self.generate(self.nodes[0], 1)
 
             # estimatefee is 0.00001 by default, regardless of block contents
-            assert_equal(default_node.estimatefee(), Decimal("10.00"))
+            assert_equal(default_node.estimatefee(), Decimal("0.001"))
 
             # estimatefee may be different for nodes that set it in their
             # config
-            assert_equal(diff_relay_fee_node.estimatefee(), Decimal("1000.00"))
+            assert_equal(diff_relay_fee_node.estimatefee(), Decimal("0.1"))
 
             # Check the reasonableness of settxfee
             assert_raises_rpc_error(
                 -8,
                 "txfee cannot be less than min relay tx fee",
                 diff_tx_fee_node.settxfee,
-                Decimal("5.00"),
+                Decimal("0.0005"),
             )
             assert_raises_rpc_error(
                 -8,
                 "txfee cannot be less than wallet min fee",
                 diff_tx_fee_node.settxfee,
-                Decimal("15.00"),
+                Decimal("0.0015"),
             )
             assert_raises_rpc_error(
                 -8,
                 "txfee cannot be more than wallet max tx fee",
                 diff_tx_fee_node.settxfee,
-                Decimal("30.00"),
+                Decimal("0.003"),
             )
 
 

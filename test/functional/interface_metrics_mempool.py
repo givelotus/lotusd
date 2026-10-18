@@ -55,7 +55,7 @@ class MempoolMetricsTest(BitcoinTestFramework):
         self.log.info("An accepted transaction and its fee rate")
         tx = wallet.send_self_transfer(from_node=node)
         entry = node.getmempoolentry(tx["txid"])
-        fee_sats = int(entry["fees"]["base"] * 100)
+        fee_sats = node.rpc_currency().to_atoms(entry["fees"]["base"])
         s = self.fresh_scrape()
         assert_equal(
             s.value(m("mempool_accepted_total"))
@@ -136,12 +136,13 @@ class MempoolMetricsTest(BitcoinTestFramework):
             s.value(m("mempool_min_fee_rate_sats_per_byte"), kind="rolling"), 0
         )
         effective = s.value(m("mempool_min_fee_rate_sats_per_byte"), kind="effective")
-        # XEC per kB -> sats per byte
-        assert effective >= info["minrelaytxfee"] * 100 / 1000
-        # estimatefee reports the same floor (XEC per kB)
-        assert abs(Decimal(str(effective)) - node.estimatefee() * 100 / 1000) < Decimal(
-            "0.001"
-        )
+        # XPI per kB -> sats per byte
+        atoms_per_xpi = node.rpc_currency().atoms_per_unit
+        assert effective >= info["minrelaytxfee"] * atoms_per_xpi / 1000
+        # estimatefee reports the same floor (XPI per kB)
+        assert abs(
+            Decimal(str(effective)) - node.estimatefee() * atoms_per_xpi / 1000
+        ) < Decimal("0.001")
 
         self.log.info("Orphans held, and evicted beyond -maxorphantx")
         peer = node.add_p2p_connection(P2PInterface())
