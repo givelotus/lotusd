@@ -59,7 +59,7 @@ class RPCPackagesTest(BitcoinTestFramework):
         self.independent_txns_hex = []
         self.independent_txns_testres = []
         for _ in range(3):
-            tx_hex = self.wallet.create_self_transfer(fee_rate=Decimal("100"))["hex"]
+            tx_hex = self.wallet.create_self_transfer(fee_rate=Decimal("0.01"))["hex"]
             testres = node.testmempoolaccept([tx_hex])
             assert testres[0]["allowed"]
             self.independent_txns_hex.append(tx_hex)
@@ -93,7 +93,7 @@ class RPCPackagesTest(BitcoinTestFramework):
         )
         address = node.get_deterministic_priv_key().address
         garbage_tx = node.createrawtransaction(
-            [{"txid": "00" * 32, "vout": 5}], {address: 1_000_000}
+            [{"txid": "00" * 32, "vout": 5}], {address: 100}
         )
         tx = FromHex(CTransaction(), garbage_tx)
         pad_tx(tx)
@@ -125,7 +125,7 @@ class RPCPackagesTest(BitcoinTestFramework):
         )
         tx_bad_sig_hex = node.createrawtransaction(
             [{"txid": coin["txid"], "vout": coin["vout"]}],
-            {address: coin["amount"] - Decimal("100.00")},
+            {address: coin["amount"] - Decimal("0.01")},
         )
         tx_bad_sig = FromHex(CTransaction(), tx_bad_sig_hex)
         pad_tx(tx_bad_sig)
@@ -161,7 +161,7 @@ class RPCPackagesTest(BitcoinTestFramework):
         self.log.info(
             "Check testmempoolaccept reports txns in packages that exceed max feerate"
         )
-        tx_high_fee = self.wallet.create_self_transfer(fee=Decimal("999_000"))
+        tx_high_fee = self.wallet.create_self_transfer(fee=Decimal("99.9"))
         testres_high_fee = node.testmempoolaccept([tx_high_fee["hex"]])
         assert_equal(
             testres_high_fee,
