@@ -5,9 +5,11 @@
 #include "output.h"
 #include "tagged_hash.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -15,7 +17,42 @@
 namespace lotus::v2 {
 
 // Internal legacy state coins may carry any spendable ABC script (<=10000).
-constexpr size_t MAX_COIN_BYTES = 10068;
+// Versioned coin provenance includes the fee share and effective expiry.
+constexpr uint8_t COIN_ENCODING_VERSION = 2;
+constexpr size_t COIN_METADATA_BYTES = 34;
+constexpr size_t MAX_COIN_BYTES = 10085;
+// A coin's outpoint: its transaction id and u32 output index.
+constexpr size_t OUTPOINT_BYTES = sizeof(Hash) + sizeof(uint32_t);
+// Bytes of the CompactSize encoding of n.
+constexpr size_t CompactSizeLength(uint64_t n) {
+    return n < 253 ? 1 : n <= 0xffff ? 3 : n <= 0xffffffff ? 5 : 9;
+}
+
+// A coin's lifespan, per network. An ordinary coin lives min_blocks plus one
+// block for every rent_atoms_per_block atoms of its creating transaction's
+// fee share, up to max_blocks; a coinbase coin lives max_blocks. The values
+// are fixed for a network when it is compiled, like its other consensus
+// parameters, and no option changes them.
+struct UtxoLifespanParams {
+    uint64_t min_blocks;
+    uint64_t max_blocks;
+    uint64_t rent_atoms_per_block;
+    bool operator==(const UtxoLifespanParams &) const = default;
+};
+// Mainnet and testnet, whose blocks are 120 seconds apart: at least 262,980
+// blocks (365.25 days), at most 21,024,000 blocks (29,200 days, about 80
+// years), and one more block for each atom of fee share.
+inline constexpr UtxoLifespanParams MAIN_UTXO_LIFESPAN{262980, 21024000, 1};
+// Regtest: short enough for a test to mine past a coin's expiry.
+inline constexpr UtxoLifespanParams REGTEST_UTXO_LIFESPAN{1000, 21024000, 1};
+// The lifespan parameters of the selected network (mainnet's until one is
+// selected). SetUtxoLifespan throws std::invalid_argument unless
+// 1 <= min_blocks <= max_blocks and rent_atoms_per_block >= 1.
+const UtxoLifespanParams &UtxoLifespan() noexcept;
+void SetUtxoLifespan(const UtxoLifespanParams &params);
+
+constexpr size_t MAX_EXPIRY_SWEEPS_PER_BLOCK = 1024;       // Hard cap on expired UTXO sweeps per block
+constexpr uint64_t CLEANING_CREW_BASE_REWARD_ATOMS = 2000; // 2,000 atoms per swept expired UTXO (capped by block fees)
 
 struct Outpoint {
     Hash tx_id{};
@@ -35,6 +72,96 @@ struct Coin {
     uint64_t creation_height{};
     uint64_t creation_parent_mtp{};
     bool coinbase{};
+    uint64_t fee_per_output{};
+    uint64_t expiration_height{};
+};
+
+using CoinEntry = Coin;
+
+constexpr uint64_t ComputeTxFeePerSpendableOutput(uint64_t total_fee_atoms,
+                                                  size_t spendable_output_count) {
+    return spendable_output_count == 0
+               ? 0
+               : total_fee_atoms / static_cast<uint64_t>(spendable_output_count);
+}
+
+constexpr uint64_t ComputeUtxoLifespanBlocks(const UtxoLifespanParams &params,
+                                             bool coinbase,
+                                             uint64_t fee_per_output) {
+    if (coinbase) {
+        return params.max_blocks;
+    }
+    const uint64_t extension = fee_per_output / params.rent_atoms_per_block;
+    if (extension >= params.max_blocks - params.min_blocks) {
+        return params.max_blocks;
+    }
+    return params.min_blocks + extension;
+}
+
+inline uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
+                                          uint64_t fee_per_output = 0) {
+    return ComputeUtxoLifespanBlocks(UtxoLifespan(), coinbase, fee_per_output);
+}
+
+inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
+                                            bool coinbase,
+                                            uint64_t fee_per_output = 0) {
+    const uint64_t lifespan = ComputeUtxoLifespanBlocks(coinbase, fee_per_output);
+    if (creation_height > std::numeric_limits<uint64_t>::max() - lifespan) {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    return creation_height + lifespan;
+}
+
+// What a transaction's fee buys each coin it creates. Every coin of one
+// transaction gets the same terms.
+struct CoinTerms {
+    uint64_t fee_per_output{};
+    uint64_t expiration_height{};
+};
+
+// The one place a new coin's fee share and expiration height are computed.
+// fee_atoms is the creating transaction's fee: its native inputs less all of
+// its native outputs, burn outputs included among the outputs, so burned
+// value buys no lifespan. coin_count is the number of coins the transaction
+// creates (its outputs that are not burns). A coinbase pays no fee.
+inline CoinTerms ComputeCoinTerms(uint64_t creation_height, bool coinbase,
+                                  uint64_t fee_atoms, size_t coin_count) {
+    const uint64_t fee_per_output =
+        coinbase ? 0 : ComputeTxFeePerSpendableOutput(fee_atoms, coin_count);
+    return {fee_per_output, ComputeUtxoExpirationHeight(
+                                creation_height, coinbase, fee_per_output)};
+}
+
+inline uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
+    return ComputeUtxoLifespanBlocks(coin.coinbase, coin.fee_per_output);
+}
+
+inline uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
+    if (coin.expiration_height != 0) {
+        return coin.expiration_height;
+    }
+    return ComputeUtxoExpirationHeight(coin.creation_height, coin.coinbase,
+                                       coin.fee_per_output);
+}
+
+inline bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
+    return block_height >= ComputeUtxoExpirationHeight(coin);
+}
+
+constexpr uint64_t ComputeCleaningCrewBounty(size_t swept_count,
+                                             uint64_t total_block_fees_atoms) {
+    const uint64_t capped_count = std::min<uint64_t>(
+        static_cast<uint64_t>(swept_count), MAX_EXPIRY_SWEEPS_PER_BLOCK);
+    const uint64_t uncapped = capped_count * CLEANING_CREW_BASE_REWARD_ATOMS;
+    return std::min(uncapped, total_block_fees_atoms / 2);
+}
+
+struct ExpirySweepResult {
+    std::vector<Coin> swept_coins;
+    uint64_t swept_count{};
+    uint64_t burned_value_atoms{};
+    uint64_t cleaning_crew_bounty_atoms{};
 };
 
 // Coin output grammar is checked by the P01 Output codec. Burn outputs reject.
@@ -64,6 +191,12 @@ public:
     bool Insert(const Coin &coin); // Reject duplicate outpoint or occupied key.
     bool Erase(const Outpoint &outpoint);
     const Coin *Find(const Outpoint &outpoint) const;
+    std::vector<Coin> CollectExpiredCoins(
+        uint64_t block_height,
+        size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK) const;
+    ExpirySweepResult SweepExpired(
+        uint64_t block_height, uint64_t total_block_fees_atoms = 0,
+        size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK);
     Hash Root() const;
     CoinProof Prove(const Outpoint &query) const;
     size_t Size() const { return coins_.size(); }
