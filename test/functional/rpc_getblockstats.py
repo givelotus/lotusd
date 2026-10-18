@@ -5,6 +5,8 @@
 #
 # Test getblockstats rpc call
 #
+from decimal import Decimal
+
 import decimal
 import json
 import os
@@ -62,19 +64,19 @@ class GetblockstatsTest(BitcoinTestFramework):
 
         address = self.nodes[0].get_deterministic_priv_key().address
         self.nodes[0].sendtoaddress(
-            address=address, amount=10000000, subtractfeefromamount=True
+            address=address, amount=1000, subtractfeefromamount=True
         )
         self.generate(self.nodes[0], 1)
 
         self.nodes[0].sendtoaddress(
-            address=address, amount=10000000, subtractfeefromamount=True
+            address=address, amount=1000, subtractfeefromamount=True
         )
         self.nodes[0].sendtoaddress(
-            address=address, amount=10000000, subtractfeefromamount=False
+            address=address, amount=1000, subtractfeefromamount=False
         )
-        self.nodes[0].settxfee(amount=3000)
+        self.nodes[0].settxfee(amount=Decimal("0.3"))
         self.nodes[0].sendtoaddress(
-            address=address, amount=1000000, subtractfeefromamount=True
+            address=address, amount=100, subtractfeefromamount=True
         )
         self.sync_all()
         self.generate(self.nodes[0], 1)
