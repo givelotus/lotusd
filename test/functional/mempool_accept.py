@@ -95,8 +95,8 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
             node.createrawtransaction(
                 inputs=[{"txid": coin["txid"], "vout": coin["vout"]}],
                 outputs=[
-                    {node.getnewaddress(): 300000},
-                    {node.getnewaddress(): 49000000},
+                    {node.getnewaddress(): 30},
+                    {node.getnewaddress(): 4900},
                 ],
             )
         )["hex"]
@@ -115,11 +115,11 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         )
 
         self.log.info("A transaction not in the mempool")
-        fee = Decimal("7.00")
+        fee = Decimal("0.0007")
         raw_tx_0 = node.signrawtransactionwithwallet(
             node.createrawtransaction(
                 inputs=[{"txid": txid_in_block, "vout": 0, "sequence": 0xFFFFFFFD}],
-                outputs=[{node.getnewaddress(): Decimal(300_000) - fee}],
+                outputs=[{node.getnewaddress(): Decimal(30) - fee}],
             )
         )["hex"]
         tx = FromHex(CTransaction(), raw_tx_0)
@@ -139,7 +139,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         self.log.info("A final transaction not in the mempool")
         # Pick a random coin(base) to spend
         coin = coins.pop()
-        output_amount = Decimal(25_000)
+        output_amount = Decimal(Decimal("2.5"))
         raw_tx_final = node.signrawtransactionwithwallet(
             node.createrawtransaction(
                 inputs=[
@@ -235,7 +235,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
                     {"txid": txid_0, "vout": 0},
                     {"txid": txid_1, "vout": 0},
                 ],
-                outputs=[{node.getnewaddress(): 100000}],
+                outputs=[{node.getnewaddress(): 10}],
             )
         )["hex"]
         txid_spend_both = node.sendrawtransaction(
@@ -262,7 +262,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         raw_tx_reference = node.signrawtransactionwithwallet(
             node.createrawtransaction(
                 inputs=[{"txid": txid_spend_both, "vout": 0}],
-                outputs=[{node.getnewaddress(): 50000}],
+                outputs=[{node.getnewaddress(): 5}],
             )
         )["hex"]
         tx = FromHex(CTransaction(), raw_tx_reference)
@@ -273,7 +273,7 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
                     "txid": tx.txid_hex,
                     "allowed": True,
                     "size": tx.billable_size(),
-                    "fees": {"base": Decimal(100_000 - 50_000)},
+                    "fees": {"base": Decimal(10 - 5)},
                 }
             ],
             rawtxs=[ToHex(tx)],
