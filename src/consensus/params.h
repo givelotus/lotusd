@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <lotus_v2/sparse_state.h>
 #include <primitives/blockhash.h>
 #include <script/script.h>
 #include <uint256.h>
