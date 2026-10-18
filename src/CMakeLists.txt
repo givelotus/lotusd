@@ -639,12 +639,14 @@ add_library(server
 	avalanche/delegation.cpp
 	avalanche/delegationbuilder.cpp
 	avalanche/peermanager.cpp
+	avalanche/preconsensus.cpp
 	avalanche/processor.cpp
 	avalanche/proof.cpp
 	avalanche/proofid.cpp
 	avalanche/proofbuilder.cpp
 	avalanche/proofpool.cpp
 	avalanche/stakecontendercache.cpp
+	avalanche/treasury.cpp
 	avalanche/voterecord.cpp
 	banman.cpp
 	blockencodings.cpp
@@ -1070,11 +1072,13 @@ if(BUILD_CHAINSTATE)
 		avalanche/delegation.cpp
 		avalanche/delegationbuilder.cpp
 		avalanche/peermanager.cpp
+		avalanche/preconsensus.cpp
 		avalanche/processor.cpp
 		avalanche/proof.cpp
 		avalanche/proofid.cpp
 		avalanche/proofpool.cpp
 		avalanche/stakecontendercache.cpp
+		avalanche/treasury.cpp
 		avalanche/voterecord.cpp
 		cashaddr.cpp         # via cashaddrenc.cpp
 		cashaddrenc.cpp      # via key_io.cpp
@@ -1132,8 +1136,8 @@ if(BUILD_CHAINSTATE)
 endif()
 
 # lotusd
-add_executable(lotusd bitcoind.cpp)
-target_link_libraries(lotusd server)
+add_executable(lotusd bitcoind.cpp lotus_v2/development_command.cpp)
+target_link_libraries(lotusd server lotus_v2_validation)
 generate_windows_version_info(lotusd
 	DESCRIPTION "Lotus node with a JSON-RPC server"
 )
@@ -1158,3 +1162,6 @@ target_sources(server PRIVATE net/v2_protocol_handler.cpp)
 target_sources(server PRIVATE net/txrelay_index.cpp)
 
 target_sources(server PRIVATE avalanche/preconsensus.cpp)
+
+# Native chainstate/transport callers require the native validation implementation.
+target_link_libraries(server lotus_v2_validation)
