@@ -148,8 +148,10 @@ void CTxMemPool::AddTransactionsUpdated(unsigned int n) {
 
 CTxMemPool::txiter CTxMemPool::addUnchecked(
     CTxMemPoolEntryRef entry,
-    bool search_mempool_parents,
-    std::span<const txiter> batch_parent_iters) {
+    bool has_mempool_parents,
+    const std::vector<int32_t> *batch_parent_indices,
+    const std::vector<txiter> *batch_iters,
+    std::span<const txiter> known_parent_iters) {
     AssertLockHeld(cs);
     // get a guaranteed unique id (in case tests re-use the same object)
     entry->SetEntryId(nextEntryId++);
@@ -163,6 +165,8 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
         Assume(entry->GetFee() == entry->GetModifiedFee());
         entry->UpdateModifiedFee(feeDelta);
     }
+
+    const bool had_mempool_txs = !mapTx.empty();
 
     // Add to memory pool without checking anything.
     // Used by AcceptToMemoryPool(), which DOES do all the appropriate checks.
@@ -183,22 +187,38 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
 
     const CTransactionRef tx = entry->GetSharedTx();
     const TxId *last_parent_txid = nullptr;
-    for (const CTxIn &in : tx->vin) {
+    for (size_t i = 0; i < tx->vin.size(); ++i) {
+        const CTxIn &in = tx->vin[i];
+        if (in.nFlags == 3) {
+            continue;
+        }
         // Admission excludes conflicting claims under cs before reaching here.
         Assume(m_next_tx.insert(in.prevout, tx));
-        m_utxo_fast_filter.MarkSpentInMempool(in.prevout.GetTxId().begin(), in.prevout.GetN());
-        if (search_mempool_parents &&
-            (!last_parent_txid || *last_parent_txid != in.prevout.GetTxId())) {
+        m_utxo_fast_filter.MarkSpentInMempool(in.prevout.GetTxId().begin(),
+                                              in.prevout.GetN());
+        if (has_mempool_parents && had_mempool_txs &&
+            (last_parent_txid == nullptr ||
+             *last_parent_txid != in.prevout.GetTxId())) {
             last_parent_txid = &in.prevout.GetTxId();
-            auto pit = mapTx.find(*last_parent_txid);
-            if (pit != mapTx.end() && pit != newit) {
-                UpdateParent(newit, pit, true);
-                UpdateChild(pit, newit, true);
+            if (batch_parent_indices != nullptr && batch_iters != nullptr &&
+                i < batch_parent_indices->size() &&
+                (*batch_parent_indices)[i] >= 0) {
+                const txiter pit = (*batch_iters)[(*batch_parent_indices)[i]];
+                if (pit != newit) {
+                    UpdateParent(newit, pit, true);
+                    UpdateChild(pit, newit, true);
+                }
+            } else {
+                auto pit = mapTx.find(*last_parent_txid);
+                if (pit != mapTx.end() && pit != newit) {
+                    UpdateParent(newit, pit, true);
+                    UpdateChild(pit, newit, true);
+                }
             }
         }
     }
-    if (!search_mempool_parents) {
-        for (const txiter &pit : batch_parent_iters) {
+    if (!has_mempool_parents) {
+        for (const txiter &pit : known_parent_iters) {
             if (pit != mapTx.end() && pit != newit) {
                 UpdateParent(newit, pit, true);
                 UpdateChild(pit, newit, true);
@@ -1585,6 +1605,8 @@ const HeldEntry *CTxMemPool::Hold(CTransactionRef tx, Amount fee,
     std::sort(parents.begin(), parents.end());
     parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
     for (const CTxIn &in : tx->vin) {
+        // A mint input spends no output.
+        if (in.nFlags == 3) continue;
         m_held_next[in.prevout].push_back(key);
     }
     for (const PoolKey &parent : parents) {
@@ -1606,6 +1628,8 @@ std::optional<HeldEntry> CTxMemPool::EvictHeld(const PoolKey &key) {
     HeldEntry entry{std::move(it->second)};
     m_held.erase(it);
     for (const CTxIn &in : entry.tx->vin) {
+        // A mint input spends no output.
+        if (in.nFlags == 3) continue;
         auto spenders{m_held_next.find(in.prevout)};
         if (spenders == m_held_next.end()) continue;
         auto &keys{spenders->second};
@@ -1724,6 +1748,8 @@ bool CTxMemPool::HeldConsistent() const {
     for (const auto &[key, entry] : m_held) {
         if (!(PoolKey::Of(*entry.tx) == key)) return false;
         for (const CTxIn &in : entry.tx->vin) {
+            // A mint input spends no output.
+            if (in.nFlags == 3) continue;
             const auto spenders{HeldSpendersOf(in.prevout)};
             if (std::count(spenders.begin(), spenders.end(), key) != 1) return false;
             ++spends;
