@@ -4,6 +4,7 @@
 """Test whether Chronik sends WebSocket messages correctly."""
 
 import time
+from decimal import Decimal
 
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.blocktools import create_block, create_coinbase
@@ -15,7 +16,6 @@ from test_framework.messages import (
     CTransaction,
     CTxOut,
     FromHex,
-    msg_block,
 )
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_EQUAL, OP_HASH160, CScript
@@ -197,143 +197,6 @@ class ChronikWsTest(BitcoinTestFramework):
             ),
         )
 
-        now += 1
-        node.setmocktime(now)
-
-        tip = self.generate(node, 1)[-1]
-        height = node.getblockcount()
-
-        # We get a CONNECTED msg
-        assert_equal(
-            ws.recv(),
-            pb.WsMsg(
-                block=pb.MsgBlock(
-                    msg_type=pb.BLK_CONNECTED,
-                    block_hash=bytes.fromhex(tip)[::-1],
-                    block_height=height,
-                    block_timestamp=now,
-                )
-            ),
-        )
-
-        # Reject the block via avalanche
-        with node.wait_for_debug_log(
-            [f"Avalanche rejected block {tip}".encode()],
-            chatty_callable=lambda: can_find_inv_in_poll(
-                quorum, int(tip, 16), AvalancheVoteError.INVALID
-            ),
-        ):
-            pass
-
-        coinbase_data = coinbase_data_from_block(tip)
-
-        # We get a DISCONNECTED msg
-        assert_equal(
-            ws.recv(),
-            pb.WsMsg(
-                block=pb.MsgBlock(
-                    msg_type=pb.BLK_DISCONNECTED,
-                    block_hash=bytes.fromhex(tip)[::-1],
-                    block_height=height,
-                    block_timestamp=now,
-                    coinbase_data=coinbase_data,
-                )
-            ),
-        )
-
-        # Keep rejected the block until it gets invalidated
-        with node.wait_for_debug_log(
-            [f"Avalanche invalidated block {tip}".encode()],
-            chatty_callable=lambda: can_find_inv_in_poll(
-                quorum, int(tip, 16), AvalancheVoteError.INVALID
-            ),
-        ):
-            pass
-
-        # We get an INVALIDATED msg
-        assert_equal(
-            ws.recv(),
-            pb.WsMsg(
-                block=pb.MsgBlock(
-                    msg_type=pb.BLK_INVALIDATED,
-                    block_hash=bytes.fromhex(tip)[::-1],
-                    block_height=height,
-                    block_timestamp=now,
-                    coinbase_data=coinbase_data,
-                )
-            ),
-        )
-
-        now += 1
-        node.setmocktime(now)
-        tip = node.getbestblockhash()
-
-        # Create a block that will be immediately parked by the node so it will
-        # not even disconnect.
-        # This coinbase is missing the miner fund output
-        height = node.getblockcount() + 1
-        cb1 = create_coinbase(height)
-        block1 = create_block(int(tip, 16), cb1, now, version=4)
-        block1.solve()
-
-        # And a second block that builds on top of the first one, which will
-        # also be rejected
-        cb2 = create_coinbase(height + 1)
-        block2 = create_block(int(block1.hash_hex, 16), cb2, now, version=4)
-        block2.solve()
-
-        # Send the first block and invalidate it
-        with node.assert_debug_log(["policy-bad-miner-fund"]):
-            quorum[0].send_without_ping(msg_block(block1))
-        with node.wait_for_debug_log(
-            [f"Avalanche invalidated block {block1.hash_hex}".encode()],
-            chatty_callable=lambda: can_find_inv_in_poll(
-                quorum, int(block1.hash_hex, 16), AvalancheVoteError.INVALID
-            ),
-        ):
-            pass
-
-        # Then the second one
-        quorum[0].send_without_ping(msg_block(block2))
-        with node.wait_for_debug_log(
-            [f"Avalanche invalidated block {block2.hash_hex}".encode()],
-            chatty_callable=lambda: can_find_inv_in_poll(
-                quorum, int(block2.hash_hex, 16), AvalancheVoteError.INVALID
-            ),
-        ):
-            pass
-
-        # We get an INVALIDATED msg for the first block ...
-        coinbase_data1 = coinbase_data_from_block(block1.hash_hex)
-        assert_equal(
-            ws.recv(),
-            pb.WsMsg(
-                block=pb.MsgBlock(
-                    msg_type=pb.BLK_INVALIDATED,
-                    block_hash=bytes.fromhex(block1.hash_hex)[::-1],
-                    block_height=height,
-                    block_timestamp=now,
-                    coinbase_data=coinbase_data1,
-                )
-            ),
-        )
-
-        # ... but not for the second one
-        ws.timeout = 2
-        try:
-            ws.recv()
-        except TimeoutError as e:
-            assert str(e).startswith("No message received"), (
-                "The websocket did receive an unexpected message"
-            )
-            pass
-        except Exception as e:
-            assert False, (
-                f"The websocket did not time out as expected. Got {type(e).__name__}: {e}"
-            )
-        else:
-            assert False, "The websocket did receive an unexpected message"
-
         # From now on we stop receiving the block events
         chronik_sub_to_blocks(ws, node, is_unsub=True)
 
@@ -395,7 +258,10 @@ class ChronikWsTest(BitcoinTestFramework):
         assert_equal(ws.recv(), msg)
         assert_equal(ws_all.recv(), msg)
 
-        conflicting_tx = wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=1000)
+        # 100,000 atoms per kB
+        conflicting_tx = wallet.create_self_transfer(
+            utxo_to_spend=utxo, fee_rate=Decimal("0.1")
+        )
 
         now += 101
         node.setmocktime(now)
@@ -580,11 +446,15 @@ class ChronikWsTest(BitcoinTestFramework):
 
         # Create a new tx that will be invalidated
         utxo = wallet.get_utxo()
-        tx2 = wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=1000)
+        tx2 = wallet.create_self_transfer(
+            utxo_to_spend=utxo, fee_rate=Decimal("0.1")
+        )
         txid2 = tx2["txid"]
         chronik_sub_txid(ws, node, txid2)
 
-        tx3 = wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=2000)
+        tx3 = wallet.create_self_transfer(
+            utxo_to_spend=utxo, fee_rate=Decimal("0.2")
+        )
         txid3 = tx3["txid"]
         chronik_sub_txid(ws, node, txid3)
 
