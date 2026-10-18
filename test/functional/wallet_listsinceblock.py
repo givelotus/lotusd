@@ -41,7 +41,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
 
     def test_no_blockhash(self):
         self.log.info("Test no blockhash")
-        txid = self.nodes[2].sendtoaddress(self.nodes[0].getnewaddress(), 1000000)
+        txid = self.nodes[2].sendtoaddress(self.nodes[0].getnewaddress(), 100)
         (blockhash,) = self.generate(self.nodes[2], 1)
         blockheight = self.nodes[2].getblockheader(blockhash)["height"]
 
@@ -51,7 +51,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
             {"txid": txid},
             {
                 "category": "receive",
-                "amount": 1000000,
+                "amount": 100,
                 "blockhash": blockhash,
                 "blockheight": blockheight,
                 "confirmations": 1,
@@ -151,7 +151,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
         self.split_network()
 
         # send to nodes[0] from nodes[2]
-        senttx = self.nodes[2].sendtoaddress(self.nodes[0].getnewaddress(), 1000000)
+        senttx = self.nodes[2].sendtoaddress(self.nodes[0].getnewaddress(), 100)
 
         # generate on both sides
         nodes1_last_blockhash = self.generate(
@@ -194,8 +194,8 @@ class ListSinceBlockTest(BitcoinTestFramework):
 
         Problematic case:
 
-        1. User 1 receives XEC in tx1 from utxo1 in block aa1.
-        2. User 2 receives XEC in tx2 from utxo1 (same) in block bb1
+        1. User 1 receives XPI in tx1 from utxo1 in block aa1.
+        2. User 2 receives XPI in tx2 from utxo1 (same) in block bb1
         3. User 1 sees 2 confirmations at block aa3.
         4. Reorg into bb chain.
         5. User 1 asks `listsinceblock aa3` and does not see that tx1 is now
@@ -217,7 +217,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
         address = cashaddr.encode_full(
             "ecregtest", cashaddr.PUBKEY_TYPE, hash160(eckey.get_pubkey().get_bytes())
         )
-        self.nodes[2].sendtoaddress(address, 10_000_000)
+        self.nodes[2].sendtoaddress(address, 1000)
         self.generate(self.nodes[2], 6)
         self.nodes[2].importprivkey(privkey)
         utxos = self.nodes[2].listunspent()
@@ -228,9 +228,9 @@ class ListSinceBlockTest(BitcoinTestFramework):
         self.split_network()
 
         # send from nodes[1] using utxo to nodes[0]
-        change = f"{float(utxo['amount']) - 1000300.0:.2f}"
+        change = f"{float(utxo['amount']) - 100.03:.6f}"
         recipient_dict = {
-            self.nodes[0].getnewaddress(): 1000000,
+            self.nodes[0].getnewaddress(): 100,
             self.nodes[1].getnewaddress(): change,
         }
         utxo_dicts = [
@@ -247,7 +247,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
 
         # send from nodes[2] using utxo to nodes[3]
         recipient_dict2 = {
-            self.nodes[3].getnewaddress(): 1000000,
+            self.nodes[3].getnewaddress(): 100,
             self.nodes[2].getnewaddress(): change,
         }
         self.nodes[2].sendrawtransaction(
@@ -315,9 +315,9 @@ class ListSinceBlockTest(BitcoinTestFramework):
         # create and sign a transaction
         utxos = self.nodes[2].listunspent()
         utxo = utxos[0]
-        change = f"{float(utxo['amount']) - 1000300.0:.2f}"
+        change = f"{float(utxo['amount']) - 100.03:.6f}"
         recipient_dict = {
-            self.nodes[0].getnewaddress(): 1000000,
+            self.nodes[0].getnewaddress(): 100,
             self.nodes[2].getnewaddress(): change,
         }
         utxo_dicts = [

@@ -221,7 +221,7 @@ class WalletSendTest(BitcoinTestFramework):
             assert_equal(res, [{"success": True}, {"success": True}])
 
         # fund w3
-        w0.sendtoaddress(a2_receive, 10_000_000)
+        w0.sendtoaddress(a2_receive, 1000)
         self.generate(self.nodes[0], 1)
 
         # w4 has private keys enabled, but only contains watch-only keys (from
@@ -243,34 +243,34 @@ class WalletSendTest(BitcoinTestFramework):
             assert_equal(res, [{"success": True}])
 
         # fund w4
-        w0.sendtoaddress(a2_receive, 10_000_000)
+        w0.sendtoaddress(a2_receive, 1000)
         self.generate(self.nodes[0], 1)
 
         self.log.info("Send to address...")
-        self.test_send(from_wallet=w0, to_wallet=w1, amount=1_000_000)
+        self.test_send(from_wallet=w0, to_wallet=w1, amount=100)
         self.test_send(
-            from_wallet=w0, to_wallet=w1, amount=1_000_000, add_to_wallet=True
+            from_wallet=w0, to_wallet=w1, amount=100, add_to_wallet=True
         )
 
         self.log.info("Don't broadcast...")
         res = self.test_send(
-            from_wallet=w0, to_wallet=w1, amount=1_000_000, add_to_wallet=False
+            from_wallet=w0, to_wallet=w1, amount=100, add_to_wallet=False
         )
         assert res["hex"]
 
         self.log.info("Return PSBT...")
-        res = self.test_send(from_wallet=w0, to_wallet=w1, amount=1_000_000, psbt=True)
+        res = self.test_send(from_wallet=w0, to_wallet=w1, amount=100, psbt=True)
         assert res["psbt"]
 
         self.log.info(
             "Create transaction that spends to address, but don't broadcast..."
         )
         self.test_send(
-            from_wallet=w0, to_wallet=w1, amount=1_000_000, add_to_wallet=False
+            from_wallet=w0, to_wallet=w1, amount=100, add_to_wallet=False
         )
 
         self.log.info("Create PSBT from watch-only wallet w3, sign with w2...")
-        res = self.test_send(from_wallet=w3, to_wallet=w1, amount=1_000_000)
+        res = self.test_send(from_wallet=w3, to_wallet=w1, amount=100)
         res = w2.walletprocesspsbt(res["psbt"])
         assert res["complete"]
 
@@ -280,13 +280,13 @@ class WalletSendTest(BitcoinTestFramework):
         self.test_send(
             from_wallet=w4,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             expect_error=(-4, "Insufficient funds"),
         )
         res = self.test_send(
             from_wallet=w4,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             include_watching=True,
             add_to_wallet=False,
         )
@@ -294,7 +294,7 @@ class WalletSendTest(BitcoinTestFramework):
         assert res["complete"]
 
         self.log.info("Create OP_RETURN...")
-        self.test_send(from_wallet=w0, to_wallet=w1, amount=1_000_000)
+        self.test_send(from_wallet=w0, to_wallet=w1, amount=100)
         self.test_send(
             from_wallet=w0,
             data="Hello World",
@@ -309,16 +309,16 @@ class WalletSendTest(BitcoinTestFramework):
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
-            fee_rate=Decimal("20.00"),
+            amount=100,
+            fee_rate=Decimal("0.002"),
             add_to_wallet=False,
         )
         fee = self.nodes[1].decodepsbt(res["psbt"])["fee"]
-        assert_fee_amount(fee, len(res["hex"]) // 2, Decimal("20.00"))
+        assert_fee_amount(fee, len(res["hex"]) // 2, Decimal("0.002"))
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             fee_rate=-1,
             expect_error=(-3, "Amount out of range"),
         )
@@ -326,13 +326,13 @@ class WalletSendTest(BitcoinTestFramework):
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
-            fee_rate=Decimal("1.00"),
+            amount=100,
+            fee_rate=Decimal("0.0001"),
             expect_error=(
                 -4,
                 (
-                    "Fee rate (1.00 XEC/kB) is lower than the minimum fee rate setting"
-                    " (10.00 XEC/kB)"
+                    "Fee rate (0.000100 XPI/kB) is lower than the minimum fee rate setting"
+                    " (0.001000 XPI/kB)"
                 ),
             ),
         )
@@ -351,24 +351,24 @@ class WalletSendTest(BitcoinTestFramework):
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=5100,
             inputs=[],
             add_to_wallet=False,
         )
         assert res["complete"]
         utxo1 = w0.listunspent()[0]
-        assert_equal(utxo1["amount"], 50_000_000)
+        assert_equal(utxo1["amount"], 5000)
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=5100,
             inputs=[utxo1],
             expect_error=(-4, "Insufficient funds"),
         )
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=5100,
             inputs=[utxo1],
             add_inputs=False,
             expect_error=(-4, "Insufficient funds"),
@@ -376,7 +376,7 @@ class WalletSendTest(BitcoinTestFramework):
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=51_000_000,
+            amount=5100,
             inputs=[utxo1],
             add_inputs=True,
             add_to_wallet=False,
@@ -387,7 +387,7 @@ class WalletSendTest(BitcoinTestFramework):
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             change_address="not an address",
             expect_error=(-5, "Change address must be a valid bitcoin address"),
         )
@@ -395,7 +395,7 @@ class WalletSendTest(BitcoinTestFramework):
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             add_to_wallet=False,
             change_address=change_address,
         )
@@ -403,7 +403,7 @@ class WalletSendTest(BitcoinTestFramework):
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             add_to_wallet=False,
             change_address=change_address,
             change_position=0,
@@ -419,7 +419,7 @@ class WalletSendTest(BitcoinTestFramework):
         self.log.info("Set lock time...")
         height = self.nodes[0].getblockchaininfo()["blocks"]
         res = self.test_send(
-            from_wallet=w0, to_wallet=w1, amount=1_000_000, locktime=height + 1
+            from_wallet=w0, to_wallet=w1, amount=100, locktime=height + 1
         )
         assert res["complete"]
         assert res["txid"]
@@ -443,11 +443,11 @@ class WalletSendTest(BitcoinTestFramework):
 
         self.log.info("Lock unspents...")
         utxo1 = w0.listunspent()[0]
-        assert_greater_than(utxo1["amount"], 1_000_000)
+        assert_greater_than(utxo1["amount"], 100)
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             inputs=[utxo1],
             add_to_wallet=False,
             lock_unspents=True,
@@ -459,7 +459,7 @@ class WalletSendTest(BitcoinTestFramework):
         res = self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             inputs=[utxo1],
             add_to_wallet=False,
         )
@@ -469,22 +469,22 @@ class WalletSendTest(BitcoinTestFramework):
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,
-            amount=1_000_000,
+            amount=100,
             subtract_fee_from_outputs=[0],
         )
 
         self.log.info("Include unsafe inputs")
         self.nodes[1].createwallet(wallet_name="w5")
         w5 = self.nodes[1].get_wallet_rpc("w5")
-        self.test_send(from_wallet=w0, to_wallet=w5, amount=2_000_000)
+        self.test_send(from_wallet=w0, to_wallet=w5, amount=200)
         self.test_send(
             from_wallet=w5,
             to_wallet=w0,
-            amount=1_000_000,
+            amount=100,
             expect_error=(-4, "Insufficient funds"),
         )
         res = self.test_send(
-            from_wallet=w5, to_wallet=w0, amount=1_000_000, include_unsafe=True
+            from_wallet=w5, to_wallet=w0, amount=100, include_unsafe=True
         )
         assert res["complete"]
 

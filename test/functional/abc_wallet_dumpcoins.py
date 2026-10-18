@@ -47,7 +47,7 @@ class DumpCoinsTest(BitcoinTestFramework):
                         "txid": coinbases[0],
                         "vout": 0,
                         "depth": 101,
-                        "value": Decimal("50000000.00"),
+                        "value": Decimal("5000"),
                     }
                 ],
             },
@@ -62,7 +62,7 @@ class DumpCoinsTest(BitcoinTestFramework):
                         "txid": coinbases[0],
                         "vout": 0,
                         "depth": 102,
-                        "value": Decimal("50000000.00"),
+                        "value": Decimal("5000"),
                     }
                 ],
                 address1: [
@@ -70,7 +70,7 @@ class DumpCoinsTest(BitcoinTestFramework):
                         "txid": coinbases[1],
                         "vout": 0,
                         "depth": 101,
-                        "value": Decimal("50000000.00"),
+                        "value": Decimal("5000"),
                     }
                 ],
             },

@@ -59,17 +59,17 @@ class ImportPrunedFundsTest(BitcoinTestFramework):
         assert_equal(address_info["ismine"], False)
 
         # Send funds to self
-        txnid1 = self.nodes[0].sendtoaddress(address1, 100000)
+        txnid1 = self.nodes[0].sendtoaddress(address1, 10)
         self.generate(self.nodes[0], 1)
         rawtxn1 = self.nodes[0].gettransaction(txnid1)["hex"]
         proof1 = self.nodes[0].gettxoutproof([txnid1])
 
-        txnid2 = self.nodes[0].sendtoaddress(address2, 50000)
+        txnid2 = self.nodes[0].sendtoaddress(address2, 5)
         self.generate(self.nodes[0], 1)
         rawtxn2 = self.nodes[0].gettransaction(txnid2)["hex"]
         proof2 = self.nodes[0].gettxoutproof([txnid2])
 
-        txnid3 = self.nodes[0].sendtoaddress(address3, 25000)
+        txnid3 = self.nodes[0].sendtoaddress(address3, Decimal("2.5"))
         self.generate(self.nodes[0], 1)
         rawtxn3 = self.nodes[0].gettransaction(txnid3)["hex"]
         proof3 = self.nodes[0].gettxoutproof([txnid3])
@@ -101,7 +101,7 @@ class ImportPrunedFundsTest(BitcoinTestFramework):
         w1.importprunedfunds(rawtxn3, proof3)
         assert [tx for tx in w1.listtransactions() if tx["txid"] == txnid3]
         balance3 = w1.getbalance()
-        assert_equal(balance3, Decimal("25000"))
+        assert_equal(balance3, Decimal("2.5"))
 
         # Addresses Test - after import
         address_info = w1.getaddressinfo(address1)

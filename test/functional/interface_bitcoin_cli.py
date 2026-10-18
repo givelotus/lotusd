@@ -14,11 +14,11 @@ from test_framework.util import (
     get_auth_cookie,
 )
 
-# The block reward of coinbaseoutput.nValue (50) MegXEC/block matures after
+# The block reward of coinbaseoutput.nValue (5,000 XPI) per block matures after
 # COINBASE_MATURITY (100) blocks. Therefore, after mining 101 blocks we expect
-# node 0 to have a balance of (BLOCKS - COINBASE_MATURITY) * 50 MegXEC/block.
+# node 0 to have a balance of (BLOCKS - COINBASE_MATURITY) * 5,000 XPI per block.
 BLOCKS = COINBASE_MATURITY + 1
-BALANCE = (BLOCKS - 100) * 50000000
+BALANCE = (BLOCKS - 100) * 5000
 
 JSON_PARSING_ERROR = "error: Error parsing JSON: foo"
 BLOCKS_VALUE_OF_ZERO = (
@@ -190,9 +190,9 @@ class TestBitcoinCli(BitcoinTestFramework):
             # wallets.
             wallets = [self.default_wallet_name, "Encrypted", "secret"]
             amounts = [
-                BALANCE + Decimal("9999995.50"),
-                Decimal(9000000),
-                Decimal(31000000),
+                BALANCE + Decimal("999.99955"),
+                Decimal(900),
+                Decimal(3100),
             ]
             self.nodes[0].createwallet(wallet_name=wallets[1])
             self.nodes[0].createwallet(wallet_name=wallets[2])

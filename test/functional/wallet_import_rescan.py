@@ -7,12 +7,12 @@ Test rescan behavior of importaddress, importpubkey, importprivkey, and
 importmulti RPCs with different types of keys and rescan options.
 
 In the first part of the test, node 0 creates an address for each type of
-import RPC call and node 0 sends XEC to it. Then other nodes import the
+import RPC call and node 0 sends XPI to it. Then other nodes import the
 addresses, and the test makes listtransactions and getbalance calls to confirm
 that the importing node either did or did not execute rescans picking up the
 send transactions.
 
-In the second part of the test, node 0 sends more XEC to each address, and the
+In the second part of the test, node 0 sends more XPI to each address, and the
 test makes more listtransactions and getbalance calls to confirm that the
 importing nodes pick up the new transactions regardless of whether rescans
 happened previously.
@@ -143,12 +143,12 @@ IMPORT_NODES = [
 # Rescans start at the earliest block up to 2 hours before the key timestamp.
 TIMESTAMP_WINDOW = 2 * 60 * 60
 
-AMOUNT_DUST = 5.46
+AMOUNT_DUST = 0.000546
 
 
 def get_rand_amount():
-    r = random.uniform(AMOUNT_DUST, 1000000)
-    return Decimal(str(round(r, 2)))
+    r = random.uniform(AMOUNT_DUST, 100)
+    return Decimal(str(round(r, 6)))
 
 
 class ImportRescanTest(BitcoinTestFramework):

@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the isfinalxxx RPCS."""
 
+from decimal import Decimal
+
 import random
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
@@ -26,7 +28,7 @@ class AvalancheIsFinalTest(BitcoinTestFramework):
     num_nodes = 1
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
             "-avaminquorumstake=0",
@@ -96,7 +98,7 @@ class AvalancheIsFinalTest(BitcoinTestFramework):
             self.log.info("Check mempool transactions are not finalized")
             # Mature some utxos
             tip = self.generate(node, COINBASE_MATURITY, sync_fun=self.no_op)[-1]
-            wallet_txid = node.sendtoaddress(ADDRESS_ECREG_UNSPENDABLE, 1_000_000)
+            wallet_txid = node.sendtoaddress(ADDRESS_ECREG_UNSPENDABLE, 100)
             assert wallet_txid in node.getrawmempool()
             assert_raises_rpc_error(
                 -5,
@@ -162,7 +164,7 @@ class AvalancheIsFinalTest(BitcoinTestFramework):
             self.wait_until(lambda: is_finalblock(tip))
             assert node.isfinaltransaction(wallet_txid)
 
-            wallet_txid = node.sendtoaddress(ADDRESS_ECREG_UNSPENDABLE, 1_000_000)
+            wallet_txid = node.sendtoaddress(ADDRESS_ECREG_UNSPENDABLE, 100)
             assert wallet_txid in node.getrawmempool()
             assert not node.isfinaltransaction(wallet_txid)
 
