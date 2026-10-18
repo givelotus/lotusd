@@ -37,9 +37,9 @@ class AvalancheRemoteProofsTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=10000",
+            "-avaproofstakeutxodustthreshold=1",
             "-avaproofstakeutxoconfirmations=1",
-            "-avaminquorumstake=1000000",
+            "-avaminquorumstake=100",
             "-avaminavaproofsnodecount=0",
             "-avacooldown=0",
             "-persistavapeers=0",
