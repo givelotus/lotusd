@@ -28,10 +28,11 @@ from typing import Any, Dict, List, Optional
 
 from .address import ADDRESS_ECREG_UNSPENDABLE
 from .authproxy import JSONRPCException
+from .currency import RpcCurrency
 from .descriptors import descsum_create
 from .jsonrpctools import ChronikElectrumClient
 from .log_messages import assert_no_drops, has_message, read_records
-from .messages import XEC, CTransaction, FromHex
+from .messages import CTransaction, FromHex
 from .p2p import P2P_SUBVERSION
 from .util import (
     EncodeDecimal,
@@ -197,7 +198,7 @@ class TestNode:
         if use_cli and not os.path.isfile(bitcoin_cli):
             raise FileNotFoundError(
                 f"Binary '{bitcoin_cli}' could not be found.\nTry setting it"
-                f" manually:\n\tBITCOINCLI=<path/to/lotus-cli> {sys.argv[0]}"
+                f" manually:\n\tBITCOINCLI=<path/to/bitcoin-cli> {sys.argv[0]}"
             )
         self.cli = TestNodeCLI(bitcoin_cli, self.datadir, self.emulator)
         self.use_cli = use_cli
@@ -209,6 +210,7 @@ class TestNode:
         self.rpc = None
         self.url = None
         self.relay_fee_cache = None
+        self.rpc_currency_cache = None
         self.log = logging.getLogger(f"TestFramework.node{i}")
         # Cache perf subprocesses here by their data output filename.
         self.perf_subprocesses = {}
@@ -1016,6 +1018,13 @@ class TestNode:
 
         return self.relay_fee_cache
 
+    def rpc_currency(self):
+        # Currency is fixed for this node profile. Cache metadata outside loops
+        # which construct large numbers of transactions.
+        if self.rpc_currency_cache is None:
+            self.rpc_currency_cache = RpcCurrency.from_node(self)
+        return self.rpc_currency_cache
+
     def calculate_fee(self, tx):
         """Estimate the necessary fees (in sats) for an unsigned CTransaction assuming:
         - the current relayfee on node
@@ -1027,8 +1036,9 @@ class TestNode:
         # 107 = length of PUSH(longest_sig = 72 bytes), PUSH(pubkey = 33 bytes)
         billable_size_estimate += len(tx.vin) * 107
 
-        # relay_fee gives a value in XEC per kB.
-        return int(self.relay_fee() / 1000 * billable_size_estimate * XEC)
+        # relay_fee is denominated in the node's RPC currency, not wire atoms.
+        relay_fee_atoms = self.rpc_currency().to_atoms(self.relay_fee())
+        return relay_fee_atoms * billable_size_estimate // 1000
 
     def calculate_fee_from_txid(self, txid):
         ctx = FromHex(CTransaction(), self.getrawtransaction(txid))
@@ -1212,7 +1222,7 @@ def arg_to_cli(arg):
 
 
 class TestNodeCLI:
-    """Interface to lotus-cli for an individual node"""
+    """Interface to bitcoin-cli for an individual node"""
 
     def __init__(self, binary, datadir, emulator=None):
         self.options = []
@@ -1223,7 +1233,7 @@ class TestNodeCLI:
         self.emulator = emulator
 
     def __call__(self, *options, cli_input=None):
-        # TestNodeCLI is callable with lotus-cli command-line options
+        # TestNodeCLI is callable with bitcoin-cli command-line options
         cli = TestNodeCLI(self.binary, self.datadir, self.emulator)
         cli.options = [str(o) for o in options]
         cli.input = cli_input
@@ -1242,7 +1252,7 @@ class TestNodeCLI:
         return results
 
     def send_cli(self, command=None, *args, **kwargs):
-        """Run lotus-cli command. Deserializes returned string as python object."""
+        """Run bitcoin-cli command. Deserializes returned string as python object."""
         pos_args = [arg_to_cli(arg) for arg in args]
         named_args = [
             str(key) + "=" + arg_to_cli(value) for (key, value) in kwargs.items()
@@ -1253,7 +1263,7 @@ class TestNodeCLI:
         if command is not None:
             p_args += [command]
         p_args += pos_args + named_args
-        self.log.debug(f"Running lotus-cli {p_args[2:]}")
+        self.log.debug(f"Running bitcoin-cli {p_args[2:]}")
         if self.emulator is not None:
             p_args = [self.emulator] + p_args
         process = subprocess.Popen(
