@@ -6,7 +6,6 @@
 import time
 
 from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE
-from test_framework.authproxy import JSONRPCException
 from test_framework.avatools import (
     assert_response,
     can_find_inv_in_poll,
@@ -36,8 +35,6 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-snowstorm=0",
-            "-avalanchepreconsensus=1",
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             # Low enough for coinbase transactions to be staked in valid proofs
@@ -506,24 +503,17 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
 
         assert_equal(node.getmempoolinfo()["bytes"], 1000 * num_finalized_txs)
 
-        # Serialized size does not include the node's memory accounting.
-        # Fill until an insertion actually reaches the eviction path.
-        for _ in range(num_txs - num_finalized_txs):
-            count_before = node.getmempoolinfo()["size"]
-            try:
-                self.wallet.send_self_transfer(
-                    from_node=node, target_size=big_tx_size, fee_rate=high_feerate
-                )
-            except JSONRPCException as error:
-                assert_equal(error.error["code"], -26)
-                assert_equal(error.error["message"], "mempool full")
-                break
-            if node.getmempoolinfo()["size"] <= count_before:
-                break
-        else:
-            raise AssertionError("The test transactions did not fill the mempool")
+        # Time to fill up our mempool with high feerate txs
+        while node.getmempoolinfo()["usage"] + big_tx_size < max_mempool:
+            self.wallet.send_self_transfer(
+                from_node=node, target_size=big_tx_size, fee_rate=high_feerate
+            )
 
-        # A higher-fee transaction must evict a non-finalized transaction.
+        assert_greater_than_or_equal(
+            node.getmempoolinfo()["usage"], max_mempool - big_tx_size
+        )
+
+        # The next big tx will overflow the mempool and trigger eviction
         mempool_num_txs = node.getmempoolinfo()["size"]
         # 4 of the finalized txs are very high fee and are not even considered
         with node.assert_debug_log(
@@ -535,6 +525,10 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             )
 
         assert_greater_than_or_equal(node.getmempoolinfo()["size"], mempool_num_txs)
+        assert_greater_than_or_equal(
+            node.getmempoolinfo()["usage"], max_mempool - big_tx_size
+        )
+
         raw_mempool = node.getrawmempool()
         assert all(txid in raw_mempool for txid in finalized_txids)
 
