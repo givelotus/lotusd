@@ -106,6 +106,24 @@ add_custom_target(check-lotus-v2-header
     DEPENDS test_lotus_v2_header
 )
 
+add_executable(test_lotus_v2_header_boundary
+    test_header_boundary.cpp
+    ../primitives/block.cpp
+    ../primitives/transaction.cpp
+    ../uint256.cpp
+    ../crypto/sha256.cpp
+    ../crypto/hex_base.cpp
+)
+target_include_directories(test_lotus_v2_header_boundary PRIVATE ..)
+# transaction.cpp's lazy legacy sighash cache is supplied by the regular
+# consensus/script libraries. Keep their provider in this standalone target;
+# the later native V7 no-op cache specialization remains unchanged.
+target_link_libraries(test_lotus_v2_header_boundary lotus_v2_header bitcoinconsensus)
+add_custom_target(check-lotus-v2-header-boundary
+    COMMAND $<TARGET_FILE:test_lotus_v2_header_boundary>
+    DEPENDS test_lotus_v2_header_boundary
+)
+
 add_library(lotus_v2_commitment STATIC commitment.cpp)
 target_link_libraries(lotus_v2_commitment PUBLIC lotus_v2_header)
 add_executable(test_lotus_v2_commitment test_commitment.cpp)
