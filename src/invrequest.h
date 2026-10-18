@@ -366,13 +366,13 @@ struct DataRequestParameters {
     const size_t max_peer_announcements;
 
     /** How long to delay requesting data from non-preferred peers */
-    const std::chrono::seconds nonpref_peer_delay;
+    const std::chrono::milliseconds nonpref_peer_delay;
 
     /**
      * How long to delay requesting data from overloaded peers (see
      * max_peer_request_in_flight).
      */
-    const std::chrono::seconds overloaded_peer_delay;
+    const std::chrono::milliseconds overloaded_peer_delay;
 
     /**
      * How long to wait (in microseconds) before a data request from an
