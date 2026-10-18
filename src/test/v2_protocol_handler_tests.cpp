@@ -4,6 +4,12 @@
 
 #include <net/v2_protocol_handler.h>
 
+#include <avalanche/processor.h>
+#include <avalanche/stateanchor.h>
+#include <lotus_v2/fast_sync.h>
+#include <lotus_v2/legacy_coin.h>
+#include <node/snapshot.h>
+
 #include <blockencodings.h>
 #include <chain.h>
 #include <chainparams.h>
