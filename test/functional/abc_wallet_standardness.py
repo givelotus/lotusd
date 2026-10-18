@@ -22,7 +22,7 @@ from test_framework.script import (
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
-SATOSHI = Decimal("0.01")
+SATOSHI = Decimal("0.000001")
 
 
 class WalletStandardnessTest(BitcoinTestFramework):

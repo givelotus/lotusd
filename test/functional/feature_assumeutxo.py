@@ -759,7 +759,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         }
         privkey = n0.get_deterministic_priv_key().key
         raw_tx = n1.createrawtransaction(
-            [prevout], {getnewdestination()[2]: 24_990_000}
+            [prevout], {getnewdestination()[2]: 2499}
         )
         signed_tx = n1.signrawtransactionwithkey(raw_tx, [privkey], [prevout])["hex"]
         signed_txid = FromHex(CTransaction(), signed_tx).txid_hex
