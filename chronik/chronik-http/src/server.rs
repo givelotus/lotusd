@@ -35,8 +35,9 @@ use crate::{
     handlers,
     protobuf::{Protobuf, MAX_REQUEST_BODY_SIZE},
     subscription_limits::SubscriptionLimiterRef,
+    in_process::InProcessChronik,
     tasks::{wait_until_cancelled, ChronikTasks},
-    ws::{handle_subscribe_socket, MAX_WS_MESSAGE_SIZE},
+    ws::{handle_subscribe_socket, WsTransport, MAX_WS_MESSAGE_SIZE},
 };
 
 /// Ref-counted indexer with read or write access
@@ -143,15 +144,20 @@ impl ChronikServer {
         })
     }
 
+    /// The same Chronik endpoints, for requests and WebSocket sessions
+    /// accepted by the node's HTTP server (`/chronik` on its listeners).
+    pub fn in_process(&self) -> InProcessChronik {
+        InProcessChronik::new(
+            self.router(),
+            self.indexer.clone(),
+            self.settings.clone(),
+            self.subscription_limiter.clone(),
+        )
+    }
+
     /// Serve a Chronik HTTP endpoint with the given parameters.
     pub async fn serve(self) -> Result<()> {
-        let app = Self::make_router(
-            self.indexer,
-            self.node,
-            self.pause_notify,
-            self.settings,
-            self.subscription_limiter,
-        );
+        let app = self.router();
         let cancel_rx = self.tasks.cancel_receiver();
         let servers = self
             .tcp_listeners
@@ -172,6 +178,16 @@ impl ChronikServer {
         // Wait for every listener, but fail fast on the first error.
         futures::future::try_join_all(servers).await?;
         Ok(())
+    }
+
+    fn router(&self) -> Router {
+        Self::make_router(
+            self.indexer.clone(),
+            self.node.clone(),
+            self.pause_notify.clone(),
+            self.settings.clone(),
+            self.subscription_limiter.clone(),
+        )
     }
 
     fn make_router(
@@ -871,11 +887,12 @@ async fn handle_ws(
         .max_frame_size(MAX_WS_MESSAGE_SIZE)
         .on_upgrade(move |ws| {
             handle_subscribe_socket(
-                ws,
+                WsTransport::Axum(Box::new(ws)),
                 indexer,
                 settings,
                 subscription_limiter,
                 addr.ip(),
+                None,
             )
         })
 }
