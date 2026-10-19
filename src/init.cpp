@@ -1076,13 +1076,51 @@ void SetupServerArgs(NodeContext &node) {
         "Accept connections from outside (default: 1 if no -proxy or -connect)",
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
-        "-p2pwebsocket",
-        strprintf("Accept P2P connections over WebSocket at %s (ws:// or "
-                  "wss://, auto-detected), in addition to the normal P2P "
-                  "port: on -publicbind listeners for anyone, and on the RPC "
-                  "port for -rpcallowip clients. Requires -listen and "
-                  "-server (default: %d)",
+        "-p2prawlisten",
+        strprintf(
+            "When listening, accept raw P2P connections on the P2P port "
+            "(\"raw\" means plain P2P: the ordinary, non-WebSocket "
+            "protocol). With 0, raw P2P connections are closed (the P2P port "
+            "stays bound while -p2pwslisten=1, for WebSocket), -externalip, "
+            "-listenonion, -i2pacceptincoming and onion binds are refused, "
+            "and no address but -externaldomain is advertised. Outbound "
+            "connections are unchanged: add -onlynet=wss to dial WebSocket "
+            "peers only. -listen stays the master switch: -listen=0 accepts "
+            "nothing on any transport; with -listen=1, -p2prawlisten and "
+            "-p2pwslisten select the transports (both 0: no listening socket "
+            "and nothing accepted, with a warning) (default: %d)",
+            DEFAULT_P2P_RAW_LISTEN),
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwslisten",
+        strprintf("When listening, accept P2P connections over WebSocket at "
+                  "%s (ws:// or wss://, auto-detected): on the P2P port, "
+                  "which tells them from raw P2P by their first bytes, and "
+                  "on -publicbind listeners for anyone; on the RPC port for "
+                  "-rpcallowip clients. The P2P port serves nothing else over "
+                  "HTTP (404, or -publicfallback). Requires -server. "
+                  "-listen=0 accepts nothing on any transport (default: %d)",
                   P2P_WEBSOCKET_PATH, DEFAULT_P2P_WEBSOCKET),
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pporthandshaketimeout=<n>",
+        strprintf("Seconds a connection on the P2P port has to show whether "
+                  "it speaks raw P2P or WebSocket (a silent one then counts "
+                  "as raw P2P) and, for WebSocket, to complete its upgrade "
+                  "(default: %d)",
+                  DEFAULT_P2P_PORT_HANDSHAKE_TIMEOUT.count()),
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+        OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2prequiretls",
+        strprintf("Refuse P2P WebSocket peers that did not use TLS, wherever "
+                  "WebSocket is accepted (the P2P port, -publicbind, the RPC "
+                  "port): a ws:// upgrade gets the answer of any unserved "
+                  "request (404, or -publicfallback). A -trustedproxy "
+                  "connection counts as TLS when the proxy says the client "
+                  "used it (\"X-Forwarded-Proto: https\", or a PROXY v2 SSL "
+                  "TLV). Raw P2P is controlled by -p2prawlisten (default: %d)",
+                  DEFAULT_P2P_REQUIRE_TLS),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
         "-p2pwebsocketpath=<path>",
@@ -1217,7 +1255,12 @@ void SetupServerArgs(NodeContext &node) {
             Join(GetNetworkNames(), ", ") +
             "). Incoming connections are not affected by this option. This "
             "option can be specified multiple times to allow multiple "
-            "networks.",
+            "networks. When wss is among them (e.g. -onlynet=wss for a "
+            "WebSocket-only node), manual connections (-addnode, -connect) "
+            "follow it too: raw P2P is then only dialed to the networks "
+            "listed, local and private addresses included. wss means "
+            "WebSocket over TLS: unencrypted ws:// also needs ipv4 or ipv6 "
+            "(onion hosts need onion).",
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-peerbloomfilters",
                    strprintf("Support filtering of blocks and transaction with "
@@ -1731,7 +1774,8 @@ void SetupServerArgs(NodeContext &node) {
         "-httphealth",
         "Serve /livez (the server runs), /readyz and /healthz (the node is out "
         "of initial block download and has peers; 503 with the reason "
-        "otherwise) on every HTTP listener, for load balancer health checks "
+        "otherwise) on every HTTP listener (not the P2P port), for load "
+        "balancer health checks "
         "(default: 1, but 0 with -p2pwebsockettoken or -publicfallback, since "
         "they reveal a node to probes)",
         ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
@@ -1755,8 +1799,9 @@ void SetupServerArgs(NodeContext &node) {
         OptionsCategory::RPC);
     argsman.AddArg(
         "-publicfallback=<host>:<port>",
-        "On -publicbind listeners, hand every request the node does not "
-        "serve (anything but an accepted P2P WebSocket upgrade or Chronik) "
+        "On -publicbind listeners and the P2P port, hand every request the "
+        "node does not serve (anything but an accepted P2P WebSocket upgrade "
+        "or, on -publicbind, Chronik) "
         "to this plain-HTTP web server, which then answers the rest of that "
         "connection byte for byte, so the endpoint looks like an ordinary "
         "web site to visitors and probes. Without it, such requests get 404.",
@@ -2121,6 +2166,20 @@ void InitParameterInteraction(ArgsManager &args) {
         }
     }
 
+    if (!args.GetBoolArg("-p2prawlisten", DEFAULT_P2P_RAW_LISTEN)) {
+        // No plain P2P listener: nothing to map, discover or publish as a
+        // Tor/I2P service. Explicit settings are refused later
+        // (CheckP2PListenArgs) rather than silently ignored.
+        for (const char *arg : {"-natpmp", "-discover", "-listenonion",
+                                "-i2pacceptincoming"}) {
+            if (args.SoftSetBoolArg(arg, false)) {
+                LogPrintf("%s: parameter interaction: -p2prawlisten=0 -> "
+                          "setting %s=0\n",
+                          __func__, arg);
+            }
+        }
+    }
+
     if (args.IsArgSet("-externalip")) {
         // if an explicit public IP is specified, do not try to find others
         if (args.SoftSetBoolArg("-discover", false)) {
@@ -2359,6 +2418,15 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     if (nUserBind != 0 && !args.GetBoolArg("-listen", DEFAULT_LISTEN)) {
         return InitError(Untranslated(
             "Cannot set -bind or -whitebind together with -listen=0"));
+    }
+    {
+        std::vector<bilingual_str> listen_warnings;
+        if (const auto error{CheckP2PListenArgs(args, listen_warnings)}) {
+            return InitError(*error);
+        }
+        for (const auto &warning : listen_warnings) {
+            InitWarning(warning);
+        }
     }
 
     // Make sure enough file descriptors are available
@@ -2743,6 +2811,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     // need to reindex later.
 
     fListen = args.GetBoolArg("-listen", DEFAULT_LISTEN);
+    g_listen_plain_p2p =
+        args.GetBoolArg("-p2prawlisten", DEFAULT_P2P_RAW_LISTEN);
     fDiscover = args.GetBoolArg("-discover", true);
 
     {
@@ -3610,7 +3680,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         StartTorControl(onion_service_target);
     }
 
-    if (connOptions.bind_on_any) {
+    if (connOptions.bind_on_any && g_listen_plain_p2p) {
         // Only add all IP addresses of the machine if we would be listening on
         // any address - 0.0.0.0 (IPv4) and :: (IPv6).
         Discover();
@@ -3704,6 +3774,24 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         }
     }
 
+    if (fListen && GetP2PWebSocketListen(args) &&
+        args.GetBoolArg("-server", false)) {
+        // WebSocket peers on the P2P port too: connections starting like
+        // HTTP or TLS go to the HTTP server's P2P port endpoint.
+        connOptions.p2p_port_websocket = [](std::unique_ptr<Sock> &&sock,
+                                            const CService &peer,
+                                            const CService &local) {
+            HandOffP2PPortConnection(std::move(sock), peer, local);
+        };
+        connOptions.p2p_port_handshake_timeout =
+            std::chrono::seconds{std::max<int64_t>(
+                args.GetIntArg("-p2pporthandshaketimeout",
+                               DEFAULT_P2P_PORT_HANDSHAKE_TIMEOUT.count()),
+                1)};
+        LogPrintf("Accepting %sWebSocket P2P peers on the P2P port\n",
+                  g_listen_plain_p2p ? "raw and " : "");
+    }
+
     if (!node.connman->Start(scheduler, connOptions)) {
         return false;
     }
@@ -3738,7 +3826,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         AddLocal(CService{domain, port}, LOCAL_MANUAL);
     }
 
-    if (fListen && args.GetBoolArg("-p2pwebsocket", DEFAULT_P2P_WEBSOCKET)) {
+    if (fListen && GetP2PWebSocketListen(args)) {
         // Inbound P2P peers arriving over WebSocket on the HTTP server.
         SetP2PWebSocketAcceptor(
             [connman = node.connman.get()](
