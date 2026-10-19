@@ -44,7 +44,6 @@ from .util import (
     get_rpc_proxy,
     p2p_port,
     rpc_url,
-    tor_port,
     wait_until_helper_internal,
 )
 
@@ -346,18 +345,16 @@ class TestNode:
         accumulate arguments and lists shared with the test stay unchanged.
         """
         args = list(self.extra_args if extra_args is None else extra_args)
-        # If listening and no -bind is given, then bitcoind would bind P2P ports on
-        # 0.0.0.0:P and 127.0.0.1:18445 (for incoming Tor connections), where P is
-        # a unique port chosen by the test framework and configured as port=P in
-        # bitcoin.conf. To avoid collisions on 127.0.0.1:18445, change it to
-        # 127.0.0.1:tor_port().
+        # If listening and no -bind is given, bind the P2P port P chosen by the
+        # test framework (port=P in lotusd.conf) explicitly. Lotus V2 refuses
+        # onion binds, as it creates no Tor onion service, so no Tor port is
+        # bound.
         will_listen = all(e != "-nolisten" and e != "-listen=0" for e in args)
         has_explicit_bind = self.has_explicit_bind or any(
             e.startswith("-bind=") for e in args
         )
         if will_listen and not has_explicit_bind:
             args.append(f"-bind=0.0.0.0:{p2p_port(self.index)}")
-            args.append(f"-bind=127.0.0.1:{tor_port(self.index)}=onion")
         return args
 
     def start(
@@ -1448,10 +1445,7 @@ class TestNodeStartArgs(unittest.TestCase):
             binds = [a for a in node_args if a.startswith("-bind=")]
             self.assertEqual(
                 binds,
-                [
-                    f"-bind=0.0.0.0:{p2p_port(i)}",
-                    f"-bind=127.0.0.1:{tor_port(i)}=onion",
-                ],
+                [f"-bind=0.0.0.0:{p2p_port(i)}"],
             )
 
     def test_restarts_do_not_accumulate(self):
