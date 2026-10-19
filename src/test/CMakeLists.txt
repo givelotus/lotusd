@@ -208,6 +208,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
         # Retain shared storage tests plus the actual native node bridge;
         # fast_sync_shard_tests covers native proof/disk/reverse primitives.
 		native_state_sync_tests.cpp
+		ecash_state_sync_tests.cpp
 		coinscachepair_tests.cpp
 		coinstatsindex_tests.cpp
 		compilerbug_tests.cpp
