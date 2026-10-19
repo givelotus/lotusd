@@ -378,7 +378,7 @@ def build_requests(record: Dict[str, Any], mode: str = "full",
                       P.ScriptBatchUtxosRequest().SerializeToString(),
                       "ScriptBatchUtxosResponse"))
 
-    # ---- Lotus V2 service (/v2, /v2/explorer/v1)
+    # ---- Lotus confirmed-index service (/status, /branches/*, /outputs/*, /explorer/*)
     if record.get("v2"):
         reqs += v2_requests(record, mode)
 
@@ -392,13 +392,19 @@ def build_requests(record: Dict[str, Any], mode: str = "full",
 
 
 JSON_CT = "application/json"
-V2X = "/v2/explorer/v1"
+JSON_HEADERS = {"Accept": JSON_CT}
+EXPLORER_PREFIX = "/explorer"
 
 
 def _v2_post(route, path, value, raw=None):
     body = raw if raw is not None else json.dumps(value).encode()
     return _req(route, "POST", path, "json", body=body,
-                headers={"Content-Type": JSON_CT})
+                headers={"Content-Type": JSON_CT, "Accept": JSON_CT})
+
+
+def _b64(h: str) -> str:
+    import base64
+    return base64.b64encode(bytes.fromhex(h)).decode("ascii")
 
 
 def _rev(h: str) -> str:
@@ -406,10 +412,10 @@ def _rev(h: str) -> str:
 
 
 def v2_requests(record: Dict[str, Any], mode: str = "full") -> List[Dict[str, Any]]:
-    """The V2 service routes: /v2 (status, branch UTXO/output queries, outpoint
-    lookups) and the schema-1 explorer. Responses are JSON; IDs are tried in
-    both RPC (display) and wire byte order. Continuations embed the
-    per-process service epoch, so they are not followed across nodes."""
+    """The unified bare-root confirmed-index routes (/status, /branches/*,
+    /outputs/*, /explorer/*). Requests Proto3 JSON via Accept: application/json
+    for human-readable parity diffs; IDs are tried in both RPC (display) and
+    wire byte order."""
     reqs: List[Dict[str, Any]] = []
     blocks = record["blocks"]
     tip = record["tip_height"]
@@ -418,44 +424,47 @@ def v2_requests(record: Dict[str, Any], mode: str = "full") -> List[Dict[str, An
     branches = record.get("v2_branches", [])
     assets = record.get("v2_assets", [])
     zero = "00" * 32
+    zero_b64 = _b64(zero)
 
-    # ---- /v2
-    reqs.append(_req("/v2/status", "GET", "/v2/status", "json"))
-    reqs.append(_req("/v2/status", "GET", "/v2/status?x=1", "json"))
+    def bare_get(route, path):
+        reqs.append(_req(route, "GET", path, "json", headers=JSON_HEADERS))
+
+    def xget(sub, path):
+        reqs.append(_req(EXPLORER_PREFIX + sub, "GET", EXPLORER_PREFIX + path,
+                         "json", headers=JSON_HEADERS))
+
+    # ---- Bare-root confirmed-index routes
+    bare_get("/status", "/status")
+    bare_get("/status", "/status?a=1")
     for txid in txids[:20] + [zero]:
         for t in {txid, _rev(txid)}:
-            for idx in ["0", "1"]:
-                reqs.append(_req("/v2/utxos/:txid/:out_idx", "GET",
-                                 f"/v2/utxos/{t}/{idx}", "json"))
-    for bad in [f"/v2/utxos/{zero[:-2]}/0", f"/v2/utxos/{zero}/abc",
-                f"/v2/utxos/{zero}/-1", f"/v2/utxos/{'zz' * 32}/0",
-                f"/v2/utxos/{zero}/4294967296"]:
-        reqs.append(_req("/v2/utxos/:txid/:out_idx", "GET", bad, "json"))
+            for idx in ["0", "7"]:
+                bare_get("/outputs/:txid/:out_idx", f"/outputs/{t}/{idx}")
+    for bad in [f"/outputs/{zero[:-2]}/0", f"/outputs/{zero}/abc",
+                f"/outputs/{zero}/-1", f"/outputs/{'zz' * 32}/0",
+                f"/outputs/{zero}/4294967296"]:
+        bare_get("/outputs/:txid/:out_idx", bad)
+
     for kind in ["utxos", "outputs"]:
-        route = f"/v2/branches/{kind}"
+        route = f"/branches/{kind}"
         for b in branches[:8]:
             for page in [100, 1]:
-                reqs.append(_v2_post(route, route, {"any_branch": [b], "page_size": page}))
+                reqs.append(_v2_post(route, route, {"any_branch": [_b64(b)], "page_size": page}))
         if branches:
-            reqs.append(_v2_post(route, route, {"any_branch": branches[:16], "page_size": 100}))
-        for value in [{"any_branch": [zero], "page_size": 10},
+            reqs.append(_v2_post(route, route, {"any_branch": [_b64(b) for b in branches[:16]], "page_size": 100}))
+        for value in [{"any_branch": [zero_b64], "page_size": 10},
                       {"any_branch": [], "page_size": 10},
-                      {"any_branch": [zero], "page_size": 0},
-                      {"any_branch": [zero], "page_size": 1001},
-                      {"any_branch": [zero[:-2]], "page_size": 10},
-                      {"any_branch": [zero], "page_size": 10, "cursor": "00"},
-                      {"any_branch": [zero], "page_size": 10, "foo": 1},
+                      {"any_branch": [zero_b64], "page_size": 0},
+                      {"any_branch": [zero_b64], "page_size": 1001},
+                      {"any_branch": ["AAAA"], "page_size": 10},
+                      {"any_branch": [zero_b64], "page_size": 10, "cursor": "00"},
+                      {"any_branch": [zero_b64], "page_size": 10, "foo": 1},
                       {}]:
             reqs.append(_v2_post(route, route, value))
         for raw in [b"", b"{", b"null", b"[]"]:
             reqs.append(_v2_post(route, route, None, raw=raw))
 
-    # ---- /v2/explorer/v1
-    def xget(sub, path):
-        reqs.append(_req(V2X + sub, "GET", V2X + path, "json"))
-
-    xget("/status", "/status")
-    xget("/status", "/status?a=1")
+    # ---- /explorer/*
     for q in ["", "?page_size=1", "?page_size=100", "?page_size=101",
               f"?before_height={tip}", "?before_height=1&page_size=5",
               "?page_size=0", "?page_size=01", "?page_size=1&page_size=2",
@@ -490,9 +499,6 @@ def v2_requests(record: Dict[str, Any], mode: str = "full") -> List[Dict[str, An
                  f"/transactions/by-id/{t}/wire?offset=1&length=10")
             xget("/transactions/by-id/:txid/wire",
                  f"/transactions/by-id/{t}/wire?offset=100000")
-            xget("/outputs/:txid/:out_idx", f"/outputs/{t}/0")
-            xget("/outputs/:txid/:out_idx", f"/outputs/{t}/7")
-    xget("/outputs/:txid/:out_idx", f"/outputs/{zero}/4294967296")
     for q in ["", "?page_size=1", "?page_size=0"]:
         xget("/assets", f"/assets{q}")
     for a in assets[:4] + [zero]:
@@ -500,17 +506,6 @@ def v2_requests(record: Dict[str, Any], mode: str = "full") -> List[Dict[str, An
         for sub in ["events", "outputs"]:
             xget(f"/assets/:token_id/{sub}", f"/assets/{a}/{sub}")
             xget(f"/assets/:token_id/{sub}", f"/assets/{a}/{sub}?page_size=1")
-    for kind in ["outputs", "utxos"]:
-        route = f"{V2X}/branches/{kind}"
-        for b in branches[:4]:
-            reqs.append(_v2_post(route, route, {"any_branch": [b], "page_size": 100}))
-            reqs.append(_v2_post(route, route, {"any_branch": [b], "page_size": 1}))
-        if branches:
-            reqs.append(_v2_post(route, route, {"any_branch": branches[:16]}))
-        for value in [{"any_branch": [zero]}, {}, {"any_branch": []}]:
-            reqs.append(_v2_post(route, route, value))
-        for raw in [b"", b"{"]:
-            reqs.append(_v2_post(route, route, None, raw=raw))
     xget("/nope", "/nope")
     return reqs
 

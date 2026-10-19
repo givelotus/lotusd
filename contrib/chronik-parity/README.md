@@ -272,8 +272,8 @@ line by line.
   `v2_index` env (`v2_index:<table>` lines with raw subdatabase keys and
   values, plus size and SHA-256 of each flat `v2_tx_*.dat` segment).
 - **V2 service routes.** V2 records set `"v2": true`; the corpus then adds
-  `/v2/status`, `/v2/utxos/:txid/:out_idx`, `POST /v2/branches/{utxos,outputs}`
-  and every `/v2/explorer/v1` route (IDs in both byte orders, limit and
+  `/status`, `/outputs/:txid/:out_idx`, `POST /branches/{utxos,outputs}`
+  and every `/explorer/*` route (IDs in both byte orders, limit and
   malformed-input cases). Responses are JSON and compared leaf by leaf.
   Every response carries the per-process random service epoch (also inside
   `snapshot_token` and the hex-encoded cursors), so each side's epoch is

@@ -22,6 +22,7 @@ file(MAKE_DIRECTORY "${CHRONIK_NATIVE_PROTO_OUT_DIR}")
 
 add_library(chronik_native_proto STATIC
     "${CHRONIK_NATIVE_PROTO_DIR}/chronik.proto"
+    "${CHRONIK_NATIVE_PROTO_DIR}/lotus_index.proto"
 )
 target_link_libraries(chronik_native_proto PUBLIC protobuf::libprotobuf)
 target_include_directories(chronik_native_proto
@@ -42,7 +43,8 @@ if(COMMAND protobuf_generate)
 else()
     # Old FindProtobuf without protobuf_generate
     protobuf_generate_cpp(_CHRONIK_PB_SRCS _CHRONIK_PB_HDRS
-        "${CHRONIK_NATIVE_PROTO_DIR}/chronik.proto")
+        "${CHRONIK_NATIVE_PROTO_DIR}/chronik.proto"
+        "${CHRONIK_NATIVE_PROTO_DIR}/lotus_index.proto")
     target_sources(chronik_native_proto PRIVATE ${_CHRONIK_PB_SRCS})
     target_include_directories(chronik_native_proto
         PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>")
