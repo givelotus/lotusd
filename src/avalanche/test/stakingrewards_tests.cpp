@@ -137,11 +137,9 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
     // Set staker and treasury winners for chaintip
     BOOST_CHECK(m_node.avalanche->setStakingRewardWinners(
         chaintip, std::vector<CScript>{stakerScript}));
-    const TreasuryContenderId treasuryId = m_node.avalanche->addTreasuryContender(
-        chaintip->GetBlockHash(),
-        std::vector<CTxOut>{CTxOut(expectedTreasuryShare, treasuryScript)},
-        expectedTreasuryShare);
-    BOOST_CHECK(m_node.avalanche->finalizeTreasuryContender(treasuryId));
+    BOOST_CHECK(m_node.avalanche->setTreasuryRewardWinner(
+        chaintip,
+        std::vector<CTxOut>{CTxOut(expectedTreasuryShare, treasuryScript)}));
 
     // 1. Before quorum is established:
     // - CreateNewBlock gives 100% of blockSubsidy to miner

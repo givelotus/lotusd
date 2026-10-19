@@ -118,6 +118,11 @@ def script_BIP34_coinbase_height(height: int) -> CScript:
     return CScript([CScriptNum(height)])
 
 
+def get_block_subsidy(height: int) -> int:
+    """The regtest block subsidy in satoshis (GetBlockSubsidy)."""
+    return (5000 * XEC) >> (height // 150)
+
+
 def create_coinbase(
     height: int,
     pubkey: Optional[bytes] = None,
