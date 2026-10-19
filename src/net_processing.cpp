@@ -9752,33 +9752,6 @@ void PeerManagerImpl::ProcessMessage(
         return;
     }
 
-    if (msg_type == NetMsgType::AVATREASURY) {
-        if (!m_avalanche) {
-            return;
-        }
-        if (!m_v2_protocol_handler.CheckPeerRateLimit(pfrom.GetId(),
-                                                      time_received)) {
-            return;
-        }
-        BlockHash prevblockhash;
-        std::vector<CTxOut> outputs;
-        Amount totalReward;
-        try {
-            vRecv >> prevblockhash >> outputs >> totalReward;
-        } catch (const std::exception &) {
-            return;
-        }
-        const bool known_prev = WITH_LOCK(
-            cs_main, return m_chainman.m_blockman.LookupBlockIndex(
-                                prevblockhash) != nullptr);
-        if (!known_prev ||
-            !avalanche::IsValidTreasuryOutputs(outputs, totalReward)) {
-            return;
-        }
-        m_avalanche->addTreasuryContender(prevblockhash, outputs, totalReward);
-        return;
-    }
-
     if (msg_type == NetMsgType::GETAVAPROOFS) {
         if (!m_avalanche) {
             return;
