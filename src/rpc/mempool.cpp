@@ -1842,7 +1842,6 @@ static RPCHelpMan submitrawtxbatch() {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             CTxMemPool &mempool = EnsureMemPool(node);
             ChainstateManager &chainman = EnsureChainman(node);
-            Chainstate &chainstate = chainman.ActiveChainstate();
 
             UniValue results_arr(UniValue::VARR);
             bool all_allowed = false;
