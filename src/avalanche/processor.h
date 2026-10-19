@@ -554,24 +554,6 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_stakingRewards, !cs_peerManager,
                                  !cs_finalizedItems, !cs_activeTipHash);
 
-    /** Track votes and winners on treasury contenders */
-    bool addTreasuryContender(const BlockHash &prevBlockHash,
-                              const std::vector<CTxOut> &outputs,
-                              bool isLocalWinner = false,
-                              TreasuryContenderId *outContenderId = nullptr)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury, !cs_finalizedItems);
-    TreasuryContenderId addTreasuryContender(const BlockHash &prevBlockHash,
-                                             const std::vector<CTxOut> &outputs,
-                                             Amount totalReward)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury, !cs_finalizedItems);
-    TreasuryContenderId registerDefaultTreasuryContender(
-        const CBlockIndex *pindexPrev, Amount blockSubsidy,
-        TreasuryContenderId *outContenderId = nullptr)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury, !cs_finalizedItems);
-    TreasuryContenderId registerDefaultTreasuryContender(
-        const BlockHash &prevBlockHash, int blockHeight, Amount blockSubsidy,
-        TreasuryContenderId *outContenderId = nullptr)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury, !cs_finalizedItems);
     /**
      * Tally the treasury votes in the proofs for the block after pprev, the
      * way computeStakingReward picks staking reward winners: one contender
@@ -600,12 +582,20 @@ public:
     bool getTreasuryRewardWinner(const BlockHash &prevBlockHash,
                                  std::vector<CTxOut> &outputs) const
         EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury);
+    bool getTreasuryRewardWinners(
+        const BlockHash &prevBlockHash,
+        std::vector<std::vector<CTxOut>> &winners) const
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury);
     bool getTreasuryWinner(const BlockHash &prevBlockHash,
                            std::vector<CTxOut> &outputs) const
         EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury) {
         return getTreasuryRewardWinner(prevBlockHash, outputs);
     }
-    bool setTreasuryRewardWinner(const BlockHash &prevBlockHash,
+    /**
+     * Set the treasury winner for the block after pprev by hand, like
+     * setStakingRewardWinners. It is paid ahead of the polled winners.
+     */
+    bool setTreasuryRewardWinner(const CBlockIndex *pprev,
                                  const std::vector<CTxOut> &outputs)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury);
 
