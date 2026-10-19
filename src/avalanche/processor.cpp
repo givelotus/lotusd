@@ -806,22 +806,8 @@ bool Processor::registerVotes(NodeId nodeid, const Response &response,
         const auto &item = update.getVoteItem();
         const VoteStatus status = update.getStatus();
 
-        if (std::holds_alternative<const TreasuryContenderId>(item)) {
-            const auto &contenderId = std::get<const TreasuryContenderId>(item);
-            if (status == VoteStatus::Accepted) {
-                acceptTreasuryContender(contenderId);
-            } else if (status == VoteStatus::Finalized) {
-                finalizeTreasuryContender(contenderId);
-                setRecentlyFinalized(contenderId);
-            } else if (status == VoteStatus::Rejected ||
-                       status == VoteStatus::Invalid) {
-                rejectTreasuryContender(contenderId);
-            }
-            continue;
-        }
-
-        // Treasury handles provisional decisions above. Other item kinds
-        // update finalized state only after the vote has actually finalized.
+        // Only finalized decisions are handled here. Contender decisions are
+        // applied in net_processing.
         if (status != VoteStatus::Finalized && status != VoteStatus::Invalid) {
             continue;
         }
@@ -1872,81 +1858,6 @@ void Processor::setMempoolBatchFinalizedCallback(
     m_onMempoolBatchFinalized = std::move(cb);
 }
 
-bool Processor::addTreasuryContender(const BlockHash &prevBlockHash,
-                                     const std::vector<CTxOut> &outputs,
-                                     bool isLocalWinner,
-                                     TreasuryContenderId *outContenderId) {
-    TreasuryContenderId cid;
-    {
-        LOCK(cs_treasury);
-        if (!m_treasuryContenderCache.add(prevBlockHash, outputs, &cid)) {
-            if (outContenderId) {
-                *outContenderId = TreasuryContenderId();
-            }
-            return false;
-        }
-        if (outContenderId) {
-            *outContenderId = cid;
-        }
-        if (isLocalWinner) {
-            m_treasuryContenderCache.setLocalWinner(cid);
-        }
-    }
-
-    return addToReconcile(cid);
-}
-
-TreasuryContenderId
-Processor::addTreasuryContender(const BlockHash &prevBlockHash,
-                                const std::vector<CTxOut> &outputs,
-                                Amount totalReward) {
-    TreasuryContenderId cid;
-    {
-        LOCK(cs_treasury);
-        cid = m_treasuryContenderCache.add(prevBlockHash, outputs, totalReward);
-    }
-    addToReconcile(cid);
-    return cid;
-}
-
-TreasuryContenderId Processor::registerDefaultTreasuryContender(
-    const CBlockIndex *pindexPrev, Amount blockSubsidy,
-    TreasuryContenderId *outContenderId) {
-    if (!pindexPrev) {
-        if (outContenderId) {
-            *outContenderId = TreasuryContenderId();
-        }
-        return TreasuryContenderId();
-    }
-    return registerDefaultTreasuryContender(pindexPrev->GetBlockHash(),
-                                            pindexPrev->nHeight, blockSubsidy,
-                                            outContenderId);
-}
-
-TreasuryContenderId Processor::registerDefaultTreasuryContender(
-    const BlockHash &prevBlockHash, int blockHeight, Amount blockSubsidy,
-    TreasuryContenderId *outContenderId) {
-    TreasuryContenderId cid;
-    {
-        LOCK(cs_treasury);
-        cid = m_treasuryContenderCache.registerDefaultTreasuryContender(
-            prevBlockHash, blockHeight, blockSubsidy, outContenderId);
-    }
-    if (!cid.IsNull()) {
-        if (!isPolled(cid)) {
-            addToReconcile(cid);
-        } else {
-            auto w = voteRecords.getWriteView();
-            auto it = w->find(cid);
-            if (it != w.end() && it->second.getConfidence() == 0) {
-                w->erase(it);
-                w->insert(std::make_pair(cid, VoteRecord(true)));
-            }
-        }
-    }
-    return cid;
-}
-
 bool Processor::computeTreasuryWinner(const CBlockIndex *pprev) {
     if (!pprev || !IsTreasuryActivated(chainman.GetConsensus(), pprev)) {
         return false;
@@ -2061,14 +1972,17 @@ bool Processor::getTreasuryRewardWinner(const BlockHash &prevBlockHash,
     return m_treasuryContenderCache.getWinner(prevBlockHash, outputs);
 }
 
-bool Processor::setTreasuryRewardWinner(const BlockHash &prevBlockHash,
+bool Processor::getTreasuryRewardWinners(
+    const BlockHash &prevBlockHash,
+    std::vector<std::vector<CTxOut>> &winners) const {
+    LOCK(cs_treasury);
+    return m_treasuryContenderCache.getWinners(prevBlockHash, winners);
+}
+
+bool Processor::setTreasuryRewardWinner(const CBlockIndex *pprev,
                                         const std::vector<CTxOut> &outputs) {
     LOCK(cs_treasury);
-    TreasuryContenderId cid;
-    if (!m_treasuryContenderCache.add(prevBlockHash, outputs, &cid)) {
-        return false;
-    }
-    return m_treasuryContenderCache.finalize(cid);
+    return m_treasuryContenderCache.setWinner(pprev, outputs);
 }
 
 void Processor::updatedBlockTip() {
@@ -2154,14 +2068,6 @@ void Processor::updatedBlockTip() {
     }
     if (activeTip) {
         computeTreasuryWinner(activeTip);
-    }
-    if (activeTip && IsTreasuryActivated(chainman.GetConsensus(), activeTip) &&
-        (gArgs.IsArgSet("-avalanchetreasuryaddress") ||
-         gArgs.GetBoolArg("-avalanchedefaulttreasury", false) ||
-         gArgs.GetBoolArg("-avalancheusedefaulttreasury", false))) {
-        const Amount nextBlockSubsidy =
-            GetBlockSubsidy(activeTip->nHeight + 1, chainman.GetConsensus());
-        registerDefaultTreasuryContender(activeTip, nextBlockSubsidy);
     }
 }
 
