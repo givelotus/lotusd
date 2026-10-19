@@ -4,7 +4,7 @@
 
 # Lotus V2 tier extension of the native Chronik (design C1 §5, §7.2):
 # the V2 branch/asset groups of the legacy index and the native V2 service
-# (v2_index env, /v2 and /v2/explorer/v1 routes). Plain C++ on the native
+# (v2_index env, unified bare-root confirmed-index routes). Plain C++ on the native
 # core; it never includes node headers (the host adapter converts node
 # blocks into the extension's input).
 #
