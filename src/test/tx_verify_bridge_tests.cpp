@@ -160,6 +160,40 @@ BOOST_AUTO_TEST_CASE(created_coins_carry_the_kind_of_their_transaction) {
     BOOST_CHECK(!v2.IsLegacy());
 }
 
+// The V2 caps of 256 inputs and 256 outputs apply to legacy transactions.
+BOOST_AUTO_TEST_CASE(legacy_tx_has_the_v2_caps) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    for (uint32_t i = 0; i < MAX_V2_TX_INPUTS; ++i) {
+        mtx.vin.emplace_back(COutPoint(TxId(uint256S("01")), i),
+                             CScript() << OP_TRUE);
+    }
+    mtx.vout.emplace_back(1 * COIN, kOpTrue);
+    {
+        TxValidationState state;
+        BOOST_CHECK(CheckRegularTransaction(CTransaction(mtx), state));
+    }
+    mtx.vin.emplace_back(COutPoint(TxId(uint256S("01")), MAX_V2_TX_INPUTS),
+                         CScript() << OP_TRUE);
+    {
+        TxValidationState state;
+        BOOST_CHECK(!CheckRegularTransaction(CTransaction(mtx), state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(),
+                          "bad-txns-v2-too-many-inputs");
+    }
+
+    CMutableTransaction outs;
+    outs.nVersion = 1;
+    outs.vin.emplace_back(COutPoint(TxId(uint256S("02")), 0),
+                          CScript() << OP_TRUE);
+    for (uint32_t i = 0; i <= MAX_V2_TX_OUTPUTS; ++i) {
+        outs.vout.emplace_back(1000 * SATOSHI, kOpTrue);
+    }
+    TxValidationState state;
+    BOOST_CHECK(!CheckRegularTransaction(CTransaction(outs), state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-v2-too-many-outputs");
+}
+
 // A9: a legacy coinbase starts its scriptSig with the BIP34 height.
 BOOST_AUTO_TEST_CASE(legacy_coinbase_bip34_height) {
     CBlock block =
