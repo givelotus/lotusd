@@ -24,7 +24,8 @@
 #define MIN_RETRY 1000
 
 static inline int GetRequireHeight() {
-    return Params().Checkpoints().mapCheckpoints.rbegin()->first;
+    const auto &checkpoints = Params().Checkpoints().mapCheckpoints;
+    return checkpoints.empty() ? 0 : checkpoints.rbegin()->first;
 }
 
 static inline bool HasCheckpoint() {
