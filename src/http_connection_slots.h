@@ -18,13 +18,14 @@ public:
     HTTPConnectionSlots(size_t total, size_t per_address)
         : m_total_limit(total), m_address_limit(per_address) {}
 
-    std::shared_ptr<void> TryAcquire(const CNetAddr &address) {
+    std::shared_ptr<void> TryAcquire(const CNetAddr &address,
+                                     bool limit_address = true) {
         const auto state{m_state};
         {
             LOCK(state->mutex);
             const auto entry{state->per_address.find(address)};
             if (state->used >= m_total_limit ||
-                (entry != state->per_address.end() &&
+                (limit_address && entry != state->per_address.end() &&
                  entry->second >= m_address_limit)) {
                 return {};
             }

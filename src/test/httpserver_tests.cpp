@@ -74,6 +74,12 @@ BOOST_AUTO_TEST_CASE(connection_slots_release_capacity) {
     BOOST_CHECK(!slots.TryAcquire(third));
     a.reset();
     BOOST_CHECK(slots.TryAcquire(third));
+    // Only the total limits an address exempt from the per-address limit
+    b.reset();
+    auto c{slots.TryAcquire(second, /*limit_address=*/false)};
+    auto d{slots.TryAcquire(second, /*limit_address=*/false)};
+    BOOST_CHECK(c && d);
+    BOOST_CHECK(!slots.TryAcquire(second, /*limit_address=*/false));
 }
 
 BOOST_AUTO_TEST_CASE(connection_lease_can_outlive_its_listener) {

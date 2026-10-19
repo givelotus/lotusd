@@ -179,6 +179,22 @@ class HTTPPublicBindTest(BitcoinTestFramework):
         self.log.info("Closed connections return their slots")
         self.wait_until(rpc_served)
 
+        self.log.info("A trusted proxy is not limited as one address")
+        # Its connections are those of all its clients, which it limits itself.
+        self.restart_node(0, self.extra_args[0] + ["-trustedproxy=127.0.0.1"])
+        socks = [
+            socket.create_connection(("127.0.0.1", public_port())) for _ in range(72)
+        ]
+        # Served after all of them were accepted
+        assert_equal(self.request(public_port(), "GET", "/p2p/wsx")[0], 404)
+        for sock in socks:
+            sock.setblocking(False)
+            try:
+                raise AssertionError(f"Connection closed: {sock.recv(1)!r}")
+            except BlockingIOError:
+                pass
+            sock.close()
+
         self.log.info("-publicbind needs an explicit port")
         self.stop_node(0)
         self.nodes[0].assert_start_raises_init_error(
