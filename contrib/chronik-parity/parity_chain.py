@@ -1194,8 +1194,38 @@ class ParityChain(BitcoinTestFramework):
                     raise AssertionError(f"chronik not synced: {t} vs {(tip, height)}, "
                                          f"mempool {n_mem} vs {len(ma)}")
                 time.sleep(0.05)
+            if self.v2:
+                self.wait_v2_ready(ep, tip, height, deadline)
             ep.close()
         return ma
+
+    def wait_v2_ready(self, ep, tip, height, deadline):
+        """The V2 index service must be ready at the tip: both implementations
+        stopping at the same block (e.g. on a V2 index error) would otherwise
+        compare equal."""
+        import base64
+
+        tip_b64_set = {
+            base64.b64encode(bytes.fromhex(tip)).decode("ascii"),
+            base64.b64encode(bytes.fromhex(tip)[::-1]).decode("ascii"),
+        }
+        while True:
+            resp = ep.request({
+                "method": "GET",
+                "path": "/status",
+                "headers": {"Accept": "application/json"},
+            })
+            status = None
+            if resp.get("status") == 200:
+                status = json.loads(resp["body_bytes"])
+                anchor = status.get("indexed_anchor") or {}
+                if (status.get("ready") and anchor.get("height") == str(height)
+                        and anchor.get("block_id") in tip_b64_set):
+                    return
+            if time.time() > deadline:
+                raise AssertionError(f"V2 index service not ready at {height} "
+                                     f"{tip}: {resp.get('status')} {status}")
+            time.sleep(0.05)
 
     def collect_record(self, mempool):
         a = self.a
@@ -1277,7 +1307,7 @@ class ParityChain(BitcoinTestFramework):
             # Lotus V2: branch roots / asset IDs of the native output frames,
             # for the "v2-branch"/"taproot"/"v2-asset" WS subscriptions.
             "v2_branches": sorted(v2_branches),
-            # Lotus V2: query the V2 service's /v2 and /v2/explorer/v1 routes.
+            # Lotus V2: query the unified bare-root confirmed-index routes.
             "v2": bool(self.v2),
             "v2_assets": sorted(v2_assets),
             "validate_txs": self.make_validate_txs(),
