@@ -122,7 +122,7 @@ class P2PWebSocketInboundTest(BitcoinTestFramework):
             "Error: -p2pwslisten=0 needs -listen=0: peers can only connect "
             "over WebSocket",
         )
-        conf = os.path.join(self.nodes[0].datadir, "bitcoin.conf")
+        conf = os.path.join(self.nodes[0].datadir, "lotusd.conf")
         with open(conf, encoding="utf8") as f:
             lines = [line for line in f if not line.startswith("bind=")]
         with open(conf, "w", encoding="utf8") as f:
