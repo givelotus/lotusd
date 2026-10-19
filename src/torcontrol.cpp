@@ -14,46 +14,45 @@
 #include <net.h>
 #include <netaddress.h>
 #include <netbase.h>
-#include <random.h>
-#include <tinyformat.h>
 #include <util/check.h>
-#include <util/fs.h>
 #include <util/readwritefile.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <util/thread.h>
 #include <util/time.h>
 
-#include <event2/buffer.h>
-#include <event2/bufferevent.h>
-#include <event2/event.h>
-#include <event2/thread.h>
-#include <event2/util.h>
+#include <boost/asio/buffer.hpp>
+#include <boost/asio/error.hpp>
+#include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/write.hpp>
+#include <boost/signals2/signal.hpp>
 
-#include <algorithm>
-#include <cassert>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <limits>
-#include <map>
-#include <optional>
+#include <memory>
 #include <set>
-#include <thread>
-#include <utility>
 #include <vector>
 
 using util::ReplaceAll;
 using util::SplitString;
-using util::ToString;
 
-/** Default control ip and port */
-const std::string DEFAULT_TOR_CONTROL =
-    "127.0.0.1:" + ToString(DEFAULT_TOR_CONTROL_PORT);
+/** Default control port */
+const std::string DEFAULT_TOR_CONTROL = "127.0.0.1:9051";
 /** Tor cookie size (from control-spec.txt) */
 static const int TOR_COOKIE_SIZE = 32;
 /** Size of client/server nonce for SAFECOOKIE */
 static const int TOR_NONCE_SIZE = 32;
+/**
+ * Tor control reply code. Ref:
+ * https://spec.torproject.org/control-spec/replies.html
+ */
+static const int TOR_REPLY_OK = 250;
+static const int TOR_REPLY_UNRECOGNIZED = 510;
 /** For computing serverHash in SAFECOOKIE */
 static const std::string TOR_SAFE_SERVERKEY =
     "Tor safe cookie authentication server-to-controller hash";
@@ -71,145 +70,224 @@ static const uint16_t DEFAULT_TOR_SOCKS_PORT = 9050;
 
 /****** Low-level TorControlConnection ********/
 
-TorControlConnection::TorControlConnection(struct event_base *_base)
-    : base(_base) {}
+namespace {
+/** Size of each socket read. */
+constexpr size_t TOR_READ_CHUNK_SIZE = 64 * 1024;
+} // namespace
+
+TorControlConnection::TorControlConnection(boost::asio::io_context &io)
+    : m_io(io), m_read_chunk(TOR_READ_CHUNK_SIZE) {}
 
 TorControlConnection::~TorControlConnection() {
-    if (b_conn) {
-        bufferevent_free(b_conn);
-    }
+    Disconnect();
 }
 
-void TorControlConnection::readcb(struct bufferevent *bev, void *ctx) {
-    TorControlConnection *self = static_cast<TorControlConnection *>(ctx);
-    struct evbuffer *input = bufferevent_get_input(bev);
-    size_t n_read_out = 0;
-    char *line;
-    assert(input);
-    // If there is not a whole line to read, evbuffer_readln returns nullptr
-    while ((line = evbuffer_readln(input, &n_read_out, EVBUFFER_EOL_CRLF)) !=
-           nullptr) {
-        std::string s(line, n_read_out);
-        free(line);
+void TorControlConnection::Lost(const boost::system::error_code &ec) {
+    if (ec == boost::asio::error::eof) {
+        LogDebug(BCLog::TOR, "tor: End of stream\n");
+    } else {
+        LogDebug(BCLog::TOR, "tor: Error connecting to Tor control socket\n");
+    }
+    Disconnect();
+    disconnected(*this);
+}
+
+void TorControlConnection::OnConnect(uint64_t gen,
+                                     const boost::system::error_code &ec) {
+    if (gen != m_gen || ec == boost::asio::error::operation_aborted) {
+        return;
+    }
+    if (ec) {
+        LogDebug(BCLog::TOR, "tor: Error connecting to Tor control socket\n");
+        Disconnect();
+        disconnected(*this);
+        return;
+    }
+    m_connected = true;
+    LogDebug(BCLog::TOR, "tor: Successfully connected!\n");
+    connected(*this);
+    if (gen != m_gen) {
+        // The callback disconnected.
+        return;
+    }
+    StartWrite();
+    StartRead();
+}
+
+void TorControlConnection::StartRead() {
+    const uint64_t gen = m_gen;
+    m_socket->async_read_some(
+        boost::asio::buffer(m_read_chunk),
+        [this, gen](const boost::system::error_code &ec, size_t bytes) {
+            OnRead(gen, ec, bytes);
+        });
+}
+
+void TorControlConnection::OnRead(uint64_t gen,
+                                  const boost::system::error_code &ec,
+                                  size_t bytes) {
+    if (gen != m_gen || ec == boost::asio::error::operation_aborted) {
+        return;
+    }
+    if (ec) {
+        Lost(ec);
+        return;
+    }
+    m_rbuf.append(m_read_chunk.data(), bytes);
+
+    // Take every complete line. A line ends with LF, optionally preceded by
+    // CR, which is removed.
+    size_t begin = 0;
+    size_t end;
+    while ((end = m_rbuf.find('\n', begin)) != std::string::npos) {
+        std::string s = m_rbuf.substr(begin, end - begin);
+        begin = end + 1;
+        if (!s.empty() && s.back() == '\r') {
+            s.pop_back();
+        }
         // Short line
         if (s.size() < 4) {
             continue;
         }
         // <status>(-|+| )<data><CRLF>
-        self->message.code = ToIntegral<int>(s.substr(0, 3)).value_or(0);
-        self->message.lines.push_back(s.substr(4));
+        message.code = LocaleIndependentAtoi<int>(s.substr(0, 3));
+        message.lines.push_back(s.substr(4));
         // '-','+' or ' '
         char ch = s[3];
         if (ch == ' ') {
             // Final line, dispatch reply and clean up
-            if (self->message.code >= 600) {
-                // (currently unused)
+            if (message.code >= 600) {
                 // Dispatch async notifications to async handler.
                 // Synchronous and asynchronous messages are never interleaved
+                async_handler(*this, message);
             } else {
-                if (!self->reply_handlers.empty()) {
+                if (!reply_handlers.empty()) {
                     // Invoke reply handler with message
-                    self->reply_handlers.front()(*self, self->message);
-                    self->reply_handlers.pop_front();
+                    reply_handlers.front()(*this, message);
+                    reply_handlers.pop_front();
                 } else {
-                    LogDebug(BCLog::TOR, "Received unexpected sync reply %i\n",
-                             self->message.code);
+                    LogDebug(BCLog::TOR,
+                             "tor: Received unexpected sync reply %i\n",
+                             message.code);
                 }
             }
-            self->message.Clear();
+            message.Clear();
+            if (gen != m_gen) {
+                // A handler disconnected; the rest of the input is dropped.
+                return;
+            }
         }
     }
+    m_rbuf.erase(0, begin);
 
     // Check for size of buffer - protect against memory exhaustion with very
-    // long lines. Do this after evbuffer_readln to make sure all full lines
+    // long lines. Do this after reading the lines to make sure all full lines
     // have been removed from the buffer. Everything left is an incomplete line.
-    if (evbuffer_get_length(input) > MAX_LINE_LENGTH) {
+    if (m_rbuf.size() > size_t(MAX_LINE_LENGTH)) {
         LogPrintf("tor: Disconnecting because MAX_LINE_LENGTH exceeded\n");
-        self->Disconnect();
+        Disconnect();
+        return;
     }
+    StartRead();
 }
 
-void TorControlConnection::eventcb(struct bufferevent *bev, short what,
-                                   void *ctx) {
-    TorControlConnection *self = static_cast<TorControlConnection *>(ctx);
-    if (what & BEV_EVENT_CONNECTED) {
-        LogDebug(BCLog::TOR, "Successfully connected!\n");
-        self->connected(*self);
-    } else if (what & (BEV_EVENT_EOF | BEV_EVENT_ERROR)) {
-        if (what & BEV_EVENT_ERROR) {
-            LogDebug(BCLog::TOR, "Error connecting to Tor control socket\n");
-        } else {
-            LogDebug(BCLog::TOR, "End of stream\n");
-        }
-        self->Disconnect();
-        self->disconnected(*self);
+void TorControlConnection::StartWrite() {
+    if (!m_socket || !m_connected || m_writing || m_wqueue.empty()) {
+        return;
     }
+    // Write everything queued so far in one operation. The data is owned by
+    // the completion handler, so it outlives a Disconnect() in between.
+    auto data = std::make_shared<std::string>();
+    for (const std::string &cmd : m_wqueue) {
+        data->append(cmd);
+    }
+    m_wqueue.clear();
+    m_writing = true;
+    const uint64_t gen = m_gen;
+    boost::asio::async_write(
+        *m_socket, boost::asio::buffer(*data),
+        [this, gen, data](const boost::system::error_code &ec, size_t) {
+            OnWrite(gen, ec);
+        });
+}
+
+void TorControlConnection::OnWrite(uint64_t gen,
+                                   const boost::system::error_code &ec) {
+    if (gen != m_gen || ec == boost::asio::error::operation_aborted) {
+        return;
+    }
+    m_writing = false;
+    if (ec) {
+        Lost(ec);
+        return;
+    }
+    StartWrite();
 }
 
 bool TorControlConnection::Connect(const std::string &tor_control_center,
                                    const ConnectionCB &_connected,
                                    const ConnectionCB &_disconnected) {
-    if (b_conn) {
+    if (m_socket) {
         Disconnect();
     }
-
-    const std::optional<CService> control_service{
-        Lookup(tor_control_center, DEFAULT_TOR_CONTROL_PORT, fNameLookup)};
-    if (!control_service.has_value()) {
-        LogPrintf("tor: Failed to look up control center %s\n",
-                  tor_control_center);
-        return false;
-    }
-
-    struct sockaddr_storage control_address;
-    socklen_t control_address_len = sizeof(control_address);
-    if (!control_service.value().GetSockAddr(
-            reinterpret_cast<struct sockaddr *>(&control_address),
-            &control_address_len)) {
+    // Parse tor_control_center address:port
+    const std::optional<CService> addr =
+        ParseTorControlAddress(tor_control_center);
+    struct sockaddr_storage connect_to_addr;
+    socklen_t connect_to_addrlen = sizeof(connect_to_addr);
+    if (!addr || !addr->GetSockAddr(
+                     reinterpret_cast<struct sockaddr *>(&connect_to_addr),
+                     &connect_to_addrlen)) {
         LogPrintf("tor: Error parsing socket address %s\n", tor_control_center);
         return false;
     }
+    boost::asio::ip::tcp::endpoint endpoint;
+    std::memcpy(endpoint.data(), &connect_to_addr, connect_to_addrlen);
+    endpoint.resize(connect_to_addrlen);
 
-    // Create a new socket, set up callbacks and enable notification bits
-    b_conn = bufferevent_socket_new(base, -1, BEV_OPT_CLOSE_ON_FREE);
-    if (!b_conn) {
+    // Create a new socket
+    boost::system::error_code ec;
+    m_socket.emplace(m_io);
+    m_socket->open(endpoint.protocol(), ec);
+    if (ec) {
+        m_socket.reset();
+        LogPrintf("tor: Error connecting to address %s\n", tor_control_center);
         return false;
     }
-    bufferevent_setcb(b_conn, TorControlConnection::readcb, nullptr,
-                      TorControlConnection::eventcb, this);
-    bufferevent_enable(b_conn, EV_READ | EV_WRITE);
     this->connected = _connected;
     this->disconnected = _disconnected;
 
     // Finally, connect to tor_control_center
-    if (bufferevent_socket_connect(
-            b_conn, reinterpret_cast<struct sockaddr *>(&control_address),
-            control_address_len) < 0) {
-        LogPrintf("tor: Error connecting to address %s\n", tor_control_center);
-        return false;
-    }
+    const uint64_t gen = m_gen;
+    m_socket->async_connect(
+        endpoint,
+        [this, gen](const boost::system::error_code &e) { OnConnect(gen, e); });
     return true;
 }
 
 void TorControlConnection::Disconnect() {
-    if (b_conn) {
-        bufferevent_free(b_conn);
+    ++m_gen;
+    if (m_socket) {
+        boost::system::error_code ignored;
+        m_socket->shutdown(boost::asio::ip::tcp::socket::shutdown_both,
+                           ignored);
+        m_socket->close(ignored);
+        m_socket.reset();
     }
-    b_conn = nullptr;
+    m_connected = false;
+    m_writing = false;
+    m_rbuf.clear();
+    m_wqueue.clear();
 }
 
 bool TorControlConnection::Command(const std::string &cmd,
                                    const ReplyHandlerCB &reply_handler) {
-    if (!b_conn) {
+    if (!m_socket) {
         return false;
     }
-    struct evbuffer *buf = bufferevent_get_output(b_conn);
-    if (!buf) {
-        return false;
-    }
-    evbuffer_add(buf, cmd.data(), cmd.size());
-    evbuffer_add(buf, "\r\n", 2);
+    m_wqueue.push_back(cmd + "\r\n");
     reply_handlers.push_back(reply_handler);
+    StartWrite();
     return true;
 }
 
@@ -403,15 +481,10 @@ std::map<std::string, std::string> ParseTorReplyMapping(const std::string &s) {
                         if (j == 3 && value[i] > '3') {
                             j--;
                         }
-                        const auto end{i + j};
-                        uint8_t val{0};
-                        while (i < end) {
-                            val *= 8;
-                            val += value[i++] - '0';
-                        }
-                        escaped_value.push_back(char(val));
+                        escaped_value.push_back(
+                            strtol(value.substr(i, j).c_str(), nullptr, 8));
                         // Account for automatic incrementing at loop end
-                        --i;
+                        i += j - 1;
                     } else {
                         escaped_value.push_back(value[i]);
                     }
@@ -439,16 +512,14 @@ std::map<std::string, std::string> ParseTorReplyMapping(const std::string &s) {
 
 /****** Bitcoin specific TorController implementation ********/
 
-TorController::TorController(struct event_base *_base,
+TorController::TorController(boost::asio::io_context &io)
+    : conn(io), m_reconnect_timer(io) {}
+
+TorController::TorController(boost::asio::io_context &io,
                              const std::string &tor_control_center,
                              const CService &target)
-    : base(_base), m_tor_control_center(tor_control_center), conn(base),
+    : m_tor_control_center(tor_control_center), conn(io), m_reconnect_timer(io),
       m_target(target) {
-    reconnect_ev = event_new(base, -1, 0, reconnect_cb, this);
-    if (!reconnect_ev) {
-        LogPrintf(
-            "tor: Failed to create event for reconnection: out of memory?\n");
-    }
     // Start connection attempts immediately
     if (!conn.Connect(m_tor_control_center,
                       std::bind(&TorController::connected_cb, this,
@@ -461,17 +532,13 @@ TorController::TorController(struct event_base *_base,
     // Read service private key if cached
     std::pair<bool, std::string> pkf = ReadBinaryFile(GetPrivateKeyFile());
     if (pkf.first) {
-        LogDebug(BCLog::TOR, "Reading cached private key from %s\n",
+        LogDebug(BCLog::TOR, "tor: Reading cached private key from %s\n",
                  fs::PathToString(GetPrivateKeyFile()));
         private_key = pkf.second;
     }
 }
 
 TorController::~TorController() {
-    if (reconnect_ev) {
-        event_free(reconnect_ev);
-        reconnect_ev = nullptr;
-    }
     if (service.IsValid()) {
         RemoveLocal(service);
     }
@@ -483,7 +550,7 @@ void TorController::get_socks_cb(TorControlConnection &_conn,
     std::string socks_location;
     if (reply.code == TOR_REPLY_OK) {
         for (const auto &line : reply.lines) {
-            if (line.starts_with("net/listeners/socks=")) {
+            if (0 == line.compare(0, 20, "net/listeners/socks=")) {
                 const std::string port_list_str = line.substr(20);
                 std::vector<std::string> port_list =
                     SplitString(port_list_str, ' ');
@@ -500,7 +567,7 @@ void TorController::get_socks_cb(TorControlConnection &_conn,
                         }
                     }
                     socks_location = portstr;
-                    if (portstr.starts_with("127.0.0.1:")) {
+                    if (0 == portstr.compare(0, 10, "127.0.0.1:")) {
                         // Prefer localhost - ignore other ports
                         break;
                     }
@@ -508,7 +575,7 @@ void TorController::get_socks_cb(TorControlConnection &_conn,
             }
         }
         if (!socks_location.empty()) {
-            LogDebug(BCLog::TOR, "Get SOCKS port command yielded %s\n",
+            LogDebug(BCLog::TOR, "tor: Get SOCKS port command yielded %s\n",
                      socks_location);
         } else {
             LogPrintf("tor: Get SOCKS port command returned nothing\n");
@@ -532,7 +599,7 @@ void TorController::get_socks_cb(TorControlConnection &_conn,
     }
 
     Assume(resolved.IsValid());
-    LogDebug(BCLog::TOR, "Configuring onion proxy for %s\n",
+    LogDebug(BCLog::TOR, "tor: Configuring onion proxy for %s\n",
              resolved.ToStringAddrPort());
 
     // With m_randomize_credentials = true, generates unique SOCKS credentials
@@ -562,21 +629,10 @@ void TorController::get_socks_cb(TorControlConnection &_conn,
     }
 }
 
-static std::string MakeAddOnionCmd(const std::string &private_key,
-                                   const std::string &target, bool enable_pow) {
-    // Note that the 'virtual' port is always the default port to avoid
-    // decloaking nodes using other ports.
-    return strprintf("ADD_ONION %s%s Port=%i,%s", private_key,
-                     enable_pow ? " PoWDefensesEnabled=1" : "",
-                     Params().GetDefaultPort(), target);
-}
-
 void TorController::add_onion_cb(TorControlConnection &_conn,
-                                 const TorControlReply &reply,
-                                 bool pow_was_enabled) {
+                                 const TorControlReply &reply) {
     if (reply.code == TOR_REPLY_OK) {
-        LogDebug(BCLog::TOR, "ADD_ONION successful (PoW defenses %s)\n",
-                 pow_was_enabled ? "enabled" : "disabled");
+        LogDebug(BCLog::TOR, "tor: ADD_ONION successful\n");
         for (const std::string &s : reply.lines) {
             std::map<std::string, std::string> m = ParseTorReplyMapping(s);
             std::map<std::string, std::string>::iterator i;
@@ -599,7 +655,7 @@ void TorController::add_onion_cb(TorControlConnection &_conn,
         LogInfo("Got tor service ID %s, advertising service %s\n", service_id,
                 service.ToStringAddrPort());
         if (WriteBinaryFile(GetPrivateKeyFile(), private_key)) {
-            LogDebug(BCLog::TOR, "Cached service private key to %s\n",
+            LogDebug(BCLog::TOR, "tor: Cached service private key to %s\n",
                      fs::PathToString(GetPrivateKeyFile()));
         } else {
             LogPrintf("tor: Error writing service private key to %s\n",
@@ -610,15 +666,6 @@ void TorController::add_onion_cb(TorControlConnection &_conn,
     } else if (reply.code == TOR_REPLY_UNRECOGNIZED) {
         LogPrintf("tor: Add onion failed with unrecognized command (You "
                   "probably need to upgrade Tor)\n");
-    } else if (pow_was_enabled && reply.code == TOR_REPLY_SYNTAX_ERROR) {
-        LogDebug(BCLog::TOR,
-                 "ADD_ONION failed with PoW defenses, retrying without\n");
-        _conn.Command(
-            MakeAddOnionCmd(private_key, m_target.ToStringAddrPort(),
-                            /*enable_pow=*/false),
-            [this](TorControlConnection &conn_, const TorControlReply &reply_) {
-                add_onion_cb(conn_, reply_, /*pow_was_enabled=*/false);
-            });
     } else {
         LogPrintf("tor: Add onion failed; error code %d\n", reply.code);
     }
@@ -627,7 +674,7 @@ void TorController::add_onion_cb(TorControlConnection &_conn,
 void TorController::auth_cb(TorControlConnection &_conn,
                             const TorControlReply &reply) {
     if (reply.code == TOR_REPLY_OK) {
-        LogDebug(BCLog::TOR, "Authentication successful\n");
+        LogDebug(BCLog::TOR, "tor: Authentication successful\n");
 
         // Now that we know Tor is running setup the proxy for onion addresses
         // if -onion isn't set to something else.
@@ -645,12 +692,14 @@ void TorController::auth_cb(TorControlConnection &_conn,
             private_key = "NEW:ED25519-V3";
         }
         // Request onion service, redirect port.
-        _conn.Command(
-            MakeAddOnionCmd(private_key, m_target.ToStringAddrPort(),
-                            /*enable_pow=*/true),
-            [this](TorControlConnection &conn_, const TorControlReply &reply_) {
-                add_onion_cb(conn_, reply_, /*pow_was_enabled=*/true);
-            });
+        // Note that the 'virtual' port doesn't have to be the same as our
+        // internal port, but this is just a convenient choice. TODO; refactor
+        // the shutdown sequence some day.
+        _conn.Command(strprintf("ADD_ONION %s Port=%i,%s", private_key,
+                                Params().GetDefaultPort(),
+                                m_target.ToStringAddrPort()),
+                      std::bind(&TorController::add_onion_cb, this,
+                                std::placeholders::_1, std::placeholders::_2));
     } else {
         LogPrintf("tor: Authentication failed\n");
     }
@@ -689,7 +738,7 @@ void TorController::authchallenge_cb(TorControlConnection &_conn,
                                      const TorControlReply &reply) {
     if (reply.code == TOR_REPLY_OK) {
         LogDebug(BCLog::TOR,
-                 "SAFECOOKIE authentication challenge successful\n");
+                 "tor: SAFECOOKIE authentication challenge successful\n");
         std::pair<std::string, std::string> l =
             SplitTorReplyLine(reply.lines[0]);
         if (l.first == "AUTHCHALLENGE") {
@@ -702,7 +751,8 @@ void TorController::authchallenge_cb(TorControlConnection &_conn,
             }
             std::vector<uint8_t> serverHash = ParseHex(m["SERVERHASH"]);
             std::vector<uint8_t> serverNonce = ParseHex(m["SERVERNONCE"]);
-            LogDebug(BCLog::TOR, "AUTHCHALLENGE ServerHash %s ServerNonce %s\n",
+            LogDebug(BCLog::TOR,
+                     "tor: AUTHCHALLENGE ServerHash %s ServerNonce %s\n",
                      HexStr(serverHash), HexStr(serverNonce));
             if (serverNonce.size() != 32) {
                 LogPrintf(
@@ -763,13 +813,14 @@ void TorController::protocolinfo_cb(TorControlConnection &_conn,
                     ParseTorReplyMapping(l.second);
                 std::map<std::string, std::string>::iterator i;
                 if ((i = m.find("Tor")) != m.end()) {
-                    LogDebug(BCLog::TOR, "Connected to Tor version %s\n",
+                    LogDebug(BCLog::TOR, "tor: Connected to Tor version %s\n",
                              i->second);
                 }
             }
         }
         for (const std::string &s : methods) {
-            LogDebug(BCLog::TOR, "Supported authentication method: %s\n", s);
+            LogDebug(BCLog::TOR, "tor: Supported authentication method: %s\n",
+                     s);
         }
         // Prefer NULL, otherwise SAFECOOKIE. If a password is provided, use
         // HASHEDPASSWORD
@@ -780,7 +831,8 @@ void TorController::protocolinfo_cb(TorControlConnection &_conn,
         std::string torpassword = gArgs.GetArg("-torpassword", "");
         if (!torpassword.empty()) {
             if (methods.count("HASHEDPASSWORD")) {
-                LogDebug(BCLog::TOR, "Using HASHEDPASSWORD authentication\n");
+                LogDebug(BCLog::TOR,
+                         "tor: Using HASHEDPASSWORD authentication\n");
                 ReplaceAll(torpassword, "\"", "\\\"");
                 _conn.Command("AUTHENTICATE \"" + torpassword + "\"",
                               std::bind(&TorController::auth_cb, this,
@@ -791,14 +843,14 @@ void TorController::protocolinfo_cb(TorControlConnection &_conn,
                           "HASHEDPASSWORD authentication is not available\n");
             }
         } else if (methods.count("NULL")) {
-            LogDebug(BCLog::TOR, "Using NULL authentication\n");
+            LogDebug(BCLog::TOR, "tor: Using NULL authentication\n");
             _conn.Command("AUTHENTICATE", std::bind(&TorController::auth_cb,
                                                     this, std::placeholders::_1,
                                                     std::placeholders::_2));
         } else if (methods.count("SAFECOOKIE")) {
             // Cookie: hexdump -e '32/1 "%02x""\n"'  ~/.tor/control_auth_cookie
             LogDebug(BCLog::TOR,
-                     "Using SAFECOOKIE authentication, "
+                     "tor: Using SAFECOOKIE authentication, "
                      "reading cookie authentication from %s\n",
                      cookiefile);
             std::pair<bool, std::string> status_cookie =
@@ -862,14 +914,17 @@ void TorController::disconnected_cb(TorControlConnection &_conn) {
     }
 
     LogDebug(BCLog::TOR,
-             "Not connected to Tor control port %s, trying to reconnect\n",
+             "tor: Not connected to Tor control port %s, trying to reconnect\n",
              m_tor_control_center);
 
     // Single-shot timer for reconnect. Use exponential backoff.
-    struct timeval time = MillisToTimeval(int64_t(reconnect_timeout * 1000.0));
-    if (reconnect_ev) {
-        event_add(reconnect_ev, &time);
-    }
+    m_reconnect_timer.expires_after(
+        std::chrono::milliseconds(int64_t(reconnect_timeout * 1000.0)));
+    m_reconnect_timer.async_wait([this](const boost::system::error_code &ec) {
+        if (!ec) {
+            Reconnect();
+        }
+    });
     reconnect_timeout *= RECONNECT_TIMEOUT_EXP;
 }
 
@@ -892,34 +947,22 @@ fs::path TorController::GetPrivateKeyFile() {
     return gArgs.GetDataDirNet() / "onion_v3_private_key";
 }
 
-void TorController::reconnect_cb(evutil_socket_t fd, short what, void *arg) {
-    TorController *self = static_cast<TorController *>(arg);
-    self->Reconnect();
-}
-
 /****** Thread ********/
-static struct event_base *gBase;
+static std::unique_ptr<boost::asio::io_context> g_tor_io;
 static std::thread torControlThread;
 
 static void TorControlThread(CService onion_service_target) {
-    TorController ctrl(gBase, gArgs.GetArg("-torcontrol", DEFAULT_TOR_CONTROL),
+    auto work = boost::asio::make_work_guard(*g_tor_io);
+    TorController ctrl(*g_tor_io,
+                       gArgs.GetArg("-torcontrol", DEFAULT_TOR_CONTROL),
                        onion_service_target);
 
-    event_base_dispatch(gBase);
+    g_tor_io->run();
 }
 
 void StartTorControl(CService onion_service_target) {
-    assert(!gBase);
-#ifdef WIN32
-    evthread_use_windows_threads();
-#else
-    evthread_use_pthreads();
-#endif
-    gBase = event_base_new();
-    if (!gBase) {
-        LogPrintf("tor: Unable to create event_base\n");
-        return;
-    }
+    assert(!g_tor_io);
+    g_tor_io = std::make_unique<boost::asio::io_context>(1);
 
     torControlThread =
         std::thread(&util::TraceThread, "torcontrol", [onion_service_target] {
@@ -928,20 +971,17 @@ void StartTorControl(CService onion_service_target) {
 }
 
 void InterruptTorControl() {
-    if (gBase) {
+    if (g_tor_io) {
         LogPrintf("tor: Thread interrupt\n");
-        event_base_once(
-            gBase, -1, EV_TIMEOUT,
-            [](evutil_socket_t, short, void *) { event_base_loopbreak(gBase); },
-            nullptr, nullptr);
+        // Thread-safe; if the loop has not started yet, run() returns at once.
+        g_tor_io->stop();
     }
 }
 
 void StopTorControl() {
-    if (gBase) {
+    if (g_tor_io) {
         torControlThread.join();
-        event_base_free(gBase);
-        gBase = nullptr;
+        g_tor_io.reset();
     }
 }
 
