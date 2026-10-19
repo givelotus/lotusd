@@ -217,13 +217,17 @@ class P2PWebSocketRequireTLSTest(BitcoinTestFramework):
         site.stop()
 
     def test_onlynet_wss(self):
-        self.log.info("-onlynet=wss never dials raw P2P or unencrypted ws://")
+        self.log.info("-onlynet=wss never dials unencrypted ws://")
         self.restart([])
         node1 = self.nodes[1]
         self.restart_node(1, ["-onlynet=wss"])
         with node1.assert_debug_log(["unencrypted ws:// needs network ipv4 or ipv6"]):
             node1.addnode(f"ws://127.0.0.1:{p2p_port(0)}/p2p/ws", "onetry")
-        with node1.assert_debug_log(["plain P2P to network ipv4 is not allowed"]):
+        # Lotus V2 dials a plain address over WebSocket too: ws:// for a
+        # private address like this one, refused just the same.
+        with node1.assert_debug_log(
+            [f"Not connecting to ws://127.0.0.1:{p2p_port(0)}/p2p/ws: unencrypted ws://"]
+        ):
             node1.addnode(f"127.0.0.1:{p2p_port(0)}", "onetry")
         assert_equal(self.peers(1), [])
         node1.addnode(f"wss://127.0.0.1:{p2p_port(0)}/p2p/ws", "onetry")

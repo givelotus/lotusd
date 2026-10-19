@@ -6,6 +6,7 @@
 import random
 import time
 
+from test_framework import p2p
 from test_framework.cdefs import DEFAULT_MAX_BLOCK_SIZE, LEGACY_MAX_BLOCK_SIZE
 from test_framework.messages import (
     MAX_HEADERS_RESULTS,
@@ -362,9 +363,15 @@ class InvalidMessagesTest(BitcoinTestFramework):
 
             self.log.info(f"Test block message of size {size} disconnects peer")
             conn = self.nodes[0].add_p2p_connection(P2PDataStore())
-            with self.nodes[0].assert_debug_log(
-                [f"Header error: Size too large (block, {size} bytes)"]
-            ):
+            # Over WebSocket, a message larger than the largest P2P message
+            # (a block or MAX_PROTOCOL_MESSAGE_LENGTH, plus the 24-byte
+            # header) is refused by the WebSocket layer before its P2P header
+            # is read.
+            if p2p.P2P_TRANSPORT != "tcp" and size > MAX_PROTOCOL_MESSAGE_LENGTH + 24:
+                expected = ["WebSocket peer error: message too large"]
+            else:
+                expected = [f"Header error: Size too large (block, {size} bytes)"]
+            with self.nodes[0].assert_debug_log(expected):
                 conn.send_raw_message(conn.build_message(msg))
                 conn.wait_for_disconnect()
             self.nodes[0].disconnect_p2ps()
