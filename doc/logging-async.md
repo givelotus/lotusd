@@ -55,3 +55,8 @@ Wake notifications retain the original 512-record threshold, independently of
 burst capacity. This is burst capacity, not a promise to buffer an
 indefinitely stalled sink. Sustained artificial floods may still drop;
 measurements must report accepted, dropped and actually written counts.
+
+Functional tests fail on a dropped record. With the framework JSON sidecar,
+compactblocks lost 44,787 lines with 16,384-record rings and 4,482 with
+65,536-record rings, so a test with bursts like that sets -logthreadbuffer for
+its nodes; the default stays 1 MiB.
