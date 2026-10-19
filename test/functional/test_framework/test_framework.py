@@ -561,8 +561,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             "src",
             f"lotus-cli{config['environment']['EXEEXT']}",
         )
-        self.options.lotusdd = os.getenv("BITCOIND", default=fname_bitcoind)
-        self.options.lotusdcli = os.getenv("BITCOINCLI", default=fname_bitcoincli)
+        self.options.bitcoind = os.getenv("BITCOIND", default=fname_bitcoind)
+        self.options.bitcoincli = os.getenv("BITCOINCLI", default=fname_bitcoincli)
         self.options.emulator = config["environment"]["EMULATOR"] or None
 
         os.environ["PATH"] = (
@@ -889,7 +889,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             for i, args in enumerate(extra_args):
                 caller_extra_args[i] = list(args)
         if binary is None:
-            binary = [self.options.lotusdd] * num_nodes
+            binary = [self.options.bitcoind] * num_nodes
         assert_equal(len(extra_confs), num_nodes)
         assert_equal(len(extra_args), num_nodes)
         assert_equal(len(binary), num_nodes)
@@ -907,7 +907,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     timewait=self.rpc_timeout,
                     timeout_factor=self.options.timeout_factor,
                     bitcoind=binary[i],
-                    bitcoin_cli=self.options.lotusdcli,
+                    bitcoin_cli=self.options.bitcoincli,
                     coverage_dir=self.options.coveragedir,
                     cwd=self.options.tmpdir,
                     extra_conf=extra_confs[i],
@@ -1320,8 +1320,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     chronik_electrum_port=chronikelectrum_port(CACHE_NODE_ID),
                     timewait=self.rpc_timeout,
                     timeout_factor=self.options.timeout_factor,
-                    bitcoind=self.options.lotusdd,
-                    bitcoin_cli=self.options.lotusdcli,
+                    bitcoind=self.options.bitcoind,
+                    bitcoin_cli=self.options.bitcoincli,
                     coverage_dir=None,
                     cwd=self.options.tmpdir,
                     descriptors=self.options.descriptors,
