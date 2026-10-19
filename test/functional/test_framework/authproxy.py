@@ -111,8 +111,17 @@ class AuthServiceProxy:
             "Authorization": self.__auth_header,
             "Content-type": "application/json",
         }
-        self.__conn.request(method, path, postdata, headers)
-        return self._get_response()
+        try:
+            self.__conn.request(method, path, postdata, headers)
+            return self._get_response()
+        except (
+            http.client.RemoteDisconnected,
+            BrokenPipeError,
+            ConnectionResetError,
+        ):
+            self.__conn.close()
+            self.__conn.request(method, path, postdata, headers)
+            return self._get_response()
 
     def get_request(self, *args, **argsn):
         AuthServiceProxy.__id_count += 1
