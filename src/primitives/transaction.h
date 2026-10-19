@@ -169,6 +169,8 @@ public:
     // Lotus V2 output fields
     uint8_t nFlags{0};
     uint256 tokenId{};
+    // Nonzero iff nFlags has HAS_STATE (0x04).
+    uint256 stateRoot{};
     std::vector<lotus::v2::Hash32> vBranches{};
     std::vector<std::vector<uint8_t>> vPaths{};
 
@@ -184,6 +186,7 @@ public:
         scriptPubKey.clear();
         nFlags = 0;
         tokenId.SetNull();
+        stateRoot.SetNull();
         vBranches.clear();
         vPaths.clear();
     }
@@ -217,7 +220,8 @@ public:
             return a.scriptPubKey == b.scriptPubKey;
         }
         return a.nFlags == b.nFlags && a.tokenId == b.tokenId &&
-               a.vBranches == b.vBranches && a.vPaths == b.vPaths;
+               a.stateRoot == b.stateRoot && a.vBranches == b.vBranches &&
+               a.vPaths == b.vPaths;
     }
 
     friend bool operator!=(const CTxOut &a, const CTxOut &b) {
@@ -421,7 +425,7 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
         for (uint16_t i = 0; i < out_count; ++i) {
             lotus::v2::Output out;
             s >> out.flags >> out.value;
-            if (out.flags & 0xfc) {
+            if ((out.flags & 0xf8) || (out.HasState() && out.IsBurn())) {
                 throw std::ios_base::failure("invalid V2 output flags");
             }
             // CTxOut holds the value as a signed amount.
@@ -434,6 +438,14 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
                         "invalid V2 transaction framing: coinbase shape");
                 }
                 s.read(AsWritableBytes(Span{out.token_id.data(), 32}));
+            }
+            if (out.HasState()) {
+                // Coinbase runs no script, so it can never authorize state.
+                if (has_coinbase) {
+                    throw std::ios_base::failure(
+                        "invalid V2 transaction framing: coinbase shape");
+                }
+                s.read(AsWritableBytes(Span{out.state_root.data(), 32}));
             }
             const uint64_t branch_count = ReadCompactSize(s);
             if (branch_count == 0 ||
@@ -541,6 +553,9 @@ inline void SerializeTransaction(const TxType &tx, Stream &s) {
             s << txout.nFlags << val;
             if ((txout.nFlags & 1) != 0) {
                 s.write(AsBytes(Span{txout.tokenId.begin(), 32}));
+            }
+            if ((txout.nFlags & 4) != 0) {
+                s.write(AsBytes(Span{txout.stateRoot.begin(), 32}));
             }
             WriteCompactSize(s, txout.vBranches.size());
             for (const auto &b : txout.vBranches) {
