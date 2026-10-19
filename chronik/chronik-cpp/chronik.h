@@ -57,6 +57,10 @@ static constexpr auto DEFAULT_ELECTRUM_IDLE_TIMEOUT{10min};
 bool Start(const ArgsManager &args, const Config &config,
            const node::NodeContext &node, bool fWipe);
 
+// Release the native writer and prevent further pauses before waiting on
+// the scheduler. Leaves request handlers and the subscriber in place.
+void ReleasePauseForShutdown();
+
 // Stops the HTTP and Electrum servers, keeping the indexer running. Must run
 // before the node subsystems the request handlers use are shut down.
 void Interrupt();

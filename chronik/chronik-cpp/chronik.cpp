@@ -239,6 +239,10 @@ bool Start(const ArgsManager &args, const Config &config,
     return true;
 }
 
+void ReleasePauseForShutdown() {
+    // The early release hook is for the native Chronik writer.
+}
+
 void Interrupt() {
     // Stop taking /chronik requests and close their WebSocket sessions first,
     // so none reaches Chronik's runtime while it shuts down.
