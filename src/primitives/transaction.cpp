@@ -5,6 +5,7 @@
 
 #include <primitives/transaction.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <crypto/hex_base.h>
 #include <hash.h>
 #include <lotus_v2/tagged_hash.h>
@@ -284,6 +285,9 @@ void CheckV7TransactionFields(const CMutableTransaction &tx) {
         }
     }
 }
+
+static_assert(lotus::v2::MAX_TX_INPUTS == MAX_V2_TX_INPUTS &&
+              lotus::v2::MAX_TX_OUTPUTS == MAX_V2_TX_OUTPUTS);
 
 // TxId and TxHash. A legacy (version 1 or 2) transaction is named by the
 // SHA256d of its serialization, both TxId and TxHash, as in eCash. A version 7
