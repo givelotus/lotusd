@@ -299,8 +299,10 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
             // proxies route by name, as every browser sends it.
             SSL_set_tlsext_host_name(ssl.get(), url.host.c_str());
         } else {
-            LogInfoEvent(
-                BCLog::ALL, "websocket_tls_ip_sni_omitted",
+            // The norm for peers known by address; a host name blends in
+            // better where traffic is inspected.
+            LogEvent(
+                BCLog::NET, "websocket_tls_ip_sni_omitted",
                 "Dialing {addr}: TLS to an IP address carries no server name, which is unusual for web traffic; prefer a host name to blend in")
                 .Field(BCLog::LogField::Addr, url.authority);
         }
