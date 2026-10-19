@@ -12,6 +12,7 @@
 #include <util/time.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
+#include <node/transaction.h>
 #include <policy/policy.h>
 #include <rpc/server.h>
 #include <util/translation.h>
@@ -370,23 +371,28 @@ BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup) {
     {
         std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(
             m_node.chain.get(), "", CreateDummyWalletDatabase());
-        LOCK(wallet->cs_wallet);
-        wallet->SetupLegacyScriptPubKeyMan();
-
         WalletContext context;
-        JSONRPCRequest request;
-        request.context = &context;
-        request.params.setArray();
-        request.params.push_back(backup_file);
-        AddWallet(context, wallet);
         {
-            LOCK(chainman.GetMutex());
-            wallet->SetLastBlockProcessed(chainman.ActiveHeight(),
-                                          chainman.ActiveTip()->GetBlockHash());
+            LOCK(wallet->cs_wallet);
+            wallet->SetupLegacyScriptPubKeyMan();
+
+            JSONRPCRequest request;
+            request.context = &context;
+            request.params.setArray();
+            request.params.push_back(backup_file);
+            AddWallet(context, wallet);
+            {
+                LOCK(chainman.GetMutex());
+                wallet->SetLastBlockProcessed(
+                    chainman.ActiveHeight(),
+                    chainman.ActiveTip()->GetBlockHash());
+            }
+            ::importwallet().HandleRequest(GetConfig(), request);
         }
-        ::importwallet().HandleRequest(GetConfig(), request);
+        // Removing the wallet runs its queued notifications, which lock it.
         RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 
+        LOCK(wallet->cs_wallet);
         BOOST_CHECK_EQUAL(wallet->mapWallet.size(), 3U);
         BOOST_CHECK_EQUAL(m_coinbase_txns.size(), 103U);
         for (size_t i = 0; i < m_coinbase_txns.size(); ++i) {
@@ -919,6 +925,41 @@ BOOST_FIXTURE_TEST_CASE(CreateWallet, TestChain100Setup) {
         BOOST_CHECK_EQUAL(wallet->mapWallet.count(mempool_tx.GetId()), 1U);
     }
 
+    TestUnloadWallet(std::move(wallet));
+}
+
+BOOST_FIXTURE_TEST_CASE(wallet_async_broadcast_visible, TestChain100Setup) {
+    using namespace std::chrono_literals;
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    auto wallet = TestLoadWallet(context);
+    CKey key;
+    key.MakeNewKey(true);
+    AddKey(*wallet, key);
+    const auto tx = MakeTransactionRef(
+        TestSimpleSpend(*m_coinbase_txns[0], 0, coinbaseKey,
+                        GetScriptForRawPubKey(key.GetPubKey())));
+
+    // The wallet's notification worker has to wait for cs_wallet.
+    std::promise<void> locked;
+    auto holder = std::async(std::launch::async, [&] {
+        LOCK(wallet->cs_wallet);
+        locked.set_value();
+        UninterruptibleSleep(200ms);
+    });
+    locked.get_future().wait();
+    std::string err;
+    BOOST_CHECK(node::BroadcastTransaction(
+                    m_node, tx, err, DEFAULT_TRANSACTION_MAXFEE,
+                    /*relay=*/false,
+                    /*wait_callback=*/true) == node::TransactionError::OK);
+    holder.get();
+    {
+        LOCK(wallet->cs_wallet);
+        const auto it = wallet->mapWallet.find(tx->GetId());
+        BOOST_REQUIRE(it != wallet->mapWallet.end());
+        BOOST_CHECK(it->second.fInMempool);
+    }
     TestUnloadWallet(std::move(wallet));
 }
 
