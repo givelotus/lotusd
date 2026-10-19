@@ -72,7 +72,8 @@ inline bool CoinbaseOutputPaysScript(const CTxOut &out, const CScript &script) {
     }
     const lotus::v2::Output expected = V0LeafV2Output(out.nValue, script);
     return out.nFlags == expected.flags && out.tokenId.IsNull() &&
-           out.vBranches == expected.branches && out.vPaths == expected.paths;
+           out.stateRoot.IsNull() && out.vBranches == expected.branches &&
+           out.vPaths == expected.paths;
 }
 
 #endif // BITCOIN_PRIMITIVES_V2_OUTPUTS_H
