@@ -23,6 +23,17 @@ static bool CheckTransactionCommon(const CTransaction &tx,
                              "bad-txns-vout-empty");
     }
 
+    // The V2 input and output caps apply to every transaction version, so
+    // block cost and memory bounds are the same for legacy transactions.
+    if (tx.vin.size() > MAX_V2_TX_INPUTS) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-v2-too-many-inputs");
+    }
+    if (tx.vout.size() > MAX_V2_TX_OUTPUTS) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-v2-too-many-outputs");
+    }
+
     // Size limit
     if (::GetSerializeSize(tx) > MAX_TX_SIZE) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
@@ -55,7 +66,8 @@ static bool CheckTransactionCommon(const CTransaction &tx,
     return true;
 }
 
-bool CheckCoinbase(const CTransaction &tx, TxValidationState &state) {
+static bool CheckCoinbaseRules(const CTransaction &tx,
+                               TxValidationState &state) {
     if (!tx.IsCoinBase()) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cb-missing",
                              "first tx is not coinbase");
@@ -82,7 +94,8 @@ bool CheckCoinbase(const CTransaction &tx, TxValidationState &state) {
     return true;
 }
 
-bool CheckRegularTransaction(const CTransaction &tx, TxValidationState &state) {
+static bool CheckRegularTransactionRules(const CTransaction &tx,
+                                        TxValidationState &state) {
     if (tx.IsCoinBase()) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-tx-coinbase");
@@ -142,4 +155,12 @@ bool CheckRegularTransaction(const CTransaction &tx, TxValidationState &state) {
     }
 
     return true;
+}
+
+bool CheckCoinbase(const CTransaction &tx, TxValidationState &state) {
+    return CheckCoinbaseRules(tx, state);
+}
+
+bool CheckRegularTransaction(const CTransaction &tx, TxValidationState &state) {
+    return CheckRegularTransactionRules(tx, state);
 }
