@@ -359,30 +359,20 @@ BOOST_FIXTURE_TEST_CASE(native_bip340_execution_cache,
     const uint32_t flags = SCRIPT_VERIFY_P2SH | SCRIPT_ENABLE_SIGHASH_FORKID;
     TxValidationState state;
     int checked_sigchecks;
-    // A V2 transaction is one check unit: its transaction-scoped effects are
-    // finalized after its last input, so CheckInputScripts runs its inputs
-    // itself even when the caller asks for deferred checks.
-    const auto in_cache = [&](const CTransaction &tx, uint32_t tx_flags) {
-        ScriptCacheElement elem(
-            ScriptCacheKey(tx, tx_flags, cache.ScriptExecutionCacheHasher()),
-            0);
-        return cache.m_script_execution_cache.get(elem, /*erase=*/false);
-    };
     std::vector<CScriptCheck> cold;
     BOOST_REQUIRE(CheckInputScripts(good, state, view, flags, true, false,
                                      good_data, cache, checked_sigchecks, &cold));
-    BOOST_CHECK(cold.empty());
+    BOOST_REQUIRE_EQUAL(cold.size(), 2U);
+    for (auto &check : cold) BOOST_REQUIRE(!check().has_value());
 
-    // A run for a deferred-check caller does not populate the cache.
+    // Deferred execution alone does not populate the whole-transaction cache.
     std::vector<CScriptCheck> still_cold;
-    BOOST_REQUIRE(CheckInputScripts(good, state, view, flags, true, true,
+    BOOST_REQUIRE(CheckInputScripts(good, state, view, flags, true, false,
                                      good_data, cache, checked_sigchecks,
                                      &still_cold));
-    BOOST_CHECK(still_cold.empty());
-    BOOST_CHECK(!in_cache(good, flags));
+    BOOST_REQUIRE_EQUAL(still_cold.size(), 2U);
     BOOST_REQUIRE(CheckInputScripts(good, state, view, flags, true, true,
                                      good_data, cache, checked_sigchecks, nullptr));
-    BOOST_CHECK(in_cache(good, flags));
     const int stored_sigchecks = checked_sigchecks;
     std::vector<CScriptCheck> hit;
     BOOST_REQUIRE(CheckInputScripts(good, state, view, flags, true, true,
@@ -391,39 +381,46 @@ BOOST_FIXTURE_TEST_CASE(native_bip340_execution_cache,
     BOOST_CHECK_EQUAL(checked_sigchecks, stored_sigchecks);
 
     // Flag identity is part of the cache key, even for native VM inputs.
-    BOOST_CHECK(!in_cache(good, flags | SCRIPT_VERIFY_NULLFAIL));
     std::vector<CScriptCheck> other_flags;
     BOOST_REQUIRE(CheckInputScripts(good, state, view,
                                      flags | SCRIPT_VERIFY_NULLFAIL, true, true,
                                      good_data, cache, checked_sigchecks,
                                      &other_flags));
-    BOOST_CHECK(other_flags.empty());
+    BOOST_REQUIRE_EQUAL(other_flags.size(), 2U);
+    for (auto &check : other_flags) BOOST_REQUIRE(!check().has_value());
 
-    // An invalid V2 transaction fails inside CheckInputScripts, with or
-    // without a deferred-check vector, and is never cached.
     auto invalid_mtx = good_mtx;
     invalid_mtx.vin[1].vWitnesses[0].arguments[0][10] ^= 1;
     const CTransaction invalid(invalid_mtx);
     BOOST_REQUIRE(invalid.GetHash() != good.GetHash());
     const PrecomputedTransactionData invalid_data(invalid);
-    const std::string invalid_reason =
-        "mandatory-script-verify-flag-failed (Script evaluated without error but "
-        "finished with a false/empty top stack element)";
     std::vector<CScriptCheck> invalid_checks;
-    TxValidationState deferred_state;
-    BOOST_CHECK(!CheckInputScripts(invalid, deferred_state, view, flags, true,
-                                   true, invalid_data, cache, checked_sigchecks,
-                                   &invalid_checks));
-    BOOST_CHECK(invalid_checks.empty());
-    BOOST_CHECK_EQUAL(deferred_state.GetRejectReason(), invalid_reason);
+    BOOST_REQUIRE(CheckInputScripts(invalid, state, view, flags, true, true,
+                                     invalid_data, cache, checked_sigchecks,
+                                     &invalid_checks));
+    BOOST_REQUIRE_EQUAL(invalid_checks.size(), 2U);
+    BOOST_REQUIRE(!invalid_checks[0]().has_value());
+    const auto invalid_result = invalid_checks[1]();
+    BOOST_REQUIRE(invalid_result.has_value());
+    BOOST_CHECK(invalid_result->first == ScriptError::EVAL_FALSE);
 
     TxValidationState invalid_state;
     BOOST_CHECK(!CheckInputScripts(invalid, invalid_state, view, flags, true, true,
                                    invalid_data, cache, checked_sigchecks, nullptr));
     BOOST_CHECK(invalid_state.GetResult() == TxValidationResult::TX_CONSENSUS);
-    BOOST_CHECK_EQUAL(invalid_state.GetRejectReason(), invalid_reason);
-    BOOST_CHECK(!in_cache(invalid, flags));
-    BOOST_CHECK(in_cache(good, flags));
+    BOOST_CHECK_EQUAL(invalid_state.GetRejectReason(),
+        "mandatory-script-verify-flag-failed (Script evaluated without error but "
+        "finished with a false/empty top stack element)");
+    std::vector<CScriptCheck> not_cached;
+    BOOST_REQUIRE(CheckInputScripts(invalid, state, view, flags, true, true,
+                                     invalid_data, cache, checked_sigchecks,
+                                     &not_cached));
+    BOOST_CHECK_EQUAL(not_cached.size(), 2U);
+    std::vector<CScriptCheck> good_still_cached;
+    BOOST_REQUIRE(CheckInputScripts(good, state, view, flags, true, true,
+                                     good_data, cache, checked_sigchecks,
+                                     &good_still_cached));
+    BOOST_CHECK(good_still_cached.empty());
 
     // This covers BIP340 VM execution caching, not an individual-signature
     // cache: the native VM does not use the legacy SignatureCache path.
