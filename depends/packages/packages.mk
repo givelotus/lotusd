@@ -10,7 +10,6 @@ webtransport_packages = nghttp3 ngtcp2
 
 sqlite_packages=sqlite
 
-zmq_packages=zeromq
 
 http2_packages = nghttp2
 
