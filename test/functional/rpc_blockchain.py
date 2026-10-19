@@ -166,7 +166,14 @@ class BlockchainTest(BitcoinTestFramework):
         # should have exact keys
         assert_equal(sorted(res.keys()), keys)
 
-        self.restart_node(0, ["-stopatheight=207", "-prune=550"])
+        # The node keeps these arguments through _test_gettxoutsetinfo, where
+        # reconsidering block 1 reconnects the whole chain: a burst of a few
+        # thousand debug lines from one thread. Under a loaded test run that
+        # fills the default 1 MiB per-thread log ring before the logger thread
+        # drains it.
+        self.restart_node(
+            0, ["-stopatheight=207", "-prune=550", "-logthreadbuffer=8192"]
+        )
         res = self.nodes[0].getblockchaininfo()
         # result should have these additional pruning keys if prune=550
         assert_equal(
