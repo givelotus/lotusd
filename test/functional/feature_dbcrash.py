@@ -219,10 +219,13 @@ class ChainstateWriteCrashTest(BitcoinTestFramework):
         self.restart_counts = [0, 0, 0]  # Track the restarts for nodes 0-2
         self.crashed_on_restart = 0  # Track count of crashes during recovery
 
-        # Start by creating a lot of utxos on node3
-        utxo_list = self.wallet.send_self_transfer_multi(
-            from_node=self.nodes[3], num_outputs=5000
-        )["new_utxos"]
+        # Start by creating a lot of utxos on node3. A transaction has at most
+        # 256 outputs, so fund them in transactions of 250.
+        utxo_list = []
+        for _ in range(20):
+            utxo_list += self.wallet.send_self_transfer_multi(
+                from_node=self.nodes[3], num_outputs=250
+            )["new_utxos"]
         self.generate(self.nodes[3], 1, sync_fun=self.no_op)
         assert_equal(len(self.nodes[3].getrawmempool()), 0)
         self.log.info(f"Prepped {len(utxo_list)} utxo entries")
