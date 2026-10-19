@@ -1,0 +1,373 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// Tests for the bare-root confirmed-index routes (/status, /branches/utxos,
+// /branches/outputs, /outputs/:txid/:out_idx) and Protobuf/Proto3 JSON
+// content negotiation.
+
+#include <ext/lotus_v2/http/test/v2_http_test_util.h>
+#include <ext/lotus_v2/http/util.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <condition_variable>
+#include <thread>
+
+using chronik::native::Bytes;
+using chronik::native::CONTENT_TYPE_JSON;
+using chronik::native::CONTENT_TYPE_PROTOBUF;
+using chronik::native::HttpHeader;
+using chronik::native::HttpResponse;
+using chronik::native::Router;
+namespace proto = chronik::native::proto;
+using namespace chronik::native::lotus_v2;
+using namespace chronik::native::lotus_v2::http;
+using namespace chronik::native::lotus_v2::http::test;
+
+namespace {
+
+const Anchor kParent{B32(2), 0};
+const Anchor kChild{B32(6), 1};
+
+TxLocation Loc(const Bytes32 &block, uint64_t height, uint8_t id) {
+    return TxLocation{H(block), height, 0, TxId{Fill(id)},
+                      TxHash{Fill(uint8_t(id + 1))}};
+}
+
+Output TestOutputMax() {
+    Output o;
+    o.value = UINT64_MAX;
+    o.branches = {Fill(9)};
+    o.paths = {{0}};
+    return o;
+}
+
+ExplorerTxFacts Facts(const std::vector<OutPoint> &spends) {
+    ExplorerTxFacts f;
+    f.wire = {0};
+    for (const OutPoint &op : spends) {
+        InputFact i;
+        i.prev_txid = op.txid.hash.b;
+        i.prev_index = op.out_idx;
+        i.flags = 1;
+        i.witnesses = {FixtureWitness()};
+        f.inputs.push_back(std::move(i));
+    }
+    return f;
+}
+
+struct Fixture : RouterFixture {
+    V2TempDir dir{"http"};
+    Fixture() {
+        auto db = std::make_shared<SharedV2Db>(dir.path, TestBinding());
+        db->db.InitializeGenesis(CommittedBlock{
+            kParent,
+            kParent,
+            {ConfirmedTx{Loc(B32(2), 0, 4),
+                         {TestOutputMax(), TestOutputMax()},
+                         {},
+                         Facts({})}},
+            FixtureHeader(kParent, kParent)});
+        std::array<uint8_t, 16> epoch;
+        epoch.fill(1);
+        *state = MakeState(db, epoch);
+        state->node_anchor = FixedAnchor(Stamp(2, 1, kParent));
+    }
+};
+
+std::string MakeBranchReq(uint32_t page, std::optional<std::string> cursor) {
+    proto::BranchQueryRequest req;
+    req.add_any_branch(BytesFill(9));
+    req.set_page_size(page);
+    if (cursor) {
+        req.set_cursor(*cursor);
+    }
+    return EncodeProto(req);
+}
+
+HttpResponse Branches(const Router &r, const std::string &body, bool history,
+                      std::vector<HttpHeader> headers = {
+                          {"content-type", std::string(CONTENT_TYPE_PROTOBUF)}}) {
+    return Call(r, "POST",
+                history ? "/branches/outputs" : "/branches/utxos", body,
+                std::move(headers));
+}
+
+HttpResponse OutputCall(const Router &r, const std::string &idx,
+                        std::vector<HttpHeader> headers = {}) {
+    return Call(r, "GET", "/outputs/" + HexFill(4) + "/" + idx, {},
+                std::move(headers));
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(lotus_v2_http_tests)
+
+BOOST_AUTO_TEST_CASE(actual_db_output_paging_spends_reorg_and_stale_cursor) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    const auto p =
+        DecodeProto<proto::BranchQueryResponse>(Branches(r, MakeBranchReq(1, std::nullopt), true));
+    BOOST_REQUIRE_EQUAL(p.items_size(), 1);
+    BOOST_CHECK_EQUAL(p.items(0).record().value(), UINT64_MAX);
+    BOOST_CHECK(!p.exhausted());
+    const std::string cursor = p.next_cursor();
+    BOOST_REQUIRE(!cursor.empty());
+
+    const auto second =
+        DecodeProto<proto::BranchQueryResponse>(Branches(r, MakeBranchReq(1, cursor), true));
+    BOOST_REQUIRE_EQUAL(second.items_size(), 1);
+    BOOST_CHECK_EQUAL(second.items(0).record().out_idx(), 1u);
+
+    const OutPoint op{TxId{Fill(4)}, 0};
+    f.state->db->db.Connect(CommittedBlock{
+        kChild,
+        kParent,
+        {ConfirmedTx{Loc(B32(6), 1, 7), {}, {SpentInput{op, 0}}, Facts({op})}},
+        FixtureHeader(kChild, kParent)});
+    f.state->node_anchor = FixedAnchor(Stamp(2, 2, kChild));
+    const HttpResponse stale = Branches(r, MakeBranchReq(1, cursor), true);
+    BOOST_CHECK_EQUAL(stale.status, 409);
+    BOOST_CHECK_EQUAL(DecodeProto<proto::LotusError>(stale).code(),
+                      "stale_cursor");
+
+    const auto history = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), true));
+    BOOST_REQUIRE_EQUAL(history.items_size(), 2);
+    BOOST_CHECK(history.items(0).record().has_spend());
+
+    const auto coins = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), false));
+    BOOST_CHECK_EQUAL(coins.items_size(), 1);
+
+    f.state->db->db.Disconnect(kChild);
+    f.state->node_anchor = FixedAnchor(Stamp(2, 3, kParent));
+    const auto coins2 = DecodeProto<proto::BranchQueryResponse>(
+        Branches(r, MakeBranchReq(100, std::nullopt), false));
+    BOOST_CHECK_EQUAL(coins2.items_size(), 2);
+
+    BOOST_CHECK(
+        DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+            .ready());
+    f.state->node_anchor = FixedAnchor(Stamp(2, 1, kParent));
+    BOOST_CHECK(
+        DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+            .ready());
+    f.state->node_anchor = FixedAnchor(Stamp(2, 2, kChild));
+    BOOST_CHECK(
+        !DecodeProto<proto::LotusStatusResponse>(Call(r, "GET", "/status"))
+             .ready());
+}
+
+BOOST_AUTO_TEST_CASE(content_negotiation_protobuf_default_and_proto3_json) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+
+    // Default (omitted Accept), Accept: */*, and Accept: application/x-protobuf -> binary Protobuf.
+    for (const std::vector<HttpHeader> &hdrs :
+         std::vector<std::vector<HttpHeader>>{
+             {},
+             {{"Accept", "*/*"}},
+             {{"Accept", "application/x-protobuf"}},
+             {{"Accept", "application/x-protobuf, application/json;q=0.9"}},
+         }) {
+        const HttpResponse resp = Call(r, "GET", "/status", {}, hdrs);
+        BOOST_REQUIRE_EQUAL(resp.status, 200);
+        BOOST_CHECK_EQUAL(resp.ContentType(), std::string(CONTENT_TYPE_PROTOBUF));
+        const auto st = DecodeProto<proto::LotusStatusResponse>(resp);
+        BOOST_CHECK(st.ready());
+        BOOST_CHECK_EQUAL(st.reason(), "ready");
+        BOOST_CHECK_EQUAL(st.generation(), 1u);
+        BOOST_CHECK_EQUAL(st.binding().chain_id(), BytesFill(1));
+    }
+
+    // Accept: application/json -> canonical Proto3 JSON.
+    const HttpResponse jresp =
+        Call(r, "GET", "/status", {}, {{"Accept", "application/json"}});
+    BOOST_REQUIRE_EQUAL(jresp.status, 200);
+    BOOST_CHECK_EQUAL(jresp.ContentType(), std::string(CONTENT_TYPE_JSON));
+    const JsonNode jv = Value(jresp);
+    BOOST_CHECK(Bool(At(jv, "ready")));
+    BOOST_CHECK_EQUAL(Str(At(jv, "reason")), "ready");
+    // preserve_proto_field_names = true (snake_case) and uint64 as decimal string.
+    BOOST_CHECK_EQUAL(Str(At(jv, "generation")), "1");
+    BOOST_CHECK_EQUAL(Str(At(jv, "limits", "request_bytes")), "32768");
+    BOOST_CHECK_EQUAL(Str(At(jv, "limits", "response_bytes")), "262144");
+    // always_print_fields_with_no_presence = true (false booleans present).
+    BOOST_CHECK(!Bool(At(jv, "capabilities", "accepted_pool")));
+
+    // POST accepts application/json body and returns application/json when requested.
+    proto::BranchQueryRequest pb_req;
+    pb_req.add_any_branch(BytesFill(9));
+    pb_req.set_page_size(1);
+    std::string req_json;
+    BOOST_REQUIRE(chronik::native::SerializeMessage(
+        pb_req, chronik::native::WireFormat::Json, req_json));
+    const HttpResponse post_json = Branches(
+        r, req_json, false,
+        {{"Content-Type", "application/json"}, {"Accept", "application/json"}});
+    BOOST_REQUIRE_EQUAL(post_json.status, 200);
+    BOOST_CHECK_EQUAL(post_json.ContentType(), std::string(CONTENT_TYPE_JSON));
+    const JsonNode pj = Value(post_json);
+    BOOST_CHECK_EQUAL(Len(At(pj, "items")), 1u);
+    BOOST_CHECK_EQUAL(Str(At(pj, "items", 0, "record", "value")),
+                      std::to_string(UINT64_MAX));
+}
+
+BOOST_AUTO_TEST_CASE(rejects_malformed_unknown_and_caps_before_queries) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    const std::vector<HttpHeader> json_hdrs{
+        {"Content-Type", "application/json"}};
+    for (const std::string s :
+         {"{", "{\"unknown\":1}", "{\"any_branch\":[\"!!!\"]}",
+          "{\"page_size\":101}",
+          "{\"positions\":[{\"position\":16,\"roots\":[]}]}",
+          "{\"cursor\":\"00\"}"}) {
+        const HttpResponse resp = Branches(r, s, true, json_hdrs);
+        BOOST_CHECK_MESSAGE(resp.status == 400, s);
+        BOOST_CHECK_EQUAL(resp.ContentType(), std::string(CONTENT_TYPE_PROTOBUF));
+    }
+    const HttpResponse big =
+        Branches(r, std::string(32 * 1024 + 1, ' '), true, json_hdrs);
+    BOOST_CHECK_EQUAL(big.status, 413);
+    BOOST_CHECK_EQUAL(DecodeProto<proto::LotusError>(big).code(),
+                      "request_limit");
+    BOOST_CHECK_EQUAL(OutputCall(r, "4294967296").status, 400);
+    BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 200);
+}
+
+BOOST_AUTO_TEST_CASE(error_codes_and_canonical_outpoints) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    const std::vector<HttpHeader> json_hdrs{
+        {"Content-Type", "application/json"}};
+    auto code = [](const HttpResponse &resp) {
+        return DecodeProto<proto::LotusError>(resp).code();
+    };
+    BOOST_CHECK_EQUAL(
+        code(Branches(r, "{\"page_size\":0}", true, json_hdrs)),
+        "invalid_limits");
+    BOOST_CHECK_EQUAL(
+        code(Branches(r, "{\"include_burn\":true}", false, json_hdrs)),
+        "invalid_request");
+    BOOST_CHECK_EQUAL(
+        code(Branches(r, "{\"cursor\":\"00\"}", true, json_hdrs)),
+        "invalid_cursor");
+    // Unsupported Content-Type is rejected.
+    BOOST_CHECK_EQUAL(
+        Branches(r, "{}", true, {{"Content-Type", "text/plain"}}).status, 400);
+    for (const char *idx : {"+0", "00", "-0", "1x"}) {
+        BOOST_CHECK_EQUAL(OutputCall(r, idx).status, 400);
+    }
+    const HttpResponse missing = OutputCall(r, "7");
+    BOOST_CHECK_EQUAL(missing.status, 404);
+    const auto err = DecodeProto<proto::LotusError>(missing);
+    BOOST_CHECK_EQUAL(err.code(), "not_in_covered_chain");
+    BOOST_CHECK(err.has_snapshot());
+    BOOST_CHECK(err.has_coverage());
+    BOOST_REQUIRE(missing.Header("cache-control"));
+    BOOST_CHECK_EQUAL(*missing.Header("cache-control"), "no-store");
+}
+
+BOOST_AUTO_TEST_CASE(no_legacy_v2_routes_and_method_checks) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    // Legacy prefixes must not exist.
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/status").status, 404);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/explorer/v1/status").status, 404);
+    BOOST_CHECK_EQUAL(Call(r, "POST", "/v2/branches/utxos").status, 404);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/v2/utxos/" + HexFill(4) + "/0").status,
+                      404);
+    // Unified bare-root routes work and enforce HTTP methods.
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/status").status, 200);
+    BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 200);
+    BOOST_CHECK_EQUAL(Call(r, "POST", "/status").status, 405);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/branches/utxos").status, 405);
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/branches/outputs").status, 405);
+}
+
+BOOST_AUTO_TEST_CASE(readiness_fences_unknown_recovery_behind_and_aba) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    f.state->node_anchor = nullptr;
+    BOOST_CHECK_EQUAL(Branches(r, MakeBranchReq(100, std::nullopt), true).status,
+                      503);
+    for (const std::optional<Anchor> &anchor :
+         {std::optional<Anchor>(), std::optional<Anchor>(kChild)}) {
+        f.state->node_anchor = FixedAnchor(Stamp(2, 2, anchor));
+        BOOST_CHECK_EQUAL(
+            Branches(r, MakeBranchReq(100, std::nullopt), false).status, 503);
+        BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 503);
+    }
+    for (const bool point_lookup : {false, true}) {
+        for (const std::optional<Anchor> &changed :
+             {std::optional<Anchor>(kParent), std::optional<Anchor>(kChild),
+              std::optional<Anchor>()}) {
+            auto calls = std::make_shared<int>(0);
+            f.state->node_anchor = [calls, changed] {
+                const bool is_changed = (*calls)++ >= 2;
+                return Stamp(2, is_changed ? 5 : 3,
+                             is_changed ? changed : kParent);
+            };
+            const HttpResponse result =
+                point_lookup
+                    ? OutputCall(r, "0")
+                    : Branches(r, MakeBranchReq(100, std::nullopt), true);
+            BOOST_CHECK_EQUAL(result.status, 503);
+        }
+    }
+    f.state->node_anchor = FixedAnchor(Stamp(2, 6, kParent));
+    BOOST_CHECK_EQUAL(Branches(r, MakeBranchReq(100, std::nullopt), true).status,
+                      200);
+}
+
+BOOST_AUTO_TEST_CASE(held_database_returns_503_on_all_routes_without_waiting) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    std::mutex m;
+    std::condition_variable cv;
+    bool locked = false, release = false;
+    std::thread owner([&] {
+        std::lock_guard<std::mutex> guard(f.state->db->mutex);
+        std::unique_lock<std::mutex> lk(m);
+        locked = true;
+        cv.notify_all();
+        cv.wait_for(lk, std::chrono::seconds(5), [&] { return release; });
+    });
+    {
+        std::unique_lock<std::mutex> lk(m);
+        cv.wait(lk, [&] { return locked; });
+    }
+    BOOST_CHECK_EQUAL(Call(r, "GET", "/status").status, 503);
+    BOOST_CHECK_EQUAL(OutputCall(r, "0").status, 503);
+    BOOST_CHECK_EQUAL(
+        Branches(r, MakeBranchReq(100, std::nullopt), false).status, 503);
+    BOOST_CHECK_EQUAL(
+        Branches(r, MakeBranchReq(100, std::nullopt), true).status, 503);
+    {
+        std::lock_guard<std::mutex> lk(m);
+        BOOST_CHECK(!release);
+        release = true;
+    }
+    cv.notify_all();
+    owner.join();
+}
+
+BOOST_AUTO_TEST_CASE(closed_service_is_unavailable) {
+    Fixture f;
+    const Router r = f.MakeRouter();
+    *f.open = false;
+    for (const HttpResponse &resp :
+         {Call(r, "GET", "/status"), OutputCall(r, "0"),
+          Branches(r, MakeBranchReq(1, std::nullopt), true)}) {
+        BOOST_CHECK_EQUAL(resp.status, 503);
+        BOOST_CHECK_EQUAL(DecodeProto<proto::LotusError>(resp).code(),
+                          "index_unavailable");
+    }
+    // Request validation still precedes the service.
+    BOOST_CHECK_EQUAL(OutputCall(r, "x").status, 400);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
