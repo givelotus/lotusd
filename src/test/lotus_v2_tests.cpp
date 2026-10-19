@@ -917,11 +917,12 @@ BOOST_FIXTURE_TEST_CASE(v2_kernel_throughput_benchmark, TestChain100Setup) {
     constexpr size_t kValTxCount = 2000;
     const auto program = NativeBenchmarkProgram();
     const CScript coinbase_spk(program.begin(), program.end());
-    // kFanouts native transactions share the kValTxCount outputs. Their
-    // inputs come from a V2 coinbase (a legacy transaction cannot create V2
-    // outputs).
+    // A transaction has at most MAX_V2_TX_OUTPUTS outputs, so kFanouts native
+    // transactions share the kValTxCount outputs. Their inputs come from a V2
+    // coinbase (a legacy transaction cannot create V2 outputs).
     constexpr size_t kFanouts = 8;
     constexpr size_t kOutsPerFanout = kValTxCount / kFanouts;
+    static_assert(kOutsPerFanout <= MAX_V2_TX_OUTPUTS);
     const Amount fanout_in =
         m_coinbase_txns[0]->vout[0].nValue / int64_t(kFanouts);
     lotus::v2::Output funding_output;
