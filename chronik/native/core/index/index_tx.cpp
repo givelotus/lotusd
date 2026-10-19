@@ -37,7 +37,8 @@ std::vector<IndexTx> PrepareIndexedTxsCached(const KvStore &store,
                                              TxNum first_tx_num,
                                              std::span<const Tx *const> txs,
                                              TxNumCache &cache,
-                                             PrepareUpdateMode update_mode) {
+                                             PrepareUpdateMode update_mode,
+                                             bool is_genesis) {
     std::unordered_map<TxId, TxNum, Hash32Hasher> tx_nums_by_txid;
     tx_nums_by_txid.reserve(txs.size());
     for (size_t tx_idx = 0; tx_idx < txs.size(); ++tx_idx) {
@@ -76,7 +77,10 @@ std::vector<IndexTx> PrepareIndexedTxsCached(const KvStore &store,
         IndexTx index_tx;
         index_tx.tx = tx;
         index_tx.tx_num = first_tx_num + tx_idx;
-        index_tx.is_coinbase = tx_idx == 0;
+        // Genesis blocks are never validated through ConnectBlock and may carry
+        // symbolic non-coinbase transactions whose inputs do not exist in the
+        // UTXO set.
+        index_tx.is_coinbase = is_genesis || tx_idx == 0;
         if (!index_tx.is_coinbase) {
             index_tx.input_nums.reserve(tx->inputs.size());
             for (const TxInput &input : tx->inputs) {

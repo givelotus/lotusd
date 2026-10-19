@@ -90,6 +90,8 @@ struct TxOutput {
      * interprets these bytes beyond script classification/compression.
      */
     Bytes script{};
+    /** Whether this output carries a token quantity. */
+    bool has_token{};
     bool operator==(const TxOutput &) const = default;
 };
 
