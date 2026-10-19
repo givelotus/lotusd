@@ -217,6 +217,20 @@ static inline bool ExtractTokenIdAndValue(const CTxOut &txout, uint256 &tok_id,
     return false;
 }
 
+// A2: a legacy (version 1 or 2) transaction spends only coins created by
+// legacy transactions. A V2 coin's scriptPubKey is its V2 wire encoding,
+// which the legacy interpreter must never run as a legacy script. A version 7
+// input that spends a legacy coin has no valid witness yet; its script check
+// fails (CScriptCheck).
+static bool CheckSpentCoinKind(const CTransaction &tx, const Coin &coin,
+                               TxValidationState &state) {
+    if (tx.nVersion != 7 && !coin.IsLegacy()) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-legacy-spends-v2-coin");
+    }
+    return true;
+}
+
 bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
                    const CCoinsViewCache &inputs, int nSpendHeight,
                    Amount &txfee) {
@@ -244,6 +258,10 @@ bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
                 "bad-txns-premature-spend-of-coinbase",
                 strprintf("tried to spend coinbase at depth %d",
                           nSpendHeight - coin.GetHeight()));
+        }
+
+        if (!CheckSpentCoinKind(tx, coin, state)) {
+            return false;
         }
 
         const CTxOut &prev_txout = coin.GetTxOut();
@@ -348,6 +366,10 @@ bool CheckTxInputsFromSpentCoins(const CTransaction &tx,
                 "bad-txns-premature-spend-of-coinbase",
                 strprintf("tried to spend coinbase at depth %d",
                           nSpendHeight - coin.GetHeight()));
+        }
+
+        if (!CheckSpentCoinKind(tx, coin, state)) {
+            return false;
         }
 
         const CTxOut &prev_txout = coin.GetTxOut();
