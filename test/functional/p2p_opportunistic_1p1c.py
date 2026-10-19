@@ -459,6 +459,15 @@ class PackageRelayTest(BitcoinTestFramework):
 
         filler_wallet = MiniWallet(node)
         fill_mempool(self, node, filler_wallet)
+        # fill_mempool stops at its first eviction, so the room it leaves
+        # under -maxmempool depends on how much memory each entry uses. Mine
+        # the lowest-feerate filler so that the packages below fit without a
+        # trim: as the lowest-feerate entries, they would be evicted.
+        fillers = node.getrawmempool(verbose=True)
+        lowest = min(
+            fillers, key=lambda t: fillers[t]["fees"]["base"] / fillers[t]["size"]
+        )
+        self.generateblock(node, filler_wallet.get_descriptor(), [lowest])
 
         self.mempool_min_fee = node.getmempoolinfo()["mempoolminfee"]
 
