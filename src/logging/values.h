@@ -5,6 +5,7 @@
 #ifndef BITCOIN_LOGGING_VALUES_H
 #define BITCOIN_LOGGING_VALUES_H
 
+#include <feerate.h>
 #include <logging/event.h>
 #include <netaddress.h>
 #include <primitives/transaction.h>
@@ -69,6 +70,25 @@ template <> struct LogValue<CService> {
         std::memcpy(&port, in.data(), 2);
         out += CService{LogValue<CNetAddr>::Unpack(in.subspan(2)), port}
                    .ToStringAddrPort();
+    }
+};
+
+/** Snapshot the exact fee fraction and format it on the consumer. */
+template <> struct LogValue<CFeeRate> {
+    static constexpr size_t MAX_SIZE{sizeof(int64_t) + sizeof(int32_t)};
+    static size_t Pack(const CFeeRate &rate, std::span<std::byte> out) {
+        const auto fraction = rate.GetFeeFraction();
+        std::memcpy(out.data(), &fraction.fee, sizeof(fraction.fee));
+        std::memcpy(out.data() + sizeof(fraction.fee), &fraction.size,
+                    sizeof(fraction.size));
+        return MAX_SIZE;
+    }
+    static void Render(std::span<const std::byte> in, std::string &out) {
+        int64_t fee;
+        int32_t size;
+        std::memcpy(&fee, in.data(), sizeof(fee));
+        std::memcpy(&size, in.data() + sizeof(fee), sizeof(size));
+        out += CFeeRate{fee * SATOSHI, size}.ToString();
     }
 };
 
