@@ -2277,4 +2277,80 @@ BOOST_AUTO_TEST_CASE(v2_state_output_post_check) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(v2_legacy_state_output) {
+    // A non-V2 transaction runs no V2 script, so it cannot create a
+    // HAS_STATE output through the legacy scriptPubKey bridge.
+    lotus::v2::Output stateful;
+    stateful.flags = lotus::v2::OUTPUT_FLAG_HAS_STATE;
+    stateful.value = 1000;
+    stateful.branches = {lotus::v2::BranchLeaf(std::vector<uint8_t>{0x4e})};
+    stateful.paths = {{0}};
+    stateful.state_root[0] = 1;
+    std::vector<uint8_t> wire;
+    std::string error;
+    BOOST_REQUIRE(lotus::v2::EncodeOutput(stateful, wire, error));
+    auto make = [&](int32_t version, CScript script) {
+        CMutableTransaction mtx;
+        mtx.nVersion = version;
+        mtx.vin.emplace_back(COutPoint{TxId{uint256S("bb")}, 0});
+        mtx.vout.emplace_back(1000 * SATOSHI, script);
+        return CTransaction{mtx};
+    };
+    TxValidationState state;
+    BOOST_CHECK(!CheckRegularTransaction(
+        make(2, CScript(wire.begin(), wire.end())), state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-legacy-state-output");
+    // The same output without the state flag, and ordinary scripts whose
+    // first byte has bit 2 set, are unaffected.
+    stateful.flags = 0;
+    stateful.state_root = {};
+    BOOST_REQUIRE(lotus::v2::EncodeOutput(stateful, wire, error));
+    TxValidationState plain;
+    BOOST_CHECK(CheckRegularTransaction(
+        make(2, CScript(wire.begin(), wire.end())), plain));
+    TxValidationState p2pkh;
+    BOOST_CHECK(CheckRegularTransaction(
+        make(2, CScript() << OP_DUP << OP_HASH160 << std::vector<uint8_t>(20, 7)
+                          << OP_EQUALVERIFY << OP_CHECKSIG),
+        p2pkh));
+}
+
+BOOST_AUTO_TEST_CASE(native_transaction_retains_its_exact_wire_bytes) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    mtx.vin.emplace_back(TxId(uint256::ONE), 0);
+    mtx.vin[0].nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {0x4e};
+    witness.arguments = {{0x01, 0x02, 0x03}};
+    mtx.vin[0].vWitnesses = {witness};
+    lotus::v2::Output out;
+    out.value = 50000;
+    out.branches = {lotus::v2::BranchLeaf(std::vector<uint8_t>{0x4e})};
+    out.paths = {{0}};
+    mtx.vout.push_back(CTxOut::FromV2Output(out));
+
+    DataStream expected{};
+    expected << mtx;
+    const std::vector<uint8_t> raw(UCharCast(expected.data()),
+                                   UCharCast(expected.data()) + expected.size());
+
+    const auto check{[&](const CTransactionRef &tx) {
+        BOOST_REQUIRE(tx->HasCachedWireBytes());
+        const auto retained{tx->GetCachedWireBytes()};
+        BOOST_CHECK(std::equal(retained.begin(), retained.end(), raw.begin(),
+                               raw.end()));
+        DataStream actual{};
+        actual << *tx;
+        BOOST_CHECK_EQUAL(HexStr(actual), HexStr(expected));
+        BOOST_CHECK_EQUAL(::GetSerializeSize(*tx), raw.size());
+        // Native heap fields stay separate, so usage counts them and the wire.
+        BOOST_CHECK_GE(RecursiveDynamicUsage(*tx), tx->GetStorageSize());
+        BOOST_CHECK_EQUAL(tx->RetainedWireBytes(), raw.size());
+    }};
+    check(MakeTransactionRef(mtx));
+    CMutableTransaction scanned;
+    check(MakeTransactionRef(ScanTransactionWire(raw, &scanned)));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
