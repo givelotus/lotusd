@@ -19,7 +19,6 @@ These are the dependencies currently used by Bitcoin ABC. You can find instructi
 | Python (tests) |  | [3.10](https://www.python.org/downloads) |  |  |
 | SQLite | [3.32.1](https://sqlite.org/download.html) | 3.7.17 |  |  |
 | systemtap ([tracing](tracing.md))| | | | |
-| ZeroMQ | [4.3.1](https://github.com/zeromq/libzmq/releases) | 4.1.5 | No |  |  |
 
 Controlling dependencies
 ------------------------
@@ -31,5 +30,4 @@ factors that affect the dependency list.
 * OpenSSL is always needed: the node terminates TLS itself (RPC, `-publicbind`
   and WebSocket P2P listeners, and `wss://` dialing).
 * systemtap is not needed with `-DENABLE_TRACING=OFF`.
-* ZeroMQ is not needed with the `-DBUILD_ZMQ=OFF`.
 * nghttp2 is only needed with `-DENABLE_HTTP2=ON` (default OFF).
