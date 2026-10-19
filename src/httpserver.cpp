@@ -720,7 +720,8 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn) {
 
     g_connections.AddRequest();
     if (g_reject_requests.load()) {
-        LogDebug(BCLog::HTTP, "Rejecting request while shutting down\n");
+        LogEvent(BCLog::HTTP, "http_shutdown_request_rejected",
+                 "Rejecting request while shutting down");
         co_return MakeSimpleResponse(HTTP_SERVICE_UNAVAILABLE, version);
     }
 
@@ -794,9 +795,10 @@ DispatchRequest(BeastRequest &&beast_req, const HTTPConnectionInfo &conn) {
                 if (auto *metrics{node::GetNodeMetrics()}) {
                     metrics->rpc_work_queue_rejected.Inc();
                 }
-                LogPrintf("WARNING: request rejected because http work queue "
-                          "depth exceeded, it can be increased with the "
-                          "-rpcworkqueue= setting\n");
+                LogInfoEvent(BCLog::ALL, "http_work_queue_full",
+                             "WARNING: request rejected because http work "
+                             "queue depth exceeded, it can be increased with "
+                             "the -rpcworkqueue= setting");
                 item->req->WriteReply(HTTP_SERVICE_UNAVAILABLE,
                                       "Work queue depth exceeded");
             }
@@ -1341,8 +1343,10 @@ static asio::awaitable<void> AcceptP2PWebSocket(Stream &stream,
     // through a socketpair, with Beast doing the WebSocket framing.
     const auto pair{p2pws::CreateBridgeSocketPair()};
     if (!pair) {
-        LogPrintf("P2P WebSocket: socketpair failed: %s\n",
-                  NetworkErrorString(WSAGetLastError()));
+        const auto socketpair_error{NetworkErrorString(WSAGetLastError())};
+        LogInfoEvent(BCLog::ALL, "p2p_websocket_socketpair_failed",
+                     "P2P WebSocket: socketpair failed: {error}")
+            .Field(BCLog::LogField::Error, socketpair_error);
         co_return;
     }
     p2pws::LocalSocket local{co_await asio::this_coro::executor};
@@ -3097,13 +3101,15 @@ static bool HTTPBindAddresses() {
         endpoints.push_back(std::make_pair("::1", http_port));
         endpoints.push_back(std::make_pair("127.0.0.1", http_port));
         if (gArgs.IsArgSet("-rpcallowip")) {
-            LogPrintf("WARNING: option -rpcallowip was specified without "
-                      "-rpcbind; this doesn't usually make sense\n");
+            LogInfoEvent(BCLog::ALL, "rpc_allowip_without_bind",
+                         "WARNING: option -rpcallowip was specified without "
+                         "-rpcbind; this doesn't usually make sense");
         }
         if (gArgs.IsArgSet("-rpcbind")) {
-            LogPrintf("WARNING: option -rpcbind was ignored because "
-                      "-rpcallowip was not specified, refusing to allow "
-                      "everyone to connect\n");
+            LogInfoEvent(
+                BCLog::ALL, "rpc_bind_without_allowip",
+                "WARNING: option -rpcbind was ignored because -rpcallowip was "
+                "not specified, refusing to allow everyone to connect");
         }
     } else if (gArgs.IsArgSet("-rpcbind")) {
         // Specific bind address.
@@ -3124,12 +3130,16 @@ static bool HTTPBindAddresses() {
         if (BindEndpoint(i->first, i->second, /*public_only=*/false)) {
             const std::optional<CNetAddr> addr{LookupHost(i->first, false)};
             if (i->first.empty() || (addr.has_value() && addr->IsBindAny())) {
-                LogPrintf("WARNING: the RPC server is not safe to expose to "
-                          "untrusted networks such as the public internet\n");
+                LogInfoEvent(BCLog::ALL, "rpc_untrusted_network_warning",
+                             "WARNING: the RPC server is not safe to expose to "
+                             "untrusted networks such as the public internet");
             }
         } else {
-            LogPrintf("Binding RPC on address %s port %i failed.\n", i->first,
-                      i->second);
+            LogInfoEvent(
+                BCLog::ALL, "rpc_listener_bind_failed",
+                "Binding RPC on address {listen_address} port {listen_port} failed.")
+                .Field(BCLog::LogField::ListenAddress, i->first)
+                .Field(BCLog::LogField::ListenPort, i->second);
         }
     }
     if (g_acceptors.empty()) {
@@ -3141,18 +3151,25 @@ static bool HTTPBindAddresses() {
         uint16_t port{0};
         std::string host;
         if (!SplitHostPort(strBind, port, host) || port == 0) {
-            LogPrintf("Error: -publicbind=%s needs an explicit port\n",
-                      strBind);
+            LogInfoEvent(
+                BCLog::ALL, "public_listener_port_missing",
+                "Error: -publicbind={listen_address} needs an explicit port")
+                .Field(BCLog::LogField::ListenAddress, strBind);
             return false;
         }
         if (!BindEndpoint(host, port, /*public_only=*/true)) {
-            LogPrintf("Binding public HTTP endpoints on %s failed.\n",
-                      strBind);
+            LogInfoEvent(
+                BCLog::ALL, "public_listener_bind_failed",
+                "Binding public HTTP endpoints on {listen_address} failed.")
+                .Field(BCLog::LogField::ListenAddress, strBind);
             return false;
         }
-        LogPrintf("Serving %s on public listener %s (RPC, wallet and REST "
-                  "are not served there)\n",
-                  util::Join(g_public_prefixes, ", "), strBind);
+        LogInfoEvent(
+            BCLog::ALL, "public_listener_serving",
+            "Serving {public_prefixes} on public listener {listen_address} (RPC, wallet and REST are not served there)")
+            .Field(BCLog::LogField::PublicPrefixes,
+                   util::Join(g_public_prefixes, ", "))
+            .Field(BCLog::LogField::ListenAddress, strBind);
     }
     return true;
 }
@@ -3213,13 +3230,19 @@ static bool EnsureGeneratedCertificate(const TlsFiles &files) {
     const bool ok{key_pem ? tls::ReplaceFile(files.cert, pem->cert_pem)
                           : tls::WritePemFiles(*pem, files.cert, files.key)};
     if (ok) {
-        LogPrintf("%s TLS certificate %s for %s (valid %d days)\n",
-                  key_pem ? "Renewed" : "Generated",
-                  fs::PathToString(files.cert), name,
-                  std::chrono::duration_cast<std::chrono::hours>(
-                      GENERATED_CERT_VALIDITY)
-                          .count() /
-                      24);
+        LogInfoEvent(
+            BCLog::ALL, "tls_certificate_issued",
+            "{certificate_action} TLS certificate {certificate_path} for {server_name} (valid {certificate_validity_days} days)")
+            .Field(BCLog::LogField::CertificateAction,
+                   key_pem ? "Renewed" : "Generated")
+            .Field(BCLog::LogField::CertificatePath,
+                   fs::PathToString(files.cert))
+            .Field(BCLog::LogField::ServerName, name)
+            .Field(BCLog::LogField::CertificateValidityDays,
+                   std::chrono::duration_cast<std::chrono::hours>(
+                       GENERATED_CERT_VALIDITY)
+                           .count() /
+                       24);
     }
     return ok;
 }
@@ -3234,9 +3257,14 @@ static void FileTimes(TlsFiles &files) {
 static tls::SslCtxPtr LoadServerContext(const TlsFiles &files) {
     auto ctx{tls::NewContext(/*server=*/true)};
     if (!ctx || !tls::UseCertificateFiles(ctx.get(), files.cert, files.key)) {
-        LogPrintf("Error: unable to load TLS certificate %s / key %s: %s\n",
-                  fs::PathToString(files.cert), fs::PathToString(files.key),
-                  tls::ErrorString());
+        const auto tls_error{tls::ErrorString()};
+        LogInfoEvent(
+            BCLog::ALL, "tls_certificate_load_failed",
+            "Error: unable to load TLS certificate {certificate_path} / key {key_path}: {error}")
+            .Field(BCLog::LogField::CertificatePath,
+                   fs::PathToString(files.cert))
+            .Field(BCLog::LogField::KeyPath, fs::PathToString(files.key))
+            .Field(BCLog::LogField::Error, tls_error);
         return {};
     }
     if (gArgs.GetBoolArg("-tlsmutual", DEFAULT_HTTP_TLS_MUTUAL) ||
@@ -3264,8 +3292,11 @@ static void ReloadTLSIfChanged() EXCLUSIVE_LOCKS_REQUIRED(g_tls_mutex) {
     if (files.generated && now >= g_tls_next_renewal_check) {
         g_tls_next_renewal_check = now + TLS_RENEWAL_CHECK_INTERVAL;
         if (!EnsureGeneratedCertificate(files)) {
-            LogPrintf("Error: failed to renew the TLS certificate %s\n",
-                      fs::PathToString(files.cert));
+            LogInfoEvent(
+                BCLog::ALL, "tls_certificate_renew_failed",
+                "Error: failed to renew the TLS certificate {certificate_path}")
+                .Field(BCLog::LogField::CertificatePath,
+                       fs::PathToString(files.cert));
         }
     }
     TlsFiles current{files};
@@ -3277,8 +3308,10 @@ static void ReloadTLSIfChanged() EXCLUSIVE_LOCKS_REQUIRED(g_tls_mutex) {
     files = current;
     if (auto ctx{LoadServerContext(files)}) {
         g_ssl_ctx = std::move(ctx);
-        LogPrintf("Reloaded TLS certificate %s\n",
-                  fs::PathToString(files.cert));
+        LogInfoEvent(BCLog::ALL, "tls_certificate_reloaded",
+                     "Reloaded TLS certificate {certificate_path}")
+            .Field(BCLog::LogField::CertificatePath,
+                   fs::PathToString(files.cert));
     }
 }
 
@@ -3297,7 +3330,8 @@ static bool InitTLS() {
     TlsFiles files;
     if (gArgs.IsArgSet("-tlscert") || gArgs.IsArgSet("-tlskey")) {
         if (!gArgs.IsArgSet("-tlscert") || !gArgs.IsArgSet("-tlskey")) {
-            LogPrintf("Error: -tlscert and -tlskey must be used together\n");
+            LogInfoEvent(BCLog::ALL, "http_tls_pair_missing",
+                         "Error: -tlscert and -tlskey must be used together");
             return false;
         }
         files.cert = gArgs.GetPathArg("-tlscert");
@@ -3307,11 +3341,13 @@ static bool InitTLS() {
         files.key = gArgs.GetDataDirNet() / HTTP_TLS_KEY_FILENAME;
         files.generated = true;
         if (!EnsureGeneratedCertificate(files)) {
-            LogPrintf("Error: failed to generate a TLS certificate\n");
+            LogInfoEvent(BCLog::ALL, "http_tls_certificate_failed",
+                         "Error: failed to generate a TLS certificate");
             return false;
         }
     } else {
-        LogPrintf("TLS disabled on the RPC port\n");
+        LogInfoEvent(BCLog::ALL, "http_tls_disabled",
+                     "TLS disabled on the RPC port");
         return true;
     }
 
@@ -3324,8 +3360,9 @@ static bool InitTLS() {
     const auto now{std::chrono::steady_clock::now()};
     g_tls_next_check = now + TLS_RELOAD_CHECK_INTERVAL;
     g_tls_next_renewal_check = now + TLS_RENEWAL_CHECK_INTERVAL;
-    LogPrintf("TLS enabled on the RPC port using %s\n",
-              fs::PathToString(files.cert));
+    LogInfoEvent(BCLog::ALL, "rpc_tls_enabled",
+                 "TLS enabled on the RPC port using {certificate_path}")
+        .Field(BCLog::LogField::CertificatePath, fs::PathToString(files.cert));
     g_tls_files = std::move(files);
     return true;
 }
@@ -3347,7 +3384,9 @@ bool InitHTTPServer(Config &config) {
                          DEFAULT_CHRONIK_PUBLIC_ON_RPC_PORT);
     if (g_chronik_enabled) {
         RegisterPublicHTTPPrefix(CHRONIK_PREFIX);
-        LogPrintf("Serving Chronik on the RPC port at %s\n", CHRONIK_PREFIX);
+        LogInfoEvent(BCLog::ALL, "chronik_rpc_prefix_serving",
+                     "Serving Chronik on the RPC port at {http_path}")
+            .Field(BCLog::LogField::HttpPath, CHRONIK_PREFIX);
     }
 
     g_p2p_websocket_enabled = GetP2PWebSocketListen(gArgs);
@@ -3355,9 +3394,10 @@ bool InitHTTPServer(Config &config) {
     for (const std::string &entry : gArgs.GetArgs("-trustedproxy")) {
         CSubNet subnet;
         if (!LookupSubNet(entry, subnet) || !subnet.IsValid()) {
-            LogPrintf("Error: invalid -trustedproxy '%s' (an address or "
-                      "subnet, e.g. 10.0.0.0/8)\n",
-                      entry);
+            LogInfoEvent(
+                BCLog::ALL, "trusted_proxy_invalid",
+                "Error: invalid -trustedproxy '{addr}' (an address or subnet, e.g. 10.0.0.0/8)")
+                .Field(BCLog::LogField::Addr, entry);
             return false;
         }
         g_trusted_proxies.push_back(subnet);
@@ -3386,9 +3426,10 @@ bool InitHTTPServer(Config &config) {
     if (g_p2p_websocket_path.size() < 2 || g_p2p_websocket_path[0] != '/' ||
         g_p2p_websocket_path.find_first_of("?#% \t\r\n") != std::string::npos ||
         g_p2p_websocket_path.back() == '/') {
-        LogPrintf("Error: invalid -p2pwebsocketpath '%s' (an absolute path "
-                  "such as /p2p/ws, not / and without query or trailing /)\n",
-                  g_p2p_websocket_path);
+        LogInfoEvent(
+            BCLog::ALL, "p2p_websocket_path_invalid",
+            "Error: invalid -p2pwebsocketpath '{http_path}' (an absolute path such as /p2p/ws, not / and without query or trailing /)")
+            .Field(BCLog::LogField::HttpPath, g_p2p_websocket_path);
         return false;
     }
     g_public_fallback = {};
@@ -3397,8 +3438,9 @@ bool InitHTTPServer(Config &config) {
         uint16_t port{0};
         std::string host;
         if (!SplitHostPort(fallback, port, host) || host.empty() || port == 0) {
-            LogPrintf("Error: invalid -publicfallback '%s' (host:port)\n",
-                      fallback);
+            LogInfoEvent(BCLog::ALL, "public_fallback_invalid",
+                         "Error: invalid -publicfallback '{addr}' (host:port)")
+                .Field(BCLog::LogField::Addr, fallback);
             return false;
         }
         g_public_fallback = {.enabled = true, .host = host, .port = port};
@@ -3406,8 +3448,9 @@ bool InitHTTPServer(Config &config) {
     g_p2p_websocket_token_hashes.clear();
     for (const std::string &token : gArgs.GetArgs("-p2pwebsockettoken")) {
         if (!IsValidWebSocketToken(token)) {
-            LogPrintf("Error: invalid -p2pwebsockettoken (use 1-256 of "
-                      "A-Z a-z 0-9 . _ ~ -)\n");
+            LogInfoEvent(BCLog::ALL, "websocket_token_invalid",
+                         "Error: invalid -p2pwebsockettoken (use 1-256 of A-Z "
+                         "a-z 0-9 . _ ~ -)");
             return false;
         }
         g_p2p_websocket_token_hashes.push_back(HashToken(token));
@@ -3483,11 +3526,12 @@ bool InitHTTPServer(Config &config) {
     }
 
     if (!HTTPBindAddresses()) {
-        LogPrintf("Unable to bind any endpoint for RPC server\n");
+        LogInfoEvent(BCLog::ALL, "rpc_bind_failed",
+                     "Unable to bind any endpoint for RPC server");
         return false;
     }
 
-    LogDebug(BCLog::HTTP, "Initialized HTTP server\n");
+    LogEvent(BCLog::HTTP, "http_server_initialized", "Initialized HTTP server");
     int workQueueDepth = std::max(
         (long)gArgs.GetIntArg("-rpcworkqueue", DEFAULT_HTTP_WORKQUEUE), 1L);
     LogDebug(BCLog::HTTP, "creating work queue of depth %d\n", workQueueDepth);
@@ -3505,8 +3549,11 @@ void StartHTTPServer() {
         (long)gArgs.GetIntArg("-rpcthreads", DEFAULT_HTTP_THREADS), 1L);
     const int ioThreads = std::max(
         (long)gArgs.GetIntArg("-rpciothreads", DEFAULT_HTTP_IO_THREADS), 1L);
-    LogInfo("Starting HTTP server with %d coroutine worker threads and %d I/O threads\n",
-            rpcThreads, ioThreads);
+    LogInfoEvent(
+        BCLog::ALL, "http_worker_threads_started",
+        "Starting HTTP server with {coroutine_worker_threads} coroutine worker threads and {io_threads} I/O threads")
+        .Field(BCLog::LogField::CoroutineWorkerThreads, rpcThreads)
+        .Field(BCLog::LogField::IOThreads, ioThreads);
     if (g_work_queue) g_work_queue->Start(rpcThreads);
     g_io_work.emplace(asio::make_work_guard(*g_io));
     for (auto &listener : g_acceptors) {
@@ -3516,14 +3563,18 @@ void StartHTTPServer() {
     }
     for (int i = 0; i < ioThreads; ++i) {
         g_thread_http_io.emplace_back([i] {
-            util::ThreadRename(i == 0 ? std::string{"http"} : strprintf("http.%i", i));
+            util::ThreadRename(i == 0 ? std::string{"http"}
+                                      : strprintf("http.%i", i));
+            LogEvent(BCLog::HTTP, "http_io_started", "Entering http I/O loop");
             g_io->run();
+            LogEvent(BCLog::HTTP, "http_io_stopped", "Exited http I/O loop");
         });
     }
 }
 
 void InterruptHTTPServer() {
-    LogDebug(BCLog::HTTP, "Interrupting HTTP server\n");
+    LogEvent(BCLog::HTTP, "http_server_interrupting",
+             "Interrupting HTTP server");
     // Reject requests on current connections
     g_reject_requests = true;
     if (g_work_queue) {
@@ -3532,11 +3583,12 @@ void InterruptHTTPServer() {
 }
 
 void StopHTTPServer() {
-    LogDebug(BCLog::HTTP, "Stopping HTTP server\n");
+    LogEvent(BCLog::HTTP, "http_server_stopping", "Stopping HTTP server");
     SetP2PWebSocketAcceptor(nullptr);
     SetHTTPReadinessCheck(nullptr);
     if (g_work_queue) {
-        LogDebug(BCLog::HTTP, "Waiting for HTTP worker threads to exit\n");
+        LogEvent(BCLog::HTTP, "http_workers_stopping",
+                 "Waiting for HTTP worker threads to exit");
         g_work_queue->WaitExit();
     }
     // Stop accepting connections.
@@ -3556,7 +3608,8 @@ void StopHTTPServer() {
     }
     g_connections.ShutdownAll();
     if (g_io) {
-        LogDebug(BCLog::HTTP, "Waiting for HTTP I/O threads to exit\n");
+        LogEvent(BCLog::HTTP, "http_io_threads_stopping",
+                 "Waiting for HTTP I/O threads to exit");
         g_io_work.reset();
         g_io->stop();
         for (auto &thread : g_thread_http_io) {
@@ -3571,7 +3624,7 @@ void StopHTTPServer() {
         g_ssl_ctx.reset();
         g_tls_files.reset();
     }
-    LogDebug(BCLog::HTTP, "Stopped HTTP server\n");
+    LogEvent(BCLog::HTTP, "http_server_stopped", "Stopped HTTP server");
 }
 
 struct event_base *EventBase() {
@@ -3640,7 +3693,9 @@ HTTPRequest::HTTPRequest(std::unique_ptr<HTTPRequestImpl> impl,
 HTTPRequest::~HTTPRequest() {
     if (!replySent) {
         // Keep track of whether reply was sent to avoid request leaks
-        LogPrintf("%s: Unhandled request\n", __func__);
+        LogInfoEvent(BCLog::ALL, "http_request_unhandled",
+                     "{source_function}: Unhandled request")
+            .Field(BCLog::LogField::SourceFunction, __func__);
         WriteReply(HTTP_INTERNAL_SERVER_ERROR, "Unhandled request");
     }
 }
