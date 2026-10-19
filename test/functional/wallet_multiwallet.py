@@ -48,14 +48,18 @@ def test_load_unload(node, name, timeout=60.0):
 
 
 class MultiWalletTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 2
-        self.rpc_timeout = 120
-        self.extra_args = [["-nowallet"], []]
+    variants = {
+        "default": {},
+        "cli": {"usecli": True},
+        "descriptors": {"descriptors": True},
+    }
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    setup_clean_chain = True
+    num_nodes = 2
+    rpc_timeout = 120
+    extra_args = [["-nowallet"], []]
+
+    requires = {"wallet"}
 
     def add_options(self, parser):
         parser.add_argument(

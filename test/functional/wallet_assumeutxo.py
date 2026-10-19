@@ -23,8 +23,9 @@ FINAL_HEIGHT = 399
 
 
 class AssumeutxoTest(BitcoinTestFramework):
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    variants = {"default": {}, "descriptors": {"descriptors": True}}
+
+    requires = {"wallet"}
 
     def set_test_params(self):
         """Use the pregenerated, deterministic chain up to height 199."""

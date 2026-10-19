@@ -19,17 +19,17 @@ from test_framework.wallet_util import test_address
 
 
 class WalletTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 4
-        self.noban_tx_relay = True
-        self.setup_clean_chain = True
-        self.extra_args = [
-            ["-acceptnonstdtxn=1"],
-        ] * self.num_nodes
-        self.supports_cli = False
+    # FIXME: a "descriptors" variant (--descriptors) fails.
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 4
+    noban_tx_relay = True
+    setup_clean_chain = True
+    extra_args = [
+        ["-acceptnonstdtxn=1"],
+    ] * num_nodes
+    supports_cli = False
+
+    requires = {"wallet"}
 
     def setup_network(self):
         self.setup_nodes()

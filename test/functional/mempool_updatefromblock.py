@@ -15,12 +15,12 @@ from test_framework.util import assert_equal
 
 
 class MempoolUpdateFromBlockTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 1
-        self.ancestor_descendant_count = 60
+    extended = True
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 1
+    ancestor_descendant_count = 60
+
+    requires = {"wallet"}
 
     def transaction_graph_test(
         self,
