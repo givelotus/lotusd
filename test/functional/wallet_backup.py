@@ -41,29 +41,23 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class WalletBackupTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 4
-        self.setup_clean_chain = True
-        self.noban_tx_relay = True
-        # nodes 1, 2, 3 are spenders, let's give them a keypool=100
-        self.extra_args = [
-            ["-keypool=100"],
-            ["-keypool=100"],
-            ["-keypool=100"],
-            [],
-        ]
-        self.rpc_timeout = 120
+    extended = True
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 4
+    setup_clean_chain = True
+    noban_tx_relay = True
+    # nodes 1, 2, 3 are spenders, let's give them a keypool=100
+    extra_args = [
+        ["-keypool=100"],
+        ["-keypool=100"],
+        ["-keypool=100"],
+        [],
+    ]
+    rpc_timeout = 120
 
-    def setup_network(self):
-        self.setup_nodes()
-        self.connect_nodes(0, 3)
-        self.connect_nodes(1, 3)
-        self.connect_nodes(2, 3)
-        self.connect_nodes(2, 0)
-        self.sync_all()
+    requires = {"wallet"}
+
+    topology = ((0, 3), (1, 3), (2, 3), (2, 0))
 
     def one_send(self, from_node, to_address):
         if randint(1, 2) == 1:

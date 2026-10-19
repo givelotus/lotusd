@@ -11,13 +11,13 @@ from test_framework.util import assert_equal
 
 
 class TxnMallTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 3
-        self.extra_args = [["-noparkdeepreorg"], ["-noparkdeepreorg"], []]
-        self.supports_cli = False
+    variants = {"default": {}, "mineblock": {"mine_block": True}}
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 3
+    extra_args = [["-noparkdeepreorg"], ["-noparkdeepreorg"], []]
+    supports_cli = False
+
+    requires = {"wallet"}
 
     def add_options(self, parser):
         parser.add_argument(

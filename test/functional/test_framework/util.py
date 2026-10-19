@@ -603,13 +603,13 @@ def get_temp_default_datadir(temp_dir: pathlib.Path) -> tuple[dict, pathlib.Path
     temp_dir, as well as the complete path it would return."""
     if sys.platform == "win32":
         env = {"APPDATA": str(temp_dir)}
-        datadir = temp_dir / "Bitcoin"
+        datadir = temp_dir / "Lotus"
     else:
         env = {"HOME": str(temp_dir)}
         if sys.platform == "darwin":
-            datadir = temp_dir / "Library/Application Support/Bitcoin"
+            datadir = temp_dir / "Library/Application Support/Lotus"
         else:
-            datadir = temp_dir / ".bitcoin"
+            datadir = temp_dir / ".lotus"
     return env, datadir
 
 

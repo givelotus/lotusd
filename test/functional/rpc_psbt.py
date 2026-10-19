@@ -19,13 +19,13 @@ from test_framework.util import (
 
 
 class PSBTTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 3
-        self.supports_cli = False
-        self.noban_tx_relay = True
+    # FIXME: a "descriptors" variant (--descriptors) fails.
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 3
+    supports_cli = False
+    noban_tx_relay = True
+
+    requires = {"wallet"}
 
     def run_test(self):
         # Create and fund a raw tx for sending 10 BTC

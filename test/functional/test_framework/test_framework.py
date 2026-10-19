@@ -5,6 +5,9 @@
 
 import argparse
 import configparser
+import contextlib
+import io
+import json
 import logging
 import os
 import pdb
@@ -15,14 +18,16 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import unittest
 from enum import Enum
-from typing import List
+from typing import AbstractSet, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import coverage
-from .address import ADDRESS_ECREG_P2SH_OP_TRUE
+from .address import ADDRESS_ECREG_P2SH_OP_TRUE, ADDRESS_ECREG_UNSPENDABLE
 from .authproxy import JSONRPCException
 from .avatools import get_proof_ids
+from .messages import XEC
 from .p2p import NetworkThread
 from .test_node import TestNode
 from .util import (
@@ -78,28 +83,85 @@ def node_extra_args(num_nodes, extra_args=None, *, noban_tx_relay=False):
     return [list(args) + extra for args in extra_args]
 
 
+def validate_declarations(cls):
+    """Check a test class's declared metadata when the class is defined, so
+    that a mistake fails on import rather than in the middle of a run."""
+    name = cls.__name__
+    variants = cls.variants
+    if not (
+        isinstance(variants, dict)
+        and variants
+        and all(isinstance(k, str) and isinstance(v, dict) for k, v in variants.items())
+    ):
+        raise TypeError(
+            f"{name}.variants must be a non-empty {{name: {{option: value}}}}"
+        )
+    if "all" in variants:
+        raise ValueError(f"{name}.variants: 'all' is reserved")
+    requires = cls.requires
+    if isinstance(requires, str) or not all(isinstance(r, str) for r in requires):
+        raise TypeError(f"{name}.requires must be a set of names")
+    unknown = set(requires) - set(REQUIREMENTS)
+    if unknown:
+        raise ValueError(f"{name}.requires: unknown {sorted(unknown)}")
+    extended = cls.extended
+    if not isinstance(extended, bool):
+        if isinstance(extended, str) or not all(isinstance(v, str) for v in extended):
+            raise TypeError(f"{name}.extended must be a bool or a set of variants")
+        unknown = set(extended) - set(variants)
+        if unknown:
+            raise ValueError(f"{name}.extended: unknown variants {sorted(unknown)}")
+    topology = cls.topology
+    if isinstance(topology, str):
+        if topology not in ("chain", "none"):
+            raise ValueError(f"{name}.topology: unknown '{topology}'")
+    elif not all(
+        isinstance(pair, (tuple, list))
+        and len(pair) == 2
+        and all(isinstance(i, int) for i in pair)
+        for pair in topology
+    ):
+        raise TypeError(f"{name}.topology must be 'chain', 'none' or (from, to) pairs")
+
+
 class BitcoinTestMetaClass(type):
     """Metaclass for BitcoinTestFramework.
 
-    Ensures that any attempt to register a subclass of `BitcoinTestFramework`
-    adheres to a standard whereby the subclass overrides `set_test_params` and
-    `run_test` but DOES NOT override either `__init__` or `main`. If any of
-    those standards are violated, a ``TypeError`` is raised."""
+    Ensures that every subclass of `BitcoinTestFramework` provides `run_test`
+    (itself or through a base class other than `BitcoinTestFramework`), and
+    that none overrides `__init__`, `main` or `setup`. A class that is only
+    meant to be subclassed sets ``abstract = True`` in its own body and may
+    leave `run_test` to its subclasses. Violations raise ``TypeError``."""
+
+    REQUIRED = ("run_test",)
+    FORBIDDEN = ("__init__", "main", "setup")
 
     def __new__(cls, clsname, bases, dct):
-        if not clsname == "BitcoinTestFramework":
-            if not ("run_test" in dct and "set_test_params" in dct):
+        new_cls = super().__new__(cls, clsname, bases, dct)
+        framework = next(
+            (c for c in new_cls.__mro__ if c.__name__ == "BitcoinTestFramework"),
+            None,
+        )
+        if framework is None or new_cls is framework:
+            return new_cls
+        overridden = [name for name in cls.FORBIDDEN if name in dct]
+        if overridden:
+            raise TypeError(
+                f"BitcoinTestFramework subclasses may not override {overridden}"
+            )
+        validate_declarations(new_cls)
+        if not dct.get("abstract", False):
+            missing = [
+                name
+                for name in cls.REQUIRED
+                if getattr(new_cls, name) is getattr(framework, name)
+            ]
+            if missing:
                 raise TypeError(
-                    "BitcoinTestFramework subclasses must override "
-                    "'run_test' and 'set_test_params'"
+                    f"BitcoinTestFramework subclass {clsname} must override {missing}"
+                    " (or set abstract = True)"
                 )
-            if "__init__" in dct or "main" in dct:
-                raise TypeError(
-                    "BitcoinTestFramework subclasses may not override "
-                    "'__init__' or 'main'"
-                )
-
-        return super().__new__(cls, clsname, bases, dct)
+        return new_cls
 
 
 class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
@@ -118,34 +180,77 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
 
     This class also contains various public and private helper methods."""
 
-    def __init__(self):
-        """Sets test framework defaults. Do not override this method. Instead, override the set_test_params() method"""
-        # Initialize the state of any mixin following this class in the MRO
+    # Named variants of the test, {name: {option: value}}, where each option is
+    # the destination of a command-line option (framework or add_options).
+    # The first variant is the default. Run one with --variant=NAME, every one
+    # with --variant=all; the test runner runs them all.
+    variants: Dict[str, Dict[str, Any]] = {"default": {}}
+
+    # Test parameters. A test sets them as class attributes, or in
+    # set_test_params() when they depend on something computed at runtime.
+    # num_nodes has no default: every test sets it.
+    chain: str = "regtest"
+    setup_clean_chain: bool = False
+    noban_tx_relay: bool = False
+    # Wait for up to 60 seconds for the RPC server to respond (multiplied by
+    # --timeout-factor)
+    rpc_timeout: int = 60
+    supports_cli: bool = True
+    bind_to_localhost_only: bool = True
+    default_wallet_name: str = ""
+    wallet_data_filename: str = "wallet.dat"
+    # Optional list of wallet names to create and import keys to. If unset,
+    # default is len(nodes) * [default_wallet_name]. If wallet names are None,
+    # wallet creation is skipped. If list is truncated, wallet creation is
+    # skipped and keys are not imported.
+    wallet_names: Optional[List[Optional[str]]] = None
+    # Disable ThreadOpenConnections by default, so that adding entries to
+    # addrman will not result in automatic connections to them.
+    disable_autoconnect: bool = True
+    # How setup_network() connects the nodes:
+    # - "chain": node i+1 connects to node i, then all nodes sync (default);
+    # - "none": no connections;
+    # - ((from, to), ...): these connections, then all nodes sync.
+    topology: Union[str, Sequence[Tuple[int, int]]] = "chain"
+    # What the test needs, from REQUIREMENTS (e.g. {"wallet", "chronik"});
+    # the test is skipped when something is missing.
+    requires: AbstractSet[str] = frozenset()
+    # A long test that test_runner.py runs only with --extended, or when it is
+    # named on the command line: True, or the names of the extended variants.
+    extended: Union[bool, AbstractSet[str]] = False
+
+    def __init__(self, argv=None):
+        """Sets test framework defaults. Do not override this method. Instead, override the set_test_params() method
+
+        argv: the test's command-line arguments (default: sys.argv[1:]), so a
+        test can also be run from code, e.g. by the test runner."""
+        # Initialize state of any mixin following this class in the MRO
         super().__init__()
-        self.chain: str = "regtest"
-        self.setup_clean_chain: bool = False
-        self.noban_tx_relay: bool = False
+        # Outcome details, filled in by main() (see also self.success)
+        self.skip_reason = None
+        self.failure = None
+        # Set up properly by setup(); here so that a failure early in setup()
+        # is still reported (see main() and shutdown())
+        self.success = TestStatus.FAILED
+        self.log = logging.getLogger("TestFramework")
+        self._argv = list(sys.argv[1:] if argv is None else argv)
         self.nodes: List[TestNode] = []
+        # Wall-clock phases of this test (see --phasedir)
+        self._phases = []
+        # Called with each phase's name as it starts (the test runner's worker
+        # uses it to show the test's progress)
+        self.on_phase = None
+        self._node_timings = []
+        self._waits = []
         self.network_thread = None
-        # Wait for up to 60 seconds for the RPC server to respond
-        self.rpc_timeout = 60
-        self.supports_cli = True
-        self.bind_to_localhost_only = True
-        self.parse_args()
-        self.default_wallet_name = ""
-        self.wallet_data_filename = "wallet.dat"
-        # Optional list of wallet names that can be set in set_test_params to
-        # create and import keys to. If unset, default is len(nodes) *
-        # [default_wallet_name]. If wallet names are None, wallet creation is
-        # skipped. If list is truncated, wallet creation is skipped and keys
-        # are not imported.
-        self.wallet_names = None
+        self.parse_args(argv)
         # By default the wallet is not required. Set to true by skip_if_no_wallet().
         # When False, we ignore wallet_names regardless of what it is.
         self._requires_wallet = False
-        # Disable ThreadOpenConnections by default, so that adding entries to
-        # addrman will not result in automatic connections to them.
-        self.disable_autoconnect = True
+        # A class-level extra_args is shared by every instance: give this one
+        # its own lists (the framework and some tests modify them).
+        if "extra_args" not in vars(self) and hasattr(type(self), "extra_args"):
+            self.extra_args = [list(args) for args in type(self).extra_args]
         self.set_test_params()
         assert self.wallet_names is None or len(self.wallet_names) <= self.num_nodes
         if self.options.timeout_factor == 0:
@@ -158,32 +263,54 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         Can be overloaded by subclasses if needed to add custom logic."""
         self.run_test()
 
-    def main(self):
-        """Main function. This should not be overridden by the subclass test scripts."""
+    def main(self, exit_process=True):
+        """Main function. This should not be overridden by the subclass test scripts.
+
+        Exits the process with the test's exit code, or returns it when
+        `exit_process` is False."""
         assert hasattr(self, "num_nodes"), (
             "Test must set self.num_nodes in set_test_params()"
         )
 
+        if self.options.variant == "all":
+            exit_code = self._run_all_variants()
+            if exit_process:
+                sys.exit(exit_code)
+            return exit_code
         try:
             self.setup()
-            if self.options.test_methods:
-                self.run_test_methods()
-            else:
-                self._run_test_internal()
+            with self._phase("body"):
+                if self.options.test_methods:
+                    self.run_test_methods()
+                else:
+                    self._run_test_internal()
         except SkipTest as e:
             self.log.warning(f"Test Skipped: {e.message}")
+            self.skip_reason = e.message
             self.success = TestStatus.SKIPPED
         except subprocess.CalledProcessError as e:
             self.log.exception(
                 f"Called Process failed with stdout='{e.stdout}'; stderr='{e.stderr}';"
             )
+            self._record_failure(e)
             self.success = TestStatus.FAILED
-        except BaseException:
+        except BaseException as e:
             self.log.exception("Unexpected exception")
+            self._record_failure(e)
             self.success = TestStatus.FAILED
         finally:
             exit_code = self.shutdown()
+        if exit_process:
             sys.exit(exit_code)
+        return exit_code
+
+    def _record_failure(self, e):
+        """Keep the failing exception's details (for structured results)."""
+        self.failure = {
+            "type": type(e).__name__,
+            "message": str(e),
+            "traceback": traceback.format_exc(),
+        }
 
     def run_test_methods(self):
         for method_name in self.options.test_methods:
@@ -192,7 +319,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             method()
             self.log.info(f"Method '{method_name}' executed successfully.")
 
-    def parse_args(self):
+    def parse_args(self, argv=None):
         parser = argparse.ArgumentParser(usage="%(prog)s [options]")
         parser.add_argument(
             "--nocleanup",
@@ -243,6 +370,11 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 "The seed to use for assigning port numbers (default: current"
                 " process id)"
             ),
+        )
+        parser.add_argument(
+            "--phasedir",
+            dest="phasedir",
+            help="Write the test's phase and node start/stop timings into this directory",
         )
         parser.add_argument(
             "--coveragedir",
@@ -330,14 +462,72 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             ),
         )
 
+        parser.add_argument(
+            "--variant",
+            help=(
+                "Run this variant of the test (see --list-variants), or every"
+                " variant with --variant=all. Default: the first one"
+            ),
+        )
+        parser.add_argument(
+            "--list-variants",
+            action="store_true",
+            help="Print the names of the test's variants and exit",
+        )
+
         self.add_options(parser)
-        self.options = parser.parse_args()
+        self.options = parser.parse_args(argv)
+        self._apply_variant(parser)
 
         config = configparser.ConfigParser()
-        config.read_file(open(self.options.configfile, encoding="utf-8"))
+        with open(self.options.configfile, encoding="utf-8") as f:
+            config.read_file(f)
         self.config = config
 
         PortSeed.n = self.options.port_seed
+
+    def _apply_variant(self, parser):
+        """Set the options of the selected variant. Options given explicitly
+        on the command line keep their value."""
+        variants = type(self).variants
+        if self.options.list_variants:
+            print("\n".join(variants))
+            sys.exit(0)
+        name = self.options.variant or next(iter(variants))
+        self.options.variant = name
+        if name == "all":
+            return
+        if name not in variants:
+            parser.error(
+                f"unknown variant '{name}' (variants: {', '.join(variants)}, all)"
+            )
+        dests = {action.dest for action in parser._actions}
+        for option, value in variants[name].items():
+            if option not in dests:
+                raise ValueError(
+                    f"variant '{name}' sets '{option}', which is not an option"
+                )
+            if getattr(self.options, option) == parser.get_default(option):
+                setattr(self.options, option, value)
+
+    def _run_all_variants(self):
+        """Run every variant in turn, each in a new instance (and its own
+        directory under --tmpdir, if given). Returns the worst exit code."""
+        base_argv = [
+            a for a in self._argv if not a.startswith(("--variant", "--tmpdir"))
+        ]
+        codes = []
+        for name in type(self).variants:
+            argv = base_argv + [f"--variant={name}"]
+            if self.options.tmpdir:
+                argv.append(f"--tmpdir={os.path.join(self.options.tmpdir, name)}")
+            codes.append(type(self)(argv=argv).main(exit_process=False))
+        failed = [c for c in codes if c not in (TEST_EXIT_PASSED, TEST_EXIT_SKIPPED)]
+        if failed:
+            return failed[0]
+        if all(c == TEST_EXIT_SKIPPED for c in codes):
+            return TEST_EXIT_SKIPPED
+        return TEST_EXIT_PASSED
 
     def setup(self):
         """Call this method to start up the test framework object with options set."""
@@ -407,8 +597,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 raise SkipTest("--usecli specified but test does not support using CLI")
             self.skip_if_no_cli()
         self.skip_test_if_missing_module()
-        self.setup_chain()
-        self.setup_network()
+        with self._phase("chain_init"):
+            self.setup_chain()
+        with self._phase("network_setup"):
+            self.setup_network()
 
         self.success = TestStatus.PASSED
 
@@ -418,8 +610,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             print("Testcase failed. Attaching python debugger. Enter ? for help")
             pdb.set_trace()
 
-        self.log.debug("Closing down network thread")
-        self.network_thread.close()
+        if self.network_thread is not None:
+            self.log.debug("Closing down network thread")
+            self.network_thread.close()
         if self.success == TestStatus.FAILED:
             self.log.info(
                 "Not stopping nodes as test failed. The dangling processes will be cleaned up later."
@@ -427,7 +620,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         else:
             self.log.info("Stopping nodes")
             if self.nodes:
-                self.stop_nodes()
+                with self._phase("final_stop"):
+                    self.stop_nodes()
 
         should_clean_up = (
             not self.options.nocleanup
@@ -470,7 +664,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 "If this failure happened unexpectedly or intermittently, please"
                 " file a bug and provide a link or upload of the combined log."
             )
-            self.log.error(self.config["environment"]["PACKAGE_BUGREPORT"])
+            self.log.error(
+                self.config.get("environment", "PACKAGE_BUGREPORT", fallback="")
+            )
             self.log.error("")
             exit_code = TEST_EXIT_FAILED
         # Logging.shutdown will not remove stream- and filehandlers, so we must
@@ -486,23 +682,73 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             h.flush()
             rpc_logger.removeHandler(h)
         if cleanup_tree_on_exit:
-            shutil.rmtree(self.options.tmpdir)
+            with self._phase("cleanup"):
+                shutil.rmtree(self.options.tmpdir)
 
+        self._write_phases(exit_code)
         self.nodes.clear()
         return exit_code
 
+    @contextlib.contextmanager
+    def _timed_wait(self, name):
+        """Record time spent waiting for nodes to sync (see --phasedir)."""
+        start = time.time()
+        try:
+            yield
+        finally:
+            self._waits.append({"name": name, "duration": time.time() - start})
+
+    @contextlib.contextmanager
+    def _phase(self, name):
+        """Record the wall-clock duration of a phase of the test."""
+        if self.on_phase is not None:
+            self.on_phase(name)
+        start = time.time()
+        try:
+            yield
+        finally:
+            self._phases.append({"name": name, "duration": time.time() - start})
+
+    def _write_phases(self, exit_code):
+        """With --phasedir, write this test's phase and node timings as JSON."""
+        if not self.options.phasedir:
+            return
+        name = os.path.basename(sys.argv[0])
+        if self.options.variant != next(iter(type(self).variants)):
+            name += f"[{self.options.variant}]"
+        record = {
+            "test": name,
+            "argv": sys.argv[1:],
+            "exit_code": exit_code,
+            "phases": self._phases,
+            "node_timings": self._node_timings,
+            "waits": self._waits,
+        }
+        os.makedirs(self.options.phasedir, exist_ok=True)
+        path = os.path.join(self.options.phasedir, f"{name}.{os.getpid()}.json")
+        with open(path, "w", encoding="utf8") as f:
+            json.dump(record, f)
+
     # Methods to override in subclass test scripts.
     def set_test_params(self):
-        """Tests must override this method to change default values for number of nodes, topology, etc"""
-        raise NotImplementedError
+        """Override this method to set test parameters that are only known at
+        runtime (e.g. derived from self.options). Fixed parameters are better
+        set as class attributes."""
+        pass
 
     def add_options(self, parser):
         """Override this method to add command-line options to the test"""
         pass
 
     def skip_test_if_missing_module(self):
-        """Override this method to skip a test if a module is not compiled"""
-        pass
+        """Skip the test if something in `requires` is missing. Override this
+        method only for conditions that `requires` cannot express."""
+        unknown = set(self.requires) - set(REQUIREMENTS)
+        if unknown:
+            raise ValueError(f"unknown requirements: {sorted(unknown)}")
+        for name, check in REQUIREMENTS.items():
+            if name in self.requires:
+                check(self)
 
     def setup_chain(self):
         """Override this method to customize blockchain setup"""
@@ -513,24 +759,32 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             self._initialize_chain()
 
     def setup_network(self):
-        """Override this method to customize test network topology"""
+        """Start the nodes and connect them as `topology` says. Override this
+        method only for setups that `topology` cannot express."""
         self.setup_nodes()
-
-        # Connect the nodes as a "chain".  This allows us
-        # to split the network between nodes 1 and 2 to get
-        # two halves that can work on competing chains.
-        #
-        # Topology looks like this:
-        # node0 <-- node1 <-- node2 <-- node3
-        #
-        # If all nodes are in IBD (clean chain from genesis), node0 is assumed to be the source of blocks (miner). To
-        # ensure block propagation, all nodes will establish outgoing connections toward node0.
-        # See fPreferredDownload in net_processing.
-        #
-        # If further outbound connections are needed, they can be added at the beginning of the test with e.g.
-        # self.connect_nodes(1, 2)
-        for i in range(self.num_nodes - 1):
-            self.connect_nodes(i + 1, i)
+        if self.topology == "none":
+            return
+        if self.topology == "chain":
+            # Connect the nodes as a "chain".  This allows us
+            # to split the network between nodes 1 and 2 to get
+            # two halves that can work on competing chains.
+            #
+            # Topology looks like this:
+            # node0 <-- node1 <-- node2 <-- node3
+            #
+            # If all nodes are in IBD (clean chain from genesis), node0 is assumed to be the source of blocks (miner). To
+            # ensure block propagation, all nodes will establish outgoing connections toward node0.
+            # See fPreferredDownload in net_processing.
+            #
+            # If further outbound connections are needed, they can be added at the beginning of the test with e.g.
+            # self.connect_nodes(1, 2)
+            connections = [(i + 1, i) for i in range(self.num_nodes - 1)]
+        elif isinstance(self.topology, str):
+            raise ValueError(f"unknown topology '{self.topology}'")
+        else:
+            connections = list(self.topology)
+        for a, b in connections:
+            self.connect_nodes(a, b)
         self.sync_all()
 
     def setup_nodes(self):
@@ -638,6 +892,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 )
             )
 
+            self.nodes[i].timings = self._node_timings
             if self.options.mengeractivation:
                 self.nodes[i].extend_default_args(
                     [f"-mengeractivationtime={TIMESTAMP_IN_THE_PAST}"]
@@ -834,6 +1089,25 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         sync_fun() if sync_fun else self.sync_all()
         return blocks
 
+    def mine_mature_coin(self, node, **kwargs) -> Tuple[str, int]:
+        """Mine a block whose coinbase pays to ADDRESS_ECREG_P2SH_OP_TRUE, then
+        COINBASE_MATURITY blocks (to ADDRESS_ECREG_UNSPENDABLE) so that it can
+        be spent, with SCRIPTSIG_OP_TRUE. Returns the coinbase's txid and the
+        value of its output 0, in satoshis. kwargs go to generatetoaddress()
+        (e.g. sync_fun)."""
+        # Not imported at module level: blocktools reads the source tree on
+        # import, and the test runner imports this module before it is known
+        from .blocktools import COINBASE_MATURITY
+
+        blockhash = self.generatetoaddress(
+            node, 1, ADDRESS_ECREG_P2SH_OP_TRUE, **kwargs
+        )[0]
+        coinbase = node.getblock(blockhash, 2)["tx"][0]
+        self.generatetoaddress(
+            node, COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE, **kwargs
+        )
+        return coinbase["txid"], int(coinbase["vout"][0]["value"] * XEC)
+
     def sync_blocks(self, nodes=None, wait=1, timeout=60):
         """
         Wait until everybody has the same tip.
@@ -841,6 +1115,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         one node already synced to the latest, stable tip, otherwise there's a
         chance it might return before all nodes are stably synced.
         """
+        with self._timed_wait("sync_blocks"):
+            return self._sync_blocks_impl(nodes, wait, timeout)
+
+    def _sync_blocks_impl(self, nodes, wait, timeout):
         rpc_connections = nodes or self.nodes
         timeout = int(timeout * self.options.timeout_factor)
         stop_time = time.time() + timeout
@@ -859,6 +1137,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         Wait until everybody has the same transactions in their memory
         pools
         """
+        with self._timed_wait("sync_mempools"):
+            return self._sync_mempools_impl(nodes, wait, timeout, flush_scheduler)
+
+    def _sync_mempools_impl(self, nodes, wait, timeout, flush_scheduler):
         rpc_connections = nodes or self.nodes
         timeout = int(timeout * self.options.timeout_factor)
         stop_time = time.time() + timeout
@@ -880,6 +1162,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         Wait until everybody has the same proofs in their proof pools.
         If the nodes have avalanche disabled they are skipped.
         """
+        with self._timed_wait("sync_proofs"):
+            return self._sync_proofs_impl(nodes, wait, timeout)
+
+    def _sync_proofs_impl(self, nodes, wait, timeout):
         rpc_connections = []
         for candidate in nodes or self.nodes:
             if candidate.getinfo()["avalanche"]:
@@ -1011,6 +1297,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     [f"-mengeractivationtime={TIMESTAMP_IN_THE_PAST}"]
                 )
 
+            self.nodes[CACHE_NODE_ID].timings = self._node_timings
             self.start_node(CACHE_NODE_ID)
             cache_node = self.nodes[CACHE_NODE_ID]
 
@@ -1178,6 +1465,23 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         return os.path.isfile(os.path.join(blocksdir, f"blk{filenum}.dat"))
 
 
+# Requirements a test can list in `requires`, and the check that skips the
+# test (raising SkipTest) when one is missing. Checked in this order.
+REQUIREMENTS = {
+    "wallet": BitcoinTestFramework.skip_if_no_wallet,
+    "wallet_tool": BitcoinTestFramework.skip_if_no_wallet_tool,
+    "cli": BitcoinTestFramework.skip_if_no_cli,
+    "zmq": BitcoinTestFramework.skip_if_no_bitcoind_zmq,
+    "py3_zmq": BitcoinTestFramework.skip_if_no_py3_zmq,
+    "chronik": BitcoinTestFramework.skip_if_no_chronik,
+    "chronik_plugins": BitcoinTestFramework.skip_if_no_chronik_plugins,
+    "linux": BitcoinTestFramework.skip_if_platform_not_linux,
+    "usdt": BitcoinTestFramework.skip_if_no_bitcoind_tracepoints,
+    "bcc": BitcoinTestFramework.skip_if_no_python_bcc,
+    "bpf_permissions": BitcoinTestFramework.skip_if_no_bpf_permissions,
+}
+
+
 class TestNodeExtraArgs(unittest.TestCase):
     def test_default_lists_are_distinct(self):
         args = node_extra_args(3)
@@ -1199,3 +1503,333 @@ class TestNodeExtraArgs(unittest.TestCase):
             ],
         )
         self.assertIsNot(args[0], caller[0])
+
+
+class TestMetaClass(unittest.TestCase):
+    def test_subclass_inherits_run_test(self):
+        class Base(BitcoinTestFramework):
+            def set_test_params(self):
+                pass
+
+            def run_test(self):
+                pass
+
+        class Variant(Base):
+            num_nodes = 2
+
+        self.assertTrue(issubclass(Variant, Base))
+
+    def test_abstract_base(self):
+        class Abstract(BitcoinTestFramework):
+            abstract = True
+
+        class Concrete(Abstract):
+            def set_test_params(self):
+                pass
+
+            def run_test(self):
+                pass
+
+        self.assertTrue(issubclass(Concrete, Abstract))
+
+    def test_missing_run_test(self):
+        with self.assertRaises(TypeError):
+
+            class Missing(BitcoinTestFramework):
+                def set_test_params(self):
+                    pass
+
+    def test_abstract_not_inherited(self):
+        class Abstract(BitcoinTestFramework):
+            abstract = True
+
+        with self.assertRaises(TypeError):
+
+            class StillMissing(Abstract):
+                pass
+
+    def test_forbidden_overrides(self):
+        for name in ("__init__", "main", "setup"):
+            with self.assertRaises(TypeError):
+                type(
+                    "Bad",
+                    (BitcoinTestFramework,),
+                    {
+                        name: lambda self: None,
+                        "run_test": lambda self: None,
+                        "set_test_params": lambda self: None,
+                    },
+                )
+
+
+class TestProgrammaticRun(unittest.TestCase):
+    """Run node-less tests in-process with main(exit_process=False)."""
+
+    def run_case(self, run_test, config=None):
+        class Case(BitcoinTestFramework):
+            def set_test_params(self):
+                self.num_nodes = 0
+                self.setup_clean_chain = True
+
+            def setup_network(self):
+                pass
+
+            def run_test(self):
+                body(self)
+
+        body = run_test
+        # Keep the cases' log lines out of the test runner's own logging
+        for name in ("TestFramework", "asyncio"):
+            logger = logging.getLogger(name)
+            self.addCleanup(setattr, logger, "propagate", logger.propagate)
+            logger.propagate = False
+        workdir = tempfile.mkdtemp(prefix="test_framework_unit_")
+        self.addCleanup(shutil.rmtree, workdir, ignore_errors=True)
+        configfile = os.path.join(workdir, "config.ini")
+        if config is None:
+            config = (
+                "[environment]\nBUILDDIR=" + workdir + "\nEXEEXT=\nEMULATOR=\n"
+                "PACKAGE_BUGREPORT=\n[components]\n"
+            )
+        with open(configfile, "w", encoding="utf8") as f:
+            f.write(config)
+        test = Case(
+            argv=[
+                f"--configfile={configfile}",
+                f"--tmpdir={os.path.join(workdir, 'tmp')}",
+                "--loglevel=CRITICAL",
+            ]
+        )
+        return test, test.main(exit_process=False)
+
+    def test_passed(self):
+        test, code = self.run_case(lambda self: None)
+        self.assertEqual(code, TEST_EXIT_PASSED)
+        self.assertIsNone(test.failure)
+        self.assertIsNone(test.skip_reason)
+
+    def test_skipped(self):
+        def run_test(self):
+            raise SkipTest("not today")
+
+        test, code = self.run_case(run_test)
+        self.assertEqual(code, TEST_EXIT_SKIPPED)
+        self.assertEqual(test.skip_reason, "not today")
+
+    def test_setup_fails_early(self):
+        # A config.ini without [environment]: setup() fails before logging
+        # and the network thread exist, and the failure is still reported.
+        # Without logging, the failure is printed: keep it off the console
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            test, code = self.run_case(lambda self: None, config="[components]\n")
+        self.assertEqual(code, TEST_EXIT_FAILED)
+        self.assertEqual(test.failure["type"], "KeyError")
+
+    def test_failed(self):
+        def run_test(self):
+            raise AssertionError("boom")
+
+        test, code = self.run_case(run_test)
+        self.assertEqual(code, TEST_EXIT_FAILED)
+        self.assertEqual(test.failure["type"], "AssertionError")
+        self.assertEqual(test.failure["message"], "boom")
+        self.assertIn("raise AssertionError", test.failure["traceback"])
+
+
+class TestVariants(unittest.TestCase):
+    """Variant selection, with node-less tests run in-process."""
+
+    runs: List[str] = []
+
+    def make_case(self):
+        runs = self.runs
+
+        class Case(BitcoinTestFramework):
+            variants = {
+                "default": {},
+                "cli": {"usecli": True},
+                "seeded": {"randomseed": 7},
+            }
+
+            def set_test_params(self):
+                self.num_nodes = 0
+                self.setup_clean_chain = True
+                self.supports_cli = False
+
+            def setup_network(self):
+                pass
+
+            def run_test(self):
+                runs.append(self.options.variant)
+
+        return Case
+
+    def argv(self):
+        workdir = tempfile.mkdtemp(prefix="test_variants_unit_")
+        self.addCleanup(shutil.rmtree, workdir, ignore_errors=True)
+        configfile = os.path.join(workdir, "config.ini")
+        with open(configfile, "w", encoding="utf8") as f:
+            f.write(
+                "[environment]\nBUILDDIR=" + workdir + "\nEXEEXT=\nEMULATOR=\n"
+                "PACKAGE_BUGREPORT=\n[components]\n"
+            )
+        for name in ("TestFramework", "asyncio"):
+            logger = logging.getLogger(name)
+            self.addCleanup(setattr, logger, "propagate", logger.propagate)
+            logger.propagate = False
+        return [
+            f"--configfile={configfile}",
+            f"--tmpdir={os.path.join(workdir, 'tmp')}",
+            "--loglevel=CRITICAL",
+        ]
+
+    def test_selection(self):
+        Case = self.make_case()
+        argv = self.argv()
+        self.assertEqual(Case(argv=argv).options.variant, "default")
+        self.assertFalse(Case(argv=argv).options.usecli)
+        self.assertTrue(Case(argv=argv + ["--variant=cli"]).options.usecli)
+        seeded = Case(argv=argv + ["--variant=seeded"])
+        self.assertEqual(seeded.options.randomseed, 7)
+        # Explicit options win over the variant's
+        explicit = Case(argv=argv + ["--variant=seeded", "--randomseed=9"])
+        self.assertEqual(explicit.options.randomseed, 9)
+        with (
+            self.assertRaises(SystemExit),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            Case(argv=argv + ["--variant=nope"])
+
+    def test_unknown_option(self):
+        Case = self.make_case()
+        Case.variants = {"default": {}, "bad": {"no_such_option": 1}}
+        with self.assertRaises(ValueError):
+            Case(argv=self.argv() + ["--variant=bad"])
+
+    def test_all(self):
+        self.runs.clear()
+        Case = self.make_case()
+        # The cli variant skips (supports_cli is False): not a failure
+        code = Case(argv=self.argv() + ["--variant=all"]).main(exit_process=False)
+        self.assertEqual(code, TEST_EXIT_PASSED)
+        self.assertEqual(self.runs, ["default", "seeded"])
+
+
+class TestClassParameters(unittest.TestCase):
+    def test_class_attributes(self):
+        class Declarative(BitcoinTestFramework):
+            num_nodes = 2
+            setup_clean_chain = True
+            extra_args = [["-a"], ["-b"]]
+
+            def run_test(self):
+                pass
+
+        workdir = tempfile.mkdtemp(prefix="test_class_params_unit_")
+        self.addCleanup(shutil.rmtree, workdir, ignore_errors=True)
+        configfile = os.path.join(workdir, "config.ini")
+        with open(configfile, "w", encoding="utf8") as f:
+            f.write("[environment]\n[components]\n")
+        test = Declarative(argv=[f"--configfile={configfile}"])
+        self.assertEqual(test.num_nodes, 2)
+        self.assertTrue(test.setup_clean_chain)
+        self.assertEqual(test.chain, "regtest")
+        # Each instance gets its own extra_args lists
+        test.extra_args[0].append("-c")
+        self.assertEqual(Declarative.extra_args, [["-a"], ["-b"]])
+        other = Declarative(argv=[f"--configfile={configfile}"])
+        self.assertEqual(other.extra_args, [["-a"], ["-b"]])
+
+
+class TestRequirements(unittest.TestCase):
+    def test_requires(self):
+        calls = []
+
+        class Fake:
+            requires = {"cli", "wallet"}
+
+        def check(name, missing=False):
+            def run(self):
+                calls.append(name)
+                if missing:
+                    raise SkipTest(f"no {name}")
+
+            return run
+
+        saved = dict(REQUIREMENTS)
+        self.addCleanup(REQUIREMENTS.update, saved)
+        REQUIREMENTS.update(
+            {name: check(name) for name in REQUIREMENTS}
+            | {"cli": check("cli", missing=True)}
+        )
+        with self.assertRaises(SkipTest):
+            BitcoinTestFramework.skip_test_if_missing_module(Fake())
+        # Checked in table order: the wallet (which also marks the wallet as
+        # required) before the cli, which is missing
+        self.assertEqual(calls, ["wallet", "cli"])
+
+        Fake.requires = {"no_such_thing"}
+        with self.assertRaises(ValueError):
+            BitcoinTestFramework.skip_test_if_missing_module(Fake())
+
+
+class TestTopology(unittest.TestCase):
+    def connections(self, topology, num_nodes=3):
+        calls = []
+
+        class Fake:
+            pass
+
+        fake = Fake()
+        fake.topology = topology
+        fake.num_nodes = num_nodes
+        fake.setup_nodes = lambda: calls.append("setup_nodes")
+        fake.connect_nodes = lambda a, b: calls.append((a, b))
+        fake.sync_all = lambda: calls.append("sync_all")
+        BitcoinTestFramework.setup_network(fake)
+        return calls
+
+    def test_topologies(self):
+        self.assertEqual(
+            self.connections("chain"), ["setup_nodes", (1, 0), (2, 1), "sync_all"]
+        )
+        self.assertEqual(self.connections("none"), ["setup_nodes"])
+        self.assertEqual(
+            self.connections(((0, 2), (1, 2))),
+            ["setup_nodes", (0, 2), (1, 2), "sync_all"],
+        )
+        with self.assertRaises(ValueError):
+            self.connections("star")
+
+
+class TestDeclarations(unittest.TestCase):
+    def define(self, **attributes):
+        attributes.setdefault("run_test", lambda self: None)
+        return type("Declared", (BitcoinTestFramework,), attributes)
+
+    def test_valid(self):
+        self.define(
+            requires={"wallet"},
+            variants={"default": {}, "cli": {"usecli": True}},
+            topology=((0, 1),),
+            extended={"cli"},
+        )
+        self.define(extended=True)
+
+    def test_invalid(self):
+        for attributes in (
+            {"requires": {"no_such_thing"}},
+            {"requires": "wallet"},
+            {"variants": {}},
+            {"variants": {"default": {}, "all": {}}},
+            {"variants": {"default": ["usecli"]}},
+            {"topology": "star"},
+            {"topology": ((0, 1, 2),)},
+            {"extended": "default"},
+            {"extended": {"no_such_variant"}},
+        ):
+            with self.assertRaises((TypeError, ValueError), msg=str(attributes)):
+                self.define(**attributes)
