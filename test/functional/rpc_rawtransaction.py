@@ -46,14 +46,14 @@ class multidict(dict):
 
 # Create one-input, one-output, no-fee transaction:
 class RawTransactionsTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 3
-        self.extra_args = [["-txindex"], ["-txindex"], ["-txindex"]]
-        self.noban_tx_relay = True
-        self.supports_cli = False
+    variants = {"default": {}, "descriptors": {"descriptors": True}}
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 3
+    extra_args = [["-txindex"], ["-txindex"], ["-txindex"]]
+    noban_tx_relay = True
+    supports_cli = False
+
+    requires = {"wallet"}
 
     def setup_network(self):
         super().setup_network()
