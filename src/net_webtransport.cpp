@@ -69,7 +69,6 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"avaproofs", StreamClass::AVALANCHE},
         {"getavaproofs", StreamClass::AVALANCHE},
         {"avaproofsreq", StreamClass::AVALANCHE},
-        {"avatreasury", StreamClass::AVALANCHE},
         {"avabatch", StreamClass::AVALANCHE},
         // Transaction announcement and reconciliation.
         {"merklixsync", StreamClass::TX_ANNOUNCE},
