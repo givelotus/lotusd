@@ -43,8 +43,13 @@ constexpr size_t MAX_TX_SIZE = 1'000'000;
 constexpr size_t MAX_REQUEST_BODY_SIZE = 2 * MAX_TX_SIZE;
 /** 'Content-Type' header for protobuf requests/responses */
 constexpr std::string_view CONTENT_TYPE_PROTOBUF = "application/x-protobuf";
+/** 'Content-Type' header for Proto3 JSON requests/responses */
+constexpr std::string_view CONTENT_TYPE_JSON = "application/json";
 /** Content type axum uses for String/&str responses (rejections). */
 constexpr std::string_view CONTENT_TYPE_TEXT = "text/plain; charset=utf-8";
+
+/** Wire encoding negotiated via Accept / Content-Type headers. */
+enum class WireFormat { Protobuf, Json };
 
 /** Header name/value pair. Names are compared case-insensitively. */
 using HttpHeader = std::pair<std::string, std::string>;
@@ -99,6 +104,9 @@ struct HttpResponse {
     /** 200 application/x-protobuf with the serialized message. */
     static HttpResponse Protobuf(const google::protobuf::MessageLite &msg,
                                  int status = 200);
+    /** Serialized protobuf (binary or canonical Proto3 JSON) response. */
+    static HttpResponse ProtoOrJson(const google::protobuf::Message &msg,
+                                    WireFormat format, int status = 200);
     /** text/plain; charset=utf-8 body, like an axum String response. */
     static HttpResponse Text(int status, std::string_view text);
     /** Empty body, no content type (e.g. 405). */
@@ -303,6 +311,39 @@ private:
     std::vector<std::unique_ptr<Route>> m_routes;
     HttpHandler m_fallback;
 };
+
+/**
+ * Negotiate wire format from the request's `Accept` header.
+ * Defaults to `WireFormat::Protobuf` when `Accept` is omitted, wildcard, or
+ * prefers `application/x-protobuf`. Returns `WireFormat::Json` when `Accept`
+ * explicitly prefers `application/json`.
+ */
+WireFormat NegotiateFormat(const HttpRequest &req);
+
+/**
+ * Determine request body format from `Content-Type`.
+ * Returns `default_format` when `Content-Type` is omitted, `Protobuf` for
+ * `application/x-protobuf`, `Json` for `application/json`, or `nullopt` for
+ * any unsupported media type.
+ */
+std::optional<WireFormat>
+ParseContentTypeFormat(const HttpRequest &req,
+                       WireFormat default_format = WireFormat::Protobuf);
+
+/**
+ * Serialize `msg` as binary Protobuf or canonical Proto3 JSON
+ * (`always_print_fields_with_no_presence = true`,
+ * `preserve_proto_field_names = true`).
+ */
+bool SerializeMessage(const google::protobuf::Message &msg, WireFormat format,
+                      std::string &out);
+
+/**
+ * Parse `body` into `out` as binary Protobuf or strict Proto3 JSON
+ * (`ignore_unknown_fields = false`).
+ */
+bool ParseMessage(ByteView body, WireFormat format,
+                  google::protobuf::Message &out);
 
 /** Port of parse.rs: hex and LOKAD ID parsing with Rust error strings. */
 /** "400: Invalid hex: <hex::FromHexError>" */
