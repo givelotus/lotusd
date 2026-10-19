@@ -94,10 +94,11 @@ void CheckCostProfile(const VmCostProfile &cost, const VmProfile &vm_profile) {
     if (!cost.max_invocation_cost || !cost.structural_byte_cost)
         throw VmFailure("invalid explicit cost profile",
                         VmStatus::OperationalError);
-    // EXT2 is a prefix and does not need a one-byte cost.
+    // EMITLOG never executes on-chain (the scan rejects it) and EXT2 is a
+    // prefix; neither needs a one-byte cost.
     for (unsigned op = 0; op <= 255; ++op)
-        if (GenesisAssigned(uint8_t(op)) && op != VM_EXT2_PREFIX &&
-            !cost.opcode[op].base)
+        if (GenesisAssigned(uint8_t(op)) && op != OP_EMITLOG &&
+            op != VM_EXT2_PREFIX && !cost.opcode[op].base)
             throw VmFailure("missing assigned opcode cost", true);
     for (unsigned selector = 0; selector <= 255; ++selector)
         if (GenesisAssignedExt(uint8_t(selector)) &&
