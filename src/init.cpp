@@ -237,6 +237,13 @@ void Interrupt(NodeContext &node) {
     InterruptREST();
     InterruptTorControl();
     InterruptMapPort();
+#if ENABLE_CHRONIK
+    // Interrupting Chronik resumes a paused indexer. Do this before any
+    // shutdown step waits for validation callbacks blocked on the queue.
+    if (node.args->GetBoolArg("-chronik", DEFAULT_CHRONIK)) {
+        chronik::Interrupt();
+    }
+#endif
     if (node.avalanche) {
         // Avalanche needs to be stopped before we interrupt the thread group as
         // the scheduler will stop working then.
