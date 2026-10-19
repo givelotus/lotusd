@@ -19,10 +19,9 @@
 #include <cstdlib>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
-
-class CService;
 
 extern const std::string DEFAULT_TOR_CONTROL;
 static const bool DEFAULT_LISTEN_ONION = true;
@@ -171,5 +170,14 @@ public:
     /** Callback for reconnect timer */
     static void reconnect_cb(evutil_socket_t fd, short what, void *arg);
 };
+
+/**
+ * Parse a Tor control port address: a numeric IPv4 or IPv6 address with an
+ * optional port, written as "1.2.3.4", "1.2.3.4:9051", "[::1]", "[::1]:9051"
+ * or "::1". Host names are rejected. A missing port gives port 0; a given port
+ * must be in 1-65535. These are the forms libevent's
+ * evutil_parse_sockaddr_port accepts.
+ */
+std::optional<CService> ParseTorControlAddress(const std::string &address);
 
 #endif // BITCOIN_TORCONTROL_H
