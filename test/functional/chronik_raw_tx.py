@@ -6,11 +6,10 @@ Test Chronik's /raw-tx/:txid endpoint.
 """
 
 from test_framework.address import (
-    ADDRESS_ECREG_P2SH_OP_TRUE,
     ADDRESS_ECREG_UNSPENDABLE,
     SCRIPTSIG_OP_TRUE,
 )
-from test_framework.blocktools import COINBASE_MATURITY, GENESIS_CB_TXID
+from test_framework.blocktools import GENESIS_CB_TXID
 from test_framework.hash import hash160
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.script import OP_EQUAL, OP_HASH160, CScript
@@ -19,14 +18,12 @@ from test_framework.util import assert_equal
 
 
 class ChronikRawTxTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 1
-        self.extra_args = [["-chronik"]]
-        self.rpc_timeout = 240
+    setup_clean_chain = True
+    num_nodes = 1
+    extra_args = [["-chronik"]]
+    rpc_timeout = 240
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_chronik()
+    requires = {"chronik"}
 
     def run_test(self):
         node = self.nodes[0]
@@ -66,13 +63,8 @@ class ChronikRawTxTest(BitcoinTestFramework):
             ),
         )
 
-        coinblockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_P2SH_OP_TRUE)[0]
-        coinblock = node.getblock(coinblockhash)
-        cointx = coinblock["tx"][0]
+        cointx, coinvalue = self.mine_mature_coin(node)
 
-        self.generatetoaddress(node, COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE)
-
-        coinvalue = 5000000000
         send_values = [coinvalue - 10000, 1000, 2000, 3000]
         send_redeem_scripts = [bytes([i + 0x52]) for i in range(len(send_values))]
         send_scripts = [

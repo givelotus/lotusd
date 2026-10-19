@@ -17,14 +17,14 @@ from test_framework.wallet_util import bytes_to_wif
 
 
 class ListSinceBlockTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 4
-        self.setup_clean_chain = True
-        self.extra_args = [["-noparkdeepreorg"], ["-noparkdeepreorg"], [], []]
-        self.noban_tx_relay = True
+    variants = {"default": {}, "descriptors": {"descriptors": True}}
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 4
+    setup_clean_chain = True
+    extra_args = [["-noparkdeepreorg"], ["-noparkdeepreorg"], [], []]
+    noban_tx_relay = True
+
+    requires = {"wallet"}
 
     def run_test(self):
         # All nodes are in IBD from genesis, so they'll need the miner (node2) to be an outbound connection, or have

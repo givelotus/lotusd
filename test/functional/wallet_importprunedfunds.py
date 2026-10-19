@@ -14,12 +14,12 @@ from test_framework.wallet_util import bytes_to_wif
 
 
 class ImportPrunedFundsTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 2
+    variants = {"default": {}, "descriptors": {"descriptors": True}}
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    setup_clean_chain = True
+    num_nodes = 2
+
+    requires = {"wallet"}
 
     def run_test(self):
         self.log.info("Mining blocks...")

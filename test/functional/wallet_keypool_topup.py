@@ -19,13 +19,13 @@ from test_framework.util import assert_equal
 
 
 class KeypoolRestoreTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 2
-        self.extra_args = [[], ["-keypool=100"]]
+    variants = {"default": {}, "descriptors": {"descriptors": True}}
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    setup_clean_chain = True
+    num_nodes = 2
+    extra_args = [[], ["-keypool=100"]]
+
+    requires = {"wallet"}
 
     def run_test(self):
         wallet_path = os.path.join(
