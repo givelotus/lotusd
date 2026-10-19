@@ -9,6 +9,7 @@
 
 #include <config.h>
 #include <interfaces/chain.h>
+#include <logging.h>
 #include <node/context.h>
 #include <util/time.h>
 
@@ -24,6 +25,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include <atomic>
 
 using util::SplitString;
 
@@ -908,6 +910,23 @@ BOOST_AUTO_TEST_CASE(rpc_parse_descriptor_range) {
             ParseDescriptorRange(range(low, high)), UniValue,
             HasJSON(R"({"code":-8,"message":")" + error + R"("})"));
     }
+BOOST_AUTO_TEST_CASE(logging_flushes_queued_records) {
+    LogInstance().PauseForTesting(true);
+    LogInstance().Flush();
+    std::atomic<bool> seen{false};
+    auto callback{LogInstance().PushBackCallback([&](const std::string &line) {
+        if (line.find("logging RPC barrier marker") != std::string::npos) {
+            seen = true;
+        }
+    })};
+    LogPrintf("logging RPC barrier marker\n");
+    BOOST_CHECK(!seen.load());
+    BOOST_CHECK_NO_THROW(CallRPC("logging"));
+    BOOST_CHECK(seen.load());
+    // Keep cleanup valid even when testing the old RPC without its barrier.
+    LogInstance().Flush();
+    LogInstance().DeleteCallback(callback);
+    LogInstance().PauseForTesting(false);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
