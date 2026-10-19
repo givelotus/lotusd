@@ -16,6 +16,7 @@
 #include <util/time.h>
 #include <util/translation.h>
 
+#include <algorithm>
 #include <functional>
 #include <vector>
 
@@ -115,6 +116,19 @@ void AddLoggingArgs(ArgsManager &argsman) {
                              BCLog::DEFAULT_LOGRATELIMIT),
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::DEBUG_TEST);
+    argsman.AddArg(
+        "-logthreadbuffer=<n>",
+        strprintf("Memory for the log lines a thread has queued but the "
+                  "logger thread has not yet written, in KiB per thread that "
+                  "logs, rounded down to a power of two (%d to %d, default: "
+                  "%d). It is allocated when a thread first logs and released "
+                  "when the thread exits. When it is full, debug lines are "
+                  "dropped (and counted) and warnings wait",
+                  BCLog::LogRing::MIN_CAPACITY * BCLog::LOG_RECORD_SIZE / 1024,
+                  BCLog::LogRing::MAX_CAPACITY * BCLog::LOG_RECORD_SIZE / 1024,
+                  BCLog::DEFAULT_LOG_THREAD_BUFFER_KIB),
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+        OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-printtoconsole",
                    "Send trace/debug info to console (default: 1 when no "
                    "-daemon. To disable logging to file, set -nodebuglogfile)",
@@ -153,6 +167,12 @@ void SetLoggingOptions(const ArgsManager &args) {
     LogInstance().m_log_format =
         BCLog::ParseLogFormat(args.GetArg("-logformat", DEFAULT_LOGFORMAT))
             .value_or(BCLog::LogFormat::TEXT);
+
+    const int64_t buffer_kib{std::max<int64_t>(
+        0, args.GetIntArg("-logthreadbuffer",
+                          BCLog::DEFAULT_LOG_THREAD_BUFFER_KIB))};
+    LogInstance().SetThreadBufferBytes(
+        uint64_t(std::min<int64_t>(buffer_kib, int64_t{1} << 40)) * 1024);
 
     fLogIPs = args.GetBoolArg("-logips", DEFAULT_LOGIPS);
 }
