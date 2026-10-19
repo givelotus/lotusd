@@ -297,8 +297,10 @@ std::vector<TxId> TxDownloadManagerImpl::GetRequestsToSend(
     auto requestable =
         m_txrequest.GetRequestable(nodeid, current_time, &expired);
     for (const auto &entry : expired) {
-        LogDebug(BCLog::NET, "timeout of inflight tx %s from peer=%d\n",
-                 entry.second.ToString(), entry.first);
+        LogEvent(BCLog::NET, "relay_transaction_timeout",
+                 "timeout of inflight tx {txid} from peer={peer_id}")
+            .Field(BCLog::LogField::TxId, entry.second)
+            .Field(BCLog::LogField::PeerId, entry.first);
     }
     for (const TxId &txid : requestable) {
         // Exclude m_recent_rejects_package_reconsiderable: we may be
@@ -491,15 +493,16 @@ RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(
                                                   m_rng);
                     });
                 if (nEvicted > 0) {
-                    LogDebug(BCLog::TXPACKAGES,
-                             "orphanage overflow, removed %u tx\n", nEvicted);
+                    LogEvent(BCLog::TXPACKAGES, "relay_orphan_overflow",
+                             "orphanage overflow, removed {count} tx")
+                        .Field(BCLog::LogField::Count, nEvicted);
                 }
 
             } else {
                 unique_parents.clear();
-                LogDebug(BCLog::MEMPOOL,
-                         "not keeping orphan with rejected parents %s\n",
-                         tx.GetId().ToString());
+                LogEvent(BCLog::MEMPOOL, "relay_orphan_rejected_parents",
+                         "not keeping orphan with rejected parents {txid}")
+                    .Field(BCLog::LogField::TxId, tx.GetId());
                 // We will continue to reject this tx since it has rejected
                 // parents so avoid re-requesting it from other peers.
                 RecentRejectsFilter().insert(tx.GetId());
@@ -519,11 +522,10 @@ RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(
                 // When a transaction fails for TX_PACKAGE_RECONSIDERABLE, look
                 // for a matching child in the orphanage, as it is possible that
                 // they succeed as a package.
-                LogDebug(
-                    BCLog::TXPACKAGES,
-                    "tx %s failed but reconsiderable, looking for child in "
-                    "orphanage\n",
-                    txid.ToString());
+                LogEvent(BCLog::TXPACKAGES, "relay_orphan_reconsiderable_failure",
+                         "tx {txid} failed but reconsiderable, looking for child "
+                         "in orphanage")
+                    .Field(BCLog::LogField::TxId, txid);
                 package_to_validate = Find1P1CPackage(ptx, nodeid);
             }
         } else {
@@ -539,8 +541,9 @@ RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(
         m_opts.m_mempool.withOrphanage([&txid](TxOrphanage &orphanage) {
             return orphanage.EraseTx(txid);
         }) > 0) {
-        LogDebug(BCLog::TXPACKAGES, "   removed orphan tx %s\n",
-                 txid.ToString());
+        LogEvent(BCLog::TXPACKAGES, "relay_orphan_removed",
+                 "   removed orphan tx {txid}")
+            .Field(BCLog::LogField::TxId, txid);
     }
 
     return RejectedTxTodo{.m_should_add_extra_compact_tx = add_extra_compact_tx,
@@ -583,10 +586,10 @@ TxDownloadManagerImpl::ReceivedTx(NodeId nodeid, const CTransactionRef &ptx) {
         // m_recent_rejects_package_reconsiderable, we shouldn't submit it by
         // itself again. However, look for a matching child in the orphanage,
         // as it is possible that they succeed as a package.
-        LogDebug(BCLog::TXPACKAGES,
-                 "found tx %s in reconsiderable rejects, looking for child in "
-                 "orphanage\n",
-                 txid.ToString());
+        LogEvent(BCLog::TXPACKAGES, "relay_orphan_reconsiderable_parent",
+                 "found tx {txid} in reconsiderable rejects, looking "
+                 "for child in orphanage")
+            .Field(BCLog::LogField::TxId, txid);
         return {false, Find1P1CPackage(ptx, nodeid)};
     }
 
