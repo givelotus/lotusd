@@ -1,20 +1,28 @@
 # Copyright (c) 2024-2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test Avalanche V2 bulk pre-consensus batch voting (AVABATCH) and treasury voting + 50/25/25 coinbase split (AVATREASURY)."""
+"""Test Avalanche V2 bulk pre-consensus batch voting (AVABATCH), and treasury
+contender polling with the 50/25/25 coinbase split.
+
+The stakers' proofs carry empty treasury votes, so the built-in treasury slate
+wins.
+"""
 
 import time
 
-from test_framework.address import P2SH_OP_TRUE, SCRIPT_UNSPENDABLE
+from test_framework.address import SCRIPT_UNSPENDABLE
 from test_framework.avatools import (
+    DEFAULT_TREASURY_SLATE,
     assert_response,
     can_find_inv_in_poll,
     get_ava_p2p_interface,
+    treasury_outputs,
 )
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.key import ECPubKey
 from test_framework.messages import (
     MSG_AVA_MEMPOOL_BATCH,
+    MSG_BLOCK,
     MSG_AVA_TREASURY_CONTENDER,
     NODE_AVALANCHE,
     NODE_MERKLIX_EPOCH,
@@ -26,7 +34,7 @@ from test_framework.messages import (
     CTxOut,
     ToHex,
     msg_avabatch,
-    msg_avatreasury,
+    treasury_contender_id,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
@@ -35,6 +43,10 @@ from test_framework.util import assert_equal, uint256_hex
 QUORUM_NODE_COUNT = 16
 STAKING_REWARDS_RATIO_PERCENT = 25
 TREASURY_REWARDS_RATIO_PERCENT = 25
+# The quorum does not vote on blocks, so no block is finalized. With a
+# finalized tip, the AVABATCH announcements below, which no block can match,
+# would park every later block.
+NO_BLOCK_VOTES = {MSG_BLOCK: AvalancheVoteError.UNKNOWN}
 
 
 class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
@@ -72,7 +84,10 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         def wait_for_finalized_proof(proofid):
             def finalize_proof():
                 can_find_inv_in_poll(
-                    quorum, proofid, response=AvalancheProofVoteResponse.ACTIVE
+                    quorum,
+                    proofid,
+                    response=AvalancheProofVoteResponse.ACTIVE,
+                    response_map=NO_BLOCK_VOTES,
                 )
                 return node.getrawavalancheproof(uint256_hex(proofid)).get(
                     "finalized", False
@@ -143,7 +158,12 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
 
         # Vote ACCEPTED (0) on batch1 in node's outgoing AVAPOLLs until node accepts and finalizes batch1
         def batch_accepted_by_node(batch_id):
-            can_find_inv_in_poll(quorum, batch_id, response=AvalancheVoteError.ACCEPTED)
+            can_find_inv_in_poll(
+                quorum,
+                batch_id,
+                response=AvalancheVoteError.ACCEPTED,
+                response_map=NO_BLOCK_VOTES,
+            )
             poll_node.send_poll([batch_id], inv_type=MSG_AVA_MEMPOOL_BATCH)
             resp = poll_node.wait_for_avaresponse()
             return resp.response.votes[0].error == AvalancheVoteError.ACCEPTED
@@ -165,34 +185,30 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         self.wait_until(lambda: batch_accepted_by_node(batch2_id))
 
         self.log.info(
-            "2. Test TreasuryContender (AVATREASURY / MSG_AVA_TREASURY_CONTENDER) polling and 50/25/25 coinbase split"
+            "2. Test treasury contender (MSG_AVA_TREASURY_CONTENDER) polling and the 50/25/25 coinbase split"
         )
-        treasury_script = P2SH_OP_TRUE
-        treasury_msg = msg_avatreasury(
-            prevblockhash=tip_int,
-            outputs=[
-                CTxOut(nValue=expected_treasury_sats, scriptPubKey=treasury_script)
-            ],
-            total_reward=expected_treasury_sats,
+        default_outputs = treasury_outputs(
+            DEFAULT_TREASURY_SLATE, expected_treasury_sats
         )
-        treasury_cid = treasury_msg.contender_id()
+        treasury_cid = treasury_contender_id(tip_int, default_outputs)
 
-        # Unknown treasury contender before announcement responds with UNKNOWN (-1)
+        # The node tallied the stakers' votes for the built-in slate: it is the
+        # local winner and the node votes for it.
         poll_node.send_poll([treasury_cid], inv_type=MSG_AVA_TREASURY_CONTENDER)
         assert_response(
             poll_node,
             avakey,
-            [AvalancheVote(AvalancheVoteError.UNKNOWN, treasury_cid)],
+            [AvalancheVote(AvalancheVoteError.ACCEPTED, treasury_cid)],
         )
-
-        # Announce treasury contender via AVATREASURY
-        poll_node.send_and_ping(treasury_msg)
 
         # Vote ACCEPTED (0) in node's outgoing AVAPOLLs until treasury_cid is accepted and finalized
         def treasury_finalized(cid):
             # Keep polling until node stops polling cid (meaning it finalized) and votes ACCEPTED
             found = can_find_inv_in_poll(
-                quorum, cid, response=AvalancheVoteError.ACCEPTED
+                quorum,
+                cid,
+                response=AvalancheVoteError.ACCEPTED,
+                response_map=NO_BLOCK_VOTES,
             )
             poll_node.send_poll([cid], inv_type=MSG_AVA_TREASURY_CONTENDER)
             resp = poll_node.wait_for_avaresponse()
@@ -214,27 +230,27 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         mined_hash = self.generate(node, 1)[0]
         mined_block = node.getblock(mined_hash, 2)
         cb_vouts = mined_block["tx"][0]["vout"]
-        assert_equal(len(cb_vouts), 3)
+        assert_equal(len(cb_vouts), 2 + len(default_outputs))
         assert_equal(int(round(cb_vouts[0]["value"] * XEC)), expected_miner_sats)
         assert_equal(int(round(cb_vouts[1]["value"] * XEC)), expected_staker_sats)
         assert_equal(cb_vouts[1]["scriptPubKey"]["hex"], SCRIPT_UNSPENDABLE.hex())
-        assert_equal(int(round(cb_vouts[2]["value"] * XEC)), expected_treasury_sats)
-        assert_equal(cb_vouts[2]["scriptPubKey"]["hex"], treasury_script.hex())
+        assert_equal(
+            [
+                (v["scriptPubKey"]["hex"], int(round(v["value"] * XEC)))
+                for v in cb_vouts[2:]
+            ],
+            [(out.scriptPubKey.hex(), out.nValue) for out in default_outputs],
+        )
+        assert_equal(
+            sum(out.nValue for out in default_outputs), expected_treasury_sats
+        )
 
         self.log.info(
             "3. Verify TreasuryPolicy parks a block missing the finalized 25% treasury output"
         )
         tip2_hex = mined_hash
         tip2_int = int(tip2_hex, 16)
-        treasury_msg2 = msg_avatreasury(
-            prevblockhash=tip2_int,
-            outputs=[
-                CTxOut(nValue=expected_treasury_sats, scriptPubKey=treasury_script)
-            ],
-            total_reward=expected_treasury_sats,
-        )
-        treasury_cid2 = treasury_msg2.contender_id()
-        poll_node.send_and_ping(treasury_msg2)
+        treasury_cid2 = treasury_contender_id(tip2_int, default_outputs)
         self.wait_until(lambda: treasury_finalized(treasury_cid2))
 
         # Create a block that pays the 25% staker reward but omits the 25% treasury reward
