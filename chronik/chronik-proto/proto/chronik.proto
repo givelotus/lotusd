@@ -405,6 +405,10 @@ message ScriptUtxos {
     bytes script = 1;
     // UTXOs of the script.
     repeated ScriptUtxo utxos = 2;
+    // Pages the UTXOs take at the requested `page_size`, set when the request
+    // has a `page` or `page_size` param. A page lists up to `page_size`
+    // entries and omits those spent in the mempool, so it can be shorter.
+    uint32 num_pages = 3;
 }
 
 // Script identity by type and payload. Same field layout as `WsSubScript`.
@@ -481,6 +485,8 @@ message ScriptBatchSummaryResponse {
 message Utxos {
     // UTXOs
     repeated Utxo utxos = 1;
+    // Pages the UTXOs take at the requested `page_size`, see `ScriptUtxos`.
+    uint32 num_pages = 2;
 }
 
 // Broadcast a single tx
