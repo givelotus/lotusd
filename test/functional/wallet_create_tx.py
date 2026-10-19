@@ -8,12 +8,10 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class CreateTxWalletTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 1
+    setup_clean_chain = True
+    num_nodes = 1
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    requires = {"wallet"}
 
     def run_test(self):
         self.log.info("Create some old blocks")
