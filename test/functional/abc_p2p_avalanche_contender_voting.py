@@ -41,27 +41,27 @@ AVALANCHE_MAX_PERIODIC_NETWORKING_INTERVAL = 5 * 60
 
 
 class AvalancheContenderVotingTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 1
-        self.noban_tx_relay = True
-        self.extra_args = [
-            [
-                "-avalanchestakingrewards=1",
-                "-avaproofstakeutxodustthreshold=1000000",
-                "-avaproofstakeutxoconfirmations=1",
-                "-avacooldown=0",
-                "-avaminquorumstake=0",
-                "-avaminavaproofsnodecount=0",
-                "-avastalevotethreshold=500",
-                "-avastalevotefactor=1",
-                "-simplegbt",
-            ],
-        ]
-        self.supports_cli = False
+    extended = True
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    setup_clean_chain = True
+    num_nodes = 1
+    noban_tx_relay = True
+    extra_args = [
+        [
+            "-avalanchestakingrewards=1",
+            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxoconfirmations=1",
+            "-avacooldown=0",
+            "-avaminquorumstake=0",
+            "-avaminavaproofsnodecount=0",
+            "-avastalevotethreshold=500",
+            "-avastalevotefactor=1",
+            "-simplegbt",
+        ],
+    ]
+    supports_cli = False
+
+    requires = {"wallet"}
 
     def run_test(self):
         node = self.nodes[0]

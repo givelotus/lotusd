@@ -31,7 +31,11 @@ import unittest
 import xml.etree.ElementTree as ET
 from collections import deque
 from queue import Empty, Queue
-from typing import Set, Tuple
+from typing import Any, Dict, NamedTuple, Set, Tuple
+
+from test_framework import reporting, worker
+from test_framework.results import FAILED, PASSED, SKIPPED, JobResult, parse_job_name
+from test_framework.util import MAX_NODES, PORT_RANGE
 
 # Formatting. Default colors to empty strings.
 BOLD, GREEN, RED, GREY = ("", ""), ("", ""), ("", ""), ("", "")
@@ -82,14 +86,18 @@ TEST_FRAMEWORK_MODULES = [
     "log_match",
     "address",
     "blocktools",
+    "discovery",
     "merkle",
+    "reporting",
     "messages",
     "muhash",
+    "results",
     "script",
     "test_framework",
     "test_node",
     "txtools",
     "util",
+    "worker",
 ]
 
 NON_TESTS = {
@@ -104,8 +112,8 @@ NON_TESTS = {
 
 EXTRA_PRIVILEGES_TESTS = [
     # These tests can only run with extra privileges.
-    # They need to be excluded from the timing file because they are not
-    # designed to run in the same context as the other tests.
+    # Their durations are not recorded because they are not designed to run
+    # in the same context as the other tests.
     "interface_usdt_net.py",
     "interface_usdt_utxocache.py",
     "interface_usdt_validation.py",
@@ -113,49 +121,7 @@ EXTRA_PRIVILEGES_TESTS = [
     "feature_bind_port_discover.py",
 ]
 
-TEST_PARAMS = {
-    # Some test can be run with additional parameters.
-    # When a test is listed here, then it will be run without parameter as well
-    # as with additional parameters listed here.
-    # This:
-    #    example "testName" : [["--param1", "--param2"] , ["--param3"]]
-    # will run the test 3 times:
-    #    testName
-    #    testName --param1 --param2
-    #    testname --param3
-    "rpc_bind.py": [["--ipv4"], ["--ipv6"], ["--nonloopback"]],
-    "rpc_createmultisig.py": [["--descriptors"]],
-    "rpc_deriveaddresses.py": [["--usecli"]],
-    "rpc_fundrawtransaction.py": [["--descriptors"]],
-    "rpc_rawtransaction.py": [["--descriptors"]],
-    "rpc_signrawtransaction.py": [["--descriptors"]],
-    # FIXME: "rpc_psbt.py": [["--descriptors"]],
-    "wallet_address_types.py": [["--descriptors"]],
-    "tool_wallet.py": [["--descriptors"]],
-    "wallet_avoidreuse.py": [["--descriptors"]],
-    "wallet_balance.py": [["--descriptors"]],
-    # FIXME: "wallet_basic.py": [["--descriptors"]],
-    "wallet_createwallet.py": [["--usecli"], ["--descriptors"]],
-    "wallet_encryption.py": [["--descriptors"]],
-    "wallet_hd.py": [["--descriptors"]],
-    "wallet_assumeutxo.py": [["--descriptors"]],
-    "wallet_importprunedfunds.py": [["--descriptors"]],
-    # FIXME: "wallet_keypool.py": [["--descriptors"]],
-    "wallet_keypool_topup.py": [["--descriptors"]],
-    "wallet_labels.py": [["--descriptors"]],
-    "wallet_listsinceblock.py": [["--descriptors"]],
-    "wallet_listtransactions.py": [["--descriptors"]],
-    "wallet_multiwallet.py": [["--usecli"], ["--descriptors"]],
-    "wallet_txn_doublespend.py": [["--mineblock"]],
-    "wallet_txn_clone.py": [["--mineblock"]],
-    "wallet_watchonly.py": [["--usecli"]],
-}
-
-# Used to limit the number of tests, when list of tests is not provided on command line
-# When --extended is specified, we run all tests, otherwise
-# we only run a test if its execution time in seconds does not exceed
-# EXTENDED_CUTOFF
-DEFAULT_EXTENDED_CUTOFF = 40
+DEFAULT_TEST_TIMEOUT = 20 * 60
 DEFAULT_JOBS = os.cpu_count() or 1
 
 SETUP_SCRIPTS_SUBDIR = "setup_scripts"
@@ -177,7 +143,15 @@ class TestCase:
     """
 
     def __init__(
-        self, test_num, test_case, tests_dir, tmpdir, failfast_event, flags=None
+        self,
+        test_num,
+        test_case,
+        tests_dir,
+        tmpdir,
+        failfast_event,
+        flags=None,
+        spec=None,
+        timeout=None,
     ):
         self.tests_dir = tests_dir
         self.tmpdir = tmpdir
@@ -185,26 +159,35 @@ class TestCase:
         self.test_num = test_num
         self.failfast_event = failfast_event
         self.flags = flags
+        # The test's discovery spec (test_framework/discovery.py), if any:
+        # discovered tests run in a worker process, see run_in_worker().
+        self.spec = spec
+        # Seconds before the test is stopped, or None
+        self.timeout = timeout
+        # Called with the test's progress messages (see worker.py)
+        self.on_progress = None
 
-    def run(self):
+    def run(self, slot):
+        """Run the test in pool slot `slot` (0 to jobs-1), which gives it its
+        port range: tests running at the same time never share one."""
         if self.failfast_event.is_set():
             return TestResult(self.test_num, self.test_case, "", "Skipped", 0, "", "")
 
-        portseed = self.test_num
-        portseed_arg = [f"--portseed={portseed}"]
+        portseed_arg = [f"--portseed={slot}"]
+        file, variant, args = parse_job_name(self.test_case)
+        test_argv = [file] + ([f"--variant={variant}"] if variant else []) + args
+        testname = re.sub(".py$", "", file)
+        testdir = os.path.join(f"{self.tmpdir}", f"{testname}_{self.test_num}")
+        tmpdir_arg = [f"--tmpdir={testdir}"]
+        argv = test_argv[1:] + self.flags + portseed_arg + tmpdir_arg
+        if self.spec is not None and not running_setup_script([testname]):
+            return self.run_in_worker(file, argv, testdir, variant)
+
         log_stdout = tempfile.SpooledTemporaryFile(max_size=2**16)
         log_stderr = tempfile.SpooledTemporaryFile(max_size=2**16)
-        test_argv = self.test_case.split()
-        testname = re.sub(".py$", "", test_argv[0])
-        testdir = os.path.join(f"{self.tmpdir}", f"{testname}_{portseed}")
-        tmpdir_arg = [f"--tmpdir={testdir}"]
         start_time = time.time()
         process = subprocess.Popen(
-            [sys.executable, os.path.join(self.tests_dir, test_argv[0])]
-            + test_argv[1:]
-            + self.flags
-            + portseed_arg
-            + tmpdir_arg,
+            [sys.executable, os.path.join(self.tests_dir, test_argv[0])] + argv,
             universal_newlines=True,
             stdout=sys.stdout if running_setup_script([testname]) else log_stdout,
             stderr=log_stderr,
@@ -233,6 +216,49 @@ class TestCase:
             stderr,
         )
 
+    def run_in_worker(self, file, argv, testdir, variant=None):
+        job = {
+            "name": self.test_case,
+            "file": file,
+            "variant": variant or "",
+            "class_name": self.spec["class_name"],
+            "tests_dir": self.tests_dir,
+            "argv": argv,
+            "tmpdir": testdir,
+            # Next to the test's directory, which the test creates itself
+            "stdout_path": f"{testdir}.stdout",
+            "stderr_path": f"{testdir}.stderr",
+        }
+        result = worker.run_in_process(job, self.timeout, self.on_progress)
+        status = {"passed": "Passed", "skipped": "Skipped"}.get(result.status, "Failed")
+        stdout = worker.read(job["stdout_path"])
+        stderr = worker.read(job["stderr_path"])
+        if result.status in ("timeout", "crashed"):
+            stderr += f"\n{result.failure['message']}\n"
+        test_result = TestResult(
+            self.test_num,
+            self.test_case,
+            testdir,
+            status,
+            result.duration,
+            stdout,
+            stderr,
+        )
+        test_result.job_result = result
+        return test_result
+
+
+def test_timeout(seconds, passon_args):
+    """The per-test timeout in seconds, or None: `seconds` times the tests'
+    --timeout-factor (0 disables, as it does for the tests)."""
+    factor = 1.0
+    for arg in passon_args:
+        if arg.startswith("--timeout-factor="):
+            factor = float(arg.split("=", 1)[1])
+    if seconds == 0 or factor == 0:
+        return None
+    return seconds * factor
+
 
 def on_ci():
     return os.getenv("TRAVIS") == "true" or os.getenv("TEAMCITY_VERSION") is not None
@@ -247,6 +273,9 @@ def main():
     config.read_file(open(configfile, encoding="utf8"))
 
     src_dir = config["environment"]["SRCDIR"]
+    # Test modules need it to import (test_framework/cdefs.py), also in the
+    # worker processes that run them.
+    os.environ["SRCDIR"] = src_dir
     build_dir = config["environment"]["BUILDDIR"]
     tests_dir = os.path.join(src_dir, "test", "functional")
 
@@ -285,13 +314,10 @@ def main():
     parser.add_argument(
         "--extended",
         action="store_true",
-        help="run the extended test suite in addition to the basic tests",
-    )
-    parser.add_argument(
-        "--cutoff",
-        type=int,
-        default=DEFAULT_EXTENDED_CUTOFF,
-        help="set the cutoff runtime for what tests get run",
+        help=(
+            "also run the extended tests (those that declare `extended`); tests"
+            " named on the command line always run"
+        ),
     )
     parser.add_argument(
         "--help", "-h", "-?", action="store_true", help="print help text and exit"
@@ -330,6 +356,36 @@ def main():
         help="stop execution after the first test failure",
     )
     parser.add_argument(
+        "--test-timeout",
+        type=int,
+        default=DEFAULT_TEST_TIMEOUT,
+        help=(
+            "Stop a test, and every process it started, after this many seconds"
+            " (multiplied by --timeout-factor, if given). 0 disables. Default:"
+            " %(default)s"
+        ),
+    )
+    parser.add_argument(
+        "--phase-report",
+        action="store_true",
+        help=(
+            "Record each test's phase timings (cache copy, node start/stop, test"
+            " body, cleanup) and print a summary at the end"
+        ),
+    )
+    parser.add_argument(
+        "--jsonl-file",
+        help=(
+            "Write one JSON object per event (a test's start, phases, log lines"
+            " and result, then the summary) to this file, or to standard output"
+            " with -, which then has only these (see README-runner-output.md)"
+        ),
+    )
+    parser.add_argument(
+        "--json-summary",
+        help="Write the run's summary (counts, times, failed tests) as JSON",
+    )
+    parser.add_argument(
         "--junitoutput",
         "-J",
         help=(
@@ -357,11 +413,18 @@ def main():
         ),
     )
     args, unknown_args = parser.parse_known_args()
+    # First: with --jsonl-file=-, everything else printed goes to stderr
+    jsonl = reporting.open_jsonl(args.jsonl_file)
 
     # args to be passed on always start with two dashes; tests are the
     # remaining unknown args
     tests = [arg for arg in unknown_args if arg[:2] != "--"]
     passon_args = [arg for arg in unknown_args if arg[:2] == "--"]
+    if args.jobs > max_jobs():
+        parser.error(
+            f"--jobs={args.jobs} is more than the {max_jobs()} tests that can run at"
+            " once with disjoint port ranges"
+        )
     passon_args.append(f"--configfile={configfile}")
 
     # Set up logging
@@ -376,6 +439,10 @@ def main():
     )
 
     os.makedirs(tmpdir)
+    phase_dir = None
+    if args.phase_report:
+        phase_dir = os.path.join(tmpdir, "phases")
+        passon_args.append(f"--phasedir={phase_dir}")
 
     logging.debug(f"Temporary test directory at {tmpdir}")
 
@@ -391,31 +458,29 @@ def main():
 
     # Build list of tests
     all_tests, all_setup_scripts = get_all_scripts_from_disk(tests_dir, NON_TESTS)
-
-    # Check all tests with parameters actually exist
-    for test in TEST_PARAMS:
-        if test not in all_tests:
-            print(
-                f"ERROR: Test with parameter {test} does not exist, check it has "
-                "not been renamed or deleted"
-            )
-            sys.exit(1)
+    # Tests named with "[<variant>]": file -> the set of variants to run (None: all)
+    only_variants = {}
 
     if tests:
         # Individual tests or setup scripts have been specified. Run specified
         # tests/setup scripts that exist in the all_tests/all_setup_scripts
-        # list. Accept the name with or without .py extension.
-        individual_tests = [
-            re.sub(r"\.py$", "", test) + ".py"
-            for test in tests
-            if not test.endswith("*")
-        ]
+        # list. Accept the name with or without .py extension, and with a
+        # variant: "<file>[<variant>]" runs only that variant of the test.
         test_list = []
-        for test in individual_tests:
-            if test in (all_tests | all_setup_scripts):
-                test_list.append(test)
-            else:
-                print(f"{bold('WARNING!')} Test '{test}' not found in full test list.")
+        for test in tests:
+            if test.endswith("*"):
+                continue
+            file, variant, _ = parse_job_name(test)
+            file = re.sub(r"\.py$", "", file) + ".py"
+            if file not in (all_tests | all_setup_scripts):
+                print(f"{bold('WARNING!')} Test '{file}' not found in full test list.")
+                continue
+            if file not in test_list:
+                test_list.append(file)
+            if variant is None:
+                only_variants[file] = None
+            elif only_variants.get(file, ()) is not None:
+                only_variants.setdefault(file, set()).add(variant)
 
         # Allow for wildcard at the end of the name, so a single input can
         # match multiple tests
@@ -423,12 +488,11 @@ def main():
             if test.endswith("*"):
                 test_list.extend([t for t in all_tests if t.startswith(test[:-1])])
 
-        # do not cut off explicitly specified tests
-        cutoff = sys.maxsize
+        # Tests named explicitly run even if they are extended
+        run_extended = True
     else:
-        # Run base tests only
         test_list = all_tests
-        cutoff = sys.maxsize if args.extended else args.cutoff
+        run_extended = args.extended
 
     # Remove the test cases that the user has explicitly asked to exclude.
     if args.exclude:
@@ -445,17 +509,22 @@ def main():
                     "test list."
                 )
 
-    # Update timings from build_dir only if separate build directory is used.
-    # We do not want to pollute source directory.
-    build_timings = None
-    if src_dir != build_dir:
-        build_timings = Timings(os.path.join(build_dir, "timing.json"))
+    # Durations of earlier runs in this build directory, to start the longest
+    # tests first
+    durations = Timings(os.path.join(build_dir, "test", "durations.json"))
 
-    # Always use timings from src_dir if present
-    src_timings = Timings(os.path.join(src_dir, "test", "functional", "timing.json"))
-
+    discovered = discover_tests(tests_dir, src_dir, test_list)
+    for file, variants in only_variants.items():
+        known = (discovered or {}).get(file, {}).get("variants", [])
+        unknown = sorted((variants or set()) - set(known))
+        if unknown:
+            print(
+                f"{bold('ERROR!')} {file} has no variant {', '.join(unknown)}"
+                f" (variants: {', '.join(known) or 'none'})"
+            )
+            sys.exit(1)
     test_list = args.repeat * get_tests_to_run(
-        test_list, TEST_PARAMS, cutoff, src_timings
+        test_list, durations, discovered, only_variants, run_extended
     )
 
     if not test_list:
@@ -491,8 +560,13 @@ def main():
         enable_coverage=args.coverage,
         args=passon_args,
         combined_logs_len=args.combinedlogslen,
-        build_timings=build_timings,
+        durations=durations,
         failfast=args.failfast,
+        phase_dir=phase_dir,
+        discovered=discovered,
+        test_timeout=test_timeout(args.test_timeout, passon_args),
+        jsonl=jsonl,
+        json_summary=args.json_summary,
     )
 
 
@@ -507,8 +581,13 @@ def run_tests(
     enable_coverage=False,
     args=None,
     combined_logs_len=0,
-    build_timings=None,
+    durations=None,
     failfast=False,
+    phase_dir=None,
+    discovered=None,
+    test_timeout=None,
+    jsonl=None,
+    json_summary=None,
 ):
     args = args or []
 
@@ -575,18 +654,46 @@ def run_tests(
     # Run Tests
     start_time = time.time()
     test_results = execute_test_processes(
-        num_jobs, test_list, build_dir, tests_dir, tmpdir, flags, failfast
+        num_jobs,
+        test_list,
+        build_dir,
+        tests_dir,
+        tmpdir,
+        flags,
+        failfast,
+        discovered,
+        test_timeout,
+        jsonl,
     )
     runtime = time.time() - start_time
 
     max_len_name = len(max(test_list, key=len))
     print_results(test_results, tests_dir, max_len_name, runtime, combined_logs_len)
+    job_results = [job_result_of(r) for r in test_results]
+    print(reporting.summary(job_results, tests_dir))
+    run_summary = {
+        "wall_time": runtime,
+        "accumulated_time": sum(r.duration for r in job_results),
+        "counts": {
+            status: len([r for r in job_results if r.status == status])
+            for status in sorted({r.status for r in job_results})
+        },
+        "failed": [r.name for r in job_results if not r.was_successful],
+    }
+    if jsonl is not None:
+        jsonl.write("summary", **run_summary)
+    if json_summary is not None:
+        with open(json_summary, "w", encoding="utf8") as f:
+            json.dump(dict(run_summary, schema=1), f, indent=1, sort_keys=True)
 
     if junitoutput is not None:
         save_results_as_junit(test_results, junitoutput, runtime, test_suite_name)
 
-    if build_timings is not None:
-        build_timings.save_timings(test_results)
+    if phase_dir is not None:
+        print_phase_report(phase_dir, os.path.join(tmpdir, "phase-report.json"))
+
+    if durations is not None:
+        durations.save_timings(test_results)
 
     if coverage:
         coverage_passed = coverage.report_rpc_coverage()
@@ -605,50 +712,88 @@ def run_tests(
     sys.exit(not all_passed)
 
 
+def max_jobs():
+    """How many tests can run at once with disjoint port ranges (see
+    UniquePort in test_framework/util.py)."""
+    return (PORT_RANGE - 1 - MAX_NODES) // MAX_NODES
+
+
 def execute_test_processes(
-    num_jobs, test_list, build_dir, tests_dir, tmpdir, flags, failfast=False
+    num_jobs,
+    test_list,
+    build_dir,
+    tests_dir,
+    tmpdir,
+    flags,
+    failfast=False,
+    discovered=None,
+    test_timeout=None,
+    jsonl=None,
 ):
     update_queue = Queue()
     job_queue = Queue()
     failfast_event = threading.Event()
     test_results = []
-    poll_timeout = 10  # seconds
 
     ##
     # Define some helper functions we will need for threading.
     ##
+
+    live = reporting.LiveStatus(sys.stdout, len(test_list))
+    if on_ci() or running_setup_script(test_list):
+        live.enabled = False
+    # Seconds between live status updates
+    poll_timeout = 0.25 if live.enabled else 1
+    last_shown = [0.0]
+
+    def show_status(running_jobs, force=True):
+        """Redraw the live status, at most every poll_timeout unless forced."""
+        if not force and time.time() - last_shown[0] < poll_timeout:
+            return
+        last_shown[0] = time.time()
+        failed = len([r for r in test_results if not r.was_successful])
+        live.show(len(test_results), failed, list(running_jobs.values()))
 
     def handle_message(message, running_jobs):
         """
         handle_message handles a single message from handle_test_cases
         """
         if isinstance(message, TestCase):
-            running_jobs.append((message.test_num, message.test_case))
-            print(f"{bold(message.test_case)} started")
+            running_jobs[message.test_num] = reporting.RunningJob(
+                message.test_case, time.time()
+            )
+            if not live.enabled:
+                print(f"{bold(message.test_case)} started")
+            if jsonl is not None:
+                jsonl.write("start", name=message.test_case)
+            show_status(running_jobs)
+            return
+
+        if isinstance(message, Progress):
+            job = running_jobs.get(message.num)
+            if job is not None:
+                job.update(message.event)
+            if jsonl is not None:
+                fields = {k: v for k, v in message.event.items() if k != "event"}
+                jsonl.write(message.event["event"], name=message.name, **fields)
+            show_status(running_jobs, force=False)
             return
 
         if isinstance(message, TestResult):
             test_result = message
 
-            running_jobs.remove((test_result.num, test_result.name))
+            running_jobs.pop(test_result.num, None)
             test_results.append(test_result)
+            result = job_result_of(test_result)
 
-            if test_result.status == "Passed":
-                print(
-                    f"{bold(test_result.name)} passed, "
-                    f"Duration: {TimeResolution.seconds(test_result.time)} s"
-                )
-            elif test_result.status == "Skipped":
-                print(f"{bold(test_result.name)} skipped")
-            else:
-                print(
-                    f"{bold(test_result.name)} failed, "
-                    f"Duration: {TimeResolution.seconds(test_result.time)} s\n"
-                )
-                print(bold("stdout:"))
-                print(test_result.stdout)
-                print(bold("stderr:"))
-                print(test_result.stderr)
+            live.clear()
+            print(reporting.finish_line(result))
+            if jsonl is not None:
+                jsonl.write("finish", result=result.to_dict())
+            if not test_result.was_successful:
+                print()
+                print(reporting.failure_block(result, tests_dir))
+                print()
 
                 # Write a symlink to the failed test directory for easy inspection
                 lastfailurepath = os.path.join(build_dir, "lastfailure")
@@ -666,6 +811,7 @@ def execute_test_processes(
                 if failfast:
                     logging.debug("Early exiting after test failure")
                     failfast_event.set()
+            show_status(running_jobs)
             return
 
         assert False, "we should not be here"
@@ -675,10 +821,7 @@ def execute_test_processes(
         handle_update_messages waits for messages to be sent from handle_test_cases via the
         update_queue.  It serializes the results so we can print nice status update messages.
         """
-        printed_status = False
-        running_jobs = []
-
-        is_running_setup_script = running_setup_script(test_list)
+        running_jobs = {}
 
         while True:
             message = None
@@ -686,23 +829,12 @@ def execute_test_processes(
                 message = update_queue.get(True, poll_timeout)
                 if message is None:
                     break
-
-                # We printed a status message, need to kick to the next line
-                # before printing more.
-                if printed_status:
-                    print()
-                    printed_status = False
-
                 handle_message(message, running_jobs)
                 update_queue.task_done()
             except Empty:
-                if not on_ci() and not is_running_setup_script:
-                    jobs = ", ".join([j[1] for j in running_jobs])
-                    print(f"Running jobs: {jobs}", end="\r")
-                    sys.stdout.flush()
-                    printed_status = True
+                show_status(running_jobs)
 
-    def handle_test_cases():
+    def handle_test_cases(slot):
         """
         job_runner represents a single thread that is part of a worker pool.
         It waits for a test, then executes that test.
@@ -715,7 +847,10 @@ def execute_test_processes(
             # Signal that the test is starting to inform the poor waiting
             # programmer
             update_queue.put(test)
-            result = test.run()
+            test.on_progress = lambda event, test=test: update_queue.put(
+                Progress(test.test_num, test.test_case, event)
+            )
+            result = test.run(slot)
             update_queue.put(result)
             job_queue.task_done()
 
@@ -729,14 +864,31 @@ def execute_test_processes(
     resultCollector.start()
 
     # Start some worker threads
-    for _ in range(num_jobs):
-        t = threading.Thread(target=handle_test_cases)
+    for slot in range(num_jobs):
+        t = threading.Thread(target=handle_test_cases, args=(slot,))
         t.daemon = True
         t.start()
 
-    # Push all our test cases into the job queue.
+    # Push all our test cases into the job queue. A test file that could not
+    # be imported, or defines no test, fails without being started.
     for i, t in enumerate(test_list):
-        job_queue.put(TestCase(i, t, tests_dir, tmpdir, failfast_event, flags))
+        error = (discovered or {}).get(parse_job_name(t)[0], {}).get("error")
+        if error is not None:
+            update_queue.put(TestCase(i, t, tests_dir, tmpdir, failfast_event, flags))
+            update_queue.put(TestResult(i, t, "", "Failed", 0, "", error))
+            continue
+        job_queue.put(
+            TestCase(
+                i,
+                t,
+                tests_dir,
+                tmpdir,
+                failfast_event,
+                flags,
+                spec=(discovered or {}).get(parse_job_name(t)[0]),
+                timeout=test_timeout,
+            )
+        )
 
     # Wait for all the jobs to be completed
     job_queue.join()
@@ -750,6 +902,133 @@ def execute_test_processes(
         job_queue.put(None)
 
     return test_results
+
+
+def job_result_of(test_result):
+    """The JobResult of a TestResult: the worker's, or one built from the
+    output of a test run as a plain subprocess."""
+    result = getattr(test_result, "job_result", None)
+    if result is not None:
+        return result
+    status = {"Passed": PASSED, "Skipped": SKIPPED}.get(test_result.status, FAILED)
+    result = JobResult(
+        name=test_result.name,
+        file=parse_job_name(test_result.name)[0],
+        status=status,
+        duration=test_result.time,
+        tmpdir=test_result.testdir,
+        framework_log=(
+            os.path.join(test_result.testdir, "test_framework.log")
+            if test_result.testdir
+            else ""
+        ),
+        stdout_tail=reporting_tail(test_result.stdout),
+        stderr_tail=reporting_tail(test_result.stderr),
+        stderr_nonempty=test_result.stderr != "",
+    )
+    if status == FAILED:
+        result.failure = {"type": "exit", "message": "the test failed", "traceback": ""}
+    test_result.job_result = result
+    return result
+
+
+def reporting_tail(text):
+    return "\n".join((text or "").splitlines()[-200:])
+
+
+PHASES = ("chain_init", "network_setup", "body", "final_stop", "cleanup")
+
+
+def print_phase_report(phase_dir, report_path):
+    """Summarize the per-test timings written with --phasedir."""
+    records = []
+    if os.path.isdir(phase_dir):
+        for name in sorted(os.listdir(phase_dir)):
+            with open(os.path.join(phase_dir, name), encoding="utf8") as f:
+                records.append(json.load(f))
+    if not records:
+        print("No phase timings were recorded.")
+        return
+
+    def phase(record, name):
+        return sum(p["duration"] for p in record["phases"] if p["name"] == name)
+
+    def node(record, name):
+        durations = [t["duration"] for t in record["node_timings"] if t["name"] == name]
+        return sum(durations), len(durations)
+
+    totals = {name: sum(phase(r, name) for r in records) for name in PHASES}
+    starts = [node(r, "node_start") for r in records]
+    stops = [node(r, "node_stop") for r in records]
+    start_total, start_count = sum(s for s, _ in starts), sum(n for _, n in starts)
+    stop_total, stop_count = sum(s for s, _ in stops), sum(n for _, n in stops)
+    grand_total = sum(totals.values())
+
+    lines = [bold("\nPhase timings (accumulated over all tests)")]
+    for name in PHASES:
+        share = 100 * totals[name] / grand_total if grand_total else 0
+        lines.append(f"  {name:<14} {totals[name]:>9.1f} s  {share:5.1f}%")
+    lines.append(
+        f"  node starts    {start_total:>9.1f} s  ({start_count} starts, "
+        f"mean {start_total / max(start_count, 1) * 1000:.0f} ms)"
+    )
+    lines.append(
+        f"  node stops     {stop_total:>9.1f} s  ({stop_count} stops, "
+        f"mean {stop_total / max(stop_count, 1) * 1000:.0f} ms)"
+    )
+    waits = {}
+    for r in records:
+        for w in r.get("waits", []):
+            total, count = waits.get(w["name"], (0.0, 0))
+            waits[w["name"]] = (total + w["duration"], count + 1)
+    for name, (total, count) in sorted(waits.items()):
+        share = 100 * total / totals["body"] if totals["body"] else 0
+        lines.append(
+            f"  {name:<14} {total:>9.1f} s  ({count} calls, mean "
+            f"{total / count * 1000:.0f} ms, {share:.1f}% of body)"
+        )
+
+    def overhead(record):
+        return sum(phase(record, n) for n in PHASES if n != "body")
+
+    def label(record):
+        return " ".join(
+            [record["test"]]
+            + [
+                a
+                for a in record["argv"]
+                if not a.startswith(
+                    (
+                        "--tmpdir",
+                        "--portseed",
+                        "--cachedir",
+                        "--configfile",
+                        "--phasedir",
+                    )
+                )
+            ]
+        )
+
+    lines.append(bold("Top 20 tests by setup/teardown time"))
+    for r in sorted(records, key=overhead, reverse=True)[:20]:
+        lines.append(f"  {overhead(r):>7.1f} s  {label(r)}")
+    lines.append(bold("Top 20 tests by body time"))
+    for r in sorted(records, key=lambda r: phase(r, "body"), reverse=True)[:20]:
+        lines.append(f"  {phase(r, 'body'):>7.1f} s  {label(r)}")
+    print("\n".join(lines))
+
+    with open(report_path, "w", encoding="utf8") as f:
+        json.dump(
+            {
+                "totals": totals,
+                "node_start": {"total": start_total, "count": start_count},
+                "node_stop": {"total": stop_total, "count": stop_count},
+                "waits": {k: {"total": t, "count": c} for k, (t, c) in waits.items()},
+                "tests": records,
+            },
+            f,
+        )
+    print(f"Phase report written to {report_path}")
 
 
 def print_results(test_results, tests_dir, max_len_name, runtime, combined_logs_len):
@@ -802,6 +1081,14 @@ def print_results(test_results, tests_dir, max_len_name, runtime, combined_logs_
     print(results)
 
 
+class Progress(NamedTuple):
+    """A progress message from a running test (see test_framework/worker.py)."""
+
+    num: int
+    name: str
+    event: Dict[str, Any]
+
+
 class TestResult:
     """
     Simple data structure to store test result values and print them properly
@@ -844,6 +1131,34 @@ class TestResult:
     @property
     def was_successful(self):
         return self.status != "Failed"
+
+
+def discover_tests(tests_dir, src_dir, test_list):
+    """Import the selected test files in a separate process (importing can
+    have side effects) and return {file: spec} from test_framework.discovery.
+    A file with several test classes maps to its first class."""
+    files = sorted(
+        {
+            parse_job_name(t)[0]
+            for t in test_list
+            if not t.startswith(SETUP_SCRIPTS_SUBDIR)
+        }
+    )
+    if not files:
+        return {}
+    output = subprocess.run(
+        [sys.executable, "-m", "test_framework.discovery", tests_dir] + files,
+        cwd=tests_dir,
+        env=dict(os.environ, SRCDIR=src_dir),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    discovered = {}
+    for line in output.splitlines():
+        spec = json.loads(line)
+        discovered.setdefault(spec["file"], spec)
+    return discovered
 
 
 def get_all_scripts_from_disk(
@@ -900,34 +1215,35 @@ def check_script_prefixes(all_scripts):
         )
 
 
-def get_tests_to_run(test_list, test_params, cutoff, src_timings):
+def get_tests_to_run(
+    test_list, durations, discovered=None, only_variants=None, run_extended=False
+):
     """
-    Returns only test that will not run longer that cutoff.
-    Long running tests are returned first to favor running tests in parallel
-    Timings from build directory override those from src directory
+    Returns the test jobs to run: every variant of each test, unless
+    only_variants[test] names some, and without the extended ones unless
+    run_extended. The longest tests (from earlier runs' durations, else the
+    extended ones) come first, to make the best use of parallel jobs.
     """
+    known = {x["name"]: x["time"] for x in durations.existing_timings}
 
-    def get_test_time(test):
-        # Return 0 if test is unknown to always run it
-        return next(
-            (x["time"] for x in src_timings.existing_timings if x["name"] == test), 0
-        )
-
-    # Some tests must also be run with additional parameters. Add them to the
-    # list.
-    tests_with_params = []
+    # Run each test's variants: the first (default) one as "<file>", the
+    # others as "<file>[<variant>]".
+    jobs = []
     for test_name in test_list:
-        # always execute a test without parameters
-        tests_with_params.append(test_name)
-        params = test_params.get(test_name)
-        if params is not None:
-            tests_with_params.extend(
-                [test_name + " " + " ".join(parameter) for parameter in params]
-            )
+        spec = (discovered or {}).get(test_name, {})
+        variants = spec.get("variants", [])
+        extended = spec.get("extended", [])
+        wanted = (only_variants or {}).get(test_name)
+        for i, variant in enumerate(variants or [None]):
+            if wanted is not None and variant not in wanted:
+                continue
+            if variant in extended and not run_extended:
+                continue
+            name = test_name if i == 0 else f"{test_name}[{variant}]"
+            jobs.append((name, variant in extended))
 
-    result = [test for test in tests_with_params if get_test_time(test) <= cutoff]
-    result.sort(key=lambda x: (-get_test_time(x), x))
-    return result
+    jobs.sort(key=lambda job: (-known.get(job[0], 0), not job[1], job[0]))
+    return [name for name, _ in jobs]
 
 
 class RPCCoverage:
@@ -1032,11 +1348,32 @@ def save_results_as_junit(test_results, file_name, time, test_suite_name):
                 "time": str(TimeResolution.milliseconds(test_result.time)),
             },
         )
+        result = job_result_of(test_result)
         if test_result.status == "Skipped":
-            ET.SubElement(e_test_case, "skipped")
+            ET.SubElement(e_test_case, "skipped", {"message": result.skip_reason or ""})
         elif test_result.status == "Failed":
-            ET.SubElement(e_test_case, "failure")
+            failure = result.failure or {}
+            e_failure = ET.SubElement(
+                e_test_case,
+                "failure",
+                {
+                    "type": failure.get("type", result.status),
+                    "message": failure.get("message", ""),
+                },
+            )
+            e_failure.text = failure.get("traceback", "")
         # no special element for passed tests
+        if result.phases:
+            e_properties = ET.SubElement(e_test_case, "properties")
+            for phase in result.phases:
+                ET.SubElement(
+                    e_properties,
+                    "property",
+                    {
+                        "name": f"phase.{phase['name']}",
+                        "value": f"{phase['duration']:.3f}",
+                    },
+                )
 
         ET.SubElement(e_test_case, "system-out").text = test_result.stdout
         ET.SubElement(e_test_case, "system-err").text = test_result.stderr
