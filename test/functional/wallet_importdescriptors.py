@@ -33,8 +33,7 @@ class ImportDescriptorsTest(BitcoinTestFramework):
     setup_clean_chain = True
     wallet_names = []
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    requires = {"wallet"}
 
     def test_importdesc(
         self,
