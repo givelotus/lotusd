@@ -276,8 +276,11 @@ bool BlockManager::LoadBlockIndex(
         // persisted to disk, we must bootstrap the value for assumedvalid
         // chainstates from the hardcoded assumeutxo chainparams.
         base->m_chain_tx_count = au_data.m_chain_tx_count;
-        LogPrintf("[snapshot] set m_chain_tx_count=%lu for %s\n",
-                  au_data.m_chain_tx_count, snapshot_blockhash->ToString());
+        LogInfoEvent(
+            BCLog::ALL, "snapshot_chain_tx_count_restored",
+            "[snapshot] set m_chain_tx_count={chain_tx_count} for {block_hash}")
+            .Field(BCLog::LogField::ChainTxCount, au_data.m_chain_tx_count)
+            .Field(BCLog::LogField::BlockHash, *snapshot_blockhash);
     } else {
         // If this isn't called with a snapshot blockhash, make sure the cached
         // snapshot height is null. This is relevant during snapshot
@@ -377,12 +380,33 @@ bool BlockManager::LoadBlockIndexDB(
     // Load block file info
     m_block_tree_db->ReadLastBlockFile(max_blockfile_num);
     m_blockfile_info.resize(max_blockfile_num + 1);
-    LogPrintf("%s: last block file = %i\n", __func__, max_blockfile_num);
+    LogInfoEvent(BCLog::ALL, "block_file_last_number",
+                 "{source_function}: last block file = {file_number}")
+        .Field(BCLog::LogField::SourceFunction, __func__)
+        .Field(BCLog::LogField::FileNumber, max_blockfile_num);
     for (int nFile = 0; nFile <= max_blockfile_num; nFile++) {
         m_block_tree_db->ReadBlockFileInfo(nFile, m_blockfile_info[nFile]);
     }
-    LogPrintf("%s: last block file info: %s\n", __func__,
-              m_blockfile_info[max_blockfile_num].ToString());
+    LogInfoEvent(BCLog::ALL, "block_file_last_info",
+                 "{source_function}: last block file info: {block_file_info}")
+        .Field(BCLog::LogField::SourceFunction, __func__)
+        .Field(BCLog::LogField::BlockFileInfo,
+               m_blockfile_info[max_blockfile_num].ToString())
+        .Field(BCLog::LogField::FileNumber, max_blockfile_num)
+        .Field(BCLog::LogField::FileBlocks,
+               m_blockfile_info[max_blockfile_num].nBlocks)
+        .Field(BCLog::LogField::BlockFileBytes,
+               m_blockfile_info[max_blockfile_num].nSize)
+        .Field(BCLog::LogField::UndoFileBytes,
+               m_blockfile_info[max_blockfile_num].nUndoSize)
+        .Field(BCLog::LogField::FileFirstHeight,
+               m_blockfile_info[max_blockfile_num].nHeightFirst)
+        .Field(BCLog::LogField::FileLastHeight,
+               m_blockfile_info[max_blockfile_num].nHeightLast)
+        .Field(BCLog::LogField::FileFirstTimeSeconds,
+               m_blockfile_info[max_blockfile_num].nTimeFirst)
+        .Field(BCLog::LogField::FileLastTimeSeconds,
+               m_blockfile_info[max_blockfile_num].nTimeLast);
     for (int nFile = max_blockfile_num + 1; true; nFile++) {
         CBlockFileInfo info;
         if (m_block_tree_db->ReadBlockFileInfo(nFile, info)) {
@@ -393,7 +417,8 @@ bool BlockManager::LoadBlockIndexDB(
     }
 
     // Check presence of blk files
-    LogPrintf("Checking all blk files are present...\n");
+    LogInfoEvent(BCLog::ALL, "block_files_checking",
+                 "Checking all blk files are present...");
     std::set<int> setBlkDataFiles;
     for (const auto &[_, block_index] : m_block_index) {
         if (block_index.nStatus.hasData()) {
@@ -421,8 +446,9 @@ bool BlockManager::LoadBlockIndexDB(
     // Check whether we have ever pruned block & undo files
     m_block_tree_db->ReadFlag("prunedblockfiles", m_have_pruned);
     if (m_have_pruned) {
-        LogPrintf(
-            "LoadBlockIndexDB(): Block files have previously been pruned\n");
+        LogInfoEvent(
+            BCLog::ALL, "block_files_previously_pruned",
+            "LoadBlockIndexDB(): Block files have previously been pruned");
     }
 
     // Check whether we need to continue reindexing
@@ -519,8 +545,9 @@ void BlockManager::CleanupBlockRevFiles() const {
     // Glob all blk?????.dat and rev?????.dat files from the blocks directory.
     // Remove the rev files immediately and insert the blk file paths into an
     // ordered map keyed by block file index.
-    LogPrintf("Removing unusable blk?????.dat and rev?????.dat files for "
-              "-reindex with -prune\n");
+    LogInfoEvent(BCLog::ALL, "block_files_prune_reindex_cleaning",
+                 "Removing unusable blk?????.dat and rev?????.dat files for "
+                 "-reindex with -prune");
     for (const auto &file : fs::directory_iterator{m_opts.blocks_dir}) {
         const std::string path = fs::PathToString(file.path().filename());
         if (fs::is_regular_file(file) && path.length() == 12 &&
@@ -918,13 +945,15 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
             static_cast<unsigned int>(undo_stream.size())};
         if (!FindUndoPos(state, block.nFile, pos,
                          blockundo_size + UNDO_DATA_DISK_OVERHEAD)) {
-            LogError("FindUndoPos failed\n");
+            LogErrorEvent(BCLog::ALL, "undo_position_failed",
+                          "FindUndoPos failed");
             return false;
         }
         // Open history file to append
         AutoFile fileout{OpenUndoFile(pos)};
         if (fileout.IsNull()) {
-            LogError("OpenUndoFile failed\n");
+            LogErrorEvent(BCLog::ALL, "undo_file_open_failed",
+                          "OpenUndoFile failed");
             return FatalError(m_opts.notifications, state,
                               "Failed to write undo data");
         }
@@ -1120,12 +1149,14 @@ FlatFilePos BlockManager::WriteBlock(const CBlock &block, int nHeight) {
         FindNextBlockPos(block_size + BLOCK_SERIALIZATION_HEADER_SIZE, nHeight,
                          block.GetBlockTime())};
     if (pos.IsNull()) {
-        LogError("FindNextBlockPos failed\n");
+        LogErrorEvent(BCLog::ALL, "block_position_failed",
+                      "FindNextBlockPos failed");
         return FlatFilePos();
     }
     AutoFile fileout{OpenBlockFile(pos)};
     if (fileout.IsNull()) {
-        LogError("OpenBlockFile failed\n");
+        LogErrorEvent(BCLog::ALL, "block_file_open_failed",
+                      "OpenBlockFile failed");
         m_opts.notifications.fatalError("Failed to write block");
         return FlatFilePos();
     }
@@ -1179,12 +1210,16 @@ void ImportBlocks(ChainstateManager &chainman,
                     // This error is logged in OpenBlockFile
                     break;
                 }
-                LogPrintf("Reindexing block file blk%05u.dat...\n",
-                          (unsigned int)nFile);
+                LogInfoEvent(
+                    BCLog::ALL, "block_file_reindexing",
+                    "Reindexing block file blk{file_number:05u}.dat...")
+                    .Field(BCLog::LogField::FileNumber, (unsigned int)nFile);
                 chainman.LoadExternalBlockFile(
                     file, &pos, &blocks_with_unknown_parent, avalanche);
                 if (chainman.m_interrupt) {
-                    LogPrintf("Interrupt requested. Exit %s\n", __func__);
+                    LogInfoEvent(BCLog::ALL, "block_file_import_interrupted",
+                                 "Interrupt requested. Exit {source_function}")
+                        .Field(BCLog::LogField::SourceFunction, __func__);
                     return;
                 }
                 nFile++;
@@ -1193,7 +1228,8 @@ void ImportBlocks(ChainstateManager &chainman,
                 ::cs_main,
                 chainman.m_blockman.m_block_tree_db->WriteReindexing(false));
             chainman.m_blockman.m_blockfiles_indexed = true;
-            LogPrintf("Reindexing finished\n");
+            LogInfoEvent(BCLog::ALL, "block_reindex_finished",
+                         "Reindexing finished");
             // To avoid ending up in a situation without genesis block, re-try
             // initializing (no-op if reindexing worked):
             chainman.ActiveChainstate().LoadGenesisBlock();
@@ -1203,18 +1239,22 @@ void ImportBlocks(ChainstateManager &chainman,
         for (const fs::path &path : vImportFiles) {
             AutoFile file{fsbridge::fopen(path, "rb")};
             if (!file.IsNull()) {
-                LogPrintf("Importing blocks file %s...\n",
-                          fs::PathToString(path));
+                LogInfoEvent(BCLog::ALL, "block_file_import_started",
+                             "Importing blocks file {path}...")
+                    .Field(BCLog::LogField::Path, fs::PathToString(path));
                 chainman.LoadExternalBlockFile(
                     file, /*dbp=*/nullptr,
                     /*blocks_with_unknown_parent=*/nullptr, avalanche);
                 if (chainman.m_interrupt) {
-                    LogPrintf("Interrupt requested. Exit %s\n", __func__);
+                    LogInfoEvent(BCLog::ALL, "block_file_import_interrupted",
+                                 "Interrupt requested. Exit {source_function}")
+                        .Field(BCLog::LogField::SourceFunction, __func__);
                     return;
                 }
             } else {
-                LogPrintf("Warning: Could not open blocks file %s\n",
-                          fs::PathToString(path));
+                LogInfoEvent(BCLog::ALL, "block_file_import_open_failed",
+                             "Warning: Could not open blocks file {path}")
+                    .Field(BCLog::LogField::Path, fs::PathToString(path));
             }
         }
 
@@ -1230,14 +1270,17 @@ void ImportBlocks(ChainstateManager &chainman,
             CBlockIndex *pblockindex =
                 chainman.m_blockman.LookupBlockIndex(hash);
             if (pblockindex && !pblockindex->nStatus.isValid()) {
-                LogPrintf("Reconsidering checkpointed block %s ...\n",
-                          hash.GetHex());
+                LogInfoEvent(
+                    BCLog::ALL, "checkpoint_block_reconsidering",
+                    "Reconsidering checkpointed block {block_hash} ...")
+                    .Field(BCLog::LogField::BlockHash, hash);
                 chainman.ActiveChainstate().ResetBlockFailureFlags(pblockindex);
             }
 
             if (pblockindex && pblockindex->nStatus.isOnParkedChain()) {
-                LogPrintf("Unparking checkpointed block %s ...\n",
-                          hash.GetHex());
+                LogInfoEvent(BCLog::ALL, "checkpoint_block_unparking",
+                             "Unparking checkpointed block {block_hash} ...")
+                    .Field(BCLog::LogField::BlockHash, hash);
                 chainman.ActiveChainstate().UnparkBlockAndChildren(pblockindex);
             }
         }
