@@ -664,12 +664,18 @@ class SizePass {
                 i = ins.peer;
                 previous = nullptr;
             } else {
-                if (op == 0x6b) {
+                if (op == OP_BREAK || op == OP_COND_BREAK) {
+                    const bool conditional = op == OP_COND_BREAK;
+                    const size_t pops = conditional ? 2 : 1;
                     SizeState after = starting;
-                    if (after.known && !after.main.empty())
-                        after.main.pop_back();
-                    else
+                    std::array<size_t, 2> operands{limit, limit};
+                    if (after.known && after.main.size() >= pops) {
+                        operands[0] = after.main.back();
+                        if (conditional) operands[1] = after.main[after.main.size() - 2];
+                        after.main.resize(after.main.size() - pops);
+                    } else {
                         after = UnknownSizes();
+                    }
                     const auto literal = LiteralValue(previous);
                     const bool only_one =
                         literal && *literal == 1 && !entries.empty();
@@ -682,10 +688,12 @@ class SizePass {
                         out.exits[depth] =
                             MergeSizes(out.exits[depth], exit_state);
                     }
-                    const std::array<size_t, 1> operand{starting.known ? 16
-                                                                       : limit};
-                    part = OpCost(op, operand, {}, schedule);
-                    out.state = std::nullopt;
+                    part = OpCost(op, std::span(operands).first(pops), {}, schedule);
+                    if (conditional) {
+                        if (out.state) out.state = after;
+                    } else {
+                        out.state.reset();
+                    }
                 } else if (op == 0x65) {
                     SizeState after = starting;
                     const size_t bound = after.known && !after.main.empty()
