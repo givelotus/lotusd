@@ -10,7 +10,7 @@ set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 include(Deprecation)
-foreach(FEATURE WALLET ZMQ CLI TX SEEDER CHAINSTATE IGUANA)
+foreach(FEATURE WALLET CLI TX SEEDER CHAINSTATE IGUANA)
 	deprecate_build_flag("BUILD_BITCOIN_${FEATURE}" "BUILD_${FEATURE}")
 endforeach()
 
@@ -19,7 +19,9 @@ endforeach()
 option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract tests" ON)
 # snowstorm-frozen:option:end
 option(BUILD_WALLET "Activate the wallet functionality" ON)
-option(BUILD_ZMQ "Activate the ZeroMQ functionalities" ON)
+if(BUILD_ZMQ)
+	message(FATAL_ERROR "ZeroMQ is not part of Lotus V2; remove -DBUILD_ZMQ=ON")
+endif()
 option(BUILD_CLI "Build lotus-cli" ON)
 option(BUILD_TX "Build lotus-tx" ON)
 option(BUILD_SEEDER "Build bitcoin-seeder" ON)
@@ -81,7 +83,6 @@ include(NativeExecutable)
 native_add_cmake_flags(
 	"-DBUILD_WALLET=OFF"
 	"-DBUILD_CHRONIK=OFF"
-	"-DBUILD_ZMQ=OFF"
 	"-DENABLE_SNOWSTORM=OFF"
 	"-DENABLE_HTTP2=OFF"
 	"-DENABLE_WEBTRANSPORT=OFF"
@@ -892,12 +893,6 @@ if(BUILD_WALLET)
 	install_manpages(lotus-wallet)
 else()
 	target_sources(server PRIVATE dummywallet.cpp)
-endif()
-
-# ZeroMQ
-if(BUILD_ZMQ)
-	add_subdirectory(zmq)
-	target_link_libraries(server zmq)
 endif()
 
 # RPC client support

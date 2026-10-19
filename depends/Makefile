@@ -36,7 +36,6 @@ NO_PROTOBUF ?=
 NO_OPENSSL ?=
 NO_WEBTRANSPORT ?=
 NO_WALLET ?=
-NO_ZMQ ?=
 NO_HTTP2 ?=
 NO_JEMALLOC ?=
 BUILD_CPYTHON ?=
@@ -139,7 +138,6 @@ $(host_arch)_$(host_os)_id:=$(shell env CC='$(host_CC)' CXX='$(host_CXX)' AR='$(
 sqlite_packages_$(NO_SQLITE) = $(sqlite_packages)
 wallet_packages_$(NO_WALLET) = $(sqlite_packages_)
 
-zmq_packages_$(NO_ZMQ) = $(zmq_packages)
 
 http2_packages_$(NO_HTTP2) = $(http2_packages)
 
@@ -163,10 +161,6 @@ endif
 
 ifneq ($(openssl_packages_),)
 packages += $(openssl_packages)
-endif
-
-ifneq ($(zmq_packages_),)
-packages += $(zmq_packages)
 endif
 
 ifneq ($(http2_packages_),)
