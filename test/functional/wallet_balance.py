@@ -43,13 +43,13 @@ def create_transactions(node, address, amt, fees):
 
 
 class WalletTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 2
-        self.setup_clean_chain = True
-        self.noban_tx_relay = True
+    variants = {"default": {}, "descriptors": {"descriptors": True}}
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 2
+    setup_clean_chain = True
+    noban_tx_relay = True
+
+    requires = {"wallet"}
 
     def run_test(self):
         if not self.options.descriptors:

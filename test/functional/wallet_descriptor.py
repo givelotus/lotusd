@@ -9,13 +9,13 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class WalletDescriptorTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 1
-        self.extra_args = [["-keypool=100"]]
+    extended = True
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    setup_clean_chain = True
+    num_nodes = 1
+    extra_args = [["-keypool=100"]]
+
+    requires = {"wallet"}
 
     def run_test(self):
         # Make a descriptor wallet
