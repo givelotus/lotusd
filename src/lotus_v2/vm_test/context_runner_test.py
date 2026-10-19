@@ -10,13 +10,15 @@ parser.add_argument('reference')
 a = parser.parse_args()
 sys.path.insert(0, a.reference)
 from coincurve import PrivateKey
-from lotus_v2_reference.encoding import Output, Profile, encode_output
+from lotus_v2_reference.encoding import LAUNCH_PROFILE, Output, encode_output
 from lotus_v2_reference.signing import (Input, Transaction, TxProfile, Witness,
     encode_transaction, signing_message, identity_digests)
 from lotus_v2_reference.vm import branch_leaf_hash
 
-profile = TxProfile(65535, 65535, 65535, 8192, 1024, 8192, 64)
-out_profile = Profile(16, 16, 812, 8192)
+profile = TxProfile(256, 256, 256, 8192, 1024, 8192, 64)
+# The reference's output bounds are the launch bounds (4 branches, 6 paths,
+# 227 bytes), the node's; it refuses a profile above them.
+out_profile = LAUNCH_PROFILE
 key = PrivateKey((3).to_bytes(32, 'big'))
 public = key.public_key_xonly.format()
 script = b'\x20' + public + b'\xbb'
@@ -25,9 +27,10 @@ coin = Output(0, 2000, None, (branch_leaf_hash(script),), ((0,),))
 created = dataclasses.replace(coin, value=1000)
 tx = Transaction(0, (Input(b'\x11'*32, 0, 0xffffffff, 1, 0, (Witness(script),)),), (created,))
 
-def call(tx, coin=coin, chain=chain):
+def call(tx, coin=coin, chain=chain, index=0, coins=None):
+    coins = coins or (coin,)
     result = subprocess.run([a.runner, '--context', encode_transaction(tx, profile).hex(),
-        chain.hex(), '0', '0', encode_output(coin, out_profile).hex()],
+        chain.hex(), str(index), '0', *(encode_output(c, out_profile).hex() for c in coins)],
         text=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result
     return result.stdout.split()
@@ -53,9 +56,18 @@ for mode in range(3):
     assert identity_digests(mutated, profile, chain).txid == identity_digests(signed, profile, chain).txid
     assert identity_digests(mutated, profile, chain).txhash != identity_digests(signed, profile, chain).txhash
     assert call(mutated)[0] == 'I'
-    if mode == 2:
-        absent = dataclasses.replace(signed, outputs=())
-        assert call(absent)[0] == 'I'
+# Absent SINGLE: a mode 02 signature whose paired output is gone. A transaction
+# has at least one output, so the signer is input 1 of two, signed while output
+# 1 existed; dropping it leaves input 1 with no paired output.
+second = Input(b'\x22'*32, 0, 0xffffffff, 1, 0, (Witness(script),))
+paired = Transaction(0, (tx.inputs[0], second), (created, dataclasses.replace(created, value=500)))
+digest = signing_message(paired, profile, chain, (coin, coin), 1, 0, 2)
+signature = key.sign_schnorr(digest, bytes(32)) + b'\x02'
+signed_pair = dataclasses.replace(paired, inputs=(paired.inputs[0], dataclasses.replace(second,
+    witnesses=(Witness(script, (), (signature,)),))))
+result = call(signed_pair, index=1, coins=(coin, coin))
+assert result[0] == 'S', result
+assert call(dataclasses.replace(signed_pair, outputs=(created,)), index=1, coins=(coin, coin))[0] == 'I'
 # Automatic success cannot bypass branch authentication.
 auto = b'\x5e'
 auto_tx = dataclasses.replace(tx, inputs=(dataclasses.replace(tx.inputs[0], witnesses=(Witness(auto),)),))
@@ -89,5 +101,6 @@ for suffix in (b'\x01', b'\x02', b'\x00'):
     assert mint_call(bad)[1][0] == 'I'
 changed_delta = dataclasses.replace(signed_mint, outputs=(dataclasses.replace(minted, value=99),))
 assert mint_call(changed_delta)[1][0] == 'I'
-assert mint_call(dataclasses.replace(signed_mint, outputs=()))[0] == 2
+# With no minted token output there is no positive delta, and the runner refuses it.
+assert mint_call(dataclasses.replace(signed_mint, outputs=(created,)))[0] == 2
 print('mint: derived positive delta, FULL-only framing, delta mutation passed')
