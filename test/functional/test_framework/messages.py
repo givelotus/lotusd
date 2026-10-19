@@ -3137,37 +3137,12 @@ def blake3_keyed_single_chunk(key_32: bytes, data: bytes) -> bytes:
     return b"".join(w.to_bytes(4, "little") for w in cv)
 
 
-class msg_avatreasury:
-    __slots__ = ("prevblockhash", "outputs", "total_reward")
-    msgtype = b"avatreasury"
-
-    def __init__(self, prevblockhash=0, outputs=None, total_reward=0):
-        self.prevblockhash = prevblockhash
-        self.outputs = outputs if outputs is not None else []
-        self.total_reward = total_reward
-
-    def deserialize(self, f):
-        self.prevblockhash = deser_uint256(f)
-        self.outputs = deser_vector(f, CTxOut)
-        self.total_reward = int.from_bytes(f.read(8), "little", signed=True)
-
-    def serialize(self) -> bytes:
-        return (
-            ser_uint256(self.prevblockhash)
-            + ser_vector(self.outputs)
-            + self.total_reward.to_bytes(8, "little", signed=True)
-        )
-
-    def contender_id(self) -> int:
-        key = b"lotus.v2.ava.treasury_contender".ljust(32, b"\x00")
-        payload = ser_uint256(self.prevblockhash) + ser_vector(self.outputs)
-        return uint256_from_str(blake3_keyed_single_chunk(key, payload))
-
-    def __repr__(self):
-        return (
-            f"msg_avatreasury(prevblockhash={self.prevblockhash:064x}, "
-            f"outputs={self.outputs!r}, total_reward={self.total_reward})"
-        )
+def treasury_contender_id(prevblockhash: int, outputs) -> int:
+    """The id of the treasury contender paying outputs in the block after
+    prevblockhash (TreasuryContenderId::ComputeId)."""
+    key = b"lotus.v2.ava.treasury_contender".ljust(32, b"\x00")
+    payload = ser_uint256(prevblockhash) + ser_vector(outputs)
+    return uint256_from_str(blake3_keyed_single_chunk(key, payload))
 
 
 class msg_avabatch:
