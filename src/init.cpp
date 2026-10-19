@@ -1226,17 +1226,12 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-p2prawlisten",
         strprintf(
-            "When listening, accept raw P2P connections on the P2P port "
-            "(\"raw\" means plain P2P: the ordinary, non-WebSocket "
-            "protocol). With 0, raw P2P connections are closed (the P2P port "
-            "stays bound while -p2pwslisten=1, for WebSocket), -externalip, "
-            "-listenonion, -i2pacceptincoming and onion binds are refused, "
-            "and no address but -externaldomain is advertised. Outbound "
-            "connections are unchanged: add -onlynet=wss to dial WebSocket "
-            "peers only. -listen stays the master switch: -listen=0 accepts "
-            "nothing on any transport; with -listen=1, -p2prawlisten and "
-            "-p2pwslisten select the transports (both 0: no listening socket "
-            "and nothing accepted, with a warning) (default: %d)",
+            "Accept raw P2P connections (\"raw\" means plain P2P: the "
+            "ordinary, non-WebSocket protocol). Lotus V2 accepts P2P only "
+            "over WebSocket, so 1 is refused. Raw P2P connections to the P2P "
+            "port are closed; -externalip, -listenonion, -i2pacceptincoming "
+            "and onion binds are refused; and no address but -externaldomain "
+            "is advertised (default: %d)",
             DEFAULT_P2P_RAW_LISTEN),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
@@ -3226,6 +3221,14 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             return InitError(
                 _("Unable to start HTTP server. See debug log for details."));
         }
+    } else if (args.GetBoolArg("-listen", DEFAULT_LISTEN)) {
+        // P2P peers arrive over WebSocket on the HTTP server: run it for
+        // them, without RPC listeners.
+        if (!InitHTTPServer(config, /*serve_rpc=*/false)) {
+            return InitError(
+                _("Unable to start HTTP server. See debug log for details."));
+        }
+        StartHTTPServer();
     }
 
     // Step 5: verify wallet database integrity
@@ -4273,8 +4276,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         }
     }
 
-    if (fListen && GetP2PWebSocketListen(args) &&
-        args.GetBoolArg("-server", false)) {
+    if (fListen && GetP2PWebSocketListen(args)) {
         // WebSocket peers on the P2P port too: connections starting like
         // HTTP or TLS go to the HTTP server's P2P port endpoint.
         connOptions.p2p_port_websocket = [](std::unique_ptr<Sock> &&sock,
@@ -4289,6 +4291,7 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                 1)};
         LogPrintf("Accepting %sWebSocket P2P peers on the P2P port\n",
                   g_listen_plain_p2p ? "raw and " : "");
+        connOptions.share_http_listener = ShareHTTPP2PListener;
     }
 
     if (!node.connman->Start(scheduler, connOptions)) {
