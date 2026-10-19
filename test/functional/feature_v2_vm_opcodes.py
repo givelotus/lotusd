@@ -159,7 +159,8 @@ class V2VmOpcodesTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 1
-        self.extra_args = [["-acceptnonstdtxn=1"]]
+        # V2 coinbases: the test spends them with version 7 transactions.
+        self.extra_args = [["-acceptnonstdtxn=1", "-coinbaseversion=7"]]
 
     def setup_nodes(self):
         self.chronik = self.is_chronik_compiled()
@@ -231,7 +232,8 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         assert_equal(profile["limits"]["max_outputs"], 256)
         assert_equal(profile["simulation_rpc"], True)
         eb = [c for c in profile["cost_profile"]["opcodes"] if c["byte"] == "eb"]
-        assert_equal(eb[0]["per_scanned_output"], 1)
+        assert_equal(eb[0]["per_tx_output"], 32)
+        assert_equal(profile["limits"]["max_tx_claim_pairs"], 4096)
 
     def test_create_vault(self):
         self.log.info("Fund a creator coin, then create a stateful vault")
