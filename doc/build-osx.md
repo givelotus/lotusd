@@ -19,7 +19,7 @@ Dependencies
 
 Install dependencies:
 
-    brew install berkeley-db boost cmake jemalloc ninja openssl protobuf python sqlite zeromq
+    brew install berkeley-db boost cmake jemalloc ninja openssl protobuf python sqlite
     pip install pytest zip
 
 See [dependencies.md](dependencies.md) for a complete overview.
