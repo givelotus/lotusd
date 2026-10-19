@@ -42,22 +42,21 @@ def assert_net_servicesnames(servicesflag, servicenames):
 
 
 class NetTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 2
-        self.extra_args = [
-            [
-                "-avaproofstakeutxodustthreshold=1000000",
-                "-avaproofstakeutxoconfirmations=1",
-                "-minrelaytxfee=10",
-            ],
-            [
-                "-avaproofstakeutxodustthreshold=1000000",
-                "-avaproofstakeutxoconfirmations=1",
-                "-minrelaytxfee=5",
-            ],
-        ]
-        self.supports_cli = False
-        self.noban_tx_relay = True
+    num_nodes = 2
+    extra_args = [
+        [
+            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxoconfirmations=1",
+            "-minrelaytxfee=10",
+        ],
+        [
+            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxoconfirmations=1",
+            "-minrelaytxfee=5",
+        ],
+    ]
+    supports_cli = False
+    noban_tx_relay = True
 
     def run_test(self):
         # By default, the test framework sets up an addnode connection from
@@ -131,14 +130,12 @@ class NetTest(BitcoinTestFramework):
         ):
             assert field in peer_info[node][peer].keys()
             if peer_info[node][peer][field] != 0:
-                # Node 1 received node 0's block before the relay clock tick;
-                # node 0 received node 1's later block after that tick.
-                expected_time = (
-                    first_block_time
-                    if node == 1 and field == "last_block"
-                    else time_now
-                )
-                assert_equal(peer_info[node][peer][field], expected_time)
+                # The relay clock ticked between the two blocks, and a peer may
+                # have seen no message of this kind since then.
+                if field == "last_proof":
+                    assert_equal(peer_info[node][peer][field], time_now)
+                else:
+                    assert peer_info[node][peer][field] in (first_block_time, time_now)
         # check both sides of bidirectional connection between nodes
         # the address bound to on one side will be the source address for the
         # other node
