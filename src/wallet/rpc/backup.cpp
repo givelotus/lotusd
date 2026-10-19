@@ -473,6 +473,10 @@ RPCHelpMan importprunedfunds() {
                                    "Something wrong with merkleblock");
             }
 
+            const lotus::v2::ChainId chain_id =
+                pwallet->chain().params().V2ChainId();
+            const ScopedV2ChainId chain_scope(chain_id);
+
             LOCK(pwallet->cs_wallet);
             int height;
             CBlock block;
