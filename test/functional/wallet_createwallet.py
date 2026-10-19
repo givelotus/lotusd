@@ -12,11 +12,15 @@ from test_framework.wallet_util import bytes_to_wif, generate_wif_key
 
 
 class CreateWalletTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 1
+    variants = {
+        "default": {},
+        "cli": {"usecli": True},
+        "descriptors": {"descriptors": True},
+    }
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    num_nodes = 1
+
+    requires = {"wallet"}
 
     def run_test(self):
         node = self.nodes[0]

@@ -94,13 +94,10 @@ class ZMQTestSetupBlock:
 
 
 class ZMQTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 2
-        self.noban_tx_relay = True
+    num_nodes = 2
+    noban_tx_relay = True
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_py3_zmq()
-        self.skip_if_no_bitcoind_zmq()
+    requires = {"py3_zmq", "zmq"}
 
     def run_test(self):
         self.ctx = zmq.Context()

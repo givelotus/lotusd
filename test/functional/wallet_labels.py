@@ -18,12 +18,12 @@ from test_framework.wallet_util import test_address
 
 
 class WalletLabelsTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 1
+    variants = {"default": {}, "descriptors": {"descriptors": True}}
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    setup_clean_chain = True
+    num_nodes = 1
+
+    requires = {"wallet"}
 
     def run_test(self):
         # Check that there's no UTXO on the node
