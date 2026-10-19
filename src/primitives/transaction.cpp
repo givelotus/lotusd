@@ -110,6 +110,7 @@ lotus::v2::Output CTxOut::ToV2Output() const {
     }
     out.flags = nFlags;
     std::memcpy(out.token_id.data(), tokenId.begin(), 32);
+    std::memcpy(out.state_root.data(), stateRoot.begin(), 32);
     out.branches = vBranches;
     out.paths = vPaths;
     return out;
@@ -160,6 +161,7 @@ CTxOut CTxOut::FromV2Output(lotus::v2::Output &&o) {
     out.nValue = static_cast<int64_t>(o.value) * SATOSHI;
     out.nFlags = o.flags;
     std::memcpy(out.tokenId.begin(), o.token_id.data(), 32);
+    std::memcpy(out.stateRoot.begin(), o.state_root.data(), 32);
     out.scriptPubKey = V2ScriptPubKey(o);
     out.vBranches = std::move(o.branches);
     out.vPaths = std::move(o.paths);
@@ -247,7 +249,7 @@ void CheckLegacyTransactionFields(const CMutableTransaction &tx) {
     }
     for (const CTxOut &out : tx.vout) {
         if (!out.IsLegacy() || out.nFlags != 0 || !out.tokenId.IsNull() ||
-            !out.vPaths.empty()) {
+            !out.stateRoot.IsNull() || !out.vPaths.empty()) {
             throw std::ios_base::failure(
                 "legacy transaction with a V2 output");
         }
