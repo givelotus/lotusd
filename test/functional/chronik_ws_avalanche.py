@@ -7,13 +7,10 @@ import os
 import time
 
 from test_framework.address import (
-    ADDRESS_ECREG_P2SH_OP_TRUE,
-    ADDRESS_ECREG_UNSPENDABLE,
     SCRIPT_UNSPENDABLE,
     SCRIPTSIG_OP_TRUE,
 )
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
-from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.chronik.slp import slp_genesis
 from test_framework.messages import (
     AvalancheTxVoteError,
@@ -40,26 +37,23 @@ QUORUM_NODE_COUNT = 16
 
 
 class ChronikWsTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 1
-        self.noban_tx_relay = True
-        self.extra_args = [
-            [
-                "-avaproofstakeutxodustthreshold=1000000",
-                "-avaproofstakeutxoconfirmations=1",
-                "-avacooldown=0",
-                "-avaminquorumstake=0",
-                "-avaminavaproofsnodecount=0",
-                "-chronik",
-                "-enableminerfund",
-            ],
-        ]
-        self.supports_cli = False
+    setup_clean_chain = True
+    num_nodes = 1
+    noban_tx_relay = True
+    extra_args = [
+        [
+            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxoconfirmations=1",
+            "-avacooldown=0",
+            "-avaminquorumstake=0",
+            "-avaminavaproofsnodecount=0",
+            "-chronik",
+            "-enableminerfund",
+        ],
+    ]
+    supports_cli = False
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_chronik()
-        self.skip_if_no_chronik_plugins()
+    requires = {"chronik", "chronik_plugins"}
 
     def run_test(self):
         node = self.nodes[0]
@@ -139,12 +133,8 @@ class AvatestPlugin(Plugin):
 
         from test_framework.chronik.client import pb
 
-        coinblockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_P2SH_OP_TRUE)[0]
-        coinblock = node.getblock(coinblockhash)
-        coinbase_txid = coinblock["tx"][0]
-        tip = self.generatetoaddress(
-            node, COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE
-        )[-1]
+        coinbase_txid, _ = self.mine_mature_coin(node)
+        tip = node.getbestblockhash()
 
         def has_finalized_tip(tip_expected):
             hash_tip_final = int(tip_expected, 16)
