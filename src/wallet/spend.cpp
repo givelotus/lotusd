@@ -189,13 +189,21 @@ void AvailableCoins(const CWallet &wallet, std::vector<COutput> &vCoins,
             std::unique_ptr<SigningProvider> provider =
                 wallet.GetSolvingProvider(wtx.tx->vout[i].scriptPubKey);
 
-            bool solvable =
-                provider ? IsSolvable(*provider, wtx.tx->vout[i].scriptPubKey)
-                         : false;
+            // The ordinary CWallet signer/funder currently creates legacy
+            // transactions only. Recognizing a native branch is ownership
+            // metadata, not proof that this signer can spend that policy.
+            // INHERITED-FORMAT-ONLY: AvailableCoins marks only inherited-form
+            // outputs spendable, because its consumers build inherited-format
+            // transactions. The native builder filters native coins itself;
+            // this filter goes with the inherited builder.
+            const bool legacy = wtx.tx->vout[i].IsLegacy();
+            bool solvable = legacy && provider &&
+                            IsSolvable(*provider, wtx.tx->vout[i].scriptPubKey);
             bool spendable =
-                ((mine & ISMINE_SPENDABLE) != ISMINE_NO) ||
-                (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) &&
-                 (coinControl && coinControl->fAllowWatchOnly && solvable));
+                legacy &&
+                (((mine & ISMINE_SPENDABLE) != ISMINE_NO) ||
+                 (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) &&
+                  (coinControl && coinControl->fAllowWatchOnly && solvable)));
 
             vCoins.push_back(
                 COutput(wallet, wtx, i, nDepth, spendable, solvable, safeTx,
@@ -651,6 +659,15 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     CTransactionRef tx;
     {
         CMutableTransaction txNew;
+        // The wallet signs legacy coins with legacy signatures, so it builds
+        // legacy (version 2) transactions; V2 outputs are spent by the V2
+        // wallet.
+        // INHERITED-FORMAT-ONLY: CreateTransactionInternal, the wallet builder
+        // behind every send RPC but the native ones, builds a version 2
+        // transaction with inherited scripts and inherited signatures.
+        // FundNativePayment is the version 7 builder; this one is deleted once
+        // nothing selects it.
+        txNew.nVersion = 2;
         std::set<CInputCoin> setCoins;
         LOCK(wallet.cs_wallet);
         // Previously the locktime was set to the current block height, to
