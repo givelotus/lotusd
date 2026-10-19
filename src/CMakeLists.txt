@@ -591,7 +591,7 @@ add_library(script
 	script/solver.cpp
 )
 
-target_link_libraries(script common)
+target_link_libraries(script common bitcoinconsensus)
 
 # libbitcoinconsensus
 add_library(bitcoinconsensus
@@ -605,6 +605,7 @@ add_library(bitcoinconsensus
 )
 
 target_link_libraries(bitcoinconsensus script)
+set_target_properties(bitcoinconsensus PROPERTIES LINK_INTERFACE_MULTIPLICITY 3)
 
 include(InstallationHelper)
 if(BUILD_LIBBITCOINCONSENSUS)
@@ -739,6 +740,7 @@ add_library(server
 	rpc/server_util.cpp
 	rpc/txoutproof.cpp
 	rpc/v2vm.cpp
+	script/bridge_checker.cpp
 	script/scriptcache.cpp
 	script/sigcache.cpp
 	shutdown.cpp
@@ -1013,6 +1015,7 @@ if(BUILD_CHAINSTATE)
 		script/interpreter.cpp
 		script/intmath.cpp
 		script/script.cpp
+		script/bridge_checker.cpp
 		script/scriptcache.cpp
 		script/script_error.cpp
 		script/sigcache.cpp
