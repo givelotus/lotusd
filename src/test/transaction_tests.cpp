@@ -2356,4 +2356,34 @@ BOOST_AUTO_TEST_CASE(v2_state_output_post_check) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(v2_legacy_state_output) {
+    // A legacy transaction runs no V2 script and cannot create a V2 output:
+    // a script that happens to be the wire encoding of a HAS_STATE output
+    // stays a legacy output holding those bytes. (Before T1 such a script
+    // was mapped to the V2 output and refused, bad-txns-legacy-state-output.)
+    lotus::v2::Output stateful;
+    stateful.flags = lotus::v2::OUTPUT_FLAG_HAS_STATE;
+    stateful.value = 1000;
+    stateful.branches = {lotus::v2::BranchLeaf(std::vector<uint8_t>{0x4e})};
+    stateful.paths = {{0}};
+    stateful.state_root[0] = 1;
+    std::vector<uint8_t> wire;
+    std::string error;
+    BOOST_REQUIRE(lotus::v2::EncodeOutput(stateful, wire, error));
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vin.emplace_back(COutPoint{TxId{uint256S("bb")}, 0});
+    mtx.vout.emplace_back(1000 * SATOSHI, CScript(wire.begin(), wire.end()));
+    const CTransaction tx{mtx};
+    TxValidationState state;
+    BOOST_CHECK(CheckRegularTransaction(tx, state));
+    BOOST_CHECK(tx.vout[0].IsLegacy());
+    BOOST_CHECK(tx.vout[0].stateRoot.IsNull());
+    const lotus::v2::Output projected = tx.vout[0].ToV2Output();
+    BOOST_CHECK(!projected.HasState());
+    BOOST_REQUIRE(projected.legacy_script.has_value());
+    BOOST_CHECK(*projected.legacy_script ==
+                std::vector<uint8_t>(wire.begin(), wire.end()));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
