@@ -989,7 +989,7 @@ BOOST_FIXTURE_TEST_CASE(native_coinbase_requires_explicit_output_policies,
 BOOST_AUTO_TEST_CASE(native_coinbase_accepts_burn_outputs) {
     lotus::v2::Output burn;
     burn.value = 7;
-    burn.flags = 0x02; // IS_BURN
+    burn.flags = lotus::v2::OUTPUT_FLAG_IS_BURN;
     const CTxOut out = CTxOut::FromV2Output(burn);
     BOOST_CHECK(!out.IsLegacy());
     BOOST_CHECK(out.ToV2Output().IsBurn());
