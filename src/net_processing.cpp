@@ -5441,13 +5441,16 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
             // mempool, allowing the node to function as a gateway for
             // nodes hidden behind it.
             if (!m_mempool.exists(tx.GetId())) {
-                LogPrintf(
-                    "Not relaying non-mempool transaction %s from "
-                    "forcerelay peer=%d\n",
-                    tx.GetId().ToString(), pfrom.GetId());
+                LogInfoEvent(BCLog::ALL, "relay_forced_nonmempool_rejected",
+                             "Not relaying non-mempool transaction {txid} from"
+                             " forcerelay peer={peer_id}")
+                    .Field(BCLog::LogField::TxId, tx.GetId())
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
             } else {
-                LogPrintf("Force relaying tx %s from peer=%d\n",
-                          tx.GetId().ToString(), pfrom.GetId());
+                LogInfoEvent(BCLog::ALL, "relay_transaction_forced",
+                             "Force relaying tx {txid} from peer={peer_id}")
+                    .Field(BCLog::LogField::TxId, tx.GetId())
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
                 RelayTransaction(tx.GetId());
             }
         }
@@ -5526,9 +5529,9 @@ void PeerManagerImpl::FinishTxAdmission(CNode &pfrom, Peer & /*peer*/,
             });
 
         if (nEvicted > 0) {
-            LogDebug(BCLog::TXPACKAGES,
-                     "conflicting pool overflow, removed %u tx\n",
-                     nEvicted);
+            LogEvent(BCLog::TXPACKAGES, "relay_conflicting_pool_overflow",
+                     "conflicting pool overflow, removed {count} tx")
+                .Field(BCLog::LogField::Count, nEvicted);
         }
     }
 }
@@ -5686,8 +5689,9 @@ bool PeerManagerImpl::ProcessOrphanTx(const Config &config, Peer &peer) {
         const TxId &orphanTxId = porphanTx->GetId();
 
         if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
-            LogDebug(BCLog::TXPACKAGES, "   accepted orphan tx %s\n",
-                     orphanTxId.ToString());
+            LogEvent(BCLog::TXPACKAGES, "relay_orphan_accepted",
+                "   accepted orphan tx {txid}")
+            .Field(BCLog::LogField::TxId, orphanTxId);
             ProcessValidTx(peer.m_id, porphanTx);
             return true;
         }
@@ -7062,10 +7066,11 @@ void PeerManagerImpl::ProcessMessage(
                 }
                 AddKnownTx(*peer, txid);
                 if (reject_tx_invs) {
-                    LogDebug(BCLog::NET,
-                             "transaction (%s) inv sent in violation of "
-                             "protocol, disconnecting peer=%d\n",
-                             txid.ToString(), pfrom.GetId());
+                    LogEvent(BCLog::NET, "relay_transaction_inv_violation",
+                        "transaction ({txid}) inv sent in violation of "
+                        "protocol, disconnecting peer={peer_id}")
+                    .Field(BCLog::LogField::TxId, txid)
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
                     pfrom.fDisconnect = true;
                     return;
                 }
@@ -7419,9 +7424,9 @@ void PeerManagerImpl::ProcessMessage(
 
     if (msg_type == NetMsgType::TX) {
         if (RejectIncomingTxs(pfrom)) {
-            LogDebug(BCLog::NET,
-                     "transaction sent in violation of protocol peer=%d\n",
-                     pfrom.GetId());
+            LogEvent(BCLog::NET, "relay_transaction_message_violation",
+                "transaction sent in violation of protocol peer={peer_id}")
+            .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
             return;
         }
