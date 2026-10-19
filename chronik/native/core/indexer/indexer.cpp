@@ -590,7 +590,7 @@ void IndexerImpl::ReindexLokadIdIndex(BlockHeight end_height) {
         const std::vector<const Tx *> ptrs = BlockTxPtrs(block);
         const std::vector<IndexTx> index_txs = PrepareIndexedTxsCached(
             *m_store, *txn, *first_tx_num, ptrs, m_mem_data.tx_num_cache,
-            PrepareUpdateMode::Add);
+            PrepareUpdateMode::Add, block.info.height == 0);
         GroupHistoryMemData lokad_mem_data;
         m_writers->lokad_id_history.Insert(*txn, index_txs, nullptr,
                                            lokad_mem_data);
@@ -736,7 +736,7 @@ void IndexerImpl::ConnectBlock(const Block &block) {
     const TxNum first_tx_num = w.tx.Insert(*txn, block_txs, m_mem_data.txs);
     const std::vector<IndexTx> index_txs = PrepareIndexedTxsCached(
         *m_store, *txn, first_tx_num, ptrs, m_mem_data.tx_num_cache,
-        PrepareUpdateMode::Add);
+        PrepareUpdateMode::Add, height == 0);
     w.block_stats.Insert(*txn, height, block.info.size, index_txs);
     w.script_history.Insert(*txn, index_txs, nullptr,
                             m_mem_data.script_history);
@@ -812,7 +812,7 @@ void IndexerImpl::DisconnectBlock(const Block &block) {
     const TxNum first_tx_num = w.tx.Delete(*txn, block_txs, m_mem_data.txs);
     const std::vector<IndexTx> index_txs = PrepareIndexedTxsCached(
         *m_store, *txn, first_tx_num, ptrs, m_mem_data.tx_num_cache,
-        PrepareUpdateMode::Delete);
+        PrepareUpdateMode::Delete, height == 0);
     w.block_stats.Delete(*txn, height);
     w.script_history.Delete(*txn, index_txs, nullptr,
                             m_mem_data.script_history);
@@ -898,7 +898,7 @@ void IndexerImpl::FinalizeBlock(const Block &block) {
         const std::vector<const Tx *> ptrs = BlockTxPtrs(block);
         const std::vector<IndexTx> index_txs = PrepareIndexedTxsCached(
             *m_store, *txn, *first_tx_num, ptrs, m_mem_data.tx_num_cache,
-            PrepareUpdateMode::Read);
+            PrepareUpdateMode::Read, height == 0);
         if (m_tokens) {
             token_id_aux = m_tokens->AuxFromDb(*m_store, *txn, index_txs);
         }

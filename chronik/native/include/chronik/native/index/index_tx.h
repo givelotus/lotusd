@@ -115,7 +115,8 @@ std::vector<IndexTx> PrepareIndexedTxsCached(const KvStore &store,
                                              TxNum first_tx_num,
                                              std::span<const Tx *const> txs,
                                              TxNumCache &cache,
-                                             PrepareUpdateMode update_mode);
+                                             PrepareUpdateMode update_mode,
+                                             bool is_genesis = false);
 
 /** Like [`PrepareIndexedTxsCached`], but with the cache disabled. */
 std::vector<IndexTx> PrepareIndexedTxs(const KvStore &store,
