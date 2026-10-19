@@ -16,12 +16,10 @@ from test_framework.util import (
 
 
 class WalletSendTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 2
-        self.noban_tx_relay = True
+    num_nodes = 2
+    noban_tx_relay = True
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_no_wallet()
+    requires = {"wallet"}
 
     def test_send(
         self,
