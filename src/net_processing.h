@@ -50,34 +50,61 @@ static constexpr size_t MAX_ADDR_TO_SEND{1000};
 
 /**
  * Average delay between trickled inventory transmissions for inbound peers.
- * Locally originated transactions use this ordinary timer for every peer.
+ * Since Nucleation relay, only avalanche proof announcements use this
+ * Poisson timer; transaction announcements go out on the fixed relay tick.
  */
 static constexpr std::chrono::milliseconds INBOUND_INVENTORY_BROADCAST_INTERVAL{
     5000};
 /**
- * Average delay between trickled inventory transmissions for outbound peers.
- * Ordinary outbound peers retain the upstream two-second mean. Fast peers
- * have a separate 25 ms suppression window for relayed transactions only.
+ * Average delay between trickled inventory transmissions for outbound peers
+ * (proof announcements only, see above).
  */
 static constexpr std::chrono::milliseconds
     OUTBOUND_INVENTORY_BROADCAST_INTERVAL{2000};
-static constexpr std::chrono::milliseconds
-    FAST_INBOUND_INVENTORY_BROADCAST_INTERVAL{50};
-static constexpr std::chrono::milliseconds
-    FAST_OUTBOUND_INVENTORY_BROADCAST_INTERVAL{25};
 /**
- * Maximum rate of inventory items to send per second.
- * Allows higher-throughput transaction relay while retaining bounded bursts.
+ * Default interval of the transaction relay tick (-txrelaytick). Every peer
+ * announces on the same tick boundaries of the monotonic clock; there is no
+ * random delay. Under load the tick is what batches many transactions into
+ * one announcement.
  */
-static constexpr unsigned int INVENTORY_BROADCAST_PER_SECOND = 2500;
+static constexpr std::chrono::milliseconds DEFAULT_TXRELAY_TICK{10};
+/** Bounds of -txrelaytick */
+static constexpr std::chrono::milliseconds MIN_TXRELAY_TICK{1};
+static constexpr std::chrono::milliseconds MAX_TXRELAY_TICK{1000};
 /**
- * Maximum number of inventory items to send per transmission per MB of max
- * block size.
+ * The first relay tick strictly after `now`: tick boundaries are the
+ * multiples of `tick` on the monotonic clock, so peers that send at the
+ * same boundary share it. A peer that sends at boundary b next sends at
+ * b + tick (strictly after, so a send exactly on a boundary does not
+ * repeat at the same instant).
  */
-static constexpr unsigned int INVENTORY_BROADCAST_MAX_PER_MB =
-    INVENTORY_BROADCAST_PER_SECOND * 5;
-static constexpr unsigned int INVENTORY_BROADCAST_MAX =
-    5000 * INVENTORY_BROADCAST_PER_SECOND;
+constexpr std::chrono::microseconds
+NextRelayTick(std::chrono::microseconds now,
+              std::chrono::microseconds tick) noexcept {
+    return tick.count() <= 0 ? now : (now / tick + 1) * tick;
+}
+/**
+ * Transaction relay fan-out: at each tick a relayed transaction is
+ * announced to clamp(max(min, ceil(pct x relay peers)), min, max) peers,
+ * picked uniformly among those not known to have it (-txrelayfanoutmin,
+ * -txrelayfanoutpct, -txrelayfanoutmax). Transactions this node
+ * originated (wallet, RPC) go to every relay peer.
+ */
+static constexpr size_t DEFAULT_TXRELAY_FANOUT_MIN{8};
+static constexpr double DEFAULT_TXRELAY_FANOUT_PCT{0.25};
+static constexpr size_t DEFAULT_TXRELAY_FANOUT_MAX{32};
+/**
+ * Default per-peer cap on transaction announcements per second
+ * (-txrelayratemax), spent per tick: a peer is sent at most
+ * ceil(rate x tick) announcements per tick and the excess waits for the
+ * next tick (nothing is dropped). Sized for 1M transactions per second
+ * network-wide: target TPS x 2 / fan-out minimum.
+ */
+static constexpr uint64_t DEFAULT_TXRELAY_RATE_MAX{250'000};
+
+/** Number of peers to announce a relayed transaction to (see above) */
+size_t TxRelayFanout(size_t relay_peers, size_t fanout_min, double fanout_pct,
+                     size_t fanout_max) noexcept;
 /** The number of most recently announced transactions a peer can request. */
 static constexpr unsigned int INVENTORY_MAX_RECENT_RELAY = 350000;
 
@@ -143,6 +170,15 @@ public:
         //! checksums, for the next peers asking for them (0 disables)
         size_t block_message_cache_bytes{size_t(DEFAULT_BLOCK_MESSAGE_CACHE_MB)
                                          << 20};
+
+        //! Interval of the transaction relay tick (-txrelaytick)
+        std::chrono::milliseconds txrelay_tick{DEFAULT_TXRELAY_TICK};
+        //! Fan-out of relayed transactions (see TxRelayFanout)
+        size_t txrelay_fanout_min{DEFAULT_TXRELAY_FANOUT_MIN};
+        double txrelay_fanout_pct{DEFAULT_TXRELAY_FANOUT_PCT};
+        size_t txrelay_fanout_max{DEFAULT_TXRELAY_FANOUT_MAX};
+        //! Per-peer announcements per second (-txrelayratemax)
+        uint64_t txrelay_rate_max{DEFAULT_TXRELAY_RATE_MAX};
     };
 
     static std::unique_ptr<PeerManager>
@@ -180,7 +216,10 @@ public:
     virtual lotus::v2::net::V2PeerProtocolHandler *GetV2ProtocolHandler() = 0;
     virtual void MarkPeerKnownTx(NodeId peer_id, const TxId &txid) = 0;
 
-    /** Relay transaction to all peers. */
+    /**
+     * Queue a transaction for relay. At the next relay tick it is announced
+     * to a fan-out of peers (to every peer if this node originated it).
+     */
     virtual void RelayTransaction(const TxId &txid) = 0;
 
     /** Batch interface; implementations may coalesce peer locking. */
