@@ -314,7 +314,7 @@ case "$HOST" in
 
         # Needed for the crates that read this environment variable. Otherwise
         # they could default to a lower and unsupported target.
-        export MACOSX_DEPLOYMENT_TARGET=11.0
+        export MACOSX_DEPLOYMENT_TARGET=13.3
 
         # Prevent clang from using gcc libs.
         # We need to unset LIBRARY_PATH because clang targeting darwin will look
