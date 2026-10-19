@@ -1,0 +1,484 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+syntax = "proto3";
+
+package chronik;
+
+// Confirmed-index anchor (block ID + height).
+message LotusAnchor {
+    // 32-byte block ID in native wire order.
+    bytes block_id = 1;
+    // Block height in the canonical chain.
+    uint64 height = 2;
+}
+
+// Chain binding identifying the indexed network and header profile.
+message LotusBinding {
+    // 32-byte chain ID.
+    bytes chain_id = 1;
+    // 32-byte genesis block ID.
+    bytes genesis = 2;
+    // 32-byte header profile ID.
+    bytes profile_id = 3;
+}
+
+// Coherent authoritative snapshot observation.
+message LotusSnapshot {
+    // 32-byte chain ID.
+    bytes chain_id = 1;
+    // 32-byte genesis block ID.
+    bytes genesis = 2;
+    // 32-byte header profile ID.
+    bytes profile_id = 3;
+    // 32-byte tip block ID.
+    bytes tip = 4;
+    // Tip block height.
+    uint64 height = 5;
+    // 16-byte per-service-open entropy.
+    bytes service_epoch = 6;
+    // Monotonic authoritative observation generation.
+    uint64 generation = 7;
+}
+
+// Canonical confirmed height coverage.
+message LotusCoverage {
+    // First covered height (0).
+    uint64 from_height = 1;
+    // Highest covered height.
+    uint64 through_height = 2;
+    // Whether the index is complete through `through_height`.
+    bool complete = 3;
+    // Coverage scope (e.g. "canonical_confirmed").
+    string scope = 4;
+}
+
+// Canonical error envelope for all Lotus confirmed-index routes.
+message LotusError {
+    // Machine-readable error code (e.g. "invalid_request", "not_in_covered_chain",
+    // "stale_snapshot", "stale_cursor", "record_limit", "request_limit",
+    // "invalid_range", "invalid_cursor", "invalid_limits", "index_unavailable").
+    string code = 1;
+    // Human-readable description of the error.
+    string message = 2;
+    // Authoritative snapshot at the time of the error, if available.
+    LotusSnapshot snapshot = 3;
+    // Index coverage at the time of the error, if available.
+    LotusCoverage coverage = 4;
+}
+
+// Feature capability flags reported by GET /status.
+message LotusCapabilities {
+    bool blocks = 1;
+    bool transactions = 2;
+    bool transaction_wire = 3;
+    bool outputs = 4;
+    bool assets = 5;
+    bool asset_events = 6;
+    bool branches = 7;
+    bool accepted_pool = 8;
+    bool detached_history = 9;
+    bool finality = 10;
+}
+
+// Server-enforced request/response limits reported by GET /status.
+message LotusLimits {
+    uint64 request_bytes = 1;
+    uint64 response_bytes = 2;
+    uint64 page_size = 3;
+    uint64 cursor_bytes = 4;
+    uint64 wire_chunk_bytes = 5;
+    uint64 examined_records = 6;
+    uint64 key_reads = 7;
+}
+
+// Response for GET /status.
+message LotusStatusResponse {
+    bool ready = 1;
+    // "ready", "catching_up", "initializing", "authority_unknown", "index_error".
+    string reason = 2;
+    LotusAnchor indexed_anchor = 3;
+    LotusAnchor authoritative_anchor = 4;
+    // 16-byte per-service-open entropy.
+    bytes service_epoch = 5;
+    optional uint64 generation = 6;
+    LotusBinding binding = 7;
+    LotusCoverage coverage = 8;
+    LotusCapabilities capabilities = 9;
+    LotusLimits limits = 10;
+}
+
+// Canonical transaction location in a confirmed block.
+message LotusTxLocation {
+    // 32-byte block ID.
+    bytes block_id = 1;
+    uint64 height = 2;
+    uint32 tx_index = 3;
+    // 32-byte transaction ID.
+    bytes txid = 4;
+    // 32-byte transaction hash.
+    bytes txhash = 5;
+}
+
+// Spending transaction reference for a spent output.
+message LotusSpendInfo {
+    LotusTxLocation transaction = 1;
+    uint32 input_index = 2;
+}
+
+// One branch path (sequence of branch indices).
+message LotusBranchPath {
+    repeated uint32 indices = 1;
+}
+
+// Confirmed output record (native or legacy).
+message LotusOutputRecord {
+    // 32-byte creating txid.
+    bytes txid = 1;
+    uint32 out_idx = 2;
+    uint32 flags = 3;
+    uint64 value = 4;
+    bool has_token = 5;
+    // 32-byte token ID (zero bytes if `!has_token`).
+    bytes token_id = 6;
+    bool is_burn = 7;
+    bool has_state = 8;
+    // 32-byte state root (zero bytes if `!has_state`).
+    bytes state_root = 9;
+    // 32-byte branch roots.
+    repeated bytes branches = 10;
+    repeated LotusBranchPath paths = 11;
+    bool is_legacy = 12;
+    bytes legacy_script = 13;
+    LotusTxLocation creation = 14;
+    // Present iff the output has been spent in a confirmed block.
+    LotusSpendInfo spend = 15;
+}
+
+// Byte range within a serialized transaction wire frame.
+message LotusWireRange {
+    uint64 offset = 1;
+    uint64 length = 2;
+}
+
+// Position-specific branch filter clause.
+message BranchPositionClause {
+    uint32 position = 1;
+    // 32-byte branch roots.
+    repeated bytes roots = 2;
+}
+
+// Request body for POST /branches/utxos and POST /branches/outputs.
+message BranchQueryRequest {
+    // 32-byte branch roots matching any position.
+    repeated bytes any_branch = 1;
+    repeated BranchPositionClause positions = 2;
+    // Page size (1..=100; default 25).
+    optional uint32 page_size = 3;
+    // Continuation cursor from a prior response.
+    string cursor = 4;
+    // Include burn outputs (valid only on POST /branches/outputs).
+    optional bool include_burn = 5;
+}
+
+// One matched output record from a branch query.
+message BranchMatch {
+    LotusOutputRecord record = 1;
+    repeated uint32 matching_positions = 2;
+}
+
+// Response for POST /branches/utxos and POST /branches/outputs.
+message BranchQueryResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated BranchMatch items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+    uint64 posting_reads = 7;
+    uint64 work = 8;
+}
+
+// Response for GET /outputs/:txid/:out_idx.
+message LotusOutputResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    LotusOutputRecord output = 4;
+}
+
+// Decoded 134-byte Lotus block header fields.
+message LotusBlockHeader {
+    // 32-byte previous block ID.
+    bytes prev_id = 1;
+    uint32 bits = 2;
+    uint64 time = 3;
+    uint64 nonce = 4;
+    uint32 version = 5;
+    uint64 size = 6;
+    uint64 height = 7;
+    // 32-byte transaction Merkle/Merklix root.
+    bytes tx_root = 8;
+    // 32-byte state root.
+    bytes state_root = 9;
+}
+
+// Confirmed block summary.
+message LotusBlockSummary {
+    // 32-byte block ID.
+    bytes block_id = 1;
+    // 32-byte previous block ID.
+    bytes prev_id = 2;
+    uint64 height = 3;
+    uint64 time = 4;
+    uint64 size = 5;
+    uint32 tx_count = 6;
+    string status = 7;
+    uint64 confirmations = 8;
+}
+
+// Confirmed block detail.
+message LotusBlockDetail {
+    LotusBlockSummary summary = 1;
+    // Raw 134-byte header wire bytes.
+    bytes header_wire = 2;
+    string body_availability = 3;
+    string finality = 4;
+    LotusBlockHeader header = 5;
+}
+
+// Response for GET /explorer/blocks.
+message LotusBlocksResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusBlockSummary items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}
+
+// Response for GET /explorer/blocks/by-height/:height and GET /explorer/blocks/:block_id.
+message LotusBlockResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    LotusBlockDetail block = 4;
+}
+
+// Block coordinates for a transaction summary.
+message LotusBlockTxLocation {
+    // 32-byte block ID.
+    bytes block_id = 1;
+    uint64 height = 2;
+    uint32 tx_index = 3;
+}
+
+// Confirmed transaction summary.
+message LotusTxSummary {
+    // 32-byte transaction ID.
+    bytes txid = 1;
+    // 32-byte transaction hash.
+    bytes txhash = 2;
+    LotusBlockTxLocation location = 3;
+    string status = 4;
+    uint64 confirmations = 5;
+    uint32 input_count = 6;
+    uint32 output_count = 7;
+    uint64 wire_size = 8;
+}
+
+// Confirmed transaction detail.
+message LotusTxDetail {
+    LotusTxSummary summary = 1;
+    uint64 lock = 2;
+    bool core_available = 3;
+    bool witness_available = 4;
+    bool wire_available = 5;
+    string finality = 6;
+    string accounting_availability = 7;
+}
+
+// Response for GET /explorer/blocks/:block_id/transactions.
+message LotusBlockTxsResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusTxSummary items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}
+
+// Response for GET /explorer/transactions/by-id/:txid and GET /explorer/transactions/by-hash/:txhash.
+message LotusTxResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    LotusTxDetail tx = 4;
+}
+
+// Coinbase data presence and wire reference.
+message LotusCoinbaseData {
+    bool present = 1;
+    LotusWireRange wire_ref = 2;
+}
+
+// Resolved spent coin for a transaction input.
+message LotusResolvedCoin {
+    // "complete" or "not_applicable".
+    string availability = 1;
+    // Present when `availability == "complete"`.
+    LotusOutputRecord output = 2;
+}
+
+// Confirmed transaction input record.
+message LotusTxInputRecord {
+    uint32 input_index = 1;
+    uint32 flags = 2;
+    // "spend", "legacy_spend", "coinbase", "legacy_coinbase", "mint".
+    string kind = 3;
+    // 32-byte previous txid.
+    bytes prev_txid = 4;
+    uint32 prev_index = 5;
+    uint32 sequence = 6;
+    optional uint32 path_index = 7;
+    uint32 witness_count = 8;
+    LotusCoinbaseData coinbase_data = 9;
+    LotusResolvedCoin resolved_coin = 10;
+}
+
+// Response for GET /explorer/transactions/by-id/:txid/inputs.
+message LotusTxInputsResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusTxInputRecord items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}
+
+// Response for GET /explorer/transactions/by-id/:txid/outputs.
+message LotusTxOutputsResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusOutputRecord items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}
+
+// Witness sibling/argument table reference.
+message LotusWitnessTableRef {
+    uint32 count = 1;
+    LotusWireRange table_ref = 2;
+}
+
+// Confirmed transaction witness record.
+message LotusWitnessRecord {
+    uint32 witness_index = 1;
+    LotusWireRange script = 2;
+    LotusWitnessTableRef siblings = 3;
+    LotusWitnessTableRef arguments = 4;
+}
+
+// Response for GET /explorer/transactions/by-id/:txid/witnesses.
+message LotusTxWitnessesResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusWitnessRecord items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}
+
+// Response for GET /explorer/transactions/by-id/:txid/wire.
+message LotusTxWireResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    // 32-byte transaction ID.
+    bytes txid = 4;
+    // 32-byte transaction hash.
+    bytes txhash = 5;
+    uint64 total_bytes = 6;
+    uint64 offset = 7;
+    bytes wire_bytes = 8;
+    optional uint64 next_offset = 9;
+}
+
+// Asset metadata envelope.
+message LotusAssetMetadata {
+    string availability = 1;
+    optional string name = 2;
+    optional string symbol = 3;
+    optional uint32 decimals = 4;
+    optional string issuer = 5;
+    optional string mint_cap = 6;
+}
+
+// Asset supply envelope.
+message LotusAssetSupply {
+    string availability = 1;
+}
+
+// Confirmed asset summary.
+message LotusAssetSummary {
+    // 32-byte token ID.
+    bytes token_id = 1;
+    LotusTxLocation first_seen = 2;
+    uint64 event_count = 3;
+    uint64 output_count = 4;
+    LotusAssetMetadata metadata = 5;
+    LotusAssetSupply supply = 6;
+}
+
+// Confirmed asset accounting event (uint128 quantities as decimal strings).
+message LotusAssetEvent {
+    // 32-byte token ID.
+    bytes token_id = 1;
+    LotusTxLocation location = 2;
+    string spent_units = 3;
+    string output_units = 4;
+    string explicit_burn_units = 5;
+    string minted_units = 6;
+    string implicit_burn_units = 7;
+    bool has_mint_input = 8;
+}
+
+// Response for GET /explorer/assets.
+message LotusAssetsResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusAssetSummary items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}
+
+// Response for GET /explorer/assets/:token_id.
+message LotusAssetResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    LotusAssetSummary asset = 4;
+}
+
+// Response for GET /explorer/assets/:token_id/events.
+message LotusAssetEventsResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusAssetEvent items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}
+
+// Response for GET /explorer/assets/:token_id/outputs.
+message LotusAssetOutputsResponse {
+    string snapshot_token = 1;
+    LotusSnapshot snapshot = 2;
+    LotusCoverage coverage = 3;
+    repeated LotusOutputRecord items = 4;
+    string next_cursor = 5;
+    bool exhausted = 6;
+}

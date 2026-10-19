@@ -302,7 +302,15 @@ class LotusNode:
     def chronik_get_json(self, path: str) -> dict:
         import json
 
-        return json.loads(self.chronik_get(path).decode("utf-8"))
+        url = f"http://127.0.0.1:{self.chronik_port}{path}"
+        req = urllib.request.Request(
+            url, headers={"Accept": "application/json"}, method="GET"
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            assert resp.status == 200, (
+                f"Expected HTTP 200 from {url}, got {resp.status}"
+            )
+            return json.loads(resp.read().decode("utf-8"))
 
     def chronik_post_json(self, path: str, payload: dict) -> dict:
         import json
@@ -311,7 +319,10 @@ class LotusNode:
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5.0) as resp:
@@ -714,45 +725,43 @@ def main():
                     f"Node {node.idx} Chronik /tx/{txid_hex} missing output branch root"
                 )
 
-            # 4. /v2/status and /v2/explorer/v1/* live HTTP endpoints
-            tip_wire_hex = tip_hash_le.hex()
-            v2_st = node.chronik_get_json("/v2/status")
-            assert v2_st["ready"] is True, (
-                f"Node {node.idx} /v2/status not ready: {v2_st}"
-            )
-            assert v2_st["snapshot"]["height"] == "109", (
-                f"Node {node.idx} /v2/status height mismatch: {v2_st}"
-            )
-            assert v2_st["snapshot"]["tip"] == tip_wire_hex
+            # 4. Unified bare-root confirmed-index live HTTP endpoints (Protobuf + Proto3 JSON)
+            import base64
 
-            exp_st = node.chronik_get_json("/v2/explorer/v1/status")
-            assert exp_st["api_version"] == "1"
-            assert exp_st["ready"] is True
+            tip_wire_b64 = base64.b64encode(tip_hash_le).decode("ascii")
+            status_pb = node.chronik_get("/status")
+            assert tip_hash_le in status_pb, (
+                f"Node {node.idx} binary /status missing tip bytes"
+            )
+            exp_st = node.chronik_get_json("/status")
+            assert exp_st["ready"] is True, (
+                f"Node {node.idx} /status not ready: {exp_st}"
+            )
             assert exp_st["indexed_anchor"]["height"] == "109"
-            assert exp_st["indexed_anchor"]["block_id"] == tip_wire_hex
+            assert exp_st["indexed_anchor"]["block_id"] == tip_wire_b64
 
-            exp_blocks = node.chronik_get_json("/v2/explorer/v1/blocks")
-            assert exp_blocks["api_version"] == "1"
-            assert exp_blocks["data"]["items"][0]["height"] == "109"
-            assert exp_blocks["data"]["items"][0]["block_id"] == tip_wire_hex
+            exp_blocks = node.chronik_get_json("/explorer/blocks")
+            assert exp_blocks["items"][0]["height"] == "109"
+            assert exp_blocks["items"][0]["block_id"] == tip_wire_b64
 
             for txid_hex in [v7_introspect_txid, v7_mint_txid, v7_transfer_txid]:
-                wire_txid = bytes.fromhex(txid_hex)[::-1].hex()
+                wire_txid_bytes = bytes.fromhex(txid_hex)[::-1]
+                wire_txid = wire_txid_bytes.hex()
                 exp_tx = node.chronik_get_json(
-                    f"/v2/explorer/v1/transactions/by-id/{wire_txid}"
+                    f"/explorer/transactions/by-id/{wire_txid}"
                 )
-                assert exp_tx["api_version"] == "1"
-                assert exp_tx["data"]["txid"] == wire_txid
+                assert exp_tx["tx"]["summary"]["txid"] == base64.b64encode(
+                    wire_txid_bytes
+                ).decode("ascii")
 
             exp_utxos = node.chronik_post_json(
-                "/v2/explorer/v1/branches/utxos",
-                {"any_branch": [op1_root.hex()]},
+                "/branches/utxos",
+                {"any_branch": [base64.b64encode(op1_root).decode("ascii")]},
             )
-            assert exp_utxos["api_version"] == "1"
-            assert len(exp_utxos["data"]["items"]) >= 3
+            assert len(exp_utxos["items"]) >= 3
 
         print(
-            "  -> All 3 nodes' in-process libmdbx Chronik instances indexed all V2 blocks and v7 transactions (legacy + /v2/explorer/v1/*)."
+            "  -> All 3 nodes' in-process libmdbx Chronik instances indexed all V2 blocks and v7 transactions (core + unified bare-root confirmed index)."
         )
 
         print(
@@ -792,22 +801,30 @@ def main():
             "all 3 nodes synced to height 110 after Node 0 restart",
         )
 
+        import base64
+
         tip_110_hex = nodes[0].rpc("getblockhash", 110)
-        tip_110_wire_hex = bytes.fromhex(tip_110_hex)[::-1].hex()
-        post_restart_wire_txid = bytes.fromhex(post_restart_txid)[::-1].hex()
+        tip_110_wire_b64 = base64.b64encode(
+            bytes.fromhex(tip_110_hex)[::-1]
+        ).decode("ascii")
+        post_restart_wire_bytes = bytes.fromhex(post_restart_txid)[::-1]
+        post_restart_wire_txid = post_restart_wire_bytes.hex()
+        post_restart_wire_b64 = base64.b64encode(post_restart_wire_bytes).decode(
+            "ascii"
+        )
         for node in nodes:
             assert node.rpc("getblockhash", 110) == tip_110_hex
             tx_pb = node.chronik_get(f"/tx/{post_restart_txid}")
             assert bytes.fromhex(post_restart_txid)[::-1] in tx_pb
-            exp_st = node.chronik_get_json("/v2/explorer/v1/status")
+            exp_st = node.chronik_get_json("/status")
             assert exp_st["ready"] is True
             assert exp_st["indexed_anchor"]["height"] == "110"
-            assert exp_st["indexed_anchor"]["block_id"] == tip_110_wire_hex
+            assert exp_st["indexed_anchor"]["block_id"] == tip_110_wire_b64
             exp_tx = node.chronik_get_json(
-                f"/v2/explorer/v1/transactions/by-id/{post_restart_wire_txid}"
+                f"/explorer/transactions/by-id/{post_restart_wire_txid}"
             )
-            assert exp_tx["data"]["txid"] == post_restart_wire_txid
-            assert exp_tx["data"]["location"]["height"] == "110"
+            assert exp_tx["tx"]["summary"]["txid"] == post_restart_wire_b64
+            assert exp_tx["tx"]["summary"]["location"]["height"] == "110"
 
         print(
             "  -> Node 0 restarted cleanly, passed VerifyDB level-3, and mined post-restart V2 v7 spend at height 110."

@@ -8,9 +8,12 @@
 #include <chronik/native/http.h>
 #include <chronik/native/proto.h>
 
+#include <google/protobuf/message.h>
 #include <google/protobuf/message_lite.h>
+#include <google/protobuf/util/json_util.h>
 
 #include <cctype>
+#include <cstdlib>
 
 namespace chronik::native {
 
@@ -154,6 +157,45 @@ std::string FormDecode(std::string_view in) {
     return Utf8Lossy(out);
 }
 
+std::string_view TrimAscii(std::string_view s) {
+    while (!s.empty() &&
+           (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' ||
+            s.front() == '\n')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() &&
+           (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' ||
+            s.back() == '\n')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+template <typename Opts> void SetAlwaysPrintNoPresence(Opts &opts) {
+    if constexpr (requires {
+                      opts.always_print_fields_with_no_presence = true;
+                  }) {
+        opts.always_print_fields_with_no_presence = true;
+    } else {
+        opts.always_print_primitive_fields = true;
+    }
+}
+
+/** Parse a media-type q-value in [0.0, 1.0]; returns -1.0 if malformed. */
+double ParseQValue(std::string_view s) {
+    s = TrimAscii(s);
+    if (s.empty() || s.size() > 5) {
+        return -1.0;
+    }
+    std::string tmp(s);
+    char *end = nullptr;
+    const double v = std::strtod(tmp.c_str(), &end);
+    if (end != tmp.c_str() + tmp.size() || v < 0.0 || v > 1.0) {
+        return -1.0;
+    }
+    return v;
+}
+
 } // namespace
 
 const std::string *HttpRequest::Header(std::string_view name) const {
@@ -212,11 +254,128 @@ HttpResponse HttpResponse::Protobuf(const google::protobuf::MessageLite &msg,
     HttpResponse resp;
     resp.status = status;
     std::string out;
-    msg.SerializeToString(&out);
+    (void)msg.SerializeToString(&out);
     resp.body.assign(out.begin(), out.end());
     resp.headers.emplace_back("content-type",
                               std::string(CONTENT_TYPE_PROTOBUF));
     return resp;
+}
+
+HttpResponse HttpResponse::ProtoOrJson(const google::protobuf::Message &msg,
+                                       WireFormat format, int status) {
+    HttpResponse resp;
+    resp.status = status;
+    std::string out;
+    SerializeMessage(msg, format, out);
+    resp.body.assign(out.begin(), out.end());
+    resp.headers.emplace_back(
+        "content-type",
+        std::string(format == WireFormat::Json ? CONTENT_TYPE_JSON
+                                               : CONTENT_TYPE_PROTOBUF));
+    return resp;
+}
+
+WireFormat NegotiateFormat(const HttpRequest &req) {
+    const std::string *accept = req.Header("accept");
+    if (!accept || accept->empty()) {
+        return WireFormat::Protobuf;
+    }
+    double q_proto = -1.0;
+    double q_json = -1.0;
+    double q_any = -1.0;
+
+    std::string_view rest(*accept);
+    while (!rest.empty()) {
+        const size_t comma = rest.find(',');
+        std::string_view item = TrimAscii(rest.substr(0, comma));
+        rest = comma == std::string_view::npos ? std::string_view{}
+                                               : rest.substr(comma + 1);
+        if (item.empty()) {
+            continue;
+        }
+        const size_t semi = item.find(';');
+        const std::string_view media = TrimAscii(item.substr(0, semi));
+        double q = 1.0;
+        if (semi != std::string_view::npos) {
+            std::string_view params = item.substr(semi + 1);
+            while (!params.empty()) {
+                const size_t next_semi = params.find(';');
+                std::string_view param = TrimAscii(params.substr(0, next_semi));
+                params = next_semi == std::string_view::npos
+                             ? std::string_view{}
+                             : params.substr(next_semi + 1);
+                const size_t eq = param.find('=');
+                if (eq != std::string_view::npos &&
+                    IEquals(TrimAscii(param.substr(0, eq)), "q")) {
+                    const double parsed = ParseQValue(param.substr(eq + 1));
+                    if (parsed >= 0.0) {
+                        q = parsed;
+                    }
+                }
+            }
+        }
+        if (IEquals(media, CONTENT_TYPE_PROTOBUF)) {
+            if (q > q_proto) {
+                q_proto = q;
+            }
+        } else if (IEquals(media, CONTENT_TYPE_JSON)) {
+            if (q > q_json) {
+                q_json = q;
+            }
+        } else if (IEquals(media, "*/*") || IEquals(media, "application/*")) {
+            if (q > q_any) {
+                q_any = q;
+            }
+        }
+    }
+
+    if (q_json > 0.0 && q_json > q_proto &&
+        (q_proto >= 0.0 || q_json >= q_any)) {
+        return WireFormat::Json;
+    }
+    return WireFormat::Protobuf;
+}
+
+std::optional<WireFormat>
+ParseContentTypeFormat(const HttpRequest &req, WireFormat default_format) {
+    const std::string *ct = req.Header("content-type");
+    if (!ct || TrimAscii(*ct).empty()) {
+        return default_format;
+    }
+    const size_t semi = ct->find(';');
+    const std::string_view media = TrimAscii(std::string_view(*ct).substr(0, semi));
+    if (IEquals(media, CONTENT_TYPE_PROTOBUF)) {
+        return WireFormat::Protobuf;
+    }
+    if (IEquals(media, CONTENT_TYPE_JSON)) {
+        return WireFormat::Json;
+    }
+    return std::nullopt;
+}
+
+bool SerializeMessage(const google::protobuf::Message &msg, WireFormat format,
+                      std::string &out) {
+    out.clear();
+    if (format == WireFormat::Protobuf) {
+        return msg.SerializeToString(&out);
+    }
+    google::protobuf::util::JsonPrintOptions opts;
+    SetAlwaysPrintNoPresence(opts);
+    opts.preserve_proto_field_names = true;
+    return google::protobuf::util::MessageToJsonString(msg, &out, opts).ok();
+}
+
+bool ParseMessage(ByteView body, WireFormat format,
+                  google::protobuf::Message &out) {
+    out.Clear();
+    if (format == WireFormat::Protobuf) {
+        return out.ParseFromArray(body.data(), int(body.size()));
+    }
+    google::protobuf::util::JsonParseOptions opts;
+    opts.ignore_unknown_fields = false;
+    const std::string_view sv(reinterpret_cast<const char *>(body.data()),
+                              body.size());
+    return google::protobuf::util::JsonStringToMessage(sv, &out, opts).ok();
 }
 
 HttpResponse HttpResponse::Text(int status, std::string_view text) {
