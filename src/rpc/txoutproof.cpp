@@ -175,6 +175,10 @@ static RPCHelpMan verifytxoutproof() {
         [&](const RPCHelpMan &self, const Config &config,
             const JSONRPCRequest &request) -> UniValue {
             ChainstateManager &chainman = EnsureAnyChainman(request.context);
+            const lotus::v2::ChainId chain_id =
+                chainman.GetParams().V2ChainId();
+            const ScopedV2ChainId chain_scope(chain_id);
+
             DataStream ssMB{ParseHexV(request.params[0], "proof")};
             CMerkleBlock merkleBlock;
             ssMB >> merkleBlock;
