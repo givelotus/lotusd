@@ -2,30 +2,60 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <addrman.h>
+#include <chain.h>
+#include <chainparams.h>
+#include <checkqueue.h>
+#include <coins.h>
+#include <common/args.h>
+#include <flatfile.h>
+#include <headerssync.h>
+#include <index/blockfilterindex.h>
+#include <interfaces/chain.h>
 #include <logging.h>
 #include <logging/values.h>
 #include <netbase.h>
+#include <node/ui_interface.h>
+#include <node/utxo_snapshot.h>
+#include <noui.h>
+#include <pow/pow.h>
 #include <primitives/transaction.h>
+#include <streams.h>
 #include <test/util/setup_common.h>
+#include <timedata.h>
+#include <tls_util.h>
 #include <univalue.h>
+#include <util/asmap.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
+#include <util/strencodings.h>
+#include <util/translation.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
-#ifdef __linux__
+#if defined(__linux__) || defined(MAC_OSX)
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#ifdef __linux__
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <unistd.h>
 #endif
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <functional>
+#include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using BCLog::LogStatic;
@@ -142,6 +172,236 @@ BOOST_AUTO_TEST_CASE(nonfinite_float_fields_produce_valid_json) {
             else BOOST_CHECK(field.isNull());
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(float_message_precision_preserves_raw_fields) {
+    Format(BCLog::LogFormat::JSON);
+    for (const double value : {0.0, -0.0, 1.23456789, 1e-10,
+                               std::numeric_limits<double>::max(),
+                               std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity(),
+                               -std::numeric_limits<double>::infinity()}) {
+        LogInfoEvent(BCLog::ALL, "precision", "{elapsed_ms:.0f}/{elapsed_ms:.1f}/{elapsed_ms:.2f}/{elapsed_ms:.3f}/{elapsed_ms:f}/{elapsed_ms:g}/{elapsed_ms:.18f}/{elapsed_ms:.18g}")
+            .Field(LogField::ElapsedMs, value);
+        const auto record{Json()};
+        BOOST_CHECK_EQUAL(record["message"].get_str(),
+                          strprintf("%.0f/%.1f/%.2f/%.3f/%f/%g/%.18f/%.18g", value,
+                                    value, value, value, value, value, value, value));
+        if (std::isfinite(value)) {
+            BOOST_CHECK_EQUAL(record["elapsed_ms"].get_real(), value);
+        } else {
+            BOOST_CHECK(record["elapsed_ms"].isNull());
+        }
+    }
+    LogInfoEvent(BCLog::ALL, "invalid_precision", "{elapsed_ms:.19f}/{elapsed_ms:08.2f}/{elapsed_ms:.2x}")
+        .Field(LogField::ElapsedMs, 1.25);
+    BOOST_CHECK_EQUAL(Json()["message"].get_str(),
+                      "{elapsed_ms:.19f}/{elapsed_ms:08.2f}/{elapsed_ms:.2x}");
+    LogInfoEvent(BCLog::ALL, "invalid_float_type", "{config_enabled:.2f}")
+        .Field(LogField::ConfigEnabled, true);
+    BOOST_CHECK_EQUAL(Json()["message"].get_str(), "{config_enabled:.2f}");
+}
+
+BOOST_AUTO_TEST_CASE(integer_decimal_and_float_formats_keep_exact_fields) {
+    Format(BCLog::LogFormat::JSON);
+    for (const uint64_t value :
+         {uint64_t{0}, uint64_t{1}, std::numeric_limits<uint64_t>::max()}) {
+        LogInfoEventNoRateLimit(
+            BCLog::ALL, "integer_float_format_fixture",
+            "{count:.0f}/{count:.2f}/{count:g}/{count:.18g}/{count:05u}/{count:20u}")
+            .Field(LogField::Count, value);
+        const auto row{Json()};
+        BOOST_CHECK_EQUAL(row["message"].get_str(),
+                          strprintf("%.0f/%.2f/%g/%.18g/%05u/%20u", value,
+                                    value, value, value, value, value));
+        BOOST_CHECK(row["count"].isNum());
+        BOOST_CHECK_EQUAL(row["count"].getValStr(), std::to_string(value));
+        BOOST_CHECK(row["fields_truncated"].isNull());
+    }
+    for (const int64_t value :
+         {std::numeric_limits<int64_t>::min(), int64_t{-1}, int64_t{0},
+          int64_t{1}, std::numeric_limits<int64_t>::max()}) {
+        LogInfoEventNoRateLimit(
+            BCLog::ALL, "signed_integer_format_fixture",
+            "{version:.2f}/{version:g}/{version:05d}/{version:20d}")
+            .Field(LogField::Version, value);
+        const auto row{Json()};
+        BOOST_CHECK_EQUAL(
+            row["message"].get_str(),
+            strprintf("%.2f/%g/%05d/%20d", value, value, value, value));
+        BOOST_CHECK(row["version"].isNum());
+        BOOST_CHECK_EQUAL(row["version"].getInt<int64_t>(), value);
+        BOOST_CHECK(row["fields_truncated"].isNull());
+    }
+    for (const char *invalid :
+         {"{count:021u}", "{count:00u}", "{count:+5u}", "{count:5.2u}",
+          "{count:.19f}", "{count:.2e}"}) {
+        const BCLog::LogEventSite site{"integer_format_invalid", invalid,
+                                       BCLog::ALL, BCLog::Level::Info};
+        BCLog::EventBuilder{site, nullptr}.Field(LogField::Count, uint64_t{1});
+        BOOST_CHECK_EQUAL(Json()["message"].get_str(), invalid);
+    }
+    LogInfoEventNoRateLimit(BCLog::ALL, "signed_unsigned_format_invalid",
+                            "{version:05u}")
+        .Field(LogField::Version, -1);
+    BOOST_CHECK_EQUAL(Json()["message"].get_str(), "{version:05u}");
+    Format(BCLog::LogFormat::TEXT);
+    LogInfoEventNoRateLimit(BCLog::ALL, "integer_format_text_fixture",
+                            "size={count:.2f} file={count:05u}")
+        .Field(LogField::Count, uint64_t{123});
+    BOOST_CHECK_EQUAL(Lines().at(0), strprintf("size=%.2f file=%05u",
+                                               uint64_t{123}, uint64_t{123}));
+}
+
+BOOST_AUTO_TEST_CASE(filesystem_quoted_message_preserves_raw_snapshot) {
+    Format(BCLog::LogFormat::JSON);
+    for (std::string path :
+         {std::string{}, std::string{"a b"}, std::string{"a&b\"c\\d"},
+          std::string{"caf\xc3\xa9/\xe6\x96\x87"}, std::string{"line\nbreak\t"},
+          std::string{"a\0b", 3}}) {
+        const std::string original{path};
+        LogInfoEvent(BCLog::ALL, "filesystem_path_fixture", "path=({path:fsq})")
+            .Field(LogField::Path, path);
+        // The producer's string may be destroyed or reused before the logger
+        // reads the event. Both JSON and quoting must use the copied snapshot.
+        path.assign("mutated");
+        const auto record{Json()};
+        BOOST_CHECK_EQUAL(record["path"].get_str(), original);
+        BOOST_CHECK_EQUAL(record["message"].get_str(),
+                          strprintf("path=(%s)", fs::quoted(original)));
+        BOOST_CHECK(record["fields_truncated"].isNull());
+    }
+    LogInfoEvent(BCLog::ALL, "filesystem_static_path", "{path:fsq}")
+        .Field(LogField::Path, LogStatic("a&b\"c"));
+    const auto literal{Json()};
+    BOOST_CHECK_EQUAL(literal["path"].get_str(), "a&b\"c");
+    BOOST_CHECK_EQUAL(literal["message"].get_str(),
+                      strprintf("%s", fs::quoted("a&b\"c")));
+    // Unsupported runtime field kinds fail closed instead of inventing a
+    // numeric string quotation contract. Production lint rejects this case.
+    LogInfoEvent(BCLog::ALL, "filesystem_invalid_type", "{count:fsq}")
+        .Field(LogField::Count, 1);
+    BOOST_CHECK_EQUAL(Json()["message"].get_str(), "{count:fsq}");
+}
+
+BOOST_AUTO_TEST_CASE(mempool_persistence_fields_keep_counts_and_seconds) {
+    Format(BCLog::LogFormat::JSON);
+    LogInfoEvent(
+        BCLog::ALL, "mempool_persistence_fixture",
+        "{mempool_import_succeeded_count}/{mempool_import_failed_count}/{mempool_import_expired_count}/{mempool_import_present_count}/{mempool_import_waiting_broadcast_count} {mempool_copy_seconds:g}/{mempool_dump_seconds:g}")
+        .Field(LogField::MempoolImportSucceededCount, int64_t{2})
+        .Field(LogField::MempoolImportFailedCount, int64_t{3})
+        .Field(LogField::MempoolImportExpiredCount, int64_t{5})
+        .Field(LogField::MempoolImportPresentCount, int64_t{7})
+        .Field(LogField::MempoolImportWaitingBroadcastCount, int64_t{11})
+        .Field(LogField::MempoolCopySeconds, 1.25e-9)
+        .Field(LogField::MempoolDumpSeconds, 0.0123456789);
+    const auto record{Json()};
+    BOOST_CHECK_EQUAL(record["message"].get_str(),
+                      strprintf("2/3/5/7/11 %g/%g", 1.25e-9, 0.0123456789));
+    for (const auto &[key, expected] :
+         std::array<std::pair<const char *, int64_t>, 5>{
+             {{"mempool_import_succeeded_count", 2},
+              {"mempool_import_failed_count", 3},
+              {"mempool_import_expired_count", 5},
+              {"mempool_import_present_count", 7},
+              {"mempool_import_waiting_broadcast_count", 11}}}) {
+        BOOST_CHECK(record[key].isNum());
+        BOOST_CHECK_EQUAL(record[key].getInt<int64_t>(), expected);
+    }
+    BOOST_CHECK_EQUAL(record["mempool_copy_seconds"].get_real(), 1.25e-9);
+    BOOST_CHECK_EQUAL(record["mempool_dump_seconds"].get_real(), 0.0123456789);
+    BOOST_CHECK(record["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(validation_state_snapshot_preserves_canonical_text) {
+    const auto verify = [](auto state) {
+        using State = decltype(state);
+        const std::string expected{state.ToString()};
+        std::array<std::byte, 512> bytes;
+        const auto size{BCLog::LogValue<State>::Size(state)};
+        BOOST_REQUIRE(size <= bytes.size());
+        BOOST_CHECK_EQUAL(BCLog::LogValue<State>::Pack(
+                              state, std::span{bytes}.first(size)), size);
+        state.Error("changed after packing");
+        std::string rendered;
+        BCLog::LogValue<State>::Render(std::span{bytes}.first(size), rendered);
+        BOOST_CHECK_EQUAL(rendered, expected);
+    };
+    TxValidationState tx;
+    verify(tx);
+    tx.Invalid(TxValidationResult::TX_CONSENSUS,
+               std::string("why\0reason", 10), "debug\nline");
+    verify(tx);
+    tx.Error("runtime error");
+    verify(tx);
+    BlockValidationState block;
+    verify(block);
+    block.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "", "debug only");
+    verify(block);
+    block.Error("runtime error");
+    verify(block);
+
+    BlockValidationState error;
+    error.Error("runtime error");
+    verify(error);
+
+    Format(BCLog::LogFormat::JSON);
+    LogInfoEvent(BCLog::ALL, "validation_state_fixture", "{reason}")
+        .Field(LogField::Reason, tx);
+    BOOST_CHECK_EQUAL(Json()["reason"].get_str(), tx.ToString());
+    tx.Invalid(TxValidationResult::TX_CONSENSUS, std::string(5000, 'x'));
+    BOOST_CHECK_EQUAL(BCLog::LogValue<TxValidationState>::Size(tx), 5003);
+    LogInfoEvent(BCLog::ALL, "validation_state_large_fixture", "{reason}")
+        .Field(LogField::Reason, tx);
+    const auto record{Json()};
+    BOOST_CHECK(record["fields_truncated"].get_bool());
+    BOOST_CHECK(record["reason"].isNull());
+    tx.Invalid(TxValidationResult::TX_CONSENSUS, std::string(70000, 'x'));
+    BOOST_CHECK_EQUAL(BCLog::LogValue<TxValidationState>::Size(tx),
+                      BCLog::LogValue<TxValidationState>::MAX_SIZE);
+}
+
+BOOST_AUTO_TEST_CASE(explicit_info_bypass_preserves_progress_delivery) {
+    Format(BCLog::LogFormat::TEXT);
+    // Hold one window throughout this test; no timer/reset race is involved.
+    LogInstance().SetRateLimiting(BCLog::LogRateLimiter::Create(
+        [](auto, auto) {}, 1000, 1h));
+    for (int i = 0; i < 30; ++i) {
+        LogInfoEventNoRateLimit(BCLog::ALL, "progress_unthrottled", "{name}")
+            .Field(LogField::Name, std::string(99, 'p'));
+    }
+    LogInstance().Flush();
+    LogInstance().SetRateLimiting(nullptr);
+    const auto lines{Lines()};
+    BOOST_REQUIRE_EQUAL(lines.size(), 30U);
+    for (const auto &line : lines) {
+        BOOST_CHECK_EQUAL(line, std::string(99, 'p'));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(integer_hex_keeps_numeric_fields) {
+    Format(BCLog::LogFormat::JSON);
+    LogInfoEventNoRateLimit(BCLog::ALL, "hex_fixture", "version=0x{version:08x}")
+        .Field(LogField::Version, uint32_t{0x80000002});
+    const auto record{Json()};
+    BOOST_CHECK_EQUAL(record["message"].get_str(), "version=0x80000002");
+    BOOST_CHECK(record["version"].isNum());
+    BOOST_CHECK_EQUAL(record["version"].getInt<int64_t>(), 2147483650);
+    Format(BCLog::LogFormat::TEXT);
+    LogInfoEventNoRateLimit(BCLog::ALL, "hex_fixture", "version=0x{version:08x}")
+        .Field(LogField::Version, uint32_t{2});
+    BOOST_CHECK_EQUAL(Lines().at(0), "version=0x00000002");
+    for (const char *invalid : {"{version:017x}", "{version:00x}",
+                                "{version:8x}", "{version:08X}"}) {
+        const BCLog::LogEventSite site{"hex_invalid", invalid, BCLog::ALL,
+                                      BCLog::Level::Info};
+        BCLog::EventBuilder{site, nullptr}.Field(LogField::Version, 2);
+        BOOST_CHECK(Lines().at(0).starts_with(invalid));
+    }
+    LogInfoEventNoRateLimit(BCLog::ALL, "hex_signed", "{version:08x}")
+        .Field(LogField::Version, -1);
+    BOOST_CHECK(Lines().at(0).starts_with("{version:08x}"));
 }
 
 BOOST_AUTO_TEST_CASE(event_text_and_json) {
@@ -629,6 +889,284 @@ BOOST_AUTO_TEST_CASE(peer_address_and_port_are_separate) {
     BOOST_CHECK_EQUAL(record["peer_port"].getInt<int>(), 10605);
 }
 
+BOOST_AUTO_TEST_CASE(fee_rate_value_is_snapshot_and_preserves_text) {
+    Format(BCLog::LogFormat::JSON);
+    const std::array<int64_t, 8> amounts{
+        std::numeric_limits<int64_t>::min(), -100000001, -1, 0,
+        1, 100000000, 100000001, std::numeric_limits<int64_t>::max()};
+    for (const int64_t amount : amounts) {
+        CFeeRate rate{amount * SATOSHI};
+        const auto expected{rate.ToString()};
+        std::array<std::byte, BCLog::LogValue<CFeeRate>::MAX_SIZE> packed;
+        const auto size{BCLog::LogValue<CFeeRate>::Pack(rate, packed)};
+        rate = CFeeRate{Amount::zero()};
+        std::string rendered;
+        BCLog::LogValue<CFeeRate>::Render(std::span{packed}.first(size),
+                                        rendered);
+        BOOST_CHECK_EQUAL(rendered, expected);
+    }
+    CFeeRate rate{12345 * SATOSHI, 7};
+    const auto expected{rate.ToString()};
+    LogInfoEvent(BCLog::ALL, "fee_rate_snapshot", "rate={fee_rate}")
+        .Field(LogField::FeeRate, rate);
+    rate = CFeeRate{Amount::zero()};
+    const auto record{Json()};
+    BOOST_CHECK_EQUAL(record["fee_rate"].get_str(), expected);
+    BOOST_CHECK_EQUAL(record["message"].get_str(), "rate=" + expected);
+}
+
+BOOST_AUTO_TEST_CASE(addrman_events_preserve_endpoint_bucket_and_state_counts) {
+    Format(BCLog::LogFormat::JSON);
+    LogInstance().EnableCategory(BCLog::ADDRMAN);
+    const CService endpoint{LookupNumeric("250.1.1.1", 10605)};
+    const CNetAddr origin{LookupNumeric("252.2.2.2", 0)};
+    {
+        AddrMan manager{{},
+                        /*deterministic=*/true,
+                        /*consistency_check_ratio=*/0};
+        CAddress address{endpoint, NODE_NETWORK};
+        address.nTime = Now<NodeSeconds>();
+        BOOST_REQUIRE(manager.Add({address}, origin));
+        BOOST_CHECK_EQUAL(manager.size(), 1U);
+        BOOST_CHECK_EQUAL(
+            manager.Select(/*newOnly=*/true).first.ToStringAddrPort(),
+            endpoint.ToStringAddrPort());
+        manager.Good(endpoint);
+        BOOST_CHECK_EQUAL(manager.size(), 1U);
+        BOOST_CHECK_EQUAL(manager.Select().first.ToStringAddrPort(),
+                          endpoint.ToStringAddrPort());
+        BOOST_CHECK_EQUAL(manager.GetAddr(0, 0, std::nullopt).size(), 1U);
+    }
+    const auto lines{Lines()};
+    BOOST_REQUIRE_EQUAL(lines.size(), 6U);
+    bool found_add{false}, found_counts{false}, found_tried{false},
+        found_new_select{false}, found_tried_select{false},
+        found_getaddr{false};
+    for (const auto &line : lines) {
+        UniValue record;
+        BOOST_REQUIRE(record.read(line));
+        BOOST_CHECK_EQUAL(record["level"].get_str(), "debug");
+        BOOST_CHECK_EQUAL(record["category"].get_str(), "addrman");
+        BOOST_CHECK(record["fields_truncated"].isNull());
+        const auto event{record["event"].get_str()};
+        if (event == "addrman_addresses_added") {
+            found_counts = true;
+            BOOST_CHECK_EQUAL(record["addr"].get_str(), origin.ToStringAddr());
+            BOOST_CHECK_EQUAL(record["count"].getInt<int>(), 1);
+            BOOST_CHECK_EQUAL(record["candidate_count"].getInt<int>(), 1);
+            BOOST_CHECK_EQUAL(record["tried_address_count"].getInt<int>(), 0);
+            BOOST_CHECK_EQUAL(record["new_address_count"].getInt<int>(), 1);
+            BOOST_CHECK_EQUAL(
+                record["message"].get_str(),
+                "Added 1 addresses (of 1) from 252.2.2.2: 0 tried, 1 new");
+        } else if (event == "addrman_getaddr_finished") {
+            found_getaddr = true;
+            BOOST_CHECK_EQUAL(record["count"].getInt<int>(), 1);
+            BOOST_CHECK_EQUAL(record["message"].get_str(),
+                              "GetAddr returned 1 random addresses");
+        } else {
+            BOOST_CHECK_EQUAL(record["addr"].get_str(),
+                              endpoint.ToStringAddrPort());
+            if (event == "addrman_address_added_new") {
+                found_add = true;
+                BOOST_CHECK_EQUAL(record["mapped_as"].getInt<int>(), 0);
+                const int bucket{record["new_bucket_index"].getInt<int>()};
+                const int position{record["new_bucket_position"].getInt<int>()};
+                BOOST_CHECK(bucket >= 0 && position >= 0);
+                BOOST_CHECK_EQUAL(
+                    record["message"].get_str(),
+                    strprintf("Added %s mapped to AS0 to new[%i][%i]",
+                              endpoint.ToStringAddrPort(), bucket, position));
+            } else if (event == "addrman_address_moved_tried") {
+                found_tried = true;
+                BOOST_CHECK_EQUAL(record["mapped_as"].getInt<int>(), 0);
+                const int bucket{record["tried_bucket_index"].getInt<int>()};
+                const int position{
+                    record["tried_bucket_position"].getInt<int>()};
+                BOOST_CHECK(bucket >= 0 && position >= 0);
+                BOOST_CHECK_EQUAL(
+                    record["message"].get_str(),
+                    strprintf("Moved %s mapped to AS0 to tried[%i][%i]",
+                              endpoint.ToStringAddrPort(), bucket, position));
+            } else if (event == "addrman_address_selected_new") {
+                found_new_select = true;
+                BOOST_CHECK_EQUAL(record["message"].get_str(),
+                                  "Selected 250.1.1.1:10605 from new");
+            } else if (event == "addrman_address_selected_tried") {
+                found_tried_select = true;
+                BOOST_CHECK_EQUAL(record["message"].get_str(),
+                                  "Selected 250.1.1.1:10605 from tried");
+            } else {
+                BOOST_ERROR("Unexpected address-manager event: " + event);
+            }
+        }
+    }
+    BOOST_CHECK(found_add && found_counts && found_tried && found_new_select &&
+                found_tried_select && found_getaddr);
+}
+
+BOOST_AUTO_TEST_CASE(config_argument_fields_keep_redaction_and_section_text) {
+    Format(BCLog::LogFormat::JSON);
+    struct ConfigArgs : ArgsManager {
+        using ArgsManager::ReadConfigStream;
+    };
+    ConfigArgs args;
+    for (const char *option : {"-visible", "-boolean"}) {
+        args.AddArg(option, "", ArgsManager::ALLOW_ANY,
+                    OptionsCategory::OPTIONS);
+    }
+    args.AddArg("-secret", "", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE,
+                OptionsCategory::OPTIONS);
+    const char *argv[]{
+        "logging-fixture", "-noboolean=0",
+        "-visible=wss://example.invalid/p2p?token=url-canary-a962&x=1",
+        "-secret=private-canary-891a"};
+    std::string error;
+    BOOST_REQUIRE(args.ParseParameters(std::size(argv), argv, error));
+    std::istringstream config{"[regtest]\nvisible=configured\n"};
+    BOOST_REQUIRE(args.ReadConfigStream(config, "fixture.conf", error));
+    args.SelectConfigNetwork("regtest");
+    args.LogArgs();
+    const auto lines{Lines()};
+    BOOST_REQUIRE_EQUAL(lines.size(), 5U);
+    bool found_double_negative{false}, found_section{false},
+        found_secret{false}, found_url{false};
+    for (const auto &line : lines) {
+        BOOST_CHECK(line.find("url-canary-a962") == std::string::npos);
+        BOOST_CHECK(line.find("private-canary-891a") == std::string::npos);
+        UniValue record;
+        BOOST_REQUIRE(record.read(line));
+        BOOST_CHECK_EQUAL(record["level"].get_str(), "info");
+        BOOST_CHECK(record["config_option"].isStr());
+        BOOST_CHECK(record["value"].isStr());
+        const auto event{record["event"].get_str()};
+        if (event == "config_double_negative_interpreted") {
+            found_double_negative = true;
+            BOOST_CHECK_EQUAL(record["config_option"].get_str(), "boolean");
+            BOOST_CHECK_EQUAL(record["value"].get_str(), "0");
+            BOOST_CHECK_EQUAL(
+                record["message"].get_str(),
+                "Warning: parsed potentially confusing double-negative -boolean=0");
+            continue;
+        }
+        BOOST_CHECK_EQUAL(event, "config_argument_displayed");
+        const auto option{record["config_option"].get_str()};
+        const auto value{record["value"].get_str()};
+        BOOST_CHECK_EQUAL(record["message"].get_str(),
+                          record["log_prefix"].get_str() + " " +
+                              record["config_section_prefix"].get_str() +
+                              option + "=" + value);
+        if (record["log_prefix"].get_str() == "Config file arg:") {
+            found_section = true;
+            BOOST_CHECK_EQUAL(record["config_section_prefix"].get_str(),
+                              "[regtest] ");
+            BOOST_CHECK_EQUAL(value, "\"configured\"");
+        } else if (option == "secret") {
+            found_secret = true;
+            BOOST_CHECK_EQUAL(value, "****");
+        } else if (option == "visible") {
+            found_url = true;
+            BOOST_CHECK_EQUAL(value,
+                              "\"wss://example.invalid/p2p?token=***&x=1\"");
+        }
+    }
+    BOOST_CHECK(found_double_negative && found_section && found_secret &&
+                found_url);
+}
+
+BOOST_AUTO_TEST_CASE(
+    config_settings_fields_keep_unknown_keys_and_parser_errors) {
+    Format(BCLog::LogFormat::JSON);
+    ArgsManager args;
+    for (const char *option : {"-datadir", "-settings"}) {
+        args.AddArg(option, "", ArgsManager::ALLOW_ANY,
+                    OptionsCategory::OPTIONS);
+    }
+    args.ForceSetArg("-datadir", fs::PathToString(m_args.GetDataDirBase()));
+    const auto settings{m_args.GetDataDirBase() /
+                        "logging-fixture-settings.json"};
+    args.ForceSetArg("-settings", fs::PathToString(settings));
+    std::ofstream{settings} << R"({"unknown-logging-fixture":"safe"})";
+    BOOST_REQUIRE(args.ReadSettingsFile());
+    args.LogArgs();
+    const auto lines{Lines()};
+    BOOST_REQUIRE_EQUAL(lines.size(), 2U);
+    UniValue unknown, displayed;
+    BOOST_REQUIRE(unknown.read(lines[0]));
+    BOOST_REQUIRE(displayed.read(lines[1]));
+    BOOST_CHECK_EQUAL(unknown["event"].get_str(),
+                      "config_settings_option_unknown");
+    BOOST_CHECK_EQUAL(unknown["config_option"].get_str(),
+                      "unknown-logging-fixture");
+    BOOST_CHECK_EQUAL(
+        unknown["message"].get_str(),
+        "Ignoring unknown rw_settings value unknown-logging-fixture");
+    BOOST_CHECK_EQUAL(displayed["event"].get_str(),
+                      "config_settings_argument_displayed");
+    BOOST_CHECK_EQUAL(displayed["config_option"].get_str(),
+                      "unknown-logging-fixture");
+    BOOST_CHECK_EQUAL(displayed["value"].get_str(), "\"safe\"");
+    BOOST_CHECK_EQUAL(displayed["message"].get_str(),
+                      "Setting file arg: unknown-logging-fixture = \"safe\"");
+    std::ofstream{settings} << "{";
+    BOOST_CHECK(!args.ReadSettingsFile());
+    const auto failure{Json()};
+    BOOST_CHECK_EQUAL(failure["event"].get_str(), "config_settings_error");
+    BOOST_CHECK(failure["error"].isStr());
+    BOOST_CHECK(!failure["error"].get_str().empty());
+    BOOST_CHECK_EQUAL(failure["message"].get_str(), failure["error"].get_str());
+    BOOST_CHECK_EQUAL(failure["level"].get_str(), "info");
+}
+
+BOOST_AUTO_TEST_CASE(character_value_preserves_printf_byte_and_json_escaping) {
+    Format(BCLog::LogFormat::JSON);
+    for (uint8_t value :
+         std::array<uint8_t, 11>{0, 1, 9, 10, 13, 34, 38, 92, 104, 115, 127}) {
+        const auto expected{strprintf("%c", value)};
+        LogInfoEvent(BCLog::ALL, "character_snapshot", "byte=({value})")
+            .Field(LogField::Value, BCLog::LogChar{value});
+        value = 0xff;
+        const auto record{Json()};
+        BOOST_CHECK_EQUAL(record["value"].get_str(), expected);
+        BOOST_CHECK_EQUAL(record["message"].get_str(),
+                          "byte=(" + expected + ")");
+        BOOST_CHECK(record["fields_truncated"].isNull());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(hex_value_is_snapshot_and_preserves_hexstr_output) {
+    Format(BCLog::LogFormat::JSON);
+    std::vector<std::vector<uint8_t>> cases{
+        {}, {0}, {0xff}, {0, 1, 0x80, 0xff}};
+    std::vector<uint8_t> all_bytes;
+    for (int i = 0; i < 256; ++i) {
+        all_bytes.push_back(uint8_t(i));
+    }
+    cases.push_back(all_bytes);
+    for (auto bytes : cases) {
+        const auto expected{HexStr(bytes)};
+        LogInfoEvent(BCLog::ALL, "hex_snapshot", "bytes={value}")
+            .Field(LogField::Value, BCLog::LogHex{bytes});
+        // The record must not retain the view or defer reading this buffer.
+        std::fill(bytes.begin(), bytes.end(), 0x55);
+        bytes.clear();
+        bytes.shrink_to_fit();
+        const auto record{Json()};
+        BOOST_CHECK_EQUAL(record["value"].get_str(), expected);
+        BOOST_CHECK_EQUAL(record["message"].get_str(), "bytes=" + expected);
+        BOOST_CHECK(record["fields_truncated"].isNull());
+    }
+    std::vector<uint8_t> oversized(BCLog::LogValue<BCLog::LogHex>::MAX_SIZE + 1,
+                                   0xab);
+    LogInfoEvent(BCLog::ALL, "hex_snapshot", "bytes={value}")
+        .Field(LogField::Value, BCLog::LogHex{oversized})
+        .Field(LogField::Count, oversized.size());
+    const auto record{Json()};
+    BOOST_CHECK(record["value"].isNull());
+    BOOST_CHECK(record["fields_truncated"].get_bool());
+    BOOST_CHECK_EQUAL(record["count"].getInt<uint64_t>(), oversized.size());
+}
+
 BOOST_AUTO_TEST_CASE(wss_packed_address_keeps_full_payload) {
     CNetAddr address;
     BOOST_REQUIRE(
@@ -664,6 +1202,608 @@ BOOST_AUTO_TEST_CASE(wss_packed_address_keeps_full_payload) {
     const auto oversized{Json()};
     BOOST_CHECK(oversized["addr"].isNull());
     BOOST_CHECK(oversized["fields_truncated"].get_bool());
+}
+
+BOOST_AUTO_TEST_CASE(
+    block_filter_range_errors_keep_signed_heights_and_messages) {
+    Format(BCLog::LogFormat::JSON);
+    BlockFilterIndex index(interfaces::MakeChain(m_node, Params()),
+                           BlockFilterType::BASIC, 1 << 20, true);
+    Lines(); // Exclude database setup diagnostics from the operation
+             // assertions.
+    CBlockIndex stop;
+    stop.nHeight = 4;
+    std::vector<BlockFilter> filters;
+    BOOST_CHECK(!index.LookupFilterRange(-1, &stop, filters));
+    BOOST_CHECK(filters.empty());
+    auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "block_filter_start_height_negative");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "error");
+    BOOST_CHECK(row["index_start_height"].isNum());
+    BOOST_CHECK_EQUAL(row["index_start_height"].getInt<int>(), -1);
+    BOOST_CHECK_EQUAL(row["source_function"].get_str(), "LookupRange");
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "LookupRange: start height (-1) is negative");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+
+    BOOST_CHECK(!index.LookupFilterRange(5, &stop, filters));
+    BOOST_CHECK(filters.empty());
+    row = Json();
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "block_filter_height_range_reversed");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "error");
+    BOOST_CHECK(row["index_start_height"].isNum());
+    BOOST_CHECK(row["index_stop_height"].isNum());
+    BOOST_CHECK_EQUAL(row["index_start_height"].getInt<int>(), 5);
+    BOOST_CHECK_EQUAL(row["index_stop_height"].getInt<int>(), 4);
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        "LookupRange: start height (5) is greater than stop height (4)");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(ui_notifications_preserve_levels_secure_gate_and_stderr) {
+    Format(BCLog::LogFormat::JSON);
+    std::ostringstream captured;
+    struct RestoreStream {
+        std::streambuf *previous;
+        ~RestoreStream() { std::cerr.rdbuf(previous); }
+    } restore{std::cerr.rdbuf(captured.rdbuf())};
+    const std::string body{"ui test % body & \"quoted\""};
+    for (const unsigned int style :
+         {CClientUIInterface::MSG_INFORMATION, CClientUIInterface::MSG_WARNING,
+          CClientUIInterface::MSG_ERROR}) {
+        const std::string level{style == CClientUIInterface::MSG_ERROR ? "error"
+                                : style == CClientUIInterface::MSG_WARNING
+                                    ? "warning"
+                                    : "info"};
+        const std::string prefix{
+            style == CClientUIInterface::MSG_ERROR     ? "Error: "
+            : style == CClientUIInterface::MSG_WARNING ? "Warning: "
+                                                       : "Information: "};
+        captured.str("");
+        BOOST_CHECK(
+            !noui_ThreadSafeMessageBox(Untranslated(body), "unused", style));
+        const auto row{Json()};
+        BOOST_CHECK_EQUAL(row["event"].get_str(), "node_ui_message");
+        BOOST_CHECK_EQUAL(row["level"].get_str(), level);
+        BOOST_CHECK_EQUAL(row["message_text"].get_str(), body);
+        BOOST_CHECK_EQUAL(row["log_prefix"].get_str(), prefix);
+        BOOST_CHECK_EQUAL(row["message"].get_str(), prefix + body);
+        BOOST_CHECK_EQUAL(captured.str(), prefix + body + "\n");
+        BOOST_CHECK(row["fields_truncated"].isNull());
+    }
+    captured.str("");
+    const std::string secure_body{"fake-secure-ui-canary"};
+    BOOST_CHECK(!noui_ThreadSafeMessageBox(Untranslated(secure_body), "unused",
+                                           CClientUIInterface::MSG_ERROR |
+                                               CClientUIInterface::SECURE));
+    BOOST_CHECK_EQUAL(captured.str(), "Error: " + secure_body + "\n");
+    BOOST_CHECK(
+        Lines().empty()); // Guard suppresses all field capture/file output.
+}
+
+BOOST_AUTO_TEST_CASE(ui_init_message_preserves_opaque_untranslated_prose) {
+    Format(BCLog::LogFormat::JSON);
+    const std::string body{"Indexing 50%: value=17\nsecond line"};
+    noui_InitMessage(body);
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "node_ui_init_message");
+    BOOST_CHECK_EQUAL(row["message_text"].get_str(), body);
+    BOOST_CHECK_EQUAL(row["message"].get_str(), "init message: " + body);
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(
+    snapshot_base_hash_paths_preserve_optional_result_and_trailing_data) {
+    LOCK(cs_main); // ReadSnapshotBaseBlockhash requires the chainstate lock.
+    Format(BCLog::LogFormat::JSON);
+    const fs::path directory{m_args.GetDataDirBase() / "snapshot-log-control"};
+    const fs::path file_path{directory / node::SNAPSHOT_BLOCKHASH_FILENAME};
+    BOOST_REQUIRE(!fs::exists(directory));
+    BOOST_CHECK(!node::ReadSnapshotBaseBlockhash(directory));
+    auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "snapshot_base_hash_directory_missing");
+    BOOST_CHECK_EQUAL(row["path"].get_str(), fs::PathToString(directory));
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        "[snapshot] cannot read base blockhash: no chainstate dir exists at path " +
+            fs::PathToString(directory));
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+
+    BOOST_REQUIRE(fs::create_directory(directory));
+    BOOST_CHECK(!node::ReadSnapshotBaseBlockhash(directory));
+    row = Json();
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "snapshot_base_hash_file_missing");
+    BOOST_CHECK_EQUAL(row["directory"].get_str(), fs::PathToString(directory));
+    BOOST_CHECK_EQUAL(row["path"].get_str(), fs::PathToString(file_path));
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        "[snapshot] snapshot chainstate dir is malformed! no base blockhash file exists at path " +
+            fs::PathToString(directory) + ". Try deleting " +
+            fs::PathToString(file_path) + " and calling loadtxoutset again?");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+
+    const BlockHash expected{SomeHash()};
+    {
+        AutoFile file{fsbridge::fopen(file_path, "wb")};
+        BOOST_REQUIRE(!file.IsNull());
+        file << expected;
+        file << uint8_t{
+            0x58}; // Valid hash followed by one original warning trigger.
+        BOOST_REQUIRE_EQUAL(file.fclose(), 0);
+    }
+    const auto result{node::ReadSnapshotBaseBlockhash(directory)};
+    BOOST_REQUIRE(result.has_value());
+    BOOST_CHECK(
+        *result ==
+        expected); // Warning must not turn successful read into failure.
+    row = Json();
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "snapshot_base_hash_trailing_data");
+    BOOST_CHECK_EQUAL(row["path"].get_str(), fs::PathToString(file_path));
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "[snapshot] warning: unexpected trailing data in " +
+                          fs::PathToString(file_path));
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+#if (defined(MAC_OSX) && defined(F_FULLFSYNC)) || defined(__linux__)
+BOOST_AUTO_TEST_CASE(
+    file_commit_failure_preserves_error_text_and_false_return) {
+    Format(BCLog::LogFormat::JSON);
+#if defined(MAC_OSX) && defined(F_FULLFSYNC)
+    // /dev/null accepts stdio writes but cannot perform F_FULLFSYNC.
+    AutoFile file{fsbridge::fopen(fs::path{"/dev/null"}, "wb")};
+    constexpr const char *event{"file_commit_fullfsync_failed"};
+    constexpr const char *prefix{"fcntl F_FULLFSYNC failed: "};
+#else
+    // Buffer one byte so /dev/full reports its actual ENOSPC in fflush.
+    std::array<char, 4096> buffer{};
+    AutoFile file{fsbridge::fopen(fs::path{"/dev/full"}, "wb")};
+    BOOST_REQUIRE(!file.IsNull());
+    BOOST_REQUIRE_EQUAL(
+        setvbuf(file.Get(), buffer.data(), _IOFBF, buffer.size()), 0);
+    constexpr const char *event{"file_commit_stdio_flush_failed"};
+    constexpr const char *prefix{"fflush failed: "};
+#endif
+    BOOST_REQUIRE(!file.IsNull());
+    const char value{'x'};
+    BOOST_REQUIRE_EQUAL(fwrite(&value, 1, 1, file.Get()), 1U);
+    BOOST_CHECK(!FileCommit(file.Get()));
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), event);
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_REQUIRE(row["error"].isStr());
+    BOOST_CHECK(!row["error"].get_str().empty());
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      std::string{prefix} + row["error"].get_str());
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+#endif
+
+BOOST_AUTO_TEST_CASE(ignored_config_option_does_not_log_its_value) {
+    Format(BCLog::LogFormat::JSON);
+    struct ConfigArgs : ArgsManager {
+        using ArgsManager::ReadConfigStream;
+    } args;
+    std::istringstream input{
+        "unknown_logging_option=not-a-real-secret-canary-215\n"};
+    std::string error;
+    BOOST_REQUIRE(args.ReadConfigStream(input, "logging-fixture.conf", error,
+                                        /*ignore_invalid_keys=*/true));
+    BOOST_CHECK(error.empty());
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "config_unknown_option_ignored");
+    BOOST_CHECK_EQUAL(row["config_option"].get_str(), "unknown_logging_option");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        "Ignoring unknown configuration value unknown_logging_option");
+    BOOST_CHECK(row.write().find("not-a-real-secret-canary-215") ==
+                std::string::npos);
+    BOOST_CHECK(row["value"].isNull());
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(
+    asmap_missing_and_invalid_files_keep_path_and_signed_length) {
+    Format(BCLog::LogFormat::JSON);
+    const fs::path missing{m_args.GetDataDirBase() / "missing-asmap"};
+    BOOST_CHECK(DecodeAsmap(missing).empty());
+    auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "asmap_file_open_failed");
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "Failed to open asmap file from disk");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    const fs::path malformed{m_args.GetDataDirBase() / "asmap&\"invalid.raw"};
+    {
+        std::ofstream file{malformed, std::ios::binary};
+        file.put('\0'); // Too short even for the minimum RETURN ASN encoding.
+        BOOST_REQUIRE(file.good());
+    }
+    BOOST_CHECK(DecodeAsmap(malformed).empty());
+    const auto lines{Lines()};
+    BOOST_REQUIRE_EQUAL(lines.size(), 2U);
+    BOOST_REQUIRE(row.read(lines[0]));
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "asmap_file_opened");
+    BOOST_CHECK(row["asmap_length_bytes"].isNum());
+    BOOST_CHECK_EQUAL(row["asmap_length_bytes"].getInt<int64_t>(), 1);
+    BOOST_CHECK_EQUAL(row["path"].get_str(), fs::PathToString(malformed));
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      strprintf("Opened asmap file %s (%d bytes) from disk",
+                                fs::quoted(fs::PathToString(malformed)), 1));
+    BOOST_CHECK(row["fields_truncated"].isNull());
+    BOOST_REQUIRE(row.read(lines[1]));
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "asmap_file_invalid");
+    BOOST_CHECK_EQUAL(row["path"].get_str(), fs::PathToString(malformed));
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      strprintf("Sanity check of asmap file %s failed",
+                                fs::quoted(fs::PathToString(malformed))));
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(
+    flatfile_open_failure_preserves_plain_path_and_null_result) {
+    Format(BCLog::LogFormat::JSON);
+    const fs::path directory{m_args.GetDataDirBase() / "absent-flat-files"};
+    FlatFileSeq sequence{directory, "blk", 1024};
+    const FlatFilePos missing{17, 0};
+    BOOST_CHECK(sequence.Open(missing, /*read_only=*/true) == nullptr);
+    BOOST_CHECK(!fs::exists(directory));
+    const auto row{Json()};
+    const auto path{fs::PathToString(sequence.FileName(missing))};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "flatfile_open_failed");
+    BOOST_CHECK_EQUAL(row["path"].get_str(), path);
+    BOOST_CHECK_EQUAL(row["message"].get_str(), "Unable to open file " + path);
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+#if defined(__linux__) || defined(MAC_OSX)
+BOOST_AUTO_TEST_CASE(
+    flatfile_fifo_seek_failure_keeps_unsigned_offset_and_null_result) {
+    Format(BCLog::LogFormat::JSON);
+    const fs::path directory{m_args.GetDataDirBase() / "flatfile-fifo"};
+    fs::create_directories(directory);
+    FlatFileSeq sequence{directory, "blk", 1024};
+    const FlatFilePos position{18, 1};
+    const fs::path path{sequence.FileName(position)};
+    BOOST_REQUIRE_EQUAL(mkfifo(path.c_str(), 0600), 0);
+    // Hold both FIFO ends so fopen(read-only) does not wait for a writer.
+    // No bytes are exchanged: a FIFO's real fseek returns ESPIPE.
+    struct Descriptor {
+        int value;
+        ~Descriptor() {
+            if (value >= 0) close(value);
+        }
+    } holder{open(path.c_str(), O_RDWR | O_NONBLOCK)};
+    BOOST_REQUIRE(holder.value >= 0);
+    BOOST_CHECK(sequence.Open(position, /*read_only=*/true) == nullptr);
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "flatfile_seek_failed");
+    BOOST_CHECK(row["file_offset"].isNum());
+    BOOST_CHECK_EQUAL(row["file_offset"].getInt<uint64_t>(), 1U);
+    BOOST_CHECK_EQUAL(row["path"].get_str(), fs::PathToString(path));
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "Unable to seek to position 1 of " +
+                          fs::PathToString(path));
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+#endif
+
+BOOST_AUTO_TEST_CASE(
+    headers_presync_rejections_keep_peer_height_and_final_state) {
+    Format(BCLog::LogFormat::JSON);
+    LogInstance().DisableCategory(
+        BCLog::NET); // Leave only actual Info failures.
+    CBlockIndex base{Params().GenesisBlock()};
+    BlockHash base_hash{base.GetBlockHeader().GetHash()};
+    base.phashBlock = &base_hash;
+    base.nChainWork = GetBlockProof(base);
+    auto params{Params().GetConsensus()};
+    params.fPowAllowMinDifficultyBlocks = false;
+    HeadersSyncState invalid{-7, params, &base, arith_uint256{1} << 255};
+    CBlockHeader bad{base.GetBlockHeader()};
+    bad.hashPrevBlock = base_hash;
+    bad.nBits = 0; // Actual invalid target is rejected before storing a header.
+    const auto rejected{invalid.ProcessNextHeaders({bad}, true)};
+    BOOST_CHECK(!rejected.success);
+    BOOST_CHECK(invalid.GetState() == HeadersSyncState::State::FINAL);
+    auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "headers_presync_difficulty_invalid");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["peer_id"].isNum());
+    BOOST_CHECK_EQUAL(row["peer_id"].getInt<int64_t>(), -7);
+    BOOST_CHECK(row["height"].isNum());
+    BOOST_CHECK_EQUAL(row["height"].getInt<int64_t>(), base.nHeight + 1);
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        strprintf(
+            "Initial headers sync aborted with peer=%d: invalid difficulty transition at height=%i (presync phase)",
+            -7, base.nHeight + 1));
+    BOOST_CHECK(row["fields_truncated"].isNull());
+
+    // A synthetic starting tip at the future-time bound leaves zero allowed
+    // commitments. One commitment is attempted within each 610-header period,
+    // regardless of randomized offset. HeadersSyncState assumes its caller has
+    // already checked PoW; no claim that these synthetic headers are valid.
+    base.nTime =
+        Ticks<std::chrono::seconds>(GetAdjustedTime().time_since_epoch()) + MAX_FUTURE_BLOCK_TIME;
+    base_hash = base.GetBlockHeader().GetHash();
+    params.fPowAllowMinDifficultyBlocks = true;
+    HeadersSyncState bounded{8, params, &base, arith_uint256{1} << 255};
+    std::vector<CBlockHeader> headers;
+    BlockHash previous{base_hash};
+    for (unsigned i{0}; i < 610; ++i) {
+        CBlockHeader header{base.GetBlockHeader()};
+        header.hashPrevBlock = previous;
+        header.nNonce += i + 1;
+        previous = header.GetHash();
+        headers.push_back(header);
+    }
+    const auto exceeded{bounded.ProcessNextHeaders(headers, true)};
+    BOOST_CHECK(!exceeded.success);
+    BOOST_CHECK(bounded.GetState() == HeadersSyncState::State::FINAL);
+    row = Json();
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "headers_presync_commitments_exceeded");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["peer_id"].isNum());
+    BOOST_CHECK_EQUAL(row["peer_id"].getInt<int64_t>(), 8);
+    BOOST_CHECK(row["height"].isNum());
+    const auto height{row["height"].getInt<int64_t>()};
+    BOOST_CHECK(height >= base.nHeight + 1 && height <= base.nHeight + 610);
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        strprintf(
+            "Initial headers sync aborted with peer=%d: exceeded max commitments at height=%i (presync phase)",
+            8, height));
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(
+    transaction_missing_input_preserves_hash_kind_and_nullopt) {
+    Format(BCLog::LogFormat::JSON);
+    CMutableTransaction mutable_tx;
+    mutable_tx.nVersion = 2; // The shared owner remains applicable to ABC.
+    mutable_tx.vin.resize(1);
+    mutable_tx.vin[0].prevout = COutPoint{TxId{SomeHash()}, 0};
+    const auto tx{MakeTransactionRef(std::move(mutable_tx))};
+    CBlockIndex tip{Params().GenesisBlock()};
+    const CCoinsView empty;
+    BOOST_CHECK(!CalculateLockPointsAtTip(&tip, empty, *tx).has_value());
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "transaction_input_missing");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK_EQUAL(row["source_function"].get_str(), "CalculatePrevHeights");
+    BOOST_CHECK(row["input_index"].isNum());
+    BOOST_CHECK_EQUAL(row["input_index"].getInt<uint64_t>(), 0U);
+    BOOST_CHECK_EQUAL(row["tx_hash"].get_str(), tx->GetHash().GetHex());
+    BOOST_CHECK(row["txid"].isNull());
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        strprintf("ERROR: %s: Missing input %d in transaction '%s'",
+                  "CalculatePrevHeights", 0, tx->GetHash().GetHex()));
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(
+    actual_validation_caches_keep_integer_budgets_and_capacity) {
+    Format(BCLog::LogFormat::JSON);
+    const ValidationCache cache{2 * 1024 * 1024, 2 * 1024 * 1024};
+    const auto lines{Lines()};
+    BOOST_REQUIRE_EQUAL(lines.size(), 2U);
+    for (size_t index{0}; index < lines.size(); ++index) {
+        UniValue row;
+        BOOST_REQUIRE(row.read(lines[index]));
+        const std::string kind{index == 0 ? "signature" : "script execution"};
+        BOOST_CHECK_EQUAL(row["event"].get_str(),
+                          index == 0 ? "signature_cache_initialized"
+                                     : "script_execution_cache_initialized");
+        BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+        BOOST_CHECK(row["cache_requested_mib"].isNum());
+        BOOST_CHECK_EQUAL(row["cache_requested_mib"].getInt<uint64_t>(), 2U);
+        BOOST_CHECK(row["cache_allocated_mib"].isNum());
+        const auto allocated{row["cache_allocated_mib"].getInt<uint64_t>()};
+        BOOST_CHECK(allocated <= 2U);
+        BOOST_CHECK(row["cache_capacity"].isNum());
+        const auto capacity{row["cache_capacity"].getInt<uint64_t>()};
+        BOOST_CHECK(capacity > 0);
+        BOOST_CHECK_EQUAL(
+            row["message"].get_str(),
+            strprintf(
+                "Using %zu MiB out of %zu MiB requested for %s cache, able to store %zu elements",
+                size_t(allocated), size_t(2), kind, size_t(capacity)));
+        BOOST_CHECK(row["fields_truncated"].isNull());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(
+    actual_checkqueue_constructor_keeps_additional_worker_count) {
+    Format(BCLog::LogFormat::JSON);
+    CCheckQueue<std::function<std::optional<int>()>> queue{128, 0};
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "script_verification_workers");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["script_worker_threads"].isNum());
+    BOOST_CHECK_EQUAL(row["script_worker_threads"].getInt<int64_t>(), 0);
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "Script verification uses 0 additional threads");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(actual_socket_failures_keep_errno_and_connection_levels) {
+    Format(BCLog::LogFormat::JSON);
+    // Override only the factory already provided by netbase for socket tests.
+    // INVALID_SOCKET is never used for OS I/O: these virtual methods are
+    // scripted.
+    struct RestoreFactory {
+        decltype(CreateSock) previous{CreateSock};
+        ~RestoreFactory() { CreateSock = std::move(previous); }
+    } restore;
+    enum class Failure { WAIT, SOCKOPT, CONNECT };
+    class FailedSocket final : public Sock {
+        const Failure failure;
+        static void LastError(int error) {
+#ifdef WIN32
+            WSASetLastError(error);
+#else
+            errno = error;
+#endif
+        }
+
+    public:
+        explicit FailedSocket(Failure selected)
+            : Sock(INVALID_SOCKET), failure(selected) {}
+        int Connect(const sockaddr *, socklen_t) const override {
+            LastError(failure == Failure::CONNECT ? WSAEINTR : WSAEINPROGRESS);
+            return SOCKET_ERROR;
+        }
+        bool Wait(std::chrono::milliseconds, Event,
+                  Event *occurred) const override {
+            if (failure == Failure::WAIT) {
+                LastError(WSAEINTR);
+                return false;
+            }
+            if (occurred) *occurred = Sock::SEND;
+            return true;
+        }
+        int GetSockOpt(int, int, void *, socklen_t *) const override {
+            LastError(WSAEINTR);
+            return SOCKET_ERROR;
+        }
+    };
+    const CService destination{LookupNumeric("127.0.0.1", 12345)};
+    const auto address{destination.ToStringAddrPort()};
+    const auto error{NetworkErrorString(WSAEINTR)};
+    for (const auto failure : {Failure::WAIT, Failure::SOCKOPT}) {
+        CreateSock = [failure](int, int, int) {
+            return std::make_unique<FailedSocket>(failure);
+        };
+        BOOST_CHECK(!ConnectDirectly(destination, true));
+        const auto row{Json()};
+        const bool wait{failure == Failure::WAIT};
+        BOOST_CHECK_EQUAL(row["event"].get_str(),
+                          wait ? "network_connect_wait_failed"
+                               : "network_connect_sockopt_failed");
+        BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+        BOOST_CHECK_EQUAL(row["peer_address"].get_str(), address);
+        BOOST_CHECK_EQUAL(row["error"].get_str(), error);
+        BOOST_CHECK_EQUAL(
+            row["message"].get_str(),
+            (wait ? "wait for connect to " : "getsockopt() for ") + address +
+                " failed: " + error);
+        BOOST_CHECK(row["fields_truncated"].isNull());
+    }
+    CreateSock = [](int, int, int) {
+        return std::make_unique<FailedSocket>(Failure::CONNECT);
+    };
+    for (const bool manual : {true, false}) {
+        BOOST_CHECK(!ConnectDirectly(destination, manual));
+        const auto row{Json()};
+        BOOST_CHECK_EQUAL(row["event"].get_str(),
+                          manual ? "network_manual_connection_failed"
+                                 : "network_automatic_connection_failed");
+        BOOST_CHECK_EQUAL(row["level"].get_str(), manual ? "info" : "debug");
+        const auto text{"connect() to " + address + " failed: " + error};
+        BOOST_CHECK_EQUAL(row["error"].get_str(), text);
+        BOOST_CHECK_EQUAL(row["message"].get_str(), text);
+        BOOST_CHECK(row["fields_truncated"].isNull());
+    }
+    CNetAddr internal;
+    BOOST_REQUIRE(internal.SetInternal("logging-owned-invalid-destination"));
+    const CService unsupported{internal, 12345};
+    BOOST_CHECK(!ConnectDirectly(unsupported, true));
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "network_destination_unsupported");
+    BOOST_CHECK_EQUAL(row["peer_address"].get_str(),
+                      unsupported.ToStringAddrPort());
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "Cannot get sockaddr for " +
+                          unsupported.ToStringAddrPort() +
+                          ": unsupported network");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+}
+
+BOOST_AUTO_TEST_CASE(actual_tls_client_reload_keeps_the_last_valid_context) {
+    Format(BCLog::LogFormat::JSON);
+    const auto cert{m_args.GetDataDirBase() / "logging-client-cert.pem"};
+    const auto key{m_args.GetDataDirBase() / "logging-client-key.pem"};
+    const auto pem{tls::GenerateSelfSigned(
+        "logging-client.example.org", {"logging-client.example.org"}, {}, 24h)};
+    BOOST_REQUIRE(pem.has_value());
+    BOOST_REQUIRE(tls::WritePemFiles(*pem, cert, key));
+    tls::ReloadingClientContext context{cert, key};
+    const auto valid{context.Get()};
+    BOOST_REQUIRE(valid);
+    auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "tls_client_certificate_loaded");
+    BOOST_CHECK_EQUAL(row["certificate_path"].get_str(),
+                      fs::PathToString(cert));
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "Loaded TLS client certificate " +
+                          fs::PathToString(cert));
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+    const auto modified{fs::last_write_time(cert)};
+    std::ofstream{cert} << "owned-invalid-certificate";
+    fs::last_write_time(cert, modified + 2s);
+    // Exercise the real one-second reload throttle instead of changing it.
+    std::this_thread::sleep_for(1100ms);
+    BOOST_CHECK(context.Get() == valid);
+    row = Json();
+    BOOST_CHECK_EQUAL(row["event"].get_str(),
+                      "tls_client_certificate_reload_failed");
+    BOOST_CHECK_EQUAL(row["certificate_path"].get_str(),
+                      fs::PathToString(cert));
+    BOOST_CHECK(!row["error"].get_str().empty());
+    BOOST_CHECK_EQUAL(row["message"].get_str(),
+                      "Not reloading TLS client certificate " +
+                          fs::PathToString(cert) + ": " +
+                          row["error"].get_str());
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["fields_truncated"].isNull());
+    BOOST_CHECK(row.write().find("BEGIN PRIVATE KEY") == std::string::npos);
+    BOOST_CHECK(row.write().find("BEGIN CERTIFICATE") == std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(
+    actual_posix_socket_close_failure_keeps_unsigned_descriptor) {
+#ifndef WIN32
+    Format(BCLog::LogFormat::JSON);
+    // -2 is always an invalid POSIX fd, distinct from INVALID_SOCKET (-1).
+    // No owned or foreign live descriptor is closed or raced for reuse.
+    const auto descriptor{static_cast<SOCKET>(-2)};
+    {
+        Sock invalid{descriptor};
+    }
+    const auto row{Json()};
+    BOOST_CHECK_EQUAL(row["event"].get_str(), "network_socket_close_failed");
+    BOOST_CHECK_EQUAL(row["level"].get_str(), "info");
+    BOOST_CHECK(row["socket_descriptor"].isNum());
+    BOOST_CHECK_EQUAL(row["socket_descriptor"].getInt<uint64_t>(),
+                      static_cast<uint64_t>(descriptor));
+    const auto error{NetworkErrorString(EBADF)};
+    BOOST_CHECK_EQUAL(row["error"].get_str(), error);
+    BOOST_CHECK_EQUAL(
+        row["message"].get_str(),
+        strprintf("Error closing socket %d: %s", descriptor, error));
+    BOOST_CHECK(row["fields_truncated"].isNull());
+#else
+    BOOST_TEST_MESSAGE(
+        "POSIX invalid-fd control is not a Windows socket-handle test");
+#endif
 }
 
 BOOST_AUTO_TEST_SUITE_END()
