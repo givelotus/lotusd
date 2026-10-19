@@ -53,20 +53,22 @@ namespace {
 
     // Genesis allocation for C_account, byte for byte the opcode registry
     // (docs/lotus-v2/tools/opcodes.json, sha256 recorded in
-    // vm_test/opcode_coverage.json): 225 assigned bytes, 31 OP_SUCCESS_N.
+    // vm_test/opcode_coverage.json): 226 assigned bytes, 30 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);
     // after genesis, only unassigned bytes may become assigned (soft fork).
     // 0x6c (EMITLOG) counts as assigned but the scan rejects it on-chain, and
     // 0xff (EXT2) is the two-byte prefix handled by the scan.
     bool GenesisAssigned(uint8_t op) {
         return op <= 0x5d || (op >= 0x60 && op <= 0x66) ||
-               (op >= 0x69 && op <= 0x6c) || (op >= 0x70 && op <= 0x81) ||
+               (op >= 0x69 && op <= 0x6d) || (op >= 0x70 && op <= 0x81) ||
                (op >= 0x88 && op <= 0x94) || (op >= 0x98 && op <= 0xb4) ||
                (op >= 0xb8 && op <= 0xc3) || (op >= 0xc8 && op <= 0xdf) ||
                (op >= 0xe0 && op <= 0xef) || (op >= 0xf0 && op <= 0xf6) ||
                op == 0xff;
     }
+    constexpr uint8_t OP_BREAK = 0x6b;
     constexpr uint8_t OP_EMITLOG = 0x6c;
+    constexpr uint8_t OP_COND_BREAK = 0x6d;
     // Current enforcement allocation. A future activated view may add bytes.
     bool Assigned(uint8_t op) {
         return GenesisAssigned(op);
@@ -1347,10 +1349,15 @@ namespace {
                         break;
                     case 0x66:
                         throw VmFailure("RETURN");
-                    case 0x6b: {
-                        Int depth = Numeric(Pop());
+                    case OP_BREAK:
+                    case OP_COND_BREAK: {
+                        // Both forms validate depth first. Only COND_BREAK
+                        // reads a Boolean and can fall through.
+                        const Int depth = Numeric(Pop());
                         if (depth < 1 || depth > active_loops)
-                            throw VmFailure("BREAK depth");
+                            throw VmFailure(op == OP_BREAK ? "BREAK depth"
+                                                           : "COND_BREAK depth");
+                        if (op == OP_COND_BREAK && !Boolean(Pop())) break;
                         tracking_step = false;
                         Charge(OpCost(op, step_operands, step_results,
                                       cost_profile, false));
