@@ -15,24 +15,24 @@ from test_framework.util import (
 
 
 class FeatureIndexPruneTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 4
-        self.extra_args = [
-            ["-fastprune", "-prune=1", "-blockfilterindex=1", "-noparkdeepreorg"],
-            ["-fastprune", "-prune=1", "-coinstatsindex=1", "-noparkdeepreorg"],
-            [
-                "-fastprune",
-                "-prune=1",
-                "-blockfilterindex=1",
-                "-coinstatsindex=1",
-                "-noparkdeepreorg",
-            ],
-            ["-noparkdeepreorg"],
-        ]
+    extended = True
 
-    def setup_network(self):
-        # No P2P connection, so that linear_sync works
-        self.setup_nodes()
+    num_nodes = 4
+    extra_args = [
+        ["-fastprune", "-prune=1", "-blockfilterindex=1", "-noparkdeepreorg"],
+        ["-fastprune", "-prune=1", "-coinstatsindex=1", "-noparkdeepreorg"],
+        [
+            "-fastprune",
+            "-prune=1",
+            "-blockfilterindex=1",
+            "-coinstatsindex=1",
+            "-noparkdeepreorg",
+        ],
+        ["-noparkdeepreorg"],
+    ]
+
+    # No P2P connection, so that linear_sync works
+    topology = "none"
 
     def linear_sync(self, node_from, *, height_from=None):
         # Linear sync over RPC, because P2P sync may not be linear.
