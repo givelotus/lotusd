@@ -23,6 +23,7 @@
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <primitives/v2_outputs.h>
 #include <protocol.h>
 #include <script/script.h>
 #include <streams.h>
@@ -1299,7 +1300,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     const CScript funding_program(program.begin(), program.end());
     auto spend = [&](const COutPoint &prevout, Amount value) {
         CMutableTransaction tx;
-        tx.nVersion = 7; tx.fHasV2Lock = true; tx.nV2Lock = 0;
+        tx.nVersion = 7; tx.nV2Lock = 0;
         CTxIn input(prevout);
         input.nFlags = 1; input.nPathIndex = 0;
         lotus::v2::BranchWitness witness; witness.script = program;
