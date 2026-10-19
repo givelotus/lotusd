@@ -1,0 +1,83 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef CHRONIK_NATIVE_EXT_LOTUS_V2_HTTP_V2_HTTP_H
+#define CHRONIK_NATIVE_EXT_LOTUS_V2_HTTP_V2_HTTP_H
+
+#include <chronik/native/http.h>
+
+#include <ext/lotus_v2/query/branches.h>
+#include <ext/lotus_v2/service/authority.h>
+
+#include <array>
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <optional>
+
+/**
+ * The unified confirmed Lotus index API (Protobuf + canonical Proto3 JSON)
+ * registered directly on the bare-root Chronik router:
+ *
+ *   GET  /status
+ *   POST /branches/utxos
+ *   POST /branches/outputs
+ *   GET  /outputs/:txid/:out_idx
+ *   GET  /explorer/blocks
+ *   GET  /explorer/blocks/by-height/:height
+ *   GET  /explorer/blocks/:block_id
+ *   GET  /explorer/blocks/:block_id/transactions
+ *   GET  /explorer/transactions/by-id/:txid
+ *   GET  /explorer/transactions/by-hash/:txhash
+ *   GET  /explorer/transactions/by-id/:txid/inputs
+ *   GET  /explorer/transactions/by-id/:txid/outputs
+ *   GET  /explorer/transactions/by-id/:txid/witnesses
+ *   GET  /explorer/transactions/by-id/:txid/wire
+ *   GET  /explorer/assets
+ *   GET  /explorer/assets/:token_id
+ *   GET  /explorer/assets/:token_id/events
+ *   GET  /explorer/assets/:token_id/outputs
+ *
+ * Content negotiation defaults to binary Protobuf (`application/x-protobuf`)
+ * and serves canonical Proto3 JSON (`application/json`) when requested via
+ * `Accept: application/json`.
+ */
+namespace chronik::native::lotus_v2 {
+struct SharedV2Db;
+class V2Service;
+} // namespace chronik::native::lotus_v2
+
+namespace chronik::native::lotus_v2::http {
+
+/** Confirmed-index HTTP state shared across requests. */
+struct V2HttpState {
+    /** Operational transition failure; cleared only by successful indexing. */
+    std::shared_ptr<std::atomic<bool>> index_error;
+    /** Per-service-open entropy. */
+    std::array<uint8_t, 16> service_epoch{};
+    /** Confirmed database; reads answer 503 if another owner holds it. */
+    std::shared_ptr<SharedV2Db> db;
+    /** Coherent stamped node observation; empty when unavailable. */
+    std::function<AuthoritativeState()> node_anchor;
+    /** Host SHA-256 (branch filter and explorer cursor digests). */
+    query_branches::Sha256Fn sha256;
+};
+
+/** The state of an open service. */
+V2HttpState MakeV2HttpState(const V2Service &service,
+                            query_branches::Sha256Fn sha256);
+
+/**
+ * Current state per request; nullopt while the service is closed, which
+ * every route answers as index_unavailable.
+ */
+using V2HttpStateProvider = std::function<std::optional<V2HttpState>()>;
+
+/** Register the unified 18-route bare-root confirmed-index API. */
+void RegisterV2Routes(Router &router, V2HttpStateProvider provider);
+void RegisterV2ExplorerRoutes(Router &router, V2HttpStateProvider provider);
+
+} // namespace chronik::native::lotus_v2::http
+
+#endif // CHRONIK_NATIVE_EXT_LOTUS_V2_HTTP_V2_HTTP_H
