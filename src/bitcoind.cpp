@@ -192,7 +192,7 @@ static bool AppInit(NodeContext &node, int argc, char *argv[]) {
         //
         // TODO: this should be removed once gArgs.GetDataDirNet() no longer
         // creates the wallets/ subdirectory. See more info at:
-        // https://reviews.lotusdabc.org/D3312
+        // https://reviews.bitcoinabc.org/D3312
         gArgs.GetDataDirNet();
 
         // Error out when loose non-argument tokens are encountered on command
