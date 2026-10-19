@@ -13,20 +13,6 @@
 #include <string>
 #include <vector>
 
-class DummyTorControlConnection : public TorControlConnection {
-public:
-    DummyTorControlConnection() : TorControlConnection{nullptr} {}
-
-    bool Connect(const std::string &, const ConnectionCB &,
-                 const ConnectionCB &) {
-        return true;
-    }
-
-    void Disconnect() {}
-
-    bool Command(const std::string &, const ReplyHandlerCB &) { return true; }
-};
-
 void initialize_torcontrol() {
     static const auto testing_setup = MakeNoLogFileContext<>();
 }
@@ -34,7 +20,9 @@ void initialize_torcontrol() {
 FUZZ_TARGET_INIT(torcontrol, initialize_torcontrol) {
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
 
-    TorController tor_controller;
+    boost::asio::io_context io;
+    TorController tor_controller{io};
+    TorControlConnection connection{io};
     LIMITED_WHILE(fuzzed_data_provider.ConsumeBool(), 10000) {
         TorControlReply tor_control_reply;
         CallOneOf(
@@ -49,28 +37,22 @@ FUZZ_TARGET_INIT(torcontrol, initialize_torcontrol) {
         if (tor_control_reply.lines.empty()) {
             break;
         }
-        DummyTorControlConnection dummy_tor_control_connection;
         CallOneOf(
             fuzzed_data_provider,
             [&] {
-                tor_controller.add_onion_cb(dummy_tor_control_connection,
-                                            tor_control_reply);
+                tor_controller.add_onion_cb(connection, tor_control_reply);
             },
             [&] {
-                tor_controller.auth_cb(dummy_tor_control_connection,
-                                       tor_control_reply);
+                tor_controller.auth_cb(connection, tor_control_reply);
             },
             [&] {
-                tor_controller.authchallenge_cb(dummy_tor_control_connection,
-                                                tor_control_reply);
+                tor_controller.authchallenge_cb(connection, tor_control_reply);
             },
             [&] {
-                tor_controller.protocolinfo_cb(dummy_tor_control_connection,
-                                               tor_control_reply);
+                tor_controller.protocolinfo_cb(connection, tor_control_reply);
             },
             [&] {
-                tor_controller.get_socks_cb(dummy_tor_control_connection,
-                                            tor_control_reply);
+                tor_controller.get_socks_cb(connection, tor_control_reply);
             });
     }
 }
