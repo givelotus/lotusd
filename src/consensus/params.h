@@ -56,9 +56,6 @@ struct Params {
     /** Enable or disable the staking rewards by default */
     bool enableStakingRewards;
 
-    /** Enable or disable the default node-developer treasury slate by default */
-    bool enableDefaultTreasury{false};
-
     /**
      * The built-in treasury slate, which a staker's empty treasury vote is
      * for: destinations and their relative weights. When it is empty, an
