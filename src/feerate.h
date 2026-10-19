@@ -62,6 +62,9 @@ public:
         return *this;
     }
 
+    /// Return the exact fee fraction in satoshis per virtual byte.
+    FeePerVSize GetFeeFraction() const { return m_feerate; }
+
     std::string ToString() const;
 
     SERIALIZE_METHODS(CFeeRate, obj) {
