@@ -19,14 +19,12 @@
 #include <node/ui_interface.h>
 #include <script/script.h>
 #include <util/chaintype.h>
-#include <util/fs.h>
 #include <util/result.h>
 #include <util/time.h>
 #include <util/translation.h>
 
 #include <chronik/native/abc.h>
 
-#include <chronik/native/codec/hex.h>
 #include <chronik/native/error.h>
 #ifdef CHRONIK_NATIVE_HAVE_LEVELDB
 #include <chronik/native/leveldb_store.h>
@@ -36,24 +34,19 @@
 #endif
 #include <chronik/native/service.h>
 #include <chronik/native/token_io/token_index.h>
-#include <core/indexer/indexer_errors.h>
 #include <hosts/abc/abc_host.h>
 #include <hosts/abc/abc_http.h>
 #include <hosts/abc/abc_subscriber.h>
 
 #include <tinyformat.h>
 
-#include <cstdio>
 #include <limits>
-#ifndef WIN32
-#include <unistd.h>
-#endif
 
 namespace chronik {
 
 namespace {
 
-/** Identify a Lotus node by its native output fields. */
+/** Lotus V2 nodes are recognised by their native output fields. */
 template <typename TxOutT>
 constexpr bool IsLotusV2Output = requires(const TxOutT &o) { o.vBranches; };
 constexpr bool kLotusV2Node = IsLotusV2Output<CTxOut>;
@@ -279,7 +272,9 @@ bool Start(const ArgsManager &args, const Config &config,
 
     native::HostCapabilities caps;
     caps.avalanche = true;
-    caps.slp_alp_tokens = true;
+    // SLP/ALP token indexing is on for eCash and off on Lotus V2 nodes (user
+    // decision 2026-10-19), which are recognised by their V2 output fields.
+    caps.slp_alp_tokens = !kLotusV2Node;
     caps.allow_pause_on_this_chain = chain_params.IsTestChain();
     caps.witness = false;
     caps.network = NetworkName(chain_params.GetChainType());
@@ -288,55 +283,8 @@ bool Start(const ArgsManager &args, const Config &config,
 
     g_host = std::make_unique<native::abc::AbcHost>(node, std::move(caps));
     try {
-        const auto start_service = [&] {
-            return native::Service::Start(*g_host, *params);
-        };
-        std::unique_ptr<native::Service> service;
-        try {
-            service = start_service();
-        } catch (const native::indexer_errors::MissingAheadBlock &error) {
-            if (fWipe ||
-                params->indexer.backend != native::StoreBackend::Mdbx ||
-                g_host->ShutdownRequested()) {
-                throw;
-            }
-            const auto indexes = params->indexer.datadir_net / "indexes";
-            const auto active = indexes / std::string(
-                native::StoreIndexDirName(params->indexer.backend));
-            auto backup = active;
-            backup += ".before-recovery-" + native::HashToHex(error.block_hash);
-            if (!std::filesystem::is_directory(
-                    std::filesystem::symlink_status(active)) ||
-                std::filesystem::symlink_status(backup).type() !=
-                    std::filesystem::file_type::not_found) {
-                throw native::ChronikError(
-                    "Chronik recovery cannot preserve its index at " +
-                    backup.string());
-            }
-            // The failed service has closed the MDBX environment. Rename the
-            // parent once to preserve the index, then replay the node chain.
-            // A restart between these steps opens or resumes the new index.
-            std::filesystem::rename(active, backup);
-#ifndef WIN32
-            FILE *directory = fsbridge::fopen(indexes, "r");
-            if (!directory) {
-                throw native::ChronikError(
-                    "Cannot open Chronik index directory after preserving " +
-                    backup.string());
-            }
-            const bool synced = fsync(fileno(directory)) == 0;
-            const bool closed = std::fclose(directory) == 0;
-            if (!synced || !closed) {
-                throw native::ChronikError(
-                    "Cannot sync Chronik index directory after preserving " +
-                    backup.string());
-            }
-#endif
-            g_host->Log(native::LogLevel::Info,
-                        "Chronik is ahead of the recovered chain. Preserved " +
-                        backup.string() + "; rebuilding from the node chain.\n");
-            service = start_service();
-        }
+        std::unique_ptr<native::Service> service =
+            native::Service::Start(*g_host, std::move(*params));
         if (!service) {
             // Shutdown was requested during resync
             return true;
