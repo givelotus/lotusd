@@ -18,14 +18,13 @@ from test_framework.wallet import MiniWallet
 
 
 class MempoolCoinbaseTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.num_nodes = 2
-        self.extra_args = [
-            [
-                "-whitelist=noban@127.0.0.1",  # immediate tx relay
-            ],
-            [],
-        ]
+    num_nodes = 2
+    extra_args = [
+        [
+            "-whitelist=noban@127.0.0.1",  # immediate tx relay
+        ],
+        [],
+    ]
 
     def test_reorg_relay(self):
         self.log.info(
