@@ -110,8 +110,6 @@ class P2PListenOptionsTest(BitcoinTestFramework):
         """Restart node 0 with extra_args, connect a WebSocket peer that sees
         it as NODE_IP_SEEN, and collect the addresses it sends us. Stops
         `window` seconds after `until` matched (or after window seconds)."""
-        import websocket
-
         # A public listener: the RPC port only serves -rpcallowip clients,
         # which our forwarded address is not.
         public_port = p2p_port(self.num_nodes)
@@ -128,13 +126,13 @@ class P2PListenOptionsTest(BitcoinTestFramework):
         peer.send_message(msg_getaddr())
         self.wait_until(lambda: len(self.peers(0, "ws")) == 1)
         assert_equal(self.peers(0, "ws")[0]["addr"].split(":")[0], PEER_IP)
-        peer.ws.settimeout(0.5)
+        peer.sock.settimeout(0.5)
         seen = []
         deadline = time.time() + 30 if until else time.time() + window
         while time.time() < deadline:
             try:
                 msgtype, msg = peer.recv_message()
-            except websocket.WebSocketTimeoutException:
+            except TimeoutError:
                 continue
             if msgtype in (b"addr", b"addrv2"):
                 seen.extend(msg.addrs)
@@ -242,17 +240,17 @@ class P2PListenOptionsTest(BitcoinTestFramework):
 
     def test_listen_zero(self):
         self.log.info("-listen=0 accepts no WebSocket peer, even with -p2pwslisten=1")
-        import websocket
+        from test_framework.p2p_websocket import WebSocketRefused
 
         self.restart_node(0, ["-listen=0", "-nobind", "-p2pwslisten=1"])
         assert not self.plain_p2p_port_open(0)
         try:
             self.ws_client(rpc_port(0))
             raise AssertionError("WebSocket peer accepted with -listen=0")
-        except websocket.WebSocketBadStatusException as e:
+        except WebSocketRefused as e:
             # As before these options: the endpoint exists, P2P does not
             # take peers.
-            assert_equal(e.status_code, 503)
+            assert_equal(str(e).split()[1], "503")
         assert_equal(self.peers(0), [])
 
     def test_option_errors(self):
