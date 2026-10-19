@@ -18,6 +18,7 @@
 #include <key.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/output.h>
+#include <lotus_v2/tagged_hash.h>
 #include <lotus_v2/transaction.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
@@ -47,6 +48,7 @@
 
 #include <atomic>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -2018,6 +2020,19 @@ BOOST_AUTO_TEST_CASE(legacy_transaction_identity_and_caps) {
 }
 
 namespace {
+/** Sets the active V2 chain ID for one scope, then restores the previous. */
+class ScopedTestV2ChainId {
+public:
+    explicit ScopedTestV2ChainId(const lotus::v2::ChainId &chain_id)
+        : m_previous(GetActiveV2ChainId()) {
+        SetActiveV2ChainId(chain_id);
+    }
+    ~ScopedTestV2ChainId() { SetActiveV2ChainId(m_previous); }
+
+private:
+    const lotus::v2::ChainId m_previous;
+};
+
 lotus::v2::Transaction FallbackIdentityBase() {
     lotus::v2::Transaction tx;
     for (uint8_t prev : {0x11, 0x22}) {
@@ -2190,6 +2205,7 @@ BOOST_AUTO_TEST_CASE(transaction_refuses_mixed_legacy_and_v2_fields) {
                     CTxOut::V2ScriptPubKey(v2.outputs[0]));
     }
 }
+
 BOOST_AUTO_TEST_CASE(v2_state_root_round_trip) {
     lotus::v2::Output stateless;
     stateless.value = 1000;
