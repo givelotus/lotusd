@@ -38,11 +38,42 @@ adapters retain the full raw WSS host/path payload instead of silently
 shortening it to an unrelated endpoint. If the complete value exceeds the
 record, it is omitted and `fields_truncated` is set; record size is unchanged.
 
+`BCLog::LogChar{byte}` snapshots an existing single diagnostic byte, such as
+an ASCII database-key prefix, into a STRING field. Its message and structured
+value retain the original `%c` byte representation, including JSON escaping;
+it does not transcode arbitrary bytes into Unicode. The reviewed converter
+requires the unchanged old argument directly inside a `LogChar` field snapshot
+and rejects character widths, wide characters and integer substitutions.
+
+`BCLog::LogHex{bytes}` accepts a byte span and snapshots it before `Field()`
+returns. The caller may immediately mutate or release its buffer. Lowercase
+hex conversion happens on the consumer; both the message and structured field
+match `HexStr`. An oversized value is omitted in full with `fields_truncated`,
+so a diagnostic cannot silently present a shortened byte string as complete.
+Only use this for bytes already intended for logging, never private key material.
+
 A template refers to provided fields by generic name, such as `{peer_id}`.
 Fields not used in the template remain available to structured encoders and
 are appended in text output. Message wording should remain stable during
 conversion. Do not call `ToString`, `HexStr` or `strprintf` merely to construct
 an argument when a typed adapter can defer that work to the consumer.
+
+FLOAT fields accept `{elapsed_ms:f}` or `{elapsed_ms:g}` (default precision
+six), and explicit precision such as `{elapsed_ms:.2f}` or `{elapsed_ms:.3g}`.
+Precision is bounded to 0..18; widths, sign flags and dynamic precision are
+unsupported. Formatting uses the original printf backend on the consumer.
+Structured JSON keeps the original finite number, independently of rounded
+message text; NaN and infinities use JSON `null`.
+
+Copied and static STRING fields accept `{path:fsq}` to preserve existing
+`fs::quoted` diagnostics. This surrounds the human value with double quotes
+and escapes embedded quotes and ampersands with `&`; backslashes are unchanged.
+The structured field remains the original unquoted string. This format does
+not apply to numbers, hashes or custom adapters, and does not infer quoting
+from a `Path` key. Conversion rules require an exact old `fs::quoted(...)` AST
+argument. `fs::PathToString` may still run where it did before; only quotation
+and escaping move to the consumer. The existing fixed-record snapshot and
+omission/`fields_truncated` rules remain unchanged.
 
 Scope conventions are enforced by `check-log-events`: `peer_*` carries PeerId,
 `rpc_call_*` carries Method, `mempool_tx_*` carries TxId, and `block_connect_*`
