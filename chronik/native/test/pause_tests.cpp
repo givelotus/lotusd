@@ -80,6 +80,29 @@ BOOST_AUTO_TEST_CASE(pause_blocks_until_resume) {
                       "-chronikallowpause arg.\n");
 }
 
+BOOST_AUTO_TEST_CASE(shutdown_releases_writer_and_prevents_late_pause) {
+    auto [pause, notify] = Pause::NewPair(true);
+    notify.DoPause();
+    std::promise<void> waiting;
+    auto writer_entered = waiting.get_future();
+    auto writer = std::async(std::launch::async, [&] {
+        pause.BlockIfPaused([&](LogLevel, std::string_view) {
+            waiting.set_value();
+        });
+    });
+    BOOST_CHECK(writer_entered.wait_for(5s) == std::future_status::ready);
+    BOOST_CHECK(writer.wait_for(0s) == std::future_status::timeout);
+
+    notify.ReleaseForShutdown();
+    BOOST_CHECK(writer.wait_for(5s) == std::future_status::ready);
+    BOOST_CHECK(!pause.IsPaused());
+    BOOST_CHECK_EXCEPTION(notify.DoPause(), ChronikError, [](auto &e) {
+        return HasMsg(e, PAUSE_SHUTDOWN_MSG);
+    });
+    BOOST_CHECK(!pause.IsPaused());
+    notify.Resume();
+}
+
 BOOST_AUTO_TEST_CASE(dropping_notify_resumes) {
     auto pair = Pause::NewPair(true);
     Pause pause = std::move(pair.first);

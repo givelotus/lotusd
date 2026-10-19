@@ -20,6 +20,7 @@ struct PauseState {
     std::mutex mu;
     std::condition_variable cv;
     bool paused = false;
+    bool shutting_down = false;
     bool sender_alive = true;
     bool receiver_alive = true;
 };
@@ -102,6 +103,18 @@ void PauseNotify::Release() noexcept {
 void PauseNotify::DoPause() const { Send(true); }
 void PauseNotify::Resume() const { Send(false); }
 
+void PauseNotify::ReleaseForShutdown() const {
+    if (!m_state) {
+        return;
+    }
+    {
+        std::lock_guard lock(m_state->mu);
+        m_state->shutting_down = true;
+        m_state->paused = false;
+    }
+    m_state->cv.notify_all();
+}
+
 void PauseNotify::Send(bool pause) const {
     if (!m_is_pause_allowed) {
         throw ChronikError(std::string(PAUSE_NOT_ALLOWED_MSG));
@@ -114,6 +127,9 @@ void PauseNotify::Send(bool pause) const {
         // watch::Sender::send fails (value not stored) without receivers
         if (!m_state->receiver_alive) {
             throw ChronikError(std::string(PAUSE_CHANNEL_CLOSED_MSG));
+        }
+        if (pause && m_state->shutting_down) {
+            throw ChronikError(std::string(PAUSE_SHUTDOWN_MSG));
         }
         m_state->paused = pause;
     }

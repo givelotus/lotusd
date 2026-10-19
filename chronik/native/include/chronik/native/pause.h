@@ -31,6 +31,9 @@ struct PauseState;
 /** "403: Pause is not allowed on this node; enable with -chronikallowpause" */
 inline constexpr std::string_view PAUSE_NOT_ALLOWED_MSG =
     "403: Pause is not allowed on this node; enable with -chronikallowpause";
+/** A pause request arrived after native shutdown began. */
+inline constexpr std::string_view PAUSE_SHUTDOWN_MSG =
+    "503: Chronik is shutting down";
 /** PauseNotifyError::NotifyFailed (declared in Rust, never returned). */
 inline constexpr std::string_view PAUSE_NOTIFY_FAILED_MSG =
     "500: Failed notifying pause";
@@ -91,12 +94,16 @@ public:
     /**
      * Pause the corresponding Pause, such that the next BlockIfPaused blocks.
      * No-op if already paused. Throws ChronikError(PAUSE_NOT_ALLOWED_MSG) if
-     * pausing is not allowed, ChronikError(PAUSE_CHANNEL_CLOSED_MSG) if the
-     * Pause was destroyed.
+     * pausing is not allowed, ChronikError(PAUSE_SHUTDOWN_MSG) during
+     * shutdown, or ChronikError(PAUSE_CHANNEL_CLOSED_MSG) if the Pause was
+     * destroyed.
      */
     void DoPause() const;
     /** Resume; any pending BlockIfPaused returns immediately. */
     void Resume() const;
+
+    /** Wake the writer and reject further pauses for this service lifetime. */
+    void ReleaseForShutdown() const;
 
     bool IsPauseAllowed() const { return m_is_pause_allowed; }
 
