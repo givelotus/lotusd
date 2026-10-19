@@ -133,7 +133,6 @@ public:
 
         // The default treasury slate, which a staker's empty treasury vote
         // is for, is not chosen yet: it must be set here before launch.
-        consensus.enableDefaultTreasury = true;
         consensus.defaultTreasuryOutputs = NoDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
@@ -252,7 +251,6 @@ public:
 
         // The default treasury slate, which a staker's empty treasury vote
         // is for, is not chosen yet: it must be set here before launch.
-        consensus.enableDefaultTreasury = false;
         consensus.defaultTreasuryOutputs = NoDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
@@ -355,10 +353,7 @@ public:
         // The staking rewards are disabled by default on regtest.
         consensus.enableStakingRewards = false;
 
-        // Regtest's test slate. Auto-synthesis is disabled by default for
-        // regtest unless opted in via -avalanchedefaulttreasury=1 or
-        // -avalanchetreasuryaddress.
-        consensus.enableDefaultTreasury = false;
+        // A staker's empty treasury vote is for this test slate.
         consensus.defaultTreasuryOutputs = RegtestDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
