@@ -1236,7 +1236,7 @@
   "time": 4
  },
  {
-  "name": "wallet_txn_clone.py --mineblock",
+  "name": "wallet_txn_clone.py[mineblock]",
   "time": 5
  },
  {
@@ -1244,7 +1244,7 @@
   "time": 4
  },
  {
-  "name": "wallet_txn_doublespend.py --mineblock",
+  "name": "wallet_txn_doublespend.py[mineblock]",
   "time": 5
  },
  {
