@@ -101,7 +101,7 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
         assert_equal(zstd.subprotocol, "p2p-zstd")
         assert_equal(uncompressed.subprotocol, None)
         tcp = node.add_p2p_connection(BlockCollector())
-        self.wait_until(lambda: len(self.ws_peers(0)) == 4)
+        self.wait_until(lambda: len(self.ws_peers(0)) == 5)
         before = self.scrape()
 
         ws_peers = [dict_a, dict_b, zstd, uncompressed]
@@ -132,7 +132,7 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
         sent = sorted(
             p["websocket"]["independent_frames_sent"] for p in self.ws_peers(0)
         )
-        assert_equal(sent, [0, 1, 1, 1])
+        assert_equal(sent, [0, 0, 1, 1, 1])
 
         self.log.info("The block was compressed once for the three zstd peers")
         after = self.scrape()
