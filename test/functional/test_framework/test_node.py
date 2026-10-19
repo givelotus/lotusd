@@ -108,7 +108,7 @@ class TestNode:
         self.index = i
         self.p2p_conn_index = 1
         self.datadir = datadir
-        self.lotusdconf = os.path.join(self.datadir, "lotusd.conf")
+        self.bitcoinconf = os.path.join(self.datadir, "lotusd.conf")
         self.stdout_dir = os.path.join(self.datadir, "stdout")
         self.stderr_dir = os.path.join(self.datadir, "stderr")
         self.chain = chain
@@ -181,14 +181,14 @@ class TestNode:
                 "VALGRIND_SUPPRESSIONS_FILE", default_suppressions_file
             )
             self.binary = "valgrind"
-            self.lotusdd_args = [bitcoind] + self.default_args
+            self.bitcoind_args = [bitcoind] + self.default_args
             self.default_args = [
                 f"--suppressions={suppressions_file}",
                 "--gen-suppressions=all",
                 "--exit-on-first-error=yes",
                 "--error-exitcode=1",
                 "--quiet",
-            ] + self.lotusdd_args
+            ] + self.bitcoind_args
 
         if emulator is not None:
             if not os.path.isfile(emulator):
@@ -1229,7 +1229,7 @@ class TestNodeCLI:
         self.binary = binary
         self.datadir = datadir
         self.input = None
-        self.log = logging.getLogger("TestFramework.lotusdcli")
+        self.log = logging.getLogger("TestFramework.bitcoincli")
         self.emulator = emulator
 
     def __call__(self, *options, cli_input=None):
