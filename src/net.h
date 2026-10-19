@@ -896,6 +896,10 @@ public:
         bool whitelist_forcerelay = DEFAULT_WHITELISTFORCERELAY;
         bool whitelist_relay = DEFAULT_WHITELISTRELAY;
         bool m_capture_messages = false;
+        //! P2P WebSocket peers known by their TLS key (canonical pins)
+        std::vector<NetKeyPermissions> vWhitelistedKeys;
+        //! Drop inbound P2P WebSocket peers whose key is not listed above
+        bool m_websocket_require_known_key{false};
     };
 
     void Init(const Options &connOptions)
@@ -939,6 +943,9 @@ public:
         whitelist_forcerelay = connOptions.whitelist_forcerelay;
         whitelist_relay = connOptions.whitelist_relay;
         m_capture_messages = connOptions.m_capture_messages;
+        vWhitelistedKeys = connOptions.vWhitelistedKeys;
+        m_websocket_require_known_key =
+            connOptions.m_websocket_require_known_key;
     }
 
     // test only
@@ -1294,6 +1301,9 @@ private:
     std::vector<NetWhitelistPermissions> vWhitelistedRangeIncoming;
     // Whitelisted ranges for outgoing connections.
     std::vector<NetWhitelistPermissions> vWhitelistedRangeOutgoing;
+    // P2P WebSocket peers known by their TLS public key (-p2pwebsocketpeer)
+    std::vector<NetKeyPermissions> vWhitelistedKeys;
+    bool m_websocket_require_known_key{false};
 
     unsigned int nSendBufferMaxSize{0};
     unsigned int nReceiveFloodSize{0};
