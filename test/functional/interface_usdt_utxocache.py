@@ -160,16 +160,11 @@ def c_string_to_str(c_string):
 
 
 class UTXOCacheTracepointTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = False
-        self.num_nodes = 1
-        self.extra_args = [["-txindex"]]
+    setup_clean_chain = False
+    num_nodes = 1
+    extra_args = [["-txindex"]]
 
-    def skip_test_if_missing_module(self):
-        self.skip_if_platform_not_linux()
-        self.skip_if_no_bitcoind_tracepoints()
-        self.skip_if_no_python_bcc()
-        self.skip_if_no_bpf_permissions()
+    requires = {"linux", "usdt", "bcc", "bpf_permissions"}
 
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])

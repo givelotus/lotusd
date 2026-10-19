@@ -71,13 +71,11 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class AcceptBlockTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.num_nodes = 2
-        self.extra_args = [["-noparkdeepreorg"], ["-minimumchainwork=0x10"]]
+    setup_clean_chain = True
+    num_nodes = 2
+    extra_args = [["-noparkdeepreorg"], ["-minimumchainwork=0x10"]]
 
-    def setup_network(self):
-        self.setup_nodes()
+    topology = "none"
 
     def check_hash_in_chaintips(self, node, blockhash):
         tips = node.getchaintips()
