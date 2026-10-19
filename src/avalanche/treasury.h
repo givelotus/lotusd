@@ -58,8 +58,8 @@ static constexpr size_t MAX_TREASURY_OUTPUTS = 64;
 static constexpr size_t MAX_TRACKED_TREASURY_BLOCKS = 128;
 
 /**
- * Default weight assigned to an -avalanchetreasuryaddress=<addr> entry when no
- * explicit :weight suffix is provided.
+ * Default weight of a treasury payout given without an explicit :weight
+ * suffix.
  */
 static constexpr uint32_t DEFAULT_TREASURY_OUTPUT_WEIGHT = 100;
 
@@ -85,21 +85,6 @@ std::vector<CTxOut> ComputeProportionalTreasuryOutputs(
  */
 bool ParseTreasuryAddressEntry(const std::string &entry, CScript &scriptOut,
                                uint32_t &weightOut);
-
-/**
- * Parse repeatable or comma-separated `-avalanchetreasuryaddress` values into a
- * weighted treasury template.
- */
-bool ParseTreasuryAddressArgs(
-    const std::vector<std::string> &rawArgs,
-    std::vector<std::pair<CScript, uint32_t>> &templateOut);
-
-/**
- * Resolve the active treasury payout template: `-avalanchetreasuryaddress` CLI
- * / config override if set, otherwise `params.defaultTreasuryOutputs`.
- */
-std::vector<std::pair<CScript, uint32_t>>
-GetDefaultTreasuryTemplate(const Consensus::Params &params);
 
 /**
  * TreasuryContenderId identifies a treasury payout proposal for the block
@@ -235,8 +220,6 @@ class TreasuryContenderCache {
     std::deque<BlockHash> m_blockOrder;
     /** Blocks for which the stake tally has picked a local winner. */
     std::unordered_set<BlockHash, SaltedUint256Hasher> m_talliedBlocks;
-    std::vector<std::pair<CScript, uint32_t>> defaultTreasuryOutputs;
-    Amount m_defaultTreasuryReward{Amount::zero()};
 
     void trackBlockInOrder(const BlockHash &prevblockhash,
                            size_t maxTrackedBlocks = MAX_TRACKED_TREASURY_BLOCKS);
@@ -244,35 +227,6 @@ class TreasuryContenderCache {
 
 public:
     TreasuryContenderCache() = default;
-
-    void setDefaultTreasuryOutputs(
-        const std::vector<std::pair<CScript, uint32_t>> &entries,
-        Amount defaultReward = Amount::zero()) {
-        defaultTreasuryOutputs = entries;
-        if (defaultReward > Amount::zero()) {
-            m_defaultTreasuryReward = defaultReward;
-        }
-    }
-
-    const std::vector<std::pair<CScript, uint32_t>> &
-    getDefaultTreasuryOutputs() const {
-        return defaultTreasuryOutputs;
-    }
-
-    TreasuryContenderId registerDefaultTreasuryContender(
-        const CBlockIndex *pindexPrev, Amount blockSubsidy,
-        TreasuryContenderId *outContenderId = nullptr);
-
-    TreasuryContenderId registerDefaultTreasuryContender(
-        const BlockHash &prevblockhash, int blockheight, Amount blockSubsidy,
-        TreasuryContenderId *outContenderId = nullptr);
-
-    TreasuryContenderId registerDefaultTreasuryContender(
-        const BlockHash &prevblockhash, Amount blockSubsidy,
-        TreasuryContenderId *outContenderId = nullptr) {
-        return registerDefaultTreasuryContender(prevblockhash, 0, blockSubsidy,
-                                                outContenderId);
-    }
 
     void cleanup(const int requestedMinHeight);
     void cleanup(const BlockHash &keepBlockHash);
@@ -290,18 +244,6 @@ public:
     bool add(const BlockHash &prevblockhash, int blockheight,
              const std::vector<CTxOut> &outputs,
              uint8_t status = TreasuryContenderStatus::TREASURY_UNKNOWN);
-
-    TreasuryContenderId add(const BlockHash &prevblockhash,
-                            const std::vector<CTxOut> &outputs,
-                            Amount totalReward);
-
-    bool add(const BlockHash &prevblockhash,
-             const std::vector<CTxOut> &outputs,
-             TreasuryContenderId *outContenderId = nullptr);
-
-    bool setLocalWinner(const TreasuryContenderId &contenderId) {
-        return accept(contenderId);
-    }
 
     bool setWinner(const CBlockIndex *pindex,
                    const std::vector<CTxOut> &outputs);
@@ -351,6 +293,14 @@ public:
         return m_talliedBlocks.count(prevblockhash) > 0;
     }
 
+    /**
+     * Get the treasury winners for the block after prevblockhash: a manual
+     * winner, then the winner set, the slates finalized by polling before
+     * our own tally's pick. Returns false when no winner is known yet.
+     */
+    bool getWinners(const BlockHash &prevblockhash,
+                    std::vector<std::vector<CTxOut>> &winners) const;
+    /** The first of getWinners, which a miner pays. */
     bool getWinner(const BlockHash &prevblockhash,
                    std::vector<CTxOut> &outputs) const;
 };
