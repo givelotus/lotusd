@@ -22,6 +22,7 @@
 #include <consensus/validation.h>
 #include <feerate.h>
 #include <logging.h>
+#include <logging/values.h>
 #include <minerfund.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/policy.h>
@@ -277,10 +278,13 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
         pblock->vtx[0]->GetTotalSize() +
         (blockFitter.nBlockSize - BlockFitter::COINBASE_RESERVED_SIZE);
 
-    LogPrintf(
-        "CreateNewBlock(): total size: %u txs: %u fees: %ld sigChecks %d\n",
-        nSerializeSize, blockFitter.nBlockTx, blockFitter.nFees,
-        blockFitter.nBlockSigChecks);
+    LogInfoEvent(
+        BCLog::ALL, "block_template_created",
+        "CreateNewBlock(): total size: {bytes} txs: {count} fees: {amount_sats} sigChecks {sig_checks}")
+        .Field(BCLog::LogField::Bytes, nSerializeSize)
+        .Field(BCLog::LogField::Count, blockFitter.nBlockTx)
+        .Field(BCLog::LogField::AmountSats, blockFitter.nFees / SATOSHI)
+        .Field(BCLog::LogField::SigChecks, blockFitter.nBlockSigChecks);
 
     // Fill in header.
     pblock->hashPrevBlock = pindexPrev->GetBlockHash();
@@ -329,10 +333,11 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntryRef &entry) {
                       entry->GetFee());
 
     if (fPrintPriority) {
-        LogPrintf(
-            "fee rate %s txid %s\n",
-            CFeeRate(entry->GetModifiedFee(), entry->GetTxSize()).ToString(),
-            entry->GetTx().GetId().ToString());
+        LogInfoEvent(BCLog::ALL, "mining_transaction_fee_rate",
+                     "fee rate {fee_rate} txid {txid}")
+            .Field(BCLog::LogField::FeeRate,
+                   CFeeRate(entry->GetModifiedFee(), entry->GetTxSize()))
+            .Field(BCLog::LogField::TxId, entry->GetTx().GetId());
     }
 }
 
