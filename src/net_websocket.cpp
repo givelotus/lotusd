@@ -152,6 +152,9 @@ std::string SecWebSocketAccept(const std::string &key) {
 }
 
 P2PWebSocketCompression CompressionForProtocol(std::string_view protocol) {
+    if (protocol == P2P_WS_PROTOCOL_V2) {
+        return P2PWebSocketCompression::P2P_V2;
+    }
     if (protocol == P2P_WS_PROTOCOL_ZSTD_DICT) {
         return P2PWebSocketCompression::ZSTD_DICT;
     }
@@ -240,6 +243,7 @@ HandshakeHTTP2(const DialerState &state, std::unique_ptr<HandshakeSock> sock,
         return std::nullopt;
     }
     if (!h2->ResponseHeader("sec-websocket-extensions").empty() ||
+        selected != P2P_WS_PROTOCOL_V2 ||
         !OfferedProtocol(state.protocols, selected)) {
         LogEvent(BCLog::NET, "websocket_h2_upgrade_invalid_response",
                  "WebSocket upgrade to {addr} (HTTP/2): invalid response")
@@ -423,7 +427,7 @@ Handshake(const DialerState &state, std::unique_ptr<Sock> &&tcp,
         ToLower(header("connection")).find("upgrade") == std::string::npos ||
         header("sec-websocket-accept") != SecWebSocketAccept(key) ||
         !header("sec-websocket-extensions").empty() ||
-        !OfferedProtocol(state.protocols, selected)) {
+        selected != P2P_WS_PROTOCOL_V2) {
         LogEvent(BCLog::NET, "websocket_upgrade_invalid_response",
                  "WebSocket upgrade to {addr}: invalid response")
             .Field(BCLog::LogField::Addr, url.authority);
@@ -459,9 +463,10 @@ bool StartP2PWebSocketDialer(const std::optional<fs::path> &client_cert,
     for (const std::string &entry : pins) {
         // A host never contains '=', so the first one separates the pin.
         const size_t eq{entry.find('=')};
-        const auto pin{eq == std::string::npos
-                           ? std::nullopt
-                           : DecodeSpkiPin(std::string_view{entry}.substr(eq + 1))};
+        const auto pin{
+            eq == std::string::npos
+                ? std::nullopt
+                : DecodeSpkiPin(std::string_view{entry}.substr(eq + 1))};
         if (!pin || eq == 0) {
             LogInfoEvent(
                 BCLog::ALL, "websocket_pin_config_invalid",
@@ -477,20 +482,13 @@ bool StartP2PWebSocketDialer(const std::optional<fs::path> &client_cert,
     if (!state->client_ctx->Get()) {
         return false;
     }
-    // "p2p-zstd-v1,p2p-zstd" by default; "none" offers plain messages.
-    for (const std::string &token : util::SplitString(offer, ',')) {
-        const std::string t{util::TrimString(token)};
-        if (t == P2P_WS_PROTOCOL_ZSTD_DICT || t == P2P_WS_PROTOCOL_ZSTD) {
-            state->protocols += (state->protocols.empty() ? "" : ", ") + t;
-        } else if (t == "permessage-deflate") {
-            LogInfoEvent(
-                BCLog::ALL, "websocket_offer_deflate_ignored",
-                "-p2pwebsocketoffer: permessage-deflate is only accepted from inbound clients, not offered");
-        } else if (t != "none") {
-            LogInfoEvent(BCLog::ALL, "websocket_offer_unknown_ignored",
-                         "Ignoring unknown -p2pwebsocketoffer entry {value}")
-                .Field(BCLog::LogField::Value, t);
-        }
+    // Lotus peers speak only p2p-v2.
+    state->protocols = P2P_WS_PROTOCOL_V2;
+    if (offer != P2P_WS_PROTOCOL_V2) {
+        LogInfoEvent(
+            BCLog::ALL, "websocket_offer_ignored",
+            "Ignoring -p2pwebsocketoffer={value}: Lotus peers speak p2p-v2 only")
+            .Field(BCLog::LogField::Value, offer);
     }
     WITH_LOCK(g_dialer_mutex, g_dialer = state);
     SetWebSocketDialer([](std::unique_ptr<Sock> &&tcp,
