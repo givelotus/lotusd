@@ -18,6 +18,7 @@
 #include <key.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/output.h>
+#include <lotus_v2/tagged_hash.h>
 #include <lotus_v2/transaction.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
