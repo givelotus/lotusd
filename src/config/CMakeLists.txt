@@ -194,9 +194,6 @@ set(ENABLE_WALLET ${BUILD_WALLET})
 set(ENABLE_CHRONIK ${BUILD_CHRONIK})
 set(ENABLE_CHRONIK_NATIVE ${BUILD_CHRONIK})
 
-# Activate ZeroMQ
-set(ENABLE_ZMQ ${BUILD_ZMQ})
-
 # Try to find libqrencode
 # Only used in the wallet GUI
 if(ENABLE_QRCODE AND BUILD_WALLET AND BUILD_QT)
