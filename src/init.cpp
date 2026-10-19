@@ -42,6 +42,7 @@
 #include <interfaces/node.h>
 #include <kernel/caches.h>
 #include <logging.h>
+#include <logging/values.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <mapport.h>
 #include <mempool_args.h>
@@ -263,7 +264,9 @@ void Shutdown(NodeContext &node) {
     if (!lock_shutdown) {
         return;
     }
-    LogPrintf("%s: In progress...\n", __func__);
+    LogInfoEvent(BCLog::ALL, "node_shutdown_started",
+                 "{source_function}: In progress...")
+        .Field(BCLog::LogField::SourceFunction, __func__);
     Assert(node.args);
 
     /// Note: Shutdown() must be able to handle cases in which initialization
@@ -439,15 +442,21 @@ void Shutdown(NodeContext &node) {
 
     try {
         if (!fs::remove(GetPidFile(*node.args))) {
-            LogPrintf("%s: Unable to remove PID file: File does not exist\n",
-                      __func__);
+            LogInfoEvent(
+                BCLog::ALL, "node_shutdown_pid_file_missing",
+                "{source_function}: Unable to remove PID file: File does not exist")
+                .Field(BCLog::LogField::SourceFunction, __func__);
         }
     } catch (const fs::filesystem_error &e) {
-        LogWarning("%s: Unable to remove PID file: %s\n", __func__,
-                   e.code().message());
+        LogWarningEvent(BCLog::ALL, "node_shutdown_pid_file_remove_failed",
+                        "{source_function}: Unable to remove PID file: {error}")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::Error, e.code().message());
     }
 
-    LogPrintf("%s: done\n", __func__);
+    LogInfoEvent(BCLog::ALL, "node_shutdown_completed",
+                 "{source_function}: done")
+        .Field(BCLog::LogField::SourceFunction, __func__);
     LogInstance().Flush();
 }
 
@@ -492,7 +501,7 @@ static void OnRPCStopped() {
     rpc_notify_block_change_connection.disconnect();
     RPCNotifyBlockChange(nullptr);
     g_best_block_cv.notify_all();
-    LogDebug(BCLog::RPC, "RPC stopped.\n");
+    LogEvent(BCLog::RPC, "rpc_service_stopped", "RPC stopped.");
 }
 
 void SetupServerArgs(NodeContext &node) {
@@ -2268,25 +2277,34 @@ void InitParameterInteraction(ArgsManager &args) {
     // The wallet UI is served by the RPC server.
     if (args.GetBoolArg("-gui", walletpwa::DEFAULT_GUI)) {
         if (args.SoftSetBoolArg("-server", true)) {
-            LogPrintf("%s: parameter interaction: -gui=1 -> setting "
-                      "-server=1\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -gui=1 -> setting -server=1")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-gui"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-server"))
+            .Field(BCLog::LogField::ConfigEnabled, true);
         }
     }
     // when specifying an explicit binding address, you want to listen on it
     // even when -connect or -proxy is specified.
     if (args.IsArgSet("-bind")) {
         if (args.SoftSetBoolArg("-listen", true)) {
-            LogPrintf(
-                "%s: parameter interaction: -bind set -> setting -listen=1\n",
-                __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -bind set -> setting -listen=1")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-bind"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-listen"))
+            .Field(BCLog::LogField::ConfigEnabled, true);
         }
     }
     if (args.IsArgSet("-whitebind")) {
         if (args.SoftSetBoolArg("-listen", true)) {
-            LogPrintf("%s: parameter interaction: -whitebind set -> setting "
-                      "-listen=1\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -whitebind set -> setting -listen=1")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-whitebind"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-listen"))
+            .Field(BCLog::LogField::ConfigEnabled, true);
         }
     }
 
@@ -2294,14 +2312,20 @@ void InitParameterInteraction(ArgsManager &args) {
         // when only connecting to trusted nodes, do not seed via DNS, or listen
         // by default.
         if (args.SoftSetBoolArg("-dnsseed", false)) {
-            LogPrintf("%s: parameter interaction: -connect set -> setting "
-                      "-dnsseed=0\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -connect set -> setting -dnsseed=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-connect"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-dnsseed"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
         if (args.SoftSetBoolArg("-listen", false)) {
-            LogPrintf("%s: parameter interaction: -connect set -> setting "
-                      "-listen=0\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -connect set -> setting -listen=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-connect"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-listen"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
     }
 
@@ -2309,23 +2333,32 @@ void InitParameterInteraction(ArgsManager &args) {
         // to protect privacy, do not listen by default if a default proxy
         // server is specified.
         if (args.SoftSetBoolArg("-listen", false)) {
-            LogPrintf(
-                "%s: parameter interaction: -proxy set -> setting -listen=0\n",
-                __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -proxy set -> setting -listen=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-proxy"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-listen"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
         // to protect privacy, do not map ports when a proxy is set. The user
         // may still specify -listen=1 to listen locally, so don't rely on this
         // happening through -listen below.
         if (args.SoftSetBoolArg("-natpmp", false)) {
-            LogPrintf(
-                "%s: parameter interaction: -proxy set -> setting -natpmp=0\n",
-                __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -proxy set -> setting -natpmp=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-proxy"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-natpmp"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
         // to protect privacy, do not discover addresses by default
         if (args.SoftSetBoolArg("-discover", false)) {
-            LogPrintf("%s: parameter interaction: -proxy set -> setting "
-                      "-discover=0\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -proxy set -> setting -discover=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-proxy"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-discover"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
     }
 
@@ -2333,19 +2366,28 @@ void InitParameterInteraction(ArgsManager &args) {
         // do not map ports or try to retrieve public IP when not listening
         // (pointless)
         if (args.SoftSetBoolArg("-natpmp", false)) {
-            LogPrintf(
-                "%s: parameter interaction: -listen=0 -> setting -natpmp=0\n",
-                __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -listen=0 -> setting -natpmp=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-listen"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-natpmp"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
         if (args.SoftSetBoolArg("-discover", false)) {
-            LogPrintf(
-                "%s: parameter interaction: -listen=0 -> setting -discover=0\n",
-                __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -listen=0 -> setting -discover=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-listen"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-discover"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
         if (args.SoftSetBoolArg("-listenonion", false)) {
-            LogPrintf("%s: parameter interaction: -listen=0 -> setting "
-                      "-listenonion=0\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -listen=0 -> setting -listenonion=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-listen"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-listenonion"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
         if (args.SoftSetBoolArg("-i2pacceptincoming", false)) {
             LogPrintf("%s: parameter interaction: -listen=0 -> setting "
@@ -2371,18 +2413,24 @@ void InitParameterInteraction(ArgsManager &args) {
     if (args.IsArgSet("-externalip")) {
         // if an explicit public IP is specified, do not try to find others
         if (args.SoftSetBoolArg("-discover", false)) {
-            LogPrintf("%s: parameter interaction: -externalip set -> setting "
-                      "-discover=0\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -externalip set -> setting -discover=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-externalip"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-discover"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
     }
 
     // disable whitelistrelay in blocksonly mode
     if (args.GetBoolArg("-blocksonly", DEFAULT_BLOCKSONLY)) {
         if (args.SoftSetBoolArg("-whitelistrelay", false)) {
-            LogPrintf("%s: parameter interaction: -blocksonly=1 -> setting "
-                      "-whitelistrelay=0\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -blocksonly=1 -> setting -whitelistrelay=0")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-blocksonly"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-whitelistrelay"))
+            .Field(BCLog::LogField::ConfigEnabled, false);
         }
     }
 
@@ -2390,9 +2438,12 @@ void InitParameterInteraction(ArgsManager &args) {
     // them in the first place.
     if (args.GetBoolArg("-whitelistforcerelay", DEFAULT_WHITELISTFORCERELAY)) {
         if (args.SoftSetBoolArg("-whitelistrelay", true)) {
-            LogPrintf("%s: parameter interaction: -whitelistforcerelay=1 -> "
-                      "setting -whitelistrelay=1\n",
-                      __func__);
+            LogInfoEvent(BCLog::ALL, "config_parameter_interaction",
+                     "{source_function}: parameter interaction: -whitelistforcerelay=1 -> setting -whitelistrelay=1")
+            .Field(BCLog::LogField::SourceFunction, __func__)
+            .Field(BCLog::LogField::TriggerOption, BCLog::LogStatic("-whitelistforcerelay"))
+            .Field(BCLog::LogField::ConfigOption, BCLog::LogStatic("-whitelistrelay"))
+            .Field(BCLog::LogField::ConfigEnabled, true);
         }
     }
 
@@ -2428,10 +2479,11 @@ std::set<BlockFilterType> g_enabled_filter_types;
 
 [[noreturn]] static void new_handler_terminate() {
     // Rather than throwing std::bad-alloc if allocation fails, terminate
-    // immediately to (try to) avoid chain corruption. Since LogPrintf may
+    // immediately to (try to) avoid chain corruption. Since logging may
     // itself allocate memory, set the handler directly to terminate first.
     std::set_new_handler(std::terminate);
-    LogPrintf("Error: Out of memory. Terminating.\n");
+    LogInfoEvent(BCLog::ALL, "node_memory_exhausted",
+                 "Error: Out of memory. Terminating.");
 
     // The log was successful, terminate now.
     std::terminate();
@@ -2631,9 +2683,12 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     if (fAvalanche && maxAvalancheOutbound > nMaxConnections) {
         nMaxConnections = std::max(maxAvalancheOutbound, nMaxConnections);
         // Indicate the value set by the user
-        LogPrintf("Increasing -maxconnections from %d to %d to comply with "
-                  "-maxavalancheoutbound\n",
-                  nUserMaxConnections, nMaxConnections);
+        LogInfoEvent(
+            BCLog::ALL, "connection_limit_increased",
+            "Increasing -maxconnections from {requested_connection_limit} to {connection_limit} to comply with -maxavalancheoutbound")
+            .Field(BCLog::LogField::RequestedConnectionLimit,
+                   nUserMaxConnections)
+            .Field(BCLog::LogField::ConnectionLimit, nMaxConnections);
     }
 
     // Trim requested connection counts, to fit into system limitations
@@ -2663,9 +2718,12 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         // Not categorizing as "Warning" because this is the normal behavior for
         // platforms using the select() interface for which FD_SETSIZE is
         // usually 1024.
-        LogPrintf("Reducing -maxconnections from %d to %d, because of system "
-                  "limitations.\n",
-                  nUserMaxConnections, nMaxConnections);
+        LogInfoEvent(
+            BCLog::ALL, "connection_limit_reduced",
+            "Reducing -maxconnections from {requested_connection_limit} to {connection_limit}, because of system limitations.")
+            .Field(BCLog::LogField::RequestedConnectionLimit,
+                   nUserMaxConnections)
+            .Field(BCLog::LogField::ConnectionLimit, nMaxConnections);
     }
 
     // Step 3: parameter-to-internal-flags
@@ -2896,22 +2954,22 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         return false;
     }
 
-    LogPrintf("Using at most %i automatic connections (%i file descriptors "
-              "available)\n",
-              nMaxConnections, nFD);
+    LogInfoEvent(
+        BCLog::ALL, "connection_limits_selected",
+        "Using at most {connection_limit} automatic connections ({file_descriptor_limit} file descriptors available)")
+        .Field(BCLog::LogField::ConnectionLimit, nMaxConnections)
+        .Field(BCLog::LogField::FileDescriptorLimit, nFD);
 
     // Warn about relative -datadir path.
     if (args.IsArgSet("-datadir") &&
         !args.GetPathArg("-datadir").is_absolute()) {
-        LogPrintf("Warning: relative datadir option '%s' specified, which will "
-                  "be interpreted relative to the current working directory "
-                  "'%s'. This is fragile, because if bitcoin is started in the "
-                  "future from a different location, it will be unable to "
-                  "locate the current data files. There could also be data "
-                  "loss if bitcoin is started while in a temporary "
-                  "directory.\n",
-                  args.GetArg("-datadir", ""),
-                  fs::PathToString(fs::current_path()));
+        LogInfoEvent(
+            BCLog::ALL, "relative_data_directory",
+            "Warning: relative datadir option '{data_directory_argument}' specified, which will be interpreted relative to the current working directory '{directory}'. This is fragile, because if bitcoin is started in the future from a different location, it will be unable to locate the current data files. There could also be data loss if bitcoin is started while in a temporary directory.")
+            .Field(BCLog::LogField::DataDirectoryArgument,
+                   args.GetArg("-datadir", ""))
+            .Field(BCLog::LogField::Directory,
+                   fs::PathToString(fs::current_path()));
     }
 
     assert(!node.scheduler);
@@ -2938,7 +2996,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             },
             BCLog::RATELIMIT_MAX_BYTES, BCLog::RATELIMIT_WINDOW));
     } else {
-        LogInfo("Log rate limiting disabled\n");
+        LogInfoEvent(BCLog::ALL, "log_rate_limit_disabled",
+                     "Log rate limiting disabled");
     }
 
     // Check disk space every 5 minutes to avoid db corruption.
@@ -2946,7 +3005,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         [&args] {
             constexpr uint64_t min_disk_space = 250_MiB;
             if (!CheckDiskSpace(args.GetBlocksDirPath(), min_disk_space)) {
-                LogPrintf("Shutting down due to lack of disk space!\n");
+                LogInfoEvent(BCLog::ALL, "shutdown_disk_space",
+                             "Shutting down due to lack of disk space!");
                 StartShutdown();
             }
             return true;
@@ -3027,10 +3087,12 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                 return false;
             }
             const uint256 asmap_version = (HashWriter{} << asmap).GetHash();
-            LogPrintf("Using asmap version %s for IP bucketing\n",
-                      asmap_version.ToString());
+            LogInfoEvent(BCLog::ALL, "asmap_version_selected",
+                         "Using asmap version {asmap_hash} for IP bucketing")
+                .Field(BCLog::LogField::ASMapHash, asmap_version);
         } else {
-            LogPrintf("Using /16 prefix for IP bucketing\n");
+            LogInfoEvent(BCLog::ALL, "ip_bucketing_legacy",
+                         "Using /16 prefix for IP bucketing");
         }
 
         uiInterface.InitMessage(_("Loading P2P addresses...").translated);
@@ -3289,9 +3351,11 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     Assert(!ApplyArgsManOptions(args, chainman_opts));
 
     if (chainman_opts.checkpoints_enabled) {
-        LogPrintf("Checkpoints will be verified.\n");
+        LogInfoEvent(BCLog::ALL, "checkpoint_verification_enabled",
+                     "Checkpoints will be verified.");
     } else {
-        LogPrintf("Skipping checkpoint verification.\n");
+        LogInfoEvent(BCLog::ALL, "checkpoint_verification_disabled",
+                     "Skipping checkpoint verification.");
     }
 
     BlockManager::Options blockman_opts{
@@ -3306,20 +3370,32 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     const auto [index_cache_sizes, kernel_cache_sizes] =
         CalculateCacheSizes(args, g_enabled_filter_types.size());
 
-    LogInfo("Cache configuration:\n");
-    LogInfo("* Using %.1f MiB for block index database\n",
-            kernel_cache_sizes.block_tree_db * (1.0 / 1024 / 1024));
+    LogInfoEvent(BCLog::ALL, "cache_configuration", "Cache configuration:");
+    LogInfoEvent(
+        BCLog::ALL, "cache_block_index_budget",
+        "* Using {database_cache_mib:.1f} MiB for block index database")
+        .Field(BCLog::LogField::DatabaseCacheMiB,
+               kernel_cache_sizes.block_tree_db * (1.0 / 1024 / 1024));
     if (args.GetBoolArg("-txindex", DEFAULT_TXINDEX)) {
-        LogInfo("* Using %.1f MiB for transaction index database\n",
-                index_cache_sizes.tx_index * (1.0 / 1024 / 1024));
+        LogInfoEvent(
+            BCLog::ALL, "cache_transaction_index_budget",
+            "* Using {database_cache_mib:.1f} MiB for transaction index database")
+            .Field(BCLog::LogField::DatabaseCacheMiB,
+                   index_cache_sizes.tx_index * (1.0 / 1024 / 1024));
     }
     for (BlockFilterType filter_type : g_enabled_filter_types) {
-        LogInfo("* Using %.1f MiB for %s block filter index database\n",
-                index_cache_sizes.filter_index * (1.0 / 1024 / 1024),
-                BlockFilterTypeName(filter_type));
+        LogInfoEvent(
+            BCLog::ALL, "cache_block_filter_index_budget",
+            "* Using {database_cache_mib:.1f} MiB for {name} block filter index database")
+            .Field(BCLog::LogField::DatabaseCacheMiB,
+                   index_cache_sizes.filter_index * (1.0 / 1024 / 1024))
+            .Field(BCLog::LogField::Name, BlockFilterTypeName(filter_type));
     }
-    LogInfo("* Using %.1f MiB for chain state database\n",
-            kernel_cache_sizes.coins_db * (1.0 / 1024 / 1024));
+    LogInfoEvent(
+        BCLog::ALL, "cache_chainstate_database_budget",
+        "* Using {database_cache_mib:.1f} MiB for chain state database")
+        .Field(BCLog::LogField::DatabaseCacheMiB,
+               kernel_cache_sizes.coins_db * (1.0 / 1024 / 1024));
 
     assert(!node.mempool);
     assert(!node.chainman);
@@ -3345,10 +3421,13 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         return InitError(strprintf(_("-maxmempool must be at least %d MB"),
                                    std::ceil(nMempoolSizeMin / 1000000.0)));
     }
-    LogInfo("* Using %.1f MiB for in-memory UTXO set (plus up to %.1f MiB of "
-            "unused mempool space)\n",
-            kernel_cache_sizes.coins * (1.0 / 1024 / 1024),
-            mempool_opts.max_size_bytes * (1.0 / 1024 / 1024));
+    LogInfoEvent(
+        BCLog::ALL, "cache_utxo_memory_budget",
+        "* Using {utxo_cache_mib:.1f} MiB for in-memory UTXO set (plus up to {unused_mempool_cache_mib:.1f} MiB of unused mempool space)")
+        .Field(BCLog::LogField::UTXOCacheMiB,
+               kernel_cache_sizes.coins * (1.0 / 1024 / 1024))
+        .Field(BCLog::LogField::UnusedMempoolCacheMiB,
+               mempool_opts.max_size_bytes * (1.0 / 1024 / 1024));
 
     bool do_reindex{args.GetBoolArg("-reindex", false)};
     const bool do_reindex_chainstate{
@@ -3373,11 +3452,13 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         // latter is not in libbitcoinkernel.
         chainman.snapshot_download_completed = [&node]() {
             if (!node.chainman->m_blockman.IsPruneMode()) {
-                LogPrintf("[snapshot] re-enabling NODE_NETWORK services\n");
+                LogInfoEvent(BCLog::ALL, "snapshot_network_service_restored",
+                             "[snapshot] re-enabling NODE_NETWORK services");
                 node.connman->AddLocalServices(NODE_NETWORK);
             }
 
-            LogPrintf("[snapshot] restarting indexes\n");
+            LogInfoEvent(BCLog::ALL, "snapshot_indexes_restarting",
+                         "[snapshot] restarting indexes");
 
             // Drain the validation interface queue to ensure that the old
             // indexes don't have any pending work.
@@ -3387,9 +3468,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                 index->Interrupt();
                 index->Stop();
                 if (!(index->Init() && index->StartBackgroundSync())) {
-                    LogPrintf("[snapshot] WARNING failed to restart index %s "
-                              "on snapshot chain\n",
-                              index->GetName());
+                    LogInfoEvent(
+                        BCLog::ALL, "snapshot_index_restart_failed",
+                        "[snapshot] WARNING failed to restart index {name} on snapshot chain")
+                        .Field(BCLog::LogField::Name, index->GetName());
                 }
             }
         };
@@ -3442,8 +3524,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                                        node.chainman->m_options.datadir /
                                        HEADERS_TIME_FILE_NAME));
                 fLoaded = true;
-                LogPrintf(" block index %15dms\n",
-                          GetTimeMillis() - load_block_index_start_time);
+                LogInfoEvent(BCLog::ALL, "block_index_startup_completed",
+                             " block index {elapsed_milliseconds:15d}ms")
+                    .Field(BCLog::LogField::ElapsedMilliseconds,
+                           GetTimeMillis() - load_block_index_start_time);
             }
         }
 
@@ -3469,7 +3553,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                     do_reindex = true;
                     AbortShutdown();
                 } else {
-                    LogPrintf("Aborted block database rebuild. Exiting.\n");
+                    LogInfoEvent(BCLog::ALL, "block_database_rebuild_aborted",
+                                 "Aborted block database rebuild. Exiting.");
                     return false;
                 }
             } else {
@@ -3483,7 +3568,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     // As the program has not fully started yet, Shutdown() is possibly
     // overkill.
     if (ShutdownRequested()) {
-        LogPrintf("Shutdown requested. Exiting.\n");
+        LogInfoEvent(BCLog::ALL, "startup_shutdown_requested",
+                     "Shutdown requested. Exiting.");
         return false;
     }
 
@@ -3601,11 +3687,13 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         // Prior to setting NODE_NETWORK, check if we can provide historical
         // blocks.
         if (!background_sync_in_progress) {
-            LogPrintf("Setting NODE_NETWORK on non-prune mode\n");
+            LogInfoEvent(BCLog::ALL, "network_service_enabled",
+                         "Setting NODE_NETWORK on non-prune mode");
             nLocalServices = ServiceFlags(nLocalServices | NODE_NETWORK);
         } else {
-            LogPrintf("Running node in NODE_NETWORK_LIMITED mode until "
-                      "snapshot background sync completes\n");
+            LogInfoEvent(BCLog::ALL, "snapshot_network_limited",
+                         "Running node in NODE_NETWORK_LIMITED mode until "
+                         "snapshot background sync completes");
         }
     }
 
@@ -3666,7 +3754,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             ImportBlocks(chainman, avalanche, vImportFiles);
             if (args.GetBoolArg("-stopafterblockimport",
                                 DEFAULT_STOPAFTERBLOCKIMPORT)) {
-                LogPrintf("Stopping after block import\n");
+                LogInfoEvent(BCLog::ALL, "block_import_stop_requested",
+                             "Stopping after block import");
                 StartShutdown();
                 return;
             }
@@ -3711,7 +3800,9 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     //// debug print
     {
         LOCK(cs_main);
-        LogPrintf("block tree size = %u\n", chainman.BlockIndex().size());
+        LogInfoEvent(BCLog::ALL, "block_index_loaded",
+                     "block tree size = {count}")
+            .Field(BCLog::LogField::Count, chainman.BlockIndex().size());
         chain_active_height = chainman.ActiveChain().Height();
         if (const CBlockIndex *tip{chainman.ActiveChain().Tip()}) {
             node::SetTipMetrics(tip->nHeight, tip->GetBlockTime());
@@ -3734,7 +3825,8 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
             tip_info->header_time = chainman.m_best_header->GetBlockTime();
         }
     }
-    LogPrintf("nBestHeight = %d\n", chain_active_height);
+    LogInfoEvent(BCLog::ALL, "chain_tip_loaded", "nBestHeight = {height}")
+        .Field(BCLog::LogField::Height, chain_active_height);
     if (node.peerman) {
         node.peerman->SetBestHeight(chain_active_height);
     }

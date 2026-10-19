@@ -31,6 +31,7 @@
 #include <kernel/chain.h>
 #include <kernel/mempool_entry.h>
 #include <logging.h>
+#include <logging/values.h>
 #include <lotus_v2/signing.h>
 #include <merkleblock.h>
 #include <net_block_message_cache.h>
@@ -2176,7 +2177,9 @@ void PeerManagerImpl::MaybeSetPeerAsAnnouncingHeaderAndIDs(NodeId nodeid) {
 
     CNodeState *nodestate = State(nodeid);
     if (!nodestate) {
-        LogDebug(BCLog::NET, "node state unavailable: peer=%d\n", nodeid);
+        LogEvent(BCLog::NET, "peer_state_unavailable",
+                 "node state unavailable: peer={peer_id}")
+            .Field(BCLog::LogField::PeerId, nodeid);
         return;
     }
     if (!nodestate->m_provides_cmpctblocks) {
@@ -2340,10 +2343,10 @@ void PeerManagerImpl::FindNextBlocksToDownload(
     const CBlockIndex *snap_base{m_chainman.GetSnapshotBaseBlock()};
     if (snap_base && state->pindexBestKnownBlock->GetAncestor(
                          snap_base->nHeight) != snap_base) {
-        LogDebug(BCLog::NET,
-                 "Not downloading blocks from peer=%d, which doesn't have the "
-                 "snapshot block in its best chain.\n",
-                 peer.m_id);
+        LogEvent(BCLog::NET, "peer_snapshot_chain_missing",
+                 "Not downloading blocks from peer={peer_id}, which doesn't "
+                 "have the snapshot block in its best chain.")
+            .Field(BCLog::LogField::PeerId, peer.m_id);
         return;
     }
 
@@ -2839,7 +2842,9 @@ void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
 
     WITH_LOCK(cs_proofrequest, m_proofrequest.DisconnectedPeer(nodeid));
 
-    LogDebug(BCLog::NET, "Cleared nodestate for peer=%d\n", nodeid);
+    LogEvent(BCLog::NET, "peer_state_cleared",
+             "Cleared nodestate for peer={peer_id}")
+        .Field(BCLog::LogField::PeerId, nodeid);
 }
 
 PeerRef PeerManagerImpl::GetPeerRef(NodeId id) const {
@@ -2954,8 +2959,10 @@ void PeerManagerImpl::Misbehaving(Peer &peer, node::MisbehaviorReason reason,
     const std::string message_prefixed =
         message.empty() ? "" : (": " + message);
     peer.m_should_discourage = true;
-    LogDebug(BCLog::NET, "Misbehaving: peer=%d%s\n", peer.m_id,
-             message_prefixed);
+    LogEvent(BCLog::NET, "peer_misbehavior",
+             "Misbehaving: peer={peer_id}{reason}")
+        .Field(BCLog::LogField::PeerId, peer.m_id)
+        .Field(BCLog::LogField::Reason, message_prefixed);
 }
 
 void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid,
@@ -3019,7 +3026,10 @@ void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid,
             break;
     }
     if (message != "") {
-        LogDebug(BCLog::NET, "peer=%d: %s\n", nodeid, message);
+        LogEvent(BCLog::NET, "peer_validation_feedback",
+                 "peer={peer_id}: {reason}")
+            .Field(BCLog::LogField::PeerId, nodeid)
+            .Field(BCLog::LogField::Reason, message);
     }
 }
 
@@ -3053,7 +3063,10 @@ void PeerManagerImpl::MaybePunishNodeForTx(NodeId nodeid,
             break;
     }
     if (message != "") {
-        LogDebug(BCLog::NET, "peer=%d: %s\n", nodeid, message);
+        LogEvent(BCLog::NET, "peer_validation_feedback",
+                 "peer={peer_id}: {reason}")
+            .Field(BCLog::LogField::PeerId, nodeid)
+            .Field(BCLog::LogField::Reason, message);
     }
 }
 
@@ -3108,8 +3121,10 @@ PeerManagerImpl::FetchBlock(const Config &config, NodeId peer_id,
         return "Node not fully connected";
     }
 
-    LogDebug(BCLog::NET, "Requesting block %s from peer=%d\n", hash.ToString(),
-             peer_id);
+    LogEvent(BCLog::NET, "peer_block_requested",
+             "Requesting block {block_hash} from peer={peer_id}")
+        .Field(BCLog::LogField::BlockHash, hash)
+        .Field(BCLog::LogField::PeerId, peer_id);
     return std::nullopt;
 }
 
@@ -4356,10 +4371,10 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
              inv.IsMsgFilteredBlk()) &&
             // nodes with the download permission may exceed target
             !pfrom.HasPermission(NetPermissionFlags::Download)) {
-            LogDebug(
-                BCLog::NET,
-                "historical block serving limit reached, disconnect peer=%d\n",
-                pfrom.GetId());
+            LogEvent(BCLog::NET, "peer_block_historical_limit",
+                     "historical block serving limit reached, disconnect "
+                     "peer={peer_id}")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
             return;
         }
@@ -4373,10 +4388,10 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
               ((peer.m_our_services & NODE_NETWORK) != NODE_NETWORK) &&
               (tip->nHeight - pindex->nHeight >
                (int)NODE_NETWORK_LIMITED_MIN_BLOCKS + 2)))) {
-            LogDebug(BCLog::NET,
+            LogEvent(BCLog::NET, "peer_block_limited_height",
                      "Ignore block request below NODE_NETWORK_LIMITED "
-                     "threshold, disconnect peer=%d\n",
-                     pfrom.GetId());
+                     "threshold, disconnect peer={peer_id}")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
 
             // disconnect node and prevent it from stalling (would otherwise
             // wait for the missing block)
@@ -4401,8 +4416,10 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
                      "peer=%s\n",
                      pfrom.GetId());
         } else {
-            LogError("Cannot load block from disk, disconnect peer=%d\n",
-                     pfrom.GetId());
+            LogErrorEvent(
+                BCLog::ALL, "peer_block_disk_read_failed",
+                "Cannot load block from disk, disconnect peer={peer_id}")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
         }
         pfrom.fDisconnect = true;
     };
@@ -4857,8 +4874,11 @@ bool PeerManagerImpl::IsContinuationOfLowWorkHeadersSync(
                 bool sent_getheaders =
                     MaybeSendGetHeaders(pfrom, locator, peer);
                 Assume(sent_getheaders);
-                LogDebug(BCLog::NET, "more getheaders (from %s) to peer=%d\n",
-                         locator.vHave.front().ToString(), pfrom.GetId());
+                LogEvent(
+                    BCLog::NET, "peer_headers_requested",
+                    "more getheaders (from {block_hash}) to peer={peer_id}")
+                    .Field(BCLog::LogField::BlockHash, locator.vHave.front())
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
             }
         }
 
@@ -5049,15 +5069,19 @@ void PeerManagerImpl::HeadersDirectFetchBlocks(const Config &config,
                 }
                 vGetData.push_back(CInv(MSG_BLOCK, pindex->GetBlockHash()));
                 BlockRequested(config, pfrom.GetId(), *pindex);
-                LogDebug(BCLog::NET, "Requesting block %s from  peer=%d\n",
-                         pindex->GetBlockHash().ToString(), pfrom.GetId());
+                LogEvent(BCLog::NET, "peer_block_requested",
+                         "Requesting block {block_hash} from  peer={peer_id}")
+                    .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash())
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
             }
             if (vGetData.size() > 1) {
-                LogDebug(BCLog::NET,
-                         "Downloading blocks toward %s (%d) via headers "
-                         "direct fetch\n",
-                         last_header.GetBlockHash().ToString(),
-                         last_header.nHeight);
+                LogEvent(
+                    BCLog::NET, "relay_headers_direct_fetch",
+                    "Downloading blocks toward {block_hash} ({height}) via "
+                    "headers direct fetch")
+                    .Field(BCLog::LogField::BlockHash,
+                           last_header.GetBlockHash())
+                    .Field(BCLog::LogField::Height, last_header.nHeight);
             }
             if (vGetData.size() > 0) {
                 if (!m_opts.ignore_incoming_txs &&
@@ -5114,9 +5138,10 @@ void PeerManagerImpl::UpdatePeerStateForReceivedHeaders(
             // the minimum chain work, even if a peer has a chain past our tip,
             // as an anti-DoS measure.
             if (pfrom.IsOutboundOrBlockRelayConn()) {
-                LogPrintf("Disconnecting outbound peer %d -- headers "
-                          "chain has insufficient work\n",
-                          pfrom.GetId());
+                LogInfoEvent(
+                    BCLog::ALL, "peer_headers_insufficient_work",
+                    "Disconnecting outbound peer {peer_id} -- headers chain has insufficient work")
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
                 pfrom.fDisconnect = true;
             }
         }
@@ -5135,8 +5160,9 @@ void PeerManagerImpl::UpdatePeerStateForReceivedHeaders(
             nodestate->pindexBestKnownBlock->nChainWork >=
                 m_chainman.ActiveChain().Tip()->nChainWork &&
             !nodestate->m_chain_sync.m_protect) {
-            LogDebug(BCLog::NET, "Protecting outbound peer=%d from eviction\n",
-                     pfrom.GetId());
+            LogEvent(BCLog::NET, "peer_eviction_protected",
+                     "Protecting outbound peer={peer_id} from eviction")
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             nodestate->m_chain_sync.m_protect = true;
             ++m_outbound_peers_with_protect_from_disconnect;
         }
@@ -5416,13 +5442,16 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
             // mempool, allowing the node to function as a gateway for
             // nodes hidden behind it.
             if (!m_mempool.exists(tx.GetId())) {
-                LogPrintf(
-                    "Not relaying non-mempool transaction %s from "
-                    "forcerelay peer=%d\n",
-                    tx.GetId().ToString(), pfrom.GetId());
+                LogInfoEvent(BCLog::ALL, "relay_forced_nonmempool_rejected",
+                             "Not relaying non-mempool transaction {txid} from"
+                             " forcerelay peer={peer_id}")
+                    .Field(BCLog::LogField::TxId, tx.GetId())
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
             } else {
-                LogPrintf("Force relaying tx %s from peer=%d\n",
-                          tx.GetId().ToString(), pfrom.GetId());
+                LogInfoEvent(BCLog::ALL, "relay_transaction_forced",
+                             "Force relaying tx {txid} from peer={peer_id}")
+                    .Field(BCLog::LogField::TxId, tx.GetId())
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
                 RelayTransaction(tx.GetId());
             }
         }
@@ -5501,9 +5530,9 @@ void PeerManagerImpl::FinishTxAdmission(CNode &pfrom, Peer & /*peer*/,
             });
 
         if (nEvicted > 0) {
-            LogDebug(BCLog::TXPACKAGES,
-                     "conflicting pool overflow, removed %u tx\n",
-                     nEvicted);
+            LogEvent(BCLog::TXPACKAGES, "relay_conflicting_pool_overflow",
+                     "conflicting pool overflow, removed {count} tx")
+                .Field(BCLog::LogField::Count, nEvicted);
         }
     }
 }
@@ -5661,8 +5690,9 @@ bool PeerManagerImpl::ProcessOrphanTx(const Config &config, Peer &peer) {
         const TxId &orphanTxId = porphanTx->GetId();
 
         if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
-            LogDebug(BCLog::TXPACKAGES, "   accepted orphan tx %s\n",
-                     orphanTxId.ToString());
+            LogEvent(BCLog::TXPACKAGES, "relay_orphan_accepted",
+                "   accepted orphan tx {txid}")
+            .Field(BCLog::LogField::TxId, orphanTxId);
             ProcessValidTx(peer.m_id, porphanTx);
             return true;
         }
@@ -6448,8 +6478,10 @@ void PeerManagerImpl::ProcessMessage(
         }
         // Disconnect if we connected to ourself
         if (pfrom.IsInboundConn() && !m_connman.CheckIncomingNonce(nNonce)) {
-            LogPrintf("connected to self at %s, disconnecting\n",
-                      pfrom.addr.ToStringAddrPort());
+            LogInfoEvent(BCLog::ALL, "peer_self_connection_detected",
+                         "connected to self at {addr}, disconnecting")
+                .Field(BCLog::LogField::Addr, pfrom.addr.ToStringAddrPort())
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
             return;
         }
@@ -6612,14 +6644,21 @@ void PeerManagerImpl::ProcessMessage(
         }
 
         if (!pfrom.IsInboundConn()) {
-            LogPrintf("New outbound peer connected: version: %d, blocks=%d, "
-                      "peer=%d%s (%s)\n",
-                      pfrom.nVersion.load(), peer->m_starting_height,
-                      pfrom.GetId(),
-                      (fLogIPs ? strprintf(", peeraddr=%s",
-                                           pfrom.addr.ToStringAddrPort())
-                               : ""),
-                      pfrom.ConnectionTypeAsString());
+            LogInfoEvent(
+                BCLog::ALL, "peer_outbound_connected",
+                "New outbound peer connected: version: {version}, blocks={height}, peer={peer_id}{peer_address_suffix} ({conn_type})")
+                .Field(BCLog::LogField::Version, pfrom.nVersion.load())
+                .Field(BCLog::LogField::Height, peer->m_starting_height.load())
+                .Field(BCLog::LogField::PeerId, pfrom.GetId())
+                .Field(BCLog::LogField::PeerAddressSuffix,
+                       (fLogIPs ? strprintf(", peeraddr=%s",
+                                            pfrom.addr.ToStringAddrPort())
+                                : ""))
+                .Field(BCLog::LogField::ConnType,
+                       pfrom.ConnectionTypeAsString())
+                .Field(
+                    BCLog::LogField::Addr,
+                    (fLogIPs ? pfrom.addr.ToStringAddrPort() : std::string{}));
         }
 
         // Tell our peer we are willing to provide version 1
@@ -7036,10 +7075,11 @@ void PeerManagerImpl::ProcessMessage(
                 }
                 AddKnownTx(*peer, txid);
                 if (reject_tx_invs) {
-                    LogDebug(BCLog::NET,
-                             "transaction (%s) inv sent in violation of "
-                             "protocol, disconnecting peer=%d\n",
-                             txid.ToString(), pfrom.GetId());
+                    LogEvent(BCLog::NET, "relay_transaction_inv_violation",
+                        "transaction ({txid}) inv sent in violation of "
+                        "protocol, disconnecting peer={peer_id}")
+                    .Field(BCLog::LogField::TxId, txid)
+                    .Field(BCLog::LogField::PeerId, pfrom.GetId());
                     pfrom.fDisconnect = true;
                     return;
                 }
@@ -7181,8 +7221,10 @@ void PeerManagerImpl::ProcessMessage(
                  pfrom.GetId());
         for (; pindex; pindex = m_chainman.ActiveChain().Next(pindex)) {
             if (pindex->GetBlockHash() == hashStop) {
-                LogDebug(BCLog::NET, "  getblocks stopping at %d %s\n",
-                         pindex->nHeight, pindex->GetBlockHash().ToString());
+                LogEvent(BCLog::NET, "relay_getblocks_stopped",
+                         "  getblocks stopping at {height} {block_hash}")
+                    .Field(BCLog::LogField::Height, pindex->nHeight)
+                    .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash());
                 break;
             }
             // If pruning, don't inv blocks unless we have on disk and are
@@ -7195,10 +7237,12 @@ void PeerManagerImpl::ProcessMessage(
                 (!pindex->nStatus.hasData() ||
                  pindex->nHeight <= m_chainman.ActiveChain().Tip()->nHeight -
                                         nPrunedBlocksLikelyToHave)) {
-                LogDebug(
-                    BCLog::NET,
-                    " getblocks stopping, pruned or too old block at %d %s\n",
-                    pindex->nHeight, pindex->GetBlockHash().ToString());
+                LogEvent(
+                    BCLog::NET, "relay_getblocks_pruned",
+                    " getblocks stopping, pruned or too old block at {height}"
+                    " {block_hash}")
+                    .Field(BCLog::LogField::Height, pindex->nHeight)
+                    .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash());
                 break;
             }
             WITH_LOCK(
@@ -7207,8 +7251,10 @@ void PeerManagerImpl::ProcessMessage(
             if (--nLimit <= 0) {
                 // When this block is requested, we'll send an inv that'll
                 // trigger the peer to getblocks the next batch of inventory.
-                LogDebug(BCLog::NET, "  getblocks stopping at limit %d %s\n",
-                         pindex->nHeight, pindex->GetBlockHash().ToString());
+                LogEvent(BCLog::NET, "relay_getblocks_limit",
+                         "  getblocks stopping at limit {height} {block_hash}")
+                    .Field(BCLog::LogField::Height, pindex->nHeight)
+                    .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash());
                 WITH_LOCK(peer->m_block_inv_mutex, {
                     peer->m_continuation_block = pindex->GetBlockHash();
                 });
@@ -7387,9 +7433,9 @@ void PeerManagerImpl::ProcessMessage(
 
     if (msg_type == NetMsgType::TX) {
         if (RejectIncomingTxs(pfrom)) {
-            LogDebug(BCLog::NET,
-                     "transaction sent in violation of protocol peer=%d\n",
-                     pfrom.GetId());
+            LogEvent(BCLog::NET, "relay_transaction_message_violation",
+                "transaction sent in violation of protocol peer={peer_id}")
+            .Field(BCLog::LogField::PeerId, pfrom.GetId());
             pfrom.fDisconnect = true;
             return;
         }
@@ -7474,8 +7520,11 @@ void PeerManagerImpl::ProcessMessage(
         }
 
         if (received_new_header) {
-            LogInfo("Saw new cmpctblock header hash=%s peer=%d\n",
-                    blockhash.ToString(), pfrom.GetId());
+            LogInfoEvent(
+                BCLog::ALL, "relay_compact_header_seen",
+                "Saw new cmpctblock header hash={block_hash} peer={peer_id}")
+                .Field(BCLog::LogField::BlockHash, blockhash)
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
         }
 
         bool fProcessBLOCKTXN = false;
@@ -7495,9 +7544,11 @@ void PeerManagerImpl::ProcessMessage(
 
             // If AcceptBlockHeader returned true, it set pindex
             if (!pindex) {
-                LogError(
-                    "cmpctblock: header accepted but no pindex for block %s\n",
-                    blockhash.ToString());
+                LogErrorEvent(
+                    BCLog::ALL, "relay_compact_header_index_missing",
+                    "cmpctblock: header accepted but no pindex for block "
+                    "{block_hash}")
+                    .Field(BCLog::LogField::BlockHash, blockhash);
                 // Nothing to do here
                 return;
             }
@@ -7808,8 +7859,10 @@ void PeerManagerImpl::ProcessMessage(
         std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
         vRecv >> *pblock;
 
-        LogDebug(BCLog::NET, "received block %s peer=%d\n",
-                 pblock->GetHash().ToString(), pfrom.GetId());
+        LogEvent(BCLog::NET, "peer_block_received",
+                 "received block {block_hash} peer={peer_id}")
+            .Field(BCLog::LogField::BlockHash, pblock->GetHash())
+            .Field(BCLog::LogField::PeerId, pfrom.GetId());
 
         const CBlockIndex *prev_block{nullptr};
         {
@@ -8191,12 +8244,20 @@ void PeerManagerImpl::ProcessMessage(
             alwaysPrint &= (voteItemTypeStr != "contender");
 
             if (alwaysPrint) {
-                LogPrintf("Avalanche %s %s %s\n", voteOutcome, voteItemTypeStr,
-                          voteItemId.ToString());
+                LogInfoEvent(
+                    BCLog::ALL, "avalanche_vote_updated",
+                    "Avalanche {vote_outcome} {vote_item_type} {vote_item_id}")
+                    .Field(BCLog::LogField::VoteOutcome, voteOutcome)
+                    .Field(BCLog::LogField::VoteItemType, voteItemTypeStr)
+                    .Field(BCLog::LogField::VoteItemId, voteItemId);
             } else {
                 // Only print these messages if -debug=avalanche is set
-                LogDebug(BCLog::AVALANCHE, "Avalanche %s %s %s\n", voteOutcome,
-                         voteItemTypeStr, voteItemId.ToString());
+                LogEvent(
+                    BCLog::AVALANCHE, "avalanche_vote_updated",
+                    "Avalanche {vote_outcome} {vote_item_type} {vote_item_id}")
+                    .Field(BCLog::LogField::VoteOutcome, voteOutcome)
+                    .Field(BCLog::LogField::VoteItemType, voteItemTypeStr)
+                    .Field(BCLog::LogField::VoteItemId, voteItemId);
             }
         };
 
@@ -8297,9 +8358,12 @@ void PeerManagerImpl::ProcessMessage(
                         std::make_shared<CBlock>();
                     if (!m_chainman.m_blockman.ReadBlock(*pblockRead,
                                                          *pindex)) {
-                        LogError("getBlockFromIndex: cannot load block from "
-                                 "disk %s\n",
-                                 pindex->GetBlockHash().ToString());
+                        LogErrorEvent(
+                            BCLog::ALL, "relay_index_block_read_failed",
+                            "getBlockFromIndex: cannot load block from disk "
+                            "{block_hash}")
+                            .Field(BCLog::LogField::BlockHash,
+                                   pindex->GetBlockHash());
                         return nullptr;
                     }
                     pblock = pblockRead;
@@ -8319,8 +8383,12 @@ void PeerManagerImpl::ProcessMessage(
                         BlockValidationState state;
                         m_chainman.ActiveChainstate().ParkBlock(state, pindex);
                         if (!state.IsValid()) {
-                            LogPrintf("ERROR: Database error: %s\n",
-                                      state.GetRejectReason());
+                            LogInfoEvent(
+                                BCLog::ALL,
+                                "avalanche_block_parking_database_failed",
+                                "ERROR: Database error: {error}")
+                                .Field(BCLog::LogField::Error,
+                                       state.GetRejectReason());
                             return;
                         }
                     } break;
@@ -8328,8 +8396,12 @@ void PeerManagerImpl::ProcessMessage(
                         BlockValidationState state;
                         m_chainman.ActiveChainstate().ParkBlock(state, pindex);
                         if (!state.IsValid()) {
-                            LogPrintf("ERROR: Database error: %s\n",
-                                      state.GetRejectReason());
+                            LogInfoEvent(
+                                BCLog::ALL,
+                                "avalanche_block_parking_database_failed",
+                                "ERROR: Database error: {error}")
+                                .Field(BCLog::LogField::Error,
+                                       state.GetRejectReason());
                             return;
                         }
 
@@ -8387,11 +8459,15 @@ void PeerManagerImpl::ProcessMessage(
                                     auto currentBlock =
                                         getBlockFromIndex(block);
                                     if (!currentBlock) {
-                                        LogError(
+                                        LogErrorEvent(
+                                            BCLog::ALL,
+                                            "relay_finalized_descendant_"
+                                            "missing",
                                             "avaresponse: failed to get "
                                             "finalized block descendant from "
-                                            "index %s\n",
-                                            block->GetBlockHash().ToString());
+                                            "index {block_hash}")
+                                            .Field(BCLog::LogField::BlockHash,
+                                                   block->GetBlockHash());
                                         missing_block = true;
                                         break;
                                     }
@@ -8778,7 +8854,9 @@ void PeerManagerImpl::ProcessMessage(
             BlockValidationState state;
             if (!m_chainman.ActiveChainstate().ActivateBestChain(
                     state, /*pblock=*/nullptr, m_avalanche)) {
-                LogPrintf("failed to activate chain (%s)\n", state.ToString());
+                LogInfoEvent(BCLog::ALL, "avalanche_chain_activation_failed",
+                             "failed to activate chain ({error})")
+                    .Field(BCLog::LogField::Error, state.ToString());
             }
         }
 
@@ -9353,8 +9431,10 @@ void PeerManagerImpl::ProcessMessage(
             if (auto tx_relay = peer->GetTxRelay()) {
                 tx_relay->m_fee_filter_received = newFeeFilter;
             }
-            LogDebug(BCLog::NET, "received: feefilter of %s from peer=%d\n",
-                     CFeeRate(newFeeFilter).ToString(), pfrom.GetId());
+            LogEvent(BCLog::NET, "peer_fee_filter_received",
+                     "received: feefilter of {fee_rate} from peer={peer_id}")
+                .Field(BCLog::LogField::FeeRate, CFeeRate(newFeeFilter))
+                .Field(BCLog::LogField::PeerId, pfrom.GetId());
         }
         return;
     }
@@ -9429,15 +9509,19 @@ bool PeerManagerImpl::MaybeDiscourageAndDisconnect(CNode &pnode, Peer &peer) {
     if (pnode.HasPermission(NetPermissionFlags::NoBan)) {
         // We never disconnect or discourage peers for bad behavior if they have
         // NetPermissionFlags::NoBan permission
-        LogPrintf("Warning: not punishing noban peer %d!\n", peer.m_id);
+        LogInfoEvent(BCLog::ALL, "peer_noban_punishment_skipped",
+                     "Warning: not punishing noban peer {peer_id}!")
+            .Field(BCLog::LogField::PeerId, peer.m_id);
         CountDiscouragement(node::DiscourageOutcome::EXEMPT_NOBAN);
         return false;
     }
 
     if (pnode.IsManualConn()) {
         // We never disconnect or discourage manual peers for bad behavior
-        LogPrintf("Warning: not punishing manually connected peer %d!\n",
-                  peer.m_id);
+        LogInfoEvent(
+            BCLog::ALL, "peer_manual_punishment_skipped",
+            "Warning: not punishing manually connected peer {peer_id}!")
+            .Field(BCLog::LogField::PeerId, peer.m_id);
         CountDiscouragement(node::DiscourageOutcome::EXEMPT_MANUAL);
         return false;
     }
@@ -10066,10 +10150,12 @@ void PeerManagerImpl::CheckForStaleTipAndEvictPeers() {
         if (!m_chainman.m_blockman.LoadingBlocks() &&
             m_connman.GetNetworkActive() && m_connman.GetUseAddrmanOutgoing() &&
             TipMayBeStale()) {
-            LogPrintf("Potential stale tip detected, will try using extra "
-                      "outbound peer (last tip update: %d seconds ago)\n",
-                      Ticks<std::chrono::seconds>(
-                          now - NodeSeconds{m_last_tip_update.load()}));
+            LogInfoEvent(
+                BCLog::ALL, "chain_tip_stale_extra_peer_requested",
+                "Potential stale tip detected, will try using extra outbound peer (last tip update: {tip_age_seconds} seconds ago)")
+                .Field(BCLog::LogField::TipAgeSeconds,
+                       Ticks<std::chrono::seconds>(
+                           now - NodeSeconds{m_last_tip_update.load()}));
             m_connman.SetTryNewOutboundPeer(true);
         } else if (m_connman.GetTryNewOutboundPeer()) {
             m_connman.SetTryNewOutboundPeer(false);
@@ -10963,8 +11049,10 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             // move. During normal steady state, the download window should be
             // much larger than the to-be-downloaded set of blocks, so
             // disconnection should only happen during initial block download.
-            LogPrintf("Peer=%d is stalling block download, disconnecting\n",
-                      pto->GetId());
+            LogInfoEvent(
+                BCLog::ALL, "peer_block_download_stalled",
+                "Peer={peer_id} is stalling block download, disconnecting")
+                .Field(BCLog::LogField::PeerId, pto->GetId());
             pto->fDisconnect = true;
             // Increase timeout for the next peer so that we don't disconnect
             // multiple peers if our own bandwidth is insufficient.
@@ -10997,10 +11085,12 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                         (BLOCK_DOWNLOAD_TIMEOUT_BASE +
                          BLOCK_DOWNLOAD_TIMEOUT_PER_PEER *
                              nOtherPeersWithValidatedDownloads)) {
-                LogPrintf("Timeout downloading block %s from peer=%d, "
-                          "disconnecting\n",
-                          queuedBlock.pindex->GetBlockHash().ToString(),
-                          pto->GetId());
+                LogInfoEvent(BCLog::ALL, "relay_block_download_timeout",
+                             "Timeout downloading block {block_hash} from "
+                             "peer={peer_id}, disconnecting")
+                    .Field(BCLog::LogField::BlockHash,
+                           queuedBlock.pindex->GetBlockHash())
+                    .Field(BCLog::LogField::PeerId, pto->GetId());
                 pto->fDisconnect = true;
                 return true;
             }
@@ -11023,15 +11113,17 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     // stalling; we have bigger problems if we can't get any
                     // outbound peers.
                     if (!pto->HasPermission(NetPermissionFlags::NoBan)) {
-                        LogPrintf("Timeout downloading headers from peer=%d, "
-                                  "disconnecting\n",
-                                  pto->GetId());
+                        LogInfoEvent(
+                            BCLog::ALL, "peer_headers_download_timed_out",
+                            "Timeout downloading headers from peer={peer_id}, disconnecting")
+                            .Field(BCLog::LogField::PeerId, pto->GetId());
                         pto->fDisconnect = true;
                         return true;
                     } else {
-                        LogPrintf("Timeout downloading headers from noban "
-                                  "peer=%d, not disconnecting\n",
-                                  pto->GetId());
+                        LogInfoEvent(
+                            BCLog::ALL, "peer_noban_headers_download_timed_out",
+                            "Timeout downloading headers from noban peer={peer_id}, not disconnecting")
+                            .Field(BCLog::LogField::PeerId, pto->GetId());
                         // Reset the headers sync state so that we have a chance
                         // to try downloading from a different peer. Note: this
                         // will also result in at least one more getheaders
@@ -11096,14 +11188,19 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             for (const CBlockIndex *pindex : vToDownload) {
                 vGetData.push_back(CInv(MSG_BLOCK, pindex->GetBlockHash()));
                 BlockRequested(config, pto->GetId(), *pindex);
-                LogDebug(BCLog::NET, "Requesting block %s (%d) peer=%d\n",
-                         pindex->GetBlockHash().ToString(), pindex->nHeight,
-                         pto->GetId());
+                LogEvent(
+                    BCLog::NET, "relay_block_requested",
+                    "Requesting block {block_hash} ({height}) peer={peer_id}")
+                    .Field(BCLog::LogField::BlockHash, pindex->GetBlockHash())
+                    .Field(BCLog::LogField::Height, pindex->nHeight)
+                    .Field(BCLog::LogField::PeerId, pto->GetId());
             }
             if (state.vBlocksInFlight.empty() && staller != -1) {
                 if (State(staller)->m_stalling_since == 0us) {
                     State(staller)->m_stalling_since = current_time;
-                    LogDebug(BCLog::NET, "Stall started peer=%d\n", staller);
+                    LogEvent(BCLog::NET, "peer_block_stall_started",
+                             "Stall started peer={peer_id}")
+                        .Field(BCLog::LogField::PeerId, staller);
                 }
             }
         }
