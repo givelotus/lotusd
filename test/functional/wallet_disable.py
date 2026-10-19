@@ -30,7 +30,7 @@ class DisableWalletTest(BitcoinTestFramework):
         self.generatetoaddress(self.nodes[0], 1, "mneYUmWYsuk7kySiURxCi3AGxrAqZxLgPZ")
         assert_raises_rpc_error(
             -5,
-            "Invalid address",
+            "Invalid legacy address",
             self.generatetoaddress,
             self.nodes[0],
             1,
