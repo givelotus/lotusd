@@ -5,6 +5,7 @@
 
 #include <primitives/transaction.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <crypto/hex_base.h>
 #include <hash.h>
 #include <lotus_v2/tagged_hash.h>
@@ -359,8 +360,24 @@ lotus::v2::Transaction CTransaction::ToV2Transaction() const {
     return v2tx;
 }
 
-static void ComputeV2TxIdentities(const lotus::v2::Transaction &v2tx,
-                                  uint32_t nVersion,
+static_assert(lotus::v2::MAX_TX_INPUTS == MAX_V2_TX_INPUTS &&
+              lotus::v2::MAX_TX_OUTPUTS == MAX_V2_TX_OUTPUTS);
+
+// Returns true when the identity is the structural V2 TxId/TxHash. Returns
+// false, after filling a fallback digest, when the transaction is not a
+// well-formed V2 transaction (ComputeTransactionIdentities fails on its
+// content). The fallback only names such a transaction (logs, reject caches);
+// validation rejects it with bad-txns-v2-identity, so it is never accepted.
+//
+// The fallback must never equal the identity of a different transaction,
+// valid or not, or rejecting the invalid one could poison a reject cache
+// entry for the other. It therefore uses its own domain tag (never TxId or
+// TxHash), commits to the chain ID, and hashes the complete serialized
+// transaction, which is self-delimiting. TxId and TxHash are the same value:
+// a transaction that is not a V2 structure has no witness-free core, and
+// excluding any field would let two different transactions share a name.
+template <typename TxType>
+static bool ComputeV2TxIdentities(const TxType &tx,
                                   lotus::v2::Hash32 &txid_out,
                                   lotus::v2::Hash32 &txhash_out,
                                   lotus::v2::Hash32 *outputs_root_out = nullptr) {
@@ -372,7 +389,7 @@ static void ComputeV2TxIdentities(const lotus::v2::Transaction &v2tx,
             txid_out[0] ^= uint8_t(nVersion & 0xffU);
             txhash_out[0] ^= uint8_t(nVersion & 0xffU);
         }
-        return;
+        return true;
     }
     if (outputs_root_out) {
         *outputs_root_out = lotus::v2::Hash32{};
@@ -421,6 +438,7 @@ static void ComputeV2TxIdentities(const lotus::v2::Transaction &v2tx,
     txid_out = lotus::v2::TaggedHash(lotus::v2::HashDomain::TxId, core_bytes);
     txhash_out =
         lotus::v2::TaggedHash(lotus::v2::HashDomain::TxHash, full_bytes);
+    return false;
 }
 
 TxId CMutableTransaction::GetId() const {
@@ -575,8 +593,8 @@ void CTransaction::InitHashes() {
         }
     }
     lotus::v2::Hash32 txid{}, txhash{}, outputs_root{};
-    ComputeV2TxIdentities(ToV2Transaction(), nVersion, txid, txhash,
-                          &outputs_root);
+    m_structural_v2_identity = ComputeV2TxIdentities(
+        *this, txid, txhash, &outputs_root);
     std::memcpy(hash.begin(), txid.data(), 32);
     std::memcpy(m_witness_hash.begin(), txhash.data(), 32);
     std::memcpy(m_outputs_hash.begin(), outputs_root.data(), 32);
