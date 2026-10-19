@@ -3,7 +3,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 fn main() -> std::io::Result<()> {
-    prost_build::compile_protos(&["proto/chronik.proto"], &["proto"])?;
+    prost_build::compile_protos(
+        &["proto/chronik.proto", "proto/lotus_index.proto"],
+        &["proto"],
+    )?;
     println!("cargo:rerun-if-changed=proto/chronik.proto");
+    println!("cargo:rerun-if-changed=proto/lotus_index.proto");
     Ok(())
 }
