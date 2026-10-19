@@ -23,11 +23,17 @@ from test_framework.util import (
 
 
 class RPCBindTest(BitcoinTestFramework):
-    def set_test_params(self):
-        self.setup_clean_chain = True
-        self.bind_to_localhost_only = False
-        self.num_nodes = 1
-        self.supports_cli = False
+    variants = {
+        "default": {},
+        "ipv4": {"run_ipv4": True},
+        "ipv6": {"run_ipv6": True},
+        "nonloopback": {"run_nonloopback": True},
+    }
+
+    setup_clean_chain = True
+    bind_to_localhost_only = False
+    num_nodes = 1
+    supports_cli = False
 
     def setup_network(self):
         self.add_nodes(self.num_nodes, None)
