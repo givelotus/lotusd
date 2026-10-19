@@ -422,10 +422,15 @@ class ProxyTest(BitcoinTestFramework):
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info(
-            "Test passing -onlynet=onion without -proxy or -onion but with -listenonion=1 is ok"
+            "Test passing -listenonion=1 raises expected init error: a Lotus V2 node "
+            "creates no onion service, as its peers connect only over WebSocket"
         )
-        self.start_node(1, extra_args=["-onlynet=onion", "-listenonion=1"])
-        self.stop_node(1)
+        self.nodes[1].extra_args = ["-onlynet=onion", "-listenonion=1"]
+        msg = (
+            "Error: -listenonion creates a Tor onion service for plain P2P, so it "
+            "cannot be used with -p2prawlisten=0"
+        )
+        self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info(
             "Test passing unknown network to -onlynet raises expected init error"
