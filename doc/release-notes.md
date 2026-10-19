@@ -18,6 +18,18 @@ This release includes the following features and fixes:
    P2P network should consider the process of migrating to a more modern
    alternative like Chronik or run their own node with the feature enabled.
 
+- Wallets receive chain notifications (blocks, mempool transactions and chain
+  state flushes) on a per-wallet worker thread instead of the validation
+  scheduler thread, in the same order as before. A wallet that is busy, for
+  example during a long rescan, no longer delays notifications to the rest of
+  the node until its bounded queue fills. RPCs that wait for wallet
+  notifications (`sendrawtransaction`, `submitpackage` and wallet RPCs that
+  sync to the chain) also wait for this worker.
+- `unloadwallet` now waits until the wallet has processed the notifications
+  already queued for it.
+- An error while a wallet processes a chain notification now shuts the node
+  down cleanly instead of aborting it. The wallet rescans from its last flushed
+  best block on restart.
 - libevent is no longer a dependency. The RPC command line client now uses
   Boost.Beast and the Tor controller Boost.Asio, like the HTTP server. The
   `libevent` logging category is still accepted by `-debug`, `-debugexclude`
