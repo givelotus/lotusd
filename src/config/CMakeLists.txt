@@ -194,9 +194,6 @@ set(ENABLE_WALLET ${BUILD_WALLET})
 set(ENABLE_CHRONIK ${BUILD_CHRONIK})
 set(ENABLE_CHRONIK_NATIVE ${BUILD_CHRONIK})
 
-# Activate ZeroMQ
-set(ENABLE_ZMQ ${BUILD_ZMQ})
-
 if(ENABLE_TRACING)
 	check_cxx_source_compiles("
 	#include <sys/sdt.h>
