@@ -2309,6 +2309,11 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     }
 
     // Step 3: parameter-to-internal-flags
+    if (const std::string format{args.GetArg("-logformat", DEFAULT_LOGFORMAT)};
+        !BCLog::ParseLogFormat(format)) {
+        return InitError(strprintf(
+            _("Invalid -logformat '%s' (valid values: text, json)"), format));
+    }
     init::SetLoggingCategories(args);
     init::SetLoggingLevel(args);
 
