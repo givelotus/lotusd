@@ -138,6 +138,48 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
 
 BOOST_FIXTURE_TEST_SUITE(v2_protocol_handler_tests, RegTestingSetup)
 
+BOOST_AUTO_TEST_CASE(shorttx_with_no_admission_capacity_is_not_processed_inline) {
+    auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
+    chainman.JumpOutOfIbd();
+    const auto &config{chainman.GetConfig()};
+    auto connman = std::make_unique<ConnmanTestMsg>(config, 123, 456,
+                                                    *m_node.addrman);
+    PeerManager::Options peer_opts;
+    peer_opts.parallel_admission = true;
+    peer_opts.parallel_admission_threads = 1;
+    peer_opts.tx_admission_retained_bytes = 0;
+    auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
+                                     chainman, *m_node.mempool, nullptr,
+                                     peer_opts);
+    CConnman::Options conn_opts;
+    conn_opts.m_msgproc = {peerman.get()};
+    connman->Init(conn_opts);
+    CNode peer{1401, nullptr, CAddress(MakeTestIp(0xa0b0c2a1), NODE_NONE),
+               0, 0, 0, CAddress{}, "", ConnectionType::OUTBOUND_FULL_RELAY,
+               false};
+    FastRandomContext rng{uint256{0x83}};
+    const auto tx{MakeNonCoinbaseTx(rng, 0x83)};
+    BOOST_REQUIRE(tx);
+    FundTxInputInCoinsTip(chainman, *tx);
+    {
+        LOCK(NetEventsInterface::g_msgproc_mutex);
+        connman->Handshake(peer, true, NODE_NETWORK, NODE_NETWORK,
+                           PROTOCOL_VERSION, true);
+        peerman->ProcessShortTxResponse(peer, {&tx, 1});
+        BOOST_CHECK(!m_node.mempool->exists(tx->GetId()));
+    }
+
+    // With the worker disabled the same transaction succeeds serially.
+    peerman->StopTxAdmission();
+    {
+        LOCK(NetEventsInterface::g_msgproc_mutex);
+        peerman->ProcessShortTxResponse(peer, {&tx, 1});
+        BOOST_CHECK(m_node.mempool->exists(tx->GetId()));
+        peerman->FinalizeNode(config, peer);
+    }
+    chainman.ResetIbd();
+}
+
 BOOST_AUTO_TEST_CASE(v2_protocol_message_types_and_headers) {
     BOOST_CHECK_EQUAL(std::string(NetMsgType::SEALEDHEADER), "sealedheader");
     BOOST_CHECK_EQUAL(std::string(NetMsgType::GETSHORTTX), "getshorttx");
