@@ -30,11 +30,11 @@ class AvalancheQuorumTest(BitcoinTestFramework):
         self.min_avaproofs_node_count = 8
         self.extra_args = [
             [
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 "-avaproofstakeutxoconfirmations=1",
                 "-avacooldown=0",
                 "-avatimeout=0",
-                "-avaminquorumstake=150000000",
+                "-avaminquorumstake=15000",
                 "-avaminquorumconnectedstakeratio=0.8",
                 "-minimumchainwork=0",
                 "-persistavapeers=0",
