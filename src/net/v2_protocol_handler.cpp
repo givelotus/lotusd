@@ -414,6 +414,74 @@ bool V2PeerProtocolHandler::CheckPeerRateLimit(
     return true;
 }
 
+bool V2PeerProtocolHandler::CheckPeerRelayRateLimit(
+    NodeId peer_id, std::chrono::microseconds time_received) {
+    LOCK(m_mutex);
+    auto &state = m_peer_relay_windows[peer_id];
+    const auto window_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            RATE_LIMIT_WINDOW);
+    if (time_received < state.window_start ||
+        (time_received - state.window_start) >= window_us) {
+        state.window_start = time_received;
+        state.count = 1;
+        return true;
+    }
+    if (state.count >= MAX_RELAY_MESSAGES_PER_WINDOW) {
+        ++m_stats.rate_limited_messages;
+        return false;
+    }
+    ++state.count;
+    return true;
+}
+
+bool V2PeerProtocolHandler::IsRelayEpoch(ReconScope scope,
+                                         const uint256 &context_id, uint64_t k0,
+                                         uint64_t k1) const {
+    if (scope != ReconScope::LIVE_MEMPOOL || !m_relay_epochs ||
+        context_id.IsNull()) {
+        return false;
+    }
+    const auto key{m_relay_epochs->RelayEpochKey(context_id)};
+    return key && key->first == k0 && key->second == k1;
+}
+
+void V2PeerProtocolHandler::FilterRelayHave(
+    CNode &pfrom, ReconScope scope, const uint256 &context_id, uint64_t k0,
+    uint64_t k1, std::vector<uint64_t> &short_ids) const {
+    if (short_ids.empty() || !IsRelayEpoch(scope, context_id, k0, k1)) {
+        return;
+    }
+    // "Missing" from our window may still be in our mempool (admitted
+    // before the window, or the peer's window edge differs from ours).
+    std::erase_if(short_ids, [&](uint64_t short_id) {
+        return m_relay_epochs->HaveRelayShortId(context_id, short_id);
+    });
+    if (!short_ids.empty()) {
+        {
+            LOCK(m_mutex);
+            m_stats.recon_relay_missing += short_ids.size();
+        }
+        // Fetch them like announced short ids: one request per transaction
+        // across peers, whether reconciliation or an announcement found it.
+        m_peerman.AddRelayShortIdAnnouncements(pfrom, context_id, short_ids);
+        short_ids.clear();    }
+}
+
+uint64_t V2PeerProtocolHandler::ScopedShortId(ReconScope scope,
+                                              const uint256 &context_id,
+                                              uint64_t k0, uint64_t k1,
+                                              const TxId &txid) const {
+    uint64_t short_id{ComputeMerklixShortId(k0, k1, txid)};
+    if (IsRelayEpoch(scope, context_id, k0, k1)) {
+        short_id &= m_relay_epochs->RelayShortIdMask();
+        if (short_id == 0) {
+            short_id = 1;
+        }
+    }
+    return short_id;
+}
+
 bool V2PeerProtocolHandler::CheckPeerShardRateLimit(
     NodeId peer_id, std::chrono::microseconds time_received) {
     LOCK(m_mutex);
@@ -803,6 +871,19 @@ void V2PeerProtocolHandler::GetScopedTransactionsAndRoot(
             return;
         }
     }
+    if (scope == ReconScope::LIVE_MEMPOOL && m_relay_epochs &&
+        !context_id.IsNull()) {
+        // A relay epoch: the transactions admitted within the
+        // reconciliation window, not the whole mempool.
+        if (auto window{m_relay_epochs->RelayReconSet(context_id)}) {
+            out_txs = NormalizeCtorTxList(*window);
+            if (out_root) {
+                const lotus::v2::Hash root = ComputeSubtreeAHash(out_txs);
+                std::memcpy(out_root->begin(), root.data(), 32);
+            }
+            return;
+        }
+    }
     if (scope == ReconScope::LIVE_MEMPOOL) {
         std::vector<CTransactionRef> mempool_txs;
         {
@@ -873,7 +954,8 @@ MerklixSyncSummary V2PeerProtocolHandler::BuildSyncSummary(
     for (const auto &tx : txs) {
         const TxId &txid = tx->GetId();
         const uint8_t b = GetMerklixBucketIndex(txid);
-        const uint64_t sid = ComputeMerklixShortId(salt_k0, salt_k1, txid);
+        const uint64_t sid =
+            ScopedShortId(scope, context_id, salt_k0, salt_k1, txid);
         summary.buckets[b].count += 1;
         summary.buckets[b].xor_short_id ^= sid;
     }
@@ -908,12 +990,18 @@ MerklixSyncDiffResult V2PeerProtocolHandler::DiffSyncSummary(
     for (const auto &tx : local_txs) {
         const TxId &txid = tx->GetId();
         const uint8_t b = GetMerklixBucketIndex(txid);
-        const uint64_t sid = ComputeMerklixShortId(k0, k1, txid);
+        const uint64_t sid =
+            ScopedShortId(scope, remote_summary.context_id, k0, k1, txid);
         local_buckets[b].count += 1;
         local_buckets[b].xor_short_id ^= sid;
         local_bucket_sids[b].insert(sid);
     }
 
+    // A peer can have missing transactions even when its bucket contains no
+    // more entries than ours: local extras can balance or exceed those misses.
+    // Count direction therefore cannot establish relay-window coverage.
+    std::array<uint64_t, 16> local_extra_sids{};
+    uint16_t local_extra_mask{0};
     for (uint8_t b = 0; b < 16; ++b) {
         const auto &rem = remote_summary.buckets[b];
         const auto &loc = local_buckets[b];
@@ -935,7 +1023,10 @@ MerklixSyncDiffResult V2PeerProtocolHandler::DiffSyncSummary(
             // the same hint. Recover through the existing three-syndrome
             // sub-bucket exchange instead of terminating on an unowned ID.
             if (diff_count == -1 && in_local) {
-                // Local has 1 extra tx in this bucket and 0 missing.
+                // This is a candidate local extra, not proof that other
+                // differences are absent. Authenticate the subset root below.
+                local_extra_sids[b] = diff_xor;
+                local_extra_mask |= static_cast<uint16_t>(1U << b);
                 continue;
             }
         }
@@ -945,8 +1036,37 @@ MerklixSyncDiffResult V2PeerProtocolHandler::DiffSyncSummary(
 
     // Defect D1 (Hole 1): Never treat a scope as converged when the 256-bit
     // candidate_root differs, even if all 16 64-bit bucket XORs/counts match.
-    if (!result.root_matched && result.mismatched_bucket_mask == 0 &&
+    if (!result.root_matched &&
+        result.mismatched_bucket_mask == 0 &&
         result.single_missing_short_ids.empty()) {
+        // Relay windows can differ only by local extras. Avoid sixteen
+        // response frames for that common case only if the captured local set
+        // minus those candidates authenticates the peer's complete root.
+        // Count/XOR hints alone cannot exclude hidden balanced differences.
+        if (local_extra_mask != 0 &&
+            IsRelayEpoch(scope, remote_summary.context_id, k0, k1)) {
+            std::vector<CTransactionRef> remote_subset;
+            remote_subset.reserve(local_txs.size());
+            uint16_t removed_mask{0};
+            bool ambiguous_short_id{false};
+            for (const auto &tx : local_txs) {
+                const uint8_t bucket{GetMerklixBucketIndex(tx->GetId())};
+                if ((local_extra_mask & (1U << bucket)) != 0 &&
+                    ScopedShortId(scope, remote_summary.context_id, k0, k1,
+                                  tx->GetId()) == local_extra_sids[bucket]) {
+                    const uint16_t bit{static_cast<uint16_t>(1U << bucket)};
+                    ambiguous_short_id |= (removed_mask & bit) != 0;
+                    removed_mask |= bit;
+                    continue;
+                }
+                remote_subset.push_back(tx);
+            }
+            if (!ambiguous_short_id &&
+                ComputeScopedMerklixRoot(remote_subset) ==
+                    remote_summary.candidate_root) {
+                return result;
+            }
+        }
         result.mismatched_bucket_mask = 0xFFFFU;
     }
 
@@ -994,7 +1114,8 @@ MerklixSubBucketSummary V2PeerProtocolHandler::BuildSubBucketSummary(
             continue;
         }
         const uint8_t sb = GetMerklixNibble(txid, child_nibble_idx);
-        const uint64_t sid = ComputeMerklixShortId(salt_k0, salt_k1, txid);
+        const uint64_t sid =
+            ScopedShortId(scope, context_id, salt_k0, salt_k1, txid);
         sub.sub_buckets[sb].count += 1;
         sub.sub_buckets[sb].s1 ^= sid;
         sub.sub_buckets[sb].s3 ^= GF64Cube(sid);
@@ -1057,7 +1178,8 @@ MerklixSubBucketDiffResult V2PeerProtocolHandler::DiffSubBucketSummary(
             continue;
         }
         const uint8_t sb = GetMerklixNibble(txid, child_nibble_idx);
-        const uint64_t sid = ComputeMerklixShortId(k0, k1, txid);
+        const uint64_t sid =
+            ScopedShortId(scope, remote_sub.context_id, k0, k1, txid);
         local_subs[sb].count += 1;
         local_subs[sb].s1 ^= sid;
         local_subs[sb].s3 ^= GF64Cube(sid);
@@ -1231,6 +1353,7 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
     m_peer_rates.erase(peer_id);
     m_peer_shorttx_windows.erase(peer_id);
     m_peer_shard_windows.erase(peer_id);
+    m_peer_relay_windows.erase(peer_id);
     m_peer_window_start.erase(peer_id);
     m_peer_msg_counts.erase(peer_id);
     m_peer_known_blocks.erase(peer_id);
@@ -1296,7 +1419,9 @@ void V2PeerProtocolHandler::HandleMerklixSync(
     const ReconScope scope = static_cast<ReconScope>(summary.scope);
     if ((summary.salt_k0 != 0 || summary.salt_k1 != 0) &&
         !IsValidReconSipHashKey(scope, summary.context_id, summary.salt_k0,
-                                summary.salt_k1)) {
+                                summary.salt_k1) &&
+        !IsRelayEpoch(scope, summary.context_id, summary.salt_k0,
+                      summary.salt_k1)) {
         LOCK(m_mutex);
         ++m_stats.malformed_messages;
         return;
@@ -1311,7 +1436,7 @@ void V2PeerProtocolHandler::HandleMerklixSync(
         ++m_stats.merklixsync_received;
     }
 
-    const MerklixSyncDiffResult diff = DiffSyncSummary(summary);
+    MerklixSyncDiffResult diff = DiffSyncSummary(summary);
     if (auto *metrics{node::GetNodeMetrics()}) {
         metrics->merklix_rounds.Add(diff.root_matched ? 0 : 1);
         if (!diff.single_missing_short_ids.empty()) {
@@ -1322,6 +1447,8 @@ void V2PeerProtocolHandler::HandleMerklixSync(
     if (diff.root_matched) {
         return;
     }
+    FilterRelayHave(pfrom, scope, summary.context_id, summary.salt_k0,
+                    summary.salt_k1, diff.single_missing_short_ids);
 
     if (!diff.single_missing_short_ids.empty()) {
         RecordPendingShortTxRequest(pfrom.GetId(), scope, summary.context_id,
@@ -1379,7 +1506,8 @@ void V2PeerProtocolHandler::HandleGetMerklixBuck(
     const ReconScope scope = static_cast<ReconScope>(req.scope);
     if ((req.salt_k0 != 0 || req.salt_k1 != 0) &&
         !IsValidReconSipHashKey(scope, req.context_id, req.salt_k0,
-                                req.salt_k1)) {
+                                req.salt_k1) &&
+        !IsRelayEpoch(scope, req.context_id, req.salt_k0, req.salt_k1)) {
         LOCK(m_mutex);
         ++m_stats.malformed_messages;
         return;
@@ -1439,7 +1567,8 @@ void V2PeerProtocolHandler::HandleMerklixBuck(
     const ReconScope scope = static_cast<ReconScope>(sub.scope);
     if ((sub.salt_k0 != 0 || sub.salt_k1 != 0) &&
         !IsValidReconSipHashKey(scope, sub.context_id, sub.salt_k0,
-                                sub.salt_k1)) {
+                                sub.salt_k1) &&
+        !IsRelayEpoch(scope, sub.context_id, sub.salt_k0, sub.salt_k1)) {
         LOCK(m_mutex);
         ++m_stats.malformed_messages;
         return;
@@ -1454,7 +1583,7 @@ void V2PeerProtocolHandler::HandleMerklixBuck(
         ++m_stats.merklixbuck_received;
     }
 
-    const MerklixSubBucketDiffResult diff = DiffSubBucketSummary(sub);
+    MerklixSubBucketDiffResult diff = DiffSubBucketSummary(sub);
     if (auto *metrics{node::GetNodeMetrics()}) {
         const bool matched{diff.missing_short_ids.empty() &&
                            diff.unresolved_sub_buckets.empty()};
@@ -1468,6 +1597,8 @@ void V2PeerProtocolHandler::HandleMerklixBuck(
                                            diff.unresolved_sub_buckets.size());
         }
     }
+    FilterRelayHave(pfrom, scope, sub.context_id, sub.salt_k0, sub.salt_k1,
+                    diff.missing_short_ids);
     if (!diff.missing_short_ids.empty()) {
         RecordPendingShortTxRequest(pfrom.GetId(), scope, sub.context_id,
                                     sub.salt_k0, sub.salt_k1,
@@ -1514,16 +1645,24 @@ void V2PeerProtocolHandler::HandleMerklixBuck(
 
 void V2PeerProtocolHandler::HandleGetShortTx(
     CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
-    if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
-        return;
-    }
-
     ShortTxRequest req;
     try {
         vRecv >> req;
     } catch (const std::exception &) {
+        if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
+            return;
+        }
         LOCK(m_mutex);
         ++m_stats.malformed_messages;
+        return;
+    }
+
+    const bool relay_epoch{IsValidReconScope(req.scope) &&
+                           IsRelayEpoch(static_cast<ReconScope>(req.scope),
+                                        req.context_id, req.salt_k0,
+                                        req.salt_k1)};
+    if (!(relay_epoch ? CheckPeerRelayRateLimit(pfrom.GetId(), time_received)
+                      : CheckPeerRateLimit(pfrom.GetId(), time_received))) {
         return;
     }
 
@@ -1531,6 +1670,26 @@ void V2PeerProtocolHandler::HandleGetShortTx(
         req.short_ids.size() > ShortTxRequest::MAX_SHORT_IDS) {
         LOCK(m_mutex);
         ++m_stats.malformed_messages;
+        return;
+    }
+
+    if (relay_epoch) {
+        // Nucleation relay: answer from the relay index (O(request)).
+        {
+            LOCK(m_mutex);
+            ++m_stats.getshorttx_received;
+        }
+        std::vector<CTransactionRef> resolved{
+            m_relay_epochs->ResolveRelayShortIds(req.context_id,
+                                                 req.short_ids)};
+        if (!resolved.empty()) {
+            ShortTxResponse resp;
+            resp.scope = req.scope;
+            resp.context_id = req.context_id;
+            resp.txs = std::move(resolved);
+            m_connman.PushMessage(&pfrom,
+                                  NetMsg::Make(NetMsgType::SHORTTX, resp));
+        }
         return;
     }
 
@@ -1565,16 +1724,25 @@ void V2PeerProtocolHandler::HandleGetShortTx(
 
 void V2PeerProtocolHandler::HandleShortTx(
     CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
-    if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
-        return;
-    }
-
     ShortTxResponse resp;
     try {
         vRecv >> resp;
     } catch (const std::exception &) {
+        if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
+            return;
+        }
         LOCK(m_mutex);
         ++m_stats.malformed_messages;
+        return;
+    }
+
+    // Responses to relay-epoch requests come every tick: their own limit.
+    const bool relay_epoch{
+        resp.scope == static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL) &&
+        m_relay_epochs && !resp.context_id.IsNull() &&
+        m_relay_epochs->RelayEpochKey(resp.context_id).has_value()};
+    if (!(relay_epoch ? CheckPeerRelayRateLimit(pfrom.GetId(), time_received)
+                      : CheckPeerRateLimit(pfrom.GetId(), time_received))) {
         return;
     }
 
@@ -1594,24 +1762,43 @@ void V2PeerProtocolHandler::HandleShortTx(
     }
 
     const ReconScope scope = static_cast<ReconScope>(resp.scope);
+    const bool high_bandwidth_opt_in = WITH_LOCK(
+        m_mutex,
+        return pfrom.m_bip152_highbandwidth_to.load() ||
+               pfrom.m_bip152_highbandwidth_from.load() ||
+               m_high_bandwidth_shorttx_peers.count(pfrom.GetId()) > 0 ||
+               pfrom.HasPermission(NetPermissionFlags::Relay) ||
+               gArgs.GetBoolArg("-highbandwidthtx", false));
+    if (relay_epoch) {
+        // The short-ID tracker owns all outstanding relay requests. A
+        // second 4096-ID set cannot represent them.
+        auto selected{m_peerman.FilterRequestedShortTxResponse(
+            pfrom.GetId(), resp.context_id, resp.txs, high_bandwidth_opt_in)};
+        {
+            LOCK(m_mutex);
+            if (selected.empty()) {
+                ++m_stats.unsolicited_shorttx;
+                ++m_stats.unsolicited_shorttx_dropped;
+                return;
+            }
+            ++m_stats.shorttx_received;
+        }
+        m_peerman.ProcessShortTxResponse(pfrom, selected);
+        return;
+    }
+
     std::vector<CTransactionRef> solicited_txs;
     {
         LOCK(m_mutex);
         const PendingShortTxKey key{pfrom.GetId(), scope, resp.context_id};
         auto it = m_pending_shorttx_requests.find(key);
-        const bool high_bandwidth_opt_in =
-            pfrom.m_bip152_highbandwidth_to.load() ||
-            pfrom.m_bip152_highbandwidth_from.load() ||
-            m_high_bandwidth_shorttx_peers.count(pfrom.GetId()) > 0 ||
-            pfrom.HasPermission(NetPermissionFlags::Relay) ||
-            gArgs.GetBoolArg("-highbandwidthtx", false);
-
         if (it != m_pending_shorttx_requests.end() &&
             !it->second.requested_short_ids.empty()) {
             solicited_txs.reserve(resp.txs.size());
             for (const auto &tx : resp.txs) {
-                const uint64_t sid = ComputeMerklixShortId(
-                    it->second.salt_k0, it->second.salt_k1, tx->GetId());
+                const uint64_t sid =
+                    ScopedShortId(scope, resp.context_id, it->second.salt_k0,
+                                  it->second.salt_k1, tx->GetId());
                 // Receiving one requested body does not revoke opt-in for
                 // the other bodies in the same high-bandwidth response.
                 if (it->second.requested_short_ids.erase(sid) > 0 ||
@@ -1750,7 +1937,8 @@ void V2PeerProtocolHandler::HandleShortTx(
 
     m_peerman.MarkPeerKnownTxBatch(pfrom.GetId(), valid_txs);
 
-    if (!valid_txs.empty() &&
+    // The live mempool (null or relay-epoch context) is not a scoped set.
+    if (!valid_txs.empty() && !relay_epoch &&
         !(scope == ReconScope::LIVE_MEMPOOL && resp.context_id.IsNull())) {
         std::vector<CTransactionRef> merged =
             GetScopedTransactions(scope, resp.context_id);
