@@ -53,7 +53,7 @@ class AvalanchePeerDiscoveryTest(BitcoinTestFramework):
     num_nodes = 1
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=3",
             "-persistavapeers=0",
         ]
