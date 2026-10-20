@@ -11,7 +11,9 @@ mining RPCs take a coinbase_version argument that overrides it.
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
+from test_framework.messages import lotus_v2_branch_leaf
 from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.v7tx import regtest_native_address
 
 
 class MiningCoinbaseVersionTest(BitcoinTestFramework):
@@ -36,14 +38,28 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
         assert_equal(cb["version"], 2)
 
         self.log.info("coinbase_version selects the coinbase form")
+        native = regtest_native_address(lotus_v2_branch_leaf(b"\x4e"))
         for version in (1, 2, 7):
-            [h] = self.generatetoaddress(node, 1, address, coinbase_version=version)
+            # A native coinbase pays a native address, and never a descriptor.
+            payout = native if version == 7 else address
+            [h] = self.generatetoaddress(node, 1, payout, coinbase_version=version)
             assert_equal(self.coinbase_of(h)["version"], version)
-            [h] = self.generatetodescriptor(
-                node, 1, descriptor, coinbase_version=version
-            )
-            assert_equal(self.coinbase_of(h)["version"], version)
-            h = self.generateblock(node, address, [], coinbase_version=version)["hash"]
+            if version == 7:
+                assert_raises_rpc_error(
+                    -5,
+                    "Legacy descriptors are unsupported for native coinbases",
+                    node.generatetodescriptor,
+                    1,
+                    descriptor,
+                    coinbase_version=version,
+                    invalid_call=False,
+                )
+            else:
+                [h] = self.generatetodescriptor(
+                    node, 1, descriptor, coinbase_version=version
+                )
+                assert_equal(self.coinbase_of(h)["version"], version)
+            h = self.generateblock(node, payout, [], coinbase_version=version)["hash"]
             assert_equal(self.coinbase_of(h)["version"], version)
             tmpl = node.getblocktemplate({"coinbase_version": version})
             assert_equal(
@@ -70,7 +86,7 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
         self.log.info("-coinbaseversion sets the default")
         self.restart_node(0, ["-coinbaseversion=7"])
         self.connect_nodes(0, 1)
-        [h] = self.generatetoaddress(node, 1, address)
+        [h] = self.generatetoaddress(node, 1, native)
         assert_equal(self.coinbase_of(h)["version"], 7)
         tmpl = node.getblocktemplate()
         assert_equal(node.decoderawtransaction(tmpl["coinbasetxhex"])["version"], 7)
