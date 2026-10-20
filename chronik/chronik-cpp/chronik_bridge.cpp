@@ -134,6 +134,7 @@ chronik_bridge::Coin BridgeCoin(const Coin &coin) {
     const int32_t nHeight =
         coin.GetHeight() == 0x7fff'ffff ? -1 : coin.GetHeight();
     return {
+        .is_legacy = coin.IsLegacy(),
         .output = BridgeTxOutput(coin.GetTxOut()),
         .height = nHeight,
         .is_coinbase = coin.IsCoinBase(),
@@ -185,6 +186,7 @@ chronik_bridge::Tx BridgeTx(bool isCoinbase, const CTransaction &tx,
         .inputs = BridgeTxInputs(isCoinbase, tx.vin, spent_coins),
         .outputs = BridgeTxOutputs(tx.vout),
         .locktime = tx.nLockTime,
+        .wire_size = uint32_t(::GetSerializeSize(tx)),
     };
 }
 
@@ -499,6 +501,7 @@ void ChronikBridge::decode_raw_tx(rust::Slice<const uint8_t> raw_tx,
         tx.inputs = std::move(inputs);
         tx.outputs = BridgeTxOutputs(ctx.vout);
         tx.locktime = ctx.nLockTime;
+        tx.wire_size = uint32_t(::GetSerializeSize(ctx));
         return;
     }
     CMutableTransaction mtx;
