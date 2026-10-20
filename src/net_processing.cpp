@@ -814,6 +814,23 @@ public:
     std::vector<CTransactionRef>
     ResolveRelayShortIds(const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const override;
+    std::optional<std::vector<CTransactionRef>>
+    RelayReconSet(const uint256 &context_id) const override;
+    void AddRelayShortIdAnnouncements(
+        const CNode &node, const uint256 &epoch_id,
+        const std::vector<uint64_t> &short_ids) override {
+        const auto now{GetTime<std::chrono::microseconds>()};
+        LOCK(cs_main);
+        for (const uint64_t short_id : short_ids) {
+            AddShortIdAnnouncement(
+                node, txrelay::ShortIdRequestKey(epoch_id, short_id), now);
+        }
+    }
+    bool HaveRelayShortId(const uint256 &context_id,
+                          uint64_t short_id) const override {
+        return m_txrelay_index.Find(context_id, short_id) ==
+               txrelay::TxRelayIndex::Lookup::HAVE;
+    }
     std::vector<CTransactionRef> FilterRequestedShortTxResponse(
         NodeId peer_id, const uint256 &epoch_id,
         std::span<const CTransactionRef> txs,
@@ -1360,6 +1377,9 @@ private:
         uint64_t features{0};
         if (m_opts.txrelay_shortids) {
             features |= txrelay::TXRELAY_INVSHORT;
+            if (m_opts.txrecon_interval > 0ms) {
+                features |= txrelay::TXRELAY_RECON;
+            }
         }
         const bool disabled_for_test =
             Params().GetChainType() == ChainType::REGTEST &&
@@ -3429,6 +3449,29 @@ std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
         CTxMemPool::ScopedSnapshotDefer defer(m_mempool);
         for (const auto &tx : txs) {
             m_mempool.RemoveUnbroadcastTx(tx->GetId());
+        }
+    }
+    return txs;
+}
+
+std::optional<std::vector<CTransactionRef>>
+PeerManagerImpl::RelayReconSet(const uint256 &context_id) const {
+    if (!m_txrelay_index.FindEpoch(context_id)) {
+        return std::nullopt;
+    }
+    // Leave out the newest transactions (two intervals): they are usually
+    // still on their way to the peer by announcement, and would only be
+    // differences that cost bucket drill-down.
+    const auto now{GetTime<std::chrono::microseconds>()};
+    const auto txids{m_txrelay_index.AdmittedSince(
+        now - std::chrono::microseconds{m_opts.txrecon_window},
+        now - 2 * std::chrono::microseconds{m_opts.txrecon_interval})};
+    std::vector<CTransactionRef> txs;
+    txs.reserve(txids.size());
+    LOCK(m_mempool.cs);
+    for (const TxId &txid : txids) {
+        if (auto tx{m_mempool.get(txid)}) {
+            txs.push_back(std::move(tx));
         }
     }
     return txs;
