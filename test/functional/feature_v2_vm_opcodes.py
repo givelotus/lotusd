@@ -30,11 +30,9 @@ from test_framework.messages import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, chronik_port
-from test_framework.xpiaddr import encode
+from test_framework.v7tx import regtest_native_address
 
 OP_TRUE = b"\x4e"
-# Native coinbases pay a native address, not a legacy descriptor.
-OP_TRUE_ADDRESS = encode("rxpi", lotus_v2_branch_leaf(OP_TRUE))
 FEE = 10_000
 
 # Opcodes (P03 registry).
@@ -206,7 +204,9 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         return cb["txid"], 0, int(cb["vout"][0]["value"] * XEC)
 
     def mine(self, n=1):
-        return self.generatetoaddress(self.node, n, OP_TRUE_ADDRESS)
+        return self.generatetoaddress(
+            self.node, n, regtest_native_address(lotus_v2_branch_leaf(OP_TRUE))
+        )
 
     def run_test(self):
         self.node = self.nodes[0]
