@@ -23,15 +23,16 @@ import time
 import urllib.request
 
 from test_framework.messages import (
+    XEC,
     lotus_v2_branch_leaf,
     lotus_v2_tagged_hash,
     ser_compact_size,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, chronik_port
+from test_framework.v7tx import regtest_native_address
 
 OP_TRUE = b"\x4e"
-OP_TRUE_DESCRIPTOR = "raw(4e)"
 FEE = 10_000
 
 # Opcodes (P03 registry).
@@ -200,10 +201,12 @@ class V2VmOpcodesTest(BitcoinTestFramework):
     def coinbase(self, height: int):
         block = self.node.getblock(self.node.getblockhash(height), 2)
         cb = block["tx"][0]
-        return cb["txid"], 0, int(round(float(cb["vout"][0]["value"]) * 100))
+        return cb["txid"], 0, int(cb["vout"][0]["value"] * XEC)
 
     def mine(self, n=1):
-        return self.generatetodescriptor(self.node, n, OP_TRUE_DESCRIPTOR)
+        return self.generatetoaddress(
+            self.node, n, regtest_native_address(lotus_v2_branch_leaf(OP_TRUE))
+        )
 
     def run_test(self):
         self.node = self.nodes[0]
