@@ -43,7 +43,7 @@ class AvalancheTxCompactBlockTest(BitcoinTestFramework):
     extra_args = [
         [
             "-avaproofstakeutxoconfirmations=1",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             # Accelerate the test

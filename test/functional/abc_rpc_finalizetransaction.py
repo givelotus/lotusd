@@ -21,7 +21,7 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
         [
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             # This is disabled by default on the test framework
