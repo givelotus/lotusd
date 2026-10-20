@@ -24,7 +24,7 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
         [
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             # Each node only connects to 50% of the avalanche peers
@@ -35,7 +35,7 @@ class AvalancheMiningPreconsensusTest(BitcoinTestFramework):
         [
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avaminquorumconnectedstakeratio=0.5",
