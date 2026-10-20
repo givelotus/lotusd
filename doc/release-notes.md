@@ -10,6 +10,11 @@ This release includes the following features and fixes:
    when `-keypool` is above 2147483647, since `-keypool` is then used as the end
    of the range. Previously such imports could crash the node.
 
+- On zstd P2P WebSocket connections (`p2p-zstd-v1`, `p2p-zstd`), large
+  blocks are sent as independent zstd frames, compressed once and shared by
+  every such peer instead of once per peer. See
+  `-p2pcompressoncethreshold`, `-p2pcompressoncecache` and
+  doc/p2p-websocket.md.
 - Wallets receive chain notifications (blocks, mempool transactions and chain
   state flushes) on a per-wallet worker thread instead of the validation
   scheduler thread, in the same order as before. A wallet that is busy, for
