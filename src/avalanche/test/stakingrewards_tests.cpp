@@ -79,7 +79,7 @@ BOOST_FIXTURE_TEST_CASE(stakecontender_computeid, TestChain100Setup) {
     ProofId proofid1 = ProofId::fromHex(
         "979dbc3b1351ee12f91f537e04e61fdf93a73d5ebfc317bccd12643b8be87b02");
     BOOST_CHECK_EQUAL(
-        "3a6d3ded7ca5ac807c83806beb8d766cc14d98fdb70cbded5e9e85bc1950f7e7",
+        "2abd5e94e03fa1152b86ec7adcfe4ee3993e5026513f1870faf77d796c01a286",
         StakeContenderId(chaintip->GetAncestor(0)->GetBlockHash(), proofid1)
             .ToString());
 
@@ -112,6 +112,8 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
     BOOST_REQUIRE(!m_node.args->GetBoolArg("-automaticunparking", true));
     gArgs.ForceSetArg("-avalanchestakingrewards", "1");
     gArgs.ForceSetArg("-avalanchetreasury", "1");
+    // The staker and treasury payouts are legacy scripts.
+    gArgs.ForceSetArg("-coinbaseversion", "2");
 
     ChainstateManager &chainman = *Assert(m_node.chainman);
     Chainstate &active_chainstate = chainman.ActiveChainstate();
@@ -152,7 +154,7 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
         auto ptemplate =
             node::BlockAssembler(GetConfig(), active_chainstate,
                                  m_node.mempool.get(), m_node.avalanche.get())
-                .CreateNewBlock(minerScript);
+                .CreateNewBlock(CTxOut(Amount::zero(), minerScript));
         BOOST_REQUIRE(ptemplate != nullptr);
         const CTransaction &cb = *ptemplate->block.vtx[0];
         BOOST_CHECK_EQUAL(cb.vout.size(), 1U);
@@ -187,7 +189,7 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
         validTemplate =
             node::BlockAssembler(GetConfig(), active_chainstate,
                                  m_node.mempool.get(), m_node.avalanche.get())
-                .CreateNewBlock(minerScript);
+                .CreateNewBlock(CTxOut(Amount::zero(), minerScript));
         BOOST_REQUIRE(validTemplate != nullptr);
         const CTransaction &cb = *validTemplate->block.vtx[0];
         BOOST_REQUIRE_EQUAL(cb.vout.size(), 3U);
@@ -237,6 +239,7 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
 
     gArgs.ClearForcedArg("-avalanchestakingrewards");
     gArgs.ClearForcedArg("-avalanchetreasury");
+    gArgs.ClearForcedArg("-coinbaseversion");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
