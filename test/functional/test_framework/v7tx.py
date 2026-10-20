@@ -91,6 +91,30 @@ def legacy_bridge_leaf(coin_script, witness_script):
     )
 
 
+def _address_polymod(symbols):
+    """cashaddr's 40-bit BCH polymod, without its final XOR with 1."""
+    checksum = 1
+    for symbol in symbols:
+        top = checksum >> 35
+        checksum = ((checksum & 0x07FFFFFFFF) << 5) ^ symbol
+        for bit, generator in enumerate(
+            (0x98F2BC8E61, 0x79B76D99E2, 0xF33E5FB3C4, 0xAE2EABE2A8, 0x1E4F43E470)
+        ):
+            if top >> bit & 1:
+                checksum ^= generator
+    return checksum
+
+
+def regtest_native_address(root):
+    """The regtest address paying a type 0 native branch root."""
+    charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    bits = int.from_bytes(root, "big") << 4
+    payload = [bits >> (5 * (51 - i)) & 31 for i in range(52)]
+    mod = _address_polymod([0] + payload + [0] * 8) ^ 0x8172B45D63
+    checksum = [mod >> (5 * (7 - i)) & 31 for i in range(8)]
+    return "rxpi1" + "".join(charset[s] for s in [0] + payload + checksum)
+
+
 def v2_txout(value, branch_leaf):
     """A V2 output with one branch and one path [0]."""
     txout = CTxOut()
@@ -441,8 +465,12 @@ class LegacyMiniWallet:
 class MiniWalletV7:
     """V2 anyone-can-spend (OP_TRUE) coins and version 7 transfers.
 
-    Funded by bridging coins of a legacy MiniWallet (ADDRESS_OP_TRUE mode,
-    P2SH of OP_TRUE): the P2SH bridge runs the redeem script OP_TRUE.
+    Coins come from two sources:
+    - bridging a legacy MiniWallet's P2SH(OP_TRUE) coins (fund_from): the
+      P2SH bridge runs the redeem script OP_TRUE;
+    - version 7 coinbases paying the OP_TRUE branch, mined by a node started
+      with -coinbaseversion=7 (generate). scantxoutset matches legacy scripts
+      only, so generate reads the coinbases of the blocks it mines.
     """
 
     FEE = 10000
@@ -450,6 +478,39 @@ class MiniWalletV7:
     def __init__(self, node):
         self._node = node
         self._utxos = []
+
+    @staticmethod
+    def is_own_output(value, script_hex):
+        """Whether an output (as RPC hex) is a V2 OP_TRUE output."""
+        raw = bytes.fromhex(script_hex)
+        branched = _lotus_v2_encode_output(
+            (0, value, b"\x00" * 32, [lotus_v2_branch_leaf(V2_OP_TRUE)], [[0]])
+        )
+        # A coinbase output may also carry the plain script with no branches.
+        plain = b"\x00" + value.to_bytes(8, "little") + ser_string(V2_OP_TRUE)
+        return raw in (branched, plain)
+
+    def generate(self, num_blocks, **kwargs):
+        """Mine version 7 coinbases to the OP_TRUE branch and record their outputs."""
+        blocks = self._node.generatetoaddress(
+            num_blocks, regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE)), **kwargs
+        )
+        for blockhash in blocks:
+            block = self._node.getblock(blockhash, 2)
+            coinbase = block["tx"][0]
+            for out in coinbase["vout"]:
+                value = int(out["value"] * XEC)
+                if self.is_own_output(value, out["scriptPubKey"]["hex"]):
+                    self._utxos.append(
+                        {
+                            "txid": coinbase["txid"],
+                            "vout": out["n"],
+                            "value": value,
+                            "height": block["height"],
+                            "coinbase": True,
+                        }
+                    )
+        return blocks
 
     def fund_from(self, legacy_wallet, count=1):
         """Bridge count legacy MiniWallet coins into V2 OP_TRUE coins."""
@@ -475,11 +536,24 @@ class MiniWalletV7:
         txid = (from_node or self._node).sendrawtransaction(tx.serialize().hex())
         assert txid == tx.txid_hex
         for n, out in enumerate(tx.vout):
-            self._utxos.append({"txid": txid, "vout": n, "value": int(out.nValue)})
+            self._utxos.append(
+                {
+                    "txid": txid,
+                    "vout": n,
+                    "value": int(out.nValue),
+                    "height": None,
+                    "coinbase": False,
+                }
+            )
         return txid
 
     def get_utxo(self):
-        return self._utxos.pop(0)
+        """Pop the first spendable coin (coinbases need 100 confirmations)."""
+        height = self._node.getblockcount()
+        for i, utxo in enumerate(self._utxos):
+            if not utxo["coinbase"] or height - utxo["height"] + 1 >= 100:
+                return self._utxos.pop(i)
+        raise StopIteration("no spendable V2 coin")
 
     def create_self_transfer(self, utxo=None):
         utxo = utxo or self.get_utxo()
