@@ -30,6 +30,7 @@
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <test/util/metrics.h>
 #include <test/util/mining.h>
 #include <test/util/net.h>
 #include <test/util/random.h>
@@ -153,6 +154,8 @@ BOOST_AUTO_TEST_CASE(v2_protocol_message_types_and_headers) {
 
 BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
+    ScopedNodeMetrics metrics;
+    using node::SealedHeaderOutcome;
 
     const Config &config = m_node.chainman->GetConfig();
     auto connman = std::make_unique<ConnmanTestMsg>(config, 0x1337, 0x1337,
@@ -255,6 +258,16 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_received, 2U);
     BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_reconstructed, 1U);
     BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_fallback_getdata, 1U);
+    // The metrics count the same outcomes
+    BOOST_CHECK_EQUAL(
+        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::FALLBACK)),
+        1U);
+    BOOST_CHECK_EQUAL(
+        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::REBUILT)),
+        1U);
+    BOOST_CHECK_EQUAL(
+        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::INVALID)),
+        0U);
 
     {
         LOCK(cs_main);
