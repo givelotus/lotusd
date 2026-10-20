@@ -49,7 +49,7 @@ class AvalancheContenderVotingTest(BitcoinTestFramework):
     extra_args = [
         [
             "-avalanchestakingrewards=1",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
             "-avaminquorumstake=0",
