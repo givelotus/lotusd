@@ -32,6 +32,9 @@ option(ENABLE_CLANG_TIDY "Enable clang-tidy checks for Bitcoin ABC" OFF)
 option(ENABLE_PROFILING "Select the profiling tool to use" OFF)
 option(ENABLE_TRACING "Enable eBPF user static defined tracepoints" OFF)
 option(ENABLE_HTTP2 "Serve HTTP/2 on TLS listeners and offer it to WebSocket peers (needs nghttp2)" OFF)
+# Default OFF until the measurement gate in doc/p2p-webtransport.md passes.
+option(ENABLE_WEBTRANSPORT
+	"Build the P2P over WebTransport (HTTP/3/QUIC) transport" OFF)
 
 # Linker option
 if(CMAKE_CROSSCOMPILING)
@@ -672,6 +675,7 @@ add_library(server
 	net_websocket_sock.cpp
 	net_websocket_tls.cpp
 	net_zstd_independent.cpp
+	net_webtransport.cpp
 	node/abort.cpp
 	node/blockfitter.cpp
 	node/blockmanager_args.cpp
@@ -787,6 +791,46 @@ if(ENABLE_HTTP2)
 		# depends builds a static library
 		target_compile_definitions(server PUBLIC NGHTTP2_STATICLIB)
 	endif()
+endif()
+
+# P2P over WebTransport (HTTP/3 over QUIC, ngtcp2 + nghttp3); see
+# doc/p2p-webtransport.md. ngtcp2's OpenSSL backend needs OpenSSL's QUIC TLS
+# API (OpenSSL >= 3.5); nghttp3 must carry the depends patch adding
+# nghttp3_conn_set_extra_settings() (FindNghttp3 rejects a stock build).
+if(ENABLE_WEBTRANSPORT)
+	if(WIN32)
+		# The QUIC engine uses POSIX sockets, poll() and socketpair().
+		message(FATAL_ERROR "ENABLE_WEBTRANSPORT is not supported on Windows")
+	endif()
+	find_package(OpenSSL 3.5 REQUIRED)
+	find_package(Nghttp3 1.18.0 REQUIRED COMPONENTS nghttp3)
+	find_package(Ngtcp2 1.25.0 REQUIRED COMPONENTS ngtcp2 crypto_ossl)
+	target_sources(server PRIVATE
+		net_quic/node_webtransport.cpp
+		net_quic/quic_certificate.cpp
+		net_quic/quic_connection.cpp
+		net_quic/quic_engine.cpp
+		net_quic/quic_peer_sock.cpp
+		net_quic/udp_socket.cpp
+		net_quic/version_check.cpp
+		net_quic/webtransport_h3.cpp
+		net_quic/webtransport_wire.cpp
+	)
+	# Search these headers first, for this directory and the tests below
+	# (as for OpenSSL above): Homebrew links its own, unpatched nghttp3 and
+	# ngtcp2 headers into the shared include directory other dependencies
+	# add.
+	include_directories(BEFORE SYSTEM
+		${Ngtcp2_INCLUDE_DIRS}
+		${Nghttp3_INCLUDE_DIRS}
+	)
+	target_link_libraries(server
+		Ngtcp2::crypto_ossl
+		Ngtcp2::ngtcp2
+		Nghttp3::nghttp3
+		OpenSSL::SSL
+		OpenSSL::Crypto
+	)
 endif()
 
 # Test suites.
@@ -1011,6 +1055,7 @@ if(BUILD_CHAINSTATE)
 		netaddress.cpp       # via net.cpp
 		netbase.cpp          # via net.cpp
 		net_permissions.cpp  # via net.cpp
+		net_webtransport.cpp # via net.cpp
 		node/eviction.cpp    # via net.cpp
 		node/connection_types.cpp  # via net.cpp
 		node/ui_interface.cpp  # via net.cpp and banman.cpp
