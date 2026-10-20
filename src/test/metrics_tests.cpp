@@ -217,15 +217,15 @@ BOOST_AUTO_TEST_CASE(rings_prepared_and_reused) {
     BOOST_CHECK_EQUAL(reg.NumRings(), 2U);
     // Short-lived threads one after the other: each gets a ring at start
     // (as util::ThreadRename does), and exited threads' rings are reused.
-    SetThreadRegistry(&reg);
+    // Not through SetThreadRegistry: any other thread starting in the test
+    // process would then take a ring here too.
     for (int i = 0; i < 10; ++i) {
         std::thread{[&] {
-            PrepareThisThread();
+            reg.PrepareThisThread();
             h.Record(1);
         }}.join();
         reg.Drain();
     }
-    SetThreadRegistry(nullptr);
     reg.Stop();
     BOOST_CHECK_LE(reg.NumRings(), 2U);
     BOOST_CHECK(reg.Render().find("\nx_count 10\n") != std::string::npos);
@@ -518,7 +518,10 @@ BOOST_AUTO_TEST_CASE(misbehavior_reasons) {
     }
     BOOST_CHECK_EQUAL(node::metric_labels::MisbehaviorReasons().size(),
                       size_t(R::OTHER) + 1);
-    BOOST_CHECK_EQUAL(node::metric_labels::Transports().size(), 3U);
+    const auto &transports{node::metric_labels::Transports()};
+    const std::vector<std::string> expected{"tcp", "ws", "wss", "webtransport"};
+    BOOST_CHECK_EQUAL_COLLECTIONS(transports.begin(), transports.end(),
+                                  expected.begin(), expected.end());
 }
 
 BOOST_AUTO_TEST_CASE(chronik_endpoints) {
