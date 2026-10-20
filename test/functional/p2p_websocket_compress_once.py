@@ -15,6 +15,7 @@ import http.client
 import time
 
 from test_framework.messages import MSG_BLOCK, CInv, msg_getdata, msg_ping
+from test_framework.metrics import CONSTANT_LABELS, parse
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, rpc_port
@@ -49,12 +50,19 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
         res = conn.getresponse()
         assert_equal(res.status, 200)
         values = {}
-        for line in res.read().decode().splitlines():
-            if line.startswith("fullnode_p2p_compress_once") or line.startswith(
-                "fullnode_p2p_websocket_independent"
+        samples, _ = parse(res.read().decode())
+        for (name, labels), value in samples.items():
+            if name.startswith(
+                (
+                    "fullnode_p2p_compress_once",
+                    "fullnode_p2p_websocket_independent",
+                    "fullnode_p2p_block_message_cache",
+                )
             ):
-                name, value = line.rsplit(" ", 1)
-                values[name] = float(value)
+                # Named with its own labels, without the constant ones.
+                own = [(k, v) for k, v in labels if k not in CONSTANT_LABELS]
+                rendered = ",".join(f'{k}="{v}"' for k, v in own)
+                values[name + (f"{{{rendered}}}" if own else "")] = value
         conn.close()
         return values
 
@@ -142,6 +150,10 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
         assert_equal(after["fullnode_p2p_compress_once_cache_entries"], 1)
         assert after["fullnode_p2p_compress_once_cache_bytes"] > 0
 
+        self.log.info("It was read and checksummed once for all five peers")
+        assert_equal(delta("fullnode_p2p_block_message_cache_misses_total"), 1)
+        assert_equal(delta("fullnode_p2p_block_message_cache_hits_total"), 4)
+
         self.log.info("Serving it again is a cache hit")
         dict_a.send_message(getdata)
         while dict_a.recv_raw_message()[0] != b"block":
@@ -154,6 +166,10 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
         assert_equal(
             again["fullnode_p2p_compress_once_cache_hits_total"],
             after["fullnode_p2p_compress_once_cache_hits_total"] + 1,
+        )
+        assert_equal(
+            again["fullnode_p2p_block_message_cache_hits_total"],
+            after["fullnode_p2p_block_message_cache_hits_total"] + 1,
         )
 
         self.log.info("A zstd peer may send independent frames")
