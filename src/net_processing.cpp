@@ -1054,6 +1054,24 @@ private:
     void ProcessSingleTx(CNode &pfrom, Peer &peer, const CTransactionRef &ptx)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex,
                                  g_msgproc_mutex);
+    /**
+     * The part of handling a received transaction that comes before mempool
+     * admission: request bookkeeping, and the already-have handling (force
+     * relay, reconsiderable 1p1c packages). Returns whether the transaction
+     * should be submitted to the mempool.
+     */
+    bool PrepareTxAdmission(CNode &pfrom, const CTransactionRef &ptx)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex, cs_main,
+                                 m_tx_download_mutex);
+    /**
+     * The part of handling a received transaction that comes after mempool
+     * admission: relay, orphans, reject filters, conflicting pool, package
+     * reconsideration and misbehavior, all driven by `result`.
+     */
+    void FinishTxAdmission(CNode &pfrom, Peer &peer, const CTransactionRef &ptx,
+                           const MempoolAcceptResult &result)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex, cs_main,
+                                 m_tx_download_mutex);
     void ProcessTxBatch(CNode &pfrom, Peer &peer,
                         const std::vector<CTransactionRef> &ptxs)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex,
@@ -5029,115 +5047,132 @@ void PeerManagerImpl::ProcessSingleTx(CNode &pfrom, Peer &peer,
     if (!ptx) {
         return;
     }
+    AddKnownTx(peer, ptx->GetId());
+
+    LOCK2(cs_main, m_tx_download_mutex);
+    if (!PrepareTxAdmission(pfrom, ptx)) {
+        return;
+    }
+    const MempoolAcceptResult result = m_chainman.ProcessTransaction(ptx);
+    FinishTxAdmission(pfrom, peer, ptx, result);
+}
+
+bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
+                                         const CTransactionRef &ptx) {
+    AssertLockHeld(g_msgproc_mutex);
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_tx_download_mutex);
     const CTransaction &tx = *ptx;
     const TxId &txid = tx.GetId();
-    AddKnownTx(peer, txid);
 
-    {
-        LOCK2(cs_main, m_tx_download_mutex);
+    // Either full-ID or short-ID delivery satisfies these announcements.
+    ForgetShortIdRequests(txid);
 
-        // Either full-ID or short-ID delivery satisfies these announcements.
-        ForgetShortIdRequests(txid);
-
-        const auto &[should_validate, reconsiderable_package] =
-            m_txdownloadman.ReceivedTx(pfrom.GetId(), ptx);
-        if (auto *metrics = node::GetNodeMetrics()) {
-            metrics->txrelay_body_recv.Inc();
-            if (!should_validate) {
-                metrics->txrelay_body_dup.Inc();
-            }
-        }
+    const auto &[should_validate, reconsiderable_package] =
+        m_txdownloadman.ReceivedTx(pfrom.GetId(), ptx);
+    if (auto *metrics = node::GetNodeMetrics()) {
+        metrics->txrelay_body_recv.Inc();
         if (!should_validate) {
-            if (pfrom.HasPermission(NetPermissionFlags::ForceRelay)) {
-                // Always relay transactions received from peers with
-                // forcerelay permission, even if they were already in the
-                // mempool, allowing the node to function as a gateway for
-                // nodes hidden behind it.
-                if (!m_mempool.exists(tx.GetId())) {
-                    LogPrintf(
-                        "Not relaying non-mempool transaction %s from "
-                        "forcerelay peer=%d\n",
-                        tx.GetId().ToString(), pfrom.GetId());
-                } else {
-                    LogPrintf("Force relaying tx %s from peer=%d\n",
-                              tx.GetId().ToString(), pfrom.GetId());
-                    RelayTransaction(tx.GetId());
-                }
-            }
-
-            if (reconsiderable_package) {
-                const auto package_result{ProcessNewPackage(
-                    m_chainman.ActiveChainstate(), m_mempool,
-                    reconsiderable_package->m_txns,
-                    /*test_accept=*/false)};
-                LogDebug(BCLog::TXPACKAGES,
-                         "package evaluation for %s: %s (%s)\n",
-                         reconsiderable_package->ToString(),
-                         package_result.m_state.IsValid()
-                             ? "package accepted"
-                             : "package rejected",
-                         package_result.m_state.ToString());
-                ProcessPackageResult(reconsiderable_package.value(),
-                                     package_result);
-            }
-            return;
+            metrics->txrelay_body_dup.Inc();
         }
-
-        // ReceivedTx should not be telling us to validate the tx and a
-        // package.
-        Assume(!reconsiderable_package.has_value());
-
-        const MempoolAcceptResult result =
-            m_chainman.ProcessTransaction(ptx);
-        const TxValidationState &state = result.m_state;
-
-        if (result.m_result_type ==
-            MempoolAcceptResult::ResultType::VALID) {
-            ProcessValidTx(pfrom.GetId(), ptx);
-            pfrom.m_last_tx_time = GetTime<std::chrono::seconds>();
-        }
-        if (state.IsInvalid()) {
-            if (auto package_to_validate{
-                    ProcessInvalidTx(pfrom.GetId(), ptx, state,
-                                     /*first_time_failure=*/true)}) {
-                const auto package_result{ProcessNewPackage(
-                    m_chainman.ActiveChainstate(), m_mempool,
-                    package_to_validate->m_txns, /*test_accept=*/false)};
-                LogDebug(BCLog::TXPACKAGES,
-                         "package evaluation for %s: %s (%s)\n",
-                         package_to_validate->ToString(),
-                         package_result.m_state.IsValid()
-                             ? "package accepted"
-                             : "package rejected",
-                         package_result.m_state.ToString());
-                ProcessPackageResult(package_to_validate.value(),
-                                     package_result);
+    }
+    if (!should_validate) {
+        if (pfrom.HasPermission(NetPermissionFlags::ForceRelay)) {
+            // Always relay transactions received from peers with
+            // forcerelay permission, even if they were already in the
+            // mempool, allowing the node to function as a gateway for
+            // nodes hidden behind it.
+            if (!m_mempool.exists(tx.GetId())) {
+                LogPrintf(
+                    "Not relaying non-mempool transaction %s from "
+                    "forcerelay peer=%d\n",
+                    tx.GetId().ToString(), pfrom.GetId());
+            } else {
+                LogPrintf("Force relaying tx %s from peer=%d\n",
+                          tx.GetId().ToString(), pfrom.GetId());
+                RelayTransaction(tx.GetId());
             }
         }
 
-        if (state.GetResult() ==
-            TxValidationResult::TX_AVALANCHE_RECONSIDERABLE) {
-            // Once added to the conflicting pool, a tx is considered
-            // AlreadyHave, and we shouldn't request it anymore.
-            m_txdownloadman.GetTxRequestRef().ForgetInvId(tx.GetId());
-
-            unsigned int nEvicted{0};
-            // NO_THREAD_SAFETY_ANALYSIS because of g_msgproc_mutex required
-            // in the lambda for m_rng
-            m_mempool.withConflicting(
-                [&](TxConflicting &conflicting) NO_THREAD_SAFETY_ANALYSIS {
-                    conflicting.AddTx(ptx, pfrom.GetId());
-                    nEvicted = conflicting.LimitTxs(
-                        m_opts.max_conflicting_txs, m_rng);
-                });
-
-            if (nEvicted > 0) {
-                LogDebug(BCLog::TXPACKAGES,
-                         "conflicting pool overflow, removed %u tx\n",
-                         nEvicted);
-            }
+        if (reconsiderable_package) {
+            const auto package_result{ProcessNewPackage(
+                m_chainman.ActiveChainstate(), m_mempool,
+                reconsiderable_package->m_txns,
+                /*test_accept=*/false)};
+            LogDebug(BCLog::TXPACKAGES,
+                     "package evaluation for %s: %s (%s)\n",
+                     reconsiderable_package->ToString(),
+                     package_result.m_state.IsValid()
+                         ? "package accepted"
+                         : "package rejected",
+                     package_result.m_state.ToString());
+            ProcessPackageResult(reconsiderable_package.value(),
+                                 package_result);
         }
-    } // Release cs_main and m_tx_download_mutex
+        return false;
+    }
+
+    // ReceivedTx should not be telling us to validate the tx and a
+    // package.
+    Assume(!reconsiderable_package.has_value());
+    return true;
+}
+
+void PeerManagerImpl::FinishTxAdmission(CNode &pfrom, Peer & /*peer*/,
+                                        const CTransactionRef &ptx,
+                                        const MempoolAcceptResult &result) {
+    AssertLockHeld(g_msgproc_mutex);
+    AssertLockHeld(cs_main);
+    AssertLockHeld(m_tx_download_mutex);
+    const CTransaction &tx = *ptx;
+    const TxValidationState &state = result.m_state;
+
+    if (result.m_result_type ==
+        MempoolAcceptResult::ResultType::VALID) {
+        ProcessValidTx(pfrom.GetId(), ptx);
+        pfrom.m_last_tx_time = GetTime<std::chrono::seconds>();
+    }
+    if (state.IsInvalid()) {
+        if (auto package_to_validate{
+                ProcessInvalidTx(pfrom.GetId(), ptx, state,
+                                 /*first_time_failure=*/true)}) {
+            const auto package_result{ProcessNewPackage(
+                m_chainman.ActiveChainstate(), m_mempool,
+                package_to_validate->m_txns, /*test_accept=*/false)};
+            LogDebug(BCLog::TXPACKAGES,
+                     "package evaluation for %s: %s (%s)\n",
+                     package_to_validate->ToString(),
+                     package_result.m_state.IsValid()
+                         ? "package accepted"
+                         : "package rejected",
+                     package_result.m_state.ToString());
+            ProcessPackageResult(package_to_validate.value(),
+                                 package_result);
+        }
+    }
+
+    if (state.GetResult() ==
+        TxValidationResult::TX_AVALANCHE_RECONSIDERABLE) {
+        // Once added to the conflicting pool, a tx is considered
+        // AlreadyHave, and we shouldn't request it anymore.
+        m_txdownloadman.GetTxRequestRef().ForgetInvId(tx.GetId());
+
+        unsigned int nEvicted{0};
+        // NO_THREAD_SAFETY_ANALYSIS because of g_msgproc_mutex required
+        // in the lambda for m_rng
+        m_mempool.withConflicting(
+            [&](TxConflicting &conflicting) NO_THREAD_SAFETY_ANALYSIS {
+                conflicting.AddTx(ptx, pfrom.GetId());
+                nEvicted = conflicting.LimitTxs(
+                    m_opts.max_conflicting_txs, m_rng);
+            });
+
+        if (nEvicted > 0) {
+            LogDebug(BCLog::TXPACKAGES,
+                     "conflicting pool overflow, removed %u tx\n",
+                     nEvicted);
+        }
+    }
 }
 
 void PeerManagerImpl::ProcessTxBatch(
