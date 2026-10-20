@@ -25,7 +25,8 @@ const CScript UNSPENDABLE_ECREG_PAYOUT_SCRIPT =
 
 ProofRef buildRandomProof(Chainstate &active_chainstate, uint32_t score,
                           int height = 100,
-                          const CKey &masterKey = CKey::MakeCompressedKey());
+                          const CKey &masterKey = CKey::MakeCompressedKey(),
+                          std::vector<TreasuryPayout> treasuryPayouts = {});
 
 bool hasDustStake(const ProofRef &proof);
 
