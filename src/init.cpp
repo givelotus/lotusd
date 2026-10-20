@@ -653,6 +653,13 @@ void SetupServerArgs(NodeContext &node) {
                   "(default: %u)",
                   DEFAULT_TXRELAY_SHORTIDS),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-txrelaypushhb",
+        strprintf("Push bursts of transactions as unsolicited bodies to "
+                  "high-bandwidth peers instead of announcing them "
+                  "(default: %u)",
+                  DEFAULT_TXRELAY_PUSH_HB),
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-txrelaytestshortidbits=<n>",
                    "Truncate transaction relay short ids to this many bits, "
                    "to force collisions in tests (regtest only, default: 64)",
