@@ -425,6 +425,160 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
     BOOST_CHECK(cache.getWinner(bh5, winnerOuts));
 }
 
+BOOST_FIXTURE_TEST_CASE(treasury_tally_cache, BasicTestingSetup) {
+    TreasuryContenderCache cache;
+    auto slate = [](uint8_t tag) {
+        return std::vector<CTxOut>{CTxOut(
+            10 * COIN, CScript() << OP_DUP << OP_HASH160
+                                 << std::vector<uint8_t>(20, tag)
+                                 << OP_EQUALVERIFY << OP_CHECKSIG)};
+    };
+    std::vector<TreasuryContenderId> pollable;
+    std::vector<CTxOut> winner;
+
+    // Without eligible stake there is no winner, and contenders stay pending
+    const BlockHash prev1(uint256S("a1"));
+    const auto outs1 = slate(1);
+    const auto outs2 = slate(2);
+    const TreasuryContenderId id1(prev1, outs1);
+    const TreasuryContenderId id2(prev1, outs2);
+    BOOST_CHECK(!cache.setTally(BlockHash(), 1, {{outs1, 5}}, 12, pollable));
+    BOOST_CHECK(!cache.setTally(prev1, 1, {{outs1, 0}, {outs2, 0}}, 12,
+                                pollable));
+    BOOST_CHECK(pollable.empty());
+    BOOST_CHECK(!cache.hasTally(prev1));
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), -2);
+    BOOST_CHECK(!cache.getWinner(prev1, winner));
+
+    // A tie goes to the lowest contender id
+    BOOST_CHECK(cache.setTally(prev1, 1, {{outs1, 7}, {outs2, 7}}, 12,
+                               pollable));
+    BOOST_CHECK(cache.hasTally(prev1));
+    const bool oneIsLower = id1 < id2;
+    BOOST_CHECK(cache.getWinner(prev1, winner));
+    BOOST_CHECK(winner == (oneIsLower ? outs1 : outs2));
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(oneIsLower ? id1 : id2), 0);
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(oneIsLower ? id2 : id1), 1);
+    BOOST_CHECK(cache.getContender(oneIsLower ? id1 : id2)->isLocalWinner());
+
+    // At most maxPollable contenders are polled, the local winner and then
+    // the most stake first
+    const BlockHash prev2(uint256S("a2"));
+    std::vector<std::pair<std::vector<CTxOut>, uint64_t>> slates;
+    for (uint8_t i = 1; i <= 14; ++i) {
+        slates.emplace_back(slate(i), i);
+    }
+    BOOST_CHECK(cache.setTally(prev2, 2, slates, 12, pollable));
+    BOOST_REQUIRE_EQUAL(pollable.size(), 12U);
+    for (size_t i = 0; i < pollable.size(); ++i) {
+        BOOST_CHECK_EQUAL(pollable[i],
+                          TreasuryContenderId(prev2, slate(14 - i)));
+    }
+    BOOST_CHECK(cache.getWinner(prev2, winner));
+    BOOST_CHECK(winner == slate(14));
+}
+
+BOOST_FIXTURE_TEST_CASE(treasury_stake_tally, AvalancheTestChain100Setup) {
+    gArgs.ForceSetArg("-avalanchetreasury", "1");
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    Chainstate &active_chainstate = chainman.ActiveChainstate();
+    const Consensus::Params &params = Params().GetConsensus();
+    CBlockIndex *chaintip =
+        WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
+    const BlockHash tipHash = chaintip->GetBlockHash();
+    const Amount reward = GetTreasuryRewardsAmount(
+        GetBlockSubsidy(chaintip->nHeight + 1, params));
+
+    const CScript scriptA = CScript() << OP_DUP << OP_HASH160
+                                      << std::vector<uint8_t>(20, 0xaa)
+                                      << OP_EQUALVERIFY << OP_CHECKSIG;
+    const CScript scriptB = CScript() << OP_DUP << OP_HASH160
+                                      << std::vector<uint8_t>(20, 0xbb)
+                                      << OP_EQUALVERIFY << OP_CHECKSIG;
+    const std::vector<TreasuryPayout> voteA{{scriptA, 1}};
+    const std::vector<TreasuryPayout> voteB{{scriptB, 1}};
+    const auto outsA =
+        ComputeProportionalTreasuryOutputs({{scriptA, 1}}, reward);
+    const auto outsB =
+        ComputeProportionalTreasuryOutputs({{scriptB, 1}}, reward);
+    const auto outsDefault = ComputeProportionalTreasuryOutputs(
+        params.defaultTreasuryOutputs, reward);
+    const TreasuryContenderId idA(tipHash, outsA);
+    const TreasuryContenderId idB(tipHash, outsB);
+    const TreasuryContenderId idDefault(tipHash, outsDefault);
+
+    // No quorum, no tally
+    BOOST_CHECK(!m_node.avalanche->computeTreasuryWinner(chaintip));
+    BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(idA), -1);
+
+    // Register the stakers long enough before the tip to be eligible. Two
+    // small stakes vote for A, one larger for B and one for the built-in
+    // slate. The largest stake votes for B, but is not finalized.
+    struct Staker {
+        uint32_t score;
+        std::vector<TreasuryPayout> vote;
+        bool finalized;
+    };
+    const std::vector<Staker> stakers{
+        {30000, voteA, true},  {30000, voteA, true}, {50000, voteB, true},
+        {40000, {}, true},     {100000, voteB, false},
+    };
+    const int64_t tipTime = chaintip->GetBlockTime();
+    SetMockTime(tipTime - 2 * 60 * 60);
+    m_node.avalanche->withPeerManager([&](avalanche::PeerManager &pm) {
+        NodeId nodeid = 0;
+        for (const Staker &staker : stakers) {
+            const ProofRef proof =
+                buildRandomProof(active_chainstate, staker.score, 100,
+                                 CKey::MakeCompressedKey(), staker.vote);
+            BOOST_REQUIRE(pm.registerProof(proof));
+            if (staker.finalized) {
+                PeerId peerid = NO_PEER;
+                pm.forPeer(proof->getId(), [&](const Peer &peer) {
+                    peerid = peer.peerid;
+                    return true;
+                });
+                BOOST_CHECK(pm.setFinalized(peerid));
+            }
+            for (int i = 0; i < 2; ++i) {
+                BOOST_CHECK(pm.addNode(nodeid++, proof->getId(),
+                                       DEFAULT_AVALANCHE_MAX_ELEMENT_POLL));
+            }
+        }
+    });
+    SetMockTime(tipTime);
+    BOOST_REQUIRE(m_node.avalanche->isQuorumEstablished());
+
+    // A's split stake (60000) beats B's eligible stake (50000) and the
+    // built-in slate's (40000).
+    BOOST_CHECK(m_node.avalanche->computeTreasuryWinner(chaintip));
+    std::vector<CTxOut> winner;
+    BOOST_CHECK(m_node.avalanche->getTreasuryRewardWinner(tipHash, winner));
+    BOOST_CHECK(winner == outsA);
+    BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(idA), 0);
+    BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(idB), 1);
+    // An empty vote is a vote for the built-in slate
+    BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(idDefault),
+                      1);
+    for (const auto &cid : {idA, idB, idDefault}) {
+        BOOST_CHECK(m_node.avalanche->isPolled(cid));
+    }
+    // The tally is done once per block
+    BOOST_CHECK(m_node.avalanche->computeTreasuryWinner(chaintip));
+
+    // A slate finalized by polling is paid ahead of the local winner, and the
+    // local winner remains an alternative
+    BOOST_CHECK(m_node.avalanche->finalizeTreasuryContender(idB));
+    std::vector<std::vector<CTxOut>> winners;
+    BOOST_CHECK(m_node.avalanche->getTreasuryRewardWinners(tipHash, winners));
+    BOOST_REQUIRE_EQUAL(winners.size(), 2U);
+    BOOST_CHECK(winners[0] == outsB);
+    BOOST_CHECK(winners[1] == outsA);
+
+    SetMockTime(0);
+    gArgs.ClearForcedArg("-avalanchetreasury");
+}
+
 BOOST_FIXTURE_TEST_CASE(treasury_no_default_slate_outside_regtest,
                         BasicTestingSetup) {
     // Mainnet and testnet have no default slate yet. A staker's empty vote
