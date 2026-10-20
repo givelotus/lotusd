@@ -603,6 +603,8 @@ void FillOutputFields(const Output &out, proto::LotusOutputRecord *pb) {
     pb->set_has_token(out.HasToken());
     pb->set_token_id(BytesStr(out.token_id.b));
     pb->set_is_burn(out.IsBurn());
+    pb->set_has_state(out.HasState());
+    pb->set_state_root(BytesStr(out.state_root.b));
     for (const Hash32 &h : out.branches) {
         pb->add_branches(BytesStr(h.b));
     }
