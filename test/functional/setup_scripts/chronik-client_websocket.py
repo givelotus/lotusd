@@ -32,7 +32,7 @@ class ChronikClient_Websocket_Setup(SetupFramework):
         self.extra_args = [
             [
                 "-chronik",
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 "-avaproofstakeutxoconfirmations=1",
                 "-avacooldown=0",
                 "-avaminquorumstake=0",
