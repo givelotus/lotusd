@@ -15,6 +15,7 @@
 #include <lotus_v2/tagged_hash.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
+#include <node/metrics.h>
 #include <txmempool.h>
 #include <validation.h>
 
@@ -595,6 +596,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
     try {
         vRecv >> sealed;
     } catch (const std::exception &) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::INVALID);
         LOCK(m_mutex);
         ++m_stats.sealedheader_invalid;
         ++m_stats.malformed_messages;
@@ -607,6 +609,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
     }
 
     if (!sealed.IsValid()) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::INVALID);
         LOCK(m_mutex);
         ++m_stats.sealedheader_invalid;
         ++m_stats.malformed_messages;
@@ -617,6 +620,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
     // header/overlay processing.
     if (::GetSerializeSize(*sealed.coinbase_tx) >
         MAX_SEALEDHEADER_COINBASE_BYTES) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
         LOCK(m_mutex);
         ++m_stats.sealedheader_invalid;
         ++m_stats.sealedheader_rejected;
@@ -631,6 +635,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
     if (!m_chainman.ProcessNewBlockHeaders({sealed.header},
                                            /*min_pow_checked=*/true,
                                            header_state, &pindex)) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
         LOCK(m_mutex);
         ++m_stats.sealedheader_invalid;
         ++m_stats.sealedheader_rejected;
@@ -641,6 +646,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
     RecordPeerKnownBlock(pfrom.GetId(), block_hash);
 
     if (pindex && WITH_LOCK(cs_main, return pindex->nStatus.hasData())) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::ALREADY_HAVE);
         LOCK(m_mutex);
         ++m_stats.sealedheader_reconstructed;
         return;
@@ -650,6 +656,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
         sealed.header, sealed.coinbase_tx, sealed.coinbase_merkle_branch,
         sealed.epoch_batch_ids);
     if (reconstructed) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::REBUILT);
         {
             LOCK(m_mutex);
             ++m_stats.sealedheader_reconstructed;
@@ -663,6 +670,7 @@ void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
     // Fast-path candidate overlay missed: fall back to requesting
     // MSG_CMPCT_BLOCK via getdata from pfrom without penalizing the peer.
     const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
+    node::CountSealedHeader(node::SealedHeaderOutcome::FALLBACK);
     {
         LOCK(m_mutex);
         ++m_stats.sealedheader_fallback_getdata;
