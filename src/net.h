@@ -20,6 +20,7 @@
 #include <logging.h>
 #include <net_permissions.h>
 #include <net_websocket.h>
+#include <net_webtransport.h>
 #include <netaddress.h>
 #include <netbase.h>
 #include <node/connection_types.h>
@@ -317,6 +318,8 @@ struct CNodeStats {
     std::optional<double> m_availabilityScore;
     //! Set for peers connected over WebSocket (/p2p/ws)
     std::shared_ptr<const WebSocketTransportInfo> m_websocket_info;
+    //! Set for peers connected over WebTransport (HTTP/3 over QUIC)
+    std::shared_ptr<const QuicTransportInfo> m_quic_info;
 };
 
 /**
@@ -456,6 +459,8 @@ struct CNodeOptions {
     size_t recv_flood_size{DEFAULT_MAXRECEIVEBUFFER * 1000};
     //! Set for peers connected over WebSocket (/p2p/ws)
     std::shared_ptr<WebSocketTransportInfo> websocket_info = nullptr;
+    //! Set for peers connected over WebTransport (/p2p/wt)
+    std::shared_ptr<QuicTransportInfo> quic_info = nullptr;
 };
 
 /** Information about a peer */
@@ -464,6 +469,10 @@ public:
     // Used only by SocketHandler thread
     const std::unique_ptr<TransportDeserializer> m_deserializer;
     const std::unique_ptr<const TransportSerializer> m_serializer;
+    //! The last wait asked for RECV in place of SEND because the socket's
+    //! transport blocked sending (Sock::SendBlockedByTransport()).
+    //! Used only by SocketHandler thread.
+    bool m_send_wait_on_recv{false};
 
     const NetPermissionFlags m_permission_flags{NetPermissionFlags::None};
 
@@ -554,15 +563,21 @@ public:
     //! Sent part of its first bytes (socket handler thread only)
     bool m_p2p_port_partial{false};
     std::chrono::steady_clock::time_point m_p2p_port_deadline;
+    /**
+     * Transport details if this peer is connected over WebTransport; m_sock
+     * is then a QuicPeerSock (one end of a socketpair the QUIC engine
+     * signals on).
+     */
+    const std::shared_ptr<QuicTransportInfo> m_quic_info;
     //! Series of the peer gauges this node was counted in (metrics on at
     //! construction), so that its destruction removes exactly that.
     std::optional<std::pair<size_t, std::optional<size_t>>> m_metrics_series;
     //! When the connection was created, if metrics were on (handshake time)
     std::chrono::steady_clock::time_point m_metrics_connected_at{};
 
-    /** Transport label index: 0 = tcp, 1 = ws, 2 = wss */
+    /** Transport label index: 0 = tcp, 1 = ws, 2 = wss, 3 = webtransport */
     size_t MetricTransport() const {
-        return m_websocket_info ? (m_websocket_info->tls ? 2 : 1) : 0;
+        return m_quic_info ? 3 : m_websocket_info ? (m_websocket_info->tls ? 2 : 1) : 0;
     }
 
     /** Move all messages from the received queue to the processing queue. */
@@ -992,6 +1007,10 @@ public:
         //! How long a P2P port connection may take to show what it speaks
         std::chrono::seconds p2p_port_handshake_timeout{
             DEFAULT_P2P_PORT_HANDSHAKE_TIMEOUT};
+        WebTransportDialPolicy m_wt_dial_policy{WebTransportDialPolicy::PREFER};
+        std::chrono::milliseconds m_wt_dial_timeout{
+            WEBTRANSPORT_DISCOVERY_TIMEOUT};
+        std::chrono::seconds m_wt_retry_after{WEBTRANSPORT_RETRY_AFTER};
     };
 
     void Init(const Options &connOptions)
@@ -1040,6 +1059,9 @@ public:
             connOptions.m_websocket_require_known_key;
         m_p2p_port_websocket = connOptions.p2p_port_websocket;
         m_p2p_port_handshake_timeout = connOptions.p2p_port_handshake_timeout;
+        m_wt_dial_policy = connOptions.m_wt_dial_policy;
+        m_wt_dial_timeout = connOptions.m_wt_dial_timeout;
+        m_wt_negative_cache.SetRetryAfter(connOptions.m_wt_retry_after);
     }
 
     // test only
@@ -1143,6 +1165,16 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_added_nodes_mutex);
 
     /**
+     * Accept an inbound peer whose WebTransport session (/p2p/wt) is
+     * established, like AcceptWebSocketPeer(). Called on the QUIC engine's
+     * thread.
+     */
+    void AcceptWebTransportPeer(std::unique_ptr<Sock> &&sock,
+                                const CAddress &addr,
+                                const CAddress &addr_bind,
+                                std::shared_ptr<QuicTransportInfo> info);
+
+    /**
      * Accept an inbound peer that connected over WebSocket (/p2p/ws).
      * Subject to the same limits, bans and eviction as TCP inbound peers.
      *
@@ -1188,6 +1220,16 @@ public:
     //! which is used to advertise which services we are offering
     //! that peer during `net_processing.cpp:PushNodeVersion()`.
     ServiceFlags GetLocalServices() const;
+    size_t GetMaxInboundConnections() const {
+        return size_t(std::max(0, nMaxConnections - m_max_outbound));
+    }
+    size_t WebTransportNegativeCacheSize() {
+        return m_wt_negative_cache.Size();
+    }
+    std::array<uint64_t, 4> WebTransportFallbackCounts() const {
+        return {m_wt_fallbacks[0].load(), m_wt_fallbacks[1].load(),
+                m_wt_fallbacks[2].load(), m_wt_fallbacks[3].load()};
+    }
 
     //! Updates the local services that this node advertises to other peers
     //! during connection handshake.
@@ -1284,7 +1326,8 @@ private:
         std::unique_ptr<Sock> &&sock, NetPermissionFlags permission_flags,
         const CAddress &addr_bind, const CAddress &addr,
         std::shared_ptr<WebSocketTransportInfo> websocket_info = nullptr,
-        bool classify = false);
+        bool classify = false,
+        std::shared_ptr<QuicTransportInfo> quic_info = nullptr);
 
     void DisconnectNodes();
     void NotifyNumConnectionsChanged();
@@ -1365,8 +1408,17 @@ private:
      */
     CNode *ConnectWebSocketNode(const std::string &url,
                                 const CAddress *wss_addr, bool fCountFailure,
-                                ConnectionType conn_type);
-    ;
+                                ConnectionType conn_type,
+                                bool record_attempt = true);
+    /**
+     * Open an outbound P2P connection over WebTransport to `url` (wt://),
+     * via the dialer set with SetWebTransportDialer(). Never through a
+     * proxy: UDP cannot use one, so with -proxy/-onion it fails closed.
+     */
+    CNode *ConnectWebTransportNode(const std::string &url, bool fCountFailure,
+                                   ConnectionType conn_type,
+                                   const CAddress *discovered = nullptr,
+                                   WebTransportDialError *dial_error = nullptr);
     void AddWhitelistPermissionFlags(
         NetPermissionFlags &flags, std::optional<CNetAddr> addr,
         const std::vector<NetWhitelistPermissions> &ranges) const;
@@ -1420,6 +1472,11 @@ private:
     // P2P WebSocket peers known by their TLS public key (-p2pwebsocketpeer)
     std::vector<NetKeyPermissions> vWhitelistedKeys;
     bool m_websocket_require_known_key{false};
+    WebTransportDialPolicy m_wt_dial_policy{WebTransportDialPolicy::PREFER};
+    std::chrono::milliseconds m_wt_dial_timeout{WEBTRANSPORT_DISCOVERY_TIMEOUT};
+    WebTransportNegativeCache m_wt_negative_cache;
+    // timeout, refused, unsupported, handshake; excludes shutdown/proxy skips.
+    std::array<std::atomic<uint64_t>, 4> m_wt_fallbacks{};
 
     unsigned int nSendBufferMaxSize{0};
     unsigned int nReceiveFloodSize{0};
