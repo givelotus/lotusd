@@ -355,6 +355,28 @@ bool V2PeerProtocolHandler::IsRelayEpoch(ReconScope scope,
     return key && key->first == k0 && key->second == k1;
 }
 
+void V2PeerProtocolHandler::FilterRelayHave(
+    CNode &pfrom, ReconScope scope, const uint256 &context_id, uint64_t k0,
+    uint64_t k1, std::vector<uint64_t> &short_ids) const {
+    if (short_ids.empty() || !IsRelayEpoch(scope, context_id, k0, k1)) {
+        return;
+    }
+    // "Missing" from our window may still be in our mempool (admitted
+    // before the window, or the peer's window edge differs from ours).
+    std::erase_if(short_ids, [&](uint64_t short_id) {
+        return m_relay_epochs->HaveRelayShortId(context_id, short_id);
+    });
+    if (!short_ids.empty()) {
+        {
+            LOCK(m_mutex);
+            m_stats.recon_relay_missing += short_ids.size();
+        }
+        // Fetch them like announced short ids: one request per transaction
+        // across peers, whether reconciliation or an announcement found it.
+        m_peerman.AddRelayShortIdAnnouncements(pfrom, context_id, short_ids);
+        short_ids.clear();    }
+}
+
 uint64_t V2PeerProtocolHandler::ScopedShortId(ReconScope scope,
                                               const uint256 &context_id,
                                               uint64_t k0, uint64_t k1,
