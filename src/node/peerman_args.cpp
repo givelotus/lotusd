@@ -75,6 +75,7 @@ void ApplyArgsManOptions(const ArgsManager &argsman,
             unsigned(std::clamp<int64_t>(*value, 1, 64));
     }
 
+
     if (auto value{argsman.GetIntArg("-avacooldown")}) {
         options.avalanche_cooldown = std::max(int64_t{0}, *value);
     }
