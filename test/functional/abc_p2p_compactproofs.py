@@ -55,7 +55,7 @@ class CompactProofsTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
             "-persistavapeers=0",
@@ -549,7 +549,7 @@ class CompactProofsTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
-            + ["-avaminquorumstake=1000000", "-avaminavaproofsnodecount=0"],
+            + ["-avaminquorumstake=100", "-avaminavaproofsnodecount=0"],
         )
 
         numof_proof = 10
@@ -737,7 +737,7 @@ class CompactProofsTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=self.extra_args[0]
-            + ["-avaminquorumstake=1000000", "-avaminavaproofsnodecount=0"],
+            + ["-avaminquorumstake=100", "-avaminavaproofsnodecount=0"],
         )
 
         assert_equal(node.getavalancheinfo()["ready_to_poll"], False)

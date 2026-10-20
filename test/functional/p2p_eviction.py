@@ -66,7 +66,7 @@ class P2PEvict(BitcoinTestFramework):
     extra_args = [
         [
             "-maxconnections=188",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-maxavalancheoutbound=16",
         ]

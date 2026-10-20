@@ -48,7 +48,7 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
             "-avacooldown=0",
             "-avaminquorumstake=250000000",
             "-avaminquorumconnectedstakeratio=0.9",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminavaproofsnodecount=0",
             "-avalanchepeerreplacementcooldown=0",
         ]

@@ -106,7 +106,7 @@ class AvaAddrTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
             "-avaminquorumstake=0",
@@ -402,7 +402,7 @@ class AvaAddrTest(BitcoinTestFramework):
             0,
             extra_args=self.extra_args[0]
             + [
-                "-avaminquorumstake=500000000",
+                "-avaminquorumstake=50000",
                 "-avaminquorumconnectedstakeratio=0.8",
             ],
         )
@@ -502,7 +502,7 @@ class AvaAddrTest(BitcoinTestFramework):
         node = self.nodes[0]
 
         self.restart_node(
-            0, extra_args=self.extra_args[0] + ["-avaminquorumstake=1000000"]
+            0, extra_args=self.extra_args[0] + ["-avaminquorumstake=100"]
         )
 
         assert_equal(node.getavalancheinfo()["ready_to_poll"], False)

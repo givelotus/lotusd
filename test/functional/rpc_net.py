@@ -48,12 +48,12 @@ class NetTest(BitcoinTestFramework):
     num_nodes = 2
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-minrelaytxfee=10",
         ],
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-minrelaytxfee=5",
         ],

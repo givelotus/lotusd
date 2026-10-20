@@ -30,7 +30,7 @@ class AvalancheCooldownTest(BitcoinTestFramework):
     extra_args = [
         [
             "-enableminerfund",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",

@@ -25,7 +25,7 @@ class GetAvalanchePeerInfoTest(BitcoinTestFramework):
     num_nodes = 1
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
             "-persistavapeers=0",
