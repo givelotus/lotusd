@@ -240,6 +240,15 @@ IsReplayProtectionEnabled(const Consensus::Params &params,
            activation_time.value_or(params.sandersActivationTime);
 }
 
+namespace {
+bool CheckInputScriptsReusing(
+    const CTransaction &tx, TxValidationState &state,
+    const CCoinsViewCache &inputs, const uint32_t flags, bool sigCacheStore,
+    bool scriptCacheStore, const PrecomputedAdmissionChecks *precomputed,
+    const ScriptCheckOutcome *outcome, ValidationCache &validation_cache,
+    int &nSigChecksOut) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+} // namespace
+
 /**
  * Checks to avoid mempool polluting consensus critical paths since cached
  * signature and script validity results will be reused if we validate this
@@ -249,7 +258,8 @@ static bool CheckInputsFromMempoolAndCache(
     const CTransaction &tx, TxValidationState &state,
     const CCoinsViewCache &view, const CTxMemPool &pool, const uint32_t flags,
     const PrecomputedTransactionData &txdata, ValidationCache &validation_cache,
-    int &nSigChecksOut, CCoinsViewCache &coins_tip)
+    int &nSigChecksOut, CCoinsViewCache &coins_tip,
+    const PrecomputedAdmissionChecks *precomputed)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs) {
     AssertLockHeld(cs_main);
     AssertLockHeld(pool.cs);
@@ -283,6 +293,12 @@ static bool CheckInputsFromMempoolAndCache(
 
     // Call CheckInputScripts() to cache signature and script validity against
     // current tip consensus rules.
+    if (precomputed != nullptr) {
+        return CheckInputScriptsReusing(
+            tx, state, view, flags, /*sigCacheStore=*/true,
+            /*scriptCacheStore=*/true, precomputed, &precomputed->consensus,
+            validation_cache, nSigChecksOut);
+    }
     return CheckInputScripts(tx, state, view, flags, /*sigCacheStore=*/true,
                              /*scriptCacheStore=*/true, txdata,
                              validation_cache, nSigChecksOut);
@@ -297,21 +313,27 @@ struct ParallelTxScriptError {
     std::string debug_message;
 };
 
-std::optional<ParallelTxScriptError> VerifyTxScriptsFromResolvedCoins(
-    const CTransaction &tx, const std::vector<Coin> &resolved_inputs,
-    const uint32_t flags, bool sigCacheStore,
-    const PrecomputedTransactionData &txdata, SignatureCache &signature_cache,
-    int &nSigChecksOut, TxSigCheckLimiter &txLimitSigChecks,
-    CheckInputsLimiter *pBlockLimitSigChecks,
-    lotus::v2::BatchSigCollector *sig_collector,
-    bool consensus_only = false) {
+/**
+ * Run every input script of tx against the outputs it spends, reporting a
+ * failure exactly as CheckInputScripts does (including the mandatory-flags
+ * recheck that distinguishes TX_NOT_STANDARD from TX_CONSENSUS). Takes no
+ * locks. spent_output(i) returns the output spent by input i.
+ */
+template <typename SpentOutput>
+std::optional<ParallelTxScriptError>
+VerifyTxScriptsAgainst(const CTransaction &tx, SpentOutput &&spent_output,
+                       const uint32_t flags, bool sigCacheStore,
+                       const PrecomputedTransactionData &txdata,
+                       SignatureCache &signature_cache, int &nSigChecksOut,
+                       TxSigCheckLimiter &txLimitSigChecks,
+                       CheckInputsLimiter *pBlockLimitSigChecks,
+                       lotus::v2::BatchSigCollector *sig_collector,
+                       bool consensus_only = false) {
     assert(!tx.IsCoinBase());
-    assert(resolved_inputs.size() == tx.vin.size());
 
     int nSigChecksTotal = 0;
     for (size_t i = 0; i < tx.vin.size(); i++) {
-        assert(!resolved_inputs[i].IsSpent());
-        const CTxOut &prev_txout = resolved_inputs[i].GetTxOut();
+        const CTxOut &prev_txout = spent_output(i);
 
         CScriptCheck check(prev_txout, tx, signature_cache, i, flags,
                            sigCacheStore, txdata, &txLimitSigChecks,
@@ -345,6 +367,87 @@ std::optional<ParallelTxScriptError> VerifyTxScriptsFromResolvedCoins(
     }
     nSigChecksOut = nSigChecksTotal;
     return std::nullopt;
+}
+
+std::optional<ParallelTxScriptError> VerifyTxScriptsFromResolvedCoins(
+    const CTransaction &tx, const std::vector<Coin> &resolved_inputs,
+    const uint32_t flags, bool sigCacheStore,
+    const PrecomputedTransactionData &txdata, SignatureCache &signature_cache,
+    int &nSigChecksOut, TxSigCheckLimiter &txLimitSigChecks,
+    CheckInputsLimiter *pBlockLimitSigChecks,
+    lotus::v2::BatchSigCollector *sig_collector,
+    bool consensus_only = false) {
+    assert(resolved_inputs.size() == tx.vin.size());
+    return VerifyTxScriptsAgainst(
+        tx,
+        [&](size_t i) -> const CTxOut & {
+            assert(!resolved_inputs[i].IsSpent());
+            return resolved_inputs[i].GetTxOut();
+        },
+        flags, sigCacheStore, txdata, signature_cache, nSigChecksOut,
+        txLimitSigChecks, pBlockLimitSigChecks, sig_collector, consensus_only);
+}
+
+/** Whether every input of tx spends, in view, exactly the given outputs. */
+bool SpentOutputsMatch(const CTransaction &tx, const CCoinsViewCache &view,
+                       const std::vector<CTxOut> &spent_outputs) {
+    if (spent_outputs.size() != tx.vin.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        const Coin &coin = view.AccessCoin(tx.vin[i].prevout);
+        if (coin.IsSpent() || !(coin.GetTxOut() == spent_outputs[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * CheckInputScripts, but when `outcome` was computed for these flags and for
+ * exactly the outputs `inputs` provides, reuse it instead of executing the
+ * scripts again. The script execution cache is consulted and updated exactly
+ * as CheckInputScripts would, so the verdict, sigcheck count and cache state
+ * are the same either way.
+ */
+bool CheckInputScriptsReusing(
+    const CTransaction &tx, TxValidationState &state,
+    const CCoinsViewCache &inputs, const uint32_t flags, bool sigCacheStore,
+    bool scriptCacheStore, const PrecomputedAdmissionChecks *precomputed,
+    const ScriptCheckOutcome *outcome, ValidationCache &validation_cache,
+    int &nSigChecksOut) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+    AssertLockHeld(cs_main);
+    if (precomputed == nullptr || outcome == nullptr || !outcome->ran ||
+        outcome->flags != flags ||
+        !SpentOutputsMatch(tx, inputs, precomputed->spent_outputs)) {
+        return CheckInputScripts(tx, state, inputs, flags, sigCacheStore,
+                                 scriptCacheStore, tx.GetPrecomputedData(),
+                                 validation_cache, nSigChecksOut);
+    }
+    ScriptCacheKey hashCacheEntry(
+        tx, flags, validation_cache.ScriptExecutionCacheHasher());
+    ScriptCacheElement elem(hashCacheEntry, 0);
+    const bool found_in_cache = validation_cache.m_script_execution_cache.get(
+        elem, /*erase=*/!scriptCacheStore);
+    nSigChecksOut = elem.nSigChecks;
+    if (found_in_cache) {
+        TxSigCheckLimiter txLimitSigChecks;
+        if (!txLimitSigChecks.consume_and_check(nSigChecksOut)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "too-many-sigchecks");
+        }
+        return true;
+    }
+    if (outcome->error_result.has_value()) {
+        return state.Invalid(*outcome->error_result, outcome->error_reason,
+                             outcome->error_debug);
+    }
+    nSigChecksOut = outcome->sigchecks;
+    if (scriptCacheStore) {
+        validation_cache.m_script_execution_cache.insert(
+            ScriptCacheElement{hashCacheEntry, outcome->sigchecks});
+    }
+    return true;
 }
 
 class ParallelScriptWorkerPool {
@@ -612,8 +715,9 @@ public:
     };
 
     // Single transaction acceptance
-    MempoolAcceptResult AcceptSingleTransaction(const CTransactionRef &ptx,
-                                                ATMPArgs &args)
+    MempoolAcceptResult AcceptSingleTransaction(
+        const CTransactionRef &ptx, ATMPArgs &args,
+        const PrecomputedAdmissionChecks *precomputed = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
@@ -725,6 +829,9 @@ private:
         std::vector<CTxMemPool::txiter> m_mempool_parent_iters;
         bool m_has_mempool_parents{false};
         bool m_inputs_pre_resolved{false};
+
+        // Checks done outside the locks, reused where they match.
+        const PrecomputedAdmissionChecks *m_precomputed{nullptr};
     };
 
     struct TxIdIndexSlot {
@@ -813,6 +920,15 @@ private:
         return true;
     }
 
+public:
+    std::vector<bool>
+    PrepareStaged(const std::vector<CTransactionRef> &txs,
+                  std::vector<PrecomputedAdmissionChecks> &checks,
+                  std::vector<std::vector<COutPoint>> &fetched,
+                  uint32_t script_flags, const MempoolAdmissionLimits &limits)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+private:
     ValidationCache &GetValidationCache() {
         return m_active_chainstate.m_chainman.m_validation_cache;
     }
@@ -1212,9 +1328,11 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     // Validate input scripts against standard script flags.
     const uint32_t scriptVerifyFlags =
         ws.m_next_block_script_verify_flags | STANDARD_SCRIPT_VERIFY_FLAGS;
-    if (!CheckInputScripts(tx, state, m_view, scriptVerifyFlags, true, false,
-                           tx.GetPrecomputedData(), GetValidationCache(),
-                           ws.m_sig_checks_standard)) {
+    if (!CheckInputScriptsReusing(
+            tx, state, m_view, scriptVerifyFlags, /*sigCacheStore=*/true,
+            /*scriptCacheStore=*/false, ws.m_precomputed,
+            ws.m_precomputed ? &ws.m_precomputed->standard : nullptr,
+            GetValidationCache(), ws.m_sig_checks_standard)) {
         // State filled in by CheckInputScripts
         return false;
     }
@@ -1290,7 +1408,7 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs &args, Workspace &ws) {
     if (!CheckInputsFromMempoolAndCache(
             tx, state, m_view, m_pool, ws.m_next_block_script_verify_flags,
             tx.GetPrecomputedData(), GetValidationCache(), nSigChecksConsensus,
-            m_active_chainstate.CoinsTip())) {
+            m_active_chainstate.CoinsTip(), ws.m_precomputed)) {
         // This can occur under some circumstances, if the node receives an
         // unrequested tx which is invalid due to new consensus rules not
         // being activated yet (during IBD).
@@ -1441,9 +1559,9 @@ bool MemPoolAccept::SubmitPackage(
     return all_submitted;
 }
 
-MempoolAcceptResult
-MemPoolAccept::AcceptSingleTransaction(const CTransactionRef &ptx,
-                                       ATMPArgs &args) {
+MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(
+    const CTransactionRef &ptx, ATMPArgs &args,
+    const PrecomputedAdmissionChecks *precomputed) {
     AssertLockHeld(cs_main);
     // mempool "read lock" (held through
     // m_pool.m_opts.signals->TransactionAddedToMempool())
@@ -1453,6 +1571,16 @@ MemPoolAccept::AcceptSingleTransaction(const CTransactionRef &ptx,
 
     Workspace ws(ptx,
                  GetNextBlockScriptFlags(tip, m_active_chainstate.m_chainman));
+    if (precomputed != nullptr && precomputed->txid == ptx->GetId()) {
+        ws.m_precomputed = precomputed;
+        // CheckRegularTransaction is context-free: its result for this
+        // transaction holds whenever it was computed.
+        if (precomputed->regular_tx_checked) {
+            ws.m_regular_tx_checked = true;
+            ws.m_regular_tx_valid = precomputed->regular_tx_valid;
+            ws.m_regular_tx_state = precomputed->regular_tx_state;
+        }
+    }
 
     const std::vector<TxId> single_txid{ws.m_ptx->GetId()};
 
@@ -2363,12 +2491,12 @@ uint64_t GetMempoolAdmissionAttempts() noexcept {
     return g_mempool_admission_attempts.load(std::memory_order_relaxed);
 }
 
-MempoolAcceptResult AcceptToMemoryPool(Chainstate &active_chainstate,
-                                       const CTransactionRef &tx,
-                                       int64_t accept_time, bool bypass_limits,
-                                       bool test_accept,
-                                       unsigned int heightOverride,
-                                       const MempoolAdmissionLimits &limits) {
+MempoolAcceptResult
+AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
+                   int64_t accept_time, bool bypass_limits, bool test_accept,
+                   unsigned int heightOverride,
+                   const MempoolAdmissionLimits &limits,
+                   const PrecomputedAdmissionChecks *precomputed) {
     AssertLockHeld(::cs_main);
     g_mempool_admission_attempts.fetch_add(1, std::memory_order_relaxed);
     assert(active_chainstate.GetMempool() != nullptr);
@@ -2379,8 +2507,9 @@ MempoolAcceptResult AcceptToMemoryPool(Chainstate &active_chainstate,
         active_chainstate.m_chainman.GetConfig(), accept_time, bypass_limits,
         coins_to_uncache, test_accept, heightOverride);
     args.m_limits = limits;
-    MempoolAcceptResult result = MemPoolAccept(pool, active_chainstate)
-                                     .AcceptSingleTransaction(tx, args);
+    MempoolAcceptResult result =
+        MemPoolAccept(pool, active_chainstate)
+            .AcceptSingleTransaction(tx, args, precomputed);
     if (!test_accept) {
         RecordMempoolAdmission(result);
     }
@@ -2446,6 +2575,52 @@ PackageMempoolAcceptResult ProcessNewPackage(Chainstate &active_chainstate,
     return result;
 }
 
+uint32_t GetMempoolScriptFlags(const Chainstate &active_chainstate) {
+    AssertLockHeld(cs_main);
+    return GetNextBlockScriptFlags(active_chainstate.m_chain.Tip(),
+                                   active_chainstate.m_chainman);
+}
+
+void ComputeAdmissionChecks(const CTransaction &tx,
+                            uint32_t next_block_script_flags,
+                            ValidationCache &validation_cache,
+                            PrecomputedAdmissionChecks &out) {
+    out.txid = tx.GetId();
+    out.regular_tx_checked = true;
+    out.regular_tx_valid = CheckRegularTransaction(tx, out.regular_tx_state);
+    if (!out.regular_tx_valid || tx.IsCoinBase() ||
+        out.spent_outputs.size() != tx.vin.size()) {
+        return;
+    }
+    const PrecomputedTransactionData &txdata = tx.GetPrecomputedData();
+    auto run = [&](ScriptCheckOutcome &outcome, uint32_t flags) {
+        outcome.flags = flags;
+        outcome.ran = true;
+        TxSigCheckLimiter tx_limit_sigchecks;
+        int sigchecks = 0;
+        auto error = VerifyTxScriptsAgainst(
+            tx,
+            [&](size_t i) -> const CTxOut & { return out.spent_outputs[i]; },
+            flags, /*sigCacheStore=*/true, txdata,
+            validation_cache.m_signature_cache, sigchecks, tx_limit_sigchecks,
+            /*pBlockLimitSigChecks=*/nullptr, /*sig_collector=*/nullptr);
+        if (error.has_value()) {
+            outcome.error_result = error->result;
+            outcome.error_reason = std::move(error->reject_reason);
+            outcome.error_debug = std::move(error->debug_message);
+            outcome.sigchecks = 0;
+        } else {
+            outcome.sigchecks = sigchecks;
+        }
+    };
+    // Same order as admission: policy flags first, consensus flags only for
+    // a transaction that passes them.
+    run(out.standard, next_block_script_flags | STANDARD_SCRIPT_VERIFY_FLAGS);
+    if (!out.standard.error_result.has_value()) {
+        run(out.consensus, next_block_script_flags);
+    }
+}
+
 void PrecomputeSingleTxData(const CTransaction &tx,
                             PrecomputedBatchTxData &out) {
     out.regular_tx_checked = true;
@@ -2489,6 +2664,205 @@ ProcessRawTxBatch(
     BlockValidationState state_dummy;
     active_chainstate.FlushStateToDisk(state_dummy, FlushStateMode::PERIODIC);
     return result;
+}
+
+std::vector<bool>
+MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
+                             std::vector<PrecomputedAdmissionChecks> &checks,
+                             std::vector<std::vector<COutPoint>> &fetched,
+                             uint32_t script_flags,
+                             const MempoolAdmissionLimits &limits) {
+    AssertLockHeld(cs_main);
+    LOCK(m_pool.cs);
+    const size_t n = txs.size();
+    std::vector<bool> verify(n, false);
+    // Reuse the ordinary deferred PreChecks: reject cheap invalid
+    // work before it consumes script workers. Phase C still repeats
+    // every check and produces the authoritative verdict.
+    size_t table_size = 1;
+    while (table_size < n * 2) {
+        table_size *= 2;
+    }
+    std::vector<TxIdIndexSlot> table(table_size);
+    for (size_t i = 0; i < n; ++i) {
+        const auto &id = txs[i]->GetId();
+        size_t slot = id.GetUint64(0) & (table_size - 1);
+        while (table[slot].occupied && table[slot].txid != id) {
+            slot = (slot + 1) & (table_size - 1);
+        }
+        if (!table[slot].occupied) {
+            table[slot] = {id, i, true};
+        }
+    }
+    BatchLookupContext context{txs, table, table_size - 1};
+    std::unordered_set<COutPoint, SaltedOutpointHasher> claimed;
+    for (size_t i = 0; i < n; ++i) {
+        const auto &tx = txs[i];
+        if (std::any_of(tx->vin.begin(), tx->vin.end(), [&](const auto &input) {
+                return !claimed.insert(input.prevout).second;
+            })) {
+            continue;
+        }
+        context.current_tx_idx = i;
+        auto args =
+            ATMPArgs::SingleAccept(m_active_chainstate.m_chainman.GetConfig(),
+                                   GetTime(), false, fetched[i], false, 0);
+        Workspace ws(tx, script_flags);
+        if (!PreChecks(args, ws, /*defer_script_checks=*/true, &context)) {
+            continue;
+        }
+        // Serialized-size relay minimum is independent of script
+        // sigchecks. The exact virtual-size minimum, fee limits and
+        // package policy are evaluated again at commit time.
+        if (ws.m_modified_fees <
+                m_pool.m_opts.min_relay_feerate.GetFee(tx->GetTotalSize()) ||
+            (limits.max_fee > Amount::zero() &&
+             ws.m_base_fees > limits.max_fee)) {
+            continue;
+        }
+        auto &spent = checks[i].spent_outputs;
+        spent.reserve(ws.m_resolved_inputs.size());
+        for (const auto &coin : ws.m_resolved_inputs) {
+            spent.push_back(coin.GetTxOut());
+        }
+        verify[i] = true;
+    }
+    return verify;
+}
+
+PrecomputedAdmissionChecks
+PrecomputeMempoolAdmission(ChainstateManager &chainman,
+                           const CTransactionRef &tx,
+                           const MempoolAdmissionLimits &limits) {
+    AssertLockNotHeld(cs_main);
+    std::vector<PrecomputedAdmissionChecks> checks(1);
+    std::vector<std::vector<COutPoint>> fetched(1);
+    bool verify = false;
+    uint32_t flags = 0;
+    {
+        LOCK(cs_main);
+        auto &chainstate = chainman.ActiveChainstate();
+        if (auto *pool = chainstate.GetMempool()) {
+            flags = GetMempoolScriptFlags(chainstate);
+            verify =
+                MemPoolAccept(*pool, chainstate)
+                    .PrepareStaged({tx}, checks, fetched, flags, limits)[0];
+            // No admission owns these cache entries yet. Retain only copied
+            // outputs across the unlocked phase, including for invalid work.
+            for (const auto &outpoint : fetched[0]) {
+                chainstate.CoinsTip().Uncache(outpoint);
+            }
+        }
+    }
+    if (verify) {
+        ComputeAdmissionChecks(*tx, flags, chainman.m_validation_cache,
+                               checks[0]);
+    }
+    return std::move(checks[0]);
+}
+
+std::vector<std::optional<MempoolAcceptResult>> AcceptToMemoryPoolStaged(
+    ChainstateManager &chainman, const std::vector<CTransactionRef> &txs,
+    const StagedAdmissionOptions &options, StagedAdmissionStats *stats) {
+    AssertLockNotHeld(cs_main);
+    const size_t n = txs.size();
+    std::vector<std::optional<MempoolAcceptResult>> results(n);
+    if (n == 0) {
+        return results;
+    }
+    StagedAdmissionStats local;
+    std::vector<PrecomputedAdmissionChecks> checks(n);
+    std::vector<bool> verify(n, false);
+    // Coins phase A brought into the coins cache, per transaction, so they
+    // can be evicted again if that transaction is not admitted (as
+    // AcceptToMemoryPool does for the coins it fetches).
+    std::vector<std::vector<COutPoint>> fetched(n);
+    uint32_t script_flags = 0;
+
+    // Phase A: resolve spent outputs under the locks.
+    {
+        const auto start = SteadyClock::now();
+        LOCK(cs_main);
+        Chainstate &chainstate = chainman.ActiveChainstate();
+        CTxMemPool *pool = chainstate.GetMempool();
+        if (pool != nullptr) {
+            script_flags = GetMempoolScriptFlags(chainstate);
+            verify = MemPoolAccept(*pool, chainstate)
+                         .PrepareStaged(txs, checks, fetched, script_flags,
+                                        options.limits);
+        }
+        local.resolve_locked = SteadyClock::now() - start;
+    }
+
+    // Phase B: context-free and script checks, no locks held.
+    std::vector<size_t> work;
+    work.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        if (verify[i]) {
+            work.push_back(i);
+        }
+    }
+    local.precomputed = work.size();
+    if (!work.empty()) {
+        const auto start = SteadyClock::now();
+        ValidationCache &validation_cache = chainman.m_validation_cache;
+        std::atomic<size_t> next{0};
+        const size_t threads =
+            std::clamp<size_t>(options.script_threads, 1, work.size());
+        ParallelScriptWorkerPool::Instance().Run(threads, [&](size_t) {
+            for (size_t k = next.fetch_add(1, std::memory_order_relaxed);
+                 k < work.size();
+                 k = next.fetch_add(1, std::memory_order_relaxed)) {
+                const size_t i = work[k];
+                ComputeAdmissionChecks(*txs[i], script_flags, validation_cache,
+                                       checks[i]);
+            }
+        });
+        local.verify_unlocked = SteadyClock::now() - start;
+    }
+
+    if (options.test_between_phases) {
+        options.test_between_phases();
+    }
+
+    // Phase C: ordinary admission, in order, reusing matching checks.
+    {
+        const auto start = SteadyClock::now();
+        LOCK(cs_main);
+        Chainstate &chainstate = chainman.ActiveChainstate();
+        CTxMemPool *pool = chainstate.GetMempool();
+        // Publish one mempool snapshot for the whole batch.
+        std::optional<CTxMemPool::ScopedSnapshotDefer> defer;
+        if (pool != nullptr) {
+            LOCK(pool->cs);
+            defer.emplace(*pool);
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (options.skip_at_commit && options.skip_at_commit(txs[i])) {
+                continue;
+            }
+            results[i].emplace(chainman.ProcessTransaction(
+                txs[i], /*test_accept=*/false, options.limits,
+                verify[i] ? &checks[i] : nullptr));
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (!results[i] || results[i]->m_result_type !=
+                                   MempoolAcceptResult::ResultType::VALID) {
+                for (const COutPoint &outpoint : fetched[i]) {
+                    chainstate.CoinsTip().Uncache(outpoint);
+                }
+            }
+        }
+        if (pool != nullptr) {
+            LOCK(pool->cs);
+            defer.reset();
+        }
+        local.commit_locked = SteadyClock::now() - start;
+    }
+    if (stats != nullptr) {
+        *stats = local;
+    }
+    return results;
 }
 
 Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
@@ -6598,10 +6972,10 @@ bool ChainstateManager::ProcessNewBlock(
     return true;
 }
 
-MempoolAcceptResult
-ChainstateManager::ProcessTransaction(const CTransactionRef &tx,
-                                      bool test_accept,
-                                      const MempoolAdmissionLimits &limits) {
+MempoolAcceptResult ChainstateManager::ProcessTransaction(
+    const CTransactionRef &tx, bool test_accept,
+    const MempoolAdmissionLimits &limits,
+    const PrecomputedAdmissionChecks *precomputed) {
     AssertLockHeld(cs_main);
     Chainstate &active_chainstate = ActiveChainstate();
     if (!active_chainstate.GetMempool()) {
@@ -6610,7 +6984,8 @@ ChainstateManager::ProcessTransaction(const CTransactionRef &tx,
         return MempoolAcceptResult::Failure(state);
     }
     auto result = AcceptToMemoryPool(active_chainstate, tx, GetTime(),
-                                     /*bypass_limits=*/false, test_accept, 0, limits);
+                                     /*bypass_limits=*/false, test_accept, 0,
+                                     limits, precomputed);
     active_chainstate.GetMempool()->check(
         active_chainstate.CoinsTip(), active_chainstate.m_chain.Height() + 1);
     return result;
