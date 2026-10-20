@@ -9,9 +9,10 @@
 #include <net_quic/webtransport_wire.h>
 
 #include <netaddress.h>
+#include <netbase.h>
 #include <random.h>
-#include <tls_util.h>
 #include <tinyformat.h>
+#include <tls_util.h>
 #include <util/fs.h>
 #include <util/strencodings.h>
 
@@ -219,6 +220,170 @@ std::vector<uint8_t> RandomPayload(size_t n) {
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(net_quic_tests, QuicTestSetup)
+
+BOOST_AUTO_TEST_CASE(admission_ip_groups_and_handshake_slots) {
+    using D = QuicAdmission::Decision;
+    const auto now{QuicAdmission::Clock::time_point{}};
+    const auto a{LookupNumeric("127.0.0.1", 1000)};
+    const auto same_ip{LookupNumeric("127.0.0.1", 2000)};
+    const auto b{LookupNumeric("127.0.0.2", 1000)};
+    const auto c{LookupNumeric("127.0.0.3", 1000)};
+    QuicAdmission policy{1, 2};
+    BOOST_CHECK(policy.Inspect(a, false, QuicRetryMode::OFF, now) == D::ACCEPT);
+    policy.Started(a);
+    BOOST_CHECK(policy.Inspect(same_ip, true, QuicRetryMode::OFF, now) ==
+                D::PER_IP);
+    BOOST_CHECK(policy.Inspect(b, true, QuicRetryMode::OFF, now) == D::ACCEPT);
+    policy.Started(b);
+    BOOST_CHECK_EQUAL(policy.Active(), 2U);
+    BOOST_CHECK(policy.Inspect(c, true, QuicRetryMode::OFF, now) ==
+                D::HANDSHAKING);
+    policy.HandshakeDone();
+    BOOST_CHECK_EQUAL(policy.Handshaking(), 1U);
+    BOOST_CHECK_EQUAL(policy.Active(), 2U);
+    // Completing TLS releases a handshake slot but not the address slot.
+    BOOST_CHECK(policy.Inspect(a, true, QuicRetryMode::OFF, now) == D::PER_IP);
+    policy.Closed(a, true);
+    BOOST_CHECK(policy.Inspect(a, true, QuicRetryMode::OFF, now) == D::ACCEPT);
+    policy.Closed(b, false);
+    BOOST_CHECK_EQUAL(policy.Handshaking(), 0U);
+    BOOST_CHECK_EQUAL(policy.Active(), 0U);
+
+    const auto v6a{LookupNumeric("2001:db8:1:2::1", 1000)};
+    const auto v6same{LookupNumeric("2001:db8:1:2::ffff", 2000)};
+    const auto v6other{LookupNumeric("2001:db8:1:3::1", 1000)};
+    BOOST_CHECK(policy.Inspect(v6a, true, QuicRetryMode::OFF, now) ==
+                D::ACCEPT);
+    policy.Started(v6a);
+    BOOST_CHECK(policy.Inspect(v6same, true, QuicRetryMode::OFF, now) ==
+                D::PER_IP);
+    BOOST_CHECK(policy.Inspect(v6other, true, QuicRetryMode::OFF, now) ==
+                D::ACCEPT);
+    policy.Closed(v6a, false);
+}
+
+BOOST_AUTO_TEST_CASE(admission_full_table_costs_one_look) {
+    // A table full of recent sources, as spoofed Initials from as many
+    // addresses make it, refuses each new unvalidated source after one
+    // look: it used to walk all 4096 buckets each time, about 260 us an
+    // Initial on the engine thread.
+    using D = QuicAdmission::Decision;
+    const auto t{QuicAdmission::Clock::time_point{}};
+    const auto ipv4{[](uint32_t n) {
+        in_addr ip;
+        ip.s_addr = htonl(n);
+        return CNetAddr{ip};
+    }};
+    QuicAdmission admission;
+    const CNetAddr active{ipv4(0x01000000u)};
+    BOOST_REQUIRE(admission.Inspect(active, false, QuicRetryMode::OFF, t) == D::ACCEPT);
+    admission.Started(active);
+    for (uint32_t i{1}; i < QuicAdmission::MAX_BUCKETS; ++i) {
+        BOOST_REQUIRE(admission.Inspect(ipv4(0x01000000u + i), false, QuicRetryMode::OFF, t) ==
+                      D::ACCEPT);
+    }
+    BOOST_REQUIRE_EQUAL(admission.Buckets(), QuicAdmission::MAX_BUCKETS);
+    const auto start{std::chrono::steady_clock::now()};
+    for (uint32_t i{0}; i < 20000; ++i) {
+        BOOST_REQUIRE(admission.Inspect(ipv4(0x02000000u + i), false, QuicRetryMode::AUTO,
+                                        t + std::chrono::seconds{9}) == D::RETRY);
+    }
+    BOOST_CHECK_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds{1});
+    // A validated source replaces the least recently seen inactive bucket,
+    // never the active one, which was seen first.
+    BOOST_CHECK(admission.Inspect(ipv4(0x03000000u), true, QuicRetryMode::AUTO, t) == D::ACCEPT);
+    BOOST_CHECK_EQUAL(admission.Buckets(), QuicAdmission::MAX_BUCKETS);
+    admission.Closed(active, /*handshake_done=*/false);
+    // Inactive again, and now the most recently seen: the next eviction
+    // takes the oldest of the rest.
+    BOOST_CHECK(admission.Inspect(ipv4(0x03000001u), true, QuicRetryMode::AUTO, t) == D::ACCEPT);
+    BOOST_CHECK(admission.Inspect(active, false, QuicRetryMode::OFF, t) == D::ACCEPT);
+    BOOST_CHECK_EQUAL(admission.Buckets(), QuicAdmission::MAX_BUCKETS);
+    // Past the rate window an unvalidated source may replace one too.
+    BOOST_CHECK(admission.Inspect(ipv4(0x03000002u), false, QuicRetryMode::OFF,
+                                  t + std::chrono::seconds{10}) == D::ACCEPT);
+}
+
+BOOST_AUTO_TEST_CASE(admission_retry_window_and_bounded_table) {
+    using D = QuicAdmission::Decision;
+    const auto t{QuicAdmission::Clock::time_point{}};
+    const auto a{LookupNumeric("127.0.0.1", 1000)};
+    const auto b{LookupNumeric("127.0.0.2", 1000)};
+    const auto c{LookupNumeric("127.0.0.3", 1000)};
+    QuicAdmission policy;
+    for (unsigned i{0}; i < 8; ++i) {
+        BOOST_CHECK(policy.Inspect(a, false, QuicRetryMode::AUTO, t) ==
+                    D::ACCEPT);
+    }
+    BOOST_CHECK(policy.Inspect(a, false, QuicRetryMode::AUTO, t) == D::RETRY);
+    BOOST_CHECK(policy.Inspect(a, true, QuicRetryMode::AUTO, t) == D::ACCEPT);
+    BOOST_CHECK(policy.Inspect(a, false, QuicRetryMode::OFF, t) == D::ACCEPT);
+    BOOST_CHECK(policy.Inspect(a, false, QuicRetryMode::AUTO,
+                               t + std::chrono::seconds{10}) == D::ACCEPT);
+    BOOST_CHECK(policy.Inspect(a, false, QuicRetryMode::ALWAYS, t) == D::RETRY);
+
+    QuicAdmission bounded{16, 256, 1};
+    BOOST_CHECK(bounded.Inspect(a, false, QuicRetryMode::AUTO, t) == D::ACCEPT);
+    BOOST_CHECK(bounded.Inspect(b, false, QuicRetryMode::AUTO, t) == D::RETRY);
+    BOOST_CHECK_EQUAL(bounded.Buckets(), 1U);
+    BOOST_CHECK(bounded.Inspect(b, true, QuicRetryMode::AUTO, t) == D::ACCEPT);
+    bounded.Started(b);
+    BOOST_CHECK(bounded.Inspect(c, true, QuicRetryMode::AUTO, t) ==
+                D::TABLE_FULL);
+    bounded.Closed(b, false);
+    BOOST_CHECK(bounded.Inspect(c, false, QuicRetryMode::AUTO,
+                                t + std::chrono::seconds{10}) == D::ACCEPT);
+
+    QuicAdmission loaded{100, 256};
+    for (unsigned i{0}; i < 65; ++i) {
+        BOOST_REQUIRE(loaded.Inspect(a, true, QuicRetryMode::AUTO, t) ==
+                      D::ACCEPT);
+        loaded.Started(a);
+    }
+    BOOST_CHECK(loaded.Inspect(b, false, QuicRetryMode::AUTO, t) == D::RETRY);
+    for (unsigned i{0}; i < 65; ++i)
+        loaded.Closed(a, false);
+    BOOST_CHECK_EQUAL(loaded.Handshaking(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(banned_initial_is_dropped_before_tls) {
+    auto observed{std::make_shared<std::atomic<size_t>>(0)};
+    auto options{ServerOptions()};
+    options.is_banned = [](const CNetAddr &) { return true; };
+    options.handshake_observer = [observed](QuicHandshakeObservation) {
+        ++*observed;
+    };
+    auto server{StartEngine(options)};
+    auto client{StartEngine(QuicEngineOptions{})};
+    const auto address{server->BoundAddresses().front()};
+    BOOST_CHECK(!client->EchoForTest(address, {1, 2, 3},
+                                     std::chrono::milliseconds{500}));
+    const auto stats{server->Stats()};
+    BOOST_CHECK_GT(stats.rejected[size_t(QuicRejectReason::BANNED)], 0U);
+    BOOST_CHECK_EQUAL(stats.handshakes_completed, 0U);
+    BOOST_CHECK_EQUAL(stats.handshaking, 0U);
+    BOOST_CHECK_EQUAL(observed->load(), 0U);
+    client->Stop();
+    server->Stop();
+}
+
+BOOST_AUTO_TEST_CASE(inbound_capacity_is_checked_before_tls) {
+    auto observed{std::make_shared<std::atomic<size_t>>(0)};
+    auto options{ServerOptions()};
+    options.max_inbound = 0;
+    options.handshake_observer = [observed](QuicHandshakeObservation) {
+        ++*observed;
+    };
+    auto server{StartEngine(options)};
+    auto client{StartEngine(QuicEngineOptions{})};
+    BOOST_CHECK(!client->EchoForTest(server->BoundAddresses().front(), {1},
+                                     std::chrono::milliseconds{500}));
+    BOOST_CHECK_GT(server->Stats().rejected[size_t(QuicRejectReason::CAPACITY)],
+                   0U);
+    BOOST_CHECK_EQUAL(observed->load(), 0U);
+    client->Stop();
+    server->Stop();
+}
 
 BOOST_AUTO_TEST_CASE(handshake_and_stream_echo) {
     auto server{StartEngine(ServerOptions())};
