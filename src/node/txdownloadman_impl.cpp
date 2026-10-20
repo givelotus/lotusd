@@ -50,6 +50,10 @@ bool TxDownloadManager::AddTxAnnouncement(NodeId peer, const TxId &txid,
                                           std::chrono::microseconds now) {
     return m_impl->AddTxAnnouncement(peer, txid, now);
 }
+bool TxDownloadManager::AlreadyHaveTx(const TxId &txid,
+                                      bool include_reconsiderable) {
+    return m_impl->AlreadyHaveTx(txid, include_reconsiderable);
+}
 std::vector<TxId>
 TxDownloadManager::GetRequestsToSend(NodeId nodeid,
                                      std::chrono::microseconds current_time) {
