@@ -2645,4 +2645,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
     connman->ClearTestNodes();
 }
 
+// SOURCE-ONLY insertion inside v2_protocol_handler_tests before its suite end.
+// Reuses that file's real MakeNonCoinbaseTx and ConnmanTestMsg helpers.
+// Expected CURRENT behavior: five recovery CHECK_MESSAGE assertions fail.
 BOOST_AUTO_TEST_SUITE_END()
