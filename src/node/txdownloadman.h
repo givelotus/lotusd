@@ -145,6 +145,9 @@ public:
     bool AddTxAnnouncement(NodeId peer, const TxId &txid,
                            std::chrono::microseconds now);
 
+    /** Check whether a transaction is already known without handling a response. */
+    bool AlreadyHaveTx(const TxId &txid, bool include_reconsiderable);
+
     /** Get getdata requests to send. */
     std::vector<TxId> GetRequestsToSend(NodeId nodeid,
                                         std::chrono::microseconds current_time);
