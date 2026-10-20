@@ -83,7 +83,8 @@ struct RelayHarness {
     const Config &config;
     std::unique_ptr<ConnmanTestMsg> connman;
     std::unique_ptr<PeerManager> peerman;
-    std::vector<std::unique_ptr<CNode>> nodes;
+    //! Owned by connman (deleted by ClearTestNodes)
+    std::vector<CNode *> nodes;
 
     RelayHarness(node::NodeContext &node_ctx, PeerManager::Options peer_opts)
         : config{node_ctx.chainman->GetConfig()} {
@@ -100,9 +101,10 @@ struct RelayHarness {
     }
 
     ~RelayHarness() {
-        for (auto &node : nodes) {
+        for (CNode *node : nodes) {
             peerman->FinalizeNode(config, *node);
         }
+        connman->ClearTestNodes();
     }
 
     CNode &AddPeer(ConnectionType type = ConnectionType::OUTBOUND_FULL_RELAY)
@@ -110,12 +112,12 @@ struct RelayHarness {
         const NodeId id = NodeId(500 + nodes.size());
         CAddress addr(MakeTestIp(0x0a000001 + uint32_t(nodes.size())),
                       NODE_NONE);
-        nodes.push_back(
-            std::make_unique<CNode>(id, nullptr, addr, 0, 0, 0, CAddress(), "",
-                                    type, type == ConnectionType::INBOUND));
+        nodes.push_back(new CNode(id, nullptr, addr, 0, 0, 0, CAddress(), "",
+                                  type, type == ConnectionType::INBOUND));
         CNode &node = *nodes.back();
         connman->Handshake(node, true, NODE_NETWORK, NODE_NETWORK,
                            PROTOCOL_VERSION, true);
+        connman->AddTestNode(node);
         return node;
     }
 
@@ -124,7 +126,7 @@ struct RelayHarness {
         EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
         std::map<NodeId, Sent> out;
         for (auto &node : nodes) {
-            BOOST_CHECK(peerman->SendMessages(config, node.get()));
+            BOOST_CHECK(peerman->SendMessages(config, node));
             out[node->GetId()] = Drain(*node);
         }
         return out;
