@@ -8,12 +8,17 @@
 
 #include <addresstype.h>
 #include <key.h>
+#include <lotus_v2/address.h>
 #include <pubkey.h>
 
 #include <string>
 
 class Config;
 class CChainParams;
+
+lotus::v2::AddressNetwork NativeAddressNetwork(const CChainParams &params);
+lotus::v2::Hash32 NativeDestinationRoot(const NativeDestination &dest);
+NativeDestination NativeKeyHashDestination(const CPubKey &pubkey);
 
 CKey DecodeSecret(const std::string &str);
 CKey DecodeSecret(const std::string &str, const CChainParams &params);
