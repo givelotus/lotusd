@@ -814,6 +814,21 @@ public:
     std::vector<CTransactionRef>
     ResolveRelayShortIds(const uint256 &context_id,
                          const std::vector<uint64_t> &short_ids) const override;
+    void AddRelayShortIdAnnouncements(
+        const CNode &node, const uint256 &epoch_id,
+        const std::vector<uint64_t> &short_ids) override {
+        const auto now{GetTime<std::chrono::microseconds>()};
+        LOCK(cs_main);
+        for (const uint64_t short_id : short_ids) {
+            AddShortIdAnnouncement(
+                node, txrelay::ShortIdRequestKey(epoch_id, short_id), now);
+        }
+    }
+    bool HaveRelayShortId(const uint256 &context_id,
+                          uint64_t short_id) const override {
+        return m_txrelay_index.Find(context_id, short_id) ==
+               txrelay::TxRelayIndex::Lookup::HAVE;
+    }
     std::vector<CTransactionRef> FilterRequestedShortTxResponse(
         NodeId peer_id, const uint256 &epoch_id,
         std::span<const CTransactionRef> txs,
