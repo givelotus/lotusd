@@ -42,7 +42,7 @@ class ChronikWsTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
             "-avaminquorumstake=0",
