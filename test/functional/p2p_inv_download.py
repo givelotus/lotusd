@@ -138,6 +138,9 @@ class InventoryDownloadTest(BitcoinTestFramework):
             "-avaproofstakeutxodustthreshold=1000000",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
+            # The test follows transactions announced by txid inventory, so
+            # node 0 must announce to node 1 that way, not by short id.
+            "-txrelayshortids=0",
         ]
     ] * num_nodes
 
