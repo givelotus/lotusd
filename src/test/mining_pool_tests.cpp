@@ -38,8 +38,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <string>
 #include <thread>
 
@@ -123,6 +125,26 @@ uint64_t FindHighHashNonce(CBlockHeader header, uint32_t nonce_prefix,
     return 0;
 }
 
+/**
+ * Find a nonce with the given prefix whose hash meets `meets` but not
+ * `misses`, and, unless `allow_block`, does not meet `network_target`.
+ */
+uint64_t FindNonceBetween(CBlockHeader header, uint32_t nonce_prefix,
+                          const uint256 &meets, const uint256 &misses,
+                          const uint256 &network_target, bool allow_block) {
+    const uint64_t base = static_cast<uint64_t>(nonce_prefix) << 40;
+    for (uint64_t local = 1; local < 1000000; ++local) {
+        header.nNonce = base | local;
+        const BlockHash h = header.GetHash();
+        if (HashMeetsTarget(h, meets) && !HashMeetsTarget(h, misses) &&
+            (allow_block || !HashMeetsTarget(h, network_target))) {
+            return header.nNonce;
+        }
+    }
+    BOOST_FAIL("Failed to find a nonce between the two targets");
+    return 0;
+}
+
 } // namespace
 
 struct MiningPoolTestSetup : TestChain100Setup {
@@ -136,6 +158,137 @@ struct MiningPoolTestSetup : TestChain100Setup {
 };
 
 BOOST_FIXTURE_TEST_SUITE(mining_pool_tests, MiningPoolTestSetup)
+
+BOOST_AUTO_TEST_CASE(operator_commission_exact_percent_parser) {
+    using Pool = node::MiningPoolManager;
+    for (const auto &[text, bps] : std::vector<std::pair<std::string, int>>{
+        {"0", 0}, {"0.00", 0}, {"0.01", 1}, {"1.2", 120}, {"1.25", 125},
+        {"99.99", 9999}, {"100", 10000}, {"100.00", 10000}})
+        BOOST_CHECK_EQUAL(Pool::ParseOperatorFeePercent(text), bps);
+    for (const auto *text : {"", "-1", "100.01", "101", "nan", "1e1", "+1",
+                             ".5", "1.", "0.001", "1.2.3", "1%", " 1", "1 "})
+        BOOST_CHECK_THROW(Pool::ParseOperatorFeePercent(text), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(operator_commission_integer_rounding) {
+    using Pool = node::MiningPoolManager;
+    for (const uint16_t bps : {0, 1, 125, 9999, 10000}) {
+        for (const int64_t amount : {0LL, 1LL, 79LL, 80LL, 9999LL, 10000LL,
+                                    10001LL, 5000000000LL}) {
+            const auto fee = Pool::OperatorCommission(amount * SATOSHI, bps);
+            BOOST_CHECK_EQUAL(fee / SATOSHI, (amount * bps) / 10000);
+            BOOST_CHECK(fee >= Amount::zero());
+            BOOST_CHECK(fee <= amount * SATOSHI);
+            BOOST_CHECK_EQUAL(((amount * SATOSHI - fee) + fee) / SATOSHI, amount);
+        }
+    }
+    const int64_t huge = std::numeric_limits<int64_t>::max();
+    BOOST_CHECK_EQUAL(Pool::OperatorCommission(huge * SATOSHI, 10000) / SATOSHI, huge);
+    BOOST_CHECK_THROW(Pool::OperatorCommission(-SATOSHI, 100), std::invalid_argument);
+    BOOST_CHECK_THROW(Pool::OperatorCommission(SATOSHI, 10001), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(operator_commission_jobs_conserve_and_freeze) {
+    const Config &config = GetConfig();
+    CKey worker_key;
+    worker_key.MakeNewKey(true);
+    const auto worker_address = NativeAddress(worker_key);
+    const auto operator_address = NativeAddress(coinbaseKey);
+    for (const auto &[percent, bps] : std::vector<std::pair<std::string, int>>{
+            {"0", 0}, {"0.01", 1}, {"1.25", 125}, {"100", 10000}}) {
+        ArgsManager args;
+        args.ForceSetArg("-pooladdress", operator_address);
+        args.ForceSetArg("-poolfeepercent", percent);
+        node::MiningPoolManager pool;
+        pool.Configure(args, config);
+        lotus::v2::node::PoolJob cached;
+        const auto job = pool.GetMiningJobJSON(config, m_node, worker_address, &cached);
+        BOOST_CHECK_EQUAL(job.find_value("operator_fee_bps").getInt<int>(), bps);
+        const auto fee = node::MiningPoolManager::OperatorCommission(cached.block_reward, bps);
+        BOOST_CHECK_EQUAL(cached.operator_commission / SATOSHI, fee / SATOSHI);
+        BOOST_CHECK_EQUAL(cached.worker_reward / SATOSHI,
+                          (cached.block_reward - fee) / SATOSHI);
+        Amount total = Amount::zero(), worker_paid = Amount::zero(), operator_paid = Amount::zero();
+        for (const auto &output : cached.coinbase_tx->vout) {
+            BOOST_CHECK(!output.IsLegacy());
+            total += output.nValue;
+            if (output.vBranches == std::vector<lotus::v2::Hash32>{AddressRoot(worker_address)})
+                worker_paid += output.nValue;
+            else if (output.vBranches == std::vector<lotus::v2::Hash32>{AddressRoot(operator_address)})
+                operator_paid += output.nValue;
+            else BOOST_FAIL("Unexpected recipient");
+        }
+        BOOST_CHECK(total == cached.block_reward);
+        BOOST_CHECK(operator_paid == fee);
+        BOOST_CHECK(worker_paid == cached.worker_reward);
+        const auto wire_before = EncodeHexTx(*cached.coinbase_tx);
+        args.ForceSetArg("-poolfeepercent", "50");
+        BOOST_CHECK_THROW(pool.Configure(args, config), std::logic_error);
+        BOOST_CHECK_EQUAL(pool.GetPoolInfoJSON().find_value("operator_fee_bps").getInt<int>(), bps);
+        BOOST_CHECK_EQUAL(EncodeHexTx(*cached.coinbase_tx), wire_before);
+    }
+    for (const auto &address : {std::string(), std::string("invalid"),
+             EncodeDestination(PKHash(coinbaseKey.GetPubKey()), config)}) {
+        ArgsManager args;
+        args.ForceSetArg("-poolfeepercent", "1.25");
+        args.ForceSetArg("-pooladdress", address);
+        node::MiningPoolManager pool;
+        pool.Configure(args, config);
+        BOOST_CHECK(!pool.GetPoolInfoJSON().find_value("payout_ready").get_bool());
+        BOOST_CHECK_THROW(pool.GetMiningJobJSON(config, m_node, worker_address), std::runtime_error);
+    }
+    for (const auto *invalid : {"-1", "100.01", "1.234", "NaN"}) {
+        ArgsManager args;
+        args.ForceSetArg("-poolfeepercent", invalid);
+        node::MiningPoolManager pool;
+        BOOST_CHECK_THROW(pool.Configure(args, config), std::invalid_argument);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(operator_commission_preserves_multi_worker_pplns_remainder) {
+    const Config &config = GetConfig();
+    ArgsManager args;
+    const auto operator_address = NativeAddress(coinbaseKey);
+    args.ForceSetArg("-pooladdress", operator_address);
+    args.ForceSetArg("-poolfeepercent", "1.25");
+    node::MiningPoolManager pool;
+    pool.Configure(args, config);
+    CKey a, b;
+    a.MakeNewKey(true);
+    b.MakeNewKey(true);
+    const auto address_a = NativeAddress(a), address_b = NativeAddress(b);
+    for (const auto &[address, count] :
+         std::vector<std::pair<std::string, int>>{{address_a, 3}, {address_b, 1}}) {
+        lotus::v2::node::PoolJob cached;
+        lotus::v2::node::PoolWorker worker;
+        pool.GetMiningJobJSON(config, m_node, address, &cached, &worker);
+        uint64_t cursor = 1;
+        for (int i = 0; i < count; ++i) {
+            pool.SetWorkerShareTarget(address, worker.share_target, config);
+            const auto nonce = FindShareNonce(cached.header_134, worker.nonce_prefix,
+                worker.share_target, cached.network_target, true, cursor);
+            cursor = (nonce & 0xFFFFFFFFFFULL) + 1;
+            const auto result = pool.SubmitShare(config, m_node, cached.job_id,
+                                                address, std::nullopt, nonce);
+            BOOST_REQUIRE(result.accepted);
+            BOOST_CHECK(!result.block_found);
+        }
+    }
+    lotus::v2::node::PoolJob final_job;
+    pool.GetMiningJobJSON(config, m_node, address_a, &final_job);
+    Amount paid_a = Amount::zero(), paid_b = Amount::zero(), paid_operator = Amount::zero();
+    for (const auto &output : final_job.coinbase_tx->vout) {
+        const auto &root = output.vBranches.at(0);
+        if (root == AddressRoot(address_a)) paid_a += output.nValue;
+        else if (root == AddressRoot(address_b)) paid_b += output.nValue;
+        else if (root == AddressRoot(operator_address)) paid_operator += output.nValue;
+        else BOOST_FAIL("Unexpected PPLNS recipient");
+    }
+    BOOST_CHECK(paid_operator == final_job.operator_commission);
+    BOOST_CHECK(paid_a + paid_b == final_job.worker_reward);
+    BOOST_CHECK(paid_a + paid_b + paid_operator == final_job.block_reward);
+    BOOST_CHECK_LE(std::abs((paid_a - 3 * paid_b) / SATOSHI), 2);
+}
 
 BOOST_AUTO_TEST_CASE(native_payout_configuration_failclosed) {
     const Config &config = GetConfig();
@@ -865,6 +1018,135 @@ BOOST_AUTO_TEST_CASE(shutdown_drains_node_dependent_work) {
     BOOST_CHECK_THROW(
         pool->SubmitShare(config, m_node, 1, "late", std::nullopt, 0),
         std::runtime_error);
+}
+
+// A share is judged against the share target of the job it was mined on.
+// Vardiff changes to the worker's target apply to later jobs only.
+BOOST_AUTO_TEST_CASE(share_judged_against_its_job_target) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const auto job = pool->GetMiningJobJSON(config, m_node, "job-target");
+    CBlockHeader header;
+    BOOST_REQUIRE(
+        DecodeHexBlockHeader(header, job.find_value("header_hex").get_str()));
+    const auto job_target = uint256S(job.find_value("share_target").get_str());
+    const auto net_target =
+        uint256S(job.find_value("network_target").get_str());
+    const auto prefix = job.find_value("nonce_prefix").getInt<uint32_t>();
+    const auto job_id = job.find_value("job_id_num").getInt<uint64_t>();
+
+    // The worker's target tightens after the job was issued, as vardiff
+    // does after an accepted share.
+    const uint256 tighter = ArithToUint256(
+        (UintToArith256(job_target) - UintToArith256(net_target)) / 2 +
+        UintToArith256(net_target));
+    pool->SetWorkerShareTarget("job-target", tighter, config);
+
+    // A hash that meets the job's target but not the worker's new one is
+    // still a valid share for this job.
+    const uint64_t nonce = FindNonceBetween(header, prefix, job_target, tighter,
+                                            net_target, false);
+    const auto res = pool->SubmitShare(config, m_node, job_id, "job-target",
+                                       std::nullopt, nonce);
+    BOOST_CHECK_EQUAL(res.reason, "accepted");
+    BOOST_CHECK(res.accepted);
+
+    // The next job carries the worker's new target.
+    const auto next = pool->GetMiningJobJSON(config, m_node, "job-target");
+    BOOST_CHECK(UintToArith256(uint256S(
+                    next.find_value("share_target").get_str())) <=
+                UintToArith256(tighter));
+}
+
+// A job's share target is never harder than its network target, and a hash
+// that meets the network target is always a block, whatever the worker's
+// share target says.
+BOOST_AUTO_TEST_CASE(share_target_never_harder_than_network_target) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const auto first = pool->GetMiningJobJSON(config, m_node, "hard-worker");
+    const auto net_target =
+        uint256S(first.find_value("network_target").get_str());
+    const uint256 harder =
+        ArithToUint256(UintToArith256(net_target) >> 4);
+
+    // Vardiff, or an override, sets a share target harder than the network
+    // target. The job must not hand it out.
+    pool->SetWorkerShareTarget("hard-worker", harder, config);
+    const auto job = pool->GetMiningJobJSON(config, m_node, "hard-worker");
+    BOOST_CHECK_EQUAL(job.find_value("network_target").get_str(),
+                      net_target.GetHex());
+    BOOST_CHECK(
+        UintToArith256(uint256S(job.find_value("share_target").get_str())) >=
+        UintToArith256(net_target));
+
+    // Even when the worker's target is made harder after the job was
+    // issued, a hash between the two targets is a block.
+    CBlockHeader header;
+    BOOST_REQUIRE(
+        DecodeHexBlockHeader(header, job.find_value("header_hex").get_str()));
+    const auto prefix = job.find_value("nonce_prefix").getInt<uint32_t>();
+    const auto job_id = job.find_value("job_id_num").getInt<uint64_t>();
+    pool->SetWorkerShareTarget("hard-worker", harder, config);
+    const uint64_t nonce =
+        FindNonceBetween(header, prefix, net_target, harder, net_target, true);
+    const auto res = pool->SubmitShare(config, m_node, job_id, "hard-worker",
+                                       std::nullopt, nonce);
+    BOOST_CHECK_EQUAL(res.reason, "accepted");
+    BOOST_CHECK(res.block_found);
+    LOCK(cs_main);
+    BOOST_CHECK_EQUAL(m_node.chainman->ActiveHeight(), 101);
+}
+
+// Pool numbers are a JSON integer, a string of decimal digits, or "0x"
+// followed by hex digits. Anything else is refused, rather than having its
+// base guessed from the digits it happens to contain.
+BOOST_AUTO_TEST_CASE(pool_number_parameters_are_unambiguous) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const auto job = pool->GetMiningJobJSON(config, m_node, "parse-worker");
+    const std::string job_id = job.find_value("job_id").get_str();
+    auto submit = [&](const UniValue &nonce) {
+        JSONRPCRequest req;
+        req.context = &m_node;
+        req.strMethod = "submitminingshare";
+        req.params = UniValue(UniValue::VARR);
+        req.params.push_back(job_id);
+        req.params.push_back("parse-worker");
+        req.params.push_back(nonce);
+        return tableRPC.execute(config, req);
+    };
+    auto refused = [&](const UniValue &nonce) {
+        try {
+            submit(nonce);
+        } catch (const UniValue &err) {
+            return err.find_value("code").getInt<int>() ==
+                   RPC_INVALID_PARAMETER;
+        } catch (...) {
+            return false;
+        }
+        return false;
+    };
+
+    // Accepted forms reach the pool (the share itself may be rejected).
+    BOOST_CHECK_NO_THROW(submit(UniValue(uint64_t{1234})));
+    BOOST_CHECK_NO_THROW(submit("1235"));
+    BOOST_CHECK_NO_THROW(submit("0000000000001236"));
+    BOOST_CHECK_NO_THROW(submit("0x0000000000001237"));
+    BOOST_CHECK_NO_THROW(submit("0XABCDEF"));
+
+    // Hex digits without "0x" are not guessed to be hex.
+    BOOST_CHECK(refused("00000000deadbeef"));
+    BOOST_CHECK(refused("abc"));
+    // Malformed or out of range.
+    for (const char *bad : {"", "0x", "-1", "+1", " 1", "1 ", "1.5", "0x-1",
+                            "0x10000000000000000", "18446744073709551616"}) {
+        BOOST_CHECK_MESSAGE(refused(bad), bad);
+    }
+    BOOST_CHECK(refused(UniValue(-1)));
+    UniValue fraction;
+    BOOST_REQUIRE(fraction.read("1.5"));
+    BOOST_CHECK(refused(fraction));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
