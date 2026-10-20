@@ -51,6 +51,10 @@
 #include <net_processing.h>
 #include <net_websocket_dialer.h>
 #include <net_zstd_independent.h>
+#include <net_webtransport.h>
+#ifdef ENABLE_WEBTRANSPORT
+#include <net_quic/node_webtransport.h>
+#endif
 #include <netbase.h>
 #include <node/blockmanager_args.h>
 #include <node/blockprefetch.h>
@@ -326,9 +330,15 @@ void Shutdown(NodeContext &node) {
         node.peerman->StopTxAdmission();
     }
     if (node.connman) {
+#ifdef ENABLE_WEBTRANSPORT
+        InterruptNodeWebTransport();
+#endif
         node.connman->Stop();
     }
     StopP2PWebSocketDialer();
+#ifdef ENABLE_WEBTRANSPORT
+    StopNodeWebTransport();
+#endif
 
     StopTorControl();
 
@@ -1328,6 +1338,85 @@ void SetupServerArgs(NodeContext &node) {
         "-p2pwebsockettrustforwardedfor",
         "Shorthand for -trustedproxy=127.0.0.0/8 -trustedproxy=::1 (a reverse "
         "proxy on this host) (default: 0)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+#ifdef ENABLE_WEBTRANSPORT
+    static const char *const WT_BUILD{""};
+#else
+    static const char *const WT_BUILD{
+        " (needs a build with -DENABLE_WEBTRANSPORT=ON)"};
+#endif
+    argsman.AddArg(
+        "-p2pwebtransport",
+        strprintf("Accept and make P2P connections over WebTransport "
+                  "(HTTP/3 over QUIC, UDP) at %s, see "
+                  "doc/p2p-webtransport.md (default: %d)%s",
+                  P2P_WEBTRANSPORT_PATH, false, WT_BUILD),
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransportbind=<addr>[:port]",
+        "Accept WebTransport on this UDP address (default: every address, "
+        "on the P2P port, if -listen). Can be specified multiple times.",
+        ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY,
+        OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransportpath=<path>",
+        strprintf("Request path of WebTransport sessions (default: %s)",
+                  P2P_WEBTRANSPORT_PATH),
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransportbrowsercert",
+        "Use overlapping ten-day EC P-256 certificates for browser "
+        "serverCertificateHashes on the H3 WebTransport listener only; "
+        "reuse the existing TLS key (default: 0)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransporttoken=<token>",
+        "Only accept WebTransport sessions whose URL carries ?t=<token> "
+        "(1-256 of A-Z a-z 0-9 . _ ~ -); dial such a peer with "
+        "wt://host:port/path?t=<token>",
+        ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE,
+        OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransportorigins=<origin>,...",
+        "Only accept WebTransport sessions from browsers whose Origin is "
+        "listed (default: any). Peers sending no Origin (nodes) are not "
+        "affected. Can be specified multiple times.",
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pwebtransportcc=<cubic|bbr>",
+                   "QUIC congestion control for WebTransport (default: cubic)",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pwebtransportidle=<seconds>",
+                   "QUIC idle timeout for WebTransport (default: 30)",
+                   ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+                   OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pwebtransportdial=<off|prefer|only>",
+                   "Automatic WebTransport dialing for peers advertising it: "
+                   "prefer tries UDP then wss; only disables fallback "
+                   "(default: prefer). Explicit wt:// peers are WT-only.",
+                   ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransporttimeout=<milliseconds>",
+        "Timeout for an automatic WebTransport attempt (default: 3000)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pwebtransportretryafter=<seconds>",
+                   "Cache automatic WebTransport failures this long before "
+                   "retrying UDP (default: 3600; 0 disables caching)",
+                   ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransportmaxperip=<n>",
+        "Maximum inbound QUIC connections per IPv4 address or IPv6 /64 "
+        "(default: 16; range: 1-4096)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransportmaxhandshaking=<n>",
+        "Maximum concurrent inbound QUIC handshakes, including closing "
+        "handshake state (default: 256; range: 1-4096)",
+        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg(
+        "-p2pwebtransportretry=<off|auto|always>",
+        "QUIC Retry address validation: auto above 64 pending handshakes "
+        "or 8 token-less Initials per IP group in 10s (default: auto)",
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
         "-listenonion",
@@ -3999,6 +4088,24 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     }
     connOptions.m_websocket_require_known_key =
         args.GetBoolArg("-p2pwebsocketrequirecert", false);
+    const auto wt_dial{args.GetArg("-p2pwebtransportdial", "prefer")};
+    if (wt_dial != "off" && wt_dial != "prefer" && wt_dial != "only") {
+        return InitError(_("-p2pwebtransportdial must be off, prefer or only"));
+    }
+    connOptions.m_wt_dial_policy =
+        wt_dial == "off"    ? WebTransportDialPolicy::OFF
+        : wt_dial == "only" ? WebTransportDialPolicy::ONLY
+                            : WebTransportDialPolicy::PREFER;
+    const auto wt_timeout{args.GetIntArg("-p2pwebtransporttimeout", 3000)};
+    const auto wt_retry{args.GetIntArg("-p2pwebtransportretryafter", 3600)};
+    if (wt_timeout < 1 || wt_timeout > 60000 || wt_retry < 0 ||
+        wt_retry > 86400) {
+        return InitError(
+            _("-p2pwebtransporttimeout must be 1-60000 ms and "
+              "-p2pwebtransportretryafter must be 0-86400 seconds"));
+    }
+    connOptions.m_wt_dial_timeout = std::chrono::milliseconds{wt_timeout};
+    connOptions.m_wt_retry_after = std::chrono::seconds{wt_retry};
     if (connOptions.m_websocket_require_known_key &&
         connOptions.vWhitelistedKeys.empty()) {
         return InitError(_("-p2pwebsocketrequirecert needs at least one "
@@ -4124,6 +4231,19 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
                 ws_path));
         }
         AddLocal(CService{domain, port}, LOCAL_MANUAL);
+    }
+
+    if (args.GetBoolArg("-p2pwebtransport", false)) {
+#ifdef ENABLE_WEBTRANSPORT
+        bilingual_str error;
+        if (!StartNodeWebTransport(args, *node.connman, node.banman.get(),
+                                   error)) {
+            return InitError(error);
+        }
+#else
+        return InitError(_("-p2pwebtransport needs a build with "
+                           "-DENABLE_WEBTRANSPORT=ON"));
+#endif
     }
 
     if (fListen && GetP2PWebSocketListen(args)) {
