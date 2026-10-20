@@ -45,7 +45,7 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
     extra_args = [
         [
             "-enablertt",
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avacooldown=0",
             # Keep policy parking stable until this test explicitly accepts it.

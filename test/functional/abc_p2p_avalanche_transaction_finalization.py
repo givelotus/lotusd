@@ -38,7 +38,7 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
             "-avacooldown=0",
             "-avaproofstakeutxoconfirmations=1",
             # Low enough for coinbase transactions to be staked in valid proofs
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             # So we can build arbitrary size txs using several OP_RETURN outputs
