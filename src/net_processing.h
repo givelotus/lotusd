@@ -108,6 +108,14 @@ static constexpr uint64_t DEFAULT_TXRELAY_RATE_MAX{250'000};
  * ordinary 36-byte INVs.
  */
 static constexpr bool DEFAULT_TXRELAY_SHORTIDS{true};
+/**
+ * Default for -txrelaypushhb: whether bursts of 16 or more transactions are
+ * pushed as unsolicited shorttx bodies to peers that explicitly negotiate
+ * TXRELAY_HIGH_BANDWIDTH instead of being announced. Off:
+ * the relay simulation puts the latency gain at ~0.1 s against a duplicate
+ * body in most cases. Receiving pushed bodies is unchanged.
+ */
+static constexpr bool DEFAULT_TXRELAY_PUSH_HB{false};
 /** Number of peers to announce a relayed transaction to (see above) */
 size_t TxRelayFanout(size_t relay_peers, size_t fanout_min, double fanout_pct,
                      size_t fanout_max) noexcept;
@@ -189,6 +197,8 @@ public:
         bool txrelay_shortids{DEFAULT_TXRELAY_SHORTIDS};
         //! Short id width; below 64 only in tests, to force collisions
         unsigned txrelay_shortid_bits{64};
+        //! Push bodies to high-bandwidth peers (-txrelaypushhb)
+        bool txrelay_push_hb{DEFAULT_TXRELAY_PUSH_HB};
     };
 
     static std::unique_ptr<PeerManager>
