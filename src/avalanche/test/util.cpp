@@ -18,7 +18,8 @@
 namespace avalanche {
 
 ProofRef buildRandomProof(Chainstate &active_chainstate, uint32_t score,
-                          int height, const CKey &masterKey) {
+                          int height, const CKey &masterKey,
+                          std::vector<TreasuryPayout> treasuryPayouts) {
     auto key = CKey::MakeCompressedKey();
 
     const COutPoint o(TxId(GetRandHash()), 0);
@@ -33,7 +34,8 @@ ProofRef buildRandomProof(Chainstate &active_chainstate, uint32_t score,
     }
 
     // Reuse output script as payout script so random proof payouts are unique
-    ProofBuilder pb(0, std::numeric_limits<uint32_t>::max(), masterKey, script);
+    ProofBuilder pb(0, std::numeric_limits<uint32_t>::max(), masterKey, script,
+                    std::move(treasuryPayouts));
     BOOST_CHECK(pb.addUTXO(o, v, height, is_coinbase, std::move(key)));
     return pb.build();
 }
