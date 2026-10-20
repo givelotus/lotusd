@@ -32,7 +32,8 @@ struct Fixture : RouterFixture {
     V2TempDir dir{"explorer-http"};
     Bytes wire;
 
-    explicit Fixture(size_t count = 2, bool burn = false) {
+    explicit Fixture(size_t count = 2, bool burn = false,
+                     bool stateful = false) {
         auto db =
             std::make_shared<SharedV2Db>(dir.path, TestBinding(), TestBounds());
         ExplorerBlockFacts header;
@@ -56,6 +57,10 @@ struct Fixture : RouterFixture {
         token.branches = {Fill(8), Fill(7)};
         if (!burn) {
             token.paths = {{0, 1}};
+        }
+        if (stateful) {
+            token.flags |= 4;
+            token.state_root = Fill(3);
         }
         db->db.InitializeGenesis(CommittedBlock{
             kAnchor,
@@ -177,6 +182,24 @@ BOOST_AUTO_TEST_CASE(every_route_serves_schema_and_exact_native_facts) {
     BOOST_REQUIRE_EQUAL(asset.items_size(), 1);
     // u64::MAX * 2 as u128
     BOOST_CHECK_EQUAL(asset.items(0).output_units(), "36893488147419103230");
+}
+
+BOOST_AUTO_TEST_CASE(output_fields_expose_state_roots) {
+    for (const bool state : {false, true}) {
+        Fixture f(2, false, state);
+        const Router app = f.MakeRouter();
+        proto::BranchQueryRequest req;
+        req.add_any_branch(BytesFill(8));
+        req.set_page_size(1);
+        const HttpResponse r = Post(app, "/branches/outputs", req);
+        BOOST_REQUIRE_EQUAL(r.status, 200);
+        const auto v = DecodeProto<proto::BranchQueryResponse>(r);
+        BOOST_REQUIRE_EQUAL(v.items_size(), 1);
+        BOOST_CHECK_EQUAL(v.items(0).record().has_state(), state);
+        BOOST_CHECK_EQUAL(v.items(0).record().state_root(),
+                          BytesFill(state ? 3 : 0));
+        BOOST_CHECK_EQUAL(v.items(0).record().flags(), state ? 5u : 1u);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(wire_chunks_reconstruct_only_with_pinned_snapshot) {
