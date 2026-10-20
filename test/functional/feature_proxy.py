@@ -72,6 +72,9 @@ ONION_UNIX_IDX = 5
 class ProxyTest(BitcoinTestFramework):
     num_nodes = 6
     setup_clean_chain = True
+    # With -proxy, loopback addresses go through the proxy too, and the test
+    # proxies do not forward: these nodes cannot connect to each other.
+    topology = "none"
 
     def setup_nodes(self):
         self.have_ipv6 = test_ipv6_local()
