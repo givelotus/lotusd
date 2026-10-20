@@ -44,7 +44,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
     peer_replacement_cooldown = 2000
     extra_args = [
         [
-            "-avaproofstakeutxodustthreshold=1000000",
+            "-avaproofstakeutxodustthreshold=100",
             f"-avaproofstakeutxoconfirmations={avaproof_stake_utxo_confirmations}",
             f"-avalancheconflictingproofcooldown={conflicting_proof_cooldown}",
             f"-avalanchepeerreplacementcooldown={peer_replacement_cooldown}",
@@ -345,7 +345,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=[
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 f"-avaproofstakeutxoconfirmations={self.avaproof_stake_utxo_confirmations}",
                 "-avacooldown=0",
                 "-avalancheconflictingproofcooldown=0",
@@ -555,7 +555,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=[
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 f"-avaproofstakeutxoconfirmations={self.avaproof_stake_utxo_confirmations}",
                 "-avalancheconflictingproofcooldown=0",
                 "-avacooldown=0",
@@ -592,7 +592,7 @@ class AvalancheProofVotingTest(BitcoinTestFramework):
         self.restart_node(
             0,
             extra_args=[
-                "-avaproofstakeutxodustthreshold=1000000",
+                "-avaproofstakeutxodustthreshold=100",
                 f"-avaproofstakeutxoconfirmations={self.avaproof_stake_utxo_confirmations}",
                 f"-avalancheconflictingproofcooldown={self.conflicting_proof_cooldown}",
                 f"-avalanchepeerreplacementcooldown={self.peer_replacement_cooldown}",
