@@ -598,6 +598,15 @@ void FillLocation(const TxLocation &l, proto::LotusTxLocation *out) {
 }
 
 void FillOutputFields(const Output &out, proto::LotusOutputRecord *pb) {
+    if (out.legacy_script) {
+        pb->set_is_legacy(true);
+        pb->set_value(out.value);
+        pb->set_legacy_script(BytesStr(*out.legacy_script));
+        pb->set_is_burn(out.IsBurn());
+        pb->set_has_token(false);
+        pb->set_has_state(false);
+        return;
+    }
     pb->set_flags(out.flags);
     pb->set_value(out.value);
     pb->set_has_token(out.HasToken());
@@ -1411,13 +1420,16 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
                 }
                 auto *resolved = pb.mutable_resolved_coin();
                 switch (i->flags) {
-                    case 1: {
+                    case 1:
+                    case 4: {
                         if (!i->resolved_creation) {
                             throw Unavailable();
                         }
                         const ResolvedCreation &coin = *i->resolved_creation;
-                        pb.set_kind("spend");
-                        pb.set_path_index(i->path_index);
+                        pb.set_kind(i->flags == 4 ? "legacy_spend" : "spend");
+                        if (i->flags != 4) {
+                            pb.set_path_index(i->path_index);
+                        }
                         resolved->set_availability("complete");
                         auto *out = resolved->mutable_output();
                         FillOutputFields(coin.output, out);
@@ -1427,7 +1439,9 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
                         break;
                     }
                     case 2:
-                        pb.set_kind("coinbase");
+                    case 5:
+                        pb.set_kind(i->flags == 5 ? "legacy_coinbase"
+                                                  : "coinbase");
                         resolved->set_availability("not_applicable");
                         break;
                     case 3:
