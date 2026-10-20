@@ -476,19 +476,21 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x08c03b5c8dd81e473faa95c75238a0cc44f0a8986d5897cb3af69f2c0b9fb324")},
+                 AssumeutxoHash{uint256S("0xadc39e5509f151135464959bba2bad93cc75ba23b4d613d91a7b4449b4835d9d")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x7b1cd65c5daa128265c32cf6eb1d459f962b0e72967f96b588ad555ba8da586b")}},
+                 BlockHash{uint256S("0x19ff4741e246b94ec49aec5fd493941520914429509c89d3ee4a606064d2b20f")},
+             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x372adda95d453e80ce3d77396daa852c7bf"
-                                         "620be323ea38eb61a34859dafc2b0")},
+                 AssumeutxoHash{uint256S("0x49aec31f7819019f69c06d573eec11970242"
+                                         "c14fe18d4429190a5f9b519e8636")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x156d32f7cfa190182e918cca120b40d581ea751c"
-                                    "956a04cb1bf03f2b20c7bf9f")}},
+                 BlockHash{uint256S("0x0a4b334c7fdadde6c720ef01c2bf47ed5be5"
+                                    "bbef7888a057cdb7e3196c5b7afc")},
+             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
         };
 
         chainTxData = ChainTxData{0, 0, 0};
