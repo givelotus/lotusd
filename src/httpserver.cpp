@@ -6,12 +6,17 @@
 #include <httpserver.h>
 
 #include <chainparams.h>
+#include <config/bitcoin-config.h>
+
 #include <chainparamsbase.h>
 #include <common/args.h>
 #include <compat/compat.h>
 #include <config.h>
 #include <crypto/sha256.h>
 #include <http_tls_stream.h>
+#ifdef ENABLE_HTTP2
+#include <http2_server.h>
+#endif
 #include <logging.h>
 #include <net.h>
 #include <net_websocket.h>
@@ -68,12 +73,17 @@
 
 #include <zstd.h>
 
+#ifdef ENABLE_HTTP2
+#include <nghttp2/nghttp2.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <list>
 #include <rpc/async_waiter.h>
 
@@ -88,9 +98,10 @@
 #include <atomic>
 #include <deque>
 #include <map>
-#include <unordered_map>
 #include <memory>
+#include <set>
 #include <thread>
+#include <unordered_map>
 
 #ifndef WIN32
 #include <sys/socket.h>
@@ -412,6 +423,22 @@ static std::string g_p2p_websocket_path{P2P_WEBSOCKET_PATH};
 static std::vector<uint256> g_p2p_websocket_token_hashes;
 //! Proxies whose PROXY headers and X-Forwarded-For are believed
 static std::vector<CSubNet> g_trusted_proxies;
+
+//! Whether TLS listeners offer HTTP/2 (-http2; needs ENABLE_HTTP2)
+static bool g_http2_enabled{false};
+#ifdef ENABLE_HTTP2
+//! Per-connection HTTP/2 limits (see doc/http2.md)
+static http2::Limits g_http2_limits;
+#endif
+
+/**
+ * Whether a TLS connection on this listener may select ALPN h2. Not where
+ * -publicfallback relays unserved requests: that relay passes the client's
+ * HTTP/1.1 bytes through unchanged, which HTTP/2 cannot do.
+ */
+static bool HTTP2Allowed(bool public_only) {
+    return g_http2_enabled && !(public_only && g_public_fallback.enabled);
+}
 
 //! Whether /livez, /readyz and /healthz are served (-httphealth)
 static bool g_health_enabled{true};
@@ -1627,6 +1654,66 @@ static void RecordHTTPMetrics(node::HTTPEndpoint endpoint, unsigned status,
         std::chrono::steady_clock::now() - start, ep);
 }
 
+/**
+ * Behind trusted proxies, a request's client is found by walking
+ * X-Forwarded-For (see -trustedproxy). Everything that follows uses it:
+ * -rpcallowip, the P2P peer address, logs and forwarded headers.
+ */
+static std::optional<HTTPConnectionInfo>
+ForwardedClient(const BeastRequest &header, const HTTPConnectionInfo &conn) {
+    std::optional<HTTPConnectionInfo> forwarded;
+    if (IsTrustedProxy(conn.peer)) {
+        std::vector<std::string_view> xff;
+        const auto [first, last] = header.equal_range("X-Forwarded-For");
+        for (auto f = first; f != last; ++f) {
+            xff.push_back(f->value());
+        }
+        if (!xff.empty()) {
+            forwarded.emplace(conn);
+            forwarded->peer = proxy_protocol::ResolveForwardedClient(
+                conn.peer, xff, IsTrustedProxy);
+        }
+    }
+    return forwarded;
+}
+
+/**
+ * Whether the WebSocket and Chronik endpoints serve this request: on public
+ * listeners for anyone, on RPC listeners only for -rpcallowip clients.
+ * Other requests go to DispatchRequest, which applies the same rules.
+ */
+static bool EndpointAllowed(const BeastRequest &req,
+                            const HTTPConnectionInfo &conn,
+                            const HTTPConnectionInfo &client) {
+    return conn.p2p_port ? IsP2PWebSocketRequest(req, client)
+           : conn.public_only ? IsPublicPath(req.target()) ||
+                                    IsP2PWebSocketRequest(req, client)
+                              : ClientAllowed(client.peer);
+}
+
+/**
+ * Answer a complete request that is not a WebSocket upgrade: Chronik in
+ * process, else the registered handlers. Counts an active request (see
+ * HTTPConnectionTracker) that the caller removes once the reply is written.
+ */
+static asio::awaitable<BeastResponse>
+RouteRequest(BeastRequest &&req, const HTTPConnectionInfo &client,
+             bool endpoint_allowed) {
+    if (endpoint_allowed && !client.p2p_port && g_chronik_enabled &&
+        !g_reject_requests.load() &&
+        URIHasPathPrefix(req.target(), CHRONIK_PREFIX)) {
+        g_connections.AddRequest();
+        if (auto handlers{GetChronikInProcess()}) {
+            co_return co_await InProcessChronikHTTP(std::move(handlers), req,
+                                                    client);
+        }
+        // Before Chronik started or after it was interrupted
+        co_return MakeSimpleResponse(503, req.version(),
+                                     "Chronik is not running");
+    }
+    co_return co_await DispatchRequest(std::move(req), client);
+}
+
 /** Serve HTTP/1.1 keep-alive requests on an established (TLS or plain) stream */
 template <typename Stream>
 static asio::awaitable<void> ServeHTTP(Stream &stream,
@@ -1678,22 +1765,8 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
                                      ? std::chrono::steady_clock::now()
                                      : std::chrono::steady_clock::time_point{}};
 
-        // Behind trusted proxies, this request's client is found by walking
-        // X-Forwarded-For (see -trustedproxy). Everything below uses it:
-        // -rpcallowip, the P2P peer address, logs and forwarded headers.
-        std::optional<HTTPConnectionInfo> forwarded;
-        if (IsTrustedProxy(conn.peer)) {
-            std::vector<std::string_view> xff;
-            const auto [first, last] = header.equal_range("X-Forwarded-For");
-            for (auto f = first; f != last; ++f) {
-                xff.push_back(f->value());
-            }
-            if (!xff.empty()) {
-                forwarded.emplace(conn);
-                forwarded->peer = proxy_protocol::ResolveForwardedClient(
-                    conn.peer, xff, IsTrustedProxy);
-            }
-        }
+        const std::optional<HTTPConnectionInfo> forwarded{
+            ForwardedClient(header, conn)};
         const HTTPConnectionInfo &client{forwarded ? *forwarded : conn};
 
         if (!conn.p2p_port && IsHealthRequest(header, parser.is_done())) {
@@ -1757,15 +1830,7 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
         const unsigned version{req.version()};
         const bool is_head{req.method() == http::verb::head};
 
-        // WebSocket and Chronik endpoints: on public listeners for anyone,
-        // on RPC listeners only for -rpcallowip clients. Other requests go
-        // to DispatchRequest, which applies the same rules.
-        // On the P2P port, only the P2P WebSocket endpoint.
-        const bool endpoint_allowed{
-            conn.p2p_port      ? IsP2PWebSocketRequest(req, client)
-            : conn.public_only ? IsPublicPath(req.target()) ||
-                                     IsP2PWebSocketRequest(req, client)
-                               : ClientAllowed(client.peer)};
+        const bool endpoint_allowed{EndpointAllowed(req, conn, client)};
 
         // Handlers may take arbitrarily long (e.g. long polling), as may
         // WebSocket sessions.
@@ -1776,22 +1841,8 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
             co_return;
         }
 
-        BeastResponse res;
-        if (endpoint_allowed && !conn.p2p_port && g_chronik_enabled &&
-            !g_reject_requests.load() &&
-            URIHasPathPrefix(req.target(), CHRONIK_PREFIX)) {
-            g_connections.AddRequest();
-            if (auto handlers{GetChronikInProcess()}) {
-                res = co_await InProcessChronikHTTP(std::move(handlers), req,
-                                                    client);
-            } else {
-                // Before Chronik started or after it was interrupted
-                res = MakeSimpleResponse(503, version,
-                                         "Chronik is not running");
-            }
-        } else {
-            res = co_await DispatchRequest(std::move(req), client);
-        }
+        BeastResponse res{
+            co_await RouteRequest(std::move(req), client, endpoint_allowed)};
 
         bool close{!keep_alive || g_reject_requests.load()};
         if (auto c{res.find(http::field::connection)};
@@ -1814,6 +1865,873 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
         }
     }
 }
+
+#ifdef ENABLE_HTTP2
+/** What an H2Tunnel needs from its connection */
+class H2TunnelOwner {
+public:
+    virtual ~H2TunnelOwner() = default;
+    virtual http2::ServerSession &Session() = 0;
+    //! Frames were queued: let the connection's writer send them
+    virtual void WakeWriter() = 0;
+};
+
+/**
+ * One accepted extended CONNECT (RFC 8441) stream as an Asio AsyncStream:
+ * reads return the client's DATA, writes become DATA frames. Beast's
+ * WebSocket stream runs on it for Chronik, and P2P bytes are pumped through
+ * it. Only used on the connection's strand.
+ *
+ * Flow control follows delivery: the client's window is reopened only by
+ * what a read hands out, and writes wait while more than MAX_QUEUED bytes
+ * are waiting for the client's window.
+ *
+ * Beast's server handshake (async_accept) needs an HTTP/1.1 upgrade request
+ * and writes a 101 response. Until the tunnel is accepted, writes are
+ * captured: the 101 becomes the HTTP/2 response (200, with the handshake's
+ * other fields, e.g. Sec-WebSocket-Protocol), anything else is sent as that
+ * status without a tunnel.
+ */
+class H2Tunnel : public std::enable_shared_from_this<H2Tunnel> {
+public:
+    using executor_type = asio::any_io_executor;
+    static constexpr size_t MAX_QUEUED{256 * 1024};
+
+    H2Tunnel(std::shared_ptr<H2TunnelOwner> owner, int32_t id,
+             asio::any_io_executor ex)
+        : m_owner{std::move(owner)}, m_id{id}, m_ex{ex},
+          m_rx_wait{ex, asio::steady_timer::time_point::max()},
+          m_tx_wait{ex, asio::steady_timer::time_point::max()} {}
+
+    executor_type get_executor() const { return m_ex; }
+    int32_t Id() const { return m_id; }
+
+    // From the connection
+    void OnData(std::string_view data) {
+        if (m_read_stopped) {
+            // Nobody reads any more: discard, but keep the window open.
+            m_owner->Session().TunnelConsumed(m_id, data.size());
+            m_owner->WakeWriter();
+            return;
+        }
+        m_rx.emplace_back(data);
+        m_rx_wait.cancel();
+    }
+    void OnEof() {
+        m_rx_eof = true;
+        m_rx_wait.cancel();
+    }
+    void OnClosed() {
+        m_closed = true;
+        m_rx_wait.cancel();
+        m_tx_wait.cancel();
+    }
+    void OnWritable() {
+        if (m_owner->Session().TunnelQueued(m_id) < MAX_QUEUED) {
+            m_tx_wait.cancel();
+        }
+    }
+
+    // From the application
+    /** Accept with a 2xx response; the stream stays open both ways */
+    void Accept(unsigned status, const http2::Headers &headers) {
+        m_capturing = false;
+        if (!m_closed) {
+            m_owner->Session().AcceptTunnel(m_id, status, headers);
+            m_owner->WakeWriter();
+        }
+    }
+    /** Answer without a tunnel */
+    void Refuse(http::status status) {
+        m_capturing = false;
+        if (!m_closed) {
+            BeastResponse res{status, 11};
+            res.prepare_payload();
+            m_owner->Session().SubmitResponse(m_id, std::move(res));
+            m_owner->WakeWriter();
+        }
+        m_closed = true;
+    }
+    /** End our side after what was written (END_STREAM) */
+    void End() {
+        if (!m_ended && !m_closed) {
+            m_ended = true;
+            m_owner->Session().TunnelEnd(m_id);
+            // WriteSome waits for send-window space. End already causes it to
+            // return broken_pipe, so wake it even when no window update arrives.
+            m_tx_wait.cancel();
+            m_owner->WakeWriter();
+        }
+    }
+    /** Stop reading: the client's further bytes are discarded */
+    void StopReading() {
+        m_read_stopped = true;
+        size_t pending{0};
+        for (const auto &chunk : m_rx) {
+            pending += chunk.size();
+        }
+        pending -= m_rx_offset;
+        m_rx.clear();
+        m_rx_offset = 0;
+        if (pending > 0) {
+            m_owner->Session().TunnelConsumed(m_id, pending);
+            m_owner->WakeWriter();
+        }
+        m_rx_wait.cancel();
+    }
+
+    template <typename MutableBuffers, typename Token>
+    auto async_read_some(const MutableBuffers &buffers, Token &&token) {
+        return Launch([self = shared_from_this(),
+                       buffers]() { return self->ReadSome(buffers); },
+                      std::forward<Token>(token));
+    }
+
+    template <typename ConstBuffers, typename Token>
+    auto async_write_some(const ConstBuffers &buffers, Token &&token) {
+        return Launch(
+            [self = shared_from_this(),
+             data = beast::buffers_to_string(buffers)]() mutable {
+                return self->WriteSome(std::move(data));
+            },
+            std::forward<Token>(token));
+    }
+
+    // What InProcessWsSession expects of the lowest layer
+    void expires_never() {}
+    H2Tunnel &socket() { return *this; }
+    void close(boost::system::error_code &ec) {
+        ec = {};
+        End();
+        StopReading();
+    }
+
+private:
+    using Result = std::tuple<boost::system::error_code, size_t>;
+
+    template <typename F, typename Token> auto Launch(F f, Token &&token) {
+        return asio::async_initiate<Token,
+                                    void(boost::system::error_code, size_t)>(
+            [ex = m_ex](auto handler, F f) {
+                asio::co_spawn(ex, std::move(f)(),
+                               [h = std::move(handler)](std::exception_ptr e,
+                                                        Result r) mutable {
+                                   if (e) {
+                                       std::move(h)(
+                                           asio::error::operation_aborted, 0);
+                                       return;
+                                   }
+                                   std::move(h)(std::get<0>(r), std::get<1>(r));
+                               });
+            },
+            token, std::move(f));
+    }
+
+    static asio::awaitable<bool> Cancelled() {
+        auto cs{co_await asio::this_coro::cancellation_state};
+        co_return cs.cancelled() != asio::cancellation_type::none;
+    }
+
+    template <typename MutableBuffers>
+    asio::awaitable<Result> ReadSome(MutableBuffers buffers) {
+        if (asio::buffer_size(buffers) == 0) {
+            co_return Result{{}, 0};
+        }
+        while (m_rx.empty() && !m_rx_eof && !m_closed && !m_read_stopped) {
+            m_rx_wait.expires_at(asio::steady_timer::time_point::max());
+            co_await m_rx_wait.async_wait(asio::as_tuple(asio::use_awaitable));
+            if (co_await Cancelled()) {
+                co_return Result{asio::error::operation_aborted, 0};
+            }
+        }
+        if (!m_rx.empty()) {
+            size_t n{0};
+            auto out{beast::buffers_range_ref(buffers)};
+            for (auto it = out.begin(); it != out.end() && !m_rx.empty();) {
+                asio::mutable_buffer b{*it};
+                const std::string &front{m_rx.front()};
+                // One chunk (or what fits of it) per buffer.
+                const size_t take{
+                    std::min(b.size(), front.size() - m_rx_offset)};
+                std::memcpy(b.data(), front.data() + m_rx_offset, take);
+                n += take;
+                m_rx_offset += take;
+                if (m_rx_offset == front.size()) {
+                    m_rx.pop_front();
+                    m_rx_offset = 0;
+                }
+                ++it;
+            }
+            m_owner->Session().TunnelConsumed(m_id, n);
+            m_owner->WakeWriter();
+            co_return Result{{}, n};
+        }
+        if (m_rx_eof || m_read_stopped) {
+            co_return Result{asio::error::eof, 0};
+        }
+        co_return Result{asio::error::connection_reset, 0};
+    }
+
+    asio::awaitable<Result> WriteSome(std::string data) {
+        const size_t n{data.size()};
+        if (m_capturing) {
+            Capture(data);
+            co_return Result{{}, n};
+        }
+        while (!m_closed && !m_ended &&
+               m_owner->Session().TunnelQueued(m_id) >= MAX_QUEUED) {
+            m_tx_wait.expires_at(asio::steady_timer::time_point::max());
+            co_await m_tx_wait.async_wait(asio::as_tuple(asio::use_awaitable));
+            if (co_await Cancelled()) {
+                co_return Result{asio::error::operation_aborted, 0};
+            }
+        }
+        if (m_closed || m_ended) {
+            co_return Result{asio::error::broken_pipe, 0};
+        }
+        m_owner->Session().TunnelSend(m_id, data);
+        m_owner->WakeWriter();
+        co_return Result{{}, n};
+    }
+
+    /** Turn Beast's HTTP/1.1 handshake response into the HTTP/2 one */
+    void Capture(std::string_view data) {
+        m_handshake.append(data);
+        const size_t end{m_handshake.find("\r\n\r\n")};
+        if (end == std::string::npos) {
+            return;
+        }
+        const std::string rest{m_handshake.substr(end + 4)};
+        const auto lines{util::SplitString(m_handshake.substr(0, end), '\n')};
+        unsigned status{500};
+        if (!lines.empty() && lines[0].size() >= 12) {
+            status = unsigned(std::atoi(lines[0].substr(9, 3).c_str()));
+        }
+        http2::Headers headers;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            const auto colon{lines[i].find(':')};
+            if (colon == std::string::npos) {
+                continue;
+            }
+            const std::string name{util::TrimString(lines[i].substr(0, colon))};
+            if (beast::iequals(name, "sec-websocket-accept") ||
+                beast::iequals(name, "upgrade") ||
+                beast::iequals(name, "connection") ||
+                beast::iequals(name, "content-length") ||
+                beast::iequals(name, "server")) {
+                continue;
+            }
+            headers.emplace_back(name,
+                                 util::TrimString(lines[i].substr(colon + 1)));
+        }
+        m_handshake.clear();
+        if (status == 101) {
+            Accept(200, headers);
+            if (!rest.empty()) {
+                m_owner->Session().TunnelSend(m_id, rest);
+            }
+        } else {
+            Refuse(http::status(status));
+        }
+    }
+
+    std::shared_ptr<H2TunnelOwner> m_owner;
+    const int32_t m_id;
+    asio::any_io_executor m_ex;
+    asio::steady_timer m_rx_wait, m_tx_wait;
+    std::deque<std::string> m_rx;
+    size_t m_rx_offset{0};
+    bool m_rx_eof{false};
+    bool m_read_stopped{false};
+    bool m_closed{false};
+    bool m_ended{false};
+    bool m_capturing{true};
+    std::string m_handshake;
+};
+
+/** Beast's close_socket() for H2Tunnel (e.g. on a WebSocket timeout) */
+inline void beast_close_socket(H2Tunnel &tunnel) {
+    boost::system::error_code ignored;
+    tunnel.close(ignored);
+}
+
+/** Beast WebSocket teardown for H2Tunnel: END_STREAM */
+inline void teardown(beast::role_type, H2Tunnel &tunnel,
+                     boost::system::error_code &ec) {
+    tunnel.close(ec);
+}
+
+template <typename TeardownHandler>
+void async_teardown(beast::role_type role, H2Tunnel &tunnel,
+                    TeardownHandler &&handler) {
+    boost::system::error_code ec;
+    teardown(role, tunnel, ec);
+    asio::post(
+        tunnel.get_executor(),
+        [h = std::forward<TeardownHandler>(handler), ec]() mutable { h(ec); });
+}
+
+/** Accept a P2P WebSocket over an HTTP/2 stream and hand it to CConnman */
+static asio::awaitable<void>
+AcceptP2PWebSocketH2(std::shared_ptr<H2Tunnel> tunnel, const BeastRequest &req,
+                     const HTTPConnectionInfo &conn) {
+#ifdef HAVE_P2P_WEBSOCKET_BRIDGE
+    P2PWebSocketAcceptor acceptor{
+        WITH_LOCK(g_p2p_websocket_mutex, return g_p2p_websocket_acceptor)};
+    if (!acceptor) {
+        tunnel->Refuse(http::status::service_unavailable);
+        co_return;
+    }
+    // permessage-deflate needs the WebSocket bridge, which this path does
+    // not use: only the zstd protocols or plain messages.
+    auto [selected, compression] = p2pws::NegotiateP2PCompression(
+        req[http::field::sec_websocket_protocol], /*deflate_offered=*/false);
+    // CConnman polls a socket: it gets one end of a socketpair, and
+    // WebSocketSock does the framing there exactly as for HTTP/1.1 peers.
+    // This connection pumps the WebSocket bytes between the other end and
+    // the HTTP/2 stream.
+    const auto pair{p2pws::CreateBridgeSocketPair()};
+    if (!pair) {
+        tunnel->Refuse(http::status::internal_server_error);
+        co_return;
+    }
+    p2pws::LocalSocket local{co_await asio::this_coro::executor};
+    boost::system::error_code ec;
+    local.assign(asio::local::stream_protocol{}, pair->second, ec);
+    if (ec) {
+        Sock unused{static_cast<SOCKET>(pair->first)};
+        ::close(pair->second);
+        tunnel->Refuse(http::status::internal_server_error);
+        co_return;
+    }
+    auto info{std::make_shared<WebSocketTransportInfo>()};
+    info->tls = conn.is_tls;
+    info->compression = compression;
+    info->peer_cert_fingerprint_hex = conn.client_cert_fingerprint_hex;
+    info->peer_spki = conn.client_cert_spki;
+    info->alpn = conn.alpn;
+    http2::Headers headers;
+    if (!selected.empty()) {
+        headers.emplace_back("sec-websocket-protocol", selected);
+    }
+    if (conn.disarm_deadline) conn.disarm_deadline();
+    tunnel->Accept(200, headers);
+    const CService peer{P2PWebSocketPeerAddress(req, conn)};
+    LogDebug(BCLog::NET, "P2P WebSocket peer %s connected (wss, %s, HTTP/2)\n",
+             peer.ToStringAddrPort(), P2PWebSocketCompressionName(compression));
+    acceptor(std::make_unique<WebSocketSock>(
+                 SOCKET(pair->first), WebSocketCodec::Role::SERVER, info,
+                 std::make_unique<PlainByteLayer>()),
+             CAddress{peer, NODE_NONE}, CAddress{conn.local, NODE_NONE}, info);
+    const auto from_client = [&]() -> asio::awaitable<void> {
+        co_await PumpBytes(*tunnel, local);
+        // The client ended the stream (or reset it): CConnman sees EOF.
+        boost::system::error_code ignored;
+        local.shutdown(asio::socket_base::shutdown_send, ignored);
+    };
+    const auto to_client = [&]() -> asio::awaitable<void> {
+        co_await PumpBytes(local, *tunnel);
+        // CConnman closed the peer: end the stream and stop reading it.
+        tunnel->End();
+        tunnel->StopReading();
+    };
+    co_await (from_client() && to_client());
+    boost::system::error_code ignored;
+    local.close(ignored);
+#else
+    (void)req;
+    (void)conn;
+    tunnel->Refuse(http::status::not_implemented);
+    co_return;
+#endif
+}
+
+/**
+ * One HTTP/2 connection (ALPN h2 on a TLS listener). nghttp2 does the
+ * framing (see http2_server.h); this drives it over our TLS stream on the
+ * connection's strand: a reader feeds received bytes in, a writer sends what
+ * it produces, and each stream's request runs as its own coroutine through
+ * the same routing as an HTTP/1.1 request (ACL, -trustedproxy, public
+ * listener rules, Chronik, handlers, zstd, metrics).
+ *
+ * The connection object outlives the stream it was given only as an inert
+ * shell: request coroutines still waiting for a worker's reply when the
+ * connection ends find it closed and drop their reply.
+ */
+class H2Connection : public std::enable_shared_from_this<H2Connection>,
+                     public H2TunnelOwner {
+public:
+    H2Connection(OsslStream &stream, const HTTPConnectionInfo &conn,
+                 asio::any_io_executor ex)
+        : m_stream{stream}, m_conn{conn}, m_ex{ex},
+          m_wake{ex, asio::steady_timer::time_point::max()}, m_deadline{ex},
+          m_session{SessionLimits(), Handlers()} {}
+
+    asio::awaitable<void> Run(beast::flat_buffer &buffer) {
+        auto self{shared_from_this()};
+        LogDebug(BCLog::HTTP, "HTTP/2 connection from %s\n",
+                 m_conn.peer.ToStringAddrPort());
+        // Anything already read past the TLS handshake (normally nothing).
+        if (buffer.size() > 0) {
+            const auto data{buffer.cdata()};
+            m_reading = m_session.Receive(
+                {static_cast<const uint8_t *>(data.data()), data.size()});
+            buffer.consume(buffer.size());
+            SpawnNewRequests();
+        }
+        asio::co_spawn(m_ex, WatchDeadlines(self), asio::detached);
+        co_await (ReadLoop() && WriteLoop());
+        Close();
+    }
+
+private:
+    struct StreamState {
+        //! g_connections.AddRequest() was done for it (see RouteRequest)
+        bool counted{false};
+        //! Its handler has not answered yet
+        bool handler_running{false};
+    };
+
+    static http2::Limits SessionLimits() {
+        http2::Limits limits{g_http2_limits};
+        limits.max_body_size = g_max_body_size;
+        // WebSockets over HTTP/2 (RFC 8441): /p2p/ws and /chronik/ws
+        limits.enable_connect_protocol = true;
+        return limits;
+    }
+
+    http2::ServerSession &Session() override { return m_session; }
+    void WakeWriter() override { Wake(); }
+
+    std::shared_ptr<H2Tunnel> FindTunnel(int32_t id) {
+        const auto it{m_tunnels.find(id)};
+        return it == m_tunnels.end() ? nullptr : it->second;
+    }
+
+    http2::ServerSession::Handlers Handlers() {
+        http2::ServerSession::Handlers h;
+        h.on_request = [this](int32_t id, BeastRequest &&req) {
+            m_new_requests.emplace_back(id, std::move(req));
+        };
+        h.on_connect = [this](int32_t id, BeastRequest &&req,
+                              std::string protocol) {
+            m_new_connects.push_back({id, std::move(req), std::move(protocol)});
+        };
+        h.on_tunnel_data = [this](int32_t id, std::string_view data) {
+            if (auto tunnel{FindTunnel(id)}) {
+                tunnel->OnData(data);
+            } else {
+                // Not yet started (same Receive() as the CONNECT): keep it.
+                m_early_tunnel_data[id].append(data);
+            }
+        };
+        h.on_tunnel_eof = [this](int32_t id) {
+            if (auto tunnel{FindTunnel(id)}) {
+                tunnel->OnEof();
+            } else {
+                m_early_tunnel_eof.insert(id);
+            }
+        };
+        h.on_stream_close = [this](int32_t id, uint32_t) {
+            // A complete request and its RST_STREAM may arrive in one read,
+            // before SpawnNewRequests() runs. Do not dispatch closed streams
+            // or recreate their application bookkeeping after this callback.
+            std::erase_if(m_new_requests, [id](const auto &request) {
+                return request.first == id;
+            });
+            std::erase_if(m_new_connects, [id](const auto &connect) {
+                return connect.id == id;
+            });
+            if (auto tunnel{FindTunnel(id)}) {
+                tunnel->OnClosed();
+                m_tunnels.erase(id);
+            }
+            m_early_tunnel_data.erase(id);
+            m_early_tunnel_eof.erase(id);
+            const auto it{m_streams.find(id)};
+            if (it == m_streams.end()) {
+                return;
+            }
+            if (it->second.counted) {
+                // Once the bytes already framed for it are written.
+                ++m_removals_after_write;
+            }
+            if (it->second.handler_running) {
+                --m_handlers_running;
+            }
+            m_streams.erase(it);
+        };
+        return h;
+    }
+
+    /** Start the requests the last Receive() completed */
+    void SpawnNewRequests() {
+        auto connects{std::move(m_new_connects)};
+        m_new_connects.clear();
+        for (auto &c : connects) {
+            auto tunnel{
+                std::make_shared<H2Tunnel>(shared_from_this(), c.id, m_ex)};
+            m_tunnels[c.id] = tunnel;
+            if (auto it{m_early_tunnel_data.find(c.id)};
+                it != m_early_tunnel_data.end()) {
+                tunnel->OnData(it->second);
+                m_early_tunnel_data.erase(it);
+            }
+            if (m_early_tunnel_eof.erase(c.id)) {
+                tunnel->OnEof();
+            }
+            ++m_tunnels_running;
+            asio::co_spawn(m_ex,
+                           HandleConnect(shared_from_this(), tunnel,
+                                         std::move(c.req),
+                                         std::move(c.protocol)),
+                           asio::detached);
+        }
+        auto requests{std::move(m_new_requests)};
+        m_new_requests.clear();
+        for (auto &[id, req] : requests) {
+            m_streams[id].handler_running = true;
+            ++m_handlers_running;
+            asio::co_spawn(
+                m_ex, HandleRequest(shared_from_this(), id, std::move(req)),
+                asio::detached);
+        }
+    }
+
+    /** One stream's request, routed like an HTTP/1.1 request */
+    static asio::awaitable<void>
+    HandleRequest(std::shared_ptr<H2Connection> self, int32_t id,
+                  BeastRequest req) {
+        const auto request_start{node::GetNodeMetrics()
+                                     ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{}};
+        const std::optional<HTTPConnectionInfo> forwarded{
+            ForwardedClient(req, self->m_conn)};
+        HTTPConnectionInfo client{forwarded ? *forwarded : self->m_conn};
+        // The work queue runs the requests of one connection id on one
+        // strand, one at a time (right for HTTP/1.1, where they are
+        // sequential anyway). Streams are independent: no id, so each gets
+        // its own strand and they run concurrently.
+        client.connection_id = 0;
+        const bool is_head{req.method() == http::verb::head};
+        BeastResponse res;
+        node::HTTPEndpoint endpoint{node::HTTPEndpoint::HEALTH};
+        if (!self->m_conn.p2p_port && IsHealthRequest(req, /*body_done=*/true)) {
+            res = HealthResponse(req);
+        } else {
+            endpoint = MetricsEndpoint(req.target());
+            const bool allowed{EndpointAllowed(req, self->m_conn, client)};
+            if (auto it{self->m_streams.find(id)};
+                it != self->m_streams.end() && !self->m_closed) {
+                it->second.counted = true;
+            } else {
+                // Reset by the client already: nothing to answer.
+                co_return;
+            }
+            res = co_await RouteRequest(std::move(req), client, allowed);
+        }
+        self->Respond(id, std::move(res), is_head, endpoint, request_start);
+    }
+
+    /**
+     * An extended CONNECT (RFC 8441): a WebSocket for /p2p/ws or /chronik/ws,
+     * under the same rules as an HTTP/1.1 upgrade (-rpcallowip on RPC
+     * listeners, public prefixes on public ones, upgrade tokens,
+     * -trustedproxy). Anything else is answered without a tunnel.
+     */
+    static asio::awaitable<void>
+    HandleConnect(std::shared_ptr<H2Connection> self,
+                  std::shared_ptr<H2Tunnel> tunnel, BeastRequest req,
+                  std::string protocol) {
+        co_await ServeTunnel(self, tunnel, std::move(req), protocol);
+        tunnel->End();
+        --self->m_tunnels_running;
+        self->m_last_activity = std::chrono::steady_clock::now();
+    }
+
+    static asio::awaitable<void> ServeTunnel(std::shared_ptr<H2Connection> self,
+                                             std::shared_ptr<H2Tunnel> tunnel,
+                                             BeastRequest req,
+                                             const std::string &protocol) {
+        if (!beast::iequals(protocol, "websocket")) {
+            tunnel->Refuse(http::status::not_implemented);
+            co_return;
+        }
+        if (g_reject_requests.load()) {
+            tunnel->Refuse(http::status::service_unavailable);
+            co_return;
+        }
+        if (req[http::field::sec_websocket_version] != "13") {
+            tunnel->Refuse(http::status::bad_request);
+            co_return;
+        }
+        // The HTTP/1.1 upgrade request this stands for, which the endpoint
+        // checks and Beast's handshake expect. The key is ours: RFC 8441
+        // has none, and the Accept derived from it is not sent.
+        req.method(http::verb::get);
+        req.set(http::field::upgrade, "websocket");
+        req.set(http::field::connection, "Upgrade");
+        std::vector<unsigned char> nonce(16);
+        GetRandBytes(nonce);
+        req.set(http::field::sec_websocket_key, EncodeBase64(nonce));
+        // No extensions (permessage-deflate) over HTTP/2.
+        req.erase(http::field::sec_websocket_extensions);
+
+        const std::optional<HTTPConnectionInfo> forwarded{
+            ForwardedClient(req, self->m_conn)};
+        const HTTPConnectionInfo client{forwarded ? *forwarded : self->m_conn};
+        const bool allowed{EndpointAllowed(req, self->m_conn, client)};
+        if (allowed && IsP2PWebSocketRequest(req, client)) {
+            co_await AcceptP2PWebSocketH2(tunnel, req, client);
+            co_return;
+        }
+        if (allowed && g_chronik_enabled &&
+            URIHasPathPrefix(req.target(), CHRONIK_PREFIX + "/ws")) {
+            auto handlers{GetChronikInProcess()};
+            if (!handlers) {
+                tunnel->Refuse(http::status::service_unavailable);
+            } else if (!co_await InProcessChronikWebSocket(
+                           std::move(handlers), *tunnel, req, client)) {
+                tunnel->Refuse(http::status::bad_request);
+            }
+            co_return;
+        }
+        // As for an HTTP/1.1 upgrade that is not served: 403 for a client
+        // outside -rpcallowip on an RPC listener, else 404.
+        tunnel->Refuse(!self->m_conn.public_only && !ClientAllowed(client.peer)
+                           ? http::status::forbidden
+                           : http::status::not_found);
+    }
+
+    void Respond(int32_t id, BeastResponse &&res, bool is_head,
+                 node::HTTPEndpoint endpoint,
+                 std::chrono::steady_clock::time_point request_start) {
+        const auto it{m_streams.find(id)};
+        if (it == m_streams.end() || m_closed) {
+            // The stream (and its request count) is gone already.
+            return;
+        }
+        if (it->second.handler_running) {
+            it->second.handler_running = false;
+            --m_handlers_running;
+        }
+        bool close{g_reject_requests.load()};
+        if (auto c{res.find(http::field::connection)};
+            c != res.end() && beast::iequals(c->value(), "close")) {
+            close = true;
+        }
+        const unsigned status{res.result_int()};
+        m_session.SubmitResponse(id, std::move(res), is_head);
+        RecordHTTPMetrics(endpoint, status, request_start);
+        if (close) {
+            // Like Connection: close over HTTP/1.1: finish what is open,
+            // take no new requests.
+            m_session.Shutdown();
+        }
+        // Like HTTP/1.1, idle time counts from the handler's answer.
+        m_last_activity = std::chrono::steady_clock::now();
+        Wake();
+    }
+
+    asio::awaitable<void> ReadLoop() {
+        std::vector<uint8_t> buf(64 * 1024);
+        while (m_reading && m_session.WantsRead()) {
+            auto [ec, n] = co_await m_stream.async_read_some(
+                asio::buffer(buf), asio::as_tuple(asio::use_awaitable));
+            if (ec) {
+                // Gone, or cancelled by the writer or the deadline watcher.
+                break;
+            }
+            m_last_activity = std::chrono::steady_clock::now();
+            if (!m_session.Receive({buf.data(), n})) {
+                LogDebug(BCLog::HTTP, "HTTP/2 connection from %s: %s\n",
+                         m_conn.peer.ToStringAddrPort(),
+                         m_session.Flooded() ? "flood, closing"
+                                             : "protocol error, closing");
+                m_reading = false;
+            }
+            SpawnNewRequests();
+            Wake();
+        }
+        m_reading = false;
+        Wake();
+    }
+
+    asio::awaitable<void> WriteLoop() {
+        while (!m_closed) {
+            http2::Output out;
+            if (!m_session.Collect(out, MAX_WRITE_BATCH)) {
+                break;
+            }
+            if (out.Empty()) {
+                if (!m_reading || !m_session.WantsRead()) {
+                    // Nothing more will come (the client is gone, or the
+                    // session ended with GOAWAY): stop the reader too.
+                    break;
+                }
+                co_await WaitWake();
+                continue;
+            }
+            for (const auto &[id, tunnel] : m_tunnels) {
+                tunnel->OnWritable();
+            }
+            const auto ec{co_await WriteAll(out)};
+            out.Clear();
+            for (; m_removals_after_write > 0; --m_removals_after_write) {
+                g_connections.RemoveRequest();
+            }
+            if (ec) {
+                break;
+            }
+            m_last_activity = std::chrono::steady_clock::now();
+        }
+        m_reading = false;
+        boost::system::error_code ignored;
+        beast::get_lowest_layer(m_stream).socket().cancel(ignored);
+    }
+
+    /** Write all of `out`: directly while the socket takes it, then async */
+    asio::awaitable<boost::system::error_code>
+    WriteAll(const http2::Output &out) {
+        const auto buffers{out.Buffers()};
+        beast::buffers_suffix<std::vector<asio::const_buffer>> rest{buffers};
+        boost::system::error_code ec;
+        while (!ec && beast::buffer_bytes(rest) > 0) {
+            rest.consume(m_stream.write_some(rest, ec));
+        }
+        if (ec == asio::error::would_block) {
+            auto [wec, n] = co_await asio::async_write(
+                m_stream, rest, asio::as_tuple(asio::use_awaitable));
+            ec = wec;
+        }
+        co_return ec;
+    }
+
+    void Wake() {
+        m_wake_pending = true;
+        m_wake.cancel();
+    }
+
+    asio::awaitable<void> WaitWake() {
+        if (!m_wake_pending) {
+            m_wake.expires_at(asio::steady_timer::time_point::max());
+            co_await m_wake.async_wait(asio::as_tuple(asio::use_awaitable));
+        }
+        m_wake_pending = false;
+    }
+
+    /**
+     * -rpcservertimeout for HTTP/2: the connection is closed when it made no
+     * progress for that long while no handler ran, and a stream whose
+     * request is still arriving after that long is reset (slow clients
+     * cannot hold streams open by sending a byte now and then).
+     */
+    static asio::awaitable<void>
+    WatchDeadlines(std::shared_ptr<H2Connection> self) {
+        using namespace std::chrono_literals;
+        const auto tick{std::min<std::chrono::steady_clock::duration>(
+            g_server_timeout, 1s)};
+        bool goaway_sent{false};
+        while (!self->m_closed) {
+            self->m_deadline.expires_after(tick);
+            co_await self->m_deadline.async_wait(
+                asio::as_tuple(asio::use_awaitable));
+            if (self->m_closed) {
+                break;
+            }
+            const auto now{std::chrono::steady_clock::now()};
+            for (const int32_t id : self->m_session.IncompleteRequestsSince(
+                     now - g_server_timeout)) {
+                LogDebug(BCLog::HTTP,
+                         "HTTP/2 request from %s timed out (stream %d)\n",
+                         self->m_conn.peer.ToStringAddrPort(), id);
+                self->m_session.Reset(id, NGHTTP2_CANCEL);
+                // The connection is idle from now on, not before: an idle
+                // GOAWAY in the same tick would cancel the reset.
+                self->m_last_activity = now;
+                self->Wake();
+            }
+            const bool busy{self->m_handlers_running > 0 ||
+                            self->m_tunnels_running > 0};
+            if (busy || now < self->m_last_activity + g_server_timeout) {
+                continue;
+            }
+            if (!goaway_sent) {
+                // Idle: say goodbye, then give the client one more timeout.
+                goaway_sent = true;
+                self->m_last_activity = now;
+                self->m_session.Terminate(NGHTTP2_NO_ERROR);
+                self->Wake();
+                continue;
+            }
+            boost::system::error_code ec;
+            auto &socket{beast::get_lowest_layer(self->m_stream).socket()};
+            socket.shutdown(tcp::socket::shutdown_both, ec);
+            socket.cancel(ec);
+            break;
+        }
+    }
+
+    void Close() {
+        m_closed = true;
+        m_deadline.cancel();
+        m_wake.cancel();
+        for (const auto &[id, state] : m_streams) {
+            if (state.counted) {
+                g_connections.RemoveRequest();
+            }
+        }
+        for (; m_removals_after_write > 0; --m_removals_after_write) {
+            g_connections.RemoveRequest();
+        }
+        m_streams.clear();
+        m_handlers_running = 0;
+        for (const auto &[id, tunnel] : m_tunnels) {
+            tunnel->OnClosed();
+        }
+        m_tunnels.clear();
+    }
+
+    //! Bytes framed per write: one write per batch, bounded memory
+    static constexpr size_t MAX_WRITE_BATCH{256 * 1024};
+
+    OsslStream &m_stream;
+    const HTTPConnectionInfo m_conn;
+    asio::any_io_executor m_ex;
+    asio::steady_timer m_wake;
+    bool m_wake_pending{false};
+    asio::steady_timer m_deadline;
+    http2::ServerSession m_session;
+    std::map<int32_t, StreamState> m_streams;
+    std::vector<std::pair<int32_t, BeastRequest>> m_new_requests;
+    struct NewConnect {
+        int32_t id;
+        BeastRequest req;
+        std::string protocol;
+    };
+    std::vector<NewConnect> m_new_connects;
+    std::map<int32_t, std::shared_ptr<H2Tunnel>> m_tunnels;
+    //! Tunnel bytes and ends received with the CONNECT, before its tunnel
+    std::map<int32_t, std::string> m_early_tunnel_data;
+    std::set<int32_t> m_early_tunnel_eof;
+    size_t m_handlers_running{0};
+    size_t m_tunnels_running{0};
+    size_t m_removals_after_write{0};
+    std::chrono::steady_clock::time_point m_last_activity{
+        std::chrono::steady_clock::now()};
+    bool m_reading{true};
+    bool m_closed{false};
+};
+
+static asio::awaitable<void> ServeHTTP2(OsslStream &stream,
+                                        beast::flat_buffer &buffer,
+                                        const HTTPConnectionInfo &conn) {
+    beast::get_lowest_layer(stream).expires_never();
+    auto connection{std::make_shared<H2Connection>(
+        stream, conn, co_await asio::this_coro::executor)};
+    co_await connection->Run(buffer);
+}
+#endif // ENABLE_HTTP2
 
 static std::string ClientCertFingerprint(SSL *ssl) {
     X509 *cert{tls::PeerCertificate(ssl)};
@@ -2035,6 +2953,9 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
                      "TLS connection from %s rejected: TLS is disabled\n",
                      conn.peer.ToStringAddrPort());
         } else {
+            if (HTTP2Allowed(public_only)) {
+                tls::AllowServerAlpnH2(ssl.get());
+            }
             if (SSL_set_fd(ssl.get(), int(sock.native_handle())) == 1) {
                 OsslStream tls_stream{stream, std::move(ssl)};
                 auto [hs_ec, hs] = co_await tls_stream.async_handshake(
@@ -2062,7 +2983,15 @@ HandleConnection(tcp::socket socket, bool public_only, bool p2p_port = false) {
                             conn.client_cert_spki = EncodeSpkiPin(spki);
                         }
                     }
+#ifdef ENABLE_HTTP2
+                    if (conn.alpn == http2::ALPN_PROTOCOL) {
+                        co_await ServeHTTP2(tls_stream, buffer, conn);
+                    } else {
+                        co_await ServeHTTP(tls_stream, buffer, conn);
+                    }
+#else
                     co_await ServeHTTP(tls_stream, buffer, conn);
+#endif
                     if (tls_stream.native_handle()) {
                         // Not handed off: close_notify after the last
                         // response, even if the send buffer is full now
@@ -2493,6 +3422,59 @@ bool InitHTTPServer(Config &config) {
         // With a token, the path is only public for requests carrying it.
         RegisterPublicHTTPPrefix(g_p2p_websocket_path);
     }
+
+#ifdef ENABLE_HTTP2
+    g_http2_enabled = gArgs.GetBoolArg("-http2", DEFAULT_HTTP2);
+    {
+        bool ok{true};
+        const auto arg = [&](const char *name, int64_t def, int64_t min,
+                             int64_t max) {
+            const int64_t v{gArgs.GetIntArg(name, def)};
+            if (v < min || v > max) {
+                LogPrintf("Error: %s=%d is out of range (%d-%d)\n", name, v,
+                          min, max);
+                ok = false;
+            }
+            return v;
+        };
+        http2::Limits l;
+        l.max_concurrent_streams = uint32_t(
+            arg("-http2maxstreams", DEFAULT_HTTP2_MAX_STREAMS, 1, 10000));
+        l.max_header_list_size =
+            uint32_t(arg("-http2maxheaderlistsize",
+                         DEFAULT_HTTP2_MAX_HEADER_LIST_SIZE, 1024, 1 << 20));
+        l.max_frame_size =
+            uint32_t(arg("-http2maxframesize", DEFAULT_HTTP2_MAX_FRAME_SIZE,
+                         16384, (1 << 24) - 1));
+        l.stream_window =
+            uint32_t(arg("-http2streamwindow", DEFAULT_HTTP2_STREAM_WINDOW,
+                         65535, std::numeric_limits<int32_t>::max()));
+        l.connection_window =
+            uint32_t(arg("-http2connwindow", DEFAULT_HTTP2_CONNECTION_WINDOW,
+                         65535, std::numeric_limits<int32_t>::max()));
+        l.reset_burst = uint64_t(
+            arg("-http2resetburst", DEFAULT_HTTP2_RESET_BURST, 1, 1000000));
+        l.reset_rate = uint64_t(
+            arg("-http2resetrate", DEFAULT_HTTP2_RESET_RATE, 1, 1000000));
+        l.max_continuations =
+            size_t(arg("-http2maxcontinuations",
+                       DEFAULT_HTTP2_MAX_CONTINUATIONS, 0, 1000));
+        if (!ok) {
+            return false;
+        }
+        g_http2_limits = l;
+    }
+    if (g_http2_enabled) {
+        LogPrintf("HTTP/2 offered on TLS listeners (nghttp2 %s)\n",
+                  nghttp2_version(0)->version_str);
+    }
+#else
+    g_http2_enabled = false;
+    if (gArgs.GetBoolArg("-http2", false)) {
+        LogPrintf("Warning: -http2 is ignored: this build has no HTTP/2 "
+                  "support (configure with -DENABLE_HTTP2=ON)\n");
+    }
+#endif
 
     g_config = &config;
     g_server_timeout = std::chrono::seconds{std::max<int64_t>(
