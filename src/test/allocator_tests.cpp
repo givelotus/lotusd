@@ -9,12 +9,66 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <cxxabi.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
+
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
+namespace {
+// Buffers that system libraries allocate while the program is starting up.
+// The C library's strdup and the C++ runtime's demangler allocate with the
+// system's malloc; their callers release the result with free().
+char *const g_startup_strdup = strdup("allocated during static initialisation");
+char *const g_startup_demangled = abi::__cxa_demangle(
+    typeid(std::vector<int>).name(), nullptr, nullptr, nullptr);
+} // namespace
+
 BOOST_FIXTURE_TEST_SUITE(allocator_tests, BasicTestingSetup)
+
+// The program's free() must release memory that the system libraries
+// allocated, both during static initialisation and later. A malloc
+// replacement that only some libraries use would make these frees invalid.
+BOOST_AUTO_TEST_CASE(system_library_allocations_are_freeable) {
+    BOOST_REQUIRE(g_startup_strdup != nullptr);
+    BOOST_REQUIRE(g_startup_demangled != nullptr);
+    BOOST_CHECK_EQUAL(std::string(g_startup_strdup),
+                      "allocated during static initialisation");
+#if defined(__APPLE__)
+    // free() hands a pointer to the allocator that this program links, which
+    // trusts that it allocated the pointer. On macOS, check that the system
+    // allocations belong to the same malloc zone as the program's own.
+    void *own = std::malloc(32);
+    BOOST_REQUIRE(own != nullptr);
+    const malloc_zone_t *own_zone = malloc_zone_from_ptr(own);
+    BOOST_CHECK(own_zone != nullptr);
+    BOOST_CHECK(malloc_zone_from_ptr(g_startup_strdup) == own_zone);
+    BOOST_CHECK(malloc_zone_from_ptr(g_startup_demangled) == own_zone);
+    char *runtime_copy = strdup("allocated after start-up");
+    BOOST_CHECK(malloc_zone_from_ptr(runtime_copy) == own_zone);
+    std::free(runtime_copy);
+    std::free(own);
+#endif
+    std::free(g_startup_strdup);
+    std::free(g_startup_demangled);
+
+    for (int i = 0; i < 1000; ++i) {
+        char *copy = strdup("allocated after start-up");
+        BOOST_REQUIRE(copy != nullptr);
+        std::free(copy);
+        char *demangled = abi::__cxa_demangle(
+            typeid(std::vector<std::string>).name(), nullptr, nullptr, nullptr);
+        BOOST_REQUIRE(demangled != nullptr);
+        std::free(demangled);
+    }
+}
 
 BOOST_AUTO_TEST_CASE(arena_tests) {
     // Fake memory base address for testing
