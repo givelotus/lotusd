@@ -260,6 +260,8 @@ BOOST_FIXTURE_TEST_CASE(single_rpc_admission_attempt_under_congestion, TestChain
             m_node.chainman->ActiveChainstate().CoinsTip().AddCoin(
                 rejected.vin[0].prevout, Coin(CTxOut(10 * COIN, standard), 0, false), false);
         }
+        // The first admission's mempool snapshot recomputed the congestion rate.
+        controller.SetRpcAdmissionRatePerKCu(9000, now);
         req.params = UniValue(UniValue::VARR);
         req.params.push_back(EncodeHexTx(CTransaction(rejected)));
         if (cap_maximum) req.params.push_back(UniValue(UniValue::VNUM, "0.01"));
