@@ -94,3 +94,12 @@ Notes
 -----
 
 * Building with downloaded Qt binaries is not officially supported. See the notes in [#7714](https://github.com/bitcoin/bitcoin/issues/7714)
+
+### Memory allocator
+
+macOS builds use the system allocator, and CMake disables jemalloc on macOS
+even when `-DUSE_JEMALLOC=ON` is passed. macOS system libraries allocate from
+the system malloc zone, and the program frees some of that memory itself; a
+jemalloc that replaces `malloc` and `free` in the executable would release
+pointers it never allocated and corrupt its heap. Other platforms keep jemalloc
+as the default allocator.
