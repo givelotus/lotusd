@@ -50,3 +50,14 @@ race:CZMQAbstractPublishNotifier::SendZmqMessage
 # Reverselock tests is triggering lock-order-inversion errors when run as part
 # of test_bitcoin.
 deadlock:reverselock_tests::reverselock_errors
+
+# libmdbx coordinates readers and the writer through its lock-free reader table
+# with relaxed atomics and plain "weak" accesses, an upstream design that
+# TSan reports as races between txn_renew/txn_end and the writer.
+race:mdbx.c
+
+# Boost.Lockfree's queue reads nodes that another thread may be recycling and
+# relies on its tagged compare-and-swap to discard the value it read.
+race:boost::lockfree::queue
+race:lotus::v2::FeePolicyWorker::RecordBacklog
+race:lotus::v2::FeePolicyWorker::Run
