@@ -6,6 +6,7 @@
 #include <net/txrelay_index.h>
 #include <net/v2_protocol_handler.h>
 #include <net_processing.h>
+#include <node/snapshot.h>
 
 #include <addrman.h>
 #include <avalanche/compactproofs.h>
