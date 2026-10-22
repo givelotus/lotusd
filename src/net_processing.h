@@ -131,11 +131,6 @@ static constexpr bool DEFAULT_TXRELAY_PUSH_HB{false};
  * fetch what relay did not bring it. The safety net under fan-out.
  */
 static constexpr std::chrono::milliseconds DEFAULT_TXRECON_INTERVAL{250};
-/**
- * Default for -txreconfull: whether to offer complete-mempool reconciliation.
- * Off, so a default node keeps to the protocol stock peers already understand.
- */
-static constexpr bool DEFAULT_TXRECON_FULL{false};
 static constexpr std::chrono::seconds DEFAULT_TXRECON_WINDOW{30};
 
 /** Number of peers to announce a relayed transaction to (see above) */
