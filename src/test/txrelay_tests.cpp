@@ -1784,14 +1784,7 @@ BOOST_AUTO_TEST_CASE(txrelay_index_add_batch_matches_single_adds) {
     }
 }
 
-/** -txreconfull is off by default; these cases exercise it. */
-struct ForceFullReconciliation {
-    ForceFullReconciliation() { gArgs.ForceSetArg("-txreconfull", "1"); }
-    ~ForceFullReconciliation() { gArgs.ClearForcedArg("-txreconfull"); }
-};
-
 BOOST_AUTO_TEST_CASE(full_reconciliation_negotiation_preserves_old_peer) {
-    ForceFullReconciliation force_full_reconciliation;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
     chainman.JumpOutOfIbd();
@@ -1818,7 +1811,6 @@ BOOST_AUTO_TEST_CASE(full_reconciliation_negotiation_preserves_old_peer) {
     BOOST_CHECK(h.SendAll().at(old_peer.GetId()).full_offers.empty());
 }
 BOOST_AUTO_TEST_CASE(full_reconciliation_owned_page_and_admission_outcome) {
-    ForceFullReconciliation force_full_reconciliation;
     using namespace lotus::v2::net::fullrecon;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
@@ -1923,7 +1915,6 @@ BOOST_AUTO_TEST_CASE(full_reconciliation_owned_page_and_admission_outcome) {
     BOOST_CHECK_EQUAL(manager.GetStats().charged_bytes, 0U);
 }
 BOOST_AUTO_TEST_CASE(full_reconciliation_unknown_context_does_not_capture_pool) {
-    ForceFullReconciliation force_full_reconciliation;
     using namespace lotus::v2::net::fullrecon;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     RelayHarness h{m_node, PeerManager::Options{}};
@@ -1945,7 +1936,6 @@ BOOST_AUTO_TEST_CASE(full_reconciliation_unknown_context_does_not_capture_pool) 
     BOOST_CHECK_EQUAL(manager.GetStats().verified_bodies, 0U);
 }
 BOOST_AUTO_TEST_CASE(full_reconciliation_renegotiation_retains_queued_exposure) {
-    ForceFullReconciliation force_full_reconciliation;
     using namespace lotus::v2::net::fullrecon;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockTick clock{20'000'000ms};
@@ -1973,7 +1963,6 @@ BOOST_AUTO_TEST_CASE(full_reconciliation_renegotiation_retains_queued_exposure) 
     BOOST_CHECK_EQUAL(manager.GetStats().charged_bytes, 0U);
 }
 BOOST_AUTO_TEST_CASE(full_reconciliation_equal_digest_false_count_rejected) {
-    ForceFullReconciliation force_full_reconciliation;
     using namespace lotus::v2::net::fullrecon;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockTick clock{19'000'000ms};
@@ -2001,7 +1990,6 @@ BOOST_AUTO_TEST_CASE(full_reconciliation_equal_digest_false_count_rejected) {
     BOOST_CHECK_EQUAL(manager.GetStats().verified_bodies, 0U);
 }
 BOOST_AUTO_TEST_CASE(full_reconciliation_timeout_retries_owned_work_and_releases) {
-    ForceFullReconciliation force_full_reconciliation;
     using namespace lotus::v2::net::fullrecon;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockTick clock{18'000'000ms};
@@ -2045,7 +2033,6 @@ BOOST_AUTO_TEST_CASE(full_reconciliation_timeout_retries_owned_work_and_releases
     BOOST_CHECK_EQUAL(manager.GetStats().charged_bytes, 0U);
 }
 BOOST_AUTO_TEST_CASE(full_reconciliation_capture_reuse_old_membership_and_lease) {
-    ForceFullReconciliation force_full_reconciliation;
     using namespace lotus::v2::net::fullrecon;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
