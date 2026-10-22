@@ -12,7 +12,7 @@ reconciliation (scope 5) can repair the difference. It must:
  - capture by pinning the mempool's slab Merklix tree (no rebuild fallback),
  - advertise and evaluate a MinHash hint with every offer,
  - recover every missing transaction through authenticated pages,
- - leave both mempools equal and mineable.
+ - leave both mempools equal and mineable (template Subtree A roots valid).
 """
 import http.client
 import re
@@ -31,13 +31,7 @@ class FullMempoolReconciliationTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.setup_clean_chain = True
         self.extra_args = [
-            [
-                "-txreconfull=1",
-                "-txreconwindow=1",
-                "-txreconinterval=250",
-                "-metrics",
-                "-debug=txrelay",
-            ]
+            ["-txreconwindow=1", "-txreconinterval=250", "-metrics", "-debug=txrelay"]
         ] * 2
 
     def setup_network(self):
@@ -108,9 +102,13 @@ class FullMempoolReconciliationTest(BitcoinTestFramework):
         )
         assert bucks > 0
 
-        self.log.info("Both views are mineable")
+        self.log.info("Both views are mineable: template roots from the slab tree")
         tmpl = self.nodes[1].getblocktemplate()
         assert_equal(len(tmpl["transactions"]), len(everything))
+        # Admissions reach the tree through deferred overlay batches; the
+        # template flushed them, so the live leaves now cover every member.
+        time.sleep(1.1)
+        assert self.metrics(1)["fullnode_txmerklix_live_leaves"] >= len(everything)
         self.generate(self.nodes[1], 1)
         self.sync_blocks()
         for n in self.nodes:

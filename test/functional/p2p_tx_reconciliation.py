@@ -41,6 +41,9 @@ class TxReconciliationTest(BitcoinTestFramework):
             "-txrelayfanoutmax=1",
             "-txreconinterval=250",
             "-txreconwindow=30",
+            # The rounds below are the windowed ones; p2p_full_mempool_reconciliation
+            # covers complete mempool reconciliation.
+            "-txreconfull=0",
             "-metrics",
             "-debug=txrelay",
         ]
