@@ -1693,7 +1693,7 @@ private:
             features |= txrelay::TXRELAY_INVSHORT;
             if (m_opts.txrecon_interval > 0ms) {
                 features |= txrelay::TXRELAY_RECON;
-                if (gArgs.GetBoolArg("-txreconfull", DEFAULT_TXRECON_FULL))
+                if (gArgs.GetBoolArg("-txreconfull", true))
                     features |= txrelay::TXRELAY_FULL_MEMPOOL;
             }
         }
