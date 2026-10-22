@@ -205,7 +205,8 @@ constexpr auto CAPTURE_SPACING = 30s;
 }
 namespace {
 /** Allocation-free grammar walk before the ordinary transaction decoder. Its
- * bound holds even on a truncated frame. */
+ * bound includes the native decoder's u16 reserves even on a truncated frame,
+ * and the nested vector headers hidden behind one-byte empty arguments. */
 class ExposureScanner {
     SpanReader reader;
     size_t footprint{0};
@@ -231,24 +232,82 @@ class ExposureScanner {
         Allocation(count, 1);
         reader.ignore(count);
     }
+    void Witness() {
+        Bytes(DefaultTxProfile.max_script_bytes);
+        const auto siblings{Count(DefaultTxProfile.max_branch_proof_depth)};
+        Require(siblings <= reader.size() / 32);
+        Allocation(siblings, sizeof(Hash));
+        reader.ignore(siblings * 32);
+        const auto arguments{Count(DefaultTxProfile.max_arguments)};
+        Require(arguments <= reader.size()); // each needs a CompactSize byte
+        Allocation(arguments, sizeof(std::vector<uint8_t>));
+        for (uint64_t i = 0; i < arguments; ++i)
+            Bytes(DefaultTxProfile.max_argument_bytes);
+    }
     void Transaction() {
         Add(sizeof(CTransaction) + 128); // shared owner and small allocator slack
         const auto version{Read<uint32_t>()};
-        Require(version == 1 || version == 2);
-        const auto inputs{Count(reader.size() / 41)};
-        Allocation(inputs, sizeof(CTxIn));
-        for (uint64_t i = 0; i < inputs; ++i) {
-            reader.ignore(36);
-            Bytes(MAX_FRAME_BYTES);
+        if (version == 1 || version == 2) {
+            const auto inputs{Count(reader.size() / 41)};
+            Allocation(inputs, sizeof(CTxIn));
+            for (uint64_t i = 0; i < inputs; ++i) {
+                reader.ignore(36);
+                Bytes(MAX_FRAME_BYTES);
+                reader.ignore(4);
+            }
+            const auto outputs{Count(reader.size() / 9)};
+            Allocation(outputs, sizeof(CTxOut));
+            for (uint64_t i = 0; i < outputs; ++i) {
+                reader.ignore(8);
+                Bytes(MAX_FRAME_BYTES);
+            }
             reader.ignore(4);
+            return;
         }
-        const auto outputs{Count(reader.size() / 9)};
+        Require(version == 7);
+        reader.ignore(8);
+        const auto inputs{Read<uint16_t>()}, outputs{Read<uint16_t>()};
+        Require(inputs != 0);
+        Allocation(inputs, sizeof(CTxIn));
         Allocation(outputs, sizeof(CTxOut));
-        for (uint64_t i = 0; i < outputs; ++i) {
-            reader.ignore(8);
-            Bytes(MAX_FRAME_BYTES);
+        for (uint64_t i = 0; i < inputs; ++i) {
+            reader.ignore(40);
+            const auto flags{Read<uint8_t>()};
+            if (flags == 1) {
+                Count(MAX_OUTPUT_PATHS - 1);
+                const auto witnesses{Count(MAX_OUTPUT_BRANCHES)};
+                Require(witnesses != 0 && witnesses <= reader.size() / 3);
+                Allocation(witnesses, sizeof(BranchWitness));
+                for (uint64_t j = 0; j < witnesses; ++j) Witness();
+            } else if (flags == 2) {
+                if (Count(1)) Bytes(8192);
+            } else {
+                Require(flags == 3);
+                Allocation(1, sizeof(BranchWitness));
+                Witness();
+            }
         }
-        reader.ignore(4);
+        for (uint64_t i = 0; i < outputs; ++i) {
+            const auto flags{Read<uint8_t>()};
+            Require(!(flags & 0xf8) && !((flags & 4) && (flags & 2)));
+            reader.ignore(8);
+            if (flags & 1) reader.ignore(32);
+            if (flags & 4) reader.ignore(32);
+            const auto branches{Count(MAX_OUTPUT_BRANCHES)};
+            Require(branches != 0 && branches <= reader.size() / 32);
+            Allocation(branches, sizeof(Hash));
+            reader.ignore(branches * 32);
+            const auto paths{Count(MAX_OUTPUT_PATHS)};
+            Require(paths <= reader.size());
+            Allocation(paths, sizeof(std::vector<uint8_t>));
+            for (uint64_t j = 0; j < paths; ++j) {
+                const auto length{Count(MAX_OUTPUT_BRANCHES)};
+                Require(length != 0 && length <= reader.size());
+                Allocation(length, 1);
+                for (uint64_t k = 0; k < length; ++k)
+                    Count(MAX_OUTPUT_BRANCHES - 1);
+            }
+        }
     }
 public:
     explicit ExposureScanner(Span<const uint8_t> bytes) : reader{bytes} {}
@@ -262,7 +321,8 @@ public:
         Allocation(bodies, sizeof(CTransactionRef));
         for (uint64_t i = 0; i < bodies; ++i) Transaction();
         Require(reader.empty());
-        // Phase bound: nested data moves from decoded to immutable storage.
+        // Phase bound: nested data moves from decoded to immutable storage,
+        // then ToV2Transaction may duplicate it once during identity hashing.
         // The two vin/vout header arrays can coexist; one current-output
         // conversion and vector capacity growth fit the remaining graph pair.
         // Summing all bodies also retains earlier bodies during the last peak.
