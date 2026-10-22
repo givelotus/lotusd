@@ -132,4 +132,84 @@ BOOST_AUTO_TEST_CASE(adversarial_full_identity_prefixes_and_u64_counts) {
     BOOST_CHECK_EQUAL(deepest.At(last.Child(0)).count, 1U);
     BOOST_CHECK_EQUAL(deepest.At(last.Child(8)).count, 1U);
 }
+BOOST_AUTO_TEST_CASE(page_decode_exposure_counts_empty_arguments_before_allocation) {
+    using namespace fullrecon;
+    DataStream frame;
+    Header header; header.context = uint256::ONE;
+    frame << header << uint64_t{1} << Prefix{} << uint8_t(Work::PAGE) << uint8_t(Status::OK);
+    WriteCompactSize(frame, 1);
+    frame << uint32_t{7} << uint64_t{0} << uint16_t{2} << uint16_t{0};
+    const std::vector<uint8_t> empty_arguments(65535, 0);
+    for (int input = 0; input < 2; ++input) {
+        frame << TxId{ArithToUint256(arith_uint256(input + 1))} << uint32_t{0}
+              << uint32_t{UINT32_MAX} << uint8_t{1};
+        WriteCompactSize(frame, 0); // path
+        const unsigned witnesses{input ? 15U : 16U};
+        WriteCompactSize(frame, witnesses);
+        for (unsigned witness = 0; witness < witnesses; ++witness) {
+            WriteCompactSize(frame, 0); // script
+            WriteCompactSize(frame, 0); // sibling count
+            WriteCompactSize(frame, 65535);
+            frame.write(AsBytes(Span{empty_arguments}));
+        }
+    }
+    BOOST_REQUIRE_LT(frame.size(), MAX_FRAME_BYTES);
+    const auto bytes{Span<const uint8_t>{UCharCast(frame.data()), frame.size()}};
+    // One small wire frame can transiently duplicate almost100MB of vector
+    // headers. The preflight walks bytes without constructing those vectors.
+    BOOST_CHECK_GT(PageDecodeExposure(bytes), 128U * 1024 * 1024);
+    DataStream truncated;
+    truncated << header << uint64_t{1} << Prefix{} << uint8_t(Work::PAGE) << uint8_t(Status::OK);
+    WriteCompactSize(truncated, 1);
+    truncated << uint32_t{7} << uint64_t{0} << uint16_t{65535} << uint16_t{65535};
+    BOOST_CHECK_THROW(PageDecodeExposure(Span<const uint8_t>{UCharCast(truncated.data()), truncated.size()}), std::ios_base::failure);
+    DataStream legacy;
+    legacy << header << uint64_t{1} << Prefix{} << uint8_t(Work::PAGE) << uint8_t(Status::OK);
+    WriteCompactSize(legacy, 1);
+    legacy << uint32_t{2};
+    WriteCompactSize(legacy, 0x02000000); // No bytes for even one input.
+    BOOST_CHECK_THROW(PageDecodeExposure(Span<const uint8_t>{UCharCast(legacy.data()), legacy.size()}), std::ios_base::failure);
+    auto tiny_arguments = [&](bool nonempty) {
+        DataStream page;
+        page << header << uint64_t{1} << Prefix{} << uint8_t(Work::PAGE) << uint8_t(Status::OK);
+        WriteCompactSize(page, 1);
+        page << uint32_t{7} << uint64_t{0} << uint16_t{1} << uint16_t{0}
+             << TxId{uint256::ONE} << uint32_t{0} << uint32_t{UINT32_MAX} << uint8_t{1};
+        WriteCompactSize(page, 0); WriteCompactSize(page, 1);
+        WriteCompactSize(page, 0); WriteCompactSize(page, 0);
+        WriteCompactSize(page, 512);
+        for (int i = 0; i < 512; ++i) {
+            WriteCompactSize(page, nonempty ? 1 : 0);
+            if (nonempty) page << uint8_t{1};
+        }
+        return PageDecodeExposure(Span<const uint8_t>{UCharCast(page.data()), page.size()});
+    };
+    // Heap rounding is charged separately for every one-byte allocation;
+    // counting only total payload bytes would badly undercharge this case.
+    BOOST_CHECK_GE(tiny_arguments(true) - tiny_arguments(false), 512U * 4U * 8U);
+}
+BOOST_AUTO_TEST_CASE(native_witness_variants_preserve_exact_hash_identity) {
+    CMutableTransaction tx;
+    tx.nVersion = 7;
+    tx.vin.emplace_back(COutPoint(TxId{uint256::ONE}, 0));
+    tx.vin.front().nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {0x4e};
+    witness.arguments = {{1}};
+    tx.vin.front().vWitnesses = {witness};
+    lotus::v2::Output output;
+    output.value = 1000;
+    output.branches = {lotus::v2::BranchLeaf(witness.script)};
+    output.paths = {{0}};
+    tx.vout = {CTxOut::FromV2Output(output)};
+    const auto first{MakeTransactionRef(tx)};
+    tx.vin.front().vWitnesses.front().arguments = {{2}};
+    const auto second{MakeTransactionRef(tx)};
+    BOOST_REQUIRE(first->GetId() == second->GetId());
+    BOOST_REQUIRE(first->GetHash() != second->GetHash());
+    const fullrecon::Snapshot a{{first}, 1024 * 1024}, b{{second}, 1024 * 1024};
+    BOOST_CHECK(a.Root().digest != b.Root().digest);
+    BOOST_CHECK(fullrecon::Snapshot::PageDigest(fullrecon::Prefix{}, {second}) != a.Root().digest);
+    BOOST_CHECK_THROW(fullrecon::Snapshot({first, second}, 1024 * 1024), std::invalid_argument);
+}
 BOOST_AUTO_TEST_SUITE_END()
