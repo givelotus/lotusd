@@ -130,6 +130,11 @@ struct ShortTxResponse {
     }
 };
 
+/** Decode bounded SHORTTX bodies in wire order, warming transaction caches.
+ * Leaves any trailing message bytes unread, like ShortTxResponse deserialization.
+ */
+ShortTxResponse DecodeShortTxResponse(DataStream &stream);
+
 /**
  * Compute non-zero 64-bit SipHash short ID for a transaction ID.
  */
