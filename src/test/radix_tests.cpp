@@ -614,6 +614,131 @@ BOOST_AUTO_TEST_CASE(tree_traversal) {
     BOOST_CHECK(!ret);
 }
 
+BOOST_AUTO_TEST_CASE(uint256_nibbles_match_full_width_shift) {
+    auto check = [](const arith_uint256 &value) {
+        const Uint256RadixKey key{value};
+        for (uint32_t level = 0; level < 64; ++level) {
+            BOOST_TEST_CONTEXT("value=" << value.GetHex() << " level=" << level) {
+                const uint32_t expected =
+                    static_cast<uint32_t>((value >> (level * 4)).GetLow64() & 15);
+                BOOST_CHECK_EQUAL(value.GetNibble(level), expected);
+                BOOST_CHECK_EQUAL(key.GetNibble(level), expected);
+            }
+        }
+        BOOST_CHECK_EQUAL(value.GetNibble(64), 0U);
+        BOOST_CHECK_EQUAL(key.GetNibble(std::numeric_limits<uint32_t>::max()), 0U);
+    };
+    check(arith_uint256(0));
+    check(~arith_uint256(0));
+    check(UintToArith256(uint256S(
+        "0123456789abcdeffedcba98765432100f1e2d3c4b5a69788796a5b4c3d2e1f0")));
+    check(UintToArith256(uint256S(
+        "aaaaaaaa55555555aaaaaaaa55555555aaaaaaaa55555555aaaaaaaa55555555")));
+    for (unsigned bit = 0; bit < 256; ++bit) {
+        check(arith_uint256(1) << bit);
+    }
+    FastRandomContext rng{true};
+    for (unsigned i = 0; i < 128; ++i) check(UintToArith256(rng.rand256()));
+}
+
+BOOST_AUTO_TEST_CASE(uint256_tree_splits_at_every_nibble) {
+    using E = TestElementUint256;
+    for (unsigned level = 0; level < 64; ++level) {
+        BOOST_TEST_CONTEXT("split level=" << level) {
+            RadixTree<E> tree;
+            const arith_uint256 shared = UintToArith256(uint256S(
+                "c86420fedba9753113579bdf02468acefedcba98765432100123456789abcdef"));
+            const arith_uint256 mask = arith_uint256(15) << (level * 4);
+            std::vector<RCUPtr<E>> entries;
+            // Each trial starts with one leaf, then diverges only at the
+            // selected nibble. Include every possible child slot.
+            for (unsigned nibble = 0; nibble < 16; ++nibble) {
+                const auto key = (shared & ~mask) |
+                    (arith_uint256(nibble) << (level * 4));
+                entries.push_back(RCUPtr<E>::make(ArithToUint256(key)));
+                BOOST_REQUIRE(tree.insert(entries.back()));
+            }
+            for (const auto &entry : entries) {
+                BOOST_CHECK(tree.get(entry->getId()) == entry);
+                BOOST_CHECK(!tree.insert(entry));
+            }
+            for (const auto &entry : entries) {
+                BOOST_REQUIRE(tree.remove(entry->getId()));
+                BOOST_CHECK(!tree.get(entry->getId()));
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(uint256_key_equality_compares_high_bits) {
+    for (uint64_t low : {uint64_t{0}, uint64_t{0x0123456789abcdef}}) {
+        const Uint256RadixKey original{arith_uint256(low)};
+        const Uint256RadixKey copy{original.base};
+        BOOST_CHECK(original == copy);
+        BOOST_CHECK(!(original != copy));
+        for (unsigned bit = 64; bit < 256; ++bit) {
+            BOOST_TEST_CONTEXT("low=" << low << " high bit=" << bit) {
+                const Uint256RadixKey other{
+                    arith_uint256(low) | (arith_uint256(1) << bit)};
+                BOOST_CHECK_EQUAL(size_t(original), size_t(other));
+                BOOST_CHECK(!(original == other));
+                BOOST_CHECK(!(other == original));
+                BOOST_CHECK(original != other);
+                BOOST_CHECK(other != original);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(uint256_tree_same_low64_distinct_high_bits) {
+    using E = TestElementUint256;
+    using Tree = RadixTree<E>;
+    for (uint64_t low : {uint64_t{0}, uint64_t{0x0123456789abcdef}}) {
+        Tree live;
+        std::vector<RCUPtr<E>> entries;
+        entries.push_back(RCUPtr<E>::make(low));
+        for (unsigned bit : {64U, 95U, 127U, 128U, 159U, 191U, 192U, 223U, 255U}) {
+            entries.push_back(RCUPtr<E>::make(ArithToUint256(
+                arith_uint256(low) | (arith_uint256(1) << bit))));
+        }
+        // A multi-high-bit key shares the low64 and a path with live keys,
+        // but is absent. Neither lookup nor removal may match a nearby leaf.
+        const Uint256RadixKey missing{arith_uint256(low) |
+            (arith_uint256(1) << 255) | (arith_uint256(1) << 64)};
+        for (const auto &entry : entries) {
+            BOOST_CHECK(!live.get(entry->getId()));
+            BOOST_REQUIRE(live.insert(entry));
+            BOOST_CHECK(!live.insert(RCUPtr<E>::make(
+                ArithToUint256(entry->getId().base))));
+            BOOST_CHECK(live.get(entry->getId()) == entry);
+            BOOST_CHECK(!live.get(missing));
+            BOOST_CHECK(!live.remove(missing));
+        }
+        // No writer is active while sharing the immutable snapshot root.
+        const Tree snapshot(live, Tree::ImmutableSnapshotTag{});
+        for (const auto &entry : entries) {
+            BOOST_CHECK(live.get(entry->getId()) == entry);
+            BOOST_CHECK(snapshot.get(entry->getId()).get() == entry.get());
+        }
+        for (const auto &entry : entries) {
+            BOOST_REQUIRE(live.remove(entry->getId()));
+            BOOST_CHECK(!live.get(entry->getId()));
+            BOOST_CHECK(!live.remove(entry->getId()));
+            BOOST_CHECK(snapshot.get(entry->getId()).get() == entry.get());
+        }
+        BOOST_CHECK(!live.get(missing));
+        BOOST_CHECK(!snapshot.get(missing));
+        auto newly_inserted = RCUPtr<E>::make(ArithToUint256(missing.base));
+        BOOST_REQUIRE(live.insert(newly_inserted));
+        BOOST_CHECK(live.get(missing) == newly_inserted);
+        BOOST_CHECK(!snapshot.get(missing));
+        for (const auto &entry : entries) {
+            BOOST_CHECK(!live.get(entry->getId()));
+            BOOST_CHECK(snapshot.get(entry->getId()).get() == entry.get());
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(uint256_key_wrapper) {
     Uint256RadixKey key = uint256S(
         "AA00000000000000000000000000000000000000000000000000000000000000");
