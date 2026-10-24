@@ -20,9 +20,18 @@ struct Uint256RadixKey {
     Uint256RadixKey(const uint256 &keyIn) : base(UintToArith256(keyIn)) {}
     Uint256RadixKey(const base_uint<256> &keyIn) : base(keyIn) {}
 
+    uint32_t GetNibble(uint32_t level) const { return base.GetNibble(level); }
     Uint256RadixKey operator>>(uint32_t shift) const { return base >> shift; }
     Uint256RadixKey operator&(const Uint256RadixKey &mask) const {
         return base & mask.base;
+    }
+    // Leaf identity must compare all 256 bits. The size_t conversion below
+    // only supplies the radix child index after shifting and masking.
+    bool operator==(const Uint256RadixKey &other) const {
+        return base == other.base;
+    }
+    bool operator!=(const Uint256RadixKey &other) const {
+        return !(*this == other);
     }
     operator size_t() const { return size_t(base.GetLow64()); }
 };
