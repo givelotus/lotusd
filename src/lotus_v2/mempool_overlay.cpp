@@ -43,7 +43,6 @@ void ReserveBucketsAmortized(Map &m, size_t extra) {
     }
 }
 
-
 template <typename Fn>
 void ParallelForRange(size_t count, size_t min_per_thread, Fn &&fn) {
     if (count == 0) {
