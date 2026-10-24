@@ -435,11 +435,14 @@ size_t SmtBatchUpdateParallel(
 
 std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
                                     const Outpoint &outpoint) {
-    if (!root) {
+    // A finalized immutable root owns every descendant transitively. Pin it
+    // once; copying a shared_ptr at each level adds no lifetime protection.
+    const auto pinned_root = root;
+    if (!pinned_root) {
         return nullptr;
     }
     const Hash key = OutpointKey(outpoint);
-    std::shared_ptr<const SmtNode> curr = root;
+    const SmtNode *curr = pinned_root.get();
     while (curr) {
         if (curr->IsLeaf()) {
             if (curr->key == key && curr->coin &&
@@ -448,7 +451,7 @@ std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
             }
             return nullptr;
         }
-        curr = curr->child[SmtKeyBit(key, curr->depth)];
+        curr = curr->child[SmtKeyBit(key, curr->depth)].get();
     }
     return nullptr;
 }
