@@ -889,6 +889,7 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
     }
     m_high_bandwidth_shorttx_peers.erase(peer_id);
     m_peer_rates.erase(peer_id);
+    m_sealed_header_gaps.erase(peer_id);
     m_peer_shard_windows.erase(peer_id);
     m_peer_relay_windows.erase(peer_id);
     m_peer_known_blocks.erase(peer_id);
@@ -949,6 +950,16 @@ V2PeerProtocolHandler::GetPeerAnnounceViews() const {
         views[peer_id].high_bandwidth = true;
     }
     return views;
+}
+
+bool V2PeerProtocolHandler::PeerHasSealedHeaderGap(NodeId peer_id) const {
+    LOCK(m_mutex);
+    return m_sealed_header_gaps.count(peer_id) != 0;
+}
+
+void V2PeerProtocolHandler::ClearSealedHeaderGap(NodeId peer_id) {
+    LOCK(m_mutex);
+    m_sealed_header_gaps.erase(peer_id);
 }
 
 void V2PeerProtocolHandler::HandleGetShortTx(
