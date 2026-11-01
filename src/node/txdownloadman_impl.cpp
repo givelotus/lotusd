@@ -131,13 +131,15 @@ void TxDownloadManagerImpl::BlockDisconnected() {
 
 bool TxDownloadManagerImpl::AlreadyHaveTx(const TxId &txid,
                                           bool include_reconsiderable) {
-    if (m_opts.m_mempool.withOrphanage([&txid](const TxOrphanage &orphanage) {
+    if (m_opts.m_mempool.HasOrphans() &&
+        m_opts.m_mempool.withOrphanage([&txid](const TxOrphanage &orphanage) {
             return orphanage.HaveTx(txid);
         })) {
         return true;
     }
 
-    if (m_opts.m_mempool.withConflicting(
+    if (m_opts.m_mempool.HasConflicting() &&
+        m_opts.m_mempool.withConflicting(
             [&txid](const TxConflicting &conflicting) {
                 return conflicting.HaveTx(txid);
             })) {
@@ -364,6 +366,10 @@ void TxDownloadManagerImpl::MempoolAcceptedTx(const CTransactionRef &tx) {
     // As this version of the transaction was acceptable, we can forget about
     // any requests for it. No-op if the tx is not in txrequest.
     m_txrequest.ForgetInvId(tx->GetId());
+
+    if (!m_opts.m_mempool.HasOrphans()) {
+        return;
+    }
 
     m_opts.m_mempool.withOrphanage([this, &tx](TxOrphanage &orphanage) {
         orphanage.AddChildrenToWorkSet(*tx, m_rng);
