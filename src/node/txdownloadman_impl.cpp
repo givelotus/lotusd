@@ -534,10 +534,14 @@ RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(
                     .Field(BCLog::LogField::TxId, txid);
                 package_to_validate = Find1P1CPackage(ptx, nodeid);
             }
-        } else {
+        } else if (ptx->nVersion != 7) {
             RecentRejectsFilter().insert(txid);
         }
-        m_txrequest.ForgetInvId(txid);
+        // Native TxId excludes witnesses. A rejected copy can have an
+        // invalid witness even when another copy of the transaction is valid.
+        if (ptx->nVersion != 7) {
+            m_txrequest.ForgetInvId(txid);
+        }
     }
 
     // If the tx failed in ProcessOrphanTx, it should be removed from the
