@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Regenerate reorg fixture after authenticated Coin-v2 provenance changes.
 
-Requires blake3==1.0.11 and the frozen Python reference at c2a222f1ed04857139c6ade9f6d57adff1f20bb8.
+Requires blake3==1.0.11 and the frozen Python reference at the manifest's reference_revision.
 Export tools/lotus-v2-reference from that Git revision to a separate directory;
 pass the exported tools/lotus-v2-reference directory with --reference. Every
 module hash is checked against the immutable input manifest. The adapter below
 adds only Coin encoding/version/fee-lifetime provenance; it never calls C++.
 All valid bodies pass the independent VM, monetary, ASERT, PoW, and full-connect
 engine. The invalid spend remains unresolved; its child retains a bad ancestor.
+
+Each block's own coinbase coins enter the UTXO set one block later (C17), and
+every post-genesis state root commits the header history root (C26). Both are
+carried per block from the reference's connect result.
 """
 
 import argparse
@@ -31,7 +35,7 @@ parser.add_argument("--check-cpp", type=pathlib.Path)
 args = parser.parse_args()
 assert (
     hashlib.sha256(args.input.read_bytes()).hexdigest()
-    == "3e734e04f7a139c52325f95dbafa14ef5afe1a4cc0a5ba1daf1260ca336e514d"
+    == "8bc8713245c2d0bcd883fb1ed22383ed8ae3a7685a5b3afb60370c52fe47e6e6"
 )
 manifest = json.loads(args.input.read_text())
 for name, expected in manifest["reference_files"].items():
@@ -56,32 +60,45 @@ from lotus_v2_reference.monetary import Profile, MonetaryState, advance, block_c
 from lotus_v2_reference.encoding import encode_compact_size
 from lotus_v2_reference.vm import VMProfile, ASSIGNED
 
-# The vendored file is a byte-for-byte copy of the reference's
-# lotus_v2_reference/utxo_tree.py (sha256 pinned below), loaded into the
-# reference package so its relative imports resolve there. Its record check
-# is for the later Coin record; this fixture's records are the CoinV2 records
-# below, which begin with the outpoint as that tree requires, so the check is
-# replaced and the tree's keying, leaf and node hashing are used unchanged.
+# The vendored files are byte-for-byte copies of the reference's
+# lotus_v2_reference/utxo_tree.py and coin.py (sha256 pinned below), loaded
+# into the reference package so their relative imports resolve there.
 import importlib.util
-import types
 
 HERE = pathlib.Path(__file__).with_name("testdata") / "utxo_tree_reference"
 VENDORED = {
+    "coin.py": "1c3ff9534b305bc1c69c3e85a4b87249cc789d36e6b763d4b3c74bcbae129191",
     "utxo_tree.py": "4890e61339233f4747369acd25bb5ca5a763aa94a1704501140e8edd7cdd13c5",
 }
 for name, digest in VENDORED.items():
     assert hashlib.sha256((HERE / name).read_bytes()).hexdigest() == digest, name
 
-_coin = types.ModuleType("lotus_v2_reference.coin")
-_coin.MAX_COIN_BYTES_WITH_STATE = 1 << 20
-_coin.decode_coin = lambda record: None
-sys.modules[_coin.__name__] = _coin
-_spec = importlib.util.spec_from_file_location(
-    "lotus_v2_reference.utxo_tree", HERE / "utxo_tree.py"
-)
-utxo_tree = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = utxo_tree
-_spec.loader.exec_module(utxo_tree)
+
+def _load(module: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location("lotus_v2_reference." + module, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_load("coin", HERE / "coin.py")
+utxo_tree = _load("utxo_tree", HERE / "utxo_tree.py")
+
+# The shared C vectors (P02; test_sparse_state.cpp, tests/test_utxo_*.py).
+from lotus_v2_reference.coin import CoinRecord
+from lotus_v2_reference.encoding import Output
+
+_out = Output(0, 1000, None, (b"\x11" * 32,), ((0,),))
+_mk = lambda i, **kw: CoinRecord(bytes(range(32)), i, _out, 7, 1234, kw.get("cb", True), kw.get("fee", 0)).encode()
+assert utxo_tree.root([_mk(0), _mk(48), _mk(1)]).hex() == \
+    "10cacfc00bcc3e3e3fce5f6cfac823b2a2aac5c5100907fd10d050ae49038fe2"
+assert utxo_tree.leaf_hash(_mk(5, cb=False, fee=250000)).hex() == \
+    "2fd68aeaeea74d4a0be91d2efc702dcf69e0a008e358c04a635ca19115f144b3"
+_forty = [CoinRecord(bytes([i, 0x5A]) + bytes(30), 0, Output(0, 1000 + i, None, (b"\x11" * 32,), ((0,),)),
+                     7, 1234, True, 0).encode() for i in range(40)]
+assert utxo_tree.root(_forty).hex() == \
+    "ae0b64b01c51be326ab018f8f8c86d7713c6e4b554a4917d3b13ef1e88354f22"
 
 b.utxo_root = lambda coins: utxo_tree.root(c.encode() for c in coins.values())
 b.empty_utxo_root = lambda: utxo_tree.EMPTY_ROOT
@@ -124,12 +141,16 @@ BaseCoin = b.Coin
 class CoinV2(BaseCoin):
     fee_per_output: int = 0
 
-    def encode(self):
-        raw = super().encode()
+    @property
+    def expiration_height(self):
         lifespan = (
             21024000 if self.coinbase else min(21024000, 131400 + self.fee_per_output)
         )
-        expiry = min((1 << 64) - 1, self.creation_height + lifespan)
+        return min((1 << 64) - 1, self.creation_height + lifespan)
+
+    def encode(self):
+        raw = super().encode()
+        expiry = self.expiration_height
         return (
             raw
             + bytes([2])
@@ -144,7 +165,9 @@ def make_coin(*args, **kw):
 
 
 b.Coin = bc.Coin = make_coin
-start = (genesis, initial_money, {}, [genesis])
+from lotus_v2_reference.header_history import HeaderHistoryFrontier
+
+start = (genesis, initial_money, {}, [genesis], HeaderHistoryFrontier(chain), ())
 states = {block_id(chain, genesis): start}
 ids = {block_id(chain, genesis): block_id(chain, genesis)}
 txids = {}
@@ -155,8 +178,8 @@ for row in rows:
     oldparent = old.header.prev_id
     newparent = ids[oldparent]
     valid = bool(row["coins"])
-    parent, money, coins, history = (
-        states[oldparent] if oldparent in states else (None, None, None, None)
+    parent, money, coins, history, frontier, pending = (
+        states[oldparent] if oldparent in states else (None,) * 6
     )
     txs = []
     oldtxs = old.transactions
@@ -183,11 +206,13 @@ for row in rows:
     )
     if valid:
         ctx = b.Parent(
-            chain, parent.height, parent.time, parent.state_root, money, parent
+            chain, parent.height, parent.time, parent.state_root, money, parent, frontier
         )
         height = header.height
         mtp = parent_median_time(HP, parent, history)
         staged = dict(coins)
+        for c in pending:  # the parent's coinbase coins, created at height - 1
+            staged[c.key()] = c
         accounted = []
         linear = []
         for n, tx in enumerate(txs):
@@ -219,9 +244,9 @@ for row in rows:
             for c in spent:
                 del staged[c.key()]
             for j, out in enumerate(tx.outputs):
-                if not out.flags & 2:
+                if not out.flags & 2 and n:  # coinbase coins wait for height + 1
                     c = make_coin(
-                        tid, j, out.value, out.branches[0], height, mtp, n == 0, out
+                        tid, j, out.value, out.branches[0], height, mtp, False, out
                     )
                     staged[c.key()] = c
         frames = sum(
@@ -242,7 +267,8 @@ for row in rows:
             enforce_block_cost=cost,
         )
         root = b.utxo_root(staged)
-        state = b.state_root(chain, height, root, transition.state)
+        history_root = frontier.append(block_id(chain, parent)).root()
+        state = b.state_root(chain, height, root, transition.state, history_root)
         header = dataclasses.replace(header, state_root=state)
         stateroots[old.header.state_root] = state
     else:
@@ -275,16 +301,25 @@ for row in rows:
             vm_profile=VM,
             block_cap=(1 << 128) - 1,
             coinbase_maturity=2,
+            parent_coinbase=pending,
         )
         assert connected.utxo_root == root
         nm = MonetaryState.from_bytes(connected.monetary_bytes)
-        states[bytes.fromhex(row["id"])] = (header, nm, actual, [header, *history][:11])
+        states[bytes.fromhex(row["id"])] = (
+            header,
+            nm,
+            actual,
+            [header, *history][:11],
+            connected.frontier,
+            connected.pending_coinbase,
+        )
         out = dict(
             name=row["name"],
             wire=wire.hex(),
             id=bid.hex(),
             root=root.hex(),
-            monetary=nm.to_bytes().hex(),
+            # MonetaryState(h): the 56-byte core and, from h = 1, the history root.
+            monetary=b.monetary_record(height, nm, connected.history_root).hex(),
             coins=[c.encode().hex() for c in actual.values()],
         )
     else:
@@ -300,6 +335,7 @@ for row in rows:
                         parent.state_root,
                         money,
                         parent,
+                        frontier,
                     ),
                     history,
                     HP,
@@ -311,6 +347,7 @@ for row in rows:
                     vm_profile=VM,
                     block_cap=(1 << 128) - 1,
                     coinbase_maturity=2,
+                    parent_coinbase=pending,
                 )
             except ValueError as exc:
                 assert str(exc) == "unresolved spend", str(exc)

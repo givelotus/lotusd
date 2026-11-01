@@ -2,6 +2,7 @@
 // Synthetic authenticated parent, actual BIP340 CHECKSIG spend, no genesis
 // funding or node/miner claim. Helpers follow existing complete/checksig tests.
 #include "block_transition.h"
+#include "header_history.h"
 #include "asert_candidate.h"
 #include "dev_genesis.h"
 #include "signing.h"
@@ -13,6 +14,20 @@
 #include <type_traits>
 using namespace lotus::v2;
 namespace {
+
+// A frontier of count synthetic ancestors, for a synthetic parent at that
+// height.
+HeaderHistoryFrontier SyntheticFrontier(const ChainId &chain_id, uint64_t count) {
+    HeaderHistoryFrontier frontier;
+    for (uint64_t i = 0; i < count; ++i) {
+        Hash256 id{};
+        id[0] = uint8_t(i);
+        id[1] = uint8_t(i >> 8);
+        id[31] = 0xa5;
+        frontier = AppendHeaderToFrontier(chain_id, frontier, id);
+    }
+    return frontier;
+}
 void Check(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
 std::vector<uint8_t> Hex(const char *hex) {
     std::vector<uint8_t> bytes;
@@ -107,6 +122,8 @@ struct Fixture {
         // The synthetic parent has work 2; the development genesis anchor is 9.
         parent.monetary.tail_subsidy = AbsoluteTail(DevelopmentGenesis, 2);
         parent.monetary.prev_work[0] = 2; parent.monetary.ema_block_cost = 4;
+        parent.history_frontier = SyntheticFrontier(ChainId{}, 1);
+        parent.monetary.history_root = HeaderHistoryRoot(ChainId{}, parent.history_frontier);
         Header genesis; genesis.version = hp.version; genesis.bits = hp.genesis_bits;
         genesis.time = hp.genesis_time; genesis.size = HEADER_SIZE; Mine({}, hp.pow_limit, genesis);
         hp.genesis_id = Id({}, genesis);
@@ -200,9 +217,11 @@ void SignedReadyAndStage() {
         {cb_cost.account_linear, spend_cost.account_linear}, DevelopmentGenesis);
     const auto enforce = BlockEffectiveCost(AuthenticatedEnvelopeCost(preview.frame_prefix_bytes, 2, COST),
         {cb_cost.enforce_linear, spend_cost.enforce_linear}, DevelopmentGenesis);
-    const auto money = AdvanceMonetary(DevelopmentGenesis, f.parent.monetary, 2,
+    auto money = AdvanceMonetary(DevelopmentGenesis, f.parent.monetary, 2,
         {AccountValidatedOrdinary(f.spend, effects, TX, DevelopmentGenesis)}, 0, 0,
         preview.coinbase_bytes, preview.frame_prefix_bytes, account, enforce);
+    money.state.history_root = HeaderHistoryRoot(ChainId{}, AppendHeaderToFrontier(
+        ChainId{}, f.parent.history_frontier, Id({}, f.parent.header)));
     Check(preview.utxo_root == expected.Root() && preview.account_cost == account && preview.enforce_cost == enforce &&
           preview.invocation_cost == effects.invocation_cost && EncodeMonetaryState(preview.monetary.state) == EncodeMonetaryState(money.state) &&
           preview.state_root == StateRoot({}, 2, expected.Root(), money.state), "preview equals lower-level coin/cost/monetary oracle");
@@ -351,8 +370,11 @@ void RequiredAsertAndDependencies() {
     input.witnesses = {BranchWitness{TRUE, {}, {}}}; child.inputs = {input}; child.outputs = {Native(1000)};
     const auto dependent = Ready(chain, {chain.cb, chain.spend, child});
     auto reversed = Sentinel(); Overlay reverse_state(chain.initial);
+    // Two-phase resolution: the child may come before the payment it spends,
+    // and reaches the same coins.
     Check(Preview(chain, {chain.cb, child, chain.spend}, reverse_state, reversed, error) ==
-          BlockPreviewResult::InvalidTransactions && Same(reversed, Sentinel()), "ordered signed-parent dependency required");
+          BlockPreviewResult::Ready && reversed.utxo_root == dependent.utxo_root,
+          "a child before its parent previews to the same coins: " + error);
     auto dependent_header = dependent.header; const auto dependent_wire = Wire(chain, dependent_header, {chain.cb, chain.spend, child});
     Overlay connected(chain.initial);
     Check(StageCompleteBlock(dependent_wire, chain.parent, chain.history, chain.hp, chain.op, DevelopmentGenesis, COST,
@@ -587,8 +609,98 @@ template <typename T> concept HasFailure = requires(T t) { t.failure; };
 static_assert(!std::is_same_v<BlockPreviewResult, CandidateCheckResult>);
 static_assert(!HasBlockId<BlockPreview> && !HasFailure<BlockPreview>);
 } // namespace
+// Re-derive the parent's state root, header and history after its coins
+// change.
+void Reroot(Fixture &f) {
+    IncrementalUtxoSet tree;
+    for (const auto &[key, coin] : f.initial) { (void)key; Check(tree.Insert(coin), "reroot tree"); }
+    f.parent_root = tree.Root();
+    f.parent.header.state_root = StateRoot({}, 1, f.parent_root, f.parent.monetary);
+    Mine({}, f.hp.pow_limit, f.parent.header);
+    f.history.front() = f.parent.header;
+    f.cb.inputs[0].prev_txid = Id({}, f.parent.header);
+}
+Transaction TrueSpend(const Outpoint &outpoint, uint64_t value) {
+    Transaction tx; Input input; input.prev_txid = outpoint.tx_id; input.prev_index = outpoint.index;
+    input.sequence = UINT32_MAX; input.flags = 1; input.witnesses = {BranchWitness{TRUE, {}, {}}};
+    tx.inputs = {input}; tx.outputs = {Native(value)}; return tx;
+}
+// The phase-one, duplicate-spend, spent-ahead and pipelined coinbase rules of
+// the complete-block path.
+void CompleteBlockTwoPhaseRules() {
+    std::string error;
+    IdentityDigests spend_id;
+    {
+        Fixture f; Check(ComputeIdentities(f.spend, TX, {}, spend_id, error), error);
+        // Phase 1: an output on a pre-block coin's outpoint rejects the block
+        // even when an earlier transaction spends that coin.
+        Coin occupant; occupant.outpoint = Outpoint{spend_id.txid, 0};
+        occupant.output = Native(5000); occupant.output.branches = {BranchLeaf(TRUE)};
+        occupant.creation_parent_mtp = 1000;
+        f.initial.emplace(occupant.outpoint, occupant); Reroot(f);
+        Overlay state(f.initial); BlockPreview out;
+        Check(Preview(f, {f.cb, TrueSpend(occupant.outpoint, 4000), f.spend}, state, out, error) ==
+                  BlockPreviewResult::InvalidTransactions && error == "created outpoint already occupied",
+              "an output on a pre-block coin's outpoint rejects the block: " + error);
+    }
+    {
+        // Two spends of a later transaction's output are a duplicate spend.
+        Fixture f; Check(ComputeIdentities(f.spend, TX, {}, spend_id, error), error);
+        const Outpoint made{spend_id.txid, 0};
+        Overlay state(f.initial); BlockPreview out;
+        Check(Preview(f, {f.cb, TrueSpend(made, 1000), TrueSpend(made, 999), f.spend}, state, out, error) ==
+                  BlockPreviewResult::InvalidTransactions && error == "duplicate spend",
+              "two spends of a later transaction's output: " + error);
+        // Within one transaction a repeated outpoint is malformed framing.
+        Transaction twice = TrueSpend(made, 1000); twice.inputs.push_back(twice.inputs[0]);
+        Overlay again(f.initial);
+        Check(Preview(f, {f.cb, f.spend, twice}, again, out, error) ==
+                  BlockPreviewResult::InvalidTransactions && error == "repeated outpoint",
+              "one transaction spending a coin twice: " + error);
+    }
+    {
+        // A coin spent in the block resolves to the record it is created
+        // with, in either order: the spender's cached validation is reused.
+        Fixture f; Check(ComputeIdentities(f.spend, TX, {}, spend_id, error), error);
+        const Outpoint made{spend_id.txid, 0};
+        Overlay staged(f.initial); BlockPreview alone;
+        Check(Preview(f, {f.cb, f.spend}, staged, alone, error) == BlockPreviewResult::Ready, error);
+        auto header = alone.header; const auto wire = Wire(f, header, {f.cb, f.spend});
+        Overlay connected(f.initial); StagedBlockTransition out;
+        Check(StageCompleteBlock(wire, f.parent, f.history, f.hp, f.op, DevelopmentGenesis, COST,
+                                 connected, out, error) == CandidateCheckResult::Accepted, error);
+        const auto created = connected.coins.find(made);
+        Check(created != connected.coins.end() && created->second.fee_per_output != 0,
+              "the created record carries its fee share");
+        const Transaction child = TrueSpend(made, 1000);
+        ClearOrdinaryValidationCache();
+        OrdinaryCandidateEffects effects;
+        DevelopmentUtxoView with_created{{made, created->second}};
+        Check(CheckOrdinaryCandidate(child, f.op, {}, with_created, effects, error) &&
+                  CheckOrdinaryCandidate(f.spend, f.op, {}, f.initial, effects, error),
+              "warm the validation cache: " + error);
+        const auto warmed = GetOrdinaryValidationCacheStats();
+        for (const auto &txs : std::vector<std::vector<Transaction>>{
+                 {f.cb, f.spend, child}, {f.cb, child, f.spend}}) {
+            Overlay state(f.initial); BlockPreview preview;
+            Check(Preview(f, txs, state, preview, error) == BlockPreviewResult::Ready, error);
+        }
+        Check(GetOrdinaryValidationCacheStats().misses == warmed.misses,
+              "a coin spent in its creating block resolves to its created record");
+    }
+    {
+        // A parent coinbase coin on an occupied outpoint is an invalid block.
+        Fixture f; Coin pending = f.funding; pending.coinbase = true; pending.creation_height = 1;
+        f.parent.pending_coinbase = {pending};
+        Overlay state(f.initial); BlockPreview out;
+        Check(Preview(f, f.Txs(), state, out, error) == BlockPreviewResult::InvalidTransactions &&
+                  error == "created outpoint already occupied",
+              "a parent coinbase coin on an occupied outpoint: " + error);
+    }
+}
 int main() {
     try { SignedReadyAndStage(); FailuresAndProofClassification(); GrammarCapsAndContext(); RequiredAsertAndDependencies(); ValidatedReceiptCacheAndParallelVerification();
+        CompleteBlockTwoPhaseRules();
         std::cout << "signed block preview, abort and Stage proof gates pass\n";
     } catch (const std::exception &e) { std::cerr << "block preview: " << e.what() << '\n'; return 1; }
 }

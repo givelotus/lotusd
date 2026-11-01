@@ -338,6 +338,7 @@ bool VerifyUtxoRootsAgainstHeader(const Header &pivot_header,
         error = std::string("invalid utxoroots monetary_state: ") + e.what();
         return false;
     }
+    decoded_monetary.history_root = msg.history_root;
     const auto folded_utxo_root = FoldDepth8ShardRoots(msg.shards, &error);
     if (!folded_utxo_root) {
         return false;
@@ -481,7 +482,7 @@ bool DecodeGetUtxoRootsRequest(const std::vector<uint8_t> &bytes,
 
 std::vector<uint8_t> EncodeUtxoRootsMessage(const UtxoRootsMessage &msg) {
     std::vector<uint8_t> out;
-    out.reserve(32 + 8 + 56 + kFastSyncShardCount * 33);
+    out.reserve(32 + 8 + 56 + kFastSyncShardCount * 33 + 32);
     out.insert(out.end(), msg.pivot_block_id.begin(), msg.pivot_block_id.end());
     WriteLE64(out, msg.height);
     out.insert(out.end(), msg.monetary_state.begin(), msg.monetary_state.end());
@@ -490,13 +491,14 @@ std::vector<uint8_t> EncodeUtxoRootsMessage(const UtxoRootsMessage &msg) {
         out.insert(out.end(), shard.subtree_root.begin(),
                    shard.subtree_root.end());
     }
+    out.insert(out.end(), msg.history_root.begin(), msg.history_root.end());
     return out;
 }
 
 bool DecodeUtxoRootsMessage(const std::vector<uint8_t> &bytes,
                             UtxoRootsMessage &out,
                             std::string &error) {
-    constexpr size_t kExpectedSize = 32 + 8 + 56 + kFastSyncShardCount * 33;
+    constexpr size_t kExpectedSize = 32 + 8 + 56 + kFastSyncShardCount * 33 + 32;
     if (bytes.size() != kExpectedSize) {
         error = "invalid utxoroots message size";
         return false;
@@ -516,6 +518,7 @@ bool DecodeUtxoRootsMessage(const std::vector<uint8_t> &bytes,
             return false;
         }
     }
+    std::copy_n(bytes.data() + offset, 32, parsed.history_root.begin());
     out = parsed;
     error.clear();
     return true;
@@ -707,6 +710,7 @@ bool ExportUtxoRoots(const UtxoSet &utxo, const ChainId &chain_id,
     msg.pivot_block_id = pivot_id;
     msg.height = pivot_header.height;
     msg.monetary_state = EncodeMonetaryState(monetary);
+    msg.history_root = monetary.history_root;
     for (size_t s = 0; s < kFastSyncShardCount; ++s) {
         ComputeSubtreeEntry(buckets[s], msg.shards[s]);
     }
@@ -909,6 +913,7 @@ bool AssembleAndVerifyFastSyncPivot(
     MonetaryState mon = DecodeMonetaryState(
         std::vector<uint8_t>(roots_msg.monetary_state.begin(),
                              roots_msg.monetary_state.end()));
+    mon.history_root = roots_msg.history_root;
 
     out_utxo = std::move(assembled);
     out_monetary = mon;
@@ -935,6 +940,7 @@ bool ExportDiskUtxoRoots(const DiskStateStore &store, const ChainId &chain_id,
         error = e.what();
         return false;
     }
+    // The stored monetary metadata carries the header history root.
     std::vector<Coin> coins;
     DiskStateError disk_err;
     if (!store.ExportCoins(coins, disk_err)) {
@@ -951,8 +957,11 @@ bool ExportDiskUtxoRoots(const DiskStateStore &store, const ChainId &chain_id,
 bool ImportVerifiedFastSyncPivotToDisk(
     const Header &pivot_header, const ChainId &chain_id,
     const std::vector<Header> &history, const UtxoRootsMessage &roots_msg,
-    const std::vector<UtxoShardMessage> &shards, DiskStateStore &store,
-    std::string &error) {
+    const std::vector<UtxoShardMessage> &shards,
+    const HeaderHistoryFrontier &pivot_frontier,
+    const std::vector<uint8_t> &pivot_block_wire,
+    const HeaderChainProfile &header_profile, const TxProfile &tx_profile,
+    DiskStateStore &store, std::string &error) {
     UtxoSet verified_utxo;
     MonetaryState verified_monetary{};
     if (!AssembleAndVerifyFastSyncPivot(pivot_header, chain_id, roots_msg,
@@ -960,20 +969,72 @@ bool ImportVerifiedFastSyncPivotToDisk(
                                         verified_monetary, error)) {
         return false;
     }
+    // The pivot's window and its parent's window, both authenticated by
+    // their links up to the pivot. The parent's median time is the creation
+    // time of the pivot block's coinbase coins.
+    const uint64_t height = pivot_header.height;
+    if (height == 0 || history.size() != std::min<uint64_t>(height + 1, 12)) {
+        error = "fast sync pivot history count";
+        return false;
+    }
+    const std::vector<Header> pivot_window(
+        history.begin(),
+        history.begin() + std::min<uint64_t>(height + 1, 11));
+    const std::vector<Header> parent_window(history.begin() + 1, history.end());
+    const auto parent_mtp =
+        ParentMedianTime(header_profile, history[1], parent_window);
+    if (!ParentMedianTime(header_profile, pivot_header, pivot_window) ||
+        !parent_mtp) {
+        error = "fast sync pivot history";
+        return false;
+    }
+    if (pivot_frontier.count != height ||
+        HeaderHistoryRoot(chain_id, pivot_frontier) != roots_msg.history_root) {
+        error = "fast sync pivot history frontier";
+        return false;
+    }
+    FramedBlock block;
+    if (!DecodeBlockWire(pivot_block_wire, tx_profile, chain_id, block,
+                         error)) {
+        return false;
+    }
+    std::array<uint8_t, HEADER_SIZE> raw_hdr{};
+    std::array<uint8_t, HEADER_SIZE> block_hdr{};
+    Hash tx_root{};
+    if (!SerializeHeader(pivot_header, raw_hdr) ||
+        !SerializeHeader(block.header, block_hdr) || raw_hdr != block_hdr ||
+        !CompleteTransactionRoot(block.transactions, tx_profile, chain_id,
+                                 tx_root, error) ||
+        tx_root != pivot_header.tx_root) {
+        error = "fast sync pivot block";
+        return false;
+    }
+    std::vector<Coin> pending;
+    const Transaction &coinbase = block.transactions.front();
+    for (size_t j = 0; j < coinbase.outputs.size(); ++j) {
+        if (coinbase.outputs[j].IsBurn()) continue;
+        Coin coin;
+        coin.outpoint.tx_id = block.transaction_identities.front().txid;
+        coin.outpoint.index = static_cast<uint32_t>(j);
+        coin.output = coinbase.outputs[j];
+        coin.creation_height = height;
+        coin.creation_parent_mtp = *parent_mtp;
+        coin.coinbase = true;
+        pending.push_back(std::move(coin));
+    }
     DiskStateMetadata meta;
     meta.tip = roots_msg.pivot_block_id;
-    std::array<uint8_t, HEADER_SIZE> raw_hdr{};
-    SerializeHeader(pivot_header, raw_hdr);
     meta.header.assign(raw_hdr.begin(), raw_hdr.end());
     meta.monetary.assign(roots_msg.monetary_state.begin(),
                          roots_msg.monetary_state.end());
-    if (!history.empty()) {
-        try {
-            meta.auxiliary = EncodeDiskChainContext(history, {});
-        } catch (const std::exception &e) {
-            error = e.what();
-            return false;
-        }
+    meta.monetary.insert(meta.monetary.end(), roots_msg.history_root.begin(),
+                         roots_msg.history_root.end());
+    try {
+        meta.auxiliary = EncodeDiskChainContext(pivot_window, pivot_block_wire,
+                                                pivot_frontier, pending);
+    } catch (const std::exception &e) {
+        error = e.what();
+        return false;
     }
     DiskStateError disk_err;
     if (!store.ImportFastSyncPivot(meta, pivot_header, verified_utxo.Coins(),
@@ -1069,10 +1130,13 @@ bool PartitionBlockOutputsAndSpends(
             }
             const auto created_it = created_in_block.find(op);
             if (created_it != created_in_block.end()) {
-                // Intra-block spend (I_h^intra): must be created by an earlier tx in B_h,
-                // and is NEVER read from undo_msg.prior_spent_coins.
-                if (created_it->second.first >= tx_idx) {
-                    error = "intra-block spend references same or later transaction";
+                // Intra-block spend (I_h^intra): created by another tx in B_h,
+                // before or after it, and NEVER read from
+                // undo_msg.prior_spent_coins. A coinbase output can't be
+                // spent in its own block.
+                if (created_it->second.first == tx_idx ||
+                    created_it->second.first == 0) {
+                    error = "intra-block spend of its own or the coinbase's output";
                     return false;
                 }
                 intra_spent.insert(op);
@@ -1152,12 +1216,14 @@ bool PartitionBlockOutputsAndSpends(
         }
     }
 
-    // O_h^net = O_h^all \ I_h^intra
+    // O_h^net = O_h^all \ I_h^intra, less the coinbase's outputs, which
+    // enter the tree at h+1.
     std::vector<Coin> net_created;
     net_created.reserve(created_order.size() - intra_spent.size());
     for (const Outpoint &op : created_order) {
-        if (!intra_spent.contains(op)) {
-            net_created.push_back(created_in_block.at(op).second);
+        const auto &[tx_idx, coin] = created_in_block.at(op);
+        if (tx_idx != 0 && !intra_spent.contains(op)) {
+            net_created.push_back(coin);
         }
     }
 
@@ -1368,6 +1434,7 @@ bool BuildBlockUndoMessage(const std::vector<uint8_t> &block_wire,
 bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
                       const BlockUndoMessage &undo_msg,
                       const Header &parent_header,
+                      const HeaderHistoryFrontier &parent_frontier,
                       const std::vector<Header> &history,
                       const HeaderChainProfile &header_profile,
                       OrdinaryCandidateProfile ordinary_profile,
@@ -1375,7 +1442,8 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
                       const BlockCostProfile &cost_profile,
                       UtxoSet &state_at_h,
                       MonetaryState &monetary_at_h,
-                      std::string &error) {
+                      std::string &error,
+                      std::vector<Coin> *parent_pending) {
     FramedBlock block;
     if (!DecodeBlockWire(block_wire, ordinary_profile.transaction,
                          header_profile.chain_id, block, error)) {
@@ -1415,6 +1483,15 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
                 e.what();
         return false;
     }
+    // The undo message carries the 56 monetary bytes only; the parent's
+    // history root comes from its frontier, which the parent header's state
+    // root authenticates below.
+    if (parent_frontier.count != parent_header.height) {
+        error = "reverse peel parent history frontier height mismatch";
+        return false;
+    }
+    parent_monetary.history_root =
+        HeaderHistoryRoot(header_profile.chain_id, parent_frontier);
 
     std::vector<Coin> net_created;
     std::vector<Coin> prior_spent;
@@ -1426,8 +1503,11 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
     // Verify O_h^net membership with identical canonical bytes in state_at_h,
     // and verify I_h^prior absence in state_at_h.
     DevelopmentUtxoView current_view;
+    std::vector<Coin> pending;
     for (const Coin &c : state_at_h.Coins()) {
         current_view.emplace(c.outpoint, c);
+        if (c.coinbase && c.creation_height == parent_header.height)
+            pending.push_back(c);
     }
     for (const Coin &expected_created : net_created) {
         const auto it = current_view.find(expected_created.outpoint);
@@ -1466,6 +1546,9 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
     for (const Coin &created : net_created) {
         peeled_state.Erase(created.outpoint);
     }
+    for (const Coin &coin : pending) {
+        peeled_state.Erase(coin.outpoint);
+    }
     for (const Coin &spent : prior_spent) {
         if (!peeled_state.Insert(spent)) {
             error = "reverse peel failed inserting I_h^prior into Merklix state";
@@ -1493,7 +1576,8 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
     ordinary_profile.candidate_height = block.header.height;
     ordinary_profile.parent_mtp = *parent_mtp;
     OrdinaryParentContext parent_ctx{parent_header, header_profile.chain_id,
-                                     parent_monetary};
+                                     parent_monetary, parent_frontier,
+                                     pending};
     InMemoryBlockStateTx forward_tx(peeled_state);
     StagedBlockTransition staged_forward{};
     if (StageCompleteBlock(block_wire, parent_ctx, history, header_profile,
@@ -1505,6 +1589,7 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
 
     state_at_h = std::move(peeled_state);
     monetary_at_h = parent_monetary;
+    if (parent_pending) *parent_pending = std::move(pending);
     error.clear();
     return true;
 }
@@ -1512,6 +1597,7 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
 bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
                           const BlockUndoMessage &undo_msg,
                           const Header &parent_header,
+                          const HeaderHistoryFrontier &parent_frontier,
                           const std::vector<Header> &history,
                           const HeaderChainProfile &header_profile,
                           OrdinaryCandidateProfile ordinary_profile,
@@ -1560,15 +1646,20 @@ bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
         return false;
     }
 
-    if (!PeelBlockReverse(block_wire, undo_msg, parent_header, history,
-                          header_profile, ordinary_profile, monetary_profile,
-                          cost_profile, state_h, monetary_h, error)) {
+    std::vector<Coin> parent_pending;
+    if (!PeelBlockReverse(block_wire, undo_msg, parent_header, parent_frontier,
+                          history, header_profile, ordinary_profile,
+                          monetary_profile, cost_profile, state_h, monetary_h,
+                          error, &parent_pending)) {
         return false;
     }
 
     std::vector<Outpoint> net_created_outpoints;
-    net_created_outpoints.reserve(net_created.size());
+    net_created_outpoints.reserve(net_created.size() + parent_pending.size());
     for (const Coin &c : net_created) {
+        net_created_outpoints.push_back(c.outpoint);
+    }
+    for (const Coin &c : parent_pending) {
         net_created_outpoints.push_back(c.outpoint);
     }
 
@@ -1577,10 +1668,17 @@ bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
     std::array<uint8_t, HEADER_SIZE> raw_parent{};
     SerializeHeader(parent_header, raw_parent);
     parent_meta.header.assign(raw_parent.begin(), raw_parent.end());
-    parent_meta.monetary.assign(undo_msg.parent_monetary_state.begin(),
-                                undo_msg.parent_monetary_state.end());
+    {
+        MonetaryState stored = DecodeMonetaryState(std::vector<uint8_t>(
+            undo_msg.parent_monetary_state.begin(),
+            undo_msg.parent_monetary_state.end()));
+        stored.history_root =
+            HeaderHistoryRoot(header_profile.chain_id, parent_frontier);
+        parent_meta.monetary = EncodeStoredMonetary(stored);
+    }
     if (!history.empty()) {
-        parent_meta.auxiliary = EncodeDiskChainContext(history, {});
+        parent_meta.auxiliary = EncodeDiskChainContext(history, {}, parent_frontier,
+                                                       parent_pending);
     }
 
     if (!store.PeelBlockStateReverse(meta_h.tip, parent_meta, parent_header,
@@ -1635,6 +1733,7 @@ bool PeelDiskBlockWindowReverse(const std::vector<ReversePeelBlockStep> &steps,
     //   UTXOs created at h_i and spent at h_j > h_i cancel out in RAM).
     std::set<Outpoint, OutpointLess> net_erased_from_initial;
     std::map<Outpoint, Coin, OutpointLess> net_inserted_at_end;
+    std::vector<Coin> last_parent_pending;
 
     for (const ReversePeelBlockStep &step : steps) {
         FramedBlock block;
@@ -1654,12 +1753,18 @@ bool PeelDiskBlockWindowReverse(const std::vector<ReversePeelBlockStep> &steps,
                                             net_created, prior_spent, error)) {
             return false;
         }
+        std::vector<Coin> parent_pending;
         if (!PeelBlockReverse(step.block_wire, step.undo_msg,
-                              step.parent_header, step.history, header_profile,
-                              ordinary_profile, monetary_profile, cost_profile,
-                              state_cur, monetary_cur, error)) {
+                              step.parent_header, step.parent_frontier,
+                              step.history, header_profile, ordinary_profile,
+                              monetary_profile, cost_profile, state_cur,
+                              monetary_cur, error, &parent_pending)) {
             return false;
         }
+        // B_{h-1}'s coinbase coins leave the tree going back past h.
+        net_created.insert(net_created.end(), parent_pending.begin(),
+                           parent_pending.end());
+        last_parent_pending = std::move(parent_pending);
 
         // Apply step (erase net_created, insert prior_spent) to cumulative delta:
         for (const Coin &c : net_created) {
@@ -1693,12 +1798,17 @@ bool PeelDiskBlockWindowReverse(const std::vector<ReversePeelBlockStep> &steps,
     std::array<uint8_t, HEADER_SIZE> raw_parent{};
     SerializeHeader(last_step.parent_header, raw_parent);
     final_parent_meta.header.assign(raw_parent.begin(), raw_parent.end());
-    final_parent_meta.monetary.assign(
-        last_step.undo_msg.parent_monetary_state.begin(),
-        last_step.undo_msg.parent_monetary_state.end());
+    {
+        MonetaryState stored = DecodeMonetaryState(std::vector<uint8_t>(
+            last_step.undo_msg.parent_monetary_state.begin(),
+            last_step.undo_msg.parent_monetary_state.end()));
+        stored.history_root = HeaderHistoryRoot(header_profile.chain_id,
+                                                last_step.parent_frontier);
+        final_parent_meta.monetary = EncodeStoredMonetary(stored);
+    }
     if (!last_step.history.empty()) {
-        final_parent_meta.auxiliary =
-            EncodeDiskChainContext(last_step.history, {});
+        final_parent_meta.auxiliary = EncodeDiskChainContext(
+            last_step.history, {}, last_step.parent_frontier, last_parent_pending);
     }
 
     if (!store.PeelBlockStateReverse(meta_h.tip, final_parent_meta,

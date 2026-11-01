@@ -47,6 +47,7 @@ struct UtxoRootsMessage {
     uint64_t height = 0;
     std::array<uint8_t, 56> monetary_state{};
     std::array<ShardRootEntry, kFastSyncShardCount> shards{};
+    Hash history_root{};
     bool operator==(const UtxoRootsMessage &) const = default;
 };
 
@@ -166,11 +167,22 @@ bool AssembleAndVerifyFastSyncPivot(
 bool ExportDiskUtxoRoots(const DiskStateStore &store, const ChainId &chain_id,
                          UtxoRootsMessage &out, std::string &error);
 
+// Imports verified shards as the store's tip. The pivot's tree doesn't hold
+// the pivot block's own coinbase coins, which its child inserts, so the import
+// takes the pivot block (its transactions must match the header's TxRoot) and
+// the pivot's header history frontier (it must give the roots' history root).
+// history is newest first, starts with the pivot and has min(height + 1, 12)
+// headers: the pivot's window and one older header, because the coinbase
+// coins record the median time of the pivot's parent. The pivot can't be
+// genesis. The store can then connect the pivot's child.
 bool ImportVerifiedFastSyncPivotToDisk(
     const Header &pivot_header, const ChainId &chain_id,
     const std::vector<Header> &history, const UtxoRootsMessage &roots_msg,
-    const std::vector<UtxoShardMessage> &shards, DiskStateStore &store,
-    std::string &error);
+    const std::vector<UtxoShardMessage> &shards,
+    const HeaderHistoryFrontier &pivot_frontier,
+    const std::vector<uint8_t> &pivot_block_wire,
+    const HeaderChainProfile &header_profile, const TxProfile &tx_profile,
+    DiskStateStore &store, std::string &error);
 
 // ============================================================================
 // Bijective Reverse Block Peeling (Patch 040 & Hole 12 Defense)
@@ -219,14 +231,21 @@ bool BuildBlockUndoMessage(const std::vector<uint8_t> &block_wire,
 // Cryptographically peels block B_h backwards from authenticated post-block
 // state (state_at_h, monetary_at_h) to authenticated parent state at height h - 1:
 // 1. Partitions outputs O_h^net = O_h^all \ I_h^intra and inputs I_h = I_h^prior |_| I_h^intra.
+//    B_h's coinbase outputs are not in O_h^net: they enter the tree at h+1.
 // 2. Verifies O_h^net exists in state_at_h with identical canonical bytes and I_h^prior is absent.
-// 3. Peels Merklix tree backwards (erase O_h^net, insert I_h^prior) and verifies
-//    StateRoot(chain_id, h - 1, UtxoRoot'_{h-1}, parent_monetary) == parent_header.state_root.
+//    The coinbase coins of B_{h-1}, which entered at h, are the coins of
+//    state_at_h with coinbase set and creation height h - 1.
+// 3. Peels Merklix tree backwards (erase O_h^net and B_{h-1}'s coinbase coins,
+//    insert I_h^prior) and verifies StateRoot(chain_id, h - 1, UtxoRoot'_{h-1},
+//    parent_monetary) == parent_header.state_root, where parent_monetary's
+//    history root is that of parent_frontier.
 // 4. Executes full forward transaction, signature, VM script, and resource-cost and issuance
 //    validation of B_h against the peeled parent state via StageCompleteBlock.
+// parent_pending, when given, receives B_{h-1}'s coinbase coins.
 bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
                       const BlockUndoMessage &undo_msg,
                       const Header &parent_header,
+                      const HeaderHistoryFrontier &parent_frontier,
                       const std::vector<Header> &history,
                       const HeaderChainProfile &header_profile,
                       OrdinaryCandidateProfile ordinary_profile,
@@ -234,13 +253,15 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
                       const BlockCostProfile &cost_profile,
                       UtxoSet &state_at_h,
                       MonetaryState &monetary_at_h,
-                      std::string &error);
+                      std::string &error,
+                      std::vector<Coin> *parent_pending = nullptr);
 
 // Peels DiskStateStore backwards from height h to height h - 1 after full
 // cryptographic verification via PeelBlockReverse.
 bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
                           const BlockUndoMessage &undo_msg,
                           const Header &parent_header,
+                          const HeaderHistoryFrontier &parent_frontier,
                           const std::vector<Header> &history,
                           const HeaderChainProfile &header_profile,
                           OrdinaryCandidateProfile ordinary_profile,
@@ -253,6 +274,7 @@ struct ReversePeelBlockStep {
     std::vector<uint8_t> block_wire;
     BlockUndoMessage undo_msg;
     Header parent_header{};
+    HeaderHistoryFrontier parent_frontier{};
     std::vector<Header> history;
 };
 
