@@ -25,6 +25,7 @@ def EncodeDecimal(o):
 
 
 class GetblockstatsTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     start_height = 101
     max_stat_pos = 2
 
