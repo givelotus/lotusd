@@ -8,12 +8,24 @@ Test that permissions are correctly calculated and applied
 
 from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE, SCRIPTSIG_OP_TRUE
 from test_framework.blocktools import COINBASE_MATURITY
-from test_framework.messages import CTransaction, FromHex
-from test_framework.p2p import P2PDataStore
+from test_framework.messages import MSG_TX, CTransaction, FromHex
+from test_framework.p2p import P2PDataStore, P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.txtools import pad_tx
 from test_framework.util import append_config, assert_equal, p2p_port, tor_port
+
+
+class TxInvRecorder(P2PInterface):
+    def __init__(self):
+        super().__init__()
+        self.tx_invs = set()
+
+    def on_inv(self, message):
+        super().on_inv(message)
+        for inv in message.inv:
+            if inv.type == MSG_TX:
+                self.tx_invs.add(inv.hash)
 
 
 class P2PPermissionsTests(BitcoinTestFramework):
@@ -22,6 +34,7 @@ class P2PPermissionsTests(BitcoinTestFramework):
 
     def run_test(self):
         self.check_tx_relay()
+        self.check_forced_relay_reaches_every_peer()
 
         self.checkpermission(
             # default permissions (no specific permissions)
@@ -212,6 +225,50 @@ class P2PPermissionsTests(BitcoinTestFramework):
                 f"Not relaying non-mempool transaction {txid} from forcerelay peer=0"
             ),
         )
+
+    def check_forced_relay_reaches_every_peer(self):
+        self.log.debug(
+            "Check that a forced relay reaches every peer when the fan-out is"
+            " smaller than the peer count"
+        )
+        # Mature the coinbase of block 2, mined to OP_TRUE by check_tx_relay
+        self.generatetoaddress(self.nodes[1], 1, ADDRESS_ECREG_P2SH_OP_TRUE)
+        coinbase_txid = self.nodes[1].getblock(self.nodes[1].getblockhash(2))["tx"][0]
+        self.restart_node(
+            1,
+            extra_args=[
+                "-whitelist=forcerelay@127.0.0.1",
+                "-txrelayfanoutmin=1",
+                "-txrelayfanoutpct=0",
+                "-txrelayfanoutmax=1",
+            ],
+        )
+        listeners = [
+            self.nodes[1].add_p2p_connection(TxInvRecorder()) for _ in range(4)
+        ]
+        for listener in listeners:
+            listener.sync_with_ping()
+        p2p_rebroadcast_wallet = self.nodes[1].add_p2p_connection(P2PDataStore())
+
+        tx = FromHex(
+            CTransaction(),
+            self.nodes[1].createrawtransaction(
+                inputs=[{"txid": coinbase_txid, "vout": 0}],
+                outputs=[{ADDRESS_ECREG_P2SH_OP_TRUE: 50}],
+            ),
+        )
+        tx.vin[0].scriptSig = SCRIPTSIG_OP_TRUE
+        pad_tx(tx)
+        txid = tx.txid_hex
+
+        # The first relay of a peer's transaction goes to a fan-out of one
+        p2p_rebroadcast_wallet.send_txs_and_test([tx], self.nodes[1])
+        self.wait_until(lambda: any(tx.txid_int in l.tx_invs for l in listeners))
+
+        with self.nodes[1].assert_debug_log([f"Force relaying tx {txid}"]):
+            p2p_rebroadcast_wallet.send_txs_and_test([tx], self.nodes[1])
+        self.wait_until(lambda: all(tx.txid_int in l.tx_invs for l in listeners))
+        self.nodes[1].disconnect_p2ps()
 
     def checkpermission(self, args, expectedPermissions):
         self.restart_node(1, args)
