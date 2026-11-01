@@ -36,14 +36,14 @@ class ChronikBlockTest(BitcoinTestFramework):
                 height=0,
                 n_bits=0x207FFFFF,
                 timestamp=TIME_GENESIS_BLOCK,
-                block_size=316,
+                block_size=314,
                 num_txs=1,
                 num_inputs=1,
                 num_outputs=1,
                 sum_input_sats=0,
                 sum_coinbase_output_sats=5000000000,
                 sum_normal_output_sats=0,
-                sum_burned_sats=0,
+                sum_burned_sats=5000000000,
             ),
         )
 
