@@ -108,34 +108,37 @@ BOOST_AUTO_TEST_CASE(
 BOOST_AUTO_TEST_CASE(rpc_admission_dispatcher_independent_errors_and_shutdown) {
     node::RpcAdmissionDispatcher dispatcher;
     std::atomic<unsigned> committed{0};
-    std::vector<std::future<void>> producers;
+    // Boost.Test's checks are not thread-safe: producers only return results.
+    using Outcome = decltype(dispatcher.Dispatch(
+        0, std::function<node::RpcAdmissionOutcome()>{}));
+    std::vector<std::future<Outcome>> producers;
     for (unsigned i = 0; i < 64; ++i) {
         producers.push_back(std::async(std::launch::async, [&, i] {
-            bool failed = false;
-            try {
-                auto outcome = dispatcher.Dispatch(100, [&, i] {
-                    AssertLockHeld(cs_main);
-                    if (i == 17)
-                        throw std::runtime_error("independent request");
-                    committed.fetch_add(1);
-                    return node::RpcAdmissionOutcome{
-                        node::TransactionError::MEMPOOL_REJECTED,
-                        std::to_string(i),
-                        {}};
-                });
-                BOOST_REQUIRE(outcome);
-                BOOST_CHECK(outcome->result ==
-                            node::TransactionError::MEMPOOL_REJECTED);
-                BOOST_CHECK_EQUAL(outcome->error, std::to_string(i));
-            } catch (const std::runtime_error &e) {
-                failed = true;
-                BOOST_CHECK_EQUAL(e.what(), "independent request");
-            }
-            BOOST_CHECK_EQUAL(failed, i == 17);
+            return dispatcher.Dispatch(100, [&, i] {
+                AssertLockHeld(cs_main);
+                if (i == 17) throw std::runtime_error("independent request");
+                committed.fetch_add(1);
+                return node::RpcAdmissionOutcome{
+                    node::TransactionError::MEMPOOL_REJECTED,
+                    std::to_string(i),
+                    {}};
+            });
         }));
     }
-    for (auto &producer : producers)
-        producer.get();
+    for (unsigned i = 0; i < producers.size(); ++i) {
+        bool failed = false;
+        try {
+            const auto outcome = producers[i].get();
+            BOOST_REQUIRE(outcome);
+            BOOST_CHECK(outcome->result ==
+                        node::TransactionError::MEMPOOL_REJECTED);
+            BOOST_CHECK_EQUAL(outcome->error, std::to_string(i));
+        } catch (const std::runtime_error &e) {
+            failed = true;
+            BOOST_CHECK_EQUAL(e.what(), "independent request");
+        }
+        BOOST_CHECK_EQUAL(failed, i == 17);
+    }
     BOOST_CHECK_EQUAL(committed.load(), 63U);
     bool oversized_ran = false;
     BOOST_CHECK(!dispatcher.Dispatch(33 << 20, [&] {
@@ -936,6 +939,63 @@ static void CheckSecondaryQueueFence(bool flush) {
     sync.get();
     BOOST_CHECK(subscriber->indexed);
     signals.UnregisterAllValidationInterfaces();
+}
+
+namespace {
+class BatchRecorder final : public CValidationInterface {
+public:
+    std::vector<size_t> batch_sizes;
+    std::vector<uint64_t> sequences;
+
+protected:
+    void TransactionsAddedToMempoolBatch(
+        const std::vector<MempoolAddedBatchItem> &items, int64_t) override {
+        batch_sizes.push_back(items.size());
+        for (const auto &item : items) {
+            sequences.push_back(item.mempool_sequence);
+        }
+    }
+};
+
+class SingleRecorder final : public CValidationInterface {
+public:
+    std::vector<uint64_t> sequences;
+
+protected:
+    void TransactionAddedToMempool(const CTransactionRef &,
+                                   std::shared_ptr<const std::vector<Coin>>,
+                                   uint64_t mempool_sequence,
+                                   int64_t) override {
+        sequences.push_back(mempool_sequence);
+    }
+};
+} // namespace
+
+BOOST_AUTO_TEST_CASE(mempool_batch_reaches_each_subscriber_in_order) {
+    ValidationSignals &signals{*Assert(m_node.validation_signals)};
+    auto batch{std::make_shared<BatchRecorder>()};
+    auto single{std::make_shared<SingleRecorder>()};
+    signals.RegisterSharedValidationInterface(batch);
+    signals.RegisterSharedValidationInterface(single);
+
+    std::vector<ValidationSignals::MempoolAddedBatchItem> items;
+    const std::vector<uint64_t> expected{5, 6, 7};
+    for (const uint64_t sequence : expected) {
+        CMutableTransaction mtx;
+        mtx.nLockTime = uint32_t(sequence);
+        items.push_back({MakeTransactionRef(mtx), nullptr, sequence});
+    }
+    signals.TransactionsAddedToMempoolBatch(std::move(items));
+    signals.SyncWithValidationInterfaceQueue();
+
+    // A subscriber that opts in sees one call; any other still sees every item.
+    BOOST_CHECK(batch->batch_sizes == std::vector<size_t>{3});
+    BOOST_CHECK(batch->sequences == expected);
+    BOOST_CHECK(single->sequences == expected);
+
+    signals.UnregisterSharedValidationInterface(batch);
+    signals.UnregisterSharedValidationInterface(single);
+    signals.SyncWithValidationInterfaceQueue();
 }
 
 BOOST_AUTO_TEST_CASE(flush_waits_for_secondary_queue) {
