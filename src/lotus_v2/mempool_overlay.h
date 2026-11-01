@@ -64,6 +64,8 @@ void SmtBatchUpdateParallel(
     std::span<const Coin> inserted);
 std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
                                     const Outpoint &outpoint);
+const Coin *SmtFindBorrowed(const SmtNode *root,
+                            const Outpoint &outpoint) noexcept;
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root);
 // The coins a block at block_height sweeps from the tree (SelectExpiredSweep),
 // leaving out any coin `excluded` names (the block's own spends). A
