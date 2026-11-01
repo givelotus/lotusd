@@ -223,15 +223,15 @@ void MixedTokenBurnAdapter() {
 }
 void StateOnlyRecurrence() {
     auto parent = State(9, 200, 9, 4);
+    parent.history_root[0] = 0x7a;
 
     // Cost 128 yields a 576-atom burn requirement. This is affordable by the
     // actual block's 900-atom fee, but the subsidy alone is only 202 atoms.
     const auto validated = Step(parent, {{1000, 100, 1, 0, 0}},
                                 0, 0, 128, 128, 36);
     const MonetaryState expected = State(7, 400, 36, 35);
-    Check(EncodeMonetaryState(validated.state) == EncodeMonetaryState(expected), "validated high-cost recurrence");
-    Check(EncodeMonetaryState(AdvanceMonetaryRecord(P, parent, 36, 128)) ==
-              EncodeMonetaryState(expected),
+    Check(validated.state == expected, "validated high-cost recurrence");
+    Check(AdvanceMonetaryRecord(P, parent, 36, 128) == expected,
           "state-only recurrence has no artificial fee or coinbase");
     Reject([&] { AdvanceMonetaryRecord(P, parent, 0, 128); },
            "state-only recurrence rejects zero work");
