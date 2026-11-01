@@ -4264,17 +4264,60 @@ static bool ContextualCheckBlock(const CBlock &block, BlockValidationState &stat
                                  const ChainstateManager &chainman,
                                  const CBlockIndex *pindexPrev);
 
+static lotus::v2::HeaderHistoryFrontier
+BuildAncestorHistoryFrontier(const CBlockIndex *pindex) {
+    lotus::v2::HeaderHistoryFrontier frontier{};
+    if (!pindex || pindex->nHeight <= 0) {
+        return frontier;
+    }
+    const lotus::v2::ChainId chain_id = GetActiveV2ChainId();
+    for (int h = 0; h < pindex->nHeight; ++h) {
+        const CBlockIndex *anc = pindex->GetAncestor(h);
+        // Every index entry links back to genesis, pruned or not.
+        assert(anc != nullptr);
+        lotus::v2::Hash256 bh_v2{};
+        const BlockHash bh = anc->GetBlockHash();
+        std::memcpy(bh_v2.data(), bh.begin(), 32);
+        frontier = lotus::v2::AppendHeaderToFrontier(chain_id, frontier, bh_v2);
+    }
+    return frontier;
+}
+
 bool Chainstate::ActivateVerifiedFastSyncPivot(
     CBlockIndex *pindex_pivot,
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
-    std::string &error) {
+    std::string &error,
+    const CBlock *pivot_block) {
     AssertLockHeld(::cs_main);
     if (!IsSnapSyncEnabled()) { error = "snapsync disabled"; return false; }
     if (!pindex_pivot || !HasCoinsViews()) {
         error = "Missing pivot or coins view";
         return false;
     }
+    // The pivot block's coinbase coins enter the tree with its child. Only
+    // the pivot block's TxRoot authenticates them.
+    CBlock stored_pivot;
+    if (!pivot_block) {
+        if (!pindex_pivot->nStatus.hasData() ||
+            !m_blockman.ReadBlock(stored_pivot, *pindex_pivot)) {
+            error = "Pivot block not available";
+            return false;
+        }
+        pivot_block = &stored_pivot;
+    }
+    bool mutated = false;
+    if (pivot_block->GetHash() != pindex_pivot->GetBlockHash() ||
+        pivot_block->vtx.empty() || !pivot_block->vtx[0]->IsCoinBase() ||
+        BlockMerkleRoot(*pivot_block, &mutated) != pivot_block->hashMerkleRoot ||
+        mutated) {
+        error = "Pivot block does not match its header's TxRoot";
+        return false;
+    }
+    const std::vector<lotus::v2::Coin> pivot_pending = V2CoinbasePendingCoins(
+        *pivot_block->vtx[0], uint64_t(pindex_pivot->nHeight),
+        pindex_pivot->pprev ? uint64_t(pindex_pivot->pprev->GetMedianTimePast())
+                            : 0);
     lotus::v2::UtxoSet verified;
     std::vector<std::pair<COutPoint, ::Coin>> installed;
     installed.reserve(coins.size());
@@ -4290,6 +4333,24 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
             ::Coin{CTxOut::FromV2Output(coin.output), uint32_t(coin.creation_height),
                    coin.coinbase, coin.fee_per_output, coin.expiration_height});
     }
+    // The coins view holds the pivot's coinbase outputs at the pivot height.
+    for (const auto &coin : pivot_pending) {
+        uint256 txid;
+        std::copy(coin.outpoint.tx_id.begin(), coin.outpoint.tx_id.end(), txid.begin());
+        installed.emplace_back(COutPoint{TxId{txid}, coin.outpoint.index},
+            ::Coin{CTxOut::FromV2Output(coin.output), uint32_t(coin.creation_height),
+                   coin.coinbase, coin.fee_per_output, coin.expiration_height});
+    }
+    const lotus::v2::HeaderHistoryFrontier pivot_frontier =
+        BuildAncestorHistoryFrontier(pindex_pivot);
+    // The history root is derived from headers this node already holds, so a
+    // peer's or a header's value is checked against it, never preferred over it.
+    // This also rejects a zero root above genesis.
+    if (monetary_state.history_root !=
+        lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), pivot_frontier)) {
+        error = "Pivot history commitment does not match the header chain";
+        return false;
+    }
     const auto root = lotus::v2::StateRoot(GetActiveV2ChainId(),
         pindex_pivot->nHeight, verified.Root(), monetary_state);
     if (root != pindex_pivot->GetBlockHeader().ToV2Header().state_root) {
@@ -4300,7 +4361,9 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     // Persist the authenticated native snapshot before publishing the atomic
     // chainstate marker. An interruption before the marker leaves an unused
     // snapshot; after it, startup can reconstruct provisional history.
-    if (!ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins, monetary_state, true)) {
+    if (!ImportV2BlockStateCoinsAndMonetary(pivot_hash, coins, monetary_state,
+                                            pivot_frontier, pivot_pending,
+                                            true)) {
         error = "Failed to persist authenticated pivot state";
         return false;
     }
@@ -4451,10 +4514,14 @@ bool Chainstate::PeelFastSyncBlock(
         }
     };
 
+    // The block's coinbase coins enter the tree at h+1, so they are not in
+    // UTXO_h. Block h-1's coinbase coins entered at h: in UTXO_h they are the
+    // coins with coinbase set and creation height h-1, and they leave the
+    // tree going back to h-1, where they are its pending coinbase.
     std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess>
         created_coins;
     std::map<lotus::v2::Outpoint, size_t, V2OutpointLess> created_tx_index;
-    for (size_t tx_i = 0; tx_i < block.vtx.size(); ++tx_i) {
+    for (size_t tx_i = 1; tx_i < block.vtx.size(); ++tx_i) {
         const CTransaction &tx = *block.vtx[tx_i];
         lotus::v2::Hash txid{};
         std::memcpy(txid.data(), tx.GetId().begin(), 32);
@@ -4499,6 +4566,10 @@ bool Chainstate::PeelFastSyncBlock(
                     return false;
                 }
                 intra_spent.insert(op);
+            } else if (std::memcmp(op.tx_id.data(),
+                                   block.vtx[0]->GetId().begin(), 32) == 0) {
+                err_out = "Invalid spend of the block's own coinbase";
+                return false;
             } else {
                 prior_spent_order.push_back(op);
             }
@@ -4563,10 +4634,59 @@ bool Chainstate::PeelFastSyncBlock(
     }
 
     std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess> current_view;
+    std::vector<lotus::v2::Coin> parent_pending;
     for (const auto &c : current_utxo.Coins()) {
         current_view.emplace(c.outpoint, c);
+        if (c.coinbase && c.creation_height + 1 == height) {
+            parent_pending.push_back(c);
+        }
+    }
+    // Where block h-1 is stored, its coinbase must give the same coins.
+    if (pindex->pprev->nStatus.hasData()) {
+        CBlock parent_block;
+        if (!m_blockman.ReadBlock(parent_block, *pindex->pprev) ||
+            parent_block.vtx.empty()) {
+            err_out = "Failed to read the peeled parent block";
+            return false;
+        }
+        std::vector<lotus::v2::Coin> expected = V2CoinbasePendingCoins(
+            *parent_block.vtx[0], height - 1,
+            pindex->pprev->pprev
+                ? uint64_t(pindex->pprev->pprev->GetMedianTimePast())
+                : 0);
+        auto by_outpoint = [](const lotus::v2::Coin &a,
+                              const lotus::v2::Coin &b) {
+            return V2OutpointLess{}(a.outpoint, b.outpoint);
+        };
+        std::sort(expected.begin(), expected.end(), by_outpoint);
+        std::vector<lotus::v2::Coin> found = parent_pending;
+        std::sort(found.begin(), found.end(), by_outpoint);
+        bool same = expected.size() == found.size();
+        for (size_t i = 0; same && i < found.size(); ++i) {
+            std::vector<uint8_t> a, b;
+            same = lotus::v2::EncodeCoin(found[i], a) &&
+                   lotus::v2::EncodeCoin(expected[i], b) && a == b;
+        }
+        if (!same) {
+            err_out = "UTXO_h coinbase coins of block h-1 do not match its coinbase";
+            return false;
+        }
+    }
+    // None of the block's own coinbase coins may be in UTXO_h.
+    for (const auto &coin :
+         V2CoinbasePendingCoins(*block.vtx[0], height, parent_mtp)) {
+        if (current_view.count(coin.outpoint) > 0) {
+            err_out = "Coinbase output of block h present in UTXO_h";
+            return false;
+        }
     }
     lotus::v2::UtxoSet parent_utxo = current_utxo;
+    for (const auto &coin : parent_pending) {
+        if (!parent_utxo.Erase(coin.outpoint)) {
+            err_out = "Failed to remove block h-1's coinbase coins";
+            return false;
+        }
+    }
     for (const auto &intra_op : intra_spent) {
         if (current_view.count(intra_op) > 0) {
             err_out = "Intra-block spent coin present in end-of-block UTXO";
@@ -4614,6 +4734,21 @@ bool Chainstate::PeelFastSyncBlock(
     CBlockIndex *parent_index = pindex->pprev;
     const lotus::v2::Header parent_hdr =
         parent_index->GetBlockHeader().ToV2Header();
+    // BLOCKUNDO carries the 56 monetary bytes only. The parent's history root
+    // comes from local headers, and the header comparison below authenticates it.
+    lotus::v2::Hash256 parent_block_hash_v2{};
+    std::memcpy(parent_block_hash_v2.data(),
+                parent_index->GetBlockHash().begin(), 32);
+    lotus::v2::HeaderHistoryFrontier parent_frontier{};
+    if (!m_chain.Contains(parent_index) ||
+        m_header_history_tree.GetLeafBlockHash(parent_index->nHeight) !=
+            parent_block_hash_v2 ||
+        !m_header_history_tree.GetFrontierAt(parent_index->nHeight,
+                                             parent_frontier)) {
+        parent_frontier = BuildAncestorHistoryFrontier(parent_index);
+    }
+    parent_mon_state.history_root = lotus::v2::HeaderHistoryRoot(
+        GetActiveV2ChainId(), parent_frontier);
     const lotus::v2::Hash expected_parent_state_root = lotus::v2::StateRoot(
         GetActiveV2ChainId(), static_cast<uint64_t>(parent_index->nHeight),
         parent_utxo.Root(), parent_mon_state);
@@ -4622,10 +4757,13 @@ bool Chainstate::PeelFastSyncBlock(
         return false;
     }
 
-    const lotus::v2::MonetaryState expected_current_mon =
+    lotus::v2::MonetaryState expected_current_mon =
         AdvanceV2BlockMonetaryState(block, parent_mon_state);
-    if (lotus::v2::EncodeMonetaryState(expected_current_mon) !=
-        lotus::v2::EncodeMonetaryState(current_mon_state)) {
+    expected_current_mon.history_root = lotus::v2::HeaderHistoryRoot(
+        GetActiveV2ChainId(),
+        lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(), parent_frontier,
+                                          parent_block_hash_v2));
+    if (expected_current_mon != current_mon_state) {
         err_out = "Forward monetary transition mismatch from parent state";
         return false;
     }
@@ -4785,9 +4923,9 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
 
-    if (!ImportV2BlockStateCoinsAndMonetary(parent_index->GetBlockHash(),
-                                          parent_utxo.Coins(), parent_mon_state,
-                                          /*is_tip=*/false)) {
+    if (!ImportV2BlockStateCoinsAndMonetary(
+            parent_index->GetBlockHash(), parent_utxo.Coins(), parent_mon_state,
+            parent_frontier, parent_pending, /*is_tip=*/false)) {
         err_out = "Failed to persist authenticated peeled parent state";
         return false;
     }
@@ -6741,6 +6879,11 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         } catch (const V2StateCacheError &error) {
             return state.Error(error.what());
         }
+    }
+    // A null root means this node has lost its record of the parent's history
+    // frontier. That's a local fault, so the block must not be marked invalid.
+    if (expectedStateRoot.IsNull()) {
+        return state.Error("Parent header history frontier is unavailable");
     }
     const bool requireStateRoot =
         !block.hashStateRoot.IsNull() ||
@@ -11904,7 +12047,10 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         LogPrintf("[snapshot] missing native monetary anchor state\n");
         return false;
     }
-    std::vector<lotus::v2::Coin> native_coins;
+    // The coins view holds the base block's coinbase outputs at the base
+    // height, as the legacy snapshot does; the native tree holds them from
+    // the next block on. The snapshot's content hash authenticates them.
+    std::vector<lotus::v2::Coin> native_coins, base_pending;
     native_coins.reserve(maybe_stats->coins_count);
     lotus::v2::UtxoSet verified_native;
     std::unique_ptr<CCoinsViewCursor> cursor{snapshot_coinsdb->Cursor()};
@@ -11928,6 +12074,11 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
             native_outpoint, coin.GetTxOut().ToV2Output(), coin.GetHeight(),
             creation->pprev ? uint64_t(creation->pprev->GetMedianTimePast()) : 0,
             coin.IsCoinBase(), coin.GetFeePerOutput(), coin.GetExpirationHeight()};
+        if (coin.IsCoinBase() && int(coin.GetHeight()) == base_height) {
+            base_pending.push_back(std::move(native_coin));
+            cursor->Next();
+            continue;
+        }
         if (!verified_native.Insert(native_coin)) {
             LogPrintf("[snapshot] invalid native anchor coin\n");
             return false;
@@ -11935,15 +12086,24 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         native_coins.push_back(std::move(native_coin));
         cursor->Next();
     }
+    const lotus::v2::HeaderHistoryFrontier base_frontier =
+        WITH_LOCK(::cs_main,
+                  return BuildAncestorHistoryFrontier(snapshot_start_block));
+    // The compiled-in anchor holds the 56 monetary bytes. Its history root is
+    // derived from the snapshot base's headers and checked by the header below.
+    lotus::v2::MonetaryState anchor_monetary = *au_data.native_monetary_state;
+    anchor_monetary.history_root = lotus::v2::HeaderHistoryRoot(
+        GetActiveV2ChainId(), base_frontier);
     const auto native_root = lotus::v2::StateRoot(
         GetActiveV2ChainId(), base_height, verified_native.Root(),
-        *au_data.native_monetary_state);
+        anchor_monetary);
     if (native_root != snapshot_start_block->GetBlockHeader().ToV2Header().state_root) {
         LogPrintf("[snapshot] native anchor state does not match header\n");
         return false;
     }
     if (!ImportV2BlockStateCoinsAndMonetary(
-            base_blockhash, native_coins, *au_data.native_monetary_state)) {
+            base_blockhash, native_coins, anchor_monetary, base_frontier,
+            base_pending, true)) {
         LogPrintf("[snapshot] failed to persist native anchor state\n");
         return false;
     }

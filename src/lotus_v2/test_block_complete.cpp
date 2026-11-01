@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Synthetic authenticated parent for module checks; no genesis funding claim.
 #include "block.h"
+#include "header_history.h"
 #include "block_transition.h"
 #ifdef LOTUS_V2_TEST_DISK
 #include "disk_block.h"
@@ -13,6 +14,20 @@
 #include <stdexcept>
 using namespace lotus::v2;
 namespace {
+
+// A frontier of count synthetic ancestors, for a synthetic parent at that
+// height.
+HeaderHistoryFrontier SyntheticFrontier(const ChainId &chain_id, uint64_t count) {
+    HeaderHistoryFrontier frontier;
+    for (uint64_t i = 0; i < count; ++i) {
+        Hash256 id{};
+        id[0] = uint8_t(i);
+        id[1] = uint8_t(i >> 8);
+        id[31] = 0xa5;
+        frontier = AppendHeaderToFrontier(chain_id, frontier, id);
+    }
+    return frontier;
+}
 void Check(bool v, const std::string &why) {
     if (!v) throw std::runtime_error(why);
 }
@@ -221,6 +236,9 @@ void DiskHistoryRolloverChecks() {
     for (auto &op : profile.vm_cost.opcode)
         op = {1, 1, 1};
     std::vector<Header> history;
+    // The seed's history frontier over blocks 0..9; its state commits the
+    // frontier's root.
+    HeaderHistoryFrontier frontier;
     for (uint64_t height = 0; height <= 10; ++height) {
         Header h;
         h.version = 2;
@@ -228,10 +246,14 @@ void DiskHistoryRolloverChecks() {
         h.height = height;
         h.time = 1000 + height * 120;
         h.size = HEADER_SIZE;
-        if (!history.empty())
+        if (!history.empty()) {
             Check(BlockId({}, history.front(), h.prev_id), "seed ancestry");
-        if (height == 10)
+            frontier = AppendHeaderToFrontier(ChainId{}, frontier, h.prev_id);
+        }
+        if (height == 10) {
+            money.history_root = HeaderHistoryRoot(ChainId{}, frontier);
             h.state_root = StateRoot({}, height, tree.Root(), money);
+        }
         history.insert(history.begin(), h);
     }
     DiskStateMetadata seed;
@@ -239,9 +261,8 @@ void DiskHistoryRolloverChecks() {
     std::array<uint8_t, HEADER_SIZE> raw_header;
     Check(SerializeHeader(history.front(), raw_header), "rollover seed header");
     seed.header.assign(raw_header.begin(), raw_header.end());
-    const auto monetary_bytes = EncodeMonetaryState(money);
-    seed.monetary.assign(monetary_bytes.begin(), monetary_bytes.end());
-    seed.auxiliary = EncodeDiskChainContext(history, {});
+    seed.monetary = EncodeStoredMonetary(money);
+    seed.auxiliary = EncodeDiskChainContext(history, {}, frontier);
     char directory[] = "/private/tmp/lotus-v2-disk-rollover-XXXXXX";
     Check(mkdtemp(directory) != nullptr, "rollover directory");
     {
@@ -298,9 +319,13 @@ void DiskHistoryRolloverChecks() {
                 DevelopmentGenesis);
             const auto record = AccountValidatedOrdinary(spend, effects, TX,
                                                          DevelopmentGenesis);
-            const auto monetary =
+            auto monetary =
                 AdvanceMonetary(DevelopmentGenesis, money, 2, {record}, 0, 0,
                                 cb_bytes.size(), frames, cost, cost);
+            const auto child_frontier =
+                AppendHeaderToFrontier(ChainId{}, frontier, parent_id);
+            monetary.state.history_root =
+                HeaderHistoryRoot(ChainId{}, child_frontier);
             IncrementalUtxoSet expected;
             DevelopmentUtxoView next_view;
             for (const auto &coin : effects.created) {
@@ -370,6 +395,7 @@ void DiskHistoryRolloverChecks() {
             history = check_window();
             view = std::move(next_view);
             money = monetary.state;
+            frontier = child_frontier;
         }
     }
     std::filesystem::remove_all(directory);
@@ -401,6 +427,8 @@ void CompleteChecks() {
     parent.header = genesis;
     parent.header.height = 1;
     parent.header.time = 1120;
+    parent.history_frontier = SyntheticFrontier(ChainId{}, 1);
+    money.history_root = HeaderHistoryRoot(ChainId{}, parent.history_frontier);
     parent.monetary = money;
     Check(BlockId({}, genesis, parent.header.prev_id), "genesis id");
     parent.header.state_root = StateRoot({}, 1, utxo.Root(), money);
@@ -462,9 +490,13 @@ void CompleteChecks() {
         {c.account_linear, s.account_linear}, DevelopmentGenesis);
     const auto record =
         AccountValidatedOrdinary(spend, effects, TX, DevelopmentGenesis);
-    const auto transition =
+    auto transition =
         AdvanceMonetary(DevelopmentGenesis, money, 2, {record}, 0, 0,
                         cbraw.size(), frames, cost, cost);
+    // The child commits the history root over its parent's frontier extended
+    // by the parent's id.
+    transition.state.history_root = HeaderHistoryRoot(
+        ChainId{}, AppendHeaderToFrontier(ChainId{}, parent.history_frontier, parent_id));
     IncrementalUtxoSet expected;
     for (const auto &coin : effects.created)
         Check(expected.Insert(coin), "expected coin");
@@ -599,9 +631,9 @@ void CompleteChecks() {
         std::array<uint8_t, HEADER_SIZE> header_bytes;
         Check(SerializeHeader(parent.header, header_bytes), "stored parent header");
         parent_meta.header.assign(header_bytes.begin(), header_bytes.end());
-        const auto monetary_bytes = EncodeMonetaryState(parent.monetary);
-        parent_meta.monetary.assign(monetary_bytes.begin(), monetary_bytes.end());
-        parent_meta.auxiliary = EncodeDiskChainContext({parent.header, genesis}, {});
+        parent_meta.monetary = EncodeStoredMonetary(parent.monetary);
+        parent_meta.auxiliary = EncodeDiskChainContext({parent.header, genesis}, {},
+                                                       parent.history_frontier);
         std::vector<Header> recovered;
         std::vector<uint8_t> recovered_wire;
         Check(ReadDiskChainContext(parent_meta, hp, recovered, recovered_wire, error) &&
