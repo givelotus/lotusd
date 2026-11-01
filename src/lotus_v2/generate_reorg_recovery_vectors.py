@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Regenerate reorg fixture after authenticated Coin-v2 provenance changes.
 
-Requires blake3==1.0.11 and the frozen Python reference at c2a222f1ed04857139c6ade9f6d57adff1f20bb8.
+Requires blake3==1.0.11 and the frozen Python reference at the manifest's reference_revision.
 Export tools/lotus-v2-reference from that Git revision to a separate directory;
 pass the exported tools/lotus-v2-reference directory with --reference. Every
 module hash is checked against the immutable input manifest. The adapter below
 adds only Coin encoding/version/fee-lifetime provenance; it never calls C++.
 All valid bodies pass the independent VM, monetary, ASERT, PoW, and full-connect
 engine. The invalid spend remains unresolved; its child retains a bad ancestor.
+
+Each block's own coinbase coins enter the UTXO set one block later (C17), and
+every post-genesis state root commits the header history root (C26). Both are
+carried per block from the reference's connect result.
 """
 
 import argparse
@@ -31,7 +35,7 @@ parser.add_argument("--check-cpp", type=pathlib.Path)
 args = parser.parse_args()
 assert (
     hashlib.sha256(args.input.read_bytes()).hexdigest()
-    == "3e734e04f7a139c52325f95dbafa14ef5afe1a4cc0a5ba1daf1260ca336e514d"
+    == "8bc8713245c2d0bcd883fb1ed22383ed8ae3a7685a5b3afb60370c52fe47e6e6"
 )
 manifest = json.loads(args.input.read_text())
 for name, expected in manifest["reference_files"].items():
@@ -93,12 +97,16 @@ BaseCoin = b.Coin
 class CoinV2(BaseCoin):
     fee_per_output: int = 0
 
-    def encode(self):
-        raw = super().encode()
+    @property
+    def expiration_height(self):
         lifespan = (
             21024000 if self.coinbase else min(21024000, 131400 + self.fee_per_output)
         )
-        expiry = min((1 << 64) - 1, self.creation_height + lifespan)
+        return min((1 << 64) - 1, self.creation_height + lifespan)
+
+    def encode(self):
+        raw = super().encode()
+        expiry = self.expiration_height
         return (
             raw
             + bytes([2])
@@ -113,7 +121,9 @@ def make_coin(*args, **kw):
 
 
 b.Coin = bc.Coin = make_coin
-start = (genesis, initial_money, {}, [genesis])
+from lotus_v2_reference.header_history import HeaderHistoryFrontier
+
+start = (genesis, initial_money, {}, [genesis], HeaderHistoryFrontier(chain), ())
 states = {block_id(chain, genesis): start}
 ids = {block_id(chain, genesis): block_id(chain, genesis)}
 txids = {}
@@ -124,8 +134,8 @@ for row in rows:
     oldparent = old.header.prev_id
     newparent = ids[oldparent]
     valid = bool(row["coins"])
-    parent, money, coins, history = (
-        states[oldparent] if oldparent in states else (None, None, None, None)
+    parent, money, coins, history, frontier, pending = (
+        states[oldparent] if oldparent in states else (None,) * 6
     )
     txs = []
     oldtxs = old.transactions
@@ -152,11 +162,13 @@ for row in rows:
     )
     if valid:
         ctx = b.Parent(
-            chain, parent.height, parent.time, parent.state_root, money, parent
+            chain, parent.height, parent.time, parent.state_root, money, parent, frontier
         )
         height = header.height
         mtp = parent_median_time(HP, parent, history)
         staged = dict(coins)
+        for c in pending:  # the parent's coinbase coins, created at height - 1
+            staged[c.key()] = c
         accounted = []
         linear = []
         for n, tx in enumerate(txs):
@@ -188,9 +200,9 @@ for row in rows:
             for c in spent:
                 del staged[c.key()]
             for j, out in enumerate(tx.outputs):
-                if not out.flags & 2:
+                if not out.flags & 2 and n:  # coinbase coins wait for height + 1
                     c = make_coin(
-                        tid, j, out.value, out.branches[0], height, mtp, n == 0, out
+                        tid, j, out.value, out.branches[0], height, mtp, False, out
                     )
                     staged[c.key()] = c
         frames = sum(
@@ -211,7 +223,8 @@ for row in rows:
             enforce_block_cost=cost,
         )
         root = b.utxo_root(staged)
-        state = b.state_root(chain, height, root, transition.state)
+        history_root = frontier.append(block_id(chain, parent)).root()
+        state = b.state_root(chain, height, root, transition.state, history_root)
         header = dataclasses.replace(header, state_root=state)
         stateroots[old.header.state_root] = state
     else:
@@ -244,16 +257,25 @@ for row in rows:
             vm_profile=VM,
             block_cap=(1 << 128) - 1,
             coinbase_maturity=2,
+            parent_coinbase=pending,
         )
         assert connected.utxo_root == root
         nm = MonetaryState.from_bytes(connected.monetary_bytes)
-        states[bytes.fromhex(row["id"])] = (header, nm, actual, [header, *history][:11])
+        states[bytes.fromhex(row["id"])] = (
+            header,
+            nm,
+            actual,
+            [header, *history][:11],
+            connected.frontier,
+            connected.pending_coinbase,
+        )
         out = dict(
             name=row["name"],
             wire=wire.hex(),
             id=bid.hex(),
             root=root.hex(),
-            monetary=nm.to_bytes().hex(),
+            # MonetaryState(h): the 56-byte core and, from h = 1, the history root.
+            monetary=b.monetary_record(height, nm, connected.history_root).hex(),
             coins=[c.encode().hex() for c in actual.values()],
         )
     else:
@@ -269,6 +291,7 @@ for row in rows:
                         parent.state_root,
                         money,
                         parent,
+                        frontier,
                     ),
                     history,
                     HP,
@@ -280,6 +303,7 @@ for row in rows:
                     vm_profile=VM,
                     block_cap=(1 << 128) - 1,
                     coinbase_maturity=2,
+                    parent_coinbase=pending,
                 )
             except ValueError as exc:
                 assert str(exc) == "unresolved spend", str(exc)
