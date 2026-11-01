@@ -5753,6 +5753,15 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
         return std::nullopt;
     }
 
+    // A native TxId doesn't commit to witnesses, so this failure may be down to
+    // this copy's witness alone. Refusing the TxId, or dropping its announcements,
+    // would let anyone holding a transaction block its honest copies until the next
+    // tip for the price of one bad body.
+    if (ptx->nVersion == 7 &&
+        state.GetResult() != TxValidationResult::TX_PACKAGE_RECONSIDERABLE) {
+        MaybePunishNodeForTx(nodeid, state);
+        return std::nullopt;
+    }
     const auto &[add_extra_compact_tx, unique_parents, package_to_validate] =
         m_txdownloadman.MempoolRejectedTx(ptx, state, nodeid,
                                           first_time_failure);
