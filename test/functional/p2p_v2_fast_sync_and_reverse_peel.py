@@ -97,12 +97,32 @@ class FastSyncPeer(P2PInterface):
 SWARM_PEER_SERVICES = P2P_SERVICES | NODE_UTXO_SHARD
 
 
+class msg_raw_block:
+    """A block message carrying the node's own serialization of a block."""
+
+    __slots__ = ("data",)
+    msgtype = b"block"
+
+    def __init__(self, data: bytes):
+        self.data = data
+
+    def serialize(self) -> bytes:
+        return self.data
+
+
 class SwarmServerPeer(P2PInterface):
     """P2P peer that serves UTXOROOTS and UTXOSHARD messages to a syncing node,
     with optional adversarial corruption of a target shard (e.g. shard 0x3F).
     """
 
-    def __init__(self, roots_raw: bytes, shards_by_key: dict, corrupt_shard_bits=None):
+    def __init__(
+        self,
+        roots_raw: bytes,
+        shards_by_key: dict,
+        corrupt_shard_bits=None,
+        pivot_block: bytes = b"",
+        pivot_hash: int = 0,
+    ):
         super().__init__()
         self.roots_raw = roots_raw
         self.shards_by_key = shards_by_key
@@ -111,6 +131,22 @@ class SwarmServerPeer(P2PInterface):
         self.getutxoshard_keys = []
         self.deferred_keys = []
         self.hold_responses = False
+        # The pivot block, served on request unless withheld.
+        self.pivot_block = pivot_block
+        self.pivot_hash = pivot_hash
+        self.withhold_block = False
+        self.pivot_block_requests = 0
+
+    def on_getdata(self, message):
+        for inv in message.inv:
+            if inv.hash != self.pivot_hash:
+                continue
+            self.pivot_block_requests += 1
+            if not self.withhold_block:
+                self.send_block()
+
+    def send_block(self):
+        self.send_without_ping(msg_raw_block(self.pivot_block))
 
     def on_getutxoroots(self, message):
         self.getutxoroots_count += 1
@@ -359,6 +395,8 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
             node2.submitheader(hdr_hex)
         assert_equal(node2.getblockcount(), 0)
 
+        pivot_block_raw = bytes.fromhex(node0.getblock(pivot_hash_hex, 0))
+        pivot_hash_int = int(pivot_hash_hex, 16)
         peer_bad = node2.add_p2p_connection(
             SwarmServerPeer(
                 roots_msg.raw_payload, shards_by_key, corrupt_shard_bits=0x3F
@@ -367,10 +405,18 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
         )
         peer_good = node2.add_p2p_connection(
             SwarmServerPeer(
-                roots_msg.raw_payload, shards_by_key, corrupt_shard_bits=None
+                roots_msg.raw_payload,
+                shards_by_key,
+                corrupt_shard_bits=None,
+                pivot_block=pivot_block_raw,
+                pivot_hash=pivot_hash_int,
             ),
             services=SWARM_PEER_SERVICES,
         )
+        # node2 holds headers only. The pivot's tree doesn't hold the pivot
+        # block's coinbase coins, so after the shards verify it must fetch the
+        # pivot block before activating.
+        peer_good.withhold_block = True
         # Hold peer_good's responses briefly so peer_bad can inject corrupted shard 0x3F
         # while (8, 0x3F) is in flight in the swarm coordinator.
         with p2p_lock:
@@ -400,6 +446,20 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
         peer_good.flush_deferred_shards()
         peer_good.sync_with_ping()
 
+        self.log.info("Activation waits for the withheld pivot block")
+        self.wait_until(
+            lambda: node2.getfastsyncinfo()["swarm_state"] == "fetching_pivot_block",
+            timeout=15,
+        )
+        self.wait_until(lambda: peer_good.pivot_block_requests >= 1, timeout=10)
+        fs_waiting = node2.getfastsyncinfo()
+        assert_equal(fs_waiting["fast_sync_active"], False)
+        assert_equal(node2.getblockcount(), 0)
+
+        self.log.info("The pivot block arrives and the pivot activates")
+        with p2p_lock:
+            peer_good.withhold_block = False
+        peer_good.send_block()
         self.wait_until(
             lambda: node2.getfastsyncinfo()["swarm_state"] == "completed",
             timeout=15,
@@ -450,15 +510,8 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
         live_tip = node2.getbestblockhash()
         live_coin = node2.gettxout(spend_tx.txid_hex, 0)
         assert live_coin is not None
-        # Node2 joined from headers and shards, so exercise the optional block
-        # body rather than relying on history already downloaded from genesis.
-        assert_raises_rpc_error(
-            -25,
-            "Failed to read block",
-            node2.peelfastsyncblock,
-            pivot_hash_hex,
-            undo_104.raw_payload.hex(),
-        )
+        # Node2 joined from headers and shards and fetched only the pivot
+        # block, which it needed to activate. Exercise the optional block body.
         supplied = node2.peelfastsyncblock(
             pivot_hash_hex, undo_104.raw_payload.hex(), historical_block
         )
