@@ -127,7 +127,13 @@ void FundTxInputInCoinsTip(ChainstateManager &chainman,
             [&](const auto &old) { return old.outpoint == native.outpoint; }), state_coins.end());
         state_coins.push_back(std::move(native));
     }
-    ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), state_coins, monetary);
+    lotus::v2::HeaderHistoryFrontier tip_frontier{};
+    BOOST_REQUIRE(chainman.ActiveChainstate().m_header_history_tree.GetFrontierAt(
+        tip->nHeight, tip_frontier));
+    std::vector<lotus::v2::Coin> tip_pending;
+    GetV2BlockPendingCoinbase(tip->GetBlockHash(), tip_pending);
+    ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), state_coins, monetary,
+                                       tip_frontier, tip_pending);
     if (auto *pool = chainman.ActiveChainstate().GetMempool()) {
         LOCK(pool->cs);
         pool->ConnectBlockReset(tip->GetBlockHash(), tip->nHeight + 1,
@@ -2680,9 +2686,11 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             block1_cb_txid = block->vtx[0]->GetId();
             funding_value = block->vtx[0]->GetValueOut();
         } else if (height == 101) {
-            split_value = (funding_value - 65000 * SATOSHI) / 65;
+            // Two outputs stay unspent. Siblings share their txid prefix, which
+            // the shard cap check below relies on.
+            split_value = (funding_value - 65000 * SATOSHI) / 67;
             CMutableTransaction split(*spend(COutPoint(block1_cb_txid, 0), split_value));
-            for (size_t index = 1; index < 65; ++index) split.vout.push_back(split.vout[0]);
+            for (size_t index = 1; index < 67; ++index) split.vout.push_back(split.vout[0]);
             auto tx = MakeTransactionRef(std::move(split));
             block101_txid = tx->GetId(); block->vtx.push_back(tx);
         } else if (height == 102) {
@@ -4288,6 +4296,8 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
 BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     const Config &config = m_node.chainman->GetConfig();
+    // Block 1's coinbase enters the tree at block 2, the tip's parent.
+    MineBlock(config, m_node, CScript() << OP_TRUE);
     MineBlock(config, m_node, CScript() << OP_TRUE);
     MineBlock(config, m_node, CScript() << OP_TRUE);
 
@@ -4323,8 +4333,16 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
         // fixture retain their normal, much later expiration.
         swept.expiration_height = tip->nHeight;
         parent_coins.push_back(swept);
+        lotus::v2::HeaderHistoryFrontier parent_frontier{};
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate()
+                          .m_header_history_tree.GetFrontierAt(
+                              tip->pprev->nHeight, parent_frontier));
+        std::vector<lotus::v2::Coin> parent_pending;
+        BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->pprev->GetBlockHash(),
+                                                parent_pending));
         BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-            tip->pprev->GetBlockHash(), parent_coins, parent_monetary, false));
+            tip->pprev->GetBlockHash(), parent_coins, parent_monetary,
+            parent_frontier, parent_pending, false));
 
 
     }
@@ -4703,7 +4721,9 @@ BOOST_AUTO_TEST_CASE(
         const auto st = v2_handler->GetFastSyncSwarmStatus();
         BOOST_CHECK_EQUAL(st.state, FastSyncSwarmState::PIVOT_ACTIVE_PEELING);
         BOOST_CHECK_EQUAL(st.verified_shards, non_empty_d8.size() + 1);
-        BOOST_CHECK_EQUAL(st.coins_imported, 6U);
+        // The tree's 5 coins; the pivot's coinbase output, the sixth coin in
+        // CoinsTip(), comes from the pivot block.
+        BOOST_CHECK_EQUAL(st.coins_imported, 5U);
 
         LOCK(cs_main);
         Chainstate &cs = m_node.chainman->ActiveChainstate();

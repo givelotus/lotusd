@@ -498,7 +498,7 @@ CandidateCheckResult CheckOrdinaryWithLookup(const Transaction &tx,
             if (input.flags != 1) continue;
             const Outpoint outpoint{input.prev_txid, input.prev_index};
             if (!seen.insert(outpoint).second) {
-                error = "repeated spend";
+                error = "duplicate spend";
                 return CandidateCheckResult::Invalid;
             }
             Coin coin;

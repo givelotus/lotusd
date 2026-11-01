@@ -17,6 +17,10 @@ public:
 };
 struct StagedBlockTransition {
     Header header;
+    // This block's coinbase coins, which its child inserts, and its header
+    // history frontier.
+    std::vector<Coin> pending_coinbase;
+    HeaderHistoryFrontier history_frontier{};
     Hash block_id{};
     Hash utxo_root{};
     Hash state_root{};
@@ -43,6 +47,8 @@ struct BlockPreview {
     MonetaryInteger account_cost{}, enforce_cost{};
     VmCostUnits invocation_cost{};
     uint64_t coinbase_bytes{}, frame_prefix_bytes{};
+    std::vector<Coin> pending_coinbase;
+    HeaderHistoryFrontier history_frontier{};
 };
 // Constructs an unsealed template from a complete, ordered transaction list.
 // Ready is not block acceptance. Always aborts the supplied private overlay,

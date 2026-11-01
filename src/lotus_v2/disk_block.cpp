@@ -33,11 +33,25 @@ public:
     void Abort() noexcept override { tx.Abort(); }
 };
 } // namespace
-std::vector<uint8_t> EncodeDiskChainContext(const std::vector<Header> &history,
-                                          const std::vector<uint8_t> &block) {
+namespace {
+void PutU32(std::vector<uint8_t> &out, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) out.push_back(uint8_t(value >> (8 * i)));
+}
+bool TakeU32(const std::vector<uint8_t> &in, size_t &offset, uint32_t &value) {
+    if (in.size() - offset < 4) return false;
+    value = 0;
+    for (unsigned i = 0; i < 4; ++i) value |= uint32_t(in[offset + i]) << (8 * i);
+    offset += 4;
+    return true;
+}
+} // namespace
+std::vector<uint8_t> EncodeDiskChainContext(
+    const std::vector<Header> &history, const std::vector<uint8_t> &block,
+    const HeaderHistoryFrontier &frontier,
+    const std::vector<Coin> &pending_coinbase) {
     if (history.empty() || history.size() > 11)
         throw std::invalid_argument("disk history count");
-    std::vector<uint8_t> bytes{'L', 'V', '2', 'C', 1, uint8_t(history.size())};
+    std::vector<uint8_t> bytes{'L', 'V', '2', 'C', 2, uint8_t(history.size())};
     for (const auto &header : history) {
         std::array<uint8_t, HEADER_SIZE> encoded;
         if (!SerializeHeader(header, encoded))
@@ -48,19 +62,74 @@ std::vector<uint8_t> EncodeDiskChainContext(const std::vector<Header> &history,
         block.size() < HEADER_SIZE ||
         !std::equal(bytes.begin() + 6, bytes.begin() + 6 + HEADER_SIZE, block.begin())))
         throw std::invalid_argument("disk history block binding");
+    const std::vector<uint8_t> encoded_frontier =
+        EncodeHeaderHistoryFrontier(frontier);
+    PutU32(bytes, uint32_t(encoded_frontier.size()));
+    bytes.insert(bytes.end(), encoded_frontier.begin(), encoded_frontier.end());
+    PutU32(bytes, uint32_t(pending_coinbase.size()));
+    for (const Coin &coin : pending_coinbase) {
+        std::vector<uint8_t> encoded;
+        if (!EncodeCoin(coin, encoded))
+            throw std::invalid_argument("disk pending coinbase coin");
+        PutU32(bytes, uint32_t(encoded.size()));
+        bytes.insert(bytes.end(), encoded.begin(), encoded.end());
+    }
     bytes.insert(bytes.end(), block.begin(), block.end());
     return bytes;
 }
+bool DiskChainContextBodyOffset(const std::vector<uint8_t> &bytes, size_t &offset) {
+    const std::array<uint8_t, 5> prefix{'L', 'V', '2', 'C', 2};
+    if (bytes.size() < 6 || !std::equal(prefix.begin(), prefix.end(), bytes.begin()) ||
+        bytes[5] == 0 || bytes[5] > 11)
+        return false;
+    offset = 6 + size_t(bytes[5]) * HEADER_SIZE;
+    if (bytes.size() < offset) return false;
+    uint32_t size = 0, count = 0;
+    if (!TakeU32(bytes, offset, size) || bytes.size() - offset < size) return false;
+    offset += size;
+    if (!TakeU32(bytes, offset, count)) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!TakeU32(bytes, offset, size) || bytes.size() - offset < size) return false;
+        offset += size;
+    }
+    return true;
+}
+std::vector<uint8_t> EncodeStoredMonetary(const MonetaryState &state) {
+    const auto money = EncodeMonetaryState(state);
+    std::vector<uint8_t> out(money.begin(), money.end());
+    if (state.history_root != Hash{})
+        out.insert(out.end(), state.history_root.begin(), state.history_root.end());
+    return out;
+}
 bool ReadDiskChainContext(const DiskStateMetadata &meta, const HeaderChainProfile &hp,
                           std::vector<Header> &history, std::vector<uint8_t> &block,
-                          std::string &error) {
+                          std::string &error, HeaderHistoryFrontier *frontier_out,
+                          std::vector<Coin> *pending_out) {
     const auto &bytes = meta.auxiliary;
-    const std::vector<uint8_t> prefix{'L', 'V', '2', 'C', 1};
+    const std::vector<uint8_t> prefix{'L', 'V', '2', 'C', 2};
     auto fail = [&]() { error = "stored chain history encoding or binding"; return false; };
     if (bytes.size() < 6 || !std::equal(prefix.begin(), prefix.end(), bytes.begin()) ||
         bytes[5] == 0 || bytes[5] > 11) return fail();
-    const size_t end = 6 + size_t(bytes[5]) * HEADER_SIZE;
-    if (bytes.size() < end) return fail();
+    const size_t headers_end = 6 + size_t(bytes[5]) * HEADER_SIZE;
+    if (bytes.size() < headers_end) return fail();
+    size_t end = headers_end;
+    uint32_t frontier_size = 0, pending_count = 0;
+    HeaderHistoryFrontier frontier;
+    std::vector<Coin> pending;
+    if (!TakeU32(bytes, end, frontier_size) || bytes.size() - end < frontier_size ||
+        !DecodeHeaderHistoryFrontier(std::span(bytes.data() + end, frontier_size), frontier))
+        return fail();
+    end += frontier_size;
+    if (!TakeU32(bytes, end, pending_count)) return fail();
+    for (uint32_t i = 0; i < pending_count; ++i) {
+        uint32_t size = 0;
+        Coin coin;
+        if (!TakeU32(bytes, end, size) || bytes.size() - end < size ||
+            !DecodeCoinBytes(std::span(bytes.data() + end, size), coin))
+            return fail();
+        end += size;
+        pending.push_back(std::move(coin));
+    }
     std::vector<Header> decoded(bytes[5]);
     for (size_t i = 0; i < decoded.size(); ++i)
         if (!ParseHeader(bytes.data() + 6 + i * HEADER_SIZE, HEADER_SIZE, decoded[i])) return fail();
@@ -73,6 +142,8 @@ bool ReadDiskChainContext(const DiskStateMetadata &meta, const HeaderChainProfil
     if (body_size && (body_size != parent.size || body_size < HEADER_SIZE ||
         !std::equal(meta.header.begin(), meta.header.end(), bytes.begin() + end))) return fail();
     std::vector<uint8_t> body(bytes.begin() + end, bytes.end());
+    if (frontier_out) *frontier_out = frontier;
+    if (pending_out) *pending_out = std::move(pending);
     history = std::move(decoded); block = std::move(body); error.clear(); return true;
 }
 static CandidateCheckResult ConnectDiskBlockImpl(
@@ -144,12 +215,15 @@ BlockPreviewResult PreviewStoredBlockTemplate(
             error = "stored preview parent changed"; return Result::StorageError;
         }
         std::vector<Header> history; std::vector<uint8_t> previous_block;
-        if (!ReadDiskChainContext(before, hp, history, previous_block, error)) return Result::StorageError;
         OrdinaryParentContext parent; parent.chain_id = hp.chain_id;
+        if (!ReadDiskChainContext(before, hp, history, previous_block, error,
+                                  &parent.history_frontier, &parent.pending_coinbase))
+            return Result::StorageError;
         if (!ParseHeader(before.header.data(), before.header.size(), parent.header)) {
             error = "stored parent header encoding"; return Result::StorageError;
         }
-        parent.monetary = DecodeMonetaryState(before.monetary); Hash parent_id;
+        parent.monetary = DecodeMonetaryState(before.monetary);
+        Hash parent_id;
         if (!BlockId(parent.chain_id, parent.header, parent_id) || parent_id != before.tip ||
             StateRoot(parent.chain_id, parent.header.height, root, parent.monetary) != parent.header.state_root) {
             error = "stored parent tip or state mismatch"; return Result::StorageError;
@@ -231,6 +305,13 @@ static CandidateCheckResult ConnectDiskBlockImpl(
         const auto before = store.Metadata();
         OrdinaryParentContext parent;
         parent.chain_id = hp.chain_id;
+        {
+            std::vector<Header> stored_history;
+            std::vector<uint8_t> stored_block;
+            if (!ReadDiskChainContext(before, hp, stored_history, stored_block, error,
+                                      &parent.history_frontier, &parent.pending_coinbase))
+                return Result::StorageError;
+        }
         if (!ParseHeader(before.header.data(), before.header.size(), parent.header)) {
             error = "stored parent header encoding"; return Result::StorageError;
         }
@@ -263,13 +344,13 @@ static CandidateCheckResult ConnectDiskBlockImpl(
             error = "validated header serialization"; return Result::StorageError;
         }
         next.header.assign(header.begin(), header.end());
-        const auto money = EncodeMonetaryState(staged.monetary.state);
-        next.monetary.assign(money.begin(), money.end());
+        next.monetary = EncodeStoredMonetary(staged.monetary.state);
         // Persist exact complete bytes with the same atomic state transition.
         // Backend limits are operational; no partial/truncated block is stored.
         std::vector<Header> recent{staged.header};
         recent.insert(recent.end(), history.begin(), history.begin() + std::min(size_t(10), history.size()));
-        next.auxiliary = EncodeDiskChainContext(recent, wire);
+        next.auxiliary = EncodeDiskChainContext(recent, wire, staged.history_frontier,
+                                                staged.pending_coinbase);
         if (!tx.Commit(next, staged.header, storage_error)) { error = storage_error.message; return Result::StorageError; }
         out = std::move(staged);
         error.clear();

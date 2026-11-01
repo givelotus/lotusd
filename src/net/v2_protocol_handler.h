@@ -368,6 +368,9 @@ enum class FastSyncSwarmState : uint8_t {
     PIVOT_ACTIVE_PEELING = 3,
     COMPLETED = 4,
     FAILED = 5,
+    //! The shards are verified, and activation waits for the pivot block:
+    //! the pivot's coinbase coins, which its child inserts, come only from it.
+    FETCHING_PIVOT_BLOCK = 6,
 };
 
 const char *FastSyncSwarmStateToString(FastSyncSwarmState state) noexcept;
@@ -806,6 +809,10 @@ private:
         bool need_peel_block{false};
         std::shared_ptr<const CBlock> pending_peel_block;
         std::optional<lotus::v2::BlockUndoMessage> pending_peel_undo;
+        //! The verified pivot state, held while the pivot block is fetched.
+        std::optional<lotus::v2::UtxoSet> pending_pivot_utxo;
+        lotus::v2::MonetaryState pending_pivot_monetary{};
+        NodeId pivot_block_peer{-1};
     };
 
     bool SendRawPayloadToPeerLocked(NodeId peer_id, const char *msg_type,
@@ -819,6 +826,15 @@ private:
     bool RequestNextReversePeelBlockLocked(int target_height,
                                            const BlockHash &target_hash)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Ask the next healthy swarm peer for the pivot block. */
+    bool RequestPivotBlockLocked() EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /**
+     * Activate a verified pivot state, or, while the pivot block isn't
+     * stored, hold the state and fetch the block first.
+     */
+    void ActivateAssembledPivot(lotus::v2::UtxoSet utxo,
+                                const lotus::v2::MonetaryState &monetary)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     ChainstateManager &m_chainman;
     CTxMemPool &m_mempool;

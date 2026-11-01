@@ -117,16 +117,23 @@ namespace {
             at += expected;
             return value;
         }
+        // 56 monetary bytes, then the history root after genesis.
+        Bytes Monetary() {
+            const uint64_t n = Number();
+            Require((n == 56 || n == 88) && n <= bytes.size() - at,
+                    "recovery fixed field length");
+            Bytes value(bytes.begin() + at, bytes.begin() + at + size_t(n));
+            at += size_t(n);
+            return value;
+        }
         Bytes Auxiliary(uint64_t body_cap) {
             const uint64_t n = Number();
             Require(n <= bytes.size() - at && n >= 6,
                     "recovery source auxiliary length");
-            const std::array<uint8_t, 5> prefix{'L', 'V', '2', 'C', 1};
-            Require(
-                std::equal(prefix.begin(), prefix.end(), bytes.begin() + at) &&
-                    bytes[at + 5] && bytes[at + 5] <= 11,
-                "recovery source auxiliary framing");
-            const size_t offset = 6 + size_t(bytes[at + 5]) * HEADER_SIZE;
+            Bytes context(bytes.begin() + at, bytes.begin() + at + size_t(n));
+            size_t offset = 0;
+            Require(DiskChainContextBodyOffset(context, offset),
+                    "recovery source auxiliary framing");
             Require(n >= offset && n - offset >= HEADER_SIZE,
                     "recovery source body length");
             if (n - offset > body_cap) throw Stop{ReorgResult::CapacityRefused};
@@ -170,7 +177,7 @@ namespace {
         DiskStateMetadata metadata;
         metadata.tip = r.HashValue();
         metadata.header = r.FixedBlob(HEADER_SIZE);
-        metadata.monetary = r.FixedBlob(56);
+        metadata.monetary = r.Monetary();
         metadata.auxiliary = r.Auxiliary(limits.max_body_bytes);
         return metadata;
     }
