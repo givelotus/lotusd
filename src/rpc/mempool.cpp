@@ -1586,6 +1586,7 @@ static RPCHelpMan testrawtxbatch() {
             CTxMemPool &mempool = EnsureMemPool(node);
             ChainstateManager &chainman = EnsureChainman(node);
             Chainstate &chainstate = chainman.ActiveChainstate();
+            PrepareNativeRawTxBatch(chainman, mempool, txns, precomputed_batch);
 
             const PackageMempoolAcceptResult package_result = [&] {
                 LOCK(::cs_main);
@@ -1842,6 +1843,7 @@ static RPCHelpMan submitrawtxbatch() {
             NodeContext &node = EnsureAnyNodeContext(request.context);
             CTxMemPool &mempool = EnsureMemPool(node);
             ChainstateManager &chainman = EnsureChainman(node);
+            PrepareNativeRawTxBatch(chainman, mempool, txns, precomputed_batch);
 
             UniValue results_arr(UniValue::VARR);
             bool all_allowed = false;
@@ -1855,7 +1857,7 @@ static RPCHelpMan submitrawtxbatch() {
                 LOCK2(::cs_main, mempool.cs);
                 CTxMemPool::ScopedSnapshotDefer snap_defer(mempool);
                 PackageMempoolAcceptResult res =
-                    ProcessRawTxBatch(chainstate, mempool, txns,
+                    ProcessRawTxBatch(chainman.ActiveChainstate(), mempool, txns,
                                       /*test_accept=*/false,
                                       max_raw_tx_fee_rate,
                                       &precomputed_batch);
