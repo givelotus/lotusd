@@ -1029,6 +1029,10 @@ public:
             relay->m_avalanche_stalled_txids.erase(txid);
         }
     }
+    void UnitTestRecordPeerKnownBlock(NodeId peer_id,
+                                      const BlockHash &hash) override {
+        m_v2_protocol_handler.RecordPeerKnownBlock(peer_id, hash);
+    }
     void UnitTestMisbehaving(NodeId peer_id) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex) {
         Misbehaving(*Assert(GetPeerRef(peer_id)), "");
@@ -11048,6 +11052,12 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         // Start block sync
         if (m_chainman.m_best_header == nullptr) {
             m_chainman.m_best_header = m_chainman.ActiveChain().Tip();
+        }
+
+        if (has_sealed_header_gap && CanServeBlocks(*peer) &&
+            MaybeSendGetHeaders(*pto, GetLocator(m_chainman.m_best_header),
+                                *peer)) {
+            m_v2_protocol_handler.ClearSealedHeaderGap(pto->GetId());
         }
 
         if (!state.fSyncStarted && CanServeBlocks(*peer) &&
