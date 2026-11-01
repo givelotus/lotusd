@@ -116,17 +116,13 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
             chronik.script("other", GENESIS_NATIVE_OUTPUT.hex())
             .confirmed_txs(page=2**32 - 1, page_size=200)
             .ok(),
-            pb.TxHistoryPage(num_pages=1, num_txs=1),
+            pb.TxHistoryPage(),
         )
 
-        genesis_db_script_history = (
-            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex()).confirmed_txs().ok()
-        )
-        from test_framework.chronik.test_data import genesis_cb_tx
-
+        # The genesis output is a burn, which the script index skips.
         assert_equal(
-            genesis_db_script_history,
-            pb.TxHistoryPage(txs=[genesis_cb_tx()], num_pages=1, num_txs=1),
+            chronik.script("other", GENESIS_NATIVE_OUTPUT.hex()).confirmed_txs().ok(),
+            pb.TxHistoryPage(),
         )
 
         script_type = "p2sh"
