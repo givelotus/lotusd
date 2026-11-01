@@ -5449,7 +5449,10 @@ PeerManagerImpl::ProcessInvalidTx(NodeId nodeid, const CTransactionRef &ptx,
         m_txdownloadman.MempoolRejectedTx(ptx, state, nodeid,
                                           first_time_failure);
 
-    if (add_extra_compact_tx && RecursiveDynamicUsage(*ptx) < 100000) {
+    // Retained wire bytes duplicate the fields, so they would halve the size this
+    // gate was chosen to admit.
+    if (add_extra_compact_tx &&
+        RecursiveDynamicUsage(*ptx) - ptx->RetainedWireBytes() < 100000) {
         AddToCompactExtraTransactions(ptx);
     }
 
