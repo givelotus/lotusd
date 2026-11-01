@@ -898,6 +898,121 @@ BOOST_AUTO_TEST_CASE(bijective_reverse_block_peeling_and_hole_12_intra_block_spe
     BOOST_CHECK(window_store.Metadata().tip == p.header.genesis_id);
 }
 
+// A store imported at a pivot from verified shards connects the pivot's
+// child: the import keeps the pivot's history frontier and the pivot block's
+// coinbase coins, which the child inserts.
+// history is the pivot's window plus one older header, so a pivot above
+// height 10 takes twelve headers.
+void CheckImportedPivotConnects(const fs::path &data_dir,
+                                uint64_t pivot_height) {
+    std::string error;
+    assembler_fixture::Home home;
+    const auto &p = home.p;
+    std::vector<Header> chain;
+    auto tip_header = [&] {
+        const DiskStateMetadata meta = home.store.Metadata();
+        Header header{};
+        BOOST_REQUIRE(
+            ParseHeader(meta.header.data(), meta.header.size(), header));
+        return header;
+    };
+    chain.push_back(tip_header());
+    auto connect_next = [&] {
+        auto mined = assembler_fixture::Mine(
+            assembler_fixture::Build(home, assembler_fixture::Request(home, 100000)),
+            p);
+        assembler_fixture::Connect(home, mined);
+        chain.push_back(tip_header());
+        return mined;
+    };
+    BOOST_REQUIRE(chain.back().height + 1 < pivot_height);
+    while (chain.back().height + 1 < pivot_height) connect_next();
+    const auto pivot_block = connect_next();
+
+    const DiskStateMetadata pivot_meta = home.store.Metadata();
+    const Header pivot_header = chain.back();
+    BOOST_REQUIRE_EQUAL(pivot_header.height, pivot_height);
+    std::vector<Header> history(chain.rbegin(),
+                                chain.rbegin() +
+                                    std::min<uint64_t>(pivot_height + 1, 12));
+    std::vector<Header> stored_history;
+    std::vector<uint8_t> stored_body;
+    HeaderHistoryFrontier frontier;
+    std::vector<lotus::v2::Coin> pending;
+    BOOST_REQUIRE_MESSAGE(ReadDiskChainContext(pivot_meta, p.header,
+                                               stored_history,
+                                               stored_body, error, &frontier,
+                                               &pending),
+                          error);
+    BOOST_REQUIRE(!pending.empty());
+    UtxoRootsMessage roots{};
+    BOOST_REQUIRE_MESSAGE(
+        ExportDiskUtxoRoots(home.store, p.header.chain_id, roots, error), error);
+    std::vector<lotus::v2::Coin> coins;
+    DiskStateError derr{};
+    BOOST_REQUIRE(home.store.ExportCoins(coins, derr));
+    UtxoSet utxo;
+    for (const auto &c : coins) BOOST_REQUIRE(utxo.Insert(c));
+    std::vector<UtxoShardMessage> shards;
+    BOOST_REQUIRE(
+        ExportAdaptiveUtxoShards(utxo, roots.pivot_block_id, shards, error));
+
+    const auto dir = data_dir / fs::PathFromString("fast_sync_forward_" + std::to_string(pivot_height));
+    std::filesystem::create_directories(dir);
+    DiskStateOptions options{};
+    options.identity = p.header.chain_id;
+    options.profile_digest =
+        BlockValidationProfileDigest(p.header, p.ordinary, p.monetary, p.cost);
+    DiskStateStore imported;
+    BOOST_REQUIRE_MESSAGE(
+        DiskStateStore::Open(dir.string(), options, {}, imported, derr),
+        derr.message);
+    BOOST_REQUIRE_MESSAGE(
+        ImportVerifiedFastSyncPivotToDisk(
+            pivot_header, p.header.chain_id, history, roots, shards, frontier,
+            pivot_block.wire, p.header, p.ordinary.transaction, imported, error),
+        error);
+    UtxoRootsMessage reexported{};
+    BOOST_REQUIRE_MESSAGE(
+        ExportDiskUtxoRoots(imported, p.header.chain_id, reexported, error),
+        error);
+    BOOST_CHECK(reexported == roots);
+
+    const auto child = connect_next();
+    StagedBlockTransition connected;
+    BOOST_CHECK_MESSAGE(
+        ConnectStoredDiskBlock(child.wire, p.header, p.ordinary, p.monetary,
+                               p.cost, imported, connected,
+                               error) == CandidateCheckResult::Accepted,
+        error);
+    BOOST_CHECK(imported.Root() == home.store.Root());
+
+    // A pivot block that isn't the pivot is refused, and so is a frontier that
+    // doesn't give the pivot's history root.
+    DiskStateStore other;
+    const auto other_dir = data_dir / fs::PathFromString("fast_sync_forward_bad_" + std::to_string(pivot_height));
+    std::filesystem::create_directories(other_dir);
+    BOOST_REQUIRE(DiskStateStore::Open(other_dir.string(), options, {}, other, derr));
+    BOOST_CHECK(!ImportVerifiedFastSyncPivotToDisk(
+        pivot_header, p.header.chain_id, history, roots, shards, frontier,
+        child.wire, p.header, p.ordinary.transaction, other, error));
+    HeaderHistoryFrontier short_frontier;
+    BOOST_CHECK(!ImportVerifiedFastSyncPivotToDisk(
+        pivot_header, p.header.chain_id, history, roots, shards, short_frontier,
+        pivot_block.wire, p.header, p.ordinary.transaction, other, error));
+    const std::vector<Header> pivot_window_only(
+        history.begin(), history.begin() + (history.size() - 1));
+    BOOST_CHECK(!ImportVerifiedFastSyncPivotToDisk(
+        pivot_header, p.header.chain_id, pivot_window_only, roots, shards,
+        frontier, pivot_block.wire, p.header, p.ordinary.transaction, other,
+        error));
+}
+
+BOOST_AUTO_TEST_CASE(imported_disk_pivot_connects_forward) {
+    CheckImportedPivotConnects(m_args.GetDataDirNet(), 2);
+    CheckImportedPivotConnects(m_args.GetDataDirNet(), 13);
+}
+
 BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
     std::string error;
     ChainId chain_id{};
