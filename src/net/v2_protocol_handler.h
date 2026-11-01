@@ -622,6 +622,7 @@ private:
     };
     std::unordered_map<NodeId, PeerRateState>
         m_peer_rates GUARDED_BY(m_mutex);
+    std::unordered_set<NodeId> m_sealed_header_gaps GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
         m_peer_shard_windows GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
