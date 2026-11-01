@@ -680,6 +680,11 @@ struct Peer {
     // while it handles transaction requests.
     std::atomic<bool> m_preferred_download{false};
     std::atomic<bool> m_sync_started{false};
+    /** The last block this peer told us of over V2 that SendMessages recorded. */
+    BlockHash m_last_v2_known_block
+        GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
+
+    /** When SendMessages last ran the block sync checks for this peer. */
     SteadyClock::time_point m_last_block_sync_pass
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
 
@@ -1009,6 +1014,10 @@ public:
         } else {
             relay->m_avalanche_stalled_txids.erase(txid);
         }
+    }
+    void UnitTestRecordPeerKnownBlock(NodeId peer_id,
+                                      const BlockHash &hash) override {
+        m_v2_protocol_handler.RecordPeerKnownBlock(peer_id, hash);
     }
     void UnitTestMisbehaving(NodeId peer_id) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex) {
@@ -11083,9 +11092,18 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     const bool has_headers_to_relay =
         WITH_LOCK(peer->m_block_inv_mutex,
                   return !peer->m_blocks_for_headers_relay.empty());
+    // Every V2 peer soon has a known block, so asking only whether it has one
+    // would take cs_main on every pass for every peer. Only a new one needs it.
+    const auto v2_known_block{
+        m_v2_protocol_handler.GetLastPeerKnownBlock(pto->GetId())};
+    const bool has_new_v2_known_block{
+        v2_known_block.has_value() &&
+        *v2_known_block != peer->m_last_v2_known_block};
+    const bool has_sealed_header_gap{
+        m_v2_protocol_handler.PeerHasSealedHeaderGap(pto->GetId())};
     if (need_initial_sync || has_headers_to_relay ||
-        m_chainman.IsInitialBlockDownload() ||
-        m_v2_protocol_handler.GetLastPeerKnownBlock(pto->GetId()).has_value()) {
+        m_chainman.IsInitialBlockDownload() || has_new_v2_known_block ||
+        has_sealed_header_gap) {
         LOCK(cs_main);
 
         CNodeState &state = *State(pto->GetId());
@@ -11093,6 +11111,33 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         // Start block sync
         if (m_chainman.m_best_header == nullptr) {
             m_chainman.m_best_header = m_chainman.ActiveChain().Tip();
+        }
+
+        if (has_sealed_header_gap && CanServeBlocks(*peer) &&
+            MaybeSendGetHeaders(*pto, GetLocator(m_chainman.m_best_header),
+                                *peer)) {
+            m_v2_protocol_handler.ClearSealedHeaderGap(pto->GetId());
+        }
+
+        // Determine whether we might try initial headers sync or parallel
+        // block download from this peer -- this mostly affects behavior while
+        // in IBD (once out of IBD, we sync from all peers).
+        if (state.fPreferredDownload) {
+            sync_blocks_and_headers_from_peer = true;
+        } else if (CanServeBlocks(*peer) && !pto->IsAddrFetchConn()) {
+            // Typically this is an inbound peer. If we don't have any outbound
+            // peers, or if we aren't downloading any blocks from such peers,
+            // then allow block downloads from this peer, too.
+            // We prefer downloading blocks from outbound peers to avoid
+            // putting undue load on (say) some home user who is just making
+            // outbound connections to the network, but if our only source of
+            // the latest blocks is from an inbound peer, we have to be sure to
+            // eventually download it (and not just wait indefinitely for an
+            // outbound peer to have it).
+            if (m_num_preferred_download_peers == 0 ||
+                mapBlocksInFlight.empty()) {
+                sync_blocks_and_headers_from_peer = true;
+            }
         }
 
         if (!state.fSyncStarted && CanServeBlocks(*peer) &&
@@ -11165,6 +11210,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             if (auto known_hash =
                     m_v2_protocol_handler.GetLastPeerKnownBlock(pto->GetId())) {
                 UpdateBlockAvailability(pto->GetId(), *known_hash);
+                peer->m_last_v2_known_block = *known_hash;
             }
             ProcessBlockAvailability(pto->GetId());
 
