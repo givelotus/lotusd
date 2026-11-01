@@ -64,6 +64,7 @@ MonetaryState NextMonetaryRecord(const MonetaryProfile &profile,
     const uint64_t ema = AsU64(Int(parent.ema_block_cost) -
         ShiftU64(parent.ema_block_cost, profile.ema_shift) +
         (account_block_cost >> profile.ema_shift), "next EMA width");
+    // The caller appends the block to the header history frontier.
     return {parent.bootstrap_reserve - bootstrap, tail, WorkBytes(work), ema};
 }
 uint64_t ByteFee(uint64_t bytes, const MonetaryProfile &p) {
