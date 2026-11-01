@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <functional>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -263,6 +264,58 @@ namespace {
             error = "empty block";
             return Result::Invalid;
         }
+        HeaderHistoryFrontier child_frontier;
+        if (!CheckParentPipeline(parent, child_frontier, error))
+            return Result::Inconclusive;
+        // The parent's coinbase coins enter the tree with this block.
+        for (const Coin &coin : parent.pending_coinbase) {
+            Coin occupied;
+            const auto read = StorageCall(
+                [&] { return state.Read(coin.outpoint, occupied, error); });
+            if (read == CoinReadResult::Error) return Result::StorageError;
+            if (read == CoinReadResult::Found) {
+                error = "created outpoint already occupied";
+                return Result::Invalid;
+            }
+            if (!StorageCall([&] { return state.Insert(coin, error); }))
+                return Result::StorageError;
+        }
+        // Two-phase resolution: an input may spend an output of a transaction
+        // later in the block. Such an output resolves from this index, is
+        // claimed in spent_ahead, and never enters the state.
+        BlockOutputs block_outputs;
+        std::set<Outpoint, OutpointLess> spent_ahead;
+        // Every outpoint a spend input of the block has consumed.
+        std::set<Outpoint, OutpointLess> block_spent;
+        {
+            std::vector<Hash> txids(block.transactions.size());
+            for (size_t n = 0; n < block.transactions.size(); ++n) {
+                IdentityDigests ids;
+                if (has_precomputed) {
+                    ids = block.transaction_identities[n];
+                } else if (!ComputeIdentities(block.transactions[n],
+                                              op.transaction, parent.chain_id,
+                                              ids, error)) {
+                    return Result::Invalid;
+                }
+                txids[n] = ids.txid;
+            }
+            const CoinLookup pre_block = [&](const Outpoint &key, Coin &coin,
+                                             std::string &why) {
+                const auto read =
+                    StorageCall([&] { return state.Read(key, coin, why); });
+                if (read == CoinReadResult::Found && coin.outpoint != key) {
+                    why = "coin lookup returned a different outpoint";
+                    return CoinReadResult::Error;
+                }
+                return read;
+            };
+            const auto registered =
+                RegisterBlockOutputs(block.transactions, txids, claimed.height,
+                                     op.parent_mtp, pre_block, block_outputs,
+                                     error);
+            if (registered != Result::Accepted) return registered;
+        }
         // Validate and apply coinbase (transaction 0).
         {
             const Transaction &tx = block.transactions[0];
@@ -300,20 +353,7 @@ namespace {
                           true,
                           0,
                           ComputeUtxoExpirationHeight(claimed.height, true, 0)};
-                Coin occupied;
-                const auto read = StorageCall([&] {
-                    return state.Read(coin.outpoint, occupied, error);
-                });
-                if (read == CoinReadResult::Error)
-                    return Result::StorageError;
-                if (read == CoinReadResult::Found) {
-                    if (occupied.outpoint != coin.outpoint) {
-                        error = "coin lookup returned a different outpoint";
-                        return Result::StorageError;
-                    }
-                    error = "created outpoint already occupied";
-                    return Result::Invalid;
-                }
+                // Its outpoint is checked when the child inserts it.
                 effects.created.push_back(std::move(coin));
             }
             const auto costs = StorageCall([&] {
@@ -323,9 +363,8 @@ namespace {
             });
             account_linear.push_back(costs.account_linear);
             enforce_linear.push_back(costs.enforce_linear);
-            for (const auto &coin : effects.created)
-                if (!StorageCall([&] { return state.Insert(coin, error); }))
-                    return Result::StorageError;
+            // The coinbase's coins enter the tree with the next block.
+            staged.pending_coinbase = std::move(effects.created);
         }
         // Fast single-ordinary-transaction path.
         if (block.transactions.size() == 2) {
@@ -384,6 +423,8 @@ namespace {
                 std::vector<Coin> spent;
                 ResolvedCoins resolved;
                 std::vector<Outpoint> deferred_state_reads;
+                // Spent outputs of later transactions in the block.
+                std::vector<Outpoint> ahead;
                 Hash resolved_coins_digest{};
                 OrdinaryCandidateEffects effects;
                 BatchSigCollector sigs;
@@ -456,10 +497,11 @@ namespace {
                         if (input.flags != 1) continue;
                         const Outpoint outpoint{input.prev_txid,
                                                 input.prev_index};
-                        if (!seen.insert(outpoint).second) {
+                        if (!seen.insert(outpoint).second ||
+                            !block_spent.insert(outpoint).second) {
                             item.has_pre_error = true;
                             item.result = Result::Invalid;
-                            item.error = "repeated spend";
+                            item.error = "duplicate spend";
                             break;
                         }
                         Coin coin;
@@ -477,10 +519,17 @@ namespace {
                                 break;
                             }
                             if (read == CoinReadResult::Missing) {
-                                item.has_pre_error = true;
-                                item.result = Result::Invalid;
-                                item.error = "unresolved spend";
-                                break;
+                                const auto later =
+                                    block_outputs.find(outpoint);
+                                if (later == block_outputs.end() ||
+                                    !spent_ahead.insert(outpoint).second) {
+                                    item.has_pre_error = true;
+                                    item.result = Result::Invalid;
+                                    item.error = "unresolved spend";
+                                    break;
+                                }
+                                coin = later->second;
+                                item.ahead.push_back(outpoint);
                             }
                             if (coin.outpoint != outpoint) {
                                 item.has_pre_error = true;
@@ -552,12 +601,9 @@ namespace {
                         if (tx.outputs[j].IsBurn()) continue;
                         const Outpoint created_op{item.identities.txid,
                                                   uint32_t(j)};
-                        batch_created.emplace(
-                            created_op,
-                            Coin{created_op, tx.outputs[j], claimed.height,
-                                 op.parent_mtp, false, 0,
-                                 ComputeUtxoExpirationHeight(claimed.height,
-                                                             false, 0)});
+                        if (spent_ahead.contains(created_op)) continue;
+                        batch_created.emplace(created_op,
+                                              block_outputs.at(created_op));
                     }
                     batch.push_back(std::move(item));
                 }
@@ -662,6 +708,8 @@ namespace {
                         if (tx.outputs[j].IsBurn()) continue;
                         const Outpoint outpoint{item.identities.txid,
                                                 uint32_t(j)};
+                        // Spent earlier in the block: it never enters.
+                        if (spent_ahead.erase(outpoint) != 0) continue;
                         Coin occupied;
                         const auto read = StorageCall([&] {
                             return state.Read(outpoint, occupied, error);
@@ -704,10 +752,14 @@ namespace {
                     });
                     account_linear.push_back(costs.account_linear);
                     enforce_linear.push_back(costs.enforce_linear);
-                    for (const auto &key : item.effects.consumed)
+                    for (const auto &key : item.effects.consumed) {
+                        if (std::find(item.ahead.begin(), item.ahead.end(),
+                                      key) != item.ahead.end())
+                            continue;
                         if (!StorageCall(
                                 [&] { return state.Erase(key, error); }))
                             return Result::StorageError;
+                    }
                     for (const auto &coin : item.effects.created)
                         if (!StorageCall(
                                 [&] { return state.Insert(coin, error); }))
@@ -715,6 +767,10 @@ namespace {
                 }
                 cursor += batch.size();
             }
+        }
+        if (!spent_ahead.empty()) {
+            error = "unresolved spend";
+            return Result::Invalid;
         }
         const auto envelope =
             AuthenticatedEnvelopeCost(frames, block.transactions.size(), cp);
@@ -731,6 +787,9 @@ namespace {
             error = exception.what();
             return Result::Invalid;
         }
+        staged.monetary.state.history_root =
+            HeaderHistoryRoot(parent.chain_id, child_frontier);
+        staged.history_frontier = child_frontier;
         staged.state_root = StateRoot(parent.chain_id, claimed.height,
                                       staged.utxo_root, staged.monetary.state);
         staged.invocation_cost = invocation;
@@ -889,6 +948,8 @@ BlockPreviewResult PreviewBlockTemplate(
         preview.invocation_cost = staged.invocation_cost;
         preview.coinbase_bytes = coinbase_bytes;
         preview.frame_prefix_bytes = frames;
+        preview.pending_coinbase = std::move(staged.pending_coinbase);
+        preview.history_frontier = staged.history_frontier;
         out = std::move(preview);
         error.clear();
         return Result::Ready;
