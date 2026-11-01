@@ -4,7 +4,10 @@
 #include "header.h"
 #include "signing.h"
 
+#include <algorithm>
 #include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -161,12 +164,12 @@ namespace {
     }
 
     // Development candidate only. EncodeTransaction rejects a bad coinbase
-    // shape. Non-burn outputs become coins; burn outputs are summed and not
-    // inserted.
+    // shape. Non-burn outputs become the block's pending coins, which its
+    // child inserts; burn outputs are summed and never become coins.
     bool StageDevelopmentCoinbase(
         const Transaction &tx, const OrdinaryParentContext &parent,
-        const OrdinaryCandidateProfile &profile, DevelopmentUtxoView &view,
-        IncrementalUtxoSet &utxo, OrdinaryBlockUndo &undo,
+        const OrdinaryCandidateProfile &profile,
+        std::vector<Coin> &pending,
         MonetaryInteger &native_outputs, MonetaryInteger &native_burn,
         uint64_t &coinbase_bytes, std::string &error,
         const uint64_t *precomputed_wire_bytes = nullptr,
@@ -216,40 +219,136 @@ namespace {
             coin.creation_height = profile.candidate_height;
             coin.creation_parent_mtp = profile.parent_mtp;
             coin.coinbase = true;
+            // Its outpoint is checked when the child inserts it.
             created.push_back(std::move(coin));
         }
-        size_t viewed = 0;
-        for (; viewed < created.size(); ++viewed) {
-            if (view.find(created[viewed].outpoint) != view.end() ||
-                !view.emplace(created[viewed].outpoint, created[viewed]).second)
-                break;
-        }
-        if (viewed != created.size()) {
-            for (size_t i = viewed; i-- > 0;)
-                view.erase(created[i].outpoint);
-            error = "created outpoint already occupied";
-            return false;
-        }
-        size_t inserted = 0;
-        for (; inserted < created.size(); ++inserted) {
-            if (!utxo.Insert(created[inserted])) break;
-        }
-        if (inserted != created.size()) {
-            for (size_t i = inserted; i-- > 0;)
-                utxo.Erase(created[i].outpoint);
-            for (const Coin &coin : created)
-                view.erase(coin.outpoint);
-            error = "incremental utxo update failed";
-            return false;
-        }
-        for (const Coin &coin : created)
-            undo.steps.push_back(OrdinaryUndoStep{true, coin});
+        pending = std::move(created);
         native_outputs = outputs;
         native_burn = burned;
         coinbase_bytes = wire_size;
         return true;
     }
 } // namespace
+
+CandidateCheckResult RegisterBlockOutputs(
+    const std::vector<Transaction> &transactions, const std::vector<Hash> &txids,
+    uint64_t height, uint64_t parent_mtp, const CoinLookup &pre_block,
+    BlockOutputs &outputs, std::string &error) {
+    if (txids.size() != transactions.size()) {
+        error = "block output identities";
+        return CandidateCheckResult::StorageError;
+    }
+    std::set<Hash> seen;
+    for (const Hash &txid : txids) {
+        if (!seen.insert(txid).second) {
+            error = "duplicate transaction id";
+            return CandidateCheckResult::Invalid;
+        }
+    }
+    auto native = [](const Output &output) {
+        return !(output.HasToken() && output.token_id != Hash32{});
+    };
+    BlockOutputs registered;
+    for (size_t index = 0; index < transactions.size(); ++index) {
+        const Transaction &tx = transactions[index];
+        if (IsCoinbaseTransaction(tx)) continue;
+        for (size_t j = 0; j < tx.outputs.size(); ++j) {
+            if (tx.outputs[j].IsBurn()) continue;
+            const Outpoint outpoint{txids[index], uint32_t(j)};
+            Coin occupied;
+            const auto read = pre_block(outpoint, occupied, error);
+            if (read == CoinReadResult::Error)
+                return CandidateCheckResult::StorageError;
+            if (read == CoinReadResult::Found) {
+                error = "created outpoint already occupied";
+                return CandidateCheckResult::Invalid;
+            }
+            Coin coin;
+            coin.outpoint = outpoint;
+            coin.output = tx.outputs[j];
+            coin.creation_height = height;
+            coin.creation_parent_mtp = parent_mtp;
+            registered.emplace(outpoint, std::move(coin));
+        }
+    }
+    // Each transaction's fee, from the outputs it spends.
+    for (size_t index = 0; index < transactions.size(); ++index) {
+        const Transaction &tx = transactions[index];
+        if (IsCoinbaseTransaction(tx)) continue;
+        __uint128_t in = 0, out = 0;
+        bool resolved = true;
+        for (const Input &input : tx.inputs) {
+            if (input.flags != 1) continue;
+            const Outpoint outpoint{input.prev_txid, input.prev_index};
+            const auto ahead = registered.find(outpoint);
+            Output spent;
+            if (ahead != registered.end()) {
+                spent = ahead->second.output;
+            } else {
+                Coin coin;
+                const auto read = pre_block(outpoint, coin, error);
+                if (read == CoinReadResult::Error)
+                    return CandidateCheckResult::StorageError;
+                if (read == CoinReadResult::Missing) {
+                    resolved = false;
+                    break;
+                }
+                spent = coin.output;
+            }
+            if (native(spent)) in += spent.value;
+        }
+        size_t spendable = 0;
+        for (const Output &output : tx.outputs) {
+            if (native(output)) out += output.value;
+            if (!output.IsBurn()) ++spendable;
+        }
+        const __uint128_t fee = resolved && in > out ? in - out : 0;
+        const uint64_t fee_u64 =
+            fee > __uint128_t(UINT64_MAX) ? UINT64_MAX : uint64_t(fee);
+        const uint64_t fee_per_output =
+            ComputeTxFeePerSpendableOutput(fee_u64, spendable);
+        const uint64_t expiration =
+            ComputeUtxoExpirationHeight(height, false, fee_per_output);
+        for (size_t j = 0; j < tx.outputs.size(); ++j) {
+            const auto it = registered.find(Outpoint{txids[index], uint32_t(j)});
+            if (it == registered.end()) continue;
+            it->second.fee_per_output = fee_per_output;
+            it->second.expiration_height = expiration;
+        }
+    }
+    outputs = std::move(registered);
+    error.clear();
+    return CandidateCheckResult::Accepted;
+}
+
+bool CheckParentPipeline(const OrdinaryParentContext &parent,
+                         HeaderHistoryFrontier &child_frontier,
+                         std::string &error) {
+    if (parent.history_frontier.count != parent.header.height ||
+        HeaderHistoryRoot(parent.chain_id, parent.history_frontier) !=
+            parent.monetary.history_root) {
+        error = "parent history frontier";
+        return false;
+    }
+    std::set<Outpoint, OutpointLess> seen;
+    for (const Coin &coin : parent.pending_coinbase) {
+        std::vector<uint8_t> encoded;
+        if (!coin.coinbase || coin.output.IsBurn() ||
+            coin.creation_height != parent.header.height ||
+            !EncodeCoin(coin, encoded) || !seen.insert(coin.outpoint).second) {
+            error = "parent pending coinbase";
+            return false;
+        }
+    }
+    Hash parent_id{};
+    if (!BlockId(parent.chain_id, parent.header, parent_id)) {
+        error = "parent block id";
+        return false;
+    }
+    child_frontier = AppendHeaderToFrontier(parent.chain_id,
+                                            parent.history_frontier, parent_id);
+    return true;
+}
 
 bool DisconnectOrdinaryBlock(const OrdinaryBlockUndo &undo,
                              DevelopmentUtxoView &view,
@@ -308,7 +407,6 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
                              const CompleteAccounting *complete) {
     if (parent.header.height == std::numeric_limits<uint64_t>::max() ||
         profile.candidate_height != parent.header.height + 1 ||
-        (complete == nullptr && profile.parent_mtp != parent.header.time) ||
         parent.header.time > MAX_TIME) {
         error = "parent header context";
         return false;
@@ -324,6 +422,8 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
         return false;
     }
     if (!CoinbasePlacement(transactions, error)) return false;
+    HeaderHistoryFrontier child_frontier;
+    if (!CheckParentPipeline(parent, child_frontier, error)) return false;
 
     OrdinaryBlockUndo undo;
     undo.prior_monetary = monetary;
@@ -342,11 +442,73 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
         complete->transaction_identities != nullptr &&
         complete->transaction_bytes->size() == transactions.size() &&
         complete->transaction_identities->size() == transactions.size();
-    const CoinLookup view_lookup = [&view](const Outpoint &outpoint, Coin &coin,
-                                           std::string &) {
+    // The parent's coinbase coins enter the tree with this block.
+    for (const Coin &coin : parent.pending_coinbase) {
+        if (!view.emplace(coin.outpoint, coin).second) {
+            error = "created outpoint already occupied";
+            rollback(error);
+            return false;
+        }
+        if (!utxo.Insert(coin)) {
+            view.erase(coin.outpoint);
+            error = "incremental utxo update failed";
+            rollback(error);
+            return false;
+        }
+        undo.steps.push_back(OrdinaryUndoStep{true, coin});
+    }
+
+    // Two-phase resolution: an input may spend an output of a transaction
+    // later in the block. Such an output is resolved from this index, is
+    // consumed before its transaction runs, and never enters the view.
+    BlockOutputs block_outputs;
+    std::set<Outpoint, OutpointLess> spent_ahead;
+    // Every outpoint a spend input of the block has consumed.
+    std::set<Outpoint, OutpointLess> block_spent;
+    std::vector<Hash> block_txids(transactions.size());
+    for (size_t index = 0; index < transactions.size(); ++index) {
+        const Transaction &tx = transactions[index];
+        IdentityDigests ids;
+        if (has_precomputed) {
+            ids = (*complete->transaction_identities)[index];
+        } else if (!ComputeIdentities(tx, profile.transaction, parent.chain_id,
+                                      ids, error)) {
+            rollback(error);
+            return false;
+        }
+        block_txids[index] = ids.txid;
+    }
+    {
+        const CoinLookup pre_block = [&](const Outpoint &outpoint, Coin &coin,
+                                         std::string &) {
+            const auto found = view.find(outpoint);
+            if (found == view.end()) return CoinReadResult::Missing;
+            coin = found->second;
+            return CoinReadResult::Found;
+        };
+        if (RegisterBlockOutputs(transactions, block_txids,
+                                 profile.candidate_height, profile.parent_mtp,
+                                 pre_block, block_outputs, error) !=
+            CandidateCheckResult::Accepted) {
+            rollback(error);
+            return false;
+        }
+    }
+    // The transaction being checked: its own outputs are neither spendable
+    // by it nor occupants of the outpoints it creates.
+    Hash checking_txid{};
+    const CoinLookup view_lookup = [&](const Outpoint &outpoint, Coin &coin,
+                                       std::string &) {
         const auto found = view.find(outpoint);
-        if (found == view.end()) return CoinReadResult::Missing;
-        coin = found->second;
+        if (found != view.end()) {
+            coin = found->second;
+            return CoinReadResult::Found;
+        }
+        const auto ahead = block_outputs.find(outpoint);
+        if (ahead == block_outputs.end() || spent_ahead.contains(outpoint) ||
+            outpoint.tx_id == checking_txid)
+            return CoinReadResult::Missing;
+        coin = ahead->second;
         return CoinReadResult::Found;
     };
 
@@ -356,6 +518,7 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
     MonetaryInteger coinbase_native_outputs = 0;
     MonetaryInteger coinbase_native_burn = 0;
     uint64_t coinbase_bytes = 0;
+    std::vector<Coin> pending_coinbase;
     std::vector<uint64_t> account_linear, enforce_linear;
     for (size_t index = 0; index < transactions.size(); ++index) {
         const Transaction &tx = transactions[index];
@@ -384,13 +547,27 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
                 return false;
             }
             if (!StageDevelopmentCoinbase(
-                    tx, parent, profile, view, utxo, undo,
+                    tx, parent, profile, pending_coinbase,
                     coinbase_native_outputs, coinbase_native_burn,
                     coinbase_bytes, error, pre_bytes, pre_ids)) {
                 rollback(error);
                 return false;
             }
             continue;
+        }
+        checking_txid = block_txids[index];
+        {
+            std::set<Outpoint, OutpointLess> own;
+            for (const Input &input : tx.inputs) {
+                if (input.flags != 1) continue;
+                const Outpoint outpoint{input.prev_txid, input.prev_index};
+                if (!own.insert(outpoint).second ||
+                    block_spent.contains(outpoint)) {
+                    error = "duplicate spend";
+                    rollback(error);
+                    return false;
+                }
+            }
         }
         OrdinaryCandidateEffects effects;
         if (CheckOrdinaryWithLookup(tx, profile, parent.chain_id, view_lookup,
@@ -399,21 +576,32 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
             rollback(error);
             return false;
         }
-        std::vector<Coin> removed;
+        // removed: coins this spend takes out of the view. resolved: every
+        // spent coin, including outputs of later transactions.
+        std::vector<Coin> removed, resolved;
+        std::vector<Outpoint> ahead;
         removed.reserve(effects.consumed.size());
         for (const Outpoint &outpoint : effects.consumed) {
             const auto found = view.find(outpoint);
-            if (found == view.end()) {
+            if (found != view.end()) {
+                removed.push_back(found->second);
+                resolved.push_back(found->second);
+                continue;
+            }
+            const auto later = block_outputs.find(outpoint);
+            if (later == block_outputs.end() ||
+                spent_ahead.contains(outpoint)) {
                 error = "spend disappeared";
                 rollback(error);
                 return false;
             }
-            removed.push_back(found->second);
+            ahead.push_back(outpoint);
+            resolved.push_back(later->second);
         }
         if (complete != nullptr) {
             try {
                 const auto cost = AuthenticatedTransactionCostsResolved(
-                    tx, profile.transaction, removed, profile.candidate_height,
+                    tx, profile.transaction, resolved, profile.candidate_height,
                     profile.parent_mtp, effects.invocation_cost,
                     complete->profile, &effects.serialized_bytes);
                 account_linear.push_back(cost.account_linear);
@@ -424,9 +612,21 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
                 return false;
             }
         }
+        // Outputs already spent by an earlier transaction never enter.
+        std::vector<Coin> created;
+        created.reserve(effects.created.size());
+        for (const Coin &coin : effects.created) {
+            if (spent_ahead.erase(coin.outpoint) == 0)
+                created.push_back(coin);
+        }
+        for (const Outpoint &outpoint : ahead)
+            spent_ahead.insert(outpoint);
+        block_spent.insert(effects.consumed.begin(), effects.consumed.end());
+        effects.created = std::move(created);
         DevelopmentUtxoView next_view = view;
         bool view_applied = true;
-        for (const Outpoint &outpoint : effects.consumed) {
+        for (const Coin &coin : removed) {
+            const Outpoint &outpoint = coin.outpoint;
             if (next_view.erase(outpoint) != 1) {
                 error = "staged spend disappeared";
                 view_applied = false;
@@ -495,6 +695,12 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
         }
     }
 
+    if (!spent_ahead.empty()) {
+        error = "unresolved spend";
+        rollback(error);
+        return false;
+    }
+
     MonetaryTransition transition;
     try {
         const MonetaryInteger account_cost =
@@ -519,8 +725,12 @@ static bool ConnectBlockImpl(const std::vector<Transaction> &transactions,
         return false;
     }
 
+    transition.state.history_root =
+        HeaderHistoryRoot(parent.chain_id, child_frontier);
     monetary = transition.state;
     OrdinaryBlockConnected staged;
+    staged.pending_coinbase = std::move(pending_coinbase);
+    staged.history_frontier = child_frontier;
     staged.utxo_root = utxo.Root();
     staged.monetary_bytes = EncodeMonetaryState(monetary);
     staged.state_root = StateRoot(parent.chain_id, profile.candidate_height,
@@ -682,8 +892,13 @@ bool WriteInMemorySnapshot(const DevelopmentUtxoView &view,
         PutU32(encoded, static_cast<uint32_t>(coin.size()));
         encoded.insert(encoded.end(), coin.begin(), coin.end());
     }
+    // The record StateRoot commits: the history root is omitted while it is
+    // null (genesis) and present after.
     const auto record = EncodeMonetaryState(monetary);
     encoded.insert(encoded.end(), record.begin(), record.end());
+    if (monetary.history_root != Hash{})
+        encoded.insert(encoded.end(), monetary.history_root.begin(),
+                       monetary.history_root.end());
     bytes = std::move(encoded);
     error.clear();
     return true;
@@ -725,7 +940,11 @@ bool LoadInMemorySnapshot(const std::vector<uint8_t> &bytes,
         }
         offset += length;
     }
-    if (bytes.size() - offset != 56) {
+    const size_t record_size = bytes.size() - offset;
+    if ((record_size != 56 && record_size != 88) ||
+        (record_size == 88 &&
+         std::all_of(bytes.begin() + offset + 56, bytes.end(),
+                     [](uint8_t b) { return b == 0; }))) {
         error = "snapshot monetary frame";
         return false;
     }
