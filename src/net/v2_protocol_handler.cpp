@@ -653,6 +653,8 @@ std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
 void V2PeerProtocolHandler::HandleSealedHeader(
     CNode &pfrom, DataStream &vRecv, std::chrono::microseconds time_received) {
     if (!CheckPeerRateLimit(pfrom.GetId(), time_received)) {
+        LOCK(m_mutex);
+        m_sealed_header_gaps.insert(pfrom.GetId());
         return;
     }
     // An oversized coinbase is refused below, but decoding it first would let
@@ -709,6 +711,13 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     // The header stays in the block index forever, so as in the headers path it
     // must have enough work: otherwise cheap headers forking near genesis fill
     // memory for free. Without a known parent this is false and it is refused.
+    const bool parent_known = WITH_LOCK(
+        cs_main, return m_chainman.m_blockman.LookupBlockIndex(
+                     sealed.header.hashPrevBlock) != nullptr);
+    if (!parent_known) {
+        LOCK(m_mutex);
+        m_sealed_header_gaps.insert(pfrom.GetId());
+    }
     const bool min_pow_checked = WITH_LOCK(cs_main, {
         const CBlockIndex *prev =
             m_chainman.m_blockman.LookupBlockIndex(sealed.header.hashPrevBlock);
@@ -1322,6 +1331,7 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
     }
     m_high_bandwidth_shorttx_peers.erase(peer_id);
     m_peer_rates.erase(peer_id);
+    m_sealed_header_gaps.erase(peer_id);
     m_peer_shard_windows.erase(peer_id);
     m_peer_relay_windows.erase(peer_id);
     m_peer_known_blocks.erase(peer_id);
@@ -1369,6 +1379,16 @@ V2PeerProtocolHandler::GetLastPeerKnownBlock(NodeId peer_id) const {
         return std::nullopt;
     }
     return it->second;
+}
+
+bool V2PeerProtocolHandler::PeerHasSealedHeaderGap(NodeId peer_id) const {
+    LOCK(m_mutex);
+    return m_sealed_header_gaps.count(peer_id) != 0;
+}
+
+void V2PeerProtocolHandler::ClearSealedHeaderGap(NodeId peer_id) {
+    LOCK(m_mutex);
+    m_sealed_header_gaps.erase(peer_id);
 }
 
 void V2PeerProtocolHandler::HandleMerklixSync(

@@ -727,6 +727,13 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     std::optional<BlockHash> GetLastPeerKnownBlock(NodeId peer_id) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    // A sealed header from this peer was dropped by the rate limit or did not
+    // connect, so the peer may have blocks this node never heard about. No later
+    // announcement is guaranteed, so the caller must ask for headers.
+    bool PeerHasSealedHeaderGap(NodeId peer_id) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void ClearSealedHeaderGap(NodeId peer_id)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     bool CheckPeerRateLimit(NodeId peer_id,
                             std::chrono::microseconds time_received)
@@ -870,6 +877,7 @@ private:
     };
     std::unordered_map<NodeId, PeerRateState>
         m_peer_rates GUARDED_BY(m_mutex);
+    std::unordered_set<NodeId> m_sealed_header_gaps GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
         m_peer_shard_windows GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, PeerRateState>
