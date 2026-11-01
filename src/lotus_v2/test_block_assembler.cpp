@@ -126,13 +126,12 @@ void RuntimeAccept(Home &replay, const LocalBlockTemplate &mined) {
     DiskStateMetadata actual;
     Hash root;
     const auto expected_money =
-        EncodeMonetaryState(mined.preview.monetary.state);
+        EncodeStoredMonetary(mined.preview.monetary.state);
     Check(runtime->ReadMetadata(1 << 20, actual, root, error) ==
                   DevelopmentRuntimeResult::Progress &&
               actual.tip == *mined.mined_id && actual.tip != parent.tip &&
               root == mined.preview.utxo_root &&
-              actual.monetary == std::vector<uint8_t>(expected_money.begin(),
-                                                      expected_money.end()),
+              actual.monetary == expected_money,
           "runtime publishes exact assembled state");
     runtime.reset();
     replay.Open();
@@ -210,12 +209,14 @@ void SignedMatureParentChild() {
     untouched.wire = {0x77};
     auto reversed = request;
     reversed.ordinary = {child, parent};
+    // A block resolves its inputs in two phases, so a spend may come before
+    // the payment it spends.
     Check(BuildLocalDiskBlockTemplate(
               reversed, Limits(), home.p.header, home.p.ordinary,
               home.p.monetary, home.p.cost, home.store, untouched,
-              error) == LocalBlockBuildResult::InvalidTransactions &&
-              untouched.wire == std::vector<uint8_t>{0x77},
-          "supplied dependency order is enforced without reordering");
+              error) == LocalBlockBuildResult::Ready,
+          "a spend before the payment it spends builds: " + error);
+    untouched.wire = {0x77};
     auto invalid = request;
     invalid.ordinary[0].inputs[0].witnesses[0].arguments[0][0] ^= 1;
     Check(BuildLocalDiskBlockTemplate(

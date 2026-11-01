@@ -1,8 +1,10 @@
 // Copyright (c) 2026 The Lotus developers
 // Standalone ordinary-block model. This does not connect a block in lotusd.
 #include "block.h"
+#include "header_history.h"
 
 #include "commitment.h"
+#include "ordinary_validation.h"
 #include "signing.h"
 
 #include <cstdint>
@@ -13,6 +15,20 @@
 using namespace lotus::v2;
 
 namespace {
+
+// A frontier of count synthetic ancestors, for a synthetic parent at that
+// height.
+HeaderHistoryFrontier SyntheticFrontier(const ChainId &chain_id, uint64_t count) {
+    HeaderHistoryFrontier frontier;
+    for (uint64_t i = 0; i < count; ++i) {
+        Hash256 id{};
+        id[0] = uint8_t(i);
+        id[1] = uint8_t(i >> 8);
+        id[31] = 0xa5;
+        frontier = AppendHeaderToFrontier(chain_id, frontier, id);
+    }
+    return frontier;
+}
 void Check(bool ok, const std::string &message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -104,6 +120,9 @@ struct World {
                   utxo.Insert(funding) && utxo.Insert(other),
               "parent coins");
         parent.chain_id = Chain();
+        parent.history_frontier = SyntheticFrontier(parent.chain_id, 99);
+        monetary.history_root =
+            HeaderHistoryRoot(parent.chain_id, parent.history_frontier);
         parent.monetary = monetary;
         parent.header.height = 99;
         parent.header.time = 50000;
@@ -264,6 +283,38 @@ Report Run() {
               reloaded_utxo.Root() == report.parent_utxo,
           "undo after reload");
 
+    // A snapshot ends with exactly the monetary record StateRoot commits: 56
+    // bytes while the history root is null (genesis), 88 after. An 88-byte
+    // record with a null root is refused.
+    {
+        DevelopmentUtxoView empty_view;
+        MonetaryState genesis_money = world.monetary;
+        genesis_money.history_root = Hash{};
+        std::vector<uint8_t> genesis_image;
+        Check(WriteInMemorySnapshot(empty_view, genesis_money, genesis_image,
+                                    error) &&
+                  genesis_image.size() == 8 + 56,
+              "genesis snapshot holds the 56-byte record");
+        DevelopmentUtxoView v;
+        IncrementalUtxoSet u;
+        MonetaryState m;
+        Check(LoadInMemorySnapshot(genesis_image, v, u, m, error) &&
+                  m == genesis_money,
+              "genesis snapshot reloads: " + error);
+        auto padded = genesis_image;
+        padded.insert(padded.end(), 32, 0);
+        Check(!LoadInMemorySnapshot(padded, v, u, m, error),
+              "88-byte snapshot record with a null history root refused");
+        MonetaryState later = genesis_money;
+        later.history_root[0] = 1;
+        std::vector<uint8_t> later_image;
+        Check(WriteInMemorySnapshot(empty_view, later, later_image, error) &&
+                  later_image.size() == 8 + 88,
+              "post-genesis snapshot holds the 88-byte record");
+        Check(LoadInMemorySnapshot(later_image, v, u, m, error) && m == later,
+              "post-genesis snapshot reloads: " + error);
+    }
+
     World over;
     Built over_built = BuildPayments(over);
     OrdinaryBlockConnected discarded;
@@ -411,6 +462,8 @@ void CheckBurnErasureAndEmptyTxRoot() {
     const auto parent_monetary = EncodeMonetaryState(monetary);
     OrdinaryParentContext parent;
     parent.chain_id = Chain();
+    parent.history_frontier = SyntheticFrontier(parent.chain_id, 99);
+    monetary.history_root = HeaderHistoryRoot(parent.chain_id, parent.history_frontier);
     parent.monetary = monetary;
     parent.header.height = 99;
     parent.header.time = 50000;
@@ -438,11 +491,240 @@ void CheckBurnErasureAndEmptyTxRoot() {
 }
 } // namespace
 
+// A block resolves its inputs in two phases. Every output the block
+// creates is available before any input is resolved, so a transaction may
+// spend an output of a transaction that comes after it in the block's
+// canonical (txid) order.
+void CheckTwoPhaseResolution() {
+    World world;
+    Built built = BuildPayments(world);
+    std::string error;
+    IdentityDigests first_id, second_id;
+    Check(ComputeIdentities(built.first, built.profile.transaction,
+                            world.parent.chain_id, first_id, error),
+          "first identity");
+    // Vary the spender's value until it sorts before the payment it spends.
+    uint64_t value = 10000;
+    for (;; --value) {
+        built.second = Payment(Outpoint{first_id.txid, 0}, value);
+        Check(ComputeIdentities(built.second, built.profile.transaction,
+                                world.parent.chain_id, second_id, error),
+              "second identity");
+        if (second_id.txid < first_id.txid) break;
+    }
+    OrdinaryBlockConnected connected;
+    Check(ConnectOrdinaryBlock({built.second, built.first}, world.parent,
+                               built.profile, kMonetary, world.view,
+                               world.utxo, world.monetary, connected, error),
+          "a spend of a later transaction's output: " + error);
+}
+
+// The coins a block creates record the parent's median time past, which
+// the caller supplies; it need not equal the parent header's own time.
+void CheckParentMedianTimePast() {
+    World world;
+    Built built = BuildPayments(world);
+    built.profile.parent_mtp = world.parent.header.time - 100;
+    std::string error;
+    OrdinaryBlockConnected connected;
+    Check(ConnectOrdinaryBlock({built.first}, world.parent, built.profile,
+                               kMonetary, world.view, world.utxo,
+                               world.monetary, connected, error),
+          "a parent median time past below the parent's time: " + error);
+    IdentityDigests first_id;
+    Check(ComputeIdentities(built.first, built.profile.transaction,
+                            world.parent.chain_id, first_id, error),
+          "first identity");
+    const auto created = world.view.find(Outpoint{first_id.txid, 0});
+    Check(created != world.view.end() &&
+              created->second.creation_parent_mtp == built.profile.parent_mtp,
+          "a created coin records the parent median time past");
+}
+
+// A post-genesis state root commits the header history root, so the
+// state a block reaches carries a non-empty history root.
+void CheckHistoryRootInStateRoot() {
+    World world;
+    Built built = BuildPayments(world);
+    std::string error;
+    OrdinaryBlockConnected connected;
+    Check(ConnectOrdinaryBlock({built.first}, world.parent, built.profile,
+                               kMonetary, world.view, world.utxo,
+                               world.monetary, connected, error),
+          "connect one payment: " + error);
+    Check(connected.monetary.state.history_root != Hash{},
+          "the block's state carries the header history root");
+    Check(connected.state_root ==
+              StateRoot(world.parent.chain_id, world.parent.header.height + 1,
+                        connected.utxo_root, connected.monetary.state),
+          "the state root commits that history root");
+}
+
+// Phase 1 registers every output the block creates. A repeated TxID, or an
+// output on the outpoint of a coin that exists before the block, rejects the
+// block, even when the block also spends that coin.
+void CheckPhaseOneOutputs() {
+    std::string error;
+    {
+        World world;
+        Built built = BuildPayments(world);
+        OrdinaryBlockConnected connected;
+        Check(!ConnectOrdinaryBlock({built.first, built.first}, world.parent,
+                                    built.profile, kMonetary, world.view,
+                                    world.utxo, world.monetary, connected,
+                                    error) &&
+                  error == "duplicate transaction id",
+              "a repeated TxID rejects the block: " + error);
+    }
+    {
+        World world;
+        Built built = BuildPayments(world);
+        IdentityDigests first_id;
+        Check(ComputeIdentities(built.first, built.profile.transaction,
+                                world.parent.chain_id, first_id, error),
+              "first identity");
+        // A pre-block coin on the outpoint the first payment creates, spent
+        // by an earlier transaction of the same block.
+        Coin occupant = MakeFunding(0, 0, 3000, world.branch);
+        occupant.outpoint = Outpoint{first_id.txid, 0};
+        World occupied;
+        Check(occupied.view.emplace(occupant.outpoint, occupant).second &&
+                  occupied.utxo.Insert(occupant),
+              "occupant coin");
+        occupied.parent.header.state_root =
+            StateRoot(occupied.parent.chain_id, occupied.parent.header.height,
+                      occupied.utxo.Root(), occupied.monetary);
+        const Transaction take = Payment(occupant.outpoint, 2000);
+        OrdinaryBlockConnected connected;
+        Check(!ConnectOrdinaryBlock({take, built.first}, occupied.parent,
+                                    built.profile, kMonetary, occupied.view,
+                                    occupied.utxo, occupied.monetary,
+                                    connected, error) &&
+                  error == "created outpoint already occupied",
+              "an output on a pre-block coin's outpoint rejects the block "
+              "even when the block spends that coin: " + error);
+    }
+}
+
+// A coin spent by two transactions of a block is a duplicate spend.
+void CheckDuplicateSpend() {
+    std::string error;
+    {
+        World world;
+        Built built = BuildPayments(world);
+        Transaction again = Payment(world.funding.outpoint, 14000);
+        OrdinaryBlockConnected connected;
+        Check(!ConnectOrdinaryBlock({built.first, again}, world.parent,
+                                    built.profile, kMonetary, world.view,
+                                    world.utxo, world.monetary, connected,
+                                    error) &&
+                  error == "duplicate spend",
+              "two transactions spending one coin: " + error);
+    }
+    {
+        World world;
+        Built built = BuildPayments(world);
+        // Within one transaction a repeated outpoint is malformed framing.
+        Transaction twice = Payment(world.funding.outpoint, 14000);
+        twice.inputs.push_back(twice.inputs[0]);
+        OrdinaryBlockConnected connected;
+        Check(!ConnectOrdinaryBlock({twice}, world.parent, built.profile,
+                                    kMonetary, world.view, world.utxo,
+                                    world.monetary, connected, error) &&
+                  error == "repeated outpoint",
+              "one transaction spending a coin twice: " + error);
+    }
+    {
+        // Two spends of an output of a later transaction.
+        World world;
+        Built built = BuildPayments(world);
+        Transaction other = built.second;
+        other.outputs[0].value -= 1;
+        OrdinaryBlockConnected connected;
+        Check(!ConnectOrdinaryBlock({built.second, other, built.first},
+                                    world.parent, built.profile, kMonetary,
+                                    world.view, world.utxo, world.monetary,
+                                    connected, error) &&
+                  error == "duplicate spend",
+              "two spends of a later transaction's output: " + error);
+    }
+}
+
+// A coin spent before the transaction that creates it resolves to the
+// record it has when created after: the spender's validation is the same,
+// so it is reused from the cache.
+void CheckSpentAheadRecord() {
+    std::string error;
+    ClearOrdinaryValidationCache();
+    {
+        World world;
+        Built built = BuildPayments(world);
+        OrdinaryBlockConnected connected;
+        Check(ConnectOrdinaryBlock({built.first, built.second}, world.parent,
+                                   built.profile, kMonetary, world.view,
+                                   world.utxo, world.monetary, connected,
+                                   error),
+              "dependency order: " + error);
+    }
+    const auto warmed = GetOrdinaryValidationCacheStats();
+    {
+        World world;
+        Built built = BuildPayments(world);
+        OrdinaryBlockConnected connected;
+        Check(ConnectOrdinaryBlock({built.second, built.first}, world.parent,
+                                   built.profile, kMonetary, world.view,
+                                   world.utxo, world.monetary, connected,
+                                   error),
+              "spend before creation: " + error);
+    }
+    const auto after = GetOrdinaryValidationCacheStats();
+    Check(after.misses == warmed.misses && after.hits > warmed.hits,
+          "a coin spent ahead resolves to its created record");
+}
+
+// The parent's coinbase coins enter the tree at this block. One landing on
+// an outpoint a coin already holds rejects the block.
+void CheckPendingCoinbaseOccupied() {
+    World world;
+    Built built = BuildPayments(world);
+    Coin pending = world.other;
+    pending.coinbase = true;
+    pending.creation_height = world.parent.header.height;
+    world.parent.pending_coinbase = {pending};
+    std::string error;
+    OrdinaryBlockConnected connected;
+    Check(!ConnectOrdinaryBlock({built.first}, world.parent, built.profile,
+                                kMonetary, world.view, world.utxo,
+                                world.monetary, connected, error) &&
+              error == "created outpoint already occupied",
+          "a parent coinbase coin on an occupied outpoint: " + error);
+}
+
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--only") {
+            const std::string name = argv[2];
+            if (name == "two-phase") CheckTwoPhaseResolution();
+            else if (name == "parent-mtp") CheckParentMedianTimePast();
+            else if (name == "history-root") CheckHistoryRootInStateRoot();
+            else if (name == "phase-one") CheckPhaseOneOutputs();
+            else if (name == "duplicate-spend") CheckDuplicateSpend();
+            else if (name == "spent-ahead") CheckSpentAheadRecord();
+            else if (name == "pending-occupied") CheckPendingCoinbaseOccupied();
+            else throw std::runtime_error("unknown check " + name);
+            std::cout << name << " passed\n";
+            return 0;
+        }
         const bool report = argc == 2 && std::string(argv[1]) == "--report";
         const Report result = Run();
         CheckBurnErasureAndEmptyTxRoot();
+        CheckTwoPhaseResolution();
+        CheckParentMedianTimePast();
+        CheckHistoryRootInStateRoot();
+        CheckPhaseOneOutputs();
+        CheckDuplicateSpend();
+        CheckSpentAheadRecord();
+        CheckPendingCoinbaseOccupied();
         if (report) PrintReport(result);
         else std::cout << "ordinary block connect/disconnect checks passed\n";
         return 0;

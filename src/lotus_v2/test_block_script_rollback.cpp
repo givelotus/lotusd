@@ -2,6 +2,7 @@
 // In-memory rollback when an ordinary witness script fails.
 // Not lotusd ConnectTip and not a claim that lotusd accepted a block.
 #include "block.h"
+#include "header_history.h"
 
 #include "commitment.h"
 #include "signing.h"
@@ -16,6 +17,20 @@
 using namespace lotus::v2;
 
 namespace {
+
+// A frontier of count synthetic ancestors, for a synthetic parent at that
+// height.
+HeaderHistoryFrontier SyntheticFrontier(const ChainId &chain_id, uint64_t count) {
+    HeaderHistoryFrontier frontier;
+    for (uint64_t i = 0; i < count; ++i) {
+        Hash256 id{};
+        id[0] = uint8_t(i);
+        id[1] = uint8_t(i >> 8);
+        id[31] = 0xa5;
+        frontier = AppendHeaderToFrontier(chain_id, frontier, id);
+    }
+    return frontier;
+}
 void Check(bool ok, const std::string &message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -110,6 +125,9 @@ struct World {
                   utxo.Insert(funding) && utxo.Insert(other),
               "parent coins");
         parent.chain_id = Chain();
+        parent.history_frontier = SyntheticFrontier(parent.chain_id, 99);
+        monetary.history_root =
+            HeaderHistoryRoot(parent.chain_id, parent.history_frontier);
         parent.monetary = monetary;
         parent.header.height = 99;
         parent.header.time = 50000;
