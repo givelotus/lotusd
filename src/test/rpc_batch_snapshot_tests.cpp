@@ -176,7 +176,14 @@ BOOST_AUTO_TEST_CASE(atomic_batch_capacity_accounts_for_parent_child_links) {
         measured_usage = measured.DynamicMemoryUsage();
     }
     for (const bool exact_fit : {false, true}) {
-        options.max_size_bytes = measured_usage - (exact_fit ? 0 : 1);
+        // CanFitRawTxBatch reserves NextTxMap::EntryUsageUpperBound() per input
+        // so interior radix-tree allocations never exceed the configured cap.
+        const size_t headroom =
+            exact_fit
+                ? child.vin.size() * CTxMemPool::NextTxMap::EntryUsageUpperBound()
+                : 0;
+        options.max_size_bytes =
+            exact_fit ? (measured_usage + headroom) : (measured_usage - 1);
         CTxMemPool bounded(GetConfig(), options);
         LOCK2(cs_main, bounded.cs);
         bounded.addUnchecked(TestMemPoolEntryHelper().FromTx(parent));
