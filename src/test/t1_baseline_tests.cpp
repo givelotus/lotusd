@@ -10,6 +10,7 @@
 #include <coins.h>
 #include <hash.h>
 #include <lotus_v2/sparse_state.h>
+#include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <streams.h>
 #include <util/strencodings.h>
@@ -84,6 +85,8 @@ std::string LegacyBytes(const CMutableTransaction &mtx) {
 BOOST_AUTO_TEST_CASE(regtest_genesis) {
     const auto params = CreateChainParams(*m_node.args, ChainType::REGTEST);
     const CBlock &genesis = params->GenesisBlock();
+    // A block id commits to its network's chain id.
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
     BOOST_TEST_MESSAGE("regtest genesis " << genesis.GetHash().GetHex()
                                           << " merkle "
                                           << genesis.hashMerkleRoot.GetHex());
@@ -91,8 +94,8 @@ BOOST_AUTO_TEST_CASE(regtest_genesis) {
     // wrapped form. Its TxId, TxHash and so the merkle root are unchanged,
     // but the header commits to the block size, which changes; before it was
     // 078419172a86430dea899ecec3abd6c4ad8b56fbadc617aacd5b71d1a9038cb6.
-    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "b1b2fce8cc5c3e90a848097de3f169a39ea8ea226aebbd711b0aec2327d4b9b5");
-    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "ab7a9a3a45e6decf448edff44e2904ba8531902e11e5bc8a7bf8833661220aca");
+    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "0cb3a83e14fbb33cc6dfcd06af8661472c47b9385aa3b18b9cd9dc6746fbc71a");
+    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "cddb75091a09734ba4234b209d1a2d21a8cd56f26e6d221941a168f58d0a338b");
 }
 
 BOOST_AUTO_TEST_CASE(pure_v7_identities) {

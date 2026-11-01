@@ -790,8 +790,13 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
         tmpl.v2_base_state = V2TemplateBaseState{};
         tmpl.v2_base_state.utxo_root = tmpl.tip_utxo_root;
         tmpl.v2_base_state.mon_state = tmpl.tip_mon_state;
+        tmpl.v2_base_state.history_frontier = GetV2NextBlockHistoryFrontier(
+                tmpl.prev_block_hash, uint64_t(tmpl.next_height))
+                .value_or(lotus::v2::HeaderHistoryFrontier{});
         tmpl.v2_base_state.height = uint64_t(tmpl.next_height);
         tmpl.v2_base_state.parent_mtp = uint64_t(tmpl.parent_mtp);
+        GetV2BlockPendingCoinbase(tmpl.prev_block_hash,
+                                  tmpl.v2_base_state.parent_pending_coinbase);
         tmpl.roots_ready = true;
     }
 
@@ -942,8 +947,15 @@ void MiningTemplateSnapshot::EnsureRoots() const {
             v2_base_state = V2TemplateBaseState{};
             v2_base_state.utxo_root = tip_utxo_root;
             v2_base_state.mon_state = tip_mon_state;
+            v2_base_state.history_frontier = GetV2NextBlockHistoryFrontier(
+                prev_block_hash, uint64_t(next_height))
+                .value_or(lotus::v2::HeaderHistoryFrontier{});
             v2_base_state.height = uint64_t(next_height);
             v2_base_state.parent_mtp = uint64_t(parent_mtp);
+            if (next_height > 0) {
+                GetV2BlockPendingCoinbase(prev_block_hash,
+                                          v2_base_state.parent_pending_coinbase);
+            }
             ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root, {});
         } else {
             v2_base_state = BuildV2TemplateBaseState(
@@ -976,11 +988,17 @@ void MiningTemplateSnapshot::EnsureRoots() const {
                         std::make_shared<const lotus::v2::UtxoOverlayArena>(
                             overlay.GetUtxoArena());
                     v2_base_state.mon_state = overlay.GetBaseMonetaryState();
+                    v2_base_state.history_frontier =
+                        GetV2NextBlockHistoryFrontier(
+                prev_block_hash, uint64_t(next_height))
+                .value_or(lotus::v2::HeaderHistoryFrontier{});
                     v2_base_state.non_cb_tx_count = overlay.GetTxCount();
                     v2_base_state.sum_non_cb_effective_cost =
                         overlay.GetSumNonCbEffectiveCost();
                     v2_base_state.height = uint64_t(next_height);
                     v2_base_state.parent_mtp = uint64_t(parent_mtp);
+                    GetV2BlockPendingCoinbase(
+                        prev_block_hash, v2_base_state.parent_pending_coinbase);
                     ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
                                                non_coinbase_txs);
                 }
@@ -1013,11 +1031,16 @@ void MiningTemplateSnapshot::EnsureRoots() const {
             std::make_shared<const lotus::v2::UtxoOverlayArena>(
                 overlay.GetUtxoArena());
         v2_base_state.mon_state = overlay.GetBaseMonetaryState();
+        v2_base_state.history_frontier = GetV2NextBlockHistoryFrontier(
+                prev_block_hash, uint64_t(next_height))
+                .value_or(lotus::v2::HeaderHistoryFrontier{});
         v2_base_state.non_cb_tx_count = overlay.GetTxCount();
         v2_base_state.sum_non_cb_effective_cost =
             overlay.GetSumNonCbEffectiveCost();
         v2_base_state.height = uint64_t(next_height);
         v2_base_state.parent_mtp = uint64_t(parent_mtp);
+        GetV2BlockPendingCoinbase(prev_block_hash,
+                                  v2_base_state.parent_pending_coinbase);
         ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
                                    non_coinbase_txs);
         roots_ready = true;
