@@ -23,6 +23,7 @@ FINAL_HEIGHT = 399
 
 
 class AssumeutxoTest(BitcoinTestFramework):
+    legacy_xec_amounts = True
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     requires = {"wallet"}
@@ -116,7 +117,7 @@ class AssumeutxoTest(BitcoinTestFramework):
 
         assert_equal(
             dump_output["txoutset_hash"],
-            "e991114bf2e506b572bf601810835a90ca0d61244a1275b658a0c4313fa357dd",
+            "57be901aa97b5d41d903747281afd1f299be845c803cc13a06e5bb625398dc65",
         )
         assert_equal(dump_output["nchaintx"], 334)
         assert_equal(n0.getblockchaininfo()["blocks"], SNAPSHOT_BASE_HEIGHT)
