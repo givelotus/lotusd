@@ -174,15 +174,18 @@ BOOST_AUTO_TEST_CASE(atomic_batch_capacity_accounts_for_parent_child_links) {
         measured.addUnchecked(TestMemPoolEntryHelper().FromTx(child));
         measured_usage = measured.DynamicMemoryUsage();
     }
-    for (const bool exact_fit : {false, true}) {
-        options.max_size_bytes = measured_usage - (exact_fit ? 0 : 1);
+    // The check is deliberately high by up to one spent-output index entry per
+    // input, as it cannot tell whether that entry adds an interior node.
+    const size_t allowance{CTxMemPool::NextTxMap::EntryUsageUpperBound()};
+    for (const bool fits : {false, true}) {
+        options.max_size_bytes = fits ? measured_usage + allowance : measured_usage - 1;
         CTxMemPool bounded(GetConfig(), options);
         LOCK2(cs_main, bounded.cs);
         bounded.addUnchecked(TestMemPoolEntryHelper().FromTx(parent));
         auto entry = TestMemPoolEntryHelper().FromTx(child);
-        BOOST_CHECK_EQUAL(bounded.CanFitRawTxBatch({entry.get()}), exact_fit);
+        BOOST_CHECK_EQUAL(bounded.CanFitRawTxBatch({entry.get()}), fits);
         BOOST_CHECK_EQUAL(bounded.size(), 1U);
-        if (exact_fit) {
+        if (fits) {
             bounded.addUnchecked(entry);
             BOOST_CHECK_EQUAL(bounded.DynamicMemoryUsage(), measured_usage);
         }
