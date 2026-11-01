@@ -93,6 +93,7 @@ static constexpr auto UNCONDITIONAL_RELAY_DELAY = 2min;
 static constexpr size_t TX_ADMISSION_MAX_BATCH{256};
 /** How long the idle admission thread waits before checking for shutdown. */
 static constexpr auto TX_ADMISSION_IDLE_WAIT{100ms};
+static constexpr auto MAX_BLOCK_SYNC_DEFERRAL{1s};
 /**
  * Headers download timeout.
  * Timeout = base + per_header * (expected number of headers)
@@ -664,6 +665,13 @@ struct Peer {
     /** Whether we've sent our peer a sendheaders message. **/
     std::atomic<bool> m_sent_sendheaders{false};
 
+    // These mirrors allow the message thread to avoid reading CNodeState
+    // while it handles transaction requests.
+    std::atomic<bool> m_preferred_download{false};
+    std::atomic<bool> m_sync_started{false};
+    SteadyClock::time_point m_last_block_sync_pass
+        GUARDED_BY(NetEventsInterface::g_msgproc_mutex){};
+
     /** When to potentially disconnect peer for stalling headers download */
     std::chrono::microseconds m_headers_sync_timeout
         GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
@@ -868,11 +876,15 @@ public:
     void AddRelayShortIdAnnouncements(
         const CNode &node, const uint256 &epoch_id,
         const std::vector<uint64_t> &short_ids) override {
+        const PeerRef peer = GetPeerRef(node.GetId());
+        if (!peer) {
+            return;
+        }
         const auto now{GetTime<std::chrono::microseconds>()};
-        LOCK(cs_main);
+        LOCK(m_shortid_request_mutex);
         for (const uint64_t short_id : short_ids) {
             AddShortIdAnnouncement(
-                node, txrelay::ShortIdRequestKey(epoch_id, short_id), now);
+                node, *peer, txrelay::ShortIdRequestKey(epoch_id, short_id), now);
         }
     }
     bool HaveRelayShortId(const uint256 &context_id,
@@ -1113,7 +1125,7 @@ private:
      */
     void ProcessValidTx(NodeId nodeid, const CTransactionRef &tx,
                         std::vector<CTransactionRef> *relay_batch = nullptr)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex, ::cs_main, cs_main,
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex,
                                  m_tx_download_mutex);
 
     /**
@@ -1397,9 +1409,10 @@ private:
      * Track an announcement in a negotiated short-ID epoch.
      * These keys never enter the full transaction download manager.
      */
-    void AddShortIdAnnouncement(const CNode &node, const uint256 &request_key,
+    void AddShortIdAnnouncement(const CNode &node, const Peer &peer,
+                                const uint256 &request_key,
                                 std::chrono::microseconds current_time)
-        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+        EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex);
 
     /**
      * Register with InvRequestTracker that a PROOF INV has been received from a
@@ -1501,7 +1514,8 @@ private:
     node::TxDownloadManager m_txdownloadman GUARDED_BY(m_tx_download_mutex);
 
     /** Negotiated relay epoch keys only. Full transaction IDs stay in the download manager. */
-    InvRequestTracker<uint256> m_shortid_request GUARDED_BY(cs_main);
+    Mutex m_shortid_request_mutex;
+    InvRequestTracker<uint256> m_shortid_request GUARDED_BY(m_shortid_request_mutex);
 
     Mutex cs_proofrequest;
     InvRequestTracker<avalanche::ProofId>
@@ -1596,7 +1610,7 @@ private:
                         const txrelay::EpochKey &epoch) const;
     /** Forget short-id requests that this transaction fulfils */
     void ForgetShortIdRequests(const TxId &txid)
-        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+        EXCLUSIVE_LOCKS_REQUIRED(!m_shortid_request_mutex);
 
     /**
      * Transactions waiting for the next relay tick. Appending is O(1) per
@@ -2595,9 +2609,9 @@ void PeerManagerImpl::PushNodeVersion(const Config &config, CNode &pnode,
 }
 
 void PeerManagerImpl::AddShortIdAnnouncement(
-    const CNode &node, const uint256 &request_key,
+    const CNode &node, const Peer &peer, const uint256 &request_key,
     std::chrono::microseconds current_time) {
-    AssertLockHeld(::cs_main);
+    AssertLockHeld(m_shortid_request_mutex);
     const bool bypass_limits = node.HasPermission(
         SHORTID_REQUEST_PARAMS.bypass_request_limits_permissions);
     if (TooManyAnnouncements(m_shortid_request, node.GetId(),
@@ -2605,8 +2619,7 @@ void PeerManagerImpl::AddShortIdAnnouncement(
         return;
     }
 
-    const CNodeState *state = State(node.GetId());
-    const bool preferred = state && state->fPreferredDownload;
+    const bool preferred = peer.m_preferred_download.load(std::memory_order_relaxed);
     const auto request_time = ComputeRequestTime(
         m_shortid_request, node.GetId(), SHORTID_REQUEST_PARAMS, current_time,
         preferred, bypass_limits);
@@ -2870,7 +2883,7 @@ void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
             LOCK(m_tx_download_mutex);
             m_txdownloadman.DisconnectedPeer(nodeid);
         }
-        m_shortid_request.DisconnectedPeer(nodeid);
+        WITH_LOCK(m_shortid_request_mutex, m_shortid_request.DisconnectedPeer(nodeid));
         m_num_preferred_download_peers -= state->fPreferredDownload;
         m_peers_downloading_from -= (!state->vBlocksInFlight.empty());
         assert(m_peers_downloading_from >= 0);
@@ -2887,7 +2900,7 @@ void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
             assert(m_peers_downloading_from == 0);
             assert(m_outbound_peers_with_protect_from_disconnect == 0);
             WITH_LOCK(m_tx_download_mutex, m_txdownloadman.CheckIsEmpty());
-            assert(m_shortid_request.Size() == 0);
+            WITH_LOCK(m_shortid_request_mutex, assert(m_shortid_request.Size() == 0));
         }
     }
 
@@ -4020,7 +4033,7 @@ std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
     selected.reserve(txs.size());
     // A wire response is bounded to 4096 bodies by the handler. Lookup is
     // O(log(requests)) per body; no growing request/window scan or copy.
-    LOCK(cs_main);
+    LOCK(m_shortid_request_mutex);
     const auto now{GetTime<std::chrono::microseconds>()};
     for (const auto &tx : txs) {
         const auto short_id{m_txrelay_index.ShortId(*epoch, tx->GetId())};
@@ -4110,12 +4123,12 @@ void PeerManagerImpl::ProcessShortTxResponse(
 }
 
 void PeerManagerImpl::ForgetShortIdRequests(const TxId &txid) {
-    AssertLockHeld(::cs_main);
+    LOCK(m_shortid_request_mutex);
     if (m_shortid_request.Size() == 0) {
         return;
     }
     m_txrelay_index.ForEachEpoch([&](const txrelay::EpochKey &epoch)
-                                     EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+                                     EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
         m_shortid_request.ForgetInvId(txrelay::ShortIdRequestKey(
             epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
     });
@@ -5606,7 +5619,6 @@ void PeerManagerImpl::ProcessValidTx(
     std::vector<CTransactionRef> *relay_batch) {
     AssertLockNotHeld(m_peer_mutex);
     AssertLockHeld(g_msgproc_mutex);
-    AssertLockHeld(::cs_main);
     AssertLockHeld(m_tx_download_mutex);
 
     m_txdownloadman.MempoolAcceptedTx(tx);
@@ -5658,13 +5670,15 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     // Whichever way it came, it answers this peer's announcements of its short
     // id. Other peers' stay registered until the transaction is accepted: this
     // copy may never get a verdict, or may fail where another would not.
-    m_txrelay_index.ForEachEpoch([&](const txrelay::EpochKey &epoch)
-                                     EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-        m_shortid_request.ReceivedResponse(
-            pfrom.GetId(),
-            txrelay::ShortIdRequestKey(
-                epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
-    });
+    {
+        LOCK(m_shortid_request_mutex);
+        m_txrelay_index.ForEachEpoch([&](const txrelay::EpochKey &epoch)
+                                         EXCLUSIVE_LOCKS_REQUIRED(m_shortid_request_mutex) {
+            m_shortid_request.ReceivedResponse(
+                pfrom.GetId(), txrelay::ShortIdRequestKey(
+                    epoch.epoch_id, m_txrelay_index.ShortId(epoch, txid)));
+        });
+    }
     if (m_mempool.exists(txid)) {
         ForgetShortIdRequests(txid);
     }
@@ -6784,6 +6798,8 @@ void PeerManagerImpl::ProcessMessage(
                  pfrom.HasPermission(NetPermissionFlags::NoBan)) &&
                 !pfrom.IsAddrFetchConn() && CanServeBlocks(*peer);
             m_num_preferred_download_peers += state->fPreferredDownload;
+            peer->m_preferred_download.store(state->fPreferredDownload,
+                                             std::memory_order_relaxed);
         }
 
         // Attempt to initialize address relay for outbound peers and use result
@@ -7220,12 +7236,12 @@ void PeerManagerImpl::ProcessMessage(
         }
         const uint64_t missing{missing_req_keys.size() - in_flight};
         if (!missing_req_keys.empty()) {
-            LOCK(cs_main);
+            LOCK(m_shortid_request_mutex);
             for (const TxId &req_key : missing_req_keys) {
                 if (interruptMsgProc) {
                     return;
                 }
-                AddShortIdAnnouncement(pfrom, req_key, current_time);
+                AddShortIdAnnouncement(pfrom, *peer, req_key, current_time);
             }
         }
         if (auto *m{node::GetNodeMetrics()}) {
@@ -7335,7 +7351,6 @@ void PeerManagerImpl::ProcessMessage(
             }
 
             if (inv.IsMsgTx()) {
-                LOCK2(cs_main, m_tx_download_mutex);
                 const TxId txid(inv.hash);
                 auto *metrics = node::GetNodeMetrics();
                 if (metrics) {
@@ -7360,8 +7375,9 @@ void PeerManagerImpl::ProcessMessage(
                 }
 
                 if (!m_chainman.IsInitialBlockDownload()) {
-                    const bool fAlreadyHave{m_txdownloadman.AddTxAnnouncement(
-                        pfrom.GetId(), txid, current_time)};
+                    const bool fAlreadyHave = WITH_LOCK(m_tx_download_mutex,
+                        return m_txdownloadman.AddTxAnnouncement(
+                            pfrom.GetId(), txid, current_time));
                     if (metrics && fAlreadyHave) {
                         metrics->txrelay_announce_dup.Add(size_t(node::TxRelayKind::FULL));
                     }
@@ -10761,13 +10777,29 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         return true;
     }
 
-    bool sync_blocks_and_headers_from_peer = false;
+    const auto should_sync_from_peer =
+        [&](const CNodeState &state) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+            // Prefer outbound peers, with an inbound fallback when we have
+            // no preferred peers or none has given us blocks to download.
+            return state.fPreferredDownload ||
+                   (CanServeBlocks(*peer) && !pto->IsAddrFetchConn() &&
+                    (m_num_preferred_download_peers == 0 ||
+                     mapBlocksInFlight.empty()));
+        };
 
     MaybeSendAddr(*pto, *peer, current_time);
 
     MaybeSendSendHeaders(*pto, *peer);
 
-    {
+    const bool need_initial_sync =
+        !peer->m_sync_started.load(std::memory_order_relaxed) &&
+        CanServeBlocks(*peer);
+    const bool has_headers_to_relay =
+        WITH_LOCK(peer->m_block_inv_mutex,
+                  return !peer->m_blocks_for_headers_relay.empty());
+    if (need_initial_sync || has_headers_to_relay ||
+        m_chainman.IsInitialBlockDownload() ||
+        m_v2_protocol_handler.GetLastPeerKnownBlock(pto->GetId()).has_value()) {
         LOCK(cs_main);
 
         CNodeState &state = *State(pto->GetId());
@@ -10777,32 +10809,11 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
             m_chainman.m_best_header = m_chainman.ActiveChain().Tip();
         }
 
-        // Determine whether we might try initial headers sync or parallel
-        // block download from this peer -- this mostly affects behavior while
-        // in IBD (once out of IBD, we sync from all peers).
-        if (state.fPreferredDownload) {
-            sync_blocks_and_headers_from_peer = true;
-        } else if (CanServeBlocks(*peer) && !pto->IsAddrFetchConn()) {
-            // Typically this is an inbound peer. If we don't have any outbound
-            // peers, or if we aren't downloading any blocks from such peers,
-            // then allow block downloads from this peer, too.
-            // We prefer downloading blocks from outbound peers to avoid
-            // putting undue load on (say) some home user who is just making
-            // outbound connections to the network, but if our only source of
-            // the latest blocks is from an inbound peer, we have to be sure to
-            // eventually download it (and not just wait indefinitely for an
-            // outbound peer to have it).
-            if (m_num_preferred_download_peers == 0 ||
-                mapBlocksInFlight.empty()) {
-                sync_blocks_and_headers_from_peer = true;
-            }
-        }
-
         if (!state.fSyncStarted && CanServeBlocks(*peer) &&
             !m_chainman.m_blockman.LoadingBlocks()) {
             // Only actively request headers from a single peer, unless we're
             // close to today.
-            if ((nSyncStarted == 0 && sync_blocks_and_headers_from_peer) ||
+            if ((nSyncStarted == 0 && should_sync_from_peer(state)) ||
                 m_chainman.m_best_header->Time() > GetAdjustedTime() - 24h) {
                 const CBlockIndex *pindexStart = m_chainman.m_best_header;
                 /**
@@ -10824,6 +10835,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                         peer->m_starting_height);
 
                     state.fSyncStarted = true;
+                    peer->m_sync_started.store(true, std::memory_order_relaxed);
                     peer->m_headers_sync_timeout =
                         current_time + HEADERS_DOWNLOAD_TIMEOUT_BASE +
                         (
@@ -11343,9 +11355,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     }
 
     std::vector<CInv> vGetData;
-    {
-        LOCK(cs_main);
-
+    const auto check_block_sync = [&]() EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
         CNodeState &state = *State(pto->GetId());
 
         // Detect whether we're stalling
@@ -11436,6 +11446,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                         // will also result in at least one more getheaders
                         // message to be sent to this peer (eventually).
                         state.fSyncStarted = false;
+                        peer->m_sync_started.store(false, std::memory_order_relaxed);
                         nSyncStarted--;
                         peer->m_headers_sync_timeout = 0us;
                     }
@@ -11455,7 +11466,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         // Message: getdata (blocks)
         //
         if (CanServeBlocks(*peer) &&
-            ((sync_blocks_and_headers_from_peer && !IsLimitedPeer(*peer)) ||
+            ((should_sync_from_peer(state) && !IsLimitedPeer(*peer)) ||
              !m_chainman.IsInitialBlockDownload()) &&
             state.vBlocksInFlight.size() < MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
             std::vector<const CBlockIndex *> vToDownload;
@@ -11503,7 +11514,25 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 }
             }
         }
-    } // release cs_main
+        return false;
+    };
+    const auto sync_now{SteadyClock::now()};
+    if (need_initial_sync || m_chainman.IsInitialBlockDownload() ||
+        sync_now - peer->m_last_block_sync_pass >= MAX_BLOCK_SYNC_DEFERRAL) {
+        LOCK(cs_main);
+        peer->m_last_block_sync_pass = sync_now;
+        if (check_block_sync()) {
+            return true;
+        }
+    } else {
+        TRY_LOCK(cs_main, lock_main);
+        if (lock_main) {
+            peer->m_last_block_sync_pass = sync_now;
+            if (check_block_sync()) {
+                return true;
+            }
+        }
+    }
 
     auto addGetDataAndMaybeFlush = [&](uint32_t type, const uint256 &hash) {
         CInv inv(type, hash);
@@ -11548,22 +11577,19 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     //
     // Message: getdata (transactions)
     //
-    {
-        LOCK(cs_main);
-        {
-            LOCK(m_tx_download_mutex);
-            for (const TxId &txid : m_txdownloadman.GetRequestsToSend(
-                     pto->GetId(), current_time)) {
-                addGetDataAndMaybeFlush(MSG_TX, txid);
-            }
-        }
-        if (!vGetData.empty()) {
-            MakeAndPushMessage(*pto, NetMsgType::GETDATA, vGetData);
-        }
+    const auto tx_requests = WITH_LOCK(m_tx_download_mutex,
+        return m_txdownloadman.GetRequestsToSend(pto->GetId(), current_time));
+    for (const TxId &txid : tx_requests) {
+        addGetDataAndMaybeFlush(MSG_TX, txid);
+    }
+    if (!vGetData.empty()) {
+        MakeAndPushMessage(*pto, NetMsgType::GETDATA, vGetData);
+    }
 
-        const auto epochs{m_txrelay_index.Epochs()};
-        std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>>
-            short_requests;
+    const auto epochs{m_txrelay_index.Epochs()};
+    std::vector<std::pair<txrelay::EpochKey, std::vector<uint64_t>>> short_requests;
+    {
+        LOCK(m_shortid_request_mutex);
         for (const uint256 &key : m_shortid_request.GetRequestable(
                  pto->GetId(), current_time, nullptr)) {
             std::optional<uint64_t> short_id;
@@ -11601,27 +11627,27 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 current_time + SHORTID_REQUEST_PARAMS.getdata_interval);
         }
 
-        for (auto &[epoch, short_ids] : short_requests) {
-            for (size_t offset = 0; offset < short_ids.size();
-                 offset += lotus::v2::net::ShortTxRequest::MAX_SHORT_IDS) {
-                lotus::v2::net::ShortTxRequest req;
-                req.scope = static_cast<uint8_t>(
-                    lotus::v2::net::ReconScope::LIVE_MEMPOOL);
-                req.context_id = epoch.epoch_id;
-                req.salt_k0 = epoch.k0;
-                req.salt_k1 = epoch.k1;
-                req.short_ids.assign(
-                    short_ids.begin() + offset,
-                    short_ids.begin() +
-                        std::min(
-                            short_ids.size(),
-                            offset +
-                                lotus::v2::net::ShortTxRequest::MAX_SHORT_IDS));
-                MakeAndPushMessage(*pto, NetMsgType::GETSHORTTX, req);
-            }
-        }
+    }
 
-    } // release cs_main
+    for (auto &[epoch, short_ids] : short_requests) {
+        for (size_t offset = 0; offset < short_ids.size();
+             offset += lotus::v2::net::ShortTxRequest::MAX_SHORT_IDS) {
+            lotus::v2::net::ShortTxRequest req;
+            req.scope = static_cast<uint8_t>(
+                lotus::v2::net::ReconScope::LIVE_MEMPOOL);
+            req.context_id = epoch.epoch_id;
+            req.salt_k0 = epoch.k0;
+            req.salt_k1 = epoch.k1;
+            req.short_ids.assign(
+                short_ids.begin() + offset,
+                short_ids.begin() +
+                    std::min(
+                        short_ids.size(),
+                        offset +
+                            lotus::v2::net::ShortTxRequest::MAX_SHORT_IDS));
+            MakeAndPushMessage(*pto, NetMsgType::GETSHORTTX, req);
+        }
+    }
 
     MaybeSendFeefilter(*pto, *peer, current_time);
     return true;
