@@ -8,6 +8,7 @@
 #include "signing.h"
 
 #include <cstdint>
+#include <algorithm>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -276,11 +277,20 @@ bool Connect(World &world, const std::vector<Transaction> &txs,
                                 error);
 }
 
+// The coinbase's coins wait for the next block: they are the block's pending
+// coinbase coins, not in its view or tree.
 void ExpectCoinbaseCoin(const World &world, const OrdinaryCandidateProfile &profile,
-                        const CoinbasePlan &plan) {
-    const auto found = world.view.find(plan.coin);
-    Check(found != world.view.end(), "coinbase coin was not created");
-    const Coin &coin = found->second;
+                        const CoinbasePlan &plan,
+                        const OrdinaryBlockConnected &connected) {
+    Check(world.view.find(plan.coin) == world.view.end(),
+          "coinbase coin entered its own block's view");
+    const auto found = std::find_if(
+        connected.pending_coinbase.begin(), connected.pending_coinbase.end(),
+        [&](const Coin &c) { return c.outpoint == plan.coin; });
+    Check(found != connected.pending_coinbase.end(),
+          "coinbase coin was not created");
+    Check(connected.pending_coinbase.size() == 1, "one pending coinbase coin");
+    const Coin &coin = *found;
     Check(coin.coinbase && coin.creation_height == profile.candidate_height &&
               coin.creation_parent_mtp == profile.parent_mtp &&
               coin.output.value == plan.pay &&
@@ -298,7 +308,7 @@ void AcceptCoinbase(World &world, const OrdinaryCandidateProfile &profile,
     std::string error;
     Check(Connect(world, txs, profile, connected, error),
           "payable coinbase rejected: " + error);
-    ExpectCoinbaseCoin(world, profile, plan);
+    ExpectCoinbaseCoin(world, profile, plan, connected);
     Check(SameTransition(connected.monetary, plan.expected),
           "coinbase transition does not match AdvanceMonetary");
     Check(connected.monetary_bytes == EncodeMonetaryState(plan.expected.state) &&
@@ -350,8 +360,9 @@ void SameBlockSpendRollsBack() {
     OrdinaryBlockConnected discarded;
     Check(!Connect(world, {coinbase, spend}, profile, discarded, error),
           "same-block coinbase spend was accepted");
-    Check(error == "coinbase maturity or future coin",
-          "same-block spend error: " + error);
+    // The coinbase's coins enter the tree with the next block, so in its own
+    // block there is nothing to spend.
+    Check(error == "unresolved spend", "same-block spend error: " + error);
     ExpectParent(world);
 }
 
