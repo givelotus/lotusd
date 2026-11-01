@@ -37,12 +37,9 @@ RetainedBodyStatus ReadRetainedBlockBody(
         if (!ParseHeader(meta.header.data(), meta.header.size(), stored))
             return corrupt("retained body header encoding");
         const auto &aux = meta.auxiliary;
-        const std::array<uint8_t, 5> prefix{'L', 'V', '2', 'C', 1};
-        if (aux.size() < 6 || !std::equal(prefix.begin(), prefix.end(), aux.begin()) ||
-            !aux[5] || aux[5] > 11)
+        size_t offset = 0;
+        if (!DiskChainContextBodyOffset(aux, offset))
             return corrupt("retained body history framing");
-        const size_t offset = 6 + size_t(aux[5]) * HEADER_SIZE;
-        if (aux.size() < offset) return corrupt("retained body history framing");
         const size_t body_size = aux.size() - offset;
         if (body_size && (body_size != stored.size || body_size < HEADER_SIZE ||
             !std::equal(meta.header.begin(), meta.header.end(), aux.begin() + offset)))
