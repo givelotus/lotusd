@@ -25,12 +25,15 @@ std::vector<std::set<Key>> conflict_sets(std::span<const Body> tracked) {
     std::vector<std::size_t> parent(tracked.size());
     for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
     const auto find = [&](std::size_t i) {
-        while (parent[i] != i) i = parent[i];
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
         return i;
     };
+    // Two bodies conflict when they share an input, so one union per spender of each outpoint.
+    std::map<Outpoint, std::size_t> first_spender;
     for (std::size_t i = 0; i < tracked.size(); ++i) {
-        for (std::size_t j = i + 1; j < tracked.size(); ++j) {
-            if (directly_conflict(tracked[i], tracked[j])) parent[find(i)] = find(j);
+        for (const auto &input : tracked[i].inputs) {
+            const auto [found, inserted] = first_spender.try_emplace(input, i);
+            if (!inserted) parent[find(i)] = find(found->second);
         }
     }
     std::map<std::size_t, std::set<Key>> groups;
@@ -261,6 +264,8 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
             continue;
         }
         if (candidate) candidates.push_back(&a);
+        // §8.5: "every other member" of a set is blocked, so that includes one that can't be a candidate.
+        else if (set != nullptr) result.blocked_by_conflict.insert(a.body.key);
     }
     std::sort(candidates.begin(), candidates.end(), [&](const Active *a, const Active *b) {
         if (final_in(*a) != final_in(*b)) return final_in(*a);
@@ -275,7 +280,7 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         if (ok) {
             kept.push_back(candidate);
             if (!candidate->stored_in) result.preferred_stored_out.insert(body.key);
-        } else if (candidate->stored_in || final_in(*candidate)) {
+        } else {
             result.blocked_by_conflict.insert(body.key);
         }
     }
@@ -327,8 +332,13 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         }
     }
     result.working = best;
-    for (const auto *k : kept) {
-        if (!best.contains(k->body.key)) result.blocked_by_dependency.insert(k->body.key);
+    // §8.5: closure blocks every child it names, kept or not, stored IN or OUT, contested or not.
+    for (const auto &a : active) {
+        if (best.contains(a.body.key) || (bucket_has_contributor(a) && !contributes(a))) continue;
+        const auto missing = parent_txids(a.body, active, prefix, outside);
+        if (std::any_of(missing.begin(), missing.end(), [&](const Hash32 &parent) { return !met(best, parent); })) {
+            result.blocked_by_dependency.insert(a.body.key);
+        }
     }
     return result;
 }
