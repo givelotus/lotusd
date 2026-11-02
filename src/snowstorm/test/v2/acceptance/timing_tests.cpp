@@ -187,9 +187,10 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
                 for (std::size_t i = 0; i < nodes; ++i) {
                     for (std::size_t j = i + 1; j < nodes; ++j) host.connect(i, j, LinkOptions{rtt / 2, 0, loss, 1000});
                 }
-                // K=3 at four nodes needs all three replies, and at 10% loss a unanimous run long
-                // enough to freeze is out of reach, so that one combination asserts exact sets only.
-                const bool expect_freeze = nodes == 5 || loss == 0;
+                // At 10% loss each way a slot matches with probability 0.81, and a qualifying run is
+                // out of reach: by the independent table, about 8*10^6 rounds on average at K=3 and
+                // 9*10^4 at K=4. So the lossy runs assert exact sets only.
+                const bool expect_freeze = loss == 0;
                 const std::size_t total = nodes * 4;
                 const bool reached = host.run_until(
                     [&](const Host &h) {
