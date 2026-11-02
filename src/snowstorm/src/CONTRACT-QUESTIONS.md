@@ -268,3 +268,8 @@ No contradiction. For the record: `plurality_floor` uses `default_plurality_floo
 ## Q29. Contract v5.8's rule and what "once per unordered pair" means across a cut
 
 No contradiction, one reading to record. §8.5 asks for `conflict_double_final_in` once per unordered pair, and the node stores no pairs: it emits when a body's item reaches FINAL-in or a body joins a FINAL-in item. A cut discards item state (§5.4), so FINAL-in itself ends there, and two bodies that reach it again in a later epoch of the tip emit again. The per-item flag this replaces went at the same point. The node takes "once" as once per pair of live FINAL-ins, not once per tip, since a FINAL-in that ended isn't live. A bucket twin that conflicts its twin counts as one pair, reported once.
+
+## Q30. Which time is "its earliest clock's" after a restart (§8.5)
+
+§8.5 says a set's time is that of its earliest clock, and that a restart doesn't move it. These can pull apart. With `o1` first started at t0 and restarted after `o2` started, the lowest round clock is `o2`'s, whose time is later than `o1`'s. Taking that clock's time would let a restart move the set's time, so the node takes the earliest first start among the set's clocks. That reading can only fire sooner, and it never makes the floor longer than the contract's plain case. The time is read at the round's logical end, as the node's other round-end steps do, rather than the time of the call that ended it.
+
