@@ -358,6 +358,9 @@ private:
 
     // --- node_recovery.cpp.
     void discover(ShortId id, PeerId donor);
+    /** Every ID a frame disclosed, with one refresh and one recompute for the frame. */
+    void discover_all(std::span<const ShortId> ids, PeerId donor);
+    void discover_positives(std::span<const SignedItem> items, PeerId donor);
     bool over_quota(PeerId donor) const;
     bool usable_donor(ShortId id, PeerId peer) const;
     void register_donor(ShortId id, Record &record, PeerId donor);
@@ -497,6 +500,8 @@ private:
     bool suspended_{};
     bool defer_recompute_{};
     bool recompute_requested_{};
+    /** Inside discover_all: the conflict sets are current and an idle discover needn't walk them. */
+    bool discovering_{}, conflict_sets_fresh_{};
     std::uint32_t latched_k_{};
     CommitmentViewRef prefix_view_;
     mutable CommitmentViewRef working_view_;
