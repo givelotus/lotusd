@@ -11,6 +11,7 @@ and that it responds to getdata requests for blocks correctly:
 from test_framework.messages import (
     MSG_BLOCK,
     NODE_NETWORK_LIMITED,
+    NODE_TXRELAY_SHORTIDS,
     NODE_UTXO_SHARD,
     CInv,
     msg_getdata,
@@ -61,7 +62,9 @@ class NodeNetworkLimitedTest(BitcoinTestFramework):
         node = self.nodes[0].add_p2p_connection(P2PIgnoreInv())
 
         # UTXO shard service is independent of the pruned block-serving range.
-        expected_services = NODE_NETWORK_LIMITED | NODE_UTXO_SHARD
+        expected_services = (
+            NODE_NETWORK_LIMITED | NODE_UTXO_SHARD | NODE_TXRELAY_SHORTIDS
+        )
 
         self.log.info("Check that node has signalled expected services.")
         assert_equal(node.nServices, expected_services)
