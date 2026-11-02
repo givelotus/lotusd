@@ -1,0 +1,182 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_NODE_SNOWSTORM_HOLDING_H
+#define BITCOIN_NODE_SNOWSTORM_HOLDING_H
+
+#include <consensus/amount.h>
+#include <nodeid.h>
+#include <primitives/transaction.h>
+#include <primitives/txid.h>
+#include <txmempool.h>
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <span>
+#include <vector>
+
+namespace node {
+
+/**
+ * The rules of the bodies a node verified and tracks though its mempool holds a
+ * conflict.
+ *
+ * A node whose mempool holds one side of a double spend has to be able to vote
+ * for the other side, which needs that body in hand and known valid. The
+ * mempool's held set keeps such bodies beside its live entries, where nothing
+ * relays or mines them until they freeze. This class decides what enters and
+ * leaves it, and is the only thing that holds or evicts there. It keeps only
+ * what those decisions need beyond the mempool's own entry.
+ *
+ * It has no lock of its own. Every call reads or changes the mempool's held
+ * set, so the caller holds the mempool's lock: the host guards this class with
+ * it.
+ *
+ * Nothing here is measured. Every limit is a starting value.
+ */
+class SnowstormHolding {
+public:
+    using Key = PoolKey;
+    static Key KeyOf(const CTransaction &tx) { return PoolKey::Of(tx); }
+
+    struct Limits {
+        //! H: bodies held at once
+        size_t max_bodies{16};
+        size_t max_bytes{32 * 1024 * 1024};
+        //! Bodies held at once for one first donor
+        size_t max_per_donor{4};
+        //! The outpoint limit: bodies in the pool at once per spent outpoint,
+        //! the mempool's included
+        size_t max_per_outpoint{3};
+        //! Held ancestors above a held body
+        int max_depth{3};
+        //! Script budget, in units a full-rate input costs one of per second
+        uint64_t budget_rate{8000};
+        //! A donor's share of the rate, as a divisor
+        uint64_t donor_rate_divisor{8};
+    };
+    /** The limits for a node tracking at most `max_set` bodies. */
+    static Limits LimitsFor(uint64_t max_set);
+
+    //! What a held body's decisions need beside its entry in the mempool.
+    struct Body {
+        //! Its entry in the held set, which only this class evicts
+        const HeldEntry *entry{nullptr};
+        NodeId first_donor{-1};
+        int depth{0};
+    };
+
+    SnowstormHolding(Limits limits, CTxMemPool &mempool);
+
+    const Limits &limits() const { return m_limits; }
+    size_t Size() const { return m_bodies.size(); }
+    size_t Bytes() const { return m_bytes; }
+    const Body *Find(const Key &key) const;
+    //! Any held body with this TxId. Variants have the same outputs.
+    const Body *FindByTxId(const TxId &txid) const;
+    //! Whether a held body spends this outpoint now.
+    bool Spends(const COutPoint &outpoint) const;
+
+    //! Held bodies whose outputs `tx` spends.
+    std::vector<const Body *> HeldParents(const CTransaction &tx) const;
+    //! Held ancestors above a body with these inputs: 0 if it has no held parent.
+    int DepthOf(const CTransaction &tx) const;
+    //! Keys of `tx`'s held ancestors.
+    std::set<Key> HeldAncestors(const CTransaction &tx) const;
+
+    bool DonorAtLimit(NodeId donor) const;
+
+    /**
+     * Charge a body's scripts to its donor and the node before running them.
+     * A higher fee rate pays less, down to an eighth at 8x the relay floor, so a
+     * flood at the floor can't use up what paying bodies need.
+     *
+     * @return false, charging nothing, if either bucket can't cover it.
+     */
+    bool ChargeScripts(NodeId donor, Amount fee, size_t size, size_t inputs,
+                       int64_t floor_sat_per_kb, int64_t now_us);
+
+    /**
+     * The outpoints of `tx` at the outpoint limit, ascending: those with that
+     * many other bodies in the pool already, held or live. A body that leaves
+     * the pool frees its place at once.
+     */
+    std::vector<COutPoint> OutpointsAtLimit(const CTransaction &tx) const;
+
+    /**
+     * What to evict so that a new body of this size and fee rate fits: the lowest
+     * fee rate the core named as evictable, then the lowest fee rate of the rest,
+     * below its own, with each one's held descendants.
+     *
+     * @param protect    Never evicted, such as the new body's own ancestors
+     * @param is_frozen  A frozen body stays
+     * @param evictable  The core named this body at this incarnation
+     * @return the keys to evict, in removal order, or nothing if it can't fit
+     */
+    std::optional<std::vector<Key>>
+    PlanRoom(size_t size, Amount fee, const std::set<Key> &protect,
+             const std::function<bool(const Key &)> &is_frozen,
+             const std::function<bool(const Key &, uint64_t)> &evictable) const;
+
+    /**
+     * Hold a body in the mempool's held set, linked to its held parents.
+     * Returns it, or nullptr if it is held already.
+     */
+    const Body *Insert(CTransactionRef tx, Amount fee, int sig_checks, Body body);
+    //! Evict one body, leaving any child in place: see WithDescendants.
+    std::optional<HeldEntry> Remove(const Key &key);
+    //! A body's held descendants, itself first, each after its parents among them.
+    std::vector<Key> WithDescendants(const Key &key) const;
+    /** Evict every body for a new tip, returning them, parents last. */
+    std::vector<HeldEntry> ClearForTip();
+    /** The held bodies, parents before children. */
+    std::vector<const HeldEntry *> Ordered() const;
+
+private:
+    struct RateKey {
+        int64_t rate;
+        Key key;
+        bool operator<(const RateKey &o) const {
+            return rate != o.rate ? rate < o.rate : key < o.key;
+        }
+    };
+    static int64_t RateOf(Amount fee, size_t size);
+
+    /**
+     * The mempool, read and changed under its lock, which every caller holds.
+     * The analysis can't follow that lock through this reference, so the
+     * accessors below assert it as they run.
+     */
+    CTxMemPool &m_mempool;
+    std::span<const PoolKey> HeldSpenders(const COutPoint &outpoint) const;
+    CTransactionRef LiveSpender(const COutPoint &outpoint) const;
+    std::vector<PoolKey> HeldDescendants(const Key &key) const;
+    std::vector<const HeldEntry *> HeldOrdered() const;
+    const HeldEntry *Hold(CTransactionRef tx, Amount fee, int sig_checks,
+                          std::vector<PoolKey> parents);
+    std::optional<HeldEntry> Evict(const Key &key);
+
+    const Limits m_limits;
+    std::map<Key, Body> m_bodies;
+    //! A body's position by fee rate, lowest first.
+    std::set<RateKey> m_by_rate;
+    std::map<NodeId, size_t> m_per_donor;
+    size_t m_bytes{0};
+
+    struct Bucket {
+        double tokens{0};
+        int64_t updated_us{0};
+        bool started{false};
+    };
+    static double Refill(Bucket &bucket, uint64_t rate, int64_t now_us);
+    Bucket m_node_bucket;
+    std::map<NodeId, Bucket> m_donor_buckets;
+};
+
+} // namespace node
+
+#endif // BITCOIN_NODE_SNOWSTORM_HOLDING_H
