@@ -158,7 +158,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             const auto item = items_.find(id);
             if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id, key);
             insert_body(entry, id);
-            cut_due_ = true;
+            open_set_changed();
             end_record(id, true);
             return ApiError::ok;
         }
@@ -180,7 +180,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     }
     // §7.4 row 2: everything else enters U.
     insert_body(entry, id);
-    cut_due_ = true;
+    open_set_changed();
     if (hash_matches) {
         // A dormant record, or a target while idle whose item state is discarded [D9].
         if (!targeted || is_idle()) end_record(id, true);
@@ -196,7 +196,7 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
         return;
     case BodyClass::open:
         --open_bodies_;
-        cut_due_ = true;
+        open_set_changed();
         erase_body(body);
         return;
     case BodyClass::retired: {
@@ -325,9 +325,13 @@ void SnowstormNode::Impl::recompute_candidate() {
         for (const auto &input : body->tx->spent_inputs()) {
             if (previous != nullptr && *previous == input.txid) continue;
             previous = &input.txid;
-            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid; ++it) {
-                if (it->cls != BodyClass::frozen && !it->kept) return true;
+            // §3.1: any one body with this TxId in O ∪ W meets the requirement.
+            bool tracked = false, met = false;
+            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !met; ++it) {
+                tracked = true;
+                met = it->cls == BodyClass::frozen || it->kept;
             }
+            if (tracked && !met) return true;
         }
         return false;
     };
@@ -421,7 +425,9 @@ void SnowstormNode::Impl::perform_cut() {
     ++counters_.cuts_performed;
     last_cut_ = now_;
     cut_due_ = false;
+    due_from_open_set_ = false;
     latched_k_ = 0;
+    last_cut_selected_ = selected;
     out_.emplace_back(CutReport{epoch_, true, selected, deferred});
 }
 /** §5.4: Kahn's order over open bodies with ties by ascending incarnation. A body whose parent
@@ -437,9 +443,13 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
         for (const auto &input : body.tx->spent_inputs()) {
             if (previous != nullptr && *previous == input.txid) continue;
             previous = &input.txid;
-            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid; ++it) {
-                if (it->cls != BodyClass::frozen) ++waiting;
+            // §3.1: one wait per parent TxId, met by any one body with it. An untracked TxId is confirmed.
+            bool tracked = false, frozen = false;
+            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !frozen; ++it) {
+                tracked = true;
+                frozen = it->cls == BodyClass::frozen;
             }
+            if (tracked && !frozen) ++waiting;
         }
         body.waiting_parents = waiting;
         if (waiting == 0) ready.emplace(body.incarnation, &body);
@@ -460,7 +470,8 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
         body->kept = true;
         chosen.push_back(body);
         const auto txid = body->tx->txid();
-        // Each child waits once per parent body, however many of its outputs it spends.
+        // Each child waits once per parent TxId, however many of its outputs it spends. Variants
+        // conflict, so at most one body with this TxId is ever chosen and this runs once for it.
         children.clear();
         for (auto it = spent_.lower_bound(OutPointKey{txid, 0}); it != spent_.end() && it->first.txid == txid; ++it) {
             if (it->second->cls == BodyClass::open) children.push_back(it->second);

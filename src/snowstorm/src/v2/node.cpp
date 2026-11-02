@@ -137,7 +137,7 @@ std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
     return count;
 }
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
-    return has_tip_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_;
+    return has_tip_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
 }
 std::optional<Time> SnowstormNode::Impl::next_wakeup() const {
     std::optional<Time> at;
@@ -167,7 +167,7 @@ void SnowstormNode::Impl::handle(const TimerFired &) {
     if (!has_tip_) return;
     if (round_.open && now_ >= round_.deadline) end_round(round_.deadline);
     expire_records();
-    if (idle_cut_ready() && (!last_cut_ || now_ - *last_cut_ >= config_.min_cut_interval)) perform_cut();
+    if (idle_cut_ready() && (!last_cut_ || now_ - *last_cut_ >= config_.min_cut_interval)) perform_automatic_cut();
     if (can_open_round() && now_ >= earliest_round_open()) open_round();
 }
 void SnowstormNode::Impl::handle(const EpochCutRequest &) {

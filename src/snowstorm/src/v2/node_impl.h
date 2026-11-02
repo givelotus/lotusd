@@ -225,6 +225,10 @@ private:
     void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
     void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
     bool idle_cut_ready() const noexcept;
+    bool cut_rate_allows() const noexcept;
+    void open_set_changed();
+    void perform_automatic_cut();
+    void clear_cut_window() noexcept;
 
     // --- node_sets.cpp.
     static bool valid_entry(const AdmittedEntry &entry) noexcept;
@@ -371,6 +375,10 @@ private:
     JournalSeq last_seq_{};
     bool resync_pending_{};
     bool cut_due_{};
+    bool due_from_open_set_{};       // §5.4: U changed since the last performed cut.
+    bool round_window_cut_{};        // §5.4: an automatic idle cut ran since the last round end.
+    bool round_window_cut_empty_{};  // That cut selected nothing.
+    std::uint64_t last_cut_selected_{};
     std::optional<Time> last_cut_;
     bool suspended_{};
     bool defer_recompute_{};

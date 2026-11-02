@@ -52,6 +52,8 @@ constexpr RoundSide round_side(std::uint32_t yes, std::uint32_t no, std::uint32_
 }
 /** §§8.3, 8.4: the item reaches FINAL on this side at its first qualifying length. */
 constexpr bool final_gate(bool run_qualifies, detail::RunSide) noexcept { return run_qualifies; }
+/** §8.4: FINAL-in sets the stored preference to IN, whatever the counters say. They keep their values. */
+constexpr Preference final_in_preference() noexcept { return Preference::in; }
 
 } // namespace snowstorm::v2::rules
 

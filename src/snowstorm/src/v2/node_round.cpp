@@ -208,7 +208,8 @@ void SnowstormNode::Impl::score_items() {
     for (const auto &[id, side] : staged) {
         if (side == detail::RunSide::in) {
             auto &item = items_.find(id)->second;
-            item.finality = Finality::final_in;  // §8.2 alone sets the stored preference.
+            item.finality = Finality::final_in;
+            item.preference = rules::final_in_preference();
         } else {
             apply_final_out(id);
         }
@@ -261,6 +262,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     std::vector<detail::RetainedReply>{}.swap(round_.retained);
     round_.open = false;
     scheduled_at_.reset();  // §8.7 step 8: this call always schedules what comes next.
+    clear_cut_window();
     const auto changes_before = counters_.root_changes;
     // 2. Counters, preferences, runs and FINAL for captured live items.
     score_items();
