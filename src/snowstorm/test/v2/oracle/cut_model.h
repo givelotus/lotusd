@@ -16,7 +16,7 @@ struct Result {
 /** `prefix` is O_{k-1}. `other_tracked` holds tracked bodies that are not open and not in the
  * prefix (active or retired at the time of a call): they are in-tip parents, never selectable
  * and never in O, so a child waiting on one is deferred. A return step normally empties it.
- * `contested` holds members of contested sets (rule 3). */
+ * `contested` holds bodies spending a marked outpoint (rule 3, §8.5). */
 Result select(std::span<const Body> open, std::span<const Body> prefix, std::span<const Body> other_tracked = {},
               const std::set<Key> &contested = {});
 /** Independent postconditions, with no reference to the visit order: selected is conflict

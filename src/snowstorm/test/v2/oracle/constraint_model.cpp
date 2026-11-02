@@ -41,33 +41,104 @@ std::vector<std::set<Key>> conflict_sets(std::span<const Body> tracked) {
     }
     return out;
 }
-void ContestClock::observe(std::span<const Body> tracked) {
-    const auto sets = conflict_sets(tracked);
-    for (const auto &set : sets) {
-        // A set's clock is its earliest member's, so a merged set takes the earlier clock.
-        u64 earliest = ended_;
-        for (const auto &key : set) {
-            const auto found = started_.find(key);
-            if (found != started_.end()) earliest = std::min(earliest, found->second);
+void MarkStore::observe(std::span<const Body> tracked) {
+    std::map<Outpoint, u32> spenders;
+    for (const auto &body : tracked) {
+        for (const auto &input : body.inputs) ++spenders[input];
+    }
+    for (const auto &[outpoint, count] : spenders) {
+        if (count < 2) continue;
+        const auto found = records_.find(outpoint);
+        if (found != records_.end()) {
+            if (!found->second.clock) found->second.clock = ended_;
+        } else if (records_.size() < record_limit_) {
+            // §12's limit on a clock is unspecified beyond "refused": no count is kept for it here.
+            records_[outpoint].clock = ended_;
         }
-        for (const auto &key : set) started_[key] = earliest;
-        // §8.5: a later body joining the set takes the mark.
-        const bool marked = std::any_of(set.begin(), set.end(), [&](const Key &key) { return contested_.contains(key); });
-        if (marked) contested_.insert(set.begin(), set.end());
     }
 }
-std::set<Key> ContestClock::round_end(std::span<const Body> tracked, const std::set<Key> &final_in) {
+void MarkStore::round_end(std::span<const Body> tracked, std::span<const Body> newly_final_in, const std::set<Key> &final_in) {
     observe(tracked);
     ++ended_;
+    for (const auto &body : newly_final_in) lift(body);
     for (const auto &set : conflict_sets(tracked)) {
         if (std::any_of(set.begin(), set.end(), [&](const Key &key) { return final_in.contains(key); })) continue;
-        if (ended_ - started_.at(*set.begin()) >= bound_) contested_.insert(set.begin(), set.end());
+        // The set's shared outpoints: those two of its members spend.
+        std::map<Outpoint, u32> spenders;
+        for (const auto &body : tracked) {
+            if (!set.contains(body.key)) continue;
+            for (const auto &input : body.inputs) ++spenders[input];
+        }
+        std::optional<u64> earliest;
+        for (const auto &[outpoint, count] : spenders) {
+            if (count < 2) continue;
+            const auto found = records_.find(outpoint);
+            if (found == records_.end() || !found->second.clock) continue;
+            earliest = earliest ? std::min(*earliest, *found->second.clock) : *found->second.clock;
+        }
+        if (!earliest || ended_ - *earliest < bound_) continue;
+        for (const auto &[outpoint, count] : spenders) {
+            if (count < 2) continue;
+            if (auto *record = record_for_mark(outpoint)) record->bound = true;
+        }
     }
-    return contested_;
 }
-void ContestClock::reset() {
-    started_.clear();
-    contested_.clear();
+MarkStore::Record *MarkStore::record_for_mark(const Outpoint &outpoint) {
+    const auto found = records_.find(outpoint);
+    if (found != records_.end()) return &found->second;
+    if (records_.size() >= record_limit_) {
+        ++dropped_;
+        return nullptr;
+    }
+    return &records_[outpoint];
+}
+void MarkStore::deny(std::span<const Outpoint> outpoints, std::span<const Body> live_final_in) {
+    for (const auto &outpoint : outpoints) {
+        const bool spent_by_final_in = std::any_of(live_final_in.begin(), live_final_in.end(), [&](const Body &body) {
+            return std::find(body.inputs.begin(), body.inputs.end(), outpoint) != body.inputs.end();
+        });
+        if (spent_by_final_in) continue;
+        if (auto *record = record_for_mark(outpoint)) record->denial = true;
+    }
+}
+void MarkStore::lift(const Body &body) {
+    for (const auto &input : body.inputs) {
+        const auto found = records_.find(input);
+        if (found != records_.end()) found->second.bound = found->second.denial = false;
+    }
+}
+void MarkStore::admitted(const Body &admitted, std::span<const Body> tracked) {
+    for (const auto &input : admitted.inputs) {
+        const auto found = records_.find(input);
+        if (found == records_.end() || !found->second.denial) continue;
+        const auto spenders = std::count_if(tracked.begin(), tracked.end(), [&](const Body &body) {
+            return std::find(body.inputs.begin(), body.inputs.end(), input) != body.inputs.end();
+        });
+        if (spenders >= 2) found->second.denial = false;
+    }
+    observe(tracked);
+}
+bool MarkStore::bound_bit(const Outpoint &outpoint) const {
+    const auto found = records_.find(outpoint);
+    return found != records_.end() && found->second.bound;
+}
+bool MarkStore::denial_bit(const Outpoint &outpoint) const {
+    const auto found = records_.find(outpoint);
+    return found != records_.end() && found->second.denial;
+}
+bool MarkStore::marked(const Outpoint &outpoint) const { return bound_bit(outpoint) || denial_bit(outpoint); }
+bool MarkStore::contested(const Body &body) const {
+    return std::any_of(body.inputs.begin(), body.inputs.end(), [&](const Outpoint &input) { return marked(input); });
+}
+std::set<Key> MarkStore::contested_among(std::span<const Body> tracked) const {
+    std::set<Key> out;
+    for (const auto &body : tracked) {
+        if (contested(body)) out.insert(body.key);
+    }
+    return out;
+}
+void MarkStore::reset() {
+    records_.clear();
     ended_ = 0;
 }
 
@@ -141,8 +212,9 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         const auto *set = set_of(a.body.key);
         // §8.5: stored-OUT members are candidates only in a set with no retired member.
         const bool candidate = a.stored_in || final_in(a) || (set != nullptr && !set_has_retired(*set));
+        // §8.5: not a candidate, and not blocked by the conflict step either, so its run goes on.
         if (a.contested) {
-            if (a.stored_in || final_in(a)) result.blocked_by_conflict.insert(a.body.key);
+            result.contested.insert(a.body.key);
             continue;
         }
         if (candidate) candidates.push_back(&a);

@@ -5,6 +5,7 @@
 #pragma once
 #include "body_model.h"
 #include <map>
+#include <optional>
 
 namespace snowstorm_v2_oracle::constraint {
 enum class Final : u8 { none, in, out };
@@ -13,7 +14,7 @@ struct Active {
     bool stored_in{};
     Final finality{Final::none};
     u64 count_in{}, count_out{};
-    bool contested{};  ///< §8.5: this body's conflict set is contested at this node.
+    bool contested{};  ///< §8.5: this body spends an outpoint marked at this node.
 };
 struct Result {
     std::set<Key> working;                  ///< W.
@@ -21,6 +22,7 @@ struct Result {
     std::set<Key> blocked_by_dependency;    ///< Kept, then removed by closure.
     std::set<Key> preferred_stored_out;     ///< Kept while stored OUT: §8.5's preferred member.
     std::set<Key> not_contributing;         ///< Active, but its bucket contributes another body.
+    std::set<Key> contested;                ///< Effectively OUT by a mark, which isn't blocked (§8.5).
     std::vector<std::pair<Key, Key>> double_final_in;  ///< Unordered, lower key first; once each.
 };
 /** What §8.5 reads besides the active bodies. */
@@ -41,24 +43,46 @@ std::vector<std::set<Key>> conflict_sets(std::span<const Body> tracked);
 Result evaluate(std::span<const Active> active, std::span<const Body> prefix,
                 std::span<const Body> tracked_outside = {}, std::size_t brute_subset_limit = 16,
                 const Context &context = {});
-/** §8.5's clock for one epoch, from what the node tracks at each round end. Set identity follows
- * members, and merged sets take the earlier clock. Immunity from a FINAL-in member is read at
- * the moment the bound is reached. */
-class ContestClock {
+/** §8.5's marks and clocks, per spent outpoint, from tip reset to tip reset. Tracked bodies here
+ * are those that aren't frozen, which is how §5.1 builds conflict sets. A record holds an
+ * outpoint's clock and two bits. Marks and clocks don't move at rollover, an idle cut or the
+ * return step, and a body that leaves doesn't release them. */
+class MarkStore {
 public:
-    explicit ContestClock(u32 bound = 30) : bound_(bound) {}
-    /** Starts clocks for sets newly tracked, then counts one ended round. Returns the keys of
-     * every contested body. `final_in` holds the FINAL-in bodies. */
-    std::set<Key> round_end(std::span<const Body> tracked, const std::set<Key> &final_in);
-    /** Starts clocks with no round ended, as when two members become tracked mid-round. */
+    explicit MarkStore(u32 bound = 30, u64 record_limit = UINT64_MAX) : bound_(bound), record_limit_(record_limit) {}
+    /** Starts a clock on each outpoint two of `tracked` spend, unless one is already running. */
     void observe(std::span<const Body> tracked);
-    /** An idle cut keeps marks and clocks. Rollover and tip reset release them (§§5.5,11.3). */
+    /** §8.7 step 3 for one ended round: `newly_final_in` lift their marks (exit 1), then every set
+     * with no FINAL-in member at the bound marks all its shared outpoints. `final_in` holds every
+     * FINAL-in body, including the new ones. */
+    void round_end(std::span<const Body> tracked, std::span<const Body> newly_final_in, const std::set<Key> &final_in);
+    /** §7.3: a hold_limit outcome's list, except an outpoint a live FINAL-in body spends. */
+    void deny(std::span<const Outpoint> outpoints, std::span<const Body> live_final_in);
+    /** §8.5 exit 1 alone: every mark on the outpoints `body` spends. */
+    void lift(const Body &body);
+    /** §8.5 exit 2: `admitted` has joined `tracked`. A denial bit on an outpoint this gives two
+     * tracked spenders lifts, and a bound bit doesn't. Then clocks start as in observe(). */
+    void admitted(const Body &admitted, std::span<const Body> tracked);
+    bool marked(const Outpoint &outpoint) const;
+    bool bound_bit(const Outpoint &outpoint) const;
+    bool denial_bit(const Outpoint &outpoint) const;
+    /** §8.5: `body` spends a marked outpoint. A caller asks only for a body that isn't frozen. */
+    bool contested(const Body &body) const;
+    std::set<Key> contested_among(std::span<const Body> tracked) const;
+    /** §12: marks refused at the record limit. */
+    u64 dropped() const { return dropped_; }
+    /** Tip reset, the only thing that clears everything. */
     void reset();
-    const std::set<Key> &contested() const { return contested_; }
 private:
+    struct Record {
+        std::optional<u64> clock; ///< Rounds ended before it started.
+        bool bound{}, denial{};
+    };
+    Record *record_for_mark(const Outpoint &outpoint);
     u32 bound_;
-    std::map<Key, u64> started_; ///< Rounds ended before this body's clock began.
+    u64 record_limit_;
+    std::map<Outpoint, Record> records_;
     u64 ended_{};
-    std::set<Key> contested_;
+    u64 dropped_{};
 };
 } // namespace snowstorm_v2_oracle::constraint
