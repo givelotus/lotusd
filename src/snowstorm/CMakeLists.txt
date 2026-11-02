@@ -82,7 +82,11 @@ add_executable(snowstorm-impl-tests
     test/v2_impl_main.cpp
     test/v2_impl_wire_tests.cpp
     test/v2_impl_node_tests.cpp
+    test/v2_impl_heap.cpp
 )
 target_compile_features(snowstorm-impl-tests PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-impl-tests PRIVATE snowstorm Boost::boost)
+if(NOT USE_JEMALLOC)
+    target_compile_definitions(snowstorm-impl-tests PRIVATE SNOWSTORM_TEST_COUNT_HEAP)
+endif()
 add_test(NAME snowstorm_impl COMMAND snowstorm-impl-tests)

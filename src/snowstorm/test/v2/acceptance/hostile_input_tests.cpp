@@ -22,7 +22,7 @@ struct Hostile {
     Host host;
     TxHandle c;
     ShortId id_c{};
-    std::array<PeerId, 3> peers{};
+    std::array<PeerId, MIN_PEERS> peers{};
     explicit Hostile(std::uint64_t seed, std::uint64_t m = 128) : host(seed, light()), c(make_body(seed ^ 0x2300)) {
         add_live(host, m, seed, {c});
         for (auto &peer : peers) peer = host.connect_wire(0, silent_peer());
@@ -181,7 +181,7 @@ BOOST_AUTO_TEST_CASE(T23_grinding_collisions_on_short_ids) {
         auto config = default_config(128, 0x2303);
         tip.surviving = std::vector<TxHandle>{c};
         host.add_node(std::move(config), tip);
-        const std::array<PeerId, 3> peers{host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer())};
+        const auto peers = silent_peers(host, 0);
         const auto poll = fresh_slot(host, 0, peers[0]);
         BodyRule rule;
         rule.body = body_a;
@@ -717,7 +717,7 @@ BOOST_AUTO_TEST_CASE(T23_discovery_row_precedence) {
         Host host(0x2380, light());
         const auto c = make_body(0x2381), y = make_body(0x2382);
         add_live(host, 2, 0x2380, {c});
-        const std::array<PeerId, 3> peers{host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer())};
+        const auto peers = silent_peers(host, 0);
         for (unsigned i = 0; i < 16; ++i) {
             const auto hash = hash_from_seed(0x238000 + i);
             const auto id = host.id_of(0, hash);
@@ -798,7 +798,7 @@ BOOST_AUTO_TEST_CASE(T23_discovery_row_precedence) {
         Host host(0x23a0, light());
         const auto c = make_body(0x23a1);
         add_live(host, 128, 0x23a0, {c});
-        const std::array<PeerId, 3> peers{host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer())};
+        const auto peers = silent_peers(host, 0);
         const auto hash = hash_from_seed(0x23a2);
         const auto id = host.id_of(0, hash);
         host.body_rule(0, peers[0], id, failing_rule(BodyStatus::not_found, hash));
