@@ -406,7 +406,7 @@ add_boost_test_runners_with_upgrade_activated(bitcoin test_bitcoin)
 
 target_link_libraries(test_bitcoin rpcclient testutil lotus_v2_avalanche)
 if(ENABLE_SNOWSTORM)
-	target_sources(test_bitcoin PRIVATE snowstorm_host_tests.cpp snowstorm_host_order_tests.cpp)
+	target_sources(test_bitcoin PRIVATE snowstorm_holding_tests.cpp snowstorm_host_tests.cpp snowstorm_host_order_tests.cpp)
 endif()
 if(BUILD_CHRONIK AND CHRONIK_IMPLEMENTATION STREQUAL "native")
 	target_link_libraries(test_bitcoin chronik_native_host_abc)

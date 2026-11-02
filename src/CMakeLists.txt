@@ -771,6 +771,7 @@ if(ENABLE_SNOWSTORM)
 	target_sources(server PRIVATE
 		lotus_v2/snowstorm_root.cpp
 		net/snowstorm_net.cpp
+		node/snowstorm_holding.cpp
 		node/snowstorm_host.cpp
 		node/snowstorm_journal.cpp
 		node/snowstorm_policy.cpp
