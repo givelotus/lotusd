@@ -6,7 +6,6 @@
 
 #include <chainparams.h>
 #include <common/args.h>
-#include <common/legacy_import.h>
 #include <logging.h>
 #include <tinyformat.h>
 #include <util/fs.h>
@@ -18,27 +17,13 @@
 
 namespace common {
 std::optional<ConfigError> InitConfig(ArgsManager &args,
-                                      SettingsAbortFn settings_abort_fn,
-                                      LegacyImportState *import_state) {
+                                      SettingsAbortFn settings_abort_fn) {
     try {
         if (!CheckDataDirOption(args)) {
             return ConfigError{
                 ConfigStatus::FAILED,
                 strprintf(_("Specified data directory \"%s\" does not exist."),
                           args.GetArg("-datadir", ""))};
-        }
-
-        // Before reading ecashd.conf, optionally copy bitcoin.conf from a
-        // legacy Bitcoin ABC datadir on first run (or when explicitly requested
-        // via -importbitcoindatadir=<path>).
-        LegacyImportState local_import_state;
-        LegacyImportState &active_import_state =
-            import_state ? *import_state : local_import_state;
-        std::string import_error;
-        if (!PrepareLegacyBitcoinConfigImport(args, active_import_state,
-                                              import_error)) {
-            return ConfigError{ConfigStatus::FAILED,
-                               Untranslated(import_error)};
         }
 
         // Record original datadir and config paths before parsing the config
@@ -49,7 +34,7 @@ std::optional<ConfigError> InitConfig(ArgsManager &args,
         // possible for the config file to cause another configuration to be
         // used, though. Specifying a conf= option in the config file causes a
         // parse error, and specifying a datadir= location containing another
-        // bitcoin.conf file just ignores the other file.)
+        // lotusd.conf file just ignores the other file.)
         const fs::path orig_datadir_path{args.GetDataDirBase()};
         const fs::path orig_config_path = args.GetConfigFilePath();
 
@@ -85,7 +70,7 @@ std::optional<ConfigError> InitConfig(ArgsManager &args,
             fs::create_directories(net_path / "wallets");
         }
 
-        // Show an error or warning if there is a bitcoin.conf file in the
+        // Show an error or warning if there is a lotusd.conf file in the
         // datadir that is being ignored.
         const fs::path base_config_path = base_path / BITCOIN_CONF_FILENAME;
         if (fs::exists(base_config_path) &&

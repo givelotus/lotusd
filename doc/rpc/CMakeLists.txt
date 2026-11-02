@@ -6,12 +6,12 @@ if(BUILD_CLI)
 		COMMAND
 			"${CMAKE_CURRENT_SOURCE_DIR}/gen-rpc-docs.sh"
 			"${CMAKE_CURRENT_SOURCE_DIR}/generate.go"
-			"$<TARGET_FILE:ecashd>"
-			"$<TARGET_FILE:ecash-cli>"
+			"$<TARGET_FILE:lotusd>"
+			"$<TARGET_FILE:lotus-cli>"
 		WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
 		DEPENDS
-			ecashd
-			ecash-cli
+			lotusd
+			lotus-cli
 	)
 endif()
 

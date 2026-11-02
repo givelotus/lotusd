@@ -33,8 +33,7 @@
 #include <string>
 #include <variant>
 
-const char *const BITCOIN_CONF_FILENAME = "ecashd.conf";
-const char *const LEGACY_BITCOIN_CONF_FILENAME = "bitcoin.conf";
+const char *const BITCOIN_CONF_FILENAME = "lotusd.conf";
 const char *const BITCOIN_SETTINGS_FILENAME = "settings.json";
 
 ArgsManager gArgs;
@@ -731,12 +730,12 @@ std::string HelpMessageOpt(const std::string &option,
 }
 
 fs::path GetDefaultDataDir() {
-    // Windows: C:\Users\Username\AppData\Roaming\Ecashd
-    // macOS: ~/Library/Application Support/Ecashd
-    // Unix-like: ~/.ecashd
+    // Windows: C:\Users\Username\AppData\Roaming\Lotusd
+    // macOS: ~/Library/Application Support/Lotusd
+    // Unix-like: ~/.lotusd
 #ifdef WIN32
     // Windows
-    return GetSpecialFolderPath(CSIDL_APPDATA) / "Ecashd";
+    return GetSpecialFolderPath(CSIDL_APPDATA) / "Lotusd";
 #else
     fs::path pathRet;
     char *pszHome = getenv("HOME");
@@ -747,35 +746,10 @@ fs::path GetDefaultDataDir() {
     }
 #ifdef MAC_OSX
     // macOS
-    return pathRet / "Library/Application Support/Ecashd";
+    return pathRet / "Library/Application Support/Lotusd";
 #else
     // Unix-like
-    return pathRet / ".ecashd";
-#endif
-#endif
-}
-
-fs::path GetLegacyBitcoinDataDir() {
-    // Windows: C:\Users\Username\AppData\Roaming\Bitcoin
-    // macOS: ~/Library/Application Support/Bitcoin
-    // Unix-like: ~/.bitcoin
-#ifdef WIN32
-    // Windows
-    return GetSpecialFolderPath(CSIDL_APPDATA) / "Bitcoin";
-#else
-    fs::path pathRet;
-    char *pszHome = getenv("HOME");
-    if (pszHome == nullptr || strlen(pszHome) == 0) {
-        pathRet = fs::path("/");
-    } else {
-        pathRet = fs::path(pszHome);
-    }
-#ifdef MAC_OSX
-    // macOS
-    return pathRet / "Library/Application Support/Bitcoin";
-#else
-    // Unix-like
-    return pathRet / ".bitcoin";
+    return pathRet / ".lotusd";
 #endif
 #endif
 }

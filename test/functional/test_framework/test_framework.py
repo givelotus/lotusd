@@ -415,7 +415,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             dest="usecli",
             default=False,
             action="store_true",
-            help="use bitcoin-cli instead of RPC for all commands",
+            help="use lotus-cli instead of RPC for all commands",
         )
         parser.add_argument(
             "--perf",
@@ -554,15 +554,15 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         fname_bitcoind = os.path.join(
             config["environment"]["BUILDDIR"],
             "src",
-            f"ecashd{config['environment']['EXEEXT']}",
+            f"lotusd{config['environment']['EXEEXT']}",
         )
         fname_bitcoincli = os.path.join(
             config["environment"]["BUILDDIR"],
             "src",
-            f"ecash-cli{config['environment']['EXEEXT']}",
+            f"lotus-cli{config['environment']['EXEEXT']}",
         )
-        self.options.bitcoind = os.getenv("BITCOIND", default=fname_bitcoind)
-        self.options.bitcoincli = os.getenv("BITCOINCLI", default=fname_bitcoincli)
+        self.options.lotusdd = os.getenv("BITCOIND", default=fname_bitcoind)
+        self.options.lotusdcli = os.getenv("BITCOINCLI", default=fname_bitcoincli)
         self.options.emulator = config["environment"]["EMULATOR"] or None
 
         os.environ["PATH"] = (
@@ -889,7 +889,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             for i, args in enumerate(extra_args):
                 caller_extra_args[i] = list(args)
         if binary is None:
-            binary = [self.options.bitcoind] * num_nodes
+            binary = [self.options.lotusdd] * num_nodes
         assert_equal(len(extra_confs), num_nodes)
         assert_equal(len(extra_args), num_nodes)
         assert_equal(len(binary), num_nodes)
@@ -907,7 +907,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     timewait=self.rpc_timeout,
                     timeout_factor=self.options.timeout_factor,
                     bitcoind=binary[i],
-                    bitcoin_cli=self.options.bitcoincli,
+                    bitcoin_cli=self.options.lotusdcli,
                     coverage_dir=self.options.coveragedir,
                     cwd=self.options.tmpdir,
                     extra_conf=extra_confs[i],
@@ -1320,8 +1320,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     chronik_electrum_port=chronikelectrum_port(CACHE_NODE_ID),
                     timewait=self.rpc_timeout,
                     timeout_factor=self.options.timeout_factor,
-                    bitcoind=self.options.bitcoind,
-                    bitcoin_cli=self.options.bitcoincli,
+                    bitcoind=self.options.lotusdd,
+                    bitcoin_cli=self.options.lotusdcli,
                     coverage_dir=None,
                     cwd=self.options.tmpdir,
                     descriptors=self.options.descriptors,
@@ -1384,7 +1384,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             self.log.debug(f"Copy cache directory {cache_node_dir} to node {i}")
             to_dir = get_datadir_path(self.options.tmpdir, i)
             shutil.copytree(cache_node_dir, to_dir)
-            # Overwrite port/rpcport in bitcoin.conf
+            # Overwrite port/rpcport in lotusd.conf
             initialize_datadir(
                 self.options.tmpdir,
                 i,
@@ -1455,9 +1455,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             raise SkipTest("bitcoin-wallet has not been compiled")
 
     def skip_if_no_cli(self):
-        """Skip the running test if bitcoin-cli has not been compiled."""
+        """Skip the running test if lotus-cli has not been compiled."""
         if not self.is_cli_compiled():
-            raise SkipTest("bitcoin-cli has not been compiled.")
+            raise SkipTest("lotus-cli has not been compiled.")
 
     def skip_if_no_snowstorm(self):
         if not self.config["components"].getboolean("ENABLE_SNOWSTORM", fallback=False):
@@ -1489,7 +1489,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             raise SkipTest("Chronik Electrum interface has not been compiled.")
 
     def is_cli_compiled(self):
-        """Checks whether bitcoin-cli was compiled."""
+        """Checks whether lotus-cli was compiled."""
         return self.config["components"].getboolean("ENABLE_CLI")
 
     def is_wallet_compiled(self):
