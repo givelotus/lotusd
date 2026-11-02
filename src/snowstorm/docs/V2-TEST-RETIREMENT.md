@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.3.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.7 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v5.3.1 actually contradicts |
+| Retired | 13 | Asserts something v5.6 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -318,3 +318,63 @@ Where this section differs from an earlier one, this section wins. Don't pin any
 | T39 | Host case: a count refusal for a two-input body lists only the outpoint at the limit, so a lone spender of the other is unmarked. When a body is over the count and `H` is also full, the host checks the count first, so the count's list applies |
 | T45 | Over the count, the node stays apart until the tip with the gate off. A recovered node isn't past the bound on its first lift |
 | T54 evidence gate, new | Only with `evidence_gate` true. **With it false, frames, state and actions are identical to a build without it.** `gate_waiting` collects votes and contributes nothing else. 3 consecutive rounds at `y>=a`, and a miss clears the count. One `displace` fetch per outpoint per tip, whatever its result. A second refused body on that outpoint gets none. Host: exceeds the count by one, displaces a held body first on a listed outpoint, never a mempool or frozen one |
+
+## Changes for contract v5.4
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| §8.2 table | K=3 is `t_in=2`. K=4, 5 and 6 are 3, 4 and 5. Every other K is unchanged |
+| T7, T9, T17 | At K=3 to 6, one silent or lacking peer leaves every stored-IN item IN. At K=3, a silent peer still prevents a freeze, with no churn. Two silent peers at K=7 and 8 still shed |
+| T27 | **The second arm of `T27_counter_cap` is wrong.** A stored-OUT member that isn't kept is blocked and gets no IN run. Add its overtaking, or the bound, as how it reaches FINAL-in. The scenario model applies row 2 at reply time, before reading blocking for step 2 |
+| T35 | The worked case completes with the new `t_in` |
+| T37 | `T37_both_sides` models blocking in `ItemState` |
+| T21, T22 | These need another body that stays in `W`, since §5.4's cut discards item state in the same `TimerFired` |
+
+## Changes for contract v5.5
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| §8.2 table | `t_in` is 3, 3, 4, 5, 5 and 6 at K=3 to 8. K=3 stays at 3, undoing v5.4's row. K=8 goes from 7 to 6. `a+1` from K=9, so 12, 21, 24 and 40 at K=16, 32, 37 and 64 don't move |
+| T7, T9, T17 | At K=3, one lagging peer sheds until it fetches, and a refuser sheds the body while other traffic freezes without it. A silent peer holds off a freeze with no churn. At K=4 to 8, one silent or lacking peer leaves a stored-IN item IN. At K=7 and 8, two silent peers leave it IN too, and the root qualifies in 111 and 42 rounds |
+| T13 | K=8 row is `{8, 6, 6, 5, 7}`, and K=3 stays |
+| T21, T22 | K=8's "6 replies of 8" now stays IN. The T22 cases passed on a scratch build with the oracle's formula changed, with no other edit |
+| T35 | The worked case completes. Its first batch can lack `x`, since K=3 peers shed it while N1 lacks it |
+| T33, T37 to T41 | `Config{}.contested_bound` is zero. A case at K of 10 or less using the default sees the derived bound. Explicit values and K of 11 or more are unchanged |
+| T27 | Can pin the delay: at K=37 with margin 8 and `y>=33`, a member overtakes in round 9 and reaches FINAL-in in round 12, with no run for the overtaking round |
+
+## Changes for contract v5.6
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| Fixtures, every group | `D<7` opens no round, so a mesh needs at least 8 nodes. With only the gate moved to 7, 148 of 350 acceptance cases fail on a scratch build, most because a small fixture no longer runs rounds: T19 20, Host 19, T23 14, T25 12, T8 11, T31 9, T26 8, T18 6, T10 5, T24 5, T7 4, T11 4, T16 4, T17 3, T32 3, T12 2, T15 2, T22 2, T28 2, T29 2, T9 2, and T13, T21, T34, T36, T37, T43, T47, T51 and T52 1 each. Not triaged case by case. Host cases that test the harness may only need a larger mesh |
+| T21 | `T21_d_below_three_timers_and_restart_at_three` becomes `D<7` and 7. Add an open round finishing, and marks and clocks across a drop |
+| T7, T9, T17, T35, T43 | K=3 to 6 are named in 15 lines of the acceptance tests. T43 and T9's three-node case name K=3, and T35 has N1 at K=4. All need rewriting at K of 7 or more, and T17's and T35's worked cases need at least 8 nodes |
+| T13 | K=3's digest and check rows stay. `vote_thresholds` pins move to K=7 and up where they're behaviour |
+| T37 | Conflict rule: add `y+n>=a` with a plurality at K=8 and K=37, and with `y=n` no move. Don't pin that the rule moves no counter in the zone |
+| T38, T33, T39 to T41 | Bound defaults: 69, 43, 38, 73, 47, 47, 37, 34, 50, 39 at K=7 to 16, and 30 at K=37. Cases at K=32 and 37 don't move |
+| T18 | Add §5.4's pacing: a repeated identical idle cut waits for `idle_poll_interval`, and a changed `U`, a freeze, a rollover or a tip ends that |
+| T27 | Add the three-way case in §8.5: A-B on `o1`, B-C on `o2`, all marked, A then B reaching FINAL-in: `o1` alone lifts, `conflict_double_final_in` once, neither freezes. Add a relatch past the bound |
+
+## Changes for contract v5.6.1
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| T27 | Closure blocks a child no conflict step kept. Add a stored-OUT child in no set whose parent leaves `W`: its run clears at step 3 and the next step 2 gives none. Add a child of a stored-OUT parent, and a contested child. The mixed and large random cases change where this occurs, 79 times by the test lane's count |
+
+## Changes for contract v5.7
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| T27, T37 | The conflict rule's third branch reads the plurality floor, 30 at K=37. Cases written at floor `a` with `y+n` from 23 to 29 change. Add `y+n` of 29 and 30, a value above K, and a value below `a`. Add a Pending child of a parent out of `W`, and contested chains at `L` per level |
+| Pacing cases | Pacing starts after `repeat_cut_hold`. A case that expects it from the first repeat sets the hold to zero. Add discovery while idle and a requested cut, neither ending it |
+| New, one case | §6.11's retired child, to test the hand trace |
