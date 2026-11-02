@@ -46,6 +46,7 @@ add_executable(snowstorm-math-tests
     test/v2_math_exact_tests.cpp
     test/v2_math_occupancy_tests.cpp
     test/v2_math_llr_tests.cpp
+    test/v2_math_decoder_guard_tests.cpp
     test/v2_math_floor_tests.cpp
 )
 target_compile_features(snowstorm-math-tests PRIVATE cxx_std_20)
