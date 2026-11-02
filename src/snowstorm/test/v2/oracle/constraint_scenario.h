@@ -214,7 +214,10 @@ private:
         if (is_blocked(result_, entry.body.key) && entry.item.run_side == vote::Side::out) return true; // Does it end the OUT run?
         if (entry.item.stored_in) return false;
         for (const auto &other : entries_) {
-            // A stored-OUT child with a parent outside W is effectively OUT, yet not named as blocked.
+            // Two kinds of stored-OUT child with a parent outside W. One no conflict step kept, so closure never removed
+            // it: effectively OUT, yet not named as blocked. One closure removed is blocked, and §8.5 states it gets no
+            // run, so withholding it only leaves coverage out. A child whose parent leaves W at this round's end isn't
+            // withheld here: its run comes from step 2 and round() clears it at step 3, as §8.5 says.
             if (other.cls != Class::retired && spends(entry.body, other.body) && !result_.working.contains(other.body.key)) return true;
             if (other.cls == Class::retired && spends(entry.body, other.body)) return true;
         }
