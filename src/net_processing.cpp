@@ -6912,10 +6912,12 @@ void PeerManagerImpl::ProcessMessage(
                            /*high_bandwidth=*/false,
                            /*version=*/CMPCTBLOCKS_VERSION);
 
-        // Offer Nucleation relay features to transaction relay peers. Sent
-        // after verack: stock peers ignore the unknown message.
+        // Offer Nucleation relay features to transaction relay peers that say
+        // they understand them. A stock peer doesn't set this service bit, so
+        // it never receives a message it doesn't know.
         if (OurTxRelayFeatures() != 0 && peer->GetTxRelay() &&
-            !pfrom.IsBlockOnlyConn()) {
+            !pfrom.IsBlockOnlyConn() &&
+            (peer->m_their_services & NODE_TXRELAY_SHORTIDS)) {
             MakeAndPushMessage(pfrom, NetMsgType::SENDINVSHORT,
                                txrelay::SENDINVSHORT_VERSION,
                                OurTxRelayFeatures());
