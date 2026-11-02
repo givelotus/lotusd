@@ -271,7 +271,8 @@ struct JobDropLoser {
     //! Moved in this step, for ordinary relay once the locks are free
     std::vector<TxId> relay;
 };
-using Job = std::variant<JobCapture, JobReceipt, JobRelay, JobDropLoser>;
+struct JobStalledRelay {};
+using Job = std::variant<JobCapture, JobReceipt, JobRelay, JobDropLoser, JobStalledRelay>;
 
 //! Most mempool entries removed under one hold of the locks.
 constexpr size_t LOSER_STEP_LIMIT{64};
@@ -281,6 +282,11 @@ constexpr std::chrono::milliseconds LOSER_STEP_PAUSE{1};
 constexpr size_t LOSER_STEP_VISITS{4 * LOSER_STEP_LIMIT};
 //! Most mempool ancestors looked at to clear one body for holding.
 constexpr size_t HOLD_ANCESTOR_WALK{1024};
+//! How often the stalled relay looks, and what one look may do. A pass holds the
+//! mempool lock, and a backlog takes more passes rather than a longer one.
+constexpr int64_t STALLED_PASS_INTERVAL_US{1000000};
+constexpr size_t STALLED_PASS_BODIES{1000};
+constexpr size_t STALLED_PASS_VISITS{20000};
 //! At most one HoldSpaceAvailable per this many microseconds.
 constexpr int64_t HOLD_SPACE_INTERVAL_US{1000000};
 //! Outpoints kept for outpoint-limit refusals until a space event answers them.
@@ -402,7 +408,7 @@ private:
     // Threads.
     void OwnerThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void AdmissionThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex);
-    void JobThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex);
+    void JobThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_frozen_mutex);
     void RunCapture() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void RunReceipt(const JobReceipt &job) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void SendBlockFallback(NodeId peer, const BlockHash &hash);
@@ -414,6 +420,7 @@ private:
     void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     bool TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame);
     void Handle(EvPeerReady &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void RunStalledRelay() EXCLUSIVE_LOCKS_REQUIRED(!m_frozen_mutex, !m_mempool.cs);
     void Handle(EvPeerGone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvWire &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvBody &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -483,6 +490,7 @@ private:
     const uint64_t m_max_set;
     uint64_t m_max_body_inputs{0};
     const bool m_exclusive;
+    const int64_t m_stalled_relay_s;
     const size_t m_waiting_cap;
     const bool m_waiting_cap_transient;
     std::atomic<bool> m_enough_peers{false};
@@ -562,6 +570,16 @@ private:
     std::atomic<uint64_t> m_winners_moved{0};
     std::atomic<uint64_t> m_winners_stay_held{0};
     std::atomic<uint64_t> m_winners_trimmed{0};
+
+    //! Stalled relay. The cursor and its seen set stand for a flag on each body:
+    //! entries are walked oldest first, so only the second at the cursor needs one.
+    snowstorm::Time m_next_stalled_pass{0};
+    std::atomic<bool> m_stalled_pass_queued{false};
+    std::atomic<bool> m_stalled_rescan{false};
+    int64_t m_stalled_cursor{0};
+    std::set<TxId> m_stalled_seen;
+    std::atomic<uint64_t> m_stalled_relay_bodies{0};
+    std::atomic<uint64_t> m_stalled_relay_announced{0};
     //! The queue was full, so the next freeze looks through all it retained.
     std::atomic<bool> m_loser_job_lost{false};
 
@@ -742,6 +760,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_park_time(args.GetIntArg("-snowstormparkms", DEFAULT_PARK_MS) * 1000),
       m_max_set(uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET))),
       m_exclusive(args.GetBoolArg("-snowstormexclusive", DEFAULT_SNOWSTORM_EXCLUSIVE)),
+      m_stalled_relay_s(args.GetIntArg("-snowstormstalledrelaysecs",
+                                       DEFAULT_SNOWSTORM_STALLED_RELAY_S)),
       m_waiting_cap(size_t(std::max<int64_t>(
           1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
       m_waiting_cap_transient(args.GetBoolArg("-snowstormwaittransient", false)),
@@ -1096,6 +1116,11 @@ void SnowstormHost::OwnerThread() {
             ++m_counters.hold_space_events;
             Apply(ss::HoldSpaceAvailable{});
         }
+        if (m_stalled_relay_s > 0 && now >= m_next_stalled_pass && ReconcilesExclusively() &&
+            !m_stalled_pass_queued.exchange(true)) {
+            m_next_stalled_pass = now + STALLED_PASS_INTERVAL_US;
+            if (!PushJob(JobStalledRelay{})) m_stalled_pass_queued.store(false);
+        }
         if (!m_timers.empty() && *m_timers.begin() <= now) {
             m_timers.erase(m_timers.begin(), m_timers.upper_bound(now));
             Apply(ss::TimerFired{});
@@ -1202,6 +1227,8 @@ void SnowstormHost::Execute(ss::Actions &actions) {
 
 void SnowstormHost::Handle(EvPeerReady &ev) {
     m_peers.try_emplace(ev.peer);
+    // A new connection has heard nothing, so what's old is due for it too.
+    m_stalled_rescan.store(true);
     ss::PeerConnected connected;
     connected.peer = snowstorm::PeerId(ev.peer) + 1;
     connected.caps.protocol_version = ss::WIRE_VERSION;
@@ -1861,6 +1888,9 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
         m_frozen_outside_mempool = false;
         m_hold_evictable.clear();
     }
+    // A body the tip unfroze is due again. Age runs from admission, so it may be
+    // due at once.
+    m_stalled_rescan.store(true);
     m_loser_job_lost.store(false);
     m_hold_limit_outstanding = false;
     m_outpoints_wanted.clear();
@@ -2618,6 +2648,9 @@ void SnowstormHost::JobThread() {
             RunCapture();
         } else if (const auto *relay{std::get_if<JobRelay>(&job)}) {
             for (const TxId &txid : relay->txids) m_peerman.RelayTransaction(txid);
+        } else if (std::holds_alternative<JobStalledRelay>(job)) {
+            RunStalledRelay();
+            m_stalled_pass_queued.store(false);
         } else if (auto *drop{std::get_if<JobDropLoser>(&job)}) {
             const bool done{RunDropStep(*drop)};
             // Ordinary relay takes peer locks, so it waits until both are free.
@@ -2636,6 +2669,49 @@ void SnowstormHost::JobThread() {
             RunReceipt(std::get<JobReceipt>(job));
         }
     }
+}
+
+void SnowstormHost::RunStalledRelay() {
+    if (m_stalled_rescan.exchange(false)) {
+        m_stalled_cursor = 0;
+        m_stalled_seen.clear();
+    }
+    struct ByEntryTime {
+        bool operator()(const CTxMemPoolEntryRef &a, int64_t b) const {
+            return count_seconds(a->GetTime()) < b;
+        }
+        bool operator()(int64_t a, const CTxMemPoolEntryRef &b) const {
+            return a < count_seconds(b->GetTime());
+        }
+    };
+    const int64_t due_by{GetTime() - m_stalled_relay_s};
+    std::vector<TxId> due;
+    {
+        LOCK(m_mempool.cs);
+        StdLockGuard frozen_lock(m_frozen_mutex);
+        const auto &by_time{m_mempool.mapTx.get<entry_time>()};
+        size_t visits{0};
+        for (auto it{by_time.lower_bound(m_stalled_cursor, ByEntryTime{})};
+             it != by_time.end() && visits < STALLED_PASS_VISITS &&
+             due.size() < STALLED_PASS_BODIES;
+             ++it) {
+            const int64_t entered{count_seconds((*it)->GetTime())};
+            if (entered > due_by) break;
+            if (entered != m_stalled_cursor) {
+                m_stalled_cursor = entered;
+                m_stalled_seen.clear();
+            }
+            const CTransaction &tx{(*it)->GetTx()};
+            if (!m_stalled_seen.insert(tx.GetId()).second) continue;
+            ++visits;
+            if (m_frozen_keys.count(SnowstormHolding::KeyOf(tx)) == 0) {
+                due.push_back(tx.GetId());
+            }
+        }
+    }
+    if (due.empty()) return;
+    m_stalled_relay_bodies += due.size();
+    m_stalled_relay_announced += m_peerman.RelayStalled(due);
 }
 
 void SnowstormHost::RunCapture() {
@@ -2903,6 +2979,8 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("winners_moved", m_winners_moved.load());
     host.pushKV("winners_stay_held", m_winners_stay_held.load());
     host.pushKV("winners_trimmed", m_winners_trimmed.load());
+    host.pushKV("stalled_relay_bodies", m_stalled_relay_bodies.load());
+    host.pushKV("stalled_relay_announced", m_stalled_relay_announced.load());
     host.pushKV("inbox_drops", m_inbox_drops.load());
     host.pushKV("misbehaved", o.misbehaved);
     host.pushKV("penalized", o.penalized);

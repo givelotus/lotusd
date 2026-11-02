@@ -35,6 +35,9 @@ namespace node {
 /** Off by default: no thread, no journal, no advertised feature, no messages */
 static constexpr bool DEFAULT_SNOWSTORM{false};
 static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
+//! Seconds in the mempool before an unfrozen body is relayed despite exclusive
+//! mode. An unmeasured placeholder, above most freeze times for a burst.
+static constexpr int64_t DEFAULT_SNOWSTORM_STALLED_RELAY_S{30};
 //! Wire names. These stay string-typed until the protocol stabilises.
 inline constexpr std::string_view SNOWSTORM_MSG_CORE{"snowstorm"};
 inline constexpr std::string_view SNOWSTORM_MSG_GETBODY{"ssgetbody"};
