@@ -33,3 +33,57 @@ target_compile_features(snowstorm-v2-run-table PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-v2-run-table PRIVATE Boost::boost)
 find_package(Threads REQUIRED)
 target_link_libraries(snowstorm-v2-run-table PRIVATE Threads::Threads)
+
+# The whole v2 harness and suite, compiled without linking anything. No node is needed for this.
+set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
+    harness/body.cpp
+    harness/transcript.cpp
+    harness/host.cpp
+    harness/scripted.cpp
+    acceptance/main.cpp
+    acceptance/fixture_v2.cpp
+    acceptance/kept/fixture.cpp
+    acceptance/kept/field_tests.cpp
+    acceptance/kept/cell_tests.cpp
+    acceptance/kept/schedule_tests.cpp
+    acceptance/kept/sketch_tests.cpp
+    acceptance/kept/peeler_tests.cpp
+    acceptance/kept/setstore_tests.cpp
+    acceptance/adversarial_tests.cpp
+    acceptance/hostile_input_tests.cpp
+    acceptance/session_tests.cpp
+    acceptance/recovery_tests.cpp
+    acceptance/transition_tests.cpp
+    acceptance/pooling_tests.cpp
+    acceptance/arrival_tests.cpp
+    acceptance/cut_tests.cpp
+    acceptance/voting_tests.cpp
+    acceptance/evidence_tests.cpp
+    acceptance/constraint_tests.cpp
+    acceptance/capture_tests.cpp
+    acceptance/frozen_tests.cpp
+    acceptance/determinism_tests.cpp
+    acceptance/timing_tests.cpp
+    acceptance/sizing_tests.cpp
+    acceptance/commitment_tests.cpp
+    acceptance/budget_tests.cpp
+)
+add_library(snowstorm-v2-acceptance-objects OBJECT EXCLUDE_FROM_ALL ${SNOWSTORM_V2_ACCEPTANCE_SOURCES})
+target_compile_features(snowstorm-v2-acceptance-objects PRIVATE cxx_std_20)
+target_include_directories(snowstorm-v2-acceptance-objects PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+)
+target_link_libraries(snowstorm-v2-acceptance-objects PRIVATE Boost::boost)
+# Compiles every test object and builds the oracle self-tests. Links no node.
+add_custom_target(snowstorm-v2-compile DEPENDS snowstorm-v2-acceptance-objects snowstorm-v2-oracle-self-tests)
+
+# The acceptance runner, for when the node library exists. It is deliberately outside `check`
+# and outside the frozen v1 registration until the freeze procedure generates a manifest.
+if(TARGET snowstorm)
+    add_executable(test-snowstorm-v2 EXCLUDE_FROM_ALL
+        $<TARGET_OBJECTS:snowstorm-v2-acceptance-objects>
+        $<TARGET_OBJECTS:snowstorm-v2-oracle>
+    )
+    target_compile_features(test-snowstorm-v2 PRIVATE cxx_std_20)
+    target_link_libraries(test-snowstorm-v2 PRIVATE snowstorm Boost::boost)
+endif()

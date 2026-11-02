@@ -7,6 +7,7 @@
 #include "../../oracle/model.h"
 #include "../../oracle/schedule.h"
 #include "../../v2_math_exact_reference.h"
+#include "../harness/scheduler.h"
 #include "capture_model.h"
 #include "common.h"
 #include "constraint_model.h"
@@ -1024,8 +1025,59 @@ void journal_cases() {
 }
 } // namespace
 
+/** The harness clock has no node behind it, so it is checked here. */
+void scheduler_cases() {
+    using namespace snowstorm::v2::test;
+    Scheduler scheduler;
+    std::vector<int> order;
+    scheduler.enqueue(10, [&] { order.push_back(3); }, Scheduler::Order::timer);
+    scheduler.enqueue(10, [&] { order.push_back(1); });
+    scheduler.enqueue(10, [&] { order.push_back(2); });
+    scheduler.enqueue(5, [&] { order.push_back(0); }, Scheduler::Order::timer);
+    scheduler.advance_to(9);
+    CHECK(order == std::vector<int>{0});
+    CHECK(scheduler.now() == 9);
+    scheduler.advance_to(20);
+    CHECK((order == std::vector<int>{0, 1, 2, 3}));
+    CHECK(scheduler.now() == 20);
+    bool threw = false;
+    try { scheduler.enqueue(19, [] {}); } catch (const std::runtime_error &) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { (void)checked_later(std::numeric_limits<SimTime>::max(), 1); } catch (const std::runtime_error &) { threw = true; }
+    CHECK(threw);
+    int count = 0;
+    scheduler.enqueue(30, [&] { ++count; });
+    scheduler.enqueue(31, [&] { ++count; });
+    CHECK(scheduler.run_until([&] { return count == 1; }, 100));
+    CHECK(scheduler.now() == 30);
+    CHECK(!scheduler.run_until([&] { return count == 9; }, 100));
+    CHECK(scheduler.now() == 100);
+    // A link's draws are loss first, then jitter only for a kept message. A kept message with
+    // no jitter uses exactly one draw.
+    LinkRng a(77), b(77);
+    const auto kept = draw_link(a, 10, 0, 0);
+    CHECK(kept.delay == 10 && !kept.drop);
+    (void)b.next();
+    CHECK(a.next() == b.next());
+    LinkRng c(78), d(78);
+    const auto lost = draw_link(c, 10, 5, 1000000);
+    CHECK(lost.drop);
+    (void)d.next();
+    CHECK(c.next() == d.next());
+    LinkRng e(79), f(79);
+    const auto jittered = draw_link(e, 10, 5, 0);
+    (void)f.next();
+    CHECK(jittered.delay == 10 + static_cast<SimTime>(f.next() % 6));
+    threw = false;
+    LinkRng g(1);
+    try { (void)draw_link(g, -1, 0, 0); } catch (const std::runtime_error &) { threw = true; }
+    CHECK(threw);
+}
+
 int main() {
     primitives();
+    scheduler_cases();
     wire_cases();
     run_table_cases();
     cut_cases();
