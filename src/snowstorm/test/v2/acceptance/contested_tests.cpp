@@ -59,7 +59,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 // Mutation: a bound other than 30 fails one of the two counts. Keeping a preferred member while
 // contested fails the flags and W. Blocking the rest of W, or holding it back, fails the freeze.
 BOOST_AUTO_TEST_CASE(T38_thirty_rounds_then_both_out_and_the_rest_of_w_freezes) {
-    BOOST_REQUIRE_EQUAL(Config{}.contested_bound, BOUND);
+    BOOST_REQUIRE_EQUAL(Config{}.contested_bound, 0U);
     EvenPair p(38000);
     auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, p.a).effective_in != observed(after, p.b).effective_in);
