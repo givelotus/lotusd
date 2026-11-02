@@ -643,6 +643,8 @@ BOOST_AUTO_TEST_CASE(journal_overflow_is_followed_by_a_resync) {
 }
 
 BOOST_AUTO_TEST_CASE(admission_queue_refuses_when_full) {
+    // Small enough that the queue is at its least capacity of 4096.
+    args.ForceSetArg("-snowstormmaxset", "1024");
     StartHost();
     const auto tx{NewTx()};
     constexpr uint64_t TOKENS{4100};
