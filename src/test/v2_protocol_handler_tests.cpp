@@ -264,7 +264,6 @@ BOOST_AUTO_TEST_CASE(shorttx_parallel_decode_matches_serial_wire) {
 }
 
 BOOST_AUTO_TEST_CASE(v2_protocol_message_types_and_headers) {
-    BOOST_CHECK_EQUAL(std::string(NetMsgType::SEALEDHEADER), "sealedheader");
     BOOST_CHECK_EQUAL(std::string(NetMsgType::MERKLIXSYNC), "merklixsync");
     BOOST_CHECK_EQUAL(std::string(NetMsgType::GETMERKLIXBUCK),
                       "getmerklixbuck");
@@ -272,16 +271,9 @@ BOOST_AUTO_TEST_CASE(v2_protocol_message_types_and_headers) {
     BOOST_CHECK_EQUAL(std::string(NetMsgType::GETSHORTTX), "getshorttx");
     BOOST_CHECK_EQUAL(std::string(NetMsgType::SHORTTX), "shorttx");
 
-    BOOST_CHECK(NetMsgType::IsBlockLike(NetMsgType::SEALEDHEADER));
-
-    CInv sealed_inv(MSG_SEALED_HEADER, uint256{1});
-    BOOST_CHECK(sealed_inv.IsMsgSealedHeader());
-    BOOST_CHECK(sealed_inv.IsGenBlkMsg());
-    BOOST_CHECK_EQUAL(sealed_inv.GetMessageType(), NetMsgType::SEALEDHEADER);
-
     const auto &all_types = getAllNetMessageTypes();
     for (const char *msg :
-         {NetMsgType::SEALEDHEADER, NetMsgType::MERKLIXSYNC,
+         {NetMsgType::MERKLIXSYNC,
           NetMsgType::GETMERKLIXBUCK, NetMsgType::MERKLIXBUCK,
           NetMsgType::GETSHORTTX, NetMsgType::SHORTTX}) {
         BOOST_CHECK(std::find(all_types.begin(), all_types.end(),
@@ -350,168 +342,6 @@ BOOST_AUTO_TEST_CASE(gf64_arithmetic_and_syndrome_recovery) {
         BOOST_CHECK_EQUAL((*res)[0], x1);
         BOOST_CHECK_EQUAL((*res)[1], x2);
     }
-}
-
-BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
-    LOCK(NetEventsInterface::g_msgproc_mutex);
-    ScopedNodeMetrics metrics;
-    using node::SealedHeaderOutcome;
-
-    const Config &config = m_node.chainman->GetConfig();
-    auto connman = std::make_unique<ConnmanTestMsg>(config, 0x1337, 0x1337,
-                                                    *m_node.addrman);
-    auto peerman =
-        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
-                          *m_node.mempool, /*avalanche=*/nullptr, {});
-
-    CConnman::Options options;
-    options.m_msgproc = {peerman.get()};
-    options.nSendBufferMaxSize = 1024 * 1024;
-    connman->Init(options);
-
-    CAddress addr(MakeTestIp(0xa0b0c010), NODE_NONE);
-    CNode peer_node(/*id=*/101, /*sock=*/nullptr, addr,
-                    /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0,
-                    /*nLocalExtraEntropyIn=*/0, CAddress(), /*pszDest=*/"",
-                    ConnectionType::OUTBOUND_FULL_RELAY,
-                    /*inbound_onion=*/false);
-    connman->Handshake(
-        /*node=*/peer_node,
-        /*successfully_connected=*/true,
-        /*remote_services=*/ServiceFlags(NODE_NETWORK),
-        /*local_services=*/ServiceFlags(NODE_NETWORK),
-        /*version=*/PROTOCOL_VERSION,
-        /*relay_txs=*/true);
-
-    V2PeerProtocolHandler *v2_handler = peerman->GetV2ProtocolHandler();
-    BOOST_REQUIRE(v2_handler != nullptr);
-
-    // 1. Fallback path: send a sealedheader whose merkle root involves a missing
-    // transaction not in the local mempool or candidate overlay.
-    FastRandomContext rng(uint256{123});
-    std::shared_ptr<CBlock> fallback_block =
-        PrepareBlock(config, m_node, CScript() << OP_TRUE);
-    CTransactionRef missing_tx = MakeNonCoinbaseTx(rng, 0x12);
-    BOOST_REQUIRE(missing_tx != nullptr);
-    fallback_block->vtx.push_back(missing_tx);
-    {
-        LOCK(cs_main);
-        fallback_block->hashMerkleRoot = BlockMerkleRoot(*fallback_block);
-    }
-    while (!CheckProofOfWork(fallback_block->GetHash(), fallback_block->nBits,
-                             config.GetChainParams().GetConsensus())) {
-        ++fallback_block->nNonce;
-    }
-
-    {
-        LOCK(peer_node.cs_vSend);
-        peer_node.vSendMsg.clear();
-    }
-
-    SealedHeader fallback_sealed(*fallback_block);
-    DataStream fallback_stream{};
-    fallback_stream << fallback_sealed;
-    std::atomic<bool> interrupt{false};
-    peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                            fallback_stream, 1000us, interrupt);
-
-    const auto stats_after_miss = v2_handler->GetStats();
-    BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_received, 1U);
-    BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_reconstructed, 0U);
-    BOOST_CHECK_EQUAL(stats_after_miss.sealedheader_fallback_getdata, 1U);
-    BOOST_CHECK(!peer_node.fDisconnect);
-
-    auto last_inv = v2_handler->GetLastFallbackInv();
-    BOOST_REQUIRE(last_inv.has_value());
-    BOOST_CHECK_EQUAL(last_inv->type, uint32_t(MSG_CMPCT_BLOCK));
-    BOOST_CHECK_EQUAL(last_inv->hash, fallback_block->GetHash());
-
-    {
-        LOCK(peer_node.cs_vSend);
-        BOOST_CHECK(!peer_node.vSendMsg.empty());
-        peer_node.vSendMsg.clear();
-    }
-
-    // 2. Fast-path O(1) reconstruction: prepare a valid V2 block on top of
-    // ActiveTip(), send only SealedHeader (header + coinbase_tx), and
-    // verify the chain tip advances by 1 without any getdata round trip.
-    int height_before = 0;
-    {
-        LOCK(cs_main);
-        height_before = m_node.chainman->ActiveChain().Height();
-    }
-
-    std::shared_ptr<CBlock> valid_block =
-        PrepareBlock(config, m_node, CScript() << OP_TRUE);
-    while (!CheckProofOfWork(valid_block->GetHash(), valid_block->nBits,
-                             config.GetChainParams().GetConsensus())) {
-        ++valid_block->nNonce;
-    }
-
-    SealedHeader valid_sealed(*valid_block);
-    DataStream valid_stream{};
-    valid_stream << valid_sealed;
-    peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                            valid_stream, 2000us, interrupt);
-
-    const auto stats_after_hit = v2_handler->GetStats();
-    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_received, 2U);
-    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_reconstructed, 1U);
-    BOOST_CHECK_EQUAL(stats_after_hit.sealedheader_fallback_getdata, 1U);
-    // The metrics count the same outcomes
-    BOOST_CHECK_EQUAL(
-        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::FALLBACK)),
-        1U);
-    BOOST_CHECK_EQUAL(
-        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::REBUILT)),
-        1U);
-    BOOST_CHECK_EQUAL(
-        metrics.m.sealed_headers.Value(size_t(SealedHeaderOutcome::INVALID)),
-        0U);
-
-    {
-        LOCK(cs_main);
-        BOOST_CHECK_EQUAL(m_node.chainman->ActiveChain().Height(),
-                          height_before + 1);
-        BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(),
-                          valid_block->GetHash());
-    }
-
-    // A requested compact header must be served through the public GETDATA path.
-    {
-        LOCK(peer_node.cs_vSend);
-        peer_node.vSendMsg.clear();
-    }
-    BOOST_REQUIRE(!peer_node.fPauseSend);
-    DataStream request{};
-    request << std::vector<CInv>{CInv(MSG_SEALED_HEADER, valid_block->GetHash())};
-    peerman->ProcessMessage(config, peer_node, NetMsgType::GETDATA,
-                            request, 3000us, interrupt);
-    size_t served_headers = 0;
-    {
-        V1TransportDeserializer decoder(config, peer_node.GetId());
-        LOCK(peer_node.cs_vSend);
-        for (const auto &chunk : peer_node.vSendMsg) {
-            Span<const uint8_t> bytes{chunk};
-            while (!bytes.empty()) {
-                BOOST_REQUIRE_GE(decoder.Read(config, bytes), 0);
-                if (decoder.Complete()) {
-                    bool reject = false;
-                    auto message = decoder.GetMessage(0us, reject);
-                    BOOST_CHECK(!reject);
-                    if (message.m_type == NetMsgType::SEALEDHEADER) {
-                        SealedHeader served;
-                        message.m_recv >> served;
-                        BOOST_CHECK_EQUAL(served.header.GetHash(), valid_block->GetHash());
-                        ++served_headers;
-                    }
-                }
-            }
-        }
-    }
-    BOOST_CHECK_EQUAL(served_headers, 1U);
-
-    peerman->FinalizeNode(config, peer_node);
 }
 
 BOOST_AUTO_TEST_CASE(merklix_reconciliation_all_scopes_and_limits) {
@@ -818,82 +648,6 @@ BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Defect C1 Gate 1: Oversized coinbase_tx (> 10,000 bytes) in sealedheader
-    // must be rejected BEFORE AcceptBlockHeader, MatchCandidateOverlay, or
-    // GETDATA(MSG_CMPCT_BLOCK).
-    // -------------------------------------------------------------------------
-    std::shared_ptr<CBlock> base_block =
-        PrepareBlock(config, m_node, CScript() << OP_TRUE);
-    {
-        CMutableTransaction oversized_cb(*base_block->vtx[0]);
-        oversized_cb.vout.push_back(CTxOut(
-            0 * SATOSHI,
-            CScript() << OP_RETURN
-                      << std::vector<uint8_t>(
-                             V2PeerProtocolHandler::MAX_SEALEDHEADER_COINBASE_BYTES +
-                                 128,
-                             0xaa)));
-        SealedHeader oversized_sealed;
-        oversized_sealed.header = base_block->GetBlockHeader();
-        oversized_sealed.coinbase_tx =
-            MakeTransactionRef(std::move(oversized_cb));
-        BOOST_REQUIRE_GT(::GetSerializeSize(*oversized_sealed.coinbase_tx),
-                         V2PeerProtocolHandler::MAX_SEALEDHEADER_COINBASE_BYTES);
-
-        {
-            LOCK(peer_node.cs_vSend);
-            peer_node.vSendMsg.clear();
-        }
-        DataStream ss{};
-        ss << oversized_sealed;
-        peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER, ss,
-                                cur_time, interrupt);
-
-        const auto stats = v2_handler->GetStats();
-        BOOST_CHECK_EQUAL(stats.sealedheader_received, 1U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_rejected, 1U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_reconstructed, 0U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_fallback_getdata, 0U);
-        BOOST_CHECK(!v2_handler->GetLastFallbackInv().has_value());
-        {
-            LOCK(peer_node.cs_vSend);
-            BOOST_CHECK(peer_node.vSendMsg.empty());
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Defect C1 Gate 2: Zero-PoW / invalid header sealedheader must be rejected by
-    // AcceptBlockHeader BEFORE MatchCandidateOverlay or GETDATA(MSG_CMPCT_BLOCK).
-    // -------------------------------------------------------------------------
-    {
-        SealedHeader bad_pow_sealed(*base_block);
-        // Set impossible difficulty target so CheckProofOfWork fails inside
-        // AcceptBlockHeader.
-        bad_pow_sealed.header.nBits = 0x03000001U;
-
-        DataStream ss{};
-        ss << bad_pow_sealed;
-        peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER, ss,
-                                cur_time + 100us, interrupt);
-
-        const auto stats = v2_handler->GetStats();
-        BOOST_CHECK_EQUAL(stats.sealedheader_received, 2U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_rejected, 2U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_reconstructed, 0U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_fallback_getdata, 0U);
-        BOOST_CHECK(!v2_handler->GetLastFallbackInv().has_value());
-        {
-            LOCK(peer_node.cs_vSend);
-            BOOST_CHECK(peer_node.vSendMsg.empty());
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Defect C1 Gate 3: O(1) CandidateOverlayEntry subtree_a_root matching
-    // reconstructs a valid V2 block whose transactions live in the registered
-    // candidate overlay (not in the mempool).
-    // -------------------------------------------------------------------------
     FastRandomContext rng(uint256{44});
     CTransactionRef overlay_tx = MakeNonCoinbaseTx(rng, 0x34);
     BOOST_REQUIRE(overlay_tx != nullptr);
@@ -901,131 +655,6 @@ BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
 
     std::shared_ptr<CBlock> overlay_block =
         PrepareBlock(config, m_node, CScript() << OP_TRUE);
-    overlay_block->vtx.push_back(overlay_tx);
-    {
-        LOCK(cs_main);
-        overlay_block->hashMerkleRoot = BlockMerkleRoot(*overlay_block);
-    }
-    while (!CheckProofOfWork(overlay_block->GetHash(), overlay_block->nBits,
-                             config.GetChainParams().GetConsensus())) {
-        ++overlay_block->nNonce;
-    }
-
-    uint256 overlay_null_root;
-    std::vector<uint256> overlay_cb_branch;
-    lotus::v2::ComputeBlockCoinbaseMerkleBranch(
-        *overlay_block, overlay_null_root, overlay_cb_branch);
-
-    // Register candidate overlay & scoped transactions, test explicit
-    // MatchCandidateOverlay (including std::binary_search comparator lambda),
-    // then clear candidate overlay and test O(1) reconstruction directly from
-    // m_mempool.GetOverlayManager() frozen epoch layer!
-    v2_handler->RegisterCandidateOverlay(overlay_block->hashPrevBlock,
-                                         {overlay_tx});
-    v2_handler->RegisterCandidateOverlay(
-        BlockHash(overlay_block->hashMerkleRoot), {overlay_tx});
-    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
-                                      overlay_block->hashPrevBlock,
-                                      {overlay_tx});
-    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
-                                      overlay_block->GetHash(), {overlay_tx});
-    {
-        auto matched_explicit = v2_handler->MatchCandidateOverlay(
-            *overlay_block, overlay_block->vtx[0], overlay_cb_branch);
-        BOOST_REQUIRE(matched_explicit != nullptr);
-        BOOST_CHECK_EQUAL(matched_explicit->vtx.size(), 2U);
-        BOOST_CHECK(!matched_explicit->m_checked_merkle_root);
-        // A reconstructed block must still run the duplicate-tail mutation
-        // check: [coinbase,a,b] and [coinbase,a,b,b] share a Merkle root.
-        auto mutation = *matched_explicit;
-        auto tail = MakeNonCoinbaseTx(rng, 0x35);
-        mutation.vtx.push_back(tail);
-        mutation.hashMerkleRoot = BlockMerkleRoot(mutation);
-        mutation.vtx.push_back(tail);
-        BOOST_CHECK(mutation.hashMerkleRoot == BlockMerkleRoot(mutation));
-        BlockValidationState mutation_state;
-        BOOST_CHECK(!CheckBlock(mutation, mutation_state,
-            config.GetChainParams().GetConsensus(),
-            BlockValidationOptions(config).withCheckPoW(false)));
-        BOOST_CHECK_EQUAL(mutation_state.GetRejectReason(), "bad-txns-duplicate");
-
-        // Merkle root mismatch in explicit candidate loop
-        CBlockHeader bad_mr_hdr = *overlay_block;
-        bad_mr_hdr.hashMerkleRoot.begin()[0] ^= 0xFF;
-        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
-                        bad_mr_hdr, overlay_block->vtx[0], overlay_cb_branch) ==
-                    nullptr);
-
-        // Tampered coinbase Merkle branch in explicit candidate loop
-        std::vector<uint256> bad_branch = overlay_cb_branch;
-        bad_branch[0].begin()[0] ^= 0xFF;
-        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
-                        *overlay_block, overlay_block->vtx[0], bad_branch) ==
-                    nullptr);
-
-        // Coinbase txid collision with candidate tx
-        CBlock dup_cb_blk = *overlay_block;
-        dup_cb_blk.vtx[0] = overlay_tx;
-        dup_cb_blk.hashMerkleRoot = BlockMerkleRoot(dup_cb_blk);
-        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
-                        dup_cb_blk, overlay_tx, overlay_cb_branch) == nullptr);
-    }
-    v2_handler->ClearCandidateOverlays();
-    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
-                                      overlay_block->hashPrevBlock, {});
-    v2_handler->SetScopedTransactions(ReconScope::BLOCK_RECON,
-                                      overlay_block->GetHash(), {});
-    {
-        TestMemPoolEntryHelper entry;
-        LOCK2(cs_main, m_node.mempool->cs);
-        const CBlockIndex *tip = m_node.chainman->ActiveTip();
-        m_node.mempool->SyncMerklixOverlayToTip(
-            overlay_block->hashPrevBlock, uint32_t(tip->nHeight + 2),
-            uint64_t(tip->GetMedianTimePast()));
-        m_node.mempool->addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(overlay_tx));
-    }
-    {
-        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
-                        *overlay_block, overlay_block->vtx[0],
-                        overlay_cb_branch) != nullptr);
-        CBlockHeader bad_mr_hdr = *overlay_block;
-        bad_mr_hdr.hashMerkleRoot.begin()[0] ^= 0xFF;
-        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
-                        bad_mr_hdr, overlay_block->vtx[0], overlay_cb_branch) ==
-                    nullptr);
-    }
-    {
-        LOCK2(cs_main, m_node.mempool->cs);
-        const CBlockIndex *tip = m_node.chainman->ActiveTip();
-        m_node.mempool->SyncMerklixOverlayToTip(
-            overlay_block->hashPrevBlock, uint32_t(tip->nHeight + 1),
-            uint64_t(tip->GetMedianTimePast()));
-        m_node.mempool->FreezeEpochBatch();
-    }
-    {
-        CBlockHeader bad_mr_hdr = *overlay_block;
-        bad_mr_hdr.hashMerkleRoot.begin()[0] ^= 0xFF;
-        BOOST_CHECK(v2_handler->MatchCandidateOverlay(
-                        bad_mr_hdr, overlay_block->vtx[0], overlay_cb_branch) ==
-                    nullptr);
-    }
-
-    SealedHeader overlay_sealed(*overlay_block);
-    DataStream overlay_ss{};
-    overlay_ss << overlay_sealed;
-    peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER,
-                            overlay_ss, cur_time + 200us, interrupt);
-
-    {
-        const auto stats = v2_handler->GetStats();
-        BOOST_CHECK_EQUAL(stats.sealedheader_received, 3U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_rejected, 2U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_reconstructed, 1U);
-        BOOST_CHECK_EQUAL(stats.sealedheader_fallback_getdata, 0U);
-        LOCK(cs_main);
-        BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(),
-                          overlay_block->GetHash());
-    }
 
     // -------------------------------------------------------------------------
     // Defect D1: Reject peer-chosen SipHash salt not derived via
@@ -1169,26 +798,15 @@ BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
                 .size(),
             1U);
 
-        // Truncated streams & malformed fields across SEALEDHEADER, MERKLIXSYNC,
+        // Truncated streams & malformed fields across MERKLIXSYNC,
         // GETMERKLIXBUCK, MERKLIXBUCK, GETSHORTTX, SHORTTX:
         for (const auto *msg_type :
-             {NetMsgType::SEALEDHEADER, NetMsgType::MERKLIXSYNC,
+             {NetMsgType::MERKLIXSYNC,
               NetMsgType::GETMERKLIXBUCK, NetMsgType::MERKLIXBUCK,
               NetMsgType::GETSHORTTX, NetMsgType::SHORTTX}) {
             DataStream trunc{};
             trunc << uint8_t{0x01};
             peerman->ProcessMessage(config, peer_node, msg_type, trunc,
-                                    cur_time, interrupt);
-        }
-
-        // Invalid SealedHeader (non-coinbase tx)
-        SealedHeader invalid_cb_sealed;
-        invalid_cb_sealed.header = overlay_block->GetBlockHeader();
-        invalid_cb_sealed.coinbase_tx = overlay_tx;
-        {
-            DataStream ss{};
-            ss << invalid_cb_sealed;
-            peerman->ProcessMessage(config, peer_node, NetMsgType::SEALEDHEADER, ss,
                                     cur_time, interrupt);
         }
 
@@ -1300,12 +918,6 @@ BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
         BOOST_CHECK_EQUAL(y_zero, 0ULL);
         for (int b = 0; b < 64; ++b) {
             (void)RecoverGF64Syndromes(1ULL, (1ULL << b) ^ 1ULL);
-        }
-
-        // RegisterCandidateOverlay eviction at MAX_OVERLAYS_PER_PREV (16)
-        const BlockHash cap_prev(rng.rand256());
-        for (size_t i = 0; i < 18; ++i) {
-            v2_handler->RegisterCandidateOverlay(cap_prev, {overlay_tx});
         }
 
         // DiffSubBucketSummary 2-element symmetric diff with 1 local + 1 remote tx
@@ -1623,43 +1235,6 @@ BOOST_AUTO_TEST_CASE(
 }
 
 
-BOOST_AUTO_TEST_CASE(ecash_rejects_v2_commitment_in_legacy_header) {
-    LOCK(NetEventsInterface::g_msgproc_mutex);
-    const Config &config = m_node.chainman->GetConfig();
-    auto connman = std::make_unique<ConnmanTestMsg>(config, 91, 92,
-                                                   *m_node.addrman);
-    auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
-        *m_node.chainman, *m_node.mempool, nullptr, {});
-    auto *handler = peerman->GetV2ProtocolHandler();
-    BOOST_REQUIRE(handler != nullptr);
-    FastRandomContext rng(uint256{91});
-    const auto tx = MakeNonCoinbaseTx(rng, 0x45);
-    BOOST_REQUIRE(tx != nullptr);
-    auto block = PrepareBlock(config, m_node, CScript() << OP_TRUE);
-    block->vtx.push_back(tx);
-    handler->RegisterCandidateOverlay(block->hashPrevBlock, {tx});
-    const auto root = ComputeScopedMerklixRoot({tx});
-    lotus::v2::Hash subtree{};
-    std::copy(root.begin(), root.end(), subtree.begin());
-    block->hashMerkleRoot = lotus::v2::net::ComputeV2TxRootFromSubtreeA(
-        *block->vtx[0], subtree);
-    BOOST_REQUIRE(block->hashMerkleRoot != BlockMerkleRoot(*block));
-    BOOST_CHECK(handler->MatchCandidateOverlay(*block, block->vtx[0]) == nullptr);
-
-    // Exercise the speculative-overlay path independently of explicit candidates.
-    handler->ClearCandidateOverlays();
-    {
-        LOCK(m_node.mempool->cs);
-        TestMemPoolEntryHelper entry;
-        m_node.mempool->addUnchecked(entry.FromTx(tx));
-        block->hashMerkleRoot = lotus::v2::net::ComputeV2TxRootFromSubtreeA(
-            *block->vtx[0], m_node.mempool->GetMerklixOverlay()
-                                .GetSpeculativeOverlay().GetSubtreeARoot());
-    }
-    BOOST_REQUIRE(block->hashMerkleRoot != BlockMerkleRoot(*block));
-    BOOST_CHECK(handler->MatchCandidateOverlay(*block, block->vtx[0]) == nullptr);
-}
-
 BOOST_AUTO_TEST_CASE(outbound_inv_queue_suppression_window) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockRelayTick tick{std::chrono::milliseconds{7'000'001}};
@@ -1784,10 +1359,9 @@ BOOST_AUTO_TEST_CASE(outbound_inv_queue_suppression_window) {
 BOOST_AUTO_TEST_CASE(permissions_follow_fixed_relay_tick) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     const Config &config = m_node.chainman->GetConfig();
-    for (unsigned scenario = 0; scenario < 8; ++scenario) {
-        const bool high_bandwidth = scenario & 1;
-        const bool local = scenario & 2;
-        const bool noban = scenario & 4;
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        const bool local = scenario & 1;
+        const bool noban = scenario & 2;
         auto connman = std::make_unique<ConnmanTestMsg>(
             config, 123, 456, *m_node.addrman);
         PeerManager::Options peer_opts;
@@ -1811,9 +1385,7 @@ BOOST_AUTO_TEST_CASE(permissions_follow_fixed_relay_tick) {
                            PROTOCOL_VERSION, true);
         DataStream capability{};
         capability << txrelay::SENDINVSHORT_VERSION
-                   << (high_bandwidth
-                           ? uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH}
-                           : uint64_t{0});
+                   << uint64_t{0};
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
                                 capability, 0us, interrupt);
@@ -1877,14 +1449,12 @@ BOOST_AUTO_TEST_CASE(single_tx_relays_wait_for_the_relay_tick) {
     // the next relay tick; a high-bandwidth peer gets the burst pushed.
     LOCK(NetEventsInterface::g_msgproc_mutex);
     const Config &config = m_node.chainman->GetConfig();
-    for (unsigned scenario = 0; scenario < 4; ++scenario) {
-        const bool high_bandwidth = scenario & 1;
-        const bool local = scenario & 2;
+    for (unsigned scenario = 0; scenario < 2; ++scenario) {
+        const bool local = scenario & 1;
         auto connman =
             std::make_unique<ConnmanTestMsg>(config, 123, 456, *m_node.addrman);
         PeerManager::Options peer_opts;
         peer_opts.deterministic_rng = true;
-        peer_opts.txrelay_push_hb = true;
         auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
                                          *m_node.chainman, *m_node.mempool,
                                          nullptr, peer_opts);
@@ -1901,13 +1471,10 @@ BOOST_AUTO_TEST_CASE(single_tx_relays_wait_for_the_relay_tick) {
                            PROTOCOL_VERSION, true);
         BOOST_CHECK(peerman->SendMessages(config, &node));
         WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
-        // Exercise the real private-wire negotiation. Local permission or
-        // compact-block bandwidth does not advertise SHORTTX support.
+        // Local permission or compact-block bandwidth never pushes bodies.
         DataStream capability{};
         capability << txrelay::SENDINVSHORT_VERSION
-                   << (high_bandwidth
-                           ? uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH}
-                           : uint64_t{0});
+                   << uint64_t{0};
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
                                 capability, 0us, interrupt);
@@ -1967,7 +1534,7 @@ BOOST_AUTO_TEST_CASE(single_tx_relays_wait_for_the_relay_tick) {
             }
         }
         BOOST_CHECK_EQUAL(announced, 16U);
-        BOOST_CHECK_EQUAL(pushed, high_bandwidth ? 16U : 0U);
+        BOOST_CHECK_EQUAL(pushed, 0U);
         BOOST_REQUIRE_EQUAL(announced_ids.size(), 16U);
         for (size_t i = 0; i < announced_ids.size(); ++i) {
             BOOST_CHECK(announced_ids[i] == txs[i]->GetId());
@@ -2077,14 +1644,12 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
     // the fixed relay tick; high-bandwidth peers then get the burst pushed.
     LOCK(NetEventsInterface::g_msgproc_mutex);
     const Config &config = m_node.chainman->GetConfig();
-    for (unsigned scenario = 0; scenario < 4; ++scenario) {
-        const bool high_bandwidth = scenario & 1;
-        const bool local = scenario & 2;
+    for (unsigned scenario = 0; scenario < 2; ++scenario) {
+        const bool local = scenario & 1;
         auto connman =
             std::make_unique<ConnmanTestMsg>(config, 123, 456, *m_node.addrman);
         PeerManager::Options peer_opts;
         peer_opts.deterministic_rng = true;
-        peer_opts.txrelay_push_hb = true;
         auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
                                          *m_node.chainman, *m_node.mempool,
                                          nullptr, peer_opts);
@@ -2103,9 +1668,7 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
         WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
         DataStream capability{};
         capability << txrelay::SENDINVSHORT_VERSION
-                   << (high_bandwidth
-                           ? uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH}
-                           : uint64_t{0});
+                   << uint64_t{0};
         std::atomic<bool> interrupt{false};
         peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
                                 capability, 0us, interrupt);
@@ -2158,7 +1721,7 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
             }
         }
         BOOST_CHECK_EQUAL(announced, 16U);
-        BOOST_CHECK_EQUAL(pushed, high_bandwidth ? 16U : 0U);
+        BOOST_CHECK_EQUAL(pushed, 0U);
         peerman->FinalizeNode(config, node);
     }
     SetMockTime(0);
@@ -2769,12 +2332,8 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
 
 BOOST_AUTO_TEST_CASE(short_id_announcements_outlive_the_body_in_flight) {
     struct ResetClock {
-        ~ResetClock() {
-            SetMockTime(0);
-            gArgs.ClearForcedArg("-highbandwidthtx");
-        }
+        ~ResetClock() { SetMockTime(0); }
     } reset_clock;
-    gArgs.ForceSetArg("-highbandwidthtx", "0");
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
     chainman.JumpOutOfIbd();
     const Config &config{chainman.GetConfig()};
@@ -3118,12 +2677,8 @@ BOOST_AUTO_TEST_CASE(retained_budget_reports_room_as_reserve_would) {
 BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     struct ResetClock {
-        ~ResetClock() {
-            SetMockTime(0);
-            gArgs.ClearForcedArg("-highbandwidthtx");
-        }
+        ~ResetClock() { SetMockTime(0); }
     } reset_clock;
-    gArgs.ForceSetArg("-highbandwidthtx", "0");
     SetMockTime(1'700'000'000);
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
     chainman.JumpOutOfIbd();
@@ -3168,8 +2723,6 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
         peer->m_bip152_highbandwidth_from = false;
         WITH_LOCK(peer->cs_vSend, peer->vSendMsg.clear());
     }
-    auto *handler{peerman->GetV2ProtocolHandler()};
-    BOOST_REQUIRE(!handler->IsHighBandwidthShortTxPeer(peers[0]->GetId()));
     const auto tip{WITH_LOCK(cs_main, return chainman.ActiveTip())};
     const auto epoch{txrelay::MakeEpochKey(tip->GetBlockHash(), tip->nHeight)};
     const auto short_id = [&](const CTransactionRef &tx) {
@@ -3292,7 +2845,7 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     chainman.ResetIbd();
 }
 
-BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
+BOOST_AUTO_TEST_CASE(shorttx_batch_admission_and_fallback) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     MockRelayTick tick{std::chrono::milliseconds{9'000'001}};
 
@@ -3301,7 +2854,6 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
                                                     *m_node.addrman);
     PeerManager::Options peer_opts;
     peer_opts.deterministic_rng = true;
-    peer_opts.txrelay_push_hb = true;
     auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
                                      *m_node.chainman, *m_node.mempool,
                                      /*avalanche=*/nullptr, peer_opts);
@@ -3378,16 +2930,6 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
     FastRandomContext rng(uint256{88});
     std::atomic<bool> interrupt{false};
     auto cur_time = std::chrono::microseconds{std::chrono::seconds{base_time}};
-
-    // BIP152 high bandwidth alone does not opt into private body pushes.
-    // Negotiate the actual remote capability before checking outgoing SHORTTX.
-    BOOST_CHECK(!v2_handler->IsHighBandwidthShortTxPeer(peer_hb.GetId()));
-    DataStream hb_offer{};
-    hb_offer << txrelay::SENDINVSHORT_VERSION
-             << uint64_t{txrelay::TXRELAY_HIGH_BANDWIDTH};
-    peerman->ProcessMessage(config, peer_hb, NetMsgType::SENDINVSHORT,
-                            hb_offer, cur_time, interrupt);
-    BOOST_CHECK(v2_handler->IsHighBandwidthShortTxPeer(peer_hb.GetId()));
 
     // 1. Batch of 20 valid transactions in SHORTTX (including a parent-child
     //    pair placed out of topological order: child before parent):
@@ -3470,25 +3012,22 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
     }
     BOOST_CHECK(m_node.mempool->exists(valid_batch[0]->GetId()));
     BOOST_CHECK(m_node.mempool->exists(valid_batch[1]->GetId()));
-    // A peer without high-bandwidth opt-in cannot smuggle an unrequested body
-    // beside the two bodies we solicited.
+    // A peer cannot smuggle an unrequested body beside the two bodies we
+    // solicited.
     BOOST_CHECK(!m_node.mempool->exists(valid_batch[2]->GetId()));
 
-    // 1c. Preemptive SHORTTX from an opted-in High-Bandwidth peer
-    //     (m_bip152_highbandwidth_to = true or SetHighBandwidthShortTxPeer) is
-    //     accepted and batch-ingested without needing a prior GETSHORTTX!
+    // 1c. A response carrying every requested body is admitted as one batch.
     cur_time += 2'000'000us;
-    peer_from.m_bip152_highbandwidth_to = true;
-    v2_handler->SetHighBandwidthShortTxPeer(peer_from.GetId(), true);
-    BOOST_CHECK(v2_handler->IsHighBandwidthShortTxPeer(peer_from.GetId()));
-    // A delayed solicited response and a proactive body batch can overlap.
-    // One pending match must not discard the other bodies we opted to accept.
     {
         const auto [k0, k1] = DeriveReconSipHashKey(
             ReconScope::LIVE_MEMPOOL, uint256::ZERO, 0);
+        std::vector<uint64_t> requested;
+        for (const auto &tx : valid_batch) {
+            requested.push_back(ComputeMerklixShortId(k0, k1, tx->GetId()));
+        }
         v2_handler->RecordPendingShortTxRequest(
             peer_from.GetId(), ReconScope::LIVE_MEMPOOL, uint256::ZERO, k0, k1,
-            {ComputeMerklixShortId(k0, k1, valid_batch[0]->GetId())});
+            requested);
     }
     {
         ShortTxResponse resp;
@@ -3510,7 +3049,7 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
     //    - peer_from (originator) receives neither SHORTTX nor INV
     //    - peer_to (normal low-bandwidth peer) receives INV (and NEVER
     //    unsolicited SHORTTX)
-    //    - peer_hb (opted-in High-Bandwidth peer) receives preemptive SHORTTX!
+    //    - peer_hb (a BIP152 high-bandwidth peer) gets no bodies either
     // Every peer announces at the next relay tick.
     tick.Set(std::chrono::milliseconds{9'000'100});
     BOOST_CHECK(peerman->SendMessages(config, &peer_from));
@@ -3584,7 +3123,7 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
             }
         }
     }
-    BOOST_CHECK_EQUAL(shorttx_relayed_to_hb_peer, 20U);
+    BOOST_CHECK_EQUAL(shorttx_relayed_to_hb_peer, 0U);
 
     // 3. Partial-valid fallback when one transaction in a SHORTTX batch is invalid:
     cur_time += 2'000'000us;
@@ -3596,6 +3135,15 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
     FundTxInputInCoinsTip(*m_node.chainman, *mixed_valid_2);
 
     const uint256 mixed_ctx = rng.rand256();
+    {
+        const auto [k0, k1] = DeriveReconSipHashKey(
+            ReconScope::BLOCK_RECON, mixed_ctx, 0);
+        v2_handler->RecordPendingShortTxRequest(
+            peer_from.GetId(), ReconScope::BLOCK_RECON, mixed_ctx, k0, k1,
+            {ComputeMerklixShortId(k0, k1, mixed_valid_1->GetId()),
+             ComputeMerklixShortId(k0, k1, mixed_invalid->GetId()),
+             ComputeMerklixShortId(k0, k1, mixed_valid_2->GetId())});
+    }
     {
         ShortTxResponse mixed_resp;
         mixed_resp.scope = static_cast<uint8_t>(ReconScope::BLOCK_RECON);
@@ -3619,268 +3167,6 @@ BOOST_AUTO_TEST_CASE(shorttx_batch_admission_fallback_and_proactive_push) {
     peerman->FinalizeNode(config, peer_from);
     peerman->FinalizeNode(config, peer_to);
     peerman->FinalizeNode(config, peer_hb);
-}
-
-BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
-    LOCK(NetEventsInterface::g_msgproc_mutex);
-    struct ResetArgs {
-        ~ResetArgs() { gArgs.ClearForcedArg("-highbandwidthtx"); }
-    } reset_args;
-    gArgs.ForceSetArg("-highbandwidthtx", "1");
-    SetMockTime(
-        WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockTime()));
-
-    const Config &config = m_node.chainman->GetConfig();
-    const Consensus::Params &params = config.GetChainParams().GetConsensus();
-
-    auto connman = std::make_unique<ConnmanTestMsg>(config, 0x3570, 0x3570,
-                                                    *m_node.addrman);
-    PeerManager::Options peer_opts;
-    peer_opts.deterministic_rng = true;
-    auto peerman = PeerManager::make(*connman, *m_node.addrman, nullptr,
-                                     *m_node.chainman, *m_node.mempool,
-                                     /*avalanche=*/nullptr, peer_opts);
-
-    CConnman::Options options;
-    options.m_msgproc = {peerman.get()};
-    options.m_max_outbound_full_relay = 8;
-    connman->Init(options);
-    // StopNodes must run while connman's raw message processor is alive.
-    struct StopNodesOnExit {
-        ConnmanTestMsg &connman;
-        ~StopNodesOnExit() { connman.StopNodes(); }
-    } stop_nodes_on_exit{*connman};
-    ScopedPeerValidationInterface validation{*m_node.validation_signals,
-                                             *peerman};
-
-    V2PeerProtocolHandler *v2_handler = peerman->GetV2ProtocolHandler();
-    BOOST_REQUIRE(v2_handler != nullptr);
-
-    CAddress addr_sender(MakeTestIp(0xa0b0c050), NODE_NONE);
-    CNode *peer_sender = new CNode(
-        /*id=*/920, /*sock=*/nullptr, addr_sender,
-        /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0,
-        /*nLocalExtraEntropyIn=*/0, CAddress(), /*pszDest=*/"",
-        ConnectionType::OUTBOUND_FULL_RELAY, /*inbound_onion=*/false);
-    connman->Handshake(*peer_sender, /*successfully_connected=*/true,
-                       ServiceFlags(NODE_NETWORK), ServiceFlags(NODE_NETWORK),
-                       PROTOCOL_VERSION, /*relay_txs=*/true);
-
-    CAddress addr_hb(MakeTestIp(0xa0b0c051), NODE_NONE);
-    CNode *peer_hb = new CNode(
-        /*id=*/921, /*sock=*/nullptr, addr_hb,
-        /*nKeyedNetGroupIn=*/1, /*nLocalHostNonceIn=*/0,
-        /*nLocalExtraEntropyIn=*/0, CAddress(), /*pszDest=*/"",
-        ConnectionType::OUTBOUND_FULL_RELAY, /*inbound_onion=*/false);
-    connman->Handshake(*peer_hb, /*successfully_connected=*/true,
-                       ServiceFlags(NODE_NETWORK), ServiceFlags(NODE_NETWORK),
-                       PROTOCOL_VERSION, /*relay_txs=*/true);
-
-    CAddress addr_normal(MakeTestIp(0xa0b0c052), NODE_NONE);
-    CNode *peer_normal = new CNode(
-        /*id=*/922, /*sock=*/nullptr, addr_normal,
-        /*nKeyedNetGroupIn=*/2, /*nLocalHostNonceIn=*/0,
-        /*nLocalExtraEntropyIn=*/0, CAddress(), /*pszDest=*/"",
-        ConnectionType::OUTBOUND_FULL_RELAY, /*inbound_onion=*/false);
-    connman->Handshake(*peer_normal, /*successfully_connected=*/true,
-                       ServiceFlags(NODE_NETWORK), ServiceFlags(NODE_NETWORK),
-                       PROTOCOL_VERSION, /*relay_txs=*/true);
-
-    for (CNode *p : {peer_sender, peer_hb, peer_normal}) {
-        BOOST_CHECK(peerman->SendMessages(config, p));
-        LOCK(p->cs_vSend);
-        p->vSendMsg.clear();
-    }
-    for (CNode *p : {peer_sender, peer_hb, peer_normal}) {
-        connman->AddTestNode(*p);
-    }
-
-    // Only an explicit remote private-format offer enables sealed relay.
-    // Stock peers can request BIP152 high bandwidth without supporting it.
-    auto offer = [&](CNode &node, uint64_t flags) {
-        DataStream message{};
-        message << txrelay::SENDINVSHORT_VERSION << flags;
-        std::atomic<bool> interrupt{false};
-        peerman->ProcessMessage(config, node, NetMsgType::SENDINVSHORT,
-                                message, 0us, interrupt);
-    };
-    BOOST_CHECK(!v2_handler->IsHighBandwidthShortTxPeer(peer_hb->GetId()));
-    offer(*peer_sender, txrelay::TXRELAY_HIGH_BANDWIDTH);
-    offer(*peer_hb, txrelay::TXRELAY_HIGH_BANDWIDTH | (1ULL << 40));
-    BOOST_CHECK(v2_handler->IsHighBandwidthShortTxPeer(peer_hb->GetId()));
-    peer_normal->m_bip152_highbandwidth_to = true;
-    peer_normal->m_bip152_highbandwidth_from = true;
-    BOOST_CHECK(!v2_handler->IsHighBandwidthShortTxPeer(peer_normal->GetId()));
-
-    // 1. Build a valid V2 block containing tx1 on top of the current tip, and
-    //    add tx1 to the mempool WITHOUT manually calling SyncMerklixOverlayToTip
-    //    first (simulating a peer whose tip just advanced and received mempool
-    //    transactions via SHORTTX).
-    FastRandomContext rng(uint256{99});
-    CTransactionRef tx1 = MakeNonCoinbaseTx(rng, 0x51);
-    BOOST_REQUIRE(tx1 != nullptr);
-    FundTxInputInCoinsTip(*m_node.chainman, *tx1);
-
-    std::shared_ptr<CBlock> v2_block =
-        PrepareBlock(config, m_node, CScript() << OP_TRUE);
-    v2_block->vtx.push_back(tx1);
-    {
-        LOCK(cs_main);
-        v2_block->hashMerkleRoot = BlockMerkleRoot(*v2_block);
-    }
-    while (!CheckProofOfWork(v2_block->GetHash(), v2_block->nBits, params)) {
-        ++v2_block->nNonce;
-    }
-
-    {
-        TestMemPoolEntryHelper entry;
-        LOCK2(cs_main, m_node.mempool->cs);
-        m_node.mempool->addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(tx1));
-    }
-
-    // 2. Deliver SEALEDHEADER from peer_sender.
-    //    Verify:
-    //    - MatchCandidateOverlay re-anchors the speculative overlay to the active
-    //      tip and hits the O(1) ComputeV2StateRootFromOverlay fast path
-    //      (sealedheader_overlay_fastpath increments).
-    //    - peer_sender is recorded as knowing v2_block->GetHash() and does NOT
-    //      receive a redundant SEALEDHEADER or CMPCTBLOCK back.
-    //    - peer_hb receives a direct SEALEDHEADER push via NewPoWValidBlock!
-    const auto stats_before = v2_handler->GetStats();
-    std::atomic<bool> interrupt{false};
-    auto cur_time = 100'000us;
-    {
-        SealedHeader sealed(*v2_block);
-        DataStream ss{};
-        ss << sealed;
-        peerman->ProcessMessage(config, *peer_sender, NetMsgType::SEALEDHEADER,
-                                ss, cur_time, interrupt);
-    }
-
-    const auto stats_after = v2_handler->GetStats();
-    BOOST_CHECK_EQUAL(stats_after.sealedheader_received,
-                      stats_before.sealedheader_received + 1);
-    BOOST_CHECK_EQUAL(stats_after.sealedheader_invalid,
-                      stats_before.sealedheader_invalid);
-    BOOST_CHECK_EQUAL(stats_after.sealedheader_rejected,
-                      stats_before.sealedheader_rejected);
-    BOOST_CHECK_EQUAL(stats_after.sealedheader_fallback_getdata,
-                      stats_before.sealedheader_fallback_getdata);
-    BOOST_CHECK_EQUAL(stats_after.sealedheader_reconstructed,
-                      stats_before.sealedheader_reconstructed + 1);
-    BOOST_CHECK_EQUAL(stats_after.sealedheader_overlay_fastpath,
-                      stats_before.sealedheader_overlay_fastpath + 1);
-    BOOST_CHECK(
-        v2_handler->PeerKnowsBlock(peer_sender->GetId(), v2_block->GetHash()));
-
-    // Verify peer_sender received NO redundant block announcement for v2_block.
-    {
-        V1TransportDeserializer deser_sender(config, peer_sender->GetId());
-        LOCK(peer_sender->cs_vSend);
-        for (const auto &chunk : peer_sender->vSendMsg) {
-            Span<const uint8_t> sp{chunk};
-            while (!sp.empty()) {
-                const int ret = deser_sender.Read(config, sp);
-                BOOST_REQUIRE_GE(ret, 0);
-                if (deser_sender.Complete()) {
-                    bool reject = false;
-                    CNetMessage msg = deser_sender.GetMessage(0us, reject);
-                    BOOST_CHECK(!reject);
-                    BOOST_CHECK_NE(msg.m_type, NetMsgType::SEALEDHEADER);
-                    BOOST_CHECK_NE(msg.m_type, NetMsgType::CMPCTBLOCK);
-                }
-            }
-        }
-    }
-
-    // Verify peer_hb received SEALEDHEADER directly during NewPoWValidBlock!
-    size_t hb_sealedheader_count = 0;
-    {
-        V1TransportDeserializer deser_hb(config, peer_hb->GetId());
-        LOCK(peer_hb->cs_vSend);
-        for (const auto &chunk : peer_hb->vSendMsg) {
-            Span<const uint8_t> sp{chunk};
-            while (!sp.empty()) {
-                const int ret = deser_hb.Read(config, sp);
-                BOOST_REQUIRE_GE(ret, 0);
-                if (deser_hb.Complete()) {
-                    bool reject = false;
-                    CNetMessage msg = deser_hb.GetMessage(0us, reject);
-                    BOOST_CHECK(!reject);
-                    if (msg.m_type == NetMsgType::SEALEDHEADER) {
-                        SealedHeader pushed_sh;
-                        msg.m_recv >> pushed_sh;
-                        BOOST_CHECK_EQUAL(pushed_sh.header.GetHash(),
-                                          v2_block->GetHash());
-                        ++hb_sealedheader_count;
-                    }
-                }
-            }
-        }
-    }
-    BOOST_CHECK_EQUAL(hb_sealedheader_count, 1U);
-
-    {
-        V1TransportDeserializer deserializer(config, peer_normal->GetId());
-        LOCK(peer_normal->cs_vSend);
-        for (const auto &chunk : peer_normal->vSendMsg) {
-            Span<const uint8_t> bytes{chunk};
-            while (!bytes.empty()) {
-                BOOST_REQUIRE_GE(deserializer.Read(config, bytes), 0);
-                if (deserializer.Complete()) {
-                    bool rejected{false};
-                    const auto message = deserializer.GetMessage(0us, rejected);
-                    BOOST_CHECK(!rejected);
-                    BOOST_CHECK_NE(message.m_type, NetMsgType::SEALEDHEADER);
-                }
-            }
-        }
-    }
-
-    // 3. Verify duplicate SEALEDHEADER from peer_hb for an already-connected
-    //    block is a no-op (no fallback GETDATA(MSG_CMPCT_BLOCK) emitted).
-    {
-        LOCK(peer_hb->cs_vSend);
-        peer_hb->vSendMsg.clear();
-    }
-    {
-        SealedHeader dup_sealed(*v2_block);
-        DataStream ss{};
-        ss << dup_sealed;
-        peerman->ProcessMessage(config, *peer_hb, NetMsgType::SEALEDHEADER, ss,
-                                cur_time + 100us, interrupt);
-    }
-    BOOST_CHECK_EQUAL(v2_handler->GetStats().sealedheader_fallback_getdata,
-                      stats_after.sealedheader_fallback_getdata);
-
-    // 4. Verify FinalizeNode calls RemovePeer and cleans up all per-peer state.
-    {
-        const auto [k0, k1] =
-            DeriveReconSipHashKey(ReconScope::LIVE_MEMPOOL, uint256::ZERO, 0);
-        v2_handler->RecordPendingShortTxRequest(
-            peer_hb->GetId(), ReconScope::LIVE_MEMPOOL, uint256::ZERO, k0, k1,
-            {111ULL, 222ULL});
-    }
-    BOOST_CHECK(v2_handler->HasPendingShortTxRequests(peer_hb->GetId()));
-    BOOST_CHECK(v2_handler->IsHighBandwidthShortTxPeer(peer_hb->GetId()));
-    BOOST_CHECK(
-        v2_handler->PeerKnowsBlock(peer_hb->GetId(), v2_block->GetHash()));
-
-    // Raw callback registration does not own peerman or wait for an active
-    // callback on unregister. Drain after producers stop, before destruction.
-    AssertLockNotHeld(cs_main);
-    validation.Finish();
-    SetMockTime(0);
-    peerman->FinalizeNode(config, *peer_sender);
-    peerman->FinalizeNode(config, *peer_hb);
-    peerman->FinalizeNode(config, *peer_normal);
-
-    BOOST_CHECK(!v2_handler->IsHighBandwidthShortTxPeer(peer_hb->GetId()));
-    BOOST_CHECK(!v2_handler->HasPendingShortTxRequests(peer_hb->GetId()));
-    BOOST_CHECK(
-        !v2_handler->PeerKnowsBlock(peer_hb->GetId(), v2_block->GetHash()));
-
-    connman->ClearTestNodes();
 }
 
 // SOURCE-ONLY insertion inside v2_protocol_handler_tests before its suite end.
