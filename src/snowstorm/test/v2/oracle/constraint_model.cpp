@@ -25,12 +25,15 @@ std::vector<std::set<Key>> conflict_sets(std::span<const Body> tracked) {
     std::vector<std::size_t> parent(tracked.size());
     for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
     const auto find = [&](std::size_t i) {
-        while (parent[i] != i) i = parent[i];
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
         return i;
     };
+    // Two bodies conflict when they share an input, so one union per spender of each outpoint.
+    std::map<Outpoint, std::size_t> first_spender;
     for (std::size_t i = 0; i < tracked.size(); ++i) {
-        for (std::size_t j = i + 1; j < tracked.size(); ++j) {
-            if (directly_conflict(tracked[i], tracked[j])) parent[find(i)] = find(j);
+        for (const auto &input : tracked[i].inputs) {
+            const auto [found, inserted] = first_spender.try_emplace(input, i);
+            if (!inserted) parent[find(i)] = find(found->second);
         }
     }
     std::map<std::size_t, std::set<Key>> groups;
