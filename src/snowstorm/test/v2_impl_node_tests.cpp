@@ -2610,6 +2610,122 @@ BOOST_AUTO_TEST_CASE(closure_clears_a_stored_out_members_run) {
     BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 4U);
     BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
 }
+/** §8.5: a stored-OUT child in no conflict set, whose parent leaves W, loses its IN run at that
+ * round's step 3 and gains none. */
+BOOST_AUTO_TEST_CASE(closure_blocks_a_stored_out_child_in_no_set) {
+    auto node = connected_node(8);
+    const TxHandle parent = tx(5), anchor = tx(6);
+    const TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}});
+    node.apply(tip_event({{parent, 1}, {anchor, 2}, {child, 3}}), 0);
+    Time now = 0;
+    const auto id = id_of(child);
+    // Parent 2:1 and child 1:3, after the cap: six answers, six NO for the child, and the parent's bar is t_in=6.
+    const std::vector<std::vector<ShortId>> keep_parent(6, sorted_ids({parent, anchor}));
+    vote_round(node, now, keep_parent);
+    vote_round(node, now, keep_parent);
+    std::vector<std::vector<ShortId>> split(3, sorted_ids({parent, anchor}));
+    split.resize(6, sorted_ids({anchor}));
+    vote_round(node, now, split);
+    auto stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
+    BOOST_REQUIRE(item_of(stats, id_of(parent)).preference == Preference::in);
+    BOOST_CHECK(!body_of(stats, child).blocked_by_dependency);
+    // Seven YES for the child and NO for the parent: 2:2 keeps the parent, and the child gets a run.
+    const std::vector<std::vector<ShortId>> for_child(7, sorted_ids({child, anchor}));
+    vote_round(node, now, for_child);
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(parent)).preference == Preference::in);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 1U);
+    BOOST_CHECK(item_of(stats, id).run_side == Preference::in);
+    // 2:3 takes the parent out at step 2, and step 3 clears the child's run.
+    vote_round(node, now, for_child);
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(parent)).preference == Preference::out);
+    BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, child).blocked_by_conflict);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_score, 0U);
+    BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 3U);
+    vote_round(node, now, for_child);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 4U);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+}
+/** §8.5: a child of a stored-OUT parent is blocked from the start, and a run waits for the parent. */
+BOOST_AUTO_TEST_CASE(closure_blocks_a_child_of_a_stored_out_parent) {
+    auto node = connected_node(8);
+    const TxHandle parent = tx(5), anchor = tx(6);
+    const TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}});
+    node.apply(tip_event({{parent, 1}, {anchor, 2}, {child, 3}}), 0);
+    Time now = 0;
+    const auto id = id_of(child);
+    vote_round(node, now, std::vector<std::vector<ShortId>>(8, sorted_ids({anchor})));
+    auto stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
+    BOOST_REQUIRE(item_of(stats, id_of(parent)).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+    // 1:1 for the child, and its votes give no run.
+    vote_round(node, now, std::vector<std::vector<ShortId>>(7, sorted_ids({child, anchor})));
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 1U);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+    // Three rounds bring the parent back at step 2 of the third. Step 2 read the child as blocked,
+    // so its run starts one round later.
+    const std::vector<std::vector<ShortId>> both(8, sorted_ids({parent, child, anchor}));
+    for (int round = 0; round < 3; ++round) vote_round(node, now, both);
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(parent)).preference == Preference::in);
+    BOOST_CHECK(!body_of(stats, child).blocked_by_dependency);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+    vote_round(node, now, both);
+    BOOST_CHECK_EQUAL(item_of(node.stats(), id).run_length, 1U);
+}
+/** §8.5: a contested body keeps its run through the conflict step, but closure still names it. */
+BOOST_AUTO_TEST_CASE(closure_blocks_a_contested_child) {
+    auto node = connected_node(8, 3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const TxHandle parent = tx(5), anchor = tx(6);
+    const TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}, shared});
+    const TxHandle rival = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+    node.apply(tip_event({{parent, 1}, {anchor, 2}, {child, 3}, {rival, 4}}), 0);
+    Time now = 0;
+    const auto id = id_of(child);
+    for (int round = 0; round < 3; ++round) quiet_round(node, now);
+    auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.contested_sets, 1U);
+    BOOST_CHECK(!body_of(stats, child).blocked_by_conflict);
+    BOOST_CHECK(!body_of(stats, child).blocked_by_dependency);
+    vote_round(node, now, std::vector<std::vector<ShortId>>(7, sorted_ids({parent, anchor, child})));
+    BOOST_CHECK_EQUAL(item_of(node.stats(), id).run_length, 1U);  // Contested isn't blocked.
+    const std::vector<std::vector<ShortId>> without_parent(7, sorted_ids({anchor, child}));
+    vote_round(node, now, without_parent);
+    BOOST_CHECK_EQUAL(item_of(node.stats(), id).run_length, 2U);
+    vote_round(node, now, without_parent);
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(parent)).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, child).blocked_by_conflict);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+    vote_round(node, now, without_parent);
+    BOOST_CHECK_EQUAL(item_of(node.stats(), id).run_length, 0U);
+}
+/** §8.5: a child disclosed mid-round beside a parent out of W is blocked before step 2 reads it. */
+BOOST_AUTO_TEST_CASE(activation_beside_an_out_parent_blocks_at_once) {
+    auto node = connected_node(8);
+    const TxHandle parent = tx(5), anchor = tx(6);
+    const TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}});
+    node.apply(tip_event({{parent, 1}, {anchor, 2}}), 0);
+    Time now = 0;
+    vote_round(node, now, std::vector<std::vector<ShortId>>(8, sorted_ids({anchor})));
+    BOOST_REQUIRE(item_of(node.stats(), id_of(parent)).preference == Preference::out);
+    node.apply(TxAdmitted{{child, 3}, 2}, now);
+    const auto round = open_round(node, now);
+    node.apply(WireMessage{round.polls[0].first, frame(diff_for(round.polls[0].second, round.advertised, sorted_ids({parent, anchor, child})))}, now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+}
 /** §12: first-peel cost on the owner thread, unbudgeted by the contract, which leaves it to be measured.
  * Not run by default. Reproduce in an optimised build with:
  *   snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_first_peel_cost --log_level=message */
