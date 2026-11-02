@@ -296,6 +296,11 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 if (full) {
                     host.observe([&](const Observation &o) {
                         if (frozen_once[o.node]) return;
+                        // §5.5 step 6: the freezing call's own rollover cuts, so its post-call W is
+                        // already that of the next epoch, where every node holds the differences.
+                        for (const auto &action : o.actions) {
+                            if (std::holds_alternative<Frozen>(action)) return;
+                        }
                         // A node lacking a difference never has it in W before its first freeze. The
                         // holder cuts it IN, so the holder's first batch is what shows it left.
                         for (const auto &[id, holder] : difference_holder) {
