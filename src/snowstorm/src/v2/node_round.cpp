@@ -5,6 +5,7 @@
 // 8.6) and the ordered round end (§8.7). No float reaches any of these decisions.
 #include "node_impl.h"
 #include "rng.h"
+#include "node_vote_rules.h"
 
 #include <algorithm>
 namespace snowstorm::v2 {
@@ -182,15 +183,11 @@ void SnowstormNode::Impl::score_items() {
         auto &item = found->second;
         if (item.finality != Finality::none) continue;
         if (record.yes != 0 || record.no != 0) last_call_.round_votes_applied.push_back(record.id);
-        if (2 * std::uint64_t{record.yes} > k) ++item.count_in;
-        else if (2 * std::uint64_t{record.no} > k) ++item.count_out;
-        if (item.count_in > item.count_out) item.preference = Preference::in;
-        else if (item.count_out > item.count_in) item.preference = Preference::out;
-        auto side = detail::RunSide::none;
-        std::uint32_t support{};
-        if (record.yes >= a) { side = detail::RunSide::in; support = record.yes; }
-        else if (record.no >= a) { side = detail::RunSide::out; support = record.no; }
-        if (side == detail::RunSide::in && item.blocked) side = detail::RunSide::none;
+        const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k);
+        item.count_in = majority.count_in;
+        item.count_out = majority.count_out;
+        item.preference = majority.preference;
+        const auto [side, support] = rules::round_side(record.yes, record.no, a, item.blocked);
         if (side == detail::RunSide::none) {
             item.run_side = side;
             item.run_length = 0;
@@ -206,7 +203,7 @@ void SnowstormNode::Impl::score_items() {
             ++item.run_length;
             item.run_score += table_->score(k, support);
         }
-        if (run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score)) staged.emplace_back(record.id, side);
+        if (rules::final_gate(run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score), side)) staged.emplace_back(record.id, side);
     }
     for (const auto &[id, side] : staged) {
         if (side == detail::RunSide::in) {

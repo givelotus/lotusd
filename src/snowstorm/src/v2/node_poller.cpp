@@ -4,7 +4,7 @@
 // Poller: reply correlation, validation and votes (§§6.5, 6.6), fallback decoding and rescue
 // (§6.7). Every vote comes from bytes on the wire. A terminal slot casts no vote and leaves K
 // alone. The received cells are immutable: the engine peels a residual it derives from them.
-#include "node_impl.h"
+#include "node_vote_rules.h"
 #include "../difference_floor.h"
 #include <algorithm>
 namespace snowstorm::v2 {
@@ -15,8 +15,9 @@ void SnowstormNode::Impl::resolve_terminal(Slot &slot, TerminalCause cause) {
     slot.state = SlotState::terminal;
     slot.cause = cause;
 }
-void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, bool yes) {
-    if (yes) ++record.yes; else ++record.no;
+void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, rules::ItemVote vote) {
+    if (vote == rules::ItemVote::abstain) return;
+    if (vote == rules::ItemVote::yes) ++record.yes; else ++record.no;
     slot.observed = true;
 }
 PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit) {
@@ -139,7 +140,7 @@ void SnowstormNode::Impl::handle_match(Slot &slot, const ReplyMatch &reply) {
     slot.root_match = true;
     slot.observed = true;
     ++round_.matches;
-    for (auto &record : round_.capture) vote(record, slot, record.candidate);
+    for (auto &record : round_.capture) vote(record, slot, rules::match_vote(record.candidate));
     ++round_.sizing.match_or_diff_replies;
     sizing_policy_->record(DecodedObservation{0, 0});
 }
@@ -148,7 +149,7 @@ void SnowstormNode::Impl::vote_all(Slot &slot, std::span<const ShortId> asserted
     std::size_t agreeing{};
     for (auto &record : round_.capture) {
         const bool yes = std::binary_search(asserted.begin(), asserted.end(), record.id);
-        vote(record, slot, yes);
+        vote(record, slot, rules::asserted_vote(yes));
         if (yes && record.candidate) ++agreeing;
     }
     if (agreeing == round_.candidates.size() && asserted.size() == round_.candidates.size()) ++counters_.same_ids_different_root;
@@ -256,7 +257,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
             std::size_t agreeing{};
             for (auto &record : round_.capture) {
                 const bool yes = present(record.id) && !in(reply.exclusions, record.id);
-                vote(record, slot, yes);
+                vote(record, slot, rules::asserted_vote(yes));
                 if (yes && record.candidate) ++agreeing;
             }
             const auto asserted = static_cast<unsigned __int128>(reply.set_size) - reply.exclusions.size();
@@ -269,8 +270,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         slot.state = SlotState::voted;
         // §6.6: with nothing decoded the reply is undecoded, and all items abstain.
         if (!decoded.empty()) for (auto &record : round_.capture) {
-            if (in(reply.exclusions, record.id) || in(minus, record.id)) vote(record, slot, false);
-            else if (in(plus, record.id)) vote(record, slot, true);
+            vote(record, slot, rules::partial_vote(in(reply.exclusions, record.id), in(minus, record.id), in(plus, record.id)));
         }
         const auto floor = snowstorm::detail::honest_difference_floor(peeled.item_count, std::max<std::uint64_t>(peeled.stuck, 1), Error::ok);
         sizing_policy_->record(CensoredFailure{reply.cells.size(), floor ? floor->at_least : 0});

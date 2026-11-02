@@ -19,6 +19,7 @@
 #include <map>
 #include <set>
 namespace snowstorm::v2 {
+namespace rules { enum class ItemVote : std::uint8_t; }
 namespace detail {
 /** §12: exact byte attribution of one node-based container. */
 /** §1.4: the largest valid max_set_size, floor((2^21-256)/8). */
@@ -318,7 +319,7 @@ private:
     void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
     void handle_fallback(std::size_t slot_index, const Reply &reply);
     void vote_all(detail::Slot &slot, std::span<const ShortId> asserted_candidates);
-    void vote(detail::CaptureRecord &record, detail::Slot &slot, bool yes);
+    void vote(detail::CaptureRecord &record, detail::Slot &slot, rules::ItemVote vote);
     PeelResult run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit);
     void commit_decodes(const PeelResult &result, PeerId peer, bool inbound);
     void run_rescue();
