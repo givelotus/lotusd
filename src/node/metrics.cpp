@@ -121,11 +121,6 @@ namespace metric_labels {
             "blockfilterindex", "coinstatsindex", "other"};
         return labels;
     }
-    const std::vector<std::string> &SealedHeaderOutcomes() {
-        static const std::vector<std::string> labels{
-            "rebuilt", "already_have", "fallback", "invalid", "rejected"};
-        return labels;
-    }
     const std::vector<std::string> &SnapshotKinds() {
         static const std::vector<std::string> labels{"chain_tip", "best_header",
                                                      "mempool"};
@@ -856,13 +851,6 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           "it when asked), by database. _count is the number of commits.",
           DB_COMMIT_BUCKETS, /*divisor=*/1e9,
           std::vector<LabelDim>{{"db", L::Databases()}})},
-      sealed_headers{Add<Counter>(
-          registry, MetricName("sealed_headers_total"),
-          "Sealed headers received, by outcome: rebuilt (the block was "
-          "rebuilt from the mempool overlay), already_have (its data was "
-          "here), fallback (the compact block was requested instead), "
-          "invalid (malformed), rejected (header or coinbase refused).",
-          std::vector<LabelDim>{{"outcome", L::SealedHeaderOutcomes()}})},
       merklix_rounds{Add<Counter>(
           registry, MetricName("merklix_rounds_total"),
           "Merklix set reconciliation rounds received from peers: summary "
