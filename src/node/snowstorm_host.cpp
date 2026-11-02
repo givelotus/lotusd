@@ -361,7 +361,7 @@ private:
     void EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void WakeChildrenOf(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void ForgetParentWaits(uint64_t fetch_id, const CTransactionRef &tx);
-    void CheckDeadlines() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void CheckDeadlines(snowstorm::Time answered_by) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void SendFrame(NodeId peer, std::string_view type, std::vector<uint8_t> bytes);
     bool TryPush(NodeId peer, CSerializedNetMsg &msg);
     void FlushOutboxes();
@@ -834,6 +834,7 @@ void SnowstormHost::OwnerThread() {
     RequestCapture();
     while (!m_stop.load()) {
         std::vector<InboxItem> items;
+        snowstorm::Time drained_at{0};
         {
             snowstorm::Time wake{ClockNow() + 1000000};
             if (!m_timers.empty()) wake = std::min(wake, *m_timers.begin());
@@ -856,6 +857,7 @@ void SnowstormHost::OwnerThread() {
                 m_inbox_cv.wait_until(lock, wake_at);
             }
             items.swap(m_inbox);
+            drained_at = ClockNow();
             m_journal_dirty = false;
             for (const auto &item : items) {
                 if (item.charged_bytes > 0) {
@@ -891,7 +893,7 @@ void SnowstormHost::OwnerThread() {
         if (!m_capture_pending) {
             DrainJournal();
         }
-        CheckDeadlines();
+        CheckDeadlines(drained_at);
         const snowstorm::Time now{ClockNow()};
         if (!m_timers.empty() && *m_timers.begin() <= now) {
             m_timers.erase(m_timers.begin(), m_timers.upper_bound(now));
@@ -1315,10 +1317,13 @@ void SnowstormHost::WakeChildrenOf(const CTransactionRef &tx) {
     }
 }
 
-void SnowstormHost::CheckDeadlines() {
+void SnowstormHost::CheckDeadlines(snowstorm::Time answered_by) {
+    // Everything that arrived by `answered_by` has been handled, and later arrivals
+    // are still in the inbox. A deadline after it says nothing about the donor, only
+    // that this thread was busy: a miss would mark the body failed until the next tip.
     const snowstorm::Time now{ClockNow()};
     while (!m_fetch_deadlines.empty() &&
-           m_fetch_deadlines.begin()->first <= now) {
+           m_fetch_deadlines.begin()->first <= answered_by) {
         const uint64_t id{m_fetch_deadlines.begin()->second};
         m_fetch_deadlines.erase(m_fetch_deadlines.begin());
         auto it{m_fetches.find(id)};
@@ -1347,7 +1352,7 @@ void SnowstormHost::CheckDeadlines() {
         Complete(id, outcome);
     }
     for (auto it{m_parked.begin()}; it != m_parked.end();) {
-        if (it->second.deadline <= now) {
+        if (it->second.deadline <= answered_by) {
             ++m_counters.parked_timeouts;
             RemovePendingBlock(it->first);
             SendBlockFallback(it->second.peer, it->first);
