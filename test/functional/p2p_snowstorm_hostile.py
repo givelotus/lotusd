@@ -210,7 +210,7 @@ class SnowstormHostileTest(BitcoinTestFramework):
             lambda: self.info(node)["host"]["frames_received"] == before + 4)
         assert peer.is_connected
         self.log.info("So are frames of a kind this version doesn't know")
-        for kind in (5, 77, 255):
+        for kind in (7, 77, 255):
             peer.send_without_ping(msg_snowstorm(
                 bytes([WIRE_VERSION, kind]) + os.urandom(100)))
         peer.sync_with_ping()
@@ -425,6 +425,10 @@ class SnowstormHostileTest(BitcoinTestFramework):
                       [len(txids & set(n.getrawmempool())) for n in honest], len(txids),
                       [self.info(n)["frozen"]["overlay_size"] for n in honest],
                       len(txids & set(self.nodes[self.victim].getrawmempool())))
+        # Close the forwarders while nodes are still reading, or their backlog can
+        # outlast the framework's wait for the network thread to stop.
+        for node in self.nodes:
+            node.disconnect_p2ps()
 
 
 if __name__ == "__main__":

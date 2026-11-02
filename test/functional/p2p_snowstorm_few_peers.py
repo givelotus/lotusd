@@ -149,12 +149,21 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
         self.log.info("A reconciling node announces to a peer with too few peers of its own")
         self.link(self.fourth)
         self.settle_on_new_tip()
+        self.wait_for_peers({0: 3, 1: 3, 2: 3, 3: 3})
+        # The mesh freezes something before the leaf joins. The leaf then abstains from
+        # its polls, so only an ordinary announcement can reach it.
+        first = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+        self.wait_until(lambda: self.holds(range(4), first) and all(
+            self.info(self.nodes[i])["frozen"]["overlay_size"] >= 1 for i in range(4)),
+            timeout=60)
         self.link([(SLOW_CUT, 3)])
         self.wait_for_peers({0: 3, 1: 3, 2: 3, 3: 4, SLOW_CUT: 1})
         # Each side's ssstate crosses after the host has counted its peers.
         time.sleep(1)
         before = self.fetched(self.nodes[SLOW_CUT])
-        txid = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+        # Not the first's child, which the leaf doesn't hold.
+        txid = self.wallet.send_self_transfer(
+            from_node=self.nodes[0], utxo_to_spend=self.wallet.get_utxo(confirmed_only=True))["txid"]
         self.wait_until(lambda: self.holds(range(5), txid), timeout=60)
         assert_equal(self.fetched(self.nodes[SLOW_CUT]), before)
         self.unlink([(SLOW_CUT, 3)] + self.fourth)
