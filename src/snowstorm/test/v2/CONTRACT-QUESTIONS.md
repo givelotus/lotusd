@@ -20,6 +20,9 @@ The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and thos
 - **§10 and `Stats`.** `Stats` doesn't report contested or adopted bodies per body, so when `contested_sets` is nonzero or a bucket holds two bodies, the audit checks §8.5's invariants, not an exact `W`. Hand cases check the exact `W` in those states.
 - **§10: `blocked_by_conflict` for a stored-OUT member.** The field's comment covers stored IN only. The audit compares it for stored-IN bodies, and T27's scripted arms check it only when the blocked item has moved stored IN.
 - **`contested_sets`, `held_bodies` and `hold_backoffs`.** Read as gauges or running counts: tests check 0, 1 and at least 1 in states where either reading gives the same value.
+- **§6.9 and §11.5: a late reply and `stale_replies`.** One matching the late record counts in `late_replies`. T13 and T21 accept it in either counter, and T52 pins `late_replies`.
+- **§5.7 at K=3.** `t_in` needs all three peers, and the table's "majority moves C IN" assumes the holders keep C. With N1 lacking it, the holders can shed C and AB can freeze first, which is the section's last paragraph. `T17_worked_case_end_state_on_four_live_nodes` accepts both.
+- **§6.12: a refused repair request's reply.** The contract doesn't say whether it gets REPLY_ABSTAIN or nothing. The audit accepts an abstention echoing the request's header.
 
 **Gaps in this lane.** T12's peel obligation "by operation count" has no public counter, so it is untested here: `T23_overcapacity_*` pin the limit and nothing committed above it. T39's host limits, T40 and T41's depth limit need a real mempool and belong to the daemon boundary, on both `-parallelmempool` settings.
 
