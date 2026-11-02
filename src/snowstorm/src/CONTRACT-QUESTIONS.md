@@ -219,7 +219,43 @@ What this shows, for this reply shape only:
 - **Most of the cost isn't claims.** A reply that decodes nothing still takes about 185 ms: 65 ms encoding the reference over the reply's cells and 118 ms in the peeler with no claim. The reference here had grown to about 70000 IDs. Which part of the peeler takes that hasn't been split further.
 - **The owner thread can't absorb it at K=37.** Seven hostile slots at this cost are about 1.3 to 1.6 s of work per round against §12's 200 ms round, for 14.7 MB sent. Honest fallback replies this large cost the same.
 
-It says nothing about smaller M or shorter replies, which should cost less, and that hasn't been measured. A budget, a cheaper setup or a limit on reply cells would each be a contract decision.
+That table is the node before the optimization below, and §12's figures quote it.
+
+**After the optimization, at `71348f7afb`.** The same build flags, 5 runs, medians, K=37 with seven hostile slots and the others abstaining, and a real run rather than scaling. Load average 4.5 to 5.1 on an 18-core M5 Max, with a test binary, a simulator and other jobs running. Ms of owner thread per round, in the hostile slots. The first round includes the one encoding of the reference. Later rounds are the sustained cost. Before the change the same run took 532 ms for `zero`, 552 for `pairs`, 1298 for `decode`.
+
+| M, bodies | Reply | Shape | First round | Later rounds | MB per owner-thread second, later rounds |
+|---:|---:|---|---:|---:|---:|
+| 65536, 30000 | 2.1 MB | Reference only, or random at count 1 or 3 | 35 to 37 | 19 to 22 | 660 to 790 |
+| 65536, 30000 | 2.1 MB | Random at count 2 | 58 | 42 | 350 |
+| 65536, 30000 | 2.1 MB | 40000 claims, the same in each slot | 204 | 29 | 500 |
+| 65536, 30000 | 2.1 MB | 40000 claims per slot, all different | 668 | 155 to 176 | 95 |
+| 65536, 30000 | 2.1 MB | 20000 claims per slot, all different | 671 | 213 to 264 | 69 |
+| 65536, 30000 | 2.1 MB | 10000 claims per slot, all different | 546 | 772, then 317 | 46 |
+| 16384, 7500 | 2.1 MB | Random at count 2 | 47 | 40 | 370 |
+| 16384, 7500 | 2.1 MB | 10000 claims per slot, all different | 280 | 483 to 487 | 30 |
+| 4096, 1900 | 2.1 MB | Random at count 2 | 40 | 37 | 400 |
+| 4096, 1900 | 2.1 MB | 2500 claims per slot, all different | 77 | 116 to 118 | 126 |
+| 65536, 30000 | 524 KB | Random at count 2, then 9923 different claims | 21, 117 | 10, 35 to 39 | 375, 106 |
+| 65536, 30000 | 131 KB | Random at count 2, then 2480 different claims | 12, 37 | 3, 12 | 287, 80 |
+| 65536, 30000 | 33 KB | Random at count 2, then 620 different claims | 9, 18 | 1.4, 5 to 6 | 164, 50 |
+
+Every reply keeps its full length at M=4096, since `max_cells` is 74892 from M of about 1100 up. At K=8 with every slot hostile, the last slot also pays the round's end, 21 to 79 ms at M=65536. That is the work every round does: about 20 ms at 30000 items and 50 to 65 ms at 100000. It's in `other` below K=37's abstaining slots, not the hostile ones.
+
+What it found, in order of size:
+
+- **Encoding per reply is gone.** A reply used to encode Ref over its cells. Now Ref's encoding is kept and updated by `ref_delta`, so a reply subtracts it, about 3 ms at full length. It's rebuilt only after a cut, tip or freeze, or when a reply is longer than any before, and that costs 8 to 18 ms at these sizes. It's kept between rounds. `reference_cache` reports up to `max_cells` cells and Ref's IDs, about 3 MB at M=65536, which §12's table of retained state doesn't list.
+- **The 118 ms was a second encoding.** The peeler rebuilt each cell's raw value for `observations()`, which the node never calls. Dropping that took a zero-claim peel to about 3 ms.
+- **The schedule step was two thirds of claim cost,** in 128-bit division and a Newton root per hit. Exact multiplications from a floating estimate give the same index, and claims are now about 7 microseconds each at most.
+- **Early exit wasn't used.** A partial decode votes and every cell can still decode after a later claim, so a shorter path wouldn't give the same outcome. Cells that can't decode are already rejected cheaply: `pairs` costs 3 ms more than `zero`.
+- **The simulator's `snowstorm_fountain.h` wasn't ported beyond its dense lookup.** Its `itab.get_seq` and `apply_claim` insert unknown IDs into a persistent table, which the porting checks forbid.
+
+**What's left is claims.** A 2.1 MB reply of all-new IDs costs 100 to 190 ms in one slot while Ref grows, and 17 to 70 ms per slot once it has stopped growing, since a claim refused by a donor's quota or `P`'s limit is still peeled. So the worst sustained case found is 30 MB per owner-thread second, at M=16384 with claims per slot just inside a reply, and I searched only a few claim counts. An attacker with seven peers sending 240 Mbit/s between them could fill the thread, if rounds keep arriving that fast. A reply that claims nothing costs 3 to 6 ms, and at 1 Gbit/s fills about a sixth to a third of it.
+
+These options remain, and none is built:
+
+- **Peel on a worker.** Needs a contract change. §1.1 has one owner and no threads, §6.7 peels and applies a reply within its arrival, and a vote is fixed then, so a result arriving later would have to be a new event, with a rule for a round that has ended. It's the only one that keeps every reply's outcome as it is, and the only one that adds nondeterminism for the host to handle.
+- **A limit on reply cells from the requester's own estimate.** Needs a contract change. §6.8 says such an estimate is never relied on against a peer, and today a reply within `max_cells` is peeled. Cost scales with cells, as the table shows. But a low estimate would turn an honest large reply into a terminal slot, which changes votes, and it's the shape the owner ruled out in v5.6 for budgets.
+- **Dropping a peer that keeps sending replies that don't decode.** The core can't do it: §6.10 never emits `PeerMisbehaved` for a stalled peel and it keeps no reputation counters. The host can disconnect by its own rule with no contract change, but it can't see which replies decoded without a new per-peer counter, which is a small contract addition. An honest peer behind a large difference looks the same, and at these numbers the drop rule would need to tolerate it. A plain limit on bytes per peer per second needs nothing from the contract.
 
 ## Q27. Where the node still allows K below 7
 
@@ -233,3 +269,7 @@ The owner has decided K is at least 7, and a contract revision will state what h
 - `run_table.cpp` has rows from K=3, and they are in the digest, so removing them changes the table's identity unless the revision says otherwise. `run_qualifies`'s length floor of 3 is a run length, not a K.
 - `default_contested_bound` and `vote_thresholds` answer for K=3 to 6, and `derived_contested_bound_table` pins those values.
 - Most cases in `test/v2_impl_node_tests.cpp` use `connected_node(3)`, so K=3. The cases added for v5.5 use K=8.
+
+## Q28. Contract v5.7's rulings, as the node takes them
+
+No contradiction. For the record: `plurality_floor` uses `default_plurality_floor` as it is when the value is zero, and doesn't raise it to `a`, since §8.2 raises only a nonzero value. The two can't differ at K of 7 or more with the table's `a`. A negative `repeat_cut_hold` is refused at construction, as the other intervals are, which the contract doesn't state. Closure at a Pending admission needed no code: a Pending item has no active body, so it isn't blocked, and admission of a body with a tracked parent or a preference of IN recomputes the candidate, where the rule clears a nonterminal IN run and leaves a FINAL-in.
