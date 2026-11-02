@@ -491,6 +491,10 @@ private:
         uint64_t inbox_items{0};
         uint64_t inbox_lag_us{0};
         int64_t inbox_lag_max_us{0};
+        //! The core frame that took longest to apply.
+        int64_t slowest_frame_us{0};
+        int slowest_frame_kind{-1};
+        uint64_t slowest_frame_bytes{0};
         uint64_t inbox_high_water{0};
         uint64_t admission_queue_high_water{0};
     } m_diag;
@@ -913,6 +917,12 @@ ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
     ++timing.calls;
     timing.total_us += uint64_t(apply_us);
     timing.max_us = std::max(timing.max_us, apply_us);
+    if (const auto *frame{std::get_if<ss::WireMessage>(&event)};
+        frame && apply_us > m_diag.slowest_frame_us) {
+        m_diag.slowest_frame_us = apply_us;
+        m_diag.slowest_frame_kind = frame->bytes.size() > 1 ? int(frame->bytes[1]) : -1;
+        m_diag.slowest_frame_bytes = frame->bytes.size();
+    }
     const ss::ApiError error{m_core->last_error()};
     if (error != ss::ApiError::ok) {
         ++m_counters.api_errors;
@@ -2124,6 +2134,9 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("inbox_lag_us", m_diag.inbox_lag_us);
     diag.pushKV("inbox_lag_max_us", m_diag.inbox_lag_max_us);
     diag.pushKV("inbox_high_water", m_diag.inbox_high_water);
+    diag.pushKV("slowest_frame_us", m_diag.slowest_frame_us);
+    diag.pushKV("slowest_frame_kind", m_diag.slowest_frame_kind);
+    diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
     diag.pushKV("admission_lock_us", m_admission_lock_us.load());
