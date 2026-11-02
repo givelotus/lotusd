@@ -10,10 +10,12 @@ difference, the host fetches and validates the body, and the core freezes the
 batch once the nodes agree. The test asserts each step on real regtest nodes
 and that no ordinary transaction message crossed the network.
 """
+import http.client
+import re
 import time
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, rpc_port
 from test_framework.wallet import MiniWallet
 
 SNOWSTORM_ARGS = [
@@ -25,6 +27,7 @@ SNOWSTORM_ARGS = [
     "-txrelayfanoutmax=0",
     "-testdisablehighbandwidthshorttx=1",
     "-snowstormidlepollms=100",
+    "-metrics",
     "-debug=net",
 ]
 
@@ -62,6 +65,19 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
                 total += peer["bytesrecv_per_msg"].get(key, 0)
         return total
 
+    def metrics(self, node):
+        """{stat: value} from the node's Prometheus endpoint"""
+        conn = http.client.HTTPConnection("127.0.0.1", rpc_port(node.index), timeout=30)
+        conn.request("GET", "/metrics")
+        body = conn.getresponse().read().decode()
+        conn.close()
+        out = {}
+        for line in body.splitlines():
+            m = re.match(r'^fullnode_snowstorm\{[^}]*stat="(\w+)"[^}]*\} (\S+)$', line)
+            if m:
+                out[m.group(1)] = float(m.group(2))
+        return out
+
     def report(self, label):
         for i, n in enumerate(self.nodes):
             info = self.info(n)
@@ -79,8 +95,6 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
         assert_equal(self.info(node0)["enabled"], True)
 
         self.wait_for_snowstorm_peers()
-        for peer in node0.getpeerinfo():
-            assert_equal(peer["bytesrecv_per_msg"].get("snowstorm", -1) >= -1, True)
 
         self.log.info("Mine a spendable chain, and leave initial block download")
         wallet = MiniWallet(node0)
@@ -115,7 +129,11 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
         self.log.info("Every mempool holds all %d after %.2fs", len(txids), spread_seconds)
         for n in self.nodes:
             assert_equal(self.ordinary_tx_bytes(n), 0)
+            for peer in n.getpeerinfo():
+                assert peer["bytesrecv_per_msg"].get("snowstorm", 0) > 0
         for n in self.nodes[1:]:
+            assert sum(p["bytesrecv_per_msg"].get("ssbody", 0)
+                       for p in n.getpeerinfo()) > 0
             fetches = self.info(n)["fetches"]
             assert fetches["registered"] > 0
             assert fetches["admitted"] + fetches["refused"] + fetches["not_found"] > 0
@@ -147,6 +165,16 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
             assert_equal(info["host"]["ghost_removals"], 0)
             assert_equal(info["host"]["shadow_size"], len(txids))
             assert_equal(self.ordinary_tx_bytes(n), 0)
+
+        self.log.info("The host's figures are served as metrics")
+        for n in self.nodes:
+            values = self.metrics(n)
+            info = self.info(n)
+            assert_equal(values["frozen_overlay_size"], len(txids))
+            assert_equal(values["host_peers"], self.num_nodes - 1)
+            assert_equal(values["fetches_live"], 0)
+            assert_equal(values["fetches_registered"],
+                         info["fetches"]["registered"])
 
 
 if __name__ == "__main__":

@@ -130,6 +130,12 @@ enum class HTTPEndpoint : size_t {
 };
 
 /** The node's metrics. Exists only with -metrics (see GetNodeMetrics). */
+/**
+ * The getsnowstorminfo fields served as metrics, each section and name in pairs.
+ * Fields counting since start are monotonic, so rate() works on them.
+ */
+const std::vector<std::pair<std::string, std::string>> &SnowstormMetricFields();
+
 struct NodeMetrics {
     explicit NodeMetrics(std::vector<std::string> rpc_methods);
     metrics::Registry registry;
@@ -189,6 +195,8 @@ struct NodeMetrics {
     metrics::EventHistogram &block_prefetch_seconds;
 
     // Mempool
+    /** Snowstorm host figures, from getsnowstorminfo, by section_name */
+    metrics::Gauge &snowstorm;
     metrics::Gauge &mempool_transactions;
     metrics::Gauge &mempool_bytes;
 

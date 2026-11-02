@@ -25,6 +25,74 @@ namespace detail {
     std::atomic<NodeMetrics *> g_node_metrics{nullptr};
 }
 
+const std::vector<std::pair<std::string, std::string>> &SnowstormMetricFields() {
+    static const std::vector<std::pair<std::string, std::string>> fields{
+        {"", "epoch"},
+        {"", "tip_generation"},
+        {"", "idle"},
+        {"bodies", "total"},
+        {"bodies", "open"},
+        {"bodies", "active"},
+        {"bodies", "frozen"},
+        {"core", "round_k"},
+        {"core", "round_threshold"},
+        {"core", "same_ids_different_root"},
+        {"core", "over_capacity_admissions"},
+        {"core", "cuts_performed"},
+        {"core", "root_changes"},
+        {"host", "peers"},
+        {"host", "shadow_size"},
+        {"host", "shadow_untracked"},
+        {"host", "journal_overflows"},
+        {"host", "captures"},
+        {"host", "frames_sent"},
+        {"host", "frames_received"},
+        {"host", "bytes_sent"},
+        {"host", "bytes_received"},
+        {"host", "outbox_drops"},
+        {"host", "inbox_drops"},
+        {"host", "misbehaved"},
+        {"host", "penalized"},
+        {"host", "anomalies"},
+        {"host", "ghost_removals"},
+        {"host", "capacity_errors"},
+        {"host", "prefix_breaks"},
+        {"fetches", "registered"},
+        {"fetches", "completed"},
+        {"fetches", "live"},
+        {"fetches", "admitted"},
+        {"fetches", "not_found"},
+        {"fetches", "invalid"},
+        {"fetches", "unbound"},
+        {"fetches", "refused"},
+        {"fetches", "deadlines"},
+        {"fetches", "parent_waits"},
+        {"fetches", "served"},
+        {"fetches", "serve_dropped"},
+        {"frozen", "batches"},
+        {"frozen", "bodies"},
+        {"frozen", "overlay_size"},
+        {"receipt", "hits"},
+        {"receipt", "empty_hits"},
+        {"receipt", "misses"},
+        {"receipt", "parked"},
+        {"receipt", "parked_timeouts"},
+        {"receipt", "parked_purged"},
+        {"receipt", "accepted"},
+        {"receipt", "rejected"},
+        {"receipt", "root_mismatch"},
+        {"template", "frozen"},
+        {"template", "no_overlay"},
+        {"template", "unusable"},
+        {"template", "invalid"},
+        {"admit_to_freeze", "count"},
+        {"admit_to_freeze", "p50_us"},
+        {"admit_to_freeze", "p90_us"},
+        {"admit_to_freeze", "max_us"},
+    };
+    return fields;
+}
+
 namespace metric_labels {
     const std::vector<std::string> &MsgTypes() {
         static const std::vector<std::string> labels{[] {
@@ -57,6 +125,16 @@ namespace metric_labels {
     const std::vector<std::string> &HTTPEndpoints() {
         static const std::vector<std::string> labels{
             "rpc", "wallet", "rest", "chronik", "health", "metrics", "other"};
+        return labels;
+    }
+    const std::vector<std::string> &SnowstormStats() {
+        static const std::vector<std::string> labels{[] {
+            std::vector<std::string> out;
+            for (const auto &[section, name] : SnowstormMetricFields()) {
+                out.push_back(section.empty() ? name : section + "_" + name);
+            }
+            return out;
+        }()};
         return labels;
     }
     const std::vector<std::string> &AvalancheItemTypes() {
@@ -639,6 +717,10 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
           "Time from a block's arrival to the end of the background "
           "prefetch of its spent coins.",
           BLOCK_CONNECT_BUCKETS, /*divisor=*/1e9)},
+      snowstorm{Add<Gauge>(
+          registry, MetricName("snowstorm"),
+          "Snowstorm host figures: the fields of getsnowstorminfo, by name.",
+          std::vector<LabelDim>{{"stat", L::SnowstormStats()}})},
       mempool_transactions{Add<Gauge>(registry, MetricName("mempool_transactions"),
                                       "Transactions in the mempool.")},
       mempool_bytes{Add<Gauge>(registry, MetricName("mempool_bytes"),

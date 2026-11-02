@@ -16,10 +16,12 @@
 #include <net_processing.h>
 #include <node/context.h>
 #include <node/metrics.h>
+#include <node/snowstorm.h>
 #include <sync.h>
 #include <txconflicting.h>
 #include <txmempool.h>
 #include <txorphanage.h>
+#include <univalue.h>
 
 #include <cstdint>
 #include <memory>
@@ -55,6 +57,29 @@ namespace {
                     double(pm.getDanglingProofPool().countProofs()),
                     size_t(P::DANGLING));
             });
+        }));
+    }
+    void AddSnowstormCollector(NodeMetrics &m, SnowstormInterface &host) {
+        g_collectors.push_back(m.registry.AddCollector([&m, &host] {
+            UniValue info;
+            try {
+                // A round trip through the owner thread, with no lock held on
+                // this side but the registry's, which the owner never takes.
+                host.FillInfo(info);
+            } catch (const std::exception &) {
+                return;
+            }
+            const auto &fields{SnowstormMetricFields()};
+            for (size_t i{0}; i < fields.size(); ++i) {
+                const auto &[section, name]{fields[i]};
+                const UniValue &value{section.empty() ? info[name]
+                                                      : info[section][name]};
+                if (value.isNum()) {
+                    m.snowstorm.Set(value.get_real(), i);
+                } else if (value.isBool()) {
+                    m.snowstorm.Set(value.get_bool() ? 1 : 0, i);
+                }
+            }
         }));
     }
     void AddMempoolCollector(NodeMetrics &m, CTxMemPool &mempool) {
@@ -233,6 +258,9 @@ void StartNodeMetricsCollectors(NodeContext &node) {
     }
     if (node.mempool) {
         AddMempoolCollector(*m, *node.mempool);
+    }
+    if (node.snowstorm) {
+        AddSnowstormCollector(*m, *node.snowstorm);
     }
     if (node.peerman) {
         if (auto *v2{node.peerman->GetV2ProtocolHandler()}) {
