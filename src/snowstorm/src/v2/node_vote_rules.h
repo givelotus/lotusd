@@ -71,9 +71,8 @@ constexpr RoundSide round_side(std::uint32_t yes, std::uint32_t no, std::uint32_
     if (no >= a) return {detail::RunSide::out, no};
     return {};
 }
-/** §8.1 [D13]: whether a latched K is lowered at a round start. Contract v5 states `D < t_in(K)`
- * and its review finds that wrong, so this keeps the earlier rule until v5.1 settles it. */
-constexpr bool lowers_k(std::uint32_t d, std::uint32_t a) noexcept { return d < a; }
+/** §8.1 [D13]: K follows D down at a round start, and nothing else lowers it. */
+constexpr bool lowers_k(std::uint32_t d, std::uint32_t k) noexcept { return d < k; }
 /** §§8.3, 8.4: the item reaches FINAL on this side at its first qualifying length. */
 constexpr bool final_gate(bool run_qualifies, detail::RunSide) noexcept { return run_qualifies; }
 /** §8.4: FINAL-in sets the stored preference to IN, whatever the counters say. They keep their values. */
