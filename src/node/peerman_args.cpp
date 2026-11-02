@@ -77,6 +77,9 @@ void ApplyArgsManOptions(const ArgsManager &argsman,
             unsigned(std::clamp<int64_t>(*value, 1, 64));
     }
 
+    if (auto value{argsman.GetBoolArg("-txrelaypushhb")}) {
+        options.txrelay_push_hb = *value;
+    }
     options.parallel_admission =
         argsman.GetBoolArg("-parallelmempool", node::DEFAULT_PARALLEL_MEMPOOL);
     options.parallel_admission_threads = int(std::clamp<int64_t>(
