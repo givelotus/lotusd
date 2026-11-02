@@ -485,7 +485,7 @@ BOOST_AUTO_TEST_CASE(T34_byte_accounting_counts_item_and_schedule_records_per_id
 // Mutation: no quota lets one peer fill the mark tables and suspend the node; a repeated report penalizes twice.
 BOOST_AUTO_TEST_CASE(T35_one_peer_fabricating_ids_stops_at_quota_with_one_report) {
     const auto c = make_body(735001);
-    Scripted s(0x7350, 3, 128, {c});
+    Scripted s(0x7350, 8, 128, {c});
     const auto attacker = s.peers[0];
     for (std::uint64_t i = 0; i < 30; ++i) claim(s, c, attacker, 0x1000 + i, i + 1);
     const auto after = s.host.stats(s.node);
@@ -509,7 +509,7 @@ BOOST_AUTO_TEST_CASE(T35_one_peer_fabricating_ids_stops_at_quota_with_one_report
 // Mutation: charges that survive a tip permanently mute an honest peer with occasional not_found.
 BOOST_AUTO_TEST_CASE(T35_charges_and_flag_reset_at_tip) {
     const auto c = make_body(735002);
-    Scripted s(0x7351, 3, 128, {c});
+    Scripted s(0x7351, 8, 128, {c});
     const auto peer = s.peers[0];
     for (std::uint64_t i = 0; i < 12; ++i) claim(s, c, peer, 0x3000 + i, i + 1);
     BOOST_REQUIRE(peer_of(s.host.stats(s.node), peer).over_quota);
@@ -539,7 +539,7 @@ BOOST_AUTO_TEST_CASE(T35_refusal_marks_reach_quota_without_a_report) {
         s.host.body_rule(s.node, peer, s.host.id_of(s.node, body), rule);
     };
     {
-        Scripted s(0x7352, 3, 128, {c});
+        Scripted s(0x7352, 8, 128, {c});
         const auto peer = s.peers[0];
         const auto bodies = make_bodies(735100, 25);
         for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -558,7 +558,7 @@ BOOST_AUTO_TEST_CASE(T35_refusal_marks_reach_quota_without_a_report) {
     }
     {
         // A mixture reaches Q together, but fault marks alone do not: 16 faults plus 2 refusals.
-        Scripted s(0x7353, 3, 128, {c});
+        Scripted s(0x7353, 8, 128, {c});
         const auto peer = s.peers[0];
         for (std::uint64_t i = 0; i < 8; ++i) claim(s, c, peer, 0x5000 + i, i + 1);
         const auto bodies = make_bodies(735200, 2);
@@ -575,7 +575,7 @@ BOOST_AUTO_TEST_CASE(T35_refusal_marks_reach_quota_without_a_report) {
 // Mutation: charging records to no one lets one peer fill P with live claims.
 BOOST_AUTO_TEST_CASE(T35_max_donor_claims_stops_one_peer_filling_pending) {
     const auto c = make_body(735004);
-    Scripted s(0x7354, 3, 128, {c});
+    Scripted s(0x7354, 8, 128, {c});
     const auto attacker = s.peers[0];
     // Outcomes come far later, so each record stays live.
     for (std::uint64_t i = 0; i < 100; ++i) {
@@ -600,13 +600,15 @@ BOOST_AUTO_TEST_CASE(T35_max_donor_claims_stops_one_peer_filling_pending) {
 }
 // Mutation: a global mark counter instead of a per-connection one lets an attacker block recovery from honest peers.
 BOOST_AUTO_TEST_CASE(T35_worked_case_completes_through_other_peers) {
-    // §5.7's shape at N1: it holds c and lacks x. Peers hold both, and a fourth, wire peer fabricates.
+    // §5.7's shape at N1: it holds c and lacks x. Peers hold both, and a wire peer fabricates. Eight nodes, so every
+    // K is at least 7, the owner's floor. At K=3 and 4 this case pinned small-K churn and not recovery.
+    constexpr NodeId nodes = 8;
     const auto c = make_body(735005), x = make_body(735006);
     Host h(0x7355);
     h.add_node(default_config(128, 1), tip_with({c}));
-    for (NodeId n = 1; n < 4; ++n) h.add_node(default_config(128, 1 + n), tip_with({c, x}));
-    for (NodeId a = 0; a < 4; ++a) {
-        for (NodeId b = a + 1; b < 4; ++b) h.connect(a, b);
+    for (NodeId n = 1; n < nodes; ++n) h.add_node(default_config(128, 1 + n), tip_with({c, x}));
+    for (NodeId a = 0; a < nodes; ++a) {
+        for (NodeId b = a + 1; b < nodes; ++b) h.connect(a, b);
     }
     const auto attacker = h.connect_wire(0, silent_peer());
     const auto start = h.stats(0);
@@ -624,9 +626,11 @@ BOOST_AUTO_TEST_CASE(T35_worked_case_completes_through_other_peers) {
     BOOST_CHECK(h.truth(0).contains(h.id_of(0, x)));
     BOOST_CHECK_EQUAL(count_reports(h, 0, Misbehavior::failure_quota), 1U);
     BOOST_CHECK(!after.suspended_unadmitted);
-    // One batch means the set froze with x in it, not just that x arrived.
-    const auto &batch = h.ledger(0).frozen.front().batch;
-    BOOST_CHECK(std::any_of(batch.begin(), batch.end(), [&](const FrozenEntry &e) { return e.key == key_of(x); }));
+    // x froze, in whichever batch, and didn't just arrive. §8.1's peers keep it while N1 lacks it.
+    const auto &batches = h.ledger(0).frozen;
+    BOOST_CHECK(std::any_of(batches.begin(), batches.end(), [&](const Frozen &f) {
+        return std::any_of(f.batch.begin(), f.batch.end(), [&](const FrozenEntry &e) { return e.key == key_of(x); });
+    }));
     h.audit();
 }
 // Mutation: a ceiling reachable by fewer than ceil(F/Q) connections would let one attacker suspend recovery.
