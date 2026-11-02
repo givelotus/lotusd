@@ -744,7 +744,11 @@ void constraint_invariants(const o::scenario::Scenario &model) {
         value.count_out = entry.item.count_out;
         active.push_back(std::move(value));
     }
-    const auto iterative = k::evaluate(active, {}, outside, 0);
+    k::Context context;
+    for (const auto &entry : model.entries()) {
+        if (entry.cls == sc::Class::retired) context.retired.insert(entry.body.key);
+    }
+    const auto iterative = k::evaluate(active, {}, outside, 0, context);
     const auto &result = model.result();
     CHECK(iterative.working == result.working);
     CHECK(iterative.blocked_by_conflict == result.blocked_by_conflict);
@@ -752,7 +756,7 @@ void constraint_invariants(const o::scenario::Scenario &model) {
     for (const auto &a : model.entries()) {
         if (!result.working.contains(a.body.key)) continue;
         CHECK(a.cls == sc::Class::active);
-        CHECK(a.item.stored_in);
+        CHECK(a.item.stored_in || result.preferred_stored_out.contains(a.body.key));
         for (const auto &b : model.entries()) {
             if (a.body.key != b.body.key && result.working.contains(b.body.key)) CHECK(!o::directly_conflict(a.body, b.body));
             // Dependency closed, with no prefix in these scenarios.
@@ -827,7 +831,7 @@ void constraint_scenario_cases() {
                 u64 digits = index;
                 for (u32 i = 0; i < n; ++i, digits /= targets.size()) chosen[i] = targets[digits % targets.size()];
                 sc::Scenario model(8, law, bodies);
-                bool going = model.round(everyone(bodies));
+                bool going = model.round(model.settled(everyone(bodies)));
                 for (u32 round = 0; going && round < sc::TARGET_ROUNDS; ++round) {
                     std::map<u64, u32> support;
                     support[bodies[0].id] = 8;
@@ -844,15 +848,18 @@ void constraint_scenario_cases() {
     CHECK(conflict.won_by_final > 0);
     CHECK(conflict.won_by_margin > 0);
     CHECK(conflict.won_by_key > 0);
-    CHECK(conflict.double_final > 0);
+    // Under §8.5 a blocked member can't gain IN confidence, so votes alone never reach a double
+    // FINAL-in here. A live case reaches it by a Pending FINAL-in's admission (T27).
     CHECK(conflict.final_in > 0);
     CHECK(conflict.final_out > 0);
     CHECK(conflict.unblocked > 0);
     CHECK(conflict.in_run_cleared > 0);
-    CHECK(conflict.row_two > 0);
-    CHECK(conflict.deferred_at_cut > 0);
+    CHECK(conflict.active_out_at_cut > 0);
+    CHECK(conflict.preferred_stored_out > 0);
     const auto mixed = exhaustive(3, true, sc::ALL_TARGETS);
     CHECK(mixed.dependency_blocked > 0);
+    CHECK(mixed.row_two > 0);
+    CHECK(mixed.deferred_at_cut > 0);
     CHECK(mixed.stopped == 0); // settled() kept each script to what the text states.
     // Four bodies, all 4096 graphs, with the three targets that keep every body active.
     const std::array<sc::Target, 3> lively{sc::Target::in_strong, sc::Target::in_weak, sc::Target::out};
@@ -870,7 +877,7 @@ void constraint_scenario_cases() {
         std::vector<sc::Target> mode(bodies.size());
         for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
         sc::Scenario model(8, law, bodies);
-        bool going = model.round(everyone(bodies));
+        bool going = model.round(model.settled(everyone(bodies)));
         for (u32 round = 0; going && round < 24; ++round) {
             going = model.round(model.settled(sc::random_support(rng, bodies, mode, 8)));
             constraint_invariants(model);
