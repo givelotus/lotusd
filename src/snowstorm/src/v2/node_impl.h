@@ -67,7 +67,8 @@ struct BodyRec {
     // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
     static constexpr std::uint64_t NO_CLOCK{UINT64_MAX};
     mutable std::uint64_t conflict_clock{NO_CLOCK};  // Refreshed: its set's earliest shared outpoint clock.
-    mutable bool contested{};          // Refreshed: it spends a marked outpoint.
+    mutable bool contested{};          // Refreshed: it spends a marked outpoint, or its set has no record.
+    mutable bool no_record_counted{};  // §8.5: its set has been counted as contested with no record.
     mutable bool in_conflict_set{};    // Refreshed: a component of two or more unfrozen bodies.
     mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
     mutable bool contributes{};        // Working flag: this body stands for its bucket.
@@ -139,6 +140,7 @@ struct OutpointMark {
     std::uint64_t clock{BodyRec::NO_CLOCK};
     bool bound{};
     bool denial{};
+    bool restarted{};  // §8.5: a lift has used this outpoint's one clock restart for the tip.
 };
 /** One connection's rarely used timing. Apart from PeerState so that record stays within §12's 128 bytes. */
 struct PeerTiming {
