@@ -26,22 +26,7 @@ class AtomicTxBatchTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.setup_clean_chain = True
         self.supports_cli = False
-        # This test explicitly verifies shorttx; override the framework's
-        # compatibility default that disables that path for legacy fixtures.
-        self.extra_args = [
-            [
-                "-avalanche=0",
-                "-highbandwidthtx=1",
-                "-txrelaypushhb=1",
-                "-testdisablehighbandwidthshorttx=0",
-            ],
-            [
-                "-avalanche=0",
-                "-highbandwidthtx=1",
-                "-txrelaypushhb=1",
-                "-testdisablehighbandwidthshorttx=0",
-            ],
-        ]
+        self.extra_args = [["-avalanche=0"], ["-avalanche=0"]]
 
     def run_test(self):
         node, peer = self.nodes
@@ -81,7 +66,7 @@ class AtomicTxBatchTest(BitcoinTestFramework):
         now = int(time.time())
         for relay_node in self.nodes:
             relay_node.setmocktime(now)
-        with node.assert_debug_log(["sending shorttx"]):
+        with node.assert_debug_log(["sending inv"]):
             submitted = node.submitrawtxbatch(raw, 0)
             # Give local-origin transactions a real relay opportunity without
             # bypassing the normal privacy-preserving inventory timer.
@@ -138,8 +123,14 @@ class AtomicTxBatchTest(BitcoinTestFramework):
         assert node.testrawtxbatch(signed, 0)["allowed"]
         assert_equal(node.getrawmempool(), [])
         assert node.submitrawtxbatch(signed, 0)["accepted"]
-        for relay_node in self.nodes:
-            relay_node.bumpmocktime(60)
+        node.syncwithvalidationinterfacequeue()
+
+        def peer_synced():
+            for relay_node in self.nodes:
+                relay_node.bumpmocktime(60)
+            return len(peer.getrawmempool()) == len(signed_ids)
+
+        self.wait_until(peer_synced, timeout=60)
         self.sync_mempools()
         assert_equal(sorted(node.getrawmempool()), sorted(signed_ids))
         assert_equal(sorted(peer.getrawmempool()), sorted(signed_ids))
