@@ -6,6 +6,7 @@
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/snowstorm_root.h>
 #include <net/snowstorm_net.h>
+#include <node/snowstorm.h>
 #include <node/snowstorm_journal.h>
 #include <node/snowstorm_policy.h>
 #include <primitives/v2_outputs.h>
@@ -20,6 +21,10 @@
 #include <cstring>
 #include <thread>
 #include <vector>
+
+#ifndef WIN32
+#include <pthread.h>
+#endif
 
 using node::SnowstormJournal;
 using snowstorm::v2::TxHandle;
@@ -396,5 +401,100 @@ BOOST_AUTO_TEST_CASE(body_messages_round_trip_and_reject_bad_frames) {
     unknown << uint64_t{1} << uint8_t{7};
     BOOST_CHECK(!wire::DecodeBodyResponse(unknown));
 }
+
+#ifndef WIN32
+namespace {
+//! Longer than the default set bound, and each layer holds one freeze.
+constexpr size_t LONG_CHAIN{1 << 18};
+//! Far below any platform's default, so a recursive free can't go unnoticed.
+constexpr size_t SMALL_STACK{64 * 1024};
+
+using LayerRef = std::shared_ptr<const node::SnowstormFrozenLayer>;
+
+LayerRef MakeChain(size_t length) {
+    LayerRef head;
+    for (size_t i{0}; i < length; ++i) {
+        auto layer{std::make_shared<node::SnowstormFrozenLayer>()};
+        layer->prev = std::move(head);
+        layer->epoch = i + 1;
+        head = std::move(layer);
+    }
+    return head;
+}
+
+//! A crash here is the failure this tests for: it can't be reported any other way.
+template <typename Fn> void RunOnSmallStack(Fn fn) {
+    pthread_attr_t attr;
+    BOOST_REQUIRE_EQUAL(pthread_attr_init(&attr), 0);
+    BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attr, SMALL_STACK), 0);
+    pthread_t thread;
+    const auto entry{[](void *arg) -> void * {
+        (*static_cast<Fn *>(arg))();
+        return nullptr;
+    }};
+    BOOST_REQUIRE_EQUAL(pthread_create(&thread, &attr, entry, &fn), 0);
+    BOOST_REQUIRE_EQUAL(pthread_join(thread, nullptr), 0);
+    pthread_attr_destroy(&attr);
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(long_frozen_chain_frees_on_a_small_stack) {
+    LayerRef head{MakeChain(LONG_CHAIN)};
+    const std::weak_ptr<const node::SnowstormFrozenLayer> first{head};
+    LayerRef oldest{head};
+    while (oldest->prev) oldest = oldest->Prev();
+    const std::weak_ptr<const node::SnowstormFrozenLayer> last{oldest};
+    oldest.reset();
+    RunOnSmallStack([&head] { head.reset(); });
+    BOOST_CHECK(first.expired());
+    BOOST_CHECK(last.expired());
+}
+
+BOOST_AUTO_TEST_CASE(reader_holding_the_last_reference_frees_on_a_small_stack) {
+    // The host dropped its head and a reader's view is what remains, as on the
+    // miner, msghand and the job thread.
+    auto view{std::make_shared<node::SnowstormFrozenView>()};
+    view->head = MakeChain(LONG_CHAIN);
+    const std::weak_ptr<const node::SnowstormFrozenLayer> head{view->head};
+    size_t walked{0};
+    RunOnSmallStack([&] {
+        for (auto layer{view->head}; layer; layer = layer->Prev()) ++walked;
+        view.reset();
+    });
+    BOOST_CHECK_EQUAL(walked, LONG_CHAIN);
+    BOOST_CHECK(head.expired());
+}
+
+BOOST_AUTO_TEST_CASE(walker_holding_the_last_reference_frees_behind_itself) {
+    LayerRef layer{MakeChain(LONG_CHAIN)};
+    size_t walked{0};
+    RunOnSmallStack([&] {
+        while (layer) {
+            ++walked;
+            layer = layer->Prev();
+        }
+    });
+    BOOST_CHECK_EQUAL(walked, LONG_CHAIN);
+}
+
+BOOST_AUTO_TEST_CASE(freeing_a_chain_leaves_layers_another_holder_keeps) {
+    const size_t kept_length{LONG_CHAIN / 2};
+    LayerRef kept{MakeChain(kept_length)};
+    LayerRef head{kept};
+    for (size_t i{0}; i < LONG_CHAIN - kept_length; ++i) {
+        auto layer{std::make_shared<node::SnowstormFrozenLayer>()};
+        layer->prev = std::move(head);
+        head = std::move(layer);
+    }
+    const std::weak_ptr<const node::SnowstormFrozenLayer> gone{head};
+    RunOnSmallStack([&head] { head.reset(); });
+    BOOST_CHECK(gone.expired());
+    size_t remaining{0};
+    for (const auto *layer{kept.get()}; layer; layer = layer->Prev().get()) ++remaining;
+    BOOST_CHECK_EQUAL(remaining, kept_length);
+    BOOST_CHECK_EQUAL(kept->epoch, kept_length);
+    RunOnSmallStack([&kept] { kept.reset(); });
+}
+#endif // WIN32
 
 BOOST_AUTO_TEST_SUITE_END()
