@@ -52,6 +52,11 @@ struct EvenPair {
         }
     }
 };
+LinkOptions with_rtt(snowstorm::Time rtt) {
+    LinkOptions link;
+    link.initial_rtt = rtt;
+    return link;
+}
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
@@ -672,6 +677,116 @@ BOOST_AUTO_TEST_CASE(T39_a_count_refusal_lists_one_outpoint_and_a_lone_spender_o
     BOOST_CHECK(observed(after, b).effective_in);
     BOOST_CHECK(observed(after, a1).effective_in != observed(after, a2).effective_in);
     BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+}
+
+// Q23, §7.3: "a listed outpoint with two or more tracked spenders isn't marked", and the count is of every body
+// indexed on the outpoint, so a spender waiting open in U or one retired counts.
+// Mutation: counting only active spenders marks the outpoint, and takes a out of W in both arms.
+BOOST_AUTO_TEST_CASE(T38_the_two_spender_test_counts_a_body_open_in_u_and_one_retired) {
+    { // Open: a2 arrives after the cut and waits in U.
+        const auto c = make_body(39960), a1 = make_body(39961), a2 = make_conflict(39962, a1), x = make_conflict(39963, a1);
+        Scripted s(39960, K32 + 1, 512, {c, a1}, sample_32, long_first_round());
+        Driver d(s.host, s.node);
+        s.host.admit(s.node, a2);
+        BOOST_REQUIRE(observed(s.host.stats(s.node), a2).body_class == BodyClass::open);
+        Refuser refuser{s, d, s.host.id_of(s.node, c)};
+        refuser.refuse(x, a1->spent_inputs()[0], s.host.id_of(s.node, a1));
+        const auto after = s.host.stats(s.node);
+        BOOST_CHECK(observed(after, a2).body_class == BodyClass::open);
+        BOOST_CHECK(observed(after, a1).effective_in);
+        BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    }
+    { // Retired: a2 goes to FINAL-out and stays tracked.
+        const auto c = make_body(39970), a1 = make_body(39971), a2 = make_conflict(39972, a1), x = make_conflict(39973, a1);
+        Scripted s(39970, K32 + 1, 512, {c, a1, a2}, sample_32, long_first_round());
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), ida1 = s.host.id_of(s.node, a1), ida2 = s.host.id_of(s.node, a2);
+        auto after = s.host.stats(s.node);
+        for (unsigned i = 0; i < 24 && find_item(after, ida2)->finality != Finality::final_out; ++i) {
+            d.await();
+            vote(d, K32, {{idc, K32}, {ida1, K32}});
+            after = s.host.stats(s.node);
+        }
+        BOOST_REQUIRE(find_item(after, ida2)->finality == Finality::final_out);
+        Refuser refuser{s, d, idc};
+        refuser.refuse(x, a1->spent_inputs()[0], ida1);
+        after = s.host.stats(s.node);
+        BOOST_CHECK(observed(after, a1).effective_in);
+        BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    }
+}
+
+// Q23, §8.5: the body left on an outpoint "isn't in a conflict set for §8.2 or for a preferred member". So, stored
+// OUT and alone, it isn't kept, and y=n counts OUT under reversed hysteresis, where in the set it moved nothing.
+// Mutation: keeping a one-member set's body puts it in W. Reading a set from the clock leaves its counters still.
+BOOST_AUTO_TEST_CASE(T38_the_body_left_on_an_outpoint_is_in_no_conflict_set) {
+    EvenPair p(39500);
+    // A wins, and B goes stored OUT with no run.
+    auto after = p.s.host.stats(p.s.node);
+    for (unsigned i = 0; i < 4; ++i) {
+        p.d.await();
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, 22}, {p.idb, 15}});
+    }
+    after = p.s.host.stats(p.s.node);
+    BOOST_REQUIRE(find_item(after, p.idb)->preference == Preference::out);
+    BOOST_REQUIRE(!observed(after, p.b).effective_in);
+    // In the set, y=n moves nothing.
+    const auto even_b = [&] {
+        p.d.await();
+        vote(p.d, K32, {{p.idc, K32}, {p.ida, K32 / 2}, {p.idb, K32 / 2}});
+        return p.s.host.stats(p.s.node);
+    };
+    const auto in_set = find_item(after, p.idb)->count_out;
+    after = even_b();
+    BOOST_CHECK_EQUAL(find_item(after, p.idb)->count_out, in_set);
+    // Alone, it's stored OUT in no set, so it isn't kept, and §8.2's other rule reads the same votes: 16 is below t_out.
+    p.s.host.remove(p.s.node, key_of(p.a));
+    after = p.s.host.stats(p.s.node);
+    BOOST_REQUIRE(find_item(after, p.idb)->preference == Preference::out);
+    BOOST_CHECK(!observed(after, p.b).effective_in);
+    BOOST_CHECK(!observed(after, p.b).blocked_by_conflict);
+    BOOST_CHECK(after.working_root == oracle_root({key_of(p.c)}));
+    const auto alone = find_item(after, p.idb)->count_out;
+    p.d.await();
+    vote(p.d, K32, {{p.idc, K32}, {p.idb, K32 / 2}});
+    after = p.s.host.stats(p.s.node);
+    BOOST_CHECK_EQUAL(find_item(after, p.idb)->count_out, alone + 1);
+    BOOST_CHECK(!observed(after, p.b).effective_in);
+}
+
+// Q23, §8.5: "With no spender left, nothing is marked, and a later body on that outpoint keeps the old clock, so past
+// the bound it's marked at the next round end."
+// Mutation: a clock dropped with its last spender gives the later body a new one, and the last check fails. A mark
+// set at no spender fails the first, or marks the later body before that round end.
+BOOST_AUTO_TEST_CASE(T38_with_no_spender_left_nothing_is_marked_and_a_later_body_keeps_the_old_clock) {
+    EvenPair p(39510);
+    for (unsigned round = 0; round < 10; ++round) p.even_round();
+    p.s.host.remove(p.s.node, key_of(p.a));
+    p.s.host.remove(p.s.node, key_of(p.b));
+    const auto rest = [&] {
+        p.d.await();
+        vote(p.d, K32, {{p.idc, K32}});
+    };
+    for (std::uint32_t round = 10; round < BOUND + 5; ++round) rest();
+    auto after = p.s.host.stats(p.s.node);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    BOOST_CHECK(after.working_root == oracle_root({key_of(p.c)}));
+    const auto later = make_conflict(39513, p.a);
+    p.s.host.admit(p.s.node, later);
+    after = p.s.host.stats(p.s.node);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    rest();
+    after = p.s.host.stats(p.s.node);
+    BOOST_CHECK_GE(after.counters.contested_sets, 1U);
+    BOOST_CHECK(!observed(after, later).effective_in);
+    // The c-only epoch ends, and a contested body isn't selected by the next cut.
+    for (unsigned i = 0; i < 32 && frozen_count(p.s.host, p.s.node) == 0; ++i) {
+        p.d.await();
+        p.d.answer_match({p.idc});
+    }
+    BOOST_REQUIRE_GE(frozen_count(p.s.host, p.s.node), 1U);
+    after = p.s.host.stats(p.s.node);
+    BOOST_CHECK(observed(after, later).body_class == BodyClass::open);
 }
 
 // §7.7 with the flag off, T54's only required part. The core's half of "identical": the record ends as §7.3 says,

@@ -281,6 +281,99 @@ BOOST_AUTO_TEST_CASE(T18_a_repeated_idle_cut_is_paced_only_once_the_hold_has_pas
     BOOST_CHECK_LE(no_hold.second, paced);
 }
 
+// §5.4: "Discovery while idle doesn't end it", and "An EpochCutRequest neither counts as a repeat nor ends it."
+// The hold is 1 s, so ending the pacing would restart it and give a second of rounds at the unpaced rate.
+// Mutation: discovery that ends the pacing, or requests that do, give over 3 s of unpaced rounds, about 20 against
+// the limit of 8 or 11. Pacing a requested cut, or counting it, stops the third arm, which has no automatic cut.
+BOOST_AUTO_TEST_CASE(T18_discovery_while_idle_and_a_requested_cut_leave_pacing_alone) {
+    constexpr Time interval = 500000, hold = 1000000;
+    enum class Poke { none, discovery, request };
+    struct Measured {
+        std::size_t late{};
+        std::uint64_t pokes{};
+    };
+    const auto rounds_of = [&](Poke poke, std::uint64_t seed) {
+        Host host(seed);
+        auto config = default_config(64);
+        config.min_cut_interval = 100000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        host.add_node(std::move(config), tip_with({make_body(0x18f101)}));
+        auto peers = honest_peers(host, 0, {});
+        // One of the seven: a silent eighth would hold every round open to its timer, which leaves no idle moment.
+        const auto discoverer = peers.peers.front();
+        const auto fresh = make_body(0x18f102);
+        const auto fresh_id = host.id_of(0, fresh);
+        BodyRule slow;
+        slow.body = fresh;
+        slow.result_delay = 100000000;
+        host.body_rule(0, discoverer, fresh_id, slow);
+        std::set<Time> late;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send && poll_in(*send) && time >= 5000000 && time < 8000000) late.insert(time);
+            }
+        });
+        host.run_for(5000000);
+        std::uint64_t poll_id = 1;
+        Measured out;
+        const auto cuts_before = host.stats(0).counters.cuts_performed;
+        while (host.now() < 8000000) {
+            // At the next idle moment.
+            const bool reached = host.run_until([](const Host &h) { return h.stats(0).idle; }, std::min<Time>(8000000, host.now() + 1000000));
+            if (!reached) break;
+            if (host.now() >= 8000000) break;
+            const auto disclosures = host.stats(0).counters.idle_disclosures;
+            if (poke == Poke::discovery) {
+                host.inject(0, discoverer, disclosure_poll(host.stats(0), poll_id++, {fresh_id}));
+                out.pokes += host.stats(0).counters.idle_disclosures - disclosures;
+            } else if (poke == Poke::request) {
+                const auto cuts = host.stats(0).counters.cuts_performed;
+                host.cut_request(0);
+                out.pokes += host.stats(0).counters.cuts_performed - cuts;
+            }
+            host.run_for(poke == Poke::request ? 900000 : 400000);
+        }
+        BOOST_CHECK_GT(host.stats(0).counters.cuts_performed, cuts_before);
+        out.late = late.size();
+        return out;
+    };
+    constexpr std::size_t paced = 3000000 / interval + 2;
+    const auto discovery = rounds_of(Poke::discovery, 0x7418f2ULL);
+    BOOST_CHECK_GE(discovery.pokes, 3U);
+    BOOST_CHECK_LE(discovery.late, paced);
+    // A requested cut isn't paced, so each adds up to one round.
+    const auto request = rounds_of(Poke::request, 0x7418f3ULL);
+    BOOST_CHECK_GE(request.pokes, 1U);
+    BOOST_CHECK_LE(request.late, paced + request.pokes);
+
+    // With no automatic cut, a hold of zero and requests alone, nothing is ever paced.
+    Host host(0x7418f4ULL);
+    auto config = default_config(64);
+    config.auto_cut = false;
+    config.idle_poll_interval = 2000000;
+    config.repeat_cut_hold = 0;
+    const auto body = make_body(0x18f103);
+    host.add_node(std::move(config), tip_with({body}));
+    auto peers = honest_peers(host, 0, {});
+    (void)peers;
+    std::set<Time> rounds;
+    host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send && poll_in(*send)) rounds.insert(time);
+        }
+    });
+    for (unsigned i = 0; i < 6; ++i) {
+        BOOST_REQUIRE(host.run_until([](const Host &h) { return h.stats(0).idle; }, host.now() + 5000000));
+        host.cut_request(0);
+        host.run_for(1000);
+    }
+    BOOST_CHECK_LT(host.now(), 4000000);
+    BOOST_CHECK_GE(rounds.size(), 5U);
+}
+
 /** Seven silent peers, so D=7, with rounds that stay open until a case ends them. */
 void seven_silent_peers(Host &host, NodeId node) {
     LinkOptions link;
