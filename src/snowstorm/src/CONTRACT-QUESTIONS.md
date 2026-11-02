@@ -144,10 +144,9 @@ node requires it to be eligible. One of the two needs a sentence from the contra
 
 ## Q21. Contract v5.1 readings
 
-These all follow the review's "Build, don't pin", and the node keeps each behind one place:
+Contract v5.3 settles one of these: marks follow its two-spender test. The rest follow the review's "Build, don't pin":
 
-- `hold_limit` marking is `apply_hold_limit_marks`, which marks every listed outpoint, including one with two tracked spenders (review N1). The core can't tell whether the host validated first (N4), so it validates only the outcome.
-- A lifted denial's clock keeps running, so a set past the bound is marked at the next round end (N6).
+- A lifted denial's first running clock restarts, once per outpoint per tip, as v5.3 says. A second lift leaves it, and past the bound the bound bit follows at the next round end.
 - `rescues_deferred` counts each `apply` that left a dirty reply because of the rate. The text names the counter without defining it.
 - A clock past `max_indexed_inputs` isn't kept (N5).
 
@@ -161,3 +160,11 @@ Two runs show what follows. The node does what the text says in both.
 - T9's three-node case: four holders at K=4 and one node lacking x. Each holder sees y=3 of 4, so all four go OUT together, and the lacking node then sees a unanimous NO and reaches FINAL-out on its Pending x.
 
 §8.2 says only K=37 has been simulated. Any small network sits at these sizes, regtest included. The node keeps the literal rule. `vote_thresholds` is in the frozen `evidence.h`, so a change comes through the contract.
+
+## Q23. Contract v5.3 readings
+
+- "Tracked spenders" in §7.3's two-spender test counts every body the core has indexed as spending the outpoint, whatever its class. §8.5's sets leave frozen bodies out, and §7.3 doesn't.
+- A clock also counts toward its body's set after the outpoint is down to one spender. A lone body on such an outpoint is a set of one for the bound, and it isn't in a conflict set for §8.2 or for the preferred member.
+- With no spender left, nothing is marked. A later body on that outpoint keeps the old clock, so past the bound it is marked at the next round end.
+- A set contested for lack of a record has nothing stored, so it returns to an ordinary set if a spender leaves and the others still share an outpoint with a record. `contested_marks_dropped` counts such a set once, when its bodies are first seen that way.
+- `Config.evidence_gate = true` is refused at construction, since §7.7's flag-on path isn't built. The contract allows a node to build it. Refusing it stops a host believing the gate is on.

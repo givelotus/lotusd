@@ -313,8 +313,10 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
         body.conflict_clock = detail::BodyRec::NO_CLOCK;
         body.contested = false;
     }
-    // The earliest clock among a set's shared outpoints, gathered on the first body of each.
+    // The earliest clock among a set's outpoints, gathered on the first body of each. A clock goes on
+    // counting for an outpoint down to one spender, so that body keeps it.
     std::vector<std::pair<BodyPtr, std::uint64_t>> clocks;
+    std::vector<BodyPtr> unrecorded;
     for (auto it = spent_.begin(); it != spent_.end();) {
         BodyPtr first = nullptr;
         bool shared = false;
@@ -329,24 +331,33 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
             next->second->in_conflict_set = true;
             shared = true;
         }
-        if (shared) {
-            if (auto *mark = mark_record(input)) {
-                if (mark->clock == detail::BodyRec::NO_CLOCK) mark->clock = rounds_ended_;
-                clocks.emplace_back(first, mark->clock);
+        if (first != nullptr) {
+            auto found = marks_.find(input);
+            if (shared && found == marks_.end() && marks_.size() < limits_.max_indexed_inputs) found = marks_.try_emplace(input).first;
+            if (found != marks_.end()) {
+                if (shared && found->second.clock == detail::BodyRec::NO_CLOCK) found->second.clock = rounds_ended_;
+                if (found->second.clock != detail::BodyRec::NO_CLOCK) clocks.emplace_back(first, found->second.clock);
+            } else if (shared) {
+                unrecorded.push_back(first);
             }
         }
         it = next;
     }
-    struct Shared { std::uint64_t clock{detail::BodyRec::NO_CLOCK}; bool retired{}; };
+    struct Shared {
+        std::uint64_t clock{detail::BodyRec::NO_CLOCK};
+        bool retired{}, final_in{}, unrecorded{}, counted{};
+    };
     std::map<BodyPtr, Shared> sets;
     for (const auto &[body, clock] : clocks) {
         auto &entry = sets[conflict_root(body)];
         entry.clock = std::min(entry.clock, clock);
     }
+    for (const auto body : unrecorded) sets[conflict_root(body)].unrecorded = true;
     for (const auto &body : bodies_) {
         if (!body.in_conflict_set) continue;
         auto &entry = sets[conflict_root(&body)];
         entry.retired = entry.retired || body.cls == BodyClass::retired;
+        entry.final_in = entry.final_in || (body.cls == BodyClass::active && items_.find(body.id)->second.finality == Finality::final_in);
     }
     for (auto &item : items_) item.second.in_conflict = false;
     for (const auto &body : bodies_) {
@@ -354,10 +365,21 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
             const auto inputs = body.tx->spent_inputs();
             body.contested = std::any_of(inputs.begin(), inputs.end(), [&](const auto &input) { return outpoint_marked(input); });
         }
-        if (!body.in_conflict_set) continue;
-        const auto &entry = sets[conflict_root(&body)];
+        const auto found = sets.find(conflict_root(&body));
+        if (found == sets.end()) continue;
+        auto &entry = found->second;
         body.conflict_clock = entry.clock;
+        if (!body.in_conflict_set) continue;
         body.set_has_retired = entry.retired;
+        // §8.5: with no room for a record, the set is out until the tip or a member's FINAL-in.
+        if (entry.unrecorded && !entry.final_in) {
+            body.contested = true;
+            if (!body.no_record_counted) {
+                body.no_record_counted = true;
+                if (!entry.counted) ++counters_.contested_marks_dropped;
+                entry.counted = true;
+            }
+        }
         if (body.cls == BodyClass::active) items_.find(body.id)->second.in_conflict = true;
     }
 }
@@ -385,8 +407,15 @@ void SnowstormNode::Impl::lift_denial_marks(BodyPtr admitted) {
         if (found == marks_.end() || !found->second.denial) continue;
         const auto range = spent_.equal_range(input);
         if (std::distance(range.first, range.second) < 2) continue;
-        found->second.denial = false;
-        if (!found->second.bound) --marked_outpoints_;
+        auto &mark = found->second;
+        mark.denial = false;
+        if (!mark.bound) --marked_outpoints_;
+        // §8.5: the first lift on a running clock restarts it, once per outpoint per tip. With no
+        // clock running, the next refresh starts one and the restart stays unused.
+        if (mark.clock != detail::BodyRec::NO_CLOCK && !mark.restarted) {
+            mark.clock = rounds_ended_;
+            mark.restarted = true;
+        }
         lifted = true;
     }
     if (lifted) recompute_candidate();
@@ -396,10 +425,11 @@ void SnowstormNode::Impl::advance_conflict_clocks() {
     lift_marks_on_final_in();
     ++rounds_ended_;
     refresh_conflict_sets();
-    // A set with a member that is FINAL-in, or that conflicts with a frozen body, is immune.
+    // A set with a member that is FINAL-in, or that conflicts with a frozen body, is immune. A body
+    // left alone on a clocked outpoint is a set of one here.
     std::map<BodyPtr, bool> exempt;
     for (const auto &body : bodies_) {
-        if (!body.in_conflict_set) continue;
+        if (body.cls == BodyClass::frozen || (!body.in_conflict_set && body.conflict_clock == detail::BodyRec::NO_CLOCK)) continue;
         const auto item = items_.find(body.id);
         const bool final_in = body.cls == BodyClass::active && item != items_.end() && item->second.finality == Finality::final_in;
         auto &entry = exempt[conflict_root(&body)];
@@ -411,27 +441,24 @@ void SnowstormNode::Impl::advance_conflict_clocks() {
     std::map<BodyPtr, bool> counted;
     for (auto it = spent_.begin(); it != spent_.end();) {
         BodyPtr first = nullptr;
-        bool shared = false;
         const auto &input = it->first;
         auto next = it;
         for (; next != spent_.end() && next->first == input; ++next) {
-            if (next->second->cls == BodyClass::frozen) continue;
-            if (first == nullptr) first = next->second;
-            else shared = true;
-        }
-        if (shared && due(conflict_root(first))) {
-            const auto found = marks_.find(input);
-            if (found != marks_.end() && !found->second.bound) {
-                if (!found->second.denial) ++marked_outpoints_;
-                found->second.bound = true;
-                auto &done = counted[conflict_root(first)];
-                if (!done) {
-                    done = true;
-                    ++counters_.contested_sets;
-                }
-            }
+            if (first == nullptr && next->second->cls != BodyClass::frozen) first = next->second;
         }
         it = next;
+        if (first == nullptr) continue;
+        // Only an outpoint with a record has a clock, and one under a denial bit has its body out already.
+        const auto found = marks_.find(input);
+        if (found == marks_.end() || found->second.clock == detail::BodyRec::NO_CLOCK) continue;
+        if (found->second.bound || found->second.denial || !due(conflict_root(first))) continue;
+        ++marked_outpoints_;
+        found->second.bound = true;
+        auto &done = counted[conflict_root(first)];
+        if (!done) {
+            done = true;
+            ++counters_.contested_sets;
+        }
     }
 }
 /** §11.3: marks and clocks last until the tip. Nothing else clears them but §8.5's two lifts. */
@@ -439,12 +466,14 @@ void SnowstormNode::Impl::clear_conflict_marks() {
     marks_.clear();
     marked_outpoints_ = 0;
 }
-/** §§7.3, 8.5: what a validated hold_limit does to the marks. Contract v5.2 is revising this, so it
- * is the one place to change: every listed outpoint is marked, except one a live FINAL-in body spends. */
+/** §§7.3, 8.5: what a validated hold_limit does to the marks. An outpoint with two tracked spenders
+ * is a real conflict set, which the bound covers, and one a live FINAL-in body spends stays clear. */
 void SnowstormNode::Impl::apply_hold_limit_marks(std::span<const OutPointKey> outpoints) {
     bool marked = false;
     for (const auto &outpoint : outpoints) {
         if (spent_by_final_in(outpoint)) continue;
+        const auto spenders = spent_.equal_range(outpoint);
+        if (std::distance(spenders.first, spenders.second) >= 2) continue;
         auto *mark = mark_record(outpoint);
         if (mark == nullptr || mark->denial) continue;
         if (!mark->bound) ++marked_outpoints_;

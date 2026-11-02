@@ -27,6 +27,8 @@ Config validated(Config config) {
     if (config.max_round_duration <= 0 || config.final_in_wait_limit <= 0 || config.awaiting_admission_limit <= 0) bad("durations must be positive");
     if (config.min_cut_interval < 0 || config.idle_poll_interval < 0) bad("intervals must not be negative");
     if (!config.commitment) bad("commitment is required");
+    // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
+    if (config.evidence_gate) bad("evidence_gate isn't built");
     Limits limits;
     if (derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
