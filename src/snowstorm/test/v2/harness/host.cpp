@@ -14,6 +14,8 @@
 namespace snowstorm::v2::test {
 namespace o = snowstorm_v2_oracle;
 namespace {
+/** §7.3: `held` has `admitted`'s effect, since the core can't tell residency. */
+bool admits(BodyStatus status) { return status == BodyStatus::admitted || status == BodyStatus::held; }
 void require(bool ok, const std::string &what) {
     if (!ok) throw std::runtime_error(what);
 }
@@ -74,6 +76,38 @@ public:
         std::uint64_t generation{};
         bool awaiting{};
     };
+    /** Everything from one tracked body that the §8.5 model reads. The body is fixed by its key. */
+    using EvaluationInput = std::tuple<TxKey, Incarnation, BodyClass, Preference, Finality, std::uint64_t, std::uint64_t>;
+    /** The oracle encoding, pure in its arguments, is kept for the sets a large mesh keeps resending. */
+    struct EncodedCells {
+        std::map<std::uint64_t, snowstorm_oracle::Cell> single;
+        std::vector<snowstorm_oracle::Cell> prefix;
+    };
+    static constexpr std::uint64_t ENCODED_CELL_LIMIT{1U << 22};
+    std::map<snowstorm_oracle::IdSet, EncodedCells> encoded;
+    std::uint64_t encoded_cells{};
+    EncodedCells &encoded_for(const snowstorm_oracle::IdSet &ids, std::uint64_t adding) {
+        if (encoded_cells + adding > ENCODED_CELL_LIMIT) {
+            encoded.clear();
+            encoded_cells = 0;
+        }
+        return encoded[ids];
+    }
+    snowstorm_oracle::Cell encoded_cell(const snowstorm_oracle::IdSet &ids, std::uint64_t index) {
+        auto &entry = encoded_for(ids, 1);
+        const auto found = entry.single.find(index);
+        if (found != entry.single.end()) return found->second;
+        ++encoded_cells;
+        return entry.single.emplace(index, snowstorm_oracle::encode(ids, index, index + 1).front()).first->second;
+    }
+    const std::vector<snowstorm_oracle::Cell> &encoded_prefix(const snowstorm_oracle::IdSet &ids, std::uint64_t count) {
+        auto &entry = encoded_for(ids, count);
+        if (entry.prefix.size() < count) {
+            encoded_cells += count - entry.prefix.size();
+            entry.prefix = snowstorm_oracle::encode(ids, 0, count);
+        }
+        return entry.prefix;
+    }
     struct Node {
         std::unique_ptr<SnowstormNode> core;
         std::shared_ptr<const TestCommitment> commitment;
@@ -95,6 +129,11 @@ public:
         NodeLedger ledger;
         Actions last_actions;
         bool relaxed{};
+        // §8.5 evaluated once per distinct input. Each call still compares its output to the result.
+        mutable std::vector<EvaluationInput> evaluation_input;
+        mutable std::uint64_t evaluation_generation{};
+        bool marks_possible{};
+        mutable std::optional<o::constraint::Result> evaluation;
     };
     struct BodyJob {
         std::shared_ptr<std::size_t> activity;
@@ -205,6 +244,13 @@ public:
         }
         return out;
     }
+    std::vector<o::Body> frozen_bodies(const Node &owner, const Stats &s) const {
+        std::vector<o::Body> out;
+        for (const auto &b : s.bodies) {
+            if (b.body_class == BodyClass::frozen) out.push_back(to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key));
+        }
+        return out;
+    }
     void check(NodeId n, const Stats &s) const {
         const auto &owner = node(n);
         require(s.last_error == owner.core->last_error(), "stats and last_error() disagree");
@@ -254,32 +300,84 @@ public:
         if (!owner.relaxed) {
             std::map<ShortId, const ItemObservation *> items;
             for (const auto &item : s.items) items[item.item] = &item;
-            std::vector<o::constraint::Active> active;
-            std::vector<o::Body> prefix, outside;
+            std::vector<EvaluationInput> input;
+            input.reserve(s.bodies.size());
             for (const auto &b : s.bodies) {
-                const auto body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
-                if (b.body_class == BodyClass::active) {
-                    const auto item = items.find(b.item);
-                    require(item != items.end(), "active body has no item");
-                    o::constraint::Active entry{body, item->second->preference == Preference::in, o::constraint::Final::none,
-                                                item->second->count_in, item->second->count_out};
-                    require(item->second->finality != Finality::final_out, "a FINAL-out body is still active");
-                    if (item->second->finality == Finality::final_in) entry.finality = o::constraint::Final::in;
-                    active.push_back(std::move(entry));
-                } else if (b.body_class == BodyClass::frozen) {
-                    prefix.push_back(body);
-                } else {
-                    outside.push_back(body);
+                if (b.body_class != BodyClass::active) {
+                    input.emplace_back(b.key, b.incarnation, b.body_class, Preference::out, Finality::none, 0, 0);
+                    continue;
                 }
+                const auto item = items.find(b.item);
+                require(item != items.end(), "active body has no item");
+                require(item->second->finality != Finality::final_out, "a FINAL-out body is still active");
+                input.emplace_back(b.key, b.incarnation, b.body_class, item->second->preference, item->second->finality, item->second->count_in, item->second->count_out);
             }
-            const auto evaluated = o::constraint::evaluate(active, prefix, outside);
-            std::set<TxKey> model_w;
-            for (const auto &key : evaluated.working) model_w.insert({key.txid, key.hash});
-            require(model_w == working_of(s), "W differs from the §8.5 fixed point");
+            if (!owner.evaluation || owner.evaluation_generation != owner.generation || owner.evaluation_input != input) {
+                std::vector<o::constraint::Active> active;
+                std::vector<o::Body> prefix, outside;
+                for (const auto &b : s.bodies) {
+                    const auto body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
+                    if (b.body_class == BodyClass::active) {
+                        const auto *item = items.find(b.item)->second;
+                        o::constraint::Active entry{body, item->preference == Preference::in, o::constraint::Final::none, item->count_in, item->count_out};
+                        if (item->finality == Finality::final_in) entry.finality = o::constraint::Final::in;
+                        active.push_back(std::move(entry));
+                    } else if (b.body_class == BodyClass::frozen) {
+                        prefix.push_back(body);
+                    } else {
+                        outside.push_back(body);
+                    }
+                }
+                // §8.5: a retired member removes its set's stored-OUT candidates.
+                o::constraint::Context context;
+                for (const auto &b : s.bodies) {
+                    if (b.body_class == BodyClass::retired) context.retired.insert(to_oracle(b.key));
+                }
+                owner.evaluation = o::constraint::evaluate(active, prefix, outside, 16, context);
+                owner.evaluation_generation = owner.generation;
+                owner.evaluation_input = std::move(input);
+            }
+            const auto &evaluated = *owner.evaluation;
+            // §8.5: contested marks and adopted bodies aren't reported, so where either can apply only
+            // the invariants are checked here. T38 and T49 pin those rules by script.
+            std::map<ShortId, unsigned> bucket_sizes;
             for (const auto &b : s.bodies) {
-                if (b.body_class != BodyClass::active) continue;
-                require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
-                require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
+                if (b.body_class == BodyClass::active) ++bucket_sizes[b.item];
+            }
+            const bool buckets = std::any_of(bucket_sizes.begin(), bucket_sizes.end(), [](const auto &entry) { return entry.second > 1; });
+            if (s.counters.contested_sets != 0 || owner.marks_possible || buckets) {
+                std::vector<o::Body> w;
+                std::map<ShortId, unsigned> contributing;
+                for (const auto &b : s.bodies) {
+                    if (b.body_class != BodyClass::active || !b.effective_in) continue;
+                    require(++contributing[b.item] == 1, "two bodies of one bucket in W");
+                    w.push_back(to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key));
+                }
+                for (std::size_t i = 0; i < w.size(); ++i) {
+                    for (std::size_t j = i + 1; j < w.size(); ++j) require(!o::directly_conflict(w[i], w[j]), "W holds a conflict");
+                    for (const auto &f : frozen_bodies(owner, s)) require(!o::directly_conflict(w[i], f), "W conflicts with the prefix");
+                }
+            } else {
+                std::set<TxKey> model_w;
+                for (const auto &key : evaluated.working) model_w.insert({key.txid, key.hash});
+                if (model_w != working_of(s)) {
+                    std::string detail = "W differs from the §8.5 fixed point:";
+                    for (const auto &b : s.bodies) {
+                        const auto *item = b.body_class == BodyClass::active ? items.at(b.item) : nullptr;
+                        detail += " [class " + std::to_string(static_cast<int>(b.body_class)) + " id " + std::to_string(b.item % 1000) + " node " + (b.effective_in ? "in" : "out") +
+                                  " model " + (model_w.contains(b.key) ? "in" : "out");
+                        if (item) detail += " stored " + std::string(item->preference == Preference::in ? "in" : "out") + " final " + std::to_string(static_cast<int>(item->finality)) + " " + std::to_string(item->count_in) + ":" + std::to_string(item->count_out);
+                        detail += "]";
+                    }
+                    require(false, detail.c_str());
+                }
+                for (const auto &b : s.bodies) {
+                    if (b.body_class != BodyClass::active) continue;
+                    // §10's flags say why a stored IN body is outside W. A stored-OUT member has no such reason.
+                    if (items.at(b.item)->preference != Preference::in) continue;
+                    require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
+                    require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
+                }
             }
         }
         // §5.5: batches chain, with the prefix root from frozen membership.
@@ -346,11 +444,16 @@ public:
                 active.insert(b.key);
             } else require(false, "a retired body survived a performed cut's return step");
         }
+        // §8.5: contested members are unreported, so a cut after a mark can't be predicted here.
+        if (after.counters.contested_sets != 0 || owner.marks_possible) return;
         const auto expected = o::cut::select(open, prefix);
         std::set<TxKey> selected;
         for (const auto &key : expected.selected) selected.insert({key.txid, key.hash});
+        for (const auto &key : expected.active_out) selected.insert({key.txid, key.hash});
         require(selected == active, "cut selection differs from the §5.4 model");
-        require(report.selected == expected.selected.size() && report.deferred == expected.deferred.size(), "CutReport counts differ");
+        require(report.selected == expected.selected.size(), "CutReport selected count differs");
+        // §5.4 calls the rest "other deferred bodies", so an active-OUT body may count as deferred.
+        require(report.deferred == expected.deferred.size() || report.deferred == expected.deferred.size() + expected.active_out.size(), "CutReport deferred count differs");
     }
     void check_frozen(NodeId n, const Frozen &f, const Stats &before, const Stats &after) {
         auto &owner = node(n);
@@ -381,6 +484,8 @@ public:
         auto &owner = node(n);
         const auto parsed = oracle_wire::parse(send.bytes);
         require(parsed.verdict == oracle_wire::Verdict::ok, "node emitted a frame the independent parser rejects");
+        // §6.12: REPAIR_REQ and REPAIR_REPLY sit outside the round and its vote. Their rules are in T47-T51.
+        if (std::holds_alternative<oracle_wire::RepairReq>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReply>(*parsed.message)) return;
         if (const auto *poll = std::get_if<oracle_wire::Poll>(&*parsed.message)) {
             require(poll->header.tip == owner.tip.context, "POLL for a stale tip");
             require(poll->header.epoch == after.epoch, "POLL epoch differs");
@@ -388,20 +493,25 @@ public:
             require(!owner.largest_poll_id || poll->header.poll_id > *owner.largest_poll_id, "poll_id not strictly increasing");
             owner.largest_poll_id = poll->header.poll_id;
             std::set<std::uint64_t> a_cap(after.advertised_ids.begin(), after.advertised_ids.end());
+            // §6.11: a cumulative poll's set is IDs(O_{k-1}) ∪ A.
+            if (poll->mode == 2) {
+                for (const auto &b : after.bodies) {
+                    if (b.body_class == BodyClass::frozen) a_cap.insert(b.item);
+                }
+            }
             require(poll->set_size == a_cap.size(), "POLL set_size differs from |A|");
             auto root_set = keys_of_class(after, BodyClass::frozen);
             for (const auto &key : working_of(after)) root_set.insert(key);
             require(poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
             std::vector<std::uint64_t> indices;
-            if (poll->mode == 0) {
+            if (poll->mode != 1) {
                 for (std::uint64_t i = 0; i < poll->cells.size(); ++i) indices.push_back(i);
             } else {
                 indices = oracle_wire::probe_list(poll->set_size);
                 indices.resize(poll->cells.size());
             }
             for (std::size_t i = 0; i < indices.size(); ++i) {
-                const auto expected = snowstorm_oracle::encode(a_cap, indices[i], indices[i] + 1).front();
-                require(poll->cells[i] == expected, "POLL cell differs from the encoding of A");
+                require(poll->cells[i] == encoded_cell(a_cap, indices[i]), "POLL cell differs from the encoding of A");
             }
             PollRecord record;
             record.node = n;
@@ -410,6 +520,7 @@ public:
             record.a_cap = {a_cap.begin(), a_cap.end()};
             for (const auto &b : after.bodies) {
                 if (b.body_class == BodyClass::active && b.effective_in) record.candidates.insert(b.item);
+                if (poll->mode == 2 && b.body_class == BodyClass::frozen) record.candidates.insert(b.item);
             }
             for (const auto &r : after.records) {
                 if (r.recovery_epoch == after.epoch && !record.a_cap.contains(r.item)) record.pending.insert(r.item);
@@ -421,6 +532,12 @@ public:
         }
         // A reply: it must answer the POLL being applied, with its header echoed.
         require(inbound_poll != nullptr && inbound_poll->message, "node emitted a reply outside a POLL");
+        // §6.12: a refused repair request may draw an abstention, which echoes the request's header.
+        if (const auto *request = std::get_if<oracle_wire::RepairReq>(&*inbound_poll->message)) {
+            const auto *abstain = std::get_if<oracle_wire::Abstain>(&*parsed.message);
+            require(abstain != nullptr && abstain->header == request->header, "a repair request drew a reply other than an echoing abstention");
+            return;
+        }
         const auto &asked = std::get<oracle_wire::Poll>(*inbound_poll->message);
         const auto header = std::visit(
             [](const auto &m) -> oracle_wire::Header {
@@ -431,6 +548,8 @@ public:
             *parsed.message);
         require(header == asked.header, "a reply did not echo its POLL's header");
         if (std::holds_alternative<oracle_wire::Abstain>(*parsed.message)) return;
+        // Mode 2 selects the cumulative state, whatever the prefix (§6.11). Its cases pin that by script.
+        if (asked.mode == 2) return;
         // The selected state: active if the prefix is its own; else a retained record's E_e.
         std::set<std::uint64_t> raw;
         std::set<std::uint64_t> candidates;
@@ -470,19 +589,24 @@ public:
         } else if (const auto *reply = std::get_if<oracle_wire::Reply>(&*parsed.message)) {
             require(reply->set_size == raw.size(), "REPLY set_size differs");
             require(as_set(reply->exclusions) == exclusions, "REPLY exclusions differ from X");
-            const auto expected = snowstorm_oracle::encode(raw, 0, reply->cells.size());
+            const auto &expected = encoded_prefix(raw, reply->cells.size());
             for (std::size_t i = 0; i < reply->cells.size(); ++i) require(reply->cells[i] == expected[i], "REPLY cells differ from the encoding of the raw set");
         }
     }
-    void check_fetch(NodeId n, const FetchBody &f, const Stats &after) {
+    void check_fetch(NodeId n, const FetchBody &f, const Stats &before, const Stats &after, const std::optional<FetchId> &answered) {
         auto &owner = node(n);
         require(!owner.largest_fetch_token || f.fetch_id > *owner.largest_fetch_token, "fetch token not monotonic across tips and connections");
         owner.largest_fetch_token = f.fetch_id;
         require(!as_set(after.rejected).contains(f.short_id), "fetch for a rejected ID");
         require(!as_set(after.local_rejected).contains(f.short_id), "fetch for a locally rejected ID");
-        for (const auto &[token, fetch] : owner.fetches) {
-            require(fetch.item != f.short_id || fetch.awaiting || fetch.generation != owner.generation || fetch.peer != f.peer,
-                    "a second in-flight fetch of one ID from one donor");
+        // §7.2: one operation per ID's record. §8.4: FINAL-out ends the record while its token is still
+        // owed an outcome, and a later claim starts afresh, so only a record that was live before this
+        // call, with its own token still in flight, makes a new fetch a second operation. An outcome
+        // delivered by this very call has just ended that token, which is how a retry starts (§7.3).
+        const auto previous = std::find_if(before.records.begin(), before.records.end(), [&](const RecordObservation &r) { return r.item == f.short_id; });
+        if (previous != before.records.end() && previous->fetch_id && previous->fetch_id != answered) {
+            const auto running = owner.fetches.find(*previous->fetch_id);
+            require(running == owner.fetches.end() || running->second.awaiting, "a second in-flight fetch of one ID");
         }
         owner.fetches.emplace(f.fetch_id, FetchExpectation{f.peer, f.short_id, owner.tip.key, owner.generation, false});
     }
@@ -495,7 +619,7 @@ public:
         std::optional<oracle_wire::Parsed> inbound;
         if (const auto *wire_message = std::get_if<WireMessage>(&event)) {
             auto parsed = oracle_wire::parse(wire_message->bytes);
-            if (parsed.verdict == oracle_wire::Verdict::ok && std::holds_alternative<oracle_wire::Poll>(*parsed.message)) inbound = std::move(parsed);
+            if (parsed.verdict == oracle_wire::Verdict::ok && (std::holds_alternative<oracle_wire::Poll>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReq>(*parsed.message))) inbound = std::move(parsed);
         }
         std::optional<Stats> before;
         if (full_observation()) before = owner.core->stats();
@@ -519,7 +643,8 @@ public:
                     require(send->bytes.size() <= MAX_MESSAGE_BYTES, "oversize Send");
                     check_send(n, *send, after, *before, inbound ? &*inbound : nullptr);
                 } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
-                    check_fetch(n, *fetch, after);
+                    const auto *outcome = std::get_if<BodyOutcome>(&event);
+                    check_fetch(n, *fetch, *before, after, outcome ? std::optional<FetchId>{outcome->fetch_id} : std::nullopt);
                 } else if (const auto *cut = std::get_if<CutReport>(&action)) {
                     check_cut(n, *cut, after);
                 } else if (const auto *timer_at = std::get_if<ScheduleTimer>(&action)) {
@@ -532,6 +657,8 @@ public:
         } else {
             for (const auto &action : actions) {
                 if (const auto *fetch = std::get_if<FetchBody>(&action)) {
+                    // §7.7: no case here turns the gate on, so displace stays false everywhere.
+                    require(!fetch->displace, "FetchBody.displace with evidence_gate off (§7.7)");
                     owner.fetches.emplace(fetch->fetch_id, FetchExpectation{fetch->peer, fetch->short_id, owner.tip.key, owner.generation, false});
                 }
             }
@@ -593,6 +720,7 @@ public:
     void dispatch(NodeId n, const PeerMisbehaved &m) { node(n).ledger.reports.push_back(m); }
     void dispatch(NodeId n, const ProtocolAnomaly &a) { node(n).ledger.anomalies.push_back(a); }
     void dispatch(NodeId n, const CutReport &r) { node(n).ledger.cuts.push_back(r); }
+    void dispatch(NodeId n, const HeldEvictable &e) { node(n).ledger.evictable.push_back(e); }
 
     // --- Wire transport, as in the v1 host. -----------------------------------------------
     void deliver(NodeId n, PeerId p, Bytes bytes, std::optional<DeliveryObservation> supplied = {}) {
@@ -721,11 +849,11 @@ public:
         (void)checked_later(now(), plan.service_delay);
         (void)checked_later(now(), plan.result.admission_delay);
         auto &rule = plan.result;
-        if (static_cast<unsigned>(rule.status) > static_cast<unsigned>(BodyStatus::refused) || static_cast<unsigned>(rule.binding) > static_cast<unsigned>(BodyBinding::unbound)) {
+        if (static_cast<unsigned>(rule.status) > static_cast<unsigned>(BodyStatus::held) || static_cast<unsigned>(rule.binding) > static_cast<unsigned>(BodyBinding::unbound)) {
             throw std::invalid_argument("invalid body service outcome enum");
         }
         if (!rule.body_tx_hash && rule.body) rule.body_tx_hash = rule.body->tx_hash();
-        if (rule.status == BodyStatus::admitted) {
+        if (admits(rule.status)) {
             if (!rule.body) throw std::invalid_argument("admitted body service outcome lacks an actual body");
             if (o::short_id(job.fetch.key.k0, job.fetch.key.k1, rule.body->tx_hash()) != job.fetch.item) {
                 rule.status = BodyStatus::invalid;
@@ -735,7 +863,7 @@ public:
                 throw std::invalid_argument("body service expected hash differs from the actual admitted body");
             }
         }
-        const bool requires_bound = rule.status == BodyStatus::admitted || rule.status == BodyStatus::refused ||
+        const bool requires_bound = admits(rule.status) || rule.status == BodyStatus::refused ||
                                     (rule.status == BodyStatus::invalid && rule.binding == BodyBinding::matched);
         if (requires_bound && (rule.binding != BodyBinding::matched || !rule.body_tx_hash ||
                                o::short_id(job.fetch.key.k0, job.fetch.key.k1, *rule.body_tx_hash) != job.fetch.item)) {
@@ -770,7 +898,7 @@ public:
         delivery(job->response_packet, DeliveryStage::offered, ApplicationDisposition::not_applicable, plan.bytes);
         const auto decision = transport(input);
         const auto arrival = checked_later(now(), decision.delay);
-        if (!decision.drop && arrival < fetch.deadline && plan.result.status == BodyStatus::admitted && plan.result.deliver_admission) {
+        if (!decision.drop && arrival < fetch.deadline && admits(plan.result.status) && plan.result.deliver_admission) {
             (void)checked_later(arrival, plan.result.admission_delay);
         }
         if (decision.drop) {
@@ -883,7 +1011,7 @@ public:
             }
         }
         // §1.5 item 2: the host checks the requested identity before any matched outcome.
-        if (rule.status == BodyStatus::admitted) {
+        if (admits(rule.status)) {
             require(bool(rule.body), "an admitted body rule lacks a body");
             if (id_under(node(n), rule.body->tx_hash()) != f.short_id) {
                 rule.status = BodyStatus::invalid;
@@ -914,11 +1042,14 @@ public:
         result.body_tx_hash = rule.body_tx_hash;
         if (!result.body_tx_hash && rule.body) result.body_tx_hash = rule.body->tx_hash();
         result.refusal = rule.refusal;
+        result.conflict_outpoints = rule.conflict_outpoints;
+        // §8.5: a list can mark a body the audit can't see marked.
+        if (rule.status == BodyStatus::refused && rule.refusal == RefusalReason::hold_limit) owner.marks_possible = true;
         const auto live = owner.fetches.find(f.fetch_id);
         const bool accepted = live != owner.fetches.end() && live->second.generation == owner.generation && !live->second.awaiting;
         // The host's admission is its own fact: a stale token does not unadmit a body (§7.4).
         const bool same_tip = generation == owner.generation;
-        const bool actually_admits = same_tip && rule.status == BodyStatus::admitted && rule.body;
+        const bool actually_admits = same_tip && admits(rule.status) && rule.body;
         std::optional<TxKey> admitted_key;
         if (actually_admits) {
             admitted_key = key_of(rule.body);
@@ -936,7 +1067,7 @@ public:
         };
         if (rule.admission_first && actually_admits && rule.deliver_admission) notify();
         if (accepted) {
-            if (rule.status == BodyStatus::admitted) live->second.awaiting = true;
+            if (admits(rule.status)) live->second.awaiting = true;
             else owner.fetches.erase(live);
         }
         call(n, "body_result", result);
@@ -1091,6 +1222,7 @@ void Host::change_tip(NodeId n, TipSpec tip) {
     owner.overlay_roots.clear();
     owner.known.clear();
     owner.has_tip = true;
+    owner.marks_possible = false; // §11.3: a tip clears marks and clocks.
     std::map<TxKey, Impl::LiveBody> next;
     if (tip.surviving) {
         for (const auto &body : *tip.surviving) {
@@ -1161,7 +1293,7 @@ Actions Host::apply(NodeId n, const Event &event) {
         auto &fetches = impl_->node(n).fetches;
         const auto live = fetches.find(outcome->fetch_id);
         if (live != fetches.end() && !live->second.awaiting && impl_->node(n).core->last_error() != ApiError::host_contract_error) {
-            if (outcome->status == BodyStatus::admitted) live->second.awaiting = true;
+            if (admits(outcome->status)) live->second.awaiting = true;
             else fetches.erase(live);
         }
     }
