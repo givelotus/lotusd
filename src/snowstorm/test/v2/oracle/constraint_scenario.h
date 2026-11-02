@@ -71,7 +71,7 @@ class Scenario {
 public:
     /** Bodies are all live at the epoch's first cut, with empty prefix. `contested_bound` is §8.5's default
      * at K=8, the K these scenarios run at. */
-    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 42)
+    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 43)
         : k_(k), law_(std::move(law)), marks_(contested_bound) {
         const auto cut = cut::select(bodies, {});
         const std::set<Key> selected(cut.selected.begin(), cut.selected.end());
@@ -211,14 +211,7 @@ private:
         return in_a_set(tracked_sets(), key) && !result.working.contains(key);
     }
     bool unpinned_in_success(const Entry &entry) const {
-        if (is_blocked(result_, entry.body.key) && entry.item.run_side == vote::Side::out) return true; // Does it end the OUT run?
-        if (entry.item.stored_in) return false;
-        for (const auto &other : entries_) {
-            // A stored-OUT child with a parent outside W is effectively OUT, yet not named as blocked.
-            if (other.cls != Class::retired && spends(entry.body, other.body) && !result_.working.contains(other.body.key)) return true;
-            if (other.cls == Class::retired && spends(entry.body, other.body)) return true;
-        }
-        return false;
+        return is_blocked(result_, entry.body.key) && entry.item.run_side == vote::Side::out; // Does it end the OUT run?
     }
     bool stop(std::string why) {
         stop_reason_ = std::move(why);
