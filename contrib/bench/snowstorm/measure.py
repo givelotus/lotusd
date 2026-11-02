@@ -26,7 +26,7 @@ From the source tree:
 
     contrib/bench/snowstorm/measure.py \\
         --configfile=<build>/test/config.ini --tmpdir=<scratch> \\
-        --txs=1000 --nodes=5 --mode=snowstorm --json=<result.json>
+        --txs=1000 --nodes=8 --mode=snowstorm --json=<result.json>
 """
 import json
 import os
@@ -71,7 +71,7 @@ def process_usage(pid):
 class Measure(BitcoinTestFramework):
     def add_options(self, parser):
         parser.add_argument("--txs", type=int, default=1000)
-        parser.add_argument("--nodes", type=int, default=5)
+        parser.add_argument("--nodes", type=int, default=8)
         parser.add_argument("--mode", choices=("snowstorm", "ordinary"),
                             default="snowstorm")
         parser.add_argument("--submitters", type=int, default=4,
