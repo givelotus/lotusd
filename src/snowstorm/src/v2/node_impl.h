@@ -288,6 +288,7 @@ private:
     detail::Item &fresh_item(ShortId id, Preference preference);
     bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;
     bool conflicts_active(BodyPtr body) const;
+    bool conflicts_tracked(BodyPtr body) const;
     bool touches_active(BodyPtr body) const;
     bool has_active_child(BodyPtr body) const;
     bool has_body_class(ShortId id, BodyClass cls) const;
