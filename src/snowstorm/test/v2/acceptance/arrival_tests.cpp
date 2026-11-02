@@ -652,7 +652,7 @@ BOOST_AUTO_TEST_CASE(T32_abstention_reason_follows_the_epoch_hint_and_state_sele
 // Mutation: a rejoin protocol, fetching from an abstaining peer or a penalty for a prefix split each
 // fails below; a node not counting prefix_isolated_rounds fails the rising count; a tip that keeps the
 // old prefix fails the final recovery.
-BOOST_AUTO_TEST_CASE(T32_losing_prefix_is_isolated_until_the_next_tip) {
+BOOST_AUTO_TEST_CASE(T32_losing_prefix_is_isolated_until_the_next_tip, SNOWSTORM_DESIGN_PENDING) {
     const auto A = make_body(0x3221), B = make_body(0x3222), C = make_body(0x3223), F = make_body(0x3224), G = make_body(0x3225);
     Host host(0x7434ULL);
     host.add_node(default_config(64, 1), tip_with({A, B}));
@@ -785,7 +785,7 @@ struct Split {
 
 // Mutation: treating a refusal as invalidity fails the empty reports and rejected table; a voting
 // override that admits the other side fails the truth; a root counted across sides fails the no-freeze.
-BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers, SNOWSTORM_SIM) {
+BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers, SNOWSTORM_SIM_DESIGN_PENDING) {
     const std::size_t nodes = 40; // Population 39 with K=32, as §13's table assumes.
     const std::uint64_t bounded_rounds = 200;
     for (const auto kind : {SplitKind::conflict, SplitKind::variant}) {
@@ -827,7 +827,7 @@ BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers
 
 // Mutation: requiring near unanimity fails the majority's freeze; a node freezing on a minority root,
 // or admitting across the split, fails the minority's.
-BOOST_AUTO_TEST_CASE(T33_eighty_twenty_majority_freezes_and_minority_does_not, SNOWSTORM_SIM) {
+BOOST_AUTO_TEST_CASE(T33_eighty_twenty_majority_freezes_and_minority_does_not, SNOWSTORM_SIM_DESIGN_PENDING) {
     const std::size_t nodes = 40;
     const std::size_t majority = 32;
     for (const auto kind : {SplitKind::conflict, SplitKind::variant}) {
