@@ -194,7 +194,7 @@ lane that had not reported when this was written.
 | D7 | K defaults to 37 (`a=23`, `q=0.4645`), configurable, latched by D13 and capped by D11. K=32 stays valid and in the built-in table range. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | The owner prefers a prime K and is choosing between candidates. 37 is the coordinator's pick from those. Primality has no mathematical benefit here: what matters is how the threshold rounds. Calculation only, with independent `Bin(K,f)` support and root budget 1e-9: expected rounds to freeze at f=0.70 are 958 (K=31), 686 (K=32), 622 (K=33), 292 (K=37) and 199 (K=41); at f=0.90 they are 3.5, 3.4, 3.4, 3.2 and 3.1. `R` is 263 at K=37 against 94 at K=33, which only affects the slowest path at exactly the gate | Change `sample_size`, with table coverage |
 | D8 | Unchanged. **SIM** for its effect on chains | §8.5 | T27 | Review M7 expects convergence, and suspects a child can reach a real FINAL-out | Awaits the simulation lane |
 | D9 | **SIM.** While `W` is empty, discovery never classifies OUT. An open body stays in `U`, a recovered body reaches `U` on admission, and an idle cut becomes due. Disclosure affects cut timing, never content | §§5.4, 7.1, 7.4 | T29 | Review B1. A toy model supports the direction: 0 frozen against 200 at spread of two rounds | §§5.4 and 7.1 only |
-| D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` and, from v4.4, a doubling sit-out for voted-down bodies | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
+| D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` and, from v4.5, at most one automatic idle cut per round | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
 | D11 | Score on a fixed integer lattice, `s=4`, `T_r` over the integer sum by a normative integer recursion with `Q=2^120`. `sample_size` at most 128; the built-in table covers K in 3..64 | §8.3 | T13 | Review B2. `s=4` against `s=8` differs negligibly (K=32, y=23: 70 against 69 rounds), and `s=2` is visibly worse | Change the constants in `evidence.h`, table bytes and vectors |
 | D12 | Failure marks charged to the donor, with a quota per connection. Global ceiling reachable only through many PeerIds | §§7.3, 12 | T12, T35 | Review B4 | §12 quotas |
 | D13 | K latched at the first round after a reset. Raised only at rollover, tip or performed idle cut. Lowered only when `D<success_threshold(K)` | §8.1 | T30 | Review B5 | §8.1 |
@@ -266,7 +266,7 @@ unfrozen, and no owner answer exists yet.** Earlier tags stay in force, except a
 **The blast radius is larger than v3 said.** A variant or conflict split stops the whole
 network for that tip, not a minority. By calculation, assuming independent support at K=32,
 expected rounds to freeze are about 3.3 million at 65% agreement, 686 at 70%, 24 at 75% and
-8.9 at 80%. At K=37, the v4.3 default, they are about 1.7 million, 292, 18 and 7.4. An even split, which an ordinary double-spend race can produce, stops everyone.
+8.9 at 80%. At K=37, the v4.3 default, they are about 1.7 million, 292, 18 and 7.4. An even split, which an ordinary double-spend race can produce, stops everyone when only that pair is in `W` (v4.5 qualifies this; see §13).
 The attacker's cost is one transaction per block. A simulation is checking the numbers.
 Ordinary block validity and relay are unaffected.
 
@@ -384,17 +384,6 @@ v4.4 answers the node implementer's Q1 to Q13 and corrects §13. Everything stay
 
 The overnight goal lists these as defaults for unanswered decisions, except K=37, which is D7's. The owner hasn't decided any of them and can reverse each: K=37; an unresolved double spend may leave after bounded time and wait for a block; a frozen winner doesn't replace the loser in the mempool; a real conflict frozen on both sides stays split until the next tip; a flip may override first-seen. v4.4 adds no mechanism for leaving after bounded time or for a flip. The next revision takes those from the simulation.
 
-### Q8: sit-out
-
-The node showed the loop at `min_cut_interval=0`: a voted-down candidate empties `W`, the return step discards all item state, and selection by incarnation picks the same body again, once per round. A conflicting body the peers hold never gets a vote, so the node never freezes. A larger `min_cut_interval` only slows that, so the fix had to change what is selected.
-
-- Voted-down means FINAL-out, or stored OUT with a nonzero `count_out`. A body recovered OUT with zero counters isn't voted down, and that's what lets the conflicting body be selected.
-- A doubling sit-out, not a permanent one, because v3's stranding was the reason for D10. A body peers come to hold can still return.
-- A rollover clears it, because a freeze is progress and D5 expects returned bodies in the next cut.
-- Cost: selection now depends on earlier votes, so a hostile sample majority can delay a body. §13 says so.
-
-This is hand reasoning, tagged [SIM]. It hasn't been run. The vote rule in the next revision may make it unnecessary.
-
 ### Q10: FINAL-in with stored OUT
 
 Ruled out. The run and the counters measure different things, so a run may qualify while `count_out` is larger (reported at seed 2730009, counters 8 and 10; I didn't rerun it). Holding FINAL back until the counters agree would delay a decision that has spent its confidence budget, on the strength of stale history. Leaving the state in place makes §8.5's "live FINAL-in winner" block nothing and leaves an item that can never leave. So FINAL-in sets stored IN.
@@ -406,3 +395,27 @@ The implementer's reading was literal and conservative, and this revision doesn'
 ### Q13: small populations
 
 Checked with a separate calculation over the exact K=37 `T_r`, for hypergeometric support: D=39 gives 263 rounds, D=41 1.19e19, D=64 5.7e14, D=100 2.75e9, D=1000 2.81e6. The binomial row is reproduced at 1.734 million, 292, 17.9 and 7.44. All assume `floor(0.65D)` supporters, every peer answering and a stable root. The table comes from the scratch generator, not an independent oracle. The simulation hasn't checked these.
+
+## Contract v4.5: review of v4.4
+
+v4.5 applies `docs/plans/snowstorm-node/contract-v4.4-review.md` in the parent. The review accepted Q7, Q10, Q13 and the nine standing readings, and rejected v4.4's sit-out for Q8. Everything stays provisional.
+
+### Q8: one idle cut per round
+
+**The sit-out is removed.** A sitting-out node votes NO on a body it holds, so "not yet" became a self-sustaining NO. In the review's toy model, not the node, 1000 nodes reached 0% frozen in 3000 rounds at most arrival spreads from 2 to 50 rounds, against 4 to 52 rounds on v4.3. There was no conflict and no attacker. It also had no benefit on a real host, which never tracks both bodies. No sit-out was implemented on `snowstorm/node-impl`.
+
+**The rule now.** At most one automatic idle cut runs between round ends. Reasoning, not measured:
+
+- **The observed loop.** A voted-down body can't repeat within one `apply` or one round, since a vote needs replies to a round opened after the cut, and those arrive in later calls. So it is already bounded at once per round, and the contract now says so and keeps that as a stated cost: a voted-off node doesn't freeze until the tip. That loop never made a node unsafe.
+- **What the limit newly bounds.** Repeated cuts driven by disclosures or removals between round ends, including the large deferred `U` case T18 pinned.
+- **The empty-cut exception.** Idle rounds are `idle_poll_interval` apart, 1 second by default, and a wait of about two round durations between selections is what fails in the review's model. So an empty cut doesn't hold back a cut made due by `U` changing. The cost is that a host admission that leaves `U` entirely deferred can still cost one selection, which a valid transaction has to pay for.
+- **Selection** doesn't depend on earlier votes.
+
+If a later vote rule needs a host that tracks both bodies, the review's smaller answer is an ordering rule among conflicting bodies. That isn't adopted here.
+
+### Smaller changes
+
+- **M1.** §3.1 now says a parent is satisfied by a body in `O_{k-1} ∪ W`, matching §§5.4 and 8.5. Being tracked isn't enough.
+- **M2.** §13's even-split claim holds with only the pair in `W`. With other items, the pair may drop out and the rest freeze, so the stall band at load may be nearer 60% to 72%. This is from the toy model, for the simulation lane to confirm.
+- **M3.** §5.4 and `node.h` warn about a nonzero `min_cut_interval` of about two round durations or more.
+- **L1, L2.** A small minority can't stop a freeze, though it can delay one. A probation-marked Pending ID isn't in `Ref`, in §7.1 too.
