@@ -662,6 +662,9 @@ private:
         uint64_t frozen_conflicts{0};
         uint64_t hold_limits{0};
         uint64_t hold_budgets{0};
+        uint64_t wait_refused_deadline{0};
+        uint64_t wait_refused_inputs{0};
+        uint64_t wait_refused_cap{0};
         uint64_t hold_space_events{0};
         uint64_t replies_over_limit{0};
         uint64_t reply_bytes_dropped{0};
@@ -1560,8 +1563,18 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     // A child can arrive before its parent. Reporting that as a refusal would
     // suppress it until the next tip, so the token stays open until a parent
     // appears or its deadline passes, when it gets one last attempt.
-    if (fetch.final_attempt || m_waiting_count >= MAX_WAITING_FOR_PARENT ||
-        fetch.tx->vin.size() > MAX_INPUTS_WAITED_ON) {
+    if (fetch.final_attempt) {
+        ++m_counters.wait_refused_deadline;
+        CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
+        return;
+    }
+    if (fetch.tx->vin.size() > MAX_INPUTS_WAITED_ON) {
+        ++m_counters.wait_refused_inputs;
+        CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
+        return;
+    }
+    if (m_waiting_count >= MAX_WAITING_FOR_PARENT) {
+        ++m_counters.wait_refused_cap;
         CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
         return;
     }
@@ -2862,6 +2875,9 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("frozen_conflicts", o.frozen_conflicts);
     host.pushKV("hold_limits", o.hold_limits);
     host.pushKV("hold_budgets", o.hold_budgets);
+    host.pushKV("wait_refused_deadline", o.wait_refused_deadline);
+    host.pushKV("wait_refused_inputs", o.wait_refused_inputs);
+    host.pushKV("wait_refused_cap", o.wait_refused_cap);
     host.pushKV("hold_space_events", o.hold_space_events);
     host.pushKV("hold_evictions", m_hold_evictions.load());
     host.pushKV("loser_jobs", m_loser_jobs.load());
