@@ -69,8 +69,13 @@ void SnowstormNode::Impl::sync_ref(ShortId id, bool before) {
 }
 /** §6.7: one net Ref change is applied exactly once at scheduled indices of every retained reply. */
 void SnowstormNode::Impl::ref_delta(ShortId id, Sign sign) {
-    if (round_.retained.empty()) return;
+    reference_ids_valid_ = false;
+    if (round_.retained.empty() && reference_cells_.empty()) return;
     const auto powers = item_powers(id);
+    if (!reference_cells_.empty()) {
+        ScheduleIterator iterator(id, reference_cells_.size() - 1);
+        while (const auto index = iterator.next()) (void)cell_add(reference_cells_[static_cast<std::size_t>(*index)], powers, sign);
+    }
     // Encode_i(Ref) is subtracted in the residual, so adding to Ref subtracts here.
     const auto residual_sign = sign == Sign::positive ? Sign::negative : Sign::positive;
     for (auto &reply : round_.retained) {

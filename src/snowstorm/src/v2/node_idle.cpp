@@ -56,6 +56,7 @@ void SnowstormNode::Impl::clear_cut_window() noexcept {
 /** §5.4 [D10]: every performed cut first returns active and retired bodies to U and discards
  * item state. Records go dormant. W is empty here, so no root run is lost. */
 void SnowstormNode::Impl::return_step() {
+    invalidate_reference();
     clear_repairs();
     for (auto it = records_.begin(); it != records_.end();) {
         const auto id = it->first;
