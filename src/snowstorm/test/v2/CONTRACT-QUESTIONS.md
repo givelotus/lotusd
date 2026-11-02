@@ -130,3 +130,13 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 
 - The map asks for the several-holders change to `T12_fifty` to be recorded before freeze. It is recorded only in the test comment, because `docs/` is off limits to this lane.
 - CONTRACT-v1 `check_frozen` already fails by design. Registering v2 in `test/CMakeLists.txt` changes that frozen file, as the brief instructed.
+
+**From contract v5.6.1.**
+
+- **Closure for an unkept child.** `blocked_by_dependency` is set for a child whose parent is outside the prefix and W, whichever other flag it has, so an unkept stored-OUT member can carry both flags. The contract says "every active non-kept child that violates". The node agrees on every graph T27 ran.
+- **A Pending child.** §8.5 now says it runs until admission, a nonterminal IN run clears there, and FINAL-in stands. T27 pins that, without the scenario model, which has no Pending items.
+- **The plurality floor.** `RoundContext::plurality_floor` follows `conflict_plurality_floor`, and T37 pins 29 and 30 at K=37, above K and below `a`. It's provisional.
+- **§6.11's retired child.** T27 runs the trace and carries the design-pending label, since the row is a hand trace.
+- **Pacing.** T18 pins that the hold starts the pacing. Discovery while idle and a requested cut aren't pinned yet.
+- **The third member of a chain.** Once A and B are both FINAL-in and neither is kept, the third member C conflicts with nothing kept, so T27 expects it in W. §8.5 names only A and B. Matches on that W take C to FINAL-in beside B, which is a second pair and a second `conflict_double_final_in`, so §8.5's "once" is per pair in T27, and all three stay out.
+- **`T9_three_node_pending_reference_holder_and_absent_peer`** keeps its name, because the retirement map lists it. It runs at K=8.

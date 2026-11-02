@@ -77,8 +77,8 @@ void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext cont
     if (context.in_conflict_set) {
         if (2 * u64{yes} > k) count = Count::in;
         else if (2 * u64{no} > k) count = Count::out;
-        // §8.2's fallback: a plurality among enough answers, and with y=n no move.
-        else if (u64{yes} + no >= (context.fallback_floor != 0 ? context.fallback_floor : a)) {
+        // §8.2's plurality floor: zero selects K-floor(K/5), and a lower value is raised to a. With y=n no move.
+        else if (u64{yes} + no >= (context.plurality_floor == 0 ? k - k / 5 : std::max(context.plurality_floor, a))) {
             if (yes > no) count = Count::in;
             else if (no > yes) count = Count::out;
         }
