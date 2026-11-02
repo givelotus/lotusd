@@ -49,7 +49,14 @@ PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, s
         self.peel_count_ += decoded.size;
         return Error::ok;
     };
-    return peeler_.run(peel_items_, peel_audits_, policy);
+    result = peeler_.run(peel_items_, peel_audits_, policy);
+    // §12: a peel over its claim limit commits nothing. A partial list would let a peer pick which
+    // claims this node acts on, and the retained residual can still resolve when Ref changes.
+    if (result.error == Error::capacity) {
+        result.item_count = 0;
+        result.audit_count = 0;
+    }
+    return result;
 }
 void SnowstormNode::Impl::commit_decodes(const PeelResult &result, PeerId peer, bool inbound) {
     for (std::size_t i = 0; i < result.audit_count; ++i) last_call_.decodes.push_back({peer, inbound, peel_audits_[i]});
@@ -152,8 +159,8 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
         misbehaved(slot.peer, Misbehavior::inconsistent_reply);
         return;
     }
-    if (reply.set_size > limits_.max_set_size || reply.exclusion_count > limits_.max_set_size ||
-        reply.missing.size() + reply.wanted.size() > limits_.max_outbound_claims) {
+    // set_size needs no limit here: the checked sum below ties it to lists that are limited.
+    if (reply.missing.size() + reply.wanted.size() > limits_.max_outbound_claims) {
         resolve_terminal(slot, TerminalCause::over_limit);
         return;
     }
@@ -199,7 +206,9 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         misbehaved(slot.peer, Misbehavior::inconsistent_reply);
         return;
     }
-    if (reply.set_size > limits_.max_set_size || reply.cells.size() > limits_.max_cells || reply.exclusions.size() > limits_.max_set_size) {
+    // Q9 as for a poll. An exclusion list longer than Ref plus every claim could never be valid.
+    if (reply.set_size > detail::LARGEST_CONFIGURABLE_M || reply.cells.size() > limits_.max_cells ||
+        reply.exclusions.size() > limits_.max_set_size + limits_.max_outbound_claims) {
         resolve_terminal(slot, TerminalCause::over_limit);
         return;
     }
@@ -258,7 +267,8 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         }
     } else {
         slot.state = SlotState::voted;
-        for (auto &record : round_.capture) {
+        // §6.6: with nothing decoded the reply is undecoded, and all items abstain.
+        if (!decoded.empty()) for (auto &record : round_.capture) {
             if (in(reply.exclusions, record.id) || in(minus, record.id)) vote(record, slot, false);
             else if (in(plus, record.id)) vote(record, slot, true);
         }

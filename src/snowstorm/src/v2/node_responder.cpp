@@ -3,10 +3,10 @@
 //
 // Responder (§6.4), historical service (§5.6), the budget (§12) and cell generation.
 //
-// Range rules. The engine sees exactly one kind of range: a prefix [cached,end) with
-// end <= max_cells, reached only after the poll has parsed and passed the local limit. A probe
-// index is whatever the wire list gives for a set_size within M, and is served without
-// entering the cache, so the cache holds the dense prefix [0,cached_cells_) and nothing else.
+// Range rules. The engine sees two kinds of range, reached only after the poll has parsed and
+// passed the local limit: a prefix [cached,end) with end <= max_cells, and the single probe index
+// at or above max_cells that §12 counts, which exists only from M=131071. A probe covers its dense
+// part through the prefix, so the cache is [0,cached_cells_) plus at most that one cell.
 //
 // One extension can be staged. A poll for more than it covers finishes it at the requester's
 // charge and goes on. A poll for less is served by the engine's non-mutating encode, charged up
@@ -78,6 +78,12 @@ void SnowstormNode::Impl::send_message(PeerId peer, const Message &message) {
 void SnowstormNode::Impl::send_abstain(PeerId peer, const Header &header, AbstainReason reason) {
     send_message(peer, ReplyAbstain{header, reason});
 }
+unsigned __int128 SnowstormNode::Impl::topped_up(const detail::Bucket &bucket, std::uint64_t rate, std::uint64_t burst) const noexcept {
+    if (now_ <= bucket.updated) return bucket.micro;
+    const auto gained = static_cast<unsigned __int128>(static_cast<std::uint64_t>(now_ - bucket.updated)) * rate;
+    const auto cap = static_cast<unsigned __int128>(burst) * MICRO;
+    return bucket.micro >= cap || gained >= cap - bucket.micro ? cap : bucket.micro + gained;
+}
 void SnowstormNode::Impl::refill(detail::PeerState &state) {
     const auto top_up = [&](detail::Bucket &bucket, std::uint64_t rate, std::uint64_t burst) {
         if (now_ > bucket.updated) {
@@ -109,7 +115,7 @@ void SnowstormNode::Impl::refund(detail::PeerState &state, std::uint64_t units) 
 bool SnowstormNode::Impl::reserve_sketch(std::uint64_t cells) {
     const auto have = sketch_.memory().symbol_capacity;
     if (cells <= have) return true;
-    const auto grown = std::min<std::uint64_t>(limits_.max_cells, std::max<std::uint64_t>({cells, 2 * have, 16}));
+    const auto grown = std::min<std::uint64_t>(limits_.max_cached_cells, std::max<std::uint64_t>({cells, 2 * have, 16}));
     try {
         sketch_.reserve_symbols(static_cast<std::size_t>(grown));
     } catch (const std::bad_alloc &) {
@@ -117,23 +123,12 @@ bool SnowstormNode::Impl::reserve_sketch(std::uint64_t cells) {
     }
     return true;
 }
-/** §12: makes [0,end) readable with sketch_.encode, charging work as it runs. False means a
- * bucket could not pay: the poll abstains, and a staged extension stays for a later poll. */
-bool SnowstormNode::Impl::prepare_prefix(detail::PeerState &state, std::uint64_t end) {
-    if (end <= cached_cells_) return true;
-    if (staged_end() > end) {
-        // Serve this poll without touching the staged work.
-        const auto cost = fresh_encoding_cost(sketch_.size(), end, end - 1);
-        if (!can_pay(state, cost)) return false;
-        charge(state, cost);
-        return true;
-    }
+/** Runs the staged extension to its end, charging work as it runs. False means a bucket could
+ * not pay or the engine failed: the poll abstains, and a staged extension stays for a later poll. */
+bool SnowstormNode::Impl::run_extension(detail::PeerState &state) {
     for (;;) {
-        if (staged_end() == 0) {
-            if (!reserve_sketch(end)) return false;
-            if (sketch_.begin_extension(Range{cached_cells_, end}) != Error::ok) return false;
-        }
-        const auto target = staged_end();
+        const auto range = sketch_.extension_range();
+        if (!range) return true;
         const auto peer_units = static_cast<std::uint64_t>(std::min<unsigned __int128>(state.budget.micro / MICRO, UINT64_MAX));
         const auto node_units = static_cast<std::uint64_t>(std::min<unsigned __int128>(node_budget_.micro / MICRO, UINT64_MAX));
         const auto budget = std::min(peer_units, node_units);
@@ -145,16 +140,40 @@ bool SnowstormNode::Impl::prepare_prefix(detail::PeerState &state, std::uint64_t
             return false;
         }
         if (step.done) {
-            cached_cells_ = target;
-            if (cached_cells_ >= end) return true;
+            if (range->begin >= limits_.max_cells) sparse_probe_cached_ = true;
+            else cached_cells_ = range->end;
+            return true;
         }
     }
 }
-/** A probe is never cached: cells inside the prefix are read, others are made fresh. */
+/** §12: makes [0,end) readable with sketch_.encode. A staged extension this poll covers is finished
+ * at its charge. One reaching further stays staged, and this poll pays for a fresh encoding. */
+bool SnowstormNode::Impl::prepare_prefix(detail::PeerState &state, std::uint64_t end) {
+    if (end <= cached_cells_) return true;
+    const auto staged = sketch_.extension_range();
+    if (staged && staged->begin < limits_.max_cells && staged->end > end) {
+        const auto cost = fresh_encoding_cost(sketch_.size(), end, end - 1);
+        if (!can_pay(state, cost)) return false;
+        charge(state, cost);
+        return true;
+    }
+    if (!run_extension(state)) return false;
+    if (end <= cached_cells_) return true;
+    if (!reserve_sketch(end + (sparse_probe_cached_ ? 1 : 0))) return false;
+    if (sketch_.begin_extension(Range{cached_cells_, end}) != Error::ok) return false;
+    return run_extension(state);
+}
+/** §12: a probe's cells are cached like any other reachable cell, by the same budgeted path. The
+ * one index above max_cells is cached on its own, beside the dense prefix. */
 bool SnowstormNode::Impl::encode_probe(detail::PeerState &state, std::span<const SymbolIndex> indices, std::vector<Cell> &out) {
     out.assign(indices.size(), Cell{});
     if (indices.empty()) return true;
-    if (indices.back() >= cached_cells_) {
+    const auto first_sparse = std::lower_bound(indices.begin(), indices.end(), limits_.max_cells);
+    const std::uint64_t dense_end = first_sparse == indices.begin() ? 0 : *(first_sparse - 1) + 1;
+    const bool sparse = first_sparse != indices.end();
+    const auto staged = sketch_.extension_range();
+    if (staged && staged->begin < limits_.max_cells && staged->end > dense_end) {
+        // The staged prefix reaches past this probe. It stays, and this poll pays for a fresh copy.
         const auto cost = fresh_encoding_cost(sketch_.size(), indices.size(), indices.back());
         if (!can_pay(state, cost)) return false;
         charge(state, cost);
@@ -163,8 +182,17 @@ bool SnowstormNode::Impl::encode_probe(detail::PeerState &state, std::span<const
         encode_ids(advertised, indices, out);
         return true;
     }
+    if (dense_end != 0 && !prepare_prefix(state, dense_end)) return false;
+    if (sparse && !sparse_probe_cached_) {
+        if (!run_extension(state)) return false;
+    }
+    if (sparse && !sparse_probe_cached_) {
+        if (!reserve_sketch(cached_cells_ + 1)) return false;
+        if (sketch_.begin_extension(Range{*first_sparse, *first_sparse + 1}) != Error::ok) return false;
+        if (!run_extension(state)) return false;
+    }
     for (std::size_t i = 0; i < indices.size(); ++i) {
-        (void)sketch_.encode(Range{indices[i], indices[i] + 1}, std::span(&out[i], 1));
+        if (sketch_.encode(Range{indices[i], indices[i] + 1}, std::span(&out[i], 1)) != Error::ok) return false;
     }
     return true;
 }
@@ -173,7 +201,7 @@ bool SnowstormNode::Impl::encode_probe(detail::PeerState &state, std::span<const
 bool SnowstormNode::Impl::encode_own_prefix(std::uint64_t cells, std::vector<Cell> &out) {
     out.assign(static_cast<std::size_t>(cells), Cell{});
     if (cells > cached_cells_ && staged_end() == 0) {
-        if (!reserve_sketch(cells)) return false;
+        if (!reserve_sketch(cells + (sparse_probe_cached_ ? 1 : 0))) return false;
         if (sketch_.cache_range(Range{cached_cells_, cells}) != Error::ok) return false;
         cached_cells_ = cells;
     }
@@ -233,11 +261,13 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     // Step 4: local limits, then the budget, before any proof, peel or encoding work.
     const auto cells_in = static_cast<std::uint64_t>(poll.cells.size());
     std::vector<SymbolIndex> indices;
-    bool over_limit = poll.set_size > limits_.max_set_size || cells_in > limits_.max_cells || poll.n > limits_.max_cells;
+    // No peer's set exceeds the largest configurable M. A smaller set above this node's M still gets
+    // a useful fallback, within the limits on cells and claims (CONTRACT-QUESTIONS Q9).
+    bool over_limit = poll.set_size > detail::LARGEST_CONFIGURABLE_M || cells_in > limits_.max_cells || poll.n > limits_.max_cells;
     if (!over_limit) {
         if (poll.mode == PollMode::probe) {
-            // Every list index is at most M here, so at most max_symbol_index.
-            if (!probe_indices(poll.set_size, poll.cells.size(), indices)) over_limit = true;
+            // §12 reaches probe indices up to M, whatever set_size the poller states.
+            if (!probe_indices(poll.set_size, poll.cells.size(), indices) || indices.back() > limits_.max_set_size) over_limit = true;
         } else {
             indices.resize(poll.cells.size());
             for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
@@ -300,6 +330,7 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     std::uint64_t zero_residuals{}, nonzero_residuals{};
     SymbolIndex bracket{};
     bool bracket_set = false;
+    const auto held_sizing = sizing_cells_.size();
     sizing_cells_.resize(indices.size());
     sizing_terms_.resize(indices.size());
     for (std::size_t i = 0; i < indices.size(); ++i) {
@@ -311,6 +342,29 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         if (empty && !bracket_set) { bracket = indices[i]; bracket_set = true; }
     }
     if (!bracket_set && !indices.empty()) bracket = indices.back();
+    // §5.6: historical service uses transient workspace and releases it before returning.
+    struct ReleaseWorkspace {
+        SnowstormNode::Impl &node;
+        bool historical;
+        PeelerCapacity storage;
+        std::size_t items, audits, sizing;
+        ~ReleaseWorkspace() {
+            if (!historical) return;
+            const auto now = node.peeler_.storage();
+            if (now.max_symbols != storage.max_symbols || now.max_claims != storage.max_claims ||
+                now.max_reference_items != storage.max_reference_items) {
+                node.peeler_ = snowstorm::detail::PeelerEngine(node.peeler_limits_, storage);
+            }
+            node.peel_items_.resize(items);
+            node.peel_items_.shrink_to_fit();
+            node.peel_audits_.resize(audits);
+            node.peel_audits_.shrink_to_fit();
+            node.sizing_cells_.resize(sizing);
+            node.sizing_cells_.shrink_to_fit();
+            node.sizing_terms_.resize(sizing);
+            node.sizing_terms_.shrink_to_fit();
+        }
+    } release{*this, history != nullptr, peeler_.storage(), peel_items_.size(), peel_audits_.size(), held_sizing};
     PeelResult peeled;
     if (!contradiction) {
         peeled = run_peeler(raw, residual, limits_.max_inbound_claims);
@@ -373,13 +427,11 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         refund(state, room - length);
     }
     // Step 7: effects, for the active state only. A historical responder never fetches.
-    if (!contradiction) {
+    if (!contradiction && history == nullptr) {
         commit_decodes(peeled, peer, true);
-        if (history == nullptr) {
-            const std::vector<SignedItem> committed(decoded.begin(), decoded.end());
-            for (const auto &item : committed) {
-                if (item.sign == Sign::positive) discover(item.item, peer);
-            }
+        const std::vector<SignedItem> committed(decoded.begin(), decoded.end());
+        for (const auto &item : committed) {
+            if (item.sign == Sign::positive) discover(item.item, peer);
         }
     }
 }

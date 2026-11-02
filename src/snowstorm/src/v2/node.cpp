@@ -83,7 +83,9 @@ SnowstormNode::Impl::Impl(Config config)
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),
       peers_(detail::TrackedAlloc<std::pair<const PeerId, detail::PeerState>>(resources_[detail::R_PEERS])),
       sketch_(static_cast<std::size_t>(limits_.max_set_size), 0, limits_.max_symbol_index),
-      peeler_(peeler_limits(limits_), peeler_start(limits_)) {
+      peeler_limits_(peeler_limits(limits_)),
+      peeler_start_(peeler_start(limits_)),
+      peeler_(peeler_limits_, peeler_start_) {
     // §12: zero selects each derived default.
     const auto &budget = config_.responder_budget;
     poll_base_ = budget.poll_base_units != 0 ? budget.poll_base_units : 64;
@@ -120,6 +122,8 @@ Actions SnowstormNode::Impl::apply(const Event &event, Time now) {
             end_round(now_);
         }
         schedule_timer();
+        // §1.6: the commitment runs only inside apply, so stats() always finds the root ready.
+        ensure_working_view();
     } catch (const std::bad_alloc &) {
         error_ = ApiError::capacity;
     }
@@ -236,9 +240,9 @@ Stats SnowstormNode::Impl::stats() const {
     s.last_journal_seq = last_seq_;
     s.root_run_length = root_run_length_;
     s.root_run_score = root_run_score_;
-    s.latched_k = latched_k_;
+    s.latched_k = latched_k_ != 0 || round_.slots.empty() ? latched_k_ : round_.k;
     s.run_table_digest = table_->digest();
-    s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(node_budget_.micro / MICRO, UINT64_MAX));
+    s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));
     for (const auto &body : bodies_) {
         s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency});
     }
@@ -302,7 +306,7 @@ Stats SnowstormNode::Impl::stats() const {
         o.compatible = state.compatible;
         o.pollable = state.pollable;
         o.reply_estimate = state.estimate.value_or(state.rtt);
-        o.responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(state.budget.micro / MICRO, UINT64_MAX));
+        o.responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(state.budget, peer_rate_, peer_burst_) / MICRO, UINT64_MAX));
         o.fault_marks_charged = state.fault_marks;
         o.refusal_marks_charged = state.refusal_marks;
         o.claims_charged = state.claims;
@@ -349,7 +353,7 @@ Stats SnowstormNode::Impl::stats() const {
     bounded_vector("sketch_items", sketch_.size(), sketch.powers_capacity, sketch.item_record_bytes, l.max_set_size);
     bounded_vector("sketch_index", sketch_.size(), sketch.index_capacity, sketch.index_record_bytes, 2 * l.max_set_size + 2);
     variable("sketch_rows", sketch.schedule_row_bytes);
-    bounded_vector("sketch_symbols", cached_cells_, sketch.symbol_capacity, sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t), l.max_cached_cells);
+    bounded_vector("sketch_symbols", cached_cells_ + (sparse_probe_cached_ ? 1 : 0), sketch.symbol_capacity, sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t), l.max_cached_cells);
     variable("peeler", peeler_.allocated_bytes());
     bounded_vector("peel_output", peeler_.storage().max_claims, peel_items_.capacity(), sizeof(SignedItem), l.max_outbound_claims);
     bounded_vector("peel_audit", peeler_.storage().max_claims, peel_audits_.capacity(), sizeof(DecodeAudit), l.max_outbound_claims);

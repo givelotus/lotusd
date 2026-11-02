@@ -147,6 +147,12 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     std::vector<detail::BatchRecord>{}.swap(batches_);
     std::vector<TxHandle>{}.swap(view_members_);
     clear_sketch();
+    // Workspace grown on the old tip goes with it, so per-tip state cannot ratchet across heights.
+    peeler_ = snowstorm::detail::PeelerEngine(peeler_limits_, peeler_start_);
+    std::vector<SignedItem>{}.swap(peel_items_);
+    std::vector<DecodeAudit>{}.swap(peel_audits_);
+    std::vector<ResidualCell>{}.swap(sizing_cells_);
+    std::vector<ResidualTerm>{}.swap(sizing_terms_);
     for (auto &[peer, state] : peers_) {
         state.fault_marks = 0;
         state.refusal_marks = 0;

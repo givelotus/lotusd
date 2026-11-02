@@ -5,6 +5,7 @@
 // 8.6) and the ordered round end (§8.7). No float reaches any of these decisions.
 #include "node_impl.h"
 #include "rng.h"
+
 #include <algorithm>
 namespace snowstorm::v2 {
 namespace {
@@ -100,6 +101,11 @@ void SnowstormNode::Impl::open_round() {
     round.capture.clear();
     round.advertised.clear();
     round.candidates.clear();
+    // Reserved exactly, so that capacity stays within §12 and never doubles past the limit.
+    const auto captured = static_cast<std::size_t>(std::count_if(items_.begin(), items_.end(), [](const auto &entry) {
+        return entry.second.active_bodies > 0 || entry.second.pending;
+    }));
+    round.capture.reserve(captured);
     for (const auto &[id, item] : items_) {
         if (item.active_bodies == 0 && !item.pending) continue;
         round.capture.push_back({id, item.lifetime, 0, 0, item.active_bodies > 0, item.w_bodies > 0});
@@ -148,6 +154,7 @@ void SnowstormNode::Impl::open_round() {
     };
     round.slots.clear();
     round.slots.reserve(n);
+    round.retained.reserve(n);
     for (const auto index : drawn) {
         detail::Slot slot;
         slot.peer = population[index];
@@ -204,8 +211,7 @@ void SnowstormNode::Impl::score_items() {
     for (const auto &[id, side] : staged) {
         if (side == detail::RunSide::in) {
             auto &item = items_.find(id)->second;
-            item.finality = Finality::final_in;
-            item.preference = Preference::in;
+            item.finality = Finality::final_in;  // §8.2 alone sets the stored preference.
         } else {
             apply_final_out(id);
         }
@@ -215,7 +221,6 @@ void SnowstormNode::Impl::score_items() {
 void SnowstormNode::Impl::apply_final_out(ShortId id) {
     auto &item = items_.find(id)->second;
     item.finality = Finality::final_out;
-    item.preference = Preference::out;
     if (item.active_bodies == 0) {
         end_record(id, true);
         return;
@@ -258,6 +263,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     // 1. Arrival observations are now fixed.
     std::vector<detail::RetainedReply>{}.swap(round_.retained);
     round_.open = false;
+    scheduled_at_.reset();  // §8.7 step 8: this call always schedules what comes next.
     const auto changes_before = counters_.root_changes;
     // 2. Counters, preferences, runs and FINAL for captured live items.
     score_items();

@@ -240,8 +240,9 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
     auto &record = records_.find(id)->second;
     const auto donor = record.in_flight;
     const bool matched = event.binding == BodyBinding::matched;
-    const bool needs_hash = matched;
-    const bool legal = event.status == BodyStatus::invalid || (event.status == BodyStatus::not_found) != matched;
+    // §7.3 names no binding for not_found, and a hash is required only on the rows that name one.
+    const bool needs_hash = matched && event.status != BodyStatus::not_found;
+    const bool legal = event.status == BodyStatus::invalid || event.status == BodyStatus::not_found || matched;
     if (!legal) {
         error_ = ApiError::host_contract_error;
         return;

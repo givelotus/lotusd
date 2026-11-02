@@ -225,6 +225,7 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
         }
     });
     erase_body(body);
+    if (changed && w_bodies_ == 0) cut_due_ = true;  // §5.3, whatever else is still tracked.
     if (changed) candidate_changed();
     if (related) recompute_candidate();
 }
@@ -290,7 +291,7 @@ void SnowstormNode::Impl::recompute_candidate() {
             const auto range = spent_.equal_range(input);
             for (auto it = range.first; it != range.second; ++it) {
                 const auto other = it->second;
-                if (other == body || other->cls != BodyClass::active || !final_in(other)) continue;
+                if (other == body || other->cls != BodyClass::active || !final_in(other) || item_of(other).preference != Preference::in) continue;
                 found = true;
                 auto &mine = items_.find(body->id)->second;
                 auto &theirs = items_.find(other->id)->second;
@@ -360,6 +361,7 @@ void SnowstormNode::Impl::recompute_candidate() {
 void SnowstormNode::Impl::clear_sketch() {
     sketch_.clear();
     cached_cells_ = 0;
+    sparse_probe_cached_ = false;
 }
 void SnowstormNode::Impl::ensure_working_view() const {
     if (!working_dirty_) return;

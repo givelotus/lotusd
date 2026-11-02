@@ -344,8 +344,8 @@ BOOST_AUTO_TEST_CASE(huge_set_size_abstains) {
     BOOST_CHECK(abstain_reason(actions) == AbstainReason::resource_limited);
     BOOST_CHECK(std::none_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<PeerMisbehaved>(a); }));
 }
-/** A probe is served and stays out of the cache, even at an index above max_cells (§12). */
-BOOST_AUTO_TEST_CASE(probe_cells_are_not_cached) {
+/** §12: a probe is cached through the budgeted path, including the one index above max_cells. */
+BOOST_AUTO_TEST_CASE(probe_cells_are_cached_within_the_limit) {
     const std::uint64_t m = 131072;
     SnowstormNode node(base_config(5, m));
     node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
@@ -364,12 +364,20 @@ BOOST_AUTO_TEST_CASE(probe_cells_are_not_cached) {
         return frame(poll);
     };
     // Indices 0,1,3,...,2^17-1, the last above max_cells. Fallback caches at most its own prefix.
-    const auto actions = node.apply(WireMessage{1, probe(m - 1, 18)}, 1);
-    BOOST_REQUIRE(std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Send>(a); }));
-    BOOST_CHECK(std::get<Reply>(*parse(std::get<Send>(*std::find_if(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Send>(a); })).bytes).message).set_size == 3);
+    // Extension may need refills, and resumes between attempts (§12).
+    bool replied = false;
+    for (Time now = 1; now < 256000000 && !replied; now += 1000000) {
+        const auto actions = node.apply(WireMessage{1, probe(m - 1, 18)}, now);
+        replied = std::any_of(actions.begin(), actions.end(), [](const Action &a) {
+            const auto *send = std::get_if<Send>(&a);
+            return send != nullptr && !std::holds_alternative<ReplyAbstain>(*parse(send->bytes).message);
+        });
+    }
+    BOOST_CHECK(replied);
     const auto cached = allocation(node.stats(), "sketch_symbols")->live_records;
-    // The asserted difference is huge, so the fallback is long, and it is the only thing cached.
-    BOOST_CHECK_LE(cached, stats.limits.max_cells);
+    // Every prefix cell up to 65535, plus 131071, and never more than the contract's limit.
+    BOOST_CHECK_GE(cached, 65537U);
+    BOOST_CHECK_LE(cached, stats.limits.max_cached_cells);
 }
 /** L12: a peer cannot hold the node up by parking an extension. */
 BOOST_AUTO_TEST_CASE(parked_extension_blocks_nothing) {

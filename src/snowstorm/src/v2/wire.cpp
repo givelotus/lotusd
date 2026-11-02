@@ -115,6 +115,7 @@ void write_message(Writer &w, const Message &message) noexcept {
         write_header(w, Kind::reply, m->header);
         w.put(m->root_vote); w.integer(m->set_size);
         write_ids(w, m->exclusions);
+        if (m->cells.size() > WIRE_MAX_CELLS) w.failed = true;
         w.compact(m->cells.size());
         for (const auto &cell : m->cells) write_cell(w, cell);
     } else if (const auto *m = std::get_if<ReplyDiff>(&message)) {
