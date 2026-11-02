@@ -252,6 +252,7 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
             m_utxo_fast_filter.AddUnspent(tx->GetId().begin(), i);
         }
     }
+    if (m_journal_sink) m_journal_sink->OnTxAdded(tx, entry->GetEntryId());
     m_pending_overlay_adds.emplace_back(tx, entry->GetFee() / SATOSHI,
                                        entry->GetSigChecks());
     m_overlay_warm.store(false, std::memory_order_relaxed);
@@ -269,6 +270,12 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
     // We increment mempool sequence value no matter removal reason
     // even if not directly reported below.
     uint64_t mempool_sequence = GetAndIncrementSequence();
+
+    AssertLockHeld(cs);
+    if (m_journal_sink) {
+        m_journal_sink->OnTxRemoved((*it)->GetSharedTx(), (*it)->GetEntryId(),
+                                    reason);
+    }
 
     const CTransaction &tx = (*it)->GetTx();
     const TxId &txid = tx.GetId();
@@ -481,6 +488,7 @@ void CTxMemPool::removeForFinalizedBlock(
 
 void CTxMemPool::_clear() {
     AssertLockHeld(cs);
+    if (m_journal_sink) m_journal_sink->OnCleared();
     {
         StdLockGuard guard(m_unbroadcast_log_mutex);
         m_unbroadcast_log.clear();

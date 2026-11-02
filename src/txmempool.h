@@ -195,6 +195,33 @@ enum class MemPoolRemovalReason {
     MANUAL,
 };
 
+/**
+ * Receives every change to the mempool's membership in commit order. Each
+ * method is called under CTxMemPool::cs, so an implementation must not wait or
+ * take any lock but its own leaf mutex. With no sink installed, the only cost
+ * is one pointer test at each mutation point.
+ */
+class MempoolJournalSink {
+public:
+    virtual ~MempoolJournalSink() = default;
+    //! One exact admission. entry_id is never reused.
+    virtual void OnTxAdded(const CTransactionRef &tx, uint64_t entry_id) = 0;
+    //! One exact removal, including removals for a connected block.
+    virtual void OnTxRemoved(const CTransactionRef &tx, uint64_t entry_id,
+                             MemPoolRemovalReason why) = 0;
+    //! The whole mempool was dropped without per-entry removals.
+    virtual void OnCleared() = 0;
+    //! A critical section that may change the tip has started.
+    virtual void BeginTipSection() = 0;
+    /**
+     * The section has ended, after its block removals, re-admissions and
+     * post-reorg trim. `changed` says whether the tip differs from the start
+     * of the section.
+     */
+    virtual void EndTipSection(bool changed, const BlockHash &tip,
+                               int height) = 0;
+};
+
 std::string RemovalReasonToString(const MemPoolRemovalReason &r) noexcept;
 
 /**
@@ -275,6 +302,7 @@ private:
     //! Used by addUnchecked to generate ever-increasing
     //! CTxMemPoolEntry::entryId's
     std::atomic<uint64_t> nextEntryId{1};
+    MempoolJournalSink *m_journal_sink GUARDED_BY(cs){nullptr};
     std::atomic<uint64_t> m_removal_sequence{0};
 
     mutable Mutex cs_orphanage;
@@ -778,6 +806,18 @@ public:
     void SyncMerklixOverlayToTip(const BlockHash &tip_hash,
                                 uint64_t next_height, uint64_t parent_mtp) const
         EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /**
+     * Install or clear the journal sink. The caller keeps the sink alive until
+     * it has been cleared.
+     */
+    void SetJournalSink(MempoolJournalSink *sink) {
+        LOCK(cs);
+        m_journal_sink = sink;
+    }
+    MempoolJournalSink *GetJournalSink() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
+        return m_journal_sink;
+    }
+
     void ConnectBlockReset(const BlockHash &tip_hash,
                            uint64_t next_height, uint64_t parent_mtp)
         EXCLUSIVE_LOCKS_REQUIRED(cs);
