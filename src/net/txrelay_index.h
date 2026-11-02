@@ -135,6 +135,8 @@ public:
             fn(snap->previous->key);
         }
     }
+    /** Replaced epoch snapshots still kept because a reader held them */
+    size_t RetiredEpochSnapshots() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** The current or previous epoch named epoch_id, if indexed */
     std::optional<EpochKey> FindEpoch(const uint256 &epoch_id) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -283,6 +285,12 @@ private:
     std::shared_ptr<Epoch> m_current GUARDED_BY(m_mutex);
     std::shared_ptr<const Epoch> m_previous GUARDED_BY(m_mutex);
     std::shared_ptr<const EpochSnapshot> m_published_epochs;
+    //! Replaced snapshots a reader may still hold. Keeping a reference here means
+    //! the reader never frees one, so a network thread doesn't pay for tearing
+    //! down a whole index when it finishes a read. SetEpoch frees those no reader
+    //! holds, so one stays only until the next epoch.
+    std::vector<std::shared_ptr<const EpochSnapshot>>
+        m_retired_epochs GUARDED_BY(m_mutex);
     //! (admission time, txid), in admission order
     std::deque<std::pair<Clock, TxId>> m_window GUARDED_BY(m_mutex);
     // Numeric cursors survive deque growth; pruning advances its origin.
