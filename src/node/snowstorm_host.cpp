@@ -1,0 +1,1954 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <node/snowstorm.h>
+
+#include <chain.h>
+#include <common/args.h>
+#include <consensus/merkle.h>
+#include <logging.h>
+#include <lotus_v2/snowstorm_root.h>
+#include <net.h>
+#include <net/snowstorm_net.h>
+#include <net/v2_protocol_handler.h>
+#include <net_processing.h>
+#include <netmessagemaker.h>
+#include <node/snowstorm_journal.h>
+#include <node/snowstorm_policy.h>
+#include <protocol.h>
+#include <random.h>
+#include <sync.h>
+#include <txmempool.h>
+#include <util/check.h>
+#include <util/strencodings.h>
+#include <util/thread.h>
+#include <util/time.h>
+#include <validation.h>
+
+#include <snowstorm/short_id.h>
+#include <snowstorm/v2/node.h>
+
+#include <univalue.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <future>
+#include <map>
+#include <set>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <variant>
+
+namespace node {
+
+namespace {
+
+namespace ss = snowstorm::v2;
+using snowstorm_policy::AdmissionVerdict;
+using Clock = std::chrono::steady_clock;
+
+//! Above this, a peer's unprocessed messages are dropped, and counted.
+constexpr size_t MAX_PEER_INBOX_BYTES{16 * 1024 * 1024};
+constexpr size_t MAX_INBOX_BYTES{128 * 1024 * 1024};
+//! A peer's frames waiting for its send buffer to drain. The core treats its
+//! messages as lossy, so this drops rather than growing.
+constexpr size_t MAX_PEER_OUTBOX_BYTES{8 * 1024 * 1024};
+constexpr size_t MAX_ADMISSION_QUEUE{4096};
+constexpr size_t MAX_WAITING_FOR_PARENT{4096};
+constexpr size_t MAX_INPUTS_WAITED_ON{64};
+constexpr size_t MAX_JOB_QUEUE{64};
+//! Bytes of core replies taken from one peer, per second and at once. See the
+//! reply limit in TakeReplyBytes: a full reply is the largest frame, and a peer
+//! can send four in a row, then one each second.
+constexpr double REPLY_BYTES_BURST{4.0 * ss::MAX_MESSAGE_BYTES};
+constexpr double REPLY_BYTES_PER_SECOND{2 * 1024 * 1024};
+constexpr size_t MAX_PARKED_HEADERS{32};
+constexpr size_t MAX_SCHEDULED_TIMERS{4096};
+//! Most overlays a sealed header's root is compared with, newest first.
+constexpr size_t MAX_LAYERS_SEARCHED{4096};
+constexpr size_t LATENCY_SAMPLES{4096};
+//! Bodies served to one peer: a burst, and a refill per second. A local limit;
+//! not a measured value.
+constexpr double SERVE_BURST{4096};
+constexpr double SERVE_PER_SECOND{4096};
+
+constexpr int64_t DEFAULT_MAX_SET{65536};
+constexpr int64_t DEFAULT_IDLE_POLL_MS{1000};
+constexpr int64_t DEFAULT_MIN_CUT_MS{0};
+constexpr int64_t DEFAULT_FETCH_TIMEOUT_MS{5000};
+constexpr int64_t DEFAULT_TEMPLATE_LAG_MS{0};
+constexpr int64_t DEFAULT_PARK_MS{0};
+
+std::array<uint8_t, 32> Bytes32(const uint256 &v) {
+    std::array<uint8_t, 32> out;
+    std::memcpy(out.data(), v.begin(), 32);
+    return out;
+}
+uint256 ToUint256(const std::array<uint8_t, 32> &v) {
+    uint256 out;
+    std::memcpy(out.begin(), v.data(), 32);
+    return out;
+}
+std::string Hex(const std::array<uint8_t, 32> &v) {
+    return ToUint256(v).GetHex();
+}
+
+snowstorm::RemovalReason MapReason(MemPoolRemovalReason why) {
+    switch (why) {
+        case MemPoolRemovalReason::EXPIRY:
+            return snowstorm::RemovalReason::expiry;
+        case MemPoolRemovalReason::SIZELIMIT:
+            return snowstorm::RemovalReason::trim;
+        case MemPoolRemovalReason::CONFLICT:
+            return snowstorm::RemovalReason::conflict;
+        case MemPoolRemovalReason::REORG:
+            return snowstorm::RemovalReason::reorg;
+        default:
+            return snowstorm::RemovalReason::other;
+    }
+}
+
+const char *ApiErrorName(ss::ApiError error) {
+    switch (error) {
+        case ss::ApiError::ok: return "ok";
+        case ss::ApiError::invalid_argument: return "invalid_argument";
+        case ss::ApiError::overflow: return "overflow";
+        case ss::ApiError::capacity: return "capacity";
+        case ss::ApiError::nonmonotonic_time: return "nonmonotonic_time";
+        case ss::ApiError::host_contract_error: return "host_contract_error";
+        case ss::ApiError::stale_event: return "stale_event";
+        case ss::ApiError::no_tip: return "no_tip";
+        case ss::ApiError::unknown_peer: return "unknown_peer";
+        case ss::ApiError::exhausted: return "exhausted";
+        case ss::ApiError::infeasible: return "infeasible";
+    }
+    return "unknown";
+}
+
+//! Everything the owner keeps about one body the mempool holds.
+struct ShadowEntry {
+    CTransactionRef tx;
+    uint64_t entry_id{0};
+    ss::TxHandle handle;
+    //! The core tracks it. False when it didn't fit, or a parent didn't.
+    bool forwarded{false};
+    snowstorm::ShortId short_id{0};
+    snowstorm::Time admitted_at{0};
+};
+
+enum class FetchState { REQUESTED, VALIDATING, WAITING_FOR_PARENT };
+
+struct Fetch {
+    NodeId peer{-1};
+    snowstorm::ShortId short_id{0};
+    std::optional<snowstorm::TxHash> expected;
+    snowstorm::ShortIdKey key{};
+    FetchState state{FetchState::REQUESTED};
+    snowstorm::Time deadline{0};
+    CTransactionRef tx;
+    bool final_attempt{false};
+    int retries{0};
+};
+
+struct PeerState {
+    double reply_allowance{REPLY_BYTES_BURST};
+    snowstorm::Time reply_refilled_at{0};
+    std::deque<CSerializedNetMsg> outbox;
+    size_t outbox_bytes{0};
+    double serve_allowance{SERVE_BURST};
+    snowstorm::Time serve_refilled_at{0};
+};
+
+struct EvPeerReady {
+    NodeId peer;
+    int64_t rtt_us;
+};
+struct EvPeerGone {
+    NodeId peer;
+};
+struct EvWire {
+    NodeId peer;
+    std::vector<uint8_t> bytes;
+};
+struct EvBody {
+    NodeId peer;
+    snowstorm_net::BodyResponse body;
+    size_t charged;
+};
+struct EvServe {
+    NodeId peer;
+    snowstorm_net::BodyRequest request;
+};
+struct EvAdmissionDone {
+    uint64_t fetch_id;
+    AdmissionVerdict verdict;
+};
+struct CaptureEntry {
+    CTransactionRef tx;
+    uint64_t entry_id;
+};
+struct EvCapture {
+    BlockHash tip;
+    int height;
+    std::vector<CaptureEntry> entries;
+};
+struct EvPark {
+    CBlockHeader header;
+    CTransactionRef coinbase;
+    NodeId peer;
+};
+struct EvInfo {
+    std::shared_ptr<std::promise<UniValue>> reply;
+};
+using InboxEvent = std::variant<EvPeerReady, EvPeerGone, EvWire, EvBody, EvServe,
+                                EvAdmissionDone, EvCapture, EvPark, EvInfo>;
+struct InboxItem {
+    InboxEvent event;
+    NodeId charged_peer{-1};
+    size_t charged_bytes{0};
+};
+
+struct JobCapture {};
+struct JobReceipt {
+    CBlockHeader header;
+    CTransactionRef coinbase;
+    NodeId peer;
+    std::shared_ptr<const SnowstormFrozenLayer> layer;
+    uint64_t tip_generation;
+};
+using Job = std::variant<JobCapture, JobReceipt>;
+
+struct ParkedHeader {
+    CBlockHeader header;
+    CTransactionRef coinbase;
+    NodeId peer;
+    snowstorm::Time deadline;
+};
+
+/**
+ * The owner of the sans-IO Snowstorm core.
+ *
+ * One thread owns the core and all state in the "Owner" section below. It holds
+ * no daemon lock while it calls the core or executes an action, and it never
+ * takes cs_main or mempool.cs, so a core call can't delay validation or the
+ * message handler and can't take part in a lock cycle. The other threads reach
+ * it through a bounded inbox guarded by a strict leaf mutex.
+ *
+ * Work that needs daemon locks runs on two workers holding no Snowstorm lock:
+ * one admits fetched bodies, one takes mempool captures and submits rebuilt
+ * blocks. Each finishes by posting to the inbox. Results that depend on a tip
+ * carry its generation and are dropped if the tip has moved.
+ *
+ * Miners and block receivers read a frozen view published atomically, without
+ * taking any lock.
+ */
+class SnowstormHost final : public SnowstormInterface, public MempoolPolicy {
+public:
+    SnowstormHost(const ArgsManager &args, SnowstormDependencies deps);
+    ~SnowstormHost() override;
+
+    void Start() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
+    void Stop() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
+    bool ReconcilesExclusively() const override { return m_exclusive; }
+    void OnPeerReady(NodeId peer, std::chrono::microseconds rtt) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    void OnPeerGone(NodeId peer) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    std::optional<std::string> OnMessage(NodeId peer, const std::string &type,
+                                         DataStream &recv) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    SnowstormReceipt OnSealedHeader(const CBlockHeader &header,
+                                    const CTransactionRef &coinbase,
+                                    NodeId peer) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex);
+    std::shared_ptr<const SnowstormFrozenLayer>
+    ChooseTemplate(const BlockHash &tip) const override;
+    bool HasFrozen(const BlockHash &tip) const override;
+    void CountTemplate(TemplateOutcome outcome) override;
+    void FillInfo(UniValue &out) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+
+    // MempoolPolicy, through m_policy, under the mempool lock: the journal
+    // records membership in commit order.
+    void OnTxAdded(const CTransactionRef &tx, uint64_t entry_id) override {
+        m_journal->OnTxAdded(tx, entry_id);
+    }
+    void OnTxRemoved(const CTransactionRef &tx, uint64_t entry_id,
+                     MemPoolRemovalReason why) override {
+        m_journal->OnTxRemoved(tx, entry_id, why);
+    }
+    void OnCleared() override { m_journal->OnCleared(); }
+    void BeginTipSection() override { m_journal->BeginTipSection(); }
+    void EndTipSection(bool changed, const BlockHash &tip, int height) override {
+        m_journal->EndTipSection(changed, tip, height);
+    }
+
+private:
+    // Inbox: any thread.
+    bool Push(InboxEvent event, NodeId charged_peer = -1, size_t bytes = 0,
+              bool droppable = false) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    void WakeForJournal() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    snowstorm::Time ClockNow() const;
+    std::shared_ptr<const SnowstormFrozenView> LoadView() const {
+        return std::atomic_load(&m_view);
+    }
+    bool PushJob(Job job) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+
+    // Threads.
+    void OwnerThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void AdmissionThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex);
+    void JobThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex);
+    void RunCapture() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    void RunReceipt(const JobReceipt &job) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    void SendBlockFallback(NodeId peer, const BlockHash &hash);
+
+    // Owner.
+    ss::ApiError Apply(const ss::Event &event) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    bool TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame);
+    void Handle(EvPeerReady &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Handle(EvPeerGone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Handle(EvWire &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Handle(EvBody &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Handle(EvServe &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    void Handle(EvAdmissionDone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Handle(EvCapture &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Handle(EvPark &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void Handle(EvInfo &ev);
+    void DrainJournal() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void RequestCapture() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    void ShadowAdd(const CTransactionRef &tx, uint64_t entry_id);
+    bool ShadowRemove(const CTransactionRef &tx, uint64_t entry_id, bool *forwarded);
+    void ForwardAdmission(ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    std::vector<ss::AdmittedEntry> BuildLiveSet();
+    void ResetTip(const BlockHash &tip, int height) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void RepairMembership() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void HandleFrozen(ss::Frozen &frozen) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    void HandleMisbehavior(const ss::PeerMisbehaved &action);
+    void Register(const ss::FetchBody &fetch,
+                  std::map<NodeId, std::vector<snowstorm_net::BodyRequestEntry>> &requests);
+    void Complete(uint64_t fetch_id, ss::BodyOutcome outcome) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void CompleteVerdict(uint64_t fetch_id, const Fetch &fetch, AdmissionVerdict verdict) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void CompleteStale(const std::vector<uint64_t> &ids) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void WakeChildrenOf(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void ForgetParentWaits(uint64_t fetch_id, const CTransactionRef &tx);
+    void CheckDeadlines() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void SendFrame(NodeId peer, std::string_view type, std::vector<uint8_t> bytes);
+    bool TryPush(NodeId peer, CSerializedNetMsg &msg);
+    void FlushOutboxes();
+    UniValue BuildInfo() const;
+    void SetFrozenView(const BlockHash &tip, int height,
+                       std::shared_ptr<const SnowstormFrozenLayer> head);
+
+    // Fixed at construction.
+    CConnman &m_connman;
+    PeerManager &m_peerman;
+    CTxMemPool &m_mempool;
+    ChainstateManager &m_chainman;
+    SnowstormPolicy &m_policy;
+    const snowstorm::Time m_fetch_timeout;
+    const snowstorm::Time m_template_lag;
+    const snowstorm::Time m_park_time;
+    const uint64_t m_max_set;
+    const bool m_exclusive;
+    const Clock::time_point m_epoch{Clock::now()};
+
+    std::unique_ptr<SnowstormJournal> m_journal;
+
+    std::thread m_owner_thread;
+    std::thread m_admission_thread;
+    std::thread m_job_thread;
+    std::atomic<bool> m_stop{false};
+
+    // Inbox. A strict leaf: nothing is acquired while this is held.
+    mutable Mutex m_inbox_mutex;
+    std::condition_variable m_inbox_cv;
+    std::vector<InboxItem> m_inbox GUARDED_BY(m_inbox_mutex);
+    std::unordered_map<NodeId, size_t> m_peer_inbox_bytes GUARDED_BY(m_inbox_mutex);
+    size_t m_inbox_bytes GUARDED_BY(m_inbox_mutex){0};
+    bool m_journal_dirty GUARDED_BY(m_inbox_mutex){false};
+
+    // Worker queues, also leaves.
+    Mutex m_admission_mutex;
+    std::condition_variable m_admission_cv;
+    std::deque<std::pair<uint64_t, CTransactionRef>> m_admission_queue GUARDED_BY(m_admission_mutex);
+    Mutex m_jobs_mutex;
+    std::condition_variable m_jobs_cv;
+    std::deque<Job> m_jobs GUARDED_BY(m_jobs_mutex);
+
+    // Published.
+    std::shared_ptr<const SnowstormFrozenView> m_view;
+    std::atomic<uint64_t> m_tip_generation{0};
+
+    // Counters written outside the owner.
+    std::atomic<uint64_t> m_inbox_drops{0};
+    std::atomic<uint64_t> m_receipt_hits{0};
+    std::atomic<uint64_t> m_receipt_empty_hits{0};
+    std::atomic<uint64_t> m_receipt_misses{0};
+    std::atomic<uint64_t> m_receipt_parked{0};
+    std::atomic<uint64_t> m_receipt_park_refused{0};
+    std::atomic<uint64_t> m_receipt_accepted{0};
+    std::atomic<uint64_t> m_receipt_rejected{0};
+    std::atomic<uint64_t> m_receipt_stale{0};
+    std::atomic<uint64_t> m_receipt_root_mismatch{0};
+    std::atomic<uint64_t> m_template_frozen{0};
+    std::atomic<uint64_t> m_template_no_overlay{0};
+    std::atomic<uint64_t> m_template_unusable{0};
+    std::atomic<uint64_t> m_template_invalid{0};
+
+    // Owner: touched only by the owner thread, after Start().
+    std::unique_ptr<ss::SnowstormNode> m_core;
+    std::shared_ptr<const ss::CommitmentFunction> m_commitment;
+    snowstorm::Time m_last_time{0};
+    uint64_t m_core_seq{0};
+    bool m_have_tip{false};
+    bool m_capture_pending{false};
+    BlockHash m_tip;
+    int m_tip_height{0};
+    snowstorm_policy::TipKeys m_keys{};
+    std::set<snowstorm::Time> m_timers;
+    std::map<snowstorm::TxId, ShadowEntry> m_shadow;
+    std::unordered_multimap<snowstorm::ShortId, snowstorm::TxId> m_shadow_by_short;
+    uint64_t m_shadow_untracked{0};
+    bool m_repair_due{false};
+    snowstorm::Time m_last_repair{0};
+    //! Frozen bodies on this tip, whether or not they're still in the mempool
+    std::unordered_map<snowstorm::ShortId, CTransactionRef> m_retained;
+    std::shared_ptr<const SnowstormFrozenLayer> m_frozen_head;
+    std::map<uint64_t, Fetch> m_fetches;
+    std::set<std::pair<snowstorm::Time, uint64_t>> m_fetch_deadlines;
+    std::map<snowstorm::TxId, std::set<uint64_t>> m_waiting_by_parent;
+    size_t m_waiting_count{0};
+    std::vector<ss::BodyOutcome> m_owed_outcomes;
+    std::map<NodeId, PeerState> m_peers;
+    std::map<BlockHash, ParkedHeader> m_parked;
+    std::vector<int64_t> m_latency;
+    size_t m_latency_next{0};
+    uint64_t m_latency_count{0};
+
+    struct OwnerCounters {
+        uint64_t tokens_registered{0};
+        uint64_t tokens_completed{0};
+        uint64_t admitted{0};
+        uint64_t replies_over_limit{0};
+        uint64_t reply_bytes_dropped{0};
+        uint64_t not_found{0};
+        uint64_t invalid{0};
+        uint64_t unbound{0};
+        uint64_t refused{0};
+        uint64_t deadlines{0};
+        uint64_t bodies_unsolicited{0};
+        uint64_t bodies_wrong_peer{0};
+        uint64_t bodies_duplicate{0};
+        uint64_t bodies_served{0};
+        uint64_t serve_not_found{0};
+        uint64_t serve_dropped{0};
+        uint64_t frames_sent{0};
+        uint64_t frames_received{0};
+        uint64_t bytes_sent{0};
+        uint64_t bytes_received{0};
+        uint64_t outbox_drops{0};
+        uint64_t admission_queue_full{0};
+        uint64_t admission_late{0};
+        uint64_t parent_waits{0};
+        uint64_t journal_records{0};
+        uint64_t covered_by_mark{0};
+        uint64_t tips{0};
+        uint64_t captures{0};
+        uint64_t resyncs{0};
+        uint64_t repairs{0};
+        uint64_t ghost_removals{0};
+        uint64_t frozen_batches{0};
+        uint64_t frozen_bodies{0};
+        uint64_t prefix_breaks{0};
+        uint64_t misbehaved{0};
+        uint64_t penalized{0};
+        uint64_t anomalies{0};
+        uint64_t api_errors{0};
+        uint64_t capacity_errors{0};
+        uint64_t parked_resolved{0};
+        uint64_t parked_timeouts{0};
+        uint64_t parked_purged{0};
+        ss::ApiError last_error{ss::ApiError::ok};
+    } m_counters;
+};
+
+ss::Config MakeConfig(const ArgsManager &args,
+                      std::shared_ptr<const ss::CommitmentFunction> commitment) {
+    ss::Config config;
+    config.max_set_size = uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET));
+    config.commitment = std::move(commitment);
+    config.rng_seed = FastRandomContext().rand64();
+    config.auto_cut = true;
+    config.idle_poll_interval =
+        args.GetIntArg("-snowstormidlepollms", DEFAULT_IDLE_POLL_MS) * 1000;
+    config.min_cut_interval =
+        args.GetIntArg("-snowstormmincutms", DEFAULT_MIN_CUT_MS) * 1000;
+    if (args.IsArgSet("-snowstormsamplesize")) {
+        config.sample_size = uint32_t(args.GetIntArg("-snowstormsamplesize", 0));
+    }
+    return config;
+}
+
+SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps)
+    : m_connman(deps.connman), m_peerman(deps.peerman), m_mempool(deps.mempool),
+      m_chainman(deps.chainman), m_policy(deps.policy),
+      m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
+      m_template_lag(args.GetIntArg("-snowstormtemplatelagms", DEFAULT_TEMPLATE_LAG_MS) * 1000),
+      m_park_time(args.GetIntArg("-snowstormparkms", DEFAULT_PARK_MS) * 1000),
+      m_max_set(uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET))),
+      m_exclusive(args.GetBoolArg("-snowstormexclusive", DEFAULT_SNOWSTORM_EXCLUSIVE)),
+      m_commitment(lotus::v2::MakeSnowstormCommitment()) {
+    m_core = std::make_unique<ss::SnowstormNode>(MakeConfig(args, m_commitment));
+    const int64_t journal_capacity{args.GetIntArg(
+        "-snowstormjournalcap", std::max<int64_t>(int64_t(m_max_set) * 2, 65536))};
+    m_journal = std::make_unique<SnowstormJournal>(size_t(journal_capacity),
+                                                   [this] { WakeForJournal(); });
+    LOCK(m_mempool.cs);
+    m_policy.Bind(this);
+}
+
+SnowstormHost::~SnowstormHost() {
+    Stop();
+}
+
+void SnowstormHost::Start() {
+    m_owner_thread = std::thread(&util::TraceThread, "snowstorm",
+                                 [this] { OwnerThread(); });
+    m_admission_thread = std::thread(&util::TraceThread, "ssadmit",
+                                     [this] { AdmissionThread(); });
+    m_job_thread = std::thread(&util::TraceThread, "ssjob",
+                               [this] { JobThread(); });
+}
+
+void SnowstormHost::Stop() {
+    m_stop.store(true);
+    {
+        LOCK(m_inbox_mutex);
+    }
+    m_inbox_cv.notify_all();
+    {
+        LOCK(m_admission_mutex);
+    }
+    m_admission_cv.notify_all();
+    {
+        LOCK(m_jobs_mutex);
+    }
+    m_jobs_cv.notify_all();
+    if (m_owner_thread.joinable()) m_owner_thread.join();
+    if (m_admission_thread.joinable()) m_admission_thread.join();
+    if (m_job_thread.joinable()) m_job_thread.join();
+    {
+        LOCK(m_mempool.cs);
+        m_policy.Bind(nullptr);
+    }
+    {
+        // Anyone who queued a report after the owner left gets an answer.
+        LOCK(m_inbox_mutex);
+        for (auto &item : m_inbox) {
+            if (auto *info{std::get_if<EvInfo>(&item.event)}) {
+                UniValue stopped{UniValue::VOBJ};
+                stopped.pushKV("enabled", false);
+                info->reply->set_value(std::move(stopped));
+            }
+        }
+        m_inbox.clear();
+    }
+}
+
+snowstorm::Time SnowstormHost::ClockNow() const {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               Clock::now() - m_epoch)
+               .count() +
+           1;
+}
+
+bool SnowstormHost::Push(InboxEvent event, NodeId charged_peer, size_t bytes,
+                         bool droppable) {
+    bool notify{false};
+    {
+        LOCK(m_inbox_mutex);
+        if (m_stop.load()) {
+            droppable = true;
+            bytes = SIZE_MAX;
+        }
+        if (droppable) {
+            size_t &peer_bytes{m_peer_inbox_bytes[charged_peer]};
+            if (bytes > MAX_INBOX_BYTES - std::min(m_inbox_bytes, MAX_INBOX_BYTES) ||
+                peer_bytes + std::min(bytes, MAX_INBOX_BYTES) > MAX_PEER_INBOX_BYTES) {
+                ++m_inbox_drops;
+                if (peer_bytes == 0) m_peer_inbox_bytes.erase(charged_peer);
+                return false;
+            }
+            peer_bytes += bytes;
+            m_inbox_bytes += bytes;
+        } else {
+            bytes = 0;
+        }
+        notify = m_inbox.empty();
+        m_inbox.push_back(InboxItem{std::move(event), charged_peer, bytes});
+    }
+    if (notify) m_inbox_cv.notify_one();
+    return true;
+}
+
+void SnowstormHost::WakeForJournal() {
+    {
+        LOCK(m_inbox_mutex);
+        if (m_journal_dirty) return;
+        m_journal_dirty = true;
+    }
+    m_inbox_cv.notify_one();
+}
+
+bool SnowstormHost::PushJob(Job job) {
+    {
+        LOCK(m_jobs_mutex);
+        if (m_jobs.size() >= MAX_JOB_QUEUE) return false;
+        m_jobs.push_back(std::move(job));
+    }
+    m_jobs_cv.notify_one();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Producers: called on daemon threads, possibly holding daemon locks.
+
+void SnowstormHost::OnPeerReady(NodeId peer, std::chrono::microseconds rtt) {
+    Push(EvPeerReady{peer, std::max<int64_t>(rtt.count(), 1)});
+}
+
+void SnowstormHost::OnPeerGone(NodeId peer) {
+    Push(EvPeerGone{peer});
+}
+
+std::optional<std::string> SnowstormHost::OnMessage(NodeId peer,
+                                                    const std::string &type,
+                                                    DataStream &recv) {
+    const size_t size{recv.size()};
+    if (type == SNOWSTORM_MSG_CORE) {
+        const auto *data{reinterpret_cast<const uint8_t *>(recv.data())};
+        std::vector<uint8_t> bytes(data, data + size);
+        recv.clear();
+        Push(EvWire{peer, std::move(bytes)}, peer, size, /*droppable=*/true);
+        return std::nullopt;
+    }
+    if (type == SNOWSTORM_MSG_GETBODY) {
+        auto request{snowstorm_net::DecodeBodyRequest(recv)};
+        if (!request) return "malformed ssgetbody";
+        Push(EvServe{peer, std::move(*request)}, peer, size, /*droppable=*/true);
+        return std::nullopt;
+    }
+    if (type == SNOWSTORM_MSG_BODY) {
+        auto body{snowstorm_net::DecodeBodyResponse(recv)};
+        if (!body) return "malformed ssbody";
+        Push(EvBody{peer, std::move(*body), size}, peer, size, /*droppable=*/true);
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+SnowstormReceipt SnowstormHost::OnSealedHeader(const CBlockHeader &header,
+                                               const CTransactionRef &coinbase,
+                                               NodeId peer) {
+    const auto view{LoadView()};
+    if (!view || !coinbase || view->tip != header.hashPrevBlock) {
+        ++m_receipt_misses;
+        return SnowstormReceipt::MISS;
+    }
+    std::shared_ptr<const SnowstormFrozenLayer> match;
+    size_t searched{0};
+    for (auto layer{view->head}; layer && searched < MAX_LAYERS_SEARCHED;
+         layer = layer->Prev(), ++searched) {
+        if (lotus::v2::net::ComputeV2TxRootFromSubtreeA(
+                *coinbase, layer->overlay_root) == header.hashMerkleRoot) {
+            match = layer;
+            break;
+        }
+    }
+    const bool empty_match{
+        !match && lotus::v2::net::ComputeV2TxRootFromSubtreeA(
+                      *coinbase, m_commitment->empty()->root()) ==
+                      header.hashMerkleRoot};
+    if (match || empty_match) {
+        if (PushJob(JobReceipt{header, coinbase, peer, match, view->tip_generation})) {
+            ++m_receipt_hits;
+            if (empty_match) ++m_receipt_empty_hits;
+            return SnowstormReceipt::HIT;
+        }
+        ++m_receipt_misses;
+        return SnowstormReceipt::MISS;
+    }
+    if (m_park_time > 0 &&
+        Push(EvPark{header, coinbase, peer}, peer,
+             ::GetSerializeSize(*coinbase) + 256, /*droppable=*/true)) {
+        ++m_receipt_parked;
+        return SnowstormReceipt::PARKED;
+    }
+    ++m_receipt_misses;
+    return SnowstormReceipt::MISS;
+}
+
+std::shared_ptr<const SnowstormFrozenLayer>
+SnowstormHost::ChooseTemplate(const BlockHash &tip) const {
+    const auto view{LoadView()};
+    if (!view || view->tip != tip) return nullptr;
+    const snowstorm::Time cutoff{ClockNow() - m_template_lag};
+    for (auto layer{view->head}; layer; layer = layer->Prev()) {
+        if (layer->frozen_at_us <= cutoff) return layer;
+    }
+    return nullptr;
+}
+
+bool SnowstormHost::HasFrozen(const BlockHash &tip) const {
+    const auto view{LoadView()};
+    return view && view->tip == tip && view->head;
+}
+
+void SnowstormHost::CountTemplate(TemplateOutcome outcome) {
+    switch (outcome) {
+        case TemplateOutcome::USED: ++m_template_frozen; break;
+        case TemplateOutcome::NO_OVERLAY: ++m_template_no_overlay; break;
+        case TemplateOutcome::UNUSABLE: ++m_template_unusable; break;
+        case TemplateOutcome::INVALID: ++m_template_invalid; break;
+    }
+}
+
+void SnowstormHost::FillInfo(UniValue &out) {
+    auto reply{std::make_shared<std::promise<UniValue>>()};
+    auto future{reply->get_future()};
+    Push(EvInfo{reply});
+    if (future.wait_for(std::chrono::seconds{30}) != std::future_status::ready) {
+        throw std::runtime_error("Snowstorm owner did not answer");
+    }
+    out = future.get();
+}
+
+// ---------------------------------------------------------------------------
+// Owner thread.
+
+void SnowstormHost::OwnerThread() {
+    RequestCapture();
+    while (!m_stop.load()) {
+        std::vector<InboxItem> items;
+        {
+            snowstorm::Time wake{ClockNow() + 1000000};
+            if (!m_timers.empty()) wake = std::min(wake, *m_timers.begin());
+            if (!m_fetch_deadlines.empty()) {
+                wake = std::min(wake, m_fetch_deadlines.begin()->first);
+            }
+            for (const auto &[hash, parked] : m_parked) {
+                wake = std::min(wake, parked.deadline);
+            }
+            for (const auto &[id, peer] : m_peers) {
+                if (!peer.outbox.empty()) {
+                    wake = std::min(wake, ClockNow() + 20000);
+                    break;
+                }
+            }
+            if (m_repair_due) wake = std::min(wake, m_last_repair + 1000000);
+            const auto wake_at{m_epoch + std::chrono::microseconds{wake}};
+            WAIT_LOCK(m_inbox_mutex, lock);
+            if (m_inbox.empty() && !m_journal_dirty && !m_stop.load()) {
+                m_inbox_cv.wait_until(lock, wake_at);
+            }
+            items.swap(m_inbox);
+            m_journal_dirty = false;
+            for (const auto &item : items) {
+                if (item.charged_bytes > 0) {
+                    m_inbox_bytes -= item.charged_bytes;
+                    auto it{m_peer_inbox_bytes.find(item.charged_peer)};
+                    if (it != m_peer_inbox_bytes.end()) {
+                        it->second -= std::min(it->second, item.charged_bytes);
+                        if (it->second == 0) m_peer_inbox_bytes.erase(it);
+                    }
+                }
+            }
+        }
+        if (m_stop.load()) {
+            for (auto &item : items) {
+                if (auto *info{std::get_if<EvInfo>(&item.event)}) {
+                    UniValue stopped{UniValue::VOBJ};
+                    stopped.pushKV("enabled", false);
+                    info->reply->set_value(std::move(stopped));
+                }
+            }
+            break;
+        }
+        for (auto &item : items) {
+            std::visit([this](auto &ev) { Handle(ev); }, item.event);
+        }
+        // Journal entries above a capture wait until it is delivered.
+        if (!m_capture_pending) {
+            DrainJournal();
+        }
+        CheckDeadlines();
+        const snowstorm::Time now{ClockNow()};
+        if (!m_timers.empty() && *m_timers.begin() <= now) {
+            m_timers.erase(m_timers.begin(), m_timers.upper_bound(now));
+            Apply(ss::TimerFired{});
+        }
+        if (m_repair_due && !m_capture_pending && m_have_tip &&
+            now >= m_last_repair + 1000000) {
+            RepairMembership();
+        }
+        FlushOutboxes();
+    }
+}
+
+ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
+    m_last_time = std::max(m_last_time, ClockNow());
+    ss::Actions actions{m_core->apply(event, m_last_time)};
+    const ss::ApiError error{m_core->last_error()};
+    if (error != ss::ApiError::ok) {
+        ++m_counters.api_errors;
+        m_counters.last_error = error;
+        if (error == ss::ApiError::capacity) ++m_counters.capacity_errors;
+        LogDebug(BCLog::NET, "snowstorm: core call failed: %s\n", ApiErrorName(error));
+    }
+    Execute(actions);
+    // Outcomes owed for fetches that couldn't start are delivered after the
+    // call that asked for them finishes.
+    while (!m_owed_outcomes.empty()) {
+        auto owed{std::move(m_owed_outcomes)};
+        m_owed_outcomes.clear();
+        for (auto &outcome : owed) {
+            Complete(outcome.fetch_id, outcome);
+        }
+    }
+    return error;
+}
+
+void SnowstormHost::Execute(ss::Actions &actions) {
+    std::map<NodeId, std::vector<snowstorm_net::BodyRequestEntry>> requests;
+    for (auto &action : actions) {
+        std::visit(
+            [&](auto &a) {
+                using T = std::decay_t<decltype(a)>;
+                if constexpr (std::is_same_v<T, ss::Send>) {
+                    SendFrame(NodeId(a.peer) - 1, SNOWSTORM_MSG_CORE, std::move(a.bytes));
+                } else if constexpr (std::is_same_v<T, ss::FetchBody>) {
+                    Register(a, requests);
+                } else if constexpr (std::is_same_v<T, ss::Frozen>) {
+                    HandleFrozen(a);
+                } else if constexpr (std::is_same_v<T, ss::PeerMisbehaved>) {
+                    HandleMisbehavior(a);
+                } else if constexpr (std::is_same_v<T, ss::ProtocolAnomaly>) {
+                    ++m_counters.anomalies;
+                } else if constexpr (std::is_same_v<T, ss::CutReport>) {
+                    // Available from the core's stats.
+                } else if constexpr (std::is_same_v<T, ss::ScheduleTimer>) {
+                    if (m_timers.size() < MAX_SCHEDULED_TIMERS) {
+                        m_timers.insert(a.at);
+                    } else if (a.at < *m_timers.rbegin()) {
+                        // Keep the earliest; a later wake reschedules.
+                        m_timers.erase(std::prev(m_timers.end()));
+                        m_timers.insert(a.at);
+                    }
+                }
+            },
+            action);
+    }
+    for (auto &[peer, entries] : requests) {
+        size_t begin{0};
+        while (begin < entries.size()) {
+            const size_t count{std::min(entries.size() - begin,
+                                        snowstorm_net::MAX_GETBODY_ENTRIES)};
+            snowstorm_net::BodyRequest request;
+            request.context = ToUint256(m_keys.context);
+            request.entries.assign(entries.begin() + begin,
+                                   entries.begin() + begin + count);
+            SendFrame(peer, SNOWSTORM_MSG_GETBODY,
+                      snowstorm_net::EncodeBodyRequest(request));
+            begin += count;
+        }
+    }
+}
+
+void SnowstormHost::Handle(EvPeerReady &ev) {
+    m_peers.try_emplace(ev.peer);
+    ss::PeerConnected connected;
+    connected.peer = snowstorm::PeerId(ev.peer) + 1;
+    connected.caps.protocol_version = ss::WIRE_VERSION;
+    connected.caps.rtt = ev.rtt_us;
+    connected.caps.pollable = true;
+    Apply(connected);
+}
+
+void SnowstormHost::Handle(EvPeerGone &ev) {
+    if (m_peers.erase(ev.peer) == 0) return;
+    Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
+    // The core has cancelled this peer's tokens. Each still gets its one
+    // outcome, which it will count as stale.
+    std::vector<uint64_t> gone;
+    for (const auto &[id, fetch] : m_fetches) {
+        if (fetch.peer == ev.peer) gone.push_back(id);
+    }
+    for (const uint64_t id : gone) {
+        ss::BodyOutcome outcome;
+        outcome.fetch_id = id;
+        outcome.status = ss::BodyStatus::not_found;
+        outcome.binding = ss::BodyBinding::unbound;
+        Complete(id, outcome);
+    }
+    for (auto it{m_parked.begin()}; it != m_parked.end();) {
+        if (it->second.peer == ev.peer) {
+            ++m_counters.parked_purged;
+            it = m_parked.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void SnowstormHost::Handle(EvWire &ev) {
+    ++m_counters.frames_received;
+    m_counters.bytes_received += ev.bytes.size();
+    auto peer{m_peers.find(ev.peer)};
+    if (peer == m_peers.end()) return;
+    if (!TakeReplyBytes(peer->second, ev.bytes)) return;
+    Apply(ss::WireMessage{snowstorm::PeerId(ev.peer) + 1,
+                          snowstorm::ByteSpan{ev.bytes}});
+}
+
+bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
+    // Every kind but a poll counts, so a kind this core doesn't know is limited too.
+    if (frame.size() < 2 || frame[0] != ss::WIRE_VERSION || ss::Kind(frame[1]) == ss::Kind::poll) return true;
+    // A reply that costs the owner the most is about 30 MB per second of its time,
+    // so this limit keeps seven hostile peers to about half the thread. Honest
+    // bursts of 20,000 transactions on loopback went over half this rate. A dropped
+    // reply is a late one: the peer loses its slot and isn't punished.
+    const snowstorm::Time now{ClockNow()};
+    peer.reply_allowance = std::min(
+        REPLY_BYTES_BURST, peer.reply_allowance + REPLY_BYTES_PER_SECOND *
+                                                      double(now - peer.reply_refilled_at) / 1e6);
+    peer.reply_refilled_at = now;
+    if (peer.reply_allowance < double(frame.size())) {
+        ++m_counters.replies_over_limit;
+        m_counters.reply_bytes_dropped += frame.size();
+        return false;
+    }
+    peer.reply_allowance -= double(frame.size());
+    return true;
+}
+
+void SnowstormHost::Register(
+    const ss::FetchBody &action,
+    std::map<NodeId, std::vector<snowstorm_net::BodyRequestEntry>> &requests) {
+    const NodeId peer{NodeId(action.peer) - 1};
+    ++m_counters.tokens_registered;
+    Fetch fetch;
+    fetch.peer = peer;
+    fetch.short_id = action.short_id;
+    fetch.expected = action.expected_tx_hash;
+    fetch.key = snowstorm::ShortIdKey{m_keys.k0, m_keys.k1};
+    fetch.deadline = ClockNow() + m_fetch_timeout;
+    m_fetch_deadlines.emplace(fetch.deadline, action.fetch_id);
+    m_fetches.emplace(action.fetch_id, std::move(fetch));
+    if (!m_peers.count(peer)) {
+        ss::BodyOutcome outcome;
+        outcome.fetch_id = action.fetch_id;
+        outcome.status = ss::BodyStatus::not_found;
+        outcome.binding = ss::BodyBinding::unbound;
+        m_owed_outcomes.push_back(outcome);
+        return;
+    }
+    requests[peer].push_back({action.fetch_id, action.short_id});
+}
+
+void SnowstormHost::Complete(uint64_t fetch_id, ss::BodyOutcome outcome) {
+    auto it{m_fetches.find(fetch_id)};
+    if (it == m_fetches.end()) return;
+    m_fetch_deadlines.erase({it->second.deadline, fetch_id});
+    if (it->second.state == FetchState::WAITING_FOR_PARENT) {
+        ForgetParentWaits(fetch_id, it->second.tx);
+    }
+    m_fetches.erase(it);
+    ++m_counters.tokens_completed;
+    switch (outcome.status) {
+        case ss::BodyStatus::admitted: ++m_counters.admitted; break;
+        case ss::BodyStatus::not_found: ++m_counters.not_found; break;
+        case ss::BodyStatus::invalid:
+            if (outcome.binding == ss::BodyBinding::unbound) {
+                ++m_counters.unbound;
+            } else {
+                ++m_counters.invalid;
+            }
+            break;
+        case ss::BodyStatus::refused: ++m_counters.refused; break;
+    }
+    outcome.fetch_id = fetch_id;
+    Apply(outcome);
+}
+
+void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
+                                    AdmissionVerdict verdict) {
+    ss::BodyOutcome outcome;
+    outcome.fetch_id = fetch_id;
+    outcome.binding = ss::BodyBinding::matched;
+    outcome.body_tx_hash = Bytes32(fetch.tx->GetHash());
+    switch (verdict) {
+        case AdmissionVerdict::ADMITTED:
+            outcome.status = ss::BodyStatus::admitted;
+            break;
+        case AdmissionVerdict::INVALID:
+            outcome.status = ss::BodyStatus::invalid;
+            break;
+        case AdmissionVerdict::REFUSED_POLICY:
+            outcome.status = ss::BodyStatus::refused;
+            outcome.refusal = ss::RefusalReason::policy;
+            break;
+        case AdmissionVerdict::REFUSED_RESOURCE:
+            outcome.status = ss::BodyStatus::refused;
+            outcome.refusal = ss::RefusalReason::resource;
+            break;
+        case AdmissionVerdict::REFUSED_CONTEXT:
+        case AdmissionVerdict::WAIT_FOR_PARENT:
+            outcome.status = ss::BodyStatus::refused;
+            outcome.refusal = ss::RefusalReason::context;
+            break;
+    }
+    Complete(fetch_id, outcome);
+}
+
+void SnowstormHost::CompleteStale(const std::vector<uint64_t> &ids) {
+    // Every one of these tokens is stale once the core has reset, so none can
+    // start a retry or charge a donor. Each still gets its one outcome.
+    for (const uint64_t id : ids) {
+        ss::BodyOutcome outcome;
+        outcome.fetch_id = id;
+        outcome.status = ss::BodyStatus::not_found;
+        outcome.binding = ss::BodyBinding::unbound;
+        Complete(id, outcome);
+    }
+}
+
+void SnowstormHost::EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) {
+    bool queued{false};
+    {
+        LOCK(m_admission_mutex);
+        if (m_admission_queue.size() < MAX_ADMISSION_QUEUE) {
+            m_admission_queue.emplace_back(fetch_id, fetch.tx);
+            queued = true;
+        }
+    }
+    if (!queued) {
+        ++m_counters.admission_queue_full;
+        CompleteVerdict(fetch_id, fetch, AdmissionVerdict::REFUSED_RESOURCE);
+        return;
+    }
+    fetch.state = FetchState::VALIDATING;
+    m_admission_cv.notify_one();
+}
+
+void SnowstormHost::Handle(EvBody &ev) {
+    auto it{m_fetches.find(ev.body.fetch_id)};
+    if (it == m_fetches.end()) {
+        ++m_counters.bodies_unsolicited;
+        return;
+    }
+    Fetch &fetch{it->second};
+    if (fetch.peer != ev.peer) {
+        // Another connection can't answer for this token.
+        ++m_counters.bodies_wrong_peer;
+        return;
+    }
+    if (fetch.state != FetchState::REQUESTED) {
+        ++m_counters.bodies_duplicate;
+        return;
+    }
+    ss::BodyOutcome outcome;
+    outcome.fetch_id = ev.body.fetch_id;
+    outcome.binding = ss::BodyBinding::unbound;
+    if (ev.body.not_found) {
+        outcome.status = ss::BodyStatus::not_found;
+        Complete(ev.body.fetch_id, outcome);
+        return;
+    }
+    outcome.status = ss::BodyStatus::invalid;
+    if (ev.body.malformed_body) {
+        Complete(ev.body.fetch_id, outcome);
+        return;
+    }
+    const snowstorm::TxHash hash{Bytes32(ev.body.tx->GetHash())};
+    if (snowstorm::short_id(fetch.key, hash) != fetch.short_id ||
+        (fetch.expected && *fetch.expected != hash)) {
+        Complete(ev.body.fetch_id, outcome);
+        return;
+    }
+    fetch.tx = ev.body.tx;
+    EnqueueAdmission(ev.body.fetch_id, fetch);
+}
+
+void SnowstormHost::Handle(EvServe &ev) {
+    if (!m_peers.count(ev.peer)) return;
+    PeerState &peer{m_peers[ev.peer]};
+    const snowstorm::Time now{ClockNow()};
+    peer.serve_allowance = std::min(
+        SERVE_BURST, peer.serve_allowance + SERVE_PER_SECOND *
+                                                double(now - peer.serve_refilled_at) / 1e6);
+    peer.serve_refilled_at = now;
+    const bool current{m_have_tip && ToUint256(m_keys.context) == ev.request.context};
+    for (const auto &entry : ev.request.entries) {
+        if (peer.serve_allowance < 1) {
+            m_counters.serve_dropped += 1;
+            continue;
+        }
+        peer.serve_allowance -= 1;
+        CTransactionRef found;
+        if (current) {
+            const auto range{m_shadow_by_short.equal_range(entry.short_id)};
+            for (auto it{range.first}; it != range.second; ++it) {
+                auto shadow{m_shadow.find(it->second)};
+                if (shadow != m_shadow.end()) {
+                    found = shadow->second.tx;
+                    break;
+                }
+            }
+            if (!found) {
+                auto retained{m_retained.find(entry.short_id)};
+                if (retained != m_retained.end()) found = retained->second;
+            }
+        }
+        if (found) {
+            ++m_counters.bodies_served;
+            SendFrame(ev.peer, SNOWSTORM_MSG_BODY,
+                      snowstorm_net::EncodeBodyFound(entry.fetch_id, *found));
+        } else {
+            ++m_counters.serve_not_found;
+            SendFrame(ev.peer, SNOWSTORM_MSG_BODY,
+                      snowstorm_net::EncodeBodyNotFound(entry.fetch_id));
+        }
+    }
+}
+
+void SnowstormHost::ForgetParentWaits(uint64_t fetch_id, const CTransactionRef &tx) {
+    Assume(m_waiting_count > 0);
+    --m_waiting_count;
+    if (!tx) return;
+    for (const CTxIn &in : tx->vin) {
+        auto it{m_waiting_by_parent.find(Bytes32(in.prevout.GetTxId()))};
+        if (it == m_waiting_by_parent.end()) continue;
+        it->second.erase(fetch_id);
+        if (it->second.empty()) m_waiting_by_parent.erase(it);
+    }
+}
+
+void SnowstormHost::Handle(EvAdmissionDone &ev) {
+    auto it{m_fetches.find(ev.fetch_id)};
+    if (it == m_fetches.end()) {
+        // Cancelled by a tip or a disconnect. If it was admitted, the journal
+        // reports that, so the core still learns of it.
+        ++m_counters.admission_late;
+        return;
+    }
+    Fetch &fetch{it->second};
+    if (ev.verdict != AdmissionVerdict::WAIT_FOR_PARENT) {
+        CompleteVerdict(ev.fetch_id, fetch, ev.verdict);
+        return;
+    }
+    // A child can arrive before its parent. Reporting that as a refusal would
+    // suppress it until the next tip, so the token stays open until a parent
+    // appears or its deadline passes, when it gets one last attempt.
+    if (fetch.final_attempt || m_waiting_count >= MAX_WAITING_FOR_PARENT ||
+        fetch.tx->vin.size() > MAX_INPUTS_WAITED_ON) {
+        CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
+        return;
+    }
+    ++m_counters.parent_waits;
+    bool parent_arrived{false};
+    for (const CTxIn &in : fetch.tx->vin) {
+        const auto parent{Bytes32(in.prevout.GetTxId())};
+        if (m_shadow.count(parent)) parent_arrived = true;
+    }
+    // A parent the shadow already holds was admitted after this attempt started.
+    if (parent_arrived && ++fetch.retries <= 4) {
+        EnqueueAdmission(ev.fetch_id, fetch);
+        return;
+    }
+    fetch.state = FetchState::WAITING_FOR_PARENT;
+    ++m_waiting_count;
+    for (const CTxIn &in : fetch.tx->vin) {
+        m_waiting_by_parent[Bytes32(in.prevout.GetTxId())].insert(ev.fetch_id);
+    }
+}
+
+void SnowstormHost::WakeChildrenOf(const CTransactionRef &tx) {
+    auto it{m_waiting_by_parent.find(Bytes32(tx->GetId()))};
+    if (it == m_waiting_by_parent.end()) return;
+    const std::set<uint64_t> waiting{it->second};
+    for (const uint64_t id : waiting) {
+        auto fetch{m_fetches.find(id)};
+        if (fetch == m_fetches.end()) continue;
+        ForgetParentWaits(id, fetch->second.tx);
+        fetch->second.state = FetchState::VALIDATING;
+        EnqueueAdmission(id, fetch->second);
+    }
+}
+
+void SnowstormHost::CheckDeadlines() {
+    const snowstorm::Time now{ClockNow()};
+    while (!m_fetch_deadlines.empty() &&
+           m_fetch_deadlines.begin()->first <= now) {
+        const uint64_t id{m_fetch_deadlines.begin()->second};
+        m_fetch_deadlines.erase(m_fetch_deadlines.begin());
+        auto it{m_fetches.find(id)};
+        if (it == m_fetches.end()) continue;
+        Fetch &fetch{it->second};
+        // Validation always reports back, so its result is what ends the token.
+        if (fetch.state == FetchState::VALIDATING) {
+            fetch.deadline = now + m_fetch_timeout;
+            m_fetch_deadlines.emplace(fetch.deadline, id);
+            continue;
+        }
+        if (fetch.state == FetchState::WAITING_FOR_PARENT) {
+            ForgetParentWaits(id, fetch.tx);
+            fetch.final_attempt = true;
+            fetch.state = FetchState::VALIDATING;
+            fetch.deadline = now + m_fetch_timeout;
+            m_fetch_deadlines.emplace(fetch.deadline, id);
+            EnqueueAdmission(id, fetch);
+            continue;
+        }
+        ++m_counters.deadlines;
+        ss::BodyOutcome outcome;
+        outcome.fetch_id = id;
+        outcome.status = ss::BodyStatus::not_found;
+        outcome.binding = ss::BodyBinding::unbound;
+        Complete(id, outcome);
+    }
+    for (auto it{m_parked.begin()}; it != m_parked.end();) {
+        if (it->second.deadline <= now) {
+            ++m_counters.parked_timeouts;
+            SendBlockFallback(it->second.peer, it->first);
+            it = m_parked.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void SnowstormHost::Handle(EvCapture &ev) {
+    m_capture_pending = false;
+    ++m_counters.captures;
+    m_shadow.clear();
+    m_shadow_by_short.clear();
+    m_shadow_untracked = 0;
+    for (const auto &entry : ev.entries) {
+        ShadowAdd(entry.tx, entry.entry_id);
+    }
+    if (ev.tip.IsNull()) return;
+    if (!m_have_tip || ev.tip != m_tip) {
+        ResetTip(ev.tip, ev.height);
+        return;
+    }
+    // Same tip: rejoin the core to this exact membership.
+    ++m_counters.resyncs;
+    ss::MempoolResync resync;
+    resync.context = m_keys.context;
+    resync.seq = ++m_core_seq;
+    resync.entries = BuildLiveSet();
+    Apply(resync);
+}
+
+void SnowstormHost::RequestCapture() {
+    if (m_capture_pending) return;
+    if (PushJob(JobCapture{})) {
+        m_capture_pending = true;
+    }
+}
+
+void SnowstormHost::ShadowAdd(const CTransactionRef &tx, uint64_t entry_id) {
+    if (auto old{m_shadow.find(Bytes32(tx->GetId()))}; old != m_shadow.end()) {
+        // Every removal is journaled first, so this can only follow a resync.
+        bool forwarded{false};
+        ShadowRemove(old->second.tx, old->second.entry_id, &forwarded);
+    }
+    ShadowEntry entry;
+    entry.tx = tx;
+    entry.entry_id = entry_id;
+    entry.handle = std::make_shared<const lotus::v2::SnowstormTxBody>(tx);
+    entry.admitted_at = ClockNow();
+    auto it{m_shadow.emplace(Bytes32(tx->GetId()), std::move(entry)).first};
+    if (m_have_tip) {
+        it->second.short_id = snowstorm::short_id({m_keys.k0, m_keys.k1},
+                                                  Bytes32(tx->GetHash()));
+        m_shadow_by_short.emplace(it->second.short_id, it->first);
+    }
+    ++m_shadow_untracked;
+}
+
+bool SnowstormHost::ShadowRemove(const CTransactionRef &tx, uint64_t entry_id,
+                                 bool *forwarded) {
+    auto it{m_shadow.find(Bytes32(tx->GetId()))};
+    if (it == m_shadow.end() || it->second.entry_id != entry_id) {
+        ++m_counters.ghost_removals;
+        return false;
+    }
+    *forwarded = it->second.forwarded;
+    if (!it->second.forwarded) --m_shadow_untracked;
+    auto range{m_shadow_by_short.equal_range(it->second.short_id)};
+    for (auto r{range.first}; r != range.second; ++r) {
+        if (r->second == it->first) {
+            m_shadow_by_short.erase(r);
+            break;
+        }
+    }
+    m_shadow.erase(it);
+    return true;
+}
+
+void SnowstormHost::ForwardAdmission(ShadowEntry &entry) {
+    // The core can't tell an untracked parent from a confirmed one, so a child
+    // waits while its in-mempool parent is untracked.
+    for (const CTxIn &in : entry.tx->vin) {
+        auto parent{m_shadow.find(Bytes32(in.prevout.GetTxId()))};
+        if (parent != m_shadow.end() && !parent->second.forwarded) {
+            m_repair_due = true;
+            return;
+        }
+    }
+    ss::TxAdmitted admitted;
+    admitted.entry = ss::AdmittedEntry{entry.handle, entry.entry_id};
+    admitted.seq = ++m_core_seq;
+    const ss::ApiError error{Apply(admitted)};
+    if (error == ss::ApiError::ok) {
+        entry.forwarded = true;
+        --m_shadow_untracked;
+    } else if (error == ss::ApiError::capacity) {
+        m_repair_due = true;
+    }
+}
+
+std::vector<ss::AdmittedEntry> SnowstormHost::BuildLiveSet() {
+    // Oldest first: a parent is admitted before its child, except across a
+    // reorg's re-admission, which keeps parents first as well.
+    std::vector<ShadowEntry *> ordered;
+    ordered.reserve(m_shadow.size());
+    for (auto &[txid, entry] : m_shadow) {
+        entry.forwarded = false;
+        ordered.push_back(&entry);
+    }
+    std::sort(ordered.begin(), ordered.end(),
+              [](const ShadowEntry *a, const ShadowEntry *b) {
+                  return a->entry_id < b->entry_id;
+              });
+    std::vector<ss::AdmittedEntry> live;
+    live.reserve(std::min<uint64_t>(ordered.size(), m_max_set));
+    for (ShadowEntry *entry : ordered) {
+        if (live.size() >= m_max_set) break;
+        bool closed{true};
+        for (const CTxIn &in : entry->tx->vin) {
+            auto parent{m_shadow.find(Bytes32(in.prevout.GetTxId()))};
+            if (parent != m_shadow.end() && !parent->second.forwarded) {
+                closed = false;
+                break;
+            }
+        }
+        if (!closed) continue;
+        entry->forwarded = true;
+        live.push_back(ss::AdmittedEntry{entry->handle, entry->entry_id});
+    }
+    m_shadow_untracked = m_shadow.size() - live.size();
+    m_repair_due = false;
+    return live;
+}
+
+void SnowstormHost::SetFrozenView(const BlockHash &tip, int height,
+                                  std::shared_ptr<const SnowstormFrozenLayer> head) {
+    auto view{std::make_shared<SnowstormFrozenView>()};
+    view->tip = tip;
+    view->height = height;
+    view->tip_generation = m_tip_generation.load();
+    view->head = std::move(head);
+    std::atomic_store(&m_view, std::shared_ptr<const SnowstormFrozenView>{std::move(view)});
+}
+
+void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
+    const bool first{!m_have_tip};
+    const ss::TipChangeKind kind{!first && height < m_tip_height
+                                     ? ss::TipChangeKind::disconnected
+                                     : ss::TipChangeKind::connected};
+    m_tip_generation.fetch_add(1);
+    m_tip = tip;
+    m_tip_height = height;
+    m_keys = snowstorm_policy::DeriveTipKeys(tip, height);
+    m_have_tip = true;
+    ++m_counters.tips;
+    m_retained.clear();
+    m_frozen_head.reset();
+    SetFrozenView(tip, height, nullptr);
+    m_counters.parked_purged += m_parked.size();
+    m_parked.clear();
+
+    m_shadow_by_short.clear();
+    const snowstorm::ShortIdKey key{m_keys.k0, m_keys.k1};
+    for (auto &[txid, entry] : m_shadow) {
+        entry.short_id = snowstorm::short_id(key, Bytes32(entry.tx->GetHash()));
+        m_shadow_by_short.emplace(entry.short_id, txid);
+    }
+
+    ss::TipChanged changed;
+    changed.context = m_keys.context;
+    changed.key = key;
+    changed.seq = ++m_core_seq;
+    changed.kind = kind;
+    changed.surviving = BuildLiveSet();
+    std::vector<uint64_t> stale;
+    stale.reserve(m_fetches.size());
+    for (const auto &[id, fetch] : m_fetches) {
+        stale.push_back(id);
+    }
+    Apply(changed);
+    CompleteStale(stale);
+    LogDebug(BCLog::NET, "snowstorm: tip %s height %d, %u surviving\n",
+             tip.ToString(), height, m_shadow.size());
+}
+
+void SnowstormHost::RepairMembership() {
+    m_last_repair = ClockNow();
+    m_repair_due = false;
+    if (m_shadow_untracked == 0) return;
+    ++m_counters.repairs;
+    ss::MempoolResync resync;
+    resync.context = m_keys.context;
+    resync.seq = ++m_core_seq;
+    resync.entries = BuildLiveSet();
+    Apply(resync);
+}
+
+void SnowstormHost::DrainJournal() {
+    SnowstormJournal::Drained drained{m_journal->Drain()};
+    m_counters.journal_records += drained.records.size();
+    if (drained.overflowed) {
+        if (m_have_tip) {
+            ss::JournalOverflowed overflowed;
+            overflowed.context = m_keys.context;
+            Apply(overflowed);
+        }
+        RequestCapture();
+        return;
+    }
+    const auto apply_to_shadow = [&](const SnowstormJournal::Record &record,
+                                     bool forward) {
+        switch (record.kind) {
+            case SnowstormJournal::Kind::ADD: {
+                ShadowAdd(record.tx, record.entry_id);
+                if (forward && m_have_tip) {
+                    auto it{m_shadow.find(Bytes32(record.tx->GetId()))};
+                    ForwardAdmission(it->second);
+                    WakeChildrenOf(record.tx);
+                }
+                break;
+            }
+            case SnowstormJournal::Kind::REMOVE: {
+                bool forwarded{false};
+                if (!ShadowRemove(record.tx, record.entry_id, &forwarded)) break;
+                if (m_shadow_untracked > 0) m_repair_due = true;
+                if (forward && m_have_tip && forwarded) {
+                    ss::TxRemoved removed;
+                    removed.key = ss::TxKey{Bytes32(record.tx->GetId()),
+                                            Bytes32(record.tx->GetHash())};
+                    removed.incarnation = record.entry_id;
+                    removed.reason = MapReason(record.why);
+                    removed.seq = ++m_core_seq;
+                    Apply(removed);
+                }
+                break;
+            }
+            case SnowstormJournal::Kind::CLEAR: {
+                if (forward && m_have_tip) {
+                    // A clear outside a tip transition removes each tracked body.
+                    for (const auto &[txid, entry] : m_shadow) {
+                        if (!entry.forwarded) continue;
+                        ss::TxRemoved removed;
+                        removed.key = ss::TxKey{txid, Bytes32(entry.tx->GetHash())};
+                        removed.incarnation = entry.entry_id;
+                        removed.reason = snowstorm::RemovalReason::other;
+                        removed.seq = ++m_core_seq;
+                        Apply(removed);
+                    }
+                }
+                m_shadow.clear();
+                m_shadow_by_short.clear();
+                m_shadow_untracked = 0;
+                break;
+            }
+        }
+    };
+    size_t next{0};
+    if (drained.mark) {
+        for (; next < drained.records.size() &&
+               drained.records[next].seq < drained.mark->seq;
+             ++next) {
+            ++m_counters.covered_by_mark;
+            apply_to_shadow(drained.records[next], /*forward=*/false);
+        }
+        ResetTip(drained.mark->hash, drained.mark->height);
+    }
+    for (; next < drained.records.size(); ++next) {
+        apply_to_shadow(drained.records[next], /*forward=*/true);
+    }
+}
+
+void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
+    const snowstorm::Time now{ClockNow()};
+    ++m_counters.frozen_batches;
+    m_counters.frozen_bodies += frozen.batch.size();
+    const std::array<uint8_t, 32> expected_prefix{
+        m_frozen_head ? m_frozen_head->overlay_root
+                      : m_commitment->empty()->root()};
+    if (frozen.prefix_root != expected_prefix) {
+        // A batch was missed, so the overlays no longer add up. The next tip
+        // starts clean; until then nothing new is published for this tip.
+        ++m_counters.prefix_breaks;
+        LogPrintf("snowstorm: frozen batch %u does not extend the previous overlay\n",
+                  frozen.epoch);
+        return;
+    }
+    auto layer{std::make_shared<SnowstormFrozenLayer>()};
+    layer->prev = m_frozen_head;
+    layer->epoch = frozen.epoch;
+    layer->overlay_root = frozen.overlay_root;
+    layer->prefix_root = frozen.prefix_root;
+    layer->batch.reserve(frozen.batch.size());
+    layer->frozen_at_us = now;
+    layer->cumulative_size =
+        (m_frozen_head ? m_frozen_head->cumulative_size : 0) + frozen.batch.size();
+    if (m_latency.size() < LATENCY_SAMPLES) m_latency.resize(LATENCY_SAMPLES);
+    for (const auto &entry : frozen.batch) {
+        const CTransactionRef &tx{lotus::v2::SnowstormHandleTx(entry.tx)};
+        layer->batch.push_back(tx);
+        const auto hash{Bytes32(tx->GetHash())};
+        m_retained.emplace(snowstorm::short_id({m_keys.k0, m_keys.k1}, hash), tx);
+        auto shadow{m_shadow.find(Bytes32(tx->GetId()))};
+        if (shadow != m_shadow.end()) {
+            m_latency[m_latency_next] = now - shadow->second.admitted_at;
+            m_latency_next = (m_latency_next + 1) % LATENCY_SAMPLES;
+            ++m_latency_count;
+        }
+    }
+    m_frozen_head = std::move(layer);
+    SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+
+    // A parked header may have been waiting for this overlay.
+    for (auto it{m_parked.begin()}; it != m_parked.end();) {
+        if (lotus::v2::net::ComputeV2TxRootFromSubtreeA(
+                *it->second.coinbase, frozen.overlay_root) ==
+            it->second.header.hashMerkleRoot) {
+            ++m_counters.parked_resolved;
+            ++m_receipt_hits;
+            PushJob(JobReceipt{it->second.header, it->second.coinbase,
+                               it->second.peer, m_frozen_head,
+                               m_tip_generation.load()});
+            it = m_parked.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void SnowstormHost::HandleMisbehavior(const ss::PeerMisbehaved &action) {
+    ++m_counters.misbehaved;
+    // Only the framing faults are penalized. A body the peer holds and we don't
+    // accept can come from different policy or an honest race, and the spec
+    // leaves the penalty to the host.
+    switch (action.reason) {
+        case ss::Misbehavior::malformed_message:
+        case ss::Misbehavior::oversize_or_limit:
+        case ss::Misbehavior::count_overflow:
+            ++m_counters.penalized;
+            m_peerman.DiscouragePeer(NodeId(action.peer) - 1, "snowstorm-protocol");
+            break;
+        default:
+            break;
+    }
+}
+
+void SnowstormHost::Handle(EvPark &ev) {
+    const BlockHash hash{ev.header.GetHash()};
+    if (!m_have_tip || ev.header.hashPrevBlock != m_tip || m_parked.count(hash)) {
+        return;
+    }
+    // At most one header per peer, plus a small global limit. Anything else
+    // takes the ordinary path at once.
+    const bool peer_busy{std::any_of(
+        m_parked.begin(), m_parked.end(),
+        [&](const auto &entry) { return entry.second.peer == ev.peer; })};
+    if (peer_busy || m_parked.size() >= MAX_PARKED_HEADERS) {
+        ++m_receipt_park_refused;
+        SendBlockFallback(ev.peer, hash);
+        return;
+    }
+    // The overlay may have frozen after the sender looked.
+    if (m_frozen_head &&
+        lotus::v2::net::ComputeV2TxRootFromSubtreeA(*ev.coinbase, m_frozen_head->overlay_root) ==
+            ev.header.hashMerkleRoot) {
+        ++m_receipt_hits;
+        if (PushJob(JobReceipt{ev.header, ev.coinbase, ev.peer, m_frozen_head,
+                               m_tip_generation.load()})) {
+            return;
+        }
+    }
+    m_parked.emplace(hash, ParkedHeader{ev.header, ev.coinbase, ev.peer,
+                                        ClockNow() + m_park_time});
+}
+
+void SnowstormHost::Handle(EvInfo &ev) {
+    ev.reply->set_value(BuildInfo());
+}
+
+void SnowstormHost::SendFrame(NodeId peer, std::string_view type,
+                              std::vector<uint8_t> bytes) {
+    auto it{m_peers.find(peer)};
+    if (it == m_peers.end()) return;
+    PeerState &state{it->second};
+    ++m_counters.frames_sent;
+    m_counters.bytes_sent += bytes.size();
+    CSerializedNetMsg msg;
+    msg.m_type = std::string{type};
+    msg.data = std::move(bytes);
+    if (state.outbox.empty() && TryPush(peer, msg)) return;
+    if (state.outbox_bytes + msg.data.size() > MAX_PEER_OUTBOX_BYTES) {
+        ++m_counters.outbox_drops;
+        return;
+    }
+    state.outbox_bytes += msg.data.size();
+    state.outbox.push_back(std::move(msg));
+}
+
+bool SnowstormHost::TryPush(NodeId peer, CSerializedNetMsg &msg) {
+    bool pushed{false};
+    m_connman.ForNode(peer, [&](CNode *node) {
+        if (node->fDisconnect || node->fPauseSend) return false;
+        m_connman.PushMessage(node, std::move(msg));
+        pushed = true;
+        return true;
+    });
+    return pushed;
+}
+
+void SnowstormHost::FlushOutboxes() {
+    for (auto &[id, state] : m_peers) {
+        while (!state.outbox.empty()) {
+            const size_t size{state.outbox.front().data.size()};
+            if (!TryPush(id, state.outbox.front())) break;
+            state.outbox_bytes -= size;
+            state.outbox.pop_front();
+        }
+    }
+}
+
+void SnowstormHost::SendBlockFallback(NodeId peer, const BlockHash &hash) {
+    m_connman.ForNode(peer, [&](CNode *node) {
+        m_connman.PushMessage(node, NetMsg::Make(NetMsgType::GETDATA,
+                                                 std::vector<CInv>{CInv(MSG_CMPCT_BLOCK, hash)}));
+        return true;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Workers. Each holds no Snowstorm lock while it works, and reports through the
+// inbox.
+
+void SnowstormHost::AdmissionThread() {
+    while (true) {
+        std::pair<uint64_t, CTransactionRef> work;
+        {
+            WAIT_LOCK(m_admission_mutex, lock);
+            while (m_admission_queue.empty() && !m_stop.load()) {
+                m_admission_cv.wait(lock);
+            }
+            if (m_stop.load()) return;
+            work = std::move(m_admission_queue.front());
+            m_admission_queue.pop_front();
+        }
+        AdmissionVerdict verdict{AdmissionVerdict::REFUSED_CONTEXT};
+        {
+            LOCK(cs_main);
+            if (!m_chainman.IsInitialBlockDownload()) {
+                const MempoolAcceptResult result{m_chainman.ProcessTransaction(work.second)};
+                if (result.m_result_type != MempoolAcceptResult::ResultType::INVALID) {
+                    verdict = AdmissionVerdict::ADMITTED;
+                } else {
+                    bool same_body{false};
+                    {
+                        LOCK(m_mempool.cs);
+                        auto it{m_mempool.mapTx.find(work.second->GetId())};
+                        same_body = it != m_mempool.mapTx.end() &&
+                                    (*it)->GetTx().GetHash() == work.second->GetHash();
+                    }
+                    verdict = snowstorm_policy::ClassifyFailure(
+                        result.m_state.GetResult(),
+                        result.m_state.GetRejectReason(), same_body);
+                }
+            }
+        }
+        Push(EvAdmissionDone{work.first, verdict});
+    }
+}
+
+void SnowstormHost::JobThread() {
+    while (true) {
+        Job job;
+        {
+            WAIT_LOCK(m_jobs_mutex, lock);
+            while (m_jobs.empty() && !m_stop.load()) {
+                m_jobs_cv.wait(lock);
+            }
+            if (m_stop.load()) return;
+            job = std::move(m_jobs.front());
+            m_jobs.pop_front();
+        }
+        if (std::holds_alternative<JobCapture>(job)) {
+            RunCapture();
+        } else {
+            RunReceipt(std::get<JobReceipt>(job));
+        }
+    }
+}
+
+void SnowstormHost::RunCapture() {
+    EvCapture capture;
+    {
+        LOCK(cs_main);
+        const CBlockIndex *tip{m_chainman.ActiveTip()};
+        capture.tip = tip ? tip->GetBlockHash() : BlockHash{};
+        capture.height = tip ? tip->nHeight : -1;
+        LOCK(m_mempool.cs);
+        // Holding mempool.cs keeps writers out between these two steps, and no
+        // tip section can be open.
+        m_journal->BeginCapture();
+        capture.entries.reserve(m_mempool.size());
+        for (const auto &entry : m_mempool.mapTx.get<entry_id>()) {
+            capture.entries.push_back({entry->GetSharedTx(), entry->GetEntryId()});
+        }
+    }
+    Push(std::move(capture));
+}
+
+void SnowstormHost::RunReceipt(const JobReceipt &job) {
+    const BlockHash hash{job.header.GetHash()};
+    if (job.tip_generation != m_tip_generation.load()) {
+        // The tip moved. If that was this block, the fallback is ignored.
+        ++m_receipt_stale;
+        SendBlockFallback(job.peer, hash);
+        return;
+    }
+    auto block{std::make_shared<CBlock>(job.header)};
+    block->vtx.push_back(job.coinbase);
+    for (auto layer{job.layer}; layer; layer = layer->Prev()) {
+        block->vtx.insert(block->vtx.end(), layer->batch.begin(), layer->batch.end());
+    }
+    std::sort(block->vtx.begin() + 1, block->vtx.end(),
+              [](const CTransactionRef &a, const CTransactionRef &b) {
+                  return a->GetId() < b->GetId();
+              });
+    // The header committed to this exact set; prove it before spending any
+    // validation on it, so a wrong rebuild can't mark a good block invalid.
+    if (BlockMerkleRoot(*block) != job.header.hashMerkleRoot) {
+        ++m_receipt_root_mismatch;
+        SendBlockFallback(job.peer, hash);
+        return;
+    }
+    bool new_block{false};
+    const std::shared_ptr<const CBlock> shared{std::move(block)};
+    const bool accepted{m_chainman.ProcessNewBlock(shared, /*force_processing=*/true,
+                                                   /*min_pow_checked=*/true, &new_block)};
+    if (accepted) {
+        ++m_receipt_accepted;
+    } else {
+        ++m_receipt_rejected;
+    }
+}
+
+UniValue SnowstormHost::BuildInfo() const {
+    UniValue info{UniValue::VOBJ};
+    info.pushKV("enabled", true);
+    const ss::Stats stats{m_core->stats()};
+    info.pushKV("tip", m_have_tip ? m_tip.GetHex() : "");
+    info.pushKV("height", m_tip_height);
+    info.pushKV("tip_generation", m_tip_generation.load());
+    info.pushKV("core_tip_generation", stats.tip_generation);
+    info.pushKV("epoch", stats.epoch);
+    info.pushKV("idle", stats.idle);
+    info.pushKV("resync_pending", stats.resync_pending);
+    info.pushKV("working_root", Hex(stats.working_root));
+    info.pushKV("prefix_root", Hex(stats.prefix_root));
+    info.pushKV("root_run_length", stats.root_run_length);
+    info.pushKV("root_run_score", stats.root_run_score);
+    info.pushKV("latched_k", int64_t(stats.latched_k));
+    info.pushKV("last_error", ApiErrorName(m_counters.last_error));
+    info.pushKV("max_set", m_max_set);
+
+    uint64_t open{0}, active{0}, retired{0}, frozen{0};
+    for (const auto &body : stats.bodies) {
+        switch (body.body_class) {
+            case ss::BodyClass::open: ++open; break;
+            case ss::BodyClass::active: ++active; break;
+            case ss::BodyClass::retired: ++retired; break;
+            case ss::BodyClass::frozen: ++frozen; break;
+        }
+    }
+    UniValue bodies{UniValue::VOBJ};
+    bodies.pushKV("total", uint64_t(stats.bodies.size()));
+    bodies.pushKV("open", open);
+    bodies.pushKV("active", active);
+    bodies.pushKV("retired", retired);
+    bodies.pushKV("frozen", frozen);
+    info.pushKV("bodies", std::move(bodies));
+
+    UniValue core{UniValue::VOBJ};
+    core.pushKV("records", uint64_t(stats.records.size()));
+    core.pushKV("items", uint64_t(stats.items.size()));
+    core.pushKV("advertised", uint64_t(stats.advertised_ids.size()));
+    core.pushKV("exclusions", uint64_t(stats.exclusions.size()));
+    core.pushKV("probation", uint64_t(stats.probation.size()));
+    core.pushKV("rejected", uint64_t(stats.rejected.size()));
+    core.pushKV("local_rejected", uint64_t(stats.local_rejected.size()));
+    core.pushKV("requested_bytes", stats.total_requested_bytes);
+    core.pushKV("peers", uint64_t(stats.peers.size()));
+    core.pushKV("round_open", stats.round.open);
+    core.pushKV("round_k", int64_t(stats.round.k));
+    core.pushKV("round_threshold", int64_t(stats.round.threshold));
+    const auto &c{stats.counters};
+    core.pushKV("stale_journal_events", c.stale_journal_events);
+    core.pushKV("ghost_removals", c.ghost_removals);
+    core.pushKV("stale_body_outcomes", c.stale_body_outcomes);
+    core.pushKV("stale_replies", c.stale_replies);
+    core.pushKV("unknown_peer_messages", c.unknown_peer_messages);
+    core.pushKV("over_capacity_admissions", c.over_capacity_admissions);
+    core.pushKV("journal_overflows", c.journal_overflows);
+    core.pushKV("resyncs", c.resyncs);
+    core.pushKV("cuts_performed", c.cuts_performed);
+    core.pushKV("cuts_declined", c.cuts_declined);
+    core.pushKV("root_changes", c.root_changes);
+    core.pushKV("same_ids_different_root", c.same_ids_different_root);
+    core.pushKV("responder_budget_abstentions", c.responder_budget_abstentions);
+    core.pushKV("node_budget_abstentions", c.node_budget_abstentions);
+    core.pushKV("awaiting_admission_expired", c.awaiting_admission_expired);
+    info.pushKV("core", std::move(core));
+
+    UniValue batches{UniValue::VARR};
+    for (const auto &batch : stats.batches) {
+        UniValue b{UniValue::VOBJ};
+        b.pushKV("epoch", batch.epoch);
+        b.pushKV("overlay_root", Hex(batch.overlay_root));
+        b.pushKV("prefix_root", Hex(batch.prefix_root));
+        b.pushKV("size", batch.size);
+        batches.push_back(std::move(b));
+    }
+    info.pushKV("batches", std::move(batches));
+
+    UniValue host{UniValue::VOBJ};
+    const auto &o{m_counters};
+    host.pushKV("shadow_size", uint64_t(m_shadow.size()));
+    host.pushKV("shadow_untracked", m_shadow_untracked);
+    host.pushKV("peers", uint64_t(m_peers.size()));
+    host.pushKV("journal_seq", m_journal->Sequence());
+    host.pushKV("journal_overflows", m_journal->OverflowCount());
+    host.pushKV("journal_records", o.journal_records);
+    host.pushKV("covered_by_mark", o.covered_by_mark);
+    host.pushKV("tips", o.tips);
+    host.pushKV("captures", o.captures);
+    host.pushKV("resyncs", o.resyncs);
+    host.pushKV("repairs", o.repairs);
+    host.pushKV("ghost_removals", o.ghost_removals);
+    host.pushKV("frames_sent", o.frames_sent);
+    host.pushKV("frames_received", o.frames_received);
+    host.pushKV("bytes_sent", o.bytes_sent);
+    host.pushKV("bytes_received", o.bytes_received);
+    host.pushKV("outbox_drops", o.outbox_drops);
+    host.pushKV("replies_over_limit", o.replies_over_limit);
+    host.pushKV("reply_bytes_dropped", o.reply_bytes_dropped);
+    host.pushKV("inbox_drops", m_inbox_drops.load());
+    host.pushKV("misbehaved", o.misbehaved);
+    host.pushKV("penalized", o.penalized);
+    host.pushKV("anomalies", o.anomalies);
+    host.pushKV("api_errors", o.api_errors);
+    host.pushKV("capacity_errors", o.capacity_errors);
+    host.pushKV("prefix_breaks", o.prefix_breaks);
+    info.pushKV("host", std::move(host));
+
+    UniValue fetches{UniValue::VOBJ};
+    fetches.pushKV("registered", o.tokens_registered);
+    fetches.pushKV("completed", o.tokens_completed);
+    fetches.pushKV("live", uint64_t(m_fetches.size()));
+    fetches.pushKV("admitted", o.admitted);
+    fetches.pushKV("not_found", o.not_found);
+    fetches.pushKV("invalid", o.invalid);
+    fetches.pushKV("unbound", o.unbound);
+    fetches.pushKV("refused", o.refused);
+    fetches.pushKV("deadlines", o.deadlines);
+    fetches.pushKV("unsolicited", o.bodies_unsolicited);
+    fetches.pushKV("wrong_peer", o.bodies_wrong_peer);
+    fetches.pushKV("duplicate", o.bodies_duplicate);
+    fetches.pushKV("served", o.bodies_served);
+    fetches.pushKV("serve_not_found", o.serve_not_found);
+    fetches.pushKV("serve_dropped", o.serve_dropped);
+    fetches.pushKV("admission_queue_full", o.admission_queue_full);
+    fetches.pushKV("admission_late", o.admission_late);
+    fetches.pushKV("parent_waits", o.parent_waits);
+    fetches.pushKV("waiting_for_parent", uint64_t(m_waiting_count));
+    info.pushKV("fetches", std::move(fetches));
+
+    UniValue frozen_info{UniValue::VOBJ};
+    frozen_info.pushKV("batches", o.frozen_batches);
+    frozen_info.pushKV("bodies", o.frozen_bodies);
+    frozen_info.pushKV("overlay_size",
+                       m_frozen_head ? m_frozen_head->cumulative_size : uint64_t{0});
+    frozen_info.pushKV("overlay_root", m_frozen_head ? Hex(m_frozen_head->overlay_root) : "");
+    info.pushKV("frozen", std::move(frozen_info));
+
+    UniValue receipt{UniValue::VOBJ};
+    receipt.pushKV("hits", m_receipt_hits.load());
+    receipt.pushKV("empty_hits", m_receipt_empty_hits.load());
+    receipt.pushKV("misses", m_receipt_misses.load());
+    receipt.pushKV("parked", m_receipt_parked.load());
+    receipt.pushKV("park_refused", m_receipt_park_refused.load());
+    receipt.pushKV("parked_now", uint64_t(m_parked.size()));
+    receipt.pushKV("parked_resolved", o.parked_resolved);
+    receipt.pushKV("parked_timeouts", o.parked_timeouts);
+    receipt.pushKV("parked_purged", o.parked_purged);
+    receipt.pushKV("accepted", m_receipt_accepted.load());
+    receipt.pushKV("rejected", m_receipt_rejected.load());
+    receipt.pushKV("stale", m_receipt_stale.load());
+    receipt.pushKV("root_mismatch", m_receipt_root_mismatch.load());
+    info.pushKV("receipt", std::move(receipt));
+
+    UniValue miner{UniValue::VOBJ};
+    miner.pushKV("frozen", m_template_frozen.load());
+    miner.pushKV("no_overlay", m_template_no_overlay.load());
+    miner.pushKV("unusable", m_template_unusable.load());
+    miner.pushKV("invalid", m_template_invalid.load());
+    info.pushKV("template", std::move(miner));
+
+    UniValue latency{UniValue::VOBJ};
+    const size_t samples{std::min<uint64_t>(m_latency_count, LATENCY_SAMPLES)};
+    latency.pushKV("count", m_latency_count);
+    if (samples > 0) {
+        std::vector<int64_t> sorted(m_latency.begin(), m_latency.begin() + samples);
+        std::sort(sorted.begin(), sorted.end());
+        latency.pushKV("p50_us", sorted[samples / 2]);
+        latency.pushKV("p90_us", sorted[samples * 9 / 10]);
+        latency.pushKV("max_us", sorted.back());
+    }
+    info.pushKV("admit_to_freeze", std::move(latency));
+    return info;
+}
+
+} // namespace
+
+bool SnowstormCompiled() {
+    return true;
+}
+
+std::unique_ptr<SnowstormInterface> MakeSnowstormHost(const ArgsManager &args,
+                                                      SnowstormDependencies deps) {
+    return std::make_unique<SnowstormHost>(args, deps);
+}
+
+} // namespace node
