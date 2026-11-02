@@ -100,6 +100,90 @@ void primitives() {
 void wire_cases() {
     namespace w = o::wire;
     w::Header h{fill(0xaa), 2, fill(0xbb), 7};
+    {
+        // §6.1: kinds 5 and 6, written out byte by byte, since the contract has no goldens for them.
+        o::Bytes expected{3, 5};
+        const auto append = [&](std::initializer_list<int> pattern, int repeat) {
+            for (int i = 0; i < repeat; ++i) {
+                for (const int value : pattern) expected.push_back(static_cast<u8>(value));
+            }
+        };
+        append({0xaa}, 32);
+        append({2, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({0xbb}, 32);
+        append({7, 0, 0, 0, 0, 0, 0, 0}, 1);
+        const o::Bytes header_only = expected;
+        for (int i = 0; i < 16; ++i) expected.push_back(static_cast<u8>(i));
+        append({0xcc}, 32);
+        append({1, 2}, 1);                      // scope 1, two ranges.
+        append({5, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({5, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({9, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({255, 255, 255, 255, 255, 255, 255, 255}, 1);
+        w::RepairReq request{h, {}, fill(0xcc), 1, {{5, 5}, {9, UINT64_MAX}}};
+        for (u8 i = 0; i < 16; ++i) request.nonce[i] = i;
+        CHECK(w::encode(request) == expected);
+        const auto parsed_request = w::parse(expected);
+        CHECK(parsed_request.verdict == w::Verdict::ok && std::get<w::RepairReq>(*parsed_request.message) == request);
+        const auto repair_rejected = [](w::RepairReq value) { return w::parse(w::encode(value)).verdict == w::Verdict::malformed; };
+        auto hostile = request;
+        hostile.scope = 2;
+        CHECK(repair_rejected(hostile));
+        hostile = request;
+        hostile.ranges.clear();
+        CHECK(repair_rejected(hostile));
+        hostile = request;
+        hostile.ranges = {{9, 5}};
+        CHECK(repair_rejected(hostile));
+        hostile.ranges = {{5, 9}, {9, 12}}; // Not disjoint.
+        CHECK(repair_rejected(hostile));
+        hostile.ranges = {{9, 12}, {5, 6}}; // Not ascending.
+        CHECK(repair_rejected(hostile));
+        hostile.ranges.clear();
+        for (u64 i = 0; i < 17; ++i) hostile.ranges.push_back({2 * i, 2 * i});
+        CHECK(repair_rejected(hostile));
+        hostile.ranges.pop_back();
+        CHECK(w::parse(w::encode(hostile)).verdict == w::Verdict::ok);
+        w::RepairReply reply{h, fill(0xdd), {{2, {}, {}}, {1, {}, {fill(1), fill(2), fill(3), fill(4)}}}};
+        o::Bytes reply_bytes = header_only;
+        reply_bytes[1] = 6;
+        for (int i = 0; i < 32; ++i) reply_bytes.push_back(0xdd);
+        reply_bytes.push_back(2);
+        reply_bytes.push_back(2);
+        for (int i = 0; i < 7 + 16; ++i) reply_bytes.push_back(0);
+        reply_bytes.push_back(0);
+        reply_bytes.push_back(1);
+        for (int i = 0; i < 7 + 16; ++i) reply_bytes.push_back(0);
+        reply_bytes.push_back(4);
+        for (u8 v = 1; v <= 4; ++v) {
+            const auto hash = fill(v);
+            reply_bytes.insert(reply_bytes.end(), hash.begin(), hash.end());
+        }
+        CHECK(w::encode(reply) == reply_bytes);
+        const auto parsed_reply = w::parse(reply_bytes);
+        CHECK(parsed_reply.verdict == w::Verdict::ok && std::get<w::RepairReply>(*parsed_reply.message) == reply);
+        reply.ranges[1].hashes.push_back(fill(5));
+        CHECK(w::parse(w::encode(reply)).verdict == w::Verdict::malformed);
+        // A range count the remaining bytes can't hold is refused before any allocation.
+        auto huge = header_only;
+        huge[1] = 6;
+        for (int i = 0; i < 32; ++i) huge.push_back(0xdd);
+        huge.push_back(0xfe);
+        huge.insert(huge.end(), {0xff, 0xff, 0xff, 0x7f});
+        CHECK(w::parse(huge).verdict == w::Verdict::malformed);
+        // A kind at or above 7 is unknown.
+        auto unknown = header_only;
+        unknown[1] = 7;
+        CHECK(w::parse(unknown).verdict == w::Verdict::malformed);
+        // Mode 2: n>=1 and m=n, like prefix mode, and a probe's n=0 is malformed there.
+        w::Poll cumulative{h, {}, fill(0xcc), 0, 2, 1, {snowstorm_oracle::Cell{}}};
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::ok);
+        cumulative.n = 0;
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::malformed);
+        cumulative.n = 1;
+        cumulative.mode = 3;
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::malformed);
+    }
     // §6.1 goldens.
     std::string header = "aa";
     std::string golden = "0304";
