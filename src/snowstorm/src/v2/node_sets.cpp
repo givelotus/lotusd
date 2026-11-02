@@ -104,6 +104,35 @@ void SnowstormNode::Impl::make_active(BodyPtr body, Preference fresh_preference)
     body->cls = BodyClass::active;
     --open_bodies_;
     ++active_bodies_;
+    report_double_final(body, false);
+}
+/** §8.5: `conflict_double_final_in` once per unordered pair. A pair exists from the moment its later
+ * body is active with its item FINAL-in, and that moment happens once, so nothing is stored. Runs when
+ * an active body's item reaches FINAL-in and when a body joins a FINAL-in item. A bucket twin reaches it
+ * in the same step, so `reached` makes the lower key of the two report. */
+void SnowstormNode::Impl::report_double_final(BodyPtr body, bool reached) {
+    const auto is_final_in = [&](BodyPtr of) {
+        const auto item = items_.find(of->id);
+        return item != items_.end() && item->second.finality == Finality::final_in;
+    };
+    if (!is_final_in(body)) return;
+    std::vector<BodyPtr> others;
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto range = spent_.equal_range(input);
+        for (auto it = range.first; it != range.second; ++it) {
+            const auto other = it->second;
+            if (other == body || other->cls != BodyClass::active || !is_final_in(other)) continue;
+            if (reached && other->id == body->id && other->key() < body->key()) continue;
+            others.push_back(other);
+        }
+    }
+    const auto by_key = [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); };
+    std::sort(others.begin(), others.end(), by_key);
+    others.erase(std::unique(others.begin(), others.end()), others.end());
+    for (const auto other : others) {
+        const auto first = by_key(body, other) ? body : other;
+        anomaly(Anomaly::conflict_double_final_in, first->id, first->key());
+    }
 }
 bool SnowstormNode::Impl::conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const {
     for (const auto &input : inputs) {
@@ -205,6 +234,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             end_record(id, false);
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
+            report_double_final(body, false);
             // §8.5: a membership event. Any tracked rival makes a conflict set, and a bucket can change its body.
             if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body)) recompute_candidate();
         }
@@ -604,36 +634,16 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         if (da != db) return da > db;
         return a->key() < b->key();
     });
-    // Two conflicting FINAL-in bodies: report once and keep neither.
-    std::vector<BodyPtr> double_final;
     for (const auto body : stored_in) {
-        if (!final_in(body)) break;
-        bool found = false;
-        for (const auto &input : body->tx->spent_inputs()) {
-            const auto range = spent_.equal_range(input);
-            for (auto it = range.first; it != range.second; ++it) {
-                const auto other = it->second;
-                if (other == body || other->cls != BodyClass::active || !final_in(other) || item_of(other).preference != Preference::in) continue;
-                found = true;
-                auto &mine = items_.find(body->id)->second;
-                auto &theirs = items_.find(other->id)->second;
-                if (!(mine.double_final_reported && theirs.double_final_reported) && body->key() < other->key()) {
-                    anomaly(Anomaly::conflict_double_final_in, body->id, body->key());
-                    mine.double_final_reported = true;
-                    theirs.double_final_reported = true;
-                }
-            }
-        }
-        if (found) double_final.push_back(body);
-    }
-    std::sort(double_final.begin(), double_final.end());
-    for (const auto body : stored_in) {
-        bool blocked = std::binary_search(double_final.begin(), double_final.end(), body);
+        // §8.5: keep each that conflicts with none already kept and with no other live FINAL-in body,
+        // kept or not. So two conflicting FINAL-in bodies keep neither, and a third member stays out.
+        bool blocked = false;
         for (const auto &input : body->tx->spent_inputs()) {
             if (blocked) break;
             const auto range = spent_.equal_range(input);
             for (auto it = range.first; it != range.second && !blocked; ++it) {
-                blocked = it->second != body && (it->second->cls == BodyClass::frozen || it->second->kept);
+                const auto other = it->second;
+                blocked = other != body && (other->cls == BodyClass::frozen || other->kept || (other->cls == BodyClass::active && final_in(other)));
             }
         }
         if (blocked) body->blocked_conflict = true;

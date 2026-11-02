@@ -264,3 +264,7 @@ The owner has decided K is at least 7, and a contract revision will state what h
 ## Q28. Contract v5.7's rulings, as the node takes them
 
 No contradiction. For the record: `plurality_floor` uses `default_plurality_floor` as it is when the value is zero, and doesn't raise it to `a`, since §8.2 raises only a nonzero value. The two can't differ at K of 7 or more with the table's `a`. A negative `repeat_cut_hold` is refused at construction, as the other intervals are, which the contract doesn't state. Closure at a Pending admission needed no code: a Pending item has no active body, so it isn't blocked, and admission of a body with a tracked parent or a preference of IN recomputes the candidate, where the rule clears a nonterminal IN run and leaves a FINAL-in.
+
+## Q29. Contract v5.8's rule and what "once per unordered pair" means across a cut
+
+No contradiction, one reading to record. §8.5 asks for `conflict_double_final_in` once per unordered pair, and the node stores no pairs: it emits when a body's item reaches FINAL-in or a body joins a FINAL-in item. A cut discards item state (§5.4), so FINAL-in itself ends there, and two bodies that reach it again in a later epoch of the tip emit again. The per-item flag this replaces went at the same point. The node takes "once" as once per pair of live FINAL-ins, not once per tip, since a FINAL-in that ended isn't live. A bucket twin that conflicts its twin counts as one pair, reported once.
