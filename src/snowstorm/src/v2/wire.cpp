@@ -313,6 +313,9 @@ ParseResult parse_impl(ByteSpan bytes) {
         finish(std::move(m));
         break;
     }
+    case Kind::repair_req:
+    case Kind::repair_reply:
+        break;  // Refused above as unknown_kind until the repair frames are parsed.
     case Kind::reply_abstain: {
         ReplyAbstain m;
         m.header = header;

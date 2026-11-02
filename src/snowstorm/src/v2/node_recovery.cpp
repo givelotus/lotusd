@@ -263,6 +263,8 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
     const auto item = items_.find(id);
     const bool was_final_in = item != items_.end() && item->second.finality == Finality::final_in;
     switch (event.status) {
+    case BodyStatus::held:
+        return;  // Refused above as out of range until contract v5's held row is built.
     case BodyStatus::admitted:
         tokens_.erase(token);
         record.state = RecordState::awaiting_admission;
