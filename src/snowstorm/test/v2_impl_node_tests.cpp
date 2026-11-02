@@ -10,7 +10,10 @@
 #include <random>
 #include <functional>
 #include <iterator>
+#include <set>
+#include <snowstorm/peeler.h>
 #include <snowstorm/schedule.h>
+#include "../src/claim_index.h"
 namespace snowstorm::v2 {
 namespace {
 TxId make_id(std::uint64_t value, Byte tag) {
@@ -772,6 +775,85 @@ BOOST_AUTO_TEST_CASE(child_follows_its_parent_out) {
     BOOST_CHECK(!body_of(stats, child).effective_in);
     BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
     BOOST_CHECK(stats.idle);
+}
+/** One peel's claims against a model, with IDs that share long prefixes. */
+BOOST_AUTO_TEST_CASE(claim_index_matches_a_map) {
+    using snowstorm::detail::ClaimIndex;
+    std::mt19937_64 rng(77);
+    for (const std::uint64_t mask : {~std::uint64_t{0}, std::uint64_t{0xFF}, std::uint64_t{0xFFFF000000000000}}) {
+        ClaimIndex index;
+        index.reserve(5000);
+        for (int pass = 0; pass < 3; ++pass) {
+            index.clear();
+            std::map<std::uint64_t, ClaimIndex::Pending> model;
+            for (int i = 0; i < 5000; ++i) {
+                const auto id = (rng() & mask) | 1;
+                if (model.size() == 5000 && model.count(id) == 0) continue;
+                const auto change = i % 3 == 0 ? ClaimIndex::Pending::remove : ClaimIndex::Pending::add;
+                index.insert(id, change);
+                model[id] = change;
+            }
+            BOOST_CHECK_EQUAL(index.size(), model.size());
+            for (const auto &[id, change] : model) {
+                BOOST_CHECK(index.contains(id));
+                BOOST_CHECK(index.pending(id) == change);
+            }
+            BOOST_CHECK(!index.contains(0));
+            std::vector<std::uint64_t> up, down, expected;
+            for (const auto &[id, change] : model) expected.push_back(id);
+            index.walk_pending(true, [&](std::uint64_t id, ClaimIndex::Pending) noexcept { up.push_back(id); });
+            index.walk_pending(false, [&](std::uint64_t id, ClaimIndex::Pending) noexcept { down.push_back(id); });
+            BOOST_CHECK(up == expected);
+            std::reverse(down.begin(), down.end());
+            BOOST_CHECK(down == expected);
+            index.clear_pending();
+            BOOST_CHECK(!index.has_pending());
+            BOOST_CHECK(index.contains(expected.front()));
+            BOOST_CHECK(index.pending(expected.front()) == ClaimIndex::Pending::none);
+        }
+    }
+}
+/** A peel adding and removing many IDs ends with the same reference a one-at-a-time edit would give. */
+BOOST_AUTO_TEST_CASE(peel_merges_its_reference_changes_once) {
+    std::mt19937_64 rng(78);
+    std::set<ShortId> reference;
+    while (reference.size() < 2000) reference.insert(rng() | 1);
+    std::vector<ShortId> removed(reference.begin(), reference.end());
+    std::shuffle(removed.begin(), removed.end(), rng);
+    removed.resize(300);
+    std::set<ShortId> added;
+    while (added.size() < 300) { const auto id = rng() | 1; if (reference.count(id) == 0) added.insert(id); }
+    constexpr std::size_t CELLS = 2000;
+    std::vector<IndexedCell> residual(CELLS);
+    for (std::size_t i = 0; i < CELLS; ++i) residual[i].index = i;
+    const auto place = [&](ShortId id, Sign sign) {
+        const auto powers = item_powers(id);
+        ScheduleIterator iterator(id, CELLS - 1);
+        while (const auto index = iterator.next()) (void)cell_add(residual[static_cast<std::size_t>(*index)].cell, powers, sign);
+    };
+    for (const auto id : added) place(id, Sign::positive);
+    for (const auto id : removed) place(id, Sign::negative);
+    Peeler peeler({reference.size() + 300, CELLS, 600, CELLS - 1});
+    const std::vector<ShortId> sorted(reference.begin(), reference.end());
+    BOOST_REQUIRE(peeler.reset(sorted) == Error::ok);
+    BOOST_REQUIRE(peeler.append(residual) == Error::ok);
+    std::vector<SignedItem> output(600);
+    std::vector<DecodeAudit> audit(600);
+    const auto result = peeler.run(output, audit);
+    BOOST_REQUIRE(result.error == Error::ok);
+    BOOST_CHECK(result.done);
+    BOOST_CHECK_EQUAL(result.item_count, 600U);
+    for (const auto id : added) BOOST_CHECK(peeler.contains(id));
+    for (const auto id : removed) BOOST_CHECK(!peeler.contains(id));
+    std::set<ShortId> gone(removed.begin(), removed.end());
+    for (const auto id : reference) BOOST_CHECK(peeler.contains(id) == (gone.count(id) == 0));
+    // Later single changes see the merged reference.
+    BOOST_CHECK(peeler.reference_change(*added.begin(), Sign::positive) == Error::duplicate);
+    BOOST_CHECK(peeler.reference_change(*gone.begin(), Sign::negative) == Error::not_found);
+    BOOST_CHECK(peeler.reference_change(*added.begin(), Sign::negative) == Error::ok);
+    BOOST_CHECK(!peeler.contains(*added.begin()));
+    BOOST_CHECK(peeler.reference_change(*gone.begin(), Sign::positive) == Error::ok);
+    BOOST_CHECK(peeler.contains(*gone.begin()));
 }
 /** §1.1: the same events give the same transcript, and a different seed gives another. */
 BOOST_AUTO_TEST_CASE(transcript_is_deterministic) {
