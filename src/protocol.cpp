@@ -72,6 +72,9 @@ const char *MERKLIXBUCK = "merklixbuck";
 const char *GETSHORTTX = "getshorttx";
 const char *SHORTTX = "shorttx";
 const char *SENDINVSHORT = "sendinvshort";
+const char *SNOWSTORM = "snowstorm";
+const char *SSGETBODY = "ssgetbody";
+const char *SSBODY = "ssbody";
 const char *INVSHORT = "invshort";
 const char *GETUTXOROOTS = "getutxoroots";
 const char *UTXOROOTS = "utxoroots";
@@ -127,6 +130,8 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::UTXOSHARD,      NetMsgType::GETBLOCKUNDO,
     NetMsgType::BLOCKUNDO,
     NetMsgType::SENDINVSHORT, NetMsgType::INVSHORT,
+    NetMsgType::SNOWSTORM,    NetMsgType::SSGETBODY,
+    NetMsgType::SSBODY,
 };
 static const std::vector<std::string>
     allNetMessageTypesVec(std::begin(allNetMessageTypes),
