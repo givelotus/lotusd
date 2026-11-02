@@ -2700,6 +2700,7 @@ OpenRound next_round_when_due(SnowstormNode &node, Time &now, Time limit) {
 BOOST_AUTO_TEST_CASE(repeated_idle_cut_paces_its_next_round) {
     auto config = base_config(5);
     config.idle_poll_interval = 500000;
+    config.repeat_cut_hold = 0;
     SnowstormNode node(config);
     for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const auto body = tx(1), arrival = tx(2);
@@ -2738,6 +2739,7 @@ BOOST_AUTO_TEST_CASE(repeated_idle_cut_paces_its_next_round) {
 BOOST_AUTO_TEST_CASE(tip_reset_ends_cut_pacing) {
     auto config = base_config(5);
     config.idle_poll_interval = 500000;
+    config.repeat_cut_hold = 0;
     SnowstormNode node(config);
     for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const auto body = tx(1);
@@ -2981,6 +2983,98 @@ BOOST_AUTO_TEST_CASE(plurality_floor_comes_from_config) {
     BOOST_CHECK_EQUAL(plurality_rounds(1, 12, 10), 0U);
     BOOST_CHECK_GT(plurality_rounds(1, 12, 11), 0U);
     BOOST_CHECK_EQUAL(plurality_rounds(0, 12, 11), 0U);
+}
+namespace {
+/** A peer's poll disclosing one ID this node doesn't have. */
+Poll disclosing_poll(SnowstormNode &node, ShortId id, PollId poll_id) {
+    auto poll = prefix_poll(node.stats(), 1, 8);
+    poll.header.poll_id = poll_id;
+    poll.cells[0] = Cell{};
+    ScheduleIterator it(id, poll.cells.size() - 1);
+    while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+    return poll;
+}
+SnowstormNode hold_node(Time hold) {
+    auto config = base_config(5);
+    config.idle_poll_interval = 500000;
+    config.repeat_cut_hold = hold;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    return node;
+}
+/** Refuses the body until the next round is paced, and returns how long that took. */
+Time refuse_until_paced(SnowstormNode &node, Time &now, OpenRound &round, Time limit) {
+    const auto start = now;
+    while (now - start < limit) {
+        refuse_round(node, now, round);
+        // A round can open at once, and the hold needs time to pass.
+        now += 20000;
+        const auto previous = node.stats().round.start;
+        round = next_round_when_due(node, now, 2000000);
+        if (node.stats().round.start - previous >= 500000) return now - start;
+    }
+    BOOST_FAIL("never paced");
+    return 0;
+}
+} // namespace
+/** §5.4: repeats aren't paced until the first cut of the run is `repeat_cut_hold` old. */
+BOOST_AUTO_TEST_CASE(repeated_cuts_are_paced_after_the_hold) {
+    constexpr Time HOLD = 3000000;
+    auto node = hold_node(HOLD);
+    const auto body = tx(1), arrival = tx(2);
+    node.apply(tip_event({{body, 1}}), 0);
+    Time now = 1000;
+    auto round = next_round_when_due(node, now, 2000000);
+    const auto paced_after = refuse_until_paced(node, now, round, 3 * HOLD);
+    BOOST_CHECK_GE(paced_after, HOLD - 500000);
+    BOOST_CHECK_LE(paced_after, HOLD + 1000000);
+    // A changed U ends pacing and restarts the hold: the same wait again.
+    refuse_round(node, now, round);
+    node.apply(TxAdmitted{{arrival, 2}, 2}, now);
+    round = next_round_when_due(node, now, 2000000);
+    const auto again = refuse_until_paced(node, now, round, 3 * HOLD);
+    BOOST_CHECK_GE(again, HOLD - 500000);
+}
+/** §5.4: the default hold is 4 s, zero paces from the first repeat, and a negative one is refused. */
+BOOST_AUTO_TEST_CASE(repeat_cut_hold_values) {
+    BOOST_CHECK_EQUAL(Config{}.repeat_cut_hold, 4000000);
+    auto node = hold_node(0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    Time now = 1000;
+    auto round = next_round_when_due(node, now, 2000000);
+    BOOST_CHECK_LE(refuse_until_paced(node, now, round, 3000000), 1200000);
+    auto config = base_config(5);
+    config.repeat_cut_hold = -1;
+    BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
+}
+/** §5.4: a requested cut neither counts as a repeat nor ends pacing, and nor does a disclosure while
+ * idle: both leave the run of repeats and its hold where they were. */
+BOOST_AUTO_TEST_CASE(requested_cut_and_disclosure_leave_the_hold) {
+    constexpr Time HOLD = 2000000;
+    auto node = hold_node(HOLD);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    Time now = 1000;
+    auto round = next_round_when_due(node, now, 2000000);
+    (void)refuse_until_paced(node, now, round, 3 * HOLD);
+    // Past the hold. A disclosure between rounds: W is empty, so the node is idle.
+    refuse_round(node, now, round);
+    BOOST_REQUIRE(node.stats().idle);
+    const auto before = node.stats().counters.idle_disclosures;
+    node.apply(WireMessage{1, frame(disclosing_poll(node, 0x1234567, 77))}, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.idle_disclosures, before + 1);
+    auto previous = node.stats().round.start;
+    round = next_round_when_due(node, now, 2000000);
+    BOOST_CHECK_GE(node.stats().round.start - previous, 500000);
+    // A requested cut between rounds: the next automatic cut still repeats the same root, past the hold.
+    refuse_round(node, now, round);
+    const auto cuts = node.stats().counters.cuts_performed;
+    node.apply(EpochCutRequest{}, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, cuts + 1);
+    round = next_round_when_due(node, now, 2000000);
+    refuse_round(node, now, round);
+    previous = node.stats().round.start;
+    round = next_round_when_due(node, now, 2000000);
+    BOOST_CHECK_GE(node.stats().round.start - previous, 500000);
 }
 namespace {
 /** Random events on one node, with every reply shape that reaches the reference: a digest of all it
