@@ -94,14 +94,14 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
         node0 = self.nodes[0]
         assert_equal(self.info(node0)["enabled"], True)
 
-        self.wait_for_snowstorm_peers()
-
         self.log.info("Mine a spendable chain, and leave initial block download")
         wallet = MiniWallet(node0)
         self.generate(wallet, 110)
         self.sync_blocks()
         for n in self.nodes:
             self.wait_until(lambda: self.info(n)["height"] == n.getblockcount())
+        # Neither side of a link counts the other until both have left it.
+        self.wait_for_snowstorm_peers()
         assert_equal(len({self.info(n)["tip"] for n in self.nodes}), 1)
 
         self.log.info("Each template built with nothing frozen counts as having no overlay")
