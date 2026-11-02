@@ -129,7 +129,8 @@ class SnowstormScenariosTest(BitcoinTestFramework):
 
     def assert_shadow_is_mempool(self, nodes):
         self.wait_until(lambda: all(
-            self.info(n)["host"]["shadow_size"] == n.getmempoolinfo()["size"]
+            self.info(n)["host"]["shadow_size"] ==
+            n.getmempoolinfo()["size"] + self.info(n)["host"]["held_size"]
             for n in nodes), timeout=60)
         for n in nodes:
             assert_equal(self.info(n)["host"]["ghost_removals"], 0)
@@ -330,7 +331,8 @@ class SnowstormScenariosTest(BitcoinTestFramework):
                           self.info(n)["core"]["rejected"],
                           self.info(n)["core"]["local_rejected"])
 
-        # Each node keeps the spend it was sent, and how this resolves is the core's.
+        # Each node holds both bodies by now, one of them outside its mempool. How
+        # this side resolves is the core's.
         churn = [(self.info(n)["core"]["cuts_performed"],
                   self.info(n)["core"]["root_changes"]) for n in self.mesh()]
         time.sleep(2)
