@@ -17,13 +17,19 @@ FT=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 't
 sys.path.insert(0, FT)
 __main__.__file__ = FT + '/feature_snowstorm_conflict.py'
 from feature_snowstorm_conflict import SnowstormConflictTest
+from test_framework.util import get_rpc_proxy
 from test_framework.wallet import MiniWallet
-import subprocess, threading
+import base64, json, random, socket, subprocess, threading, urllib.parse
 class K37(SnowstormConflictTest):
     def add_options(self,parser):
         super().add_options(parser)
         parser.add_argument("--stop-on-miss",action="store_true",dest="stop_on_miss",
                             help="Stop at the first unresolved try, so its trace is short")
+        parser.add_argument("--raw-send",action="store_true",dest="raw_send",
+                            help="Offer the spends by writing prepared requests from one thread, so "
+                            "they land within a millisecond, where a cut delay of 0 still splits")
+        parser.add_argument("--trickle",type=float,default=0,
+                            help="Ordinary transactions a second throughout, so W isn't empty")
         parser.add_argument("--mincut-ms",type=int,default=1000,dest="mincut_ms",
                             help="-snowstormmincutms: the cut delay both spends arrive inside")
     def set_test_params(self):
@@ -45,13 +51,36 @@ class K37(SnowstormConflictTest):
         fam=[[t["txid"] for t in c] for c in chains]
         refused=[]
         bar=threading.Barrier(self.num_nodes)
+        socks=None
+        if self.options.raw_send and not depth:
+            socks=[]
+            for i,n in enumerate(self.nodes):
+                u=urllib.parse.urlparse(n.url)
+                body=json.dumps({"method":"sendrawtransaction","params":[chains[0 if i<split else 1][0]["hex"]],"id":1}).encode()
+                auth=base64.b64encode(f"{u.username}:{u.password}".encode()).decode()
+                req=(f"POST / HTTP/1.1\r\nHost: {u.hostname}\r\nAuthorization: Basic {auth}\r\nContent-Type: application/json\r\n"
+                     f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()+body
+                c=socket.create_connection((u.hostname,u.port)); c.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+                socks.append((i,c,req))
+            order=list(socks); random.shuffle(order); t0=time.time()
+            for i,c,req in order: c.sendall(req)
+            sent=time.time()-t0
+            for i,c,req in socks:
+                data=b""
+                while True:
+                    part=c.recv(65536)
+                    if not part: break
+                    data+=part
+                c.close()
+                if not data.split(b" ",2)[1:2]==[b"200"]: refused.append(i)
         def offer(i):
             bar.wait()
             try:
                 for t in chains[0 if i<split else 1]: self.nodes[i].sendrawtransaction(t["hex"])
             except Exception as e: refused.append(i)
-        ts=[threading.Thread(target=offer,args=(i,)) for i in range(self.num_nodes)]
-        t0=time.time(); [t.start() for t in ts]; [t.join() for t in ts]; sent=time.time()-t0
+        if socks is None:
+            ts=[threading.Thread(target=offer,args=(i,)) for i in range(self.num_nodes)]
+            t0=time.time(); [t.start() for t in ts]; [t.join() for t in ts]; sent=time.time()-t0
         starts=[0,0]
         for n in self.nodes:
             p=set(n.getrawmempool()); starts[0]+=bool(p&set(fam[0])); starts[1]+=bool(p&set(fam[1]))
@@ -71,15 +100,31 @@ class K37(SnowstormConflictTest):
         else: roots=None
         self.log.info("K37TRY %s ok=%s winner=%s sent_in=%.3fs refused=%d first_look=%s settled_after=%.2fs k=%s same_root=%s",label,ok,w,sent,len(refused),starts,el,ks,roots)
         return ok,fam,w
+    def start_trickle(self):
+        """Ordinary spends of one transaction's outputs, each to one node, from another thread."""
+        # V2 limits a transaction's outputs, so this is a fan of fans. It ends when it runs out.
+        fans=[self.wallet.create_self_transfer_multi(num_outputs=50) for _ in range(20)]
+        for fan in fans: self.nodes[0].sendrawtransaction(fan["hex"])
+        self.generate(self.nodes[0],1,sync_fun=self.no_op); self.sync_blocks(timeout=120)
+        txs=[self.wallet.create_self_transfer(utxo_to_spend=u,fee_rate=self.rate(300000))["hex"] for fan in fans for u in fan["new_utxos"]]
+        proxies=[get_rpc_proxy(n.url,n.index,timeout=60) for n in self.nodes]
+        self.trickle_stop=threading.Event(); self.trickled=[0,0]
+        def run():
+            for t in txs:
+                if self.trickle_stop.wait(1/self.options.trickle): return
+                try: random.choice(proxies).sendrawtransaction(t); self.trickled[0]+=1
+                except Exception: self.trickled[1]+=1
+        self.trickle_thread=threading.Thread(target=run,daemon=True); self.trickle_thread.start()
     def new_tip(self):
         tip=self.generate(self.nodes[0],1,sync_fun=self.no_op)[0]
         self.wait_until(lambda: all(n.getbestblockhash()==tip and self.info(n)["tip"]==tip for n in self.nodes),timeout=120)
     def run_test(self):
         self.wallet=MiniWallet(self.nodes[0])
         # One coin a try, one for the descendants, and each only after coinbase maturity.
-        coins=self.options.tries*len(self.options.splits.split(","))+1
+        coins=self.options.tries*len(self.options.splits.split(","))+1+(20 if self.options.trickle else 0)
         self.generate(self.wallet,120+coins,sync_fun=self.no_op); self.sync_blocks(timeout=300); self.wait_for_peers()
         self.log.info("K37 K=%s",self.info(self.nodes[0])["core"]["round_k"]); self.mem("start")
+        if self.options.trickle: self.start_trickle()
         res={}
         for start in self.options.splits.split(","):
             first=int(start.split("-")[0])
@@ -98,6 +143,9 @@ class K37(SnowstormConflictTest):
                 self.log.info("K37K k=%s",sorted({self.info(n)["core"]["round_k"] for n in self.nodes}))
                 self.new_tip()
         self.log.info("K37SUMMARY %s",{k:f"{sum(v)}/{len(v)}" for k,v in res.items()})
+        if self.options.trickle:
+            self.trickle_stop.set(); self.trickle_thread.join()
+            self.log.info("K37TRICKLE sent=%d refused=%d",*self.trickled)
         first=int(self.options.splits.split(",")[0].split("-")[0])
         ok,families,winner=self.joined_try(first,"descendants",depth=3); assert ok
         for n in self.nodes:
