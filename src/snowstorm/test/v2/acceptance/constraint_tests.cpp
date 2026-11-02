@@ -789,7 +789,7 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_abandonment_after_the_last_retry) {
     BOOST_CHECK_LE(fetches_of(f.s.host, f.s.node, f.idx), initial_fetches + 3);
 }
 
-// Mutation: timing the limit from the last retry, or not scheduling it at D<3, fails here.
+// Mutation: timing the limit from the last retry, or not scheduling it at D<7, fails here.
 BOOST_AUTO_TEST_CASE(T27_veto_exit_by_wait_limit_even_below_three_peers) {
     constexpr Time limit = 1000000;
     FinalInPending f(27960, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound),
