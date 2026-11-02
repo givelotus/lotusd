@@ -53,7 +53,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 // Mutation: counting an abstention as NO moves count_out and fails the counter assertions.
 BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_votes) {
     const auto a = make_body(13001), b = make_body(130013);
-    Scripted s(13001, 32, 512, {a, b}, {}, long_first_round());
+    Scripted s(13001, 32, 512, {a, b}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
     const IdSet candidates{ida, idb};
@@ -124,7 +124,7 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
 // moves c's count_in and fails the final counters.
 BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
     const auto c = make_body(13002);
-    Scripted s(13002, 32, 512, {c}, {}, long_first_round());
+    Scripted s(13002, 32, 512, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c);
     const auto x1 = make_body(130021), x2 = make_body(130022), x3 = make_body(130023);
@@ -183,7 +183,7 @@ BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
 // Mutation: MATCH voting YES on all of A_cap gives the excluded item a YES and fails its counters.
 BOOST_AUTO_TEST_CASE(T13_rootmatched_excluded_item_is_no_while_candidate_is_yes) {
     const auto x = make_body(13003), y = make_body(13004);
-    Scripted s(13003, 32, 512, {x, y}, {}, long_first_round());
+    Scripted s(13003, 32, 512, {x, y}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idx = s.host.id_of(s.node, x), idy = s.host.id_of(s.node, y);
     const auto law = item_law(K32);
@@ -226,7 +226,7 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_excluded_item_is_no_while_candidate_is_yes)
 BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_admission) {
     for (const bool stays_out : {false, true}) {
         const auto c = make_body(13005), x = make_body(13006);
-        Scripted s(13005 + stays_out, 32, 512, {c}, {}, long_first_round());
+        Scripted s(13005 + stays_out, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
         BodyRule rule;
@@ -342,7 +342,7 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
 BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once) {
     { // Arm A: the root run qualifies at length 3, the batch emits once, and it stays sealed.
         const auto c = make_body(13007);
-        Scripted s(13007, 32, 512, {c}, {}, long_first_round());
+        Scripted s(13007, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c);
         for (unsigned round = 0; round < 2; ++round) {
@@ -398,7 +398,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
         }
         BOOST_REQUIRE(chosen.has_value());
         const auto c = make_body(130071);
-        Scripted s(130071, 32, 512, {c}, {}, long_first_round());
+        Scripted s(130071, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c);
         const auto law = item_law(K32);
@@ -416,7 +416,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
         BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 1U);
     }
     { // Arm C: an empty candidate polls and emits nothing.
-        Scripted s(130072, 32, 512, {}, {}, long_first_round());
+        Scripted s(130072, 32, 512, {}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         for (unsigned round = 0; round < 6; ++round) {
             d.await();
@@ -427,7 +427,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
     }
     { // Arm D: a pending resync withholds a freeze the run otherwise earns.
         const auto c = make_body(130073);
-        Scripted s(130073, 32, 512, {c}, {}, long_first_round());
+        Scripted s(130073, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c);
         for (unsigned round = 0; round < 2; ++round) {
@@ -456,7 +456,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
 BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id_change, SNOWSTORM_DESIGN_PENDING) {
     const auto [b0, b1] = collision_pair();
     { // Arm 1: an ordinary colliding admission enters U with no effect at all (§5.2).
-        Scripted s(13009, 32, 512, {b0}, {}, long_first_round());
+        Scripted s(13009, 32, 512, {b0}, sample_32, long_first_round());
         BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, b0), COLLISION_ID);
         BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, b1), COLLISION_ID);
         Driver d(s.host, s.node);
@@ -481,7 +481,7 @@ BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id
         BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, 2U);
     }
     { // Arm 2: both bodies active under one ID; one leaves W, and the ID does not change.
-        Scripted s(130091, 32, 512, {b0, b1}, {}, long_first_round());
+        Scripted s(130091, 32, 512, {b0, b1}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         d.await();
         const auto polls = d.polls();
@@ -505,7 +505,7 @@ BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id
         BOOST_CHECK_EQUAL(d.polls()[0].poll.set_size, 1U);
     }
     { // Arm 3: a peer with the colliding body: equal IDs, different root.
-        Scripted s(130092, 32, 512, {b0}, {}, long_first_round());
+        Scripted s(130092, 32, 512, {b0}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         auto peer = claim_of({COLLISION_ID}, {COLLISION_ID});
         d.await();

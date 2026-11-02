@@ -226,7 +226,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 BOOST_AUTO_TEST_CASE(T27_dependency_closure_on_chains, SNOWSTORM_SIM) {
     const auto anchor = make_body(27001), p = make_body(27002);
     const auto c1 = make_child(27003, {p}), c2 = make_child(27004, {c1}), c3 = make_child(27005, {c1, c2});
-    Scripted s(27001, 32, 512, {anchor, p, c1, c2, c3}, {}, long_first_round());
+    Scripted s(27001, 32, 512, {anchor, p, c1, c2, c3}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto ida = s.host.id_of(s.node, anchor), idp = s.host.id_of(s.node, p);
     const auto id1 = s.host.id_of(s.node, c1), id2 = s.host.id_of(s.node, c2), id3 = s.host.id_of(s.node, c3);
@@ -290,7 +290,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         const bool first_lower = key_of(a) < key_of(b);
         if (first_lower ? saw_lower : saw_higher) continue;
         (first_lower ? saw_lower : saw_higher) = true;
-        Scripted s(seed, 32, 512, {c, a, b}, {}, long_first_round());
+        Scripted s(seed, 32, 512, {c, a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
         const auto opening = s.host.stats(s.node);
@@ -330,7 +330,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
 
     { // A larger margin beats a lower key.
         const auto c = make_body(27300), a = make_body(27301), b = make_conflict(27302, a);
-        Scripted s(27300, 32, 512, {c, a, b}, {}, long_first_round());
+        Scripted s(27300, 32, 512, {c, a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
         d.await();
@@ -344,7 +344,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
     }
     { // FINAL-in comes first, whatever the margins, and a blocked item gains no IN run.
         const auto c = make_body(27400), a = make_body(27401), b = make_conflict(27402, a);
-        Scripted s(27400, 32, 512, {c, a, b}, {}, long_first_round());
+        Scripted s(27400, 32, 512, {c, a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
         for (unsigned round = 0; round < 3; ++round) {
@@ -369,7 +369,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
     }
     { // A frozen winner cannot be replaced within a tip.
         const auto a = make_body(27500), b = make_conflict(27501, a), next = make_body(27502);
-        Scripted s(27500, 32, 512, {a, b}, {}, long_first_round());
+        Scripted s(27500, 32, 512, {a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idn = s.host.id_of(s.node, next);
         s.host.admit(s.node, next);
@@ -402,7 +402,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
 // fails the single anomaly. Letting traversal order pick a winner fails the same assertions.
 BOOST_AUTO_TEST_CASE(T27_double_final_in_anomaly_keeps_neither_and_emits_once) {
     const auto c = make_body(27600), a = make_body(27601), b = make_conflict(27602, a);
-    Scripted s(27600, 32, 512, {c, a, b}, {}, long_first_round());
+    Scripted s(27600, 32, 512, {c, a, b}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
     const IdSet both{idc, ida, idb}, without_b{idc, ida};
@@ -451,7 +451,7 @@ BOOST_AUTO_TEST_CASE(T27_double_final_in_anomaly_keeps_neither_and_emits_once) {
 // while blocked fails its run. Clearing its counters fails count_in.
 BOOST_AUTO_TEST_CASE(T27_run_clearing_and_no_fabricated_final_out) {
     const auto c = make_body(27700), p = make_body(27701), child = make_child(27702, {p});
-    Scripted s(27700, 32, 512, {c, p, child}, {}, long_first_round());
+    Scripted s(27700, 32, 512, {c, p, child}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idh = s.host.id_of(s.node, child);
     const auto law = item_law(K32);
@@ -784,7 +784,10 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_awaiting_admission_limit) {
         return rule;
     };
     { // FINAL-in: abandoned with an anomaly.
-        FinalInPending f(27970, admitted_unnotified, holds_forever, [](Config &config) { config.awaiting_admission_limit = limit; });
+        FinalInPending f(27970, admitted_unnotified, holds_forever, [](Config &config) {
+            config.sample_size = 32;
+            config.awaiting_admission_limit = limit;
+        });
         BOOST_REQUIRE(find_record(f.s.host.stats(f.s.node), f.idx)->state == RecordState::awaiting_admission);
         const auto cap = f.s.host.now() + limit + 16000000;
         BOOST_REQUIRE(f.s.host.run_until([&](const Host &h) { return find_record(h.stats(f.s.node), f.idx) == nullptr; }, cap));
@@ -796,7 +799,10 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_awaiting_admission_limit) {
     }
     { // Not FINAL: counted, with no anomaly.
         const auto c = make_body(27980), x = make_body(27981);
-        Scripted s(27980, 32, 512, {c}, [](Config &config) { config.awaiting_admission_limit = limit; }, long_first_round());
+        Scripted s(27980, 32, 512, {c}, [](Config &config) {
+            config.sample_size = 32;
+            config.awaiting_admission_limit = limit;
+        }, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
         rule_all(s.host, s.node, s.peers, idx, admitted_unnotified(x));
@@ -817,7 +823,7 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_awaiting_admission_limit) {
 // Mutation: vetoing on any Pending item makes a nonfinal claim block a freeze.
 BOOST_AUTO_TEST_CASE(T27_nonfinal_pending_never_vetoes) {
     const auto c = make_body(27990), x = make_body(27991);
-    Scripted s(27990, 32, 512, {c}, {}, long_first_round());
+    Scripted s(27990, 32, 512, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
     rule_all(s.host, s.node, s.peers, idx, failing(BodyStatus::not_found, BodyBinding::unbound, 600000000));
