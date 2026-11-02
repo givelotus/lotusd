@@ -14,6 +14,7 @@
 #include <snowstorm/peeler.h>
 #include <snowstorm/schedule.h>
 #include "../src/claim_index.h"
+#include "../src/v2/siphash.h"
 namespace snowstorm::v2 {
 namespace {
 TxId make_id(std::uint64_t value, Byte tag) {
@@ -1167,6 +1168,82 @@ BOOST_AUTO_TEST_CASE(transcript_is_deterministic) {
     BOOST_CHECK(first == second);
     BOOST_CHECK(first != other);
     BOOST_CHECK_GT(first.size(), 50U);
+}
+/** Published SipHash-2-4 vectors for key 00..0f, and the byte form against the fixed form. */
+BOOST_AUTO_TEST_CASE(siphash_byte_form) {
+    const std::uint64_t k0 = 0x0706050403020100ULL, k1 = 0x0f0e0d0c0b0a0908ULL;
+    std::array<std::uint8_t, 41> message{};
+    for (std::size_t i = 0; i < message.size(); ++i) message[i] = static_cast<std::uint8_t>(i);
+    BOOST_CHECK_EQUAL(detail::siphash(k0, k1, message.data(), 0), 0x726fdb47dd0e0e31ULL);
+    BOOST_CHECK_EQUAL(detail::siphash(k0, k1, message.data(), 8), 0x93f5f5799a932462ULL);
+    const std::uint64_t x = 0x1122334455667788ULL;
+    std::array<std::uint8_t, 9> fixed{};
+    fixed[0] = 3;
+    for (std::size_t i = 0; i < 8; ++i) fixed[1 + i] = static_cast<std::uint8_t>(x >> (8 * i));
+    BOOST_CHECK_EQUAL(detail::siphash(k0, k1, fixed.data(), fixed.size()), detail::siphash_domain_id(k0, k1, 3, x));
+}
+/** §§6.1,6.12: the repair kinds round trip, and their grammar is enforced. A POLL in mode 2 and a
+ * REPAIR_REQ at scope 1 are malformed, since this core serves no cumulative state. */
+BOOST_AUTO_TEST_CASE(wire_additions_of_contract_v5) {
+    Header header;
+    header.tip_context.fill(1);
+    header.epoch = 1;
+    header.poll_id = 9;
+    RepairReq request;
+    request.header = header;
+    request.nonce.fill(2);
+    request.root.fill(3);
+    request.ranges = {{1, 5}, {6, 6}, {100, 200}};
+    const auto parsed = parse(frame(request));
+    BOOST_REQUIRE(parsed.error == ParseError::ok);
+    const auto &back = std::get<RepairReq>(*parsed.message);
+    BOOST_CHECK_EQUAL(back.ranges.size(), 3U);
+    BOOST_CHECK_EQUAL(back.ranges[2].hi, 200U);
+    const auto refused = [&](RepairReq bad) { return parse(frame(bad)).error == ParseError::invalid_field; };
+    auto bad = request;
+    bad.ranges = {};
+    BOOST_CHECK(refused(bad));
+    bad = request;
+    bad.ranges = {{5, 1}};
+    BOOST_CHECK(refused(bad));
+    bad = request;
+    bad.ranges = {{1, 5}, {5, 6}};
+    BOOST_CHECK(refused(bad));
+    for (const std::uint8_t scope : {1, 2}) {
+        bad = request;
+        bad.scope = scope;
+        BOOST_CHECK(refused(bad));
+    }
+    bad = request;
+    bad.ranges.clear();
+    for (ShortId i = 0; i < 17; ++i) bad.ranges.push_back({i * 2 + 1, i * 2 + 1});
+    BOOST_CHECK(refused(bad));
+    RepairReply reply;
+    reply.header = header;
+    reply.root_vote.fill(4);
+    reply.ranges.resize(1);
+    reply.ranges[0].count = 1;
+    reply.ranges[0].hashes.resize(4);
+    const auto reply_bytes = frame(reply);
+    const auto parsed_reply = parse(reply_bytes);
+    BOOST_REQUIRE(parsed_reply.error == ParseError::ok);
+    BOOST_CHECK_EQUAL(std::get<RepairReply>(*parsed_reply.message).ranges[0].hashes.size(), 4U);
+    reply.ranges[0].hashes.resize(5);
+    BOOST_CHECK(parse(frame(reply)).error == ParseError::invalid_field);
+    // §6.5 correlates kinds 1 to 4 only.
+    BOOST_CHECK(!peek_correlation(reply_bytes).has_value());
+    Poll poll;
+    poll.header = header;
+    poll.mode = PollMode::prefix;
+    poll.set_size = 1;
+    poll.n = 1;
+    poll.cells.resize(1);
+    poll.cells[0].count = 1;
+    BOOST_REQUIRE(parse(frame(poll)).error == ParseError::ok);
+    for (const std::uint8_t mode : {2, 3}) {
+        poll.mode = static_cast<PollMode>(mode);
+        BOOST_CHECK(parse(frame(poll)).error == ParseError::invalid_field);
+    }
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

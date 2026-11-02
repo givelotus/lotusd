@@ -219,6 +219,7 @@ private:
     void handle(const TipChanged &event);
     void handle(const JournalOverflowed &event);
     void handle(const MempoolResync &event);
+    void handle(const HoldSpaceAvailable &) {}
     void schedule_timer();
     std::optional<Time> next_wakeup() const;
     std::uint32_t pollable_peers() const noexcept;
