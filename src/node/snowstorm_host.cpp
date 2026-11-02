@@ -429,6 +429,7 @@ private:
     void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     bool TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame);
     void Handle(EvPeerReady &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void RetryLostLoserJob() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     void RunStalledRelay() EXCLUSIVE_LOCKS_REQUIRED(!m_frozen_mutex, !m_mempool.cs);
     void Handle(EvPeerGone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvWire &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -589,6 +590,7 @@ private:
 
     //! Stalled relay. The cursor and its seen set stand for a flag on each body:
     //! entries are walked oldest first, so only the second at the cursor needs one.
+    snowstorm::Time m_next_lost_job_retry{0};
     snowstorm::Time m_next_stalled_pass{0};
     std::atomic<bool> m_stalled_pass_queued{false};
     std::atomic<bool> m_stalled_rescan{false};
@@ -1146,6 +1148,12 @@ void SnowstormHost::OwnerThread() {
             m_last_hold_space = now;
             ++m_counters.hold_space_events;
             Apply(ss::HoldSpaceAvailable{});
+        }
+        // A drop job that didn't fit would otherwise wait for a later freeze, and a
+        // tip may be the next thing to come.
+        if (m_have_tip && now >= m_next_lost_job_retry && m_loser_job_lost.exchange(false)) {
+            m_next_lost_job_retry = now + STALLED_PASS_INTERVAL_US;
+            RetryLostLoserJob();
         }
         if (m_stalled_relay_s > 0 && now >= m_next_stalled_pass && ReconcilesExclusively() &&
             !m_stalled_pass_queued.exchange(true)) {
@@ -2706,6 +2714,20 @@ void SnowstormHost::JobThread() {
         } else {
             RunReceipt(std::get<JobReceipt>(job));
         }
+    }
+}
+
+void SnowstormHost::RetryLostLoserJob() {
+    std::vector<CTransactionRef> only_held;
+    for (const auto &[_, tx] : m_retained) {
+        auto shadow{m_shadow.find(KeyOfTx(*tx))};
+        if (shadow != m_shadow.end() && shadow->second.held) only_held.push_back(tx);
+    }
+    if (only_held.empty()) return;
+    ++m_loser_jobs;
+    if (!PushJob(JobDropLoser{m_tip, std::move(only_held), {}, 0, {}})) {
+        ++m_loser_jobs_lost;
+        m_loser_job_lost.store(true);
     }
 }
 
