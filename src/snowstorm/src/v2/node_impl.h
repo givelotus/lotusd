@@ -330,7 +330,7 @@ private:
     void lost_fetch(ShortId id, Record &record, PeerId failed);
     void enter_final_wait(ShortId id, Record &record);
     void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
-    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, const TxKey &named);
+    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
     void outcome_frozen_conflict(ShortId id);
     bool add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault);
     void charge_mark(PeerId donor, bool fault);

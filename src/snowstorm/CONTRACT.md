@@ -1,10 +1,10 @@
 # Snowstorm executable contract
 
-## Contract v5 status
+## Contract v5.1 status
 
-**Contract v5 is a contract only, and its vote, conflict, catch-up and repair rules are a provisional candidate for owner review. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `66ac5626e59ae0dfd1352bcfea8fa0c29f21e705b4b845f215eb31e5298bb651`. That hash identifies a draft resolving the independent re-review of v3, its v4 verification, the node implementer's questions and the reviews of v4.4, v4.5, the v5 draft and the node, with corrections from the math work and a new default `sample_size`, not a frozen revision. The v4.5 draft, SHA256 `b5547770ad9ad033c85c4de0de28d4674cf48179f090f3e8b7ccc0513ef50723`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.5-span.md`. The v4.4 draft, SHA256 `2d7f493503d38358adb4e3da94b163ba81b65803a54a1cc3359b5d487d31c5e5`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.4-span.md`. The v4.3 draft, SHA256 `91ad2e58cd09bb13ededeabe3cbb877d91b1769d0ac02933fbe3295f6ac11c95`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.3-span.md`. The v4.2 draft, SHA256 `fcf856bb476e3cfeb1014b86615d89ceca5b029b5c4be2933abfe11cb007713c`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.2-span.md`. The v4.1 draft, SHA256 `442fd5031635f07d049dd0cc982c2722e18d227c6dd94ab79dc1728c16a43706`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.1-span.md`. The v4 draft, SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4-span.md`. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
+**Contract v5.1 is a contract only, and its vote, conflict, catch-up and repair rules are a provisional candidate for owner review. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `40a7943fd13d52455fe418a4e710053a6ae2cd143d2e3643d48597a8ed5f3bb1`. That hash identifies a draft resolving the independent re-review of v3, its v4 verification, the node implementer's questions and the reviews of v4.4, v4.5, the v5 draft, v5 and the node, with corrections from the math work and a new default `sample_size`, not a frozen revision. The v5 draft, SHA256 `66ac5626e59ae0dfd1352bcfea8fa0c29f21e705b4b845f215eb31e5298bb651`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5-span.md`. The v4.5 draft, SHA256 `b5547770ad9ad033c85c4de0de28d4674cf48179f090f3e8b7ccc0513ef50723`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.5-span.md`. The v4.4 draft, SHA256 `2d7f493503d38358adb4e3da94b163ba81b65803a54a1cc3359b5d487d31c5e5`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.4-span.md`. The v4.3 draft, SHA256 `91ad2e58cd09bb13ededeabe3cbb877d91b1769d0ac02933fbe3295f6ac11c95`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.3-span.md`. The v4.2 draft, SHA256 `fcf856bb476e3cfeb1014b86615d89ceca5b029b5c4be2933abfe11cb007713c`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.2-span.md`. The v4.1 draft, SHA256 `442fd5031635f07d049dd0cc982c2722e18d227c6dd94ab79dc1728c16a43706`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.1-span.md`. The v4 draft, SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4-span.md`. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
 
-All its decisions are provisional. Rules marked [SIM] rest on a simulation model, not a node, and §13 states the gaps. **The model supports liveness at about 10% hostile peers, not 20%.** [DECISIONS.md](docs/DECISIONS.md) lists what is open. The owner hasn't decided the following provisional defaults, and can reverse any of them: K=37; an unresolved double spend may leave after bounded time and wait for a block; a node takes a double spend's winner through the holding set, and its host drops the loser from the mempool after a freeze, in bounded steps; a real conflict frozen on both sides stays split until the next tip; a flip may override first-seen. **The drop reverses an earlier default**, that a frozen winner doesn't replace the loser, which was the coordinator's recommendation and never the owner's. The simulation goes against that default as a standalone rule (§13).
+All its decisions are provisional. Rules marked [SIM] rest on a simulation model, not a node, and §13 states the gaps. **The model supports liveness at about 10% hostile peers, not 20%.** **§13 records an open defect: in the model, a valid body some honest nodes refuse stalls unrelated traffic with no attacker, and no fix is written yet.** [DECISIONS.md](docs/DECISIONS.md) lists what is open. The owner hasn't decided the following provisional defaults, and can reverse any of them: K=37; an unresolved double spend may leave after bounded time and wait for a block; a node takes a double spend's winner through the holding set, and its host drops the loser from the mempool after a freeze, in bounded steps; a real conflict frozen on both sides stays split until the next tip; a flip may override first-seen. **The drop reverses an earlier default**, that a frozen winner doesn't replace the loser, which was the coordinator's recommendation and never the owner's. The simulation goes against that default as a standalone rule (§13).
 
 ## What contract v5 changes for the node and tests
 
@@ -12,7 +12,7 @@ All its decisions are provisional. Rules marked [SIM] rest on a simulation model
 |---|---|---|---|---|
 | Reversed hysteresis, caps, tie coin | §8.2 | `node_vote_rules.h` `update_majority`; `node_round.cpp` step 2 | `vote_model`, `constraint_scenario.h` | T13, T21, T27, T30, T37 |
 | FINAL-in gate | §8.3 | `node_vote_rules.h` `round_side` | `vote_model` | T13, T27. No change to `run_table_model`: table and digest are unchanged |
-| K lowered at `D<t_in(K)` | §8.1 | `node_round.cpp` K latch | `vote_model` | T30 |
+| K latched and following `D` down (changed in v5.1) | §8.1 | `node_round.cpp` K latch | `vote_model` | T30 |
 | Preferred member, contested state, one body per bucket | §8.5 | `node_sets.cpp` conflict step and selection | `constraint_model`, `cut_model` | T18, T27, T37, T38, T49 |
 | Second body active OUT at a cut | §5.4 | `node_sets.cpp` `perform_cut` | `cut_model` | T18 |
 | Held, hold backoff, `frozen_conflict`, `HoldSpaceAvailable`, `HeldEvictable` | §§1.2, 1.3, 7.1, 7.3 | `node_recovery.cpp`, `node.cpp` | `set_class_model` | T10, T19, T31, T39 |
@@ -22,6 +22,30 @@ All its decisions are provisional. Rules marked [SIM] rest on a simulation model
 | Repair | §§6.1, 6.10, 6.12 | `wire.cpp`, `node_responder.cpp`, `node_poller.cpp`, `node_recovery.cpp` | `wire_model` | T11, T23, T47-T51 |
 | Peel work bound | §12 | `peeler_engine.cpp` | Bounds by hand | T12, T23 |
 | Holding set and loser drop | §§1.5, 7.6, 11.3 | Host only | Host cases | T40, T41, daemon boundary cases |
+
+## What contract v5.1 changes for the node and tests
+
+**Rules the v5 review listed as ready, changed here.** Everything else on that list is unchanged, byte for byte where this table doesn't name it.
+
+| Ready rule | Change | Why |
+|---|---|---|
+| §5.4 selection, condition 3 | Reads "it isn't contested", since marks are by outpoint. A contested body still isn't selected, and stays open | B1 |
+| §1.5 item 12 drop steps | Adds a `loser_step_pause` between steps, starting value 1 ms. Additive, host only | M3 |
+| §7.3 event field | `conflicting_body` is replaced by `conflict_outpoints`, and `hold_budget` is added | B1, M2: the core can't derive an untracked body's outpoints |
+| §6.9 late record | Adds the 82-byte length rule | L1 |
+| §6.12 responder | Its interval is `catchup_serve_interval`, now 500 ms | B2 |
+| §12 peel | The form is unchanged. Retries get a rate (§6.7), which the review made a condition of this rule | H3 |
+
+**New or changed work.**
+
+| Rule | Sections | Node code | Oracles | Tests |
+|---|---|---|---|---|
+| Marks by outpoint to the tip, clocks across rollover, FINAL-in and tracking lifts | §§5.5, 7.3, 8.5, 8.7, 11.3, 12 | `node_sets.cpp`, `node_round.cpp`, `limits.cpp` | `constraint_model`, `cut_model` | T27, T38 |
+| A contested body activated by disclosure, in both columns | §7.1 row 2 | `node_recovery.cpp` | `set_class_model` | T19 |
+| `hold_budget`, `conflict_outpoints`, recovery after `HoldSpaceAvailable` | §§1.5, 7.3 | `node_recovery.cpp`, `node.cpp`; host | `set_class_model` | T10, T31, T39 |
+| K follows `D` down at each round start | §8.1 | `node_round.cpp` | `vote_model` | T30 |
+| Catch-up: `> K-a` trigger, paced rounds, probe outside K, exit, serve interval | §§6.9, 6.11, 10, 12 | `node_round.cpp`, `node_poller.cpp`, `node_responder.cpp`, `limits.cpp` | `set_class_model`, `vote_model` | T32, T42-T46 |
+| Retry rate | §§6.7, 12 | `node_poller.cpp` | Hand count | T12, T53 |
 
 ## Test-lane questions answered in v5
 
