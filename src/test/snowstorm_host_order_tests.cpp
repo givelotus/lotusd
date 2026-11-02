@@ -765,6 +765,32 @@ BOOST_AUTO_TEST_CASE(replies_past_a_peers_byte_limit_are_dropped) {
     BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 1);
 }
 
+BOOST_AUTO_TEST_CASE(body_requests_over_the_allowance_wait) {
+    StartHost();
+    const auto tx{NewTx()};
+    // Twice the burst from one peer, with nobody answering yet. Past the allowance,
+    // each request has to wait rather than go unanswered.
+    constexpr uint64_t REQUESTS{8192};
+    for (uint64_t sent{0}; sent < REQUESTS; sent += wire::MAX_GETBODY_ENTRIES) {
+        wire::BodyRequest request;
+        request.context = uint256{Span<const uint8_t>{tip.context}};
+        for (uint64_t i{0}; i < wire::MAX_GETBODY_ENTRIES; ++i) {
+            request.entries.push_back({sent + i, ShortIdOf(tx)});
+        }
+        auto bytes{wire::EncodeBodyRequest(request)};
+        DataStream recv{MakeByteSpan(bytes)};
+        BOOST_REQUIRE(!host->OnMessage(
+            PEER_A, std::string{node::SNOWSTORM_MSG_GETBODY}, recv));
+    }
+    Settle();
+    BOOST_CHECK_LT(FetchCounter("serve_not_found"), int64_t(REQUESTS));
+    for (int i{0}; i < 400 && FetchCounter("serve_not_found") < int64_t(REQUESTS); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    BOOST_CHECK_EQUAL(FetchCounter("serve_not_found"), int64_t(REQUESTS));
+    BOOST_CHECK_EQUAL(FetchCounter("serve_dropped"), 0);
+}
+
 BOOST_AUTO_TEST_CASE(no_mempool_template_while_host_runs) {
     const auto publish{[&] {
         LOCK(cs_main);
