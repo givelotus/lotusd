@@ -633,11 +633,6 @@ void SetupServerArgs(NodeContext &node) {
                   DEFAULT_BLOCKSONLY),
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
-        "-highbandwidthtx",
-        "Push shorttx batch frames immediately to V2 peers on mempool "
-        "ingestion without waiting for reconciliation rounds (default: 1)",
-        ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg(
         "-txrelaytick=<ms>",
         strprintf("Announce transactions to peers on a fixed tick of this "
                   "many milliseconds, shared by all peers (%d to %d, "
@@ -681,13 +676,6 @@ void SetupServerArgs(NodeContext &node) {
                   DEFAULT_TXRELAY_SHORTIDS),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
-        "-txrelaypushhb",
-        strprintf("Push bursts of transactions as unsolicited bodies to "
-                  "high-bandwidth peers instead of announcing them "
-                  "(default: %u)",
-                  DEFAULT_TXRELAY_PUSH_HB),
-        ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
-    argsman.AddArg(
         "-txreconinterval=<ms>",
         strprintf("Every this many milliseconds, reconcile recently admitted "
                   "transactions with the next peer that supports it, round "
@@ -705,11 +693,6 @@ void SetupServerArgs(NodeContext &node) {
                    "to force collisions in tests (regtest only, default: 64)",
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::DEBUG_TEST);
-    argsman.AddArg(
-        "-testdisablehighbandwidthshorttx",
-        "Disable unsolicited shorttx frames in regtest tests (default: 0)",
-        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
-        OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
         "-adaptiveblocksize",
         "Scale max generated and excessive block size elastically with "

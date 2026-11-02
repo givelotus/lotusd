@@ -73,8 +73,7 @@ originated (wallet, RPC) goes to every peer at the next tick. Peers that
 negotiate it (`sendinvshort`) receive 8-byte short ids (`invshort`,
 `-txrelayshortids`) and reconcile recently admitted transactions every
 `-txreconinterval` (250 ms) over a `-txreconwindow` (30 s); other peers keep
-receiving ordinary `inv` messages. Unsolicited bodies to high-bandwidth
-peers now need `-txrelaypushhb=1`. Announcements per peer are capped by
+receiving ordinary `inv` messages. Announcements per peer are capped by
 `-txrelayratemax` (250,000 per second).
 
 Privacy: relay timing no longer hides which node a transaction entered the
