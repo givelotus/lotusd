@@ -73,6 +73,10 @@ struct Config {
      * table. A provisional default, for the owner to review. A longer bound makes §8.2's
      * sequential attack cheaper, so don't raise it casually. */
     std::uint32_t contested_bound{};
+    /** §8.5: smallest time from a set's clock starting to its bound firing, a floor under the
+     * bound's rounds. Zero turns it off. Provisional: on a fast network it gives an attacker more
+     * rounds, untested, so don't raise it to cure a slow fetch. */
+    Time contested_min_time{2000000};
     /** §8.2: smallest y+n at which the plurality moves a conflict member. Zero selects
      * `default_plurality_floor` for the K of each round end, 30 at K=37. A lower value is raised to
      * a, and a value above K turns the fallback off. Provisional, pending the owner's decision on
