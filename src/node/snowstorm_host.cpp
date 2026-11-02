@@ -559,6 +559,7 @@ private:
     std::atomic<uint64_t> m_loser_step_most{0};
     std::atomic<uint64_t> m_winners_moved{0};
     std::atomic<uint64_t> m_winners_stay_held{0};
+    std::atomic<uint64_t> m_winners_trimmed{0};
     //! The queue was full, so the next freeze looks through all it retained.
     std::atomic<bool> m_loser_job_lost{false};
 
@@ -2535,20 +2536,41 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
     for (size_t step{0}; job.moved < job.winners.size() && step < LOSER_STEP_LIMIT;
          ++step, ++job.moved) {
         const CTransactionRef &winner{job.winners[job.moved]};
-        if (!WITH_LOCK(m_mempool.cs,
-                       return m_holding->Find(SnowstormHolding::KeyOf(*winner)) != nullptr)) {
-            continue;
+        const SnowstormHolding::Key key{SnowstormHolding::KeyOf(*winner)};
+        // Copies: moving in evicts the held entry.
+        std::optional<SnowstormHolding::Body> held;
+        std::optional<HeldEntry> entry;
+        {
+            LOCK(m_mempool.cs);
+            if (const auto *body{m_holding->Find(key)}) {
+                held = *body;
+                held->entry = nullptr;
+                entry = *body->entry;
+            }
         }
+        if (!held) continue;
         // Entering the mempool ends the held incarnation first, by the journal's
-        // hook. If it doesn't enter, nothing changes: it stays held, and mining
-        // takes it from there.
+        // hook. If it doesn't enter, it stays held, and mining takes it from there.
         const MempoolAcceptResult result{m_chainman.ProcessTransaction(winner)};
         if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
             ++m_winners_moved;
             job.relay.push_back(winner->GetId());
-        } else {
-            ++m_winners_stay_held;
+            continue;
         }
+        // A full mempool can trim it straight after adding it, with the held copy
+        // already ended. A frozen body has to stay in some pool, and its old slot
+        // is free: this thread holds cs_main, which admission needs to take it.
+        LOCK(m_mempool.cs);
+        if (m_holding->Find(key) || m_mempool.exists(winner->GetId())) {
+            ++m_winners_stay_held;
+            continue;
+        }
+        held->depth = m_holding->DepthOf(*winner);
+        const uint64_t entry_id{
+            m_holding->Insert(entry->tx, entry->fee, entry->sig_checks, std::move(*held))
+                ->entry->entry_id};
+        m_journal->OnTxHeld(winner, entry_id);
+        ++m_winners_trimmed;
     }
     return job.moved >= job.winners.size();
 }
@@ -2850,6 +2872,7 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("loser_step_most", m_loser_step_most.load());
     host.pushKV("winners_moved", m_winners_moved.load());
     host.pushKV("winners_stay_held", m_winners_stay_held.load());
+    host.pushKV("winners_trimmed", m_winners_trimmed.load());
     host.pushKV("inbox_drops", m_inbox_drops.load());
     host.pushKV("misbehaved", o.misbehaved);
     host.pushKV("penalized", o.penalized);
