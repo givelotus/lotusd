@@ -341,11 +341,13 @@ class SnowstormHostileTest(BitcoinTestFramework):
             txids = {self.wallet.send_self_transfer(from_node=node0)["txid"]
                      for _ in range(3)}
             try:
+                # A late answer to the mode before can move the counter first.
                 self.wait_until(
-                    lambda: self.info(victim)["fetches"][counter] > before, timeout=60)
+                    lambda: (self.info(victim)["fetches"][counter] > before and
+                             sum(far.bodies_changed for far in far_sides) > changed_before),
+                    timeout=60)
             finally:
                 self.log_state(mode)
-            assert sum(far.bodies_changed for far in far_sides) > changed_before
             assert_equal(victim.getrawmempool(), [])
             assert_equal(self.info(victim)["fetches"]["admitted"], admitted_before)
             # A wrong body isn't a framing fault, so nobody was disconnected.
