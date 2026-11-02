@@ -620,3 +620,28 @@ Applied at the coordinator's direction, from the wording in the v5.7 delta revie
 - **A lift's restart doesn't move the time,** following the review's "it doesn't restart". The restart still gives the rounds back, so §8.5's 60 rounds stands, with the time as an alternative floor. If a denied node's lift ever needs fetch time at peers too, that would be the place to change.
 - **`Config` has no real fetch timeout, so 2 s is unchecked against one.**
 - **Doubling, by reading.** They cover opposite cases, and §8.5 says so. No run has had both active.
+
+## Contract v5.10: one frame, the denied row, relay, and N1 left open
+
+Written at the coordinator's direction. **None is the owner's decision.** All provisional.
+
+- **One frame reads "idle" once.** From the node's Q32. Q32's "nothing is decided sooner" is corrected: a run that one ID at a time would clear and then restore now stands, which is why §8.6 is amended. Accepted because no round captures inside a frame. Read against the code at `712c768921`. The 4 of 3,000 seeds and the timings are the node lane's, not rechecked.
+- **The denied row.** "If most nodes are denied, roots lack the pair everywhere" holds for one pair. With many pairs, nodes denied different subsets have no majority root.
+- **`stalled_relay_after`.** 30 s is a placeholder, unmeasured. Item 13 restores relay only, and isn't built. The worst case an attacker can reach is ordinary relay.
+- **N1 stays open.** The owner is deciding between the refuser vote and other answers. This text adopts neither that vote nor the stop as a limit. A cut on stall was considered and not proposed: it can't give a denied node its peers' root, and it hasn't been modelled.
+- **The K=37 cut rule isn't here.** It waits for its test. Nothing in this revision depends on it.
+
+## Contract v5.11: the delta review of v5.8 to v5.10
+
+Written at the coordinator's direction, from "Delta review of contracts v5.8, v5.9 and v5.10" in `docs/plans/snowstorm-node/contract-v5.4-review.md`. **None is the owner's decision.** All provisional. No finding is rejected. Some choices the findings left open:
+
+- **D1, item 11's "another donor may deliver it".** Resolved by making the text true, not by a new route. Letting the per-donor refusal skip hold backoff, so another donor is asked at once, or making the limit a rate, may be the real fix, as the control suggests. It's untested, it changes what a flood can make a node fetch, and it's for the daemon lane to try first.
+- **F3, order at a quota.** Ascending ID order, which gives the oracle one answer. The review's other choice, limiting the test to frames under quota, leaves the order dependence in place.
+- **F4.** An open note with a hand figure, not a price. The figure rests on reading when the node recomputes, and it leaves out the idle walk.
+- **R2.** The age rule replaces the class rule, as the review says, so the allowance has nothing left to allow.
+- **R3.** Per-hop time is stated. Forwarding at once isn't adopted: it's untried, and it changes every receiver's bytes on a stuck mesh. It's the first option if minutes per path turns out to be too long.
+- **R4, once.** Once per admission, and a relay at admission counts. Age survives a tip reset, since the body has waited that long. A restart forgets both, at most one more relay per body.
+- **V9. The 2 s stands.** The review's result is a direction from a model it rates as unpriced, against a measured failure with no attacker. Lowering it on that isn't justified, and there's no evidence for which lower value keeps the K=7 and 8 result. The price column is added, and an attacker cell is owed.
+- **V8.** N=45's status comes from `an_seq1.txt` and `an_seq2.txt`, which have no attacker row for it. The denominators are derived from the base rows of `an_sq5.txt`, not printed there.
+- **Not taken up.** A digest hash in §8.1, which the review notes as Low and for the freeze step.
+- **N1 stays open,** and the refuser vote isn't adopted. The K=37 cut rule waits for its test.
