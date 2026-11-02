@@ -21,6 +21,8 @@ Error odd_powers_batch_backend(Backend backend, std::span<const std::uint64_t> i
 Error batch_inv_backend(Backend backend, std::span<const std::uint64_t> input,
                         std::span<std::uint64_t> output, std::span<std::uint64_t> scratch) noexcept;
 Error inv_backend(Backend backend, std::uint64_t x, std::uint64_t &output) noexcept;
+/** Whether a backend routes to carry-less kernels, not the software ones. */
+bool kernels_are_hardware(Backend backend) noexcept;
 /** output[i] = a[i]*b[i], with one inlined multiply per element. Sizes must match. */
 Error mul_batch_backend(Backend backend, std::span<const std::uint64_t> a, std::span<const std::uint64_t> b,
                         std::span<std::uint64_t> output) noexcept;
