@@ -48,7 +48,7 @@ void default_idle_behaviour(Model &model, IdleEvent event, const IdleArgs &args)
     }
 }
 
-Model::Model(Config config, IdleBehaviour idle) : config_(config), idle_(std::move(idle)), marks_(config.contested_bound, config.max_mark_records) {}
+Model::Model(Config config, IdleBehaviour idle) : config_(config), idle_(std::move(idle)), marks_(config.contested_bound, config.max_mark_records, config.contested_min_time) {}
 void Model::note_due(bool discovery) {
     if (discovery && !config_.auto_cut) return;
     due_ = true;
@@ -118,7 +118,11 @@ std::set<Key> Model::final_or_frozen() const {
     return keys;
 }
 // §8.5's bound needs a set with no frozen or FINAL-in member, so the frozen spenders go in too.
-void Model::round_ended() { marks_.round_end(all_tracked(), {}, final_or_frozen()); }
+void Model::round_ended(u64 now) {
+    marks_.advance_time(now);
+    marks_.round_end(all_tracked(), {}, final_or_frozen());
+}
+void Model::advance_time(u64 now) { marks_.advance_time(now); }
 std::set<Key> Model::working() const { return evaluate().working; }
 IdSet Model::working_ids() const {
     IdSet out;

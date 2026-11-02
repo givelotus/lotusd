@@ -129,6 +129,7 @@ void run_against_node(std::uint64_t seed, const sc::Graph &graph, std::uint32_t 
     Host host(seed, options);
     auto config = default_config(4096, seed);
     config.sample_size = K8;
+    config.contested_min_time = 0; // As the scenario's mark store: it counts rounds alone.
     const auto node = host.add_node(std::move(config), tip);
     // One more peer than K, so n<D and §8.2's coin isn't drawn: these votes are then a pure function.
     for (std::uint32_t i = 0; i <= K8; ++i) host.connect_wire(node, silent_peer(), long_first_round());
