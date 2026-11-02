@@ -666,10 +666,11 @@ BOOST_AUTO_TEST_CASE(T21_consumed_evidence_not_upgraded_by_rescue) {
     std::optional<std::uint64_t> cells;
     o::capture::Peeled partial;
     for (std::uint64_t m = 1; m <= 64 && !cells; ++m) {
-        const auto encoded = snowstorm_oracle::encode(std::set<std::uint64_t>(raw.begin(), raw.end()), 0, m);
+        // peel takes a residual. With ref inside raw, raw minus Encode(ref) is the encoding of the extras.
+        const auto residual = snowstorm_oracle::encode(std::set<std::uint64_t>(extra_ids.begin(), extra_ids.end()), 0, m);
         std::vector<std::uint64_t> indices;
         for (std::uint64_t i = 0; i < m; ++i) indices.push_back(i);
-        const auto outcome = o::capture::peel(encoded, indices, ref);
+        const auto outcome = o::capture::peel(residual, indices, ref);
         if (!outcome.complete && !outcome.contradiction && (!outcome.partial.positive.empty())) {
             cells = m;
             partial = outcome.partial;
