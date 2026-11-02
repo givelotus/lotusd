@@ -863,6 +863,9 @@ BOOST_AUTO_TEST_CASE(T21_all_abstain_rounds_keep_their_spacing) {
 BOOST_AUTO_TEST_CASE(T21_lost_messages_abstain_and_settle) {
     const auto c = make_body(21008);
     Host host(21008);
+    host.observe([&](const Observation &observation) {
+        BOOST_CHECK_LE(observation.after.round.duration, 16000000);
+    });
     auto config = default_config(512, 21008);
     const auto node = host.add_node(std::move(config), tip_with({c}));
     auto claim = std::make_shared<PeerClaim>();
@@ -878,9 +881,6 @@ BOOST_AUTO_TEST_CASE(T21_lost_messages_abstain_and_settle) {
     BOOST_CHECK(host.ledger(node).reports.empty());
     BOOST_CHECK(host.traffic().dropped > 0);
     BOOST_CHECK_EQUAL(after.batches.size(), 1U);
-    for (const auto &observation : host.observations()) {
-        BOOST_CHECK_LE(observation.after.round.duration, 16000000);
-    }
 }
 
 // Mutation: a blackout changing a preference or K, or a duration stuck high after healing, fails.
