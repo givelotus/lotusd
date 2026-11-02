@@ -87,3 +87,9 @@ if(TARGET snowstorm)
     target_compile_features(test-snowstorm-v2 PRIVATE cxx_std_20)
     target_link_libraries(test-snowstorm-v2 PRIVATE snowstorm Boost::boost)
 endif()
+
+# Guards that need no node. Run with `cmake -P`, or through the custom target.
+add_custom_target(snowstorm-v2-guards
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_oracle_boundary.cmake"
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_map_coverage.cmake"
+    VERBATIM)
