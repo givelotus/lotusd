@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.6.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.7 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -368,3 +368,13 @@ Where this section differs from an earlier one, this section wins.
 | Group | Change |
 |---|---|
 | T27 | Closure blocks a child no conflict step kept. Add a stored-OUT child in no set whose parent leaves `W`: its run clears at step 3 and the next step 2 gives none. Add a child of a stored-OUT parent, and a contested child. The mixed and large random cases change where this occurs, 79 times by the test lane's count |
+
+## Changes for contract v5.7
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| T27, T37 | The conflict rule's third branch reads the plurality floor, 30 at K=37. Cases written at floor `a` with `y+n` from 23 to 29 change. Add `y+n` of 29 and 30, a value above K, and a value below `a`. Add a Pending child of a parent out of `W`, and contested chains at `L` per level |
+| Pacing cases | Pacing starts after `repeat_cut_hold`. A case that expects it from the first repeat sets the hold to zero. Add discovery while idle and a requested cut, neither ending it |
+| New, one case | §6.11's retired child, to test the hand trace |
