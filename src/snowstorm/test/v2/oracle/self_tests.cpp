@@ -699,6 +699,56 @@ void constraint_cases() {
         k::MarkStore two_spenders(30);
         two_spenders.deny(shared70, two, {});
         CHECK(!two_spenders.marked(confirmed(70)));
+        // §8.5, v5.9: rounds and a time since the clock first started, read at round end. Zero is off.
+        {
+            k::MarkStore timed(3, UINT64_MAX, 2000000);
+            timed.advance_time(1000);
+            timed.observe(two);
+            for (int i = 0; i < 10; ++i) {
+                timed.advance_time(1000 + 100000 * static_cast<u64>(i));
+                timed.round_end(two, {}, {});
+                CHECK(!timed.marked(confirmed(70)));
+            }
+            // Time alone fires nothing: it takes a round end.
+            timed.advance_time(2001000);
+            CHECK(!timed.marked(confirmed(70)));
+            timed.round_end(two, {}, {});
+            CHECK(timed.bound_bit(confirmed(70)) && timed.contested(m1));
+            // Time passes first, and rounds finish later: the third round end fires.
+            k::MarkStore rounds_last(3, UINT64_MAX, 2000000);
+            rounds_last.observe(two);
+            rounds_last.advance_time(5000000);
+            rounds_last.round_end(two, {}, {});
+            rounds_last.round_end(two, {}, {});
+            CHECK(!rounds_last.marked(confirmed(70)));
+            rounds_last.round_end(two, {}, {});
+            CHECK(rounds_last.bound_bit(confirmed(70)));
+            // One spender left: the same time, on its own clock.
+            k::MarkStore lone_timed(1, UINT64_MAX, 2000000);
+            lone_timed.observe(two);
+            const std::vector<o::Body> m1_alone{m1};
+            lone_timed.round_end(m1_alone, {}, {});
+            CHECK(!lone_timed.marked(confirmed(70)));
+            lone_timed.advance_time(2000000);
+            lone_timed.round_end(m1_alone, {}, {});
+            CHECK(lone_timed.bound_bit(confirmed(70)));
+            // A denial bit sets at the outcome, whatever the time.
+            k::MarkStore denied(1, UINT64_MAX, 2000000);
+            denied.deny(shared70, m1_alone, {});
+            CHECK(denied.denial_bit(confirmed(70)));
+            // A lift's restart gives the rounds back and leaves the time.
+            k::MarkStore restart(2, UINT64_MAX, 2000000);
+            restart.observe(two);
+            restart.round_end(m1_alone, {}, {});
+            restart.deny(shared70, m1_alone, {});
+            restart.advance_time(9000000);
+            restart.admitted(m2, two);
+            CHECK(restart.restart_bit(confirmed(70)) && !restart.marked(confirmed(70)));
+            restart.round_end(two, {}, {});
+            CHECK(!restart.marked(confirmed(70)));
+            restart.round_end(two, {}, {});
+            CHECK(restart.bound_bit(confirmed(70)));
+        }
         // §8.5: the bound fires at one spender, on a clock two spenders started.
         k::MarkStore one_left(3);
         one_left.observe(two);

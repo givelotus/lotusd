@@ -17,6 +17,7 @@ using namespace snowstorm::v2::test;
 using namespace snowstorm::v2::test::rounds;
 
 namespace {
+using snowstorm::Time;
 constexpr std::uint32_t K32 = 32, BOUND = 30;
 /** W={c} plus a pair split evenly, so neither member's counters move. */
 struct EvenPair {
@@ -52,7 +53,7 @@ struct EvenPair {
         }
     }
 };
-LinkOptions with_rtt(snowstorm::Time rtt) {
+LinkOptions with_rtt(Time rtt) {
     LinkOptions link;
     link.initial_rtt = rtt;
     return link;
@@ -452,6 +453,7 @@ BOOST_AUTO_TEST_CASE(T38_marks_at_the_limit_are_counted_and_the_outcome_stands) 
     const std::vector<TxHandle> refused{make_body(39011), make_body(39012)};
     Scripted s(39010, K32 + 1, 512, {c}, [](Config &config) {
         config.sample_size = K32;
+        config.contested_min_time = 0;
         config.max_indexed_inputs = limit;
         config.max_inputs_per_body = per_list;
     }, long_first_round());
@@ -871,6 +873,90 @@ BOOST_AUTO_TEST_CASE(T21_marks_and_clocks_stand_across_a_drop_below_seven) {
         }
         BOOST_CHECK_EQUAL(after.counters.contested_sets, marks);
     }
+}
+
+// §8.5, v5.9: a bound also needs contested_min_time since its set's clock first started, read at round end.
+// Mutation: no time test marks at the 30th round, and fails the first check. Time added to the rounds, or a mark that
+// needs a second bound, fails the mark's position. A timer that marks with no round end fails the check at T. A
+// default other than 2 s fails the first lines, and a zero that's read as a default fails the last arm.
+BOOST_AUTO_TEST_CASE(T38_the_bound_waits_for_contested_min_time_and_fires_at_the_first_round_end_after_it) {
+    constexpr Time min_time = 2000000;
+    BOOST_REQUIRE_EQUAL(Config{}.contested_min_time, min_time);
+    const auto c = make_body(39800), a = make_body(39801), b = make_conflict(39802, a);
+    Scripted s(39800, K32 + 1, 512, {c, a, b}, [](Config &config) { config.sample_size = K32; }, with_rtt(1000));
+    const auto start = s.host.now();
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
+    std::set<Time> round_starts;
+    s.host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send && poll_in(*send)) round_starts.insert(time);
+        }
+    });
+    // Rounds well past the bound, in far less than the time.
+    for (std::uint32_t round = 0; round < BOUND + 10; ++round) {
+        d.await();
+        vote(d, K32, {{idc, K32}, {ida, K32 / 2}, {idb, K32 / 2}});
+    }
+    BOOST_REQUIRE_LT(s.host.now(), start + min_time);
+    auto after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    BOOST_CHECK(observed(after, a).effective_in != observed(after, b).effective_in);
+    // On to the time, with rounds ending on their timers. Nothing fires until a round ends after it.
+    s.host.run_for(start + min_time - s.host.now());
+    BOOST_CHECK_EQUAL(s.host.stats(s.node).counters.contested_sets, 0U);
+    const auto crossed = s.host.now();
+    round_starts.clear();
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.contested_sets >= 1; }, crossed + 120000000));
+    after = s.host.stats(s.node);
+    BOOST_CHECK(!observed(after, a).effective_in && !observed(after, b).effective_in);
+    // The first round end: no other round opened between the time and the mark.
+    BOOST_CHECK(std::none_of(round_starts.begin(), round_starts.end(), [&](Time t) { return t < s.host.now(); }));
+
+    // Zero turns it off: the 30th round, at once.
+    const auto x = make_body(39810), y = make_body(39811), z = make_conflict(39812, y);
+    Scripted off(39810, K32 + 1, 512, {x, y, z}, sample_32, with_rtt(1000));
+    const auto off_start = off.host.now();
+    Driver off_driver(off.host, off.node);
+    const auto idx = off.host.id_of(off.node, x), idy = off.host.id_of(off.node, y), idz = off.host.id_of(off.node, z);
+    for (std::uint32_t round = 0; round < BOUND; ++round) {
+        BOOST_REQUIRE_EQUAL(off.host.stats(off.node).counters.contested_sets, 0U);
+        off_driver.await();
+        vote(off_driver, K32, {{idx, K32}, {idy, K32 / 2}, {idz, K32 / 2}});
+    }
+    BOOST_CHECK_GE(off.host.stats(off.node).counters.contested_sets, 1U);
+    BOOST_CHECK_LT(off.host.now(), off_start + min_time);
+}
+
+// §8.5, v5.9: "a lift's restart gives the rounds back and doesn't move it." The clock first starts at time zero, the
+// lift comes after the time, and the rounds it gives back are fast, so the time is no longer what's waited on.
+// Mutation: a restart that moves the time holds a past the 30th round. No restart takes a out at once.
+BOOST_AUTO_TEST_CASE(T38_a_lifts_restart_gives_the_rounds_back_and_leaves_the_time) {
+    constexpr Time min_time = 2000000;
+    const auto c = make_body(39820), a = make_body(39821), b = make_conflict(39822, a), x = make_conflict(39823, a);
+    Scripted s(39820, K32 + 1, 512, {c, a, b}, [](Config &config) { config.sample_size = K32; }, with_rtt(1000));
+    const auto start = s.host.now();
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
+    Refuser refuser{s, d, idc};
+    for (unsigned round = 0; round < 10; ++round) {
+        d.await();
+        vote(d, K32, {{idc, K32}, {ida, K32 / 2}, {idb, K32 / 2}});
+    }
+    s.host.remove(s.node, key_of(b));
+    refuser.refuse(x, a->spent_inputs()[0], ida);
+    BOOST_REQUIRE(!observed(s.host.stats(s.node), a).effective_in);
+    refuser.rounds(BOUND, ida);
+    if (s.host.now() < start + min_time) s.host.run_for(start + min_time - s.host.now());
+    s.host.admit(s.node, x);
+    const auto lift = s.host.now();
+    BOOST_CHECK(observed(s.host.stats(s.node), a).effective_in);
+    refuser.rounds(BOUND - 1, ida);
+    BOOST_CHECK(observed(s.host.stats(s.node), a).effective_in);
+    refuser.rounds(1, ida);
+    BOOST_CHECK(!observed(s.host.stats(s.node), a).effective_in);
+    BOOST_REQUIRE_LT(s.host.now(), lift + min_time);
 }
 
 // §7.7 with the flag off, T54's only required part. The core's half of "identical": the record ends as §7.3 says,
