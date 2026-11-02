@@ -414,6 +414,7 @@ std::uint32_t default_contested_bound(const RunTable &table, std::uint32_t k) no
     const auto top = table.max_run_length(k, RunScope::root);
     if (top == 0) return 0;
     // The shortest root run at constant y, or 0 when y is below the gate or never qualifies.
+    // §8.5: y=K-floor(K/5) lets a pair survive 20% silent peers.
     const auto first_qualifying = [&](std::uint32_t y) -> std::uint32_t {
         if (y < table.threshold(k)) return 0;
         const auto score = table.score(k, y);
@@ -424,9 +425,9 @@ std::uint32_t default_contested_bound(const RunTable &table, std::uint32_t k) no
         }
         return 0;
     };
-    auto length = first_qualifying(k - 1);
+    auto length = first_qualifying(k - k / 5);
     if (length == 0) length = first_qualifying(k);
-    return std::max<std::uint32_t>(30, length + 17);
+    return std::max<std::uint32_t>(30, length + 18);
 }
 ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &threshold) noexcept {
     if (k < 3 || k > MAX_SAMPLE_SIZE || !beta_in_domain(beta)) return ApiError::invalid_argument;
