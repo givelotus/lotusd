@@ -48,6 +48,11 @@ TxHash hash_from_seed(std::uint64_t seed) { return tagged('h', seed); }
 namespace {
 using Sum = std::array<std::uint64_t, 4>;
 Sum digest_of(const TxKey &key) {
+    // A full audit recomputes roots on every call, from these same few pure digests.
+    static thread_local std::map<TxKey, Sum> known;
+    const auto found = known.find(key);
+    if (found != known.end()) return found->second;
+    if (known.size() >= (1U << 20)) known.clear();
     Byte message[65];
     message[0] = 'b';
     std::copy(key.txid.begin(), key.txid.end(), message + 1);
@@ -57,6 +62,7 @@ Sum digest_of(const TxKey &key) {
     for (int w = 0; w < 4; ++w) {
         for (int b = 0; b < 8; ++b) out[w] |= std::uint64_t{hash[8 * w + b]} << (8 * b);
     }
+    known.emplace(key, out);
     return out;
 }
 void add(Sum &sum, const Sum &value) {

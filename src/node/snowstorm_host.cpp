@@ -1233,6 +1233,8 @@ void SnowstormHost::Complete(uint64_t fetch_id, ss::BodyOutcome outcome) {
             }
             break;
         case ss::BodyStatus::refused: ++m_counters.refused; break;
+        // This node holds no body yet.
+        case ss::BodyStatus::held: break;
     }
     outcome.fetch_id = fetch_id;
     Apply(outcome);
