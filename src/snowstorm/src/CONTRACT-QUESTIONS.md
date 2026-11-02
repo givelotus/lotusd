@@ -133,3 +133,11 @@ A repair-bound record also needs a limit, since `admitted` waits for a `TxAdmitt
 
 "Reported by at least `a` replies" could include a reply later found invalid. Reading used: only slots that ended
 as voted count. That includes an undecoded fallback reply, whose `root_vote` is a free claim in any case.
+
+## Q20. Whether a stored-OUT loser is blocked (§8.5)
+
+§8.5 says of a conflict set: "every other member is effectively OUT and blocked", and "a blocked item cannot gain
+IN confidence". The node applies this to stored-OUT members too, so a stored-OUT side that isn't preferred gains no
+IN run, and it reports `blocked_by_conflict`. The test lane's model at `3aba9e3265` blocks only stored-IN and FINAL-in
+members, and lets the stored-OUT loser build a run. It also lets an adopted body contribute while contested, where the
+node requires it to be eligible. One of the two needs a sentence from the contract. The node keeps the literal text.
