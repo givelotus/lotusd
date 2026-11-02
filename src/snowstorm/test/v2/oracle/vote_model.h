@@ -53,9 +53,9 @@ inline constexpr u64 CONFLICT_COUNTER_CAP = 8; ///< §8.2: in a conflict set.
 /** What §8.2's update reads beyond the votes. Both default to the plain case. */
 struct RoundContext {
     bool in_conflict_set{};
-    /** §8.2: `y+n` the conflict rule's fallback needs. 0 selects the contract's `a`. A parameter,
-     * since the review of v5.6.1 expects this to change, so no case pins a value between. */
-    u32 fallback_floor{};
+    /** §8.2: `conflict_plurality_floor`. Zero selects K-floor(K/5), a lower value is raised to a,
+     * and a value above K turns the third branch off. Provisional. */
+    u32 plurality_floor{};
 };
 /** §§8.2-8.4: one item lifetime. */
 struct ItemState {

@@ -114,7 +114,7 @@ BOOST_AUTO_TEST_CASE(T38_a_contested_member_keeps_its_run_and_final_in_lifts_the
     for (unsigned round = 1; round <= 2; ++round) {
         p.d.await();
         vote(p.d, K32, {{p.idc, K32}, {p.ida, K32}, {p.idb, K32 / 2}});
-        model.round(K32, K32, 0, law, {true});
+        model.round(K32, K32, 0, law, {true, false});
         const auto after = p.s.host.stats(p.s.node);
         const auto *item = find_item(after, p.ida);
         BOOST_REQUIRE(item != nullptr);
@@ -126,7 +126,7 @@ BOOST_AUTO_TEST_CASE(T38_a_contested_member_keeps_its_run_and_final_in_lifts_the
     }
     p.d.await();
     vote(p.d, K32, {{p.idc, K32}, {p.ida, K32}, {p.idb, K32 / 2}});
-    model.round(K32, K32, 0, law, {true});
+    model.round(K32, K32, 0, law, {true, false});
     BOOST_REQUIRE(model.final_side == ov::Side::in);
     const auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK(find_item(after, p.ida)->finality == Finality::final_in);
