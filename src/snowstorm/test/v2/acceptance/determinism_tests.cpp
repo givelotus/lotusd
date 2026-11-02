@@ -46,7 +46,7 @@ struct Recovery {
     TxHandle c, x;
     Host h;
     std::vector<Connection> links;
-    explicit Recovery(std::uint64_t seed, HostOptions options = {})
+    explicit Recovery(std::uint64_t seed, HostOptions options = HostOptions{false, true})
         : c(make_body(seed * 4 + 1)), x(make_body(seed * 4 + 2)), h(seed, options) {
         h.add_node(default_config(128, seed + 1), tip_with({c}));
         for (NodeId n = 1; n < 4; ++n) h.add_node(default_config(128, seed + 1 + n), tip_with({c, x}));
@@ -91,7 +91,7 @@ Bytes deterministic_transcript(bool write) {
     for (std::size_t i = 0; i < 5; ++i) {
         for (unsigned j = 0; j < 3; ++j) own[i].push_back(make_body(100 * i + j + 1));
     }
-    Host host(seed);
+    Host host(seed, HostOptions{false, true});
     for (std::size_t i = 0; i < 5; ++i) {
         std::vector<TxHandle> held;
         for (std::size_t other = 0; other < 5; ++other) {
@@ -310,6 +310,7 @@ bool scheduled_phase(const std::vector<BodyEvent> &events, TrafficClass phase) {
 HostOptions light_options() {
     HostOptions light;
     light.retain_observations = false;
+    light.retain_transcript = true;
     light.observation_mode = ObservationMode::simulation_observation;
     return light;
 }
@@ -332,7 +333,7 @@ BOOST_AUTO_TEST_CASE(T15_transcript_process) {
     BOOST_REQUIRE(!bytes.empty());
 }
 BOOST_AUTO_TEST_CASE(Host_observation_mode_preserves_actual_actions_and_truth) {
-    HostOptions full;
+    const HostOptions full{false, true};
     const auto a = observation_run(full);
     const auto b = observation_run(light_options());
     require_same_run(a, b);
@@ -342,9 +343,9 @@ BOOST_AUTO_TEST_CASE(Host_observation_mode_preserves_actual_actions_and_truth) {
     BOOST_CHECK_EQUAL(b.traffic.decode_checks, 0U);
 }
 BOOST_AUTO_TEST_CASE(Host_fixed_transport_policy_preserves_default_delivery) {
-    const auto absent = observation_run(HostOptions{});
+    const auto absent = observation_run(HostOptions{false, true});
     std::uint64_t calls = 0;
-    const auto fixed = observation_run(HostOptions{}, [&](Host &h) {
+    const auto fixed = observation_run(HostOptions{false, true}, [&](Host &h) {
         h.set_transport_policy([&](const TransportInput &input) {
             ++calls;
             BOOST_CHECK(!input.from_wire_peer);
@@ -732,9 +733,9 @@ BOOST_AUTO_TEST_CASE(Host_body_cancellation_preserves_physical_arrivals_and_term
     }
 }
 BOOST_AUTO_TEST_CASE(Host_body_observer_noninterference_and_full_light_equivalence) {
-    const auto baseline = observation_run(HostOptions{});
+    const auto baseline = observation_run(HostOptions{false, true});
     std::uint64_t observations = 0;
-    const auto observed = observation_run(HostOptions{}, [&](Host &h) {
+    const auto observed = observation_run(HostOptions{false, true}, [&](Host &h) {
         h.observe_delivery([&](const DeliveryObservation &) { ++observations; });
     });
     BOOST_CHECK_GT(observations, 0U);
@@ -746,7 +747,7 @@ BOOST_AUTO_TEST_CASE(Host_body_observer_noninterference_and_full_light_equivalen
         h.set_body_service_policy(body_policy(10000, 50));
     };
     std::vector<BodyEvent> full_events, light_events;
-    const auto full = observation_run(HostOptions{}, [&](Host &h) {
+    const auto full = observation_run(HostOptions{false, true}, [&](Host &h) {
         configure(h);
         collect_body(h, full_events);
     });
@@ -835,7 +836,7 @@ BOOST_AUTO_TEST_CASE(Host_body_and_reconciliation_share_service_ready_directed_q
 }
 BOOST_AUTO_TEST_CASE(Host_body_callback_guards_and_policy_install_boundaries) {
     for (bool light : {false, true}) {
-        Recovery r(0x7159a1, light ? light_options() : HostOptions{});
+        Recovery r(0x7159a1, light ? light_options() : HostOptions{false, true});
         Host &h = r.h;
         BOOST_CHECK_THROW(h.set_body_service_policy(body_policy()), std::exception);
         h.set_transport_policy([](const TransportInput &) { return TransportDecision{10, false}; });
@@ -877,7 +878,7 @@ BOOST_AUTO_TEST_CASE(Host_body_callback_guards_and_policy_install_boundaries) {
         BOOST_CHECK_GT(observer_checks, 0U);
         BOOST_CHECK_GT(policy_checks, 0U);
         BOOST_CHECK_EQUAL(h.truth(0).size(), 2U);
-        if (light) BOOST_CHECK(h.observations().empty());
+        if (light) BOOST_CHECK_EQUAL(h.observation_count(), 0U);
     }
 }
 BOOST_AUTO_TEST_CASE(Host_body_payload_and_time_boundaries) {
@@ -1053,7 +1054,7 @@ BOOST_AUTO_TEST_CASE(Host_scheduled_reconciliation_wire_disconnect_counts_outbou
 }
 BOOST_AUTO_TEST_CASE(Host_body_request_and_serve_callbacks_reject_mutation) {
     for (bool light : {false, true}) {
-        Recovery r(0x715ca11, light ? light_options() : HostOptions{});
+        Recovery r(0x715ca11, light ? light_options() : HostOptions{false, true});
         Host &h = r.h;
         unsigned request_calls = 0, serve_calls = 0;
         const auto reject_mutation = [&] {
@@ -1155,7 +1156,7 @@ BOOST_AUTO_TEST_CASE(Host_removal_flushes_token_associated_admission_once_before
     using TC = TrafficClass;
     for (bool body_specific : {false, true}) {
         for (bool light : {false, true}) {
-            Recovery r(0x715f105, light ? light_options() : HostOptions{});
+            Recovery r(0x715f105, light ? light_options() : HostOptions{false, true});
             Host &h = r.h;
             std::vector<std::string> order;
             std::optional<FetchId> token;
