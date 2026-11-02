@@ -64,6 +64,15 @@ struct BodyRec {
     mutable bool blocked_dependency{};
     mutable bool kept{};           // Working flag of the §8.5 computation.
     mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
+    // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
+    static constexpr std::uint64_t NO_CLOCK{UINT64_MAX};
+    mutable std::uint64_t conflict_clock{NO_CLOCK};  // Refreshed: its set's earliest shared outpoint clock.
+    mutable bool contested{};          // Refreshed: it spends a marked outpoint, or its set has no record.
+    mutable bool no_record_counted{};  // §8.5: its set has been counted as contested with no record.
+    mutable bool in_conflict_set{};    // Refreshed: a component of two or more unfrozen bodies.
+    mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
+    mutable bool contributes{};        // Working flag: this body stands for its bucket.
+    mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
 };
@@ -91,6 +100,8 @@ struct Item {
     bool pending{};
     bool blocked{};
     bool double_final_reported{};
+    bool in_conflict{};  // §8.2: an active body of this item is in a conflict set.
+    const BodyRec *adopted{};  // §8.5: the body a majority's root showed for this bucket.
 };
 /** §7.2: one recovery record. The expected hash lives in its own small table. */
 struct RecoveryRecord {
@@ -124,6 +135,40 @@ struct PeerState {
     bool quota_reported{};
     bool over_mark_quota{};
 };
+/** §8.5: one outpoint's clock and marks. They last until the tip. */
+struct OutpointMark {
+    std::uint64_t clock{BodyRec::NO_CLOCK};
+    bool bound{};
+    bool denial{};
+    bool restarted{};  // §8.5: a lift has used this outpoint's one clock restart for the tip.
+};
+/** One connection's rarely used timing. Apart from PeerState so that record stays within §12's 128 bytes. */
+struct PeerTiming {
+    PollId late_poll_id{};  // §6.9: the late record. Poll IDs start at 1, so 0 means empty.
+    Time late_sent{};
+    std::optional<Time> repair_started;  // §6.12: limits a poller to one repair per interval.
+    std::optional<Time> repair_served;   // §6.12: limits a responder per connection.
+    std::optional<Time> cumulative_served;  // §6.11: the last mode 2 poll served here.
+};
+/** §6.12: one running repair, in a slot outside K. It exists only after the trigger fires. */
+struct RepairSession {
+    PeerId peer{};
+    PollId poll_id{};
+    Nonce nonce{};
+    Header header{};
+    Time deadline{};
+    std::uint8_t scope{};
+    std::vector<RepairRange> ranges;
+};
+/** §6.12: a repair-bound record for one (ID, hash), kept apart from the ID's rows of §7.1. */
+struct RepairFetch {
+    FetchId token{};
+    ShortId id{};
+    TxHash hash{};
+    PeerId donor{};
+    Time deadline{};
+    bool awaiting_admission{};
+};
 /** §6.5: one captured record. Vote totals accumulate here as replies arrive. */
 struct CaptureRecord {
     ShortId id{};
@@ -142,6 +187,8 @@ struct Slot {
     TerminalCause cause{TerminalCause::none};
     bool root_match{};
     bool observed{};
+    bool same_ids{};  // §6.6: this reply showed equal IDs under a different root.
+    Root root_vote{}; // §8.5: the reported root, read when the slot ends as voted.
 };
 /** §6.7: an incomplete fallback reply: its cells and one invariant residual per index. */
 struct RetainedReply {
@@ -152,6 +199,13 @@ struct RetainedReply {
 };
 struct Round {
     bool open{};
+    bool sampled_all{};  // §8.2: this round sampled every pollable peer.
+    bool cumulative{};   // §6.11: every slot polls in mode 2.
+    bool probe_answered{};  // §6.11: the probe drew anything but an abstention.
+    PeerId probe_peer{};
+    PollId probe_poll_id{};
+    std::uint32_t behind_abstentions{};
+    std::size_t rescue_cursor{};  // §6.7: the slot after the last one retried.
     std::uint32_t population{};
     std::uint32_t k{};
     std::uint32_t threshold{};
@@ -193,7 +247,7 @@ struct RoundMemory {
 };
 enum Resource : std::size_t {
     R_BODIES, R_BY_ID, R_SPENT, R_ITEMS, R_RECORDS, R_HASHES, R_TOKENS, R_DEADLINES,
-    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_COUNT
+    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_MARKS, R_COUNT
 };
 } // namespace detail
 
@@ -219,12 +273,17 @@ private:
     void handle(const TipChanged &event);
     void handle(const JournalOverflowed &event);
     void handle(const MempoolResync &event);
+    void handle(const HoldSpaceAvailable &event);
     void schedule_timer();
     std::optional<Time> next_wakeup() const;
     std::uint32_t pollable_peers() const noexcept;
     void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
     void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
     bool idle_cut_ready() const noexcept;
+    bool cut_rate_allows() const noexcept;
+    void open_set_changed();
+    void perform_automatic_cut();
+    void clear_cut_window() noexcept;
 
     // --- node_sets.cpp.
     static bool valid_entry(const AdmittedEntry &entry) noexcept;
@@ -236,6 +295,7 @@ private:
     detail::Item &fresh_item(ShortId id, Preference preference);
     bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;
     bool conflicts_active(BodyPtr body) const;
+    bool touches_active(BodyPtr body) const;
     bool has_active_child(BodyPtr body) const;
     bool has_body_class(ShortId id, BodyClass cls) const;
     bool in_ref(ShortId id) const;
@@ -247,7 +307,21 @@ private:
         mutate();
         sync_ref(id, before);
     }
-    void recompute_candidate();
+    static BodyPtr conflict_root(BodyPtr body);
+    void refresh_conflict_sets();
+    void advance_conflict_clocks();
+    void clear_conflict_marks();
+    void lift_marks_on_final_in();
+    void lift_denial_marks(BodyPtr admitted);
+    bool outpoint_marked(const OutPointKey &outpoint) const;
+    bool spent_by_final_in(const OutPointKey &outpoint) const;
+    detail::OutpointMark *mark_record(const OutPointKey &outpoint);
+    void apply_hold_limit_marks(std::span<const OutPointKey> outpoints);
+    bool valid_conflict_outpoints(const BodyOutcome &event) const;
+    void update_bucket_adoption();
+    bool body_eligible(BodyPtr body) const;
+    void choose_bucket_contributors();
+    void recompute_candidate(bool already_changed = false);
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
     void clear_root_run();
@@ -279,6 +353,10 @@ private:
     void lost_fetch(ShortId id, Record &record, PeerId failed);
     void enter_final_wait(ShortId id, Record &record);
     void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
+    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
+    void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash);
+    void enter_hold_backoff(ShortId id);
+    void outcome_frozen_conflict(ShortId id);
     bool add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault);
     void charge_mark(PeerId donor, bool fault);
     void set_deadline(ShortId id, Record &record, Time at);
@@ -292,6 +370,7 @@ private:
     // --- node_responder.cpp.
     void handle_poll(PeerId peer, detail::PeerState &state, ByteSpan bytes);
     bool select_state(const Header &header, const detail::BatchRecord *&history) const;
+    std::size_t retained_overlay_count(const Root &root) const;
     /** End of the one staged extension, or 0 when none is staged. */
     std::uint64_t staged_end() const noexcept {
         const auto range = sketch_.extension_range();
@@ -315,6 +394,26 @@ private:
     // --- node_poller.cpp.
     void handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes);
     void resolve_terminal(detail::Slot &slot, TerminalCause cause);
+    void note_late_record(const detail::Slot &slot);
+    void add_frozen_to_capture(detail::Round &round);
+    void collect_frozen_ids(std::vector<ShortId> &out) const;
+    void send_probe(PeerId peer);
+    void update_catchup(Time logical_end);
+    void poller_reference(std::vector<ShortId> &out) const;
+    // --- node_repair.cpp: §6.12.
+    void start_repair();
+    void send_repair_request(detail::RepairSession &session);
+    void handle_repair_request(PeerId peer, detail::PeerState &state, ByteSpan bytes);
+    void handle_repair_reply(PeerId peer, ByteSpan bytes);
+    bool abort_repair_on_abstain(PeerId peer, PollId poll_id);
+    void end_repair(std::size_t index);
+    void clear_repairs();
+    void expire_repairs();
+    void forget_repair_peer(PeerId peer);
+    bool repair_outcome(const BodyOutcome &event);
+    bool repair_admission(const AdmittedEntry &entry, ShortId id);
+    void repair_summary(const Nonce &nonce, std::span<const BodyPtr> bodies, RepairRange range, RepairRangeReply &out, bool list_hashes) const;
+    void collect_candidate_bodies(const detail::BatchRecord *history, bool cumulative, std::vector<BodyPtr> &out) const;
     void handle_match(detail::Slot &slot, const ReplyMatch &reply);
     void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
     void handle_fallback(std::size_t slot_index, const Reply &reply);
@@ -371,6 +470,10 @@ private:
     JournalSeq last_seq_{};
     bool resync_pending_{};
     bool cut_due_{};
+    bool due_from_open_set_{};       // §5.4: U changed since the last performed cut.
+    bool round_window_cut_{};        // §5.4: an automatic idle cut ran since the last round end.
+    bool round_window_cut_empty_{};  // That cut selected nothing.
+    std::uint64_t last_cut_selected_{};
     std::optional<Time> last_cut_;
     bool suspended_{};
     bool defer_recompute_{};
@@ -396,9 +499,24 @@ private:
     detail::TMap<FetchId, ShortId> tokens_;
     detail::TSet<std::pair<Time, ShortId>> deadlines_;
     detail::TSet<ShortId> probation_, rejected_, local_rejected_;
+    detail::TSet<ShortId> hold_backoff_;  // §7.3: stored within the locally rejected limit.
+    std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
+    std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
+    detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.
+    std::uint64_t marked_outpoints_{};   // Records with a bit set, so an unmarked node pays nothing.
+    std::optional<Time> last_rescue_;    // §6.7.
+    bool catchup_{};                     // §6.11.
+    bool catchup_frozen_{};
+    Time catchup_entered_{};
+    std::uint32_t isolated_rounds_{};
+    std::optional<Time> behind_since_;
     detail::TSet<std::pair<PeerId, ShortId>> unavailable_;
     detail::TMap<Root, EpochNumber> prefix_index_;
     detail::TMap<PeerId, detail::PeerState> peers_;
+    detail::TMap<PeerId, detail::PeerTiming> peer_timing_;
+    std::vector<detail::RepairSession> repairs_;
+    std::vector<detail::RepairFetch> repair_fetches_;
+    std::vector<TxHash> repair_failed_;  // §6.12: ascending, within the failure-mark limit.
     std::vector<detail::BatchRecord> batches_;
     mutable std::vector<TxHandle> view_members_;
     detail::Bucket node_budget_;
