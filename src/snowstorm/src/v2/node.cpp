@@ -356,7 +356,7 @@ Stats SnowstormNode::Impl::stats() const {
     bounded_vector("sizing_workspace", sizing_cells_.size(), sizing_cells_.capacity(), sizeof(ResidualCell) + sizeof(ResidualTerm), l.max_cells);
     variable("last_call", vector_bytes(last_call_.decodes) + vector_bytes(last_call_.reclassified_open_to_active) +
                               vector_bytes(last_call_.associated_on_admission) + vector_bytes(last_call_.round_votes_applied));
-    s.allocations.push_back({"fixed_node", 1, 1, sizeof(Impl), 0, 1});
+    variable("fixed_node", sizeof(Impl));  // §12 fixed node bytes: not a record type.
     for (const auto &a : s.allocations) s.total_requested_bytes += a.capacity_records * a.record_bytes + a.variable_bytes;
     s.counters = counters_;
     s.last_call = last_call_;
