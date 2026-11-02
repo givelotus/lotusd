@@ -2238,6 +2238,24 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
             return AdmissionVerdict::REFUSED_CONTEXT;
         }
     }
+    // Validation sees neither held ancestor's spends, so a body spending a coin
+    // one of them spends, or a child of two that conflict, would pass it. Such a
+    // body is invalid in every state, and no honest node has it.
+    {
+        std::set<COutPoint> spent;
+        const auto spends_again{[&](const CTransaction &body) {
+            for (const CTxIn &in : body.vin) {
+                if (in.nFlags != 3 && !spent.insert(in.prevout).second) return true;
+            }
+            return false;
+        }};
+        if (spends_again(*tx)) return AdmissionVerdict::REFUSED_CONTEXT;
+        for (const auto &ancestor : holding.HeldAncestors(*tx)) {
+            if (spends_again(*holding.Find(ancestor)->tx)) {
+                return AdmissionVerdict::REFUSED_CONTEXT;
+            }
+        }
+    }
     HoldValidationArgs validation;
     for (const auto *parent : holding.HeldParents(*tx)) {
         validation.held_parents.push_back(parent->tx);
@@ -2252,9 +2270,15 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // never walk, and a long chain can't make this one work without limit.
     std::vector<TxId> walk;
     std::set<TxId> seen;
-    for (const CTxIn &in : tx->vin) {
-        if (in.nFlags == 3 || holding.FindByTxId(in.prevout.GetTxId())) continue;
-        if (m_mempool.exists(in.prevout.GetTxId())) walk.push_back(in.prevout.GetTxId());
+    const auto walk_from{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+        for (const CTxIn &in : body.vin) {
+            if (in.nFlags == 3 || holding.FindByTxId(in.prevout.GetTxId())) continue;
+            if (m_mempool.exists(in.prevout.GetTxId())) walk.push_back(in.prevout.GetTxId());
+        }
+    }};
+    walk_from(*tx);
+    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
+        walk_from(*holding.Find(ancestor)->tx);
     }
     while (!walk.empty()) {
         const TxId next{walk.back()};
