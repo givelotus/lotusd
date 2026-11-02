@@ -24,6 +24,17 @@ enum class AdmissionVerdict {
     REFUSED_CONTEXT,
     //! A parent may still arrive. Keep the token open and try again.
     WAIT_FOR_PARENT,
+    //! Its only ordinary refusal is a conflict with the mempool, which the
+    //! holding set exists for. Never reported: the host then decides.
+    HOLD_CANDIDATE,
+    //! Validated, and tracked beside the mempool.
+    HELD,
+    //! Conflicts with a body this node froze on this tip.
+    REFUSED_FROZEN_CONFLICT,
+    //! Valid, with no room for it. Comes with the outpoints concerned.
+    REFUSED_HOLD_LIMIT,
+    //! Not validated, or over a transient limit. Another try may do.
+    REFUSED_HOLD_BUDGET,
 };
 
 /**
