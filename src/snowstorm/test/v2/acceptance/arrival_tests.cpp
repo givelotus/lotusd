@@ -287,24 +287,27 @@ BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
             if (order == Order::e_before_c) host.admit(0, E);
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, h.id_of(0, C)); }, 1000000));
             if (order == Order::e_after_c) host.admit(0, E);
-            // E stays in U; the live nodes saw it in no message, and the epoch number has not moved.
-            BOOST_REQUIRE(host.run_until([&](const Host &h) { return working_of(h.stats(0)).contains(key_of(C)); }, host.now() + 1000000));
+            // §8.2 at K=3: t_in needs all three peers, and N1 lacks C, so C can go OUT at the holders and
+            // AB can freeze first: §5.7's last paragraph. So both branches are legal, and E stays out of
+            // the first batch in each.
+            BOOST_REQUIRE(host.run_until([&](const Host &h) { return working_of(h.stats(0)).contains(key_of(C)) || !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
             const auto s = host.stats(0);
-            BOOST_CHECK(working_of(s) == key_set({A, B, C}));
-            BOOST_CHECK(keys_with(s, BodyClass::open) == key_set({D, E}));
-            BOOST_CHECK_EQUAL(s.epoch, 1U);
-            BOOST_CHECK(host.ledger(0).frozen.empty());
-            for (NodeId n = 0; n < 4; ++n) {
-                for (const auto &fetch : host.ledger(n).fetches) BOOST_CHECK(fetch.short_id != e_id);
+            if (host.ledger(0).frozen.empty()) {
+                BOOST_CHECK(working_of(s) == key_set({A, B, C}));
+                BOOST_CHECK(keys_with(s, BodyClass::open) == key_set({D, E}));
+                BOOST_CHECK_EQUAL(s.epoch, 1U);
+                for (NodeId n = 0; n < 4; ++n) {
+                    for (const auto &fetch : host.ledger(n).fetches) BOOST_CHECK(fetch.short_id != e_id);
+                }
+                for (NodeId n = 1; n < 4; ++n) BOOST_CHECK(!host.truth(n).contains(e_id));
             }
-            for (NodeId n = 1; n < 4; ++n) BOOST_CHECK(!host.truth(n).contains(e_id));
-            // Fresh confidence, then a freeze of exactly ABC with D and E not touched.
+            // Fresh confidence, then a freeze of AB or ABC, with D and E not touched.
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
             const auto &batch = host.ledger(0).frozen.front();
             std::set<TxKey> frozen;
             for (const auto &entry : batch.batch) frozen.insert(entry.key);
-            BOOST_CHECK(frozen == key_set({A, B, C}));
-            BOOST_CHECK(batch.overlay_root == oracle_root(key_set({A, B, C})));
+            BOOST_CHECK(frozen == key_set({A, B, C}) || frozen == key_set({A, B}));
+            BOOST_CHECK(batch.overlay_root == oracle_root(frozen));
             host.audit();
         }
     }

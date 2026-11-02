@@ -78,8 +78,8 @@ BOOST_AUTO_TEST_CASE(T39_held_in_both_arrival_orders_without_double_admission) {
     }
 }
 
-// Mutation: an outcome on a dead token that touches state fails the unchanged sets; one that sets
-// host_contract_error fails the error.
+// Mutation: an outcome on a dead token that touches state fails the sets; one that sets
+// host_contract_error fails the error list.
 BOOST_AUTO_TEST_CASE(T39_held_outcome_on_a_dead_token_is_ignored) {
     Pair p(39100);
     BodyRule rule;
@@ -92,12 +92,13 @@ BOOST_AUTO_TEST_CASE(T39_held_outcome_on_a_dead_token_is_ignored) {
     BOOST_REQUIRE(find_record(p.s.host.stats(p.s.node), p.idx) != nullptr);
     p.s.host.change_tip(p.s.node, tip_with({p.c, p.a}, 1));
     BOOST_CHECK(find_record(p.s.host.stats(p.s.node), p.idx) == nullptr);
-    const auto errors = p.s.host.ledger(p.s.node).errors.size();
+    p.s.host.mutable_ledger(p.s.node).errors.clear();
     p.s.host.run_for(6000000);
     const auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK(find_body(after, key_of(p.x)) == nullptr);
     BOOST_CHECK(find_record(after, p.idx) == nullptr);
-    BOOST_CHECK_EQUAL(p.s.host.ledger(p.s.node).errors.size(), errors);
+    // An ignored stale token may report stale_event. It is never a contract error.
+    for (const auto error : p.s.host.ledger(p.s.node).errors) BOOST_CHECK(error != ApiError::host_contract_error);
 }
 
 // Mutation: a fetch for an ID in hold backoff fails the fetch count while it holds. Punishing the donor

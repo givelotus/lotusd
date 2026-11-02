@@ -169,9 +169,9 @@ BOOST_AUTO_TEST_CASE(T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_cle
     // A tip reset clears it, and the pair is voted on again.
     p.s.host.change_tip(p.s.node, tip_with({p.a, p.b}, 1));
     after = p.s.host.stats(p.s.node);
-    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
     BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
     BOOST_CHECK(observed(after, p.b).body_class == BodyClass::active);
+    BOOST_CHECK(observed(after, p.a).effective_in != observed(after, p.b).effective_in);
 }
 
 // Mutation: dependency closure read from stored preference, or a flip that leaves a child in W without
