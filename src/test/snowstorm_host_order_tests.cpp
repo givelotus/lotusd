@@ -696,18 +696,20 @@ BOOST_AUTO_TEST_CASE(inbox_limits_each_peer_and_the_whole) {
     StartHost();
     constexpr size_t MIB{1024 * 1024};
     StallAfterDrain();
-    // 16 frames of a MiB fit one peer's share, and the 17th doesn't.
+    // Short of a MiB, so that an item's overhead still leaves room for 16.
+    const size_t frame{MIB - 1024};
+    // 16 of these fit one peer's share, and the 17th doesn't.
     for (int i{0}; i < 17; ++i) {
-        SendCore(PEER_A, MIB);
+        SendCore(PEER_A, frame);
     }
     // Another peer isn't charged for that.
     for (int i{0}; i < 16; ++i) {
-        SendCore(PEER_B, MIB);
+        SendCore(PEER_B, frame);
     }
     // Eight peers at their share reach the global limit, so a ninth is refused.
     for (NodeId peer{20}; peer < 26; ++peer) {
         for (int i{0}; i < 16; ++i) {
-            SendCore(peer, MIB);
+            SendCore(peer, frame);
         }
     }
     SendCore(/*peer=*/30, MIB);
@@ -718,6 +720,22 @@ BOOST_AUTO_TEST_CASE(inbox_limits_each_peer_and_the_whole) {
     SendCore(PEER_A, MIB);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("inbox_drops"), 2);
+}
+
+BOOST_AUTO_TEST_CASE(inbox_counts_more_than_the_payload) {
+    StartHost();
+    StallAfterDrain();
+    // These add up to a sixty-fourth of a peer's share in payload. Each also holds
+    // a queue item, which is what has to run out.
+    constexpr int FRAMES{1 << 18};
+    for (int i{0}; i < FRAMES; ++i) {
+        SendCore(PEER_A, 1);
+    }
+    state->Open();
+    Settle();
+    const auto drops{HostCounter("inbox_drops")};
+    BOOST_CHECK_GT(drops, 0);
+    BOOST_CHECK_LT(drops, FRAMES);
 }
 
 BOOST_AUTO_TEST_CASE(outbox_limits_each_peer) {
