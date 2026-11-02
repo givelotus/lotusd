@@ -628,6 +628,55 @@ BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {
     BOOST_CHECK(too_deep.refusal != ss::RefusalReason::hold_limit);
 }
 
+BOOST_AUTO_TEST_CASE(child_spending_a_coin_its_held_parent_spends_is_refused) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    const auto parent{admission_test::SignedSpend(wallet, {output}, 2, true, 4)};
+    AdmitDirectly(loser);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, parent).status == ss::BodyStatus::held);
+    const admission_test::SpendableOutput parent_out{COutPoint(parent->GetId(), 0),
+                                                     parent->vout[0].nValue};
+    const auto child{admission_test::SignedSpend(wallet, {parent_out, output}, 2, true, 6)};
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 2, child).status != ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(child_of_two_conflicting_held_parents_is_refused) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    const auto one{admission_test::SignedSpend(wallet, {output}, 2, true, 4)};
+    const auto two{admission_test::SignedSpend(wallet, {output}, 2, true, 6)};
+    AdmitDirectly(loser);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, one).status == ss::BodyStatus::held);
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 2, two).status == ss::BodyStatus::held);
+    const auto child{admission_test::SignedSpend(
+        wallet,
+        {admission_test::SpendableOutput{COutPoint(one->GetId(), 0), one->vout[0].nValue},
+         admission_test::SpendableOutput{COutPoint(two->GetId(), 0), two->vout[0].nValue}},
+        2, true, 8)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A + 2, 3, child).status != ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 2);
+}
+
+BOOST_AUTO_TEST_CASE(child_spending_what_its_held_parent_builds_on_is_refused) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto base{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    AdmitDirectly(base);
+    const auto loser{admission_test::SignedChild(wallet, base, 0, true, 2)};
+    AdmitDirectly(loser);
+    const auto parent{admission_test::SignedChild(wallet, base, 0, true, 4)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, parent).status == ss::BodyStatus::held);
+    // Entering would replace `base`, which its own held parent spends.
+    const admission_test::SpendableOutput parent_out{COutPoint(parent->GetId(), 0),
+                                                     parent->vout[0].nValue};
+    const auto child{admission_test::SignedSpend(wallet, {parent_out, output}, 2, true, 6)};
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 2, child).status != ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(body_spending_what_it_replaces_is_refused) {
     StartHost();
     const auto [loser, other]{Conflict()};
