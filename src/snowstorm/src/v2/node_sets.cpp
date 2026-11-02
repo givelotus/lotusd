@@ -433,8 +433,11 @@ void SnowstormNode::Impl::perform_cut() {
 /** §5.4: Kahn's order over open bodies with ties by ascending incarnation. A body whose parent
  * is deferred is never released, which has the same result as visiting it to defer it. */
 void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint64_t &deferred) {
-    using Entry = std::pair<Incarnation, BodyPtr>;
-    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> ready;
+    // Ties use the body's key, so a host that repeats an incarnation can't make order depend on addresses.
+    const auto later = [](BodyPtr a, BodyPtr b) {
+        return a->incarnation != b->incarnation ? a->incarnation > b->incarnation : b->key() < a->key();
+    };
+    std::priority_queue<BodyPtr, std::vector<BodyPtr>, decltype(later)> ready(later);
     for (const auto &body : bodies_) {
         body.kept = false;
         if (body.cls != BodyClass::open) continue;
@@ -452,11 +455,11 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
             if (tracked && !frozen) ++waiting;
         }
         body.waiting_parents = waiting;
-        if (waiting == 0) ready.emplace(body.incarnation, &body);
+        if (waiting == 0) ready.push(&body);
     }
     std::vector<BodyPtr> chosen, children;
     while (!ready.empty()) {
-        const auto body = ready.top().second;
+        const auto body = ready.top();
         ready.pop();
         bool blocked = false;
         for (const auto &input : body->tx->spent_inputs()) {
@@ -479,7 +482,7 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
         std::sort(children.begin(), children.end());
         children.erase(std::unique(children.begin(), children.end()), children.end());
         for (const auto child : children) {
-            if (--child->waiting_parents == 0) ready.emplace(child->incarnation, child);
+            if (--child->waiting_parents == 0) ready.push(child);
         }
     }
     for (const auto body : chosen) {

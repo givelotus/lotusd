@@ -48,7 +48,8 @@ void SnowstormNode::Impl::return_step() {
     std::vector<ShortId> reference;
     if (!round_.retained.empty()) collect_reference(reference);
     for (auto &[id, record] : records_) {
-        if (record.waited) clear_deadline(id, record);
+        // A record that retried and now awaits admission keeps that state's own limit (§7.5).
+        if (record.waited && record.state != RecordState::awaiting_admission) clear_deadline(id, record);
         record.waited = false;
         record.recovery_epoch = 0;
     }

@@ -81,6 +81,8 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         }
         for (const auto body : opened) make_active(body, Preference::out);
         last_call_.reclassified_open_to_active.push_back(id);
+        // §8.5: a membership event. An existing Pending item can already prefer IN.
+        if (items_.find(id)->second.preference == Preference::in) recompute_candidate();
         return;
     }
     // Row 3.
@@ -346,7 +348,8 @@ void SnowstormNode::Impl::forget_donor(PeerId peer) {
 /** §5.5 step 3 [D5]: keep token, hash, donors and reservation; leave P and Ref. */
 void SnowstormNode::Impl::make_records_dormant() {
     for (auto &[id, record] : records_) {
-        if (record.waited) clear_deadline(id, record);
+        // A record that retried and now awaits admission keeps that state's own limit (§7.5).
+        if (record.waited && record.state != RecordState::awaiting_admission) clear_deadline(id, record);
         record.waited = false;
     }
 }

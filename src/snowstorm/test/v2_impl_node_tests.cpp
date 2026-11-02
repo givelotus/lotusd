@@ -851,6 +851,85 @@ BOOST_AUTO_TEST_CASE(final_in_sets_stored_in_and_keeps_counters) {
     BOOST_CHECK_LT(item.count_in, item.count_out);
     BOOST_CHECK(body_of(stats, x).effective_in);
 }
+/** §7.5: a record that waited, retried and now awaits admission keeps that state's limit through an idle cut. */
+BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
+    auto node = connected_node(3);
+    const auto common = tx(1), stranger = tx(77);
+    node.apply(tip_event({{common, 1}}), 0);
+    auto both = std::vector<ShortId>{id_of(common), id_of(stranger)};
+    std::sort(both.begin(), both.end());
+    Time now = 0;
+    std::optional<FetchBody> fetch;
+    const auto round = [&] {
+        const auto opened = node.apply(TimerFired{}, ++now);
+        const auto stats = node.stats();
+        BOOST_REQUIRE(stats.round.open);
+        for (const auto &action : opened) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            ReplyDiff diff;
+            diff.header = poll.header;
+            diff.root_vote.fill(0x77);
+            diff.set_size = both.size();
+            diff.basis_check = basis_check(poll.nonce, both);
+            std::set_difference(both.begin(), both.end(), stats.advertised_ids.begin(), stats.advertised_ids.end(), std::back_inserter(diff.missing));
+            for (const auto &reply : node.apply(WireMessage{send->peer, frame(diff)}, now)) {
+                if (const auto *f = std::get_if<FetchBody>(&reply)) fetch = *f;
+            }
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    };
+    const auto final_in = [&] {
+        const auto stats = node.stats();
+        const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(stranger); });
+        return found != stats.items.end() && found->finality == Finality::final_in;
+    };
+    for (int i = 0; i < 40 && !final_in(); ++i) round();
+    BOOST_REQUIRE(final_in());
+    BOOST_REQUIRE(fetch.has_value());
+    // A refusal enters final_in_waiting, and the next round end retries.
+    BodyOutcome refused;
+    refused.fetch_id = fetch->fetch_id;
+    refused.status = BodyStatus::refused;
+    refused.binding = BodyBinding::matched;
+    refused.refusal = RefusalReason::policy;
+    refused.body_tx_hash = stranger->tx_hash();
+    node.apply(refused, ++now);
+    const auto state = [&] { return node.stats().records.at(0).state; };
+    BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
+    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
+    node.apply(TimerFired{}, ++now);
+    const auto wait_opened_stats = node.stats();
+    BOOST_REQUIRE(wait_opened_stats.round.open);
+    const auto ended = node.apply(TimerFired{}, wait_opened_stats.round.deadline);
+    fetch.reset();
+    for (const auto &action : ended) if (const auto *f = std::get_if<FetchBody>(&action)) fetch = *f;
+    BOOST_REQUIRE(fetch.has_value());
+    now = wait_opened_stats.round.deadline;
+    BodyOutcome admitted;
+    admitted.fetch_id = fetch->fetch_id;
+    admitted.status = BodyStatus::admitted;
+    admitted.binding = BodyBinding::matched;
+    admitted.body_tx_hash = stranger->tx_hash();
+    node.apply(admitted, ++now);
+    BOOST_REQUIRE(state() == RecordState::awaiting_admission);
+    // W empties, and the idle cut's return step leaves the record dormant.
+    node.apply(removal(common, 1, 2), ++now);
+    BOOST_REQUIRE(node.stats().idle);
+    const auto before = node.stats().counters.cuts_performed;
+    for (int i = 0; i < 4 && node.stats().counters.cuts_performed == before; ++i) {
+        const auto stats = node.stats();
+        now = stats.round.open ? std::max(now + 1, stats.round.deadline) : now + 1;
+        node.apply(TimerFired{}, now);
+    }
+    BOOST_REQUIRE_GT(node.stats().counters.cuts_performed, before);
+    BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
+    const auto expired_before = node.stats().counters.awaiting_admission_expired;
+    node.apply(TimerFired{}, now + base_config(5).awaiting_admission_limit + 1);
+    BOOST_CHECK(node.stats().records.empty());
+    BOOST_CHECK_EQUAL(node.stats().counters.awaiting_admission_expired, expired_before + 1);
+}
 /** §3.1: a parent requirement is met by TxId, so a second tracked variant doesn't hold the child. */
 BOOST_AUTO_TEST_CASE(parent_requirement_is_met_by_txid) {
     SnowstormNode node(base_config(5));
@@ -884,6 +963,17 @@ BOOST_AUTO_TEST_CASE(parent_requirement_is_met_by_txid) {
     Time now = 0;
     diff_round(second, now, {id_of(orphan)});
     BOOST_CHECK(body_of(second.stats(), orphan).blocked_by_dependency);
+}
+/** Selection doesn't depend on addresses even when a host repeats an incarnation. */
+BOOST_AUTO_TEST_CASE(selection_tie_uses_the_key) {
+    const std::vector<OutPointKey> input{{make_id(50, 3), 0}};
+    const TxHandle a = std::make_shared<Body>(1, input), b = std::make_shared<Body>(2, input);
+    const auto lower = a->txid() < b->txid() ? a : b;
+    for (const auto &order : {std::vector<AdmittedEntry>{{a, 5}, {b, 5}}, std::vector<AdmittedEntry>{{b, 5}, {a, 5}}}) {
+        SnowstormNode node(base_config(5));
+        node.apply(tip_event(order), 0);
+        BOOST_CHECK(body_of(node.stats(), lower).effective_in);
+    }
 }
 /** §5.4 [D10]: one automatic idle cut between round ends, and a blocked cut sets no timer before the next one. */
 BOOST_AUTO_TEST_CASE(one_idle_cut_between_round_ends) {
