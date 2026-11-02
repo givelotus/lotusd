@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 #include <snowstorm/schedule.h>
+#include "schedule_cursor.h"
 #include <algorithm>
 #include <bit>
 
@@ -90,6 +91,13 @@ std::optional<SymbolIndex> ScheduleIterator::next() noexcept {
         return std::nullopt;
     }
     return index_;
+}
+detail::ScheduleCursor detail::schedule_cursor_at(ShortId item, std::uint64_t hit, SymbolIndex index) noexcept {
+    return {item + hit * MIX_INCREMENT, index};
+}
+bool detail::schedule_cursor_next(ScheduleCursor &cursor) noexcept {
+    const auto draw = draw_next(cursor.state);
+    return schedule_next(cursor.index, draw, INDEX_BOUND - 1, cursor.index) == Error::ok;
 }
 bool schedule_includes(ShortId item, SymbolIndex index) noexcept {
     if (item == 0 || index >= INDEX_BOUND) return false;

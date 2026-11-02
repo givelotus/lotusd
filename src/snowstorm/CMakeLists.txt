@@ -34,3 +34,19 @@ add_subdirectory(test)
 
 # Supplemental pure voting preview proof, outside frozen acceptance registration.
 add_subdirectory(verify)
+
+# Mathematical optimization tests and benchmarks, outside frozen acceptance
+# registration. They reach internal headers, which acceptance tests may not.
+add_executable(snowstorm-math-tests
+    test/v2_math_main.cpp
+    test/v2_math_sketch_tests.cpp
+)
+target_compile_features(snowstorm-math-tests PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-math-tests PRIVATE snowstorm Boost::boost)
+if(NOT USE_JEMALLOC)
+    target_compile_definitions(snowstorm-math-tests PRIVATE SNOWSTORM_TEST_COUNT_HEAP)
+endif()
+add_test(NAME snowstorm_math COMMAND snowstorm-math-tests)
+add_executable(snowstorm-math-bench EXCLUDE_FROM_ALL bench/math_bench.cpp)
+target_compile_features(snowstorm-math-bench PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-math-bench PRIVATE snowstorm)

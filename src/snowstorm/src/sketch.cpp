@@ -3,6 +3,7 @@
 #include <snowstorm/sketch.h>
 #include <snowstorm/schedule.h>
 #include "aligned_array.h"
+#include "schedule_cursor.h"
 #include "sketch_engine.h"
 #include <algorithm>
 #include <bit>
@@ -14,6 +15,7 @@ namespace {
 constexpr unsigned INDEX_BITS = 40;
 constexpr auto INDEX_BOUND = std::uint64_t{1} << INDEX_BITS;
 constexpr auto MAX_ITEMS = std::numeric_limits<std::int32_t>::max();
+constexpr auto NO_INDEX = std::numeric_limits<SymbolIndex>::max();
 Error check_range(Range range, SymbolIndex maximum, std::size_t slots) noexcept {
     if (range.begin > range.end || range.end > maximum + 1) return Error::invalid_range;
     if (range.end - range.begin != slots) return Error::capacity;
@@ -69,6 +71,42 @@ public:
     std::size_t slot_capacity() const noexcept { return slots_.capacity(); }
     static constexpr std::size_t slot_bytes() noexcept { return sizeof(Slot); }
 };
+/** An admitted item with its walked schedule position. Walking is monotone, so any
+ * peer-chosen sequence of ranges walks an item's schedule at most once in total.
+ * Only add() creates these: no decoded, forged or unknown ID ever reaches this table.
+ */
+struct ItemRecord {
+    ItemPowers powers{};
+    SymbolIndex last{};           // Greatest walked hit.
+    SymbolIndex next{NO_INDEX};   // First hit after `last`; NO_INDEX past the domain.
+    std::uint64_t hits{};         // Hits at or below `last`, including index 0.
+};
+ItemRecord new_record(const ItemPowers &powers) noexcept {
+    ItemRecord record{powers, 0, NO_INDEX, 1};
+    auto cursor = detail::schedule_cursor_at(powers.item, 0, 0);
+    if (detail::schedule_cursor_next(cursor)) record.next = cursor.index;
+    return record;
+}
+void walk_to(ItemRecord &record, SymbolIndex end) noexcept {
+    while (record.next < end) {
+        record.last = record.next;
+        auto cursor = detail::schedule_cursor_at(record.powers.item, record.hits, record.last);
+        ++record.hits;
+        record.next = detail::schedule_cursor_next(cursor) ? cursor.index : NO_INDEX;
+    }
+}
+/** Visit the item's hits in [low, high) in order, without changing the record. */
+template <typename Visit>
+void for_each_hit(const ItemRecord &record, SymbolIndex low, SymbolIndex high, Visit &&visit) noexcept {
+    if (low >= high || (record.last < low && record.next >= high)) return;
+    const bool resume = record.last < low;
+    auto cursor = resume ? detail::schedule_cursor_at(record.powers.item, record.hits - 1, record.last)
+                         : detail::schedule_cursor_at(record.powers.item, 0, 0);
+    if (!resume && low == 0) visit(SymbolIndex{0});
+    while (detail::schedule_cursor_next(cursor) && cursor.index < high) {
+        if (cursor.index >= low) visit(cursor.index);
+    }
+}
 }
 Error encode(std::span<const ShortId> items, Range range, std::span<Cell> output) noexcept {
     const auto valid = check_range(range, INDEX_BOUND - 1, output.size());
@@ -86,15 +124,29 @@ Error encode(std::span<const ShortId> items, Range range, std::span<Cell> output
 }
 class detail::SketchEngine::Impl {
 public:
+    /** One range being staged. Staged cells sit just past the published symbols, in
+     * index order of the missing indices, so no storage is needed beyond the published
+     * capacity and readers see nothing until publish().
+     */
+    struct Extension {
+        bool active{};
+        Range range{};
+        std::size_t first{};    // Published position of the range start.
+        std::size_t cached{};   // Published indices already inside the range.
+        std::size_t missing{};  // Staged cells.
+        std::size_t cursor{};   // Items at positions below this are staged.
+        std::uint64_t setup{};  // Work done by begin, charged to the next step.
+    };
     std::size_t max_items;
     std::size_t max_symbols;
     SymbolIndex maximum;
-    std::vector<ItemPowers> items;
+    std::vector<ItemRecord> items;
     ItemIndex lookup;
     detail::AlignedArray<SymbolIndex> indices;
     detail::AlignedArray<std::int32_t> counts;
     detail::AlignedArray<std::uint64_t> s1, s3, s5;
     std::size_t symbols{};
+    Extension extension;
     Impl(std::size_t item_limit, std::size_t symbol_limit, SymbolIndex bound)
         : max_items(item_limit), max_symbols(symbol_limit), maximum(bound), lookup(item_limit),
           indices(detail::aligned_array<SymbolIndex>(symbol_limit)),
@@ -107,32 +159,145 @@ public:
         return std::lower_bound(indices.get(), indices.get() + symbols, index) - indices.get();
     }
     Cell get(std::size_t pos) const noexcept { return {counts[pos], s1[pos], s3[pos], s5[pos]}; }
-    void put(std::size_t pos, const Cell &cell) noexcept {
-        counts[pos] = cell.count; s1[pos] = cell.s1; s3[pos] = cell.s3; s5[pos] = cell.s5;
+    /** Counts stay within int32: |count| is at most the item count, capped at MAX_ITEMS. */
+    void apply(std::size_t pos, const ItemPowers &powers, Sign sign) noexcept {
+        counts[pos] += static_cast<int>(sign);
+        s1[pos] ^= powers.item; s3[pos] ^= powers.cube; s5[pos] ^= powers.fifth;
     }
-    void update(const ItemPowers &powers, Sign sign) noexcept {
+    void update(const ItemRecord &record, Sign sign) noexcept {
         if (symbols == 0) return;
-        ScheduleIterator iterator(powers.item, indices[symbols - 1]);
-        while (const auto index = iterator.next()) {
-            const auto pos = lower(*index);
-            if (pos < symbols && indices[pos] == *index) {
-                auto cell = get(pos);
-                (void)cell_add(cell, powers, sign);
-                put(pos, cell);
-            }
-        }
+        for_each_hit(record, indices[0], indices[symbols - 1] + 1, [&](SymbolIndex index) {
+            const auto pos = lower(index);
+            if (pos < symbols && indices[pos] == index) apply(pos, record.powers, sign);
+        });
     }
-    void insert_symbol(SymbolIndex index) noexcept {
-        const auto pos = lower(index);
-        if (pos < symbols && indices[pos] == index) return;
-        Cell cell{};
-        for (const auto &powers : items) {
-            if (schedule_includes(powers.item, index)) (void)cell_add(cell, powers, Sign::positive);
+    /** Add to a staged cell; an index the range already had published is skipped. */
+    bool stage_hit(SymbolIndex index, const ItemPowers &powers, Sign sign) noexcept {
+        auto rank = index - extension.range.begin;
+        if (extension.cached != 0) {
+            const auto run = indices.get() + extension.first;
+            const auto found = std::lower_bound(run, run + extension.cached, index);
+            if (found != run + extension.cached && *found == index) return false;
+            rank -= static_cast<std::size_t>(found - run);
         }
-        for (auto dest = symbols; dest > pos; --dest) {
-            indices[dest] = indices[dest - 1]; put(dest, get(dest - 1));
+        apply(symbols + rank, powers, sign);
+        return true;
+    }
+    std::uint64_t stage(const ItemRecord &record, SymbolIndex end, Sign sign) noexcept {
+        std::uint64_t work{};
+        for_each_hit(record, extension.range.begin, end, [&](SymbolIndex index) {
+            work += stage_hit(index, record.powers, sign);
+        });
+        return work;
+    }
+    /** One whole item: stage the hits it has walked, then walk and stage the rest. */
+    std::uint64_t visit(ItemRecord &record) noexcept {
+        const auto end = extension.range.end;
+        std::uint64_t work = 1 + stage(record, std::min(end, record.last + 1), Sign::positive);
+        while (record.next < end) {
+            ++work;
+            if (record.next >= extension.range.begin) work += stage_hit(record.next, record.powers, Sign::positive);
+            walk_to(record, record.next + 1);
         }
-        indices[pos] = index; put(pos, cell); ++symbols;
+        return work;
+    }
+    Error begin(Range range) noexcept {
+        if (extension.active) return Error::invalid_argument;
+        if (range.begin > range.end || range.end > maximum + 1) return Error::invalid_range;
+        const auto first = lower(range.begin);
+        const auto cached = lower(range.end) - first;
+        const auto missing = range.end - range.begin - cached;
+        if (missing > max_symbols - symbols) return Error::capacity;
+        if (missing == 0) return Error::ok;
+        extension = {true, range, first, cached, static_cast<std::size_t>(missing), 0, missing};
+        std::fill_n(counts.get() + symbols, missing, 0);
+        std::fill_n(s1.get() + symbols, missing, 0);
+        std::fill_n(s3.get() + symbols, missing, 0);
+        std::fill_n(s5.get() + symbols, missing, 0);
+        return Error::ok;
+    }
+    void rotate_columns(std::size_t first, std::size_t middle, std::size_t last) noexcept {
+        std::rotate(indices.get() + first, indices.get() + middle, indices.get() + last);
+        std::rotate(counts.get() + first, counts.get() + middle, counts.get() + last);
+        std::rotate(s1.get() + first, s1.get() + middle, s1.get() + last);
+        std::rotate(s3.get() + first, s3.get() + middle, s3.get() + last);
+        std::rotate(s5.get() + first, s5.get() + middle, s5.get() + last);
+    }
+    /** Merge two adjacent sorted runs by rotation: no heap and O(n log n) moves. */
+    void merge_runs(std::size_t first, std::size_t middle, std::size_t last) noexcept {
+        if (first == middle || middle == last || indices[middle - 1] < indices[middle]) return;
+        if (last - first == 2) { rotate_columns(first, middle, last); return; }
+        const auto data = indices.get();
+        std::size_t left, right;
+        if (middle - first > last - middle) {
+            left = first + (middle - first) / 2;
+            right = std::lower_bound(data + middle, data + last, data[left]) - data;
+        } else {
+            right = middle + (last - middle) / 2;
+            left = std::upper_bound(data + first, data + middle, data[right]) - data;
+        }
+        rotate_columns(left, middle, right);
+        const auto split = left + (right - middle);
+        merge_runs(first, left, split);
+        merge_runs(split, right, last);
+    }
+    /** Move staged cells to their sorted positions in one step, and publish them. */
+    std::uint64_t publish() noexcept {
+        const auto &job = extension;
+        const auto total = symbols + job.missing;
+        const auto run_end = job.first + job.cached;
+        // Label staged cells with the indices the range lacks, in ascending order.
+        auto missing_index = job.range.begin;
+        auto cached = job.first;
+        for (auto pos = symbols; pos < total; ++pos, ++missing_index) {
+            while (cached < run_end && indices[cached] == missing_index) { ++cached; ++missing_index; }
+            indices[pos] = missing_index;
+        }
+        std::uint64_t moved = job.missing;
+        // Published suffix above the range goes after the staged cells.
+        if (run_end != symbols) {
+            rotate_columns(run_end, symbols, total);
+            moved += total - run_end;
+        }
+        if (job.cached != 0) {
+            merge_runs(job.first, run_end, run_end + job.missing);
+            moved += job.cached + job.missing;
+        }
+        symbols = total;
+        extension = {};
+        return moved;
+    }
+    ExtensionProgress step(std::uint64_t budget) noexcept {
+        if (!extension.active) return {Error::ok, true, 0};
+        if (budget == 0) return {Error::invalid_argument, false, 0};
+        std::uint64_t work = extension.setup;
+        extension.setup = 0;
+        bool progressed = false;
+        while (extension.cursor < items.size()) {
+            if (progressed && work >= budget) return {Error::ok, false, work};
+            work += visit(items[extension.cursor]);
+            ++extension.cursor;
+            progressed = true;
+        }
+        if (progressed && work >= budget) return {Error::ok, false, work};
+        return {Error::ok, true, work + publish()};
+    }
+    /** Keep staged cells exact across swap-removal: an unvisited item moved below the
+     * cursor is staged now, because the cursor will not reach it.
+     */
+    void remove_at(std::size_t pos) noexcept {
+        const auto last = items.size() - 1;
+        update(items[pos], Sign::negative);
+        lookup.erase(items[pos].powers.item);
+        const bool staged = extension.active && pos < extension.cursor;
+        if (staged) (void)stage(items[pos], extension.range.end, Sign::negative);
+        if (pos != last) {
+            items[pos] = items[last];
+            lookup.set(items[pos].powers.item, pos);
+            if (staged && last >= extension.cursor) (void)visit(items[pos]);
+        }
+        items.pop_back();
+        if (extension.active) extension.cursor = std::min(extension.cursor, items.size());
     }
 };
 detail::SketchEngine::SketchEngine(std::size_t max_items, std::size_t max_symbols, SymbolIndex maximum) {
@@ -145,33 +310,33 @@ detail::SketchEngine::~SketchEngine() = default;
 detail::SketchEngine::SketchEngine(SketchEngine &&) noexcept = default;
 detail::SketchEngine &detail::SketchEngine::operator=(SketchEngine &&) noexcept = default;
 void detail::SketchEngine::clear() noexcept {
-    impl_->items.clear(); impl_->lookup.clear(); impl_->symbols = 0;
+    impl_->items.clear(); impl_->lookup.clear(); impl_->symbols = 0; impl_->extension = {};
 }
 Error detail::SketchEngine::cache_range(Range range) noexcept {
-    if (range.begin > range.end || range.end > impl_->maximum + 1) return Error::invalid_range;
-    const auto already = impl_->lower(range.end) - impl_->lower(range.begin);
-    if (range.end - range.begin - already > impl_->max_symbols - impl_->symbols) return Error::capacity;
-    for (auto index = range.begin; index < range.end; ++index) impl_->insert_symbol(index);
-    return Error::ok;
+    (void)impl_->step(std::numeric_limits<std::uint64_t>::max());
+    const auto started = impl_->begin(range);
+    if (started != Error::ok) return started;
+    return impl_->step(std::numeric_limits<std::uint64_t>::max()).error;
 }
+Error detail::SketchEngine::begin_extension(Range range) noexcept { return impl_->begin(range); }
+detail::ExtensionProgress detail::SketchEngine::continue_extension(std::uint64_t budget) noexcept {
+    return impl_->step(budget);
+}
+void detail::SketchEngine::cancel_extension() noexcept { impl_->extension = {}; }
+bool detail::SketchEngine::extension_active() const noexcept { return impl_->extension.active; }
 Error detail::SketchEngine::add(ShortId item) noexcept {
     if (item == 0) return Error::invalid_id;
     if (impl_->lookup.find(item)) return Error::duplicate;
     if (impl_->items.size() == impl_->max_items) return Error::capacity;
-    const auto powers = item_powers(item);
-    impl_->lookup.set(item, impl_->items.size()); impl_->items.push_back(powers);
-    impl_->update(powers, Sign::positive);
+    impl_->lookup.set(item, impl_->items.size());
+    impl_->items.push_back(new_record(item_powers(item)));
+    impl_->update(impl_->items.back(), Sign::positive);
     return Error::ok;
 }
 Error detail::SketchEngine::remove(ShortId item) noexcept {
     const auto pos = impl_->lookup.find(item);
     if (!pos) return Error::not_found;
-    impl_->update(impl_->items[*pos], Sign::negative);
-    impl_->lookup.erase(item);
-    if (*pos + 1 != impl_->items.size()) {
-        impl_->items[*pos] = impl_->items.back(); impl_->lookup.set(impl_->items[*pos].item, *pos);
-    }
-    impl_->items.pop_back();
+    impl_->remove_at(*pos);
     return Error::ok;
 }
 std::size_t detail::SketchEngine::size() const noexcept { return impl_->items.size(); }
@@ -185,7 +350,11 @@ Error detail::SketchEngine::encode(Range range, std::span<Cell> output) const no
         return Error::ok;
     }
     std::fill(output.begin(), output.end(), Cell{});
-    for (const auto &powers : impl_->items) encode_item(powers, range, output);
+    for (const auto &record : impl_->items) {
+        for_each_hit(record, range.begin, range.end, [&](SymbolIndex index) {
+            (void)cell_add(output[index - range.begin], record.powers, Sign::positive);
+        });
+    }
     return Error::ok;
 }
 SketchView detail::SketchEngine::view() const noexcept {
@@ -201,7 +370,9 @@ void detail::SketchEngine::reserve_symbols(std::size_t count) {
     auto first = detail::aligned_array<std::uint64_t>(count);
     auto third = detail::aligned_array<std::uint64_t>(count);
     auto fifth = detail::aligned_array<std::uint64_t>(count);
-    for (std::size_t i = 0; i < impl_->symbols; ++i) {
+    // Staged cells of an unfinished extension move with the published ones.
+    const auto used = impl_->symbols + (impl_->extension.active ? impl_->extension.missing : 0);
+    for (std::size_t i = 0; i < used; ++i) {
         indices[i] = impl_->indices[i]; counts[i] = impl_->counts[i];
         first[i] = impl_->s1[i]; third[i] = impl_->s3[i]; fifth[i] = impl_->s5[i];
     }
@@ -213,7 +384,7 @@ std::size_t detail::SketchEngine::allocated_bytes() const noexcept {
     return memory().requested_bytes();
 }
 detail::SketchMemory detail::SketchEngine::memory() const noexcept {
-    return {sizeof(Impl), impl_->items.capacity(), impl_->lookup.slot_capacity(), ItemIndex::slot_bytes(), impl_->max_symbols};
+    return {sizeof(Impl), impl_->items.capacity(), impl_->lookup.slot_capacity(), ItemIndex::slot_bytes(), impl_->max_symbols, sizeof(ItemRecord)};
 }
 class SketchCache::Impl : public detail::SketchEngine {
 public:
