@@ -5,6 +5,7 @@
 #ifndef BITCOIN_NODE_SNOWSTORM_H
 #define BITCOIN_NODE_SNOWSTORM_H
 
+#include <consensus/amount.h>
 #include <kernel/mempool_policy.h>
 #include <nodeid.h>
 #include <primitives/block.h>
@@ -152,6 +153,24 @@ public:
     /** Whether a miner on `tip` has any frozen overlay to consider */
     virtual bool HasFrozen(const BlockHash &tip) const = 0;
     virtual void CountTemplate(TemplateOutcome outcome) = 0;
+
+    /** What the holding set recorded of a body on entry. */
+    struct HeldForTemplate {
+        Amount fee;
+        int sig_checks;
+    };
+    /** That body, if `tx` is one. The caller must hold the mempool lock. */
+    virtual std::optional<HeldForTemplate> FindHeld(const CTransaction &tx) const = 0;
+    /** Whether `txid` names any body in the holding set. Same lock. */
+    virtual bool IsHeldTxId(const TxId &txid) const = 0;
+    /**
+     * Whether ordinary selection on `tip` must leave out what SpendsFrozenInput
+     * names: a frozen body was outside the mempool, so the mempool may hold what
+     * conflicts with it. The host's mempool policy answers the same.
+     */
+    virtual bool RestrictsOrdinarySelection(const BlockHash &tip) const = 0;
+    /** Whether `tx` isn't frozen and spends an input of a body that is. */
+    virtual bool SpendsFrozenInput(const CTransaction &tx) const = 0;
 
     /**
      * Fill in the RPC report. Asks the owner and waits for its answer, bounded,

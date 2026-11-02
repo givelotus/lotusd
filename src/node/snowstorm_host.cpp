@@ -267,8 +267,29 @@ struct JobReceipt {
 struct JobRelay {
     std::vector<TxId> txids;
 };
-using Job = std::variant<JobCapture, JobReceipt, JobRelay>;
+/**
+ * Take the mempool's conflicts with frozen bodies out in steps, then move those
+ * bodies in. Rejoins the queue after each step, so other jobs aren't held up.
+ */
+struct JobDropLoser {
+    BlockHash tip;
+    //! The frozen bodies resident only in holding
+    std::vector<CTransactionRef> winners;
+    //! The walk down the conflicts' descendants, resumed at each step
+    std::vector<TxId> walk;
+    //! Winners already through the move into the mempool
+    size_t moved{0};
+    //! Moved in this step, for ordinary relay once the locks are free
+    std::vector<TxId> relay;
+};
+using Job = std::variant<JobCapture, JobReceipt, JobRelay, JobDropLoser>;
 
+//! Most mempool entries removed under one hold of the locks.
+constexpr size_t LOSER_STEP_LIMIT{64};
+//! How long the locks stay free between two holds.
+constexpr std::chrono::milliseconds LOSER_STEP_PAUSE{1};
+//! Most links followed under one hold: a chain descends before it removes.
+constexpr size_t LOSER_STEP_VISITS{4 * LOSER_STEP_LIMIT};
 //! Most mempool ancestors looked at to clear one body for holding.
 constexpr size_t HOLD_ANCESTOR_WALK{1024};
 //! At most one HoldSpaceAvailable per this many microseconds.
@@ -351,6 +372,12 @@ public:
     ChooseTemplate(const BlockHash &tip) const override;
     bool HasFrozen(const BlockHash &tip) const override;
     void CountTemplate(TemplateOutcome outcome) override;
+    std::optional<HeldForTemplate> FindHeld(const CTransaction &tx) const override
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    bool IsHeldTxId(const TxId &txid) const override
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    bool RestrictsOrdinarySelection(const BlockHash &tip) const override;
+    bool SpendsFrozenInput(const CTransaction &tx) const override;
     void FillInfo(UniValue &out) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
 
     // MempoolPolicy, through m_policy, under the mempool lock: the journal
@@ -370,6 +397,9 @@ public:
     std::shared_ptr<const TemplateLayer>
     TemplateOverlay(const BlockHash &tip) const override {
         return ChooseTemplate(tip);
+    }
+    bool AvoidsInputsOf(const CTransaction &tx) const override {
+        return SpendsFrozenInput(tx);
     }
 
 private:
@@ -427,7 +457,6 @@ private:
     //! The journal's hooks, on whichever thread holds the mempool lock.
     void EndHeldBeforeAdmission(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     void ClearHoldingForTip() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
-    bool ConflictsWithFrozen(const CTransaction &tx) const;
     /**
      * Take a body whose only ordinary refusal is a mempool conflict, or whose
      * parent is held, into the holding set if the rules allow it (§1.5 item 11).
@@ -435,6 +464,8 @@ private:
     AdmissionVerdict TryHold(NodeId donor, const CTransactionRef &tx,
                              std::vector<ss::OutPointKey> &listed, bool &from_size)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** One hold of the locks for a drop (§1.5 item 12). Returns whether it's done. */
+    bool RunDropStep(JobDropLoser &job);
     void ForwardAdmission(ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     std::vector<ss::AdmittedEntry> BuildLiveSet();
     void ResetTip(const BlockHash &tip, int height) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -518,6 +549,8 @@ private:
     std::unordered_map<COutPoint, SnowstormHolding::Key, SaltedOutpointHasher>
         m_frozen_spends GUARDED_BY(m_frozen_mutex);
     std::set<SnowstormHolding::Key> m_frozen_keys GUARDED_BY(m_frozen_mutex);
+    //! A frozen body wasn't in the mempool, so a conflict with it may be.
+    bool m_frozen_outside_mempool GUARDED_BY(m_frozen_mutex){false};
     std::map<SnowstormHolding::Key, uint64_t> m_hold_evictable GUARDED_BY(m_frozen_mutex);
 
     // Published.
@@ -540,6 +573,16 @@ private:
     std::atomic<uint64_t> m_template_unusable{0};
     std::atomic<uint64_t> m_template_invalid{0};
     std::atomic<uint64_t> m_hold_evictions{0};
+    std::atomic<uint64_t> m_loser_jobs{0};
+    std::atomic<uint64_t> m_loser_jobs_stale{0};
+    std::atomic<uint64_t> m_loser_jobs_lost{0};
+    std::atomic<uint64_t> m_losers_removed{0};
+    std::atomic<uint64_t> m_loser_steps{0};
+    std::atomic<uint64_t> m_loser_step_most{0};
+    std::atomic<uint64_t> m_winners_moved{0};
+    std::atomic<uint64_t> m_winners_stay_held{0};
+    //! The queue was full, so the next freeze looks through all it retained.
+    std::atomic<bool> m_loser_job_lost{false};
 
     // Owner: touched only by the owner thread, after Start().
     std::unique_ptr<SnowstormCore> m_core;
@@ -1849,8 +1892,10 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
         m_frozen_tip = tip;
         m_frozen_spends.clear();
         m_frozen_keys.clear();
+        m_frozen_outside_mempool = false;
         m_hold_evictable.clear();
     }
+    m_loser_job_lost.store(false);
     m_hold_limit_outstanding = false;
     m_outpoints_wanted.clear();
     m_outpoints_wanted_any = false;
@@ -2011,6 +2056,7 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     layer->cumulative_size =
         (m_frozen_head ? m_frozen_head->cumulative_size : 0) + frozen.batch.size();
     if (m_latency.size() < LATENCY_SAMPLES) m_latency.resize(LATENCY_SAMPLES);
+    std::vector<CTransactionRef> only_held;
     for (const auto &entry : frozen.batch) {
         const CTransactionRef &tx{lotus::v2::SnowstormHandleTx(entry.tx)};
         layer->batch.push_back(tx);
@@ -2021,12 +2067,22 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
             m_latency[m_latency_next] = now - shadow->second.admitted_at;
             m_latency_next = (m_latency_next + 1) % LATENCY_SAMPLES;
             ++m_latency_count;
+            if (shadow->second.held) only_held.push_back(tx);
+        }
+    }
+    if (m_loser_job_lost.exchange(false)) {
+        // The job for an earlier freeze didn't fit, so make it up from here.
+        only_held.clear();
+        for (const auto &[_, tx] : m_retained) {
+            auto shadow{m_shadow.find(KeyOfTx(*tx))};
+            if (shadow != m_shadow.end() && shadow->second.held) only_held.push_back(tx);
         }
     }
     {
         // Before the view goes out: a miner that sees this overlay must see this.
         StdLockGuard frozen_lock(m_frozen_mutex);
         m_frozen_tip = m_tip;
+        if (!only_held.empty()) m_frozen_outside_mempool = true;
         for (const CTransactionRef &tx : layer->batch) {
             const auto key{SnowstormHolding::KeyOf(*tx)};
             m_frozen_keys.insert(key);
@@ -2038,6 +2094,13 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     }
     m_frozen_head = std::move(layer);
     SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+    if (!only_held.empty()) {
+        ++m_loser_jobs;
+        if (!PushJob(JobDropLoser{m_tip, std::move(only_held), {}, 0, {}})) {
+            ++m_loser_jobs_lost;
+            m_loser_job_lost.store(true);
+        }
+    }
 
     // A parked header may have been waiting for this overlay.
     for (auto it{m_parked.begin()}; it != m_parked.end();) {
@@ -2194,7 +2257,25 @@ void SnowstormHost::ClearHoldingForTip() {
     }
 }
 
-bool SnowstormHost::ConflictsWithFrozen(const CTransaction &tx) const {
+std::optional<SnowstormInterface::HeldForTemplate>
+SnowstormHost::FindHeld(const CTransaction &tx) const {
+    AssertLockHeld(m_mempool.cs);
+    const auto *body{m_holding->Find(SnowstormHolding::KeyOf(tx))};
+    if (!body) return std::nullopt;
+    return HeldForTemplate{body->entry->fee, body->entry->sig_checks};
+}
+
+bool SnowstormHost::IsHeldTxId(const TxId &txid) const {
+    AssertLockHeld(m_mempool.cs);
+    return m_holding->FindByTxId(txid) != nullptr;
+}
+
+bool SnowstormHost::RestrictsOrdinarySelection(const BlockHash &tip) const {
+    StdLockGuard frozen_lock(m_frozen_mutex);
+    return m_frozen_outside_mempool && m_frozen_tip == tip;
+}
+
+bool SnowstormHost::SpendsFrozenInput(const CTransaction &tx) const {
     const auto key{SnowstormHolding::KeyOf(tx)};
     StdLockGuard frozen_lock(m_frozen_mutex);
     for (const CTxIn &in : tx.vin) {
@@ -2382,7 +2463,7 @@ void SnowstormHost::AdmissionThread() {
                                                 .count());
             if (m_chainman.IsInitialBlockDownload()) {
                 // The refusal above stands.
-            } else if (ConflictsWithFrozen(*work.tx)) {
+            } else if (SpendsFrozenInput(*work.tx)) {
                 verdict = AdmissionVerdict::REFUSED_FROZEN_CONFLICT;
             } else {
                 const MempoolAcceptResult result{m_chainman.ProcessTransaction(work.tx)};
@@ -2420,6 +2501,96 @@ void SnowstormHost::AdmissionThread() {
     }
 }
 
+bool SnowstormHost::RunDropStep(JobDropLoser &job) {
+    LOCK(cs_main);
+    const CBlockIndex *tip{m_chainman.ActiveTip()};
+    if (!tip || tip->GetBlockHash() != job.tip) {
+        ++m_loser_jobs_stale;
+        return true;
+    }
+    {
+        LOCK(m_mempool.cs);
+        // Leaves first: descend to an entry with no child, remove it, and come back
+        // up. The walk carries over, so a step's work doesn't depend on the cone's size.
+        size_t removed{0};
+        size_t visits{0};
+        while (removed < LOSER_STEP_LIMIT && visits < LOSER_STEP_VISITS) {
+            if (job.walk.empty()) {
+                for (const CTransactionRef &winner : job.winners) {
+                    if (!m_holding->Find(SnowstormHolding::KeyOf(*winner))) continue;
+                    for (const CTxIn &in : winner->vin) {
+                        if (in.nFlags == 3) continue;
+                        if (const auto spender{m_mempool.GetConflictTx(in.prevout)}) {
+                            job.walk.push_back(spender->GetId());
+                        }
+                    }
+                    // A variant's children go too, though the winner's outputs are the
+                    // same: the mempool can't keep an entry without its parent meanwhile.
+                    if (const auto variant{m_mempool.get(winner->GetId())};
+                        variant && variant->GetHash() != winner->GetHash()) {
+                        job.walk.push_back(winner->GetId());
+                    }
+                }
+                if (job.walk.empty()) break;
+            }
+            ++visits;
+            const auto entry{m_mempool.GetIter(job.walk.back())};
+            if (!entry) {
+                job.walk.pop_back();
+                continue;
+            }
+            const auto &children{(**entry)->GetMemPoolChildrenConst()};
+            if (!children.empty()) {
+                job.walk.push_back(children.begin()->get()->GetTx().GetId());
+                continue;
+            }
+            const TxId txid{job.walk.back()};
+            job.walk.pop_back();
+            m_mempool.RemoveStaged({*entry}, MemPoolRemovalReason::CONFLICT);
+            m_mempool.ClearPrioritisation(txid);
+            ++removed;
+            ++m_losers_removed;
+        }
+        ++m_loser_steps;
+        m_loser_step_most.store(std::max<uint64_t>(m_loser_step_most.load(), removed));
+        if (removed >= LOSER_STEP_LIMIT || visits >= LOSER_STEP_VISITS) return false;
+
+        // Nothing in the mempool conflicts now. Parents before their children, and
+        // a parent moved in leaves its child valid against the mempool.
+        if (job.moved == 0) {
+            std::stable_sort(job.winners.begin(), job.winners.end(),
+                             [&](const CTransactionRef &a, const CTransactionRef &b)
+                                 EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+                                 const auto *held_a{m_holding->Find(SnowstormHolding::KeyOf(*a))};
+                                 const auto *held_b{m_holding->Find(SnowstormHolding::KeyOf(*b))};
+                                 return (held_a ? held_a->entry->entry_id : 0) <
+                                        (held_b ? held_b->entry->entry_id : 0);
+                             });
+        }
+    }
+    // Admission can write coins out, so it doesn't run under the mempool lock here
+    // any more than it does elsewhere.
+    for (size_t step{0}; job.moved < job.winners.size() && step < LOSER_STEP_LIMIT;
+         ++step, ++job.moved) {
+        const CTransactionRef &winner{job.winners[job.moved]};
+        if (!WITH_LOCK(m_mempool.cs,
+                       return m_holding->Find(SnowstormHolding::KeyOf(*winner)) != nullptr)) {
+            continue;
+        }
+        // Entering the mempool ends the held incarnation first, by the journal's
+        // hook. If it doesn't enter, nothing changes: it stays held, and mining
+        // takes it from there.
+        const MempoolAcceptResult result{m_chainman.ProcessTransaction(winner)};
+        if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
+            ++m_winners_moved;
+            job.relay.push_back(winner->GetId());
+        } else {
+            ++m_winners_stay_held;
+        }
+    }
+    return job.moved >= job.winners.size();
+}
+
 void SnowstormHost::JobThread() {
     while (true) {
         Job job;
@@ -2436,6 +2607,20 @@ void SnowstormHost::JobThread() {
             RunCapture();
         } else if (const auto *relay{std::get_if<JobRelay>(&job)}) {
             for (const TxId &txid : relay->txids) m_peerman.RelayTransaction(txid);
+        } else if (auto *drop{std::get_if<JobDropLoser>(&job)}) {
+            const bool done{RunDropStep(*drop)};
+            // Ordinary relay takes peer locks, so it waits until both are free.
+            if (!ReconcilesExclusively()) {
+                for (const TxId &txid : drop->relay) m_peerman.RelayTransaction(txid);
+            }
+            drop->relay.clear();
+            if (!done) {
+                UninterruptibleSleep(LOSER_STEP_PAUSE);
+                if (!PushJob(std::move(*drop))) {
+                    ++m_loser_jobs_lost;
+                    m_loser_job_lost.store(true);
+                }
+            }
         } else {
             RunReceipt(std::get<JobReceipt>(job));
         }
@@ -2686,6 +2871,14 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("hold_budgets", o.hold_budgets);
     host.pushKV("hold_space_events", o.hold_space_events);
     host.pushKV("hold_evictions", m_hold_evictions.load());
+    host.pushKV("loser_jobs", m_loser_jobs.load());
+    host.pushKV("loser_jobs_stale", m_loser_jobs_stale.load());
+    host.pushKV("loser_jobs_lost", m_loser_jobs_lost.load());
+    host.pushKV("losers_removed", m_losers_removed.load());
+    host.pushKV("loser_steps", m_loser_steps.load());
+    host.pushKV("loser_step_most", m_loser_step_most.load());
+    host.pushKV("winners_moved", m_winners_moved.load());
+    host.pushKV("winners_stay_held", m_winners_stay_held.load());
     host.pushKV("inbox_drops", m_inbox_drops.load());
     host.pushKV("misbehaved", o.misbehaved);
     host.pushKV("penalized", o.penalized);
