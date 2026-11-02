@@ -35,8 +35,6 @@ namespace lotus::v2::net {
 
 namespace {
 
-constexpr size_t MAX_OVERLAYS_PER_PREV = 16;
-
 std::vector<CTransactionRef>
 NormalizeCtorTxList(const std::vector<CTransactionRef> &txs) {
     std::vector<CTransactionRef> sorted;
@@ -79,16 +77,6 @@ ComputeSubtreeAHash(const std::vector<CTransactionRef> &normalized_txs) {
         }
     }
     return lotus::v2::BuildTxSubtreeA(pairs);
-}
-
-CandidateOverlayEntry
-BuildCandidateOverlayEntry(const std::vector<CTransactionRef> &raw_txs) {
-    CandidateOverlayEntry entry;
-    entry.txs = NormalizeCtorTxList(raw_txs);
-    entry.subtree_a_root = ComputeSubtreeAHash(entry.txs);
-    lotus::v2::ComputeNullMerkleRootAndBranch(entry.txs, entry.null_merkle_root,
-                                              entry.coinbase_merkle_branch);
-    return entry;
 }
 
 } // namespace
@@ -341,12 +329,6 @@ bool V2PeerProtocolHandler::TryHandleMessage(
         LOCK(m_mutex);
         m_peer_nodes[pfrom.GetId()] = &pfrom;
     }
-    if (msg_type == NetMsgType::MINEDHEADER ||
-        msg_type == NetMsgType::SEALEDHEADER ||
-        msg_type == NetMsgType::SEALEDBLOCK) {
-        HandleSealedHeader(pfrom, vRecv);
-        return true;
-    }
     if (msg_type == NetMsgType::MERKLIXSYNC) {
         HandleMerklixSync(pfrom, vRecv, time_received);
         return true;
@@ -513,343 +495,6 @@ bool V2PeerProtocolHandler::CheckPeerShardRateLimit(
     }
     ++state.count;
     return true;
-}
-
-void V2PeerProtocolHandler::RegisterCandidateOverlay(
-    const BlockHash &prev_block_hash, std::vector<CTransactionRef> txs) {
-    CandidateOverlayEntry entry = BuildCandidateOverlayEntry(txs);
-    LOCK(m_mutex);
-    auto &vec = m_candidate_overlays[prev_block_hash];
-    if (vec.size() >= MAX_OVERLAYS_PER_PREV) {
-        vec.erase(vec.begin());
-    }
-    vec.push_back(std::move(entry));
-}
-
-void V2PeerProtocolHandler::ClearCandidateOverlays() {
-    LOCK(m_mutex);
-    m_candidate_overlays.clear();
-}
-
-std::shared_ptr<const CBlock> V2PeerProtocolHandler::MatchCandidateOverlay(
-    const CBlockHeader &header, const CTransactionRef &coinbase_tx,
-    const std::vector<uint256> &coinbase_merkle_branch,
-    const std::vector<uint256> &epoch_batch_ids) const {
-    if (header.IsNull() || !coinbase_tx || coinbase_tx->IsNull() ||
-        !coinbase_tx->IsCoinBase()) {
-        return nullptr;
-    }
-
-    uint64_t parent_mtp = 0;
-    uint64_t next_height = 0;
-    {
-        LOCK(cs_main);
-        const CBlockIndex *pindex_prev =
-            m_chainman.m_blockman.LookupBlockIndex(header.hashPrevBlock);
-        if (pindex_prev) {
-            parent_mtp =
-                static_cast<uint64_t>(pindex_prev->GetMedianTimePast());
-            next_height = static_cast<uint64_t>(pindex_prev->nHeight + 1);
-        }
-    }
-
-    const TxId cb_txid_u256 = coinbase_tx->GetId();
-    lotus::v2::Hash cb_tx_id{};
-    std::memcpy(cb_tx_id.data(), cb_txid_u256.begin(), 32);
-    lotus::v2::Hash prev_block_id{};
-    std::memcpy(prev_block_id.data(), header.hashPrevBlock.begin(), 32);
-
-    // Check progressive Merklix overlay layers (finalized epoch layers L_k and
-    // live speculative layer L_spec) in O(log N) (<= 16 SHA-256d spine hashes)
-    // using the precomputed positional null_merkle_root + coinbase_merkle_branch
-    // before falling back to explicit candidates.
-    std::shared_ptr<const CBlock> overlay_matched;
-    bool used_overlay_fastpath = false;
-    {
-        LOCK(m_mempool.cs);
-        if (!header.hashPrevBlock.IsNull() && m_mempool.size() > 0 &&
-            next_height > 0) {
-            m_mempool.SyncMerklixOverlayToTip(header.hashPrevBlock, next_height,
-                                              parent_mtp);
-        }
-
-        auto try_match_layer = [&](const lotus::v2::MempoolOverlayLayer &layer)
-            -> std::shared_ptr<const CBlock> {
-            if (layer.Contains(cb_tx_id) || layer.HasDoubleSpends()) {
-                return nullptr;
-            }
-
-            // 1. Standard positional SHA-256d Merkle spine verification:
-            //    - If caller supplied `coinbase_merkle_branch`, verify both:
-            //      ComputeMerkleRootFromBranch(0, branch) == layer.null_merkle_root
-            //      ComputeMerkleRootFromBranch(cb_txid, branch) == header.hashMerkleRoot
-            //    - Otherwise, verify via layer's cached coinbase_merkle_branch.
-            bool merkle_matched = false;
-            if (!coinbase_merkle_branch.empty()) {
-                const lotus::v2::SealedBlock sealed_blk(
-                    header, coinbase_tx, coinbase_merkle_branch,
-                    epoch_batch_ids);
-                merkle_matched = sealed_blk.VerifyAgainstLayer(layer);
-            } else {
-                const lotus::v2::Hash pos_root =
-                    layer.ComputePositionalMerkleRoot(cb_tx_id);
-                merkle_matched =
-                    (std::memcmp(pos_root.data(), header.hashMerkleRoot.begin(),
-                                 32) == 0);
-            }
-
-            // eCash commits only the positional transaction Merkle root.
-
-            if (!merkle_matched) {
-                return nullptr;
-            }
-
-            auto block = std::make_shared<CBlock>(header);
-            block->vtx.reserve(1 + layer.GetTxCount());
-            block->vtx.push_back(coinbase_tx);
-            for (const auto &[_, oentry] : layer.GetOrderedTxs()) {
-                CTransactionRef tx =
-                    std::static_pointer_cast<const CTransaction>(oentry.tx_ref);
-                if (!tx) {
-                    uint256 raw_id;
-                    std::memcpy(raw_id.begin(), oentry.tx_id.data(), 32);
-                    tx = m_mempool.get(TxId(raw_id));
-                }
-                if (!tx) {
-                    return nullptr;
-                }
-                block->vtx.push_back(std::move(tx));
-            }
-            // CheckBlock must still check the Merkle root and duplicate-tail mutation.
-
-            const bool anchored =
-                layer.GetParentBlockId() == prev_block_id &&
-                (next_height == 0 || layer.GetHeight() == next_height) &&
-                layer.GetParentMtp() == parent_mtp;
-            if (anchored) {
-                used_overlay_fastpath = true;
-            }
-            return block;
-        };
-
-        auto &overlay_mgr = m_mempool.GetOverlayManager();
-        const auto &frozen_epochs = overlay_mgr.GetFrozenEpochs();
-        for (auto it = frozen_epochs.rbegin(); it != frozen_epochs.rend();
-             ++it) {
-            if (auto matched = try_match_layer(*it)) {
-                overlay_matched = std::move(matched);
-                break;
-            }
-        }
-        if (!overlay_matched) {
-            overlay_matched =
-                try_match_layer(overlay_mgr.GetSpeculativeOverlay());
-        }
-    }
-    if (overlay_matched) {
-        if (used_overlay_fastpath) {
-            LOCK(m_mutex);
-            ++m_stats.sealedheader_overlay_fastpath;
-        }
-        return overlay_matched;
-    }
-
-    std::vector<CandidateOverlayEntry> candidates;
-    {
-        LOCK(m_mutex);
-        auto it_prev = m_candidate_overlays.find(header.hashPrevBlock);
-        if (it_prev != m_candidate_overlays.end()) {
-            for (const auto &overlay : it_prev->second) {
-                candidates.push_back(overlay);
-            }
-        }
-        auto it_merkle =
-            m_candidate_overlays.find(BlockHash(header.hashMerkleRoot));
-        if (it_merkle != m_candidate_overlays.end()) {
-            for (const auto &overlay : it_merkle->second) {
-                candidates.push_back(overlay);
-            }
-        }
-        for (const ReconScope scope :
-             {ReconScope::BLOCK_RECON, ReconScope::EPOCH_BATCH,
-              ReconScope::LIVE_MEMPOOL}) {
-            auto it_scope_prev =
-                m_scoped_txs.find(ScopeKey{scope, header.hashPrevBlock});
-            if (it_scope_prev != m_scoped_txs.end()) {
-                candidates.push_back(CandidateOverlayEntry{
-                    it_scope_prev->second.txs,
-                    it_scope_prev->second.subtree_a_root,
-                    it_scope_prev->second.null_merkle_root,
-                    it_scope_prev->second.coinbase_merkle_branch});
-            }
-            auto it_scope_hash =
-                m_scoped_txs.find(ScopeKey{scope, header.GetHash()});
-            if (it_scope_hash != m_scoped_txs.end()) {
-                candidates.push_back(CandidateOverlayEntry{
-                    it_scope_hash->second.txs,
-                    it_scope_hash->second.subtree_a_root,
-                    it_scope_hash->second.null_merkle_root,
-                    it_scope_hash->second.coinbase_merkle_branch});
-            }
-        }
-    }
-
-    // Include the live CTOR-ordered mempool transaction set as a candidate.
-    {
-        std::vector<CTransactionRef> mempool_txs;
-        {
-            LOCK(m_mempool.cs);
-            mempool_txs.reserve(m_mempool.mapTx.size());
-            for (const auto &entry : m_mempool.mapTx) {
-                mempool_txs.push_back(entry->GetSharedTx());
-            }
-        }
-        candidates.push_back(BuildCandidateOverlayEntry(mempool_txs));
-    }
-
-    // Also include the empty non-coinbase candidate set (for coinbase-only
-    // blocks).
-    candidates.push_back(BuildCandidateOverlayEntry({}));
-
-    for (const auto &candidate : candidates) {
-        // Verify coinbase txid does not collide with any candidate transaction.
-        const bool cb_dup = std::binary_search(
-            candidate.txs.begin(), candidate.txs.end(), coinbase_tx,
-            [](const CTransactionRef &a, const CTransactionRef &b) {
-                return a->GetId() < b->GetId();
-            });
-        if (cb_dup) {
-            continue;
-        }
-
-        // Fast positional SHA-256d Merkle spine verification (<= 16 hashes)
-        // before allocating block->vtx!
-        bool merkle_matched = false;
-        if (!coinbase_merkle_branch.empty()) {
-            if (coinbase_merkle_branch.size() ==
-                candidate.coinbase_merkle_branch.size()) {
-                const lotus::v2::SealedBlock sealed_blk(
-                    header, coinbase_tx, coinbase_merkle_branch,
-                    epoch_batch_ids);
-                merkle_matched =
-                    sealed_blk.VerifyMerkleSpine(candidate.null_merkle_root);
-            }
-        } else {
-            const uint256 expected_pos_root =
-                lotus::v2::ComputeMerkleRootFromBranch(
-                    cb_txid_u256, candidate.coinbase_merkle_branch,
-                    /*index=*/0);
-            merkle_matched = (expected_pos_root == header.hashMerkleRoot);
-        }
-
-        // V2 commitment matching belongs in the explicit V2 protocol adapter.
-
-        if (!merkle_matched) {
-            continue;
-        }
-
-        auto block = std::make_shared<CBlock>(header);
-        block->vtx.reserve(1 + candidate.txs.size());
-        block->vtx.push_back(coinbase_tx);
-        for (const auto &tx : candidate.txs) {
-            block->vtx.push_back(tx);
-        }
-        // CheckBlock must still check the Merkle root and duplicate-tail mutation.
-        return block;
-    }
-
-    return nullptr;
-}
-
-void V2PeerProtocolHandler::HandleSealedHeader(CNode &pfrom,
-                                               DataStream &vRecv) {
-    SealedHeader sealed;
-    try {
-        vRecv >> sealed;
-    } catch (const std::exception &) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::INVALID);
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_invalid;
-        ++m_stats.malformed_messages;
-        return;
-    }
-
-    {
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_received;
-    }
-
-    if (!sealed.IsValid()) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::INVALID);
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_invalid;
-        ++m_stats.malformed_messages;
-        return;
-    }
-
-    // Defect C1 (Hole 7): Enforce coinbase serialization size cap before any
-    // header/overlay processing.
-    if (::GetSerializeSize(*sealed.coinbase_tx) >
-        MAX_SEALEDHEADER_COINBASE_BYTES) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_invalid;
-        ++m_stats.sealedheader_rejected;
-        return;
-    }
-
-    // Defect C1 (Hole 7): Validate header PoW and chain context via
-    // ProcessNewBlockHeaders (AcceptBlockHeader) BEFORE running
-    // MatchCandidateOverlay or emitting fallback GETDATA(MSG_CMPCT_BLOCK).
-    BlockValidationState header_state;
-    const CBlockIndex *pindex = nullptr;
-    if (!m_chainman.ProcessNewBlockHeaders({sealed.header},
-                                           /*min_pow_checked=*/true,
-                                           header_state, &pindex)) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_invalid;
-        ++m_stats.sealedheader_rejected;
-        return;
-    }
-
-    const BlockHash block_hash = sealed.header.GetHash();
-    RecordPeerKnownBlock(pfrom.GetId(), block_hash);
-
-    if (pindex && WITH_LOCK(cs_main, return pindex->nStatus.hasData())) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::ALREADY_HAVE);
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_reconstructed;
-        return;
-    }
-
-    std::shared_ptr<const CBlock> reconstructed = MatchCandidateOverlay(
-        sealed.header, sealed.coinbase_tx, sealed.coinbase_merkle_branch,
-        sealed.epoch_batch_ids);
-    if (reconstructed) {
-        node::CountSealedHeader(node::SealedHeaderOutcome::REBUILT);
-        {
-            LOCK(m_mutex);
-            ++m_stats.sealedheader_reconstructed;
-        }
-        bool fNewBlock = false;
-        m_chainman.ProcessNewBlock(reconstructed, /*force_processing=*/true,
-                                   /*min_pow_checked=*/true, &fNewBlock);
-        return;
-    }
-
-    // Fast-path candidate overlay missed: fall back to requesting
-    // MSG_CMPCT_BLOCK via getdata from pfrom without penalizing the peer.
-    const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
-    node::CountSealedHeader(node::SealedHeaderOutcome::FALLBACK);
-    {
-        LOCK(m_mutex);
-        ++m_stats.sealedheader_fallback_getdata;
-        m_last_fallback_inv = fallback_inv;
-    }
-    m_connman.PushMessage(
-        &pfrom, NetMsg::Make(NetMsgType::GETDATA,
-                             std::vector<CInv>{fallback_inv}));
 }
 
 void V2PeerProtocolHandler::SetScopedTransactions(
@@ -1336,21 +981,6 @@ bool V2PeerProtocolHandler::HasPendingShortTxRequests(NodeId peer_id) const {
     return false;
 }
 
-void V2PeerProtocolHandler::SetHighBandwidthShortTxPeer(NodeId peer_id,
-                                                        bool enabled) {
-    LOCK(m_mutex);
-    if (enabled) {
-        m_high_bandwidth_shorttx_peers.insert(peer_id);
-    } else {
-        m_high_bandwidth_shorttx_peers.erase(peer_id);
-    }
-}
-
-bool V2PeerProtocolHandler::IsHighBandwidthShortTxPeer(NodeId peer_id) const {
-    LOCK(m_mutex);
-    return m_high_bandwidth_shorttx_peers.count(peer_id) > 0;
-}
-
 void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
     LOCK(m_mutex);
     for (auto it = m_pending_shorttx_requests.begin();
@@ -1361,14 +991,12 @@ void V2PeerProtocolHandler::RemovePeer(NodeId peer_id) {
             ++it;
         }
     }
-    m_high_bandwidth_shorttx_peers.erase(peer_id);
     m_peer_rates.erase(peer_id);
     m_peer_shorttx_windows.erase(peer_id);
     m_peer_shard_windows.erase(peer_id);
     m_peer_relay_windows.erase(peer_id);
     m_peer_window_start.erase(peer_id);
     m_peer_msg_counts.erase(peer_id);
-    m_peer_known_blocks.erase(peer_id);
     m_peer_nodes.erase(peer_id);
     m_peer_services.erase(peer_id);
     if (m_swarm.state == FastSyncSwarmState::FETCHING_ROOTS ||
@@ -1382,29 +1010,6 @@ void V2PeerProtocolHandler::RemovePeer(CNode &pnode) {
     pnode.m_bip152_highbandwidth_to.store(false);
     pnode.m_bip152_highbandwidth_from.store(false);
     RemovePeer(pnode.GetId());
-}
-
-void V2PeerProtocolHandler::RecordPeerKnownBlock(NodeId peer_id,
-                                                 const BlockHash &block_hash) {
-    LOCK(m_mutex);
-    m_peer_known_blocks[peer_id] = block_hash;
-}
-
-bool V2PeerProtocolHandler::PeerKnowsBlock(NodeId peer_id,
-                                           const BlockHash &block_hash) const {
-    LOCK(m_mutex);
-    auto it = m_peer_known_blocks.find(peer_id);
-    return it != m_peer_known_blocks.end() && it->second == block_hash;
-}
-
-std::optional<BlockHash>
-V2PeerProtocolHandler::GetLastPeerKnownBlock(NodeId peer_id) const {
-    LOCK(m_mutex);
-    auto it = m_peer_known_blocks.find(peer_id);
-    if (it == m_peer_known_blocks.end()) {
-        return std::nullopt;
-    }
-    return it->second;
 }
 
 void V2PeerProtocolHandler::HandleMerklixSync(
@@ -1837,18 +1442,11 @@ void V2PeerProtocolHandler::HandleShortTx(
     }
 
     const ReconScope scope = static_cast<ReconScope>(resp.scope);
-    const bool high_bandwidth_opt_in = WITH_LOCK(
-        m_mutex,
-        return pfrom.m_bip152_highbandwidth_to.load() ||
-               pfrom.m_bip152_highbandwidth_from.load() ||
-               m_high_bandwidth_shorttx_peers.count(pfrom.GetId()) > 0 ||
-               pfrom.HasPermission(NetPermissionFlags::Relay) ||
-               gArgs.GetBoolArg("-highbandwidthtx", false));
     if (relay_epoch) {
         // The short-ID tracker owns all outstanding relay requests. A
         // second 4096-ID set cannot represent them.
         auto selected{m_peerman.FilterRequestedShortTxResponse(
-            pfrom.GetId(), resp.context_id, resp.txs, high_bandwidth_opt_in)};
+            pfrom.GetId(), resp.context_id, resp.txs)};
         {
             LOCK(m_mutex);
             if (selected.empty()) {
@@ -1874,31 +1472,18 @@ void V2PeerProtocolHandler::HandleShortTx(
                 const uint64_t sid =
                     ScopedShortId(scope, resp.context_id, it->second.salt_k0,
                                   it->second.salt_k1, tx->GetId());
-                // Receiving one requested body does not revoke opt-in for
-                // the other bodies in the same high-bandwidth response.
-                if (it->second.requested_short_ids.erase(sid) > 0 ||
-                    high_bandwidth_opt_in) {
+                if (it->second.requested_short_ids.erase(sid) > 0) {
                     solicited_txs.push_back(tx);
                 }
             }
             if (it->second.requested_short_ids.empty()) {
                 m_pending_shorttx_requests.erase(it);
             }
-            if (solicited_txs.empty() && !high_bandwidth_opt_in) {
-                ++m_stats.unsolicited_shorttx;
-                ++m_stats.unsolicited_shorttx_dropped;
-                return;
-            }
-        } else if (high_bandwidth_opt_in) {
-            solicited_txs = resp.txs;
-        } else {
+        }
+        if (solicited_txs.empty()) {
             ++m_stats.unsolicited_shorttx;
             ++m_stats.unsolicited_shorttx_dropped;
             return;
-        }
-
-        if (solicited_txs.empty()) {
-            solicited_txs = resp.txs;
         }
         ++m_stats.shorttx_received;
     }
@@ -2027,11 +1612,6 @@ void V2PeerProtocolHandler::HandleShortTx(
 V2ProtocolHandlerStats V2PeerProtocolHandler::GetStats() const {
     LOCK(m_mutex);
     return m_stats;
-}
-
-std::optional<CInv> V2PeerProtocolHandler::GetLastFallbackInv() const {
-    LOCK(m_mutex);
-    return m_last_fallback_inv;
 }
 
 bool V2PeerProtocolHandler::SendRawPayloadToPeerLocked(
