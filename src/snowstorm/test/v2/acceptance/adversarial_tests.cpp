@@ -729,6 +729,16 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
         BOOST_CHECK_EQUAL(l.peer_floor_bytes, 1024U);
         BOOST_CHECK_EQUAL(l.node_floor_bytes, 4096U);
     }
+    // §12 max_cached_cells: max_cells, plus each probe index 2^j-1<=M at or above it. Below
+    // M=131071 no probe lies above the prefix. At and above it, probe 131071 does, while the next
+    // one, 262143, is above the largest M.
+    for (const auto &[m, cached] : std::array<std::pair<std::uint64_t, std::uint64_t>, 5>{
+             {{128, 12289}, {1106, 74892}, {131070, 74892}, {131071, 74893}, {262112, 74893}}}) {
+        Limits cached_limits{};
+        BOOST_REQUIRE(derive_limits(m, 32, 1024, 0, 0, cached_limits) == ApiError::ok);
+        BOOST_CHECK_EQUAL(cached_limits.max_cached_cells, cached);
+        BOOST_CHECK_EQUAL(cached_limits.max_cached_cells, cached_limits.max_cells + (m >= 131071 ? 1U : 0U));
+    }
     // Literals at M=128, sample 32, 1024 peers, worked by hand from §12.
     Limits l{};
     BOOST_REQUIRE(derive_limits(128, 32, 1024, 0, 0, l) == ApiError::ok);
