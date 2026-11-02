@@ -49,6 +49,9 @@ enum Feature : uint64_t {
     // Accept sealedheader block announcements and unsolicited shorttx bodies.
     // This is separate from ordinary compact blocks and short-id requests.
     TXRELAY_HIGH_BANDWIDTH = 1 << 2,
+    //! Snowstorm reconciliation. Set apart from the low bits, so that a new
+    //! relay feature added there can't collide with it.
+    TXRELAY_SNOWSTORM = 1 << 16,
 };
 /** Version of the sendinvshort message we send */
 static constexpr uint32_t SENDINVSHORT_VERSION{1};
