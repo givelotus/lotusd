@@ -38,15 +38,20 @@ constexpr void cap_counters(Majority &now, std::uint64_t cap) noexcept {
     if (now.count_in > now.count_out + cap) now.count_out = now.count_in - cap;
     else if (now.count_out > now.count_in + cap) now.count_in = now.count_out - cap;
 }
+/** §8.2: the configured plurality floor for one round end. Zero selects the default for that round's
+ * K, a lower value is raised to `a`, and a value above K can't be reached, which turns the fallback off. */
+constexpr std::uint32_t plurality_floor(std::uint32_t configured, std::uint32_t k, std::uint32_t a) noexcept {
+    return configured == 0 ? default_plurality_floor(k) : (configured < a ? a : configured);
+}
 /** §8.2 [SIM]: outside a conflict set, reversed hysteresis: the bar to stay IN is above the bar to
- * come in. Inside one, a strict majority of K, then the plurality if `y+n>=a`. Preference follows the larger counter and keeps its
- * value on a tie. */
+ * come in. Inside one, a strict majority of K, then the plurality if `y+n` reaches `floor`, which
+ * `plurality_floor` gives. Preference follows the larger counter and keeps value on a tie. */
 constexpr Majority update_majority(Majority now, std::uint32_t yes, std::uint32_t no, std::uint32_t k, std::uint32_t a,
-                                   VoteThresholds bars, bool in_conflict) noexcept {
+                                   VoteThresholds bars, bool in_conflict, std::uint32_t floor) noexcept {
     if (in_conflict) {
         if (2 * std::uint64_t{yes} > k) ++now.count_in;
         else if (2 * std::uint64_t{no} > k) ++now.count_out;
-        else if (std::uint64_t{yes} + no >= a) {
+        else if (std::uint64_t{yes} + no >= floor) {
             // §8.2: with no majority of K, enough answers still move on the plurality. A tie moves nothing.
             if (yes > no) ++now.count_in;
             else if (no > yes) ++now.count_out;
