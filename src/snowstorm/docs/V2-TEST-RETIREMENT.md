@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.3 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v5.1 actually contradicts |
+| Retired | 13 | Asserts something v5.3 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -294,3 +294,27 @@ Where this section differs from an earlier one, this section wins. The same warn
 | New group | Section | Oracle | Required cases |
 |---|---|---|---|
 | T53 hostile retained reply | §§6.7, 12 | Hand count, on the fixed peel form | A hostile retained `max_cells` reply under a stream of admissions: attempts bounded by `rescue_interval` whatever the rate, round robin across dirty replies, a dirty reply released at round end, no timer scheduled, deterministic across runs. Measure the time per attempt at M=65536. The measurement isn't a pass condition |
+
+## Changes for contract v5.2
+
+Where this section differs from an earlier one, this section wins. **Don't test completion of catch-up under traffic, or FINAL-out's behaviour in catch-up, as required.** Both are held (§6.11). Quiet-network cases stay.
+
+| Group | Change |
+|---|---|
+| T38 | `hold_limit` listing an outpoint with two tracked spenders sets no bit. One with one spender sets it. A second spender's `TxAdmitted` after the outcome lifts it, in both arrival orders. A lift leaves a running clock alone, and past the bound the bound bit follows at the next round end. At the table's limit, a conflict set with an unrecorded outpoint is contested with no record, and a denied lone body isn't marked, counted |
+| T39 | Host case: `hold_limit` only after validation, so a bad-signature body at a full `H` never lists an outpoint. With no budget to validate, `hold_budget` |
+| T43 | The probe follows the round's polls. A one-poll budget serves `mode=2`, the probe abstains and nothing else changes. Quiet network only |
+| T45 | Recovery after `HoldSpaceAvailable` applies when `H` was the limit. Over the count, the node stays apart until the tip. Quiet network only for the subset case |
+| T46 | Retained overlay lookup by root with no scan, at M records. `mode=2` and REPAIR_REQ on separate timers |
+| Sizing tests | "Never returns to probing" is about sizing only, and a catch-up probe gives no sample |
+
+## Changes for contract v5.3
+
+Where this section differs from an earlier one, this section wins. Don't pin any figure in §13's denial tables, the refused-body defect, or catch-up's figures under traffic or loss. **The hold on FINAL-out in catch-up ends: it works there as elsewhere.** A run of catch-up under traffic is worth having on a node, as evidence, not yet as a required result. **T38's "a lift leaves a running clock alone" is replaced.**
+
+| Group | Change |
+|---|---|
+| T38 | The first lift with a running clock restarts it and sets the restart bit, once per outpoint per tip. A second denial and lift leaves the clock running, and past the bound the bound bit follows. The pair is in `W` at most 60 rounds on an outpoint. No bound bit while a denial bit is set. A clock runs on, and the bound fires, once an outpoint is down to one spender, including a removal still in the journal. A lift with no running clock starts one and doesn't use the restart |
+| T39 | Host case: a count refusal for a two-input body lists only the outpoint at the limit, so a lone spender of the other is unmarked |
+| T45 | Over the count, the node stays apart until the tip with the gate off. A recovered node isn't past the bound on its first lift |
+| T54 evidence gate, new | Only with `evidence_gate` true. **With it false, frames, state and actions are identical to a build without it.** `gate_waiting` collects votes and contributes nothing else. 3 consecutive rounds at `y>=a`, and a miss clears the count. One `displace` fetch per outpoint per tip, whatever its result. A second refused body on that outpoint gets none. Host: exceeds the count by one, displaces a held body first on a listed outpoint, never a mempool or frozen one |
