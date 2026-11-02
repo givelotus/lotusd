@@ -264,6 +264,8 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
             continue;
         }
         if (candidate) candidates.push_back(&a);
+        // §8.5: "every other member" of a set is blocked, so that includes one that can't be a candidate.
+        else if (set != nullptr) result.blocked_by_conflict.insert(a.body.key);
     }
     std::sort(candidates.begin(), candidates.end(), [&](const Active *a, const Active *b) {
         if (final_in(*a) != final_in(*b)) return final_in(*a);
@@ -278,7 +280,7 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         if (ok) {
             kept.push_back(candidate);
             if (!candidate->stored_in) result.preferred_stored_out.insert(body.key);
-        } else if (candidate->stored_in || final_in(*candidate)) {
+        } else {
             result.blocked_by_conflict.insert(body.key);
         }
     }

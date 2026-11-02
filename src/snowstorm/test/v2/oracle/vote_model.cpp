@@ -56,7 +56,19 @@ void ItemState::clear_run() {
     run_score = 0;
 }
 Thresholds thresholds(u32 k, u32 a) {
-    return {std::min(k, a + 1), k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
+    return {k <= 8 ? a : a + 1, k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
+}
+u32 default_contested_bound(u32 k, const RunLaw &root) {
+    const auto rounds_at = [&](u32 y) -> std::optional<u64> {
+        if (y < root.a) return std::nullopt;
+        for (u64 r = 1; r <= root.run_max; ++r) {
+            if (root.qualifies(r, r * root.score(y))) return r;
+        }
+        return std::nullopt;
+    };
+    auto length = rounds_at(k - 1);
+    if (!length) length = rounds_at(k);
+    return length ? std::max<u32>(30, static_cast<u32>(*length) + 17) : 0;
 }
 void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context) {
     // §8.2 D19: the skip leaves what an ignored round leaves, and only where neither side reached a.
