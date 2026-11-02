@@ -12,6 +12,7 @@
 #include <common/args.h>
 #include <config.h>
 #include <logging.h>
+#include <primitives/transaction.h>
 #include <pubkey.h>
 #include <node/context.h>
 #include <node/metrics.h>
@@ -51,6 +52,11 @@
 namespace chronik {
 
 namespace {
+
+/** Identify a Lotus node by its native output fields. */
+template <typename TxOutT>
+constexpr bool IsLotusV2Output = requires(const TxOutT &o) { o.vBranches; };
+constexpr bool kLotusV2Node = IsLotusV2Output<CTxOut>;
 
 /** Registers the storage backends linked into this build (idempotent). */
 void RegisterStoreBackends() {
@@ -158,10 +164,21 @@ ParseChronikParams(const ArgsManager &args, const Config &config, bool fWipe) {
                        .c_str())}};
     }
 
+    // Lotus V2 nodes do not index SLP/ALP tokens (user decision 2026-10-19),
+    // as in the Rust Chronik: the token index defaults to off and cannot be
+    // enabled.
+    const bool enable_token_index =
+        args.GetBoolArg("-chroniktokenindex", !kLotusV2Node);
+    if (kLotusV2Node && enable_token_index) {
+        return {{_("-chroniktokenindex=1 is not supported: Lotus V2 nodes do "
+                   "not index SLP/ALP tokens. Remove it or use "
+                   "-chroniktokenindex=0.")}};
+    }
+
     native::ServiceParams out;
     out.indexer.datadir_net = args.GetDataDirNet();
     out.indexer.wipe = fWipe;
-    out.indexer.token_index = args.GetBoolArg("-chroniktokenindex", true);
+    out.indexer.token_index = enable_token_index;
     out.indexer.lokad_id_index = args.GetBoolArg("-chroniklokadidindex", true);
     // Without an Electrum service, the scripthash index defaults to off.
     out.indexer.scripthash_index =
