@@ -6,6 +6,14 @@
 #include <snowstorm/cell.h>
 #include <algorithm>
 #include <vector>
+#if defined(__aarch64__) && defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__aarch64__) && defined(__linux__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#elif defined(__x86_64__)
+#include <cpuid.h>
+#endif
 
 namespace {
 using namespace snowstorm;
@@ -29,6 +37,21 @@ std::vector<Backend> backends() {
     }
     return result;
 }
+/** The CPU's capability, read here without the library's own detection. */
+bool cpu_has_carryless_multiply() {
+#if defined(__aarch64__) && defined(__APPLE__)
+    int available = 0;
+    std::size_t size = sizeof(available);
+    return sysctlbyname("hw.optional.arm.FEAT_PMULL", &available, &size, nullptr, 0) == 0 && available != 0;
+#elif defined(__aarch64__) && defined(__linux__)
+    return (getauxval(AT_HWCAP) & HWCAP_PMULL) != 0;
+#elif defined(__x86_64__)
+    unsigned eax{}, ebx{}, ecx{}, edx{};
+    return __get_cpuid(1, &eax, &ebx, &ecx, &edx) != 0 && (ecx & bit_PCLMUL) != 0;
+#else
+    return false;
+#endif
+}
 std::vector<std::uint64_t> edge_values(Rng &rng, std::size_t count) {
     std::vector<std::uint64_t> values{1, 2, 3, 0x1b, ~std::uint64_t{0}, std::uint64_t{1} << 63,
                                       0x8000000000000001ULL, 0xaaaaaaaaaaaaaaaaULL, 0x5555555555555555ULL};
@@ -45,9 +68,30 @@ BOOST_AUTO_TEST_CASE(dispatch_selects_available_hardware) {
     const auto selected = backend();
     BOOST_REQUIRE(backend_available(selected));
     BOOST_TEST_MESSAGE("selected backend " << static_cast<int>(selected) << "; available " << backends().size());
-#if defined(__aarch64__) || defined(__x86_64__)
-    if (backends().size() > 1) BOOST_CHECK(selected != Backend::portable);
-#endif
+    // Wrong kernels still give right answers, only slowly, so check the routing itself.
+    BOOST_CHECK(!detail::kernels_are_hardware(Backend::portable));
+    if (cpu_has_carryless_multiply()) {
+        BOOST_CHECK(selected != Backend::portable);
+        BOOST_CHECK(detail::kernels_are_hardware(selected));
+    } else {
+        BOOST_TEST_MESSAGE("this CPU has no carry-less multiply: only the software kernels ran");
+        BOOST_CHECK(selected == Backend::portable);
+    }
+}
+
+// Zero is outside the inverse tests' domain, but not the multiply's.
+BOOST_AUTO_TEST_CASE(multiply_by_zero_on_every_backend) {
+    Rng rng(0xf1e10000);
+    const auto values = edge_values(rng, 64);
+    const std::vector<std::uint64_t> zeros(values.size(), 0);
+    std::vector<std::uint64_t> output(values.size(), 1);
+    for (const auto backend : backends()) {
+        BOOST_REQUIRE(detail::mul_batch_backend(backend, values, zeros, output) == Error::ok);
+        BOOST_CHECK(output == zeros);
+        std::fill(output.begin(), output.end(), 1);
+        BOOST_REQUIRE(detail::mul_batch_backend(backend, zeros, values, output) == Error::ok);
+        BOOST_CHECK(output == zeros);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(every_kernel_matches_reference_on_every_backend) {

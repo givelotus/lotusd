@@ -6,9 +6,15 @@ namespace snowstorm::detail {
 /** Maximum-likelihood estimate of a set difference from which residual cells are empty.
  *
  * Local sizing input only. It may decide how many cells to send, and nothing else: it
- * must never drive a wire format, a vote or a membership decision. A peer chooses the
- * cells it sends, so against a dishonest peer the result is only a number. The counts
- * and sums in those cells also carry information, and none of it is used here.
+ * must never drive a wire format, a vote or a membership decision. The counts and sums in
+ * the cells also carry information, and none of it is used here.
+ *
+ * Status `estimate` is not validated against hostile cells. A peer chooses which cells
+ * come out empty, so it can aim this at any value it likes, and a pattern drawn from the
+ * model for its target is indistinguishable from an honest one: no goodness-of-fit check
+ * could change that, so none is attempted. The only bound on a forged result is
+ * `upper_bound`. The caller must therefore set it to what it could afford to act on, and
+ * cap whatever it does with the result by its own limit, such as the reply room.
  *
  * Model. An item's schedule includes index i>=1 with probability p_i=2/(i+2), and these
  * inclusions are independent across indices (the tests verify this exactly). So a

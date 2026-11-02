@@ -5,18 +5,12 @@
 #include <boost/test/unit_test.hpp>
 #include <snowstorm/schedule.h>
 #include <algorithm>
-#include <atomic>
-#include <cstdlib>
-#include <stdlib.h>
-#include <new>
 #include <vector>
 
 namespace {
 using namespace snowstorm;
 using detail::SketchEngine;
 using snowstorm_math_test::Rng;
-
-std::atomic<std::uint64_t> heap_calls{0};
 
 /** Each published cell must equal direct encoding of the current IDs, and the engine's
  * own encode must agree for an arbitrary range that may not be cached. */
@@ -62,34 +56,45 @@ Range random_range(Rng &rng, SymbolIndex maximum) {
 }
 } // namespace
 
-// Replacing global allocation lets a test prove a path never reaches the heap. A
-// jemalloc build force-loads its own definitions, so only other builds, including the
-// sanitizer build, define SNOWSTORM_TEST_COUNT_HEAP and enforce the no-allocation test.
-#ifdef SNOWSTORM_TEST_COUNT_HEAP
-void *operator new(std::size_t size) {
-    heap_calls.fetch_add(1, std::memory_order_relaxed);
-    if (void *pointer = std::malloc(size != 0 ? size : 1)) return pointer;
-    throw std::bad_alloc();
-}
-void *operator new(std::size_t size, std::align_val_t alignment) {
-    heap_calls.fetch_add(1, std::memory_order_relaxed);
-    void *pointer{};
-    if (posix_memalign(&pointer, static_cast<std::size_t>(alignment), size != 0 ? size : 1) == 0) return pointer;
-    throw std::bad_alloc();
-}
-void operator delete(void *pointer) noexcept { std::free(pointer); }
-void operator delete(void *pointer, std::size_t) noexcept { std::free(pointer); }
-void operator delete(void *pointer, std::align_val_t) noexcept { std::free(pointer); }
-void operator delete(void *pointer, std::size_t, std::align_val_t) noexcept { std::free(pointer); }
-#endif
-
 namespace {
-[[maybe_unused]] bool allocation_visible() {
-    const auto before = heap_calls.load();
-    // A direct call: the compiler may elide a new/delete expression pair.
-    ::operator delete(::operator new(8));
-    return heap_calls.load() != before;
+/** Every hit of one item in the whole index domain, from the public iterator. */
+std::vector<SymbolIndex> full_schedule(ShortId id) {
+    std::vector<SymbolIndex> hits;
+    ScheduleIterator iterator(id, (std::uint64_t{1} << 40) - 1);
+    while (const auto index = iterator.next()) hits.push_back(*index);
+    return hits;
 }
+/** What one item's cursor must do, worked out from its schedule alone: a statement of the
+ * walking rule that shares no code with the engine. Hits are read from the row, or walked
+ * from its end. Forward walking takes one step per hit newly passed.
+ */
+class StepModel {
+    static constexpr std::size_t ROW = 32;
+    std::vector<SymbolIndex> hits_;
+    std::size_t walked_{1};
+    std::size_t row_length() const {
+        std::size_t length = 0;
+        while (length < walked_ && length < ROW && hits_[length] <= 0xffffffffULL) ++length;
+        return length;
+    }
+public:
+    explicit StepModel(ShortId id) : hits_(full_schedule(id)) {}
+    std::uint64_t extend(Range range) {
+        std::uint64_t steps = 0;
+        const auto last = hits_[walked_ - 1];
+        const auto high = std::min(range.end, last + 1);
+        if (range.begin < high) {
+            const auto stored = row_length();
+            if (stored < walked_ && hits_[stored - 1] < high) {
+                auto j = stored;
+                while (j < hits_.size() && hits_[j] < high) { ++j; ++steps; }
+                ++steps;  // The step that finds the first hit at or past the end.
+            }
+        }
+        while (walked_ < hits_.size() && hits_[walked_] < range.end) { ++walked_; ++steps; }
+        return steps;
+    }
+};
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(snowstorm_math_sketch)
@@ -189,7 +194,7 @@ BOOST_AUTO_TEST_CASE(budget_bounds_each_call_and_always_makes_progress) {
     BOOST_CHECK_EQUAL(calls, ITEMS + 1);
     // Schedule walks reach about 2*ln(4096)=17 hits per item, so no item is near this.
     BOOST_CHECK_LT(largest_item, 128U);
-    BOOST_CHECK_LT(total, ITEMS * 64 + 3 * 4096);
+    BOOST_CHECK_LT(total, ITEMS * 64 + 2 * 4096);
     // Monotone walk: re-requesting the range, or a smaller one, walks nothing.
     BOOST_REQUIRE(engine.cache_range({0, 4096}) == Error::ok);
     BOOST_CHECK(!engine.extension_active());
@@ -221,9 +226,10 @@ BOOST_AUTO_TEST_CASE(hostile_ranges_refused_without_mutation) {
     check_against_encode(engine, ids, rng, maximum);
 }
 
-// The maximum-index range walks every item to the top of the domain. The monotone
-// walk means a peer repeating it costs one item comparison per item afterwards.
-BOOST_AUTO_TEST_CASE(repeated_high_index_ranges_do_not_repeat_walks) {
+// The maximum-index range walks every item to the top of the domain. A range above the walked
+// position then costs one comparison per item. One below it and past the row repeats the
+// walk from the row's end, for every extension, and the charge has to say so.
+BOOST_AUTO_TEST_CASE(repeated_high_index_ranges_are_charged_for_their_walks) {
     constexpr std::size_t ITEMS = 256;
     const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
     SketchEngine engine(ITEMS, 512, maximum);
@@ -240,8 +246,256 @@ BOOST_AUTO_TEST_CASE(repeated_high_index_ranges_do_not_repeat_walks) {
     BOOST_REQUIRE(engine.begin_extension({maximum - 1, maximum}) == Error::ok);
     const auto second = engine.continue_extension(~std::uint64_t{0});
     BOOST_REQUIRE(second.done);
-    BOOST_CHECK_LE(second.work, ITEMS + 8);
+    BOOST_CHECK_LE(second.work, ITEMS * 2 + 8);
+    BOOST_REQUIRE(engine.begin_extension({maximum / 2, maximum / 2 + 1}) == Error::ok);
+    const auto third = engine.continue_extension(~std::uint64_t{0});
+    BOOST_REQUIRE(third.done);
+    // About 20 hits lie past the row at this height, so each item pays for them.
+    BOOST_CHECK_GT(third.work, ITEMS * 10);
     check_against_encode(engine, ids, rng, maximum);
+}
+
+// Generator steps measured against a model built from the schedule alone, for ranges above,
+// inside and far past the row, ascending and descending. `work` covers every one of them.
+BOOST_AUTO_TEST_CASE(work_covers_every_measured_schedule_step) {
+    constexpr std::size_t ITEMS = 64;
+    const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
+    SketchEngine engine(ITEMS, 512, maximum);
+    Rng rng(0x51e7a000);
+    std::vector<StepModel> models;
+    for (std::size_t i = 0; i < ITEMS; ++i) {
+        const auto id = rng.nonzero();
+        BOOST_REQUIRE(engine.add(id) == Error::ok);
+        models.emplace_back(id);
+    }
+    std::vector<Range> ranges{{0, 8}, {8, 16}, {4, 32}, {1000, 1004}, {1u << 20, (1u << 20) + 2}};
+    for (std::uint64_t k = 0; k < 8; ++k) ranges.push_back({maximum / 2 + k * 3, maximum / 2 + k * 3 + 1});
+    for (std::uint64_t k = 0; k < 8; ++k) ranges.push_back({maximum / 4 - k * 5, maximum / 4 - k * 5 + 1});
+    ranges.push_back({maximum, maximum + 1});
+    for (std::uint64_t k = 1; k < 8; ++k) ranges.push_back({maximum - k * 7, maximum - k * 7 + 1});
+    for (const auto range : ranges) {
+        BOOST_TEST_CONTEXT("range " << range.begin << " to " << range.end) {
+            std::uint64_t expected = 0;
+            for (auto &model : models) expected += model.extend(range);
+            const auto before = engine.schedule_steps();
+            BOOST_REQUIRE(engine.begin_extension(range) == Error::ok);
+            std::uint64_t work = 0;
+            while (engine.extension_active()) work += engine.continue_extension(7).work;
+            BOOST_CHECK_EQUAL(engine.schedule_steps() - before, expected);
+            BOOST_CHECK_GE(work, expected + ITEMS);
+        }
+    }
+}
+
+// A remove must not walk an item whose schedule has no hit near the cached cells. Removing
+// the early exit that gives this repeats the walk per remove, though every cell stays exact.
+BOOST_AUTO_TEST_CASE(remove_walks_nothing_when_no_hit_falls_in_cached_cells) {
+    constexpr std::size_t ITEMS = 128;
+    const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
+    SketchEngine engine(ITEMS, 8, maximum);
+    Rng rng(0x51e7b000);
+    std::vector<ShortId> ids;
+    for (std::size_t i = 0; i < ITEMS; ++i) {
+        ids.push_back(rng.nonzero());
+        BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    }
+    BOOST_REQUIRE(engine.cache_range({maximum, maximum + 1}) == Error::ok);
+    const auto before = engine.schedule_steps();
+    for (std::size_t i = 0; i < ITEMS / 2; ++i) BOOST_REQUIRE(engine.remove(ids[i]) == Error::ok);
+    BOOST_CHECK_EQUAL(engine.schedule_steps(), before);
+}
+
+// The charge has to reach publication. A descending one-cell range rotates every cached cell,
+// and merging alternate indices moves about S*log2(S)/2 cells.
+BOOST_AUTO_TEST_CASE(publication_moves_are_in_the_work) {
+    constexpr std::size_t CELLS = 4096;
+    SketchEngine engine(8, 2 * CELLS + 2, 1u << 16);
+    Rng rng(0x51e7c000);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(engine.add(rng.nonzero()) == Error::ok);
+    BOOST_REQUIRE(engine.cache_range({1, CELLS + 1}) == Error::ok);
+    BOOST_REQUIRE(engine.begin_extension({0, 1}) == Error::ok);
+    const auto rotated = engine.continue_extension(~std::uint64_t{0});
+    BOOST_REQUIRE(rotated.done);
+    BOOST_CHECK_GE(rotated.work, CELLS);
+
+    SketchEngine alternate(8, 2 * CELLS + 2, 1u << 16);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(alternate.add(rng.nonzero()) == Error::ok);
+    for (std::uint64_t i = 0; i < CELLS; ++i) BOOST_REQUIRE(alternate.cache_range({2 * i, 2 * i + 1}) == Error::ok);
+    BOOST_REQUIRE(alternate.begin_extension({0, 2 * CELLS}) == Error::ok);
+    const auto merged = alternate.continue_extension(~std::uint64_t{0});
+    BOOST_REQUIRE(merged.done);
+    BOOST_CHECK_GE(merged.work, CELLS * 10);  // Labelling and setup alone come to about 3.
+    BOOST_CHECK_EQUAL(alternate.view().indices.size(), 2 * CELLS);
+    // The other half of the claim: a range joining a consecutive run needs no search.
+    SketchEngine run(8, 2 * CELLS, 1u << 16);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(run.add(rng.nonzero()) == Error::ok);
+    BOOST_REQUIRE(run.cache_range({0, CELLS}) == Error::ok);
+    BOOST_REQUIRE(run.begin_extension({0, CELLS + 4}) == Error::ok);
+    BOOST_CHECK_LT(run.continue_extension(~std::uint64_t{0}).work, 8 * 64 + CELLS * 2 + 64);
+}
+
+// A stale position after a remove loses the next item added: it lands below the position
+// and nobody visits it. Reach this with every current item staged but nothing published.
+BOOST_AUTO_TEST_CASE(remove_after_all_items_staged_keeps_the_next_add) {
+    const SymbolIndex maximum = 1023;
+    SketchEngine engine(16, 64, maximum);
+    Rng rng(0x51e7d000);
+    std::vector<ShortId> ids;
+    for (int i = 0; i < 8; ++i) {
+        ids.push_back(rng.nonzero());
+        BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    }
+    BOOST_REQUIRE(engine.begin_extension({0, 32}) == Error::ok);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(!engine.continue_extension(1).done);
+    BOOST_REQUIRE(engine.remove(ids.back()) == Error::ok);
+    ids.pop_back();
+    ids.push_back(rng.nonzero());
+    BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    while (engine.extension_active()) BOOST_REQUIRE(engine.continue_extension(1).error == Error::ok);
+    BOOST_CHECK_EQUAL(engine.view().indices.size(), 32U);
+    check_against_encode(engine, ids, rng, maximum);
+}
+
+// Hits past 2^32 cannot be in a 32-bit row. Mean hits below 2^32 are about 44, so a few
+// items in a hundred pass that height with room left in the row: they are the case that
+// matters, and random ranges almost never land on one of their hits. Walk to the top first,
+// so the later read of each aimed cell goes through the row.
+BOOST_AUTO_TEST_CASE(hits_above_32_bits_stay_out_of_the_row) {
+    const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
+    Rng rng(0x51e7e000);
+    constexpr std::size_t WANTED = 16;
+    std::vector<ShortId> ids;
+    std::vector<SymbolIndex> aimed;
+    while (ids.size() < WANTED) {
+        const auto id = rng.nonzero();
+        const auto hits = full_schedule(id);
+        std::size_t low = 0;
+        while (low < hits.size() && hits[low] <= 0xffffffffULL) ++low;
+        if (low >= 32 || low >= hits.size() || hits[low] > maximum) continue;
+        ids.push_back(id);
+        aimed.push_back(hits[low]);
+    }
+    SketchEngine engine(WANTED + 1, WANTED + 8, maximum);
+    for (const auto id : ids) BOOST_REQUIRE(engine.add(id) == Error::ok);
+    BOOST_REQUIRE(engine.cache_range({maximum, maximum + 1}) == Error::ok);
+    for (const auto index : aimed) BOOST_REQUIRE(engine.cache_range({index, index + 1}) == Error::ok);
+    check_against_encode(engine, ids, rng, maximum);
+    // And through the update path: a remove must clear those cells exactly.
+    for (const auto id : ids) BOOST_REQUIRE(engine.remove(id) == Error::ok);
+    const auto view = engine.view();
+    for (std::size_t i = 0; i < view.indices.size(); ++i) {
+        BOOST_REQUIRE_EQUAL(view.counts[i], 0);
+        BOOST_REQUIRE_EQUAL(view.s1[i], 0U);
+    }
+}
+
+// The row's size is a claim about reachable ranges, not about all of them.
+BOOST_AUTO_TEST_CASE(row_covers_nearly_every_item_only_at_reachable_indices) {
+    Rng rng(0x51e7f000);
+    const auto share_over_row = [&](SymbolIndex end) {
+        std::size_t over = 0;
+        constexpr std::size_t SAMPLES = 4000;
+        for (std::size_t i = 0; i < SAMPLES; ++i) {
+            ScheduleIterator iterator(rng.nonzero(), end - 1);
+            std::size_t hits = 0;
+            while (iterator.next()) ++hits;
+            if (hits > 32) ++over;
+        }
+        return static_cast<double>(over) / SAMPLES;
+    };
+    BOOST_CHECK_LT(share_over_row(131072), 0.05);
+    BOOST_CHECK_GT(share_over_row(std::uint64_t{1} << 39), 0.95);
+}
+
+// The reachable set at the largest set size: 74,892 prefix cells and probes to 131071. The
+// probe cell must not take the prefix's room, in either order, when the cache is sized by
+// cached_cell_limit. Sampled cells are summed directly from the schedule, because the free
+// encode's duplicate check is quadratic at this size.
+BOOST_AUTO_TEST_CASE(probe_cell_leaves_room_for_the_whole_prefix_at_the_largest_set) {
+    constexpr std::uint64_t M = 262112, MAX_CELLS = 74892;
+    const SymbolIndex maximum = 64 * M + 4096;
+    Rng rng(0x51e80000);
+    std::vector<ShortId> ids;
+    for (std::uint64_t i = 0; i < M; ++i) ids.push_back(rng.nonzero());
+    BOOST_CHECK_EQUAL(detail::cached_cell_limit(MAX_CELLS, M), MAX_CELLS + 1);
+
+    // Why the extra cell is needed.
+    {
+        SketchEngine tight(M, MAX_CELLS, maximum);
+        BOOST_REQUIRE(tight.cache_range({131071, 131072}) == Error::ok);
+        BOOST_CHECK(tight.begin_extension({0, MAX_CELLS}) == Error::capacity);
+    }
+    const auto check_cell = [&](const SketchEngine &engine, SymbolIndex index) {
+        std::int32_t count = 0;
+        std::uint64_t s1 = 0;
+        for (const auto id : ids) {
+            if (schedule_includes(id, index)) { ++count; s1 ^= id; }
+        }
+        const auto view = engine.view();
+        const auto found = std::lower_bound(view.indices.begin(), view.indices.end(), index);
+        BOOST_REQUIRE(found != view.indices.end() && *found == index);
+        const auto at = static_cast<std::size_t>(found - view.indices.begin());
+        BOOST_CHECK_EQUAL(view.counts[at], count);
+        BOOST_CHECK_EQUAL(view.s1[at], s1);
+    };
+    for (const bool probe_first : {true, false}) {
+        SketchEngine engine(M, detail::cached_cell_limit(MAX_CELLS, M), maximum);
+        for (const auto id : ids) BOOST_REQUIRE(engine.add(id) == Error::ok);
+        const auto extend = [&](Range range) {
+            BOOST_REQUIRE(engine.begin_extension(range) == Error::ok);
+            while (engine.extension_active()) BOOST_REQUIRE(engine.continue_extension(1u << 20).error == Error::ok);
+        };
+        if (probe_first) extend({131071, 131072});
+        extend({0, MAX_CELLS});
+        for (unsigned j = 1; ((std::uint64_t{1} << j) - 1) <= M; ++j) {
+            extend({(std::uint64_t{1} << j) - 1, std::uint64_t{1} << j});
+        }
+        BOOST_CHECK_EQUAL(engine.view().indices.size(), MAX_CELLS + 1);
+        for (const SymbolIndex index : {SymbolIndex{0}, SymbolIndex{1}, MAX_CELLS - 1, SymbolIndex{131071}}) check_cell(engine, index);
+    }
+}
+
+// Across set sizes: the limit is the prefix plus each probe index above it, which is one
+// cell from 131071 items and none below that.
+BOOST_AUTO_TEST_CASE(cached_cell_limit_matches_the_probe_list) {
+    const auto max_cells = [](std::uint64_t m) { return std::min<std::uint64_t>(64 * m + 4097, 74892); };
+    for (const std::uint64_t m : {1ULL, 2ULL, 1023ULL, 8192ULL, 74891ULL, 74892ULL, 74893ULL, 131070ULL, 131071ULL, 262112ULL}) {
+        const auto cells = max_cells(m);
+        std::uint64_t above = 0;
+        for (std::uint64_t index = 1; index <= m; index = 2 * index + 1) above += index >= cells;
+        BOOST_CHECK_EQUAL(detail::cached_cell_limit(cells, m), cells + above);
+        BOOST_CHECK_EQUAL(above, m >= 131071 ? 1U : 0U);
+    }
+}
+
+// One staged range at a time. A second request is told so and can see which range holds the
+// slot, and a parked extension blocks neither updates nor reads. Cancelling frees the slot.
+BOOST_AUTO_TEST_CASE(a_parked_extension_is_visible_and_blocks_nothing_else) {
+    const SymbolIndex maximum = 1023;
+    SketchEngine engine(16, 128, maximum);
+    Rng rng(0x51e81000);
+    std::vector<ShortId> ids;
+    for (int i = 0; i < 8; ++i) {
+        ids.push_back(rng.nonzero());
+        BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    }
+    BOOST_CHECK(!engine.extension_range().has_value());
+    BOOST_REQUIRE(engine.begin_extension({0, 64}) == Error::ok);
+    BOOST_REQUIRE(!engine.continue_extension(1).done);
+    BOOST_REQUIRE(engine.extension_range().has_value());
+    BOOST_CHECK_EQUAL(engine.extension_range()->end, 64U);
+    BOOST_CHECK(engine.begin_extension({100, 101}) == Error::invalid_argument);
+    ids.push_back(rng.nonzero());
+    BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    BOOST_REQUIRE(engine.remove(ids.front()) == Error::ok);
+    ids.erase(ids.begin());
+    std::vector<Cell> direct(4), through_engine(4);
+    BOOST_REQUIRE(encode(ids, {500, 504}, direct) == Error::ok);
+    BOOST_REQUIRE(engine.encode({500, 504}, through_engine) == Error::ok);
+    for (std::size_t i = 0; i < 4; ++i) BOOST_CHECK_EQUAL(through_engine[i].s1, direct[i].s1);
+    engine.cancel_extension();
+    BOOST_CHECK(!engine.extension_range().has_value());
+    BOOST_CHECK(engine.begin_extension({100, 101}) == Error::ok);
 }
 
 BOOST_AUTO_TEST_CASE(storage_growth_keeps_staged_cells) {
@@ -343,19 +597,17 @@ BOOST_AUTO_TEST_CASE(index_arrays_are_bounded_and_charged) {
     BOOST_CHECK_EQUAL(engine.memory().requested_bytes(), memory.requested_bytes());
 }
 
-// Hot paths stay off the heap after construction.
+// Hot paths stay off the heap after construction. The probe fails rather than skips
+// wherever it cannot see allocation.
 BOOST_AUTO_TEST_CASE(extension_and_updates_never_allocate) {
     SketchEngine engine(1024, 2048, (std::uint64_t{1} << 39) - 1);
     Rng rng(0x51e76000);
     std::vector<ShortId> ids;
     for (int i = 0; i < 1024; ++i) ids.push_back(rng.nonzero());
     std::vector<Cell> out(256);
-#ifdef SNOWSTORM_TEST_COUNT_HEAP
-    BOOST_REQUIRE(allocation_visible());
-#else
-    BOOST_TEST_MESSAGE("allocation counter inactive in a jemalloc build");
-#endif
-    const auto before = heap_calls.load();
+    BOOST_REQUIRE_MESSAGE(snowstorm_math_test::heap_probe_sees_allocation(),
+                          "no way to observe allocation in this build, so this test proves nothing");
+    const auto before = snowstorm_math_test::heap_probe();
     for (const auto id : ids) (void)engine.add(id);
     (void)engine.cache_range({8, 64});
     (void)engine.cache_range({0, 128});      // Overlaps, so it merges.
@@ -366,7 +618,7 @@ BOOST_AUTO_TEST_CASE(extension_and_updates_never_allocate) {
     while (engine.extension_active()) (void)engine.continue_extension(4096);
     (void)engine.encode({100000, 100256}, out);
     for (const auto id : ids) (void)engine.remove(id);
-    BOOST_CHECK_EQUAL(heap_calls.load(), before);
+    BOOST_CHECK_EQUAL(snowstorm_math_test::heap_probe(), before);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

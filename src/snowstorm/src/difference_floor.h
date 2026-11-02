@@ -19,7 +19,9 @@ struct HonestDifferenceFloor {
     std::uint64_t at_least{};
 };
 /** Nothing when the peel finished (peel result `done`, or no stuck cell), or stopped on
- * an error such as contradictory cells, which rules out honest input.
+ * any error. An error does not imply dishonest input: an honest peel that reaches
+ * `max_claims` reports capacity. It says nothing here because a stuck count from a stopped
+ * peel can include cells it never tried, which may hold one or two items.
  */
 inline std::optional<HonestDifferenceFloor> honest_difference_floor(std::uint64_t peeled, std::uint64_t stuck,
                                                                     Error error) noexcept {

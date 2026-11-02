@@ -3,7 +3,7 @@
 //
 // Benchmarks for the mathematical optimizations. Build and run:
 //   ninja -C <build> snowstorm-math-bench
-//   <build>/src/snowstorm/snowstorm-math-bench [sketch] [updates] [field] [occupancy] ...
+//   <build>/src/snowstorm/snowstorm-math-bench [sketch] [updates] [charge] [field] [occupancy]
 // Each figure is the fastest of several repetitions, which reduces, and does not
 // remove, interference from other work on the machine. Compare ratios on one run.
 #include "../src/field_batch.h"
@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <set>
 #include <vector>
 
@@ -22,7 +23,8 @@ using namespace snowstorm;
 namespace {
 using Clock = std::chrono::steady_clock;
 volatile std::uint64_t sink;
-std::uint64_t rng_state = 0x9e3779b97f4a7c15ULL;
+constexpr std::uint64_t RNG_SEED = 0x9e3779b97f4a7c15ULL;
+std::uint64_t rng_state = RNG_SEED;
 std::uint64_t rng() {
     auto z = rng_state += 0x9e3779b97f4a7c15ULL;
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -243,10 +245,57 @@ void bench_updates() {
         std::printf("%s: replaced update %.0f; first add %.0f; remove %.1f; ratio replaced/remove %.0f\n",
                     shape == 0 ? "contiguous cells" : "one cell past a gap", replaced,
                     add * 1e9 / BATCH, remove * 1e9 / BATCH, replaced / (remove * 1e9 / BATCH));
+        // Each remove here directly follows its own add, so its lines are hot. The other
+        // items, in shuffled order, are nearer what a real remove meets.
+        std::vector<ShortId> shuffled(base.begin(), base.end());
+        std::shuffle(shuffled.begin(), shuffled.end(), std::mt19937_64(RNG_SEED));
+        shuffled.resize(BATCH);
+        const auto start = Clock::now();
+        for (const auto id : shuffled) (void)engine.remove(id);
+        const auto cold = std::chrono::duration<double>(Clock::now() - start).count() * 1e9 / BATCH;
+        std::printf("%s: remove in shuffled order %.1f, one pass; ratio replaced/remove %.1f\n",
+                    shape == 0 ? "contiguous cells" : "one cell past a gap", cold, replaced / cold);
     }
     std::printf("record bytes: schedule row 128 per item capacity, plus the item record; "
                 "engine requested at 8192 items and 4096 cells %zu\n",
                 detail::SketchEngine(ITEMS, SYMBOLS, 74894).memory().requested_bytes());
+}
+
+/** Whether `work` tracks real cost, on the shapes where it used to fall short. */
+void bench_charge() {
+    std::puts("extension work against time; a generator step costs far more than other units");
+    const auto run = [](const char *name, std::size_t items, SymbolIndex maximum, const std::vector<Range> &ranges) {
+        detail::SketchEngine engine(items, 8192, maximum);
+        for (const auto id : distinct_ids(items)) (void)engine.add(id);
+        const auto steps_before = engine.schedule_steps();
+        std::uint64_t work = 0, largest = 0;
+        const auto start = Clock::now();
+        for (const auto range : ranges) {
+            if (engine.begin_extension(range) != Error::ok) continue;
+            while (engine.extension_active()) {
+                const auto progress = engine.continue_extension(4096);
+                work += progress.work;
+                largest = std::max(largest, progress.work);
+            }
+        }
+        const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        std::printf("%s: work %llu; steps %llu; %.1f ms; %.1f ns per unit; largest call %llu\n", name,
+                    static_cast<unsigned long long>(work),
+                    static_cast<unsigned long long>(engine.schedule_steps() - steps_before),
+                    seconds * 1e3, seconds * 1e9 / static_cast<double>(work), static_cast<unsigned long long>(largest));
+    };
+    const SymbolIndex top = (std::uint64_t{1} << 39) - 1;
+    std::vector<Range> doubling, past_row{{top, top + 1}}, ascending, descending;
+    for (std::uint64_t cells = 16; cells <= 4096; cells *= 2) doubling.push_back({0, cells});
+    for (std::uint64_t k = 0; k < 64; ++k) past_row.push_back({top / 2 + k, top / 2 + k + 1});
+    for (std::uint64_t k = 0; k < 2048; ++k) {
+        ascending.push_back({k, k + 1});
+        descending.push_back({2047 - k, 2048 - k});
+    }
+    run("N=8192, prefix doubling to 4096", 8192, top, doubling);
+    run("N=8192, one walk to the top and 64 ranges past the row", 8192, top, past_row);
+    run("N=1024, 2048 one-cell ranges ascending", 1024, top, ascending);
+    run("N=1024, 2048 one-cell ranges descending", 1024, top, descending);
 }
 
 /** Short arrays held in cache, repeated, so a figure reflects arithmetic and not
@@ -318,9 +367,16 @@ int main(int argc, char **argv) {
         for (int i = 1; i < argc; ++i) if (!std::strcmp(argv[i], name)) return true;
         return false;
     };
-    if (wanted("sketch")) bench_extension();
-    if (wanted("updates")) bench_updates();
-    if (wanted("field")) bench_field();
-    if (wanted("occupancy")) bench_occupancy();
+    // Reseeding means a mode's figures do not depend on which modes ran before it.
+    const auto run = [&](const char *name, void (*bench)()) {
+        if (!wanted(name)) return;
+        rng_state = RNG_SEED;
+        bench();
+    };
+    run("sketch", bench_extension);
+    run("updates", bench_updates);
+    run("charge", bench_charge);
+    run("field", bench_field);
+    run("occupancy", bench_occupancy);
     return 0;
 }
