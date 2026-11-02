@@ -492,7 +492,7 @@ private:
     const bool m_exclusive;
     const int64_t m_stalled_relay_s;
     const size_t m_waiting_cap;
-    const bool m_waiting_cap_transient;
+    const bool m_waiting_transient;
     std::atomic<bool> m_enough_peers{false};
     const Clock::time_point m_epoch{Clock::now()};
 
@@ -764,7 +764,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
                                        DEFAULT_SNOWSTORM_STALLED_RELAY_S)),
       m_waiting_cap(size_t(std::max<int64_t>(
           1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
-      m_waiting_cap_transient(args.GetBoolArg("-snowstormwaittransient", false)),
+      m_waiting_transient(args.GetBoolArg("-snowstormwaittransient", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
@@ -1600,9 +1600,13 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     // A child can arrive before its parent. Reporting that as a refusal would
     // suppress it until the next tip, so the token stays open until a parent
     // appears or its deadline passes, when it gets one last attempt.
+    // A context refusal lasts until the tip, though a slow parent can still come.
+    // As a budget refusal, the body is asked for again a second on.
     if (fetch.final_attempt) {
         ++m_counters.wait_refused_deadline;
-        CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
+        CompleteVerdict(ev.fetch_id, fetch,
+                        m_waiting_transient ? AdmissionVerdict::REFUSED_HOLD_BUDGET
+                                                : AdmissionVerdict::REFUSED_CONTEXT);
         return;
     }
     if (fetch.tx->vin.size() > MAX_INPUTS_WAITED_ON) {
@@ -1612,10 +1616,9 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     }
     if (m_waiting_count >= m_waiting_cap) {
         ++m_counters.wait_refused_cap;
-        // A context refusal lasts until the tip, though the set drains as parents
-        // arrive. As a budget refusal, the body is asked for again a second on.
+        // See above for the deadline: the set drains as parents arrive.
         CompleteVerdict(ev.fetch_id, fetch,
-                        m_waiting_cap_transient ? AdmissionVerdict::REFUSED_HOLD_BUDGET
+                        m_waiting_transient ? AdmissionVerdict::REFUSED_HOLD_BUDGET
                                                 : AdmissionVerdict::REFUSED_CONTEXT);
         return;
     }
