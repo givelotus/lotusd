@@ -564,8 +564,7 @@ public:
         }
         if (const auto *match = std::get_if<oracle_wire::Match>(&*parsed.message)) {
             const std::vector<std::uint64_t> ids(candidates.begin(), candidates.end());
-            // In mode 2 the set is IDs(O) and A together, which catch-up's own cases pin by script.
-            if (asked.mode != 2) require(match->proof == o::candidate_proof(asked.nonce, ids), "REPLY_MATCH proof differs from the independent proof");
+            require(match->proof == o::candidate_proof(asked.nonce, ids), "REPLY_MATCH proof differs from the independent proof");
         } else if (const auto *diff = std::get_if<oracle_wire::Diff>(&*parsed.message)) {
             const std::vector<std::uint64_t> ids(raw.begin(), raw.end());
             require(diff->set_size == raw.size(), "REPLY_DIFF set_size differs");
@@ -648,6 +647,8 @@ public:
         } else {
             for (const auto &action : actions) {
                 if (const auto *fetch = std::get_if<FetchBody>(&action)) {
+                    // §7.7: no case here turns the gate on, so displace stays false everywhere.
+                    require(!fetch->displace, "FetchBody.displace with evidence_gate off (§7.7)");
                     owner.fetches.emplace(fetch->fetch_id, FetchExpectation{fetch->peer, fetch->short_id, owner.tip.key, owner.generation, false});
                 }
             }
