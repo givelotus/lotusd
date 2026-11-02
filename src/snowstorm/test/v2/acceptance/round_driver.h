@@ -50,6 +50,8 @@ inline LinkOptions long_first_round() {
     link.initial_rtt = 4000000;
     return link;
 }
+/** Pins K=32 for a fixture whose expectations are K=32's, whatever the default sample_size is. */
+inline void sample_32(Config &config) { config.sample_size = 32; }
 inline std::size_t frozen_count(const Host &host, NodeId node) { return host.ledger(node).frozen.size(); }
 inline std::size_t fetches_of(const Host &host, NodeId node, ShortId id) {
     const auto &fetches = host.ledger(node).fetches;
