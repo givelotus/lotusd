@@ -43,11 +43,14 @@ struct RunLaw {
 enum class Side : u8 { none, in, out };
 /** §§8.2,8.3: the derived thresholds, with `a` from whichever table the caller holds. */
 struct Thresholds {
-    u32 t_in{};  ///< min(K, a+1).
+    u32 t_in{};  ///< a at K of 8 or less, a+1 from K=9.
     u32 t_out{}; ///< floor(K/2)+1.
     u32 gate{};  ///< max(a, ceil(5K/6)): FINAL-in's gate.
 };
 Thresholds thresholds(u32 k, u32 a);
+/** §8.5: the bound `contested_bound` zero selects: max(30, L+17), where L is the smallest root run
+ * length that qualifies with every round at y=K-1, or at y=K if y=K-1 never does. 0 if neither does. */
+u32 default_contested_bound(u32 k, const RunLaw &root);
 inline constexpr u64 COUNTER_CAP = 2;          ///< §8.2: outside a conflict set.
 inline constexpr u64 CONFLICT_COUNTER_CAP = 8; ///< §8.2: in a conflict set.
 /** What §8.2's update reads beyond the votes. Both default to the plain case. */
