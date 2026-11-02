@@ -1,7 +1,8 @@
 # Contract questions from the node implementation
 
 Each item names the section, the reading used, and why it was the conservative one. None of
-them changed a header or the contract.
+them changed a header or the contract. Contract v4.4 and v4.5 answer Q1 to Q13: the table is in
+`CONTRACT.md`. The node now follows the changed answers for Q7, Q8 and Q10.
 
 ## Q1. A frame of an unknown kind (§6.5 against `wire.h`)
 
@@ -90,3 +91,13 @@ case. Other nearby populations go the other way: D=41 with 26 supporters gives a
 The node follows §8.6 and §8.7 and freezes the majority side. T33_stated_splits expects no freeze
 at this population. Its comment calls the case a row of §13's table, and it counts 200 rounds for
 node 0 and then 200 more for the last node, so the run passes length 263.
+
+## Q14. A poll's charge doesn't count the schedule steps its peel takes (§12)
+
+§12 charges a poll `poll_base_units + |selected raw set| + m + reply_cell_room`, so each cell in costs
+one unit. Peeling costs a schedule walk per claim, 19 hits per item at m=20000, plus a shorter walk when
+decode checks the cell, and §12 says generator steps are the dearest kind of unit. Measured on `apply` at
+M=65536 after the peel fix, 12000 claims in 20000 cells take about 33 ms for about 80000 charged units:
+about 420 ns per charged unit, against §12's 5 to 90 ns per unit worked. Those claims take 228000 to 456000
+generator steps, so counted per step it is about 70 to 145 ns. The node charges what §12 says. Reply peels
+have no budget at all. Both are for the contract to decide.
