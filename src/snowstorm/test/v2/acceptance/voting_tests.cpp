@@ -81,7 +81,7 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_score, run.score);
 
     // Exactly a MATCH replies, the rest terminal: a root success against full K. For the item, 20 is
-    // below t_in=21, so it counts OUT: a 1-1 tie, which keeps IN and leaves W and the root run alone.
+    // below t_in=22, so it counts OUT: a 1-1 tie, which keeps IN and leaves W and the root run alone.
     d.await();
     d.answer_match(candidates, threshold32, true);
     auto after = s.host.stats(s.node);

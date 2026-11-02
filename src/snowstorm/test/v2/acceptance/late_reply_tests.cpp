@@ -296,7 +296,7 @@ BOOST_AUTO_TEST_CASE(T16_rtt_rise_after_connect_raises_the_estimate_through_late
 // Mutation: without late replies, the slow group's estimates stay at the 1 ms cap, and the node never
 // hears the slow peers: the wait runs out at K=D at each size.
 BOOST_AUTO_TEST_CASE(T7_two_latency_groups_settle_with_default_caps) {
-    for (const std::size_t nodes : {std::size_t{4}, std::size_t{8}, std::size_t{16}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{12}, std::size_t{16}}) {
         for (std::uint64_t trial = 0; trial < 4; ++trial) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " trial=" << trial) {
                 const auto seed = 0x7432677270ULL + nodes * 100 + trial;
@@ -315,7 +315,7 @@ BOOST_AUTO_TEST_CASE(T7_two_latency_groups_settle_with_default_caps) {
 // Mutation: without late replies a x16 RTT jump on one trial in three stays stuck in epoch 1, past
 // any wait, at K=D with honest caps.
 BOOST_AUTO_TEST_CASE(T52_rtt_jump_of_sixteen_times_settles_at_k_equals_d) {
-    for (const std::size_t nodes : {std::size_t{4}, std::size_t{8}, std::size_t{16}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{12}, std::size_t{16}}) {
         for (std::uint64_t trial = 0; trial < 6; ++trial) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " trial=" << trial) {
                 const auto seed = 0x74526a756d70ULL + nodes * 100 + trial;

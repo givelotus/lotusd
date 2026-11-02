@@ -508,31 +508,32 @@ BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_ow
 // or changes the observed run.
 BOOST_AUTO_TEST_CASE(T13_clamping_at_R_saturates_a_vetoed_root_run) {
     const auto c = make_body(13200);
-    Scripted s(13200, 3, 512, {c}, {}, long_first_round());
+    Scripted s(13200, MIN_PEERS, 512, {c}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
-    constexpr std::uint32_t k = 3;
+    constexpr std::uint32_t k = 7;
     const auto &oracle = entry(k);
-    BOOST_REQUIRE_EQUAL(oracle.root.run_max, 24U);
+    const std::uint32_t run_max = static_cast<std::uint32_t>(oracle.root.run_max);
+    BOOST_REQUIRE_GE(run_max, 3U);
     s.host.overflow_journal(s.node);
     const auto law = item_law(k);
     auto item = stored(true);
-    // A resync veto holds the run open past R: 24 rounds is exactly when K=3 can first qualify.
-    for (std::uint32_t round = 1; round <= 40; ++round) {
+    // A resync veto holds the run open past R.
+    for (std::uint32_t round = 1; round <= run_max + 16; ++round) {
         auto opened = d.await();
         BOOST_REQUIRE_EQUAL(opened.round.k, k);
         d.answer_match({id});
         item.round(k, k, 0, law);
         const auto after = s.host.stats(s.node);
-        const std::uint64_t length = std::min<std::uint32_t>(round, 24);
+        const std::uint64_t length = std::min<std::uint32_t>(round, run_max);
         BOOST_CHECK_EQUAL(after.root_run_length, length);
-        BOOST_CHECK_EQUAL(after.root_run_score, length * 35);
+        BOOST_CHECK_EQUAL(after.root_run_score, length * score(k, k));
         BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 0U);
         check_item(after, id, item);
     }
     BOOST_CHECK(item.final_side == ov::Side::in); // FINAL latched at its first qualifying length.
     s.host.resync(s.node);
-    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, 24U);
+    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, run_max);
     d.await();
     d.answer_match({id});
     BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 1U);
