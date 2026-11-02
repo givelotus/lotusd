@@ -34,10 +34,6 @@ namespace avalanche {
 class Processor;
 } // namespace avalanche
 
-namespace common {
-struct LegacyImportState;
-} // namespace common
-
 namespace lotus::v2 {
 class FeePolicyWorker;
 } // namespace lotus::v2
@@ -94,7 +90,6 @@ struct NodeContext {
 
     std::unique_ptr<avalanche::Processor> avalanche;
     std::unique_ptr<SnowstormInterface> snowstorm;
-    std::unique_ptr<common::LegacyImportState> legacy_import;
 
     //! Declare default constructor and destructor that are not inline, so code
     //! instantiating the NodeContext struct doesn't need to #include class

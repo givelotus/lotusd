@@ -1,6 +1,6 @@
 # Copyright (c) 2017 The Bitcoin developers
 
-project(bitcoind)
+project(lotusd)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,11 +20,11 @@ option(ENABLE_SNOWSTORM "Build the Snowstorm reconciliation core and contract te
 # snowstorm-frozen:option:end
 option(BUILD_WALLET "Activate the wallet functionality" ON)
 option(BUILD_ZMQ "Activate the ZeroMQ functionalities" ON)
-option(BUILD_CLI "Build ecash-cli" ON)
-option(BUILD_TX "Build ecash-tx" ON)
+option(BUILD_CLI "Build lotus-cli" ON)
+option(BUILD_TX "Build lotus-tx" ON)
 option(BUILD_SEEDER "Build bitcoin-seeder" ON)
 option(BUILD_LIBBITCOINCONSENSUS "Build the bitcoinconsenus shared library" ON)
-option(BUILD_CHAINSTATE "Build ecash-chainstate" OFF)
+option(BUILD_CHAINSTATE "Build lotus-chainstate" OFF)
 option(BUILD_IGUANA "Activate the Iguana debugger" ON)
 option(ENABLE_HARDENING "Harden the executables" ON)
 option(ENABLE_REDUCE_EXPORTS "Reduce the amount of exported symbols" OFF)
@@ -533,7 +533,6 @@ add_library(common
 	common/args.cpp
 	common/bloom.cpp
 	common/init.cpp
-	common/legacy_import.cpp
 	common/configfile.cpp
 	common/messages.cpp
 	common/netif.cpp
@@ -877,19 +876,19 @@ if(BUILD_WALLET)
 	add_subdirectory(wallet)
 	target_link_libraries(server wallet)
 
-	# ecash-wallet
-	add_executable(ecash-wallet bitcoin-wallet.cpp)
-	generate_windows_version_info(ecash-wallet
+	# lotus-wallet
+	add_executable(lotus-wallet bitcoin-wallet.cpp)
+	generate_windows_version_info(lotus-wallet
 		DESCRIPTION "CLI tool for ${PACKAGE_NAME} wallets"
 	)
 
-	target_link_libraries(ecash-wallet wallet-tool common util)
+	target_link_libraries(lotus-wallet wallet-tool common util)
 
-	add_to_symbols_check(ecash-wallet)
-	add_to_security_check(ecash-wallet)
+	add_to_symbols_check(lotus-wallet)
+	add_to_security_check(lotus-wallet)
 
-	install_target(ecash-wallet)
-	install_manpages(ecash-wallet)
+	install_target(lotus-wallet)
+	install_manpages(lotus-wallet)
 else()
 	target_sources(server PRIVATE dummywallet.cpp)
 endif()
@@ -913,39 +912,39 @@ if(BUILD_SEEDER)
 	add_subdirectory(seeder)
 endif()
 
-# ecash-cli
+# lotus-cli
 if(BUILD_CLI)
-	add_executable(ecash-cli bitcoin-cli.cpp)
-	generate_windows_version_info(ecash-cli
+	add_executable(lotus-cli bitcoin-cli.cpp)
+	generate_windows_version_info(lotus-cli
 		DESCRIPTION "JSON-RPC client for ${PACKAGE_NAME}"
 	)
 
-	target_link_libraries(ecash-cli common rpcclient)
+	target_link_libraries(lotus-cli common rpcclient)
 
-	add_to_symbols_check(ecash-cli)
-	add_to_security_check(ecash-cli)
+	add_to_symbols_check(lotus-cli)
+	add_to_security_check(lotus-cli)
 
-	install_target(ecash-cli)
-	install_manpages(ecash-cli)
+	install_target(lotus-cli)
+	install_manpages(lotus-cli)
 endif()
 
-# ecash-tx
+# lotus-tx
 if(BUILD_TX)
-	add_executable(ecash-tx bitcoin-tx.cpp)
-	generate_windows_version_info(ecash-tx
-		DESCRIPTION "CLI transaction editor utility for ${PACKAGE_NAME}"
+	add_executable(lotus-tx bitcoin-tx.cpp)
+	generate_windows_version_info(lotus-tx
+		DESCRIPTION "CLI Bitcoin transaction editor utility"
 	)
 
-	target_link_libraries(ecash-tx bitcoinconsensus)
+	target_link_libraries(lotus-tx bitcoinconsensus)
 
-	add_to_symbols_check(ecash-tx)
-	add_to_security_check(ecash-tx)
+	add_to_symbols_check(lotus-tx)
+	add_to_security_check(lotus-tx)
 
-	install_target(ecash-tx)
-	install_manpages(ecash-tx)
+	install_target(lotus-tx)
+	install_manpages(lotus-tx)
 endif()
 
-# ecash-chainstate
+# lotus-chainstate
 if(BUILD_CHAINSTATE)
 	# TODO: libbitcoinkernel is a work in progress consensus engine library, as more
 	#       and more modules are decoupled from the consensus engine, this list will
@@ -1114,29 +1113,29 @@ if(BUILD_CHAINSTATE)
 		link_windows_dependencies(bitcoinkernel)
 	endif()
 
-	add_executable(ecash-chainstate bitcoin-chainstate.cpp)
+	add_executable(lotus-chainstate bitcoin-chainstate.cpp)
 
-	target_link_libraries(ecash-chainstate bitcoinkernel)
+	target_link_libraries(lotus-chainstate bitcoinkernel)
 
-	generate_windows_version_info(ecash-chainstate
+	generate_windows_version_info(lotus-chainstate
 		DESCRIPTION "CLI Datadir information utility (experimental)"
 	)
 
-	add_to_symbols_check(ecash-chainstate)
-	add_to_security_check(ecash-chainstate)
+	add_to_symbols_check(lotus-chainstate)
+	add_to_security_check(lotus-chainstate)
 endif()
 
-# ecashd
-add_executable(ecashd bitcoind.cpp)
-target_link_libraries(ecashd server)
-generate_windows_version_info(ecashd
-	DESCRIPTION "eCash node with a JSON-RPC server"
+# lotusd
+add_executable(lotusd bitcoind.cpp)
+target_link_libraries(lotusd server)
+generate_windows_version_info(lotusd
+	DESCRIPTION "Bitcoin node with a JSON-RPC server"
 )
-add_to_symbols_check(ecashd)
-add_to_security_check(ecashd)
+add_to_symbols_check(lotusd)
+add_to_security_check(lotusd)
 
-install_target(ecashd)
-install_manpages(ecashd)
+install_target(lotusd)
+install_manpages(lotusd)
 
 if(BUILD_IGUANA)
 	add_subdirectory(iguana)
