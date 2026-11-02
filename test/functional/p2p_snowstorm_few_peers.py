@@ -75,6 +75,8 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
         self.test_reaching_the_floor()
         self.test_falling_below_the_floor()
         self.test_unspread_transactions_when_peers_leave()
+        self.test_leaf_behind_a_reconciling_node()
+        self.test_peer_in_download_is_not_counted()
 
     def test_below_the_floor(self):
         self.log.info("At two peers a transaction moves by ordinary relay")
@@ -96,6 +98,8 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
         self.wait_until(lambda: all(
             n.getmempoolinfo()["size"] == 1 and self.info(n)["frozen"]["overlay_size"] == 1
             for n in mesh), timeout=60)
+        # Each side's ssstate crosses after the host has counted its peers.
+        time.sleep(1)
         before = [self.fetched(n) for n in mesh]
         txid = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
         self.wait_until(lambda: self.holds(range(4), txid) and all(
@@ -140,6 +144,53 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
         self.wait_until(lambda: self.holds((0,), txid), timeout=60)
         self.unlink(spokes[:1])
         self.wait_for_peers({0: 2, 1: 2, 2: 2})
+
+    def test_leaf_behind_a_reconciling_node(self):
+        self.log.info("A reconciling node announces to a peer with too few peers of its own")
+        self.link(self.fourth)
+        self.settle_on_new_tip()
+        self.link([(SLOW_CUT, 3)])
+        self.wait_for_peers({0: 3, 1: 3, 2: 3, 3: 4, SLOW_CUT: 1})
+        # Each side's ssstate crosses after the host has counted its peers.
+        time.sleep(1)
+        before = self.fetched(self.nodes[SLOW_CUT])
+        txid = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+        self.wait_until(lambda: self.holds(range(5), txid), timeout=60)
+        assert_equal(self.fetched(self.nodes[SLOW_CUT]), before)
+        self.unlink([(SLOW_CUT, 3)] + self.fourth)
+        self.wait_for_peers({0: 2, 1: 2, 2: 2, 3: 0, SLOW_CUT: 0})
+
+    def test_peer_in_download_is_not_counted(self):
+        self.log.info("A peer in initial block download isn't one of the three")
+        self.settle_on_new_tip()
+        # Time runs ahead of the tip, so this node starts out believing it's behind.
+        behind = 3
+        self.restart_node(behind, COMMON_ARGS + [
+            "-maxtipage=1000", f"-mocktime={int(time.time()) + 100000}"])
+        assert self.nodes[behind].getblockchaininfo()["initialblockdownload"]
+        pairs = [(behind, 0), (behind, 1), (behind, 2)]
+        self.link(pairs)
+        self.wait_until(lambda: all(
+            p["bytesrecv_per_msg"].get("ssstate", 0) > 0
+            for p in self.nodes[behind].getpeerinfo()), timeout=60)
+        self.wait_for_peers({0: 2, 1: 2, 2: 2, behind: 0})
+        self.assert_exclusive({0: False, 1: False, 2: False})
+        txid = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+        self.wait_until(lambda: self.holds((0, 1, 2), txid), timeout=60)
+
+        self.log.info("It joins once it has left the download")
+        self.nodes[behind].setmocktime(0)
+        self.generate(self.nodes[0], 1, sync_fun=self.no_op)
+        self.sync_blocks([self.nodes[i] for i in (0, 1, 2, behind)])
+        assert not self.nodes[behind].getblockchaininfo()["initialblockdownload"]
+        self.wait_for_peers({0: 3, 1: 3, 2: 3, behind: 3})
+        self.assert_exclusive({0: True, 1: True, 2: True, behind: True})
+        time.sleep(1)
+        txid = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+        self.wait_until(lambda: all(
+            txid in self.nodes[i].getrawmempool()
+            and self.info(self.nodes[i])["frozen"]["overlay_size"] >= 1
+            for i in (0, 1, 2, behind)), timeout=60)
 
 
 if __name__ == '__main__':
