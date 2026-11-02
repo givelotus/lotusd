@@ -14,6 +14,8 @@
 namespace snowstorm::v2::test {
 namespace o = snowstorm_v2_oracle;
 namespace {
+/** §7.3: `held` has `admitted`'s effect, since the core can't tell residency. */
+bool admits(BodyStatus status) { return status == BodyStatus::admitted || status == BodyStatus::held; }
 void require(bool ok, const std::string &what) {
     if (!ok) throw std::runtime_error(what);
 }
@@ -241,6 +243,13 @@ public:
         }
         return out;
     }
+    std::vector<o::Body> frozen_bodies(const Node &owner, const Stats &s) const {
+        std::vector<o::Body> out;
+        for (const auto &b : s.bodies) {
+            if (b.body_class == BodyClass::frozen) out.push_back(to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key));
+        }
+        return out;
+    }
     void check(NodeId n, const Stats &s) const {
         const auto &owner = node(n);
         require(s.last_error == owner.core->last_error(), "stats and last_error() disagree");
@@ -318,18 +327,46 @@ public:
                         outside.push_back(body);
                     }
                 }
-                owner.evaluation = o::constraint::evaluate(active, prefix, outside);
+                // §8.5: a retired member removes its set's stored-OUT candidates.
+                o::constraint::Context context;
+                for (const auto &b : s.bodies) {
+                    if (b.body_class == BodyClass::retired) context.retired.insert(to_oracle(b.key));
+                }
+                owner.evaluation = o::constraint::evaluate(active, prefix, outside, 16, context);
                 owner.evaluation_generation = owner.generation;
                 owner.evaluation_input = std::move(input);
             }
             const auto &evaluated = *owner.evaluation;
-            std::set<TxKey> model_w;
-            for (const auto &key : evaluated.working) model_w.insert({key.txid, key.hash});
-            require(model_w == working_of(s), "W differs from the §8.5 fixed point");
+            // §8.5: contested marks and adopted bodies aren't reported, so where either can apply only
+            // the invariants are checked here. T38 and T49 pin those rules by script.
+            std::map<ShortId, unsigned> bucket_sizes;
             for (const auto &b : s.bodies) {
-                if (b.body_class != BodyClass::active) continue;
-                require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
-                require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
+                if (b.body_class == BodyClass::active) ++bucket_sizes[b.item];
+            }
+            const bool buckets = std::any_of(bucket_sizes.begin(), bucket_sizes.end(), [](const auto &entry) { return entry.second > 1; });
+            if (s.counters.contested_sets != 0 || buckets) {
+                std::vector<o::Body> w;
+                std::map<ShortId, unsigned> contributing;
+                for (const auto &b : s.bodies) {
+                    if (b.body_class != BodyClass::active || !b.effective_in) continue;
+                    require(++contributing[b.item] == 1, "two bodies of one bucket in W");
+                    w.push_back(to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key));
+                }
+                for (std::size_t i = 0; i < w.size(); ++i) {
+                    for (std::size_t j = i + 1; j < w.size(); ++j) require(!o::directly_conflict(w[i], w[j]), "W holds a conflict");
+                    for (const auto &f : frozen_bodies(owner, s)) require(!o::directly_conflict(w[i], f), "W conflicts with the prefix");
+                }
+            } else {
+                std::set<TxKey> model_w;
+                for (const auto &key : evaluated.working) model_w.insert({key.txid, key.hash});
+                require(model_w == working_of(s), "W differs from the §8.5 fixed point");
+                for (const auto &b : s.bodies) {
+                    if (b.body_class != BodyClass::active) continue;
+                    // §10's flags say why a stored IN body is outside W. A stored-OUT member has no such reason.
+                    if (items.at(b.item)->preference != Preference::in) continue;
+                    require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
+                    require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
+                }
             }
         }
         // §5.5: batches chain, with the prefix root from frozen membership.
@@ -395,11 +432,16 @@ public:
                 active.insert(b.key);
             } else require(false, "a retired body survived a performed cut's return step");
         }
+        // §8.5: contested members are unreported, so a cut after a mark can't be predicted here.
+        if (after.counters.contested_sets != 0) return;
         const auto expected = o::cut::select(open, prefix);
         std::set<TxKey> selected;
         for (const auto &key : expected.selected) selected.insert({key.txid, key.hash});
+        for (const auto &key : expected.active_out) selected.insert({key.txid, key.hash});
         require(selected == active, "cut selection differs from the §5.4 model");
-        require(report.selected == expected.selected.size() && report.deferred == expected.deferred.size(), "CutReport counts differ");
+        require(report.selected == expected.selected.size(), "CutReport selected count differs");
+        // §5.4 calls the rest "other deferred bodies", so an active-OUT body may count as deferred.
+        require(report.deferred == expected.deferred.size() || report.deferred == expected.deferred.size() + expected.active_out.size(), "CutReport deferred count differs");
     }
     void check_frozen(NodeId n, const Frozen &f, const Stats &before, const Stats &after) {
         auto &owner = node(n);
@@ -430,12 +472,16 @@ public:
         auto &owner = node(n);
         const auto parsed = oracle_wire::parse(send.bytes);
         require(parsed.verdict == oracle_wire::Verdict::ok, "node emitted a frame the independent parser rejects");
+        // §6.12: REPAIR_REQ and REPAIR_REPLY sit outside the round and its vote. Their rules are in T47-T51.
+        if (std::holds_alternative<oracle_wire::RepairReq>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReply>(*parsed.message)) return;
         if (const auto *poll = std::get_if<oracle_wire::Poll>(&*parsed.message)) {
             require(poll->header.tip == owner.tip.context, "POLL for a stale tip");
             require(poll->header.epoch == after.epoch, "POLL epoch differs");
             require(poll->header.prefix == oracle_root(keys_of_class(after, BodyClass::frozen)), "POLL prefix differs");
             require(!owner.largest_poll_id || poll->header.poll_id > *owner.largest_poll_id, "poll_id not strictly increasing");
             owner.largest_poll_id = poll->header.poll_id;
+            // §6.11: a cumulative poll's set isn't A. Contract v5.1 is revising catch-up, so this stops here.
+            if (poll->mode == 2) return;
             std::set<std::uint64_t> a_cap(after.advertised_ids.begin(), after.advertised_ids.end());
             require(poll->set_size == a_cap.size(), "POLL set_size differs from |A|");
             auto root_set = keys_of_class(after, BodyClass::frozen);
@@ -647,6 +693,7 @@ public:
     void dispatch(NodeId n, const PeerMisbehaved &m) { node(n).ledger.reports.push_back(m); }
     void dispatch(NodeId n, const ProtocolAnomaly &a) { node(n).ledger.anomalies.push_back(a); }
     void dispatch(NodeId n, const CutReport &r) { node(n).ledger.cuts.push_back(r); }
+    void dispatch(NodeId n, const HeldEvictable &e) { node(n).ledger.evictable.push_back(e); }
 
     // --- Wire transport, as in the v1 host. -----------------------------------------------
     void deliver(NodeId n, PeerId p, Bytes bytes, std::optional<DeliveryObservation> supplied = {}) {
@@ -779,7 +826,7 @@ public:
             throw std::invalid_argument("invalid body service outcome enum");
         }
         if (!rule.body_tx_hash && rule.body) rule.body_tx_hash = rule.body->tx_hash();
-        if (rule.status == BodyStatus::admitted) {
+        if (admits(rule.status)) {
             if (!rule.body) throw std::invalid_argument("admitted body service outcome lacks an actual body");
             if (o::short_id(job.fetch.key.k0, job.fetch.key.k1, rule.body->tx_hash()) != job.fetch.item) {
                 rule.status = BodyStatus::invalid;
@@ -789,7 +836,7 @@ public:
                 throw std::invalid_argument("body service expected hash differs from the actual admitted body");
             }
         }
-        const bool requires_bound = rule.status == BodyStatus::admitted || rule.status == BodyStatus::refused ||
+        const bool requires_bound = admits(rule.status) || rule.status == BodyStatus::refused ||
                                     (rule.status == BodyStatus::invalid && rule.binding == BodyBinding::matched);
         if (requires_bound && (rule.binding != BodyBinding::matched || !rule.body_tx_hash ||
                                o::short_id(job.fetch.key.k0, job.fetch.key.k1, *rule.body_tx_hash) != job.fetch.item)) {
@@ -824,7 +871,7 @@ public:
         delivery(job->response_packet, DeliveryStage::offered, ApplicationDisposition::not_applicable, plan.bytes);
         const auto decision = transport(input);
         const auto arrival = checked_later(now(), decision.delay);
-        if (!decision.drop && arrival < fetch.deadline && plan.result.status == BodyStatus::admitted && plan.result.deliver_admission) {
+        if (!decision.drop && arrival < fetch.deadline && admits(plan.result.status) && plan.result.deliver_admission) {
             (void)checked_later(arrival, plan.result.admission_delay);
         }
         if (decision.drop) {
@@ -937,7 +984,7 @@ public:
             }
         }
         // §1.5 item 2: the host checks the requested identity before any matched outcome.
-        if (rule.status == BodyStatus::admitted) {
+        if (admits(rule.status)) {
             require(bool(rule.body), "an admitted body rule lacks a body");
             if (id_under(node(n), rule.body->tx_hash()) != f.short_id) {
                 rule.status = BodyStatus::invalid;
@@ -968,11 +1015,12 @@ public:
         result.body_tx_hash = rule.body_tx_hash;
         if (!result.body_tx_hash && rule.body) result.body_tx_hash = rule.body->tx_hash();
         result.refusal = rule.refusal;
+        result.conflicting_body = rule.conflicting_body;
         const auto live = owner.fetches.find(f.fetch_id);
         const bool accepted = live != owner.fetches.end() && live->second.generation == owner.generation && !live->second.awaiting;
         // The host's admission is its own fact: a stale token does not unadmit a body (§7.4).
         const bool same_tip = generation == owner.generation;
-        const bool actually_admits = same_tip && rule.status == BodyStatus::admitted && rule.body;
+        const bool actually_admits = same_tip && admits(rule.status) && rule.body;
         std::optional<TxKey> admitted_key;
         if (actually_admits) {
             admitted_key = key_of(rule.body);
@@ -990,7 +1038,7 @@ public:
         };
         if (rule.admission_first && actually_admits && rule.deliver_admission) notify();
         if (accepted) {
-            if (rule.status == BodyStatus::admitted) live->second.awaiting = true;
+            if (admits(rule.status)) live->second.awaiting = true;
             else owner.fetches.erase(live);
         }
         call(n, "body_result", result);
@@ -1215,7 +1263,7 @@ Actions Host::apply(NodeId n, const Event &event) {
         auto &fetches = impl_->node(n).fetches;
         const auto live = fetches.find(outcome->fetch_id);
         if (live != fetches.end() && !live->second.awaiting && impl_->node(n).core->last_error() != ApiError::host_contract_error) {
-            if (outcome->status == BodyStatus::admitted) live->second.awaiting = true;
+            if (admits(outcome->status)) live->second.awaiting = true;
             else fetches.erase(live);
         }
     }
