@@ -92,6 +92,7 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
             ++counters_.late_replies;
             return;
         }
+        if (correlation.kind == Kind::reply_abstain && abort_repair_on_abstain(peer, correlation.poll_id)) return;
         ++counters_.stale_replies;
         return;
     }
