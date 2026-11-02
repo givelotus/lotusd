@@ -60,9 +60,9 @@ struct RoundContext {
     /** §8.2 D19: the round sampled every pollable peer and its one bounded(2) drew 0. The caller
      * draws, since it holds the node's stream; a round with n<D draws nothing. */
     bool coin_skips{};
-    /** §8.2: `y+n` the conflict rule's fallback needs. 0 selects the contract's `a`. A parameter,
-     * since the review of v5.6.1 expects this to change, so no case pins a value between. */
-    u32 fallback_floor{};
+    /** §8.2: `conflict_plurality_floor`. Zero selects K-floor(K/5), a lower value is raised to a,
+     * and a value above K turns the third branch off. Provisional. */
+    u32 plurality_floor{};
 };
 /** §§8.2-8.4: one item lifetime. */
 struct ItemState {
