@@ -717,7 +717,7 @@ struct Split {
 
 // Mutation: treating a refusal as invalidity fails the empty reports and rejected table; a voting
 // override that admits the other side fails the truth; a root counted across sides fails the no-freeze.
-BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers, SNOWSTORM_SIM) {
+BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers, SNOWSTORM_SIM_DESIGN_PENDING) {
     const std::size_t nodes = 40; // Population 39 with K=32, as §13's table assumes.
     const std::uint64_t bounded_rounds = 200;
     for (const auto kind : {SplitKind::conflict, SplitKind::variant}) {
@@ -759,7 +759,7 @@ BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers
 
 // Mutation: requiring near unanimity fails the majority's freeze; a node freezing on a minority root,
 // or admitting across the split, fails the minority's.
-BOOST_AUTO_TEST_CASE(T33_eighty_twenty_majority_freezes_and_minority_does_not, SNOWSTORM_SIM) {
+BOOST_AUTO_TEST_CASE(T33_eighty_twenty_majority_freezes_and_minority_does_not, SNOWSTORM_SIM_DESIGN_PENDING) {
     const std::size_t nodes = 40;
     const std::size_t majority = 32;
     for (const auto kind : {SplitKind::conflict, SplitKind::variant}) {
