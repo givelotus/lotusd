@@ -1,6 +1,6 @@
 # Contract questions from the v2 test lane
 
-Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Nothing here has been checked against a node, because none exists yet. Written against contract v4.1, and unchanged by v4.2 (span `fcf856bb…713c`), which changes no rule.
+Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Nothing here has been checked against a node, because none exists yet. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule.
 
 ## Most likely to matter
 
