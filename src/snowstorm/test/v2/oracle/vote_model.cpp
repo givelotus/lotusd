@@ -55,15 +55,34 @@ void ItemState::clear_run() {
     run_length = 0;
     run_score = 0;
 }
-void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law) {
-    if (final_side != Side::none) return; // §8.4: immutable, no further updates.
-    // §8.2: strictly more than K/2, once per side.
-    if (2 * u64{yes} > k) ++count_in;
-    if (2 * u64{no} > k) ++count_out;
+Thresholds thresholds(u32 k, u32 a) {
+    return {std::min(k, a + 1), k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
+}
+void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context) {
+    enum class Count { none, in, out } count = Count::none;
+    if (context.in_conflict_set) {
+        if (2 * u64{yes} > k) count = Count::in;
+        else if (2 * u64{no} > k) count = Count::out;
+    } else if (u64{yes} + no >= a) {
+        const auto t = thresholds(k, a);
+        count = yes >= (stored_in ? t.t_in : t.t_out) ? Count::in : Count::out;
+    }
+    if (count == Count::in) ++count_in;
+    if (count == Count::out) ++count_out;
+    // Only an update caps, so a difference above a new cap is clamped at the next update (§8.2).
+    if (count != Count::none) {
+        const u64 cap = context.in_conflict_set ? CONFLICT_COUNTER_CAP : COUNTER_CAP;
+        if (count_in > count_out + cap) count_out = count_in - cap;
+        if (count_out > count_in + cap) count_in = count_out - cap;
+    }
     if (count_in > count_out) stored_in = true;
     else if (count_out > count_in) stored_in = false;
-    // §8.3.
-    const Side success = yes >= law.a ? Side::in : no >= law.a ? Side::out : Side::none;
+}
+void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law, RoundContext context) {
+    if (final_side != Side::none) return; // §8.4: immutable, no further updates.
+    update_counters(k, yes, no, law.a, context);
+    // §8.3: IN at the gate, OUT and the root at a. Below the gate is a round without success.
+    const Side success = yes >= thresholds(k, law.a).gate ? Side::in : no >= law.a ? Side::out : Side::none;
     if (success == Side::none) {
         clear_run();
         return;
@@ -78,7 +97,10 @@ void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law) {
         ++run_length;
         run_score += law.score(support);
     }
-    if (law.qualifies(run_length, run_score)) final_side = success;
+    if (law.qualifies(run_length, run_score)) {
+        final_side = success;
+        if (success == Side::in) stored_in = true; // §8.4: the counters keep their values.
+    }
 }
 void RootRun::round(u32 matches, const RunLaw &law) {
     if (matches < law.a) {

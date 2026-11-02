@@ -41,7 +41,20 @@ struct RunLaw {
     u64 run_max{};                                 ///< R of this scope.
 };
 enum class Side : u8 { none, in, out };
-/** §§8.2,8.3,8.4: one item lifetime. */
+/** §§8.2,8.3: the derived thresholds, with `a` from whichever table the caller holds. */
+struct Thresholds {
+    u32 t_in{};  ///< min(K, a+1).
+    u32 t_out{}; ///< floor(K/2)+1.
+    u32 gate{};  ///< max(a, ceil(5K/6)): FINAL-in's gate.
+};
+Thresholds thresholds(u32 k, u32 a);
+inline constexpr u64 COUNTER_CAP = 2;          ///< §8.2: outside a conflict set.
+inline constexpr u64 CONFLICT_COUNTER_CAP = 8; ///< §8.2: in a conflict set.
+/** What §8.2's update reads beyond the votes. Both default to the plain case. */
+struct RoundContext {
+    bool in_conflict_set{};
+};
+/** §§8.2-8.4: one item lifetime. */
 struct ItemState {
     bool stored_in{};
     u64 count_in{}, count_out{};
@@ -49,7 +62,9 @@ struct ItemState {
     u64 run_length{}, run_score{};
     Side final_side{Side::none};
     /** §§8.2-8.4: one round with `yes` and `no` votes, against latched K. */
-    void round(u32 k, u32 yes, u32 no, const RunLaw &item_law);
+    void round(u32 k, u32 yes, u32 no, const RunLaw &item_law, RoundContext context = {});
+    /** §8.2 alone, with no effect on runs or FINAL. */
+    void update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context = {});
     /** §8.3: a change of K clears a nonterminal run and never the counters. */
     void clear_run();
 };

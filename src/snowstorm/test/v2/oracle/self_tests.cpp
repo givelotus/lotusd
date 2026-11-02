@@ -873,31 +873,90 @@ void vote_cases() {
     const u64 ex3[] = {3};
     votes = v::votes_for_partial_reply(cap, {9}, {2}, ex3);
     CHECK(votes.at(9) == v::Vote::yes && votes.at(2) == v::Vote::no && votes.at(3) == v::Vote::no && votes.at(1) == v::Vote::abstain);
-    // §8.2: strict majority of K, not of voters; K=8 needs 5, ties keep the preference.
+    // §§8.2,8.3: the table of §8.2, from the formula. a comes from §8.3's check values.
+    const auto thresholds_are = [](u32 k, u32 a, u32 t_in, u32 t_out, u32 gate) {
+        const auto t = v::thresholds(k, a);
+        return t.t_in == t_in && t.t_out == t_out && t.gate == gate;
+    };
+    CHECK(thresholds_are(16, 11, 12, 9, 14));
+    CHECK(thresholds_are(32, 20, 21, 17, 27));
+    CHECK(thresholds_are(37, 23, 24, 19, 31));
+    CHECK(thresholds_are(64, 39, 40, 33, 54));
+    // §8.2 outside a conflict set. K=8: a=6, t_in=7, t_out=5, gate 7.
     v::RunLaw law{6, [](u32 y) { return u64{y} * 4; }, [](u64 r, u64) { return r >= 3; }, 42};
     v::ItemState item;
     item.stored_in = true;
-    item.round(8, 4, 0, law);
-    CHECK(item.count_in == 0 && item.run_length == 0);
-    item.round(8, 5, 0, law);
-    CHECK(item.count_in == 1 && item.stored_in && item.run_length == 0);
-    item.round(8, 0, 5, law);
-    CHECK(item.count_out == 1 && item.stored_in); // A tie keeps the value.
-    item.round(8, 0, 5, law);
+    item.round(8, 4, 1, law); // Under a votes: ignored.
+    CHECK(item.count_in == 0 && item.count_out == 0 && item.stored_in);
+    item.round(8, 5, 1, law); // At a, below t_in: counts OUT, and equal counters move on one.
+    CHECK(item.count_out == 1 && item.count_in == 0 && !item.stored_in);
+    item.round(8, 4, 2, law); // Stored OUT, below t_out: OUT again.
     CHECK(item.count_out == 2 && !item.stored_in);
-    // Runs: side change starts anew; missed round clears; FINAL latches.
-    item.round(8, 6, 0, law);
-    item.round(8, 6, 0, law);
-    CHECK(item.run_side == v::Side::in && item.run_length == 2 && item.run_score == 48);
-    item.round(8, 0, 6, law);
-    CHECK(item.run_side == v::Side::out && item.run_length == 1);
-    item.round(8, 4, 3, law);
-    CHECK(item.run_length == 0 && item.run_side == v::Side::none);
-    for (int i = 0; i < 3; ++i) item.round(8, 7, 0, law);
-    CHECK(item.final_side == v::Side::in);
-    const auto final_counters = item.count_in;
-    item.round(8, 7, 0, law);
-    CHECK(item.count_in == final_counters);
+    item.round(8, 5, 1, law); // Stored OUT, at t_out: IN. Still behind.
+    CHECK(item.count_in == 1 && item.count_out == 2 && !item.stored_in);
+    item.round(8, 5, 1, law); // A tie keeps the value.
+    CHECK(item.count_in == 2 && item.count_out == 2 && !item.stored_in);
+    item.round(8, 5, 1, law);
+    CHECK(item.count_in == 3 && item.stored_in);
+    // Cap 2: a full lead takes 3 failing rounds to lose, and the smaller counter is what rises.
+    v::ItemState capped;
+    capped.stored_in = true;
+    for (int i = 0; i < 5; ++i) capped.update_counters(8, 7, 1, 6);
+    CHECK(capped.count_in == 5 && capped.count_out == 3);
+    capped.update_counters(8, 6, 2, 6);
+    CHECK(capped.stored_in);
+    capped.update_counters(8, 6, 2, 6);
+    CHECK(capped.stored_in && capped.count_in == capped.count_out); // A tie keeps IN.
+    capped.update_counters(8, 6, 2, 6);
+    CHECK(!capped.stored_in);
+    // §8.2 in a conflict set: a strict majority of K, nothing else, cap 8.
+    const v::RoundContext in_set{true};
+    v::ItemState contested_item;
+    contested_item.stored_in = true;
+    contested_item.update_counters(8, 4, 4, 6, in_set);
+    CHECK(contested_item.count_in == 0 && contested_item.count_out == 0 && contested_item.stored_in);
+    contested_item.update_counters(8, 5, 0, 6, in_set); // Below a, and it still counts.
+    CHECK(contested_item.count_in == 1);
+    for (int i = 0; i < 20; ++i) contested_item.update_counters(8, 0, 5, 6, in_set);
+    CHECK(contested_item.count_out == 20 && contested_item.count_in == 12 && !contested_item.stored_in);
+    // A difference above a new cap is clamped at the next update (§8.2).
+    v::ItemState joined;
+    joined.count_in = 9;
+    joined.stored_in = true;
+    joined.update_counters(8, 0, 5, 6, in_set);
+    CHECK(joined.count_in == 9 && joined.count_out == 1);
+    joined.count_in = 20;
+    joined.count_out = 0;
+    joined.update_counters(8, 7, 1, 6);
+    CHECK(joined.count_in == 21 && joined.count_out == 19);
+    // §8.3: the IN side's gate. y=6 reaches a but not the gate: a round without success.
+    v::ItemState gated;
+    gated.stored_in = true;
+    gated.round(8, 7, 1, law);
+    gated.round(8, 7, 1, law);
+    CHECK(gated.run_side == v::Side::in && gated.run_length == 2 && gated.run_score == 56);
+    gated.round(8, 6, 2, law);
+    CHECK(gated.run_length == 0 && gated.run_side == v::Side::none);
+    // OUT stays at a.
+    gated.round(8, 2, 6, law);
+    CHECK(gated.run_side == v::Side::out && gated.run_length == 1);
+    gated.round(8, 7, 1, law);
+    CHECK(gated.run_side == v::Side::in && gated.run_length == 1);
+    // §8.4: FINAL-in sets stored IN with the counters kept, even with count_out larger.
+    v::ItemState flipped;
+    flipped.stored_in = true;
+    for (int i = 0; i < 12; ++i) flipped.round(8, 0, 5, law, in_set);
+    CHECK(flipped.count_out == 12 && flipped.count_in == 4 && !flipped.stored_in);
+    for (int i = 0; i < 3; ++i) flipped.round(8, 8, 0, law, in_set);
+    CHECK(flipped.final_side == v::Side::in && flipped.stored_in && flipped.count_in < flipped.count_out);
+    const auto final_counters = flipped.count_in;
+    flipped.round(8, 8, 0, law, in_set); // Immutable.
+    CHECK(flipped.count_in == final_counters);
+    // FINAL-out at a, and preference then stays as the counters left it.
+    v::ItemState shed;
+    shed.stored_in = true;
+    for (int i = 0; i < 3; ++i) shed.round(8, 2, 6, law);
+    CHECK(shed.final_side == v::Side::out && !shed.stored_in);
     // Clamp at R.
     v::RootRun root;
     v::RunLaw clamp{2, [](u32) { return u64{5}; }, [](u64, u64) { return false; }, 3};
