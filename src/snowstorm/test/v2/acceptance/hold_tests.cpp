@@ -1,10 +1,10 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 //
-// Contract v5 §§1.5 and 7.3 as the core sees them (T39, and the new rows of T10 and T31). The core
+// Contract v5.1 §§1.5 and 7.3 as the core sees them (T39, and the new rows of T10 and T31). The core
 // can't tell where a body lives, so `held` behaves as `admitted`. The host's own limits, the daemon's
 // journal and §1.5 item 12's drop job need a real mempool, so those parts live with the daemon boundary.
-// What a hold_limit mark does later is being revised: these cases pin the record and its backoff only.
+// What a hold_limit mark does afterwards is in contested_tests.cpp.
 #include "fixture_v2.h"
 #include "round_driver.h"
 #include "vote_script.h"
@@ -106,7 +106,7 @@ BOOST_AUTO_TEST_CASE(T39_held_outcome_on_a_dead_token_is_ignored) {
 BOOST_AUTO_TEST_CASE(T39_hold_backoff_stops_refetch_and_clears_on_hold_space_available) {
     Pair p(39200);
     auto refused = refusal(p.x, RefusalReason::hold_limit);
-    refused.conflicting_body = key_of(p.a);
+    refused.conflict_outpoints = {p.a->spent_inputs()[0]};
     p.rule(refused);
     p.disclose();
     BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
@@ -126,6 +126,116 @@ BOOST_AUTO_TEST_CASE(T39_hold_backoff_stops_refetch_and_clears_on_hold_space_ava
     p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
     p.disclose();
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
+}
+
+// Mutation: a mark on hold_budget takes a out of W, which fails its flag: a transient limit mustn't
+// remove a pair for the tip. Not entering backoff fails the fetch count, and a missing counter fails it.
+BOOST_AUTO_TEST_CASE(T39_hold_budget_sets_no_mark_enters_backoff_and_clears_on_space) {
+    Pair p(39250);
+    p.rule(refusal(p.x, RefusalReason::hold_budget));
+    p.disclose();
+    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
+    auto after = p.s.host.stats(p.s.node);
+    BOOST_CHECK(p.s.host.last_error(p.s.node) != ApiError::host_contract_error);
+    BOOST_CHECK(observed(after, p.a).effective_in);
+    BOOST_CHECK_EQUAL(after.counters.hold_budget_refusals, 1U);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    BOOST_CHECK(p.s.host.ledger(p.s.node).reports.empty());
+    for (const auto &peer : after.peers) BOOST_CHECK_EQUAL(peer.fault_marks_charged + peer.refusal_marks_charged, 0U);
+    p.disclose();
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
+    BodyRule held;
+    held.status = BodyStatus::held;
+    held.body = p.x;
+    p.rule(held);
+    p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
+    p.disclose();
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
+}
+
+// Mutation: a HoldSpaceAvailable that fetches on its own fails the count before the disclosure. Backoff
+// surviving the event, on either tip, fails the count after it. The event carries no tip context, so
+// one arriving on a new tip with nothing in backoff is no error.
+BOOST_AUTO_TEST_CASE(T39_hold_space_available_clears_backoff_then_a_disclosure_refetches_across_a_tip) {
+    Pair p(39260);
+    p.rule(refusal(p.x, RefusalReason::hold_budget));
+    p.disclose();
+    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
+    p.s.host.change_tip(p.s.node, tip_with({p.c, p.a}, 1));
+    p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
+    BOOST_CHECK(p.s.host.last_error(p.s.node) != ApiError::host_contract_error);
+    const auto idc = p.s.host.id_of(p.s.node, p.c), ida = p.s.host.id_of(p.s.node, p.a), idx = p.s.host.id_of(p.s.node, p.x);
+    const auto fetched = fetches_of(p.s.host, p.s.node, idx);
+    rule_all(p.s.host, p.s.node, p.s.peers, idx, refusal(p.x, RefusalReason::hold_budget));
+    p.d.await();
+    p.d.answer_diff(claimed({idc, ida, idx}));
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idx), fetched + 1);
+    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), idx) == nullptr; }, p.s.host.now() + 30000000));
+    p.d.await();
+    p.d.answer_diff(claimed({idc, ida, idx}));
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idx), fetched + 1);
+    p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idx), fetched + 1);
+    p.d.await();
+    p.d.answer_diff(claimed({idc, ida, idx}));
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idx), fetched + 2);
+}
+
+// Mutation: dropping any one format check accepts that row, and fails its last_error. A mutation on a
+// rejected outcome fails the record, the backoff or the flag.
+BOOST_AUTO_TEST_CASE(T39_conflict_outpoints_format_is_checked_before_anything_changes) {
+    const auto list_of = [](std::uint64_t seed, std::size_t count) {
+        std::vector<OutPointKey> list;
+        for (std::size_t i = 0; i < count; ++i) list.push_back(make_body(seed + i)->spent_inputs()[0]);
+        std::sort(list.begin(), list.end());
+        return list;
+    };
+    const auto a_input = [](const Pair &p) { return p.a->spent_inputs()[0]; };
+    struct Row {
+        const char *name;
+        std::function<void(Pair &, BodyRule &)> make;
+    };
+    const std::vector<Row> rows{
+        {"hold_limit, empty", [](Pair &, BodyRule &rule) { rule.refusal = RefusalReason::hold_limit; rule.conflict_outpoints.clear(); }},
+        {"hold_limit, unsorted", [&](Pair &p, BodyRule &rule) {
+             rule.refusal = RefusalReason::hold_limit;
+             rule.conflict_outpoints = list_of(p.a->spent_inputs()[0].index + 39500, 2);
+             std::reverse(rule.conflict_outpoints.begin(), rule.conflict_outpoints.end());
+         }},
+        {"hold_limit, duplicate", [&](Pair &p, BodyRule &rule) { rule.refusal = RefusalReason::hold_limit; rule.conflict_outpoints = {a_input(p), a_input(p)}; }},
+        {"hold_limit, oversized", [&](Pair &p, BodyRule &rule) {
+             rule.refusal = RefusalReason::hold_limit;
+             rule.conflict_outpoints = list_of(39600, p.s.host.stats(p.s.node).limits.max_inputs_per_body + 1);
+         }},
+        {"hold_budget with a list", [&](Pair &p, BodyRule &rule) { rule.refusal = RefusalReason::hold_budget; rule.conflict_outpoints = {a_input(p)}; }},
+        {"frozen_conflict with a list", [&](Pair &p, BodyRule &rule) { rule.refusal = RefusalReason::frozen_conflict; rule.conflict_outpoints = {a_input(p)}; }},
+        {"policy with a list", [&](Pair &p, BodyRule &rule) { rule.refusal = RefusalReason::policy; rule.conflict_outpoints = {a_input(p)}; }},
+        {"held with a list", [&](Pair &p, BodyRule &rule) { rule.status = BodyStatus::held; rule.body = p.x; rule.conflict_outpoints = {a_input(p)}; }},
+        {"invalid with a list", [&](Pair &p, BodyRule &rule) { rule.status = BodyStatus::invalid; rule.conflict_outpoints = {a_input(p)}; }},
+    };
+    std::uint64_t seed = 39400;
+    for (const auto &row : rows) {
+        BOOST_TEST_CONTEXT(row.name) {
+            Pair p(seed += 10);
+            auto rule = refusal(p.x, RefusalReason::resource, 5000);
+            row.make(p, rule);
+            rule.deliver_admission = false;
+            p.rule(rule);
+            p.disclose();
+            ApiError seen = ApiError::ok;
+            BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) {
+                seen = h.last_error(p.s.node);
+                return seen == ApiError::host_contract_error || h.now() > p.s.host.now() + 20000;
+            }, p.s.host.now() + 30000));
+            BOOST_CHECK(seen == ApiError::host_contract_error);
+            const auto after = p.s.host.stats(p.s.node);
+            BOOST_CHECK_EQUAL(after.counters.hold_backoffs, 0U);
+            BOOST_CHECK(observed(after, p.a).effective_in);
+            BOOST_CHECK(after.rejected.empty());
+            BOOST_CHECK(after.local_rejected.empty());
+            BOOST_CHECK(p.s.host.ledger(p.s.node).reports.empty());
+        }
+    }
 }
 
 // Mutation: an event on any other path than FINAL-out, or one with a stale incarnation, fails a count.
@@ -156,12 +266,12 @@ BOOST_AUTO_TEST_CASE(T39_held_evictable_is_returned_on_final_out_only) {
 
 // Mutation: a refusal mark or fault report for frozen_conflict fails the donor's checks. Not marking
 // x locally rejected lets a later claim fetch.
-BOOST_AUTO_TEST_CASE(T10_frozen_conflict_and_hold_limit_charge_no_donor) {
-    for (const auto reason : {RefusalReason::frozen_conflict, RefusalReason::hold_limit}) {
+BOOST_AUTO_TEST_CASE(T10_frozen_conflict_hold_limit_and_hold_budget_charge_no_donor) {
+    for (const auto reason : {RefusalReason::frozen_conflict, RefusalReason::hold_limit, RefusalReason::hold_budget}) {
         BOOST_TEST_CONTEXT("reason " << static_cast<int>(reason)) {
             Pair p(39400 + static_cast<std::uint64_t>(reason));
             auto rule = refusal(p.x, reason);
-            if (reason == RefusalReason::hold_limit) rule.conflicting_body = key_of(p.a);
+            if (reason == RefusalReason::hold_limit) rule.conflict_outpoints = {p.a->spent_inputs()[0]};
             p.rule(rule);
             p.disclose();
             BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
@@ -176,14 +286,14 @@ BOOST_AUTO_TEST_CASE(T10_frozen_conflict_and_hold_limit_charge_no_donor) {
 
 // Mutation: ending a FINAL-in record on hold_limit drops the veto. Waiting on frozen_conflict, or not
 // emitting its anomaly, fails the other arm.
-BOOST_AUTO_TEST_CASE(T31_final_in_record_on_hold_limit_waits_and_on_frozen_conflict_ends) {
-    for (const auto reason : {RefusalReason::hold_limit, RefusalReason::frozen_conflict}) {
+BOOST_AUTO_TEST_CASE(T31_final_in_record_on_a_hold_refusal_waits_and_on_frozen_conflict_ends) {
+    for (const auto reason : {RefusalReason::hold_limit, RefusalReason::hold_budget, RefusalReason::frozen_conflict}) {
         BOOST_TEST_CONTEXT("reason " << static_cast<int>(reason)) {
             Pair p(31700 + static_cast<std::uint64_t>(reason) * 10);
             auto &s = p.s;
             const auto idx = p.idx;
             auto rule = refusal(p.x, reason, 20000000);
-            if (reason == RefusalReason::hold_limit) rule.conflicting_body = key_of(p.a);
+            if (reason == RefusalReason::hold_limit) rule.conflict_outpoints = {p.a->spent_inputs()[0]};
             p.rule(rule);
             for (unsigned round = 0; round < 4; ++round) p.disclose();
             auto after = s.host.stats(s.node);
@@ -198,10 +308,17 @@ BOOST_AUTO_TEST_CASE(T31_final_in_record_on_hold_limit_waits_and_on_frozen_confl
                 s.host.now() + 30000000));
             after = s.host.stats(s.node);
             BOOST_CHECK(s.host.ledger(s.node).reports.empty());
-            if (reason == RefusalReason::hold_limit) {
+            if (reason != RefusalReason::frozen_conflict) {
                 BOOST_REQUIRE(find_record(after, idx) != nullptr);
                 BOOST_CHECK(find_record(after, idx)->state == RecordState::final_in_waiting);
                 BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::final_in_frozen_conflict), 0U);
+                // §7.3: backoff stops discovery fetches, and a waiting record's retries go on.
+                const auto fetched = fetches_of(s.host, s.node, idx);
+                for (unsigned round = 0; round < 4 && fetches_of(s.host, s.node, idx) == fetched; ++round) {
+                    p.d.await();
+                    p.d.answer_diff(p.all);
+                }
+                BOOST_CHECK_GT(fetches_of(s.host, s.node, idx), fetched);
             } else {
                 BOOST_CHECK(find_record(after, idx) == nullptr);
                 BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::final_in_frozen_conflict), 1U);
@@ -211,8 +328,8 @@ BOOST_AUTO_TEST_CASE(T31_final_in_record_on_hold_limit_waits_and_on_frozen_confl
     }
 }
 
-// Mutation: requiring both variants' parents, or row 2 classifying a member of a contested set, fails
-// the class. Row 4's new hold backoff arm is pinned by T39's backoff case.
+// Mutation: requiring both variants' parents fails the class. T38's cases pin row 2 for a contested
+// body in both columns, and T39's backoff case pins row 4's new arm.
 BOOST_AUTO_TEST_CASE(T19_row2_activates_an_open_rival_stored_out) {
     Pair p(19800);
     // Selected at the tip, so the rival arrives after the cut and waits in U until a peer names it.
