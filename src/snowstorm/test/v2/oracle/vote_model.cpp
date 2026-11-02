@@ -66,9 +66,9 @@ u32 default_contested_bound(u32 k, const RunLaw &root) {
         }
         return std::nullopt;
     };
-    auto length = rounds_at(k - 1);
+    auto length = rounds_at(k - k / 5);
     if (!length) length = rounds_at(k);
-    return length ? std::max<u32>(30, static_cast<u32>(*length) + 17) : 0;
+    return length ? std::max<u32>(30, static_cast<u32>(*length) + 18) : 0;
 }
 void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context) {
     // §8.2 D19: the skip leaves what an ignored round leaves, and only where neither side reached a.
@@ -77,6 +77,11 @@ void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext cont
     if (context.in_conflict_set) {
         if (2 * u64{yes} > k) count = Count::in;
         else if (2 * u64{no} > k) count = Count::out;
+        // §8.2's fallback: a plurality among enough answers, and with y=n no move.
+        else if (u64{yes} + no >= (context.fallback_floor != 0 ? context.fallback_floor : a)) {
+            if (yes > no) count = Count::in;
+            else if (no > yes) count = Count::out;
+        }
     } else if (u64{yes} + no >= a) {
         const auto t = thresholds(k, a);
         count = yes >= (stored_in ? t.t_in : t.t_out) ? Count::in : Count::out;
@@ -133,7 +138,7 @@ void RootRun::clear() {
 }
 void Latch::reset() { k = 0; }
 bool Latch::at_round_start(u32 d) {
-    if (d < 3) return false; // §8.1: D<3 opens no round, so nothing latches.
+    if (d < 7) return false; // §8.1: D<7 opens no round, so nothing latches.
     if (k == 0) {
         k = std::min(d, sample_size);
         return false;

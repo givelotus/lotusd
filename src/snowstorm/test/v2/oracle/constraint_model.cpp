@@ -332,8 +332,13 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         }
     }
     result.working = best;
-    for (const auto *k : kept) {
-        if (!best.contains(k->body.key)) result.blocked_by_dependency.insert(k->body.key);
+    // §8.5: closure blocks every child it names, kept or not, stored IN or OUT, contested or not.
+    for (const auto &a : active) {
+        if (best.contains(a.body.key) || (bucket_has_contributor(a) && !contributes(a))) continue;
+        const auto missing = parent_txids(a.body, active, prefix, outside);
+        if (std::any_of(missing.begin(), missing.end(), [&](const Hash32 &parent) { return !met(best, parent); })) {
+            result.blocked_by_dependency.insert(a.body.key);
+        }
     }
     return result;
 }
