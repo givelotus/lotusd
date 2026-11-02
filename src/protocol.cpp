@@ -296,6 +296,8 @@ static std::string serviceFlagToStr(const size_t bit) {
             return "UTXO_SHARD";
         case NODE_WEBTRANSPORT:
             return "WEBTRANSPORT";
+        case NODE_TXRELAY_SHORTIDS:
+            return "TXRELAY_SHORTIDS";
         default:
             std::ostringstream stream;
             stream.imbue(std::locale::classic());
