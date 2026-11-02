@@ -30,28 +30,53 @@ struct Majority {
     std::uint64_t count_in{}, count_out{};
     Preference preference{};
 };
-/** §8.2: more than K/2 votes for a side counts that side once. Preference follows the larger
- * counter and keeps its value on a tie. */
-constexpr Majority update_majority(Majority now, std::uint32_t yes, std::uint32_t no, std::uint32_t k) noexcept {
-    if (2 * std::uint64_t{yes} > k) ++now.count_in;
-    else if (2 * std::uint64_t{no} > k) ++now.count_out;
+/** §8.2: raise the smaller counter so the difference is at most `cap`. A counter can't overflow
+ * in practice, since it grows by at most one a round. */
+constexpr void cap_counters(Majority &now, std::uint64_t cap) noexcept {
+    if (now.count_in > now.count_out + cap) now.count_out = now.count_in - cap;
+    else if (now.count_out > now.count_in + cap) now.count_in = now.count_out - cap;
+}
+/** §8.2 [SIM]: outside a conflict set, reversed hysteresis: the bar to stay IN is above the bar to
+ * come in. Inside one, a strict majority of K. Preference follows the larger counter and keeps its
+ * value on a tie. */
+constexpr Majority update_majority(Majority now, std::uint32_t yes, std::uint32_t no, std::uint32_t k, std::uint32_t a,
+                                   VoteThresholds bars, bool in_conflict) noexcept {
+    if (in_conflict) {
+        if (2 * std::uint64_t{yes} > k) ++now.count_in;
+        else if (2 * std::uint64_t{no} > k) ++now.count_out;
+        cap_counters(now, CONFLICT_COUNTER_CAP);
+    } else {
+        if (std::uint64_t{yes} + no < a) return now;
+        const auto bar = now.preference == Preference::in ? bars.t_in : bars.t_out;
+        if (yes >= bar) ++now.count_in; else ++now.count_out;
+        cap_counters(now, VOTE_COUNTER_CAP);
+    }
     if (now.count_in > now.count_out) now.preference = Preference::in;
     else if (now.count_out > now.count_in) now.preference = Preference::out;
     return now;
+}
+/** §8.2 [D19]: at a full sample, a coin of 0 skips the update of an item with neither side at `a`. */
+constexpr bool coin_skips_update(bool coin_zero, std::uint32_t yes, std::uint32_t no, std::uint32_t a) noexcept {
+    return coin_zero && yes < a && no < a;
 }
 
 struct RoundSide {
     detail::RunSide side{detail::RunSide::none};
     std::uint32_t support{};
 };
-/** §§8.3, 8.5: the side this round extends, with `a` votes at least. A blocked item gains no IN run. */
-constexpr RoundSide round_side(std::uint32_t yes, std::uint32_t no, std::uint32_t a, bool blocked) noexcept {
-    if (yes >= a) return blocked ? RoundSide{} : RoundSide{detail::RunSide::in, yes};
+/** §§8.3, 8.5: the side this round extends: IN at the FINAL-in gate, OUT at `a`. A blocked item
+ * gains no IN run. A round between `a` and the gate is a round without success. */
+constexpr RoundSide round_side(std::uint32_t yes, std::uint32_t no, std::uint32_t a, std::uint32_t final_in_gate, bool blocked) noexcept {
+    if (yes >= final_in_gate) return blocked ? RoundSide{} : RoundSide{detail::RunSide::in, yes};
     if (no >= a) return {detail::RunSide::out, no};
     return {};
 }
+/** §8.1 [D13]: K follows D down at a round start, and nothing else lowers it. */
+constexpr bool lowers_k(std::uint32_t d, std::uint32_t k) noexcept { return d < k; }
 /** §§8.3, 8.4: the item reaches FINAL on this side at its first qualifying length. */
 constexpr bool final_gate(bool run_qualifies, detail::RunSide) noexcept { return run_qualifies; }
+/** §8.4: FINAL-in sets the stored preference to IN, whatever the counters say. They keep their values. */
+constexpr Preference final_in_preference() noexcept { return Preference::in; }
 
 } // namespace snowstorm::v2::rules
 

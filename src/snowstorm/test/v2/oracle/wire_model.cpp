@@ -191,9 +191,29 @@ Bytes encode(const Message &message) {
                 put_compact(out, m.exclusion_count);
                 put_compact(out, m.payload.size());
                 out.insert(out.end(), m.payload.begin(), m.payload.end());
-            } else {
+            } else if constexpr (std::is_same_v<T, Abstain>) {
                 put_header(out, ABSTAIN, m.header);
                 out.push_back(m.reason);
+            } else if constexpr (std::is_same_v<T, RepairReq>) {
+                put_header(out, REPAIR_REQ, m.header);
+                out.insert(out.end(), m.nonce.begin(), m.nonce.end());
+                out.insert(out.end(), m.root.begin(), m.root.end());
+                out.push_back(m.scope);
+                put_compact(out, m.ranges.size());
+                for (const auto &range : m.ranges) {
+                    put_u64(out, range.lo);
+                    put_u64(out, range.hi);
+                }
+            } else {
+                put_header(out, REPAIR_REPLY, m.header);
+                out.insert(out.end(), m.root_vote.begin(), m.root_vote.end());
+                put_compact(out, m.ranges.size());
+                for (const auto &range : m.ranges) {
+                    put_u64(out, range.count);
+                    out.insert(out.end(), range.xor_value.begin(), range.xor_value.end());
+                    put_compact(out, range.hashes.size());
+                    for (const auto &hash : range.hashes) out.insert(out.end(), hash.begin(), hash.end());
+                }
             }
         },
         message);
@@ -227,7 +247,7 @@ Parsed parse(ByteView bytes) {
     h.epoch = r.le(8);
     h.prefix = r.array<32>();
     h.poll_id = r.le(8);
-    if (kind > ABSTAIN || h.epoch == 0 || h.poll_id == 0) return bad;
+    if (kind > REPAIR_REPLY || h.epoch == 0 || h.poll_id == 0) return bad;
     Message message;
     if (kind == POLL) {
         Poll m;
@@ -238,8 +258,8 @@ Parsed parse(ByteView bytes) {
         m.mode = r.byte();
         m.n = r.le(8);
         const u64 count = r.compact();
-        if (!r.ok || m.mode > 1) return bad;
-        if (m.mode == 0) {
+        if (!r.ok || m.mode > 2) return bad;
+        if (m.mode == 0 || m.mode == 2) {
             if (m.n < 1 || count != m.n) return bad;
         } else {
             if (m.n != 0 || count < 1 || count > probe_list(m.set_size).size()) return bad;
@@ -278,12 +298,47 @@ Parsed parse(ByteView bytes) {
         r.at += static_cast<std::size_t>(payload);
         if (!valid_exclusions(m, total)) return bad;
         message = std::move(m);
-    } else {
+    } else if (kind == ABSTAIN) {
         Abstain m;
         m.header = h;
         m.reason = r.byte();
         if (m.reason > TIP_MISMATCH) return bad;
         message = m;
+    } else if (kind == REPAIR_REQ) {
+        RepairReq m;
+        m.header = h;
+        m.nonce = r.array<16>();
+        m.root = r.array<32>();
+        m.scope = r.byte();
+        const u64 count = r.compact();
+        if (!r.ok || m.scope > 1 || count < 1 || count > MAX_REPAIR_RANGES) return bad;
+        for (u64 i = 0; i < count; ++i) {
+            RepairRange range;
+            range.lo = r.le(8);
+            range.hi = r.le(8);
+            if (!r.ok || range.lo > range.hi) return bad;
+            if (!m.ranges.empty() && range.lo <= m.ranges.back().hi) return bad;
+            m.ranges.push_back(range);
+        }
+        message = std::move(m);
+    } else {
+        RepairReply m;
+        m.header = h;
+        m.root_vote = r.array<32>();
+        const u64 count = r.compact();
+        // Each range takes at least 25 bytes, so this bounds the allocation before any is made. A
+        // count differing from the request's is contextual, and so isn't judged here (§6.12).
+        if (!r.ok || count > r.left() / 25) return bad;
+        for (u64 i = 0; i < count; ++i) {
+            RepairRangeReply range;
+            range.count = r.le(8);
+            range.xor_value = r.array<16>();
+            const u64 hashes = r.compact();
+            if (!r.ok || hashes > MAX_REPAIR_HASHES) return bad;
+            for (u64 j = 0; j < hashes; ++j) range.hashes.push_back(r.array<32>());
+            m.ranges.push_back(std::move(range));
+        }
+        message = std::move(m);
     }
     if (!r.ok || r.left() != 0) return bad;
     return {Verdict::ok, std::move(message)};
