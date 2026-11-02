@@ -196,6 +196,7 @@ work, under this naming scheme; they are not listed here.
 
 | Name | Type | Labels | Max series | Meaning |
 |---|---|---|---|---|
+| `fullnode_sealed_headers_total` | counter | `outcome` (`rebuilt`, `already_have`, `fallback`, `invalid`, `rejected`) | 5 | Sealed headers received: block rebuilt from the mempool overlay, already had its data, fell back to requesting the compact block, malformed, or header/coinbase refused. |
 | `fullnode_merklix_difference_size` | histogram | `round` (2) | 2 | Short ids found missing per round that decoded some. |
 | `fullnode_merklix_overflows_total` | counter | | 1 | Sub-buckets with more differences than their sketch decodes. |
 | `fullnode_snapshot_publications_total` | counter | `kind` (`chain_tip`, `best_header`, `mempool`) | 3 | Chain/mempool snapshots published for lock-free RPC reads. |
