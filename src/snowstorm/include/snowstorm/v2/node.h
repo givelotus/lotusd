@@ -52,7 +52,8 @@ struct Config {
      * EpochCutRequest cuts. */
     bool auto_cut{true};
     /** §5.4: smallest spacing of automatic idle cuts, and so of re-votes. Zero is
-     * unmeasured and subject to simulation. */
+     * unmeasured and subject to simulation. About two round durations or more can stop
+     * honest low-load freezing. */
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};

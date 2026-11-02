@@ -101,7 +101,9 @@ struct PeerObservation {
     bool over_quota{};
     std::uint64_t state_bytes{};
 };
-/** §12: exact byte attribution for one resource class. */
+/** §12: exact byte attribution for one resource class. A node-based container reports
+ * live_records equal to capacity_records in allocated nodes, with record_bytes the node size. A
+ * vector reports size and capacity. A payload with no record count uses variable_bytes. */
 struct AllocationObservation {
     std::string_view resource;
     std::uint64_t live_records{};
