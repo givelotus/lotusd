@@ -84,10 +84,11 @@ struct Latch {
     u32 k{};               ///< 0 until latched.
     /** Tip, rollover, performed idle cut: K is unset and set at the next round's start. */
     void reset();
-    /** §8.1: at a round start, set K if unset, lower it if D<threshold(K). True if K changed. */
-    bool at_round_start(u32 d, const std::function<u32(u32)> &threshold);
-    /** §8.1: peers to sample. */
-    u32 sampled(u32 d) const;
+    /** §8.1: at a round start, set K if unset, else K=min(K,D). True if that lowered K, which
+     * clears nonterminal runs and keeps the counters. */
+    bool at_round_start(u32 d);
+    /** §8.1: peers to sample: always K, with no unsampled places. */
+    u32 sampled() const { return k; }
 };
 /** §6.9: the threshold-th smallest of `estimates`, times factor, within [1,cap]. */
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap);
@@ -96,7 +97,11 @@ std::int64_t next_duration(std::int64_t previous, std::int64_t normal, bool root
                            u32 threshold, std::int64_t cap);
 /** §6.9: impute unmeasured sampled peers: the upper median of measured ones, else its rtt. */
 std::vector<std::int64_t> impute(const std::vector<std::optional<std::int64_t>> &measured, const std::vector<std::int64_t> &rtt);
-/** §6.9: earliest start of the next round after one ended at `ended`. */
+/** §6.9: earliest start of the next round after one ended at `ended`. `catchup_interval` is
+ * catchup_poll_interval or catchup_standing_interval in catch-up (§6.11), and 0 otherwise. */
 std::int64_t next_round_start(std::int64_t round_start, std::int64_t duration, std::int64_t ended, bool any_observation,
-                              bool idle, std::int64_t idle_poll_interval);
+                              bool idle, std::int64_t idle_poll_interval, std::int64_t catchup_interval = 0);
+/** §6.11: a count of slots that fires the catch-up trigger: more than K-a. The same count makes a
+ * round one of `prefix_isolated_rounds` (§10). */
+inline bool past_catchup_trigger(u32 slots, u32 k, u32 a) { return slots > k - a; }
 } // namespace snowstorm_v2_oracle::vote

@@ -105,6 +105,10 @@ public:
             if (unpinned_in_success(entry)) return stop("an IN success whose effect the text does not pin");
         }
         const auto sets_before = tracked_sets();
+        std::set<Key> final_before;
+        for (const auto &entry : entries_) {
+            if (entry.item.final_side == vote::Side::in) final_before.insert(entry.body.key);
+        }
         for (auto &entry : entries_) {
             if (entry.cls != Class::active || entry.item.final_side != vote::Side::none) continue;
             const auto yes = yes_of(entry.body.id);
@@ -135,16 +139,19 @@ public:
                 ++coverage_.row_two;
             }
         }
-        // §8.7 step 3: contested clocks advance, then §8.5 gives W.
-        std::vector<Body> tracked;
+        // §8.7 step 3: marks lift for this round's FINAL-in, clocks at the bound mark, then §8.5 gives W.
+        std::vector<Body> tracked, newly_final_in;
         std::set<Key> final_in;
         for (const auto &entry : entries_) {
             tracked.push_back(entry.body);
-            if (entry.item.final_side == vote::Side::in) final_in.insert(entry.body.key);
+            if (entry.item.final_side != vote::Side::in) continue;
+            final_in.insert(entry.body.key);
+            if (!final_before.contains(entry.body.key)) newly_final_in.push_back(entry.body);
         }
-        const auto contested_before = clock_.contested().size();
-        clock_.round_end(tracked, final_in);
-        coverage_.contested += clock_.contested().size() - contested_before;
+        const auto contested_before = marks_.contested_among(tracked).size();
+        marks_.round_end(tracked, newly_final_in, final_in);
+        const auto contested_after = marks_.contested_among(tracked).size();
+        coverage_.contested += contested_after > contested_before ? contested_after - contested_before : 0;
         evaluate();
         for (auto &entry : entries_) {
             const auto &key = entry.body.key;
@@ -185,6 +192,8 @@ private:
     /** §8.5: every member a conflict step didn't keep is blocked, and closure blocks the rest. */
     bool is_blocked(const constraint::Result &result, const Key &key) const {
         if (result.blocked_by_conflict.contains(key) || result.blocked_by_dependency.contains(key)) return true;
+        // §8.5: a contested body isn't blocked by the conflict step, and its IN run goes on.
+        if (result.contested.contains(key)) return false;
         return in_a_set(tracked_sets(), key) && !result.working.contains(key);
     }
     bool unpinned_in_success(const Entry &entry) const {
@@ -216,7 +225,7 @@ private:
             value.finality = entry.item.final_side == vote::Side::in ? constraint::Final::in : constraint::Final::none;
             value.count_in = entry.item.count_in;
             value.count_out = entry.item.count_out;
-            value.contested = clock_.contested().contains(entry.body.key);
+            value.contested = marks_.contested(entry.body);
             active.push_back(std::move(value));
         }
         constraint::Context context;
@@ -262,7 +271,7 @@ private:
     constraint::Result result_;
     Coverage coverage_;
     std::string stop_reason_;
-    constraint::ContestClock clock_;
+    constraint::MarkStore marks_;
 };
 /** Vote targets: each round's support for an item, K=8 (a=6, t_in=7, gate 7, and only y=8 can reach FINAL fast). */
 enum class Target : u8 { in_strong, in_weak, out, final_in, final_out, late_in, late_from_out };

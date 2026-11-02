@@ -608,34 +608,98 @@ void constraint_cases() {
         CHECK((k::evaluate(pair, {}, gone, 16, retired).working == std::set<o::Key>{m2.key}));
         pair = {{m1, false, k::Final::none, 5, 1}};
         CHECK(k::evaluate(pair, {}, gone, 16, retired).working.empty());
-        // Contested members are all effectively OUT, and the rest of W is untouched.
+        // Contested members are all effectively OUT, aren't blocked, and leave the rest of W alone.
         std::vector<k::Active> marked{{m1, true}, {m2, false}, {lone, true}};
         marked[0].contested = marked[1].contested = true;
         const auto after_mark = k::evaluate(marked, {});
         CHECK((after_mark.working == std::set<o::Key>{lone.key}));
+        CHECK(after_mark.blocked_by_conflict.empty());
+        CHECK((after_mark.contested == std::set<o::Key>{m1.key, m2.key}));
+        // A lone contested body is out too, and an unmarked rival is the set's candidate.
+        std::vector<k::Active> one_marked{{m1, true}};
+        one_marked[0].contested = true;
+        CHECK(k::evaluate(one_marked, {}).working.empty());
         // Conflict sets are components: a chain of conflicts is one set of three.
         const auto c1 = body(74, {confirmed(74)}), c2 = body(75, {confirmed(74), confirmed(75)}), c3 = body(76, {confirmed(75)});
         const std::vector<o::Body> chain{c1, c2, c3, lone};
         const auto components = k::conflict_sets(chain);
         CHECK(components.size() == 1 && components[0].size() == 3);
-        // §8.5 clock: 30 ended rounds, merged sets take the earlier clock, FINAL-in is immune.
-        k::ContestClock clock(30);
+        // §8.5 marks: per outpoint, 30 ended rounds, the earliest clock for a set, FINAL-in immune.
+        k::MarkStore marks(30);
         const std::vector<o::Body> two{m1, m2};
-        for (int i = 0; i < 29; ++i) CHECK(clock.round_end(two, {}).empty());
-        CHECK((clock.round_end(two, {}) == std::set<o::Key>{m1.key, m2.key}));
-        const std::vector<o::Body> three{m1, m2, m3};
-        CHECK(clock.round_end(three, {}).contains(m3.key)); // A later body takes the mark.
-        k::ContestClock immune(3);
-        for (int i = 0; i < 5; ++i) CHECK(immune.round_end(two, {m1.key}).empty());
-        k::ContestClock merging(10);
+        for (int i = 0; i < 29; ++i) {
+            marks.round_end(two, {}, {});
+            CHECK(marks.contested_among(two).empty());
+        }
+        marks.round_end(two, {}, {});
+        CHECK((marks.contested_among(two) == std::set<o::Key>{m1.key, m2.key}));
+        CHECK(marks.bound_bit(confirmed(70)) && !marks.denial_bit(confirmed(70)));
+        // A later body spending the outpoint is contested on arrival, and a lone body keeps the mark.
+        CHECK(marks.contested(m3));
+        const std::vector<o::Body> lone_member{m1};
+        marks.round_end(lone_member, {}, {});
+        CHECK(marks.contested(m1) && marks.contested(m2));
+        // A set's FINAL-in member keeps every member from the bound.
+        k::MarkStore immune(3);
+        for (int i = 0; i < 5; ++i) immune.round_end(two, {}, {m1.key});
+        CHECK(immune.contested_among(two).empty());
+        // A merged set runs on its earliest clock, and marks all its shared outpoints together.
+        k::MarkStore merging(10);
         const auto far = body(77, {confirmed(77)}), bridge = body(78, {confirmed(70), confirmed(77)}), far2 = body(79, {confirmed(77)});
         const std::vector<o::Body> old_set{m1, m2}, both{m1, m2, far, far2, bridge};
-        for (int i = 0; i < 6; ++i) merging.round_end(old_set, {});
+        for (int i = 0; i < 6; ++i) merging.round_end(old_set, {}, {});
         std::vector<o::Body> separate{m1, m2, far, far2};
-        for (int i = 0; i < 2; ++i) merging.round_end(separate, {});
-        CHECK(merging.contested().empty());
-        for (int i = 0; i < 2; ++i) merging.round_end(both, {});
-        CHECK(merging.contested().size() == 5); // 10 rounds on the older clock, 4 on the younger.
+        for (int i = 0; i < 2; ++i) merging.round_end(separate, {}, {});
+        CHECK(merging.contested_among(separate).empty());
+        for (int i = 0; i < 2; ++i) merging.round_end(both, {}, {});
+        CHECK(merging.contested_among(both).size() == 5);
+        // A clock keeps running while its outpoint has one tracked spender, or none.
+        k::MarkStore running(5);
+        running.round_end(two, {}, {});
+        const std::vector<o::Body> nothing;
+        for (int i = 0; i < 2; ++i) running.round_end(nothing, {}, {});
+        for (int i = 0; i < 1; ++i) running.round_end(two, {}, {});
+        CHECK(running.contested_among(two).empty());
+        running.round_end(two, {}, {});
+        CHECK(running.contested_among(two).size() == 2);
+        // Exit 1: FINAL-in lifts the marks on its own outpoints and no others, and a set with a
+        // FINAL-in member isn't marked again.
+        std::vector<o::Body> newly{bridge};
+        merging.round_end(both, newly, {bridge.key});
+        CHECK(!merging.marked(confirmed(70)) && !merging.marked(confirmed(77)));
+        CHECK(!merging.contested(m1));
+        k::MarkStore partial(1);
+        const auto wide = body(84, {confirmed(84), confirmed(85)}), one = body(85, {confirmed(84)}), other = body(86, {confirmed(85)});
+        const std::vector<o::Body> trio{one, other, wide};
+        partial.round_end(trio, {}, {});
+        CHECK(partial.contested_among(trio).size() == 3);
+        partial.lift(one);
+        CHECK(!partial.marked(confirmed(84)) && partial.marked(confirmed(85)) && partial.contested(other) && partial.contested(wide) && !partial.contested(one));
+        // Denial: bit by outpoint, with or without a tracked spender, never on a live FINAL-in's.
+        k::MarkStore denied(30);
+        const std::vector<o::Outpoint> list{confirmed(70), confirmed(77)};
+        const std::vector<o::Body> final_in_far{far};
+        denied.deny(list, final_in_far);
+        CHECK(denied.denial_bit(confirmed(70)) && !denied.bound_bit(confirmed(70)) && !denied.marked(confirmed(77)));
+        CHECK(denied.contested(m1));
+        // Exit 2: a later admission giving two tracked spenders lifts a denial bit, not a bound bit,
+        // and the clock starts there.
+        const std::vector<o::Body> m1_alone{m1};
+        denied.admitted(m1, m1_alone);
+        CHECK(denied.denial_bit(confirmed(70)));
+        denied.admitted(m2, two);
+        CHECK(!denied.marked(confirmed(70)));
+        k::MarkStore bound_stays(1);
+        bound_stays.round_end(two, {}, {});
+        const std::vector<o::Body> with_third{m1, m2, m3};
+        bound_stays.admitted(m3, with_third);
+        CHECK(bound_stays.bound_bit(confirmed(70)));
+        // §12's record limit: a new mark isn't recorded, and is counted. Reset clears everything.
+        k::MarkStore full(30, 1);
+        full.deny(list, {});
+        CHECK(full.marked(confirmed(70)) && !full.marked(confirmed(77)) && full.dropped() == 1);
+        full.reset();
+        CHECK(!full.marked(confirmed(70)));
         // §8.5 buckets: lower key contributes, or the adopted body. The other stays active.
         auto b1 = body(80, {confirmed(80)}), b2 = body(81, {confirmed(81)});
         b2.id = b1.id;
@@ -1106,15 +1170,24 @@ void vote_cases() {
     root.round(1, clamp);
     CHECK(root.length == 0 && root.score == 0);
     // K latch.
-    const auto a = [](u32 k) { return k == 8 ? 6u : k == 32 ? 20u : k; };
     v::Latch latch{32};
-    CHECK(!latch.at_round_start(40, a) && latch.k == 32);
-    CHECK(!latch.at_round_start(20, a) && latch.k == 32); // Success still reachable.
-    CHECK(latch.sampled(20) == 20);
-    CHECK(latch.at_round_start(19, a) && latch.k == 19);
-    CHECK(!latch.at_round_start(40, a) && latch.k == 19); // Raised only by reset.
+    CHECK(!latch.at_round_start(40) && latch.k == 32);
+    CHECK(!latch.at_round_start(32) && latch.k == 32); // D at K clears nothing.
+    CHECK(latch.at_round_start(31) && latch.k == 31);  // Below K, K follows D at once.
+    CHECK(latch.sampled() == 31);
+    CHECK(!latch.at_round_start(31) && latch.k == 31);
+    CHECK(!latch.at_round_start(40) && latch.k == 31); // Raised only by reset, so a flap clears once.
+    CHECK(!latch.at_round_start(31) && latch.k == 31);
+    CHECK(latch.at_round_start(24) && latch.k == 24);  // Once per value of K.
+    CHECK(!latch.at_round_start(2) && latch.k == 24);  // D<3 opens no round.
     latch.reset();
-    CHECK(!latch.at_round_start(40, a) && latch.k == 32);
+    CHECK(!latch.at_round_start(40) && latch.k == 32);
+    // §6.11's count: more than K-a.
+    CHECK(!v::past_catchup_trigger(14, 37, 23) && v::past_catchup_trigger(15, 37, 23));
+    // §6.9: catch-up spacing.
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000) == 1100);
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000, 1000) == 2000);
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000, 10000) == 11000);
     // Durations.
     CHECK(v::normal_duration({10, 40, 20, 30}, 2, 4, 1000) == 80);
     CHECK(v::normal_duration({10, 40, 20, 30}, 4, 4, 100) == 100);
@@ -1151,30 +1224,91 @@ void set_class_cases() {
         CHECK(n.records().at(c.id).state == s::RecordState::awaiting);
         // hold_limit: the record ends, backoff stops a refetch, and HoldSpaceAvailable clears it.
         CHECK(n.discover(d.id, 7).row == s::Row::eight);
-        const auto limited = n.outcome(d.id, 7, s::Outcome::refused_hold_limit, d.key.hash);
+        const std::vector<o::Outpoint> shared{d.inputs.front()};
+        const auto limited = n.outcome(d.id, 7, s::Outcome::refused_hold_limit, d.key.hash, shared);
         CHECK(limited.record_ended && limited.entered_hold_backoff && !limited.punished);
+        CHECK(n.marks().denial_bit(d.inputs.front()));
         CHECK(n.discover(d.id, 8).row == s::Row::four);
         n.hold_space_available();
         CHECK(n.discover(d.id, 8).row == s::Row::eight);
         // hold_limit on a FINAL-in record waits.
         n.final_in(d.id);
-        CHECK(n.outcome(d.id, 8, s::Outcome::refused_hold_limit, d.key.hash).entered_final_wait);
+        CHECK(n.outcome(d.id, 8, s::Outcome::refused_hold_limit, d.key.hash, shared).entered_final_wait);
+        // hold_budget: the same record and backoff, with no mark.
+        {
+            s::Model b1({});
+            b1.tip(std::vector<o::Body>{a});
+            CHECK(b1.discover(d.id, 7).row == s::Row::eight);
+            const auto budget = b1.outcome(d.id, 7, s::Outcome::refused_hold_budget, d.key.hash);
+            CHECK(budget.record_ended && budget.entered_hold_backoff && !budget.punished);
+            CHECK(!b1.marks().marked(d.inputs.front()));
+            CHECK(b1.discover(d.id, 8).row == s::Row::four);
+            b1.hold_space_available();
+            CHECK(b1.discover(d.id, 8).row == s::Row::eight);
+            b1.final_in(d.id);
+            CHECK(b1.outcome(d.id, 8, s::Outcome::refused_hold_budget, d.key.hash).entered_final_wait);
+            CHECK(b1.final_wait_retry(d.id, 3).has_value());
+        }
         // frozen_conflict: the record ends and x is locally rejected, reported if FINAL-in.
         CHECK(n.discover(e.id, 7).row == s::Row::eight);
         n.final_in(e.id);
         const auto frozen_refusal = n.outcome(e.id, 7, s::Outcome::refused_frozen_conflict, e.key.hash);
         CHECK(frozen_refusal.record_ended && frozen_refusal.final_in_frozen_conflict && !frozen_refusal.punished);
         CHECK(n.local_rejected().contains(e.id));
-        // Row 2 leaves contested members open.
+        // Row 2 activates a contested body too: it stays effectively OUT, and W doesn't change.
         s::Model m({});
         m.tip(std::vector<o::Body>{a});
         m.admit(b);
-        m.set_contested({b.key});
-        CHECK(m.discover(b.id, 7).row == s::Row::two);
-        CHECK(*m.class_of(b.key) == s::Class::open && !m.items().contains(b.id));
-        m.set_contested({});
         CHECK(m.discover(b.id, 7).row == s::Row::two);
         CHECK(*m.class_of(b.key) == s::Class::active && !m.items().at(b.id).stored_in);
+        // Row 2's two columns with a mark, and a mark on an outpoint nothing spends yet.
+        {
+            const std::vector<o::Outpoint> first{a.inputs.front()};
+            s::Model idle({});
+            idle.tip(std::vector<o::Body>{});
+            CHECK(idle.discover(a.id, 7).row == s::Row::eight); // A record, for a list to arrive on.
+            idle.outcome(a.id, 7, s::Outcome::refused_hold_limit, a.key.hash, first);
+            CHECK(idle.marks().marked(a.inputs.front()));
+            idle.admit(a);
+            CHECK(idle.contested(a.key) && *idle.class_of(a.key) == s::Class::open);
+            // The body waits in U through a cut, since rule 3 still fails.
+            CHECK(idle.idle());
+            CHECK(idle.cut().selected == 0 && *idle.class_of(a.key) == s::Class::open);
+            CHECK(!idle.cut_due());
+            CHECK(idle.discover(a.id, 8).row == s::Row::two);
+            CHECK(*idle.class_of(a.key) == s::Class::active && !idle.cut_due());
+            CHECK(idle.working().empty());
+            // A body with no mark in the same idle epoch stays in U, and makes a cut due.
+            idle.admit(d);
+            idle.cut();
+            CHECK(*idle.class_of(d.key) == s::Class::active);
+            // The active contested body lost its state at that cut and is open again.
+            CHECK(*idle.class_of(a.key) == s::Class::open);
+            s::Model idle2({.auto_cut = true});
+            idle2.tip(std::vector<o::Body>{});
+            idle2.admit(d);
+            CHECK(idle2.discover(d.id, 7).row == s::Row::two);
+            CHECK(*idle2.class_of(d.key) == s::Class::open && idle2.cut_due());
+            // Rollover, an idle cut and the return step keep a mark, and the tip clears it.
+            s::Model rolled({});
+            rolled.tip(std::vector<o::Body>{d});
+            CHECK(rolled.discover(a.id, 7).row == s::Row::eight);
+            rolled.outcome(a.id, 7, s::Outcome::refused_hold_limit, a.key.hash, first);
+            rolled.freeze();
+            CHECK(rolled.marks().marked(a.inputs.front()));
+            rolled.tip(std::vector<o::Body>{d});
+            CHECK(!rolled.marks().marked(a.inputs.front()));
+            // Exit 1 through the item.
+            s::Model lifted({});
+            lifted.tip(std::vector<o::Body>{d});
+            CHECK(lifted.discover(a.id, 7).row == s::Row::eight);
+            lifted.outcome(a.id, 7, s::Outcome::refused_hold_limit, a.key.hash, first);
+            lifted.admit(a);
+            CHECK(lifted.discover(a.id, 8).row == s::Row::two);
+            CHECK(!lifted.working().contains(a.key));
+            lifted.final_in(a.id);
+            CHECK(!lifted.marks().marked(a.inputs.front()) && lifted.working().contains(a.key));
+        }
         // FINAL-in sets stored IN (§8.4).
         m.final_in(b.id);
         CHECK(m.items().at(b.id).stored_in && m.working().contains(b.key));

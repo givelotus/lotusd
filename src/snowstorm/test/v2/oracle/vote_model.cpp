@@ -120,21 +120,16 @@ void RootRun::clear() {
     score = 0;
 }
 void Latch::reset() { k = 0; }
-bool Latch::at_round_start(u32 d, const std::function<u32(u32)> &threshold) {
+bool Latch::at_round_start(u32 d) {
     if (d < 3) return false; // §8.1: D<3 opens no round, so nothing latches.
-    const u32 wanted = std::min(d, sample_size);
     if (k == 0) {
-        k = wanted;
+        k = std::min(d, sample_size);
         return false;
     }
-    if (d < threshold(k)) {
-        const bool changed = wanted != k;
-        k = wanted;
-        return changed;
-    }
-    return false;
+    if (d >= k) return false;
+    k = d;
+    return true;
 }
-u32 Latch::sampled(u32 d) const { return std::min(d, k); }
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap) {
     std::sort(estimates.begin(), estimates.end());
     const std::int64_t t = estimates.at(threshold - 1);
@@ -161,10 +156,11 @@ std::vector<std::int64_t> impute(const std::vector<std::optional<std::int64_t>> 
     return out;
 }
 std::int64_t next_round_start(std::int64_t start, std::int64_t duration, std::int64_t ended, bool any_observation,
-                              bool idle, std::int64_t idle_interval) {
+                              bool idle, std::int64_t idle_interval, std::int64_t catchup_interval) {
     std::int64_t at = ended;
     if (!any_observation) at = std::max(at, start + duration);
     if (idle) at = std::max(at, start + idle_interval);
+    if (catchup_interval != 0) at = std::max(at, start + catchup_interval);
     return at;
 }
 } // namespace snowstorm_v2_oracle::vote
