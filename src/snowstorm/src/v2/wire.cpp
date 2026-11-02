@@ -128,6 +128,20 @@ void write_message(Writer &w, const Message &message) noexcept {
     } else if (const auto *m = std::get_if<ReplyAbstain>(&message)) {
         write_header(w, Kind::reply_abstain, m->header);
         w.integer(static_cast<std::uint8_t>(m->reason));
+    } else if (const auto *m = std::get_if<RepairReq>(&message)) {
+        write_header(w, Kind::repair_req, m->header);
+        w.put(m->nonce); w.put(m->root); w.integer(m->scope);
+        w.compact(m->ranges.size());
+        for (const auto &range : m->ranges) { w.integer(range.lo); w.integer(range.hi); }
+    } else if (const auto *m = std::get_if<RepairReply>(&message)) {
+        write_header(w, Kind::repair_reply, m->header);
+        w.put(m->root_vote);
+        w.compact(m->ranges.size());
+        for (const auto &range : m->ranges) {
+            w.integer(range.count); w.put(range.xor_value);
+            w.compact(range.hashes.size());
+            for (const auto &hash : range.hashes) w.put(hash);
+        }
     }
 }
 void read_cells(Reader &r, std::uint64_t count, std::uint64_t set_size, std::vector<Cell> &cells) {
@@ -221,6 +235,7 @@ ParseError check_exclusion_payload(const ReplyDiff &m) noexcept {
     }
     return ParseError::invalid_field;
 }
+constexpr std::uint64_t REPAIR_MAX_RANGES{16}, REPAIR_MAX_HASHES{4};  // §6.1.
 ParseResult parse_impl(ByteSpan bytes) {
     ParseResult result;
     if (bytes.empty()) { result.error = ParseError::truncated; return result; }
@@ -235,7 +250,7 @@ ParseResult parse_impl(ByteSpan bytes) {
     r.fixed(header.prefix_root);
     header.poll_id = r.integer<std::uint64_t>();
     if (r.error != ParseError::ok) { result.error = r.error; return result; }
-    if (kind > static_cast<std::uint8_t>(Kind::reply_abstain)) { result.error = ParseError::unknown_kind; return result; }
+    if (kind > static_cast<std::uint8_t>(Kind::repair_reply)) { result.error = ParseError::unknown_kind; return result; }
     if (header.epoch == 0 || header.poll_id == 0) { result.error = ParseError::invalid_field; return result; }
     const auto finish = [&](auto &&message) {
         if (r.error == ParseError::ok && r.remaining() != 0) r.fail(ParseError::trailing_bytes);
@@ -252,9 +267,9 @@ ParseResult parse_impl(ByteSpan bytes) {
         m.n = r.integer<std::uint64_t>();
         const auto count = r.compact();
         if (r.error == ParseError::ok) {
-            if (mode > static_cast<std::uint8_t>(PollMode::probe)) r.fail(ParseError::invalid_field);
+            if (mode > static_cast<std::uint8_t>(PollMode::cumulative)) r.fail(ParseError::invalid_field);
             m.mode = static_cast<PollMode>(mode);
-            if (m.mode == PollMode::prefix && (m.n < 1 || count != m.n)) r.fail(ParseError::invalid_field);
+            if (m.mode != PollMode::probe && (m.n < 1 || count != m.n)) r.fail(ParseError::invalid_field);
             if (m.mode == PollMode::probe && (m.n != 0 || count < 1 || count > probe_length(m.set_size))) r.fail(ParseError::invalid_field);
         }
         read_cells(r, count, m.set_size, m.cells);
@@ -319,6 +334,48 @@ ParseResult parse_impl(ByteSpan bytes) {
         const auto reason = r.integer<std::uint8_t>();
         if (r.error == ParseError::ok && reason > static_cast<std::uint8_t>(AbstainReason::tip_mismatch)) r.fail(ParseError::invalid_field);
         m.reason = static_cast<AbstainReason>(reason);
+        finish(std::move(m));
+        break;
+    }
+    case Kind::repair_req: {
+        RepairReq m;
+        m.header = header;
+        r.fixed(m.nonce); r.fixed(m.root);
+        m.scope = r.integer<std::uint8_t>();
+        const auto count = r.compact();
+        if (r.error == ParseError::ok && (m.scope > 1 || count < 1 || count > REPAIR_MAX_RANGES)) r.fail(ParseError::invalid_field);
+        if (r.error == ParseError::ok) m.ranges.reserve(static_cast<std::size_t>(count));
+        for (std::uint64_t i = 0; r.error == ParseError::ok && i < count; ++i) {
+            RepairRange range;
+            range.lo = r.integer<std::uint64_t>();
+            range.hi = r.integer<std::uint64_t>();
+            // Strictly ascending and disjoint.
+            if (r.error == ParseError::ok && (range.lo > range.hi || (!m.ranges.empty() && range.lo <= m.ranges.back().hi))) r.fail(ParseError::invalid_field);
+            m.ranges.push_back(range);
+        }
+        finish(std::move(m));
+        break;
+    }
+    case Kind::repair_reply: {
+        RepairReply m;
+        m.header = header;
+        r.fixed(m.root_vote);
+        const auto count = r.compact();
+        if (r.error == ParseError::ok && (count < 1 || count > REPAIR_MAX_RANGES)) r.fail(ParseError::invalid_field);
+        if (r.error == ParseError::ok) m.ranges.reserve(static_cast<std::size_t>(count));
+        for (std::uint64_t i = 0; r.error == ParseError::ok && i < count; ++i) {
+            RepairRangeReply range;
+            range.count = r.integer<std::uint64_t>();
+            r.fixed(range.xor_value);
+            const auto hashes = r.compact();
+            if (r.error == ParseError::ok && hashes > REPAIR_MAX_HASHES) r.fail(ParseError::invalid_field);
+            for (std::uint64_t j = 0; r.error == ParseError::ok && j < hashes; ++j) {
+                TxHash hash{};
+                r.fixed(hash);
+                range.hashes.push_back(hash);
+            }
+            m.ranges.push_back(std::move(range));
+        }
         finish(std::move(m));
         break;
     }

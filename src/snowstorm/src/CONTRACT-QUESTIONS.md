@@ -1,7 +1,8 @@
 # Contract questions from the node implementation
 
 Each item names the section, the reading used, and why it was the conservative one. None of
-them changed a header or the contract.
+them changed a header or the contract. Contract v4.4 and v4.5 answer Q1 to Q13: the table is in
+`CONTRACT.md`. The node now follows the changed answers for Q7, Q8 and Q10.
 
 ## Q1. A frame of an unknown kind (§6.5 against `wire.h`)
 
@@ -90,3 +91,91 @@ case. Other nearby populations go the other way: D=41 with 26 supporters gives a
 The node follows §8.6 and §8.7 and freezes the majority side. T33_stated_splits expects no freeze
 at this population. Its comment calls the case a row of §13's table, and it counts 200 rounds for
 node 0 and then 200 more for the last node, so the run passes length 263.
+
+## Q14. A poll's charge doesn't count the schedule steps its peel takes (§12)
+
+§12 charges a poll `poll_base_units + |selected raw set| + m + reply_cell_room`, so each cell in costs
+one unit. Peeling costs a schedule walk per claim, 19 hits per item at m=20000, plus a shorter walk when
+decode checks the cell, and §12 says generator steps are the dearest kind of unit. Measured on `apply` at
+M=65536 after the peel fix, 12000 claims in 20000 cells take about 33 ms for about 80000 charged units:
+about 420 ns per charged unit, against §12's 5 to 90 ns per unit worked. Those claims take 228000 to 456000
+generator steps, so counted per step it is about 70 to 145 ns. The node charges what §12 says. Reply peels
+have no budget at all. Both are for the contract to decide.
+
+## Q15. A `hold_limit` that names something the core can't find (§7.3)
+
+§7.3 says the outcome names "one tracked body". It doesn't say what happens if the host names a body that
+isn't tracked, or is frozen. Reading used: the backoff still applies and nothing is marked, since marking
+would act on a claim the core can't check, and a missing name stays a `host_contract_error`. The review
+lists `conflicting_body` on any other reason as unstated: the node ignores it.
+
+## Q16. Who is eligible for a bucket (§8.5)
+
+"The lower `TxKey` among the bucket's eligible bodies" doesn't define eligible. Reading used: active, not in a
+contested set, and with no direct conflict with a frozen body.
+
+## Q17. A preferred member at zero counters (§§5.4 and 8.5)
+
+§5.4 stores the selected side IN and the second side OUT, both with zero counters. §8.5 orders candidates by
+margin and then by lower `TxKey`, with stored-OUT members included, so at a cut the second side is preferred
+whenever its key is lower. A child of the selected side is then held out by closure, while a child of the
+second side stays in `U` because selection doesn't count its parent as selected. The node follows the text.
+It does make peers agree at once, but it may not be what §5.4 meant by selecting a body.
+
+## Q18. Repair failure marks (§§6.12 and 12)
+
+§6.12 keys failure marks by hash and §12's quota lists only the four ID tables. Reading used: a hash mark is
+kept up to `max_failure_marks`, not_found and invalid charge the donor a fault mark, and refusals charge nothing.
+A repair-bound record also needs a limit, since `admitted` waits for a `TxAdmitted` that may not come. It uses
+`awaiting_admission_limit` from the start of the fetch.
+
+## Q19. `repair_failed_` and adoption on replies that failed to verify (§8.5)
+
+"Reported by at least `a` replies" could include a reply later found invalid. Reading used: only slots that ended
+as voted count. That includes an undecoded fallback reply, whose `root_vote` is a free claim in any case.
+
+## Q20. Whether a stored-OUT loser is blocked (§8.5)
+
+§8.5 says of a conflict set: "every other member is effectively OUT and blocked", and "a blocked item cannot gain
+IN confidence". The node applies this to stored-OUT members too, so a stored-OUT side that isn't preferred gains no
+IN run, and it reports `blocked_by_conflict`. The test lane's model at `3aba9e3265` blocks only stored-IN and FINAL-in
+members, and lets the stored-OUT loser build a run. It also lets an adopted body contribute while contested, where the
+node requires it to be eligible. One of the two needs a sentence from the contract. The node keeps the literal text. Later test-lane models treat the loser as blocked too (Q24).
+
+## Q21. Contract v5.1 readings
+
+Contract v5.3 settles two of these. Marks follow its two-spender test and FINAL-out works in catch-up as elsewhere, so that switch is gone. The rest follow the review's "Build, don't pin":
+
+- A lifted denial's first running clock restarts, once per outpoint per tip, as v5.3 says. A second lift leaves it, and past the bound the bound bit follows at the next round end.
+- Repair's and catch-up's `catchup_serve_interval` run on separate timers per connection (review N8's question).
+- `rescues_deferred` counts each `apply` that left a dirty reply because of the rate. The text names the counter without defining it.
+- A cumulative poll's cell count is the sizing shape, or at least a quarter of the cumulative set, since §6.11 gives none. A cumulative round shares the active sizing bank, not its own.
+- A clock past `max_indexed_inputs` isn't kept (N5).
+
+## Q22. Below K=8 one silent or lacking peer takes every stored-IN item OUT (§8.2)
+
+§8.2 has `t_in = min(K, a+1)`, which is K itself at K=3, 4 and 6 (a=3, 3 and 5). A stored-IN item then counts OUT unless every sampled peer says YES, and an item at equal counters moves on one count. So one silent peer, or one peer that lacks the item, moves it on the first round. The Silence paragraph describes this as a narrow case, with 14 silent peers needed at K=37, and it isn't narrow at these sizes.
+
+Two runs show what follows. The node does what the text says in both.
+
+- T35's worked case: four nodes and one silent wire peer. The node with the silent peer has K=4 and sees at most y=3, so all its items go OUT in one round. W empties, the idle cut returns them and selects them again as stored IN, and this repeats every round, 4 ms apart. Its peers' counters passed 39,000 by 80 simulated seconds, with no freeze, until the host's event budget ran out.
+- T9's three-node case: four holders at K=4 and one node lacking x. Each holder sees y=3 of 4, so all four go OUT together, and the lacking node then sees a unanimous NO and reaches FINAL-out on its Pending x.
+
+§8.2 says only K=37 has been simulated. Any small network sits at these sizes, regtest included. The node keeps the literal rule. `vote_thresholds` is in the frozen `evidence.h`, so a change comes through the contract.
+
+## Q23. Contract v5.3 readings
+
+- "Tracked spenders" in §7.3's two-spender test counts every body the core has indexed as spending the outpoint, whatever its class. §8.5's sets leave frozen bodies out, and §7.3 doesn't.
+- A clock also counts toward its body's set after the outpoint is down to one spender. A lone body on such an outpoint is a set of one for the bound, and it isn't in a conflict set for §8.2 or for the preferred member.
+- With no spender left, nothing is marked. A later body on that outpoint keeps the old clock, so past the bound it is marked at the next round end.
+- A set contested for lack of a record has nothing stored, so it returns to an ordinary set if a spender leaves and the others still share an outpoint with a record. `contested_marks_dropped` counts such a set once, when its bodies are first seen that way.
+- `Config.evidence_gate = true` is refused at construction, since §7.7's flag-on path isn't built. The contract allows a node to build it. Refusing it stops a host believing the gate is on.
+
+## Q24. Where acceptance cases at `f575c69764` ask for something other than the text
+
+The node keeps its reading in each. The tests are the test lane's to change.
+
+- **A stored-OUT loser and FINAL-in (Q20).** `T27_counter_cap`'s second arm wants a stored-OUT member behind on margin to reach FINAL-in on three unanimous rounds. §8.5 says every other member is blocked and that a blocked item cannot gain IN confidence, and the test lane's own `Scenario::is_blocked` treats that member as blocked, which is why the T27 conflict graphs pass. The two can't both hold.
+- **A blocked stored-IN item in `T37_both_sides`.** With `first_lower` false, its own `first_kept` has the lower-key stored-OUT side kept at equal counters, so the first arrival is blocked in round 1, but `check_item` then wants that item to gain an IN run from `ItemState`, which doesn't model blocking.
+- **A disclosure during a round (T27 mixed and large).** The scenario model evaluates blocking before the round's disclosures and applies them after. §7.1 row 2 activates a body when the reply arrives, and §8.5 recomputes at that membership event, so a body activated mid-round can block another before round end. Traced at seed 2723505: disclosed `e888` has the lower key at zero counters, `ea8c` is blocked until round end, and the node gives it no IN run where the model gives one. The audit agrees with the node's W after every call.
+- **A W that empties (T21 silence, both T22 cases).** Each expects an item's counters after a round in which W empties: one body, or 6 replies of 8 under `t_in=7`. §5.4 makes a cut due and the same `TimerFired` performs it, and the return step discards all item state. Traced in all three. These cases need another body that stays in W.

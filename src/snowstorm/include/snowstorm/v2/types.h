@@ -100,6 +100,8 @@ enum class Anomaly : std::uint8_t {
     conflict_double_final_in,
     final_in_frozen_conflict,
     final_in_wait_abandoned,
+    /** §6.11: a body fetched in catch-up conflicts with this node's own frozen batch. */
+    frozen_conflict_with_network,
 };
 } // namespace snowstorm::v2
 /** @} */
