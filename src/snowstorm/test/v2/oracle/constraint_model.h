@@ -54,14 +54,18 @@ public:
     void observe(std::span<const Body> tracked);
     /** §8.7 step 3 for one ended round: `newly_final_in` lift their marks (exit 1), then every set
      * with no FINAL-in member at the bound marks all its shared outpoints. `final_in` holds every
-     * FINAL-in body, including the new ones. */
+     * FINAL-in body, including the new ones, and any frozen body in `tracked`. An outpoint with a
+     * clock and one tracked spender is that body's set of one, and the bound still fires. */
     void round_end(std::span<const Body> tracked, std::span<const Body> newly_final_in, const std::set<Key> &final_in);
-    /** §7.3: a hold_limit outcome's list, except an outpoint a live FINAL-in body spends. */
-    void deny(std::span<const Outpoint> outpoints, std::span<const Body> live_final_in);
+    /** §7.3: a hold_limit outcome's list, except an outpoint a live FINAL-in body spends and one
+     * with two or more of `tracked` spending it. */
+    void deny(std::span<const Outpoint> outpoints, std::span<const Body> tracked, std::span<const Body> live_final_in);
     /** §8.5 exit 1 alone: every mark on the outpoints `body` spends. */
     void lift(const Body &body);
     /** §8.5 exit 2: `admitted` has joined `tracked`. A denial bit on an outpoint this gives two
-     * tracked spenders lifts, and a bound bit doesn't. Then clocks start as in observe(). */
+     * tracked spenders lifts, and a bound bit doesn't. The first such lift with a running clock
+     * restarts it, once per outpoint per tip. With no running clock, one starts as in observe(),
+     * and the restart stays unused. */
     void admitted(const Body &admitted, std::span<const Body> tracked);
     bool marked(const Outpoint &outpoint) const;
     bool bound_bit(const Outpoint &outpoint) const;
@@ -69,6 +73,10 @@ public:
     /** §8.5: `body` spends a marked outpoint. A caller asks only for a body that isn't frozen. */
     bool contested(const Body &body) const;
     std::set<Key> contested_among(std::span<const Body> tracked) const;
+    /** §8.5 at the limit: the members of each set with a shared outpoint that has no record, because
+     * the table is full, while no member is in `final_or_frozen`. */
+    std::set<Key> contested_with_no_record(std::span<const Body> tracked, const std::set<Key> &final_or_frozen) const;
+    bool restart_bit(const Outpoint &outpoint) const;
     /** §12: marks refused at the record limit. */
     u64 dropped() const { return dropped_; }
     /** Tip reset, the only thing that clears everything. */
@@ -76,7 +84,7 @@ public:
 private:
     struct Record {
         std::optional<u64> clock; ///< Rounds ended before it started.
-        bool bound{}, denial{};
+        bool bound{}, denial{}, restarted{};
     };
     Record *record_for_mark(const Outpoint &outpoint);
     u32 bound_;

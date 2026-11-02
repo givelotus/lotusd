@@ -671,7 +671,7 @@ void constraint_cases() {
         k::MarkStore denied(30);
         const std::vector<o::Outpoint> list{confirmed(70), confirmed(77)};
         const std::vector<o::Body> final_in_far{far};
-        denied.deny(list, final_in_far);
+        denied.deny(list, {}, final_in_far);
         CHECK(denied.denial_bit(confirmed(70)) && !denied.bound_bit(confirmed(70)) && !denied.marked(confirmed(77)));
         CHECK(denied.contested(m1));
         // Exit 2: a later admission giving two tracked spenders lifts a denial bit, not a bound bit,
@@ -686,9 +686,84 @@ void constraint_cases() {
         const std::vector<o::Body> with_third{m1, m2, m3};
         bound_stays.admitted(m3, with_third);
         CHECK(bound_stays.bound_bit(confirmed(70)));
+        // §7.3: two tracked spenders set no denial bit. One does.
+        const std::vector<o::Outpoint> shared70{confirmed(70)};
+        k::MarkStore two_spenders(30);
+        two_spenders.deny(shared70, two, {});
+        CHECK(!two_spenders.marked(confirmed(70)));
+        // §8.5: the bound fires at one spender, on a clock two spenders started.
+        k::MarkStore one_left(3);
+        one_left.observe(two);
+        const std::vector<o::Body> m1_only{m1};
+        one_left.round_end(m1_only, {}, {});
+        one_left.round_end(m1_only, {}, {});
+        CHECK(!one_left.marked(confirmed(70)));
+        one_left.round_end(m1_only, {}, {});
+        CHECK(one_left.bound_bit(confirmed(70)) && one_left.contested(m1));
+        // A FINAL-in spender at one left stops it, and a denial bit takes no bound bit.
+        k::MarkStore final_left(1);
+        final_left.observe(two);
+        final_left.round_end(m1_only, {}, std::set<o::Key>{m1.key});
+        CHECK(!final_left.marked(confirmed(70)));
+        k::MarkStore no_bound(1);
+        no_bound.observe(two);
+        no_bound.deny(shared70, m1_only, {});
+        no_bound.round_end(m1_only, {}, {});
+        CHECK(no_bound.denial_bit(confirmed(70)) && !no_bound.bound_bit(confirmed(70)));
+        // Case B: a lift with no running clock starts one, and the restart stays unused.
+        k::MarkStore case_b(30);
+        case_b.deny(shared70, m1_only, {});
+        for (int i = 0; i < 40; ++i) case_b.round_end(m1_only, {}, {});
+        CHECK(case_b.denial_bit(confirmed(70)));
+        case_b.admitted(m2, two);
+        CHECK(!case_b.marked(confirmed(70)) && !case_b.restart_bit(confirmed(70)));
+        for (int i = 0; i < 29; ++i) case_b.round_end(two, {}, {});
+        CHECK(!case_b.marked(confirmed(70)));
+        case_b.round_end(two, {}, {});
+        CHECK(case_b.bound_bit(confirmed(70)));
+        // Case C: one displaced, then denied. The first lift restarts, and a later one doesn't. So
+        // the pair is in W for at most 30 rounds on each side of the restart, and the bound follows.
+        k::MarkStore case_c(30);
+        case_c.observe(two);
+        for (int i = 0; i < 29; ++i) case_c.round_end(two, {}, {});
+        case_c.deny(shared70, m1_only, {});
+        CHECK(case_c.denial_bit(confirmed(70)));
+        case_c.admitted(m2, two);
+        CHECK(!case_c.marked(confirmed(70)) && case_c.restart_bit(confirmed(70)));
+        for (int i = 0; i < 29; ++i) case_c.round_end(two, {}, {});
+        CHECK(!case_c.marked(confirmed(70)));
+        case_c.deny(shared70, m1_only, {});
+        for (int i = 0; i < 5; ++i) case_c.round_end(m1_only, {}, {});
+        case_c.admitted(m2, two);
+        CHECK(!case_c.marked(confirmed(70)));
+        case_c.round_end(two, {}, {});
+        CHECK(case_c.bound_bit(confirmed(70)));
+        // Case A: two spenders at the refusal, so no lift and no restart. The clock runs to the bound.
+        k::MarkStore case_a(2);
+        case_a.observe(two);
+        case_a.deny(shared70, two, {});
+        case_a.round_end(two, {}, {});
+        case_a.round_end(two, {}, {});
+        CHECK(case_a.bound_bit(confirmed(70)) && !case_a.restart_bit(confirmed(70)));
+        // Both arrival orders end the same: bit set, then the admission lifts it; or tracked first and no bit.
+        k::MarkStore order_one(30), order_two(30);
+        order_one.deny(shared70, m1_only, {});
+        order_one.admitted(m2, two);
+        order_two.observe(two);
+        order_two.deny(shared70, two, {});
+        CHECK(!order_one.marked(confirmed(70)) && !order_two.marked(confirmed(70)));
+        // §8.5 at the limit: a set with an unrecorded shared outpoint is contested with no record,
+        // until FINAL-in of a member, and a spender leaving returns the other to W.
+        k::MarkStore packed(30, 1);
+        const std::vector<o::Outpoint> elsewhere{confirmed(77)};
+        packed.deny(elsewhere, {}, {});
+        CHECK((packed.contested_with_no_record(two, {}) == std::set<o::Key>{m1.key, m2.key}));
+        CHECK(packed.contested_with_no_record(two, {m1.key}).empty());
+        CHECK(packed.contested_with_no_record(m1_only, {}).empty());
+        CHECK(k::MarkStore(30, 10).contested_with_no_record(two, {}).empty());
         // §12's record limit: a new mark isn't recorded, and is counted. Reset clears everything.
         k::MarkStore full(30, 1);
-        full.deny(list, {});
+        full.deny(list, {}, {});
         CHECK(full.marked(confirmed(70)) && !full.marked(confirmed(77)) && full.dropped() == 1);
         full.reset();
         CHECK(!full.marked(confirmed(70)));
