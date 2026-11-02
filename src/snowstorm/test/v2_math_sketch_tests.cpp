@@ -407,6 +407,67 @@ BOOST_AUTO_TEST_CASE(row_covers_nearly_every_item_only_at_reachable_indices) {
     BOOST_CHECK_GT(share_over_row(std::uint64_t{1} << 39), 0.95);
 }
 
+// The reachable set at the largest set size: 74,892 prefix cells and probes to 131071. The
+// probe cell must not take the prefix's room, in either order, when the cache is sized by
+// cached_cell_limit. Sampled cells are summed directly from the schedule, because the free
+// encode's duplicate check is quadratic at this size.
+BOOST_AUTO_TEST_CASE(probe_cell_leaves_room_for_the_whole_prefix_at_the_largest_set) {
+    constexpr std::uint64_t M = 262112, MAX_CELLS = 74892;
+    const SymbolIndex maximum = 64 * M + 4096;
+    Rng rng(0x51e80000);
+    std::vector<ShortId> ids;
+    for (std::uint64_t i = 0; i < M; ++i) ids.push_back(rng.nonzero());
+    BOOST_CHECK_EQUAL(detail::cached_cell_limit(MAX_CELLS, M), MAX_CELLS + 1);
+
+    // Why the extra cell is needed.
+    {
+        SketchEngine tight(M, MAX_CELLS, maximum);
+        BOOST_REQUIRE(tight.cache_range({131071, 131072}) == Error::ok);
+        BOOST_CHECK(tight.begin_extension({0, MAX_CELLS}) == Error::capacity);
+    }
+    const auto check_cell = [&](const SketchEngine &engine, SymbolIndex index) {
+        std::int32_t count = 0;
+        std::uint64_t s1 = 0;
+        for (const auto id : ids) {
+            if (schedule_includes(id, index)) { ++count; s1 ^= id; }
+        }
+        const auto view = engine.view();
+        const auto found = std::lower_bound(view.indices.begin(), view.indices.end(), index);
+        BOOST_REQUIRE(found != view.indices.end() && *found == index);
+        const auto at = static_cast<std::size_t>(found - view.indices.begin());
+        BOOST_CHECK_EQUAL(view.counts[at], count);
+        BOOST_CHECK_EQUAL(view.s1[at], s1);
+    };
+    for (const bool probe_first : {true, false}) {
+        SketchEngine engine(M, detail::cached_cell_limit(MAX_CELLS, M), maximum);
+        for (const auto id : ids) BOOST_REQUIRE(engine.add(id) == Error::ok);
+        const auto extend = [&](Range range) {
+            BOOST_REQUIRE(engine.begin_extension(range) == Error::ok);
+            while (engine.extension_active()) BOOST_REQUIRE(engine.continue_extension(1u << 20).error == Error::ok);
+        };
+        if (probe_first) extend({131071, 131072});
+        extend({0, MAX_CELLS});
+        for (unsigned j = 1; ((std::uint64_t{1} << j) - 1) <= M; ++j) {
+            extend({(std::uint64_t{1} << j) - 1, std::uint64_t{1} << j});
+        }
+        BOOST_CHECK_EQUAL(engine.view().indices.size(), MAX_CELLS + 1);
+        for (const SymbolIndex index : {SymbolIndex{0}, SymbolIndex{1}, MAX_CELLS - 1, SymbolIndex{131071}}) check_cell(engine, index);
+    }
+}
+
+// Across set sizes: the limit is the prefix plus each probe index above it, which is one
+// cell from 131071 items and none below that.
+BOOST_AUTO_TEST_CASE(cached_cell_limit_matches_the_probe_list) {
+    const auto max_cells = [](std::uint64_t m) { return std::min<std::uint64_t>(64 * m + 4097, 74892); };
+    for (const std::uint64_t m : {1ULL, 2ULL, 1023ULL, 8192ULL, 74891ULL, 74892ULL, 74893ULL, 131070ULL, 131071ULL, 262112ULL}) {
+        const auto cells = max_cells(m);
+        std::uint64_t above = 0;
+        for (std::uint64_t index = 1; index <= m; index = 2 * index + 1) above += index >= cells;
+        BOOST_CHECK_EQUAL(detail::cached_cell_limit(cells, m), cells + above);
+        BOOST_CHECK_EQUAL(above, m >= 131071 ? 1U : 0U);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(storage_growth_keeps_staged_cells) {
     Rng rng(0x51e75000);
     const SymbolIndex maximum = 1023;

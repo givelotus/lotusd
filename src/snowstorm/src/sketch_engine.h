@@ -31,6 +31,19 @@ struct ExtensionProgress {
     bool done{};
     std::uint64_t work{};
 };
+/** Cells a cache needs for every range a peer can reach: the whole prefix, plus each probe
+ * index 2^j-1 <= max_set_size above it. A probe cell above the prefix then takes none of
+ * the prefix's room, in either order of arrival. The peer can name nothing else, provided
+ * the caller refuses other ranges. Only 131071 is such an index at any permitted set size,
+ * and only from 131071 items.
+ */
+constexpr std::uint64_t cached_cell_limit(std::uint64_t max_cells, std::uint64_t max_set_size) noexcept {
+    std::uint64_t limit = max_cells;
+    for (unsigned j = 1; j < 64 && (std::uint64_t{1} << j) - 1 <= max_set_size; ++j) {
+        if ((std::uint64_t{1} << j) - 1 >= max_cells) ++limit;
+    }
+    return limit;
+}
 /** Single cache implementation shared by public SketchCache and SetStore.
  * Only explicit reserve_symbols may grow storage; updates/encode never allocate.
  */
