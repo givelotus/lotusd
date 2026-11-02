@@ -754,6 +754,10 @@ BOOST_AUTO_TEST_CASE(T8_same_peer_positive_after_negative_and_removed_readmitted
     auto &host = mesh.host;
     const auto id = host.id_of(0, x);
     const auto cid = host.id_of(0, c);
+    // By the time x is captured here, c has frozen and epoch 2 is under way. A second common body
+    // keeps W nonempty once x is removed, so the later +x takes §7.1 row 8's targeted column.
+    const auto later = make_body(8302);
+    for (const NodeId n : {0U, 1U, 2U, 3U}) host.admit(n, later);
     // Node 1's other peers stay out of this body, so only the scripted peer can disclose it later.
     for (const NodeId other : {2U, 3U}) {
         BodyRule refuse;
@@ -989,6 +993,11 @@ BOOST_AUTO_TEST_CASE(T8_pending_depends_on_current_fetch_or_live_decode_provenan
             delayed.body = x;
             delayed.result_delay = 50000;
             if (ancient) {
+                // Node 1 votes x OUT once the others do, which drops it from its root, so it next
+                // discloses x in epoch 2. A body cut there keeps node 0's W nonempty at that point,
+                // and §7.1 row 8's targeted column applies. The idle column is checked below.
+                const auto later = make_body(0x70656e646c617465ULL);
+                for (const NodeId n : {0U, 1U, 2U, 3U}) host.admit(n, later);
                 BOOST_REQUIRE(host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, id); }, 1000000));
                 host.body_rule(0, donor, id, delayed);
                 host.remove(0, key_of(x), RemovalReason::expiry);
