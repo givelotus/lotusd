@@ -293,15 +293,15 @@ BOOST_AUTO_TEST_CASE(T16_rtt_rise_after_connect_raises_the_estimate_through_late
     BOOST_CHECK_GE(following.round.duration, normal);
 }
 
-// Mutation: without the coin, the listed seed keeps its 2:2 split at zero jitter and the wait runs out.
+// Mutation: without the coin, T7 static's seed at delta=1000 trial=12 runs out the wait, on a review's no-coin node with
+// T7's own options. The review's old seed and the fresh ones were K=3 cases, and now only pin settling: no-coin passes them.
 BOOST_AUTO_TEST_CASE(T7_stuck_seeds_settle_at_zero_jitter) {
     struct Row {
         std::size_t delta;
         std::uint64_t trial, seed;
     };
-    // The first is the review's seed, set up as T7's own trial loop does.
-    {
-        const Row row{100, 8, 16003495287348616245ULL};
+    // Each is set up as T7's own trial loop does.
+    for (const Row row : {Row{100, 8, 16003495287348616245ULL}, Row{1000, 12, 11615174064402436006ULL}}) {
         std::mt19937_64 bodies(row.seed);
         std::vector<TxHandle> commons;
         for (unsigned i = 0; i < 8; ++i) commons.push_back(make_body(bodies()));

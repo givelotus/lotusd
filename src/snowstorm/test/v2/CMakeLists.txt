@@ -74,6 +74,7 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/hold_tests.cpp
     acceptance/late_reply_tests.cpp
     acceptance/repair_tests.cpp
+    acceptance/catchup_tests.cpp
     acceptance/retry_rate_tests.cpp
 )
 add_library(snowstorm-v2-acceptance-objects OBJECT EXCLUDE_FROM_ALL ${SNOWSTORM_V2_ACCEPTANCE_SOURCES})

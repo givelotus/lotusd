@@ -21,7 +21,11 @@ using namespace snowstorm::v2::test::recovery;
 
 namespace {
 std::function<void(Config &)> sample(std::uint32_t k) {
-    return [k](Config &config) { config.sample_size = k; };
+    // Rounds here take simulated milliseconds, so §8.5's contested_min_time is off. T38's own cases test it.
+    return [k](Config &config) {
+        config.sample_size = k;
+        config.contested_min_time = 0;
+    };
 }
 ov::ItemState stored(bool in) {
     ov::ItemState state;
@@ -158,8 +162,9 @@ BOOST_AUTO_TEST_CASE(T37_tie_coin_only_at_a_full_sample_with_one_draw_per_round)
     BOOST_CHECK(differs);
 }
 
-// Mutation: without the coin, this start keeps its labels swapped at K=D with identical delays, and
-// the wait for the frozen state runs out.
+// Half the nodes fetch from the other half, and fetch timing breaks the lock-step §8.2's lock needs, so this doesn't
+// pin the coin: `T37_tie_coin_only_at_a_full_sample_with_one_draw_per_round` and T7's listed seeds do. Mutation: a
+// split that doesn't converge, for any reason, runs out the wait for the frozen state.
 BOOST_AUTO_TEST_CASE(T37_exact_half_split_at_k_equals_d_leaves_the_lock) {
     for (const std::size_t nodes : {std::size_t{8}, std::size_t{10}, std::size_t{12}}) {
         for (std::uint64_t seed = 0; seed < 8; ++seed) {
@@ -1082,7 +1087,7 @@ BOOST_AUTO_TEST_CASE(T27_a_body_conflicting_a_final_in_member_closure_removed_st
 // read before step 3 of the round that relatches, or a mark set at the relatch, fails the check before that round ends.
 BOOST_AUTO_TEST_CASE(T27_a_pair_past_the_new_bound_goes_out_at_the_first_round_end_after_a_relatch) {
     const auto c = make_body(28040), a = make_body(28041), b = make_conflict(28042, a);
-    Scripted s(28040, 7, 512, {c}, {}, long_first_round());
+    Scripted s(28040, 7, 512, {c}, [](Config &config) { config.contested_min_time = 0; }, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
     s.host.admit(s.node, a);
