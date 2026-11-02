@@ -79,6 +79,8 @@ constexpr size_t LATENCY_SAMPLES{4096};
 //! not a measured value.
 constexpr double SERVE_BURST{4096};
 constexpr double SERVE_PER_SECOND{4096};
+//! Body requests from one peer waiting for its allowance. Beyond this, they're dropped.
+constexpr size_t MAX_SERVE_QUEUE{65536};
 
 constexpr int64_t DEFAULT_MAX_SET{65536};
 constexpr int64_t DEFAULT_IDLE_POLL_MS{1000};
@@ -164,6 +166,7 @@ struct PeerState {
     std::deque<CSerializedNetMsg> outbox;
     size_t outbox_bytes{0};
     double serve_allowance{SERVE_BURST};
+    std::deque<std::pair<uint256, snowstorm_net::BodyRequestEntry>> serve_queue;
     snowstorm::Time serve_refilled_at{0};
 };
 
@@ -341,6 +344,7 @@ private:
     void Handle(EvWire &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvBody &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvServe &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
+    void ServeQueued(NodeId id, PeerState &peer) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void Handle(EvAdmissionDone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvCapture &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvPark &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -847,7 +851,7 @@ void SnowstormHost::OwnerThread() {
                 wake = std::min(wake, parked.deadline);
             }
             for (const auto &[id, peer] : m_peers) {
-                if (!peer.outbox.empty()) {
+                if (!peer.outbox.empty() || !peer.serve_queue.empty()) {
                     wake = std::min(wake, ClockNow() + 20000);
                     break;
                 }
@@ -906,6 +910,9 @@ void SnowstormHost::OwnerThread() {
             RepairMembership();
         }
         FlushOutboxes();
+        for (auto &[id, peer] : m_peers) {
+            if (!peer.serve_queue.empty()) ServeQueued(id, peer);
+        }
         m_diag.owner_busy_us += uint64_t(ClockNow() - busy_from);
     }
 }
@@ -1214,22 +1221,33 @@ void SnowstormHost::Handle(EvBody &ev) {
 }
 
 void SnowstormHost::Handle(EvServe &ev) {
-    if (!m_peers.count(ev.peer)) return;
-    PeerState &peer{m_peers[ev.peer]};
+    auto it{m_peers.find(ev.peer)};
+    if (it == m_peers.end()) return;
+    for (const auto &entry : ev.request.entries) {
+        if (it->second.serve_queue.size() >= MAX_SERVE_QUEUE) {
+            ++m_counters.serve_dropped;
+            continue;
+        }
+        it->second.serve_queue.push_back({ev.request.context, entry});
+    }
+    ServeQueued(ev.peer, it->second);
+}
+
+void SnowstormHost::ServeQueued(NodeId id, PeerState &peer) {
     const snowstorm::Time now{ClockNow()};
     peer.serve_allowance = std::min(
         SERVE_BURST, peer.serve_allowance + SERVE_PER_SECOND *
                                                 double(now - peer.serve_refilled_at) / 1e6);
     peer.serve_refilled_at = now;
-    const bool current{m_have_tip && ToUint256(m_keys.context) == ev.request.context};
-    for (const auto &entry : ev.request.entries) {
-        if (peer.serve_allowance < 1) {
-            m_counters.serve_dropped += 1;
-            continue;
-        }
+    // A request that waits here is late, which a donor's answer may be. One dropped
+    // would look like a lie, and mark the body failed until the next tip.
+    while (!peer.serve_queue.empty() && peer.serve_allowance >= 1 &&
+           peer.outbox_bytes < MAX_PEER_OUTBOX_BYTES / 2) {
+        const auto [context, entry]{peer.serve_queue.front()};
+        peer.serve_queue.pop_front();
         peer.serve_allowance -= 1;
         CTransactionRef found;
-        if (current) {
+        if (m_have_tip && ToUint256(m_keys.context) == context) {
             const auto range{m_shadow_by_short.equal_range(entry.short_id)};
             for (auto it{range.first}; it != range.second; ++it) {
                 auto shadow{m_shadow.find(it->second)};
@@ -1245,11 +1263,11 @@ void SnowstormHost::Handle(EvServe &ev) {
         }
         if (found) {
             ++m_counters.bodies_served;
-            SendFrame(ev.peer, SNOWSTORM_MSG_BODY,
+            SendFrame(id, SNOWSTORM_MSG_BODY,
                       snowstorm_net::EncodeBodyFound(entry.fetch_id, *found));
         } else {
             ++m_counters.serve_not_found;
-            SendFrame(ev.peer, SNOWSTORM_MSG_BODY,
+            SendFrame(id, SNOWSTORM_MSG_BODY,
                       snowstorm_net::EncodeBodyNotFound(entry.fetch_id));
         }
     }
