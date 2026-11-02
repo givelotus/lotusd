@@ -150,6 +150,7 @@ public:
     LinkRng rng;
     std::map<std::tuple<NodeId, PeerId, ShortId>, BodyRule> rules;
     std::vector<Observation> observations;
+    std::size_t observation_bytes{};
     Transcript transcript;
     Traffic traffic;
     HostOptions options;
@@ -644,7 +645,15 @@ public:
             }
             Observation observation{n, time, name, std::move(*before), std::move(after), actions};
             if (observer) callback([&] { observer(observation); });
-            if (options.retain_observations) observations.push_back(std::move(observation));
+            if (options.retain_observations) {
+                // An estimate from the Stats' row counts, enough to stop a runaway case.
+                constexpr std::size_t row_bytes = 128;
+                const auto rows = [](const Stats &s) { return s.bodies.size() + s.items.size() + s.records.size() + s.peers.size(); };
+                observation_bytes += sizeof(Observation) + 2 * sizeof(Stats) + row_bytes * (rows(observation.before) + rows(observation.after));
+                require(observation_bytes <= options.max_retained_observation_bytes,
+                        "retained observations reached max_retained_observation_bytes: this case should use observe(), or keep fewer");
+                observations.push_back(std::move(observation));
+            }
         } else {
             for (const auto &action : actions) {
                 if (const auto *fetch = std::get_if<FetchBody>(&action)) {
@@ -698,7 +707,11 @@ public:
         auto actions = call_inner(n, name, event);
         node(n).last_actions = actions;
         for (const auto &action : actions) {
-            if (options.retain_transcript) transcript.action(n, now(), action);
+            if (options.retain_transcript) {
+                transcript.action(n, now(), action);
+                require(transcript.bytes().size() <= options.max_retained_transcript_bytes,
+                        "the retained transcript reached max_retained_transcript_bytes");
+            }
             std::visit([&](const auto &value) { dispatch(n, value); }, action);
         }
     }
@@ -1354,8 +1367,15 @@ ShortId Host::id_of(NodeId n, const TxHash &hash) const { return impl_->id_under
 ShortIdKey Host::key_of_tip(NodeId n) const { return impl_->node(n).tip.key; }
 const NodeLedger &Host::ledger(NodeId n) const { return impl_->node(n).ledger; }
 NodeLedger &Host::mutable_ledger(NodeId n) { return impl_->node(n).ledger; }
-const std::vector<Observation> &Host::observations() const { return impl_->observations; }
-const Transcript &Host::transcript() const { return impl_->transcript; }
+const std::vector<Observation> &Host::observations() const {
+    require(impl_->options.retain_observations, "observations() read without retain_observations");
+    return impl_->observations;
+}
+std::size_t Host::observation_count() const { return impl_->observations.size(); }
+const Transcript &Host::transcript() const {
+    require(impl_->options.retain_transcript, "transcript() read without retain_transcript");
+    return impl_->transcript;
+}
 const Traffic &Host::traffic() const { return impl_->traffic; }
 const TestCommitment &Host::commitment(NodeId n) const {
     const auto &commitment = impl_->node(n).commitment;
