@@ -5,6 +5,7 @@
 #include <net/v2_protocol_handler.h>
 
 #include <node/metrics.h>
+#include <node/snowstorm.h>
 #include <common/args.h>
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
@@ -706,6 +707,16 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         return;
     }
 
+    auto *snowstorm{node::GetSnowstorm()};
+    if (snowstorm && m_peerman.HeaderWorkTooLow(sealed.header)) {
+        // Parking and rebuilding do work for a header, so demand of it what a
+        // compact block has to show.
+        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
+        LOCK(m_mutex);
+        ++m_stats.sealedheader_rejected;
+        return;
+    }
+
     // Defect C1 (Hole 7): Validate header PoW and chain context via
     // ProcessNewBlockHeaders (AcceptBlockHeader) BEFORE running
     // MatchCandidateOverlay or emitting fallback GETDATA(MSG_CMPCT_BLOCK).
@@ -766,8 +777,24 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         ++m_stats.sealedheader_rejected;
         return;
     }
+    if (snowstorm) {
+        // Frozen overlays replace candidate matching. That path can move the
+        // mempool's overlay toward a peer's parent and sort the whole mempool on
+        // this thread, and it validates here. A hit is submitted by a worker.
+        const auto receipt{snowstorm->OnSealedHeader(
+            sealed.header, sealed.coinbase_tx, pfrom.GetId())};
+        if (receipt == node::SnowstormReceipt::HIT) {
+            node::CountSealedHeader(node::SealedHeaderOutcome::REBUILT);
+            LOCK(m_mutex);
+            ++m_stats.sealedheader_reconstructed;
+            return;
+        }
+        if (receipt == node::SnowstormReceipt::PARKED) {
+            return;
+        }
+    }
     bool scan_mempool{false};
-    {
+    if (!snowstorm) {
         LOCK(m_mutex);
         if (std::find(m_sealed_mempool_attempts.begin(),
                       m_sealed_mempool_attempts.end(),
@@ -782,7 +809,9 @@ void V2PeerProtocolHandler::HandleSealedHeader(
     }
 
     std::shared_ptr<const CBlock> reconstructed =
-        MatchCandidateOverlay(sealed.header, sealed.coinbase_tx, scan_mempool);
+        snowstorm ? nullptr
+                  : MatchCandidateOverlay(sealed.header, sealed.coinbase_tx,
+                                          scan_mempool);
     if (reconstructed) {
         node::CountSealedHeader(node::SealedHeaderOutcome::REBUILT);
         {

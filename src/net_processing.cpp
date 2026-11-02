@@ -1087,6 +1087,14 @@ public:
                                  !m_headers_presync_mutex, g_msgproc_mutex);
     void UpdateLastBlockAnnounceTime(NodeId node,
                                      int64_t time_in_seconds) override;
+    bool HeaderWorkTooLow(const CBlockHeader &header) override
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_main) {
+        LOCK(cs_main);
+        const CBlockIndex *prev{
+            m_chainman.m_blockman.LookupBlockIndex(header.hashPrevBlock)};
+        return prev && prev->nChainWork + CalculateClaimedHeadersWork({header}) <
+                           GetAntiDoSWorkThreshold();
+    }
     void DiscouragePeer(NodeId peer_id,
                         const std::string &reason = "") override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex) {
@@ -12252,7 +12260,11 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     *peer, get_inflight_budget(), vToDownload, from_tip,
                     Assert(m_chainman.GetSnapshotBaseBlock()));
             }
+            const auto *snowstorm{node::GetSnowstorm()};
             for (const CBlockIndex *pindex : vToDownload) {
+                if (snowstorm && snowstorm->IsBlockPending(pindex->GetBlockHash())) {
+                    continue;
+                }
                 vGetData.push_back(CInv(MSG_BLOCK, pindex->GetBlockHash()));
                 BlockRequested(config, pto->GetId(), *pindex);
                 LogEvent(
