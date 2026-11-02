@@ -27,6 +27,14 @@ add_library(snowstorm STATIC
     src/v2/evidence.cpp
     src/v2/run_table.cpp
     src/v2/sizing.cpp
+    src/v2/node.cpp
+    src/v2/node_sets.cpp
+    src/v2/node_idle.cpp
+    src/v2/node_recovery.cpp
+    src/v2/node_responder.cpp
+    src/v2/node_poller.cpp
+    src/v2/node_round.cpp
+    src/v2/node_journal.cpp
 )
 target_compile_features(snowstorm PUBLIC cxx_std_20)
 target_include_directories(snowstorm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -72,6 +80,7 @@ target_link_libraries(snowstorm-gen-run-table PRIVATE snowstorm)
 add_executable(snowstorm-impl-tests
     test/v2_impl_main.cpp
     test/v2_impl_wire_tests.cpp
+    test/v2_impl_node_tests.cpp
 )
 target_compile_features(snowstorm-impl-tests PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-impl-tests PRIVATE snowstorm Boost::boost)
