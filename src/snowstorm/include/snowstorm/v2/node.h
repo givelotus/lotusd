@@ -34,8 +34,8 @@ struct Config {
     Rational epsilon{1, 1000000000};
     /** §12: M, in [1, floor((2^21-256)/8)]. */
     std::uint64_t max_set_size{};
-    /** §§1.4,8.1: upper limit on K, in [3,MAX_SAMPLE_SIZE]. K is latched at min(D,sample_size);
-     * D<3 opens no round. */
+    /** §§1.4,8.1: upper limit on K, in [7,MAX_SAMPLE_SIZE]. K is latched at min(D,sample_size);
+     * D<7 opens no round, and the node keeps answering polls and relaying. */
     std::uint32_t sample_size{37};
     /** §6.9: multiplier on the threshold order statistic. */
     std::uint32_t deadline_factor{4};
@@ -57,6 +57,9 @@ struct Config {
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};
+    /** §5.4: how long a run of repeated automatic idle cuts lasts before the next round is paced.
+     * Zero paces from the first repeat. Provisional, and not run on the simulator. */
+    Time repeat_cut_hold{4000000};
     /** §7.5: retries before a FINAL-in wait is abandoned. */
     std::uint32_t max_final_in_retries{3};
     /** §7.5: longest FINAL-in Pending veto before it is abandoned. */
@@ -65,8 +68,15 @@ struct Config {
     Time awaiting_admission_limit{30000000};
     /** §7.7: optional evidence gate. An owner decision, off by default: not shown safe. */
     bool evidence_gate{false};
-    /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. */
-    std::uint32_t contested_bound{30};
+    /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. Zero
+     * selects `default_contested_bound` for the K of each round end, 30 at K=37 on the built-in
+     * table. A provisional default, for the owner to review. */
+    std::uint32_t contested_bound{};
+    /** §8.2: smallest y+n at which the plurality moves a conflict member. Zero selects
+     * `default_plurality_floor` for the K of each round end, 30 at K=37. A lower value is raised to
+     * a, and a value above K turns the fallback off. Provisional, pending the owner's decision on
+     * whether selective reply delay is in scope. */
+    std::uint32_t conflict_plurality_floor{};
     /** §6.11: placeholder values, none measured. */
     Time catchup_behind_wait{60000000};
     Time catchup_poll_interval{1000000};
@@ -87,6 +97,7 @@ struct Config {
      * selects the built-in for either. */
     SizingConfig sizing;
     std::shared_ptr<const SizingModel> sizing_model;
+    /** §6.8: the normal bank only. A cumulative round uses a built-in policy, even when this is set. */
     std::shared_ptr<SizingPolicy> sizing_policy;
 };
 /** §§1.1,1.2: one owner serializes every call. The core performs no IO, reads no clock,

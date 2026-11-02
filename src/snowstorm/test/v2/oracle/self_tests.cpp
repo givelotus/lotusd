@@ -944,13 +944,13 @@ void constraint_scenario_cases() {
         std::vector<k::Active> signs{{a, true, k::Final::none, 0, 2}, {b, true, k::Final::none, 1, 2}};
         CHECK((k::evaluate(signs, {}).working == std::set<o::Key>{b.key}));
     }
-    {   // Stored OUT takes no part in a conflict, and a parent that is stored OUT blocks its child.
+    {   // A stored-OUT member behind the margin isn't kept and is blocked, and it blocks its child.
         const auto child = body(904, {confirmed(904), output_of(a)});
         std::vector<k::Active> list{{a, false}, {b, true, k::Final::none, 1, 0}, {child, true}};
         const auto result = k::evaluate(list, {});
         CHECK((result.working == std::set<o::Key>{b.key}));
         CHECK((result.blocked_by_dependency == std::set<o::Key>{child.key}));
-        CHECK(result.blocked_by_conflict.empty());
+        CHECK((result.blocked_by_conflict == std::set<o::Key>{a.key}));
     }
     // Whole scenarios.
     rt::KEntry table;
@@ -1147,12 +1147,12 @@ void vote_cases() {
         return t.t_in == t_in && t.t_out == t_out && t.gate == gate;
     };
     CHECK(thresholds_are(3, 3, 3, 2, 3));
-    CHECK(thresholds_are(8, 6, 7, 5, 7));
+    CHECK(thresholds_are(8, 6, 6, 5, 7));
     CHECK(thresholds_are(16, 11, 12, 9, 14));
     CHECK(thresholds_are(32, 20, 21, 17, 27));
     CHECK(thresholds_are(37, 23, 24, 19, 31));
     CHECK(thresholds_are(64, 39, 40, 33, 54));
-    // §8.2 outside a conflict set. K=8: a=6, t_in=7, t_out=5, gate 7.
+    // §8.2 outside a conflict set. K=8: a=6, t_in=6, t_out=5, gate 7.
     v::RunLaw law{6, [](u32 y) { return u64{y} * 4; }, [](u64 r, u64) { return r >= 3; }, 42};
     v::ItemState item;
     item.stored_in = true;
@@ -1173,11 +1173,11 @@ void vote_cases() {
     capped.stored_in = true;
     for (int i = 0; i < 5; ++i) capped.update_counters(8, 7, 1, 6);
     CHECK(capped.count_in == 5 && capped.count_out == 3);
-    capped.update_counters(8, 6, 2, 6);
+    capped.update_counters(8, 5, 3, 6);
     CHECK(capped.stored_in);
-    capped.update_counters(8, 6, 2, 6);
+    capped.update_counters(8, 5, 3, 6);
     CHECK(capped.stored_in && capped.count_in == capped.count_out); // A tie keeps IN.
-    capped.update_counters(8, 6, 2, 6);
+    capped.update_counters(8, 5, 3, 6);
     CHECK(!capped.stored_in);
     // §8.2 in a conflict set: a strict majority of K, nothing else, cap 8.
     const v::RoundContext in_set{true, false};
@@ -1206,9 +1206,9 @@ void vote_cases() {
     coined.update_counters(8, 5, 1, 6, coin);
     CHECK(coined.count_in == 0 && coined.count_out == 0 && coined.stored_in);
     coined.update_counters(8, 6, 2, 6, coin); // y reached a, so it isn't skipped.
+    CHECK(coined.count_in == 1 && coined.count_out == 0);
+    coined.update_counters(8, 2, 6, 6, coin); // So did n.
     CHECK(coined.count_out == 1);
-    coined.update_counters(8, 2, 6, 6, coin);
-    CHECK(coined.count_out == 2);
     // §8.3: the IN side's gate. y=6 reaches a but not the gate: a round without success.
     v::ItemState gated;
     gated.stored_in = true;
@@ -1837,6 +1837,165 @@ void exclusion_shape_cases() {
     CHECK(sh::expected_encoding(one) == w::RANK);
 }
 
+/** The all-pairs conflict_sets as it stood before it was grouped by outpoint, kept as the reference. */
+std::vector<std::set<o::Key>> all_pairs_conflict_sets(std::span<const o::Body> tracked) {
+    std::vector<std::size_t> parent(tracked.size());
+    for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
+    const auto find = [&](std::size_t i) {
+        while (parent[i] != i) i = parent[i];
+        return i;
+    };
+    for (std::size_t i = 0; i < tracked.size(); ++i) {
+        for (std::size_t j = i + 1; j < tracked.size(); ++j) {
+            if (o::directly_conflict(tracked[i], tracked[j])) parent[find(i)] = find(j);
+        }
+    }
+    std::map<std::size_t, std::set<o::Key>> groups;
+    for (std::size_t i = 0; i < tracked.size(); ++i) groups[find(i)].insert(tracked[i].key);
+    std::vector<std::set<o::Key>> out;
+    for (auto &[root, group] : groups) {
+        if (group.size() >= 2) out.push_back(std::move(group));
+    }
+    return out;
+}
+struct ConflictSetComparison {
+    u64 graphs{}, sets{}, order_differs{};
+    void compare(const std::vector<o::Body> &tracked) {
+        namespace k = o::constraint;
+        const auto reference = all_pairs_conflict_sets(tracked);
+        const auto grouped = k::conflict_sets(tracked);
+        auto left = reference, right = grouped;
+        std::sort(left.begin(), left.end());
+        std::sort(right.begin(), right.end());
+        CHECK(left == right);
+        ++graphs;
+        sets += reference.size();
+        order_differs += reference != grouped ? 1 : 0;
+    }
+};
+/** Sorted as Body requires, and repeats kept if a case asks for them. */
+o::Body graph_body(u64 seed, std::vector<o::Outpoint> inputs) {
+    std::sort(inputs.begin(), inputs.end());
+    return body(seed, std::move(inputs));
+}
+void test_conflict_sets_match_the_all_pairs_reference() {
+    namespace k = o::constraint;
+    ConflictSetComparison c;
+    // Every graph of four bodies over four outpoints, in every position, with an empty input list among them.
+    const auto from_mask = [](unsigned mask, u32 base) {
+        std::vector<o::Outpoint> inputs;
+        for (u32 bit = 0; bit < 4; ++bit) {
+            if (mask >> bit & 1) inputs.push_back(confirmed(base + bit));
+        }
+        return inputs;
+    };
+    for (unsigned m = 0; m < 65536; ++m) {
+        std::vector<o::Body> graph;
+        for (u64 i = 0; i < 4; ++i) graph.push_back(graph_body(9000 + i, from_mask(m >> (4 * i) & 15, 900)));
+        c.compare(graph);
+        // The same graph with a repeated outpoint in each body's own list.
+        for (auto &member : graph) {
+            if (!member.inputs.empty()) member.inputs.insert(member.inputs.begin(), member.inputs.front());
+        }
+        c.compare(graph);
+    }
+    // A body sharing several inputs with another, alone and with a third on one of them.
+    c.compare({graph_body(9100, {confirmed(910), confirmed(911), confirmed(912)}), graph_body(9101, {confirmed(910), confirmed(911), confirmed(912)})});
+    c.compare({graph_body(9102, {confirmed(913), confirmed(914)}), graph_body(9103, {confirmed(913), confirmed(914)}), graph_body(9104, {confirmed(914)})});
+    // The same key twice: with one input list, and with two.
+    c.compare({graph_body(9105, {confirmed(915)}), graph_body(9105, {confirmed(915)})});
+    c.compare({graph_body(9106, {confirmed(916)}), graph_body(9106, {confirmed(917)}), graph_body(9107, {confirmed(917)})});
+    // Chains through different outpoints, in order and in every rotation and reversal, at lengths from 3.
+    for (u32 length : {3U, 4U, 5U, 8U, 33U, 200U}) {
+        std::vector<o::Body> chain;
+        for (u32 i = 0; i < length; ++i) chain.push_back(graph_body(9200 + i, {confirmed(1000 + i), confirmed(1001 + i)}));
+        for (u32 turn = 0; turn < length; ++turn) {
+            c.compare(chain);
+            std::rotate(chain.begin(), chain.begin() + 1, chain.end());
+        }
+        std::reverse(chain.begin(), chain.end());
+        c.compare(chain);
+    }
+    // A star, a cycle, and two components that a late body joins, which moves a union-find root backward.
+    {
+        std::vector<o::Body> star;
+        for (u32 i = 0; i < 64; ++i) star.push_back(graph_body(9500 + i, {confirmed(1300), confirmed(1301 + i)}));
+        c.compare(star);
+        std::vector<o::Body> cycle;
+        for (u32 i = 0; i < 16; ++i) cycle.push_back(graph_body(9600 + i, {confirmed(1400 + i), confirmed(1400 + (i + 1) % 16)}));
+        c.compare(cycle);
+        c.compare({graph_body(9700, {confirmed(1500), confirmed(1505)}), graph_body(9701, {confirmed(1500)}), graph_body(9702, {confirmed(1501)}),
+                   graph_body(9703, {confirmed(1502)}), graph_body(9704, {confirmed(1501), confirmed(1502)}), graph_body(9705, {confirmed(1505)})});
+    }
+    // Random graphs, from sparse to dense, with repeats and repeated keys.
+    o::SplitMix64 rng{20261102};
+    for (u32 trial = 0; trial < 20000; ++trial) {
+        const auto bodies = 2 + rng.bounded(trial % 100 == 0 ? 400 : 30);
+        const auto pool = 1 + rng.bounded(bodies * 3);
+        std::vector<o::Body> graph;
+        for (u64 i = 0; i < bodies; ++i) {
+            std::vector<o::Outpoint> inputs;
+            const auto count = 1 + rng.bounded(4);
+            for (u64 n = 0; n < count; ++n) inputs.push_back(confirmed(2000 + static_cast<u32>(rng.bounded(pool))));
+            graph.push_back(graph_body(rng.bounded(8) == 0 ? 10000 + rng.bounded(bodies) : 20000 + i, std::move(inputs)));
+        }
+        c.compare(graph);
+    }
+    CHECK(c.sets > 0);
+    // Whether the order of the sets reaches a result. evaluate() and contested_with_no_record() only look a key up or
+    // take a union. round_end() is the one that writes per set, and reordering tracked reorders its sets, so its
+    // marks and drop count have to come out the same, including at the record limit.
+    u64 stores = 0, reordered = 0, with_bound_bit = 0, with_drops = 0;
+    for (u32 trial = 0; trial < 5000; ++trial) {
+        const auto bodies = 2 + rng.bounded(16);
+        const auto pool = 1 + rng.bounded(20);
+        std::vector<o::Body> graph;
+        for (u64 i = 0; i < bodies; ++i) {
+            std::vector<o::Outpoint> inputs;
+            const auto count = 1 + rng.bounded(3);
+            for (u64 n = 0; n < count; ++n) inputs.push_back(confirmed(3000 + static_cast<u32>(rng.bounded(pool))));
+            std::sort(inputs.begin(), inputs.end());
+            inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
+            graph.push_back(body(30000 + i, std::move(inputs)));
+        }
+        auto shuffled = graph;
+        for (std::size_t i = shuffled.size(); i > 1; --i) std::swap(shuffled[i - 1], shuffled[rng.bounded(i)]);
+        // The sets are disjoint, so evaluate()'s lookup finds the same set whichever comes first.
+        const auto sets = k::conflict_sets(graph);
+        std::set<o::Key> members;
+        std::size_t total = 0;
+        for (const auto &set : sets) {
+            total += set.size();
+            members.insert(set.begin(), set.end());
+        }
+        CHECK(total == members.size());
+        reordered += sets != k::conflict_sets(shuffled) ? 1 : 0;
+        const auto limit = rng.bounded(2) == 0 ? UINT64_MAX : rng.bounded(pool + 1);
+        const auto bound = static_cast<u32>(1 + rng.bounded(4));
+        k::MarkStore one(bound, limit), other(bound, limit);
+        const std::set<o::Key> final_in{graph[rng.bounded(graph.size())].key};
+        for (u32 round = 0; round < bound + 2; ++round) {
+            one.round_end(graph, {}, final_in);
+            other.round_end(shuffled, {}, final_in);
+        }
+        bool any_bound = false;
+        for (u32 n = 0; n < pool; ++n) {
+            CHECK(one.bound_bit(confirmed(3000 + n)) == other.bound_bit(confirmed(3000 + n)));
+            any_bound = any_bound || one.bound_bit(confirmed(3000 + n));
+        }
+        CHECK(one.dropped() == other.dropped());
+        with_bound_bit += any_bound ? 1 : 0;
+        with_drops += one.dropped() != 0 ? 1 : 0;
+        ++stores;
+    }
+    // Otherwise the comparison above would prove nothing.
+    CHECK(c.order_differs > 0 && reordered > 0 && with_bound_bit > 0 && with_drops > 0);
+    std::printf("conflict sets: %llu graphs, %llu sets, set order differs in %llu; %llu mark stores, order differing in %llu, bound bits in %llu, drops in %llu\n",
+                static_cast<unsigned long long>(c.graphs), static_cast<unsigned long long>(c.sets),
+                static_cast<unsigned long long>(c.order_differs), static_cast<unsigned long long>(stores),
+                static_cast<unsigned long long>(reordered), static_cast<unsigned long long>(with_bound_bit),
+                static_cast<unsigned long long>(with_drops));
+}
 int main() {
     primitives();
     exclusion_shape_cases();
@@ -1850,6 +2009,7 @@ int main() {
     vote_cases();
     set_class_cases();
     journal_cases();
+    test_conflict_sets_match_the_all_pairs_reference();
     std::printf("%llu checks, %llu failures\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(failures));
     return failures == 0 ? 0 : 1;
 }
