@@ -161,7 +161,7 @@ static bool AppInit(NodeContext &node, int argc, char *argv[]) {
         if (args.IsArgSet("-version")) {
             strUsage += FormatParagraph(LicenseInfo()) + "\n";
         } else {
-            strUsage += "\nUsage:  ecashd [options]                       "
+            strUsage += "\nUsage:  lotusd [options]                     "
                         "Start " PACKAGE_NAME "\n";
             strUsage += "\n" + args.GetHelpMessage();
         }
@@ -181,8 +181,7 @@ static bool AppInit(NodeContext &node, int argc, char *argv[]) {
     TokenPipeEnd daemon_ep;
 #endif
     try {
-        if (auto err = common::InitConfig(args, nullptr,
-                                          node.legacy_import.get())) {
+        if (auto err = common::InitConfig(args)) {
             return InitError(err->message, err->details);
         }
 
@@ -192,7 +191,7 @@ static bool AppInit(NodeContext &node, int argc, char *argv[]) {
         //
         // TODO: this should be removed once gArgs.GetDataDirNet() no longer
         // creates the wallets/ subdirectory. See more info at:
-        // https://reviews.bitcoinabc.org/D3312
+        // https://reviews.lotusdabc.org/D3312
         gArgs.GetDataDirNet();
 
         // Error out when loose non-argument tokens are encountered on command
@@ -201,12 +200,12 @@ static bool AppInit(NodeContext &node, int argc, char *argv[]) {
             if (!IsSwitchChar(argv[i][0])) {
                 return InitError(Untranslated(
                     strprintf("Command line contains unexpected token '%s', "
-                              "see ecashd -h for a list of options.",
+                              "see lotusd -h for a list of options.",
                               argv[i])));
             }
         }
 
-        // -server defaults to true for bitcoind but not for the GUI so do this
+        // -server defaults to true for lotusd but not for the GUI so do this
         // here
         args.SoftSetBoolArg("-server", true);
         // Set this early so that parameter interactions go to console
@@ -311,7 +310,7 @@ int main(int argc, char *argv[]) {
 
     SetupEnvironment();
 
-    // Connect bitcoind signal handlers
+    // Connect lotusd signal handlers
     noui_connect();
 
     return (AppInit(node, argc, argv) ? node.exit_status.load() : EXIT_FAILURE);
