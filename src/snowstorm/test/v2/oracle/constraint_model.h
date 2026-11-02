@@ -19,7 +19,7 @@ struct Active {
 struct Result {
     std::set<Key> working;                  ///< W.
     std::set<Key> blocked_by_conflict;      ///< Any member the conflict step didn't keep, stored IN or OUT.
-    std::set<Key> blocked_by_dependency;    ///< Kept, then removed by closure.
+    std::set<Key> blocked_by_dependency;    ///< Has a parent's TxId with no body in O ∪ W, kept or not.
     std::set<Key> preferred_stored_out;     ///< Kept while stored OUT: §8.5's preferred member.
     std::set<Key> not_contributing;         ///< Active, but its bucket contributes another body.
     std::set<Key> contested;                ///< Effectively OUT by a mark, which isn't blocked (§8.5).
