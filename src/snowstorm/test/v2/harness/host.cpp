@@ -74,6 +74,38 @@ public:
         std::uint64_t generation{};
         bool awaiting{};
     };
+    /** Everything from one tracked body that the §8.5 model reads. The body is fixed by its key. */
+    using EvaluationInput = std::tuple<TxKey, Incarnation, BodyClass, Preference, Finality, std::uint64_t, std::uint64_t>;
+    /** The oracle encoding, pure in its arguments, is kept for the sets a large mesh keeps resending. */
+    struct EncodedCells {
+        std::map<std::uint64_t, snowstorm_oracle::Cell> single;
+        std::vector<snowstorm_oracle::Cell> prefix;
+    };
+    static constexpr std::uint64_t ENCODED_CELL_LIMIT{1U << 22};
+    std::map<snowstorm_oracle::IdSet, EncodedCells> encoded;
+    std::uint64_t encoded_cells{};
+    EncodedCells &encoded_for(const snowstorm_oracle::IdSet &ids, std::uint64_t adding) {
+        if (encoded_cells + adding > ENCODED_CELL_LIMIT) {
+            encoded.clear();
+            encoded_cells = 0;
+        }
+        return encoded[ids];
+    }
+    snowstorm_oracle::Cell encoded_cell(const snowstorm_oracle::IdSet &ids, std::uint64_t index) {
+        auto &entry = encoded_for(ids, 1);
+        const auto found = entry.single.find(index);
+        if (found != entry.single.end()) return found->second;
+        ++encoded_cells;
+        return entry.single.emplace(index, snowstorm_oracle::encode(ids, index, index + 1).front()).first->second;
+    }
+    const std::vector<snowstorm_oracle::Cell> &encoded_prefix(const snowstorm_oracle::IdSet &ids, std::uint64_t count) {
+        auto &entry = encoded_for(ids, count);
+        if (entry.prefix.size() < count) {
+            encoded_cells += count - entry.prefix.size();
+            entry.prefix = snowstorm_oracle::encode(ids, 0, count);
+        }
+        return entry.prefix;
+    }
     struct Node {
         std::unique_ptr<SnowstormNode> core;
         std::shared_ptr<const TestCommitment> commitment;
@@ -95,6 +127,10 @@ public:
         NodeLedger ledger;
         Actions last_actions;
         bool relaxed{};
+        // §8.5 evaluated once per distinct input. Each call still compares its output to the result.
+        mutable std::vector<EvaluationInput> evaluation_input;
+        mutable std::uint64_t evaluation_generation{};
+        mutable std::optional<o::constraint::Result> evaluation;
     };
     struct BodyJob {
         std::shared_ptr<std::size_t> activity;
@@ -254,25 +290,39 @@ public:
         if (!owner.relaxed) {
             std::map<ShortId, const ItemObservation *> items;
             for (const auto &item : s.items) items[item.item] = &item;
-            std::vector<o::constraint::Active> active;
-            std::vector<o::Body> prefix, outside;
+            std::vector<EvaluationInput> input;
+            input.reserve(s.bodies.size());
             for (const auto &b : s.bodies) {
-                const auto body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
-                if (b.body_class == BodyClass::active) {
-                    const auto item = items.find(b.item);
-                    require(item != items.end(), "active body has no item");
-                    o::constraint::Active entry{body, item->second->preference == Preference::in, o::constraint::Final::none,
-                                                item->second->count_in, item->second->count_out};
-                    require(item->second->finality != Finality::final_out, "a FINAL-out body is still active");
-                    if (item->second->finality == Finality::final_in) entry.finality = o::constraint::Final::in;
-                    active.push_back(std::move(entry));
-                } else if (b.body_class == BodyClass::frozen) {
-                    prefix.push_back(body);
-                } else {
-                    outside.push_back(body);
+                if (b.body_class != BodyClass::active) {
+                    input.emplace_back(b.key, b.incarnation, b.body_class, Preference::out, Finality::none, 0, 0);
+                    continue;
                 }
+                const auto item = items.find(b.item);
+                require(item != items.end(), "active body has no item");
+                require(item->second->finality != Finality::final_out, "a FINAL-out body is still active");
+                input.emplace_back(b.key, b.incarnation, b.body_class, item->second->preference, item->second->finality, item->second->count_in, item->second->count_out);
             }
-            const auto evaluated = o::constraint::evaluate(active, prefix, outside);
+            if (!owner.evaluation || owner.evaluation_generation != owner.generation || owner.evaluation_input != input) {
+                std::vector<o::constraint::Active> active;
+                std::vector<o::Body> prefix, outside;
+                for (const auto &b : s.bodies) {
+                    const auto body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
+                    if (b.body_class == BodyClass::active) {
+                        const auto *item = items.find(b.item)->second;
+                        o::constraint::Active entry{body, item->preference == Preference::in, o::constraint::Final::none, item->count_in, item->count_out};
+                        if (item->finality == Finality::final_in) entry.finality = o::constraint::Final::in;
+                        active.push_back(std::move(entry));
+                    } else if (b.body_class == BodyClass::frozen) {
+                        prefix.push_back(body);
+                    } else {
+                        outside.push_back(body);
+                    }
+                }
+                owner.evaluation = o::constraint::evaluate(active, prefix, outside);
+                owner.evaluation_generation = owner.generation;
+                owner.evaluation_input = std::move(input);
+            }
+            const auto &evaluated = *owner.evaluation;
             std::set<TxKey> model_w;
             for (const auto &key : evaluated.working) model_w.insert({key.txid, key.hash});
             require(model_w == working_of(s), "W differs from the §8.5 fixed point");
@@ -400,8 +450,7 @@ public:
                 indices.resize(poll->cells.size());
             }
             for (std::size_t i = 0; i < indices.size(); ++i) {
-                const auto expected = snowstorm_oracle::encode(a_cap, indices[i], indices[i] + 1).front();
-                require(poll->cells[i] == expected, "POLL cell differs from the encoding of A");
+                require(poll->cells[i] == encoded_cell(a_cap, indices[i]), "POLL cell differs from the encoding of A");
             }
             PollRecord record;
             record.node = n;
@@ -470,7 +519,7 @@ public:
         } else if (const auto *reply = std::get_if<oracle_wire::Reply>(&*parsed.message)) {
             require(reply->set_size == raw.size(), "REPLY set_size differs");
             require(as_set(reply->exclusions) == exclusions, "REPLY exclusions differ from X");
-            const auto expected = snowstorm_oracle::encode(raw, 0, reply->cells.size());
+            const auto &expected = encoded_prefix(raw, reply->cells.size());
             for (std::size_t i = 0; i < reply->cells.size(); ++i) require(reply->cells[i] == expected[i], "REPLY cells differ from the encoding of the raw set");
         }
     }
