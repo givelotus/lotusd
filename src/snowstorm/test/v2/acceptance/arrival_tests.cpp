@@ -646,11 +646,11 @@ BOOST_AUTO_TEST_CASE(T32_abstention_reason_follows_the_epoch_hint_and_state_sele
     (void)scripted;
 }
 
-// Mutation: a rejoin protocol, fetching from an abstaining peer or a penalty for a prefix split each
-// fails below; a node not counting prefix_isolated_rounds fails the rising count; a tip that keeps the
-// old prefix fails the final recovery.
-BOOST_AUTO_TEST_CASE(T32_losing_prefix_is_isolated_until_the_next_tip, SNOWSTORM_DESIGN_PENDING) {
-    const auto A = make_body(0x3221), B = make_body(0x3222), C = make_body(0x3223), F = make_body(0x3224), G = make_body(0x3225);
+// §6.11's first row, on a quiet network: K=D=3 and 200 ms links. Mutation: a node with no path back keeps its
+// prefix, and fails the wait. A rewritten batch fails the first batch's root. A penalty for a prefix split fails the
+// reports. A probe taking a place in K leaves y below a=3, and the run never starts.
+BOOST_AUTO_TEST_CASE(T32_a_node_that_froze_a_subset_appends_and_reaches_its_peers_root) {
+    const auto A = make_body(0x3221), B = make_body(0x3222), C = make_body(0x3223);
     Host host(0x7434ULL);
     host.add_node(default_config(64, 1), tip_with({A, B}));
     for (std::uint64_t i = 2; i <= 4; ++i) host.add_node(default_config(64, i), tip_with({A, B, C}));
@@ -658,60 +658,27 @@ BOOST_AUTO_TEST_CASE(T32_losing_prefix_is_isolated_until_the_next_tip, SNOWSTORM
     scripted.push_back(honest_peers(host, 0, {A, B}, {A, B}));
     for (NodeId n = 1; n <= 3; ++n) scripted.push_back(honest_peers(host, n, {A, B, C}, {A, B, C}));
     for (NodeId n = 0; n <= 3; ++n) require_frozen(host, n, 1);
-    // The network: node 0 froze AB, and the others froze ABC. Scripted peers now leave.
+    const auto first = host.stats(0).batches.front();
+    LinkOptions link;
+    link.delay = 100000;
+    link.initial_rtt = 200000;
     for (NodeId a = 0; a <= 3; ++a) {
-        for (NodeId b = a + 1; b <= 3; ++b) host.connect(a, b);
+        for (NodeId b = a + 1; b <= 3; ++b) host.connect(a, b, link);
     }
     for (NodeId n = 0; n <= 3; ++n) {
         for (const auto peer : scripted[n].ids) host.disconnect_peer(n, peer);
     }
-    // Node 0 works on F. G is only at the others: it must not reach node 0 through peers.
-    host.admit(0, F);
-    for (NodeId n = 1; n <= 3; ++n) {
-        host.admit(n, F);
-        host.admit(n, G);
-    }
-    const auto g_id = host.id_of(0, G);
-    std::uint64_t mismatch_slots = 0, other_terminal = 0;
-    host.observe([&](const Observation &o) {
-        if (o.node != 0) return;
-        for (const auto &slot : o.after.round.slots) {
-            if (slot.state != SlotState::terminal) continue;
-            if (slot.cause == TerminalCause::abstain_prefix_mismatch) ++mismatch_slots;
-            else if (slot.cause != TerminalCause::disconnected) ++other_terminal;
-        }
-        BOOST_CHECK(!holds(o.after.reference, g_id));
-    });
-    BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).counters.prefix_isolated_rounds >= 5; }, host.now() + 5000000));
-    host.observe({});
-    BOOST_CHECK_GT(mismatch_slots, 0U);
-    BOOST_CHECK_EQUAL(other_terminal, 0U);
-    // No rejoin, however long it runs.
-    const auto isolated = host.stats(0).counters.prefix_isolated_rounds;
-    host.run_for(2000000);
-    auto s = host.stats(0);
-    BOOST_CHECK_GT(s.counters.prefix_isolated_rounds, isolated);
-    BOOST_CHECK(s.prefix_root == oracle_root(key_set({A, B})));
-    BOOST_REQUIRE_EQUAL(s.batches.size(), 1U);
-    BOOST_CHECK(!host.truth(0).contains(g_id));
-    for (const auto &fetch : host.ledger(0).fetches) BOOST_CHECK(fetch.short_id != g_id);
+    const auto target = oracle_root(key_set({A, B, C}));
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).batches.size() == 2 && h.stats(0).batches.back().overlay_root == target; }, host.now() + 180000000));
+    const auto s = host.stats(0);
+    BOOST_CHECK(s.batches.front().overlay_root == first.overlay_root);
+    BOOST_CHECK(s.prefix_root == target);
+    BOOST_CHECK(host.truth(0).contains(host.id_of(0, C)));
+    BOOST_CHECK_GE(s.counters.catchup_rounds, 1U);
     for (NodeId n = 0; n <= 3; ++n) {
+        BOOST_CHECK(host.stats(n).prefix_root == target);
         for (const auto &report : host.ledger(n).reports) BOOST_ERROR("a prefix split drew a report: " << static_cast<unsigned>(report.reason));
     }
-    // The next tip is the only way back.
-    const auto tip = tip_with({A, B, C}, 1);
-    for (NodeId n = 0; n <= 3; ++n) host.change_tip(n, tip);
-    for (NodeId n = 0; n <= 3; ++n) host.mutable_ledger(n).clear();
-    const auto after_tip = host.stats(0).counters.prefix_isolated_rounds;
-    bool done = false;
-    for (Time t = 0; t < 60000000 && !done; t += 10000) {
-        host.run_for(10000);
-        done = true;
-        for (NodeId n = 0; n <= 3; ++n) done = done && !host.ledger(n).frozen.empty();
-    }
-    BOOST_REQUIRE(done);
-    for (NodeId n = 0; n <= 3; ++n) BOOST_CHECK(host.ledger(n).frozen.front().overlay_root == oracle_root(key_set({A, B, C})));
-    BOOST_CHECK_EQUAL(host.stats(0).counters.prefix_isolated_rounds, after_tip);
 }
 
 namespace {
