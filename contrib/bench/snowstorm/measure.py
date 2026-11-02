@@ -13,6 +13,10 @@ RPC to one or more of them, and reports:
 - traffic per message type, CPU seconds and peak RSS for each node
 
 --mode=ordinary runs the same burst through ordinary relay, as a baseline.
+It turns off the test framework's -checkmempool=1 and -debug, because the first
+scans the whole mempool after each admission and the two together swamp the
+result. --framework-checks puts them back, to see what they cost.
+
 --origins, --rate and --extra change the burst's shape and the nodes' settings, and
 --profile-at runs the macOS sample tool on nodes 0 and 1 during the burst. All
 nodes share this machine and loopback, so this measures the software's costs, not
@@ -81,6 +85,9 @@ class Measure(BitcoinTestFramework):
                             help="transactions per second in total, 0 for no pacing")
         parser.add_argument("--extra", action="append", default=[],
                             help="an extra argument for every node, repeatable")
+        parser.add_argument("--framework-checks", action="store_true",
+                            help="keep the test framework's -checkmempool=1 and full "
+                                 "-debug, which a measurement otherwise turns off")
         parser.add_argument("--profile-at", type=float, default=0,
                             help="seconds into the burst to run the macOS sample tool")
         parser.add_argument("--profile-seconds", type=int, default=20)
@@ -92,7 +99,11 @@ class Measure(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.rpc_timeout = 600
         args = SNOWSTORM if self.options.mode == "snowstorm" else ORDINARY
-        self.extra_args = [list(args) + self.options.extra
+        # The framework scans the whole mempool after every admission and logs every
+        # message, which outweighs everything this tool is here to measure.
+        production = [] if self.options.framework_checks else [
+            "-checkmempool=0", "-debug=0"]
+        self.extra_args = [list(args) + production + self.options.extra
                            for _ in range(self.num_nodes)]
 
     def skip_test_if_missing_module(self):
