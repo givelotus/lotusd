@@ -118,6 +118,10 @@ bool SnowstormNode::Impl::conflicts_active(BodyPtr body) const {
     }
     return false;
 }
+/** §8.5: whether this body's arrival or departure can change an active body's constraints. */
+bool SnowstormNode::Impl::touches_active(BodyPtr body) const {
+    return conflicts_active(body) || has_active_child(body);
+}
 bool SnowstormNode::Impl::has_active_child(BodyPtr body) const {
     const auto txid = body->tx->txid();
     for (auto it = spent_.lower_bound(OutPointKey{txid, 0}); it != spent_.end() && it->first.txid == txid; ++it) {
@@ -160,9 +164,10 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
         if (conflicts_frozen(inputs, nullptr)) {
             const auto item = items_.find(id);
             if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id, key);
-            insert_body(entry, id);
+            const auto body = insert_body(entry, id);
             open_set_changed();
             end_record(id, true);
+            if (touches_active(body)) recompute_candidate();
             return ApiError::ok;
         }
         const auto body = insert_body(entry, id);
@@ -183,12 +188,14 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     }
     if (repair_admission(entry, id)) return ApiError::ok;
     // §7.4 row 2: everything else enters U.
-    insert_body(entry, id);
+    const auto body = insert_body(entry, id);
     open_set_changed();
     if (hash_matches) {
         // A dormant record, or a target while idle whose item state is discarded [D9].
         if (!targeted || is_idle()) end_record(id, true);
     }
+    // §8.5: conflict sets and parents count every tracked body, so an open one can change W.
+    if (touches_active(body)) recompute_candidate();
     return ApiError::ok;
 }
 /** §5.3 for the classes that leave the tracked table. */
@@ -198,23 +205,29 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
     case BodyClass::frozen:
         body->live = false;
         return;
-    case BodyClass::open:
+    case BodyClass::open: {
+        const bool related = touches_active(body);
         --open_bodies_;
         open_set_changed();
         erase_body(body);
+        if (related) recompute_candidate();
         return;
+    }
     case BodyClass::retired: {
+        const bool related = touches_active(body);
         --retired_bodies_;
         erase_body(body);
         const auto item = items_.find(id);
         if (item != items_.end() && --item->second.retired_bodies == 0 && item->second.active_bodies == 0 &&
             !item->second.pending) items_.erase(item);
+        if (related) recompute_candidate();
         return;
     }
     case BodyClass::active:
         break;
     }
-    const bool related = conflicts_active(body) || has_active_child(body);
+    // A bucket's other body can stand for it once this one is gone.
+    const bool related = touches_active(body) || items_.find(id)->second.active_bodies > 1;
     bool changed = false;
     set_in_w(body, false, changed);
     --active_bodies_;
