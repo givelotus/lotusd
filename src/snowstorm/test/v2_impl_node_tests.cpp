@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <bit>
 #include <cstdlib>
 #include <string>
 #include <map>
@@ -2843,6 +2844,21 @@ BOOST_AUTO_TEST_CASE(repeated_cuts_are_paced_after_the_hold) {
     round = next_round_when_due(node, now, 2000000);
     const auto again = refuse_until_paced(node, now, round, 3 * HOLD);
     BOOST_CHECK_GE(again, HOLD - 500000);
+}
+/** §5.4: a change to U restarts the hold even when the next cut gives the same root as the last. */
+BOOST_AUTO_TEST_CASE(a_changed_u_restarts_the_hold_for_the_same_root) {
+    constexpr Time HOLD = 3000000;
+    auto node = hold_node(HOLD);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    Time now = 1000;
+    auto round = next_round_when_due(node, now, 2000000);
+    (void)refuse_until_paced(node, now, round, 3 * HOLD);
+    refuse_round(node, now, round);
+    const auto arrival = tx(2);
+    node.apply(TxAdmitted{{arrival, 2}, 2}, now);
+    node.apply(removal(arrival, 2, 3), now);
+    round = next_round_when_due(node, now, 2000000);
+    BOOST_CHECK_GE(refuse_until_paced(node, now, round, 3 * HOLD), HOLD - 500000);
 }
 /** §5.4: the default hold is 4 s, zero paces from the first repeat, and a negative one is refused. */
 BOOST_AUTO_TEST_CASE(repeat_cut_hold_values) {
