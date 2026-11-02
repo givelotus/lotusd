@@ -11,6 +11,7 @@
 #include "capture_model.h"
 #include "common.h"
 #include "constraint_model.h"
+#include "exclusion_shapes.h"
 #include "cut_model.h"
 #include "journal_model.h"
 #include "run_table_model.h"
@@ -1075,8 +1076,80 @@ void scheduler_cases() {
     CHECK(threw);
 }
 
+/** §§6.1,6.2 over the shape table, with the oracle encoder, decoder and parser checked against the
+ * arithmetic of the sizes and against every structural violation. */
+void exclusion_shape_cases() {
+    namespace sh = o::exclusion_shapes;
+    namespace w = o::wire;
+    u64 shapes = 0, hostile = 0, choices[3] = {};
+    bool all_round_trip = true, all_sizes = true, all_choices = true, all_longer_accepted = true;
+    sh::for_each_shape([&](const sh::Shape &shape) {
+        ++shapes;
+        const auto sizes = sh::payload_sizes(shape);
+        const u8 chosen = sh::expected_encoding(shape);
+        ++choices[chosen];
+        all_choices = all_choices && o::capture::choose_encoding(shape.basis, shape.exclusions) == chosen;
+        for (const u8 encoding : {u8{w::RAW}, u8{w::BITMAP}, u8{w::RANK}}) {
+            const auto diff = sh::valid_diff(shape, encoding);
+            all_sizes = all_sizes && diff.payload.size() == sizes[encoding];
+            const auto decoded = o::capture::decode_exclusions(encoding, shape.exclusions.size(), diff.payload, shape.basis);
+            all_round_trip = all_round_trip && decoded && *decoded == shape.exclusions;
+            // §6.2: "A receiver does not reject a longer valid one."
+            const auto parsed = w::parse(w::encode(diff));
+            all_longer_accepted = all_longer_accepted && parsed.verdict == w::Verdict::ok;
+        }
+        const auto base = sh::valid_diff(shape, chosen);
+        for (const auto &frame : sh::hostile_frames(shape, base)) {
+            ++hostile;
+            if (w::parse(frame.frame).verdict != w::Verdict::malformed) {
+                std::printf("accepted %s on %s\n", frame.name.c_str(), shape.name.c_str());
+                ++failures;
+            }
+        }
+        for (const auto &frame : sh::hostile_reply_frames(shape)) {
+            ++hostile;
+            if (w::parse(frame.frame).verdict != w::Verdict::malformed) {
+                std::printf("accepted %s on %s\n", frame.name.c_str(), shape.name.c_str());
+                ++failures;
+            }
+        }
+        if (const auto outside = sh::outside_basis_frame(shape, base)) {
+            const auto parsed = w::parse(*outside);
+            CHECK(parsed.verdict == w::Verdict::ok);
+            const auto &d = std::get<w::Diff>(*parsed.message);
+            CHECK(!o::capture::decode_exclusions(d.encoding, d.exclusion_count, d.payload, shape.basis));
+        }
+    });
+    CHECK(shapes >= 1311);
+    CHECK(all_round_trip);
+    CHECK(all_sizes);
+    CHECK(all_choices);
+    CHECK(all_longer_accepted);
+    // Each encoding is the shortest somewhere, so the table exercises all three.
+    CHECK(choices[0] > 0 && choices[1] > 0 && choices[2] > 0);
+    std::printf("exclusion shapes: %llu, hostile frames: %llu, chosen raw/bitmap/rank: %llu/%llu/%llu\n",
+                static_cast<unsigned long long>(shapes), static_cast<unsigned long long>(hostile), static_cast<unsigned long long>(choices[0]),
+                static_cast<unsigned long long>(choices[1]), static_cast<unsigned long long>(choices[2]));
+    // Hand-worked: 16 IDs excluding ranks 0 and 15. raw 16, bitmap 2, rank 1+1=2: a tie goes to
+    // the lower value, bitmap, while the simulator's raw form of the same subset is 8 times longer.
+    sh::Shape tie;
+    for (u64 i = 1; i <= 16; ++i) tie.basis.push_back(i);
+    tie.exclusions = {1, 16};
+    CHECK((sh::payload_sizes(tie) == std::array<u64, 3>{16, 2, 2}));
+    CHECK(sh::expected_encoding(tie) == w::BITMAP);
+    // 800 IDs excluding one: raw 8, bitmap 100, rank 1 or 3, by the first rank's width.
+    sh::Shape one;
+    for (u64 i = 1; i <= 800; ++i) one.basis.push_back(i);
+    one.exclusions = {253};
+    CHECK((sh::payload_sizes(one) == std::array<u64, 3>{8, 100, 1}));
+    one.exclusions = {254};
+    CHECK((sh::payload_sizes(one) == std::array<u64, 3>{8, 100, 3}));
+    CHECK(sh::expected_encoding(one) == w::RANK);
+}
+
 int main() {
     primitives();
+    exclusion_shape_cases();
     scheduler_cases();
     wire_cases();
     run_table_cases();
