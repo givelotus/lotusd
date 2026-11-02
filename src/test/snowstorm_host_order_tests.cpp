@@ -11,6 +11,7 @@
 #include <txmempool.h>
 #include <univalue.h>
 #include <validation.h>
+#include <validationinterface.h>
 
 #include <snowstorm/short_id.h>
 
@@ -23,6 +24,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -303,6 +305,80 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             [&](const ss::BodyOutcome &o) { return o.fetch_id == fetch_id; });
     }
 
+    /** Two spends of one output, the first in the mempool. */
+    std::pair<CTransactionRef, CTransactionRef> Conflict() {
+        BOOST_REQUIRE(next_output < wallet.outputs.size());
+        const auto output{wallet.outputs[next_output++]};
+        // Two outputs share the fee, so an odd salt can give the same transaction.
+        auto first{admission_test::SignedSpend(wallet, {output}, 2, true, /*salt=*/2)};
+        auto second{admission_test::SignedSpend(wallet, {output}, 2, true, /*salt=*/4)};
+        AdmitDirectly(first);
+        return {std::move(first), std::move(second)};
+    }
+
+    /** Fetch a body and wait for its one outcome, with the journal drained. */
+    ss::BodyOutcome FetchAndOutcome(NodeId peer, uint64_t id, const CTransactionRef &tx) {
+        Fetch(peer, ShortIdOf(tx), id);
+        SendBody(peer, id, tx);
+        BOOST_REQUIRE(OutcomeArrives(id));
+        Settle();
+        const auto outcomes{state->Outcomes(id)};
+        BOOST_REQUIRE_EQUAL(outcomes.size(), 1U);
+        return outcomes[0];
+    }
+
+    /** Have the core freeze a batch that extends nothing. */
+    void Freeze(const std::vector<CTransactionRef> &batch) {
+        ss::Frozen frozen;
+        frozen.prefix_root = lotus::v2::MakeSnowstormCommitment()->empty()->root();
+        frozen.overlay_root[0] = 1;
+        for (const auto &tx : batch) {
+            ss::FrozenEntry entry;
+            entry.key = ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())};
+            entry.incarnation = 1;
+            entry.tx = std::make_shared<const lotus::v2::SnowstormTxBody>(tx);
+            frozen.batch.push_back(std::move(entry));
+        }
+        {
+            std::lock_guard lock{state->mutex};
+            state->script.push_back(std::move(frozen));
+        }
+        SendCore(PEER_A);
+        Settle();
+    }
+
+    bool MempoolReaches(const std::function<bool()> &pred) {
+        const auto deadline{std::chrono::steady_clock::now() + WAIT_LIMIT};
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (pred()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return false;
+    }
+
+    /** Positions and incarnations of a body's TxRemoved and TxAdmitted events. */
+    struct Stream {
+        size_t position;
+        bool admission;
+        uint64_t incarnation;
+        snowstorm::RemovalReason reason;
+    };
+    std::vector<Stream> StreamOf(const CTransactionRef &tx) {
+        const auto hash{Bytes32(tx->GetHash())};
+        std::vector<Stream> out;
+        std::lock_guard lock{state->mutex};
+        for (size_t i{0}; i < state->events.size(); ++i) {
+            if (const auto *a{std::get_if<ss::TxAdmitted>(&state->events[i])};
+                a && a->entry.tx->tx_hash() == hash) {
+                out.push_back({i, true, a->entry.incarnation, {}});
+            } else if (const auto *r{std::get_if<ss::TxRemoved>(&state->events[i])};
+                       r && r->key.tx_hash == hash) {
+                out.push_back({i, false, r->incarnation, r->reason});
+            }
+        }
+        return out;
+    }
+
     size_t AdmittedCount(const CTransactionRef &tx) {
         const auto hash{Bytes32(tx->GetHash())};
         std::lock_guard lock{state->mutex};
@@ -340,6 +416,297 @@ BOOST_AUTO_TEST_CASE(invalid_body_penalizes_its_donor) {
     BOOST_CHECK(outcomes[0].status == ss::BodyStatus::invalid);
     BOOST_CHECK(!InMempool(tx));
     BOOST_CHECK_EQUAL(HostCounter("penalized"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(conflicting_body_is_held_beside_the_mempool) {
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    const auto outcome{FetchAndOutcome(PEER_A, 7, winner)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::held);
+    BOOST_CHECK(outcome.body_tx_hash == Bytes32(winner->GetHash()));
+    BOOST_CHECK(outcome.conflict_outpoints.empty());
+    // The core tracks it, and the mempool doesn't change until a freeze.
+    BOOST_CHECK_EQUAL(AdmittedCount(winner), 1U);
+    BOOST_CHECK(InMempool(loser));
+    BOOST_CHECK(!InMempool(winner));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("shadow_size"), 2);
+    // Held bodies leave only as answers to a body request.
+    wire::BodyRequest request;
+    request.context = uint256{Span<const uint8_t>{tip.context}};
+    request.entries.push_back({9, ShortIdOf(winner)});
+    const uint64_t served{uint64_t(FetchCounter("served"))};
+    auto bytes{wire::EncodeBodyRequest(request)};
+    DataStream recv{MakeByteSpan(bytes)};
+    host->OnMessage(PEER_B, std::string{node::SNOWSTORM_MSG_GETBODY}, recv);
+    BOOST_CHECK(MempoolReaches(
+        [&] { return uint64_t(FetchCounter("served")) == served + 1; }));
+}
+
+BOOST_AUTO_TEST_CASE(a_held_body_stays_out_of_what_reads_the_live_pool) {
+    // Relay, RPC, the fee floor and validation subscribers read the live pool,
+    // and a held body is in the held set only.
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    struct Observer : CValidationInterface {
+        void TransactionAddedToMempool(const CTransactionRef &tx,
+                                       std::shared_ptr<const std::vector<Coin>>,
+                                       uint64_t) override {
+            added.push_back(tx->GetHash());
+        }
+        std::vector<TxHash> added;
+    };
+    auto observer{std::make_shared<Observer>()};
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    m_node.validation_signals->RegisterSharedValidationInterface(observer);
+    const size_t live{m_node.mempool->size()};
+    const size_t usage{m_node.mempool->DynamicMemoryUsage()};
+    const CFeeRate min_fee{m_node.mempool->GetMinFee()};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 7, winner).status == ss::BodyStatus::held);
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    m_node.validation_signals->UnregisterSharedValidationInterface(observer);
+    BOOST_CHECK(observer->added.empty());
+    LOCK(m_node.mempool->cs);
+    BOOST_CHECK(m_node.mempool->FindHeld(PoolKey::Of(*winner)));
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), live);
+    BOOST_CHECK(!m_node.mempool->exists(winner->GetId()));
+    BOOST_CHECK(!m_node.mempool->info(winner->GetId()).tx);
+    for (const auto &info : m_node.mempool->infoAll()) {
+        BOOST_CHECK(info.tx->GetId() != winner->GetId());
+    }
+    BOOST_CHECK(m_node.mempool->GetConflictTx(winner->vin[0].prevout)->GetId() ==
+                loser->GetId());
+    BOOST_CHECK_EQUAL(m_node.mempool->DynamicMemoryUsage(), usage);
+    BOOST_CHECK(m_node.mempool->GetMinFee() == min_fee);
+}
+
+BOOST_AUTO_TEST_CASE(a_held_body_pays_only_the_static_relay_floor) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 200000)};
+    const auto winner{admission_test::SignedSpend(wallet, {output}, 2, true, 4)};
+    AdmitDirectly(loser);
+    // Congest the mempool: trimming a body that pays more than the winner
+    // raises its minimum fee above the winner's rate.
+    const auto filler{admission_test::SignedSpend(
+        wallet, {wallet.outputs[next_output++]}, 2, true, 100000)};
+    AdmitDirectly(filler);
+    {
+        // One byte under the usage: the lowest-paying body goes, the filler.
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->TrimToSize(m_node.mempool->DynamicMemoryUsage() - 1);
+    }
+    BOOST_REQUIRE(!InMempool(filler));
+    BOOST_REQUIRE(InMempool(loser));
+    const Amount winner_fee{output.amount - winner->GetValueOut()};
+    BOOST_REQUIRE_GT(m_node.mempool->GetMinFee().GetFee(winner->GetTotalSize()), winner_fee);
+    // Holding's floor is the minimum relay fee, so the winner is still held.
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(bad_signature_cannot_enter_or_set_a_mark) {
+    StartHost();
+    const auto [loser, good]{Conflict()};
+    CMutableTransaction forged{*good};
+    std::vector<uint8_t> script(forged.vin[0].scriptSig.begin(), forged.vin[0].scriptSig.end());
+    script[script.size() / 2] ^= 1;
+    forged.vin[0].scriptSig = CScript(script.begin(), script.end());
+    const auto tx{MakeTransactionRef(std::move(forged))};
+    const auto outcome{FetchAndOutcome(PEER_A, 7, tx)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::invalid);
+    BOOST_CHECK(outcome.conflict_outpoints.empty());
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(fourth_body_is_refused_for_only_the_full_outpoint) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto free_output{wallet.outputs[next_output++]};
+    const auto spend{[&](uint32_t salt) {
+        return admission_test::SignedSpend(wallet, {output}, 2, true, salt);
+    }};
+    // Two outputs share the fee, so these salts differ by more than rounding.
+    AdmitDirectly(spend(2));
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, spend(4)).status == ss::BodyStatus::held);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 2, spend(6)).status == ss::BodyStatus::held);
+    // Over the count, and spending another outpoint it mustn't get marked.
+    const auto over{admission_test::SignedSpend(wallet, {output, free_output}, 2, true, 8)};
+    const auto outcome{FetchAndOutcome(PEER_A, 3, over)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_limit);
+    BOOST_REQUIRE_EQUAL(outcome.conflict_outpoints.size(), 1U);
+    BOOST_CHECK(outcome.conflict_outpoints[0].txid == Bytes32(output.outpoint.GetTxId()));
+    BOOST_CHECK_EQUAL(outcome.conflict_outpoints[0].index, output.outpoint.GetN());
+    BOOST_CHECK(!InMempool(over));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 2);
+    BOOST_CHECK_EQUAL(HostCounter("hold_limits"), 1);
+    // The same body again takes no other place.
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 4, spend(4)).status == ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 2);
+    BOOST_CHECK_EQUAL(HostCounter("hold_space_events"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_spender_leaving_frees_its_place_with_a_room_event) {
+    // §1.5 item 11, v5.35: a spender of a listed outpoint leaving the pool
+    // answers an outpoint-limit hold_limit with HoldSpaceAvailable, and the
+    // fourth body then fits. Another body leaving answers nothing.
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto free_output{wallet.outputs[next_output++]};
+    const auto spend{[&](uint32_t salt) {
+        return admission_test::SignedSpend(wallet, {output}, 2, true, salt);
+    }};
+    const auto first{spend(2)};
+    AdmitDirectly(first);
+    const auto bystander{NewTx()};
+    AdmitDirectly(bystander);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, spend(4)).status == ss::BodyStatus::held);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 2, spend(6)).status == ss::BodyStatus::held);
+    const auto over{admission_test::SignedSpend(wallet, {output, free_output}, 2, true, 8)};
+    const auto refused{FetchAndOutcome(PEER_A, 3, over)};
+    BOOST_REQUIRE(refused.refusal == ss::RefusalReason::hold_limit);
+    const auto remove{[&](const CTransactionRef &tx) {
+        LOCK2(cs_main, m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*tx, MemPoolRemovalReason::SIZELIMIT);
+    }};
+    remove(bystander);
+    Settle();
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("hold_space_events"), 0);
+    remove(first);
+    BOOST_CHECK(MempoolReaches([&] { return HostCounter("hold_space_events") == 1; }));
+    // The fourth now fits: held, or in the mempool if the mempool's spender
+    // was its only conflict there, and never both.
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 4, over).status != ss::BodyStatus::refused);
+    BOOST_CHECK(InMempool(over) != (HostCounter("held_size") == 3));
+}
+
+BOOST_AUTO_TEST_CASE(over_the_donor_limit_is_budget_and_space_follows) {
+    // H is then 16, and a donor's share 4.
+    args.ForceSetArg("-snowstormmaxset", "64");
+    StartHost();
+    uint64_t id{1};
+    for (int i{0}; i < 4; ++i) {
+        const auto [loser, body]{Conflict()};
+        BOOST_CHECK(FetchAndOutcome(PEER_A, id++, body).status == ss::BodyStatus::held);
+    }
+    const auto [loser, body]{Conflict()};
+    const uint64_t refused{id++};
+    const auto outcome{FetchAndOutcome(PEER_A, refused, body)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK(outcome.conflict_outpoints.empty());
+    // Another donor may deliver it, and the core gets told to try.
+    BOOST_CHECK(state->WaitFor(
+        [&] { return std::any_of(state->events.begin(), state->events.end(), [](const auto &e) {
+                  return std::holds_alternative<ss::HoldSpaceAvailable>(e);
+              }); }));
+    BOOST_CHECK(FetchAndOutcome(PEER_B, id++, body).status == ss::BodyStatus::held);
+}
+
+BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {
+    StartHost();
+    const auto [loser, parent]{Conflict()};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, parent).status == ss::BodyStatus::held);
+    const auto child{admission_test::SignedChild(wallet, parent, 0, true)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 2, child).status == ss::BodyStatus::held);
+    BOOST_CHECK(!InMempool(child));
+    BOOST_CHECK_LT(*AdmittedPosition(parent), *AdmittedPosition(child));
+    // Depth under a held parent stops at 3.
+    const auto second{admission_test::SignedChild(wallet, child, 0, true)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 3, second).status == ss::BodyStatus::held);
+    const auto third{admission_test::SignedChild(wallet, second, 0, true)};
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 4, third).status == ss::BodyStatus::held);
+    const auto fourth{admission_test::SignedChild(wallet, third, 0, true)};
+    const auto too_deep{FetchAndOutcome(PEER_B, 5, fourth)};
+    BOOST_CHECK(too_deep.status == ss::BodyStatus::refused);
+    BOOST_CHECK(too_deep.refusal != ss::RefusalReason::hold_limit);
+}
+
+BOOST_AUTO_TEST_CASE(body_spending_what_it_replaces_is_refused) {
+    StartHost();
+    const auto [loser, other]{Conflict()};
+    // This child of the loser also spends the winner's input, so no state has both.
+    const auto child{admission_test::SignedChild(wallet, loser, 0, true)};
+    AdmitDirectly(child);
+    CMutableTransaction both{*other};
+    both.vin.push_back(CTxIn{COutPoint{child->GetId(), 0}});
+    const auto output{CTxOut{child->vout[0].nValue, wallet.script_pub_key}};
+    both.vout.push_back(output);
+    const std::vector<Amount> amounts{other->vout[0].nValue + other->vout[1].nValue,
+                                      child->vout[0].nValue};
+    admission_test::SignP2PKH(both, wallet, amounts, true);
+    const auto tx{MakeTransactionRef(std::move(both))};
+    const auto outcome{FetchAndOutcome(PEER_A, 1, tx)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::context);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_tip_clears_the_set_before_its_mark) {
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    const auto tips{state->Count(Index<ss::TipChanged>())};
+    CreateAndProcessBlock({}, GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    BOOST_REQUIRE(state->WaitFor(
+        [&] {
+            size_t count{0};
+            for (const auto &e : state->events) count += std::holds_alternative<ss::TipChanged>(e);
+            return count > tips;
+        }));
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+    // `surviving` has the mempool only, and the removal is covered by the mark.
+    const auto hash{Bytes32(winner->GetHash())};
+    std::lock_guard lock{state->mutex};
+    bool last{false};
+    for (const auto &event : state->events) {
+        const auto *changed{std::get_if<ss::TipChanged>(&event)};
+        if (!changed) continue;
+        last = true;
+        for (const auto &entry : changed->surviving) {
+            BOOST_CHECK(entry.tx->tx_hash() != hash);
+        }
+    }
+    BOOST_CHECK(last);
+}
+
+BOOST_AUTO_TEST_CASE(mempool_admission_of_a_held_key_ends_it_first) {
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    {
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*loser, MemPoolRemovalReason::MANUAL);
+    }
+    AdmitDirectly(winner);
+    BOOST_REQUIRE(MempoolReaches([&] { return StreamOf(winner).size() == 3; }));
+    const auto stream{StreamOf(winner)};
+    BOOST_CHECK(stream[0].admission);
+    BOOST_CHECK(!stream[1].admission);
+    BOOST_CHECK_EQUAL(stream[1].incarnation, stream[0].incarnation);
+    BOOST_CHECK(stream[2].admission);
+    BOOST_CHECK_GT(stream[2].incarnation, stream[0].incarnation);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("ghost_removals"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(body_conflicting_with_a_frozen_body_is_refused) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto frozen{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    const auto other{admission_test::SignedSpend(wallet, {output}, 2, true, 4)};
+    AdmitDirectly(frozen);
+    Settle();
+    Freeze({frozen});
+    const auto outcome{FetchAndOutcome(PEER_A, 1, other)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::frozen_conflict);
+    BOOST_CHECK(outcome.conflict_outpoints.empty());
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("penalized"), 0);
 }
 
 BOOST_AUTO_TEST_CASE(admitted_before_outcome) {
