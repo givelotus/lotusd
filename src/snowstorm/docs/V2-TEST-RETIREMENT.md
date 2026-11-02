@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v4.5 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v4.5 actually contradicts |
+| Retired | 13 | Asserts something v5 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -217,3 +217,52 @@ An **independent oracle** is written from the span alone, in `test/oracle/`. It 
 | T36 reorg and journal order | §§1.5, 11.2, 11.3 | `journal_model` | Reorg with staggered re-admission and post-reorg trim yields one `TipChanged` with complete `surviving`; deep reorg coalesces. Overflow across a tip. Tip mark not lost. Marks on an empty or failed unwind and none for a reset with no tip change, at the host fixture. Removals before the first mark are not forwarded. Resync with entries in any order; `S` equal to last applied; later entries held and applied after; an awaiting record absent from `entries` ends |
 
 No T-number above implies that the case can pass under [SIM] rules until the simulation lane reports.
+
+## Changes for contract v5
+
+Where this section differs from a row above, this section wins. Dispositions above haven't been recounted. The v5 rules are a provisional candidate, so these are obligations for that candidate. **Don't pin a simulated number as a required result.** Rules hold, numbers don't.
+
+### Changed groups
+
+| Group | Change |
+|---|---|
+| T7 | `T7_static_reconciliation_7000_fresh_trials` must pass at K=3 on the node review's seeds, including delta 100 at zero jitter, with no stuck trial. Also pin the two-latency-group cases at N=4, 8 and 16 |
+| T9 | `T9_full_mesh_5_20_100_nodes_with_always_on_pooling` must also pass with **zero link jitter**, including K=D=19 at 20 nodes. The 100 µs of jitter added at `5ac464ff5a` is a workaround, and the test lane adds this case |
+| T10 | Adds `held`, `hold_limit` and `frozen_conflict`, the last two charging no donor. The "every `RefusalReason` handled alike" statement ends |
+| T11 | Adds `mode=2` and kinds 5 and 6, goldens and malformed cases. A kind at or above 7 is now the unknown kind |
+| T12 | Adds repair bounds, late records in fixed peer bytes, and peel work without a `c × |Ref|` term, by operation count |
+| T13 | The obligation that no role uses a threshold other than `success_threshold` ends. `t_in`, `t_out` and the gate are derived and pinned at K in 3, 8, 16, 32, 37, 64, with K=37 alone marked as simulated. **Table bytes, `e'_K`, `T_r`, `R` and the digest don't change** |
+| T16 | Adds an RTT rise after connect, with a late reply raising the estimate |
+| T18 | Adds the cut window (cleared at each round end and at tip reset, not counting cuts at `D<3`), an empty cut only when nothing is eligible, no empty cut ahead of a due real cut, a removal and a discovery-caused cut waiting, a body failing only conflict with a selected body becoming active OUT, and one cut per `U` change when `U` stays entirely deferred. Don't pin "doesn't freeze in that time" except while peers keep voting the node off |
+| T19 | Row 2 excludes contested members. Row 4 adds hold backoff |
+| T21 | Adds a late reply casting no vote, decoding nothing and never matching a later round's slot. "Silence alone cannot move a preference" has the narrow exception of §8.2 |
+| T23 | Adds hostile `mode=2` and repair frames. Its grinding case expects §8.5 and §6.12 |
+| T27 | Adds counters capped at 2 and 8, a preferred member stored OUT, no preferred member once a member is retired, contested members OUT, one body per bucket. **Preference follows the larger counter except for FINAL items,** which the map previously left out (§8.4) |
+| T29 | Stays, for variant B. The cut rules above apply |
+| T30 | K lowered only at `D<t_in(K)` |
+| T31 | A `hold_limit` on a FINAL-in record enters waiting. `frozen_conflict` ends the record and emits `final_in_frozen_conflict` |
+| T32 | Its prefix-selection half stays. Its isolation half inverts: catch-up follows, except for a node that froze the losing side of a real conflict |
+| T33 | Replaced. It pinned the stall, and now asserts the flip, the contested exit, and that other items freeze |
+
+### New groups
+
+| Group | Section | Oracle | Required cases |
+|---|---|---|---|
+| T37 vote rules and flip | §§8.2, 8.3, 8.5 | `vote_model`, `constraint_model` | Each threshold both sides. Under `a` votes ignored. Cap of 2 needing 3 failing rounds from a full lead. The tie coin only at `n=D`, one draw per round, deterministic by seed, and exact half splits at K=D leaving the lock. Both sides of a split at 90/10, 65/35 and even; `W` and root follow preference; a flip clears the run |
+| T38 contested state | §8.5 | `constraint_model` | The clock, merged sets, 30 rounds, immunity with a FINAL-in or frozen member, stickiness against votes, surviving an idle cut, clearing at rollover and tip, the pair waiting in `U`, and the rest of `W` freezing |
+| T39 hold outcomes and bounds | §§1.5, 7.3 | `set_class_model`, host cases | `held` in both arrival orders, a dead token, row 2 reclassification, no double admission. Hold backoff stops a refetch and clears on `HoldSpaceAvailable`. `HeldEvictable` on FINAL-out only. Each host limit at its boundary, including the one-shot outpoint limit |
+| T40 dropping the loser | §§1.5, 7.6 | Host cases | Journal order, steps at most `loser_step_limit`, no owner lock, a tip change discarding the job, a large descendant cone, unchanged batch and overlay, failed revalidation, miner selection during the drop |
+| T41 chains | §§1.5, 8.5 | Host cases, `constraint_model` | A held child of a held parent, depth limit, flip and flip back |
+| T42 catch-up trigger | §6.11 | `set_class_model` | Not fired by a minority of mismatches, one round, inbound polls or a merely ahead node. Time-based `behind_epoch` |
+| T43 catch-up subset | §6.11 | `set_class_model` | Different epoch numbers, MATCH on a retained overlay, later freeze, a probe, exit only after both, earlier batches byte-identical |
+| T44 catch-up, each has an extra | §6.11 | `set_class_model` | `X` spreads, or `X` is rejected and the node stays a superset |
+| T45 minorities | §§6.11, 13 | `set_class_model`, multi-node | **At 75-80% holders, the minority that hasn't frozen takes the winner and freezes other traffic.** A denied minority. A node that froze the loser: anomaly, batch unchanged, other items appended, tip reset clears it |
+| T46 catch-up cost | §§6.11, 12 | Hand count | Charge before proof, no state retained, the serve interval, no extra bytes or allocation on a normal run |
+| T47 repair at no cost | §6.12 | Hand count | Zero frames and state on ordinary runs, including equal-ID rounds below the trigger |
+| T48 narrowing | §6.12 | `wire_model` | One and several differing buckets, at small and maximum M |
+| T49 buckets | §§6.12, 8.5 | `constraint_model` | One body in `W`, compatible or not. Adoption at `a` reports of `root_vote`. Lower `TxKey` otherwise. A minority follows |
+| T50 hostile repair | §§6.10, 6.12 | Hand-written bytes | Forged XOR, a hash not mapping to its ID, an oversized bucket, a differing count, a fake trigger, a peer occupying repair capacity, an invalid twin not blocking the real body |
+| T51 cumulative scope | §6.12 | `set_class_model` | A collision in a frozen batch appends a compatible body, and leaves the batch untouched |
+| T52 late replies | §§6.5, 6.9, 11.5 | `vote_model` | The record's oldest-stands rule, reply time above two rounds, kind 4 not measuring, release on disconnect, and no vote. The node review's scenarios at K=D, with N=4, 8 and 16 and a ×16 RTT jump |
+
+Tests must cover both `-parallelmempool` settings in the daemon boundary cases.

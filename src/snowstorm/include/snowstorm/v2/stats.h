@@ -153,6 +153,15 @@ struct Counters {
     std::uint64_t donor_quota_refusals{};
     std::uint64_t node_budget_abstentions{};
     std::uint64_t awaiting_admission_expired{};
+    std::uint64_t late_replies{};
+    std::uint64_t held_bodies{};
+    std::uint64_t hold_backoffs{};
+    std::uint64_t contested_sets{};
+    std::uint64_t catchup_rounds{};
+    std::uint64_t repairs_started{};
+    std::uint64_t repair_polls{};
+    std::uint64_t repair_bodies{};
+    std::uint64_t repair_aborted{};
 };
 /** §10: complete read-only observation. */
 struct Stats {
