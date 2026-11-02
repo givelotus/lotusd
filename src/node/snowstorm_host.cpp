@@ -35,6 +35,7 @@
 #include <univalue.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -636,9 +637,16 @@ private:
         uint64_t admission_queue_high_water{0};
     } m_diag;
     static void CountWire(WireCounts &counts, Span<const uint8_t> frame);
-    /** Log each round's final state. For -snowstormtrace: it copies the core's stats. */
+    /**
+     * Log each round's final state. For -snowstormtrace. Copying the core's stats
+     * costs time in proportion to its bodies, and a burst calls this for every
+     * frame, so a look is skipped until 20 times the last look's cost has passed.
+     * With a large core the lines are samples of rounds, not every round.
+     */
     void TraceRound();
+    void TraceRoundLook();
     const bool m_trace;
+    std::chrono::steady_clock::time_point m_trace_next_look{};
     snowstorm::Time m_traced_round{-1};
     std::string m_traced_line;
 
@@ -2618,6 +2626,14 @@ void SnowstormHost::CountWire(WireCounts &counts, Span<const uint8_t> frame) {
 }
 
 void SnowstormHost::TraceRound() {
+    const auto look_start{std::chrono::steady_clock::now()};
+    if (look_start < m_trace_next_look) return;
+    TraceRoundLook();
+    const auto now{std::chrono::steady_clock::now()};
+    m_trace_next_look = now + 20 * (now - look_start);
+}
+
+void SnowstormHost::TraceRoundLook() {
     const ss::Stats stats{m_core->stats()};
     // A round that closed logs its last state seen open, so a reply that closes
     // the round isn't in its line.
