@@ -2,11 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/sha256.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/snowstorm_root.h>
 #include <net/snowstorm_net.h>
 #include <node/snowstorm_journal.h>
 #include <node/snowstorm_policy.h>
+#include <primitives/v2_outputs.h>
 #include <script/script.h>
 
 #include <test/util/random.h>
@@ -33,6 +35,12 @@ CTransactionRef RandomTx(FastRandomContext &rng, size_t inputs = 1) {
     }
     tx.vout.emplace_back(Amount::zero(), CScript() << OP_TRUE);
     return MakeTransactionRef(std::move(tx));
+}
+
+std::array<uint8_t, 32> Bytes32Of(const uint256 &v) {
+    std::array<uint8_t, 32> out;
+    std::memcpy(out.data(), v.begin(), 32);
+    return out;
 }
 
 TxHandle Handle(const CTransactionRef &tx) {
@@ -67,6 +75,60 @@ CTransactionRef SomeTx(FastRandomContext &rng) { return RandomTx(rng); }
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(snowstorm_host_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(mint_inputs_are_not_conflict_keys) {
+    const auto native = [](std::vector<CTxIn> inputs) {
+        CMutableTransaction mtx;
+        mtx.nVersion = 7;
+        mtx.vin = std::move(inputs);
+        lotus::v2::BranchWitness witness;
+        witness.script = {V2_OP_TRUE};
+        for (auto &in : mtx.vin) {
+            in.vWitnesses = {witness};
+        }
+        CTxOut out(1000 * SATOSHI, CScript());
+        out.vBranches = {lotus::v2::Hash32{}};
+        out.vPaths = {{0}};
+        mtx.vout = {std::move(out)};
+        return MakeTransactionRef(std::move(mtx));
+    };
+    const auto input = [](uint8_t flags, const uint256 &txid, uint32_t n) {
+        CTxIn in{COutPoint(TxId{txid}, n)};
+        in.nFlags = flags;
+        return in;
+    };
+
+    // A mint spends nothing, so two transactions minting under one reference don't
+    // conflict for it. Only the ordinary spend beside it is a key.
+    const auto mixed{native({input(3, uint256S("02"), 0), input(1, uint256::ONE, 4)})};
+    const auto body{Handle(mixed)};
+    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
+    BOOST_CHECK(body->spent_inputs()[0].txid == Bytes32Of(uint256::ONE));
+    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 4U);
+
+    // The transaction identity refuses a body of mints alone, so none reaches this
+    // path. If that ever changes, this test should say so.
+    BOOST_CHECK_THROW(native({input(3, uint256S("02"), 0)}), std::ios_base::failure);
+}
+
+BOOST_AUTO_TEST_CASE(body_spending_nothing_gets_a_key_of_its_own) {
+    // The core requires every body to spend something. A transaction with no keys
+    // takes one derived from its TxId, which can't conflict with anything else.
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vout.emplace_back(Amount::zero(), CScript() << OP_TRUE);
+    const auto tx{MakeTransactionRef(mtx)};
+    const auto body{Handle(tx)};
+    BOOST_REQUIRE_EQUAL(body->spent_inputs().size(), 1U);
+    std::array<uint8_t, 32> expected;
+    CSHA256().Write(tx->GetId().begin(), 32).Finalize(expected.data());
+    BOOST_CHECK(body->spent_inputs()[0].txid == expected);
+    BOOST_CHECK_EQUAL(body->spent_inputs()[0].index, 0xFFFFFFFFu);
+
+    mtx.nLockTime = 1;
+    const auto other{Handle(MakeTransactionRef(mtx))};
+    BOOST_CHECK(!(other->spent_inputs()[0] == body->spent_inputs()[0]));
+}
 
 BOOST_AUTO_TEST_CASE(commitment_is_the_consensus_subtree_root) {
     FastRandomContext rng{/*fDeterministic=*/true};
