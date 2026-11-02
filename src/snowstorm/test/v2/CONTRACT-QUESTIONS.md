@@ -130,3 +130,27 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 
 - The map asks for the several-holders change to `T12_fifty` to be recorded before freeze. It is recorded only in the test comment, because `docs/` is off limits to this lane.
 - CONTRACT-v1 `check_frozen` already fails by design. Registering v2 in `test/CMakeLists.txt` changes that frozen file, as the brief instructed.
+
+**From contract v5.6.1.**
+
+- **Closure for an unkept child.** `blocked_by_dependency` is set for a child whose parent is outside the prefix and W, whichever other flag it has, so an unkept stored-OUT member can carry both flags. The contract says "every active non-kept child that violates". The node agrees on every graph T27 ran.
+- **A Pending child.** §8.5 now says it runs until admission, a nonterminal IN run clears there, and FINAL-in stands. T27 pins that, without the scenario model, which has no Pending items.
+- **The plurality floor.** `RoundContext::plurality_floor` follows `conflict_plurality_floor`, and T37 pins 29 and 30 at K=37, above K and below `a`. It's provisional.
+- **§6.11's retired child.** T27 runs the trace and carries the design-pending label, since the row is a hand trace.
+- **Pacing.** T18 pins that the hold starts the pacing. Discovery while idle and a requested cut aren't pinned yet.
+- **The third member of a chain.** Once A and B are both FINAL-in and neither is kept, the third member C conflicts with nothing kept, so T27 expects it in W. §8.5 names only A and B. Matches on that W take C to FINAL-in beside B, which is a second pair and a second `conflict_double_final_in`, so §8.5's "once" is per pair in T27, and all three stay out.
+- **`T9_three_node_pending_reference_holder_and_absent_peer`** keeps its name, because the retirement map lists it. It runs at K=8.
+
+## From contract v5.8
+
+- **"C reaching FINAL-in before B".** §8.5 says this gives pairs A-B and B-C. On the chain as written it can't happen strictly: A's lift leaves B contested through `o2`, and C's FINAL-in lifts `o2`, so B then conflicts two live FINAL-in bodies with no mark, is blocked at step 3 and loses its run. T27 pins three arms from the text: C and B landing in one round give 2, because step 2 stages both. C landing a round earlier leaves B out with 0 anomalies, and A and C both in `W`. B contested through a third outpoint keeps its run after C lands, and gives 2.
+- **A-B, C-D, then B-C.** The middle pair can't land last unless B and C land in one round, for the same reason, or both are held by other marks. T27's three arms land in one round, A and D then B and C, and A and B then C and D. All give 3.
+- **Q23's fourth reading** is already `T38_a_set_with_no_record_...`, so three new cases cover the rest. The fifth, refusing `evidence_gate=true`, has no test here: the text allows either.
+- **`expect_only_c_in_w` on D.** After B's FINAL-in lifts `o3`, D conflicts a live FINAL-in and is blocked, as C is in the three-way case. That's read from the same sentence and isn't stated for D.
+
+## From contract v5.9
+
+- **`contested_min_time` reads, oracle.** "A set's time is that of its earliest clock, as for its rounds" is read as the earliest first start among the set's shared outpoints, taken separately from the earliest round count. With a restart on one outpoint, the clock earliest by rounds and the one earliest by time can differ, and the text doesn't separate them. No case pins that difference. "Has passed" is read as at or after the time.
+- **Fixtures.** `sample_32` and `sample(k)` set the time to zero, so the two T38 cases, the T38 table and the node's default are what exercise it.
+- **"Within `catchup_serve_interval`".** T46 reads a poll exactly 500 ms after the last one served as not within it, so it's served. The text could read either way. Please state which: the review's R02 asks for a step to the edge, so something must pin it.
+- **Empty automatic cut ending pacing (§5.4).** No case can see this alone: after an empty cut, every way back to a body goes through `U`, and a change to `U` ends pacing by itself. So the review's H06 has no test, and is equivalent while the rule on `U` stands.

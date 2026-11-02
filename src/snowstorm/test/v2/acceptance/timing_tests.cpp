@@ -70,9 +70,9 @@ BOOST_AUTO_TEST_CASE(T16_no_peers_positive_rtt_and_monotonic_time) {
             BOOST_CHECK(n.stats().peers.empty());
         }
     }
-    // One peer: no round and no round timer, but the responder still answers.
-    Scripted s(0x7160, 1, 128, {c});
-    BOOST_REQUIRE_EQUAL(s.host.stats(s.node).peers.size(), 1U);
+    // Five peers: no round and no round timer, but the responder still answers.
+    Scripted s(0x7160, 5, 128, {c});
+    BOOST_REQUIRE_EQUAL(s.host.stats(s.node).peers.size(), 5U);
     s.host.run_for(1000000);
     const auto idle_view = s.host.stats(s.node);
     BOOST_CHECK(!idle_view.round.open);
@@ -99,7 +99,7 @@ BOOST_AUTO_TEST_CASE(T16_no_peers_positive_rtt_and_monotonic_time) {
     BOOST_CHECK(match->proof == o::candidate_proof(poll.nonce, ids));
     BOOST_CHECK(!s.host.stats(s.node).round.open);
 
-    // §6.9: the PeerConnected that brings D to 3 restarts polling with no other event.
+    // §6.9: the PeerConnected that brings D to 7 restarts polling with no other event.
     s.host.connect_wire(s.node, silent_peer());
     BOOST_CHECK(std::none_of(s.host.last_actions(s.node).begin(), s.host.last_actions(s.node).end(),
                              [](const Action &a) { return std::holds_alternative<ScheduleTimer>(a); }));
@@ -111,12 +111,12 @@ BOOST_AUTO_TEST_CASE(T16_no_peers_positive_rtt_and_monotonic_time) {
 // Mutation: reopening from the message path spins on instant abstentions; treating terminal slots as unanswered grows the duration.
 BOOST_AUTO_TEST_CASE(T16_terminal_status_correlation_and_no_immediate_reopen) {
     for (const auto reason : {ow::BEHIND_EPOCH, ow::PREFIX_MISMATCH, ow::RESOURCE_LIMITED, ow::TIP_MISMATCH}) {
-        Scripted s(0x7161 + reason, 3, 128, {make_body(716002)});
+        Scripted s(0x7161 + reason, MIN_PEERS, 128, {make_body(716002)});
         const auto opened = s.open_round();
-        BOOST_REQUIRE_EQUAL(opened.round.slots.size(), 3U);
+        BOOST_REQUIRE_EQUAL(opened.round.slots.size(), MIN_PEERS);
         BOOST_CHECK_EQUAL(opened.round.duration, FIRST_DURATION);
         std::vector<Bytes> old_replies;
-        for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t i = 0; i < MIN_PEERS; ++i) {
             const auto record = s.last_poll(opened.round.slots[i].peer);
             BOOST_REQUIRE(record.has_value());
             old_replies.push_back(abstain_reply(record->poll, reason));
@@ -164,7 +164,7 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
     // every node but one, and that node recovers it. Convergence on a body held by one node is
     // the single-holder case, which T29 covers under the simulation lane's result.
     // §8.1: K below 8 tolerates no fault, so loss runs only at K=8, where 2% each way leaves most rounds at t_in.
-    for (std::size_t nodes : {4U, 5U, 9U}) {
+    for (std::size_t nodes : {8U, 10U, 9U}) {
         for (Time rtt : {Time{1000}, Time{3000}}) {
             for (std::uint32_t loss : {0U, 20000U}) {
                 if ((loss != 0) != (nodes == 9)) continue;
@@ -219,7 +219,7 @@ BOOST_AUTO_TEST_CASE(T16_late_timer_uses_captured_deadline_without_catchup) {
     SnowstormNode n(default_config(128, 0x716));
     n.apply(first_tip({make_body(716003)}), 0);
     Time timer = -1;
-    for (PeerId p = 1; p <= 3; ++p) {
+    for (PeerId p = 1; p <= MIN_PEERS; ++p) {
         const auto actions = n.apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 0);
         for (const auto &a : actions) {
             if (const auto *t = std::get_if<ScheduleTimer>(&a)) timer = t->at;
@@ -227,7 +227,7 @@ BOOST_AUTO_TEST_CASE(T16_late_timer_uses_captured_deadline_without_catchup) {
     }
     BOOST_REQUIRE_GE(timer, 0);
     const auto first = polls_in(n.apply(TimerFired{}, timer));
-    BOOST_REQUIRE_EQUAL(first.size(), 3U);
+    BOOST_REQUIRE_EQUAL(first.size(), MIN_PEERS);
     const auto before = n.stats();
     BOOST_REQUIRE(before.round.open);
     BOOST_CHECK_EQUAL(before.round.duration, FIRST_DURATION);
@@ -237,7 +237,7 @@ BOOST_AUTO_TEST_CASE(T16_late_timer_uses_captured_deadline_without_catchup) {
     const auto second = polls_in(n.apply(TimerFired{}, late));
     const auto after = n.stats();
     // One round ended at its logical deadline, and exactly one opened at the current Time.
-    BOOST_CHECK_EQUAL(second.size(), 3U);
+    BOOST_CHECK_EQUAL(second.size(), MIN_PEERS);
     BOOST_CHECK_EQUAL(after.round.start, late);
     // All three slots were unanswered: Y+U'=3 reaches the threshold of 3, so the duration grows.
     BOOST_CHECK_EQUAL(after.round.duration, 2 * FIRST_DURATION);
