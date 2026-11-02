@@ -36,7 +36,7 @@ struct Config {
     std::uint64_t max_set_size{};
     /** §§1.4,8.1: upper limit on K, in [3,MAX_SAMPLE_SIZE]. K is latched at min(D,sample_size);
      * D<3 opens no round. */
-    std::uint32_t sample_size{32};
+    std::uint32_t sample_size{37};
     /** §6.9: multiplier on the threshold order statistic. */
     std::uint32_t deadline_factor{4};
     /** §6.9: cap on any round duration. A configurable starting value, not a measurement. */
