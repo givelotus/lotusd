@@ -11,8 +11,9 @@ struct SketchMemory {
     std::size_t index_record_bytes{};
     std::size_t symbol_capacity{};
     std::size_t item_record_bytes{};
+    std::size_t schedule_row_bytes{};
     std::size_t requested_bytes() const noexcept {
-        return object_bytes + powers_capacity * item_record_bytes + index_capacity * index_record_bytes +
+        return object_bytes + powers_capacity * item_record_bytes + schedule_row_bytes + index_capacity * index_record_bytes +
             symbol_capacity * (sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t));
     }
 };

@@ -261,6 +261,88 @@ BOOST_AUTO_TEST_CASE(storage_growth_keeps_staged_cells) {
     check_against_encode(engine, ids, rng, maximum);
 }
 
+// Above about 32 hits a row is full and hits continue by walking. High maxima reach
+// that: a schedule to 2^39 has about 50 hits, so these are the overflow path.
+BOOST_AUTO_TEST_CASE(long_schedules_past_the_row_stay_exact) {
+    const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
+    SketchEngine engine(128, 256, maximum);
+    Rng rng(0x51e77000);
+    std::vector<ShortId> ids;
+    for (int i = 0; i < 128; ++i) {
+        ids.push_back(rng.nonzero());
+        BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    }
+    BOOST_REQUIRE(engine.cache_range({0, 8}) == Error::ok);
+    BOOST_REQUIRE(engine.cache_range({maximum - 64, maximum + 1}) == Error::ok);
+    BOOST_REQUIRE(engine.cache_range({1000000, 1000064}) == Error::ok);
+    check_against_encode(engine, ids, rng, maximum);
+    for (int round = 0; round < 64; ++round) {
+        const auto at = rng.bounded(ids.size());
+        BOOST_REQUIRE(engine.remove(ids[at]) == Error::ok);
+        ids[at] = rng.nonzero();
+        BOOST_REQUIRE(engine.add(ids[at]) == Error::ok);
+    }
+    check_against_encode(engine, ids, rng, maximum);
+    for (const auto id : ids) BOOST_REQUIRE(engine.remove(id) == Error::ok);
+    const auto view = engine.view();
+    for (std::size_t i = 0; i < view.indices.size(); ++i) {
+        BOOST_REQUIRE_EQUAL(view.counts[i], 0);
+        BOOST_REQUIRE_EQUAL(view.s1[i], 0U);
+        BOOST_REQUIRE_EQUAL(view.s3[i], 0U);
+        BOOST_REQUIRE_EQUAL(view.s5[i], 0U);
+    }
+}
+
+// A range below the dense run, or one that joins it, must leave direct indexing exact.
+BOOST_AUTO_TEST_CASE(direct_index_follows_every_cached_shape) {
+    const SymbolIndex maximum = 4095;
+    Rng rng(0x51e78000);
+    for (const std::vector<Range> &shape : std::vector<std::vector<Range>>{
+             {{0, 64}}, {{64, 128}, {0, 64}}, {{8, 16}, {32, 40}, {16, 32}, {0, 8}},
+             {{100, 200}, {4000, 4001}, {50, 100}, {200, 201}}, {{7, 8}, {6, 7}, {5, 6}}}) {
+        SketchEngine engine(64, 512, maximum);
+        std::vector<ShortId> ids;
+        for (const auto range : shape) {
+            ids.push_back(rng.nonzero());
+            BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+            BOOST_REQUIRE(engine.cache_range(range) == Error::ok);
+            check_against_encode(engine, ids, rng, maximum);
+        }
+        for (int i = 0; i < 32; ++i) {
+            ids.push_back(rng.nonzero());
+            BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+        }
+        check_against_encode(engine, ids, rng, maximum);
+        while (ids.size() > 3) {
+            BOOST_REQUIRE(engine.remove(ids.back()) == Error::ok);
+            ids.pop_back();
+        }
+        check_against_encode(engine, ids, rng, maximum);
+    }
+}
+
+// Every byte of the index arrays is charged, and they are bounded by the admitted-item
+// capacity: nothing grows with the set of IDs a peer shows us.
+BOOST_AUTO_TEST_CASE(index_arrays_are_bounded_and_charged) {
+    SketchEngine engine(100, 64, 1023);
+    const auto memory = engine.memory();
+    BOOST_CHECK_EQUAL(memory.schedule_row_bytes, 100U * 128U);
+    BOOST_CHECK_LE(memory.item_record_bytes, 128U);
+    BOOST_CHECK_LE(memory.schedule_row_bytes / 100U, 128U);
+    BOOST_CHECK_EQUAL(memory.requested_bytes(),
+                      memory.object_bytes + memory.powers_capacity * memory.item_record_bytes +
+                      memory.schedule_row_bytes + memory.index_capacity * memory.index_record_bytes +
+                      memory.symbol_capacity * (sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t)));
+    Rng rng(0x51e79000);
+    std::vector<ShortId> ids;
+    for (int i = 0; i < 100; ++i) ids.push_back(rng.nonzero());
+    for (const auto id : ids) BOOST_REQUIRE(engine.add(id) == Error::ok);
+    BOOST_CHECK(engine.add(rng.nonzero()) == Error::capacity);
+    BOOST_REQUIRE(engine.cache_range({0, 64}) == Error::ok);
+    for (const auto id : ids) BOOST_REQUIRE(engine.remove(id) == Error::ok);
+    BOOST_CHECK_EQUAL(engine.memory().requested_bytes(), memory.requested_bytes());
+}
+
 // Hot paths stay off the heap after construction.
 BOOST_AUTO_TEST_CASE(extension_and_updates_never_allocate) {
     SketchEngine engine(1024, 2048, (std::uint64_t{1} << 39) - 1);

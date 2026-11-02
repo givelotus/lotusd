@@ -3,7 +3,7 @@
 //
 // Benchmarks for the mathematical optimizations. Build and run:
 //   ninja -C <build> snowstorm-math-bench
-//   <build>/src/snowstorm/snowstorm-math-bench [sketch] [field] ...
+//   <build>/src/snowstorm/snowstorm-math-bench [sketch] [updates] [field] ...
 // Each figure is the fastest of several repetitions, which reduces, and does not
 // remove, interference from other work on the machine. Compare ratios on one run.
 #include "../src/field_batch.h"
@@ -123,6 +123,60 @@ void bench_extension() {
     }
 }
 
+/** The update this benchmark replaced: walk the schedule and search for each hit. */
+void replaced_update(const ItemPowers &powers, std::span<const SymbolIndex> indices, std::span<std::int32_t> counts,
+                     std::span<std::uint64_t> s1, std::span<std::uint64_t> s3, std::span<std::uint64_t> s5, int sign) {
+    ScheduleIterator iterator(powers.item, indices.back());
+    while (const auto index = iterator.next()) {
+        const auto pos = std::lower_bound(indices.begin(), indices.end(), *index) - indices.begin();
+        if (pos < static_cast<std::ptrdiff_t>(indices.size()) && indices[pos] == *index) {
+            counts[pos] += sign; s1[pos] ^= powers.item; s3[pos] ^= powers.cube; s5[pos] ^= powers.fifth;
+        }
+    }
+}
+
+void bench_updates() {
+    std::puts("sketch add and remove, 8192 items and 4096 cached cells, ns per operation");
+    constexpr std::size_t ITEMS = 8192, SYMBOLS = 4096, BATCH = 4096;
+    const auto ids = distinct_ids(ITEMS + BATCH);
+    const auto base = std::span(ids).first(ITEMS);
+    const auto extra = std::span(ids).subspan(ITEMS, BATCH);
+    std::vector<SymbolIndex> indices(SYMBOLS);
+    for (std::size_t i = 0; i < SYMBOLS; ++i) indices[i] = i;
+    std::vector<std::int32_t> counts(SYMBOLS);
+    std::vector<std::uint64_t> s1(SYMBOLS), s3(SYMBOLS), s5(SYMBOLS);
+    std::vector<ItemPowers> powers;
+    for (const auto id : extra) powers.push_back(item_powers(id));
+    const auto replaced = best_seconds(5, [&] {
+        for (const auto &item : powers) replaced_update(item, indices, counts, s1, s3, s5, 1);
+    }) * 1e9 / BATCH;
+    for (const auto shape : {0, 1}) {
+        detail::SketchEngine engine(ITEMS + BATCH, SYMBOLS + 1, 74894);
+        for (const auto id : base) (void)engine.add(id);
+        if (shape == 0) {
+            (void)engine.cache_range({0, SYMBOLS});
+        } else {
+            (void)engine.cache_range({0, SYMBOLS - 1});
+            (void)engine.cache_range({SYMBOLS + 10, SYMBOLS + 11});
+        }
+        double add = 1e30, remove = 1e30;
+        for (int repetition = 0; repetition < 7; ++repetition) {
+            auto start = Clock::now();
+            for (const auto id : extra) (void)engine.add(id);
+            add = std::min(add, std::chrono::duration<double>(Clock::now() - start).count());
+            start = Clock::now();
+            for (const auto id : extra) (void)engine.remove(id);
+            remove = std::min(remove, std::chrono::duration<double>(Clock::now() - start).count());
+        }
+        std::printf("%s: replaced update %.0f; first add %.0f; remove %.1f; ratio replaced/remove %.0f\n",
+                    shape == 0 ? "contiguous cells" : "one cell past a gap", replaced,
+                    add * 1e9 / BATCH, remove * 1e9 / BATCH, replaced / (remove * 1e9 / BATCH));
+    }
+    std::printf("record bytes: schedule row 128 per item capacity, plus the item record; "
+                "engine requested at 8192 items and 4096 cells %zu\n",
+                detail::SketchEngine(ITEMS, SYMBOLS, 74894).memory().requested_bytes());
+}
+
 /** Short arrays held in cache, repeated, so a figure reflects arithmetic and not
  * memory bandwidth, which other jobs on a shared machine also consume. */
 void bench_field() {
@@ -193,6 +247,7 @@ int main(int argc, char **argv) {
         return false;
     };
     if (wanted("sketch")) bench_extension();
+    if (wanted("updates")) bench_updates();
     if (wanted("field")) bench_field();
     return 0;
 }
