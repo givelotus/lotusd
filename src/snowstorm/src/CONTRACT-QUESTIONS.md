@@ -239,13 +239,13 @@ That table is the node before the optimization below, and §12's figures quote i
 | 65536, 30000 | 131 KB | Random at count 2, then 2480 different claims | 12, 37 | 3, 12 | 287, 80 |
 | 65536, 30000 | 33 KB | Random at count 2, then 620 different claims | 9, 18 | 1.4, 5 to 6 | 164, 50 |
 
-Every reply keeps its full length at M=4096, since `max_cells` is 74892 from M of about 1100 up. At K=8 with every slot hostile, the last slot also pays the round's end, 21 to 79 ms at M=65536. That is the work every round does: about 20 ms at 30000 items and 50 to 65 ms at 100000. It's in `other` below K=37's abstaining slots, not the hostile ones.
+Every reply keeps its full length at M=4096, since `max_cells` is 74892 from M of about 1100 up. At K=8 with every slot hostile, the last slot also pays the round's end, 21 to 79 ms at M=65536. That is the work every round does, about 20 ms at 30000 items and 50 to 65 ms at 100000. At K=37 an abstaining slot ends the round, so the table leaves it out.
 
 What it found, in order of size:
 
-- **Encoding per reply is gone.** A reply used to encode Ref over its cells. Now Ref's encoding is kept and updated by `ref_delta`, so a reply subtracts it, about 3 ms at full length. It's rebuilt only after a cut, tip or freeze, or when a reply is longer than any before, and that costs 8 to 18 ms at these sizes. It's kept between rounds. `reference_cache` reports up to `max_cells` cells and Ref's IDs, about 3 MB at M=65536, which §12's table of retained state doesn't list.
+- **Encoding per reply is gone.** A reply used to encode Ref over its cells. Now Ref's encoding is kept and updated by `ref_delta`, so a reply subtracts it, about 3 ms at full length. It's rebuilt only after a cut, tip or freeze, or when a reply is longer than any before, and that costs 5 to 18 ms at these sizes. It's kept between rounds. `reference_cache` reports up to `max_cells` cells and Ref's IDs, about 3 MB at M=65536, which §12's table of retained state doesn't list.
 - **The 118 ms was a second encoding.** The peeler rebuilt each cell's raw value for `observations()`, which the node never calls. Dropping that took a zero-claim peel to about 3 ms.
-- **The schedule step was two thirds of claim cost,** in 128-bit division and a Newton root per hit. Exact multiplications from a floating estimate give the same index, and claims are now about 7 microseconds each at most.
+- **The schedule step was two thirds of claim cost,** in 128-bit division and a Newton root per hit. Exact multiplications from a floating estimate give the same index, and a claim now costs about 7 microseconds once Ref has stopped growing, and up to 18 while retained replies are taking its updates.
 - **Early exit wasn't used.** A partial decode votes and every cell can still decode after a later claim, so a shorter path wouldn't give the same outcome. Cells that can't decode are already rejected cheaply: `pairs` costs 3 ms more than `zero`.
 - **The simulator's `snowstorm_fountain.h` wasn't ported beyond its dense lookup.** Its `itab.get_seq` and `apply_claim` insert unknown IDs into a persistent table, which the porting checks forbid.
 
@@ -254,7 +254,7 @@ What it found, in order of size:
 These options remain, and none is built:
 
 - **Peel on a worker.** Needs a contract change. §1.1 has one owner and no threads, §6.7 peels and applies a reply within its arrival, and a vote is fixed then, so a result arriving later would have to be a new event, with a rule for a round that has ended. It's the only one that keeps every reply's outcome as it is, and the only one that adds nondeterminism for the host to handle.
-- **A limit on reply cells from the requester's own estimate.** Needs a contract change. §6.8 says such an estimate is never relied on against a peer, and today a reply within `max_cells` is peeled. Cost scales with cells, as the table shows. But a low estimate would turn an honest large reply into a terminal slot, which changes votes, and it's the shape the owner ruled out in v5.6 for budgets.
+- **A limit on reply cells from the requester's own estimate.** Needs a contract change. §6.8 says such an estimate is never relied on against a peer, and today a reply within `max_cells` is peeled. Cost scales with cells, as the table shows. But a low estimate would turn an honest large reply into a terminal slot, which changes votes. Q26's answer in v5.6 declined that for budgets.
 - **Dropping a peer that keeps sending replies that don't decode.** The core can't do it: §6.10 never emits `PeerMisbehaved` for a stalled peel and it keeps no reputation counters. The host can disconnect by its own rule with no contract change, but it can't see which replies decoded without a new per-peer counter, which is a small contract addition. An honest peer behind a large difference looks the same, and at these numbers the drop rule would need to tolerate it. A plain limit on bytes per peer per second needs nothing from the contract.
 
 ## Q27. Where the node still allows K below 7

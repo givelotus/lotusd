@@ -10,7 +10,6 @@ namespace {
 using Wide = unsigned __int128;
 constexpr unsigned INDEX_BITS = 40;
 constexpr unsigned DRAW_BITS = 32;
-constexpr unsigned WORD_BITS = 64;
 constexpr auto INDEX_BOUND = std::uint64_t{1} << INDEX_BITS;
 constexpr auto DRAW_SCALE = std::uint64_t{1} << DRAW_BITS;
 constexpr std::uint64_t MIX_INCREMENT = 0x9e3779b97f4a7c15ULL;
