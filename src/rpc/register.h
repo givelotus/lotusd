@@ -22,6 +22,7 @@ void RegisterMiscRPCCommands(CRPCTable &tableRPC);
 /** Register the wallet PWA's RPC commands (getwalletpwaurl) */
 void RegisterWalletPwaRPCCommands(CRPCTable &tableRPC);
 void RegisterMiningRPCCommands(CRPCTable &tableRPC);
+void RegisterSnowstormRPCCommands(CRPCTable &tableRPC);
 void RegisterRawTransactionRPCCommands(CRPCTable &tableRPC);
 void RegisterABCRPCCommands(CRPCTable &tableRPC);
 void RegisterAvalancheRPCCommands(CRPCTable &tableRPC);
@@ -35,6 +36,7 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t) {
     RegisterMiscRPCCommands(t);
     RegisterWalletPwaRPCCommands(t);
     RegisterMiningRPCCommands(t);
+    RegisterSnowstormRPCCommands(t);
     RegisterRawTransactionRPCCommands(t);
     RegisterABCRPCCommands(t);
     RegisterAvalancheRPCCommands(t);
