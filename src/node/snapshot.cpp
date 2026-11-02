@@ -4,6 +4,7 @@
 
 #include <node/snapshot.h>
 #include <node/metrics.h>
+#include <node/snowstorm.h>
 
 #include <arith_uint256.h>
 #include <chain.h>
@@ -419,11 +420,24 @@ void PopulateMempoolFieldsLocked(ChainAndMempoolSnapshot &snap,
     PopulateMempoolVectorsLocked(snap, mempool, prev);
 }
 
+/**
+ * A template selected here wouldn't consider Snowstorm overlays, and getblocktemplate
+ * and the pool don't read one while the host runs, so nothing should pay to sort the
+ * mempool under its lock. The snapshot says plainly that it holds no template.
+ */
+bool SkipTemplateForSnowstorm(ChainAndMempoolSnapshot &snap) {
+    if (!GetSnowstorm()) return false;
+    snap.mining_template = MiningTemplateSnapshot{};
+    snap.mining_template_ready = true;
+    return true;
+}
+
 void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                             const CTxMemPool *mempool_locked,
                             const ChainAndMempoolSnapshot *prev,
                             SnapshotPublisher &publisher)
      NO_THREAD_SAFETY_ANALYSIS {
+    if (SkipTemplateForSnowstorm(snap)) return;
     if (!snap.chain_valid || snap.height < 0 || !snap.consensus_params) {
         return;
     }
@@ -812,6 +826,7 @@ void InitLazyMiningTemplateStub(ChainAndMempoolSnapshot &snap,
                                 const ChainAndMempoolSnapshot *prev,
                                 SnapshotPublisher &publisher)
     NO_THREAD_SAFETY_ANALYSIS {
+    if (SkipTemplateForSnowstorm(snap)) return;
     if (!snap.chain_valid || snap.height < 0 || !snap.consensus_params) {
         return;
     }

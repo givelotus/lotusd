@@ -2400,6 +2400,12 @@ static bool AppInitServers(Config &config,
 
 // Parameter interaction based on rules
 void InitParameterInteraction(ArgsManager &args) {
+    // The pool selects from the mempool's snapshot, which doesn't consider
+    // Snowstorm overlays and isn't built while the host runs.
+    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)) {
+        args.SoftSetBoolArg("-miningpool", false);
+    }
+
     // The wallet UI is served by the RPC server.
     if (args.GetBoolArg("-gui", walletpwa::DEFAULT_GUI)) {
         if (args.SoftSetBoolArg("-server", true)) {
@@ -2653,6 +2659,14 @@ bool AppInitBasicSetup(const ArgsManager &args, std::atomic<int> &exit_status) {
 }
 
 bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
+    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        args.GetBoolArg("-miningpool",
+                        lotus::v2::node::DEFAULT_MINING_POOL_ENABLED)) {
+        return InitError(Untranslated(
+            "-miningpool can't be used with -snowstorm: the pool doesn't "
+            "build from frozen overlays"));
+    }
+
     if (args.IsArgSet("-ecash")) {
         return InitError(_("The -ecash option is not supported on Lotus V2. "
                            "Amounts use XPI (1 XPI = 1000000 atoms); "

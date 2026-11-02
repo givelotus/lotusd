@@ -114,6 +114,18 @@ class SnowstormBlockTest(BitcoinTestFramework):
         self.test_restart(wallet)
         self.test_invalidate(wallet)
         self.test_competing_chain(wallet)
+        self.test_mining_pool_refused()
+
+    def test_mining_pool_refused(self):
+        self.log.info("The mining pool can't run beside the host")
+        node = self.nodes[-1]
+        node.stop_node()
+        node.assert_start_raises_init_error(
+            extra_args=SNOWSTORM_ARGS + ["-miningpool=1"],
+            expected_msg="Error: -miningpool can't be used with -snowstorm: "
+            "the pool doesn't build from frozen overlays",
+        )
+        self.start_node(node.index, extra_args=SNOWSTORM_ARGS)
 
     def test_block_on_overlay(self, wallet):
         node0 = self.nodes[0]
