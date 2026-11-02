@@ -43,6 +43,7 @@ class MiningPoolManager;
 } // namespace lotus::v2::node
 
 namespace node {
+class SnowstormInterface;
 class SnapshotPublisher;
 class RpcAdmissionDispatcher;
 class KernelNotifications;
@@ -91,6 +92,8 @@ struct NodeContext {
     std::thread background_init_thread;
 
     std::unique_ptr<avalanche::Processor> avalanche;
+    //! The Snowstorm host, with -snowstorm only
+    std::unique_ptr<SnowstormInterface> snowstorm;
     // Atomic publication; each handler retains a strong reference until return.
     std::shared_ptr<MiningPoolManager> mining_pool;
 

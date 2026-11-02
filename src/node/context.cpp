@@ -13,6 +13,7 @@
 #include <net.h>
 #include <net_processing.h>
 #include <node/kernel_notifications.h>
+#include <node/snowstorm.h>
 #include <node/mining_pool.h>
 #include <node/snapshot.h>
 #include <node/transaction.h>

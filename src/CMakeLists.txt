@@ -728,6 +728,7 @@ add_library(server
 	rpc/command.cpp
 	rpc/mempool.cpp
 	rpc/mining.cpp
+	rpc/snowstorm.cpp
 	rpc/misc.cpp
 	rpc/net.cpp
 	rpc/rawtransaction.cpp
@@ -770,10 +771,13 @@ if(ENABLE_SNOWSTORM)
 	target_sources(server PRIVATE
 		lotus_v2/snowstorm_root.cpp
 		net/snowstorm_net.cpp
+		node/snowstorm_host.cpp
 		node/snowstorm_journal.cpp
 		node/snowstorm_policy.cpp
 	)
 	target_link_libraries(server snowstorm)
+else()
+	target_sources(server PRIVATE node/snowstorm_stub.cpp)
 endif()
 
 # The Boost.Beast HTTP/WebSocket server detects TLS on the RPC port and
