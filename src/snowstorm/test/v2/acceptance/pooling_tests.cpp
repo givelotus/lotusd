@@ -192,7 +192,10 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
                 }
             });
             for (NodeId a = 0; a < nodes; ++a) {
-                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b);
+                // Jitter is needed. With K=D and identical delays every round ends at once, and an item
+                // split 10:10 at 20 nodes never settles under §8.2: each side sees the other side's
+                // majority, since a node has no vote of its own, and the two swap every other round.
+                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b, LinkOptions{500, 100, 0, 1000});
             }
             const auto quiescent = [&] {
                 if (nodes == 100 && samples.size() < 4) return false;
