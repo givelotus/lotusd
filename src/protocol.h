@@ -326,15 +326,6 @@ extern const char *AVAPROOFSREQ;
 extern const char *AVABATCH;
 
 /**
- * Contains a MinedHeader (header + coinbase_tx) for O(1) block
- * relay when candidate transactions are already reconciled in the local
- * mempool or candidate overlay.
- */
-extern const char *MINEDHEADER;
-extern const char *SEALEDHEADER;
-extern const char *SEALEDBLOCK;
-
-/**
  * Transmits a depth-4 Merklix sync summary (16 buckets) for set reconciliation.
  */
 extern const char *MERKLIXSYNC;
@@ -364,11 +355,8 @@ extern const char *SHORTTX;
  * Nucleation relay capability (sent after verack): {uint32 version, uint64
  * flags}. A peer that receives it with a flag it also supports may use that
  * feature towards the sender: TXRELAY_INVSHORT (short-id announcements) and
- * TXRELAY_RECON (continuous LIVE_MEMPOOL reconciliation), and
- * TXRELAY_HIGH_BANDWIDTH (sealedheader announcements and unsolicited shorttx
- * bodies). High-bandwidth formats require explicit remote advertisement;
- * ordinary BIP152 negotiation does not opt into them. Stock peers ignore the
- * unknown message and keep receiving ordinary INVs/compact blocks.
+ * TXRELAY_RECON (continuous LIVE_MEMPOOL reconciliation). Stock peers ignore
+ * the unknown message and keep receiving ordinary INVs/compact blocks.
  */
 extern const char *SENDINVSHORT;
 /**
@@ -683,10 +671,6 @@ enum GetDataMsg {
     MSG_FILTERED_BLOCK = 3,
     //! Defined in BIP152
     MSG_CMPCT_BLOCK = 4,
-    //! Mined Header (header + coinbase_tx)
-    MSG_MINED_HEADER = 5,
-    MSG_SEALED_HEADER = MSG_MINED_HEADER,
-    MSG_SEALED_BLOCK = MSG_MINED_HEADER,
     MSG_AVA_MEMPOOL_BATCH = 0x20000006,
     MSG_AVA_PROOF = 0x1f000001,
     MSG_AVA_STAKE_CONTENDER = 0x1f000002,
@@ -749,21 +733,11 @@ public:
         auto k = GetKind();
         return k == MSG_CMPCT_BLOCK;
     }
-    bool IsMsgMinedHeader() const {
-        auto k = GetKind();
-        return k == MSG_MINED_HEADER;
-    }
-    bool IsMsgSealedHeader() const {
-        return IsMsgMinedHeader();
-    }
-    bool IsMsgSealedBlock() const {
-        return IsMsgMinedHeader();
-    }
 
     bool IsGenBlkMsg() const {
         auto k = GetKind();
         return k == MSG_BLOCK || k == MSG_FILTERED_BLOCK ||
-               k == MSG_CMPCT_BLOCK || k == MSG_MINED_HEADER;
+               k == MSG_CMPCT_BLOCK;
     }
 };
 
