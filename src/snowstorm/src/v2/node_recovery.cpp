@@ -260,6 +260,7 @@ void SnowstormNode::Impl::handle(const HoldSpaceAvailable &) {
 }
 /** §7.3. A dead token is ignored before any field is read; illegal live values change nothing. */
 void SnowstormNode::Impl::handle(const BodyOutcome &event) {
+    if (repair_outcome(event)) return;
     const auto token = tokens_.find(event.fetch_id);
     if (token == tokens_.end()) {
         ++counters_.stale_body_outcomes;

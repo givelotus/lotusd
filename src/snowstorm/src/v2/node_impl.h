@@ -138,6 +138,26 @@ struct PeerState {
 struct PeerTiming {
     PollId late_poll_id{};  // §6.9: the late record. Poll IDs start at 1, so 0 means empty.
     Time late_sent{};
+    std::optional<Time> repair_started;  // §6.12: limits a poller to one repair per interval.
+    std::optional<Time> repair_served;   // §6.12: limits a responder per connection.
+};
+/** §6.12: one running repair, in a slot outside K. It exists only after the trigger fires. */
+struct RepairSession {
+    PeerId peer{};
+    PollId poll_id{};
+    Nonce nonce{};
+    Header header{};
+    Time deadline{};
+    std::vector<RepairRange> ranges;
+};
+/** §6.12: a repair-bound record for one (ID, hash), kept apart from the ID's rows of §7.1. */
+struct RepairFetch {
+    FetchId token{};
+    ShortId id{};
+    TxHash hash{};
+    PeerId donor{};
+    Time deadline{};
+    bool awaiting_admission{};
 };
 /** §6.5: one captured record. Vote totals accumulate here as replies arrive. */
 struct CaptureRecord {
@@ -349,6 +369,20 @@ private:
     void handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes);
     void resolve_terminal(detail::Slot &slot, TerminalCause cause);
     void note_late_record(const detail::Slot &slot);
+    // --- node_repair.cpp: §6.12.
+    void start_repair();
+    void send_repair_request(detail::RepairSession &session);
+    void handle_repair_request(PeerId peer, detail::PeerState &state, ByteSpan bytes);
+    void handle_repair_reply(PeerId peer, ByteSpan bytes);
+    bool abort_repair_on_abstain(PeerId peer, PollId poll_id);
+    void end_repair(std::size_t index);
+    void clear_repairs();
+    void expire_repairs();
+    void forget_repair_peer(PeerId peer);
+    bool repair_outcome(const BodyOutcome &event);
+    bool repair_admission(const AdmittedEntry &entry, ShortId id);
+    void repair_summary(const Nonce &nonce, std::span<const BodyPtr> bodies, RepairRange range, RepairRangeReply &out, bool list_hashes) const;
+    void collect_candidate_bodies(const detail::BatchRecord *history, std::vector<BodyPtr> &out) const;
     void handle_match(detail::Slot &slot, const ReplyMatch &reply);
     void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
     void handle_fallback(std::size_t slot_index, const Reply &reply);
@@ -441,6 +475,9 @@ private:
     detail::TMap<Root, EpochNumber> prefix_index_;
     detail::TMap<PeerId, detail::PeerState> peers_;
     detail::TMap<PeerId, detail::PeerTiming> peer_timing_;
+    std::vector<detail::RepairSession> repairs_;
+    std::vector<detail::RepairFetch> repair_fetches_;
+    std::vector<TxHash> repair_failed_;  // §6.12: ascending, within the failure-mark limit.
     std::vector<detail::BatchRecord> batches_;
     mutable std::vector<TxHandle> view_members_;
     detail::Bucket node_budget_;

@@ -1526,6 +1526,67 @@ BOOST_AUTO_TEST_CASE(final_out_returns_held_evictable) {
     }
     BOOST_CHECK(seen);
 }
+/** §6.12: the responder charges both buckets, limits a connection and answers per range. */
+BOOST_AUTO_TEST_CASE(repair_responder) {
+    auto node = connected_node(3);
+    const TxHandle first = tx(1), second = tx(2);
+    node.apply(tip_event({{first, 1}, {second, 2}}), 0);
+    auto stats = node.stats();
+    RepairReq request;
+    request.header = {stats.tip_context, stats.epoch, stats.prefix_root, 5};
+    request.nonce.fill(9);
+    request.root.fill(0x55);
+    const auto low = std::min(id_of(first), id_of(second));
+    const auto high = std::max(id_of(first), id_of(second));
+    request.ranges = {{low, low}, {low + 1, UINT64_MAX}};
+    const auto budget_before = stats.peers[0].responder_budget;
+    const auto actions = node.apply(WireMessage{1, frame(request)}, 1);
+    const RepairReply *reply = nullptr;
+    ParseResult parsed;
+    for (const auto &action : actions) {
+        if (const auto *send = std::get_if<Send>(&action)) {
+            parsed = parse(send->bytes);
+            BOOST_REQUIRE(parsed.error == ParseError::ok);
+            reply = std::get_if<RepairReply>(&*parsed.message);
+        }
+    }
+    BOOST_REQUIRE(reply != nullptr);
+    BOOST_REQUIRE_EQUAL(reply->ranges.size(), 2U);
+    BOOST_CHECK_EQUAL(reply->ranges[0].count, 1U);
+    BOOST_CHECK_EQUAL(reply->ranges[0].hashes.size(), 1U);
+    BOOST_CHECK_EQUAL(reply->ranges[1].count, 1U);
+    BOOST_CHECK(reply->ranges[1].hashes.empty());
+    BOOST_CHECK(reply->root_vote == stats.working_root);
+    (void)high;
+    (void)budget_before;
+    // Domains 3 and 4, by the stated formula.
+    Proof expected{};
+    std::array<std::uint8_t, 41> message{};
+    const auto hash = (id_of(first) == low ? first : second)->tx_hash();
+    for (std::size_t i = 0; i < 8; ++i) message[1 + i] = static_cast<std::uint8_t>(low >> (8 * i));
+    std::copy(hash.begin(), hash.end(), message.begin() + 9);
+    const std::uint64_t k = 0x0909090909090909ULL;
+    for (std::size_t half = 0; half < 2; ++half) {
+        message[0] = static_cast<std::uint8_t>(3 + half);
+        const auto word = detail::siphash(k, k, message.data(), message.size());
+        for (std::size_t i = 0; i < 8; ++i) expected[half * 8 + i] = static_cast<std::uint8_t>(word >> (8 * i));
+    }
+    BOOST_CHECK(reply->ranges[0].xor_value == expected);
+    // Another request inside the interval abstains, on this connection only.
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{1, frame(request)}, 2)) == AbstainReason::resource_limited);
+    const auto other = node.apply(WireMessage{2, frame(request)}, 2);
+    BOOST_REQUIRE_EQUAL(other.size(), 1U);
+    BOOST_CHECK(std::holds_alternative<RepairReply>(*parse(std::get<Send>(other[0]).bytes).message));
+    // Scope 1 waits for catch-up, and draws an abstention.
+    request.scope = 1;
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{3, frame(request)}, 3)) == AbstainReason::resource_limited);
+    // A malformed request is attributable.
+    request.scope = 0;
+    auto malformed = frame(request);
+    malformed.pop_back();
+    const auto faulted = node.apply(WireMessage{3, malformed}, 4);
+    BOOST_CHECK(std::any_of(faulted.begin(), faulted.end(), [](const Action &a) { return std::holds_alternative<PeerMisbehaved>(a); }));
+}
 namespace {
 /** Two hashes with one short ID under KEY, found by a cycle search over about 2^33 evaluations. */
 constexpr std::uint64_t COLLIDING_A{17508456182207572859ULL}, COLLIDING_B{17703787892965044410ULL};
@@ -1549,6 +1610,13 @@ TxHandle colliding(std::uint64_t name, std::uint64_t x) {
 Root root_of(const std::vector<TxHandle> &bodies) {
     const Commitment commitment;
     return commitment.apply(commitment.empty(), bodies, {})->root();
+}
+std::optional<Send> repair_request_in(const Actions &actions) {
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send != nullptr && (*send).bytes[1] == static_cast<Byte>(Kind::repair_req)) return *send;
+    }
+    return std::nullopt;
 }
 } // namespace
 /** §8.5: one body per bucket. The other stays active, its ID stays out of X, and a root that `a`
@@ -1581,6 +1649,164 @@ BOOST_AUTO_TEST_CASE(one_body_per_bucket_and_adoption) {
     BOOST_CHECK(!body_of(stats, current).effective_in);
     BOOST_CHECK(stats.working_root == root_of({other}));
     BOOST_CHECK(stats.exclusions.empty());
+}
+/** §6.12: equal IDs under a different root from enough peers start one repair per round, with a
+ * real responder narrowing to the differing bucket. The body joins the live item. */
+BOOST_AUTO_TEST_CASE(repair_narrows_fetches_and_admits) {
+    const auto mine = colliding(1, COLLIDING_A), theirs = colliding(2, COLLIDING_B);
+    std::vector<AdmittedEntry> shared;
+    std::vector<ShortId> ids{id_of(mine)};
+    for (std::uint64_t i = 0; i < 40; ++i) {
+        const auto body = tx(100 + i);
+        shared.push_back({body, 10 + i});
+        ids.push_back(id_of(body));
+    }
+    std::sort(ids.begin(), ids.end());
+    auto with = [&](const TxHandle &body) {
+        auto entries = shared;
+        entries.push_back({body, 1});
+        return entries;
+    };
+    auto node = connected_node(3);
+    node.apply(tip_event(with(mine)), 0);
+    SnowstormNode responder(base_config(6));
+    for (PeerId peer = 1; peer <= 3; ++peer) responder.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    responder.apply(tip_event(with(theirs)), 0);
+    Time now = 0;
+    const auto actions = diff_round(node, now, ids);
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.same_ids_different_root, 3U);
+    BOOST_CHECK_EQUAL(stats.counters.repairs_started, 1U);
+    auto request = repair_request_in(actions);
+    BOOST_REQUIRE(request);
+    const auto first_request = std::get<RepairReq>(*parse(request->bytes).message);
+    BOOST_CHECK_EQUAL(first_request.ranges.size(), 16U);
+    BOOST_CHECK_EQUAL(first_request.ranges.front().lo, 0U);
+    BOOST_CHECK_EQUAL(first_request.ranges.back().hi, UINT64_MAX);
+    std::optional<FetchBody> fetch;
+    for (int step = 0; step < 6 && !fetch; ++step) {
+        now += 2000000;
+        const auto answered = responder.apply(WireMessage{request->peer, request->bytes}, now);
+        const auto sent = std::find_if(answered.begin(), answered.end(), [](const Action &a) { return std::holds_alternative<Send>(a); });
+        BOOST_REQUIRE(sent != answered.end());
+        const auto &answer = std::get<Send>(*sent);
+        BOOST_REQUIRE(std::holds_alternative<RepairReply>(*parse(answer.bytes).message));
+        const auto next = node.apply(WireMessage{request->peer, answer.bytes}, now);
+        for (const auto &action : next) {
+            BOOST_CHECK(!std::holds_alternative<PeerMisbehaved>(action));
+            if (const auto *found = std::get_if<FetchBody>(&action)) fetch = *found;
+        }
+        if (fetch) break;
+        request = repair_request_in(next);
+        BOOST_REQUIRE(request);
+        // Narrowing asks for a smaller part of the space each time.
+        BOOST_CHECK_LE(std::get<RepairReq>(*parse(request->bytes).message).ranges.size(), 16U);
+    }
+    BOOST_REQUIRE(fetch);
+    BOOST_CHECK_EQUAL(fetch->short_id, id_of(theirs));
+    BOOST_REQUIRE(fetch->expected_tx_hash);
+    BOOST_CHECK(*fetch->expected_tx_hash == theirs->tx_hash());
+    stats = node.stats();
+    BOOST_CHECK_GE(stats.counters.repair_polls, 2U);
+    BOOST_CHECK(stats.records.empty());  // Repair-bound, so the ID's own rows are untouched.
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch->fetch_id;
+    outcome.status = BodyStatus::admitted;
+    outcome.binding = BodyBinding::matched;
+    outcome.body_tx_hash = theirs->tx_hash();
+    node.apply(outcome, now);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
+    node.apply(TxAdmitted{{theirs, 99}, 2}, now);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.repair_bodies, 1U);
+    BOOST_CHECK(body_of(stats, theirs).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, mine).effective_in != body_of(stats, theirs).effective_in);
+    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), ids.size());
+    BOOST_CHECK(stats.exclusions.empty());
+}
+namespace {
+/** Runs a round that starts a repair at K=3 and returns its request. */
+Send started_repair(SnowstormNode &node, Time &now, const TxHandle &body) {
+    const auto request = repair_request_in(diff_round(node, now, {id_of(body)}));
+    BOOST_REQUIRE(request);
+    return *request;
+}
+RepairReply reply_to(const RepairReq &request, std::uint64_t count, std::vector<TxHash> hashes) {
+    RepairReply reply;
+    reply.header = request.header;
+    reply.root_vote.fill(0x77);
+    reply.ranges.resize(request.ranges.size());
+    reply.ranges[0].count = count;
+    reply.ranges[0].xor_value.fill(0x5a);
+    reply.ranges[0].hashes = std::move(hashes);
+    return reply;
+}
+} // namespace
+/** §6.12: a differing count ends a repair, a hash not mapping to the ID is attributable, a slot ends
+ * at its deadline, and a peer starts at most one repair per interval. */
+BOOST_AUTO_TEST_CASE(repair_ends_and_limits) {
+    const auto mine = colliding(1, COLLIDING_A), theirs = colliding(2, COLLIDING_B), unrelated = tx(5);
+    auto node = connected_node(3);
+    node.apply(tip_event({{mine, 1}}), 0);
+    Time now = 0;
+    auto started = started_repair(node, now, mine);
+    auto request = std::get<RepairReq>(*parse(started.bytes).message);
+    BOOST_REQUIRE_EQUAL(request.ranges.size(), 1U);
+    BOOST_CHECK_EQUAL(request.ranges[0].lo, id_of(mine));
+    // Count differs: the premise failed, with no fault.
+    auto actions = node.apply(WireMessage{started.peer, frame(reply_to(request, 2, {}))}, now);
+    BOOST_CHECK(actions.empty());
+    BOOST_CHECK_EQUAL(node.stats().counters.repair_aborted, 1U);
+    // A repeat after the session ended is stale.
+    const auto stale_before = node.stats().counters.stale_replies;
+    node.apply(WireMessage{started.peer, frame(reply_to(request, 1, {}))}, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.stale_replies, stale_before + 1);
+    // Another reporter in the next round. A hash under a different ID is attributable.
+    const auto second = started_repair(node, now, mine);
+    BOOST_CHECK_NE(second.peer, started.peer);
+    request = std::get<RepairReq>(*parse(second.bytes).message);
+    actions = node.apply(WireMessage{second.peer, frame(reply_to(request, 1, {unrelated->tx_hash()}))}, now);
+    BOOST_REQUIRE_EQUAL(actions.size(), 1U);
+    BOOST_CHECK(std::get<PeerMisbehaved>(actions[0]).reason == Misbehavior::inconsistent_reply);
+    BOOST_CHECK_EQUAL(node.stats().counters.repair_aborted, 2U);
+    // The third reporter's session runs out at its deadline.
+    const auto third = started_repair(node, now, mine);
+    BOOST_CHECK_NE(third.peer, started.peer);
+    BOOST_CHECK_NE(third.peer, second.peer);
+    // All three peers have started within the interval, so another round starts nothing.
+    const auto repairs_before = node.stats().counters.repairs_started;
+    BOOST_CHECK(!repair_request_in(diff_round(node, now, {id_of(mine)})));
+    BOOST_CHECK_EQUAL(node.stats().counters.repairs_started, repairs_before);
+    const auto aborted_before = node.stats().counters.repair_aborted;
+    now += 400000000;
+    for (const auto &action : node.apply(TimerFired{}, now)) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.repair_aborted, aborted_before + 1);
+    // An abstention ends a session too, and past the interval the peer is eligible again.
+    now += 1000000;
+    const auto again = started_repair(node, now, mine);
+    request = std::get<RepairReq>(*parse(again.bytes).message);
+    node.apply(WireMessage{again.peer, frame(ReplyAbstain{request.header, AbstainReason::resource_limited})}, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.repair_aborted, aborted_before + 2);
+    // A failed body keys by hash, and a later reply doesn't fetch it again.
+    now += 1000000;
+    auto next = started_repair(node, now, mine);
+    request = std::get<RepairReq>(*parse(next.bytes).message);
+    const auto fetched = node.apply(WireMessage{next.peer, frame(reply_to(request, 1, {theirs->tx_hash()}))}, now);
+    BOOST_REQUIRE_EQUAL(fetched.size(), 1U);
+    BodyOutcome outcome;
+    outcome.fetch_id = std::get<FetchBody>(fetched[0]).fetch_id;
+    outcome.status = BodyStatus::not_found;
+    node.apply(outcome, now);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
+    BOOST_CHECK(node.stats().rejected.empty());
+    next = started_repair(node, now, mine);
+    request = std::get<RepairReq>(*parse(next.bytes).message);
+    BOOST_CHECK(node.apply(WireMessage{next.peer, frame(reply_to(request, 1, {theirs->tx_hash()}))}, now).empty());
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

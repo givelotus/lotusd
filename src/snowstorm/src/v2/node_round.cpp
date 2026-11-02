@@ -297,6 +297,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
             clear_root_run();
         }
     }
+    if (!success) start_repair();
     // 5. Sizing and timing.
     std::uint32_t unanswered{};
     bool observed = false;
