@@ -370,7 +370,8 @@ BOOST_AUTO_TEST_CASE(T22_basis_check_alias) {
         d.send(poll, diff_reply(poll, claim_for(poll, implied, without(implied, ida)), options));
         // The round is still open to read the slot, until the last one resolves.
         if (i == 0) {
-            const auto *slot = slot_of(s.host.stats(s.node), poll.peer);
+            const auto slot_stats = s.host.stats(s.node);
+            const auto *slot = slot_of(slot_stats, poll.peer);
             BOOST_REQUIRE(slot != nullptr);
             BOOST_CHECK(slot->state == SlotState::terminal);
             BOOST_CHECK(slot->cause == TerminalCause::basis_check_mismatch);
@@ -572,7 +573,8 @@ BOOST_AUTO_TEST_CASE(T22_minus_then_plus_across_attempts) {
     BOOST_CHECK(fetch_peers(s.host, s.node, idw) == std::vector<PeerId>{p0});
     // Rescue adds no observation: the undecoded reply cast no vote on c.
     d.end_round();
-    const auto *item = find_item(s.host.stats(s.node), idc);
+    const auto item_stats = s.host.stats(s.node);
+    const auto *item = find_item(item_stats, idc);
     BOOST_REQUIRE(item != nullptr);
     BOOST_CHECK_EQUAL(item->count_in, 0U);
     BOOST_CHECK_EQUAL(item->count_out, 0U);
