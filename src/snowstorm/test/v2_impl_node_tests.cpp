@@ -2745,6 +2745,12 @@ BOOST_AUTO_TEST_CASE(plurality_floor_values) {
     BOOST_CHECK_EQUAL(rules::plurality_floor(23, 37, 23), 23U);
     BOOST_CHECK_EQUAL(rules::plurality_floor(26, 37, 23), 26U);
     BOOST_CHECK_EQUAL(rules::plurality_floor(38, 37, 23), 38U);
+    // The default never needs raising: it isn't below `a` at any K from 7.
+    for (std::uint32_t k = 7; k <= 64; ++k) {
+        std::uint32_t threshold{};
+        BOOST_REQUIRE(success_threshold(k, base_config(5).beta_max, threshold) == ApiError::ok);
+        BOOST_CHECK_GE(default_plurality_floor(k), threshold);
+    }
     const auto bars = vote_thresholds(37, 23);
     const auto moved = [&](std::uint32_t yes, std::uint32_t no, std::uint32_t configured) {
         const auto floor = rules::plurality_floor(configured, 37, 23);
