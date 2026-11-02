@@ -184,6 +184,8 @@ private:
     constraint::Result evaluate() const;
     std::vector<Body> tracked_not_frozen() const;
     std::vector<Body> live_final_in() const;
+    std::vector<Body> all_tracked() const;
+    std::set<Key> final_or_frozen() const;
     Config config_;
     IdleBehaviour idle_;
     std::map<Key, Tracked> bodies_;

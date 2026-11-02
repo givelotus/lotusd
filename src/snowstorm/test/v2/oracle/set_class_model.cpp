@@ -73,7 +73,7 @@ constraint::Result Model::evaluate() const {
     for (const auto &[key, t] : bodies_) {
         if (t.cls == Class::active) {
             const auto &item = items_.at(t.body.id);
-            active.push_back({t.body, item.stored_in, item.finality, item.count_in, item.count_out, marks_.contested(t.body)});
+            active.push_back({t.body, item.stored_in, item.finality, item.count_in, item.count_out, contested(key)});
         } else if (t.cls == Class::frozen) {
             prefix.push_back(t.body);
         } else {
@@ -101,13 +101,24 @@ std::vector<Body> Model::live_final_in() const {
 }
 bool Model::contested(const Key &key) const {
     const auto it = bodies_.find(key);
-    return it != bodies_.end() && it->second.cls != Class::frozen && marks_.contested(it->second.body);
+    if (it == bodies_.end() || it->second.cls == Class::frozen) return false;
+    return marks_.contested(it->second.body) || marks_.contested_with_no_record(all_tracked(), final_or_frozen()).contains(key);
 }
-void Model::round_ended() { marks_.round_end(tracked_not_frozen(), {}, [&] {
+std::vector<Body> Model::all_tracked() const {
+    std::vector<Body> out;
+    for (const auto &[key, t] : bodies_) out.push_back(t.body);
+    return out;
+}
+std::set<Key> Model::final_or_frozen() const {
     std::set<Key> keys;
     for (const auto &body : live_final_in()) keys.insert(body.key);
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::frozen) keys.insert(key);
+    }
     return keys;
-}()); }
+}
+// §8.5's bound needs a set with no frozen or FINAL-in member, so the frozen spenders go in too.
+void Model::round_ended() { marks_.round_end(all_tracked(), {}, final_or_frozen()); }
 std::set<Key> Model::working() const { return evaluate().working; }
 IdSet Model::working_ids() const {
     IdSet out;
@@ -292,7 +303,7 @@ Discovery Model::discover(u64 id, u64 donor, bool over_quota) {
             // Any other stays in U, and the idle seam makes a cut due.
             bool other = false, any_contested = false;
             for (const auto *t : open) {
-                if (marks_.contested(t->body)) {
+                if (contested(t->body.key)) {
                     bodies_.at(t->body.key).cls = Class::active;
                     any_contested = true;
                 } else {
@@ -435,7 +446,7 @@ OutcomeEffect Model::outcome(u64 id, u64 donor, Outcome result, const std::optio
     case Outcome::refused_hold_limit:
     case Outcome::refused_hold_budget:
         // §7.3: nonpunitive, charges no donor. Only hold_limit sets marks, on the outpoints it lists.
-        if (result == Outcome::refused_hold_limit) marks_.deny(conflict_outpoints, live_final_in());
+        if (result == Outcome::refused_hold_limit) marks_.deny(conflict_outpoints, all_tracked(), live_final_in());
         hold_backoff_.insert(id);
         effect.entered_hold_backoff = true;
         if (final_in) {
@@ -498,7 +509,11 @@ CutEffect Model::cut() {
         if (t.cls == Class::open) open.push_back(t.body);
         else if (t.cls == Class::frozen) prefix.push_back(t.body);
     }
-    const auto selection = cut::select(open, prefix, {}, marks_.contested_among(open));
+    std::set<Key> contested_open;
+    for (const auto &body : open) {
+        if (contested(body.key)) contested_open.insert(body.key);
+    }
+    const auto selection = cut::select(open, prefix, {}, contested_open);
     effect.selected = selection.selected.size();
     effect.active_out = selection.active_out.size();
     effect.deferred = selection.deferred.size();
