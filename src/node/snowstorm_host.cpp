@@ -1166,6 +1166,11 @@ void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
             break;
         case AdmissionVerdict::INVALID:
             outcome.status = ss::BodyStatus::invalid;
+            // A body failing consensus is no difference in policy or an honest
+            // race, and cost script checks under cs_main. Ordinary relay
+            // penalizes the same thing.
+            ++m_counters.penalized;
+            m_peerman.DiscouragePeer(fetch.peer, "snowstorm-invalid-body");
             break;
         case AdmissionVerdict::REFUSED_POLICY:
             outcome.status = ss::BodyStatus::refused;
@@ -1746,9 +1751,10 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
 
 void SnowstormHost::HandleMisbehavior(const ss::PeerMisbehaved &action) {
     ++m_counters.misbehaved;
-    // Only the framing faults are penalized. A body the peer holds and we don't
-    // accept can come from different policy or an honest race, and the spec
-    // leaves the penalty to the host.
+    // Of what the core reports, only the framing faults are penalized. A body the
+    // peer holds and we don't accept can come from different policy or an honest
+    // race, and the spec leaves the penalty to the host. CompleteVerdict handles
+    // the one that can't.
     switch (action.reason) {
         case ss::Misbehavior::malformed_message:
         case ss::Misbehavior::oversize_or_limit:
