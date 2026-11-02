@@ -24,9 +24,11 @@ class K37(SnowstormConflictTest):
         super().add_options(parser)
         parser.add_argument("--stop-on-miss",action="store_true",dest="stop_on_miss",
                             help="Stop at the first unresolved try, so its trace is short")
+        parser.add_argument("--mincut-ms",type=int,default=1000,dest="mincut_ms",
+                            help="-snowstormmincutms: the cut delay both spends arrive inside")
     def set_test_params(self):
         super().set_test_params()
-        self.extra_args=[list(a)+['-snowstormmincutms=1000'] for a in self.extra_args]
+        self.extra_args=[list(a)+[f'-snowstormmincutms={self.options.mincut_ms}'] for a in self.extra_args]
     def mem(self,label):
         pids=[str(n.process.pid) for n in self.nodes]
         o=subprocess.run(["ps","-o","rss=,%cpu=","-p",",".join(pids)],capture_output=True,text=True).stdout.split()
@@ -74,7 +76,9 @@ class K37(SnowstormConflictTest):
         self.wait_until(lambda: all(n.getbestblockhash()==tip and self.info(n)["tip"]==tip for n in self.nodes),timeout=120)
     def run_test(self):
         self.wallet=MiniWallet(self.nodes[0])
-        self.generate(self.wallet,120,sync_fun=self.no_op); self.sync_blocks(timeout=300); self.wait_for_peers()
+        # One coin a try, one for the descendants, and each only after coinbase maturity.
+        coins=self.options.tries*len(self.options.splits.split(","))+1
+        self.generate(self.wallet,120+coins,sync_fun=self.no_op); self.sync_blocks(timeout=300); self.wait_for_peers()
         self.log.info("K37 K=%s",self.info(self.nodes[0])["core"]["round_k"]); self.mem("start")
         res={}
         for start in self.options.splits.split(","):
