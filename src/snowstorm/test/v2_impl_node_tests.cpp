@@ -2745,6 +2745,62 @@ BOOST_AUTO_TEST_CASE(tip_reset_ends_cut_pacing) {
     (void)next_round_when_due(node, now, LIMIT);
     BOOST_CHECK_LT(now - previous, 500000);
 }
+namespace {
+/** One round: each listed peer in turn asserts its set, and the rest abstain. */
+void vote_round(SnowstormNode &node, Time &now, const std::vector<std::vector<ShortId>> &asserted) {
+    const auto round = open_round(node, now);
+    for (std::size_t i = 0; i < round.polls.size(); ++i) {
+        const auto &[peer, poll] = round.polls[i];
+        if (i < asserted.size()) node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, asserted[i]))}, now);
+        else node.apply(WireMessage{peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+}
+} // namespace
+/** §8.5: closure removing a kept member clears its IN run at that round's end, even stored OUT, and
+ * it gains none until unblocked. Its counters go on moving. */
+BOOST_AUTO_TEST_CASE(closure_clears_a_stored_out_members_run) {
+    auto node = connected_node(8);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const TxHandle parent = tx(5), anchor = tx(6);
+    // The lower key, so the preferred member while both are stored OUT at level margins.
+    const TxHandle member = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}, shared});
+    const TxHandle rival = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+    node.apply(tip_event({{parent, 1}, {anchor, 2}, {member, 3}, {rival, 4}}), 0);
+    Time now = 0;
+    const auto id = id_of(member);
+    // Five of eight say NO to both members: a majority of K moves the counters, below `a` no run starts.
+    const std::vector<std::vector<ShortId>> against(5, sorted_ids({parent, anchor}));
+    for (int round = 0; round < 3; ++round) vote_round(node, now, against);
+    auto stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
+    BOOST_REQUIRE(item_of(stats, id_of(rival)).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, member).effective_in);
+    // Seven YES, at the FINAL-in gate, while kept: an IN run while stored OUT. The parent is at 1:0.
+    vote_round(node, now, std::vector<std::vector<ShortId>>(7, sorted_ids({parent, anchor, member})));
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 1U);
+    BOOST_CHECK(item_of(stats, id).run_side == Preference::in);
+    // The parent's NO votes tie it, then take it OUT at step 2, and closure removes the member at step 3.
+    const std::vector<std::vector<ShortId>> without_parent(7, sorted_ids({anchor, member}));
+    vote_round(node, now, without_parent);
+    BOOST_CHECK_EQUAL(item_of(node.stats(), id).run_length, 2U);
+    BOOST_CHECK(body_of(node.stats(), member).effective_in);
+    vote_round(node, now, without_parent);
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, member).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, member).effective_in);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_score, 0U);
+    BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 3U);
+    // Still blocked: more YES moves the counters and gives no run.
+    vote_round(node, now, without_parent);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 4U);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+}
 /** §12: first-peel cost on the owner thread, unbudgeted by the contract, which leaves it to be measured.
  * Not run by default. Reproduce in an optimised build with:
  *   snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_first_peel_cost --log_level=message */

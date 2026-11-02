@@ -656,10 +656,11 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         }
     }
     bool changed = already_changed;
-    std::vector<ShortId> set_blocked, contested_ids;
+    std::vector<ShortId> set_blocked, closure_blocked, contested_ids;
     for (const auto &body : bodies_) {
         if (body.cls != BodyClass::active) continue;
         set_in_w(&body, body.kept, changed);
+        if (body.blocked_dependency) closure_blocked.push_back(body.id);
         // §8.5: every member of a conflict set other than the kept one is blocked.
         if (!body.kept && body.in_conflict_set && body.contributes && !body.blocked_dependency) body.blocked_conflict = true;
         if (body.contested) {
@@ -671,12 +672,15 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         if (body.blocked_conflict) set_blocked.push_back(body.id);
     }
     std::sort(set_blocked.begin(), set_blocked.end());
+    std::sort(closure_blocked.begin(), closure_blocked.end());
     std::sort(contested_ids.begin(), contested_ids.end());
     // §8.5: activating a constraint clears the nonterminal IN run, and keeps the counters.
     for (auto &[id, item] : items_) {
-        const bool blocked = item.active_bodies > 0 && item.w_bodies == 0 &&
-            !std::binary_search(contested_ids.begin(), contested_ids.end(), id) &&
+        // Closure blocks whatever the stored preference. A contested body is exempt from the conflict step only.
+        const bool by_closure = std::binary_search(closure_blocked.begin(), closure_blocked.end(), id);
+        const bool by_conflict = !std::binary_search(contested_ids.begin(), contested_ids.end(), id) &&
             (item.preference == Preference::in || std::binary_search(set_blocked.begin(), set_blocked.end(), id));
+        const bool blocked = item.active_bodies > 0 && item.w_bodies == 0 && (by_closure || by_conflict);
         if (blocked && !item.blocked && item.finality == Finality::none && item.run_side == detail::RunSide::in) {
             item.run_side = detail::RunSide::none;
             item.run_length = 0;
