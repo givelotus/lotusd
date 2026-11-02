@@ -1,6 +1,8 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 #include "host.h"
+#include <cstdio>
+#include <cstdlib>
 #include "../oracle/capture_model.h"
 #include "../oracle/common.h"
 #include "../oracle/constraint_model.h"
@@ -149,6 +151,11 @@ public:
     Scheduler scheduler;
     LinkRng rng;
     std::map<std::tuple<NodeId, PeerId, ShortId>, BodyRule> rules;
+    /** Lowest K any audited call saw. SNOWSTORM_TEST_REPORT_K prints it, to list which cases run at small K. */
+    std::uint32_t lowest_k{};
+    ~Impl() {
+        if (lowest_k != 0 && std::getenv("SNOWSTORM_TEST_REPORT_K")) std::fprintf(stderr, "LOWEST_K %u\n", lowest_k);
+    }
     std::vector<Observation> observations;
     std::size_t observation_bytes{};
     Transcript transcript;
@@ -374,8 +381,7 @@ public:
                 }
                 for (const auto &b : s.bodies) {
                     if (b.body_class != BodyClass::active) continue;
-                    // §10's flags say why a stored IN body is outside W. A stored-OUT member has no such reason.
-                    if (items.at(b.item)->preference != Preference::in) continue;
+                    // §10: why a body, stored IN or OUT, is blocked.
                     require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
                     require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
                 }
@@ -643,6 +649,7 @@ public:
                     require(timer_at->at >= time, "a timer scheduled in the past");
                 }
             }
+            if (after.latched_k != 0 && (lowest_k == 0 || after.latched_k < lowest_k)) lowest_k = after.latched_k;
             Observation observation{n, time, name, std::move(*before), std::move(after), actions};
             if (observer) callback([&] { observer(observation); });
             if (options.retain_observations) {
