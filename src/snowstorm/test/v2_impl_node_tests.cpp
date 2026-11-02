@@ -1190,7 +1190,7 @@ BOOST_AUTO_TEST_CASE(majority_rules_of_contract_v5) {
     const VoteThresholds bars{24, 19, 31};
     using rules::Majority;
     const auto update = [&](Majority now, std::uint32_t yes, std::uint32_t no, bool conflict = false) {
-        return rules::update_majority(now, yes, no, 37, 29, bars, conflict);
+        return rules::update_majority(now, yes, no, 37, 29, bars, conflict, 29);
     };
     // Below `a` in total, nothing moves.
     auto m = update({3, 1, Preference::in}, 20, 8);
@@ -2363,7 +2363,7 @@ BOOST_AUTO_TEST_CASE(retry_rate_limits_peel_attempts) {
 BOOST_AUTO_TEST_CASE(conflict_fallback_at_k_8) {
     const auto bars = vote_thresholds(8, 6);
     const auto update = [&](rules::Majority now, std::uint32_t yes, std::uint32_t no) {
-        return rules::update_majority(now, yes, no, 8, 6, bars, true);
+        return rules::update_majority(now, yes, no, 8, 6, bars, true, 6);
     };
     BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 4, 2).count_in, 1U);
     BOOST_CHECK_EQUAL(update({0, 0, Preference::in}, 2, 4).count_out, 1U);
@@ -2373,7 +2373,11 @@ BOOST_AUTO_TEST_CASE(conflict_fallback_at_k_8) {
     BOOST_CHECK_EQUAL(few.count_in + few.count_out, 0U);
     BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 5, 0).count_in, 1U);  // A majority needs no quorum.
 
-    auto node = connected_node(8);
+    // Floor `a`, since the default is 7 at K=8.
+    auto config = base_config(5);
+    config.conflict_plurality_floor = 1;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const OutPointKey shared{make_id(50, 3), 0};
     const auto left = spender(1, shared), right = spender(2, shared), anchor = tx(3);
     node.apply(tip_event({{left, 1}, {right, 2}, {anchor, 3}}), 0);
@@ -2729,6 +2733,63 @@ BOOST_AUTO_TEST_CASE(activation_beside_an_out_parent_blocks_at_once) {
     const auto stats = node.stats();
     BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::active);
     BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+}
+/** §8.2: the floor at K=37, its default, and a value above K or below `a`, in the rule. */
+BOOST_AUTO_TEST_CASE(plurality_floor_values) {
+    BOOST_CHECK_EQUAL(rules::plurality_floor(0, 37, 23), 30U);
+    BOOST_CHECK_EQUAL(rules::plurality_floor(0, 8, 6), 7U);
+    BOOST_CHECK_EQUAL(rules::plurality_floor(1, 37, 23), 23U);
+    BOOST_CHECK_EQUAL(rules::plurality_floor(23, 37, 23), 23U);
+    BOOST_CHECK_EQUAL(rules::plurality_floor(26, 37, 23), 26U);
+    BOOST_CHECK_EQUAL(rules::plurality_floor(38, 37, 23), 38U);
+    const auto bars = vote_thresholds(37, 23);
+    const auto moved = [&](std::uint32_t yes, std::uint32_t no, std::uint32_t configured) {
+        const auto floor = rules::plurality_floor(configured, 37, 23);
+        const auto result = rules::update_majority({0, 0, Preference::out}, yes, no, 37, 23, bars, true, floor);
+        return result.count_in + result.count_out;
+    };
+    // y+n of 29 and 30, with no majority of K, at the default.
+    BOOST_CHECK_EQUAL(moved(15, 14, 0), 0U);
+    BOOST_CHECK_EQUAL(moved(16, 14, 0), 1U);
+    BOOST_CHECK_EQUAL(moved(15, 15, 0), 0U);  // A tie moves nothing.
+    // Above K the fallback is off, as v5.5's rule, and a majority of K still counts.
+    BOOST_CHECK_EQUAL(moved(18, 17, 38), 0U);
+    BOOST_CHECK_EQUAL(moved(19, 17, 38), 1U);
+    // Below `a` it's `a`, as v5.6's rule.
+    BOOST_CHECK_EQUAL(moved(12, 10, 5), 0U);
+    BOOST_CHECK_EQUAL(moved(12, 11, 5), 1U);
+    // The floor doesn't touch an item outside a conflict set.
+    const auto outside = rules::update_majority({0, 0, Preference::out}, 12, 11, 37, 23, bars, false, 38);
+    BOOST_CHECK_EQUAL(outside.count_in + outside.count_out, 1U);
+}
+namespace {
+/** Three rounds of `yes` for the left member and `no` for the right, the rest abstaining: left's
+ * count_in, at 38 peers so that no coin applies. */
+std::uint64_t plurality_rounds(std::uint32_t configured, std::size_t yes, std::size_t no) {
+    auto config = base_config(5);
+    config.sample_size = 37;
+    config.conflict_plurality_floor = configured;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 38; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto left = spender(1, shared), right = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{left, 1}, {right, 2}, {anchor, 3}}), 0);
+    Time now = 0;
+    const auto for_left = sorted_ids({left, anchor}), for_right = sorted_ids({right, anchor});
+    std::vector<std::vector<ShortId>> asserted(yes, for_left);
+    asserted.insert(asserted.end(), no, for_right);
+    for (int round = 0; round < 3; ++round) vote_round(node, now, asserted);
+    return item_of(node.stats(), id_of(left)).count_in;
+}
+} // namespace
+/** §8.2: the Config value reaches the rule at a round end. */
+BOOST_AUTO_TEST_CASE(plurality_floor_comes_from_config) {
+    BOOST_CHECK_EQUAL(plurality_rounds(0, 15, 14), 0U);
+    BOOST_CHECK_GT(plurality_rounds(0, 16, 14), 0U);
+    BOOST_CHECK_EQUAL(plurality_rounds(38, 16, 14), 0U);
+    BOOST_CHECK_EQUAL(plurality_rounds(1, 12, 10), 0U);
+    BOOST_CHECK_GT(plurality_rounds(1, 12, 11), 0U);
+    BOOST_CHECK_EQUAL(plurality_rounds(0, 12, 11), 0U);
 }
 namespace {
 /** Random events on one node, with every reply shape that reaches the reference: a digest of all it
