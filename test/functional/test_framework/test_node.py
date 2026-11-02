@@ -111,6 +111,8 @@ class TestNode:
         self.stdout_dir = os.path.join(self.datadir, "stdout")
         self.stderr_dir = os.path.join(self.datadir, "stderr")
         self.chain = chain
+        # A previous release or stock node has no -debuglogjsonfile.
+        self.writes_json_log = True
         self.debug_log_json_path = self.chain_path / "debug-framework.jsonl"
         self.debug_log_json_start = 0
         self.host = host
@@ -374,7 +376,7 @@ class TestNode:
         )
         if not self.debug_log_json_path.is_absolute():
             self.debug_log_json_path = self.chain_path / self.debug_log_json_path
-        if supplied is None:
+        if supplied is None and self.writes_json_log:
             extra_args.append(f"-debuglogjsonfile={self.debug_log_json_path}")
         self.debug_log_json_start = (
             self.debug_log_json_path.stat().st_size
@@ -625,10 +627,11 @@ class TestNode:
         if stderr != expected_stderr:
             raise AssertionError(f"Unexpected stderr {stderr} != {expected_stderr}")
 
-        assert_no_drops(
-            read_records(self.debug_log_json_path, self.debug_log_json_start),
-            require_summary=return_code == 0 and self.rpc_connected,
-        )
+        if self.writes_json_log:
+            assert_no_drops(
+                read_records(self.debug_log_json_path, self.debug_log_json_start),
+                require_summary=return_code == 0 and self.rpc_connected,
+            )
         self.stdout.close()
         self.stderr.close()
 
