@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -146,6 +147,12 @@ void HandleError(int rc, const char *context = "libmdbx");
  * specific database.
  */
 const std::vector<uint8_t> &GetObfuscateKey(const CDBWrapper &w);
+
+/**
+ * Run a callback just before a LevelDB migration retires the old database,
+ * passing the bytes the new database still has unsynced. Only for tests.
+ */
+void SetLevelDBRetireHookForTesting(std::function<void(uint64_t)> hook);
 }; // namespace dbwrapper_private
 
 /** Batch of changes queued to be written to a CDBWrapper */
