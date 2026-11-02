@@ -2886,6 +2886,66 @@ BOOST_AUTO_TEST_CASE(requested_cut_and_disclosure_leave_the_hold) {
     BOOST_CHECK_GE(node.stats().round.start - previous, 500000);
 }
 namespace {
+/** A tip with a parent and an anchor, and a child this node has only as Pending, with its parent
+ * voted out by peers who hold the child. */
+struct PendingChild {
+    SnowstormNode node = connected_node(8);
+    TxHandle parent = tx(5), anchor = tx(6);
+    TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}});
+    Time now = 0;
+    ShortId id = id_of(child);
+    std::vector<std::vector<ShortId>> votes = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor, child}));
+    PendingChild() {
+        node.apply(tip_event({{parent, 1}, {anchor, 2}}), 0);
+        for (int round = 0;; ++round) {
+            BOOST_REQUIRE_LT(round, 20);
+            vote_round(node, now, votes);
+            const auto stats = node.stats();
+            const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id; });
+            if (found == stats.items.end()) continue;
+            if (item_of(stats, id_of(parent)).preference == Preference::out && found->run_length > 0) break;
+        }
+    }
+};
+} // namespace
+/** §8.5: a Pending item has no body to name its parents, so closure doesn't stop its run. */
+BOOST_AUTO_TEST_CASE(closure_does_not_block_a_pending_child) {
+    PendingChild f;
+    const auto length = item_of(f.node.stats(), f.id).run_length;
+    BOOST_REQUIRE(item_of(f.node.stats(), f.id).finality == Finality::none);
+    vote_round(f.node, f.now, f.votes);
+    BOOST_CHECK_EQUAL(item_of(f.node.stats(), f.id).run_length, length + 1);
+}
+/** §8.5: admission applies the rule. A nonterminal IN run clears and the body stays out of W. */
+BOOST_AUTO_TEST_CASE(closure_clears_a_pending_childs_run_at_admission) {
+    PendingChild f;
+    BOOST_REQUIRE(item_of(f.node.stats(), f.id).finality == Finality::none);
+    f.node.apply(TxAdmitted{{f.child, 3}, 3}, f.now);
+    const auto stats = f.node.stats();
+    BOOST_CHECK_EQUAL(item_of(stats, f.id).run_length, 0U);
+    BOOST_CHECK_EQUAL(item_of(stats, f.id).run_score, 0U);
+    BOOST_CHECK(body_of(stats, f.child).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, f.child).effective_in);
+    // Still blocked, more YES gives no run.
+    vote_round(f.node, f.now, f.votes);
+    BOOST_CHECK_EQUAL(item_of(f.node.stats(), f.id).run_length, 0U);
+}
+/** §8.5: admission overwrites no terminal decision. A FINAL-in stands, out of W while its parent is. */
+BOOST_AUTO_TEST_CASE(closure_leaves_a_pending_childs_final_in_at_admission) {
+    PendingChild f;
+    const std::vector<std::vector<ShortId>> every(8, f.votes.front());
+    for (int round = 0; item_of(f.node.stats(), f.id).finality == Finality::none; ++round) {
+        BOOST_REQUIRE_LT(round, 40);
+        vote_round(f.node, f.now, every);
+    }
+    BOOST_REQUIRE(item_of(f.node.stats(), f.id).finality == Finality::final_in);
+    f.node.apply(TxAdmitted{{f.child, 3}, 3}, f.now);
+    const auto stats = f.node.stats();
+    BOOST_CHECK(item_of(stats, f.id).finality == Finality::final_in);
+    BOOST_CHECK(body_of(stats, f.child).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, f.child).effective_in);
+}
+namespace {
 /** Random events on one node, with every reply shape that reaches the reference: a digest of all it
  * sends and asks for, and of where it ends. */
 std::string reference_workload(std::uint64_t seed) {
