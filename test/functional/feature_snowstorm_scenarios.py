@@ -41,7 +41,7 @@ SNOWSTORM = [
 MESH = 5
 OFF = 5
 TXRELAY_SNOWSTORM = 1 << 16
-FRAMES = ("snowstorm", "ssgetbody", "ssbody")
+FRAMES = ("snowstorm", "ssgetbody", "ssbody", "ssstate")
 
 
 class InvShortPeer(P2PInterface):
@@ -69,14 +69,17 @@ class SnowstormScenariosTest(BitcoinTestFramework):
 
     def setup_network(self):
         self.setup_nodes()
-        self.connect_mesh()
+        # Neither side of a link counts the other until both have left
+        # initial block download.
+        self.connect_mesh(wait=False)
         self.connect_nodes(OFF, 0)
 
-    def connect_mesh(self):
+    def connect_mesh(self, *, wait=True):
         for a in range(MESH):
             for b in range(a + 1, MESH):
                 self.connect_nodes(a, b)
-        self.wait_for_peers()
+        if wait:
+            self.wait_for_peers()
 
     def disconnect_mesh(self):
         for a in range(MESH):
@@ -151,6 +154,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.wallet = MiniWallet(self.nodes[0])
         self.generate(self.wallet, 700)
         self.sync_blocks()
+        self.wait_for_peers()
         self.scenario_feature_off()
         self.scenario_divergent_sets()
         self.scenario_late_arrival()
@@ -463,7 +467,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.clear()
 
     def scenario_initial_block_download(self):
-        self.log.info("A node in initial block download refuses bodies, then rejoins")
+        self.log.info("A node in initial block download sits out reconciliation, then rejoins")
         self.clear()
         self.wallet.rescan_utxos()
         behind = self.nodes[MESH - 1]
@@ -475,14 +479,21 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         assert behind.getblockchaininfo()["initialblockdownload"]
         for i in range(MESH - 1):
             self.connect_nodes(i, MESH - 1)
-        self.wait_for_peers()
+        # It can't answer for bodies, so neither side counts the other as a peer.
+        self.wait_until(lambda: all(
+            self.info(n)["host"]["peers"] == MESH - 2 for n in rest), timeout=60)
+        self.wait_until(lambda: all(
+            p["bytesrecv_per_msg"].get("ssstate", 0) > 0 for p in behind.getpeerinfo()),
+            timeout=60)
+        assert_equal(self.info(behind)["host"]["peers"], 0)
 
         # The others don't depend on it: each still has three peers.
         txids = [self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
                  for _ in range(5)]
         self.wait_until(lambda: all(
             set(txids) <= set(n.getrawmempool()) for n in rest), timeout=60)
-        self.wait_until(lambda: self.info(behind)["fetches"]["refused"] > 0, timeout=60)
+        self.wait_frozen(5, rest)
+        assert_equal(self.info(behind)["fetches"]["registered"], 0)
         assert_equal(behind.getmempoolinfo()["size"], 0)
         self.log_state("during download")
         assert behind.getblockchaininfo()["initialblockdownload"]
@@ -491,6 +502,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         behind.setmocktime(0)
         self.clear()
         assert not behind.getblockchaininfo()["initialblockdownload"]
+        self.wait_for_peers()
         self.log.info("Bodies reach it once it has left the download")
         txids = [self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
                  for _ in range(5)]
