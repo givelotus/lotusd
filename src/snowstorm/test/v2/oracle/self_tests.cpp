@@ -699,6 +699,56 @@ void constraint_cases() {
         k::MarkStore two_spenders(30);
         two_spenders.deny(shared70, two, {});
         CHECK(!two_spenders.marked(confirmed(70)));
+        // §8.5, v5.9: rounds and a time since the clock first started, read at round end. Zero is off.
+        {
+            k::MarkStore timed(3, UINT64_MAX, 2000000);
+            timed.advance_time(1000);
+            timed.observe(two);
+            for (int i = 0; i < 10; ++i) {
+                timed.advance_time(1000 + 100000 * static_cast<u64>(i));
+                timed.round_end(two, {}, {});
+                CHECK(!timed.marked(confirmed(70)));
+            }
+            // Time alone fires nothing: it takes a round end.
+            timed.advance_time(2001000);
+            CHECK(!timed.marked(confirmed(70)));
+            timed.round_end(two, {}, {});
+            CHECK(timed.bound_bit(confirmed(70)) && timed.contested(m1));
+            // Time passes first, and rounds finish later: the third round end fires.
+            k::MarkStore rounds_last(3, UINT64_MAX, 2000000);
+            rounds_last.observe(two);
+            rounds_last.advance_time(5000000);
+            rounds_last.round_end(two, {}, {});
+            rounds_last.round_end(two, {}, {});
+            CHECK(!rounds_last.marked(confirmed(70)));
+            rounds_last.round_end(two, {}, {});
+            CHECK(rounds_last.bound_bit(confirmed(70)));
+            // One spender left: the same time, on its own clock.
+            k::MarkStore lone_timed(1, UINT64_MAX, 2000000);
+            lone_timed.observe(two);
+            const std::vector<o::Body> m1_alone{m1};
+            lone_timed.round_end(m1_alone, {}, {});
+            CHECK(!lone_timed.marked(confirmed(70)));
+            lone_timed.advance_time(2000000);
+            lone_timed.round_end(m1_alone, {}, {});
+            CHECK(lone_timed.bound_bit(confirmed(70)));
+            // A denial bit sets at the outcome, whatever the time.
+            k::MarkStore denied(1, UINT64_MAX, 2000000);
+            denied.deny(shared70, m1_alone, {});
+            CHECK(denied.denial_bit(confirmed(70)));
+            // A lift's restart gives the rounds back and leaves the time.
+            k::MarkStore restart(2, UINT64_MAX, 2000000);
+            restart.observe(two);
+            restart.round_end(m1_alone, {}, {});
+            restart.deny(shared70, m1_alone, {});
+            restart.advance_time(9000000);
+            restart.admitted(m2, two);
+            CHECK(restart.restart_bit(confirmed(70)) && !restart.marked(confirmed(70)));
+            restart.round_end(two, {}, {});
+            CHECK(!restart.marked(confirmed(70)));
+            restart.round_end(two, {}, {});
+            CHECK(restart.bound_bit(confirmed(70)));
+        }
         // §8.5: the bound fires at one spender, on a clock two spenders started.
         k::MarkStore one_left(3);
         one_left.observe(two);
@@ -837,6 +887,29 @@ void constraint_cases() {
     pair = {{x, true, k::Final::in}, {y, true, k::Final::in}};
     result = k::evaluate(pair, {});
     CHECK(result.working.empty() && result.double_final_in.size() == 1);
+    // §8.5, v5.8: a body conflicting any live FINAL-in body is out, kept or not. Chain x-y-z, then w on z.
+    const auto chain_x = body(0x58, {confirmed(0x58)}), chain_y = body(0x59, {confirmed(0x58), confirmed(0x59)}), chain_z = body(0x5a, {confirmed(0x59), confirmed(0x5a)}), chain_w = body(0x5b, {confirmed(0x5a)});
+    for (const bool stored_in : {true, false}) {
+        std::vector<k::Active> third{{chain_x, true, k::Final::in}, {chain_y, true, k::Final::in}, {chain_z, stored_in, k::Final::none, 8, 0}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.double_final_in.size() == 1 && result.blocked_by_conflict.contains(chain_z.key));
+    }
+    // A contested third member keeps its exception: not blocked, and it can still make another pair.
+    {
+        std::vector<k::Active> third{{chain_x, true, k::Final::in}, {chain_y, true, k::Final::in}, {chain_z, true, k::Final::none, 8, 0, true}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.contested.contains(chain_z.key) && !result.blocked_by_conflict.contains(chain_z.key));
+        third = {{chain_x, true, k::Final::in}, {chain_y, true, k::Final::in}, {chain_z, true, k::Final::in}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.double_final_in.size() == 2);
+        third.push_back({chain_w, true, k::Final::in});
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.double_final_in.size() == 3);
+        // Both ends FINAL-in and the middle not: both kept, and the middle is out.
+        third = {{chain_x, true, k::Final::in}, {chain_y, true, k::Final::none, 8, 0}, {chain_z, true, k::Final::in}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.size() == 2 && result.double_final_in.empty() && result.blocked_by_conflict.contains(chain_y.key));
+    }
     // Conflict with the prefix blocks a FINAL-in.
     const std::vector<o::Body> frozen_x{x};
     std::vector<k::Active> loser{{y, true, k::Final::in}};
@@ -848,6 +921,10 @@ void constraint_cases() {
     result = k::evaluate(no_restore, {});
     CHECK(result.working.empty());
     CHECK(result.blocked_by_conflict.contains(loser_w.key) && result.blocked_by_dependency.contains(winner.key));
+    // §8.5, v5.8: the same with the winner FINAL-in, and a rival that outvotes it.
+    no_restore = {{q, false}, {winner, true, k::Final::in, 8, 0}, {loser_w, true, k::Final::none, 8, 0}};
+    result = k::evaluate(no_restore, {});
+    CHECK(result.working.empty() && result.blocked_by_conflict.contains(loser_w.key) && result.blocked_by_dependency.contains(winner.key));
     // Enumeration and iteration agree over random instances.
     std::mt19937_64 rng(11);
     for (int trial = 0; trial < 3000; ++trial) {
@@ -1169,6 +1246,30 @@ void vote_cases() {
     item.round(8, 5, 1, law);
     CHECK(item.count_in == 3 && item.stored_in);
     // Cap 2: a full lead takes 3 failing rounds to lose, and the smaller counter is what rises.
+    // §8.2's plurality floor, and y=n moves nothing at any floor.
+    const v::RoundContext in_a_set{true, false};
+    const auto after_one = [&](u32 k, u32 yes, u32 no, u32 a, v::RoundContext context) {
+        v::ItemState item;
+        item.update_counters(k, yes, no, a, context);
+        return std::pair{item.count_in, item.count_out};
+    };
+    using Counts = std::pair<u64, u64>;
+    CHECK((after_one(37, 15, 14, 23, in_a_set) == Counts{0, 0})); // 29, under K-floor(K/5)=30.
+    CHECK((after_one(37, 16, 14, 23, in_a_set) == Counts{1, 0}));
+    CHECK((after_one(37, 14, 16, 23, in_a_set) == Counts{0, 1}));
+    CHECK((after_one(37, 15, 15, 23, in_a_set) == Counts{0, 0}));
+    CHECK((after_one(37, 18, 18, 23, in_a_set) == Counts{0, 0}));
+    CHECK((after_one(37, 19, 2, 23, in_a_set) == Counts{1, 0})); // A majority doesn't read the floor.
+    CHECK((after_one(8, 4, 3, 6, in_a_set) == Counts{1, 0}));    // 7, at K-floor(K/5)=7.
+    CHECK((after_one(8, 3, 3, 6, in_a_set) == Counts{0, 0}));
+    v::RoundContext low = in_a_set;
+    low.plurality_floor = 10; // Raised to a.
+    CHECK((after_one(37, 12, 10, 23, low) == Counts{0, 0}));
+    CHECK((after_one(37, 12, 11, 23, low) == Counts{1, 0}));
+    v::RoundContext off = in_a_set;
+    off.plurality_floor = 38; // Above K.
+    CHECK((after_one(37, 18, 17, 23, off) == Counts{0, 0}));
+    CHECK((after_one(37, 12, 11, 23, {}) == Counts{0, 1})); // Outside a set, hysteresis alone.
     v::ItemState capped;
     capped.stored_in = true;
     for (int i = 0; i < 5; ++i) capped.update_counters(8, 7, 1, 6);
