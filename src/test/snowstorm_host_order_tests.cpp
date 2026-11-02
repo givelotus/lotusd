@@ -743,6 +743,35 @@ BOOST_AUTO_TEST_CASE(stalled_relay_skips_held_and_frozen_until_a_tip) {
     SetMockTime(0);
 }
 
+BOOST_AUTO_TEST_CASE(second_coinbase_for_a_parked_block_falls_back) {
+    args.ForceSetArg("-snowstormparkms", "60000");
+    StartHost();
+    Settle();
+    CBlockHeader header;
+    header.hashPrevBlock = tip_hash();
+    header.nBits = 1;
+    const auto coinbase{[](uint8_t tag) {
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        tx.vin[0].scriptSig = CScript() << OP_0 << tag;
+        tx.vout.emplace_back(1 * COIN, CScript() << OP_TRUE);
+        return MakeTransactionRef(std::move(tx));
+    }};
+    const auto forged{coinbase(1)};
+    const auto honest{coinbase(2)};
+    using node::SnowstormReceipt;
+    // Nothing matches the forged one, so it parks, and a repeat is covered by that.
+    BOOST_CHECK(host->OnSealedHeader(header, forged, PEER_A) == SnowstormReceipt::PARKED);
+    BOOST_CHECK(host->OnSealedHeader(header, forged, PEER_A) == SnowstormReceipt::PARKED);
+    BOOST_CHECK(host->IsBlockPending(header.GetHash()));
+    // The honest copy isn't dropped behind it: the ordinary download may run.
+    BOOST_CHECK(host->OnSealedHeader(header, honest, PEER_B) == SnowstormReceipt::MISS);
+    BOOST_CHECK(!host->IsBlockPending(header.GetHash()));
+    // And the liar can't put the mark back.
+    BOOST_CHECK(host->OnSealedHeader(header, forged, PEER_A) == SnowstormReceipt::MISS);
+    BOOST_CHECK(!host->IsBlockPending(header.GetHash()));
+}
+
 BOOST_AUTO_TEST_CASE(body_spending_what_it_replaces_is_refused) {
     StartHost();
     const auto [loser, other]{Conflict()};
