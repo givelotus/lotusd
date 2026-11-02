@@ -188,7 +188,6 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         // More than the floor of seven, so that a test can lose a peer.
         for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
             host->OnPeerReady(peer, std::chrono::milliseconds{1});
-            host->OnPeerRounds(peer, true);
         }
         Settle();
     }

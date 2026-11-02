@@ -478,7 +478,6 @@ struct Peer {
     /** What this peer last said in ssstate */
     std::atomic<bool> m_snowstorm_peer_ready{false};
     std::atomic<bool> m_snowstorm_peer_exclusive{false};
-    std::atomic<bool> m_snowstorm_peer_rounds{false};
     /** What we last said to this peer, or a value no flags can take */
     uint16_t m_snowstorm_state_sent GUARDED_BY(NetEventsInterface::g_msgproc_mutex){UINT16_MAX};
 
@@ -3115,15 +3114,13 @@ void PeerManagerImpl::MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer) 
     if (rtt == std::chrono::microseconds::max()) return;
     peer.m_snowstorm_announced = true;
     snowstorm->OnPeerReady(node.GetId(), rtt);
-    snowstorm->OnPeerRounds(node.GetId(), peer.m_snowstorm_peer_rounds);
 }
 
 void PeerManagerImpl::MaybeSendSnowstormState(CNode &node, Peer &peer) {
     const auto *snowstorm{node::GetSnowstorm()};
     if (!snowstorm || !(peer.m_txrelay_features & txrelay::TXRELAY_SNOWSTORM)) return;
     const uint8_t flags = (m_chainman.IsInitialBlockDownload() ? 0 : node::SNOWSTORM_STATE_READY) |
-                          (snowstorm->ReconcilesExclusively() ? node::SNOWSTORM_STATE_EXCLUSIVE : 0) |
-                          (snowstorm->TakesPartInRounds() ? node::SNOWSTORM_STATE_ROUNDS : 0);
+                          (snowstorm->ReconcilesExclusively() ? node::SNOWSTORM_STATE_EXCLUSIVE : 0);
     if (flags != peer.m_snowstorm_state_sent) {
         peer.m_snowstorm_state_sent = flags;
         MakeAndPushMessage(node, std::string{node::SNOWSTORM_MSG_STATE}, flags);
@@ -7559,13 +7556,7 @@ void PeerManagerImpl::ProcessMessage(
             // the announcement to the host, so it isn't undone at all.
             if (flags & node::SNOWSTORM_STATE_READY) peer->m_snowstorm_peer_ready = true;
             peer->m_snowstorm_peer_exclusive = flags & node::SNOWSTORM_STATE_EXCLUSIVE;
-            const bool rounds{(flags & node::SNOWSTORM_STATE_ROUNDS) != 0};
-            const bool rounds_changed{peer->m_snowstorm_peer_rounds.exchange(rounds) != rounds};
-            if (peer->m_snowstorm_announced) {
-                if (rounds_changed) snowstorm->OnPeerRounds(pfrom.GetId(), rounds);
-            } else {
-                MaybeAnnounceSnowstormPeer(pfrom, *peer);
-            }
+            MaybeAnnounceSnowstormPeer(pfrom, *peer);
             return;
         }
         if (auto reason{snowstorm->OnMessage(pfrom.GetId(), msg_type, vRecv)}) {
