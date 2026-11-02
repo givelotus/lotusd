@@ -21,6 +21,7 @@ add_library(snowstorm STATIC
     src/pending.cpp
     src/voting.cpp
     src/wave.cpp
+    src/occupancy_estimate.cpp
 )
 target_compile_features(snowstorm PUBLIC cxx_std_20)
 target_include_directories(snowstorm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -42,6 +43,7 @@ add_executable(snowstorm-math-tests
     test/v2_math_sketch_tests.cpp
     test/v2_math_field_tests.cpp
     test/v2_math_exact_tests.cpp
+    test/v2_math_occupancy_tests.cpp
 )
 target_compile_features(snowstorm-math-tests PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-math-tests PRIVATE snowstorm Boost::boost)

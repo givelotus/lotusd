@@ -3,14 +3,16 @@
 //
 // Benchmarks for the mathematical optimizations. Build and run:
 //   ninja -C <build> snowstorm-math-bench
-//   <build>/src/snowstorm/snowstorm-math-bench [sketch] [updates] [field] ...
+//   <build>/src/snowstorm/snowstorm-math-bench [sketch] [updates] [field] [occupancy] ...
 // Each figure is the fastest of several repetitions, which reduces, and does not
 // remove, interference from other work on the machine. Compare ratios on one run.
 #include "../src/field_batch.h"
+#include "../src/occupancy_estimate.h"
 #include "../src/sketch_engine.h"
 #include <snowstorm/schedule.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -120,6 +122,76 @@ void bench_extension() {
                     "one call %.2f ms; encode %.2f ms; ratio replaced/doubling %.0f\n",
                     count, replaced * 1e3, batched * 1e3, add_only * 1e3, budgeted * 1e3, one_shot * 1e3,
                     direct * 1e3, replaced / batched);
+    }
+}
+
+std::vector<detail::OccupancyCell> honest_cells(std::uint64_t difference, SymbolIndex cells) {
+    std::vector<detail::OccupancyCell> result;
+    for (SymbolIndex i = 1; i < cells; ++i) result.push_back({i, true});
+    for (std::uint64_t item = 0; item < difference; ++item) {
+        auto id = rng();
+        if (id == 0) id = 1;
+        ScheduleIterator iterator(id, cells - 1);
+        while (const auto index = iterator.next()) if (*index != 0) result[*index - 1].empty = false;
+    }
+    return result;
+}
+
+void bench_occupancy() {
+    std::puts("occupancy estimate: time; a full likelihood scan over the same range for comparison");
+    for (const std::uint64_t cells : {2048U, 16384U}) {
+        const auto difference = cells / 2, upper = 4 * difference;
+        const auto sketch = honest_cells(difference, cells);
+        std::vector<detail::OccupancyTerm> workspace(sketch.size());
+        detail::OccupancyConfig config;
+        config.upper_bound = upper;
+        detail::OccupancyEstimate result;
+        const auto fast = best_seconds(7, [&] { result = detail::estimate_occupancy(sketch, workspace, config); sink = result.value; });
+        std::uint64_t scanned = 0;
+        const auto scan = best_seconds(1, [&] {
+            double best = -1e300;
+            for (std::uint64_t d = 1; d <= upper; ++d) {
+                double total = 0;
+                for (const auto &cell : sketch) {
+                    const auto log_q = std::log1p(-2.0 / (static_cast<double>(cell.index) + 2.0));
+                    const auto absent = static_cast<double>(d) * log_q;
+                    total += cell.empty ? absent : std::log(-std::expm1(absent));
+                }
+                if (total > best) { best = total; scanned = d; }
+            }
+            sink = scanned;
+        });
+        std::printf("m=%llu d=%llu: estimate %llu in %.3f ms; scan found %llu in %.1f ms; ratio %.0f\n",
+                    static_cast<unsigned long long>(cells), static_cast<unsigned long long>(difference),
+                    static_cast<unsigned long long>(result.value), fast * 1e3,
+                    static_cast<unsigned long long>(scanned), scan * 1e3, scan / fast);
+    }
+    std::puts("default gate, honest prefixes, 2000 trials: censored share; uncensored relative bias and RMSE");
+    for (const std::uint64_t cells : {4U, 8U, 16U, 32U, 64U, 128U, 256U, 1024U, 4096U}) {
+        for (const std::uint64_t difference : {cells / 2, cells, 2 * cells, 8 * cells}) {
+            if (difference == 0) continue;
+            const int trials = cells >= 1024 ? 200 : 2000;
+            int censored = 0, estimated = 0;
+            double bias = 0, squared = 0;
+            for (int trial = 0; trial < trials; ++trial) {
+                const auto sketch = honest_cells(difference, cells);
+                std::vector<detail::OccupancyTerm> workspace(sketch.size());
+                detail::OccupancyConfig config;
+                config.upper_bound = 64 * cells;
+                const auto result = detail::estimate_occupancy(sketch, workspace, config);
+                if (result.status != detail::OccupancyStatus::estimate) { ++censored; continue; }
+                ++estimated;
+                const auto error = (static_cast<double>(result.value) - static_cast<double>(difference)) /
+                                   static_cast<double>(difference);
+                bias += error; squared += error * error;
+            }
+            std::printf("m=%-5llu d=%-6llu censored %5.1f%%", static_cast<unsigned long long>(cells),
+                        static_cast<unsigned long long>(difference), 100.0 * censored / trials);
+            if (estimated != 0) {
+                std::printf("  bias %+.3f rmse %.3f (n=%d)", bias / estimated, std::sqrt(squared / estimated), estimated);
+            }
+            std::puts("");
+        }
     }
 }
 
@@ -249,5 +321,6 @@ int main(int argc, char **argv) {
     if (wanted("sketch")) bench_extension();
     if (wanted("updates")) bench_updates();
     if (wanted("field")) bench_field();
+    if (wanted("occupancy")) bench_occupancy();
     return 0;
 }
