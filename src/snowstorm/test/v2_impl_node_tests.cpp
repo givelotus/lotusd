@@ -2034,8 +2034,11 @@ BOOST_AUTO_TEST_CASE(bucket_survivor_stands_after_a_removal) {
     const auto &low = first_low ? first : second;
     const auto &high = first_low ? second : first;
     const Incarnation low_incarnation = first_low ? 1 : 2;
+    const auto changes = node.stats().counters.root_changes;
     node.apply(TxRemoved{{low->txid(), low->tx_hash()}, low_incarnation, RemovalReason::other, 2}, 0);
     BOOST_CHECK(body_of(node.stats(), high).effective_in);
+    // One event, one change of W, though the survivor took the removed body's place in it.
+    BOOST_CHECK_EQUAL(node.stats().counters.root_changes, changes + 1);
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

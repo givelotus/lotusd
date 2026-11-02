@@ -242,9 +242,10 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
         }
     });
     erase_body(body);
+    // One event is one change of W, even when another body takes this one's place in it.
+    if (related) recompute_candidate(changed);
+    else if (changed) candidate_changed();
     if (changed && w_bodies_ == 0) cut_due_ = true;  // §5.3, whatever else is still tracked.
-    if (changed) candidate_changed();
-    if (related) recompute_candidate();
 }
 
 void SnowstormNode::Impl::set_in_w(BodyPtr body, bool value, bool &changed) {
@@ -515,8 +516,12 @@ void SnowstormNode::Impl::choose_bucket_contributors() {
 }
 /** §8.5: W from stored preferences and the derived constraints. It fabricates no FINAL-out and
  * overwrites no terminal decision. The result does not depend on any traversal order. */
-void SnowstormNode::Impl::recompute_candidate() {
-    if (defer_recompute_) { recompute_requested_ = true; return; }
+void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
+    if (defer_recompute_) {
+        recompute_requested_ = true;
+        if (already_changed) candidate_changed();
+        return;
+    }
     refresh_conflict_sets();
     choose_bucket_contributors();
     std::vector<BodyPtr> stored_in;
@@ -608,7 +613,7 @@ void SnowstormNode::Impl::recompute_candidate() {
             if (it->second->kept) work.push_back(it->second);
         }
     }
-    bool changed = false;
+    bool changed = already_changed;
     std::vector<ShortId> set_blocked, contested_ids;
     for (const auto &body : bodies_) {
         if (body.cls != BodyClass::active) continue;

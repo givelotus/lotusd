@@ -319,7 +319,7 @@ private:
     void update_bucket_adoption();
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
-    void recompute_candidate();
+    void recompute_candidate(bool already_changed = false);
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
     void clear_root_run();
