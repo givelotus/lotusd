@@ -451,6 +451,28 @@ BOOST_AUTO_TEST_CASE(one_outcome_on_deadline) {
     BOOST_CHECK_EQUAL(FetchCounter("unsolicited"), 1);
 }
 
+BOOST_AUTO_TEST_CASE(owner_stall_is_not_a_missed_deadline) {
+    args.ForceSetArg("-snowstormfetchtimeoutms", "100");
+    StartHost();
+    const auto tx{NewTx()};
+    Fetch(PEER_A, ShortIdOf(tx), 7);
+    // The owner is stuck inside the core past the deadline while the answer arrives.
+    {
+        std::lock_guard lock{state->mutex};
+        state->stall_on = Index<ss::WireMessage>();
+    }
+    SendCore(PEER_A);
+    BOOST_REQUIRE(state->WaitFor([&] { return state->stalled; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    SendBody(PEER_A, 7, tx);
+    state->Open();
+    BOOST_REQUIRE(OutcomeArrives(7));
+    const auto outcomes{state->Outcomes(7)};
+    BOOST_REQUIRE_EQUAL(outcomes.size(), 1U);
+    BOOST_CHECK(outcomes[0].status == ss::BodyStatus::admitted);
+    BOOST_CHECK_EQUAL(FetchCounter("deadlines"), 0);
+}
+
 BOOST_AUTO_TEST_CASE(validation_outlives_deadline) {
     args.ForceSetArg("-snowstormfetchtimeoutms", "50");
     StartHost();
