@@ -16,6 +16,7 @@
 #include <util/check.h>
 #include <util/moneystr.h>
 #include <util/translation.h>
+#include <wallet/bdb.h>
 #include <wallet/coincontrol.h>
 #include <wallet/rpc/backup.h>
 #include <wallet/wallet.h>
