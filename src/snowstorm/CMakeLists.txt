@@ -22,6 +22,11 @@ add_library(snowstorm STATIC
     src/voting.cpp
     src/wave.cpp
     src/occupancy_estimate.cpp
+    src/v2/wire.cpp
+    src/v2/limits.cpp
+    src/v2/evidence.cpp
+    src/v2/run_table.cpp
+    src/v2/sizing.cpp
 )
 target_compile_features(snowstorm PUBLIC cxx_std_20)
 target_include_directories(snowstorm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -57,3 +62,17 @@ add_test(NAME snowstorm_math COMMAND snowstorm-math-tests)
 add_executable(snowstorm-math-bench EXCLUDE_FROM_ALL bench/math_bench.cpp)
 target_compile_features(snowstorm-math-bench PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-math-bench PRIVATE snowstorm)
+
+# Generates one row of the built-in run table (§8.3); not part of any build by default.
+add_executable(snowstorm-gen-run-table EXCLUDE_FROM_ALL src/v2/gen_run_table.cpp)
+target_compile_features(snowstorm-gen-run-table PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-gen-run-table PRIVATE snowstorm)
+
+# White-box tests of the contract v4.1 node, outside the acceptance registration.
+add_executable(snowstorm-impl-tests
+    test/v2_impl_main.cpp
+    test/v2_impl_wire_tests.cpp
+)
+target_compile_features(snowstorm-impl-tests PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-impl-tests PRIVATE snowstorm Boost::boost)
+add_test(NAME snowstorm_impl COMMAND snowstorm-impl-tests)
