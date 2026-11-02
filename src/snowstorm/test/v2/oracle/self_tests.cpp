@@ -1169,6 +1169,23 @@ void vote_cases() {
     item.round(8, 5, 1, law);
     CHECK(item.count_in == 3 && item.stored_in);
     // Cap 2: a full lead takes 3 failing rounds to lose, and the smaller counter is what rises.
+    // §8.2's fallback: a plurality at or above the floor, whichever floor a caller sets, and y=n moves nothing.
+    const v::RoundContext in_a_set{true, false};
+    const auto after_one = [&](u32 k, u32 yes, u32 no, u32 a, v::RoundContext context) {
+        v::ItemState item;
+        item.update_counters(k, yes, no, a, context);
+        return std::pair{item.count_in, item.count_out};
+    };
+    CHECK((after_one(37, 12, 11, 23, in_a_set) == std::pair<u64, u64>{1, 0}));
+    CHECK((after_one(37, 11, 12, 23, in_a_set) == std::pair<u64, u64>{0, 1}));
+    CHECK((after_one(37, 11, 11, 23, in_a_set) == std::pair<u64, u64>{0, 0}));
+    CHECK((after_one(37, 18, 18, 23, in_a_set) == std::pair<u64, u64>{0, 0}));
+    v::RoundContext raised = in_a_set;
+    raised.fallback_floor = 30;
+    CHECK((after_one(37, 15, 14, 23, raised) == std::pair<u64, u64>{0, 0}));
+    CHECK((after_one(37, 16, 14, 23, raised) == std::pair<u64, u64>{1, 0}));
+    CHECK((after_one(37, 19, 2, 23, raised) == std::pair<u64, u64>{1, 0})); // A majority doesn't read the floor.
+    CHECK((after_one(37, 12, 11, 23, {}) == std::pair<u64, u64>{0, 1})); // Outside a set, hysteresis alone.
     v::ItemState capped;
     capped.stored_in = true;
     for (int i = 0; i < 5; ++i) capped.update_counters(8, 7, 1, 6);
