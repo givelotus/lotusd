@@ -738,6 +738,41 @@ BOOST_AUTO_TEST_CASE(compactblock_overflow) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(SealedHeaderRoundTripTest) {
+    CBlock block(BuildBlockTestCase(m_rng));
+    SealedHeader sh0(block);
+    BOOST_CHECK(!sh0.IsNull());
+    BOOST_CHECK(sh0.IsValid());
+    BOOST_CHECK_EQUAL(sh0.header.GetHash(), block.GetHash());
+    BOOST_REQUIRE(sh0.coinbase_tx != nullptr);
+    BOOST_CHECK_EQUAL(sh0.coinbase_tx->GetId(), block.vtx[0]->GetId());
+    BOOST_CHECK_EQUAL(sh0.coinbase_merkle_branch.size(), 2u);
+    BOOST_CHECK_EQUAL(
+        lotus::v2::ComputeMerkleRootFromBranch(sh0.coinbase_tx->GetId(),
+                                               sh0.coinbase_merkle_branch, 0),
+        block.hashMerkleRoot);
+
+    DataStream stream{};
+    stream << sh0;
+
+    SealedHeader sh1;
+    BOOST_CHECK(sh1.IsNull());
+    stream >> sh1;
+    BOOST_CHECK(!sh1.IsNull());
+    BOOST_CHECK(sh1.IsValid());
+    BOOST_CHECK_EQUAL(sh1.header.GetHash(), sh0.header.GetHash());
+    BOOST_REQUIRE(sh1.coinbase_tx != nullptr);
+    BOOST_CHECK_EQUAL(sh1.coinbase_tx->GetId(), sh0.coinbase_tx->GetId());
+    BOOST_CHECK_EQUAL(sh1.coinbase_merkle_branch.size(),
+                      sh0.coinbase_merkle_branch.size());
+    const lotus::v2::SealedBlock sb1{sh1.header, sh1.coinbase_tx,
+                                     sh1.coinbase_merkle_branch,
+                                     sh1.epoch_batch_ids};
+    BOOST_CHECK(sb1.VerifyMerkleSpine(
+        lotus::v2::ComputeMerkleRootFromBranch(uint256::ZERO,
+                                               sh0.coinbase_merkle_branch, 0)));
+}
+
 BOOST_AUTO_TEST_CASE(SealedBlockPositionalMerkleSpineTest) {
     CBlock block(BuildBlockTestCase(m_rng));
     // Ensure non-coinbase transactions are in canonical CTOR order
