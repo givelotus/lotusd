@@ -369,6 +369,7 @@ bool SnowstormNode::Impl::spent_by_final_in(const OutPointKey &outpoint) const {
 /** §5.1: conflict sets, as components of direct conflict among unfrozen tracked bodies, with one
  * clock per outpoint two of them spend. Membership and each body's contested flag are recomputed. */
 void SnowstormNode::Impl::refresh_conflict_sets() {
+    detail::conflict_refreshes.fetch_add(1, std::memory_order_relaxed);
     for (const auto &body : bodies_) {
         body.set_parent = &body;
         body.in_conflict_set = false;
