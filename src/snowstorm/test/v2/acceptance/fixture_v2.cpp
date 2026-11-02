@@ -5,6 +5,11 @@
 #include <stdexcept>
 
 namespace snowstorm::v2::test {
+std::array<PeerId, MIN_PEERS> silent_peers(Host &host, NodeId node) {
+    std::array<PeerId, MIN_PEERS> peers{};
+    for (auto &peer : peers) peer = host.connect_wire(node, silent_peer());
+    return peers;
+}
 TipSpec tip_with(std::vector<TxHandle> surviving, std::uint64_t height) {
     auto tip = default_tip(height);
     tip.surviving = std::move(surviving);
