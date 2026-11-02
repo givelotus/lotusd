@@ -56,7 +56,7 @@ void ItemState::clear_run() {
     run_score = 0;
 }
 Thresholds thresholds(u32 k, u32 a) {
-    return {std::min(k, a + 1), k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
+    return {a + 1, k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
 }
 void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context) {
     enum class Count { none, in, out } count = Count::none;

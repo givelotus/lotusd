@@ -43,7 +43,7 @@ struct RunLaw {
 enum class Side : u8 { none, in, out };
 /** §§8.2,8.3: the derived thresholds, with `a` from whichever table the caller holds. */
 struct Thresholds {
-    u32 t_in{};  ///< min(K, a+1).
+    u32 t_in{};  ///< a+1.
     u32 t_out{}; ///< floor(K/2)+1.
     u32 gate{};  ///< max(a, ceil(5K/6)): FINAL-in's gate.
 };

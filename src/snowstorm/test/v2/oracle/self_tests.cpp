@@ -936,13 +936,13 @@ void constraint_scenario_cases() {
         std::vector<k::Active> signs{{a, true, k::Final::none, 0, 2}, {b, true, k::Final::none, 1, 2}};
         CHECK((k::evaluate(signs, {}).working == std::set<o::Key>{b.key}));
     }
-    {   // Stored OUT takes no part in a conflict, and a parent that is stored OUT blocks its child.
+    {   // A stored-OUT member behind the margin isn't kept and is blocked, and it blocks its child.
         const auto child = body(904, {confirmed(904), output_of(a)});
         std::vector<k::Active> list{{a, false}, {b, true, k::Final::none, 1, 0}, {child, true}};
         const auto result = k::evaluate(list, {});
         CHECK((result.working == std::set<o::Key>{b.key}));
         CHECK((result.blocked_by_dependency == std::set<o::Key>{child.key}));
-        CHECK(result.blocked_by_conflict.empty());
+        CHECK((result.blocked_by_conflict == std::set<o::Key>{a.key}));
     }
     // Whole scenarios.
     rt::KEntry table;
@@ -1142,7 +1142,7 @@ void vote_cases() {
     CHECK(thresholds_are(32, 20, 21, 17, 27));
     CHECK(thresholds_are(37, 23, 24, 19, 31));
     CHECK(thresholds_are(64, 39, 40, 33, 54));
-    // §8.2 outside a conflict set. K=8: a=6, t_in=7, t_out=5, gate 7.
+    // §8.2 outside a conflict set. K=8: a=6, t_in=6, t_out=5, gate 7.
     v::RunLaw law{6, [](u32 y) { return u64{y} * 4; }, [](u64 r, u64) { return r >= 3; }, 42};
     v::ItemState item;
     item.stored_in = true;
@@ -1163,11 +1163,11 @@ void vote_cases() {
     capped.stored_in = true;
     for (int i = 0; i < 5; ++i) capped.update_counters(8, 7, 1, 6);
     CHECK(capped.count_in == 5 && capped.count_out == 3);
-    capped.update_counters(8, 6, 2, 6);
+    capped.update_counters(8, 5, 3, 6);
     CHECK(capped.stored_in);
-    capped.update_counters(8, 6, 2, 6);
+    capped.update_counters(8, 5, 3, 6);
     CHECK(capped.stored_in && capped.count_in == capped.count_out); // A tie keeps IN.
-    capped.update_counters(8, 6, 2, 6);
+    capped.update_counters(8, 5, 3, 6);
     CHECK(!capped.stored_in);
     // §8.2 in a conflict set: a strict majority of K, nothing else, cap 8.
     const v::RoundContext in_set{true};
