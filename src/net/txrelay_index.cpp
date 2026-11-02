@@ -11,6 +11,7 @@
 #include <node/metrics.h>
 
 #include <algorithm>
+#include <iterator>
 #include <cstring>
 #include <unordered_set>
 
@@ -118,6 +119,8 @@ void TxRelayIndex::SetEpoch(const EpochKey &key,
         for (const auto &[txid, time] : txs) {
             InsertUnlocked(*epoch, txid);
         }
+        // Declared before the lock, so this is freed after releasing it.
+        std::vector<std::shared_ptr<const EpochSnapshot>> unreferenced;
         LOCK(m_mutex);
         m_rebuilding = false;
         if (m_epoch_overflow) {
@@ -155,8 +158,16 @@ void TxRelayIndex::SetEpoch(const EpochKey &key,
         m_current = std::move(epoch);
         auto published = std::make_shared<const EpochSnapshot>(
             EpochSnapshot{m_current, m_previous});
-        std::atomic_store_explicit(&m_published_epochs, std::move(published),
-                                   std::memory_order_release);
+        m_retired_epochs.push_back(std::atomic_exchange_explicit(
+            &m_published_epochs, std::move(published),
+            std::memory_order_acq_rel));
+        // A retired snapshot can't be loaded again, so a count of one is final.
+        const auto kept = std::partition(
+            m_retired_epochs.begin(), m_retired_epochs.end(),
+            [](const auto &snapshot) { return snapshot.use_count() > 1; });
+        unreferenced.assign(std::make_move_iterator(kept),
+                            std::make_move_iterator(m_retired_epochs.end()));
+        m_retired_epochs.erase(kept, m_retired_epochs.end());
         // Epoch membership has changed, and first-epoch construction may have
         // reordered/backfilled the admission window.
         m_query_valid = false;
@@ -178,6 +189,11 @@ void TxRelayIndex::RecordEpochChange(const TxId &txid, bool present) {
         return;
     }
     m_epoch_changes.emplace_back(txid, present);
+}
+
+size_t TxRelayIndex::RetiredEpochSnapshots() const {
+    LOCK(m_mutex);
+    return m_retired_epochs.size();
 }
 
 std::optional<EpochKey> TxRelayIndex::Current() const {
