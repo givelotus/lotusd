@@ -61,12 +61,6 @@ std::set<TxKey> working_of(const Stats &stats) {
     }
     return out;
 }
-std::set<TxKey> cumulative_of(const Stats &stats) {
-    auto out = working_of(stats);
-    const auto frozen = keys_with(stats, BodyClass::frozen);
-    out.insert(frozen.begin(), frozen.end());
-    return out;
-}
 std::set<TxKey> key_set(const std::vector<TxHandle> &bodies) {
     std::set<TxKey> out;
     for (const auto &body : bodies) out.insert(key_of(body));
@@ -786,14 +780,14 @@ struct Split {
 // Mutation: treating a refusal as invalidity fails the empty reports and rejected table; a voting
 // override that admits the other side fails the truth; a root counted across sides fails the no-freeze.
 BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers, SNOWSTORM_SIM_DESIGN_PENDING) {
-    const std::size_t nodes = 40; // Population 39 with K=32, as §13's table assumes.
+    const std::size_t nodes = 40; // Population 39 with the default K=37, a row of §13's table.
     const std::uint64_t bounded_rounds = 200;
     for (const auto kind : {SplitKind::conflict, SplitKind::variant}) {
         for (const std::size_t first_side : {std::size_t{26}, std::size_t{20}}) { // 65/35 and even.
             BOOST_TEST_CONTEXT("kind " << static_cast<int>(kind) << " first side " << first_side) {
                 Split split(0x7433a0ULL + static_cast<std::uint64_t>(kind) * 1000 + first_side, kind, nodes, first_side);
-                BOOST_REQUIRE(split.run_rounds(0, bounded_rounds, 32, 120000000));
-                BOOST_REQUIRE(split.run_rounds(nodes - 1, bounded_rounds, 32, 120000000));
+                BOOST_REQUIRE(split.run_rounds(0, bounded_rounds, 37, 120000000));
+                BOOST_REQUIRE(split.run_rounds(nodes - 1, bounded_rounds, 37, 120000000));
                 for (NodeId n = 0; n < nodes; ++n) {
                     BOOST_CHECK(split.host.ledger(n).frozen.empty());
                     const auto &own = n < first_side ? split.sides[0] : split.sides[1];
@@ -841,7 +835,7 @@ BOOST_AUTO_TEST_CASE(T33_eighty_twenty_majority_freezes_and_minority_does_not, S
             }
             BOOST_REQUIRE(done);
             // Minority polling goes on for a bounded time after that, and still nothing freezes there.
-            BOOST_REQUIRE(split.run_rounds(nodes - 1, 200, 32, 120000000));
+            BOOST_REQUIRE(split.run_rounds(nodes - 1, 200, 37, 120000000));
             for (NodeId n = 0; n < majority; ++n) {
                 BOOST_CHECK(split.host.ledger(n).frozen.front().overlay_root == oracle_root(key_set({split.sides[0]})));
             }

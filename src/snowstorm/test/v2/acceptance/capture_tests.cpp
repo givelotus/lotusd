@@ -490,6 +490,9 @@ BOOST_AUTO_TEST_CASE(T22_residual_invariant_under_ref_changes) {
     const auto last = s.host.stats(s.node);
     BOOST_REQUIRE(last.round.open);
     BOOST_CHECK(holds(last.probation, id1));
+    // The decode's positives became Pending, so they joined Ref as well.
+    model.reference_add(id4);
+    model.reference_add(id5);
     check_reference(last, model);
     // A full decode releases the reply and starts fetches from its replier.
     BOOST_CHECK_EQUAL(last.round.retained_reply_cells, 0U);
@@ -560,6 +563,9 @@ BOOST_AUTO_TEST_CASE(T22_minus_then_plus_across_attempts) {
     require_decodes(peel_model(model), {idy, idw});
     const auto last = s.host.stats(s.node);
     BOOST_REQUIRE(last.round.open);
+    // The decode's positives became Pending, so they joined Ref as well.
+    model.reference_add(idy);
+    model.reference_add(idw);
     check_reference(last, model);
     BOOST_CHECK_EQUAL(last.round.retained_reply_cells, 0U);
     BOOST_CHECK(fetch_peers(s.host, s.node, idy) == std::vector<PeerId>{p0});

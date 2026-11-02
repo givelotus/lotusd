@@ -87,7 +87,12 @@ if(TARGET snowstorm)
         $<TARGET_OBJECTS:snowstorm-v2-oracle>
     )
     target_compile_features(test-snowstorm-v2 PRIVATE cxx_std_20)
-    target_link_libraries(test-snowstorm-v2 PRIVATE snowstorm Boost::boost)
+    target_link_libraries(test-snowstorm-v2 PRIVATE snowstorm Boost::boost Threads::Threads)
+    # T15 across processes, which needs a linked runner and the parent checkout's specification path.
+    add_custom_target(snowstorm-v2-determinism
+        COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_TEST_EXECUTABLE=$<TARGET_FILE:test-snowstorm-v2>"
+            "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_determinism.cmake"
+        DEPENDS test-snowstorm-v2 VERBATIM)
 endif()
 
 # Guards that need no node. Run with `cmake -P`, or through the custom target.

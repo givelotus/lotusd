@@ -1,6 +1,6 @@
 # Contract questions from the v2 test lane
 
-Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Nothing here has been checked against a node, because none exists yet. Written against contract v4.1, and unchanged by v4.2 (span `fcf856bb…713c`), which changes no rule.
+Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Nothing here has been checked against a node, because none exists yet. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule.
 
 ## Most likely to matter
 
@@ -39,6 +39,17 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 - **§10 `idle_disclosures`.** Read as counting any §7.1 discovery while idle (rows 2, 5 and 8), with `auto_cut` on or off. T18 and T29 pin this. It is the least certain reading here.
 - **§11.2.** "A repeat while set has no further effect" is read as `journal_overflows` not incrementing on the repeat.
 - **§1.4 and §11.5.** Whether an ignored stale event sets `ApiError::stale_event` or `ok`. Not pinned beyond "not `host_contract_error`".
+
+## Constraints and voting (§8.5, T27)
+
+- **§8.5 and §8.3: a blocked item's counters.** Read as: majority counters keep moving while blocked, since §8.2 is unconditional, and only the IN run and FINAL are blocked. Pinned in the T27 scenario model.
+- **§8.5: "blocked" for a stored-OUT body.** A stored-OUT body gaining IN confidence against a FINAL-in conflict, or with a parent outside W: "effectively OUT" and the blocked set cover only stored IN. `T27_double_final_in_anomaly_keeps_neither_and_emits_once` relies on a stored-OUT body with no FINAL-in yet and no parent issue accumulating an IN run.
+- **§8.5: an IN success on a blocked item with an OUT run.** Whether it ends the OUT run. Not pinned.
+- **§8.5: several FINAL-in pairs, or a third body conflicting with a pair.** Not pinned, so scenarios stop there.
+- **§7.5 against §11.2.** §7.5 names a "resync showing its body absent" exit for `final_in_waiting`, while §11.2 mentions only `awaiting_admission`. The test uses `awaiting_admission`.
+- **§7.5: a refusing donor.** Whether it stays usable for retries after a refusal. Not pinned.
+- **§§6.2 and 6.6: `basis_check` mismatch.** Whether §7.1 applies to `missing`. Read as terminal with no effect, but no test asserts the absence of the fetch.
+- **§5.4 against §5.3.** "Conflict with O_{k-1}" is read as including a removed frozen body, because membership is unchanged. T20 pins this.
 
 ## Wire, replies and sizing
 
