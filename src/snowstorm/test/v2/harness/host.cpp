@@ -473,15 +473,20 @@ public:
             for (std::size_t i = 0; i < reply->cells.size(); ++i) require(reply->cells[i] == expected[i], "REPLY cells differ from the encoding of the raw set");
         }
     }
-    void check_fetch(NodeId n, const FetchBody &f, const Stats &after) {
+    void check_fetch(NodeId n, const FetchBody &f, const Stats &before, const Stats &after, const std::optional<FetchId> &answered) {
         auto &owner = node(n);
         require(!owner.largest_fetch_token || f.fetch_id > *owner.largest_fetch_token, "fetch token not monotonic across tips and connections");
         owner.largest_fetch_token = f.fetch_id;
         require(!as_set(after.rejected).contains(f.short_id), "fetch for a rejected ID");
         require(!as_set(after.local_rejected).contains(f.short_id), "fetch for a locally rejected ID");
-        for (const auto &[token, fetch] : owner.fetches) {
-            require(fetch.item != f.short_id || fetch.awaiting || fetch.generation != owner.generation || fetch.peer != f.peer,
-                    "a second in-flight fetch of one ID from one donor");
+        // §7.2: one operation per ID's record. §8.4: FINAL-out ends the record while its token is still
+        // owed an outcome, and a later claim starts afresh, so only a record that was live before this
+        // call, with its own token still in flight, makes a new fetch a second operation. An outcome
+        // delivered by this very call has just ended that token, which is how a retry starts (§7.3).
+        const auto previous = std::find_if(before.records.begin(), before.records.end(), [&](const RecordObservation &r) { return r.item == f.short_id; });
+        if (previous != before.records.end() && previous->fetch_id && previous->fetch_id != answered) {
+            const auto running = owner.fetches.find(*previous->fetch_id);
+            require(running == owner.fetches.end() || running->second.awaiting, "a second in-flight fetch of one ID");
         }
         owner.fetches.emplace(f.fetch_id, FetchExpectation{f.peer, f.short_id, owner.tip.key, owner.generation, false});
     }
@@ -518,7 +523,8 @@ public:
                     require(send->bytes.size() <= MAX_MESSAGE_BYTES, "oversize Send");
                     check_send(n, *send, after, *before, inbound ? &*inbound : nullptr);
                 } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
-                    check_fetch(n, *fetch, after);
+                    const auto *outcome = std::get_if<BodyOutcome>(&event);
+                    check_fetch(n, *fetch, *before, after, outcome ? std::optional<FetchId>{outcome->fetch_id} : std::nullopt);
                 } else if (const auto *cut = std::get_if<CutReport>(&action)) {
                     check_cut(n, *cut, after);
                 } else if (const auto *timer_at = std::get_if<ScheduleTimer>(&action)) {
