@@ -177,6 +177,9 @@ BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
     auto discloser = claim_of({idc, id1}, {idc, id1});
     discloser.root = other_root(polls[17].poll.root);
     d.send(polls[17], diff_reply(polls[17], discloser));
+    // §6.7: a retry waits for the end of an apply at least rescue_interval after the last one.
+    s.host.run_for(Config{}.rescue_interval);
+    s.host.timer(s.node);
     after = s.host.stats(s.node);
     BOOST_CHECK(holds(after.reference, id1));
     BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, id1), 1U);

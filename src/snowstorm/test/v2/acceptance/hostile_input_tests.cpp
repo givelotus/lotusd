@@ -893,7 +893,14 @@ BOOST_AUTO_TEST_CASE(T23_no_assertion_unchecked_allocation_or_overflow) {
 // Mutation: any parser rule the oracle has and production lacks, or the reverse, shows up as a
 // disagreement on one of these frames.
 BOOST_AUTO_TEST_CASE(T23_production_parse_agrees_with_the_independent_parser) {
-    const std::array<Bytes, 9> frames{
+    oracle_wire::RepairReq repair_request;
+    repair_request.ranges = {{1, 9}, {10, 10}};
+    oracle_wire::RepairReply repair_reply;
+    repair_reply.ranges.push_back({2, {}, {}});
+    repair_reply.ranges.push_back({1, {}, {snowstorm_v2_oracle::Hash32{}}});
+    const std::array<Bytes, 11> frames{
+        oracle_wire::encode(oracle_wire::Message{repair_request}),
+        oracle_wire::encode(oracle_wire::Message{repair_reply}),
         poll_frame(),
         poll_frame(3, 1, 0, {RawCell{3, 1, 2, 3}, RawCell{1, 4, 5, 6}}),
         match_frame(),

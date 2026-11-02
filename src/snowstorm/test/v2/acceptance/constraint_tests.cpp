@@ -130,8 +130,11 @@ void run_against_node(std::uint64_t seed, const sc::Graph &graph, std::uint32_t 
             BOOST_CHECK(body->body_class == wanted);
             if (entry.cls != sc::Class::active) continue;
             BOOST_CHECK_EQUAL(body->effective_in, model.result().working.contains(entry.body.key));
-            BOOST_CHECK_EQUAL(body->blocked_by_conflict, model.result().blocked_by_conflict.contains(entry.body.key));
-            BOOST_CHECK_EQUAL(body->blocked_by_dependency, model.result().blocked_by_dependency.contains(entry.body.key));
+            // §10's flags say why a stored IN body is outside W. A stored-OUT member has no such reason.
+            if (entry.item.stored_in) {
+                BOOST_CHECK_EQUAL(body->blocked_by_conflict, model.result().blocked_by_conflict.contains(entry.body.key));
+                BOOST_CHECK_EQUAL(body->blocked_by_dependency, model.result().blocked_by_dependency.contains(entry.body.key));
+            }
             check_item(stats, entry.body.id, entry.item);
         }
         pair_seen = pair_seen || model.double_final_pairs() != 0;
@@ -873,14 +876,14 @@ BOOST_AUTO_TEST_CASE(T27_nonfinal_pending_never_vetoes) {
     BOOST_CHECK(!holds(after.reference, idx));
 }
 
-// Mutation: any wrong tiebreak or stage order, including a double FINAL-in picking a winner, moves
-// W or a flag in one of the exhaustive scripts. These cover all conflict patterns on three bodies.
+// Mutation: any wrong tiebreak or stage order moves W or a flag in one of the exhaustive scripts. These
+// cover all conflict patterns on three bodies. Tallies alone can't make two FINAL-in members under §8.5,
+// so a double FINAL-in picking a winner is T27_double_final_in_anomaly_keeps_neither_and_emits_once's.
 BOOST_AUTO_TEST_CASE(T27_exhaustive_small_conflict_graphs_against_the_model) {
     const auto total = exhaustive_small_graphs(2710000, false, sc::ALL_TARGETS_WITH_LATE);
     BOOST_CHECK_GT(total.won_by_final, 0U);
     BOOST_CHECK_GT(total.won_by_margin, 0U);
     BOOST_CHECK_GT(total.won_by_key, 0U);
-    BOOST_CHECK_GT(total.double_final, 0U);
     BOOST_CHECK_GT(total.final_out, 0U);
     BOOST_CHECK_GT(total.unblocked, 0U);
     BOOST_CHECK_GT(total.in_run_cleared, 0U);

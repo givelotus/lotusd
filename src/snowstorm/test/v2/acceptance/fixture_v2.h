@@ -24,9 +24,9 @@
 /** Marks a case that depends on a rule under simulation ([SIM]). Run with --run_test=@sim, or
  * exclude with --run_test=!@sim. */
 #define SNOWSTORM_SIM (*boost::unit_test::label("sim"))
-/** Marks a case whose expectation a contract revision in progress may change: K lowering (T30), and
- * losing-prefix isolation (T32), which v5 inverts once catch-up is settled. Run with
- * --run_test=@design_pending, or exclude with --run_test=!@design_pending. */
+/** Names a case the contract hasn't settled, so that it isn't lost. Contract v5.1's review lists them: what
+ * hold_limit does with two tracked spenders, the denial lift's clock, and FINAL-out or a retired ID in catch-up.
+ * Run with --run_test=@design_pending, or exclude with --run_test=!@design_pending. */
 #define SNOWSTORM_DESIGN_PENDING (*boost::unit_test::label("design_pending"))
 
 namespace snowstorm::v2::test {

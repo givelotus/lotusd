@@ -488,6 +488,9 @@ BOOST_AUTO_TEST_CASE(T22_residual_invariant_under_ref_changes) {
     std::vector<std::uint64_t> only_cell{0};
     require_stalled(o::capture::peel(updated_twice, only_cell, model.ref()));
     BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return holds(h.stats(s.node).advertised_ids, id1); }, s.host.now() + 10000000));
+    // §6.7: a retry waits for the end of an apply at least rescue_interval after the last one.
+    s.host.run_for(Config{}.rescue_interval);
+    s.host.timer(s.node);
     const auto last = s.host.stats(s.node);
     BOOST_REQUIRE(last.round.open);
     BOOST_CHECK(holds(last.probation, id1));
@@ -562,6 +565,9 @@ BOOST_AUTO_TEST_CASE(T22_minus_then_plus_across_attempts) {
     model.reference_remove(idx);
     BOOST_REQUIRE(model.invariant_holds());
     require_decodes(peel_model(model), {idy, idw});
+    // §6.7: a retry waits for the end of an apply at least rescue_interval after the last one.
+    s.host.run_for(Config{}.rescue_interval);
+    s.host.timer(s.node);
     const auto last = s.host.stats(s.node);
     BOOST_REQUIRE(last.round.open);
     // The decode's positives became Pending, so they joined Ref as well.
