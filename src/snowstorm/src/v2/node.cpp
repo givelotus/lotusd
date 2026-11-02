@@ -6,6 +6,7 @@
 // transcript.
 #include "node_impl.h"
 #include "sizing_builtin.h"
+#include "node_vote_rules.h"
 #include <algorithm>
 #include <stdexcept>
 namespace snowstorm::v2 {
@@ -22,7 +23,7 @@ Config validated(Config config) {
     const auto bad = [](const char *what) { throw std::invalid_argument(what); };
     if (config.beta_max.den == 0 || static_cast<unsigned __int128>(config.beta_max.num) * 3 >= config.beta_max.den) bad("beta_max must be in [0,1/3)");
     if (config.epsilon.den == 0 || config.epsilon.num == 0 || config.epsilon.num >= config.epsilon.den) bad("epsilon must be in (0,1)");
-    if (config.sample_size < 3 || config.sample_size > MAX_SAMPLE_SIZE) bad("sample_size must be in [3,128]");
+    if (config.sample_size < rules::MIN_K || config.sample_size > MAX_SAMPLE_SIZE) bad("sample_size must be in [7,128]");
     if (config.deadline_factor == 0) bad("deadline_factor must be positive");
     if (config.max_round_duration <= 0 || config.final_in_wait_limit <= 0 || config.awaiting_admission_limit <= 0) bad("durations must be positive");
     if (config.min_cut_interval < 0 || config.idle_poll_interval < 0) bad("intervals must not be negative");

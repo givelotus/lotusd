@@ -12,6 +12,8 @@
 #include <cstdint>
 
 namespace snowstorm::v2::rules {
+/** §8.1: K is at least 7, and a node with fewer eligible peers opens no round. */
+inline constexpr std::uint32_t MIN_K = 7;
 
 enum class ItemVote : std::uint8_t { abstain, yes, no };
 
