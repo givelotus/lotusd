@@ -245,6 +245,42 @@ BOOST_AUTO_TEST_CASE(T18_prefix_conflict_is_deferred_and_frozen_parent_satisfies
     BOOST_CHECK(class_of(s, p) == BodyClass::frozen);
 }
 
+// §5.4's pacing, whose values are provisional. Mutation: pacing from the first repeat at the default hold costs the
+// early rounds, and never pacing fails the count after the hold.
+BOOST_AUTO_TEST_CASE(T18_a_repeated_idle_cut_is_paced_only_once_the_hold_has_passed) {
+    constexpr Time interval = 500000;
+    // Distinct send times of polls, each a round start, in the first 3 s and in the last 3 s of 8 s.
+    const auto rounds_of = [&](Time hold) {
+        Host host(0x7418f0ULL + static_cast<std::uint64_t>(hold != 0));
+        auto config = default_config(64);
+        config.min_cut_interval = 1000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        host.add_node(std::move(config), tip_with({make_body(0x18f001)}));
+        // Peers holding nothing: the body goes OUT at each round, and each idle cut selects it again.
+        auto peers = honest_peers(host, 0, {});
+        std::set<Time> early, late;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (!send || !poll_in(*send)) continue;
+                if (time <= 3000000) early.insert(time);
+                if (time >= 5000000) late.insert(time);
+            }
+        });
+        host.run_for(8000000);
+        return std::pair{early.size(), late.size()};
+    };
+    constexpr std::size_t paced = 3000000 / interval + 2;
+    const auto with_hold = rounds_of(4000000);
+    BOOST_CHECK_GT(with_hold.first, 4 * paced);
+    BOOST_CHECK_LE(with_hold.second, paced);
+    const auto no_hold = rounds_of(0);
+    BOOST_CHECK_LE(no_hold.first, paced + 2);
+    BOOST_CHECK_GE(no_hold.first, 2U);
+    BOOST_CHECK_LE(no_hold.second, paced);
+}
+
 /** Seven silent peers, so D=7, with rounds that stay open until a case ends them. */
 void seven_silent_peers(Host &host, NodeId node) {
     LinkOptions link;
