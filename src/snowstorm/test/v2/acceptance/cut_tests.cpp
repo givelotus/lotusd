@@ -380,13 +380,26 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
     const auto y = make_body(0x1880003);
     const auto z = make_body(0x1880004);
     Host host(0x7418c9ULL);
-    host.add_node(default_config(64), tip_with({c, r}));
+    auto config = default_config(64);
+    config.max_final_in_retries = 100000; // The wait below must outlast §7.5's retries.
+    host.add_node(std::move(config), tip_with({c, r}));
     const auto c_id = host.id_of(0, c);
     const auto r_id = host.id_of(0, r);
     const auto y_id = host.id_of(0, y);
     const auto z_id = host.id_of(0, z);
     // The peers lack r and hold y: r collects NO to FINAL-out, while y collects YES to FINAL-in as Pending.
-    auto scripted = honest_peers(host, 0, {c, y});
+    ScriptedPeers scripted;
+    for (const auto &body : {c, y}) {
+        scripted.claim->raw.insert(host.id_of(0, body));
+        scripted.claim->candidates.insert(host.id_of(0, body));
+    }
+    scripted.claim->root = claim_root(std::vector<TxHandle>{c, y});
+    const auto muted = std::make_shared<bool>(false);
+    for (unsigned i = 0; i < 3; ++i) {
+        scripted.peers.push_back(host.connect_wire(0, [inner = honest_peer(scripted.claim, 500), muted](const WireInput &input) {
+            return *muted ? std::vector<WireReply>{} : inner(input);
+        }));
+    }
     const auto donor = scripted.peers[0];
     for (const auto peer : scripted.peers) {
         BodyRule refusal;
@@ -402,6 +415,17 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
         const auto *body = find_body(s, key_of(r));
         return record != nullptr && record->state == RecordState::final_in_waiting && body != nullptr && body->body_class == BodyClass::retired;
     }, 5000000));
+    // §7.5 retries a waiting record at each round end, and a retry leaves that state. So the peers
+    // fall silent, and the case proceeds from a waiting record inside a round with nothing in
+    // flight, whose deadline lies after the cut's timer.
+    *muted = true;
+    const auto silent_from = host.now() + 1000;
+    BOOST_REQUIRE(host.run_until([&](const Host &h) {
+        if (h.now() < silent_from) return false;
+        const auto now_stats = h.stats(0);
+        const auto *record = find_record(now_stats, y_id);
+        return record != nullptr && record->state == RecordState::final_in_waiting && now_stats.round.open && now_stats.round.deadline > h.now();
+    }, host.now() + 60000000));
     // A second, ordinary Pending record, in flight with a slow fetch.
     BodyRule slow;
     slow.body = z;
