@@ -18,6 +18,7 @@
 #include "../src/claim_index.h"
 #include "../src/v2/node_vote_rules.h"
 #include "../src/v2/siphash.h"
+#include "../src/peeler_engine.h"
 namespace snowstorm::v2 {
 namespace {
 TxId make_id(std::uint64_t value, Byte tag) {
@@ -2916,6 +2917,58 @@ BOOST_AUTO_TEST_CASE(activation_beside_an_out_parent_blocks_at_once) {
     const auto stats = node.stats();
     BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::active);
     BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+}
+/** A residual-only append changes nothing a run does, on dense and on sparse indices. */
+BOOST_AUTO_TEST_CASE(residual_only_append_matches_a_full_append) {
+    std::mt19937_64 random(41);
+    for (int trial = 0; trial < 200; ++trial) {
+        std::set<ShortId> reference;
+        while (reference.size() < 50 + random() % 200) reference.insert(random() | 1);
+        const bool dense = trial % 2 == 0;
+        std::vector<SymbolIndex> indices;
+        const auto length = 16 + random() % 400;
+        for (SymbolIndex i = 0; indices.size() < length; ++i) {
+            if (dense || random() % 3 != 0) indices.push_back(i);
+        }
+        std::vector<IndexedCell> residual(indices.size());
+        for (std::size_t i = 0; i < indices.size(); ++i) residual[i].index = indices[i];
+        const auto place = [&](ShortId id, Sign sign) {
+            const auto powers = item_powers(id);
+            ScheduleIterator it(id, indices.back());
+            while (const auto index = it.next()) {
+                const auto at = std::lower_bound(indices.begin(), indices.end(), *index);
+                if (at != indices.end() && *at == *index) (void)cell_add(residual[static_cast<std::size_t>(at - indices.begin())].cell, powers, sign);
+            }
+        };
+        const auto differences = random() % 300;
+        for (std::uint64_t i = 0; i < differences; ++i) place(random() | 1, Sign::positive);
+        for (const auto id : reference) if (random() % 16 == 0) place(id, Sign::negative);
+        const std::vector<ShortId> sorted(reference.begin(), reference.end());
+        const PeelerCapacity capacity{sorted.size() + 600, indices.back() + 1, 600, indices.back() + 1};
+        snowstorm::detail::PeelerEngine full(capacity, capacity), fast(capacity, capacity);
+        BOOST_REQUIRE(full.reset(sorted) == Error::ok);
+        BOOST_REQUIRE(fast.reset(sorted) == Error::ok);
+        BOOST_REQUIRE(full.append(residual) == Error::ok);
+        BOOST_REQUIRE(fast.append_residual(residual) == Error::ok);
+        std::vector<SignedItem> full_out(600), fast_out(600);
+        std::vector<DecodeAudit> full_audit(600), fast_audit(600);
+        const auto a = full.run(full_out, full_audit, {});
+        const auto b = fast.run(fast_out, fast_audit, {});
+        BOOST_CHECK(a.error == b.error);
+        BOOST_CHECK_EQUAL(a.item_count, b.item_count);
+        BOOST_CHECK_EQUAL(a.audit_count, b.audit_count);
+        BOOST_CHECK_EQUAL(a.stuck, b.stuck);
+        BOOST_CHECK_EQUAL(a.done, b.done);
+        BOOST_CHECK_EQUAL(a.decode_steps, b.decode_steps);
+        for (std::size_t i = 0; i < a.item_count; ++i) {
+            BOOST_CHECK_EQUAL(full_out[i].item, fast_out[i].item);
+            BOOST_CHECK(full_out[i].sign == fast_out[i].sign);
+        }
+        std::vector<ResidualObservation> observed(indices.size());
+        std::size_t written{};
+        BOOST_CHECK(full.observations(observed, written) == Error::ok);
+        BOOST_CHECK(fast.observations(observed, written) == Error::invalid_argument);
+    }
 }
 /** §12: first-peel cost on the owner thread, unbudgeted by the contract, which leaves it to be measured.
  * Not run by default. Reproduce in an optimised build with:
