@@ -32,6 +32,7 @@
 #include <node/context.h>
 #include <lotus_v2/node_profile.h>
 #include <node/miner.h>
+#include <node/snowstorm.h>
 #include <node/mining_pool.h>
 #include <policy/block/rtt.h>
 #include <policy/block/stakingrewards.h>
@@ -1466,12 +1467,16 @@ static RPCHelpMan getblocktemplate() {
                     DEFAULT_AVALANCHE_MINING_PRECONSENSUS) &&
                 node.avalanche->isPreconsensusActivated(nullptr);
 
+            // The snapshot's template doesn't consider Snowstorm overlays, and
+            // the miner must not disagree with itself between RPCs.
+            const bool snowstorm_mining = node::GetSnowstorm() != nullptr;
+
             auto snap = publisher.Load();
             if ((!snap || !snap->chain_valid ||
                  snap->chainman_ptr != &chainman ||
                  !snap->mining_template.template_valid) &&
                 configured_block_version == lotus::v2::kHeaderVersion &&
-                !avalanche_preconsensus_mining) {
+                !avalanche_preconsensus_mining && !snowstorm_mining) {
                 LOCK(cs_main);
                 node::PublishChainTipSnapshot(chainman, &mempool);
                 snap = publisher.Load();
@@ -1481,7 +1486,7 @@ static RPCHelpMan getblocktemplate() {
                 snap->chainman_ptr == &chainman &&
                 snap->mining_template.template_valid &&
                 configured_block_version == lotus::v2::kHeaderVersion &&
-                !avalanche_preconsensus_mining) {
+                !avalanche_preconsensus_mining && !snowstorm_mining) {
                 snap->EnsureMiningTemplate();
                 const node::MiningTemplateSnapshot &tmpl =
                     snap->mining_template;
