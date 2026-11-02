@@ -150,7 +150,7 @@ public:
     /**
      * Add transactions from the mempool based on individual tx feerate.
      */
-    void addTxs(const CTxMemPool &mempool) EXCLUSIVE_LOCKS_REQUIRED(mempool.cs);
+    void addTxs(const CTxMemPool &mempool, bool avoid_frozen_inputs = false) EXCLUSIVE_LOCKS_REQUIRED(mempool.cs);
 
     /**
      * Add the finalized transactions to the block template
