@@ -104,6 +104,8 @@ have no budget at all. Both are for the contract to decide.
 
 ## Q15. A `hold_limit` that names something the core can't find (§7.3)
 
+**Resolved, contract v5.4:** superseded by v5.2. §7.3 has no `conflicting_body` and names no body, so a missing name can't occur.
+
 §7.3 says the outcome names "one tracked body". It doesn't say what happens if the host names a body that
 isn't tracked, or is frozen. Reading used: the backoff still applies and nothing is marked, since marking
 would act on a claim the core can't check, and a missing name stays a `host_contract_error`. The review
@@ -136,6 +138,8 @@ as voted count. That includes an undecoded fallback reply, whose `root_vote` is 
 
 ## Q20. Whether a stored-OUT loser is blocked (§8.5)
 
+**Resolved, contract v5.4:** the node's reading stands. A stored-OUT member that isn't kept is blocked, with no IN run and no FINAL-in, and its counters go on moving.
+
 §8.5 says of a conflict set: "every other member is effectively OUT and blocked", and "a blocked item cannot gain
 IN confidence". The node applies this to stored-OUT members too, so a stored-OUT side that isn't preferred gains no
 IN run, and it reports `blocked_by_conflict`. The test lane's model at `3aba9e3265` blocks only stored-IN and FINAL-in
@@ -152,6 +156,8 @@ Contract v5.3 settles one of these: marks follow its two-spender test. The rest 
 
 ## Q22. Below K=8 one silent or lacking peer takes every stored-IN item OUT (§8.2)
 
+**Resolved, contract v5.5:** `t_in` is `a` at K up to 8 and `a+1` from K=9, which replaces v5.4's `min(K-1, a+1)`. The node reads it through `vote_thresholds`.
+
 §8.2 has `t_in = min(K, a+1)`, which is K itself at K=3, 4 and 6 (a=3, 3 and 5). A stored-IN item then counts OUT unless every sampled peer says YES, and an item at equal counters moves on one count. So one silent peer, or one peer that lacks the item, moves it on the first round. The Silence paragraph describes this as a narrow case, with 14 silent peers needed at K=37, and it isn't narrow at these sizes.
 
 Two runs show what follows. The node does what the text says in both.
@@ -163,6 +169,8 @@ Two runs show what follows. The node does what the text says in both.
 
 ## Q23. Contract v5.3 readings
 
+**Resolved, contract v5.4:** all five readings stand.
+
 - "Tracked spenders" in §7.3's two-spender test counts every body the core has indexed as spending the outpoint, whatever its class. §8.5's sets leave frozen bodies out, and §7.3 doesn't.
 - A clock also counts toward its body's set after the outpoint is down to one spender. A lone body on such an outpoint is a set of one for the bound, and it isn't in a conflict set for §8.2 or for the preferred member.
 - With no spender left, nothing is marked. A later body on that outpoint keeps the old clock, so past the bound it is marked at the next round end.
@@ -171,9 +179,27 @@ Two runs show what follows. The node does what the text says in both.
 
 ## Q24. Where acceptance cases at `f575c69764` ask for something other than the text
 
+**Resolved, contract v5.4:** on timing, the node's reading stands: blocking is read after the round's reply-time disclosures. The fixes to `T27`, `T37`, `T21` and `T22` are the test lane's.
+
 The node keeps its reading in each. The tests are the test lane's to change.
 
 - **A stored-OUT loser and FINAL-in (Q20).** `T27_counter_cap`'s second arm wants a stored-OUT member behind on margin to reach FINAL-in on three unanimous rounds. §8.5 says every other member is blocked and that a blocked item cannot gain IN confidence, and the test lane's own `Scenario::is_blocked` treats that member as blocked, which is why the T27 conflict graphs pass. The two can't both hold.
 - **A blocked stored-IN item in `T37_both_sides`.** With `first_lower` false, its own `first_kept` has the lower-key stored-OUT side kept at equal counters, so the first arrival is blocked in round 1, but `check_item` then wants that item to gain an IN run from `ItemState`, which doesn't model blocking.
 - **A disclosure during a round (T27 mixed and large).** The scenario model evaluates blocking before the round's disclosures and applies them after. §7.1 row 2 activates a body when the reply arrives, and §8.5 recomputes at that membership event, so a body activated mid-round can block another before round end. Traced at seed 2723505: disclosed `e888` has the lower key at zero counters, `ea8c` is blocked until round end, and the node gives it no IN run where the model gives one. The audit agrees with the node's W after every call.
 - **A W that empties (T21 silence, both T22 cases).** Each expects an item's counters after a round in which W empties: one body, or 6 replies of 8 under `t_in=7`. §5.4 makes a cut due and the same `TimerFired` performs it, and the return step discards all item state. Traced in all three. These cases need another body that stays in W.
+
+## Q26. A per-operation budget for first peels isn't in the contract (§12)
+
+§12 says reply peels draw on no budget and first peels are bounded per round, not per second, and the only per-call limit is the claim limit, so the node has no such budget. Adding one would make a reply abstain where the text says it votes, so I didn't build it. §12 does ask for the cost to be measured, and its estimate looks low:
+
+`measure_first_peel_cost`, a disabled case in `test/v2_impl_node_tests.cpp`, at M=65536 with 30000 bodies and a 2.1 MB reply of 74892 cells holding 40000 strangers, in a RelWithDebInfo build on this Mac with other work running: **187 to 229 ms per `apply`, over eight slots, ten or more times §12's 5 to 20 ms.** The figure covers encoding the reference, the peel, committing claims and starting fetches, and it's one run, not a benchmark. Seven such slots would be about 1.4 s of owner thread per round. Whether that needs a budget, a cheaper path or a different limit is a question for the contract.
+
+## Q27. Where the node still allows K below 7
+
+The owner has decided K is at least 7, and a contract revision will state what happens below that. Until then nothing below is removed or changed, and no time goes into its behaviour there:
+
+- `node.cpp` `validated()` and `limits.cpp` accept `sample_size` from 3.
+- `node_round.cpp` `can_open_round` and `node_idle.cpp` (cut counting) use 3 pollable peers as the floor, and K follows D down to it (`rules::lowers_k`).
+- `run_table.cpp` has rows from K=3, and they are in the digest, so removing them changes the table's identity unless the revision says otherwise. `run_qualifies`'s length floor of 3 is a run length, not a K.
+- `default_contested_bound` and `vote_thresholds` answer for K=3 to 6, and `derived_contested_bound_table` pins those values.
+- Most cases in `test/v2_impl_node_tests.cpp` use `connected_node(3)`, so K=3. The cases added for v5.5 use K=8.
