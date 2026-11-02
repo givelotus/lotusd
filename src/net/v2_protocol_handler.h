@@ -85,6 +85,18 @@ uint256 ComputeV2TxRootFromSubtreeA(const CTransaction &coinbase_tx,
                                     const lotus::v2::Hash &subtree_a_root);
 
 /**
+ * Precomputed candidate overlay entry storing normalized non-coinbase
+ * transactions alongside their precomputed SubtreeA Merklix root and
+ * positional SHA-256d null_merkle_root + coinbase_merkle_branch.
+ */
+struct CandidateOverlayEntry {
+    std::vector<CTransactionRef> txs;
+    lotus::v2::Hash subtree_a_root{};
+    uint256 null_merkle_root{};
+    std::vector<uint256> coinbase_merkle_branch{};
+};
+
+/**
  * Depth-4 bucket entry in MerklixSyncSummary (12 bytes serialized).
  */
 struct MerklixBucketEntry {
@@ -325,6 +337,12 @@ struct MerklixSubBucketDiffResult {
  * Telemetry / inspection counters for V2PeerProtocolHandler.
  */
 struct V2ProtocolHandlerStats {
+    uint64_t sealedheader_received{0};
+    uint64_t sealedheader_reconstructed{0};
+    uint64_t sealedheader_overlay_fastpath{0};
+    uint64_t sealedheader_fallback_getdata{0};
+    uint64_t sealedheader_invalid{0};
+    uint64_t sealedheader_rejected{0};
     uint64_t merklixsync_received{0};
     uint64_t getmerklixbuck_received{0};
     uint64_t merklixbuck_received{0};
@@ -412,6 +430,8 @@ public:
 
 /**
  * Constructor-injected handler for Lotus V2 / Tachyon P2P protocol messages:
+ * - SealedHeader ("sealedheader") fast-path O(1) block reconstruction and
+ *   automatic getdata fallback.
  * - Generalized Merklix Set Reconciliation ("merklixsync", "getmerklixbuck",
  *   "merklixbuck", "getshorttx", "shorttx") across LIVE_MEMPOOL, EPOCH_BATCH,
  *   BLOCK_RECON, and AVA_CONFLICT_SET scopes.
@@ -430,6 +450,9 @@ public:
     static constexpr size_t MAX_RELAY_MESSAGES_PER_WINDOW = 1000;
     static constexpr size_t MAX_SHARD_MESSAGES_PER_WINDOW = 512;
     static constexpr std::chrono::milliseconds RATE_LIMIT_WINDOW{1000};
+    static constexpr size_t MAX_MINEDHEADER_COINBASE_BYTES = 10000;
+    static constexpr size_t MAX_SEALEDHEADER_COINBASE_BYTES =
+        MAX_MINEDHEADER_COINBASE_BYTES;
     static constexpr size_t MAX_TRACKED_RECON_SCOPES = 64;
     static constexpr size_t MAX_SCOPED_TXS = 4096;
 
@@ -479,6 +502,12 @@ public:
                           std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
+    void HandleMinedHeader(CNode &pfrom, DataStream &vRecv)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex) {
+        HandleSealedHeader(pfrom, vRecv);
+    }
+    void HandleSealedHeader(CNode &pfrom, DataStream &vRecv)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void HandleMerklixSync(CNode &pfrom, DataStream &vRecv,
                            std::chrono::microseconds time_received)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -558,6 +587,33 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     FastSyncSwarmStatus GetFastSyncSwarmStatus() const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
+     * Register a candidate transaction overlay for O(1) sealedheader
+     * reconstruction keyed by the parent block hash (or block merkle root).
+     * Precomputes subtree_a_root and positional SHA-256d null_merkle_root +
+     * coinbase_merkle_branch once.
+     */
+    void RegisterCandidateOverlay(const BlockHash &prev_block_hash,
+                                  std::vector<CTransactionRef> txs)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
+     * Clear all registered candidate overlays.
+     */
+    void ClearCandidateOverlays() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
+     * Attempt O(1) reconstruction of a full CBlock from a SealedHeader /
+     * SealedBlock against registered candidate overlays or the local CTOR
+     * mempool overlays.
+     */
+    std::shared_ptr<const CBlock>
+    MatchCandidateOverlay(const CBlockHeader &header,
+                          const CTransactionRef &coinbase_tx,
+                          const std::vector<uint256> &coinbase_merkle_branch = {},
+                          const std::vector<uint256> &epoch_batch_ids = {}) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -648,10 +704,30 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
+     * Configure or query whether a peer is opted into BIP152-style
+     * High-Bandwidth preemptive SHORTTX and SEALEDHEADER relay.
+     */
+    void SetHighBandwidthShortTxPeer(NodeId peer_id, bool enabled)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    bool IsHighBandwidthShortTxPeer(NodeId peer_id) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
      * Clean up all per-peer state when a peer disconnects.
      */
     void RemovePeer(NodeId peer_id) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void RemovePeer(CNode &pnode) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /**
+     * Record and query the last block known to have been announced/sent by a
+     * peer via SEALEDHEADER so we do not redundantly re-announce it back.
+     */
+    void RecordPeerKnownBlock(NodeId peer_id, const BlockHash &block_hash)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    bool PeerKnowsBlock(NodeId peer_id, const BlockHash &block_hash) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    std::optional<BlockHash> GetLastPeerKnownBlock(NodeId peer_id) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     bool CheckPeerRateLimit(NodeId peer_id,
                             std::chrono::microseconds time_received)
@@ -664,6 +740,8 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     V2ProtocolHandlerStats GetStats() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    std::optional<CInv> GetLastFallbackInv() const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
 private:
     struct ShardKey {
@@ -742,6 +820,8 @@ private:
     std::unordered_map<NodeId, CNode *> m_peer_nodes GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, ServiceFlags> m_peer_services GUARDED_BY(m_mutex);
     FastSyncSwarmCoordinatorState m_swarm GUARDED_BY(m_mutex);
+    std::map<BlockHash, std::vector<CandidateOverlayEntry>>
+        m_candidate_overlays GUARDED_BY(m_mutex);
 
     struct ScopeKey {
         ReconScope scope;
@@ -788,6 +868,9 @@ private:
     std::map<PendingShortTxKey, PendingShortTxEntry>
         m_pending_shorttx_requests GUARDED_BY(m_mutex);
 
+    std::unordered_set<NodeId>
+        m_high_bandwidth_shorttx_peers GUARDED_BY(m_mutex);
+
     struct PeerRateState {
         std::chrono::microseconds window_start{0};
         size_t count{0};
@@ -804,8 +887,11 @@ private:
         m_peer_window_start GUARDED_BY(m_mutex);
     std::unordered_map<NodeId, size_t>
         m_peer_msg_counts GUARDED_BY(m_mutex);
+    std::unordered_map<NodeId, BlockHash>
+        m_peer_known_blocks GUARDED_BY(m_mutex);
 
     mutable V2ProtocolHandlerStats m_stats GUARDED_BY(m_mutex);
+    std::optional<CInv> m_last_fallback_inv GUARDED_BY(m_mutex);
 };
 
 } // namespace lotus::v2::net
