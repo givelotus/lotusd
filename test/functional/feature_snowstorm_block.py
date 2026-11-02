@@ -140,6 +140,10 @@ class SnowstormBlockTest(BitcoinTestFramework):
         receipts = [self.info(n)["receipt"]["accepted"] for n in self.nodes]
         block_bytes = [self.block_body_bytes(n) for n in self.mesh()]
 
+        # Earlier blocks held nothing but a coinbase, and those can match this
+        # node's empty overlay.
+        node4_before = self.info(self.nodes[4])["receipt"]
+
         self.log.info("Mine it, and let peers rebuild it from the sealed header")
         start = time.time()
         block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
@@ -165,9 +169,10 @@ class SnowstormBlockTest(BitcoinTestFramework):
         node4 = self.nodes[4]
         self.wait_until(lambda: node4.getbestblockhash() == block_hash, timeout=20)
         receipt = self.info(node4)["receipt"]
-        assert_equal(receipt["accepted"], 0)
-        assert_equal(receipt["parked"], 1)
-        assert_equal(receipt["parked_timeouts"] + receipt["parked_purged"], 1)
+        assert_equal(receipt["accepted"], node4_before["accepted"])
+        assert_equal(receipt["parked"], node4_before["parked"] + 1)
+        assert_equal(receipt["parked_timeouts"] + receipt["parked_purged"],
+                     node4_before["parked_timeouts"] + node4_before["parked_purged"] + 1)
         # The other block arrived by the ordinary path.
         assert self.block_body_bytes(node4) > 0
         # A header on a tip with no overlay is rebuilt only if it's coinbase-only.
