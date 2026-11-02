@@ -196,6 +196,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
         cut_due_ = !event.surviving.empty();
     }
     sizing_policy_->on_tip_reset(previous_size, track ? event.surviving.size() : 0);
+    clear_catchup_sizing();
 }
 void SnowstormNode::Impl::handle(const TipChanged &event) {
     if (event.seq <= last_seq_) {

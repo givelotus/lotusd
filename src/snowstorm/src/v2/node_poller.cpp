@@ -169,7 +169,7 @@ void SnowstormNode::Impl::handle_match(Slot &slot, const ReplyMatch &reply) {
     ++round_.matches;
     for (auto &record : round_.capture) vote(record, slot, rules::match_vote(record.candidate));
     ++round_.sizing.match_or_diff_replies;
-    sizing_policy_->record(DecodedObservation{0, 0});
+    round_sizing().record(DecodedObservation{0, 0});
 }
 /** §6.6: a captured item votes YES exactly when it is in the asserted candidate set. */
 void SnowstormNode::Impl::vote_all(Slot &slot, std::span<const ShortId> asserted) {
@@ -226,7 +226,7 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     vote_all(slot, asserted);
     ++round_.sizing.match_or_diff_replies;
     const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
-    sizing_policy_->record(DecodedObservation{difference, difference});
+    round_sizing().record(DecodedObservation{difference, difference});
     const auto donor = slot.peer;
     for (const auto id : reply.missing) discover(id, donor);
 }
@@ -299,7 +299,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
             }
             ++round_.sizing.decoded_replies;
             const std::uint64_t count = plus.size() + minus.size();
-            sizing_policy_->record(DecodedObservation{count, count});
+            round_sizing().record(DecodedObservation{count, count});
         }
     } else {
         slot.state = SlotState::voted;
@@ -308,7 +308,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
             vote(record, slot, rules::partial_vote(in(reply.exclusions, record.id), in(minus, record.id), in(plus, record.id)));
         }
         const auto floor = snowstorm::detail::honest_difference_floor(peeled.item_count, std::max<std::uint64_t>(peeled.stuck, 1), Error::ok);
-        sizing_policy_->record(CensoredFailure{reply.cells.size(), floor ? floor->at_least : 0});
+        round_sizing().record(CensoredFailure{reply.cells.size(), floor ? floor->at_least : 0});
         // The residual stays invariant against Ref from here on, with its own index per cell.
         round_.retained.push_back({slot_index, donor, std::move(residual), false});
     }

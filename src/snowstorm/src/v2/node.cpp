@@ -69,6 +69,7 @@ SnowstormNode::Impl::Impl(Config config)
       commitment_(config_.commitment),
       sizing_model_(config_.sizing_model),
       sizing_policy_(config_.sizing_policy),
+      catchup_sizing_(detail::make_builtin_sizing_policy(config_.sizing_model, config_.sizing)),
       rng_state_(config_.rng_seed),
       bodies_(detail::BodyLess{}, detail::TrackedAlloc<detail::BodyRec>(resources_[detail::R_BODIES])),
       by_id_(detail::TrackedAlloc<std::pair<const ShortId, BodyPtr>>(resources_[detail::R_BY_ID])),

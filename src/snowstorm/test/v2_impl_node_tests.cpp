@@ -2252,6 +2252,16 @@ void abstain_rest(SnowstormNode &node, const OpenRound &round, std::size_t first
         node.apply(WireMessage{round.polls[i].first, frame(ReplyAbstain{round.polls[i].second.header, AbstainReason::resource_limited})}, now);
     }
 }
+/** A host's policy: it answers one shape and counts the calls that reach it. */
+class CountingPolicy final : public SizingPolicy {
+public:
+    std::uint64_t records{}, closes{};
+    void record(const SizingSample &) noexcept override { ++records; }
+    PollShape next_poll(const RoundSizingSummary &, std::uint64_t, std::uint64_t) noexcept override { ++closes; return {PollMode::prefix, 4}; }
+    std::uint64_t fallback_cells(const FallbackInput &, std::uint64_t) const noexcept override { return 1; }
+    void on_epoch_rollover() noexcept override {}
+    void on_tip_reset(std::uint64_t, std::uint64_t) noexcept override {}
+};
 } // namespace
 /** §8.5: the bound derived from K, pinned on the built-in table, and nothing outside the table. */
 BOOST_AUTO_TEST_CASE(derived_contested_bound_table) {
@@ -2375,6 +2385,83 @@ BOOST_AUTO_TEST_CASE(activation_beside_an_open_rival_recomputes) {
         BOOST_REQUIRE(body_of(stats, second).body_class == BodyClass::active);
         BOOST_CHECK(body_of(stats, second).effective_in);
     }
+}
+/** §6.8: a cumulative round keeps its own prefix and samples: nothing reaches the normal bank, the
+ * next cumulative poll is sized from them, and leaving catch-up clears them. */
+BOOST_AUTO_TEST_CASE(cumulative_rounds_keep_their_own_sizing_bank) {
+    auto policy = std::make_shared<CountingPolicy>();
+    auto config = base_config(5);
+    config.sizing_policy = policy;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto anchor = tx(1);
+    node.apply(tip_event({{anchor, 1}}), 0);
+    Time now = 0;
+    isolated_round(node, now);
+    isolated_round(node, now);
+    const auto records = policy->records;
+    const auto closes = policy->closes;
+    now += 20000000;
+    const auto opened = node.apply(TimerFired{}, now);
+    const auto cold = polls_in(opened).front();
+    BOOST_REQUIRE(cold.mode == PollMode::cumulative);
+    // Every peer reports a gap of 40.
+    std::vector<ShortId> gap;
+    for (std::uint64_t name = 100; name < 140; ++name) gap.push_back(id_of(tx(name)));
+    std::vector<ShortId> asserted = gap;
+    asserted.push_back(id_of(anchor));
+    std::sort(asserted.begin(), asserted.end());
+    const auto advertised = node.stats().advertised_ids;
+    for (const auto &action : opened) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        if (poll.mode != PollMode::cumulative) continue;
+        node.apply(WireMessage{send->peer, frame(diff_for(poll, advertised, asserted))}, now);
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+    BOOST_CHECK_EQUAL(policy->records, records);
+    BOOST_CHECK_EQUAL(policy->closes, closes);
+    now += 20000000;
+    const auto second = node.apply(TimerFired{}, now);
+    const auto sized = polls_in(second).front();
+    BOOST_REQUIRE(sized.mode == PollMode::cumulative);
+    BOOST_CHECK_GT(sized.n, cold.n);
+    BOOST_CHECK_EQUAL(sized.n, 40U);  // The built-in model: 40 * 13 / 16 + 8.
+    BOOST_CHECK_EQUAL(policy->closes, closes);
+    // With W empty, a real reply to the probe leaves catch-up at the end of this round.
+    node.apply(removal(anchor, 1, 2), now);
+    for (const auto &action : second) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr || std::get<Poll>(*parse(send->bytes).message).mode != PollMode::probe) continue;
+        ReplyMatch answer;
+        answer.header = std::get<Poll>(*parse(send->bytes).message).header;
+        node.apply(WireMessage{send->peer, frame(answer)}, now);
+    }
+    for (const auto &action : second) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        if (poll.mode == PollMode::cumulative) node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+    now += 60000000;
+    const auto normal = node.apply(TimerFired{}, now);
+    BOOST_REQUIRE(!polls_in(normal).empty());
+    BOOST_CHECK(polls_in(normal).front().mode == PollMode::prefix);
+    BOOST_CHECK_EQUAL(polls_in(normal).front().n, 4U);
+    for (const auto &action : normal) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send != nullptr) node.apply(WireMessage{send->peer, frame(ReplyAbstain{std::get<Poll>(*parse(send->bytes).message).header, AbstainReason::prefix_mismatch})}, now);
+    }
+    BOOST_CHECK_GT(policy->closes, closes);
+    // Entering again starts from nothing: the 40 cells are gone.
+    isolated_round(node, now);
+    now += 60000000;
+    const auto again = polls_in(node.apply(TimerFired{}, now));
+    BOOST_REQUIRE(!again.empty());
+    BOOST_REQUIRE(again.front().mode == PollMode::cumulative);
+    BOOST_CHECK_EQUAL(again.front().n, cold.n);
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

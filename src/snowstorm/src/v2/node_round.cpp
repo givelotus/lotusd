@@ -125,9 +125,11 @@ void SnowstormNode::Impl::open_round() {
     round.set_size = round.advertised.size();
 
     // §6.8: the policy's shape, clamped by the caller's rule. No return to probing in an epoch.
-    if (!next_shape_) next_shape_ = sizing_policy_->next_poll(RoundSizingSummary{}, round.set_size, limits_.max_cells);
-    auto shape = *next_shape_;
-    if (shape.mode == PollMode::probe || shape.n == 0) {
+    // A cumulative round reads its own bank, so a large first gap leaves the normal one alone.
+    auto &shape_slot = round.cumulative ? catchup_shape_ : next_shape_;
+    if (!shape_slot) shape_slot = (round.cumulative ? *catchup_sizing_ : *sizing_policy_).next_poll(RoundSizingSummary{}, round.set_size, limits_.max_cells);
+    auto shape = *shape_slot;
+    if (!round.cumulative && (shape.mode == PollMode::probe || shape.n == 0)) {
         if (prefix_cells_ != 0) shape = {PollMode::prefix, prefix_cells_};
         else shape = {PollMode::probe, 0};
     }
@@ -243,10 +245,17 @@ void SnowstormNode::Impl::send_probe(PeerId peer) {
     send_message(peer, poll);
 }
 /** §6.11, trigger and exit, at round end. Only a round's sampled replies count. */
+void SnowstormNode::Impl::clear_catchup_sizing() noexcept {
+    catchup_sizing_->on_epoch_rollover();
+    catchup_shape_.reset();
+}
 void SnowstormNode::Impl::update_catchup(Time logical_end) {
     const std::uint32_t allowed = round_.k - round_.threshold;
     if (catchup_) {
-        if (round_.probe_answered && (catchup_frozen_ || is_idle())) catchup_ = false;
+        if (round_.probe_answered && (catchup_frozen_ || is_idle())) {
+            catchup_ = false;
+            clear_catchup_sizing();
+        }
         isolated_rounds_ = 0;
         behind_since_.reset();
         return;
@@ -402,7 +411,8 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
         }
         observed = observed || slot.observed;
     }
-    next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);
+    if (round_.cumulative) catchup_shape_ = catchup_sizing_->next_poll(round_.sizing, round_.set_size, limits_.max_cells);
+    else next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);
     memory_.has_previous = true;
     memory_.start = round_.start;
     memory_.duration = round_.duration;

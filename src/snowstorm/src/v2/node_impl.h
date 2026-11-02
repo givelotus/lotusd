@@ -323,6 +323,8 @@ private:
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
     void recompute_candidate(bool already_changed = false);
+    SizingPolicy &round_sizing() const noexcept { return round_.cumulative ? *catchup_sizing_ : *sizing_policy_; }
+    void clear_catchup_sizing() noexcept;
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
     void clear_root_run();
@@ -447,6 +449,7 @@ private:
     std::shared_ptr<const CommitmentFunction> commitment_;
     std::shared_ptr<const SizingModel> sizing_model_;
     std::shared_ptr<SizingPolicy> sizing_policy_;
+    std::shared_ptr<SizingPolicy> catchup_sizing_;  // §6.8: a cumulative round's own prefix and samples.
     std::uint64_t peer_rate_{}, peer_burst_{}, peer_start_{}, poll_base_{}, node_rate_{}, node_burst_{};
 
     // One-call state.
@@ -525,6 +528,7 @@ private:
     detail::Round round_;
     detail::RoundMemory memory_;
     std::optional<PollShape> next_shape_;
+    std::optional<PollShape> catchup_shape_;  // §6.8: with catchup_sizing_.
     std::uint64_t prefix_cells_{};  // §6.8: once nonzero, this epoch never returns to probing.
     std::optional<Time> scheduled_at_;
 
