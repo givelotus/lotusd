@@ -205,6 +205,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		feerate_tests.cpp
 		flatfile_tests.cpp
 		fs_tests.cpp
+		full_mempool_reconciliation_tests.cpp
 		getarg_tests.cpp
 		hash_tests.cpp
 		hasher_tests.cpp
