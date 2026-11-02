@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -51,17 +52,24 @@ void WipeMdbxFilesInDir(const fs::path &dir) {
     }
 }
 
-void MoveLevelDBFilesToBackup(const fs::path &dir) {
-    std::error_code ec;
-    if (!std::filesystem::exists(dir, ec)) {
-        return;
-    }
-    const fs::path bak_dir = dir / "leveldb.bak";
-    fs::remove_all(bak_dir, ec);
-    TryCreateDirectories(bak_dir);
+/** Called just before a migration retires LevelDB. Set only by tests. */
+std::function<void(uint64_t)> g_leveldb_retire_hook;
 
+void RenameOrThrow(const fs::path &from, const fs::path &to) {
+    std::error_code ec;
+    fs::rename(from, to, ec);
+    if (ec) {
+        throw dbwrapper_error(strprintf("Cannot move %s to %s: %s",
+                                        fs::PathToString(from),
+                                        fs::PathToString(to), ec.message()));
+    }
+}
+
+/** Move what LevelDB left in dir, other than CURRENT, into leveldb.bak. */
+void MoveLevelDBLeftovers(const fs::path &dir, const fs::path &bak_dir) {
+    std::error_code ec;
     std::vector<fs::path> to_move;
-    for (const char *name : {"CURRENT", "LOG", "LOG.old"}) {
+    for (const char *name : {"LOG", "LOG.old"}) {
         if (std::filesystem::exists(dir / name, ec)) {
             to_move.push_back(dir / name);
         }
@@ -74,9 +82,44 @@ void MoveLevelDBFilesToBackup(const fs::path &dir) {
             to_move.push_back(it->path());
         }
     }
-    for (const fs::path &p : to_move) {
-        fs::rename(p, bak_dir / p.filename(), ec);
+    if (ec) {
+        throw dbwrapper_error(strprintf("Cannot list %s: %s",
+                                        fs::PathToString(dir), ec.message()));
     }
+    for (const fs::path &p : to_move) {
+        RenameOrThrow(p, bak_dir / p.filename());
+    }
+}
+
+/**
+ * Retire a LevelDB database whose contents were fully copied and synced.
+ *
+ * Whether CURRENT exists is what decides a migration on the next open, so
+ * moving it durably is the commit point: a crash before that repeats the copy,
+ * which is idempotent, and a crash after it only leaves files for
+ * MigrateFromLevelDBIfPresent to tidy. CURRENT must never come back once this
+ * database has been written to, or the next open would replace newer state
+ * with the old LevelDB contents. That is why its move is synced before
+ * returning, and why failing to move it is fatal.
+ */
+void RetireLevelDB(const fs::path &dir) {
+    const fs::path bak_dir = dir / "leveldb.bak";
+    std::error_code ec;
+    fs::remove_all(bak_dir, ec);
+    if (!ec) {
+        std::filesystem::create_directories(bak_dir, ec);
+    }
+    if (ec) {
+        throw dbwrapper_error(strprintf("Cannot prepare %s: %s",
+                                        fs::PathToString(bak_dir),
+                                        ec.message()));
+    }
+    RenameOrThrow(dir / "CURRENT", bak_dir / "CURRENT");
+    DirectoryCommit(bak_dir);
+    DirectoryCommit(dir);
+    MoveLevelDBLeftovers(dir, bak_dir);
+    DirectoryCommit(bak_dir);
+    DirectoryCommit(dir);
 }
 
 void HandleLevelDBError(const leveldb::Status &status) {
@@ -175,6 +218,10 @@ void MigrateFromLevelDBIfPresent(MDBX_env *env, MDBX_dbi dbi,
                                  const fs::path &dir, size_t cache_bytes) {
     std::error_code ec;
     if (!std::filesystem::exists(dir / "CURRENT", ec)) {
+        // An earlier migration may have stopped just after its commit point.
+        if (std::filesystem::exists(dir / "leveldb.bak" / "CURRENT", ec)) {
+            MoveLevelDBLeftovers(dir, dir / "leveldb.bak");
+        }
         return;
     }
     LogInfoEvent(BCLog::ALL, "database_migration_started",
@@ -284,8 +331,21 @@ void MigrateFromLevelDBIfPresent(MDBX_env *env, MDBX_dbi dbi,
     cleanup_ldb();
     dbwrapper_private::HandleError(rc, "mdbx_txn_commit(migrate)");
 
-    // Move legacy LevelDB files to leveldb.bak now that migration is committed.
-    MoveLevelDBFilesToBackup(dir);
+    // This environment commits without syncing, so the commits above are not
+    // yet durable. A power cut after LevelDB is gone would otherwise leave a
+    // partial database that nothing can tell from a complete one.
+    rc = mdbx_env_sync_ex(env, /*force=*/true, /*nonblock=*/false);
+    if (rc != MDBX_RESULT_TRUE) {
+        dbwrapper_private::HandleError(rc, "mdbx_env_sync_ex(migrate)");
+    }
+    if (g_leveldb_retire_hook) {
+        MDBX_envinfo info{};
+        rc = mdbx_env_info_ex(env, nullptr, &info, sizeof(info));
+        dbwrapper_private::HandleError(rc, "mdbx_env_info_ex(migrate)");
+        g_leveldb_retire_hook(info.mi_unsync_volume);
+    }
+
+    RetireLevelDB(dir);
     LogInfoEvent(
         BCLog::ALL, "database_migration_finished",
         "Migrated {count} keys from LevelDB to libmdbx in {path} (backed up LevelDB to leveldb.bak)")
@@ -293,6 +353,12 @@ void MigrateFromLevelDBIfPresent(MDBX_env *env, MDBX_dbi dbi,
         .Field(BCLog::LogField::Path, fs::PathToString(dir));
 }
 } // namespace
+
+namespace dbwrapper_private {
+void SetLevelDBRetireHookForTesting(std::function<void(uint64_t)> hook) {
+    g_leveldb_retire_hook = std::move(hook);
+}
+} // namespace dbwrapper_private
 
 namespace dbwrapper {
 Status DestroyDB(const std::string &path_str, const DestroyOptions &) {
@@ -415,8 +481,15 @@ CDBWrapper::CDBWrapper(const DBParams &params)
 
     if (!m_is_memory) {
         if (!params.wipe_data) {
-            MigrateFromLevelDBIfPresent(m_env, m_dbi, m_active_path,
-                                        params.cache_bytes);
+            try {
+                MigrateFromLevelDBIfPresent(m_env, m_dbi, m_active_path,
+                                            params.cache_bytes);
+            } catch (...) {
+                // No destructor runs for a constructor that throws.
+                mdbx_env_close(m_env);
+                m_env = nullptr;
+                throw;
+            }
         }
         {
             std::ofstream lock_marker(m_active_path / "LOCK",
