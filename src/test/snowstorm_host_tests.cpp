@@ -303,7 +303,13 @@ BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
     BOOST_CHECK(classify(TxValidationResult::TX_NO_MEMPOOL) == AdmissionVerdict::REFUSED_RESOURCE);
     BOOST_CHECK(classify(TxValidationResult::TX_UNKNOWN) == AdmissionVerdict::REFUSED_RESOURCE);
     BOOST_CHECK(classify(TxValidationResult::TX_RESULT_UNSET) == AdmissionVerdict::REFUSED_RESOURCE);
-    BOOST_CHECK(classify(TxValidationResult::TX_CONFLICT) == AdmissionVerdict::REFUSED_CONTEXT);
+    // A conflict with the mempool is the holding set's case, however reported.
+    BOOST_CHECK(classify(TxValidationResult::TX_CONFLICT) == AdmissionVerdict::HOLD_CANDIDATE);
+    BOOST_CHECK(classify(TxValidationResult::TX_AVALANCHE_RECONSIDERABLE, "txn-mempool-conflict") ==
+                AdmissionVerdict::HOLD_CANDIDATE);
+    // Nothing displaces a finalized body.
+    BOOST_CHECK(classify(TxValidationResult::TX_CONFLICT, "finalized-tx-conflict") ==
+                AdmissionVerdict::REFUSED_CONTEXT);
     BOOST_CHECK(classify(TxValidationResult::TX_PREMATURE_SPEND) == AdmissionVerdict::REFUSED_CONTEXT);
     // A child that arrives first stays open.
     BOOST_CHECK(classify(TxValidationResult::TX_MISSING_INPUTS) == AdmissionVerdict::WAIT_FOR_PARENT);
@@ -311,6 +317,9 @@ BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
     // A duplicate is an admission only of the very same body.
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", true) == AdmissionVerdict::ADMITTED);
     BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", false) == AdmissionVerdict::REFUSED_CONTEXT);
+    // Another body of the same TxId conflicts with the one in the mempool.
+    BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "txn-already-in-mempool", false) ==
+                AdmissionVerdict::HOLD_CANDIDATE);
 }
 
 BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
