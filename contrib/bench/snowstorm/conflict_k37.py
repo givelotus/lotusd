@@ -20,6 +20,10 @@ from feature_snowstorm_conflict import SnowstormConflictTest
 from test_framework.wallet import MiniWallet
 import subprocess, threading
 class K37(SnowstormConflictTest):
+    def add_options(self,parser):
+        super().add_options(parser)
+        parser.add_argument("--stop-on-miss",action="store_true",dest="stop_on_miss",
+                            help="Stop at the first unresolved try, so its trace is short")
     def set_test_params(self):
         super().set_test_params()
         self.extra_args=[list(a)+['-snowstormmincutms=1000'] for a in self.extra_args]
@@ -77,7 +81,15 @@ class K37(SnowstormConflictTest):
             first=int(start.split("-")[0])
             for t in range(self.options.tries):
                 ok,_,_=self.joined_try(first,f"{start} #{t}")
+                if not ok:
+                    # What a repeat needs: each node's core, sets and frozen state.
+                    for i,n in enumerate(self.nodes):
+                        inf=self.info(n)
+                        self.log.info("K37MISS %s #%d node%d %s",start,t,i,{k:inf[k] for k in ("core","bodies","frozen","epoch")})
                 res.setdefault(start,[]).append(ok)
+                if not ok and self.options.stop_on_miss:
+                    self.log.info("K37SUMMARY %s",{k:f"{sum(v)}/{len(v)}" for k,v in res.items()})
+                    return
                 self.mem(f"{start}#{t}")
                 self.log.info("K37K k=%s",sorted({self.info(n)["core"]["round_k"] for n in self.nodes}))
                 self.new_tip()
