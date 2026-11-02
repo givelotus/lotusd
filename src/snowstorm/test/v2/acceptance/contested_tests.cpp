@@ -56,10 +56,26 @@ struct EvenPair {
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
+// §8.5's table, from K=7, the owner's floor. Mutation: an item table, or y=K alone, gives other values.
+BOOST_AUTO_TEST_CASE(T38_the_default_bound_follows_k_as_the_table_states) {
+    struct Row {
+        std::uint32_t k, bound;
+    };
+    for (const auto &row : {Row{7, 69}, Row{8, 43}, Row{9, 38}, Row{10, 73}, Row{11, 47}, Row{12, 47}, Row{13, 37}, Row{14, 34}, Row{15, 50}, Row{16, 39}, Row{26, 30}, Row{32, 30}, Row{37, 30}}) {
+        BOOST_TEST_CONTEXT("K=" << row.k) {
+            BOOST_CHECK_EQUAL(default_contested_bound(default_run_table(), row.k), row.bound);
+            BOOST_CHECK_EQUAL(ov::default_contested_bound(row.k, root_law(row.k)), row.bound);
+        }
+    }
+}
+
 // Mutation: a bound other than 30 fails one of the two counts. Keeping a preferred member while
 // contested fails the flags and W. Blocking the rest of W, or holding it back, fails the freeze.
 BOOST_AUTO_TEST_CASE(T38_thirty_rounds_then_both_out_and_the_rest_of_w_freezes) {
-    BOOST_REQUIRE_EQUAL(Config{}.contested_bound, BOUND);
+    // §8.5: zero selects the bound by K, by the node's function and by the independent one.
+    BOOST_REQUIRE_EQUAL(Config{}.contested_bound, 0U);
+    BOOST_REQUIRE_EQUAL(default_contested_bound(default_run_table(), K32), BOUND);
+    BOOST_REQUIRE_EQUAL(ov::default_contested_bound(K32, root_law(K32)), BOUND);
     EvenPair p(38000);
     auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, p.a).effective_in != observed(after, p.b).effective_in);
