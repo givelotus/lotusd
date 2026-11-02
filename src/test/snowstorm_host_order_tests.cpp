@@ -677,6 +677,40 @@ BOOST_AUTO_TEST_CASE(child_spending_what_its_held_parent_builds_on_is_refused) {
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
 }
 
+BOOST_AUTO_TEST_CASE(winner_trimmed_as_it_moves_in_is_held_again) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    const auto winner{admission_test::SignedSpend(wallet, {output}, 2, true, 0)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> bystanders;
+    for (int i{0}; i < 20; ++i) {
+        bystanders.push_back(admission_test::SignedSpend(
+            wallet, {wallet.outputs[next_output++]}, 2, true, 40));
+        AdmitDirectly(bystanders.back());
+    }
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    // The mempool takes its limit at construction, and only a full one gets here.
+    // Swapping loser for winner frees about 1 KB; the winner pays least, so it goes first.
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()) - 4000;
+    Freeze({winner});
+    const bool settled{MempoolReaches([&] {
+        return HostCounter("winners_moved") + HostCounter("winners_stay_held") +
+                   HostCounter("winners_trimmed") >
+               0;
+    })};
+    Settle();
+    limit = before;
+    BOOST_REQUIRE(settled);
+    BOOST_CHECK_EQUAL(HostCounter("winners_trimmed"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("winners_stay_held"), 0);
+    BOOST_CHECK(!InMempool(loser));
+    BOOST_CHECK(!InMempool(winner));
+    BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*winner).has_value()));
+}
+
 BOOST_AUTO_TEST_CASE(body_spending_what_it_replaces_is_refused) {
     StartHost();
     const auto [loser, other]{Conflict()};
