@@ -141,7 +141,8 @@ BOOST_AUTO_TEST_CASE(T11_100000_malformed_messages_per_wire_type) {
     claim->candidates = {id_c, id_x};
     const std::array<TxHandle, 2> held{c, x};
     claim->root = claim_root(held);
-    std::array<PeerId, 2> honest{};
+    claim->root[0] ^= 0x01; // No root success, since K=7 would freeze and leave these static claims stale.
+    std::array<PeerId, MIN_PEERS - 1> honest{};
     for (auto &peer : honest) {
         peer = host.connect_wire(0, honest_peer(claim, 100));
         BodyRule rule;
@@ -220,7 +221,7 @@ BOOST_AUTO_TEST_CASE(T11_100000_malformed_messages_per_wire_type) {
         BOOST_CHECK(slot->cause == TerminalCause::malformed);
     }
     // The honest peers' disclosure still lands, and they were never blamed.
-    BOOST_REQUIRE(host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, id_x); }, host.now() + 60000000));
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.truth(0).contains(id_x); }, host.now() + 60000000));
     for (const auto peer : honest) BOOST_CHECK_EQUAL(reports_against(host, 0, peer), 0U);
     BOOST_CHECK_EQUAL(host.truth(0).count(id_x), 1U);
     host.audit();
@@ -269,7 +270,7 @@ BOOST_AUTO_TEST_CASE(T12_admission_capacity_is_atomic_and_removal_releases_space
         const std::array<TxHandle, 1> held{c};
         claim->root = claim_root(held);
         std::vector<PeerId> peers;
-        for (unsigned i = 0; i < 3; ++i) peers.push_back(host.connect_wire(0, honest_peer(claim, 10)));
+        for (unsigned i = 0; i < MIN_PEERS; ++i) peers.push_back(host.connect_wire(0, honest_peer(claim, 10)));
         BOOST_REQUIRE(host.run_until([](const Host &h) { return !h.ledger(0).frozen.empty(); }, 600000000));
         for (const auto peer : peers) host.disconnect_peer(0, peer);
         host.remove(0, key_of(c), RemovalReason::other);
@@ -364,7 +365,7 @@ BOOST_AUTO_TEST_CASE(T11_inconsistent_raw_cells_terminate_without_iteration_cap)
     Host host(0x711bad1, light());
     const auto c = make_body(711100);
     add_live(host, 128, 0x711b, {c});
-    const std::array<PeerId, 3> peers{host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer()), host.connect_wire(0, silent_peer())};
+    const auto peers = silent_peers(host, 0);
     const auto id_c = host.id_of(0, c);
     const auto poll = fresh_slot(host, 0, peers[0]);
     oracle_wire::Reply reply;
@@ -401,7 +402,7 @@ BOOST_AUTO_TEST_CASE(T11_inconsistent_raw_cells_terminate_without_iteration_cap)
 BOOST_AUTO_TEST_CASE(T12_state_stays_bounded_through_256_admit_and_remove_cycles) {
     Host host(0x712c, light());
     add_live(host, 1, 0x712c);
-    for (unsigned i = 0; i < 3; ++i) host.connect_wire(0, silent_peer());
+    for (unsigned i = 0; i < MIN_PEERS; ++i) host.connect_wire(0, silent_peer());
     std::uint64_t after_first = 0;
     for (std::uint64_t i = 0; i < 256; ++i) {
         const auto body = make_body(700000 + i);
@@ -701,7 +702,7 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
         std::uint64_t m;
         std::uint32_t k, d;
     };
-    for (const auto &in : {Inputs{1, 3, 3}, Inputs{1, 32, 1024}, Inputs{128, 32, 1024}, Inputs{112, 8, 9}, Inputs{262112, 128, 1024}}) {
+    for (const auto &in : {Inputs{1, 7, 7}, Inputs{1, 32, 1024}, Inputs{128, 32, 1024}, Inputs{112, 8, 9}, Inputs{262112, 128, 1024}}) {
         Limits l{};
         BOOST_REQUIRE(derive_limits(in.m, in.k, in.d, 0, 0, l) == ApiError::ok);
         const auto p = 2 * in.m + 32, f = 8 * in.m + 128;
@@ -765,8 +766,8 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
     Host h(0x712de, light());
     const auto c = make_body(800000);
     std::vector<TxHandle> xs;
-    for (unsigned i = 0; i < 5; ++i) xs.push_back(make_body(800001 + i));
-    for (std::size_t i = 0; i < 5; ++i) add_live(h, 128, 0x712de0 + i, {c, xs[i], xs[(i + 1) % 5]});
+    for (unsigned i = 0; i < MIN_NODES; ++i) xs.push_back(make_body(800001 + i));
+    for (std::size_t i = 0; i < MIN_NODES; ++i) add_live(h, 128, 0x712de0 + i, {c, xs[i], xs[(i + 1) % MIN_NODES]});
     h.observe([](const Observation &o) {
         const auto &s = o.after;
         BOOST_CHECK_LE(s.records.size(), 2 * 128 + 32U);
@@ -793,10 +794,10 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
         for (const auto &decode : s.last_call.decodes) BOOST_CHECK_LE(decode.decode.decoded.size, 2U);
         allocation_bounds(s);
     });
-    for (std::size_t i = 0; i < 5; ++i) {
-        for (std::size_t j = i + 1; j < 5; ++j) h.connect(i, j);
+    for (std::size_t i = 0; i < MIN_NODES; ++i) {
+        for (std::size_t j = i + 1; j < MIN_NODES; ++j) h.connect(i, j);
     }
-    BOOST_REQUIRE(h.run_until([](const Host &host) { return host.equal_truth() && host.truth(0).size() == 6; }, 30000000));
+    BOOST_REQUIRE(h.run_until([](const Host &host) { return host.equal_truth() && host.truth(0).size() == MIN_NODES + 1; }, 30000000));
     h.audit();
 }
 
@@ -1039,7 +1040,7 @@ BOOST_AUTO_TEST_CASE(T11_literal_valid_version_malformed_fields) {
     add_live(h, 128, 0x711f, {c});
     const auto bad = h.connect_wire(0, silent_peer());
     const auto other = h.connect_wire(0, abstaining_peer(oracle_wire::RESOURCE_LIMITED, 10));
-    const auto third = h.connect_wire(0, abstaining_peer(oracle_wire::RESOURCE_LIMITED, 10));
+    for (unsigned i = 0; i < MIN_PEERS - 2; ++i) h.connect_wire(0, abstaining_peer(oracle_wire::RESOURCE_LIMITED, 10));
     // A malformed POLL always draws a report and no reply.
     for (const auto &frame : polls) {
         const auto before = reports_against(h, 0, bad);
@@ -1077,7 +1078,6 @@ BOOST_AUTO_TEST_CASE(T11_literal_valid_version_malformed_fields) {
         }
     }
     BOOST_CHECK_EQUAL(reports_against(h, 0, other), 0U);
-    BOOST_CHECK_EQUAL(reports_against(h, 0, third), 0U);
     h.audit();
 }
 
@@ -1089,7 +1089,7 @@ BOOST_AUTO_TEST_CASE(T11_normal_response_order_identity_and_snapshot_binding) {
     Host h(0x711b1ad, light());
     const auto c = make_body(711991);
     add_live(h, 128, 0x711b1, {c});
-    const std::array<PeerId, 3> peers{h.connect_wire(0, silent_peer()), h.connect_wire(0, silent_peer()), h.connect_wire(0, silent_peer())};
+    const auto peers = silent_peers(h, 0);
     const auto bad = peers[0];
     // First correlated arrival wins: an abstention, and then a valid proof.
     {

@@ -101,7 +101,7 @@ void set_claim(const Host &host, NodeId node, PeerClaim &claim, const std::vecto
     }
     claim.root = claim_root(cumulative);
 }
-Peers honest_peers(Host &host, NodeId node, const std::vector<TxHandle> &raw, const std::vector<TxHandle> &cumulative, std::size_t count = 3) {
+Peers honest_peers(Host &host, NodeId node, const std::vector<TxHandle> &raw, const std::vector<TxHandle> &cumulative, std::size_t count = MIN_PEERS) {
     Peers out;
     set_claim(host, node, *out.claim, raw, cumulative);
     for (std::size_t i = 0; i < count; ++i) out.ids.push_back(host.connect_wire(node, honest_peer(out.claim, 500)));
@@ -152,7 +152,7 @@ BOOST_AUTO_TEST_CASE(T17_ordinary_arrival_changes_no_root_cell_vote_capture_or_r
             model.tip(tip_bodies);
             check_against_model(host.stats(n), model);
 
-            // "Cut selects A,B", then a run on the root of AB, with K=3 unanimous matches.
+            // "Cut selects A,B", then a run on the root of AB, with K=7 unanimous matches.
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(n).root_run_length >= 3; }, 1000000));
             {
                 const auto poll = host.last_poll(n, peers.ids[0]);
@@ -262,8 +262,9 @@ BOOST_AUTO_TEST_CASE(T17_ordinary_arrival_changes_no_root_cell_vote_capture_or_r
     }
 }
 
-// Mutation: a node where an ordinary admission touches the epoch, or which takes C IN from one peer's
-// disclosure, ends at a different set or freezes an AB root; `E` reaching a peer fails the wire check.
+// At these seeds C reaches W first, in both orders, and the epoch freezes ABC, so this pins that branch and the worked
+// case's end state. T13 and T17's other cases pin admissions and one peer's disclosure. Mutation: `E` reaching a peer or
+// fetched fails the wire check, E or D in the epoch fails the open class, and C missing from the batch fails the end.
 BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
     for (const auto order : {Order::e_before_c, Order::e_after_c}) {
         BOOST_TEST_CONTEXT(name_of(order)) {
@@ -271,12 +272,12 @@ BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
             const auto D = make_body(0x1714), E = make_body(0x1715);
             Host host(0x7418a0ULL + static_cast<std::uint64_t>(order));
             host.add_node(default_config(64, 1), tip_with({A, B}));
-            for (std::uint64_t i = 2; i <= 4; ++i) host.add_node(default_config(64, i), tip_with({A, B, C}));
-            for (NodeId n = 0; n < 4; ++n) host.admit(n, D);
+            for (std::uint64_t i = 2; i <= MIN_NODES; ++i) host.add_node(default_config(64, i), tip_with({A, B, C}));
+            for (NodeId n = 0; n < MIN_NODES; ++n) host.admit(n, D);
             const auto e_id = host.id_of(0, E);
             std::vector<Connection> links;
-            for (NodeId a = 0; a < 4; ++a) {
-                for (NodeId b = a + 1; b < 4; ++b) links.push_back(host.connect(a, b));
+            for (NodeId a = 0; a < MIN_NODES; ++a) {
+                for (NodeId b = a + 1; b < MIN_NODES; ++b) links.push_back(host.connect(a, b));
             }
             BodyRule delayed;
             delayed.body = C;
@@ -287,26 +288,26 @@ BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
             if (order == Order::e_before_c) host.admit(0, E);
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, h.id_of(0, C)); }, 1000000));
             if (order == Order::e_after_c) host.admit(0, E);
-            // §8.2 at K=3: t_in needs all three peers, and N1 lacks C, so C can go OUT at the holders and
-            // AB can freeze first: §5.7's last paragraph. So both branches are legal, and E stays out of
+            // N1 lacks C until its slow fetch ends, so AB can freeze first: §5.7's last paragraph. So both branches are legal, and E stays out of
             // the first batch in each.
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return working_of(h.stats(0)).contains(key_of(C)) || !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
             const auto s = host.stats(0);
-            if (host.ledger(0).frozen.empty()) {
+            BOOST_REQUIRE(host.ledger(0).frozen.empty());
+            {
                 BOOST_CHECK(working_of(s) == key_set({A, B, C}));
                 BOOST_CHECK(keys_with(s, BodyClass::open) == key_set({D, E}));
                 BOOST_CHECK_EQUAL(s.epoch, 1U);
-                for (NodeId n = 0; n < 4; ++n) {
+                for (NodeId n = 0; n < MIN_NODES; ++n) {
                     for (const auto &fetch : host.ledger(n).fetches) BOOST_CHECK(fetch.short_id != e_id);
                 }
-                for (NodeId n = 1; n < 4; ++n) BOOST_CHECK(!host.truth(n).contains(e_id));
+                for (NodeId n = 1; n < MIN_NODES; ++n) BOOST_CHECK(!host.truth(n).contains(e_id));
             }
-            // Fresh confidence, then a freeze of AB or ABC, with D and E not touched.
+            // Fresh confidence, then a freeze of ABC, with D and E not touched.
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
             const auto &batch = host.ledger(0).frozen.front();
             std::set<TxKey> frozen;
             for (const auto &entry : batch.batch) frozen.insert(entry.key);
-            BOOST_CHECK(frozen == key_set({A, B, C}) || frozen == key_set({A, B}));
+            BOOST_CHECK(frozen == key_set({A, B, C}));
             BOOST_CHECK(batch.overlay_root == oracle_root(frozen));
             host.audit();
         }
@@ -327,7 +328,7 @@ BOOST_AUTO_TEST_CASE(T17_if_ab_froze_first_it_is_not_rewritten) {
     slow.result_delay = 1000000;
     host.body_rule(n, peers.ids[0], c_id, slow);
     // A disclosure late in the run, so that C never accumulates enough NO to end before the freeze.
-    BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(n).root_run_length >= 10; }, 1000000));
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(n).root_run_length >= 3; }, 1000000));
     host.inject(n, peers.ids[0], disclosure_poll(host.stats(n), 1, {host.id_of(n, A), host.id_of(n, B), c_id}));
     BOOST_REQUIRE(find_record(host.stats(n), c_id) != nullptr);
     host.admit(n, E); // Stays in U, and is selected by the cut at rollover.
@@ -416,7 +417,7 @@ BOOST_AUTO_TEST_CASE(T29_arrival_spread_over_many_rounds_with_staggered_cuts, SN
 // Mutation: a recipient classifying the disclosed ID OUT while idle (the old rule) never reaches W, and
 // fails the frozen root; a holder that retires its only body strands it and fails the same way.
 BOOST_AUTO_TEST_CASE(T29_single_holder_reaches_every_idle_node, SNOWSTORM_SIM) {
-    const std::size_t nodes = 6;
+    const std::size_t nodes = MIN_NODES;
     const auto x = make_body(0x2910001);
     Host host(0x7430ULL, HostOptions{false, false});
     host.add_node(default_config(64, 1), tip_with({x}));
@@ -484,8 +485,9 @@ BOOST_AUTO_TEST_CASE(T29_return_step_removes_stranding_at_most_once_per_interval
     Host host(0x7432ULL);
     auto config = default_config(64);
     config.min_cut_interval = interval;
+    config.idle_poll_interval = 1000; // §5.4's pacing is provisional, and this case doesn't test it.
     host.add_node(std::move(config), tip_with({c}));
-    // Peers refuse c by holding nothing: three NO votes end W at each round.
+    // Peers refuse c by holding nothing: seven NO votes end W at each round.
     auto peers = honest_peers(host, 0, {}, {});
     std::vector<Time> cut_times;
     host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
@@ -646,26 +648,26 @@ BOOST_AUTO_TEST_CASE(T32_abstention_reason_follows_the_epoch_hint_and_state_sele
     (void)scripted;
 }
 
-// §6.11's first row, on a quiet network: K=D=3 and 200 ms links. Mutation: a node with no path back keeps its
+// §6.11's first row, on a quiet network: K=D=7 and 200 ms links. Mutation: a node with no path back keeps its
 // prefix, and fails the wait. A rewritten batch fails the first batch's root. A penalty for a prefix split fails the
-// reports. A probe taking a place in K leaves y below a=3, and the run never starts.
+// reports.
 BOOST_AUTO_TEST_CASE(T32_a_node_that_froze_a_subset_appends_and_reaches_its_peers_root) {
     const auto A = make_body(0x3221), B = make_body(0x3222), C = make_body(0x3223);
     Host host(0x7434ULL);
     host.add_node(default_config(64, 1), tip_with({A, B}));
-    for (std::uint64_t i = 2; i <= 4; ++i) host.add_node(default_config(64, i), tip_with({A, B, C}));
+    for (std::uint64_t i = 2; i <= MIN_NODES; ++i) host.add_node(default_config(64, i), tip_with({A, B, C}));
     std::vector<Peers> scripted;
     scripted.push_back(honest_peers(host, 0, {A, B}, {A, B}));
-    for (NodeId n = 1; n <= 3; ++n) scripted.push_back(honest_peers(host, n, {A, B, C}, {A, B, C}));
-    for (NodeId n = 0; n <= 3; ++n) require_frozen(host, n, 1);
+    for (NodeId n = 1; n < MIN_NODES; ++n) scripted.push_back(honest_peers(host, n, {A, B, C}, {A, B, C}));
+    for (NodeId n = 0; n < MIN_NODES; ++n) require_frozen(host, n, 1);
     const auto first = host.stats(0).batches.front();
     LinkOptions link;
     link.delay = 100000;
     link.initial_rtt = 200000;
-    for (NodeId a = 0; a <= 3; ++a) {
-        for (NodeId b = a + 1; b <= 3; ++b) host.connect(a, b, link);
+    for (NodeId a = 0; a < MIN_NODES; ++a) {
+        for (NodeId b = a + 1; b < MIN_NODES; ++b) host.connect(a, b, link);
     }
-    for (NodeId n = 0; n <= 3; ++n) {
+    for (NodeId n = 0; n < MIN_NODES; ++n) {
         for (const auto peer : scripted[n].ids) host.disconnect_peer(n, peer);
     }
     const auto target = oracle_root(key_set({A, B, C}));

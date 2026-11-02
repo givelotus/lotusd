@@ -145,6 +145,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     unavailable_.clear();
     prefix_index_.clear();
     std::vector<detail::BatchRecord>{}.swap(batches_);
+    frozen_id_count_ = 0;
     std::vector<TxHandle>{}.swap(view_members_);
     clear_sketch();
     // Workspace grown on the old tip goes with it, so per-tip state cannot ratchet across heights.

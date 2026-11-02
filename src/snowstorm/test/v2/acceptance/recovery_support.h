@@ -167,7 +167,7 @@ public:
     Scripted s;
     Host &host;
     NodeId node;
-    explicit Rig(std::uint64_t seed_, std::size_t peers = 3, std::uint64_t max_set_size = 64,
+    explicit Rig(std::uint64_t seed_, std::size_t peers = MIN_PEERS, std::uint64_t max_set_size = 64,
                  const std::function<void(Config &)> &configure = {}, bool idle = false)
         : seed(seed_), c(make_body(seed_ ^ 0x6363636363ULL)),
           s(seed_, peers, max_set_size, idle ? std::vector<TxHandle>{} : std::vector<TxHandle>{c}, configure),
@@ -290,7 +290,7 @@ public:
         }
         wait_next_round();
     }
-    /** Repeats `round` until `done`, within a bound well above a K=3 run of 24 rounds. */
+    /** Repeats `round` until `done`, within a bound well above a K=7 root run. */
     bool rounds_until(const std::function<bool()> &done, const std::function<void()> &round, unsigned bound = 96) {
         for (unsigned i = 0; i < bound && !done(); ++i) round();
         return done();

@@ -96,14 +96,52 @@ Item &SnowstormNode::Impl::fresh_item(ShortId id, Preference preference) {
     }
     return it->second;
 }
+/** §5.1: A is the sketch. An ID already in O counts once in the cumulative raw set. */
+void SnowstormNode::Impl::advertise(ShortId id) {
+    (void)sketch_.add(id);
+    if (frozen_id_count_ != 0 && has_body_class(id, BodyClass::frozen)) ++advertised_frozen_;
+}
+void SnowstormNode::Impl::stop_advertising(ShortId id) {
+    (void)sketch_.remove(id);
+    if (frozen_id_count_ != 0 && has_body_class(id, BodyClass::frozen)) --advertised_frozen_;
+}
 void SnowstormNode::Impl::make_active(BodyPtr body, Preference fresh_preference) {
     with_ref(body->id, [&] {
         auto &item = fresh_item(body->id, fresh_preference);
-        if (item.active_bodies++ == 0) (void)sketch_.add(body->id);
+        if (item.active_bodies++ == 0) advertise(body->id);
     });
     body->cls = BodyClass::active;
     --open_bodies_;
     ++active_bodies_;
+    report_double_final(body, false);
+}
+/** §8.5: `conflict_double_final_in` once per unordered pair. A pair exists from the moment its later
+ * body is active with its item FINAL-in, and that moment happens once, so nothing is stored. Runs when
+ * an active body's item reaches FINAL-in and when a body joins a FINAL-in item. A bucket twin reaches it
+ * in the same step, so `reached` makes the lower key of the two report. */
+void SnowstormNode::Impl::report_double_final(BodyPtr body, bool reached) {
+    const auto is_final_in = [&](BodyPtr of) {
+        const auto item = items_.find(of->id);
+        return item != items_.end() && item->second.finality == Finality::final_in;
+    };
+    if (!is_final_in(body)) return;
+    std::vector<BodyPtr> others;
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto range = spent_.equal_range(input);
+        for (auto it = range.first; it != range.second; ++it) {
+            const auto other = it->second;
+            if (other == body || other->cls != BodyClass::active || !is_final_in(other)) continue;
+            if (reached && other->id == body->id && other->key() < body->key()) continue;
+            others.push_back(other);
+        }
+    }
+    const auto by_key = [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); };
+    std::sort(others.begin(), others.end(), by_key);
+    others.erase(std::unique(others.begin(), others.end()), others.end());
+    for (const auto other : others) {
+        const auto first = by_key(body, other) ? body : other;
+        anomaly(Anomaly::conflict_double_final_in, first->id, first->key());
+    }
 }
 bool SnowstormNode::Impl::conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const {
     for (const auto &input : inputs) {
@@ -198,13 +236,14 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
         const bool before = in_ref(id);
         {
             auto &item = fresh_item(id, Preference::out);
-            if (item.active_bodies++ == 0) (void)sketch_.add(id);
+            if (item.active_bodies++ == 0) advertise(id);
             body->cls = BodyClass::active;
             --open_bodies_;
             ++active_bodies_;
             end_record(id, false);
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
+            report_double_final(body, false);
             // §8.5: a membership event. Any tracked rival makes a conflict set, and a bucket can change its body.
             if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body)) recompute_candidate();
         }
@@ -258,7 +297,7 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
     with_ref(id, [&] {
         const auto item = items_.find(id);
         if (--item->second.active_bodies == 0) {
-            (void)sketch_.remove(id);
+            stop_advertising(id);
             // §5.3: the item's lifetime ends with its last active body.
             const bool pending = item->second.pending;
             items_.erase(item);
@@ -339,7 +378,7 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
     }
     // The earliest clock among a set's outpoints, gathered on the first body of each. A clock goes on
     // counting for an outpoint down to one spender, so that body keeps it.
-    std::vector<std::pair<BodyPtr, std::uint64_t>> clocks;
+    std::vector<std::pair<BodyPtr, detail::OutpointMark *>> clocks;
     std::vector<BodyPtr> unrecorded;
     for (auto it = spent_.begin(); it != spent_.end();) {
         BodyPtr first = nullptr;
@@ -359,8 +398,11 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
             auto found = marks_.find(input);
             if (shared && found == marks_.end() && marks_.size() < limits_.max_indexed_inputs) found = marks_.try_emplace(input).first;
             if (found != marks_.end()) {
-                if (shared && found->second.clock == detail::BodyRec::NO_CLOCK) found->second.clock = rounds_ended_;
-                if (found->second.clock != detail::BodyRec::NO_CLOCK) clocks.emplace_back(first, found->second.clock);
+                if (shared && found->second.clock == detail::BodyRec::NO_CLOCK) {
+                    found->second.clock = rounds_ended_;
+                    found->second.clock_started = now_;
+                }
+                if (found->second.clock != detail::BodyRec::NO_CLOCK) clocks.emplace_back(first, &found->second);
             } else if (shared) {
                 unrecorded.push_back(first);
             }
@@ -369,12 +411,15 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
     }
     struct Shared {
         std::uint64_t clock{detail::BodyRec::NO_CLOCK};
+        Time clock_started{std::numeric_limits<Time>::max()};
         bool retired{}, final_in{}, unrecorded{}, counted{};
     };
     std::map<BodyPtr, Shared> sets;
-    for (const auto &[body, clock] : clocks) {
+    for (const auto &[body, mark] : clocks) {
         auto &entry = sets[conflict_root(body)];
-        entry.clock = std::min(entry.clock, clock);
+        entry.clock = std::min(entry.clock, mark->clock);
+        // The earliest first start, not the first start of the lowest clock, or a restart could move it.
+        entry.clock_started = std::min(entry.clock_started, mark->clock_started);
     }
     for (const auto body : unrecorded) sets[conflict_root(body)].unrecorded = true;
     for (const auto &body : bodies_) {
@@ -393,6 +438,7 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
         if (found == sets.end()) continue;
         auto &entry = found->second;
         body.conflict_clock = entry.clock;
+        body.conflict_clock_started = entry.clock_started;
         if (!body.in_conflict_set) continue;
         body.set_has_retired = entry.retired;
         // §8.5: with no room for a record, the set is out until the tip or a member's FINAL-in.
@@ -445,7 +491,7 @@ void SnowstormNode::Impl::lift_denial_marks(BodyPtr admitted) {
     if (lifted) recompute_candidate();
 }
 /** §8.7 step 3: lift for FINAL-in, then mark each set whose clock has reached the bound. */
-void SnowstormNode::Impl::advance_conflict_clocks() {
+void SnowstormNode::Impl::advance_conflict_clocks(Time logical_end) {
     lift_marks_on_final_in();
     ++rounds_ended_;
     refresh_conflict_sets();
@@ -462,7 +508,9 @@ void SnowstormNode::Impl::advance_conflict_clocks() {
     // §8.5: zero selects the bound derived from this round's K. Off the table nothing can fire.
     const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : default_contested_bound(*table_, round_.k);
     const auto due = [&](BodyPtr root) {
-        return bound != 0 && !exempt[root] && root->conflict_clock != detail::BodyRec::NO_CLOCK && rounds_ended_ - root->conflict_clock >= bound;
+        if (bound == 0 || exempt[root] || root->conflict_clock == detail::BodyRec::NO_CLOCK || rounds_ended_ - root->conflict_clock < bound) return false;
+        // §8.5: a floor under the rounds, in time. It adds nothing once they've taken longer.
+        return config_.contested_min_time == 0 || logical_end - root->conflict_clock_started >= config_.contested_min_time;
     };
     std::map<BodyPtr, bool> counted;
     for (auto it = spent_.begin(); it != spent_.end();) {
@@ -604,36 +652,16 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         if (da != db) return da > db;
         return a->key() < b->key();
     });
-    // Two conflicting FINAL-in bodies: report once and keep neither.
-    std::vector<BodyPtr> double_final;
     for (const auto body : stored_in) {
-        if (!final_in(body)) break;
-        bool found = false;
-        for (const auto &input : body->tx->spent_inputs()) {
-            const auto range = spent_.equal_range(input);
-            for (auto it = range.first; it != range.second; ++it) {
-                const auto other = it->second;
-                if (other == body || other->cls != BodyClass::active || !final_in(other) || item_of(other).preference != Preference::in) continue;
-                found = true;
-                auto &mine = items_.find(body->id)->second;
-                auto &theirs = items_.find(other->id)->second;
-                if (!(mine.double_final_reported && theirs.double_final_reported) && body->key() < other->key()) {
-                    anomaly(Anomaly::conflict_double_final_in, body->id, body->key());
-                    mine.double_final_reported = true;
-                    theirs.double_final_reported = true;
-                }
-            }
-        }
-        if (found) double_final.push_back(body);
-    }
-    std::sort(double_final.begin(), double_final.end());
-    for (const auto body : stored_in) {
-        bool blocked = std::binary_search(double_final.begin(), double_final.end(), body);
+        // §8.5: keep each that conflicts with none already kept and with no other live FINAL-in body,
+        // kept or not. So two conflicting FINAL-in bodies keep neither, and a third member stays out.
+        bool blocked = false;
         for (const auto &input : body->tx->spent_inputs()) {
             if (blocked) break;
             const auto range = spent_.equal_range(input);
             for (auto it = range.first; it != range.second && !blocked; ++it) {
-                blocked = it->second != body && (it->second->cls == BodyClass::frozen || it->second->kept);
+                const auto other = it->second;
+                blocked = other != body && (other->cls == BodyClass::frozen || other->kept || (other->cls == BodyClass::active && final_in(other)));
             }
         }
         if (blocked) body->blocked_conflict = true;
@@ -711,6 +739,7 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
 }
 void SnowstormNode::Impl::clear_sketch() {
     sketch_.clear();
+    advertised_frozen_ = 0;
     cached_cells_ = 0;
     sparse_probe_cached_ = false;
 }
@@ -869,6 +898,11 @@ void SnowstormNode::Impl::freeze() {
     }
     batch.size = frozen.batch.size();
     batches_.push_back(std::move(batch));
+    {
+        std::vector<ShortId> frozen_ids;
+        collect_frozen_ids(frozen_ids);
+        frozen_id_count_ = frozen_ids.size();
+    }
     prefix_index_.emplace(prefix_root_, k);
     // Released first, so no ref_delta runs against replies that are about to go.
     release_round();

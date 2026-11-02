@@ -245,6 +245,63 @@ BOOST_AUTO_TEST_CASE(T22_basis_immutable) {
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
 }
 
+/** A REPLY frame over `raw`, with `exclusions` and `cells` cells. */
+Bytes reply_over(const oracle_wire::Poll &poll, const std::set<std::uint64_t> &raw, std::vector<std::uint64_t> exclusions, std::uint64_t cells) {
+    oracle_wire::Reply reply;
+    reply.header = poll.header;
+    reply.root_vote = other_root(poll.root);
+    reply.set_size = raw.size();
+    reply.exclusions = std::move(exclusions);
+    reply.cells = snowstorm_oracle::encode(raw, 0, cells);
+    return oracle_wire::encode(reply);
+}
+
+// §6.6: fully decoded, `X_j ⊄ Ŝ_j` makes the slot terminal with no penalty. Mutation: an exclusion naming a non-member
+// passes, and the peer's reply votes.
+BOOST_AUTO_TEST_CASE(T22_a_decoded_reply_excluding_a_non_member_is_terminal) {
+    std::vector<TxHandle> bodies;
+    for (unsigned i = 0; i < 4; ++i) bodies.push_back(make_body(22700 + i));
+    Scripted s(22700, MIN_PEERS, 256, bodies, [](Config &config) { config.sample_size = MIN_PEERS; });
+    Driver d(s.host, s.node);
+    d.await(120000000, 0);
+    std::set<std::uint64_t> raw;
+    for (const auto &body : bodies) raw.insert(s.host.id_of(s.node, body));
+    const auto polls = d.polls();
+    const auto before = s.host.stats(s.node).counters.reconstruction_mismatches;
+    d.send(polls.front(), reply_over(polls.front().poll, raw, {0x1234567ULL}, 32));
+    const auto after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(after.counters.reconstruction_mismatches, before + 1);
+    BOOST_CHECK(s.host.ledger(s.node).reports.empty());
+}
+
+// §6.6: partially decoded, "NO ... on captured items in X_j". Mutation: such an item abstains, so a round of these
+// replies has y+n below a and moves nothing.
+BOOST_AUTO_TEST_CASE(T22_a_partially_decoded_reply_votes_no_on_an_exclusion) {
+    bool found = false;
+    // Enough cells for a partial peel of a difference of 40, at the one size where each reply gets there.
+    for (std::uint64_t cells = 6; cells < 90 && !found; ++cells) {
+        const auto c = make_body(22800), other = make_body(22801);
+        Scripted s(22800, MIN_PEERS, 2048, {c, other}, [](Config &config) { config.sample_size = MIN_PEERS; });
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), ido = s.host.id_of(s.node, other);
+        d.await(120000000, 0);
+        const auto before = find_item(s.host.stats(s.node), idc)->count_out;
+        const auto polls = d.polls();
+        unsigned partial = 0;
+        for (std::size_t i = 0; i < polls.size(); ++i) {
+            std::set<std::uint64_t> raw{idc, ido};
+            for (std::uint64_t j = 1; j <= 40; ++j) raw.insert(0x77000000ULL + (i + 1) * 100000 + j * 977);
+            d.send(polls[i], reply_over(polls[i].poll, raw, {idc}, cells));
+            const auto now = s.host.stats(s.node);
+            if (now.round.open && !now.last_call.decodes.empty() && now.last_call.decodes.size() < 40) ++partial;
+        }
+        if (partial < threshold(MIN_PEERS)) continue;
+        found = true;
+        BOOST_CHECK_EQUAL(find_item(s.host.stats(s.node), idc)->count_out, before + 1);
+    }
+    BOOST_CHECK(found);
+}
+
 // Mutation: comparing set sizes or the count of cell 0 to skip the peel, as a "no difference" shortcut,
 // sends a minimal reply and fails both responder arms; rejecting a DIFF whose size equals |A_cap| fails
 // the poller arm.

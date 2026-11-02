@@ -65,8 +65,8 @@ struct ScriptedPeers {
     std::shared_ptr<PeerClaim> claim = std::make_shared<PeerClaim>();
     std::vector<PeerId> peers;
 };
-/** Three peers that hold exactly `bodies`, as candidates, and share one mutable claim. */
-ScriptedPeers honest_peers(Host &host, NodeId node, const std::vector<TxHandle> &bodies, std::size_t count = 3) {
+/** Seven peers that hold exactly `bodies`, as candidates, and share one mutable claim. */
+ScriptedPeers honest_peers(Host &host, NodeId node, const std::vector<TxHandle> &bodies, std::size_t count = MIN_PEERS) {
     ScriptedPeers out;
     for (const auto &body : bodies) {
         out.claim->raw.insert(host.id_of(node, body));
@@ -245,22 +245,215 @@ BOOST_AUTO_TEST_CASE(T18_prefix_conflict_is_deferred_and_frozen_parent_satisfies
     BOOST_CHECK(class_of(s, p) == BodyClass::frozen);
 }
 
-/** Three silent peers, so D=3, with rounds that stay open until a case ends them. */
-void three_silent_peers(Host &host, NodeId node) {
+// §5.4's pacing, whose values are provisional. Mutation: pacing from the first repeat at the default hold costs the
+// early rounds, and never pacing fails the count after the hold.
+BOOST_AUTO_TEST_CASE(T18_a_repeated_idle_cut_is_paced_only_once_the_hold_has_passed) {
+    constexpr Time interval = 500000;
+    // Distinct send times of polls, each a round start, in the first 3 s and in the last 3 s of 8 s.
+    const auto rounds_of = [&](Time hold) {
+        Host host(0x7418f0ULL + static_cast<std::uint64_t>(hold != 0));
+        auto config = default_config(64);
+        config.min_cut_interval = 1000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        host.add_node(std::move(config), tip_with({make_body(0x18f001)}));
+        // Peers holding nothing: the body goes OUT at each round, and each idle cut selects it again.
+        auto peers = honest_peers(host, 0, {});
+        std::set<Time> early, late;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (!send || !poll_in(*send)) continue;
+                if (time <= 3000000) early.insert(time);
+                if (time >= 5000000) late.insert(time);
+            }
+        });
+        host.run_for(8000000);
+        return std::pair{early.size(), late.size()};
+    };
+    constexpr std::size_t paced = 3000000 / interval + 2;
+    const auto with_hold = rounds_of(4000000);
+    BOOST_CHECK_GT(with_hold.first, 4 * paced);
+    BOOST_CHECK_LE(with_hold.second, paced);
+    const auto no_hold = rounds_of(0);
+    BOOST_CHECK_LE(no_hold.first, paced + 2);
+    BOOST_CHECK_GE(no_hold.first, 2U);
+    BOOST_CHECK_LE(no_hold.second, paced);
+}
+
+// §5.4: "Discovery while idle doesn't end it", and "An EpochCutRequest neither counts as a repeat nor ends it."
+// The hold is 1 s, so ending the pacing would restart it and give a second of rounds at the unpaced rate.
+// Mutation: discovery that ends the pacing, or requests that do, give over 3 s of unpaced rounds, about 20 against
+// the limit of 8 or 11. Pacing a requested cut, or counting it, stops the third arm, which has no automatic cut.
+BOOST_AUTO_TEST_CASE(T18_discovery_while_idle_and_a_requested_cut_leave_pacing_alone) {
+    constexpr Time interval = 500000, hold = 1000000;
+    enum class Poke { none, discovery, request };
+    struct Measured {
+        std::size_t late{};
+        std::uint64_t pokes{};
+    };
+    const auto rounds_of = [&](Poke poke, std::uint64_t seed) {
+        Host host(seed);
+        auto config = default_config(64);
+        config.min_cut_interval = 100000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        host.add_node(std::move(config), tip_with({make_body(0x18f101)}));
+        auto peers = honest_peers(host, 0, {});
+        // One of the seven: a silent eighth would hold every round open to its timer, which leaves no idle moment.
+        const auto discoverer = peers.peers.front();
+        const auto fresh = make_body(0x18f102);
+        const auto fresh_id = host.id_of(0, fresh);
+        BodyRule slow;
+        slow.body = fresh;
+        slow.result_delay = 100000000;
+        host.body_rule(0, discoverer, fresh_id, slow);
+        std::set<Time> late;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send && poll_in(*send) && time >= 5000000 && time < 8000000) late.insert(time);
+            }
+        });
+        host.run_for(5000000);
+        std::uint64_t poll_id = 1;
+        Measured out;
+        const auto cuts_before = host.stats(0).counters.cuts_performed;
+        while (host.now() < 8000000) {
+            // At the next idle moment.
+            const bool reached = host.run_until([](const Host &h) { return h.stats(0).idle; }, std::min<Time>(8000000, host.now() + 1000000));
+            if (!reached) break;
+            if (host.now() >= 8000000) break;
+            const auto disclosures = host.stats(0).counters.idle_disclosures;
+            if (poke == Poke::discovery) {
+                host.inject(0, discoverer, disclosure_poll(host.stats(0), poll_id++, {fresh_id}));
+                out.pokes += host.stats(0).counters.idle_disclosures - disclosures;
+            } else if (poke == Poke::request) {
+                const auto cuts = host.stats(0).counters.cuts_performed;
+                host.cut_request(0);
+                out.pokes += host.stats(0).counters.cuts_performed - cuts;
+            }
+            host.run_for(poke == Poke::request ? 900000 : 400000);
+        }
+        BOOST_CHECK_GT(host.stats(0).counters.cuts_performed, cuts_before);
+        out.late = late.size();
+        return out;
+    };
+    constexpr std::size_t paced = 3000000 / interval + 2;
+    const auto discovery = rounds_of(Poke::discovery, 0x7418f2ULL);
+    BOOST_CHECK_GE(discovery.pokes, 3U);
+    BOOST_CHECK_LE(discovery.late, paced);
+    // A requested cut isn't paced, so each adds up to one round.
+    const auto request = rounds_of(Poke::request, 0x7418f3ULL);
+    BOOST_CHECK_GE(request.pokes, 1U);
+    BOOST_CHECK_LE(request.late, paced + request.pokes);
+
+    // With no automatic cut, a hold of zero and requests alone, nothing is ever paced.
+    Host host(0x7418f4ULL);
+    auto config = default_config(64);
+    config.auto_cut = false;
+    config.idle_poll_interval = 2000000;
+    config.repeat_cut_hold = 0;
+    const auto body = make_body(0x18f103);
+    host.add_node(std::move(config), tip_with({body}));
+    auto peers = honest_peers(host, 0, {});
+    (void)peers;
+    std::set<Time> rounds;
+    host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send && poll_in(*send)) rounds.insert(time);
+        }
+    });
+    for (unsigned i = 0; i < 6; ++i) {
+        BOOST_REQUIRE(host.run_until([](const Host &h) { return h.stats(0).idle; }, host.now() + 5000000));
+        host.cut_request(0);
+        host.run_for(1000);
+    }
+    BOOST_CHECK_LT(host.now(), 4000000);
+    BOOST_CHECK_GE(rounds.size(), 5U);
+}
+
+// §5.4 "What ends it": a change to U, and a tip, each restart the hold. Later rounds before the next cut aren't paced.
+// An empty automatic cut also ends it, but every way back to a body after one goes through U, so that alone can't be seen.
+// Mutation: a U change or a tip that leaves pacing on keeps the rounds at the idle rate, through the hold. Pacing every
+// round before the next cut holds apart the rounds of the epoch that peers then agree on.
+BOOST_AUTO_TEST_CASE(T18_a_u_change_and_a_tip_restart_the_hold_and_later_rounds_are_not_paced) {
+    constexpr Time interval = 500000, hold = 1000000;
+    enum class End { u_change, tip };
+    const auto rounds_after = [&](End end, std::uint64_t seed) {
+        Host host(seed);
+        auto config = default_config(64);
+        config.min_cut_interval = 1000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        const auto body = make_body(0x18f201);
+        host.add_node(std::move(config), tip_with({body}));
+        auto peers = honest_peers(host, 0, {});
+        (void)peers;
+        std::set<Time> rounds;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send && poll_in(*send)) rounds.insert(time);
+            }
+        });
+        host.run_for(4000000);
+        rounds.clear();
+        const auto from = host.now();
+        if (end == End::u_change) host.admit(0, make_body(0x18f202));
+        else host.change_tip(0, tip_with({body}, 1));
+        host.run_for(hold / 2);
+        return std::count_if(rounds.begin(), rounds.end(), [&](Time t) { return t >= from; });
+    };
+    // Half a hold at the idle rate is at most 2 rounds.
+    BOOST_CHECK_GT(rounds_after(End::u_change, 0x7418f5ULL), 4);
+    BOOST_CHECK_GT(rounds_after(End::tip, 0x7418f6ULL), 4);
+
+    // Pacing on, then peers start agreeing: the first round is paced, and the next isn't.
+    Host host(0x7418f7ULL);
+    auto config = default_config(64);
+    config.min_cut_interval = 1000;
+    config.idle_poll_interval = 2000000;
+    config.repeat_cut_hold = 0;
+    const auto body = make_body(0x18f203);
+    host.add_node(std::move(config), tip_with({body}));
+    auto peers = honest_peers(host, 0, {});
+    std::vector<Time> rounds;
+    host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send && poll_in(*send) && (rounds.empty() || rounds.back() != time)) rounds.push_back(time);
+        }
+    });
+    host.run_for(9000000);
+    const auto paced_rounds = rounds.size();
+    BOOST_REQUIRE_GE(paced_rounds, 2U);
+    BOOST_REQUIRE_GE(rounds[paced_rounds - 1] - rounds[paced_rounds - 2], 2000000);
+    peers.claim->raw.insert(host.id_of(0, body));
+    peers.claim->candidates.insert(host.id_of(0, body));
+    peers.claim->root = claim_root(std::vector<TxHandle>{body});
+    BOOST_REQUIRE(host.run_until([](const Host &h) { return !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
+    BOOST_REQUIRE_GE(rounds.size(), paced_rounds + 2);
+    BOOST_CHECK_LT(rounds[rounds.size() - 1] - rounds[rounds.size() - 2], 2000000);
+}
+
+/** Seven silent peers, so D=7, with rounds that stay open until a case ends them. */
+void seven_silent_peers(Host &host, NodeId node) {
     LinkOptions link;
     link.initial_rtt = 100000;
-    for (unsigned i = 0; i < 3; ++i) host.connect_wire(node, silent_peer(), link);
+    for (unsigned i = 0; i < MIN_PEERS; ++i) host.connect_wire(node, silent_peer(), link);
 }
 std::uint64_t cuts_of(const Host &host) { return host.stats(0).counters.cuts_performed; }
 
 // Mutation: no window lets a second cut run at once and fails the count straight after the removal. A
-// window never cleared by a round end leaves the body open. Counting a cut at D<3 stops the second arm,
+// window never cleared by a round end leaves the body open. Counting a cut at D<7 stops the second arm,
 // which has no round end to clear it. A tip reset that leaves the window fails the third.
 BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
-    { // D=3: a real cut, then a removal and a new body. The second cut waits for a round end.
+    { // D=7: a real cut, then a removal and a new body. The second cut waits for a round end.
         Host host(0x7418e0ULL);
         host.add_node(default_config(64), tip_with({}));
-        three_silent_peers(host, 0);
+        seven_silent_peers(host, 0);
         const auto x = make_body(0x18e0001), y = make_body(0x18e0002);
         host.run_for(1);
         host.admit(0, x);
@@ -276,7 +469,7 @@ BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
         BOOST_REQUIRE(host.run_until([&](const Host &h) { return class_of(h.stats(0), y) == BodyClass::active; }, host.now() + 120000000));
         BOOST_CHECK_EQUAL(cuts_of(host), before + 2);
     }
-    { // D<3: no round ends here, so these cuts don't count, and each runs at once.
+    { // D<7: no round ends here, so these cuts don't count, and each runs at once.
         Host host(0x7418e1ULL);
         host.add_node(default_config(64), tip_with({}));
         std::uint64_t seed = 0x18e1000;
@@ -295,7 +488,7 @@ BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
     { // A tip reset clears the count, and its own cut doesn't count.
         Host host(0x7418e2ULL);
         host.add_node(default_config(64), tip_with({}));
-        three_silent_peers(host, 0);
+        seven_silent_peers(host, 0);
         const auto x = make_body(0x18e2001), y = make_body(0x18e2002);
         host.run_for(1);
         host.admit(0, x);
@@ -497,7 +690,7 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
     }
     scripted.claim->root = claim_root(std::vector<TxHandle>{c, y});
     const auto muted = std::make_shared<bool>(false);
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < MIN_PEERS; ++i) {
         scripted.peers.push_back(host.connect_wire(0, [inner = honest_peer(scripted.claim, 500), muted](const WireInput &input) {
             return *muted ? std::vector<WireReply>{} : inner(input);
         }));
@@ -589,7 +782,7 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
         BOOST_CHECK_EQUAL(host.stats(0).counters.cuts_performed, cuts + 1);
     }
     {
-        // W becomes empty with an active body present: three NO votes move the only candidate OUT.
+        // W becomes empty with an active body present: seven NO votes move the only candidate OUT.
         Host host(0x7418d1ULL);
         const auto c = make_body(0x1890002);
         host.add_node(default_config(64), tip_with({c}));
@@ -693,11 +886,11 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
         host.add_node(default_config(64), tip_with({c}));
         auto claim = std::make_shared<PeerClaim>();
         claim->root = filled(0xa7);
-        // Four peers holding nothing, so K=4 and a=3: three NO replies empty W at the first round's end,
-        // however the fourth slot resolves.
+        // Seven peers holding nothing, so K=7 and a=5: six NO replies empty W at the first round's end,
+        // however the seventh slot resolves.
         std::vector<PeerId> peers;
-        for (std::size_t i = 0; i < 4; ++i) {
-            const auto is_last = i == 3;
+        for (std::size_t i = 0; i < MIN_PEERS; ++i) {
+            const auto is_last = i + 1 == MIN_PEERS;
             peers.push_back(host.connect_wire(0, [=](const WireInput &input) -> std::vector<WireReply> {
                 if (input.poll == nullptr) return {};
                 if (!is_last) return {{honest_reply(*input.poll, *claim), 100}};

@@ -292,16 +292,8 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;
     }
-    std::vector<ShortId> frozen_ids;
-    if (cumulative) collect_frozen_ids(frozen_ids);
-    std::vector<ShortId> cumulative_raw;
-    if (cumulative) {
-        std::vector<ShortId> advertised;
-        collect_advertised(advertised);
-        cumulative_raw.reserve(advertised.size() + frozen_ids.size());
-        std::set_union(advertised.begin(), advertised.end(), frozen_ids.begin(), frozen_ids.end(), std::back_inserter(cumulative_raw));
-    }
-    const std::uint64_t raw_count = cumulative ? cumulative_raw.size() : history != nullptr ? history->ids.size() : sketch_.size();
+    // §12: charged before any work, so the size comes from counts and the sets come after.
+    const std::uint64_t raw_count = cumulative ? cumulative_raw_size() : history != nullptr ? history->ids.size() : sketch_.size();
     const std::uint64_t excluded = history != nullptr ? 0 : sketch_.size() - candidate_ids_;
     const auto room = reply_cell_room(limits_, excluded);
     const auto cost = poll_base_ + raw_count + cells_in + room;
@@ -315,6 +307,16 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     }
     charge(state, cost);
     if (cumulative) timing.cumulative_served = now_;
+    std::vector<ShortId> frozen_ids;
+    if (cumulative) collect_frozen_ids(frozen_ids);
+    std::vector<ShortId> cumulative_raw;
+    if (cumulative) {
+        std::vector<ShortId> advertised;
+        collect_advertised(advertised);
+        cumulative_raw.reserve(advertised.size() + frozen_ids.size());
+        std::set_union(advertised.begin(), advertised.end(), frozen_ids.begin(), frozen_ids.end(), std::back_inserter(cumulative_raw));
+        if (detail::reference_cache_check.load(std::memory_order_relaxed)) detail::note_reference_check(cumulative_raw.size() == raw_count);
+    }
     const auto limited = [&] {
         // §12: no cells were sent, so all of the room comes back and the extension work stays.
         refund(state, room);

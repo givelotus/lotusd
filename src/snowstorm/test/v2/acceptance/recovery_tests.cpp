@@ -185,7 +185,7 @@ BOOST_AUTO_TEST_CASE(T19_row2_nonidle_already_admitted_recovery_needs_no_second_
 BOOST_AUTO_TEST_CASE(T19_row2_idle_bodies_stay_open_until_the_cut_selects_them_in) {
     // Mutation: applying the nonidle column while idle classifies y OUT, which the cut then undoes
     // only by luck; the check below sees it active at disclosure.
-    Rig r(0x743139723202ULL, 3, 64, {}, /*idle=*/true);
+    Rig r(0x743139723202ULL, MIN_PEERS, 64, {}, /*idle=*/true);
     const auto y = make_body(0x7902);
     r.ensure_open();
     r.host.admit(r.node, y);
@@ -222,7 +222,7 @@ BOOST_AUTO_TEST_CASE(T19_row2_takes_precedence_over_rejected_suspended_and_over_
         BOOST_CHECK(holds(r.st().rejected, fetch.short_id));
     }
     { // Over-quota donor with an open body.
-        Rig r(0x743139723204ULL, 3, 8);
+        Rig r(0x743139723204ULL, MIN_PEERS, 8);
         r.fill_quota(r.peer(0));
         BOOST_REQUIRE(peer_of(r.st(), r.peer(0))->over_quota);
         const auto y = make_body(0x7904);
@@ -247,7 +247,7 @@ BOOST_AUTO_TEST_CASE(T19_row3_over_quota_donor_is_refused_and_counted) {
     // Mutation: charging only by live records lets a donor past its quota keep starting fetches.
     for (const bool idle : {false, true}) {
         BOOST_TEST_CONTEXT("idle " << idle) {
-            Rig r(0x743139723301ULL + idle, 3, 8, {}, idle);
+            Rig r(0x743139723301ULL + idle, MIN_PEERS, 8, {}, idle);
             r.fill_quota(r.peer(0));
             const auto x = make_body(0x7a01);
             r.stall_everywhere(x);
@@ -262,7 +262,7 @@ BOOST_AUTO_TEST_CASE(T19_row3_over_quota_donor_is_refused_and_counted) {
         }
     }
     // Row 1 registers only a discloser under quota.
-    Rig r(0x743139723303ULL, 3, 8);
+    Rig r(0x743139723303ULL, MIN_PEERS, 8);
     r.fill_quota(r.peer(0));
     const auto x = make_body(0x7a02);
     const auto fetch = r.disclose(r.peer(1), x);
@@ -282,7 +282,7 @@ BOOST_AUTO_TEST_CASE(T19_row4_rejected_and_locally_rejected_change_nothing) {
             return raw;
         };
         BOOST_TEST_CONTEXT("rejected, idle " << idle) {
-            Rig r(0x743139723401ULL + idle, 3, 64, {}, idle);
+            Rig r(0x743139723401ULL + idle, MIN_PEERS, 64, {}, idle);
             const auto x = make_body(0x7b01);
             const auto fetch = r.disclose(r.peer(0), x);
             r.invalid(fetch, x);
@@ -295,7 +295,7 @@ BOOST_AUTO_TEST_CASE(T19_row4_rejected_and_locally_rejected_change_nothing) {
             BOOST_CHECK(r.st().rejected == before.rejected);
         }
         BOOST_TEST_CONTEXT("locally rejected, idle " << idle) {
-            Rig r(0x743139723403ULL + idle, 3, 64, {}, idle);
+            Rig r(0x743139723403ULL + idle, MIN_PEERS, 64, {}, idle);
             const auto x = make_body(0x7b02);
             const auto fetch = r.disclose(r.peer(0), x);
             r.refused(fetch, x);
@@ -305,7 +305,7 @@ BOOST_AUTO_TEST_CASE(T19_row4_rejected_and_locally_rejected_change_nothing) {
             BOOST_CHECK(find_record(r.st(), fetch.short_id) == nullptr);
         }
         BOOST_TEST_CONTEXT("rejected with probation, idle " << idle) {
-            Rig r(0x743139723405ULL + idle, 3, 64, {}, idle);
+            Rig r(0x743139723405ULL + idle, MIN_PEERS, 64, {}, idle);
             const auto x = make_body(0x7b03);
             const auto first = r.disclose(r.peer(0), x);
             r.not_found(first);
@@ -325,7 +325,7 @@ BOOST_AUTO_TEST_CASE(T19_row4_rejected_and_locally_rejected_change_nothing) {
 BOOST_AUTO_TEST_CASE(T19_row5_nonidle_retargets_a_dormant_record_with_no_new_fetch) {
     // Mutation: refetching on retarget doubles the operation; leaving the record dormant means no
     // later body can associate with this epoch's item.
-    Rig r(0x743139723501ULL, 3, 64, {}, /*idle=*/true);
+    Rig r(0x743139723501ULL, MIN_PEERS, 64, {}, /*idle=*/true);
     const auto x = make_body(0x7c01);
     const auto fetch = r.disclose(r.peer(0), x);
     BOOST_REQUIRE_EQUAL(find_record(r.st(), fetch.short_id)->recovery_epoch, 0U);
@@ -352,7 +352,7 @@ BOOST_AUTO_TEST_CASE(T19_row5_nonidle_retargets_a_dormant_record_with_no_new_fet
 
 BOOST_AUTO_TEST_CASE(T19_row5_with_a_probation_mark_rejoins_pending_but_not_ref) {
     // Mutation: Ref as A plus all of P restores a probation ID to the decode reference.
-    Rig r(0x743139723502ULL, 3, 64, {}, /*idle=*/true);
+    Rig r(0x743139723502ULL, MIN_PEERS, 64, {}, /*idle=*/true);
     const auto x = make_body(0x7c02);
     const auto id = r.id(x);
     const auto first = r.disclose(r.peer(0), x);
@@ -410,7 +410,7 @@ BOOST_AUTO_TEST_CASE(T19_row5_while_suspended_only_an_awaiting_record_retargets)
 
 BOOST_AUTO_TEST_CASE(T19_row5_idle_registers_and_stays_dormant_and_makes_a_cut_due, SNOWSTORM_SIM) {
     // Mutation: retargeting while idle puts an item in P with no W to vote against.
-    Rig r(0x743139723504ULL, 3, 64, {}, /*idle=*/true);
+    Rig r(0x743139723504ULL, MIN_PEERS, 64, {}, /*idle=*/true);
     const auto x = make_body(0x7c05);
     const auto fetch = r.disclose(r.peer(0), x);
     r.host.run_for(1);
@@ -456,7 +456,7 @@ BOOST_AUTO_TEST_CASE(T19_row7_probation_registers_and_may_fetch_outside_ref) {
     // again, the thing probation exists to stop.
     for (const bool idle : {false, true}) {
         BOOST_TEST_CONTEXT("idle " << idle) {
-            Rig r(0x743139723701ULL + idle, 3, 64, {}, idle);
+            Rig r(0x743139723701ULL + idle, MIN_PEERS, 64, {}, idle);
             const auto x = make_body(0x7e01);
             const auto id = r.id(x);
             const auto first = r.disclose(r.peer(0), x);
@@ -500,7 +500,7 @@ BOOST_AUTO_TEST_CASE(T19_row8_nonidle_creates_a_target_and_a_fetch) {
 BOOST_AUTO_TEST_CASE(T19_row8_idle_creates_a_dormant_record_and_a_due_cut, SNOWSTORM_SIM) {
     // Mutation: using the nonidle column while idle classifies a body OUT at the node with no run to
     // protect, the behaviour D9 removes.
-    Rig r(0x743139723802ULL, 3, 64, {}, /*idle=*/true);
+    Rig r(0x743139723802ULL, MIN_PEERS, 64, {}, /*idle=*/true);
     const auto x = make_body(0x7f02);
     const auto fetch = r.disclose(r.peer(0), x);
     auto stats = r.st();
@@ -524,7 +524,7 @@ BOOST_AUTO_TEST_CASE(T19_row8_idle_creates_a_dormant_record_and_a_due_cut, SNOWS
 
 BOOST_AUTO_TEST_CASE(T19_row8_auto_cut_off_counts_and_makes_no_cut_due, SNOWSTORM_SIM) {
     // Mutation: a due idle cut with auto_cut off batches at a peer's request, not the host's.
-    Rig r(0x743139723803ULL, 3, 64, [](Config &c) { c.auto_cut = false; }, /*idle=*/true);
+    Rig r(0x743139723803ULL, MIN_PEERS, 64, [](Config &c) { c.auto_cut = false; }, /*idle=*/true);
     const auto x = make_body(0x7f03);
     const auto before = r.st().counters.idle_disclosures;
     const auto fetch = r.disclose(r.peer(0), x); // §5.4: §7.1 still applies, so it can fetch.
@@ -613,20 +613,23 @@ BOOST_AUTO_TEST_CASE(T19_callback_before_and_after_result_reach_the_same_state) 
 
 BOOST_AUTO_TEST_CASE(T19_body_after_its_epoch_froze_enters_open_and_consumes_the_dormant_record) {
     // Mutation: keeping the target across a freeze votes a later epoch with old evidence, which §5.5
-    // forbids; failing to consume it holds the reservation until the tip.
+    // forbids; failing to consume it holds the reservation until the tip. `next` keeps W nonempty in
+    // the next epoch, so §7.4 row 2 isn't what sends x to U.
     Rig r(0x743139640004ULL);
-    const auto x = make_body(0x8004);
+    const auto x = make_body(0x8004), next = make_body(0x8005);
     r.stall_everywhere(x);
-    for (unsigned round = 0; round < 8; ++round) r.round_matching();
+    for (unsigned round = 0; round < 2; ++round) r.round_matching();
     // An inbound poll discloses x without spending the run.
     const auto fetches = actions_of<FetchBody>(r.poll_from(r.peer(0), with(r, {r.c, x})));
     BOOST_REQUIRE_EQUAL(fetches.size(), 1U);
     const auto id = fetches.front().short_id;
     const auto targeted = r.st();
     BOOST_REQUIRE_EQUAL(find_record(targeted, id)->recovery_epoch, targeted.epoch);
+    r.host.admit(r.node, next);
     r.drive_freeze();
     const auto after_freeze = r.st();
     BOOST_REQUIRE_EQUAL(after_freeze.epoch, 2U);
+    BOOST_REQUIRE(has_class(after_freeze, next, BodyClass::active));
     const auto *dormant = find_record(after_freeze, id);
     BOOST_REQUIRE(dormant != nullptr);
     BOOST_CHECK_NE(dormant->recovery_epoch, after_freeze.epoch);
@@ -734,7 +737,7 @@ BOOST_AUTO_TEST_CASE(T24_stale_outcome_cannot_consume_a_newer_record) {
 BOOST_AUTO_TEST_CASE(T24_record_bound_to_a_different_hash_remains, SNOWSTORM_DESIGN_PENDING) {
     // Mutation: matching by ID alone consumes the record on a colliding body, and gives that body
     // the item's votes.
-    Rig r(0x7432340004ULL, 3, 64, {}, /*idle=*/true);
+    Rig r(0x7432340004ULL, MIN_PEERS, 64, {}, /*idle=*/true);
     const auto bodies = collision_bodies();
     auto tip = default_tip();
     tip.key = COLLISION_KEY;
@@ -762,7 +765,7 @@ BOOST_AUTO_TEST_CASE(T24_capacity_refused_admission_ends_its_record_and_item) {
     // will not be tracked, and with FINAL-in a freeze veto.
     for (const bool result_first : {false, true}) {
         BOOST_TEST_CONTEXT("result first " << result_first) {
-            Rig r(0x7432340005ULL + result_first, 3, 2);
+            Rig r(0x7432340005ULL + result_first, MIN_PEERS, 2);
             const auto x = make_body(0x8103);
             const auto y = make_body(0x8104);
             const auto fetch = r.disclose(r.peer(0), x);
@@ -817,7 +820,7 @@ BOOST_AUTO_TEST_CASE(T24_parent_closure_duty_at_the_host_fixture) {
             held.erase(std::remove_if(held.begin(), held.end(), [&](const auto &entry) { return entry.first == tx; }), held.end());
         }
     };
-    Rig r(0x7432340006ULL, 3, 3, [](Config &c) { c.auto_cut = false; }, /*idle=*/true);
+    Rig r(0x7432340006ULL, MIN_PEERS, 3, [](Config &c) { c.auto_cut = false; }, /*idle=*/true);
     ClosureHost closure{r.host, r.node, {}, {}};
     const auto a = make_body(0x8201), b = make_body(0x8202), filler = make_body(0x8203);
     const auto parent = make_body(0x8204);
@@ -934,7 +937,7 @@ BOOST_AUTO_TEST_CASE(T31_disconnect_with_no_alternate_waits_and_adds_no_mark) {
     const auto x = make_body(0x8304);
     const auto fetch = final_in_pending(r, x);
     PeerId current = fetch.peer;
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < MIN_PEERS; ++i) {
         r.host.disconnect_peer(r.node, current);
         const auto retries = actions_of<FetchBody>(r.host.last_actions(r.node));
         BOOST_CHECK(actions_of<PeerMisbehaved>(r.host.last_actions(r.node)).empty());
@@ -1002,13 +1005,13 @@ BOOST_AUTO_TEST_CASE(T31_retries_are_bounded_and_the_last_failure_abandons) {
     BOOST_CHECK_EQUAL(fetches_of(r.host, r.node, fetch.short_id), first_count + max_retries);
 }
 
-BOOST_AUTO_TEST_CASE(T31_wait_limit_abandons_even_below_d3) {
+BOOST_AUTO_TEST_CASE(T31_wait_limit_abandons_even_below_d7) {
     // Mutation: scheduling these timers only while polling leaves a FINAL-in veto with no exit but
-    // the tip once D falls below 3, which §7.5 rules out.
+    // the tip once D falls below 7, which §7.5 rules out.
     for (const bool few_peers : {false, true}) {
-        BOOST_TEST_CONTEXT("D below 3 " << few_peers) {
+        BOOST_TEST_CONTEXT("D below 7 " << few_peers) {
             constexpr Time limit = 1000000;
-            Rig r(0x743331000cULL + few_peers, 3, 64, [](Config &c) { c.final_in_wait_limit = limit; });
+            Rig r(0x743331000cULL + few_peers, MIN_PEERS, 64, [](Config &c) { c.final_in_wait_limit = limit; });
             const auto x = make_body(0x8308);
             const auto fetch = final_in_pending(r, x);
             exhaust_donors_with_not_found(r, fetch);
@@ -1017,7 +1020,7 @@ BOOST_AUTO_TEST_CASE(T31_wait_limit_abandons_even_below_d3) {
             if (few_peers) {
                 r.host.disconnect_peer(r.node, r.peer(0));
                 r.host.disconnect_peer(r.node, r.peer(1));
-                BOOST_REQUIRE_EQUAL(r.st().peers.size(), 1U);
+                BOOST_REQUIRE_EQUAL(r.st().peers.size(), MIN_PEERS - 2);
             }
             BOOST_REQUIRE(r.host.run_until(
                 [&](const Host &h) { return !h.ledger(r.node).anomalies.empty(); }, entered + limit + 1000000));
@@ -1035,9 +1038,9 @@ BOOST_AUTO_TEST_CASE(T31_awaiting_limit_for_final_and_nonfinal_records) {
     // forever when a TxAdmitted was lost to overflow.
     for (const bool final_in : {false, true}) {
         for (const bool few_peers : {false, true}) {
-            BOOST_TEST_CONTEXT("final in " << final_in << ", D below 3 " << few_peers) {
+            BOOST_TEST_CONTEXT("final in " << final_in << ", D below 7 " << few_peers) {
                 constexpr Time limit = 1000000;
-                Rig r(0x7433310010ULL + 2 * final_in + few_peers, 3, 64, [](Config &c) { c.awaiting_admission_limit = limit; });
+                Rig r(0x7433310010ULL + 2 * final_in + few_peers, MIN_PEERS, 64, [](Config &c) { c.awaiting_admission_limit = limit; });
                 const auto x = make_body(0x8309);
                 const auto fetch = final_in ? final_in_pending(r, x) : r.disclose(r.peer(0), x);
                 r.admitted(fetch, x);
@@ -1076,7 +1079,7 @@ BOOST_AUTO_TEST_CASE(T31_final_in_pending_vetoes_freeze_until_it_exits) {
             Rig r(0x7433310020ULL + static_cast<std::uint64_t>(way));
             const auto x = make_body(0x830a);
             auto fetch = final_in_pending(r, x);
-            // More root successes than the K=3 run of 24 needs, with no freeze.
+            // More root successes than a K=7 run needs, with no freeze.
             for (unsigned round = 0; round < 32; ++round) r.round_matching();
             BOOST_CHECK(r.host.ledger(r.node).frozen.empty());
             BOOST_CHECK_GE(r.st().root_run_length, 24U);

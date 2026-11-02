@@ -68,6 +68,7 @@ struct BodyRec {
     // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
     static constexpr std::uint64_t NO_CLOCK{UINT64_MAX};
     mutable std::uint64_t conflict_clock{NO_CLOCK};  // Refreshed: its set's earliest shared outpoint clock.
+    mutable Time conflict_clock_started{};           // Refreshed: the earliest time any of those clocks first started.
     mutable bool contested{};          // Refreshed: it spends a marked outpoint, or its set has no record.
     mutable bool no_record_counted{};  // §8.5: its set has been counted as contested with no record.
     mutable bool in_conflict_set{};    // Refreshed: a component of two or more unfrozen bodies.
@@ -100,7 +101,6 @@ struct Item {
     RunSide run_side{RunSide::none};
     bool pending{};
     bool blocked{};
-    bool double_final_reported{};
     bool in_conflict{};  // §8.2: an active body of this item is in a conflict set.
     const BodyRec *adopted{};  // §8.5: the body a majority's root showed for this bucket.
 };
@@ -139,6 +139,7 @@ struct PeerState {
 /** §8.5: one outpoint's clock and marks. They last until the tip. */
 struct OutpointMark {
     std::uint64_t clock{BodyRec::NO_CLOCK};
+    Time clock_started{};  // §8.5: when the clock first started. Set once, so a restart doesn't move it.
     bool bound{};
     bool denial{};
     bool restarted{};  // §8.5: a lift has used this outpoint's one clock restart for the tip.
@@ -294,6 +295,10 @@ private:
     BodyPtr insert_body(const AdmittedEntry &entry, ShortId id);
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
+    void advertise(ShortId id);
+    void stop_advertising(ShortId id);
+    std::uint64_t cumulative_raw_size() const noexcept { return frozen_id_count_ + sketch_.size() - advertised_frozen_; }
+    void report_double_final(BodyPtr body, bool reached);
     void remove_tracked(BodyPtr body);
     detail::Item &fresh_item(ShortId id, Preference preference);
     bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;
@@ -317,7 +322,7 @@ private:
     }
     static BodyPtr conflict_root(BodyPtr body);
     void refresh_conflict_sets();
-    void advance_conflict_clocks();
+    void advance_conflict_clocks(Time logical_end);
     void clear_conflict_marks();
     void lift_marks_on_final_in();
     void lift_denial_marks(BodyPtr admitted);
@@ -517,6 +522,9 @@ private:
     std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
     std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
     detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.
+    // §§6.11, 12: |IDs(O) ∪ A| with no walk, so a poll can be refused before any work.
+    std::uint64_t frozen_id_count_{};    // |IDs(O)|. Changes only at a freeze and a tip.
+    std::uint64_t advertised_frozen_{};  // |A ∩ IDs(O)|.
     std::uint64_t marked_outpoints_{};   // Records with a bit set, so an unmarked node pays nothing.
     std::optional<Time> last_rescue_;    // §6.7.
     bool catchup_{};                     // §6.11.

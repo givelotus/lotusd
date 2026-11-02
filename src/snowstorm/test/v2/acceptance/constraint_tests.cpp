@@ -129,6 +129,7 @@ void run_against_node(std::uint64_t seed, const sc::Graph &graph, std::uint32_t 
     Host host(seed, options);
     auto config = default_config(4096, seed);
     config.sample_size = K8;
+    config.contested_min_time = 0; // As the scenario's mark store: it counts rounds alone.
     const auto node = host.add_node(std::move(config), tip);
     // One more peer than K, so n<D and §8.2's coin isn't drawn: these votes are then a pure function.
     for (std::uint32_t i = 0; i <= K8; ++i) host.connect_wire(node, silent_peer(), long_first_round());
@@ -789,7 +790,7 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_abandonment_after_the_last_retry) {
     BOOST_CHECK_LE(fetches_of(f.s.host, f.s.node, f.idx), initial_fetches + 3);
 }
 
-// Mutation: timing the limit from the last retry, or not scheduling it at D<3, fails here.
+// Mutation: timing the limit from the last retry, or not scheduling it at D<7, fails here.
 BOOST_AUTO_TEST_CASE(T27_veto_exit_by_wait_limit_even_below_three_peers) {
     constexpr Time limit = 1000000;
     FinalInPending f(27960, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound),

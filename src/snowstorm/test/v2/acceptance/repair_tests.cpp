@@ -299,11 +299,11 @@ BOOST_AUTO_TEST_CASE(T23_unknown_kind_and_repair_reply_leave_the_round_slot_open
 // A trigger below max(2,ceil(K/8)) fires on three reporters, and fails the second arm.
 BOOST_AUTO_TEST_CASE(T47_no_repair_frames_or_state_on_ordinary_runs_or_below_the_trigger) {
     {
-        std::vector<std::vector<TxHandle>> held(4);
+        std::vector<std::vector<TxHandle>> held(MIN_NODES);
         for (std::uint64_t i = 0; i < 8; ++i) {
             const auto body = make_body(47000 + i);
-            for (NodeId n = 0; n < 4; ++n) {
-                if (n != i % 4) held[n].push_back(body);
+            for (NodeId n = 0; n < MIN_NODES; ++n) {
+                if (n != i % MIN_NODES) held[n].push_back(body);
             }
         }
         Held mesh(47000, held, 256, light());
@@ -315,7 +315,7 @@ BOOST_AUTO_TEST_CASE(T47_no_repair_frames_or_state_on_ordinary_runs_or_below_the
         });
         BOOST_REQUIRE(mesh.host.run_until([](const Host &h) { return h.equal_truth() && converged_frozen(h); }, 60000000));
         BOOST_CHECK_EQUAL(frames, 0U);
-        for (NodeId n = 0; n < 4; ++n) {
+        for (NodeId n = 0; n < MIN_NODES; ++n) {
             const auto counters = mesh.host.stats(n).counters;
             BOOST_CHECK_EQUAL(counters.repairs_started + counters.repair_polls + counters.repair_bodies + counters.repair_aborted, 0U);
         }
@@ -519,7 +519,7 @@ BOOST_AUTO_TEST_CASE(T51_responder_answers_each_scope_and_the_frozen_batch_stays
     claim->candidates = {ida};
     claim->root = oracle_root({key_of(a)});
     std::vector<PeerId> peers;
-    for (unsigned i = 0; i < 3; ++i) peers.push_back(host.connect_wire(0, honest_peer(claim, 500)));
+    for (unsigned i = 0; i < MIN_PEERS; ++i) peers.push_back(host.connect_wire(0, honest_peer(claim, 500)));
     BOOST_REQUIRE(host.run_until([](const Host &h) { return !h.ledger(0).frozen.empty(); }, 60000000));
     host.admit(0, b);
     BOOST_REQUIRE(host.run_until([&](const Host &h) { return find_body(h.stats(0), key_of(b)) && find_body(h.stats(0), key_of(b))->body_class == BodyClass::active; }, host.now() + 60000000));

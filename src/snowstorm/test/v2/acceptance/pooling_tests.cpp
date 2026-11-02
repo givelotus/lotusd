@@ -124,7 +124,7 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
     // Zero jitter is the contract's case. The small jitter stays as a second shape, not a workaround, and
     // at 100 nodes K<D anyway, so that size runs once for its cost.
     for (const Time jitter : {Time{0}, Time{100}})
-    for (const std::size_t nodes : {std::size_t{5}, std::size_t{20}, std::size_t{100}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{20}, std::size_t{100}}) {
         if (nodes == 100 && jitter != 0) continue;
         BOOST_TEST_CONTEXT("T9 nodes=" << nodes << " jitter=" << jitter) {
             // Full audit on every call, without retaining quadratic histories.
@@ -247,16 +247,16 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
 }
 
 // Mutation: a node counting a peer's silence about a Pending x as an abstention, not NO, turns the
-// 3:3 tie into IN support and fails the preference; a node reading -x from a DIFF fails the check that
+// 4:4 tie into IN support and fails the preference; a node reading -x from a DIFF fails the check that
 // -x comes only from a scripted REPLY.
 BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
-    for (const bool fourth_holds : {false, true}) {
-        BOOST_TEST_CONTEXT("node 4 holds x: " << fourth_holds) {
+    for (const bool fifth_holds : {false, true}) {
+        BOOST_TEST_CONTEXT("node 5 holds x: " << fifth_holds) {
             const auto c = make_body(770);
             const auto x = make_body(777);
-            // Holders 1,2,3, plus 4 when it holds. Node 0 is the recovering node, and 4 is otherwise absent.
-            Live f(0x743970656e64ULL + fourth_holds,
-                   {{c}, {c, x}, {c, x}, {c, x}, fourth_holds ? std::vector<TxHandle>{c, x} : std::vector<TxHandle>{c}});
+            // Holders 1,2,3,4, plus 5 when it holds. Node 0 is the recovering node, and 5 and 6 are otherwise absent.
+            Live f(0x743970656e64ULL + fifth_holds,
+                   {{c}, {c, x}, {c, x}, {c, x}, {c, x}, fifth_holds ? std::vector<TxHandle>{c, x} : std::vector<TxHandle>{c}, {c}});
             const auto id = f.host.id_of(0, x);
             const auto c_id = f.host.id_of(0, c);
             BOOST_CHECK(holds(f.host.stats(0).advertised_ids, c_id)); // c was cut first, at the tip.
@@ -265,15 +265,16 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             delayed.body = x;
             delayed.result_delay = 500000;
             for (const auto &[remote, peer] : f.peers_of(0)) f.host.body_rule(0, peer, id, delayed);
-            if (!fourth_holds) {
-                // The absent peer stays absent: its own fetch of x never completes in this window.
-                BodyRule slow = delayed;
-                slow.result_delay = 100000000;
-                for (const auto &[remote, peer] : f.peers_of(4)) f.host.body_rule(4, peer, id, slow);
+            // An absent peer stays absent: its own fetch of x never completes in this window.
+            BodyRule slow = delayed;
+            slow.result_delay = 100000000;
+            if (!fifth_holds) {
+                for (const auto &[remote, peer] : f.peers_of(5)) f.host.body_rule(5, peer, id, slow);
             }
+            for (const auto &[remote, peer] : f.peers_of(6)) f.host.body_rule(6, peer, id, slow);
             // Two scripted absent peers. Each answers only with a fallback REPLY of its raw set {c}, so
-            // peeling it against Ref={c,x} yields -x. With K=6 and holders 1,2,3 the absent run is a
-            // 3:3 tie, under t_out=4, so it stays OUT. With node 4 holding, it is 4:2, which reaches t_out.
+            // peeling it against Ref={c,x} yields -x. With K=8 and holders 1,2,3,4 the absent run is a
+            // 4:4 tie, under t_out=5, so it stays OUT. With node 5 holding, it is 5:3, which reaches t_out.
             auto absent = claim_of({c_id});
             const auto absent_handler = [absent](const WireInput &input) -> std::vector<WireReply> {
                 if (input.poll == nullptr) return {};
@@ -302,9 +303,9 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             f.host.run_for(50000);
             const auto s = f.host.stats(0);
             BOOST_CHECK(!f.host.truth(0).contains(id));
-            BOOST_CHECK_EQUAL(s.latched_k, 6U);
+            BOOST_CHECK_EQUAL(s.latched_k, 8U);
             const auto *item = find_item(s, id);
-            if (fourth_holds) {
+            if (fifth_holds) {
                 // §8.2: x can be shed or end by FINAL-out, depending on the replies. While the record stands, it stays
                 // in Ref, and the IN count is pinned.
                 if (find_record(s, id) != nullptr) {
@@ -316,7 +317,7 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
                 BOOST_CHECK_LE(item->count_in, item->count_out);
                 BOOST_CHECK(item->preference == Preference::out);
             } else {
-                // Three holders of six fall short of t_in at the holders, who can shed x. Then a unanimous
+                // Four holders of eight fall short of t_in=6 at the holders, who can shed x. Then a unanimous
                 // NO at this node reaches FINAL-out, which ends a Pending item with its record (§8.4).
                 BOOST_CHECK(find_record(s, id) == nullptr);
             }
@@ -335,7 +336,7 @@ BOOST_AUTO_TEST_CASE(T10_fake_failures_cleanup_all_references_and_repeated_sourc
             const auto c = make_body(8000);
             const auto real = make_body(8001);
             const auto fake = make_body(8002);
-            Live f(0x743a66616b65ULL + static_cast<unsigned>(status), {{c}, {c, real}, {c, real}, {c, real}});
+            Live f(0x743a66616b65ULL + static_cast<unsigned>(status), with_bystanders({{c}}, {c, real}));
             const auto c_id = f.host.id_of(0, c);
             const auto real_id = f.host.id_of(0, real);
             const auto fake_id = f.host.id_of(0, fake);
@@ -414,7 +415,7 @@ BOOST_AUTO_TEST_CASE(T10_fake_failures_cleanup_all_references_and_repeated_sourc
 BOOST_AUTO_TEST_CASE(T10_done_honest_donor_survives_false_not_found) {
     const auto c = make_body(8900);
     const auto x = make_body(8901);
-    Live f(0x743a646f6e65ULL, {{c}, {c, x}, {c, x}, {c, x}}, 32);
+    Live f(0x743a646f6e65ULL, with_bystanders({{c}}, {c, x}), 32);
     const auto id = f.host.id_of(0, x);
     const auto c_id = f.host.id_of(0, c);
     const auto hostile = std::set<ShortId>{c_id, id};
@@ -477,8 +478,8 @@ BOOST_AUTO_TEST_CASE(T10_failed_donor_slots_released_for_honest_ninth) {
             const auto s = f.host.stats(0);
             require_absent_everywhere(s, id);
             BOOST_CHECK(holds(s.probation, id));
-            // Two stay connected, so that the honest peer brings D to 3 and the node polls it.
-            if (source < 7) f.host.disconnect_peer(0, bad);
+            // Six stay connected, so that the honest peer brings D to 7 and the node polls it.
+            if (source < 3) f.host.disconnect_peer(0, bad);
         }
     }
     const auto honest = f.host.connect(0, 1);
@@ -499,7 +500,7 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
     const std::uint64_t seed = 0x743a62696e64ULL;
     {
         // A body that hashes elsewhere: this peer's fault, and nothing against the ID.
-        Live f(seed, {{c}, {c, x}, {c, x}, {c, x}}, 32);
+        Live f(seed, with_bystanders({{c}}, {c, x}), 32);
         const auto id = f.host.id_of(0, x);
         const auto claimed = std::set<ShortId>{f.host.id_of(0, c), id};
         const auto bad = f.host.connect_wire(0, honest_peer(claim_of(claimed), 500));
@@ -515,7 +516,7 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
     std::vector<Signature> signatures;
     for (const auto reason : {RefusalReason::policy, RefusalReason::resource, RefusalReason::context}) {
         BOOST_TEST_CONTEXT("reason " << static_cast<unsigned>(reason)) {
-            Live f(seed, {{c}, {c, x}, {c, x}, {c, x}}, 32);
+            Live f(seed, with_bystanders({{c}}, {c, x}), 32);
             const auto id = f.host.id_of(0, x);
             const auto claimed = std::set<ShortId>{f.host.id_of(0, c), id};
             const auto bad = f.host.connect_wire(0, honest_peer(claim_of(claimed), 500));
@@ -563,7 +564,7 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
 BOOST_AUTO_TEST_CASE(T10_late_failed_token_cannot_poison_reconnected_honest_admission) {
     const auto c = make_body(9200);
     const auto x = make_body(9201);
-    Live f(0x743a6c617465ULL, {{c}, {c, x}, {c, x}, {c, x}}, 32);
+    Live f(0x743a6c617465ULL, with_bystanders({{c}}, {c, x}), 32);
     const auto id = f.host.id_of(0, x);
     const auto claimed = std::set<ShortId>{f.host.id_of(0, c), id};
     const auto old_peer = f.host.connect_wire(0, silent_peer());

@@ -508,31 +508,32 @@ BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_ow
 // or changes the observed run.
 BOOST_AUTO_TEST_CASE(T13_clamping_at_R_saturates_a_vetoed_root_run) {
     const auto c = make_body(13200);
-    Scripted s(13200, 3, 512, {c}, {}, long_first_round());
+    Scripted s(13200, MIN_PEERS, 512, {c}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
-    constexpr std::uint32_t k = 3;
+    constexpr std::uint32_t k = 7;
     const auto &oracle = entry(k);
-    BOOST_REQUIRE_EQUAL(oracle.root.run_max, 24U);
+    const std::uint32_t run_max = static_cast<std::uint32_t>(oracle.root.run_max);
+    BOOST_REQUIRE_GE(run_max, 3U);
     s.host.overflow_journal(s.node);
     const auto law = item_law(k);
     auto item = stored(true);
-    // A resync veto holds the run open past R: 24 rounds is exactly when K=3 can first qualify.
-    for (std::uint32_t round = 1; round <= 40; ++round) {
+    // A resync veto holds the run open past R.
+    for (std::uint32_t round = 1; round <= run_max + 16; ++round) {
         auto opened = d.await();
         BOOST_REQUIRE_EQUAL(opened.round.k, k);
         d.answer_match({id});
         item.round(k, k, 0, law);
         const auto after = s.host.stats(s.node);
-        const std::uint64_t length = std::min<std::uint32_t>(round, 24);
+        const std::uint64_t length = std::min<std::uint32_t>(round, run_max);
         BOOST_CHECK_EQUAL(after.root_run_length, length);
-        BOOST_CHECK_EQUAL(after.root_run_score, length * 35);
+        BOOST_CHECK_EQUAL(after.root_run_score, length * score(k, k));
         BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 0U);
         check_item(after, id, item);
     }
     BOOST_CHECK(item.final_side == ov::Side::in); // FINAL latched at its first qualifying length.
     s.host.resync(s.node);
-    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, 24U);
+    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, run_max);
     d.await();
     d.answer_match({id});
     BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 1U);
@@ -937,17 +938,17 @@ BOOST_AUTO_TEST_CASE(T21_full_blackout_then_heal) {
     BOOST_CHECK_EQUAL(rolled.round.duration, 2000);
 }
 
-// Mutation: polling at D<3, leaving no timer when D reaches 3, or refusing to serve at D<3 fails.
-BOOST_AUTO_TEST_CASE(T21_d_below_three_timers_and_restart_at_three) {
+// Mutation: polling at D<7, leaving no timer when D reaches 7, or refusing to serve at D<7 fails.
+BOOST_AUTO_TEST_CASE(T21_d_below_seven_timers_and_restart_at_seven) {
     const auto c = make_body(21010);
-    Scripted s(21010, 2, 512, {c}, {}, with_rtt(1000));
+    Scripted s(21010, 6, 512, {c}, {}, with_rtt(1000));
     const auto id = s.host.id_of(s.node, c);
     s.host.run_for(60000000);
     auto state = s.host.stats(s.node);
     BOOST_CHECK(!state.round.open);
     BOOST_CHECK_EQUAL(state.latched_k, 0U);
     BOOST_CHECK_EQUAL(s.host.ledger(s.node).sends, 0U);
-    // Responders still answer below D=3.
+    // Responders still answer below D=7.
     oracle_wire::Poll poll;
     poll.header.tip = default_tip().context;
     poll.header.prefix = oracle_root({});
@@ -960,17 +961,17 @@ BOOST_AUTO_TEST_CASE(T21_d_below_three_timers_and_restart_at_three) {
     s.host.inject(s.node, s.peers[0], oracle_wire::encode(poll));
     BOOST_CHECK_EQUAL(sends_in(s.host.last_actions(s.node)).size(), 1U);
 
-    // Connecting the third peer returns a timer, and polling restarts without another event.
-    const auto third = s.host.connect_wire(s.node, silent_peer(), with_rtt(1000));
+    // Connecting the seventh peer returns a timer, and polling restarts without another event.
+    const auto seventh = s.host.connect_wire(s.node, silent_peer(), with_rtt(1000));
     const auto &actions = s.host.last_actions(s.node);
     BOOST_CHECK(std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<ScheduleTimer>(a); }));
     Driver d(s.host, s.node);
     const auto opened = d.await(120000000, 0);
-    BOOST_CHECK_EQUAL(opened.round.k, 3U);
-    BOOST_CHECK_EQUAL(opened.round.slots.size(), 3U);
+    BOOST_CHECK_EQUAL(opened.round.k, 7U);
+    BOOST_CHECK_EQUAL(opened.round.slots.size(), 7U);
 
-    // Back to D=2: the open round is not abandoned, and no next round opens.
-    s.host.disconnect_peer(s.node, third);
+    // Back to D=6: the open round is not abandoned, and no next round opens.
+    s.host.disconnect_peer(s.node, seventh);
     BOOST_CHECK(s.host.stats(s.node).round.open);
     s.host.run_for(60000000);
     state = s.host.stats(s.node);
@@ -979,7 +980,7 @@ BOOST_AUTO_TEST_CASE(T21_d_below_three_timers_and_restart_at_three) {
     s.host.run_for(60000000);
     BOOST_CHECK_EQUAL(s.host.ledger(s.node).sends, sends);
 
-    // An idle cut that is due still schedules a timer at D<3.
+    // An idle cut that is due still schedules a timer at D<7.
     const auto timers = s.host.ledger(s.node).timers.size();
     s.host.remove(s.node, key_of(c));
     BOOST_CHECK(s.host.stats(s.node).idle);

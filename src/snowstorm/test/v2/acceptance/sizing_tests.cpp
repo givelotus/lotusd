@@ -169,7 +169,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 BOOST_AUTO_TEST_CASE(T26_decoded_and_censored_samples_and_what_yields_none) {
     const auto c = make_body(726001), a = make_body(726002);
     auto spy = std::make_shared<SpyPolicy>();
-    Scripted s(0x7260, 3, 128, {c, a}, with_policy(spy));
+    Scripted s(0x7260, MIN_PEERS, 128, {c, a}, with_policy(spy));
     const std::vector<TxHandle> held{c, a};
     auto polls = await_polls(s, 0);
     // One peer each: MATCH, a DIFF with one asserted extra, and an undecodable three-item REPLY.
@@ -224,7 +224,7 @@ BOOST_AUTO_TEST_CASE(T26_forged_cells_give_the_same_peeled_plus_three_with_no_ef
     const auto c = make_body(726003), a = make_body(726004);
     const auto run = [&](bool forged) {
         auto spy = std::make_shared<SpyPolicy>();
-        Scripted s(0x7261, 3, 128, {c, a}, with_policy(spy));
+        Scripted s(0x7261, MIN_PEERS, 128, {c, a}, with_policy(spy));
         const auto polls = await_polls(s, 0);
         const auto &record = polls[0];
         if (forged) {
@@ -258,7 +258,7 @@ BOOST_AUTO_TEST_CASE(T26_forged_cells_give_the_same_peeled_plus_three_with_no_ef
 // Mutation: a built-in that shrinks on censored rounds, or re-probes, never decodes a large difference.
 BOOST_AUTO_TEST_CASE(T26_builtin_grows_on_censoring_retains_on_nothing_and_stops_probing) {
     const auto c = make_body(726005), a = make_body(726006);
-    Scripted s(0x7262, 3, 128, {c, a});
+    Scripted s(0x7262, MIN_PEERS, 128, {c, a});
     const std::vector<TxHandle> held{c, a};
     const auto cap = s.host.stats(s.node).limits.max_cells;
     auto polls = await_polls(s, 0);
@@ -307,7 +307,7 @@ BOOST_AUTO_TEST_CASE(T26_no_repeated_cell_index_and_policy_lengths_are_clamped) 
     for (const std::size_t size : {1U, 2U, 3U, 7U, 8U, 100U}) {
         std::vector<TxHandle> bodies;
         for (std::size_t i = 0; i < size; ++i) bodies.push_back(make_body(726100 + 1000 * size + i));
-        Scripted s(0x7263 + size, 3, 128, bodies);
+        Scripted s(0x7263 + size, MIN_PEERS, 128, bodies);
         const auto polls = await_polls(s, 0);
         const auto &poll = polls[0].poll;
         BOOST_CHECK_EQUAL(poll.set_size, size);
@@ -323,7 +323,7 @@ BOOST_AUTO_TEST_CASE(T26_no_repeated_cell_index_and_policy_lengths_are_clamped) 
     for (const auto &shape : hostile) {
         auto spy = std::make_shared<SpyPolicy>();
         spy->shape = [shape](std::uint64_t) { return shape; };
-        Scripted s(0x7270, 3, 128, {make_body(726200), make_body(726201)}, with_policy(spy));
+        Scripted s(0x7270, MIN_PEERS, 128, {make_body(726200), make_body(726201)}, with_policy(spy));
         auto polls = await_polls(s, 0);
         for (unsigned round = 0; round < 4; ++round) {
             // The host's audit parses every frame with the strict parser, and checks each cell.
@@ -443,7 +443,7 @@ BOOST_AUTO_TEST_CASE(T26_hostile_policy_cannot_change_decoded_votes_or_any_match
     const auto c = make_body(726010), a = make_body(726011);
     const std::vector<TxHandle> held{c, a};
     const auto run = [&](const std::shared_ptr<SpyPolicy> &policy) {
-        Scripted s(0x7275, 3, 128, held, policy ? with_policy(policy) : std::function<void(Config &)>{});
+        Scripted s(0x7275, MIN_PEERS, 128, held, policy ? with_policy(policy) : std::function<void(Config &)>{});
         auto polls = await_polls(s, 0);
         for (unsigned round = 0; round < 5; ++round) {
             s.host.inject(s.node, polls[0].peer, match_reply(polls[0].poll, polls[0].candidates));
@@ -472,12 +472,12 @@ BOOST_AUTO_TEST_CASE(T26_short_fallback_can_only_leave_a_reply_undecoded) {
     // The peer holds {c,e1,e2} against A_cap {c,a}: three differences. One cell stalls, and 64
     // decode everything.
     const auto run = [&](std::uint64_t cells) {
-        Scripted s(0x7276, 3, 128, held);
+        Scripted s(0x7276, MIN_PEERS, 128, held);
         const auto a_id = s.host.id_of(s.node, a);
         const auto c_id = s.host.id_of(s.node, c);
         const auto polls = await_polls(s, 0);
-        // §8.2: under a=3 votes are ignored at K=3, so all three peers answer alike.
-        for (std::size_t peer = 0; peer < 3; ++peer) {
+        // §8.2: under a=5 votes are ignored at K=7, so all seven peers answer alike.
+        for (std::size_t peer = 0; peer < MIN_PEERS; ++peer) {
             s.host.inject(s.node, polls[peer].peer, fallback_reply(polls[peer].poll, claim_of(s.host, s.node, {c}, {0x4401, 0x4402}), cells));
         }
         await_polls(s, newest(polls));
@@ -496,7 +496,7 @@ BOOST_AUTO_TEST_CASE(T26_short_fallback_can_only_leave_a_reply_undecoded) {
 BOOST_AUTO_TEST_CASE(T26_rollover_and_tip_reset_reach_the_policy) {
     const auto c = make_body(726014), d = make_body(726015);
     auto spy = std::make_shared<SpyPolicy>();
-    Scripted s(0x7277, 3, 128, {c}, with_policy(spy));
+    Scripted s(0x7277, MIN_PEERS, 128, {c}, with_policy(spy));
     auto polls = await_polls(s, 0);
     while (s.host.stats(s.node).batches.empty()) {
         for (const auto &record : polls) s.host.inject(s.node, record.peer, match_reply(record.poll, record.candidates));
@@ -513,7 +513,7 @@ BOOST_AUTO_TEST_CASE(T26_rollover_and_tip_reset_reach_the_policy) {
 BOOST_AUTO_TEST_CASE(T26_bounded_banks_stop_growing) {
     const auto c = make_body(726016), a = make_body(726017);
     const std::vector<TxHandle> held{c, a};
-    Scripted s(0x7278, 3, 128, held, [](Config &config) { config.sizing.max_samples_per_bank = 4; });
+    Scripted s(0x7278, MIN_PEERS, 128, held, [](Config &config) { config.sizing.max_samples_per_bank = 4; });
     auto polls = await_polls(s, 0);
     std::uint64_t settled = 0;
     for (unsigned round = 0; round < 200; ++round) {
@@ -524,12 +524,12 @@ BOOST_AUTO_TEST_CASE(T26_bounded_banks_stop_growing) {
     BOOST_CHECK_LE(s.host.stats(s.node).total_requested_bytes, settled);
     // At most one sample per slot reaches a policy each round.
     auto spy = std::make_shared<SpyPolicy>();
-    Scripted counted(0x7279, 3, 128, held, with_policy(spy));
+    Scripted counted(0x7279, MIN_PEERS, 128, held, with_policy(spy));
     polls = await_polls(counted, 0);
     for (unsigned round = 0; round < 8; ++round) {
         for (const auto &record : polls) inject_censored(counted, record, held);
         polls = await_polls(counted, newest(polls));
-        BOOST_CHECK_LE(spy->samples.size(), 3U * (round + 1));
+        BOOST_CHECK_LE(spy->samples.size(), MIN_PEERS * (round + 1));
     }
 }
 BOOST_AUTO_TEST_SUITE_END()

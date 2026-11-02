@@ -305,12 +305,12 @@ BOOST_AUTO_TEST_CASE(T34_both_buckets_are_checked_and_neither_charged_on_refusal
 BOOST_AUTO_TEST_CASE(T34_distinct_peers_cannot_exceed_the_node_bucket) {
     const auto c = make_body(734003);
     // Burst 12455: first MATCH leaves 12389, second 12323, and 12323 cannot pay 12355.
-    Scripted s(0x7343, 3, 128, {c}, [](Config &config) {
+    Scripted s(0x7343, MIN_PEERS, 128, {c}, [](Config &config) {
         config.responder_budget.node_units_per_second = 1;
         config.responder_budget.node_burst_units = 12455;
     });
     const auto id = s.host.id_of(s.node, c);
-    for (std::size_t i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < MIN_PEERS; ++i) {
         auto poll = poll_over(s.host.stats(s.node), {id}, 1, i + 1);
         poll.root = oracle_root({key_of(c)});
         s.host.inject(s.node, s.peers[i], ow::encode(poll));
@@ -430,7 +430,7 @@ BOOST_AUTO_TEST_CASE(T34_mid_extension_abstention_refunds_room_and_resumes) {
 // Mutation: staging or caching an extension for a historical state fails the byte check; a charge beyond the poll's cost fails the exact balance.
 BOOST_AUTO_TEST_CASE(T34_historical_service_stages_nothing) {
     const auto c = make_body(734004);
-    Scripted s(0x7346, 3, 128, {c});
+    Scripted s(0x7346, MIN_PEERS, 128, {c});
     freeze_by_matching(s);
     const auto fresh = s.host.connect_wire(s.node, silent_peer());
     const auto before = s.host.stats(s.node);

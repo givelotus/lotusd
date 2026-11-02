@@ -193,7 +193,7 @@ BOOST_AUTO_TEST_CASE(T25_overflow_withholds_freeze_until_resync) {
 
 BOOST_AUTO_TEST_CASE(T25_overflow_withholds_cut_which_stays_due) {
     // Mutation: dropping a declined cut strands the bodies in U until another change.
-    Rig r(0x7432350002ULL, 3, 64, {}, /*idle=*/true);
+    Rig r(0x7432350002ULL, MIN_PEERS, 64, {}, /*idle=*/true);
     r.ensure_open();
     r.host.overflow_journal(r.node);
     const auto y = make_body(0x9001);
@@ -284,7 +284,7 @@ BOOST_AUTO_TEST_CASE(T25_resync_removing_an_active_body_clears_the_root_run) {
 
 BOOST_AUTO_TEST_CASE(T25_resync_wrong_context_below_last_and_over_capacity_stay_pending) {
     // Mutation: clearing resync_pending on a refused resync loses the repair for good.
-    Rig r(0x7432350006ULL, 3, 3);
+    Rig r(0x7432350006ULL, MIN_PEERS, 3);
     const auto a = make_body(0x9006), b = make_body(0x9007), d = make_body(0x9008);
     r.host.admit(r.node, a);
     r.host.overflow_journal(r.node);
@@ -316,7 +316,7 @@ BOOST_AUTO_TEST_CASE(T25_resync_wrong_context_below_last_and_over_capacity_stay_
     BOOST_CHECK(!r.st().resync_pending);
 
     // Archived bodies that are not live count too.
-    Rig archive(0x7432350007ULL, 3, 2);
+    Rig archive(0x7432350007ULL, MIN_PEERS, 2);
     archive.drive_freeze();
     archive.host.remove(archive.node, key_of(archive.c));
     archive.host.overflow_journal(archive.node);
@@ -440,7 +440,7 @@ BOOST_AUTO_TEST_CASE(T25_repeated_context_still_increments_generation) {
 BOOST_AUTO_TEST_CASE(T25_surviving_above_capacity_moves_the_tip_and_tracks_none) {
     // Mutation: refusing the tip leaves the node on a dead chain; tracking some survivors commits to
     // an arbitrary subset.
-    Rig r(0x743235000cULL, 3, 2);
+    Rig r(0x743235000cULL, MIN_PEERS, 2);
     const auto a = make_body(0x9021), b = make_body(0x9022);
     const auto generation = r.st().tip_generation;
     const auto tip = tip_with({r.c, a, b}, 1);
@@ -463,18 +463,18 @@ BOOST_AUTO_TEST_CASE(T25_restart_is_a_fresh_participant_and_converges) {
     // Mutation: a design that needs saved state to rejoin cannot converge from an empty history.
     std::vector<TxHandle> commons;
     for (std::uint64_t i = 0; i < 8; ++i) commons.push_back(make_body(0x9030 + i));
-    Held mesh(0x743235000dULL, {commons, commons, commons, commons}, 64);
+    Held mesh(0x743235000dULL, std::vector<std::vector<TxHandle>>(MIN_NODES, commons), 64);
     auto &host = mesh.host;
     BOOST_REQUIRE(host.run_until([](const Host &h) { return converged_frozen(h, 1); }, 20000000));
     const auto settled_prefix = host.stats(1).prefix_root;
     // Node 0 restarts: a new node with a new seed, new PeerIds, no pins and empty history.
-    for (const NodeId other : {1U, 2U, 3U}) {
+    for (NodeId other = 1; other < MIN_NODES; ++other) {
         host.disconnect_peer(0, mesh.peer_at(0, other));
         host.disconnect_peer(other, mesh.peer_at(other, 0));
     }
     const auto restarted = host.add_node(default_config(64, 0x7265737461ULL), tip_with(commons));
     BOOST_CHECK(host.stats(restarted).batches.empty());
-    for (const NodeId other : {1U, 2U, 3U}) host.connect(restarted, other);
+    for (NodeId other = 1; other < MIN_NODES; ++other) host.connect(restarted, other);
     BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(restarted).prefix_root == settled_prefix; }, host.now() + 20000000));
     host.audit();
 }
@@ -496,7 +496,7 @@ BOOST_AUTO_TEST_CASE(T25_before_the_first_tip) {
     BOOST_CHECK(host.last_error(node) == ApiError::no_tip);
     // Peers may connect, no round opens, and a poll draws tip_mismatch.
     std::vector<PeerId> peers;
-    for (unsigned i = 0; i < 3; ++i) peers.push_back(host.connect_wire(node, silent_peer()));
+    for (unsigned i = 0; i < MIN_PEERS; ++i) peers.push_back(host.connect_wire(node, silent_peer()));
     BOOST_CHECK(host.last_error(node) == ApiError::ok);
     host.run_for(5000000);
     BOOST_CHECK(!host.stats(node).round.open);
@@ -625,7 +625,7 @@ BOOST_AUTO_TEST_CASE(T25_stale_event_table_for_replies_and_messages) {
 }
 
 BOOST_AUTO_TEST_CASE(T25_timer_with_nothing_due_has_no_effect) {
-    // Mutation: a timer that always opens work defeats the D<3 rule.
+    // Mutation: a timer that always opens work defeats the D<7 rule.
     Rig r(0x7432350010ULL, 2);
     const auto before = r.st();
     BOOST_REQUIRE(!before.round.open);
@@ -723,7 +723,7 @@ BOOST_AUTO_TEST_CASE(T25_admitted_outcome_after_an_omitting_resync_expires_with_
     // Mutation: an awaiting record with no expiry holds a FINAL-in veto for the rest of the tip, since
     // the admission it waits for was covered by a resync that omitted it.
     constexpr Time limit = 1000000;
-    Rig r(0x7432350011ULL, 3, 64, [](Config &c) { c.awaiting_admission_limit = limit; });
+    Rig r(0x7432350011ULL, MIN_PEERS, 64, [](Config &c) { c.awaiting_admission_limit = limit; });
     const auto x = make_body(0x9050);
     const auto fetch = r.disclose(r.peer(0), x);
     r.drive_final_in(fetch.short_id, with(r, {r.c, x}));

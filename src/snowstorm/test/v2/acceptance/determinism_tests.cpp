@@ -3,9 +3,9 @@
 //
 // T15 and the host's transport and body-service behaviour, on typed apply().
 //
-// The v1 Host_* cases ran on two nodes. D<3 idles, so these run on four live nodes with the same
-// transport and body assertions. Node 0 holds {c} and nodes 1 to 3 hold {c,x} from their first
-// cut, which gives node 0 one body to recover. Three donors can each be tried, so a count that
+// The v1 Host_* cases ran on two nodes. D<7 idles, so these run on eight live nodes with the same
+// transport and body assertions. Node 0 holds {c} and nodes 1 to 7 hold {c,x} from their first
+// cut, which gives node 0 one body to recover. Seven donors can each be tried, so a count that
 // v1 made once per run is made once per fetch token here.
 #include "fixture_v2.h"
 #include "../../oracle/model.h"
@@ -41,7 +41,7 @@ std::set<ShortId> projected(const Host &h, NodeId n) {
     return out;
 }
 
-/** Four nodes, with node 0 lacking x. Nothing moves until connect(). */
+/** Eight nodes, with node 0 lacking x. Nothing moves until connect(). */
 struct Recovery {
     TxHandle c, x;
     Host h;
@@ -49,11 +49,11 @@ struct Recovery {
     explicit Recovery(std::uint64_t seed, HostOptions options = HostOptions{false, true})
         : c(make_body(seed * 4 + 1)), x(make_body(seed * 4 + 2)), h(seed, options) {
         h.add_node(default_config(128, seed + 1), tip_with({c}));
-        for (NodeId n = 1; n < 4; ++n) h.add_node(default_config(128, seed + 1 + n), tip_with({c, x}));
+        for (NodeId n = 1; n < MIN_NODES; ++n) h.add_node(default_config(128, seed + 1 + n), tip_with({c, x}));
     }
     void connect(LinkOptions link = {}) {
-        for (NodeId a = 0; a < 4; ++a) {
-            for (NodeId b = a + 1; b < 4; ++b) links.push_back(h.connect(a, b, link));
+        for (NodeId a = 0; a < MIN_NODES; ++a) {
+            for (NodeId b = a + 1; b < MIN_NODES; ++b) links.push_back(h.connect(a, b, link));
         }
     }
     /** Node 0's link to the donor it fetched from. */
@@ -87,26 +87,26 @@ bool is_poll(ByteSpan bytes) {
  * paths as v1. */
 Bytes deterministic_transcript(bool write) {
     constexpr std::uint64_t seed = 0x715deadbeef;
-    std::vector<std::vector<TxHandle>> own(5);
-    for (std::size_t i = 0; i < 5; ++i) {
+    std::vector<std::vector<TxHandle>> own(MIN_NODES);
+    for (std::size_t i = 0; i < MIN_NODES; ++i) {
         for (unsigned j = 0; j < 3; ++j) own[i].push_back(make_body(100 * i + j + 1));
     }
     Host host(seed, HostOptions{false, true});
-    for (std::size_t i = 0; i < 5; ++i) {
+    for (std::size_t i = 0; i < MIN_NODES; ++i) {
         std::vector<TxHandle> held;
-        for (std::size_t other = 0; other < 5; ++other) {
+        for (std::size_t other = 0; other < MIN_NODES; ++other) {
             if (other != i) held.insert(held.end(), own[other].begin(), own[other].end());
         }
         host.add_node(default_config(128, seed + i), tip_with(held));
     }
     std::vector<Connection> links;
-    for (std::size_t i = 0; i < 5; ++i) {
-        for (std::size_t j = i + 1; j < 5; ++j) links.push_back(host.connect(i, j, LinkOptions{750, 100, 100000, 1000}));
+    for (std::size_t i = 0; i < MIN_NODES; ++i) {
+        for (std::size_t j = i + 1; j < MIN_NODES; ++j) links.push_back(host.connect(i, j, LinkOptions{750, 100, 100000, 1000}));
     }
     BOOST_REQUIRE(host.run_until(
         [](const Host &h) {
             for (NodeId n = 0; n < h.size(); ++n) {
-                if (h.truth(n).size() != 15) return false;
+                if (h.truth(n).size() != 3 * MIN_NODES) return false;
             }
             return true;
         },
@@ -126,22 +126,22 @@ Bytes deterministic_transcript(bool write) {
     host.run_for(2000000, 2000000);
     host.audit();
     BOOST_REQUIRE(host.equal_truth());
-    BOOST_REQUIRE_EQUAL(host.truth(0).size(), 15U);
-    for (NodeId n = 0; n < 5; ++n) BOOST_REQUIRE(!host.ledger(n).fetches.empty());
+    BOOST_REQUIRE_EQUAL(host.truth(0).size(), 3 * MIN_NODES);
+    for (NodeId n = 0; n < MIN_NODES; ++n) BOOST_REQUIRE(!host.ledger(n).fetches.empty());
 
     host.disconnect(links.front());
     host.connect(0, 1, LinkOptions{1500, 200, 100000, 1000});
     const auto y = make_body(999);
-    for (std::size_t i = 0; i < 5; ++i) {
+    for (std::size_t i = 0; i < MIN_NODES; ++i) {
         auto bodies = host.bodies(i);
         if (i != 4) bodies.push_back(y);
         host.change_tip(i, tip_with(bodies, 1));
     }
-    BOOST_REQUIRE(host.run_until([](const Host &h) { return h.truth(4).size() == 16; }, host.now() + 60000000, 8000000));
+    BOOST_REQUIRE(host.run_until([](const Host &h) { return h.truth(4).size() == 3 * MIN_NODES + 1; }, host.now() + 60000000, 8000000));
     host.run_for(2000000, 2000000);
     host.audit();
     BOOST_REQUIRE(host.equal_truth());
-    BOOST_REQUIRE_EQUAL(host.truth(0).size(), 16U);
+    BOOST_REQUIRE_EQUAL(host.truth(0).size(), 3 * MIN_NODES + 1);
     BOOST_REQUIRE_GT(host.traffic().dropped, 0U);
     BOOST_REQUIRE_GT(host.traffic().delivered, 0U);
     BOOST_REQUIRE(!host.transcript().bytes().empty());
@@ -168,8 +168,8 @@ HostRun observation_run(HostOptions options, const std::function<void(Host &)> &
     host.add_node(default_config(128, seed + 1), tip_with({c, y}));
     host.add_node(default_config(128, seed + 2), tip_with({c, x}));
     host.add_node(default_config(128, seed + 3), tip_with({c, x, y}));
-    host.add_node(default_config(128, seed + 4), tip_with({c, x, y}));
-    for (std::size_t i = 0; i < 4; ++i) {
+    for (std::uint64_t n = 4; n <= MIN_NODES; ++n) host.add_node(default_config(128, seed + n), tip_with({c, x, y}));
+    for (std::size_t i = 0; i < MIN_NODES; ++i) {
         for (std::size_t j = 0; j < i; ++j) host.connect(i, j);
     }
     host.run_for(200000, 1000000);
@@ -180,7 +180,7 @@ HostRun observation_run(HostOptions options, const std::function<void(Host &)> &
     run.transcript = host.transcript().bytes();
     run.actions = actual_actions.bytes();
     run.traffic = host.traffic();
-    for (std::size_t i = 0; i < 4; ++i) {
+    for (std::size_t i = 0; i < MIN_NODES; ++i) {
         run.actual.push_back(host.truth(i));
         run.projected.push_back(projected(host, i));
         BOOST_CHECK(run.actual.back() == run.projected.back());
@@ -477,7 +477,7 @@ BOOST_AUTO_TEST_CASE(Host_transport_rejects_negative_and_overflow_delays_in_both
                     return TransportDecision{0, false};
                 });
                 const auto attempt = [&] {
-                    for (unsigned i = 0; i < 3; ++i) {
+                    for (unsigned i = 0; i < MIN_PEERS; ++i) {
                         h.connect_wire(0, [](const WireInput &input) {
                             std::vector<WireReply> replies;
                             if (is_poll(input.bytes)) replies.push_back({abstain_for(input), 3});
@@ -529,7 +529,7 @@ BOOST_AUTO_TEST_CASE(Host_default_seeded_nonzero_jitter_and_loss_matches_indepen
         ++delivered;
         return std::vector<WireReply>{};
     };
-    for (unsigned i = 0; i < 3; ++i) h.connect_wire(0, handler, LinkOptions{base_delay, jitter_bound, loss_per_million, 1000});
+    for (unsigned i = 0; i < MIN_PEERS; ++i) h.connect_wire(0, handler, LinkOptions{base_delay, jitter_bound, loss_per_million, 1000});
     h.run_for(100000, 1000000);
     BOOST_CHECK_GT(loss_draws, 10U);
     BOOST_CHECK_GT(jitter_draws, 0U);
@@ -588,7 +588,7 @@ BOOST_AUTO_TEST_CASE(Host_reverse_queue_reserves_in_service_ready_order) {
         }
         return replies;
     };
-    for (unsigned i = 0; i < 3; ++i) h.connect_wire(0, handler);
+    for (unsigned i = 0; i < MIN_PEERS; ++i) h.connect_wire(0, handler);
     h.run_for(2000, 100000);
     BOOST_REQUIRE_EQUAL(creation_order.size(), 2U);
     BOOST_REQUIRE_EQUAL(reservation_order.size(), 2U);
@@ -1023,7 +1023,7 @@ BOOST_AUTO_TEST_CASE(Host_scheduled_reconciliation_wire_disconnect_counts_outbou
         collect_body(h, events);
         std::map<PeerId, unsigned> service_calls;
         h.set_transport_policy([&](const TransportInput &in) { return TransportDecision{in.from_wire_peer || !reverse ? 1000 : 10, false}; });
-        for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned i = 0; i < MIN_PEERS; ++i) {
             h.connect_wire(0, [&](const WireInput &input) {
                 ++service_calls[input.peer];
                 std::vector<WireReply> replies;
@@ -1119,7 +1119,7 @@ BOOST_AUTO_TEST_CASE(Host_body_inventory_is_looked_up_at_request_arrival) {
         r.connect();
         const auto x_key = key_of(r.x);
         const auto remove_from_holders = [&] {
-            for (NodeId n = 1; n < 4; ++n) h.remove(n, x_key);
+            for (NodeId n = 1; n < MIN_NODES; ++n) h.remove(n, x_key);
         };
         if (admit_after_fetch) {
             // Keep each holder's poll in flight, carrying x, while removing the actual body
@@ -1140,7 +1140,7 @@ BOOST_AUTO_TEST_CASE(Host_body_inventory_is_looked_up_at_request_arrival) {
             BOOST_CHECK(!h.truth(donor).contains(h.id_of(donor, r.x)));
             h.admit(donor, r.x);
         } else {
-            for (NodeId n = 1; n < 4; ++n) BOOST_CHECK(h.truth(n).contains(h.id_of(n, r.x)));
+            for (NodeId n = 1; n < MIN_NODES; ++n) BOOST_CHECK(h.truth(n).contains(h.id_of(n, r.x)));
             remove_from_holders();
         }
         h.run_for(40000, 1000000);
