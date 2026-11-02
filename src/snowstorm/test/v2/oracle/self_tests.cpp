@@ -501,6 +501,43 @@ o::Outpoint confirmed(u32 n) { return {fill(0xfe), n}; }
 o::Outpoint output_of(const o::Body &parent, u32 n = 0) { return {parent.key.txid, n}; }
 
 void cut_cases() {
+    {
+        namespace d = o::cut;
+        // §5.4: the second side of a conflict is active OUT, its parent rule met.
+        const auto left = body(90, {confirmed(90)}, 1), right = body(91, {confirmed(90)}, 2);
+        const std::vector<o::Body> sides{left, right};
+        auto both = d::select(sides, {});
+        CHECK(both.selected.size() == 1 && both.selected[0] == left.key);
+        CHECK(both.active_out.size() == 1 && both.active_out[0] == right.key && both.deferred.empty());
+        CHECK(d::postconditions_hold(sides, {}, both));
+        // A conflict with the prefix stays deferred.
+        const std::vector<o::Body> frozen_left{left};
+        const std::vector<o::Body> just_right{right};
+        const auto against_prefix = d::select(just_right, frozen_left);
+        CHECK(against_prefix.deferred.size() == 1 && against_prefix.active_out.empty());
+        CHECK(d::postconditions_hold(just_right, frozen_left, against_prefix));
+        // A child of the active-OUT side is deferred, since its parent isn't selected.
+        const auto child_right = body(92, {output_of(right)}, 3);
+        const std::vector<o::Body> with_child{left, right, child_right};
+        const auto chain = d::select(with_child, {});
+        CHECK(chain.deferred.size() == 1 && chain.deferred[0] == child_right.key);
+        CHECK(d::postconditions_hold(with_child, {}, chain));
+        // Rule 3: a contested member is deferred, even when otherwise selectable.
+        const std::set<o::Key> marked{left.key, right.key};
+        const auto held_back = d::select(sides, {}, {}, marked);
+        CHECK(held_back.selected.empty() && held_back.active_out.empty() && held_back.deferred.size() == 2);
+        CHECK(d::postconditions_hold(sides, {}, held_back, marked));
+        // §3.1: a child of two tracked variants is selected with whichever variant is selected.
+        o::Body v1 = body(93, {confirmed(93)}, 4), v2 = v1;
+        v2.key.hash = fill(0x66);
+        v2.incarnation = 5;
+        const auto child_v = body(94, {output_of(v1)}, 6);
+        const std::vector<o::Body> variants{v1, v2, child_v};
+        const auto q7 = d::select(variants, {});
+        CHECK(q7.selected.size() == 2 && q7.active_out.size() == 1 && q7.deferred.empty());
+        CHECK(std::find(q7.selected.begin(), q7.selected.end(), child_v.key) != q7.selected.end());
+        CHECK(d::postconditions_hold(variants, {}, q7));
+    }
     namespace c = o::cut;
     // Chain with child's incarnation below its parent's: topological order wins.
     const auto parent = body(5, {confirmed(1)}, 9);
@@ -516,7 +553,9 @@ void cut_cases() {
     const std::vector<o::Body> conflict{kid, b, a};
     result = c::select(conflict, {});
     CHECK(result.selected.size() == 1 && result.selected[0] == a.key);
-    CHECK(result.deferred.size() == 2);
+    // §5.4: the loser is voted on from stored OUT, and its child waits for it.
+    CHECK(result.active_out.size() == 1 && result.active_out[0] == b.key);
+    CHECK(result.deferred.size() == 1 && result.deferred[0] == kid.key);
     CHECK(c::postconditions_hold(conflict, {}, result));
     // Conflict with the prefix, and parent in the prefix.
     const std::vector<o::Body> prefix{a};
@@ -548,6 +587,81 @@ void cut_cases() {
 
 void constraint_cases() {
     namespace k = o::constraint;
+    {
+        // §8.5: with no retired member, the larger margin among stored-OUT members is preferred.
+        const auto m1 = body(70, {confirmed(70)}), m2 = body(71, {confirmed(70)}), lone = body(72, {confirmed(72)});
+        std::vector<k::Active> pair{{m1, false, k::Final::none, 1, 3}, {m2, false, k::Final::none, 2, 3}, {lone, false}};
+        auto preferred = k::evaluate(pair, {});
+        CHECK((preferred.working == std::set<o::Key>{m2.key}));
+        CHECK((preferred.preferred_stored_out == std::set<o::Key>{m2.key}));
+        // A lone stored-OUT body isn't in a set, so it's simply OUT.
+        CHECK(!preferred.working.contains(lone.key));
+        // Stored IN with a smaller margin than a stored-OUT member: the margin decides.
+        pair = {{m1, true, k::Final::none, 1, 1}, {m2, false, k::Final::none, 3, 1}};
+        CHECK((k::evaluate(pair, {}).working == std::set<o::Key>{m2.key}));
+        // A retired member removes the stored-OUT candidates, leaving stored IN and FINAL-in.
+        const auto m3 = body(73, {confirmed(70)});
+        k::Context retired;
+        retired.retired.insert(m3.key);
+        const std::vector<o::Body> gone{m3};
+        pair = {{m1, false, k::Final::none, 5, 1}, {m2, true, k::Final::none, 0, 0}};
+        CHECK((k::evaluate(pair, {}, gone, 16, retired).working == std::set<o::Key>{m2.key}));
+        pair = {{m1, false, k::Final::none, 5, 1}};
+        CHECK(k::evaluate(pair, {}, gone, 16, retired).working.empty());
+        // Contested members are all effectively OUT, and the rest of W is untouched.
+        std::vector<k::Active> marked{{m1, true}, {m2, false}, {lone, true}};
+        marked[0].contested = marked[1].contested = true;
+        const auto after_mark = k::evaluate(marked, {});
+        CHECK((after_mark.working == std::set<o::Key>{lone.key}));
+        // Conflict sets are components: a chain of conflicts is one set of three.
+        const auto c1 = body(74, {confirmed(74)}), c2 = body(75, {confirmed(74), confirmed(75)}), c3 = body(76, {confirmed(75)});
+        const std::vector<o::Body> chain{c1, c2, c3, lone};
+        const auto components = k::conflict_sets(chain);
+        CHECK(components.size() == 1 && components[0].size() == 3);
+        // §8.5 clock: 30 ended rounds, merged sets take the earlier clock, FINAL-in is immune.
+        k::ContestClock clock(30);
+        const std::vector<o::Body> two{m1, m2};
+        for (int i = 0; i < 29; ++i) CHECK(clock.round_end(two, {}).empty());
+        CHECK((clock.round_end(two, {}) == std::set<o::Key>{m1.key, m2.key}));
+        const std::vector<o::Body> three{m1, m2, m3};
+        CHECK(clock.round_end(three, {}).contains(m3.key)); // A later body takes the mark.
+        k::ContestClock immune(3);
+        for (int i = 0; i < 5; ++i) CHECK(immune.round_end(two, {m1.key}).empty());
+        k::ContestClock merging(10);
+        const auto far = body(77, {confirmed(77)}), bridge = body(78, {confirmed(70), confirmed(77)}), far2 = body(79, {confirmed(77)});
+        const std::vector<o::Body> old_set{m1, m2}, both{m1, m2, far, far2, bridge};
+        for (int i = 0; i < 6; ++i) merging.round_end(old_set, {});
+        std::vector<o::Body> separate{m1, m2, far, far2};
+        for (int i = 0; i < 2; ++i) merging.round_end(separate, {});
+        CHECK(merging.contested().empty());
+        for (int i = 0; i < 2; ++i) merging.round_end(both, {});
+        CHECK(merging.contested().size() == 5); // 10 rounds on the older clock, 4 on the younger.
+        // §8.5 buckets: lower key contributes, or the adopted body. The other stays active.
+        auto b1 = body(80, {confirmed(80)}), b2 = body(81, {confirmed(81)});
+        b2.id = b1.id;
+        const std::vector<k::Active> bucket{{b1, true}, {b2, true}};
+        auto plain = k::evaluate(bucket, {});
+        const auto lower = std::min(b1.key, b2.key), higher = std::max(b1.key, b2.key);
+        CHECK((plain.working == std::set<o::Key>{lower}));
+        CHECK((plain.not_contributing == std::set<o::Key>{higher}));
+        k::Context adopted;
+        adopted.adopted[b1.id] = higher;
+        CHECK((k::evaluate(bucket, {}, {}, 16, adopted).working == std::set<o::Key>{higher}));
+        // §3.1: a child's parent is met by TxId, by whichever variant is kept.
+        o::Body v1 = body(82, {confirmed(82)}), v2 = v1;
+        v2.key.hash = fill(0x77);
+        v2.id = 9999;
+        const auto child = body(83, {confirmed(83), output_of(v1)});
+        const std::vector<k::Active> variants{{v1, false, k::Final::none, 0, 3}, {v2, true, k::Final::none, 3, 0}, {child, true}};
+        const auto q7 = k::evaluate(variants, {});
+        CHECK(q7.working.contains(child.key) && q7.working.contains(v2.key) && !q7.working.contains(v1.key));
+        const auto q7_iter = k::evaluate(variants, {}, {}, 0);
+        CHECK(q7_iter.working == q7.working);
+        // A variant frozen meets it too.
+        const std::vector<o::Body> frozen_v{v2};
+        const std::vector<k::Active> just_child{{child, true}};
+        CHECK(k::evaluate(just_child, frozen_v, std::vector<o::Body>{v1}).working.contains(child.key));
+    }
     const auto p = body(1, {confirmed(1)}), c1 = body(2, {output_of(p)}), c2 = body(3, {output_of(c1)});
     // Chain with its head OUT: closure removes both children.
     std::vector<k::Active> chain{{p, false}, {c1, true}, {c2, true}};
