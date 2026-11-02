@@ -51,8 +51,8 @@ struct Config {
     /** §5.4: cut at freeze, at tip and when an idle cut is due. When false, only
      * EpochCutRequest cuts. */
     bool auto_cut{true};
-    /** §5.4: smallest spacing of automatic idle cuts, and so of re-votes. Zero is
-     * unmeasured and subject to simulation. */
+    /** §5.4: smallest spacing of automatic idle cuts. Zero is unmeasured and subject to
+     * simulation. The sit-out spaces re-votes of a voted-down body whatever this is. */
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};

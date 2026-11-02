@@ -194,7 +194,7 @@ lane that had not reported when this was written.
 | D7 | K defaults to 37 (`a=23`, `q=0.4645`), configurable, latched by D13 and capped by D11. K=32 stays valid and in the built-in table range. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | The owner prefers a prime K and is choosing between candidates. 37 is the coordinator's pick from those. Primality has no mathematical benefit here: what matters is how the threshold rounds. Calculation only, with independent `Bin(K,f)` support and root budget 1e-9: expected rounds to freeze at f=0.70 are 958 (K=31), 686 (K=32), 622 (K=33), 292 (K=37) and 199 (K=41); at f=0.90 they are 3.5, 3.4, 3.4, 3.2 and 3.1. `R` is 263 at K=37 against 94 at K=33, which only affects the slowest path at exactly the gate | Change `sample_size`, with table coverage |
 | D8 | Unchanged. **SIM** for its effect on chains | §8.5 | T27 | Review M7 expects convergence, and suspects a child can reach a real FINAL-out | Awaits the simulation lane |
 | D9 | **SIM.** While `W` is empty, discovery never classifies OUT. An open body stays in `U`, a recovered body reaches `U` on admission, and an idle cut becomes due. Disclosure affects cut timing, never content | §§5.4, 7.1, 7.4 | T29 | Review B1. A toy model supports the direction: 0 frozen against 200 at spread of two rounds | §§5.4 and 7.1 only |
-| D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
+| D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` and, from v4.4, a doubling sit-out for voted-down bodies | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
 | D11 | Score on a fixed integer lattice, `s=4`, `T_r` over the integer sum by a normative integer recursion with `Q=2^120`. `sample_size` at most 128; the built-in table covers K in 3..64 | §8.3 | T13 | Review B2. `s=4` against `s=8` differs negligibly (K=32, y=23: 70 against 69 rounds), and `s=2` is visibly worse | Change the constants in `evidence.h`, table bytes and vectors |
 | D12 | Failure marks charged to the donor, with a quota per connection. Global ceiling reachable only through many PeerIds | §§7.3, 12 | T12, T35 | Review B4 | §12 quotas |
 | D13 | K latched at the first round after a reset. Raised only at rollover, tip or performed idle cut. Lowered only when `D<success_threshold(K)` | §8.1 | T30 | Review B5 | §8.1 |
@@ -375,3 +375,34 @@ everything stays provisional. See D7 for the reasoning and its limits.
   rounds against 70. That compared 72.7% support with 71.9%, so most of the gap came from how the
   fraction rounds to a whole peer count. At the same f the gap is about 10%: 622 against 686 rounds
   at f=0.70.
+
+## Contract v4.4 answers
+
+v4.4 answers the node implementer's Q1 to Q13 and corrects §13. Everything stays provisional. `CONTRACT.md` has the table of each answer and what it affects, and this section records the reasoning for the ones that changed behaviour or text.
+
+### Provisional defaults
+
+The overnight goal lists these as defaults for unanswered decisions, except K=37, which is D7's. The owner hasn't decided any of them and can reverse each: K=37; an unresolved double spend may leave after bounded time and wait for a block; a frozen winner doesn't replace the loser in the mempool; a real conflict frozen on both sides stays split until the next tip; a flip may override first-seen. v4.4 adds no mechanism for leaving after bounded time or for a flip. The next revision takes those from the simulation.
+
+### Q8: sit-out
+
+The node showed the loop at `min_cut_interval=0`: a voted-down candidate empties `W`, the return step discards all item state, and selection by incarnation picks the same body again, once per round. A conflicting body the peers hold never gets a vote, so the node never freezes. A larger `min_cut_interval` only slows that, so the fix had to change what is selected.
+
+- Voted-down means FINAL-out, or stored OUT with a nonzero `count_out`. A body recovered OUT with zero counters isn't voted down, and that's what lets the conflicting body be selected.
+- A doubling sit-out, not a permanent one, because v3's stranding was the reason for D10. A body peers come to hold can still return.
+- A rollover clears it, because a freeze is progress and D5 expects returned bodies in the next cut.
+- Cost: selection now depends on earlier votes, so a hostile sample majority can delay a body. §13 says so.
+
+This is hand reasoning, tagged [SIM]. It hasn't been run. The vote rule in the next revision may make it unnecessary.
+
+### Q10: FINAL-in with stored OUT
+
+Ruled out. The run and the counters measure different things, so a run may qualify while `count_out` is larger (reported at seed 2730009, counters 8 and 10; I didn't rerun it). Holding FINAL back until the counters agree would delay a decision that has spent its confidence budget, on the strength of stale history. Leaving the state in place makes §8.5's "live FINAL-in winner" block nothing and leaves an item that can never leave. So FINAL-in sets stored IN.
+
+### Q7: variants
+
+The implementer's reading was literal and conservative, and this revision doesn't keep it. It made a child's membership depend on whether a node also tracks the other variant, which nodes can legitimately differ on, and so split roots. A frozen variant with a live other variant would block the child for the whole tip. The worry that this admits "a child of the losing variant" doesn't apply: a child names a TxId, which variants share, along with their outputs, so it's valid under the kept one.
+
+### Q13: small populations
+
+Checked with a separate calculation over the exact K=37 `T_r`, for hypergeometric support: D=39 gives 263 rounds, D=41 1.19e19, D=64 5.7e14, D=100 2.75e9, D=1000 2.81e6. The binomial row is reproduced at 1.734 million, 292, 17.9 and 7.44. All assume `floor(0.65D)` supporters, every peer answering and a stable root. The table comes from the scratch generator, not an independent oracle. The simulation hasn't checked these.
