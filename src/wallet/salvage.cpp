@@ -8,6 +8,8 @@
 #include <util/fs.h>
 #include <util/translation.h>
 #include <wallet/salvage.h>
+
+#include <wallet/bdb.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 
