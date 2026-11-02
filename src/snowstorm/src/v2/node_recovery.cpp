@@ -1,0 +1,353 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see COPYING.
+//
+// Recovery (§7): discovery rows, records, host outcomes and the FINAL-in wait. A decode alone
+// only ever starts a fetch; nothing here inserts into the tracked set.
+#include "node_impl.h"
+#include <snowstorm/short_id.h>
+#include <algorithm>
+namespace snowstorm::v2 {
+using detail::Item;
+
+bool SnowstormNode::Impl::over_quota(PeerId donor) const {
+    const auto peer = peers_.find(donor);
+    if (peer == peers_.end()) return true;
+    return peer->second.over_mark_quota || peer->second.claims >= limits_.max_donor_claims;
+}
+bool SnowstormNode::Impl::usable_donor(ShortId id, PeerId peer) const {
+    const auto found = peers_.find(peer);
+    return found != peers_.end() && found->second.compatible && unavailable_.count({peer, id}) == 0;
+}
+/** §7.2: up to min(D,8) usable donors in discovery order. Registration is uncharged. */
+void SnowstormNode::Impl::register_donor(ShortId id, Record &record, PeerId donor) {
+    if (!usable_donor(id, donor)) return;
+    if (record.donors.size() >= limits_.max_donors_per_id) return;
+    if (std::find(record.donors.begin(), record.donors.end(), donor) != record.donors.end()) return;
+    record.donors.push_back(donor);
+}
+void SnowstormNode::Impl::start_fetch(ShortId id, Record &record, PeerId donor) {
+    if (next_token_ == UINT64_MAX) {
+        error_ = ApiError::exhausted;  // §7.2: nonfatal. The token is not spent.
+        return;
+    }
+    const auto token = next_token_++;
+    tokens_[token] = id;
+    record.token = token;
+    record.has_token = true;
+    record.state = RecordState::in_flight;
+    record.in_flight = donor;
+    FetchBody fetch{donor, id, token, std::nullopt};
+    if (const auto hash = hashes_.find(id); hash != hashes_.end()) fetch.expected_tx_hash = hash->second;
+    out_.emplace_back(fetch);
+}
+void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted) {
+    if (records_.size() >= limits_.max_pending) {
+        ++counters_.recovery_records_refused;
+        return;
+    }
+    if (next_token_ == UINT64_MAX) {
+        error_ = ApiError::exhausted;
+        return;
+    }
+    with_ref(id, [&] {
+        auto &record = records_[id];
+        record.first_donor = donor;
+        record.recovery_epoch = targeted ? epoch_ : 0;
+        record.donors.push_back(donor);
+        ++peers_.find(donor)->second.claims;
+        if (targeted) fresh_item(id, Preference::out).pending = true;
+        start_fetch(id, record, donor);
+    });
+}
+/** §7.1: the first matching row, tested in order. The idle column is delegated to the seam. */
+void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
+    const bool idle = is_idle();
+    auto record = records_.find(id);
+    // Row 1.
+    if (in_ref(id) || has_body_class(id, BodyClass::retired) || has_body_class(id, BodyClass::frozen)) {
+        if (record != records_.end() && !over_quota(donor)) register_donor(id, record->second, donor);
+        return;
+    }
+    // Row 2.
+    if (has_body_class(id, BodyClass::open)) {
+        if (idle) {
+            idle_disclosure();
+            return;
+        }
+        std::vector<BodyPtr> opened;
+        const auto range = by_id_.equal_range(id);
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second->cls == BodyClass::open) opened.push_back(it->second);
+        }
+        for (const auto body : opened) make_active(body, Preference::out);
+        last_call_.reclassified_open_to_active.push_back(id);
+        return;
+    }
+    // Row 3.
+    if (over_quota(donor)) {
+        ++counters_.donor_quota_refusals;
+        return;
+    }
+    // Row 4.
+    if (rejected_.count(id) != 0 || local_rejected_.count(id) != 0) return;
+    // Row 5.
+    if (record != records_.end() && record->second.recovery_epoch != epoch_) {
+        register_donor(id, record->second, donor);
+        if (idle) {
+            idle_disclosure();
+            return;
+        }
+        if (suspended_ && record->second.state != RecordState::awaiting_admission) return;
+        with_ref(id, [&] {
+            record->second.recovery_epoch = epoch_;
+            fresh_item(id, Preference::out).pending = true;
+        });
+        return;
+    }
+    // Row 6.
+    if (suspended_) return;
+    // Row 7.
+    if (probation_.count(id) != 0) {
+        if (!usable_donor(id, donor)) return;
+        if (record != records_.end()) {
+            register_donor(id, record->second, donor);
+            return;
+        }
+        create_record(id, donor, !idle);
+        return;
+    }
+    // Row 8.
+    if (record != records_.end()) return;  // Unreachable: a live target outside probation is in Ref.
+    if (idle) idle_disclosure();
+    create_record(id, donor, !idle);
+}
+void SnowstormNode::Impl::set_deadline(ShortId id, Record &record, Time at) {
+    clear_deadline(id, record);
+    record.deadline = at;
+    deadlines_.emplace(at, id);
+}
+void SnowstormNode::Impl::clear_deadline(ShortId id, Record &record) {
+    if (record.deadline != Record::NO_DEADLINE) deadlines_.erase({record.deadline, id});
+    record.deadline = Record::NO_DEADLINE;
+}
+/** A record has ended: its token is dead, its reservation released. */
+void SnowstormNode::Impl::end_record(ShortId id, bool end_item) {
+    const auto found = records_.find(id);
+    if (found == records_.end()) return;
+    with_ref(id, [&] {
+        auto &record = found->second;
+        if (record.state == RecordState::in_flight && record.has_token) tokens_.erase(record.token);
+        clear_deadline(id, record);
+        if (const auto peer = peers_.find(record.first_donor); peer != peers_.end() && peer->second.claims > 0) --peer->second.claims;
+        hashes_.erase(id);
+        records_.erase(found);
+        const auto item = items_.find(id);
+        if (item == items_.end()) return;
+        item->second.pending = false;
+        if (end_item && item->second.active_bodies == 0 && item->second.retired_bodies == 0) items_.erase(item);
+    });
+}
+void SnowstormNode::Impl::abandon_record(ShortId id) {
+    anomaly(Anomaly::final_in_wait_abandoned, id);
+    end_record(id, true);
+}
+void SnowstormNode::Impl::enter_final_wait(ShortId id, Record &record) {
+    if (record.has_token && record.state == RecordState::in_flight) tokens_.erase(record.token);
+    record.has_token = false;
+    record.in_flight = 0;
+    // §7.5: after the last retry fails the record and its item end.
+    if (record.retries > 0 && record.retries >= config_.max_final_in_retries) {
+        abandon_record(id);
+        return;
+    }
+    record.state = RecordState::final_in_waiting;
+    if (!record.waited) {
+        record.waited = true;
+        const auto limit = config_.final_in_wait_limit;
+        set_deadline(id, record, now_ > INT64_MAX - limit ? INT64_MAX : now_ + limit);
+    }
+}
+/** §§7.3, 7.4: the fetch from `failed` is over. Retry a known usable alternate at once; with no
+ * alternate a FINAL-in record waits and any other record ends. */
+void SnowstormNode::Impl::lost_fetch(ShortId id, Record &record, PeerId failed) {
+    if (record.has_token) tokens_.erase(record.token);
+    record.has_token = false;
+    if (!suspended_) {
+        for (const auto donor : record.donors) {
+            if (donor != failed && usable_donor(id, donor)) {
+                start_fetch(id, record, donor);
+                return;
+            }
+        }
+    }
+    const auto item = items_.find(id);
+    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+        enter_final_wait(id, record);
+    } else {
+        end_record(id, true);
+    }
+}
+void SnowstormNode::Impl::charge_mark(PeerId donor, bool fault) {
+    const auto found = peers_.find(donor);
+    if (found == peers_.end()) return;
+    auto &peer = found->second;
+    if (fault) ++peer.fault_marks; else ++peer.refusal_marks;
+    if (peer.fault_marks + peer.refusal_marks >= limits_.max_donor_failure_marks) peer.over_mark_quota = true;
+    if (peer.fault_marks >= limits_.max_donor_failure_marks && !peer.quota_reported) {
+        peer.quota_reported = true;
+        misbehaved(donor, Misbehavior::failure_quota);
+    }
+}
+/** §12: a new mark charges its donor. Reaching the ceiling suspends rather than evicts. */
+bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault) {
+    if (table.count(id) != 0) return false;
+    if (table.size() >= limits_.max_failure_marks) {
+        suspended_ = true;
+        return false;
+    }
+    table.insert(id);
+    charge_mark(donor, fault);
+    if (table.size() >= limits_.max_failure_marks) suspended_ = true;
+    return true;
+}
+/** §7.6, the one seam: everything that depends on [D6] is this row of §7.3. A later version that
+ * adopts replacement would add a host action here, and no other rule consults a refusal. */
+void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash) {
+    const auto item = items_.find(id);
+    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+        hashes_[id] = hash;
+        enter_final_wait(id, record);
+        return;
+    }
+    end_record(id, true);
+    add_mark(local_rejected_, id, donor, false);
+}
+/** §7.3. A dead token is ignored before any field is read; illegal live values change nothing. */
+void SnowstormNode::Impl::handle(const BodyOutcome &event) {
+    const auto token = tokens_.find(event.fetch_id);
+    if (token == tokens_.end()) {
+        ++counters_.stale_body_outcomes;
+        error_ = ApiError::stale_event;
+        return;
+    }
+    const auto status = static_cast<std::uint8_t>(event.status);
+    const auto binding = static_cast<std::uint8_t>(event.binding);
+    if (status > static_cast<std::uint8_t>(BodyStatus::refused) || binding > static_cast<std::uint8_t>(BodyBinding::unbound)) {
+        error_ = ApiError::host_contract_error;
+        return;
+    }
+    const auto id = token->second;
+    auto &record = records_.find(id)->second;
+    const auto donor = record.in_flight;
+    const bool matched = event.binding == BodyBinding::matched;
+    // §7.3 names no binding for not_found, and a hash is required only on the rows that name one.
+    const bool needs_hash = matched && event.status != BodyStatus::not_found;
+    const bool legal = event.status == BodyStatus::invalid || event.status == BodyStatus::not_found || matched;
+    if (!legal) {
+        error_ = ApiError::host_contract_error;
+        return;
+    }
+    if (needs_hash) {
+        if (!event.body_tx_hash || short_id(key_, *event.body_tx_hash) != id) {
+            error_ = ApiError::host_contract_error;
+            return;
+        }
+        const auto expected = hashes_.find(id);
+        if (expected != hashes_.end() && expected->second != *event.body_tx_hash) {
+            error_ = ApiError::host_contract_error;
+            return;
+        }
+    }
+    const auto item = items_.find(id);
+    const bool was_final_in = item != items_.end() && item->second.finality == Finality::final_in;
+    switch (event.status) {
+    case BodyStatus::admitted:
+        tokens_.erase(token);
+        record.state = RecordState::awaiting_admission;
+        record.in_flight = 0;
+        hashes_[id] = *event.body_tx_hash;
+        {
+            const auto limit = config_.awaiting_admission_limit;
+            set_deadline(id, record, now_ > INT64_MAX - limit ? INT64_MAX : now_ + limit);
+        }
+        return;
+    case BodyStatus::invalid:
+        if (matched) {
+            misbehaved(donor, Misbehavior::invalid_body);
+            if (was_final_in) anomaly(Anomaly::final_in_consensus_invalid, id);
+            end_record(id, true);
+            add_mark(rejected_, id, donor, true);
+            return;
+        }
+        [[fallthrough]];
+    case BodyStatus::not_found: {
+        misbehaved(donor, event.status == BodyStatus::not_found ? Misbehavior::body_not_found : Misbehavior::wrong_body_binding);
+        if (unavailable_.size() < limits_.max_failure_marks && unavailable_.insert({donor, id}).second) {
+            charge_mark(donor, true);
+        }
+        if (unavailable_.size() >= limits_.max_failure_marks) suspended_ = true;
+        record.donors.erase(std::remove(record.donors.begin(), record.donors.end(), donor), record.donors.end());
+        with_ref(id, [&] { add_mark(probation_, id, donor, true); });
+        lost_fetch(id, record, donor);
+        return;
+    }
+    case BodyStatus::refused:
+        tokens_.erase(token);
+        record.has_token = false;
+        outcome_refused(id, record, donor, *event.body_tx_hash);
+        return;
+    }
+}
+void SnowstormNode::Impl::expire_records() {
+    while (!deadlines_.empty() && deadlines_.begin()->first <= now_) {
+        const auto id = deadlines_.begin()->second;
+        const auto &record = records_.find(id)->second;
+        const auto item = items_.find(id);
+        const bool final_in = item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0;
+        if (record.state == RecordState::awaiting_admission && !final_in) {
+            ++counters_.awaiting_admission_expired;
+            end_record(id, true);
+        } else {
+            abandon_record(id);
+        }
+    }
+}
+/** §7.5: at each round end, a waiting record with a usable donor and retries left fetches again. */
+void SnowstormNode::Impl::retry_waiting_records() {
+    if (suspended_) return;
+    for (auto &[id, record] : records_) {
+        if (record.state != RecordState::final_in_waiting || record.retries >= config_.max_final_in_retries) continue;
+        for (const auto donor : record.donors) {
+            if (usable_donor(id, donor)) {
+                ++record.retries;
+                start_fetch(id, record, donor);
+                break;
+            }
+        }
+    }
+}
+/** §7.5: a live FINAL-in Pending item vetoes freeze. */
+bool SnowstormNode::Impl::final_in_pending() const {
+    for (const auto &[id, item] : items_) {
+        if (item.pending && item.finality == Finality::final_in && item.active_bodies == 0) return true;
+    }
+    return false;
+}
+/** §7.4: a disconnect cancels this peer's in-flight tokens. No mark and no charge is made, and an
+ * awaiting record is untouched, because the host still owes its notification. */
+void SnowstormNode::Impl::forget_donor(PeerId peer) {
+    std::vector<ShortId> lost;
+    for (auto &[id, record] : records_) {
+        record.donors.erase(std::remove(record.donors.begin(), record.donors.end(), peer), record.donors.end());
+        if (record.state == RecordState::in_flight && record.in_flight == peer) lost.push_back(id);
+    }
+    for (const auto id : lost) lost_fetch(id, records_.find(id)->second, peer);
+}
+/** §5.5 step 3 [D5]: keep token, hash, donors and reservation; leave P and Ref. */
+void SnowstormNode::Impl::make_records_dormant() {
+    for (auto &[id, record] : records_) {
+        if (record.waited) clear_deadline(id, record);
+        record.waited = false;
+    }
+}
+} // namespace snowstorm::v2
