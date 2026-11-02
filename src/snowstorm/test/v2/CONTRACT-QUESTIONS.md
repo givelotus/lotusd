@@ -1,0 +1,78 @@
+# Contract questions from the v2 test lane
+
+Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Nothing here has been checked against a node, because none exists yet. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule.
+
+## Most likely to matter
+
+**C1. §6.2: "non-minimal" exclusion encodings.** The coordinator asked that non-minimal variants be rejected. §6.2 says: "A sender uses the shortest encoding, with ties to the lowest value. A receiver does not reject a longer valid one." Two things share the name:
+- A noncanonical CompactSize, in any count or rank value, is malformed by §6.1. The tests reject it.
+- A valid encoding longer than the shortest, such as raw where a rank list is smaller, is forbidden to a sender and required of a receiver. The tests accept it at the receiver, with identical votes, and the host audit fails a node that sends one.
+
+This is the case the porting ledger's "802 vs 126 bytes" describes. If it should be rejected, §6.2 must change first, and `T22_exclusion_shapes_every_valid_encoding_votes_alike_at_a_node` changes with it.
+
+**C2. §13 and T33: the even split with a common body.** The map says no side freezes. By §§6.6 and 8.2, about 49% YES makes nodes shed the variant through NO votes, so W becomes {c} everywhere, and {c} can freeze. §13's table assumes a stable root. The T33 cases use no common body, so shedding empties W and §8.7 cannot freeze. This may be a real gap in the "stops everyone" claim. T33 is tagged `design_pending`.
+
+**C3. §8.3 canonical bytes.** The widths of `s`, of first and last K and of `a` are unstated. The second generator reads them all as u32, and the tag has no terminator. The table digest depends on this.
+
+**C4. §1.6 against §10.** The commitment may be called only inside `apply`, yet `stats().working_root` must report a root and coalescing may be lazy. The host compares roots at each POLL and `Frozen`, not at every `stats()`. `T28_commitment_called_only_inside_apply_on_the_owner_thread` also requires that `stats()` makes no call, and tolerates calls during construction.
+
+**C5. T28: no production commitment in the core.** T28 runs conformance against the harness `TestCommitment` and checks the node's call discipline. `commitment_conformance` needs moving to a header before a host can reuse it.
+
+**C6. §7.3 and `events.h`.** The `body_tx_hash` comment says "Required with BodyBinding::matched", but §7.3's table requires a hash only on the admitted, invalid/matched and refused rows. Reading: not_found/matched with no hash is legal and is handled as not_found. `T8_body_result_ignored_hash_fields_do_not_become_contract_errors` pins this.
+
+**C7. §11.5 counters.** "Ignored, counted" names no counter. Reading: stale journal inputs increment `stale_journal_events`, replies with no slot increment `stale_replies`, duplicates increment `duplicate_replies`, and incompatible peers increment `unknown_peer_messages`. Several cases pin these exactly.
+
+## Sets, cuts and discovery
+
+- **§5.4 and §3.1.** Variant open bodies share a TxId. A child's "every in-tip parent", read literally, defers the child if one variant is deferred. The oracle is literal and the tests avoid the case.
+- **§5.3 against §5.4.** §5.3 says a removal emptying W makes a cut due, while §5.4 requires active or retired bodies to be present. They differ when nothing is left tracked. Not pinned.
+- **§5.4 and §7.1 row 1 while idle.** "Discovery runs while idle" makes a cut due, but row 1's idle column says no effect. Not pinned.
+- **§7.1 row 7 idle against §7.2.** The record created while idle is read as `recovery_epoch` 0. Not pinned at nodes.
+- **§7.1 row 7, "possibly fetch".** Reading: fetch from a new donor not marked unavailable, and never refetch an unavailable (peer, ID). Fetch counts of 1 in T10 and `T23_discovery_row_precedence` depend on this.
+- **§7.1 row 7 with a record in `final_in_waiting`.** A late claim registers a donor, and the retry comes at round end (§7.5). Only one fetch by the end of that round is asserted.
+- **§7.3 against §7.4 while suspended.** A disconnect or `not_found` retry of a known alternate counts as a new fetch, so none starts. `T12_suspension` pins this.
+- **§7.3 and §12.** v1 cancelled in-flight unadmitted records at suspension. v4.1 says only that new claims and fetches stop. Pinned only as: the outcome is delivered once and no new fetch starts.
+- **§7.3 against v1 asserts on marks.** v1 asserted no probation after success, and that independent admission clears `local_rejected`. §7.3 says marks last to tip reset. The tests assert the mark stays, and for `local_rejected` only that the body enters U and row 2 activates it.
+- **§7.4 against §5.7's table.** Votes collected while Pending transfer on admission, so C can enter W in the admission call rather than a later row. The live T17 case accepts either.
+- **§7.5.** `max_final_in_retries=0` does not say whether abandonment follows at once. Not tested.
+- **§8.5.** A FINAL-in pair where one conflicts with O: read literally, keep neither and emit once. The oracle applies this across all stored-IN FINAL-in active bodies.
+- **§10 `idle_disclosures`.** Read as counting any §7.1 discovery while idle (rows 2, 5 and 8), with `auto_cut` on or off. T18 and T29 pin this. It is the least certain reading here.
+- **§11.2.** "A repeat while set has no further effect" is read as `journal_overflows` not incrementing on the repeat.
+- **§1.4 and §11.5.** Whether an ignored stale event sets `ApiError::stale_event` or `ok`. Not pinned beyond "not `host_contract_error`".
+
+## Constraints and voting (§8.5, T27)
+
+- **§8.5 and §8.3: a blocked item's counters.** Read as: majority counters keep moving while blocked, since §8.2 is unconditional, and only the IN run and FINAL are blocked. Pinned in the T27 scenario model.
+- **§8.5: "blocked" for a stored-OUT body.** A stored-OUT body gaining IN confidence against a FINAL-in conflict, or with a parent outside W: "effectively OUT" and the blocked set cover only stored IN. `T27_double_final_in_anomaly_keeps_neither_and_emits_once` relies on a stored-OUT body with no FINAL-in yet and no parent issue accumulating an IN run.
+- **§8.5: an IN success on a blocked item with an OUT run.** Whether it ends the OUT run. Not pinned.
+- **§8.5: several FINAL-in pairs, or a third body conflicting with a pair.** Not pinned, so scenarios stop there.
+- **§7.5 against §11.2.** §7.5 names a "resync showing its body absent" exit for `final_in_waiting`, while §11.2 mentions only `awaiting_admission`. The test uses `awaiting_admission`.
+- **§7.5: a refusing donor.** Whether it stays usable for retries after a refusal. Not pinned.
+- **§§6.2 and 6.6: `basis_check` mismatch.** Whether §7.1 applies to `missing`. Read as terminal with no effect, but no test asserts the absence of the fetch.
+- **§5.4 against §5.3.** "Conflict with O_{k-1}" is read as including a removed frozen body, because membership is unchanged. T20 pins this.
+
+## Wire, replies and sizing
+
+- **§6.5 against `peek_correlation`.** Whether a version-3 frame of at least 82 bytes with an unknown kind is counted or reported. §6.5 says "any other non-POLL frame", while the peek returns a value only for known kinds. Only the parse failure is asserted.
+- **§6.7 and §6.5 against the map's `T11_inconsistent_raw_cells` row.** The map says terminal slot and no vote. §6.7 says only that a contradiction discards the attempt, and `TerminalCause` has no contradiction value. Asserted: the slot is not `unanswered`, no votes apply, `peel_contradictions` rises, and there is no fetch or report.
+- **§§6.1, 6.7 and 12.** Which local limits apply to a reply's exclusion count or `set_size` at small M. At M=1, a `set_size` above M must be legal or the 2M+P peel boundary is unreachable, so it is allowed.
+- **§6.4 step 4.** The contract does not list local limits for a poll. A poll with `set_size` above M might draw `resource_limited`, so claim polls keep it at or below M.
+- **§6.8 `FallbackInput.residual_cells`.** Whether the list includes index 0. `zero_residuals` is defined only at nonzero indices. 7 or 8 entries are accepted for an 8-cell poll.
+- **§6.8 and the T26 review item.** The built-in policy has no public factory, and a truly all-empty residual decodes completely, so it never reaches a fallback. The reachable extremes are indices 1..7 all empty or all nonempty with a stalled cell 0.
+- **§6.8 `next_poll` clamping.** No rule covers a policy returning `{prefix,0}` or `{probe,n!=0}`. A valid frame with at least one cell is required.
+- **Map T7 row against §5.4.** "Before the first freeze, each difference is outside W everywhere" cannot hold, because a holder's cut selects its own difference IN. Reading: non-holders never have it in W before their first freeze, and the holder's first batch excludes it.
+- **Map T7 row against §6.8.** "One poll and reply for delta<=2 within the prefix bound" conflicts with an open sizing policy. Reading: exactly one reply per poll, with no pin on its kind.
+
+## Limits and budget
+
+- **§12: marks past Q.** The table caps marks per connection at Q, but outstanding records can still fail after that. The tests keep one failure outstanding per donor.
+- **§12: a peel above its claim limit.** Whether a partial decode may commit before stopping. Bounds only are asserted.
+- **§12: `state_bytes` and allocation.** A peer not in a slot is read as holding at most 1024 bytes. `total_requested_bytes` not growing on an abstention path is a reading of "no allocation", and a lazily reserved vector would fail it.
+- **§12: the slot-table share.** v4.2 counts the slot table, but §12 and `DECISIONS.md` name no resource for it, and `resource` names are unspecified. Asserted: at least two per-ID resources grow, and some `maximum_records` equals `max_cached_cells`.
+- **§12: mid-extension abstention.** The post-abstention balance is asserted to equal `reply_cell_room` exactly for a fresh connection holding exactly C, from "a balance stops at zero" plus the full refund.
+- **§12: budget.** "A new connection starts at C" with an explicit `peer_burst_units` below C is undefined. The tests avoid it.
+
+## Notes for whoever reviews this
+
+- The map asks for the several-holders change to `T12_fifty` to be recorded before freeze. It is recorded only in the test comment, because `docs/` is off limits to this lane.
+- CONTRACT-v1 `check_frozen` already fails by design. Registering v2 in `test/CMakeLists.txt` changes that frozen file, as the brief instructed.

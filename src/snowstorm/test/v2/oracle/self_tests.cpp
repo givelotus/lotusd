@@ -1,0 +1,1326 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license; see COPYING.
+//
+// Hand-derived checks for the v2 oracles. This executable links no node code and no
+// Snowstorm library. Vectors come from the normative span or public references (FIPS 180-4,
+// the SipHash paper, SplitMix64's reference output), or were worked by hand from the rule.
+#include "../../oracle/model.h"
+#include "../../oracle/schedule.h"
+#include "../../v2_math_exact_reference.h"
+#include "../harness/scheduler.h"
+#include "capture_model.h"
+#include "common.h"
+#include "constraint_model.h"
+#include "constraint_scenario.h"
+#include "exclusion_shapes.h"
+#include "cut_model.h"
+#include "journal_model.h"
+#include "run_table_model.h"
+#include "set_class_model.h"
+#include "vote_model.h"
+#include "wire_model.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <random>
+#include <string>
+
+namespace o = snowstorm_v2_oracle;
+using o::u32;
+using o::u64;
+using o::u8;
+namespace {
+u64 checks = 0, failures = 0;
+void check(bool ok, const char *what, int line) {
+    ++checks;
+    if (!ok) {
+        ++failures;
+        std::printf("FAIL line %d: %s\n", line, what);
+    }
+}
+#define CHECK(x) check(static_cast<bool>(x), #x, __LINE__)
+std::string hexs(o::ByteView b) { return o::run_table::hex(b); }
+o::Hash32 fill(u8 v) {
+    o::Hash32 h;
+    h.fill(v);
+    return h;
+}
+
+void primitives() {
+    const std::string abc = "abc";
+    CHECK(hexs(o::sha256(o::ByteView(reinterpret_cast<const u8 *>(abc.data()), 3))) ==
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(hexs(o::sha256({})) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    const std::string longer(119, 'a'); // Crosses the two-block padding path.
+    CHECK(o::sha256(o::ByteView(reinterpret_cast<const u8 *>(longer.data()), longer.size())) !=
+          o::sha256(o::ByteView(reinterpret_cast<const u8 *>(longer.data()), longer.size() - 1)));
+    const std::string m56 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    CHECK(hexs(o::sha256(o::ByteView(reinterpret_cast<const u8 *>(m56.data()), m56.size()))) ==
+          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    // SipHash-2-4 reference vector, key 00..0f, empty input.
+    CHECK(o::siphash24(0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL, {}) == 0x726fdb47dd0e0e31ULL);
+    const u8 one[1] = {0};
+    CHECK(o::siphash24(0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL, o::ByteView(one, 1)) == 0x74f839c593dc67fdULL);
+    o::SplitMix64 rng{0};
+    CHECK(rng.next() == 0xe220a8397b1dcdafULL);
+    CHECK(rng.next() == 0x6e789e6aa1b965f4ULL);
+    CHECK(rng.next() == 0x06c45d188009454fULL);
+    // §1.4 bounded: at n=3 with seed 0, 2^64 mod 3 is 1, so no draw below is rejected.
+    o::SplitMix64 b{0};
+    CHECK(b.bounded(3) == 0xe220a8397b1dcdafULL % 3);
+    // Powers of two reject nothing and take the low bits.
+    o::SplitMix64 c{0};
+    CHECK(c.bounded(8) == (0xe220a8397b1dcdafULL & 7));
+    // §8.1: draws of k of D: swap i with i+bounded(D-i). Worked with the three outputs above.
+    o::SplitMix64 d{0};
+    const u32 r0 = static_cast<u32>(0xe220a8397b1dcdafULL % 5), r1 = static_cast<u32>(0x6e789e6aa1b965f4ULL % 4);
+    std::vector<u32> pos{0, 1, 2, 3, 4};
+    std::swap(pos[0], pos[r0]);
+    std::swap(pos[1], pos[1 + r1]);
+    const auto drawn = o::draw_sample(d, 5, 2);
+    CHECK(drawn.size() == 2 && drawn[0] == pos[0] && drawn[1] == pos[1]);
+    // §6.3 test vectors.
+    o::Nonce16 nonce;
+    for (int i = 0; i < 16; ++i) nonce[i] = static_cast<u8>(i);
+    const u64 ids[] = {1, 2, 3};
+    CHECK(hexs(o::candidate_proof(nonce, ids)) == "eaedab5597f7fe77ebe808c0694d2469");
+    const u64 basis = o::basis_check(nonce, ids);
+    u8 basis_bytes[8];
+    for (int i = 0; i < 8; ++i) basis_bytes[i] = static_cast<u8>(basis >> (8 * i));
+    CHECK(hexs(o::ByteView(basis_bytes, 8)) == "0b50b5d3b656b416");
+    const u64 single[] = {1};
+    CHECK(hexs(o::candidate_proof(nonce, single)) == "5f474d7e4bb14a7549d5902a5f42bb00");
+    CHECK(hexs(o::candidate_proof(nonce, {})) == "00000000000000000000000000000000");
+    // Nonce: two consecutive outputs, little-endian.
+    o::SplitMix64 n{0};
+    const auto drawn_nonce = o::draw_nonce(n);
+    CHECK(drawn_nonce[0] == 0xaf && drawn_nonce[7] == 0xe2 && drawn_nonce[8] == 0xf4 && drawn_nonce[15] == 0x6e);
+}
+
+void wire_cases() {
+    namespace w = o::wire;
+    w::Header h{fill(0xaa), 2, fill(0xbb), 7};
+    // §6.1 goldens.
+    std::string header = "aa";
+    std::string golden = "0304";
+    for (int i = 0; i < 32; ++i) golden += "aa";
+    golden += "0200000000000000";
+    for (int i = 0; i < 32; ++i) golden += "bb";
+    golden += "0700000000000000" "00";
+    const auto abstain = w::encode(w::Abstain{h, w::BEHIND_EPOCH});
+    CHECK(hexs(abstain) == golden);
+    CHECK(abstain.size() == 83);
+    auto parsed = w::parse(abstain);
+    CHECK(parsed.verdict == w::Verdict::ok && std::holds_alternative<w::Abstain>(*parsed.message));
+    w::Poll p;
+    p.header = h;
+    for (int i = 0; i < 16; ++i) p.nonce[i] = static_cast<u8>(i);
+    p.root = fill(0xcc);
+    p.set_size = 0;
+    p.mode = 0;
+    p.n = 1;
+    p.cells.push_back({});
+    std::string poll = "0300";
+    for (int i = 0; i < 32; ++i) poll += "aa";
+    poll += "0200000000000000";
+    for (int i = 0; i < 32; ++i) poll += "bb";
+    poll += "0700000000000000";
+    poll += "000102030405060708090a0b0c0d0e0f";
+    for (int i = 0; i < 32; ++i) poll += "cc";
+    poll += "0000000000000000" "00" "0100000000000000" "01" "00000000";
+    for (int i = 0; i < 24; ++i) poll += "00";
+    const auto encoded_poll = w::encode(p);
+    CHECK(hexs(encoded_poll) == poll);
+    parsed = w::parse(encoded_poll);
+    CHECK(parsed.verdict == w::Verdict::ok && std::get<w::Poll>(*parsed.message) == p);
+    // Every truncation of a valid frame is malformed, and an extra byte too.
+    for (std::size_t cut = 0; cut < encoded_poll.size(); ++cut) {
+        CHECK(w::parse(o::ByteView(encoded_poll.data(), cut)).verdict == w::Verdict::malformed);
+    }
+    auto extended = encoded_poll;
+    extended.push_back(0);
+    CHECK(w::parse(extended).verdict == w::Verdict::malformed);
+    // Wrong version is its own class.
+    auto wrong = abstain;
+    wrong[0] = 2;
+    CHECK(w::parse(wrong).verdict == w::Verdict::wrong_version);
+    // Epoch and poll_id minimums.
+    w::Header zero = h;
+    zero.epoch = 0;
+    CHECK(w::parse(w::encode(w::Abstain{zero, 0})).verdict == w::Verdict::malformed);
+    zero = h;
+    zero.poll_id = 0;
+    CHECK(w::parse(w::encode(w::Abstain{zero, 0})).verdict == w::Verdict::malformed);
+    CHECK(w::parse(w::encode(w::Abstain{h, 4})).verdict == w::Verdict::malformed);
+    // Cell 0 equals set_size; every cell within 0..set_size.
+    w::Reply r;
+    r.header = h;
+    r.set_size = 3;
+    r.cells = {{3, 1, 1, 1}, {2, 1, 1, 1}};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::ok);
+    r.cells[0].count = 2;
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.cells = {{3, 1, 1, 1}, {4, 1, 1, 1}};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.cells = {{3, 1, 1, 1}, {-1, 1, 1, 1}};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.cells = {{3, 1, 1, 1}, {INT32_MIN, 1, 1, 1}};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.cells.clear();
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.cells = {{3, 1, 1, 1}};
+    r.exclusions = {2, 1};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.exclusions = {0, 1};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.exclusions = {1, 2, 3, 4};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::malformed);
+    r.exclusions = {1, 2, 3};
+    CHECK(w::parse(w::encode(r)).verdict == w::Verdict::ok);
+    // Probe list and the probe-mode rules. T23's literal hostile cases.
+    CHECK((w::probe_list(0) == std::vector<u64>{0}));
+    CHECK((w::probe_list(1) == std::vector<u64>{0, 1}));
+    CHECK((w::probe_list(3) == std::vector<u64>{0, 1, 3}));
+    CHECK((w::probe_list(6) == std::vector<u64>{0, 1, 3}));
+    CHECK((w::probe_list(7) == std::vector<u64>{0, 1, 3, 7}));
+    CHECK(w::probe_list(UINT64_MAX).size() == 65);
+    w::Poll probe = p;
+    probe.mode = 1;
+    probe.n = 0;
+    probe.set_size = 3;
+    probe.cells = {{3, 0, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 0}};
+    CHECK(w::parse(w::encode(probe)).verdict == w::Verdict::ok);
+    probe.n = 1;
+    CHECK(w::parse(w::encode(probe)).verdict == w::Verdict::malformed);
+    probe.n = 0;
+    probe.cells.push_back({0, 0, 0, 0});
+    CHECK(w::parse(w::encode(probe)).verdict == w::Verdict::malformed);
+    // Largest locally unusable poll is structurally fine.
+    w::Poll big = p;
+    big.set_size = 0x7fffffff;
+    big.cells = {{0x7fffffff, 1, 1, 1}};
+    CHECK(w::parse(w::encode(big)).verdict == w::Verdict::ok);
+    // DIFF encodings.
+    w::Diff d;
+    d.header = h;
+    d.set_size = 16;
+    d.encoding = w::RANK;
+    d.exclusion_count = 2;
+    d.payload = {5, 1};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::ok);
+    // Rank first 5 then gap 2^64-1 wraps, and is malformed.
+    d.payload = {5, 0xff};
+    for (int i = 0; i < 8; ++i) d.payload.push_back(0xff);
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // Noncanonical gap FD 01 00.
+    d.payload = {5, 0xfd, 0x01, 0x00};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // exclusion_count above exclusion_bytes under rank.
+    d.payload = {5};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // Rank at or above set_size.
+    d.exclusion_count = 1;
+    d.payload = {16};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // Trailing payload bytes.
+    d.payload = {5, 0};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // Bitmap: length, high bits and population.
+    d.encoding = w::BITMAP;
+    d.set_size = 12;
+    d.exclusion_count = 1;
+    d.payload = {1, 0};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::ok);
+    d.payload = {1, 0x10};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    d.payload = {3, 0};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    d.payload = {1};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // Bitmap with set_size=2^64-1 and exclusion_bytes=0.
+    d.set_size = UINT64_MAX;
+    d.exclusion_count = 0;
+    d.payload = {};
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // Raw: ascending, length.
+    d.encoding = w::RAW;
+    d.set_size = 5;
+    d.exclusion_count = 2;
+    d.payload.clear();
+    w::put_u64(d.payload, 2);
+    w::put_u64(d.payload, 1);
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    // Disjoint lists.
+    w::Diff lists;
+    lists.header = h;
+    lists.set_size = 5;
+    lists.missing = {1, 2};
+    lists.wanted = {2, 3};
+    CHECK(w::parse(w::encode(lists)).verdict == w::Verdict::malformed);
+    lists.wanted = {3};
+    CHECK(w::parse(w::encode(lists)).verdict == w::Verdict::ok);
+    // Enum domain.
+    lists.encoding = 3;
+    CHECK(w::parse(w::encode(lists)).verdict == w::Verdict::malformed);
+    // More than 262123 ranks: the count check fires whatever the payload.
+    d.encoding = w::RANK;
+    d.set_size = u64{1} << 20;
+    d.exclusion_count = w::MAX_IDS + 1;
+    d.payload.assign(w::MAX_IDS + 1, 0);
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::malformed);
+    d.exclusion_count = w::MAX_IDS;
+    d.payload.assign(w::MAX_IDS, 0);
+    CHECK(w::parse(w::encode(d)).verdict == w::Verdict::ok);
+    // Noncanonical top-level count.
+    auto noncanon = w::encode(w::Reply{h, {}, 1, {}, {{1, 1, 1, 1}}});
+    const std::size_t count_at = 82 + 32 + 8;
+    noncanon[count_at] = 0xfd;
+    noncanon.insert(noncanon.begin() + static_cast<std::ptrdiff_t>(count_at) + 1, {0, 0});
+    CHECK(w::parse(noncanon).verdict == w::Verdict::malformed);
+    // Oversize.
+    o::Bytes huge(w::MAX_MESSAGE + 1, 0);
+    huge[0] = 3;
+    CHECK(w::parse(huge).verdict == w::Verdict::malformed);
+    // Correlation offsets.
+    CHECK(w::poll_id_of(abstain) == u64{7});
+    CHECK(!w::poll_id_of(o::ByteView(abstain.data(), 81)));
+}
+
+void run_table_cases() {
+    namespace r = o::run_table;
+    const r::Ratio beta{1, 5}, eps{1, 1000000000};
+    struct Expected {
+        u32 k, a, e_a, e_k, r_root, r_item;
+        std::optional<u64> t3_root, t3_item, t4_root, t4_item;
+    };
+    // §8.3 check values.
+    const std::vector<Expected> table = {
+        {3, 3, 35, 35, 24, 24, std::nullopt, std::nullopt, std::nullopt, std::nullopt},
+        {8, 6, 26, 94, 42, 44, std::nullopt, std::nullopt, std::nullopt, std::nullopt},
+        {16, 11, 25, 188, 47, 48, 564, 564, 570, 581},
+        {32, 20, 17, 377, 244, 253, 572, 585, 635, 649},
+        {37, 23, 17, 436, 263, 272, 578, 595, 643, 660},
+        {128, 78, 18, 1509, 193, 200, 605, 622, 672, 690},
+    };
+    for (const auto &row : table) {
+        r::KEntry entry;
+        CHECK(r::build_k(row.k, beta, eps, entry) == r::Build::ok);
+        CHECK(entry.a == row.a);
+        CHECK(entry.e.front() == row.e_a);
+        CHECK(entry.e.back() == row.e_k);
+        CHECK(entry.root.run_max == row.r_root);
+        CHECK(entry.item.run_max == row.r_item);
+        CHECK(entry.root.t.size() == row.r_root - 2);
+        CHECK(entry.item.t.size() == row.r_item - 2);
+        CHECK(entry.root.threshold(3) == row.t3_root);
+        CHECK(entry.item.threshold(3) == row.t3_item);
+        CHECK(entry.root.threshold(4) == row.t4_root);
+        CHECK(entry.item.threshold(4) == row.t4_item);
+        // §8.3: no run of length 1 or 2 qualifies, whatever its score.
+        CHECK(!entry.root.qualifies(1, UINT64_MAX));
+        CHECK(!entry.item.qualifies(2, UINT64_MAX));
+        // At R every all-success path qualifies, including the weakest.
+        CHECK(entry.root.qualifies(entry.root.run_max, u64{entry.root.run_max} * entry.e.front()));
+        CHECK(entry.item.qualifies(entry.item.run_max, u64{entry.item.run_max} * entry.e.front()));
+        // Scores are monotone in y, each at least 2^s.
+        for (std::size_t i = 0; i < entry.e.size(); ++i) {
+            CHECK(entry.e[i] >= 16);
+            if (i) CHECK(entry.e[i] >= entry.e[i - 1]);
+        }
+    }
+    r::KEntry eight;
+    CHECK(r::build_k(8, beta, eps, eight) == r::Build::ok);
+    // §8.3: K=8 first T_6=564, 564; earlier lengths have none.
+    CHECK(!eight.root.threshold(5) && eight.root.threshold(6) == u64{564} && eight.item.threshold(6) == u64{564});
+    // §8.3: K=32: T_4-T_3=63, e'(20)=17. T_r not monotone against e'(a).
+    r::KEntry thirty_two;
+    CHECK(r::build_k(32, beta, eps, thirty_two) == r::Build::ok);
+    CHECK(*thirty_two.root.threshold(4) - *thirty_two.root.threshold(3) == 63);
+    // Hand: Pr[Bin(3,3/5)>=3]=27/125, log2(125/27)=2.2108..., times 16 = 35.37.
+    CHECK(r::score(3, beta, 3) == 35);
+    // Hand: at beta=0 and K=3, tail(y=3)=1/8: exactly 3 bits, 48. Threshold: tail(2)=1/2, not below.
+    CHECK(r::score(3, {0, 1}, 3) == 48);
+    CHECK(r::success_threshold(3, {0, 1}) == 3);
+    CHECK(r::success_threshold(3, beta) == 3);
+    // Hand: at K=4, p0=3/5: tail(3)=.4752 is below 1/2 and tail(2)=.8208 is not.
+    CHECK(r::success_threshold(4, beta) == 3);
+    // Exact rational recursion for small K.
+    for (u32 k : {3u, 4u, 5u, 8u, 16u}) {
+        r::KEntry entry;
+        CHECK(r::build_k(k, beta, eps, entry) == r::Build::ok);
+        std::string why;
+        const u32 max_r = k <= 5 ? 24 : k == 8 ? 14 : 8;
+        const bool agrees = r::exact_rational_agrees(entry, beta, eps, max_r, why);
+        if (!agrees) std::printf("  K=%u: %s\n", k, why.c_str());
+        CHECK(agrees);
+    }
+    // Invalid inputs.
+    r::KEntry unused;
+    CHECK(r::build_k(2, beta, eps, unused) == r::Build::invalid_argument);
+    CHECK(r::build_k(129, beta, eps, unused) == r::Build::invalid_argument);
+    CHECK(r::build_k(8, {1, 3}, eps, unused) == r::Build::invalid_argument);
+    CHECK(r::build_k(8, beta, {0, 1}, unused) == r::Build::invalid_argument);
+    CHECK(r::build_k(8, beta, {1, 1}, unused) == r::Build::invalid_argument);
+    // Feasibility: extreme epsilon pushes R above 4096 at K=64 only with huge work; a tiny work
+    // limit shows the infeasible path.
+    CHECK(r::build_k(32, beta, eps, unused, 1000) == r::Build::infeasible);
+    // Canonical bytes: tag, then s, then lowest-terms ratios.
+    r::Table table_bytes;
+    table_bytes.beta = {2, 10};
+    table_bytes.epsilon = {2, 2000000000};
+    table_bytes.first_k = 3;
+    table_bytes.last_k = 3;
+    r::KEntry three;
+    CHECK(r::build_k(3, beta, eps, three) == r::Build::ok);
+    table_bytes.entries.push_back(three);
+    const auto canon = r::canonical_bytes(table_bytes);
+    CHECK(std::string(canon.begin(), canon.begin() + 21) == "snowstorm-run-table-1");
+    CHECK(canon[21] == 4 && canon[22] == 0 && canon[25] == 1 && canon[33] == 5);
+    CHECK(canon.size() == 21 + 4 + 16 + 16 + 8 + 4 + 4 + 2 * (4 + 22 * 8));
+
+    // Check the existing slow-exact helper rather than trusting it.
+    namespace x = snowstorm_math_test::exact;
+    const x::Fraction beta_x(1, 5), p0 = x::null_probability(beta_x);
+    for (u32 k : {3u, 8u, 16u, 32u, 64u}) {
+        const u32 a = x::success_threshold(k, beta_x);
+        CHECK(a == r::success_threshold(k, beta));
+        for (u32 y = a; y <= k; ++y) {
+            const auto helper = x::lattice_score(x::binomial_tail(k, p0, y), 4);
+            CHECK(static_cast<u64>(helper) == r::score(k, beta, y));
+        }
+    }
+    // Its exact tail T_r at K=8, r=6 against the normative rounded recursion.
+    {
+        std::vector<std::int64_t> per(9, 0);
+        const u32 a = x::success_threshold(8, beta_x);
+        for (u32 y = a; y <= 8; ++y) per[y] = x::lattice_score(x::binomial_tail(8, p0, y), 4);
+        x::LatticeScore model{per};
+        const auto atoms = x::run_distribution(8, p0, a, 6, model);
+        const auto root = x::run_threshold(atoms, x::run_budget(x::Fraction(1, 1000000000), 6));
+        CHECK(root.has_value() && static_cast<u64>(*root) == 564);
+    }
+}
+
+o::Body body(u64 seed, std::vector<o::Outpoint> inputs, u64 incarnation = 0) {
+    o::Body b;
+    b.key.txid = fill(static_cast<u8>(seed));
+    b.key.txid[1] = static_cast<u8>(seed >> 8);
+    b.key.hash = fill(static_cast<u8>(seed + 128));
+    b.key.hash[1] = static_cast<u8>(seed >> 8);
+    b.incarnation = incarnation ? incarnation : seed;
+    b.id = 1000 + seed;
+    std::sort(inputs.begin(), inputs.end());
+    b.inputs = std::move(inputs);
+    return b;
+}
+o::Outpoint confirmed(u32 n) { return {fill(0xfe), n}; }
+o::Outpoint output_of(const o::Body &parent, u32 n = 0) { return {parent.key.txid, n}; }
+
+void cut_cases() {
+    namespace c = o::cut;
+    // Chain with child's incarnation below its parent's: topological order wins.
+    const auto parent = body(5, {confirmed(1)}, 9);
+    const auto child = body(6, {output_of(parent)}, 2);
+    const std::vector<o::Body> chain{child, parent};
+    auto result = c::select(chain, {});
+    CHECK(result.visit.size() == 2 && result.visit[0] == parent.key && result.visit[1] == child.key);
+    CHECK(result.selected.size() == 2 && result.deferred.empty());
+    CHECK(c::postconditions_hold(chain, {}, result));
+    // Conflicts: lowest incarnation wins, the loser's child is deferred.
+    const auto a = body(10, {confirmed(2)}, 1), b = body(11, {confirmed(2)}, 2);
+    const auto kid = body(12, {output_of(b)}, 3);
+    const std::vector<o::Body> conflict{kid, b, a};
+    result = c::select(conflict, {});
+    CHECK(result.selected.size() == 1 && result.selected[0] == a.key);
+    CHECK(result.deferred.size() == 2);
+    CHECK(c::postconditions_hold(conflict, {}, result));
+    // Conflict with the prefix, and parent in the prefix.
+    const std::vector<o::Body> prefix{a};
+    const std::vector<o::Body> after{b, body(13, {output_of(a)}, 4)};
+    result = c::select(after, prefix);
+    CHECK(result.selected.size() == 1 && result.selected[0] == after[1].key);
+    CHECK(result.deferred.size() == 1 && result.deferred[0] == b.key);
+    CHECK(c::postconditions_hold(after, prefix, result));
+    // Random DAGs with conflicts: postconditions, and independence from input order.
+    std::mt19937_64 rng(77);
+    for (int trial = 0; trial < 2000; ++trial) {
+        std::vector<o::Body> open;
+        const int n = 1 + static_cast<int>(rng() % 24);
+        for (int i = 0; i < n; ++i) {
+            std::vector<o::Outpoint> inputs{confirmed(static_cast<u32>(rng() % 30))};
+            if (i != 0 && rng() % 2) inputs.push_back(output_of(open[rng() % open.size()]));
+            std::sort(inputs.begin(), inputs.end());
+            inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
+            open.push_back(body(static_cast<u64>(i + 1), inputs, static_cast<u64>(i + 1) * 3 + rng() % 3));
+        }
+        const auto first = c::select(open, {});
+        CHECK(c::postconditions_hold(open, {}, first));
+        auto shuffled = open;
+        std::shuffle(shuffled.begin(), shuffled.end(), rng);
+        const auto second = c::select(shuffled, {});
+        CHECK(first.selected == second.selected);
+    }
+}
+
+void constraint_cases() {
+    namespace k = o::constraint;
+    const auto p = body(1, {confirmed(1)}), c1 = body(2, {output_of(p)}), c2 = body(3, {output_of(c1)});
+    // Chain with its head OUT: closure removes both children.
+    std::vector<k::Active> chain{{p, false}, {c1, true}, {c2, true}};
+    auto result = k::evaluate(chain, {});
+    CHECK(result.working.empty());
+    CHECK(result.blocked_by_dependency.size() == 2);
+    // Head IN: all three.
+    chain[0].stored_in = true;
+    result = k::evaluate(chain, {});
+    CHECK(result.working.size() == 3);
+    // Head frozen: both children in.
+    const std::vector<o::Body> frozen{p};
+    std::vector<k::Active> rest{{c1, true}, {c2, true}};
+    CHECK(k::evaluate(rest, frozen).working.size() == 2);
+    // A parent open is outside: the child is blocked.
+    rest = {{c1, true}};
+    const std::vector<o::Body> open{p};
+    result = k::evaluate(rest, {}, open);
+    CHECK(result.working.empty() && result.blocked_by_dependency.size() == 1);
+    // Conflict tiebreaks: FINAL-in first.
+    const auto x = body(4, {confirmed(4)}), y = body(5, {confirmed(4)});
+    std::vector<k::Active> pair{{x, true, k::Final::none, 9, 0}, {y, true, k::Final::in, 0, 0}};
+    result = k::evaluate(pair, {});
+    CHECK(result.working.size() == 1 && result.working.contains(y.key));
+    // Larger difference next.
+    pair = {{x, true, k::Final::none, 1, 0}, {y, true, k::Final::none, 3, 0}};
+    result = k::evaluate(pair, {});
+    CHECK(result.working.contains(y.key) && result.blocked_by_conflict.contains(x.key));
+    // Lower key last.
+    pair = {{x, true, k::Final::none, 1, 0}, {y, true, k::Final::none, 1, 0}};
+    result = k::evaluate(pair, {});
+    CHECK(result.working.contains(std::min(x.key, y.key)));
+    // Double FINAL-in: keep neither, emit once.
+    pair = {{x, true, k::Final::in}, {y, true, k::Final::in}};
+    result = k::evaluate(pair, {});
+    CHECK(result.working.empty() && result.double_final_in.size() == 1);
+    // Conflict with the prefix blocks a FINAL-in.
+    const std::vector<o::Body> frozen_x{x};
+    std::vector<k::Active> loser{{y, true, k::Final::in}};
+    CHECK(k::evaluate(loser, frozen_x).working.empty());
+    // Removal by conflict does not restore a body that lost to it, once that winner leaves
+    // through the closure ("after the conflict step").
+    const auto q = body(6, {confirmed(6)}), winner = body(7, {confirmed(7), output_of(q)}), loser_w = body(8, {confirmed(7)});
+    std::vector<k::Active> no_restore{{q, false}, {winner, true, k::Final::none, 5, 0}, {loser_w, true, k::Final::none, 1, 0}};
+    result = k::evaluate(no_restore, {});
+    CHECK(result.working.empty());
+    CHECK(result.blocked_by_conflict.contains(loser_w.key) && result.blocked_by_dependency.contains(winner.key));
+    // Enumeration and iteration agree over random instances.
+    std::mt19937_64 rng(11);
+    for (int trial = 0; trial < 3000; ++trial) {
+        std::vector<k::Active> active;
+        const int n = 1 + static_cast<int>(rng() % 10);
+        for (int i = 0; i < n; ++i) {
+            std::vector<o::Outpoint> inputs{confirmed(static_cast<u32>(rng() % 12))};
+            for (int parents = 0; parents < 2 && i > 0; ++parents) {
+                if (rng() % 3 == 0) inputs.push_back(output_of(active[rng() % active.size()].body));
+            }
+            std::sort(inputs.begin(), inputs.end());
+            inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
+            k::Active a{body(static_cast<u64>(i + 20), inputs), rng() % 4 != 0, rng() % 5 == 0 ? k::Final::in : k::Final::none, rng() % 4, rng() % 4};
+            active.push_back(a);
+        }
+        const auto brute = k::evaluate(active, {}, {}, 16);
+        const auto iterative = k::evaluate(active, {}, {}, 0);
+        CHECK(brute.working == iterative.working);
+        CHECK(brute.blocked_by_dependency == iterative.blocked_by_dependency);
+    }
+}
+
+/** §8.5 over whole graphs: the brute-force and iterative closures agree, and W always satisfies
+ * the rule's own invariants, for exhaustive small graphs and random ones. Also what each script
+ * set reaches, since a node comparison is only as thorough as these scenarios are. */
+void constraint_invariants(const o::scenario::Scenario &model) {
+    namespace k = o::constraint;
+    namespace sc = o::scenario;
+    std::vector<k::Active> active;
+    std::vector<o::Body> outside;
+    for (const auto &entry : model.entries()) {
+        if (entry.cls != sc::Class::active) {
+            outside.push_back(entry.body);
+            continue;
+        }
+        k::Active value;
+        value.body = entry.body;
+        value.stored_in = entry.item.stored_in;
+        value.finality = entry.item.final_side == o::vote::Side::in ? k::Final::in : k::Final::none;
+        value.count_in = entry.item.count_in;
+        value.count_out = entry.item.count_out;
+        active.push_back(std::move(value));
+    }
+    const auto iterative = k::evaluate(active, {}, outside, 0);
+    const auto &result = model.result();
+    CHECK(iterative.working == result.working);
+    CHECK(iterative.blocked_by_conflict == result.blocked_by_conflict);
+    CHECK(iterative.blocked_by_dependency == result.blocked_by_dependency);
+    for (const auto &a : model.entries()) {
+        if (!result.working.contains(a.body.key)) continue;
+        CHECK(a.cls == sc::Class::active);
+        CHECK(a.item.stored_in);
+        for (const auto &b : model.entries()) {
+            if (a.body.key != b.body.key && result.working.contains(b.body.key)) CHECK(!o::directly_conflict(a.body, b.body));
+            // Dependency closed, with no prefix in these scenarios.
+            if (o::spends(a.body, b.body)) CHECK(result.working.contains(b.body.key));
+        }
+    }
+    for (const auto &a : model.entries()) {
+        // A blocked item never holds an IN run or an IN FINAL it gained while blocked.
+        const bool blocked = result.blocked_by_conflict.contains(a.body.key) || result.blocked_by_dependency.contains(a.body.key);
+        if (blocked && a.item.final_side == o::vote::Side::none) CHECK(a.item.run_side != o::vote::Side::in || a.item.run_length == 0);
+        CHECK(!(result.blocked_by_conflict.contains(a.body.key) && result.working.contains(a.body.key)));
+        CHECK(!(result.blocked_by_dependency.contains(a.body.key) && result.working.contains(a.body.key)));
+    }
+}
+void constraint_scenario_cases() {
+    namespace k = o::constraint;
+    namespace sc = o::scenario;
+    namespace rt = o::run_table;
+    // Greedy conflict order on a path a-b-c: the margin decides who is visited first, and what
+    // that first body conflicts with loses even if a third body could have kept both ends.
+    const auto a = body(901, {confirmed(901), confirmed(950)}), b = body(902, {confirmed(902), confirmed(950), confirmed(951)}),
+               c = body(903, {confirmed(903), confirmed(951)});
+    {   // b ahead: b alone survives.
+        std::vector<k::Active> list{{a, true, k::Final::none, 1, 0}, {b, true, k::Final::none, 3, 0}, {c, true, k::Final::none, 1, 0}};
+        const auto result = k::evaluate(list, {});
+        CHECK((result.working == std::set<o::Key>{b.key}));
+        CHECK((result.blocked_by_conflict == std::set<o::Key>{a.key, c.key}));
+    }
+    {   // a ahead of b ahead of c: a is kept, b loses to a, and c, with b gone, is kept.
+        std::vector<k::Active> list{{a, true, k::Final::none, 3, 0}, {b, true, k::Final::none, 2, 0}, {c, true, k::Final::none, 1, 0}};
+        const auto result = k::evaluate(list, {});
+        CHECK((result.working == std::set<o::Key>{a.key, c.key}));
+        CHECK((result.blocked_by_conflict == std::set<o::Key>{b.key}));
+    }
+    {   // FINAL-in beats any margin, and a negative margin ranks by value rather than as unsigned.
+        std::vector<k::Active> list{{a, true, k::Final::in, 0, 2}, {b, true, k::Final::none, 9, 0}};
+        CHECK((k::evaluate(list, {}).working == std::set<o::Key>{a.key}));
+        std::vector<k::Active> signs{{a, true, k::Final::none, 0, 2}, {b, true, k::Final::none, 1, 2}};
+        CHECK((k::evaluate(signs, {}).working == std::set<o::Key>{b.key}));
+    }
+    {   // Stored OUT takes no part in a conflict, and a parent that is stored OUT blocks its child.
+        const auto child = body(904, {confirmed(904), output_of(a)});
+        std::vector<k::Active> list{{a, false}, {b, true, k::Final::none, 1, 0}, {child, true}};
+        const auto result = k::evaluate(list, {});
+        CHECK((result.working == std::set<o::Key>{b.key}));
+        CHECK((result.blocked_by_dependency == std::set<o::Key>{child.key}));
+        CHECK(result.blocked_by_conflict.empty());
+    }
+    // Whole scenarios.
+    rt::KEntry table;
+    CHECK(rt::build_k(8, {1, 5}, {1, 1000000000}, table) == rt::Build::ok);
+    o::vote::RunLaw law;
+    law.a = table.a;
+    law.score = [&](u32 y) { return static_cast<u64>(table.e[y - table.a]); };
+    law.qualifies = [&](u64 r, u64 sum) { return table.item.qualifies(r, sum); };
+    law.run_max = table.item.run_max;
+    const auto everyone = [](const std::vector<o::Body> &bodies) {
+        std::map<u64, u32> support;
+        for (const auto &value : bodies) support[value.id] = 8;
+        return support;
+    };
+    const auto exhaustive = [&](u32 n, bool deps, std::span<const sc::Target> targets) {
+        sc::Coverage total;
+        u64 seed = 0;
+        std::vector<sc::Target> chosen(n);
+        for (const auto &graph : sc::small_graphs(n, deps)) {
+            ++seed;
+            const auto bodies = sc::materialize(graph, seed, 1, 2);
+            u64 combinations = 1;
+            for (u32 i = 0; i < n; ++i) combinations *= targets.size();
+            for (u64 index = 0; index < combinations; ++index) {
+                u64 digits = index;
+                for (u32 i = 0; i < n; ++i, digits /= targets.size()) chosen[i] = targets[digits % targets.size()];
+                sc::Scenario model(8, law, bodies);
+                bool going = model.round(everyone(bodies));
+                for (u32 round = 0; going && round < sc::TARGET_ROUNDS; ++round) {
+                    std::map<u64, u32> support;
+                    support[bodies[0].id] = 8;
+                    for (u32 i = 0; i < n; ++i) support[bodies[i + 1].id] = sc::support_for(chosen[i], round);
+                    going = model.round(model.settled(std::move(support)));
+                    constraint_invariants(model);
+                }
+                total.add(model.coverage());
+            }
+        }
+        return total;
+    };
+    const auto conflict = exhaustive(3, false, sc::ALL_TARGETS_WITH_LATE);
+    CHECK(conflict.won_by_final > 0);
+    CHECK(conflict.won_by_margin > 0);
+    CHECK(conflict.won_by_key > 0);
+    CHECK(conflict.double_final > 0);
+    CHECK(conflict.final_in > 0);
+    CHECK(conflict.final_out > 0);
+    CHECK(conflict.unblocked > 0);
+    CHECK(conflict.in_run_cleared > 0);
+    CHECK(conflict.row_two > 0);
+    CHECK(conflict.deferred_at_cut > 0);
+    const auto mixed = exhaustive(3, true, sc::ALL_TARGETS);
+    CHECK(mixed.dependency_blocked > 0);
+    CHECK(mixed.stopped == 0); // settled() kept each script to what the text states.
+    // Four bodies, all 4096 graphs, with the three targets that keep every body active.
+    const std::array<sc::Target, 3> lively{sc::Target::in_strong, sc::Target::in_weak, sc::Target::out};
+    const auto four = exhaustive(4, true, lively);
+    CHECK(four.won_by_margin > 0);
+    CHECK(four.won_by_key > 0);
+    CHECK(four.dependency_blocked > 0);
+    // Random graphs, above and below the brute-force limit.
+    o::SplitMix64 rng{2026110};
+    sc::Coverage random;
+    for (u32 i = 0; i < 400; ++i) {
+        const u32 n = i < 360 ? 4 + static_cast<u32>(rng.bounded(9)) : 16 + static_cast<u32>(rng.bounded(25));
+        const auto graph = sc::random_graph(rng, n, i % 2 ? 150000 : 0, 150000);
+        const auto bodies = sc::materialize(graph, 5000 + i, 1, 2);
+        std::vector<sc::Target> mode(bodies.size());
+        for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
+        sc::Scenario model(8, law, bodies);
+        bool going = model.round(everyone(bodies));
+        for (u32 round = 0; going && round < 24; ++round) {
+            going = model.round(model.settled(sc::random_support(rng, bodies, mode, 8)));
+            constraint_invariants(model);
+        }
+        random.add(model.coverage());
+    }
+    CHECK(random.stopped == 0);
+    CHECK(random.won_by_key > 0);
+    CHECK(random.dependency_blocked > 0);
+}
+
+void capture_cases() {
+    namespace c = o::capture;
+    namespace w = o::wire;
+    const c::IdSet a{10, 20, 30, 40};
+    const u64 wanted[] = {20}, missing[] = {5, 35};
+    const auto b = c::basis(a, wanted, missing);
+    CHECK((b == std::vector<u64>{5, 10, 30, 35, 40}));
+    CHECK(c::diff_lists_consistent(a, wanted, missing, 5));
+    CHECK(!c::diff_lists_consistent(a, wanted, missing, 4));
+    const u64 stray[] = {99};
+    CHECK(!c::diff_lists_consistent(a, stray, missing, 5));
+    const u64 present[] = {10};
+    CHECK(!c::diff_lists_consistent(a, wanted, present, 4));
+    // Each encoding round trips, and the hand byte shapes hold.
+    const u64 ex[] = {10, 35};
+    const auto raw = c::encode_exclusions(w::RAW, b, ex);
+    CHECK(raw.size() == 16);
+    const auto bitmap = c::encode_exclusions(w::BITMAP, b, ex);
+    CHECK(bitmap == o::Bytes{0b01010});
+    const auto rank = c::encode_exclusions(w::RANK, b, ex);
+    CHECK((rank == o::Bytes{1, 1}));
+    for (const auto &[enc, payload] : std::vector<std::pair<u8, o::Bytes>>{{w::RAW, raw}, {w::BITMAP, bitmap}, {w::RANK, rank}}) {
+        const auto out = c::decode_exclusions(enc, 2, payload, b);
+        CHECK(out && (*out == std::vector<u64>{10, 35}));
+    }
+    // Shortest, ties to lowest: one byte bitmap ties one byte rank for a single exclusion.
+    const u64 single[] = {10};
+    CHECK(c::choose_encoding(b, single) == w::BITMAP);
+    CHECK(c::choose_encoding(b, {}) == w::RAW);
+    std::vector<u64> large;
+    for (u64 i = 1; i <= 2000; ++i) large.push_back(i);
+    const u64 two[] = {1, 2000};
+    CHECK(c::encode_exclusions(w::RANK, large, two).size() == 4);
+    CHECK(c::choose_encoding(large, two) == w::RANK);
+    // Hostile decodes.
+    CHECK(!c::decode_exclusions(w::RAW, 1, c::encode_exclusions(w::RAW, b, stray), b));
+    CHECK(!c::decode_exclusions(w::BITMAP, 2, bitmap, std::span<const u64>(b.data(), 3)));
+    CHECK(!c::decode_exclusions(w::BITMAP, 1, bitmap, b));
+    CHECK(!c::decode_exclusions(w::RANK, 3, rank, b));
+    CHECK(!c::decode_exclusions(w::RANK, 1, rank, b));
+    const o::Bytes outside{9};
+    CHECK(!c::decode_exclusions(w::RANK, 1, outside, b));
+    const o::Bytes noncanonical{0xfd, 1, 0};
+    CHECK(!c::decode_exclusions(w::RANK, 1, noncanonical, b));
+    o::Bytes wrap{1, 0xff};
+    for (int i = 0; i < 8; ++i) wrap.push_back(0xff);
+    CHECK(!c::decode_exclusions(w::RANK, 2, wrap, b));
+    // The residual invariant under Ref changes, against a fresh recomputation.
+    const c::IdSet peer{7, 11, 13, 19, 23}, ref{7, 11, 29};
+    const auto raw_cells = snowstorm_oracle::encode(peer, 0, 64);
+    c::ResidualModel model(raw_cells, ref);
+    CHECK(model.invariant_holds());
+    model.reference_add(13);
+    CHECK(model.invariant_holds());
+    model.reference_remove(29);
+    CHECK(model.invariant_holds());
+    model.reference_add(13); // Not a net change.
+    CHECK(model.invariant_holds());
+    // The peel recovers a full difference, with signs, and a stall is reported.
+    std::vector<u64> indices(64);
+    for (u64 i = 0; i < 64; ++i) indices[i] = i;
+    std::vector<w::Cell> residual;
+    const auto encoded = snowstorm_oracle::encode(ref, 0, 64);
+    for (std::size_t i = 0; i < 64; ++i) residual.push_back(snowstorm_oracle::subtract(raw_cells[i], encoded[i]));
+    const auto outcome = c::peel(residual, indices, ref);
+    CHECK(outcome.complete.has_value());
+    if (outcome.complete) {
+        CHECK((outcome.complete->positive == c::IdSet{13, 19, 23}));
+        CHECK((outcome.complete->negative == c::IdSet{29}));
+    }
+    // A pair sits only in cells with both items; check the pair path alone on two items.
+    const c::IdSet pair{1000000007, 1000000009};
+    const auto pair_cells = snowstorm_oracle::encode(pair, 0, 1);
+    const u64 zero_index[] = {0};
+    const auto pair_outcome = c::peel(pair_cells, zero_index, {});
+    CHECK(pair_outcome.complete.has_value() && pair_outcome.complete->positive == pair);
+    // Too few cells stall: two cells of ten items.
+    c::IdSet many;
+    for (u64 i = 1; i <= 10; ++i) many.insert(i * 7919);
+    const auto few = snowstorm_oracle::encode(many, 0, 2);
+    const u64 two_indices[] = {0, 1};
+    CHECK(!c::peel(few, two_indices, {}).complete.has_value());
+}
+
+void vote_cases() {
+    namespace v = o::vote;
+    v::Captured cap{{1, 2, 3}, {1, 2}, {9}};
+    auto votes = v::votes_for_match(cap);
+    CHECK(votes.at(1) == v::Vote::yes && votes.at(3) == v::Vote::no && votes.at(9) == v::Vote::no);
+    // DIFF: wanted drops 2; missing adds 9 and 8; 1 is excluded.
+    const u64 wanted[] = {2}, missing[] = {8, 9}, ex[] = {1};
+    votes = v::votes_for_diff(cap, wanted, missing, ex);
+    CHECK(votes.at(1) == v::Vote::no && votes.at(2) == v::Vote::no && votes.at(3) == v::Vote::yes && votes.at(9) == v::Vote::yes);
+    CHECK(!votes.contains(8));
+    // Full reply: Ref is {1,2,3,9}. Peer holds {1,3,7}; size mismatch is terminal.
+    CHECK(!v::votes_for_full_reply(cap, {1, 2, 3, 9}, {7}, {2, 9}, {}, 2));
+    auto full = v::votes_for_full_reply(cap, {1, 2, 3, 9}, {7}, {2, 9}, {}, 3);
+    CHECK(full && full->at(1) == v::Vote::yes && full->at(2) == v::Vote::no && full->at(9) == v::Vote::no);
+    // An exclusion outside Ŝ is terminal.
+    const u64 stray[] = {55};
+    CHECK(!v::votes_for_full_reply(cap, {1, 2, 3, 9}, {7}, {2, 9}, stray, 3));
+    // Partial: abstain on what is not decoded.
+    const u64 ex3[] = {3};
+    votes = v::votes_for_partial_reply(cap, {9}, {2}, ex3);
+    CHECK(votes.at(9) == v::Vote::yes && votes.at(2) == v::Vote::no && votes.at(3) == v::Vote::no && votes.at(1) == v::Vote::abstain);
+    // §8.2: strict majority of K, not of voters; K=8 needs 5, ties keep the preference.
+    v::RunLaw law{6, [](u32 y) { return u64{y} * 4; }, [](u64 r, u64) { return r >= 3; }, 42};
+    v::ItemState item;
+    item.stored_in = true;
+    item.round(8, 4, 0, law);
+    CHECK(item.count_in == 0 && item.run_length == 0);
+    item.round(8, 5, 0, law);
+    CHECK(item.count_in == 1 && item.stored_in && item.run_length == 0);
+    item.round(8, 0, 5, law);
+    CHECK(item.count_out == 1 && item.stored_in); // A tie keeps the value.
+    item.round(8, 0, 5, law);
+    CHECK(item.count_out == 2 && !item.stored_in);
+    // Runs: side change starts anew; missed round clears; FINAL latches.
+    item.round(8, 6, 0, law);
+    item.round(8, 6, 0, law);
+    CHECK(item.run_side == v::Side::in && item.run_length == 2 && item.run_score == 48);
+    item.round(8, 0, 6, law);
+    CHECK(item.run_side == v::Side::out && item.run_length == 1);
+    item.round(8, 4, 3, law);
+    CHECK(item.run_length == 0 && item.run_side == v::Side::none);
+    for (int i = 0; i < 3; ++i) item.round(8, 7, 0, law);
+    CHECK(item.final_side == v::Side::in);
+    const auto final_counters = item.count_in;
+    item.round(8, 7, 0, law);
+    CHECK(item.count_in == final_counters);
+    // Clamp at R.
+    v::RootRun root;
+    v::RunLaw clamp{2, [](u32) { return u64{5}; }, [](u64, u64) { return false; }, 3};
+    for (int i = 0; i < 10; ++i) root.round(2, clamp);
+    CHECK(root.length == 3 && root.score == 15);
+    root.round(1, clamp);
+    CHECK(root.length == 0 && root.score == 0);
+    // K latch.
+    const auto a = [](u32 k) { return k == 8 ? 6u : k == 32 ? 20u : k; };
+    v::Latch latch{32};
+    CHECK(!latch.at_round_start(40, a) && latch.k == 32);
+    CHECK(!latch.at_round_start(20, a) && latch.k == 32); // Success still reachable.
+    CHECK(latch.sampled(20) == 20);
+    CHECK(latch.at_round_start(19, a) && latch.k == 19);
+    CHECK(!latch.at_round_start(40, a) && latch.k == 19); // Raised only by reset.
+    latch.reset();
+    CHECK(!latch.at_round_start(40, a) && latch.k == 32);
+    // Durations.
+    CHECK(v::normal_duration({10, 40, 20, 30}, 2, 4, 1000) == 80);
+    CHECK(v::normal_duration({10, 40, 20, 30}, 4, 4, 100) == 100);
+    CHECK(v::normal_duration({0, 0, 0}, 3, 4, 100) == 1);
+    CHECK(v::normal_duration({INT64_MAX, INT64_MAX, INT64_MAX}, 3, 4, 100) == 100);
+    // Grow exactly when no root success and matches+unanswered reaches threshold.
+    CHECK(v::next_duration(100, 10, false, 3, 3, 6, 1000) == 200);
+    CHECK(v::next_duration(100, 10, false, 3, 2, 6, 1000) == 50);
+    CHECK(v::next_duration(100, 10, true, 6, 6, 6, 1000) == 50);
+    CHECK(v::next_duration(800, 10, false, 6, 0, 6, 1000) == 1000);
+    CHECK(v::next_duration(100, 70, false, 0, 0, 6, 1000) == 70);
+    // Imputation: upper median of measured, else rtt.
+    const auto imputed = v::impute({5, std::nullopt, 9, 7, std::nullopt}, {1, 2, 3, 4, 5});
+    CHECK(imputed[1] == 7 && imputed[4] == 7);
+    const auto rtts = v::impute({std::nullopt, std::nullopt}, {3, 8});
+    CHECK(rtts[0] == 3 && rtts[1] == 8);
+    // Next round start.
+    CHECK(v::next_round_start(100, 50, 120, true, false, 1000) == 120);
+    CHECK(v::next_round_start(100, 50, 120, false, false, 1000) == 150);
+    CHECK(v::next_round_start(100, 50, 120, true, true, 1000) == 1100);
+}
+
+void set_class_cases() {
+    namespace s = o::set_class;
+    const auto a = body(1, {confirmed(1)}), b = body(2, {confirmed(2)}), c = body(3, {confirmed(3)});
+    const auto d = body(4, {confirmed(4)}), e = body(5, {confirmed(5)});
+    // §5.7 worked case, row by row, with E before C's admission.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a, b});
+        CHECK(n.advertised() == (s::IdSet{a.id, b.id}) && n.working().size() == 2);
+        CHECK(n.admit(d).entered_u && n.working().size() == 2);
+        auto found = n.discover(c.id, 77);
+        CHECK(found.row == s::Row::eight && found.fetch);
+        CHECK(n.pending() == s::IdSet{c.id} && n.reference().contains(c.id));
+        CHECK(n.admit(e).entered_u);
+        n.outcome(c.id, 77, s::Outcome::admitted_matched, c.key.hash);
+        CHECK(n.records().at(c.id).state == s::RecordState::awaiting);
+        const auto admitted = n.admit(c);
+        CHECK(admitted.activated && admitted.record_consumed);
+        CHECK(n.advertised() == (s::IdSet{a.id, b.id, c.id}));
+        CHECK(n.working().size() == 2);
+        CHECK(n.open_set().size() == 2);
+        // Majority moves C IN.
+        n.item(c.id)->stored_in = true;
+        CHECK(n.working().size() == 3);
+        CHECK(n.open_set() == (std::set<o::Key>{d.key, e.key}));
+    }
+    // C reached the node ordinarily first: row 2 without a second admission.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a, b});
+        n.admit(c);
+        const auto found = n.discover(c.id, 77);
+        CHECK(found.row == s::Row::two && !found.fetch);
+        CHECK(n.advertised().contains(c.id) && n.working().size() == 2);
+    }
+    // If AB froze first, it is not rewritten; C goes dormant then reaches U.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a, b});
+        n.discover(c.id, 77);
+        const auto freeze = n.freeze();
+        CHECK(freeze.batch.size() == 2 && n.epoch() == 2);
+        // The auto-cut after the freeze is empty and performed, so its return step sets 0.
+        CHECK(n.pending().empty() && n.records().at(c.id).recovery_epoch == 0);
+        const auto admitted = n.admit(c);
+        CHECK(admitted.entered_u && admitted.record_consumed);
+        CHECK(n.batches().front().size() == 2);
+    }
+    // Idle column of §7.1.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{});
+        CHECK(n.idle());
+        n.admit(a);
+        auto found = n.discover(a.id, 7);
+        CHECK(found.row == s::Row::two && n.open_set().contains(a.key) && n.cut_due());
+        found = n.discover(c.id, 7);
+        CHECK(found.row == s::Row::eight && found.fetch && n.records().at(c.id).recovery_epoch == 0);
+        CHECK(n.pending().empty() && !n.reference().contains(c.id));
+        found = n.discover(c.id, 8);
+        CHECK(found.row == s::Row::five && n.records().at(c.id).donors.size() == 2 && n.pending().empty());
+        const auto cut = n.cut();
+        CHECK(cut.performed && cut.selected == 1);
+        CHECK(n.records().at(c.id).recovery_epoch == 0);
+        // Now nonidle, a disclosure retargets the dormant record with no new fetch.
+        found = n.discover(c.id, 9);
+        CHECK(found.row == s::Row::five && !found.fetch && n.pending().contains(c.id));
+    }
+    // Precedence: rejected with open body takes row 2; rejected with probation takes row 4.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        CHECK(n.outcome(c.id, 7, s::Outcome::invalid_matched, c.key.hash).record_ended);
+        CHECK(n.discover(c.id, 8).row == s::Row::four);
+        n.admit(c);
+        CHECK(n.discover(c.id, 8).row == s::Row::two);
+        // Over quota: row 2 still applies to an open body and row 3 otherwise.
+        n.admit(d);
+        CHECK(n.discover(d.id, 9, true).row == s::Row::two);
+        CHECK(n.discover(e.id, 9, true).row == s::Row::three);
+        // Suspended: an open body still reclassifies, a new ID does not.
+        n.set_suspended(true);
+        const auto f = body(6, {confirmed(6)});
+        n.admit(f);
+        CHECK(n.discover(f.id, 9).row == s::Row::two);
+        CHECK(n.discover(e.id, 9).row == s::Row::six);
+    }
+    // Probation: not_found marks it; a later claim fetches, without entering Ref.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        const auto failed = n.outcome(c.id, 7, s::Outcome::not_found);
+        CHECK(failed.punished && failed.record_ended && n.probation().contains(c.id));
+        const auto retried = n.discover(c.id, 8);
+        CHECK(retried.row == s::Row::seven && retried.fetch && !n.reference().contains(c.id));
+    }
+    // Row 1 registers an uncharged alternate, not for an over-quota donor.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        CHECK(n.discover(c.id, 8).row == s::Row::one);
+        CHECK(n.records().at(c.id).donors.size() == 2);
+        n.discover(c.id, 9, true);
+        CHECK(n.records().at(c.id).donors.size() == 2);
+        // A not_found retries the alternate at once.
+        const auto retried = n.outcome(c.id, 7, s::Outcome::not_found);
+        CHECK(retried.retry_from == u64{8} && !retried.record_ended);
+    }
+    // FINAL-in waiting: from refusal; veto; retry, then limit.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        n.final_in(c.id);
+        CHECK(n.veto());
+        CHECK(n.outcome(c.id, 7, s::Outcome::refused_matched, c.key.hash).entered_final_wait);
+        CHECK(n.veto() && n.records().at(c.id).donors.size() == 1);
+        CHECK(n.final_wait_retry(c.id, 3) == u64{7});
+        n.end_record(c.id);
+        CHECK(!n.veto());
+    }
+    // FINAL-out on Pending ends item and record; a later body enters U.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        n.final_out(c.id);
+        CHECK(n.records().empty());
+        CHECK(n.admit(c).entered_u);
+    }
+    // Disconnect: an alternate is refetched; no alternate ends a nonfinal record, with no mark.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.discover(c.id, 7);
+        n.discover(c.id, 8);
+        const auto refetched = n.disconnect(7);
+        CHECK(refetched.at(c.id) == 8);
+        CHECK(n.disconnect(8).empty() && n.records().empty() && n.probation().empty());
+    }
+    // Return step: active-OUT and retired come back, with records dormant, on an idle cut.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a, b});
+        n.discover(c.id, 7);
+        n.item(a.id)->stored_in = false;
+        n.final_out(b.id);
+        CHECK(n.idle() && n.retired().size() == 1);
+        const auto cut = n.cut();
+        CHECK(cut.performed && cut.selected == 2 && n.working().size() == 2);
+        CHECK(n.records().at(c.id).recovery_epoch == 0 && !n.records().at(c.id).item);
+        CHECK(n.epoch() == 1);
+        // Not idle: declined.
+        CHECK(!n.cut().performed);
+        // Resync pending: declined and stays due.
+        n.item(a.id)->stored_in = false;
+        n.item(b.id)->stored_in = false;
+        n.admit(d);
+        n.set_resync_pending(true);
+        CHECK(!n.cut().performed && n.cut_due());
+    }
+    // The idle seam is replaceable: an alternative that fetches nothing changes those paths only.
+    {
+        s::IdleBehaviour silent = [](s::Model &m, s::IdleEvent event, const s::IdleArgs &args) {
+            if (event == s::IdleEvent::discovery_new) return;
+            s::default_idle_behaviour(m, event, args);
+        };
+        s::Model n({}, silent);
+        n.tip(std::vector<o::Body>{});
+        CHECK(!n.discover(c.id, 7).fetch && n.records().empty());
+    }
+    // auto_cut off: an idle disclosure is counted and makes no cut due. It can still fetch.
+    {
+        s::Model n(s::Model::Config{false});
+        n.tip(std::vector<o::Body>{});
+        const auto found = n.discover(c.id, 7);
+        CHECK(found.fetch && !n.cut_due() && n.idle_disclosures() == 1);
+    }
+    // Exact duplicates, a different incarnation, archived readmission and ghost removal.
+    {
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        CHECK(n.admit(a).ignored);
+        auto again = a;
+        again.incarnation = 100;
+        CHECK(n.admit(again).contract_error);
+        CHECK(!n.remove(a.key, 100));
+        n.freeze();
+        CHECK(n.remove(a.key, a.incarnation));
+        CHECK(n.class_of(a.key) == s::Class::frozen);
+        CHECK(n.admit(again).ignored);
+        CHECK(n.class_of(a.key) == s::Class::frozen);
+    }
+    // Conflict against the prefix: enters U, consumes, anomaly on FINAL-in.
+    {
+        const auto loser = body(7, {confirmed(1)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{a});
+        n.freeze();
+        n.admit(b);
+        n.cut();
+        n.discover(loser.id, 7);
+        n.final_in(loser.id);
+        const auto effect = n.admit(loser);
+        CHECK(effect.entered_u && effect.record_consumed && effect.frozen_conflict_anomaly);
+    }
+}
+
+void journal_cases() {
+    namespace j = o::journal;
+    const auto a = body(1, {confirmed(1)}), b = body(2, {confirmed(2)}), c = body(3, {confirmed(3)});
+    const auto context = fill(0x11), next = fill(0x22);
+    j::LiveSet core(8);
+    CHECK(core.apply(j::Admitted{a, 1}) == j::Result::no_tip);
+    j::HostJournal host(2, context);
+    host.begin_section();
+    host.end_section(true, context, false);
+    auto events = host.drain();
+    CHECK(events.size() == 1 && std::holds_alternative<j::TipSettled>(events[0]));
+    CHECK(core.apply(events[0]) == j::Result::applied);
+    host.admit(a);
+    host.admit(b);
+    for (const auto &event : host.drain()) CHECK(core.apply(event) == j::Result::applied);
+    CHECK(core.live().size() == 2);
+    // A replayed event is stale.
+    auto seq = core.last_seq();
+    auto replay = a;
+    CHECK(core.apply(j::Admitted{replay, seq}) == j::Result::stale);
+    // Overflow, then repair by a capture.
+    host.admit(c);
+    host.remove(a.key);
+    host.admit(body(4, {confirmed(4)}));
+    CHECK(host.overflowed());
+    events = host.drain();
+    CHECK(events.size() == 1 && std::holds_alternative<j::Overflowed>(events[0]));
+    CHECK(core.apply(events[0]) == j::Result::applied && core.resync_pending());
+    CHECK(host.drain().empty()); // Holding, with no repeat.
+    host.capture();
+    host.admit(body(5, {confirmed(5)}));
+    events = host.drain();
+    CHECK(std::holds_alternative<j::Resync>(events[0]));
+    CHECK(core.apply(events[0]) == j::Result::applied && !core.resync_pending());
+    CHECK(core.live().size() == 3);
+    for (std::size_t i = 1; i < events.size(); ++i) CHECK(core.apply(events[i]) == j::Result::applied);
+    CHECK(core.live().size() == 4);
+    // Wrong context and backward resync are stale, leaving the flag.
+    CHECK(core.apply(j::Overflowed{next}) == j::Result::stale && !core.resync_pending());
+    CHECK(core.apply(j::Overflowed{context}) == j::Result::applied);
+    CHECK(core.apply(j::Resync{next, core.last_seq(), {}}) == j::Result::stale);
+    CHECK(core.apply(j::Resync{context, core.last_seq() - 1, {}}) == j::Result::stale);
+    CHECK(core.resync_pending());
+    // S equal to last applied is accepted, and the result does not depend on entry order.
+    CHECK(core.apply(j::Resync{context, core.last_seq(), {c, b}}) == j::Result::applied);
+    CHECK(core.live().size() == 2);
+    // Capacity on a resync leaves it pending.
+    CHECK(core.apply(j::Overflowed{context}) == j::Result::applied);
+    std::vector<o::Body> nine;
+    for (u64 i = 10; i < 19; ++i) nine.push_back(body(i, {confirmed(static_cast<u32>(i))}));
+    CHECK(core.apply(j::Resync{context, core.last_seq(), nine}) == j::Result::capacity);
+    CHECK(core.resync_pending());
+    // A ghost is counted; a tip reset clears everything and marks staleness at its seq.
+    CHECK(core.apply(j::Removed{a.key, 99, core.last_seq() + 1}) == j::Result::ghost);
+    // Tip settlement: a section with no tip change writes no mark.
+    j::HostJournal section(16, context);
+    section.begin_section();
+    section.end_section(false, next, false);
+    CHECK(section.drain().empty());
+    // A section with a tip change and no re-admission still marks; removals before it are covered.
+    section.admit(a);
+    section.drain();
+    section.begin_section();
+    section.remove(a.key);
+    section.end_section(true, next, true);
+    events = section.drain();
+    CHECK(events.size() == 1);
+    const auto &mark = std::get<j::TipSettled>(events[0]);
+    CHECK(mark.context == next && mark.disconnected && mark.surviving.empty());
+    // Two unread marks coalesce to the newest.
+    const auto third = fill(0x33);
+    section.begin_section();
+    section.admit(b);
+    section.end_section(true, third, false);
+    section.begin_section();
+    section.end_section(true, next, false);
+    events = section.drain();
+    CHECK(events.size() == 1 && std::get<j::TipSettled>(events[0]).context == next);
+    CHECK(std::get<j::TipSettled>(events[0]).surviving.size() == 1);
+    // Overflow across a tip: the TipChanged is the repair.
+    j::HostJournal across(1, context);
+    across.admit(a);
+    across.admit(b);
+    CHECK(across.overflowed());
+    across.begin_section();
+    across.end_section(true, next, false);
+    events = across.drain();
+    CHECK(events.size() == 1 && std::get<j::TipSettled>(events[0]).surviving.size() == 2);
+    CHECK(!across.overflowed());
+    // Surviving above M moves to the tip, tracks none and sets the flag.
+    j::LiveSet tiny(1);
+    j::TipSettled too_many{context, 5, false, {a, b}};
+    CHECK(tiny.apply(too_many) == j::Result::capacity && tiny.resync_pending() && tiny.live().empty());
+    CHECK(tiny.tip_generation() == 1);
+    // A stale TipChanged is ignored.
+    j::TipSettled older{next, 5, false, {}};
+    CHECK(tiny.apply(older) == j::Result::stale && tiny.tip_generation() == 1);
+    // Archived frozen bodies count against a resync's M.
+    j::LiveSet archive(3);
+    CHECK(archive.apply(j::TipSettled{context, 1, false, {a, b}}) == j::Result::applied);
+    archive.note_frozen(a.key);
+    CHECK(archive.apply(j::Removed{a.key, a.incarnation, 2}) == j::Result::applied);
+    CHECK(archive.archived_not_live() == 1);
+    CHECK(archive.apply(j::Admitted{c, 3}) == j::Result::applied);
+    CHECK(archive.apply(j::Admitted{body(9, {confirmed(9)}), 4}) == j::Result::capacity);
+    CHECK(archive.apply(j::Overflowed{context}) == j::Result::applied);
+    CHECK(archive.apply(j::Resync{context, 4, {b, c, body(9, {confirmed(9)})}}) == j::Result::capacity);
+    // Readmitting the archived body itself takes no new space.
+    auto readmit = a;
+    readmit.incarnation = 50;
+    CHECK(archive.apply(j::Admitted{readmit, 5}) == j::Result::applied);
+    CHECK(archive.archived_not_live() == 0);
+}
+} // namespace
+
+/** The harness clock has no node behind it, so it is checked here. */
+void scheduler_cases() {
+    using namespace snowstorm::v2::test;
+    Scheduler scheduler;
+    std::vector<int> order;
+    scheduler.enqueue(10, [&] { order.push_back(3); }, Scheduler::Order::timer);
+    scheduler.enqueue(10, [&] { order.push_back(1); });
+    scheduler.enqueue(10, [&] { order.push_back(2); });
+    scheduler.enqueue(5, [&] { order.push_back(0); }, Scheduler::Order::timer);
+    scheduler.advance_to(9);
+    CHECK(order == std::vector<int>{0});
+    CHECK(scheduler.now() == 9);
+    scheduler.advance_to(20);
+    CHECK((order == std::vector<int>{0, 1, 2, 3}));
+    CHECK(scheduler.now() == 20);
+    bool threw = false;
+    try { scheduler.enqueue(19, [] {}); } catch (const std::runtime_error &) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { (void)checked_later(std::numeric_limits<SimTime>::max(), 1); } catch (const std::runtime_error &) { threw = true; }
+    CHECK(threw);
+    int count = 0;
+    scheduler.enqueue(30, [&] { ++count; });
+    scheduler.enqueue(31, [&] { ++count; });
+    CHECK(scheduler.run_until([&] { return count == 1; }, 100));
+    CHECK(scheduler.now() == 30);
+    CHECK(!scheduler.run_until([&] { return count == 9; }, 100));
+    CHECK(scheduler.now() == 100);
+    // A link's draws are loss first, then jitter only for a kept message. A kept message with
+    // no jitter uses exactly one draw.
+    LinkRng a(77), b(77);
+    const auto kept = draw_link(a, 10, 0, 0);
+    CHECK(kept.delay == 10 && !kept.drop);
+    (void)b.next();
+    CHECK(a.next() == b.next());
+    LinkRng c(78), d(78);
+    const auto lost = draw_link(c, 10, 5, 1000000);
+    CHECK(lost.drop);
+    (void)d.next();
+    CHECK(c.next() == d.next());
+    LinkRng e(79), f(79);
+    const auto jittered = draw_link(e, 10, 5, 0);
+    (void)f.next();
+    CHECK(jittered.delay == 10 + static_cast<SimTime>(f.next() % 6));
+    threw = false;
+    LinkRng g(1);
+    try { (void)draw_link(g, -1, 0, 0); } catch (const std::runtime_error &) { threw = true; }
+    CHECK(threw);
+}
+
+/** §§6.1,6.2 over the shape table, with the oracle encoder, decoder and parser checked against the
+ * arithmetic of the sizes and against every structural violation. */
+void exclusion_shape_cases() {
+    namespace sh = o::exclusion_shapes;
+    namespace w = o::wire;
+    u64 shapes = 0, hostile = 0, choices[3] = {};
+    bool all_round_trip = true, all_sizes = true, all_choices = true, all_longer_accepted = true;
+    sh::for_each_shape([&](const sh::Shape &shape) {
+        ++shapes;
+        const auto sizes = sh::payload_sizes(shape);
+        const u8 chosen = sh::expected_encoding(shape);
+        ++choices[chosen];
+        all_choices = all_choices && o::capture::choose_encoding(shape.basis, shape.exclusions) == chosen;
+        for (const u8 encoding : {u8{w::RAW}, u8{w::BITMAP}, u8{w::RANK}}) {
+            const auto diff = sh::valid_diff(shape, encoding);
+            all_sizes = all_sizes && diff.payload.size() == sizes[encoding];
+            const auto decoded = o::capture::decode_exclusions(encoding, shape.exclusions.size(), diff.payload, shape.basis);
+            all_round_trip = all_round_trip && decoded && *decoded == shape.exclusions;
+            // §6.2: "A receiver does not reject a longer valid one."
+            const auto parsed = w::parse(w::encode(diff));
+            all_longer_accepted = all_longer_accepted && parsed.verdict == w::Verdict::ok;
+        }
+        const auto base = sh::valid_diff(shape, chosen);
+        for (const auto &frame : sh::hostile_frames(shape, base)) {
+            ++hostile;
+            if (w::parse(frame.frame).verdict != w::Verdict::malformed) {
+                std::printf("accepted %s on %s\n", frame.name.c_str(), shape.name.c_str());
+                ++failures;
+            }
+        }
+        for (const auto &frame : sh::hostile_reply_frames(shape)) {
+            ++hostile;
+            if (w::parse(frame.frame).verdict != w::Verdict::malformed) {
+                std::printf("accepted %s on %s\n", frame.name.c_str(), shape.name.c_str());
+                ++failures;
+            }
+        }
+        if (const auto outside = sh::outside_basis_frame(shape, base)) {
+            const auto parsed = w::parse(*outside);
+            CHECK(parsed.verdict == w::Verdict::ok);
+            const auto &d = std::get<w::Diff>(*parsed.message);
+            CHECK(!o::capture::decode_exclusions(d.encoding, d.exclusion_count, d.payload, shape.basis));
+        }
+    });
+    CHECK(shapes >= 1311);
+    CHECK(all_round_trip);
+    CHECK(all_sizes);
+    CHECK(all_choices);
+    CHECK(all_longer_accepted);
+    // Each encoding is the shortest somewhere, so the table exercises all three.
+    CHECK(choices[0] > 0 && choices[1] > 0 && choices[2] > 0);
+    std::printf("exclusion shapes: %llu, hostile frames: %llu, chosen raw/bitmap/rank: %llu/%llu/%llu\n",
+                static_cast<unsigned long long>(shapes), static_cast<unsigned long long>(hostile), static_cast<unsigned long long>(choices[0]),
+                static_cast<unsigned long long>(choices[1]), static_cast<unsigned long long>(choices[2]));
+    // Hand-worked: 16 IDs excluding ranks 0 and 15. raw 16, bitmap 2, rank 1+1=2: a tie goes to
+    // the lower value, bitmap, while the simulator's raw form of the same subset is 8 times longer.
+    sh::Shape tie;
+    for (u64 i = 1; i <= 16; ++i) tie.basis.push_back(i);
+    tie.exclusions = {1, 16};
+    CHECK((sh::payload_sizes(tie) == std::array<u64, 3>{16, 2, 2}));
+    CHECK(sh::expected_encoding(tie) == w::BITMAP);
+    // 800 IDs excluding one: raw 8, bitmap 100, rank 1 or 3, by the first rank's width.
+    sh::Shape one;
+    for (u64 i = 1; i <= 800; ++i) one.basis.push_back(i);
+    one.exclusions = {253};
+    CHECK((sh::payload_sizes(one) == std::array<u64, 3>{8, 100, 1}));
+    one.exclusions = {254};
+    CHECK((sh::payload_sizes(one) == std::array<u64, 3>{8, 100, 3}));
+    CHECK(sh::expected_encoding(one) == w::RANK);
+}
+
+int main() {
+    primitives();
+    exclusion_shape_cases();
+    scheduler_cases();
+    wire_cases();
+    run_table_cases();
+    cut_cases();
+    constraint_cases();
+    constraint_scenario_cases();
+    capture_cases();
+    vote_cases();
+    set_class_cases();
+    journal_cases();
+    std::printf("%llu checks, %llu failures\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(failures));
+    return failures == 0 ? 0 : 1;
+}

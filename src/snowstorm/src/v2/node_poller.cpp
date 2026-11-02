@@ -1,0 +1,313 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see COPYING.
+//
+// Poller: reply correlation, validation and votes (§§6.5, 6.6), fallback decoding and rescue
+// (§6.7). Every vote comes from bytes on the wire. A terminal slot casts no vote and leaves K
+// alone. The received cells are immutable: the engine peels a residual it derives from them.
+#include "node_vote_rules.h"
+#include "../difference_floor.h"
+#include <algorithm>
+namespace snowstorm::v2 {
+using detail::CaptureRecord;
+using detail::Slot;
+
+void SnowstormNode::Impl::resolve_terminal(Slot &slot, TerminalCause cause) {
+    slot.state = SlotState::terminal;
+    slot.cause = cause;
+}
+void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, rules::ItemVote vote) {
+    if (vote == rules::ItemVote::abstain) return;
+    if (vote == rules::ItemVote::yes) ++record.yes; else ++record.no;
+    slot.observed = true;
+}
+PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit) {
+    PeelResult result;
+    const auto current = peeler_.storage();
+    PeelerCapacity needed;
+    needed.max_symbols = std::max<std::size_t>(current.max_symbols, residual.size());
+    needed.max_claims = std::max<std::size_t>(current.max_claims, static_cast<std::size_t>(std::min<std::uint64_t>(claim_limit, 4 * residual.size() + 16)));
+    // A positive claim joins the engine's working reference until the attempt ends.
+    needed.max_reference_items = std::max<std::size_t>(current.max_reference_items, reference.size() + needed.max_claims);
+    needed.max_symbol_index = limits_.max_symbol_index;
+    try {
+        peeler_.reserve_storage(needed);
+        peel_items_.resize(needed.max_claims);
+        peel_audits_.resize(needed.max_claims);
+    } catch (const std::bad_alloc &) {
+        result.error = Error::capacity;
+        return result;
+    }
+    result.error = peeler_.reset(reference);
+    if (result.error == Error::ok) result.error = peeler_.append(residual);
+    if (result.error != Error::ok) return result;
+    peel_count_ = 0;
+    peel_limit_ = claim_limit;
+    DecodePolicy policy;
+    policy.context = this;
+    policy.accept = [](void *context, const DecodeResult &decoded) noexcept -> Error {
+        auto &self = *static_cast<Impl *>(context);
+        if (decoded.size > self.peel_limit_ - self.peel_count_) return Error::capacity;
+        self.peel_count_ += decoded.size;
+        return Error::ok;
+    };
+    result = peeler_.run(peel_items_, peel_audits_, policy);
+    // §12: a peel over its claim limit commits nothing. A partial list would let a peer pick which
+    // claims this node acts on, and the retained residual can still resolve when Ref changes.
+    if (result.error == Error::capacity) {
+        result.item_count = 0;
+        result.audit_count = 0;
+    }
+    return result;
+}
+void SnowstormNode::Impl::commit_decodes(const PeelResult &result, PeerId peer, bool inbound) {
+    for (std::size_t i = 0; i < result.audit_count; ++i) last_call_.decodes.push_back({peer, inbound, peel_audits_[i]});
+}
+void SnowstormNode::Impl::drop_retained(std::size_t slot) {
+    auto &retained = round_.retained;
+    retained.erase(std::remove_if(retained.begin(), retained.end(), [&](const auto &r) { return r.slot == slot; }), retained.end());
+}
+/** §6.5: only a correlated frame is parsed. */
+void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes) {
+    std::size_t slot_index = round_.slots.size();
+    if (round_.open) {
+        for (std::size_t i = 0; i < round_.slots.size(); ++i) {
+            if (round_.slots[i].peer == peer && round_.slots[i].poll_id == correlation.poll_id) { slot_index = i; break; }
+        }
+    }
+    if (slot_index == round_.slots.size()) {
+        ++counters_.stale_replies;
+        return;
+    }
+    auto &slot = round_.slots[slot_index];
+    if (slot.state != SlotState::unanswered) {
+        ++counters_.duplicate_replies;
+        return;
+    }
+    const auto measure = [&] { state.estimate = std::max<Time>(1, now_ - slot.sent); };
+    const auto parsed = parse(bytes);
+    if (parsed.error != ParseError::ok) {
+        measure();
+        resolve_terminal(slot, TerminalCause::malformed);
+        switch (parsed.error) {
+        case ParseError::resource_limit: break;  // Not the sender's fault.
+        case ParseError::count_overflow: misbehaved(peer, Misbehavior::count_overflow); break;
+        case ParseError::oversize: misbehaved(peer, Misbehavior::oversize_or_limit); break;
+        default: misbehaved(peer, Misbehavior::malformed_message); break;
+        }
+        return;
+    }
+    const auto header_of = [](const auto &message) -> const Header & { return message.header; };
+    const auto &header = std::visit(header_of, *parsed.message);
+    if (header.tip_context != tip_ || header.epoch != round_.epoch || header.prefix_root != round_.prefix_root || header.poll_id != slot.poll_id) {
+        measure();
+        resolve_terminal(slot, TerminalCause::header_mismatch);
+        misbehaved(peer, Misbehavior::inconsistent_reply);
+        return;
+    }
+    if (const auto *abstain = std::get_if<ReplyAbstain>(&*parsed.message)) {
+        // An abstention does not measure transfer of a reply (§6.9).
+        switch (abstain->reason) {
+        case AbstainReason::behind_epoch: resolve_terminal(slot, TerminalCause::abstain_behind_epoch); break;
+        case AbstainReason::prefix_mismatch:
+            resolve_terminal(slot, TerminalCause::abstain_prefix_mismatch);
+            ++round_.prefix_mismatches;
+            break;
+        case AbstainReason::resource_limited: resolve_terminal(slot, TerminalCause::abstain_resource_limited); break;
+        case AbstainReason::tip_mismatch: resolve_terminal(slot, TerminalCause::abstain_tip_mismatch); break;
+        }
+        return;
+    }
+    measure();
+    if (const auto *match = std::get_if<ReplyMatch>(&*parsed.message)) {
+        handle_match(slot, *match);
+    } else if (const auto *diff = std::get_if<ReplyDiff>(&*parsed.message)) {
+        handle_diff(slot, *diff);
+    } else if (const auto *reply = std::get_if<Reply>(&*parsed.message)) {
+        handle_fallback(slot_index, *reply);
+    } else {
+        // peek_correlation never reports a POLL; kept total in case of a kind byte mismatch.
+        resolve_terminal(slot, TerminalCause::malformed);
+        misbehaved(peer, Misbehavior::malformed_message);
+    }
+}
+void SnowstormNode::Impl::handle_match(Slot &slot, const ReplyMatch &reply) {
+    if (reply.proof != candidate_proof(slot.nonce, round_.candidates)) {
+        resolve_terminal(slot, TerminalCause::invalid_proof);
+        misbehaved(slot.peer, Misbehavior::inconsistent_reply);
+        return;
+    }
+    slot.state = SlotState::voted;
+    slot.root_match = true;
+    slot.observed = true;
+    ++round_.matches;
+    for (auto &record : round_.capture) vote(record, slot, rules::match_vote(record.candidate));
+    ++round_.sizing.match_or_diff_replies;
+    sizing_policy_->record(DecodedObservation{0, 0});
+}
+/** §6.6: a captured item votes YES exactly when it is in the asserted candidate set. */
+void SnowstormNode::Impl::vote_all(Slot &slot, std::span<const ShortId> asserted) {
+    std::size_t agreeing{};
+    for (auto &record : round_.capture) {
+        const bool yes = std::binary_search(asserted.begin(), asserted.end(), record.id);
+        vote(record, slot, rules::asserted_vote(yes));
+        if (yes && record.candidate) ++agreeing;
+    }
+    if (agreeing == round_.candidates.size() && asserted.size() == round_.candidates.size()) ++counters_.same_ids_different_root;
+}
+void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
+    if (reply.root_vote == round_.root) {
+        resolve_terminal(slot, TerminalCause::inconsistent_reply);
+        misbehaved(slot.peer, Misbehavior::inconsistent_reply);
+        return;
+    }
+    // set_size needs no limit here: the checked sum below ties it to lists that are limited.
+    if (reply.missing.size() + reply.wanted.size() > limits_.max_outbound_claims) {
+        resolve_terminal(slot, TerminalCause::over_limit);
+        return;
+    }
+    const auto &a_cap = round_.advertised;
+    const auto diff_failed = [&] { resolve_terminal(slot, TerminalCause::diff_mismatch); };
+    const auto in_a = [&](ShortId id) { return std::binary_search(a_cap.begin(), a_cap.end(), id); };
+    if (!std::all_of(reply.wanted.begin(), reply.wanted.end(), in_a) || std::any_of(reply.missing.begin(), reply.missing.end(), in_a)) {
+        diff_failed();
+        return;
+    }
+    const auto expected = static_cast<unsigned __int128>(a_cap.size()) + reply.missing.size() - reply.wanted.size();
+    if (expected != reply.set_size) {
+        diff_failed();
+        return;
+    }
+    // §6.2: the immutable basis: (A_cap \ wanted) ∪ missing, ascending.
+    std::vector<ShortId> without, basis, excluded;
+    std::set_difference(a_cap.begin(), a_cap.end(), reply.wanted.begin(), reply.wanted.end(), std::back_inserter(without));
+    std::set_union(without.begin(), without.end(), reply.missing.begin(), reply.missing.end(), std::back_inserter(basis));
+    if (basis_check(slot.nonce, basis) != reply.basis_check) {
+        resolve_terminal(slot, TerminalCause::basis_check_mismatch);
+        return;
+    }
+    if (!decode_exclusions(reply, basis, excluded)) {
+        diff_failed();
+        return;
+    }
+    std::vector<ShortId> asserted;
+    std::set_difference(basis.begin(), basis.end(), excluded.begin(), excluded.end(), std::back_inserter(asserted));
+    slot.state = SlotState::voted;
+    vote_all(slot, asserted);
+    ++round_.sizing.match_or_diff_replies;
+    const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
+    sizing_policy_->record(DecodedObservation{difference, difference});
+    const auto donor = slot.peer;
+    for (const auto id : reply.missing) discover(id, donor);
+}
+/** §§6.6, 6.7. */
+void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &reply) {
+    auto &slot = round_.slots[slot_index];
+    if (reply.root_vote == round_.root) {
+        resolve_terminal(slot, TerminalCause::inconsistent_reply);
+        misbehaved(slot.peer, Misbehavior::inconsistent_reply);
+        return;
+    }
+    // Q9 as for a poll. An exclusion list longer than Ref plus every claim could never be valid.
+    if (reply.set_size > detail::LARGEST_CONFIGURABLE_M || reply.cells.size() > limits_.max_cells ||
+        reply.exclusions.size() > limits_.max_set_size + limits_.max_outbound_claims) {
+        resolve_terminal(slot, TerminalCause::over_limit);
+        return;
+    }
+    ++round_.sizing.fallback_replies;
+    const auto donor = slot.peer;
+    std::vector<ShortId> reference;
+    collect_reference(reference);
+    std::vector<SymbolIndex> indices(reply.cells.size());
+    std::vector<Cell> encoded(reply.cells.size());
+    for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+    encode_ids(reference, indices, encoded);
+    std::vector<IndexedCell> residual(reply.cells.size());
+    bool contradiction = false;
+    for (std::size_t i = 0; i < residual.size(); ++i) {
+        residual[i] = {indices[i], reply.cells[i]};
+        if (cell_subtract(residual[i].cell, encoded[i]) != Error::ok) contradiction = true;
+    }
+    PeelResult peeled;
+    if (!contradiction) {
+        peeled = run_peeler(reference, residual, limits_.max_outbound_claims);
+        contradiction = peeled.error != Error::ok && peeled.error != Error::capacity;
+    }
+    if (contradiction) {
+        ++counters_.peel_contradictions;
+        resolve_terminal(slot, TerminalCause::inconsistent_reply);
+        return;
+    }
+    const auto decoded = std::span<const SignedItem>(peel_items_.data(), peeled.item_count);
+    std::vector<ShortId> plus, minus;
+    for (const auto &item : decoded) (item.sign == Sign::positive ? plus : minus).push_back(item.item);
+    std::sort(plus.begin(), plus.end());
+    std::sort(minus.begin(), minus.end());
+    const auto in = [](const std::vector<ShortId> &list, ShortId id) { return std::binary_search(list.begin(), list.end(), id); };
+    commit_decodes(peeled, donor, false);
+    if (peeled.done) {
+        // Ŝ = (Ref ∪ D+) \ D-, and every exclusion must name a member of it.
+        const auto size = static_cast<unsigned __int128>(reference.size()) + plus.size() - minus.size();
+        const auto present = [&](ShortId id) { return in(plus, id) || (in(reference, id) && !in(minus, id)); };
+        const bool sane = size == reply.set_size && std::all_of(reply.exclusions.begin(), reply.exclusions.end(), present);
+        if (!sane) {
+            ++counters_.reconstruction_mismatches;
+            resolve_terminal(slot, TerminalCause::reconstruction_mismatch);
+        } else {
+            slot.state = SlotState::voted;
+            std::size_t agreeing{};
+            for (auto &record : round_.capture) {
+                const bool yes = present(record.id) && !in(reply.exclusions, record.id);
+                vote(record, slot, rules::asserted_vote(yes));
+                if (yes && record.candidate) ++agreeing;
+            }
+            const auto asserted = static_cast<unsigned __int128>(reply.set_size) - reply.exclusions.size();
+            if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) ++counters_.same_ids_different_root;
+            ++round_.sizing.decoded_replies;
+            const std::uint64_t count = plus.size() + minus.size();
+            sizing_policy_->record(DecodedObservation{count, count});
+        }
+    } else {
+        slot.state = SlotState::voted;
+        // §6.6: with nothing decoded the reply is undecoded, and all items abstain.
+        if (!decoded.empty()) for (auto &record : round_.capture) {
+            vote(record, slot, rules::partial_vote(in(reply.exclusions, record.id), in(minus, record.id), in(plus, record.id)));
+        }
+        const auto floor = snowstorm::detail::honest_difference_floor(peeled.item_count, std::max<std::uint64_t>(peeled.stuck, 1), Error::ok);
+        sizing_policy_->record(CensoredFailure{reply.cells.size(), floor ? floor->at_least : 0});
+        // The residual stays invariant against Ref from here on, with its own index per cell.
+        round_.retained.push_back({slot_index, donor, std::move(residual), false});
+    }
+    // §6.7: committed positives start fetches. They may mark retained replies dirty.
+    const std::vector<SignedItem> committed(decoded.begin(), decoded.end());
+    for (const auto &item : committed) {
+        if (item.sign == Sign::positive) discover(item.item, donor);
+    }
+}
+/** §6.7: retried in poll order until none is dirty. Rescue discovers donors and starts fetches,
+ * adds no observation and upgrades no earlier abstention. */
+void SnowstormNode::Impl::run_rescue() {
+    for (;;) {
+        std::size_t next = round_.retained.size();
+        for (std::size_t i = 0; i < round_.retained.size(); ++i) {
+            if (round_.retained[i].dirty && (next == round_.retained.size() || round_.retained[i].slot < round_.retained[next].slot)) next = i;
+        }
+        if (next == round_.retained.size()) return;
+        round_.retained[next].dirty = false;
+        std::vector<ShortId> reference;
+        collect_reference(reference);
+        const auto slot = round_.retained[next].slot;
+        const auto donor = round_.retained[next].peer;
+        const auto peeled = run_peeler(reference, round_.retained[next].residual, limits_.max_outbound_claims);
+        if (peeled.error != Error::ok && peeled.error != Error::capacity) {
+            ++counters_.peel_contradictions;
+            continue;  // The attempt is discarded and the reply stays for a later change.
+        }
+        commit_decodes(peeled, donor, false);
+        const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
+        if (peeled.done) drop_retained(slot);
+        for (const auto &item : committed) {
+            if (item.sign == Sign::positive) discover(item.item, donor);
+        }
+    }
+}
+} // namespace snowstorm::v2

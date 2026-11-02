@@ -1,0 +1,102 @@
+# Copyright (c) 2026 The Lotus developers
+# Distributed under the MIT software license; see the accompanying COPYING.
+add_library(snowstorm-v2-oracle OBJECT EXCLUDE_FROM_ALL
+    oracle/common.cpp
+    oracle/wire_model.cpp
+    oracle/run_table_model.cpp
+    oracle/cut_model.cpp
+    oracle/constraint_model.cpp
+    oracle/capture_model.cpp
+    oracle/exclusion_shapes.cpp
+    oracle/vote_model.cpp
+    oracle/set_class_model.cpp
+    oracle/journal_model.cpp
+    # The existing independent field, schedule and cell models, unchanged.
+    ../oracle/field.cpp
+    ../oracle/schedule.cpp
+    ../oracle/model.cpp
+)
+target_compile_features(snowstorm-v2-oracle PUBLIC cxx_std_20)
+target_link_libraries(snowstorm-v2-oracle PRIVATE Boost::boost)
+
+add_executable(snowstorm-v2-oracle-self-tests EXCLUDE_FROM_ALL
+    oracle/self_tests.cpp
+    $<TARGET_OBJECTS:snowstorm-v2-oracle>
+)
+target_compile_features(snowstorm-v2-oracle-self-tests PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-v2-oracle-self-tests PRIVATE Boost::boost)
+
+add_executable(snowstorm-v2-run-table EXCLUDE_FROM_ALL
+    oracle/run_table_tool.cpp
+    $<TARGET_OBJECTS:snowstorm-v2-oracle>
+)
+target_compile_features(snowstorm-v2-run-table PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-v2-run-table PRIVATE Boost::boost)
+find_package(Threads REQUIRED)
+target_link_libraries(snowstorm-v2-run-table PRIVATE Threads::Threads)
+
+# The whole v2 harness and suite, compiled without linking anything. No node is needed for this.
+set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
+    harness/body.cpp
+    harness/transcript.cpp
+    harness/host.cpp
+    harness/scripted.cpp
+    acceptance/main.cpp
+    acceptance/fixture_v2.cpp
+    acceptance/kept/fixture.cpp
+    acceptance/kept/field_tests.cpp
+    acceptance/kept/cell_tests.cpp
+    acceptance/kept/schedule_tests.cpp
+    acceptance/kept/sketch_tests.cpp
+    acceptance/kept/peeler_tests.cpp
+    acceptance/kept/setstore_tests.cpp
+    acceptance/adversarial_tests.cpp
+    acceptance/hostile_input_tests.cpp
+    acceptance/session_tests.cpp
+    acceptance/recovery_tests.cpp
+    acceptance/transition_tests.cpp
+    acceptance/pooling_tests.cpp
+    acceptance/arrival_tests.cpp
+    acceptance/cut_tests.cpp
+    acceptance/voting_tests.cpp
+    acceptance/evidence_tests.cpp
+    acceptance/constraint_tests.cpp
+    acceptance/capture_tests.cpp
+    acceptance/exclusion_codec_tests.cpp
+    acceptance/frozen_tests.cpp
+    acceptance/determinism_tests.cpp
+    acceptance/timing_tests.cpp
+    acceptance/sizing_tests.cpp
+    acceptance/commitment_tests.cpp
+    acceptance/budget_tests.cpp
+)
+add_library(snowstorm-v2-acceptance-objects OBJECT EXCLUDE_FROM_ALL ${SNOWSTORM_V2_ACCEPTANCE_SOURCES})
+target_compile_features(snowstorm-v2-acceptance-objects PRIVATE cxx_std_20)
+target_include_directories(snowstorm-v2-acceptance-objects PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+)
+target_link_libraries(snowstorm-v2-acceptance-objects PRIVATE Boost::boost)
+# Compiles every test object and builds the oracle self-tests. Links no node.
+add_custom_target(snowstorm-v2-compile DEPENDS snowstorm-v2-acceptance-objects snowstorm-v2-oracle-self-tests)
+
+# The acceptance runner, for when the node library exists. It is deliberately outside `check`
+# and outside the frozen v1 registration until the freeze procedure generates a manifest.
+if(TARGET snowstorm)
+    add_executable(test-snowstorm-v2 EXCLUDE_FROM_ALL
+        $<TARGET_OBJECTS:snowstorm-v2-acceptance-objects>
+        $<TARGET_OBJECTS:snowstorm-v2-oracle>
+    )
+    target_compile_features(test-snowstorm-v2 PRIVATE cxx_std_20)
+    target_link_libraries(test-snowstorm-v2 PRIVATE snowstorm Boost::boost Threads::Threads)
+    # T15 across processes, which needs a linked runner and the parent checkout's specification path.
+    add_custom_target(snowstorm-v2-determinism
+        COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_TEST_EXECUTABLE=$<TARGET_FILE:test-snowstorm-v2>"
+            "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_determinism.cmake"
+        DEPENDS test-snowstorm-v2 VERBATIM)
+endif()
+
+# Guards that need no node. Run with `cmake -P`, or through the custom target.
+add_custom_target(snowstorm-v2-guards
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_oracle_boundary.cmake"
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_map_coverage.cmake"
+    VERBATIM)

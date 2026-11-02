@@ -1,0 +1,433 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see COPYING.
+// The state of one Snowstorm node (contract v4.1). Member functions are defined by subsystem:
+//   node.cpp          apply, configuration, peers, timers, stats (§§1, 10, 11.6, 12)
+//   node_sets.cpp     bodies, admission, removal, effective preference, cut, freeze (§§5, 8.5)
+//   node_idle.cpp     the idle rules and the return step ([D9], [D10]): one replaceable seam
+//   node_recovery.cpp discovery, records, outcomes, waiting (§7)
+//   node_responder.cpp inbound polls, budget, range refusal, cell generation (§§5.6, 6.4, 12)
+//   node_poller.cpp   reply validation, votes and rescue (§§6.5-6.7)
+//   node_round.cpp    round start and end, timing, scoring, freeze test (§§6.8, 6.9, 8)
+//   node_journal.cpp  stale events, overflow, resync, tip reset (§11)
+#pragma once
+#include <snowstorm/v2/node.h>
+#include <snowstorm/cell.h>
+#include <snowstorm/peeler.h>
+#include <snowstorm/schedule.h>
+#include "../peeler_engine.h"
+#include "../sketch_engine.h"
+#include <map>
+#include <set>
+namespace snowstorm::v2 {
+namespace rules { enum class ItemVote : std::uint8_t; }
+namespace detail {
+/** §12: exact byte attribution of one node-based container. */
+/** §1.4: the largest valid max_set_size, floor((2^21-256)/8). */
+inline constexpr std::uint64_t LARGEST_CONFIGURABLE_M = (std::uint64_t{1} << 21) / 8 - 32;
+
+struct ResourceCounter {
+    std::uint64_t bytes{};
+    std::uint64_t records{};
+};
+template <typename T> class TrackedAlloc {
+public:
+    using value_type = T;
+    ResourceCounter *counter;
+    explicit TrackedAlloc(ResourceCounter &c) noexcept : counter(&c) {}
+    template <typename U> TrackedAlloc(const TrackedAlloc<U> &other) noexcept : counter(other.counter) {}
+    T *allocate(std::size_t n) {
+        auto *p = std::allocator<T>{}.allocate(n);
+        counter->bytes += n * sizeof(T);
+        counter->records += n;
+        return p;
+    }
+    void deallocate(T *p, std::size_t n) noexcept {
+        counter->bytes -= n * sizeof(T);
+        counter->records -= n;
+        std::allocator<T>{}.deallocate(p, n);
+    }
+    template <typename U> bool operator==(const TrackedAlloc<U> &other) const noexcept { return counter == other.counter; }
+};
+template <typename K, typename V> using TMap = std::map<K, V, std::less<K>, TrackedAlloc<std::pair<const K, V>>>;
+template <typename K, typename V> using TMultimap = std::multimap<K, V, std::less<K>, TrackedAlloc<std::pair<const K, V>>>;
+template <typename K> using TSet = std::set<K, std::less<K>, TrackedAlloc<K>>;
+
+/** §5.1: one tracked body. Ordered through its handle; only these fields ever change. */
+struct BodyRec {
+    TxHandle tx;
+    ShortId id{};
+    mutable Incarnation incarnation{};
+    mutable BodyClass cls{BodyClass::open};
+    mutable bool live{true};
+    mutable bool in_w{};
+    mutable bool blocked_conflict{};
+    mutable bool blocked_dependency{};
+    mutable bool kept{};           // Working flag of the §8.5 computation.
+    mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
+    BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
+    TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
+};
+struct BodyLess {
+    using is_transparent = void;
+    static TxKey of(const BodyRec &b) noexcept { return b.key(); }
+    static const TxKey &of(const TxKey &k) noexcept { return k; }
+    template <typename A, typename B> bool operator()(const A &a, const B &b) const noexcept { return of(a) < of(b); }
+};
+enum class RunSide : std::uint8_t { none, out, in };
+/** §8: one item lifetime. An item exists for an active ID, a Pending ID with a current
+ * target, or an ID whose bodies FINAL-out retired. */
+struct Item {
+    std::uint64_t lifetime{};
+    std::uint64_t count_in{};
+    std::uint64_t count_out{};
+    std::uint64_t run_score{};
+    std::uint32_t run_length{};
+    std::uint32_t active_bodies{};
+    std::uint32_t retired_bodies{};
+    std::uint32_t w_bodies{};
+    Preference preference{Preference::out};
+    Finality finality{Finality::none};
+    RunSide run_side{RunSide::none};
+    bool pending{};
+    bool blocked{};
+    bool double_final_reported{};
+};
+/** §7.2: one recovery record. The expected hash lives in its own small table. */
+struct RecoveryRecord {
+    static constexpr Time NO_DEADLINE{-1};
+    FetchId token{};
+    EpochNumber recovery_epoch{};
+    PeerId first_donor{};
+    PeerId in_flight{};
+    Time deadline{NO_DEADLINE};
+    std::uint32_t retries{};
+    RecordState state{RecordState::in_flight};
+    bool has_token{};
+    bool waited{};  // Has entered final_in_waiting, so the deadline counts from that entry.
+    std::vector<PeerId> donors;
+};
+/** §12: a token bucket in micro-units, so slow refill loses nothing to rounding. */
+struct Bucket {
+    unsigned __int128 micro{};
+    Time updated{};
+};
+/** §11.6: one connection. */
+struct PeerState {
+    Bucket budget;
+    std::optional<Time> estimate;
+    Time rtt{};
+    std::uint32_t fault_marks{};
+    std::uint32_t refusal_marks{};
+    std::uint32_t claims{};
+    bool compatible{};
+    bool pollable{};
+    bool quota_reported{};
+    bool over_mark_quota{};
+};
+/** §6.5: one captured record. Vote totals accumulate here as replies arrive. */
+struct CaptureRecord {
+    ShortId id{};
+    std::uint64_t lifetime{};
+    std::uint16_t yes{};
+    std::uint16_t no{};
+    bool advertised{};
+    bool candidate{};
+};
+struct Slot {
+    PeerId peer{};
+    PollId poll_id{};
+    Nonce nonce{};
+    Time sent{};
+    SlotState state{SlotState::unanswered};
+    TerminalCause cause{TerminalCause::none};
+    bool root_match{};
+    bool observed{};
+};
+/** §6.7: an incomplete fallback reply: its cells and one invariant residual per index. */
+struct RetainedReply {
+    std::size_t slot{};
+    PeerId peer{};
+    std::vector<IndexedCell> residual;
+    bool dirty{};
+};
+struct Round {
+    bool open{};
+    std::uint32_t population{};
+    std::uint32_t k{};
+    std::uint32_t threshold{};
+    Time start{};
+    Time deadline{};
+    Time duration{};
+    EpochNumber epoch{};
+    Root prefix_root{};
+    Root root{};
+    std::uint64_t set_size{};
+    std::uint32_t matches{};
+    std::uint32_t prefix_mismatches{};
+    std::vector<CaptureRecord> capture;
+    std::vector<ShortId> advertised;  // A_cap, ascending.
+    std::vector<ShortId> candidates;  // IDs(W) at capture, ascending.
+    std::vector<Slot> slots;
+    std::vector<RetainedReply> retained;
+    RoundSizingSummary sizing;
+};
+/** §5.6: one frozen batch. Bodies stay in the tracked table; this holds distinct IDs. */
+struct BatchRecord {
+    EpochNumber epoch{};
+    Root overlay_root{};
+    Root prefix_root{};
+    std::uint64_t size{};
+    std::vector<ShortId> ids;
+};
+/** What the ended round leaves for the next duration and open time (§6.9). */
+struct RoundMemory {
+    bool has_previous{};      // A round was opened since the last tip.
+    Time start{};
+    Time duration{};
+    Time end{};
+    bool no_observation{};
+    bool duration_valid{};    // Cleared at rollover and tip: use the normal duration.
+    bool root_success{};
+    std::uint32_t matches{};
+    std::uint32_t unanswered{};
+};
+enum Resource : std::size_t {
+    R_BODIES, R_BY_ID, R_SPENT, R_ITEMS, R_RECORDS, R_HASHES, R_TOKENS, R_DEADLINES,
+    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_COUNT
+};
+} // namespace detail
+
+class SnowstormNode::Impl {
+    using BodyPtr = const detail::BodyRec *;
+    using Record = detail::RecoveryRecord;
+public:
+    explicit Impl(Config config);
+    Actions apply(const Event &event, Time now);
+    ApiError last_error() const noexcept { return error_; }
+    Stats stats() const;
+
+private:
+    // --- node.cpp.
+    void handle(const TxAdmitted &event);
+    void handle(const TxRemoved &event);
+    void handle(const BodyOutcome &event);
+    void handle(const PeerConnected &event);
+    void handle(const PeerDisconnected &event);
+    void handle(const WireMessage &event);
+    void handle(const TimerFired &event);
+    void handle(const EpochCutRequest &event);
+    void handle(const TipChanged &event);
+    void handle(const JournalOverflowed &event);
+    void handle(const MempoolResync &event);
+    void schedule_timer();
+    std::optional<Time> next_wakeup() const;
+    std::uint32_t pollable_peers() const noexcept;
+    void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
+    void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
+    bool idle_cut_ready() const noexcept;
+
+    // --- node_sets.cpp.
+    static bool valid_entry(const AdmittedEntry &entry) noexcept;
+    ApiError admit(const AdmittedEntry &entry);
+    BodyPtr insert_body(const AdmittedEntry &entry, ShortId id);
+    void erase_body(BodyPtr body);
+    void make_active(BodyPtr body, Preference fresh_preference);
+    void remove_tracked(BodyPtr body);
+    detail::Item &fresh_item(ShortId id, Preference preference);
+    bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;
+    bool conflicts_active(BodyPtr body) const;
+    bool has_active_child(BodyPtr body) const;
+    bool has_body_class(ShortId id, BodyClass cls) const;
+    bool in_ref(ShortId id) const;
+    bool in_id_a(ShortId id) const;
+    void sync_ref(ShortId id, bool before);
+    void ref_delta(ShortId id, Sign sign);
+    template <typename F> void with_ref(ShortId id, F &&mutate) {
+        const bool before = in_ref(id);
+        mutate();
+        sync_ref(id, before);
+    }
+    void recompute_candidate();
+    void set_in_w(BodyPtr body, bool value, bool &changed);
+    void candidate_changed();
+    void clear_root_run();
+    void clear_sketch();
+    const Root &working_root() const;
+    void ensure_working_view() const;
+    void collect_advertised(std::vector<ShortId> &out) const;
+    void collect_candidates(std::vector<ShortId> &out) const;
+    void collect_exclusions(std::vector<ShortId> &out) const;
+    void collect_reference(std::vector<ShortId> &out) const;
+    void perform_cut();
+    void select_open_bodies(std::uint64_t &selected, std::uint64_t &deferred);
+    void freeze();
+
+    // --- node_idle.cpp: every idle rule that simulation may change ([D9], [D10]).
+    bool is_idle() const noexcept { return w_bodies_ == 0; }
+    void idle_disclosure();
+    void return_step();
+
+    // --- node_recovery.cpp.
+    void discover(ShortId id, PeerId donor);
+    bool over_quota(PeerId donor) const;
+    bool usable_donor(ShortId id, PeerId peer) const;
+    void register_donor(ShortId id, Record &record, PeerId donor);
+    void create_record(ShortId id, PeerId donor, bool targeted);
+    void start_fetch(ShortId id, Record &record, PeerId donor);
+    void end_record(ShortId id, bool end_item);
+    void abandon_record(ShortId id);
+    void lost_fetch(ShortId id, Record &record, PeerId failed);
+    void enter_final_wait(ShortId id, Record &record);
+    void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
+    bool add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault);
+    void charge_mark(PeerId donor, bool fault);
+    void set_deadline(ShortId id, Record &record, Time at);
+    void clear_deadline(ShortId id, Record &record);
+    void expire_records();
+    void retry_waiting_records();
+    bool final_in_pending() const;
+    void forget_donor(PeerId peer);
+    void make_records_dormant();
+
+    // --- node_responder.cpp.
+    void handle_poll(PeerId peer, detail::PeerState &state, ByteSpan bytes);
+    bool select_state(const Header &header, const detail::BatchRecord *&history) const;
+    /** End of the one staged extension, or 0 when none is staged. */
+    std::uint64_t staged_end() const noexcept {
+        const auto range = sketch_.extension_range();
+        return range ? range->end : 0;
+    }
+    void send_abstain(PeerId peer, const Header &header, AbstainReason reason);
+    void send_message(PeerId peer, const Message &message);
+    void refill(detail::PeerState &state);
+    /** The balance as of the last event, without changing the bucket. */
+    unsigned __int128 topped_up(const detail::Bucket &bucket, std::uint64_t rate, std::uint64_t burst) const noexcept;
+    bool run_extension(detail::PeerState &state);
+    bool can_pay(const detail::PeerState &state, std::uint64_t units) const noexcept;
+    void charge(detail::PeerState &state, std::uint64_t units) noexcept;
+    void refund(detail::PeerState &state, std::uint64_t units) noexcept;
+    bool prepare_prefix(detail::PeerState &state, std::uint64_t end);
+    bool encode_probe(detail::PeerState &state, std::span<const SymbolIndex> indices, std::vector<Cell> &out);
+    bool reserve_sketch(std::uint64_t cells);
+    bool encode_own_prefix(std::uint64_t cells, std::vector<Cell> &out);
+    static void encode_ids(std::span<const ShortId> ids, std::span<const SymbolIndex> indices, std::span<Cell> out) noexcept;
+
+    // --- node_poller.cpp.
+    void handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes);
+    void resolve_terminal(detail::Slot &slot, TerminalCause cause);
+    void handle_match(detail::Slot &slot, const ReplyMatch &reply);
+    void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
+    void handle_fallback(std::size_t slot_index, const Reply &reply);
+    void vote_all(detail::Slot &slot, std::span<const ShortId> asserted_candidates);
+    void vote(detail::CaptureRecord &record, detail::Slot &slot, rules::ItemVote vote);
+    PeelResult run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit);
+    void commit_decodes(const PeelResult &result, PeerId peer, bool inbound);
+    void run_rescue();
+    void drop_retained(std::size_t slot);
+
+    // --- node_round.cpp.
+    Time earliest_round_open() const;
+    bool can_open_round() const noexcept;
+    void open_round();
+    void end_round(Time logical_end);
+    void score_items();
+    void apply_final_out(ShortId id);
+    void evaluate_freeze();
+    void clear_nonterminal_runs();
+    void release_round();
+
+    // --- node_journal.cpp.
+    bool journal_stale(JournalSeq seq);
+    void reset_for_tip(const TipChanged &event, bool track);
+
+    // Configuration, fixed at construction. config_ comes first: it validates.
+    Config config_;
+    Limits limits_{};
+    std::shared_ptr<const RunTable> table_;
+    std::shared_ptr<const CommitmentFunction> commitment_;
+    std::shared_ptr<const SizingModel> sizing_model_;
+    std::shared_ptr<SizingPolicy> sizing_policy_;
+    std::uint64_t peer_rate_{}, peer_burst_{}, peer_start_{}, poll_base_{}, node_rate_{}, node_burst_{};
+
+    // One-call state.
+    Actions out_;
+    Time now_{};
+    ApiError error_{ApiError::ok};
+    CallObservation last_call_;
+    std::uint64_t call_sequence_{};
+
+    // Generators, preserved across tips.
+    std::uint64_t rng_state_{};
+    FetchId next_token_{1};
+    PollId next_poll_id_{1};
+    std::uint64_t next_lifetime_{1};
+
+    // Tip state (§5.1).
+    bool has_tip_{};
+    TipContext tip_{};
+    ShortIdKey key_{};
+    TipGeneration generation_{};
+    EpochNumber epoch_{1};
+    JournalSeq last_seq_{};
+    bool resync_pending_{};
+    bool cut_due_{};
+    std::optional<Time> last_cut_;
+    bool suspended_{};
+    bool defer_recompute_{};
+    bool recompute_requested_{};
+    std::uint32_t latched_k_{};
+    CommitmentViewRef prefix_view_;
+    mutable CommitmentViewRef working_view_;
+    Root prefix_root_{};
+    mutable Root working_root_{};
+    mutable bool working_dirty_{};
+    std::uint32_t root_run_length_{};
+    std::uint64_t root_run_score_{};
+    std::uint64_t open_bodies_{}, active_bodies_{}, retired_bodies_{}, frozen_bodies_{}, w_bodies_{}, indexed_inputs_{};
+    std::uint64_t candidate_ids_{};
+
+    std::array<detail::ResourceCounter, detail::R_COUNT> resources_{};
+    std::set<detail::BodyRec, detail::BodyLess, detail::TrackedAlloc<detail::BodyRec>> bodies_;
+    detail::TMultimap<ShortId, BodyPtr> by_id_;
+    detail::TMultimap<OutPointKey, BodyPtr> spent_;
+    detail::TMap<ShortId, detail::Item> items_;
+    detail::TMap<ShortId, Record> records_;
+    detail::TMap<ShortId, TxHash> hashes_;
+    detail::TMap<FetchId, ShortId> tokens_;
+    detail::TSet<std::pair<Time, ShortId>> deadlines_;
+    detail::TSet<ShortId> probation_, rejected_, local_rejected_;
+    detail::TSet<std::pair<PeerId, ShortId>> unavailable_;
+    detail::TMap<Root, EpochNumber> prefix_index_;
+    detail::TMap<PeerId, detail::PeerState> peers_;
+    std::vector<detail::BatchRecord> batches_;
+    mutable std::vector<TxHandle> view_members_;
+    detail::Bucket node_budget_;
+
+    detail::Round round_;
+    detail::RoundMemory memory_;
+    std::optional<PollShape> next_shape_;
+    std::uint64_t prefix_cells_{};  // §6.8: once nonzero, this epoch never returns to probing.
+    std::optional<Time> scheduled_at_;
+
+    // Engines and reusable workspace, all counted in stats().
+    snowstorm::detail::SketchEngine sketch_;
+    /** The engine publishes exactly [0,cached_cells_): only prefixes are ever cached. */
+    std::uint64_t cached_cells_{};
+    /** §12: the one probe index above max_cells, cached once a poll has paid for it. */
+    bool sparse_probe_cached_{};
+    PeelerCapacity peeler_limits_;
+    PeelerCapacity peeler_start_;
+    snowstorm::detail::PeelerEngine peeler_;
+    std::vector<SignedItem> peel_items_;
+    std::vector<DecodeAudit> peel_audits_;
+    std::vector<ResidualCell> sizing_cells_;
+    std::vector<ResidualTerm> sizing_terms_;
+    std::uint64_t peel_count_{};
+    std::uint64_t peel_limit_{};
+
+    Counters counters_;
+};
+static_assert(sizeof(detail::BodyRec) + 32 <= 128 && sizeof(detail::Item) + 48 <= 128 &&
+              sizeof(detail::RecoveryRecord) + 48 <= 128 && sizeof(detail::BatchRecord) <= 128 &&
+              sizeof(detail::CaptureRecord) <= 128 && sizeof(detail::Slot) <= 128);
+} // namespace snowstorm::v2

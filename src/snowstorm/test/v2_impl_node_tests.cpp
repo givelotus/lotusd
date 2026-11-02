@@ -1,0 +1,792 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see COPYING.
+// White-box behaviour of the contract v4.1 node, driven only through apply and real frames.
+#include <boost/test/unit_test.hpp>
+#include <snowstorm/short_id.h>
+#include <snowstorm/v2/node.h>
+#include <algorithm>
+#include <map>
+#include <queue>
+#include <random>
+#include <functional>
+#include <iterator>
+#include <snowstorm/schedule.h>
+namespace snowstorm::v2 {
+namespace {
+TxId make_id(std::uint64_t value, Byte tag) {
+    TxId id{};
+    id[0] = tag;
+    for (int i = 0; i < 8; ++i) id[1 + i] = static_cast<Byte>(value >> (8 * i));
+    return id;
+}
+class Body final : public TxBody {
+public:
+    Body(std::uint64_t name, std::vector<OutPointKey> inputs, std::uint64_t variant = 0)
+        : txid_(make_id(name, 1)), hash_(make_id(name * 2 + variant, 2)), inputs_(std::move(inputs)) {}
+    TxId txid() const noexcept override { return txid_; }
+    TxHash tx_hash() const noexcept override { return hash_; }
+    std::span<const OutPointKey> spent_inputs() const noexcept override { return inputs_; }
+private:
+    TxId txid_;
+    TxHash hash_;
+    std::vector<OutPointKey> inputs_;
+};
+/** A set commitment by XOR of a mixed hash: path independent, and nothing else is needed here. */
+class View final : public CommitmentView {
+public:
+    Root value{};
+    std::uint64_t count{};
+    Root root() const noexcept override { return value; }
+    std::uint64_t size() const noexcept override { return count; }
+};
+class Commitment final : public CommitmentFunction {
+public:
+    CommitmentViewRef empty() const noexcept override { return std::make_shared<View>(); }
+    CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxHandle> inserted, std::span<const TxHandle> erased) const noexcept override {
+        auto next = std::make_shared<View>(static_cast<const View &>(*base));
+        const auto mix = [&](const TxHandle &tx) {
+            const auto hash = tx->tx_hash();
+            for (std::size_t i = 0; i < 32; ++i) next->value[i] ^= static_cast<Byte>(hash[i] * 167 + hash[(i + 1) % 32]);
+        };
+        for (const auto &tx : inserted) { mix(tx); ++next->count; }
+        for (const auto &tx : erased) { mix(tx); --next->count; }
+        return next;
+    }
+};
+TxHandle tx(std::uint64_t name) { return std::make_shared<Body>(name, std::vector<OutPointKey>{{make_id(name + 1000000, 3), 0}}); }
+Config base_config(std::uint64_t seed, std::uint64_t m = 256) {
+    Config config;
+    config.max_set_size = m;
+    config.sample_size = 8;
+    config.commitment = std::make_shared<Commitment>();
+    config.rng_seed = seed;
+    return config;
+}
+const ShortIdKey KEY{11, 22};
+TipContext tip_context() { TipContext tip{}; tip.fill(7); return tip; }
+TipChanged tip_event(std::vector<AdmittedEntry> surviving, JournalSeq seq = 1) {
+    TipChanged tip;
+    tip.context = tip_context();
+    tip.key = KEY;
+    tip.seq = seq;
+    tip.surviving = std::move(surviving);
+    return tip;
+}
+/** A small deterministic network with one latency, and a host that fetches from a shared pool. */
+struct Net {
+    struct Pending {
+        Time at;
+        std::uint64_t order;
+        std::size_t to;  // Index of the receiving node.
+        PeerId from;
+        Bytes bytes;
+        bool operator>(const Pending &other) const { return std::tie(at, order) > std::tie(other.at, other.order); }
+    };
+    std::vector<SnowstormNode> nodes;
+    std::priority_queue<Pending, std::vector<Pending>, std::greater<Pending>> wire;
+    std::vector<std::optional<Time>> timers;
+    std::map<ShortId, TxHandle> pool;
+    std::vector<std::vector<Frozen>> frozen;
+    std::vector<JournalSeq> seq;
+    std::vector<std::map<FetchId, std::pair<PeerId, ShortId>>> fetches;
+    std::vector<ProtocolAnomaly> anomalies;
+    std::vector<PeerMisbehaved> faults;
+    std::vector<std::string> transcript;
+    bool answer_fetches{true};
+    Time now{};
+    std::uint64_t order{};
+    Time latency{100};
+    std::uint64_t next_incarnation{1};
+    explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}) {
+        for (std::size_t i = 0; i < count; ++i) {
+            auto config = base_config(seed + i);
+            if (tune) tune(config);
+            nodes.emplace_back(config);
+        }
+        timers.resize(count);
+        frozen.resize(count);
+        seq.assign(count, 1);
+        fetches.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t j = 0; j < count; ++j) {
+                if (i != j) drive(i, PeerConnected{static_cast<PeerId>(j + 1), {WIRE_VERSION, 100, true}});
+            }
+        }
+    }
+    void note(std::size_t index, const Action &action) {
+        std::string line = std::to_string(now) + ":" + std::to_string(index) + ":" + std::to_string(action.index());
+        if (const auto *send = std::get_if<Send>(&action)) {
+            std::uint64_t hash = 14695981039346656037ULL;
+            for (const auto byte : send->bytes) hash = (hash ^ byte) * 1099511628211ULL;
+            line += ":" + std::to_string(send->peer) + ":" + std::to_string(hash);
+        }
+        transcript.push_back(std::move(line));
+    }
+    void drive(std::size_t index, const Event &event) {
+        auto actions = nodes[index].apply(event, now);
+        for (auto &action : actions) {
+            note(index, action);
+            if (auto *send = std::get_if<Send>(&action)) {
+                wire.push({now + latency, order++, static_cast<std::size_t>(send->peer - 1), static_cast<PeerId>(index + 1), std::move(send->bytes)});
+            } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
+                fetches[index][fetch->fetch_id] = {fetch->peer, fetch->short_id};
+            } else if (const auto *timer = std::get_if<ScheduleTimer>(&action)) {
+                if (!timers[index] || timer->at < *timers[index]) timers[index] = timer->at;
+            } else if (auto *batch = std::get_if<Frozen>(&action)) {
+                frozen[index].push_back(std::move(*batch));
+            } else if (const auto *anomaly = std::get_if<ProtocolAnomaly>(&action)) {
+                anomalies.push_back(*anomaly);
+            } else if (const auto *fault = std::get_if<PeerMisbehaved>(&action)) {
+                faults.push_back(*fault);
+            }
+        }
+    }
+    void admit(std::size_t index, const TxHandle &body) {
+        pool[short_id(KEY, body->tx_hash())] = body;
+        drive(index, TxAdmitted{{body, next_incarnation++}, ++seq[index]});
+    }
+    void tip(std::size_t index, const std::vector<TxHandle> &bodies) {
+        std::vector<AdmittedEntry> entries;
+        for (const auto &body : bodies) {
+            pool[short_id(KEY, body->tx_hash())] = body;
+            entries.push_back({body, next_incarnation++});
+        }
+        drive(index, tip_event(std::move(entries), ++seq[index]));
+    }
+    void serve_fetches() {
+        if (!answer_fetches) return;
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            auto taken = std::move(fetches[i]);
+            fetches[i].clear();
+            for (const auto &[token, what] : taken) {
+                const auto found = pool.find(what.second);
+                BodyOutcome outcome;
+                outcome.fetch_id = token;
+                if (found == pool.end()) {
+                    outcome.status = BodyStatus::not_found;
+                    drive(i, outcome);
+                    continue;
+                }
+                outcome.status = BodyStatus::admitted;
+                outcome.binding = BodyBinding::matched;
+                outcome.body_tx_hash = found->second->tx_hash();
+                drive(i, outcome);
+                drive(i, TxAdmitted{{found->second, next_incarnation++}, ++seq[i]});
+            }
+        }
+    }
+    /** Run until `until` returns true or time passes `limit`. */
+    template <typename Stop> bool run(Time limit, Stop stop) {
+        while (now <= limit) {
+            if (stop()) return true;
+            serve_fetches();
+            std::optional<Time> next;
+            if (!wire.empty()) next = wire.top().at;
+            for (const auto &timer : timers) if (timer && (!next || *timer < *next)) next = *timer;
+            if (!next) return stop();
+            now = std::max(now, *next);
+            // §1.5 item 8: replies before timers at equal time.
+            if (!wire.empty() && wire.top().at <= now) {
+                auto message = wire.top();
+                wire.pop();
+                drive(message.to, WireMessage{message.from, message.bytes});
+                continue;
+            }
+            for (std::size_t i = 0; i < timers.size(); ++i) {
+                if (timers[i] && *timers[i] <= now) {
+                    timers[i].reset();
+                    drive(i, TimerFired{});
+                }
+            }
+        }
+        return stop();
+    }
+};
+std::vector<ShortId> open_ids(const Stats &stats) {
+    std::vector<ShortId> out;
+    for (const auto &body : stats.bodies) if (body.body_class == BodyClass::open) out.push_back(body.item);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+ShortId id_of(const TxHandle &body) { return short_id(KEY, body->tx_hash()); }
+const AllocationObservation *allocation(const Stats &stats, std::string_view name) {
+    for (const auto &a : stats.allocations) if (a.resource == name) return &a;
+    return nullptr;
+}
+Bytes frame(const Message &message) {
+    std::size_t size{};
+    BOOST_REQUIRE(serialized_size(message, size));
+    Bytes bytes(size);
+    std::size_t written{};
+    BOOST_REQUIRE(serialize(message, bytes, written));
+    return bytes;
+}
+AbstainReason abstain_reason(const Actions &actions) {
+    for (const auto &action : actions) {
+        if (const auto *send = std::get_if<Send>(&action)) {
+            const auto parsed = parse(send->bytes);
+            BOOST_REQUIRE(parsed.error == ParseError::ok);
+            if (const auto *abstain = std::get_if<ReplyAbstain>(&*parsed.message)) return abstain->reason;
+            BOOST_FAIL("the reply was not an abstention");
+        }
+    }
+    BOOST_FAIL("no reply");
+    return AbstainReason::behind_epoch;
+}
+Poll prefix_poll(const Stats &stats, std::uint64_t set_size, std::size_t cells) {
+    Poll poll;
+    poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, 1};
+    poll.root.fill(0x55);
+    poll.set_size = set_size;
+    poll.n = cells;
+    poll.cells.resize(cells);
+    poll.cells[0].count = static_cast<std::int32_t>(set_size);
+    return poll;
+}
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(snowstorm_impl_node)
+
+BOOST_AUTO_TEST_CASE(same_mempool_freezes_one_batch) {
+    Net net(10);
+    const std::vector<TxHandle> bodies{tx(1), tx(2), tx(3)};
+    for (std::size_t i = 0; i < 10; ++i) net.tip(i, bodies);
+    BOOST_REQUIRE(net.run(60000000, [&] {
+        return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); });
+    }));
+    for (const auto &list : net.frozen) {
+        BOOST_CHECK_EQUAL(list.front().batch.size(), 3U);
+        BOOST_CHECK(list.front().overlay_root == net.frozen[0].front().overlay_root);
+        BOOST_CHECK_EQUAL(list.front().epoch, 1U);
+    }
+    BOOST_CHECK(net.faults.empty());
+}
+
+/** §5.7 row by row: AB|D, peers ABC|D. The result is ABC|DE with fresh confidence. */
+BOOST_AUTO_TEST_CASE(worked_case_revises_candidate) {
+    Net net(9);
+    const auto a = tx(1), b = tx(2), c = tx(3), d = tx(4), e = tx(5);
+    for (std::size_t i = 1; i < 9; ++i) net.tip(i, {a, b, c});
+    net.tip(0, {a, b});
+    net.answer_fetches = false;
+    auto s = net.nodes[0].stats();
+    BOOST_CHECK_EQUAL(s.advertised_ids.size(), 2U);
+    BOOST_CHECK(!s.idle);
+    const auto root_ab = s.working_root;
+    net.admit(0, d);
+    BOOST_CHECK(net.nodes[0].stats().working_root == root_ab);
+    BOOST_CHECK(open_ids(net.nodes[0].stats()) == std::vector<ShortId>{id_of(d)});
+    // Peer cells decode +C: a record, Pending and in Ref, with no change to W or A.
+    BOOST_REQUIRE(net.run(30000000, [&] { return !net.fetches[0].empty(); }));
+    s = net.nodes[0].stats();
+    BOOST_CHECK_EQUAL(s.records.size(), 1U);
+    BOOST_CHECK(s.records[0].item == id_of(c));
+    BOOST_CHECK(s.records[0].in_reference);
+    BOOST_CHECK_EQUAL(s.advertised_ids.size(), 2U);
+    BOOST_CHECK(s.working_root == root_ab);
+    // E admitted: only U.
+    net.admit(0, e);
+    BOOST_CHECK(net.nodes[0].stats().working_root == root_ab);
+    // C admitted with its target live: active, stored preference unchanged.
+    net.answer_fetches = true;
+    BOOST_REQUIRE(net.run(30000000, [&] { return net.nodes[0].stats().advertised_ids.size() == 3; }));
+    s = net.nodes[0].stats();
+    BOOST_CHECK_EQUAL(open_ids(s).size(), 2U);
+    BOOST_CHECK(s.records.empty());
+    // The majority moves C IN, W changes, and the batch freezes as ABC.
+    BOOST_REQUIRE(net.run(60000000, [&] { return !net.frozen[0].empty(); }));
+    const auto &batch = net.frozen[0].front().batch;
+    BOOST_CHECK_EQUAL(batch.size(), 3U);
+    BOOST_CHECK(std::any_of(batch.begin(), batch.end(), [&](const auto &entry) { return entry.key.tx_hash == c->tx_hash(); }));
+    s = net.nodes[0].stats();
+    BOOST_CHECK(std::none_of(batch.begin(), batch.end(), [&](const auto &entry) { return entry.key.tx_hash == d->tx_hash() || entry.key.tx_hash == e->tx_hash(); }));
+}
+
+/** §5.7: if AB froze first, E_k is not rewritten and C joins the node's own next cut. */
+BOOST_AUTO_TEST_CASE(frozen_batch_is_not_rewritten) {
+    Net net(9);
+    const auto a = tx(1), b = tx(2), c = tx(3);
+    for (std::size_t i = 0; i < 8; ++i) net.tip(i, {a, b});
+    net.tip(8, {a, b, c});
+    net.answer_fetches = false;
+    BOOST_REQUIRE(net.run(60000000, [&] { return !net.frozen[0].empty(); }));
+    const auto batch = net.frozen[0].front();
+    BOOST_CHECK_EQUAL(batch.batch.size(), 2U);
+    // The fetch's outcome now finds at worst an unknown or dormant record, and C reaches U.
+    net.drive(0, TxAdmitted{{c, 900}, ++net.seq[0]});
+    auto s = net.nodes[0].stats();
+    BOOST_CHECK_EQUAL(s.batches.size(), 1U);
+    BOOST_CHECK(s.batches[0].overlay_root == batch.overlay_root);
+    BOOST_CHECK(std::any_of(s.bodies.begin(), s.bodies.end(), [&](const auto &body) {
+        return body.key.tx_hash == c->tx_hash() && body.body_class == BodyClass::open; }));
+    BOOST_CHECK_EQUAL(batch.overlay_view->size(), 2U);
+}
+
+/** Obligation M1: a poll beyond max_cells draws an abstention before the engine is reached. */
+BOOST_AUTO_TEST_CASE(range_beyond_limit_is_refused) {
+    SnowstormNode node(base_config(5, 1));
+    node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    const auto stats = node.stats();
+    const auto limit = stats.limits.max_cells;
+    auto poll = prefix_poll(stats, 1, static_cast<std::size_t>(limit) + 1);
+    const auto bytes = frame(poll);
+    const auto actions = node.apply(WireMessage{1, bytes}, 1);
+    BOOST_CHECK(abstain_reason(actions) == AbstainReason::resource_limited);
+    BOOST_CHECK_EQUAL(allocation(node.stats(), "sketch_symbols")->live_records, 0U);
+}
+/** §6.1: a local limit on set_size is not malformed, and draws no fault. */
+BOOST_AUTO_TEST_CASE(huge_set_size_abstains) {
+    SnowstormNode node(base_config(5));
+    node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({}), 0);
+    const auto actions = node.apply(WireMessage{1, frame(prefix_poll(node.stats(), 2147483647, 1))}, 1);
+    BOOST_CHECK(abstain_reason(actions) == AbstainReason::resource_limited);
+    BOOST_CHECK(std::none_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<PeerMisbehaved>(a); }));
+}
+/** §12: a probe is cached through the budgeted path, including the one index above max_cells. */
+BOOST_AUTO_TEST_CASE(probe_cells_are_cached_within_the_limit) {
+    const std::uint64_t m = 131072;
+    SnowstormNode node(base_config(5, m));
+    node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}, {tx(2), 2}, {tx(3), 3}}), 0);
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.limits.max_cells, 74892U);
+    BOOST_CHECK_EQUAL(stats.limits.max_cached_cells, 74893U);
+    const auto probe = [&](std::uint64_t set_size, std::size_t cells) {
+        Poll poll;
+        poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, 1};
+        poll.root.fill(0x55);
+        poll.set_size = set_size;
+        poll.mode = PollMode::probe;
+        poll.cells.resize(cells);
+        poll.cells[0].count = static_cast<std::int32_t>(set_size);
+        return frame(poll);
+    };
+    // Indices 0,1,3,...,2^17-1, the last above max_cells. Fallback caches at most its own prefix.
+    // Extension may need refills, and resumes between attempts (§12).
+    bool replied = false;
+    for (Time now = 1; now < 256000000 && !replied; now += 1000000) {
+        const auto actions = node.apply(WireMessage{1, probe(m - 1, 18)}, now);
+        replied = std::any_of(actions.begin(), actions.end(), [](const Action &a) {
+            const auto *send = std::get_if<Send>(&a);
+            return send != nullptr && !std::holds_alternative<ReplyAbstain>(*parse(send->bytes).message);
+        });
+    }
+    BOOST_CHECK(replied);
+    const auto cached = allocation(node.stats(), "sketch_symbols")->live_records;
+    // Every prefix cell up to 65535, plus 131071, and never more than the contract's limit.
+    BOOST_CHECK_GE(cached, 65537U);
+    BOOST_CHECK_LE(cached, stats.limits.max_cached_cells);
+}
+/** L12: a peer cannot hold the node up by parking an extension. */
+BOOST_AUTO_TEST_CASE(parked_extension_blocks_nothing) {
+    auto config = base_config(5);
+    // Enough for the poll's upfront charge and a short answer, not for this extension's work.
+    config.responder_budget.peer_burst_units = 26000;
+    config.responder_budget.peer_units_per_second = 1;
+    SnowstormNode node(config);
+    node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(PeerConnected{2, {WIRE_VERSION, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 1; i <= 200; ++i) entries.push_back({tx(i), i});
+    node.apply(tip_event(entries), 0);
+    const auto stats = node.stats();
+    // Cost covers the poll's own charge and little of the 200-item, 900-cell extension.
+    const auto bytes = frame(prefix_poll(stats, 200, 900));
+    auto first = node.apply(WireMessage{1, bytes}, 1);
+    const auto after = node.stats();
+    BOOST_CHECK_EQUAL(allocation(after, "sketch_symbols")->live_records, 0U);
+    BOOST_CHECK(abstain_reason(first) == AbstainReason::resource_limited);
+    const auto peer_two = std::find_if(after.peers.begin(), after.peers.end(), [](const auto &p) { return p.peer == 2; });
+    BOOST_REQUIRE(peer_two != after.peers.end());
+    // Peer 2 asks for fewer cells than are staged and is served without touching them.
+    auto second = node.apply(WireMessage{2, frame(prefix_poll(stats, 200, 8))}, 2);
+    bool got_reply = false;
+    for (const auto &action : second) {
+        if (const auto *send = std::get_if<Send>(&action)) {
+            const auto parsed = parse(send->bytes);
+            BOOST_REQUIRE(parsed.error == ParseError::ok);
+            got_reply = std::holds_alternative<Reply>(*parsed.message) || std::holds_alternative<ReplyDiff>(*parsed.message);
+        }
+    }
+    BOOST_CHECK(got_reply);
+}
+/** §12: refusal refunds the room, and the extension's work stays charged and resumes. */
+BOOST_AUTO_TEST_CASE(extension_resumes_after_refill) {
+    auto config = base_config(5);
+    config.responder_budget.peer_burst_units = 26000;
+    config.responder_budget.peer_units_per_second = 2000;
+    SnowstormNode node(config);
+    node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 1; i <= 200; ++i) entries.push_back({tx(i), i});
+    node.apply(tip_event(entries), 0);
+    const auto stats = node.stats();
+    const auto bytes = frame(prefix_poll(stats, 200, 900));
+    Time now = 1;
+    bool cached = false;
+    for (int attempt = 0; attempt < 400 && !cached; ++attempt) {
+        now += 1000000;
+        node.apply(WireMessage{1, bytes}, now);
+        cached = allocation(node.stats(), "sketch_symbols")->live_records >= 900;
+    }
+    BOOST_CHECK(cached);
+}
+/** §6.5: a reply to an earlier round is discarded, unparsed. */
+BOOST_AUTO_TEST_CASE(replies_do_not_cross_rounds) {
+    SnowstormNode node(base_config(5));
+    for (PeerId peer = 1; peer <= 3; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    auto actions = node.apply(TimerFired{}, 1);
+    std::vector<std::pair<PeerId, Poll>> polls;
+    for (const auto &action : actions) {
+        if (const auto *send = std::get_if<Send>(&action)) polls.emplace_back(send->peer, std::get<Poll>(*parse(send->bytes).message));
+    }
+    BOOST_REQUIRE_EQUAL(polls.size(), 3U);
+    const auto deadline = node.stats().round.deadline;
+    node.apply(TimerFired{}, deadline);
+    auto stats = node.stats();
+    // Nobody answered, so the next round opened at the deadline.
+    BOOST_CHECK(stats.round.open);
+    BOOST_CHECK_EQUAL(stats.round.start, deadline);
+    const auto stale_before = stats.counters.stale_replies;
+    const auto &[peer, poll] = polls[0];
+    node.apply(WireMessage{peer, frame(ReplyAbstain{poll.header, AbstainReason::behind_epoch})}, deadline + 2);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.stale_replies, stale_before + 1);
+    for (const auto &slot : stats.round.slots) BOOST_CHECK(slot.state == SlotState::unanswered);
+}
+/** §6.5, §8.1: terminal abstentions cast no vote and leave K at its latched value. */
+BOOST_AUTO_TEST_CASE(terminal_slots_keep_k) {
+    SnowstormNode node(base_config(5));
+    for (PeerId peer = 1; peer <= 4; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    const auto actions = node.apply(TimerFired{}, 1);
+    const auto k = node.stats().latched_k;
+    BOOST_CHECK_EQUAL(k, 4U);
+    for (const auto &action : actions) {
+        if (const auto *send = std::get_if<Send>(&action)) {
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, 2);
+        }
+    }
+    const auto stats = node.stats();
+    BOOST_CHECK(!stats.round.open);
+    BOOST_CHECK_EQUAL(stats.latched_k, 4U);
+    BOOST_REQUIRE_EQUAL(stats.items.size(), 1U);
+    BOOST_CHECK_EQUAL(stats.items[0].count_in, 0U);
+    BOOST_CHECK_EQUAL(stats.items[0].count_out, 0U);
+    // §6.9: no observation, so the next round cannot open before start+duration.
+    node.apply(TimerFired{}, 3);
+    BOOST_CHECK(!node.stats().round.open);
+    node.apply(TimerFired{}, stats.round.start + stats.round.duration);
+    BOOST_CHECK(node.stats().round.open);
+}
+/** §5.2: ordinary admission reaches only U, with nothing else moving. */
+BOOST_AUTO_TEST_CASE(ordinary_admission_touches_only_open_set) {
+    SnowstormNode node(base_config(5));
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    const auto before = node.stats();
+    BOOST_REQUIRE(!before.idle);
+    const auto actions = node.apply(TxAdmitted{{tx(2), 2}, 2}, 1);
+    BOOST_CHECK(std::none_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Send>(a) || std::holds_alternative<FetchBody>(a); }));
+    const auto after = node.stats();
+    BOOST_CHECK(after.working_root == before.working_root);
+    BOOST_CHECK(after.advertised_ids == before.advertised_ids);
+    BOOST_CHECK(after.reference == before.reference);
+    BOOST_CHECK_EQUAL(open_ids(after).size(), 1U);
+    // A live key at another incarnation is a contract error with no mutation.
+    node.apply(TxAdmitted{{tx(2), 9}, 3}, 2);
+    BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    // Stale and ghost events are counted.
+    node.apply(TxAdmitted{{tx(3), 3}, 2}, 2);
+    BOOST_CHECK(node.last_error() == ApiError::stale_event);
+    node.apply(TxRemoved{{tx(9)->txid(), tx(9)->tx_hash()}, 9, RemovalReason::other, 5}, 2);
+    BOOST_CHECK_EQUAL(node.stats().counters.ghost_removals, 1U);
+    // Backward time returns nothing and changes nothing.
+    BOOST_CHECK(node.apply(TimerFired{}, 1).empty());
+    BOOST_CHECK(node.last_error() == ApiError::nonmonotonic_time);
+}
+/** §§5.4, 8.5: a conflict resolved at the cut, and a blocked child after removing its parent. */
+BOOST_AUTO_TEST_CASE(cut_selection_and_dependency_closure) {
+    SnowstormNode node(base_config(5));
+    auto parent = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    auto conflict = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    auto child = std::make_shared<Body>(3, std::vector<OutPointKey>{{parent->txid(), 0}});
+    auto late_child = std::make_shared<Body>(4, std::vector<OutPointKey>{{conflict->txid(), 0}});
+    const auto actions = node.apply(tip_event({{child, 1}, {parent, 2}, {conflict, 3}, {late_child, 4}}), 0);
+    const auto *report = std::get_if<CutReport>(&actions[0]);
+    BOOST_REQUIRE(report != nullptr);
+    BOOST_CHECK(report->performed);
+    BOOST_CHECK_EQUAL(report->selected, 2U);
+    BOOST_CHECK_EQUAL(report->deferred, 2U);
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 2U);
+    BOOST_CHECK(stats.exclusions.empty());
+    // A child whose parent left the mempool has no in-tip parent left, so it stays in W.
+    node.apply(TxRemoved{{parent->txid(), parent->tx_hash()}, 2, RemovalReason::other, 2}, 1);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 1U);
+    BOOST_CHECK(stats.exclusions.empty());
+    BOOST_CHECK(!stats.idle);
+}
+/** §5.5: the return step: an idle cut re-selects excluded and retired bodies. */
+BOOST_AUTO_TEST_CASE(idle_cut_returns_bodies) {
+    auto config = base_config(5);
+    config.min_cut_interval = 1000;
+    SnowstormNode node(config);
+    node.apply(tip_event({}), 0);
+    BOOST_CHECK(node.stats().idle);
+    const auto scheduled = node.apply(TxAdmitted{{tx(1), 1}, 2}, 1);
+    BOOST_CHECK(node.stats().idle);
+    node.apply(TimerFired{}, 2);
+    BOOST_CHECK(std::any_of(scheduled.begin(), scheduled.end(), [](const Action &a) { return std::holds_alternative<ScheduleTimer>(a); }));
+    BOOST_CHECK(node.stats().idle);
+    const auto cut = node.apply(TimerFired{}, 1000);
+    BOOST_CHECK(std::any_of(cut.begin(), cut.end(), [](const Action &a) { const auto *r = std::get_if<CutReport>(&a); return r != nullptr && r->performed && r->selected == 1; }));
+    BOOST_CHECK(!node.stats().idle);
+}
+/** §11: the tip reset discards everything but connections and generators. */
+BOOST_AUTO_TEST_CASE(tip_reset_and_resync) {
+    SnowstormNode node(base_config(5));
+    BOOST_CHECK(node.apply(TxAdmitted{{tx(1), 1}, 1}, 0).empty());
+    BOOST_CHECK(node.last_error() == ApiError::no_tip);
+    node.apply(tip_event({{tx(1), 1}, {tx(2), 2}}), 1);
+    node.apply(JournalOverflowed{tip_context()}, 2);
+    BOOST_CHECK(node.stats().resync_pending);
+    auto actions = node.apply(EpochCutRequest{}, 3);
+    BOOST_CHECK(std::any_of(actions.begin(), actions.end(), [](const Action &a) { const auto *r = std::get_if<CutReport>(&a); return r != nullptr && !r->performed; }));
+    // The resync removes body 1, keeps body 2 and admits body 3 to U, in any entry order.
+    MempoolResync resync;
+    resync.context = tip_context();
+    resync.seq = 5;
+    resync.entries = {{tx(3), 3}, {tx(2), 2}};
+    node.apply(resync, 4);
+    auto stats = node.stats();
+    BOOST_CHECK(!stats.resync_pending);
+    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 1U);
+    BOOST_CHECK_EQUAL(open_ids(stats).size(), 1U);
+    node.apply(TxAdmitted{{tx(4), 4}, 5}, 5);
+    BOOST_CHECK(node.last_error() == ApiError::stale_event);
+    // Beyond M the tip still moves, tracks nothing and asks for a repair.
+    auto small = base_config(5, 1);
+    SnowstormNode little(small);
+    little.apply(tip_event({{tx(1), 1}, {tx(2), 2}}), 0);
+    BOOST_CHECK(little.last_error() == ApiError::capacity);
+    stats = little.stats();
+    BOOST_CHECK(stats.resync_pending);
+    BOOST_CHECK(stats.bodies.empty());
+}
+/** §7.3: outcomes on a live token, through a real discovery. */
+BOOST_AUTO_TEST_CASE(recovery_outcomes_and_stale_tokens) {
+    SnowstormNode node(base_config(5));
+    for (PeerId peer = 1; peer <= 3; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    const auto stranger = tx(77);
+    const auto x = id_of(stranger);
+    auto stats = node.stats();
+    // A poll whose cells hold one more ID than the node: the node discovers x and fetches it.
+    auto poll = prefix_poll(stats, 2, 4);
+    poll.cells.assign(4, Cell{});
+    const auto add = [&](ShortId id) {
+        ScheduleIterator it(id, 3);
+        while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+    };
+    add(id_of(tx(1)));
+    add(x);
+    const auto actions = node.apply(WireMessage{2, frame(poll)}, 1);
+    const FetchBody *fetch = nullptr;
+    for (const auto &action : actions) {
+        if (const auto *f = std::get_if<FetchBody>(&action)) fetch = f;
+        BOOST_TEST_MESSAGE("action " << action.index());
+        if (const auto *m = std::get_if<PeerMisbehaved>(&action)) BOOST_TEST_MESSAGE("fault " << int(m->reason));
+        if (const auto *send = std::get_if<Send>(&action)) BOOST_TEST_MESSAGE("kind " << int(send->bytes[1]) << " size " << send->bytes.size());
+    }
+    BOOST_REQUIRE(fetch != nullptr);
+    BOOST_CHECK_EQUAL(fetch->short_id, x);
+    stats = node.stats();
+    BOOST_CHECK(std::binary_search(stats.reference.begin(), stats.reference.end(), x));
+    BOOST_CHECK(!std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), x));
+    // Illegal values change nothing; a good outcome waits for admission; a repeat is stale.
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch->fetch_id;
+    outcome.status = BodyStatus::admitted;
+    outcome.binding = BodyBinding::matched;
+    node.apply(outcome, 2);
+    BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    outcome.body_tx_hash = stranger->tx_hash();
+    node.apply(outcome, 2);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
+    BOOST_CHECK(node.stats().records[0].state == RecordState::awaiting_admission);
+    node.apply(outcome, 3);
+    BOOST_CHECK(node.last_error() == ApiError::stale_event);
+    node.apply(TxAdmitted{{stranger, 9}, 2}, 4);
+    stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK(std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), x));
+    BOOST_CHECK_EQUAL(stats.exclusions.size(), 1U);  // Recovered OUT, so W did not change.
+}
+/** §7.3 and §7.4: a failed donor leaves probation, a disconnect charges nothing. */
+BOOST_AUTO_TEST_CASE(failed_fetch_enters_probation) {
+    SnowstormNode node(base_config(5));
+    for (PeerId peer = 1; peer <= 3; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    const auto x = id_of(tx(77));
+    auto poll = prefix_poll(node.stats(), 2, 4);
+    poll.cells.assign(4, Cell{});
+    for (const auto id : {id_of(tx(1)), x}) {
+        ScheduleIterator it(id, 3);
+        while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+    }
+    const auto actions = node.apply(WireMessage{2, frame(poll)}, 1);
+    FetchId token{};
+    for (const auto &action : actions) if (const auto *f = std::get_if<FetchBody>(&action)) token = f->fetch_id;
+    BodyOutcome outcome;
+    outcome.fetch_id = token;
+    outcome.status = BodyStatus::not_found;
+    const auto result = node.apply(outcome, 2);
+    BOOST_CHECK(std::any_of(result.begin(), result.end(), [](const Action &a) { const auto *m = std::get_if<PeerMisbehaved>(&a); return m != nullptr && m->reason == Misbehavior::body_not_found; }));
+    auto stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK_EQUAL(stats.probation.size(), 1U);
+    BOOST_CHECK(!std::binary_search(stats.reference.begin(), stats.reference.end(), x));
+}
+/** Hostile input: nothing asserts or grows beyond the limits, whatever the bytes. */
+BOOST_AUTO_TEST_CASE(mutated_frames_are_contained) {
+    Net net(5);
+    const std::vector<TxHandle> bodies{tx(1), tx(2), tx(3), tx(4)};
+    for (std::size_t i = 0; i < 5; ++i) net.tip(i, i == 0 ? std::vector<TxHandle>{tx(1), tx(2), tx(5)} : bodies);
+    std::mt19937_64 random(99);
+    auto config = base_config(77);
+    SnowstormNode victim(config);
+    for (PeerId peer = 1; peer <= 4; ++peer) victim.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    victim.apply(tip_event({{tx(1), 1}, {tx(9), 2}}), 0);
+    Time now = 1;
+    auto round = victim.apply(TimerFired{}, now);
+    const auto limit = net.now + 2000000;
+    net.answer_fetches = false;
+    std::vector<Bytes> frames;
+    (void)net.run(limit, [&] {
+        while (!net.wire.empty() && frames.size() < 400 && net.wire.top().at <= net.now + 1) {
+            frames.push_back(net.wire.top().bytes);
+            break;
+        }
+        return frames.size() >= 400;
+    });
+    for (const auto &action : round) if (const auto *s = std::get_if<Send>(&action)) frames.push_back(s->bytes);
+    BOOST_REQUIRE(!frames.empty());
+    for (int trial = 0; trial < 4000; ++trial) {
+        auto bytes = frames[random() % frames.size()];
+        const int edits = 1 + static_cast<int>(random() % 4);
+        for (int edit = 0; edit < edits; ++edit) {
+            switch (random() % 4) {
+            case 0: bytes[random() % bytes.size()] = static_cast<Byte>(random()); break;
+            case 1: bytes.resize(1 + random() % bytes.size()); break;
+            case 2: bytes.insert(bytes.begin() + static_cast<std::ptrdiff_t>(random() % bytes.size()), static_cast<Byte>(random())); break;
+            default: if (bytes.size() > 90) bytes[74 + random() % 8] = static_cast<Byte>(random() % 8); break;
+            }
+            if (bytes.empty()) bytes.push_back(3);
+        }
+        now += 1 + static_cast<Time>(random() % 1000);
+        (void)victim.apply(WireMessage{1 + random() % 4, bytes}, now);
+        if (trial % 50 == 0) (void)victim.apply(TimerFired{}, now);
+    }
+    const auto stats = victim.stats();
+    BOOST_CHECK_LE(stats.bodies.size(), stats.limits.max_set_size);
+    for (const auto &a : stats.allocations) {
+        if (a.maximum_records != 0) BOOST_CHECK_MESSAGE(a.capacity_records <= a.maximum_records, std::string(a.resource) + " over its maximum");
+        BOOST_CHECK_MESSAGE(a.record_bytes <= 128 || a.resource == "fixed_node", std::string(a.resource) + " record too large");
+    }
+    BOOST_CHECK_LE(sizeof(void *) * 512, 4096U);
+}
+/** Open one round and answer every poll with a REPLY_DIFF asserting exactly `asserted`. */
+void diff_round(SnowstormNode &node, Time &now, const std::vector<ShortId> &asserted) {
+    const auto actions = node.apply(TimerFired{}, ++now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    const auto &a_cap = stats.advertised_ids;
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        ReplyDiff diff;
+        diff.header = poll.header;
+        diff.root_vote.fill(0x77);
+        diff.set_size = asserted.size();
+        diff.basis_check = basis_check(poll.nonce, asserted);
+        std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+        std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+        node.apply(WireMessage{send->peer, frame(diff)}, now);
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+}
+const BodyObservation &body_of(const Stats &stats, const TxHandle &body) {
+    const auto found = std::find_if(stats.bodies.begin(), stats.bodies.end(), [&](const auto &b) { return b.key.tx_hash == body->tx_hash(); });
+    BOOST_REQUIRE(found != stats.bodies.end());
+    return *found;
+}
+/** §8.5 through wire votes: both stored IN, then the larger margin keeps its place, and it moves. */
+BOOST_AUTO_TEST_CASE(conflict_goes_to_the_larger_margin) {
+    SnowstormNode node(base_config(5));
+    for (PeerId peer = 1; peer <= 3; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const TxHandle mine = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    const TxHandle theirs = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    node.apply(tip_event({{mine, 1}}), 0);
+    node.apply(TxAdmitted{{theirs, 2}, 2}, 0);
+    Time now = 0;
+    auto both = std::vector<ShortId>{id_of(mine), id_of(theirs)};
+    std::sort(both.begin(), both.end());
+    // Round 1 discloses theirs, which starts OUT. Round 2 moves it IN, behind mine's margin.
+    diff_round(node, now, both);
+    BOOST_CHECK(body_of(node.stats(), theirs).body_class == BodyClass::active);
+    BOOST_CHECK(!body_of(node.stats(), theirs).effective_in);
+    diff_round(node, now, both);
+    auto stats = node.stats();
+    BOOST_CHECK(body_of(stats, mine).effective_in);
+    BOOST_CHECK(!body_of(stats, theirs).effective_in);
+    BOOST_CHECK(body_of(stats, theirs).blocked_by_conflict);
+    BOOST_CHECK(stats.exclusions == std::vector<ShortId>{id_of(theirs)});
+    // Two rounds for theirs alone tie mine's counters, so it stays stored IN, and loses on margin.
+    const auto root_before = stats.working_root;
+    diff_round(node, now, {id_of(theirs)});
+    diff_round(node, now, {id_of(theirs)});
+    stats = node.stats();
+    BOOST_CHECK(!body_of(stats, mine).effective_in);
+    BOOST_CHECK(body_of(stats, mine).blocked_by_conflict);
+    BOOST_CHECK(body_of(stats, theirs).effective_in);
+    BOOST_CHECK(stats.working_root != root_before);
+    BOOST_CHECK(stats.exclusions == std::vector<ShortId>{id_of(mine)});
+}
+/** §8.5 [D8]: a child is effectively OUT while its parent is outside O ∪ W, with no vote cast. */
+BOOST_AUTO_TEST_CASE(child_follows_its_parent_out) {
+    SnowstormNode node(base_config(5));
+    for (PeerId peer = 1; peer <= 3; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const TxHandle parent = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    const TxHandle child = std::make_shared<Body>(3, std::vector<OutPointKey>{{parent->txid(), 0}});
+    node.apply(tip_event({{parent, 1}, {child, 2}}), 0);
+    Time now = 0;
+    diff_round(node, now, {id_of(child)});
+    const auto stats = node.stats();
+    BOOST_CHECK(!body_of(stats, parent).effective_in);
+    BOOST_CHECK(!body_of(stats, child).effective_in);
+    BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+    BOOST_CHECK(stats.idle);
+}
+/** §1.1: the same events give the same transcript, and a different seed gives another. */
+BOOST_AUTO_TEST_CASE(transcript_is_deterministic) {
+    const auto play = [](std::uint64_t seed) {
+        Net net(8, seed);
+        const auto a = tx(1), b = tx(2), c = tx(3), d = tx(4);
+        for (std::size_t i = 0; i < 8; ++i) net.tip(i, i % 3 == 0 ? std::vector<TxHandle>{a, b} : std::vector<TxHandle>{a, b, c});
+        net.admit(0, d);
+        (void)net.run(40000000, [&] { return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); }); });
+        return net.transcript;
+    };
+    const auto first = play(3), second = play(3), other = play(4);
+    BOOST_CHECK(first == second);
+    BOOST_CHECK(first != other);
+    BOOST_CHECK_GT(first.size(), 50U);
+}
+BOOST_AUTO_TEST_SUITE_END()
+} // namespace snowstorm::v2

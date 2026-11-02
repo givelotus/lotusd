@@ -1,0 +1,84 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license; see COPYING.
+//
+// §§6.6,6.9,8.1-8.4,8.6: observations, majority counters, runs and durations, derived from
+// what crossed the wire in one round rather than from anything a node reports.
+#pragma once
+#include "capture_model.h"
+#include <functional>
+#include <optional>
+
+namespace snowstorm_v2_oracle::vote {
+using capture::IdSet;
+enum class Vote : u8 { abstain, yes, no };
+/** §6.5: one captured record: A_cap member or Pending, with its candidate bit. */
+struct Captured {
+    IdSet a_cap;
+    IdSet candidates;   ///< IDs(W) at capture.
+    IdSet pending;      ///< Pending IDs at capture.
+    IdSet all() const;
+};
+using Votes = std::map<u64, Vote>;
+/** §6.6: a verified MATCH: YES on captured candidates, NO on all other captured items. */
+Votes votes_for_match(const Captured &capture);
+/** §6.6: `asserted` is the peer's Ŵ_j. A captured item votes YES exactly when it is in it. */
+Votes votes_for_asserted(const Captured &capture, const IdSet &asserted);
+/** §6.6: DIFF: Ŵ_j=B_j\X_j. Assumes lists, set size and basis_check have been validated. */
+Votes votes_for_diff(const Captured &capture, std::span<const u64> wanted, std::span<const u64> missing,
+                     std::span<const u64> exclusions);
+/** §6.6: fully decoded REPLY: Ŝ_j=(Ref∪D⁺)\D⁻. nullopt: terminal (|Ŝ_j|!=set_size or X⊄Ŝ_j). */
+std::optional<Votes> votes_for_full_reply(const Captured &capture, const IdSet &ref, const IdSet &positives,
+                                          const IdSet &negatives, std::span<const u64> exclusions, u64 set_size);
+/** §6.6: partially decoded REPLY. */
+Votes votes_for_partial_reply(const Captured &capture, const IdSet &positives, const IdSet &negatives,
+                              std::span<const u64> exclusions);
+
+/** §8.3 callbacks, so this model takes its thresholds from whichever table a test supplies. */
+struct RunLaw {
+    u32 a{};                                       ///< success_threshold(K).
+    std::function<u64(u32 y)> score;               ///< e'_K(y).
+    std::function<bool(u64 r, u64 sum)> qualifies; ///< With r, sum already clamped.
+    u64 run_max{};                                 ///< R of this scope.
+};
+enum class Side : u8 { none, in, out };
+/** §§8.2,8.3,8.4: one item lifetime. */
+struct ItemState {
+    bool stored_in{};
+    u64 count_in{}, count_out{};
+    Side run_side{Side::none};
+    u64 run_length{}, run_score{};
+    Side final_side{Side::none};
+    /** §§8.2-8.4: one round with `yes` and `no` votes, against latched K. */
+    void round(u32 k, u32 yes, u32 no, const RunLaw &item_law);
+    /** §8.3: a change of K clears a nonterminal run and never the counters. */
+    void clear_run();
+};
+/** §8.6: one root run. A round with `matches` on an unchanged root. */
+struct RootRun {
+    u64 length{}, score{};
+    void round(u32 matches, const RunLaw &root_law);
+    bool qualifies(const RunLaw &root_law) const;
+    void clear();
+};
+/** §8.1: K latch. */
+struct Latch {
+    u32 sample_size{};
+    u32 k{};               ///< 0 until latched.
+    /** Tip, rollover, performed idle cut: K is unset and set at the next round's start. */
+    void reset();
+    /** §8.1: at a round start, set K if unset, lower it if D<threshold(K). True if K changed. */
+    bool at_round_start(u32 d, const std::function<u32(u32)> &threshold);
+    /** §8.1: peers to sample. */
+    u32 sampled(u32 d) const;
+};
+/** §6.9: the threshold-th smallest of `estimates`, times factor, within [1,cap]. */
+std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap);
+/** §6.9: next duration, computed from the ended round and the next sample's normal. */
+std::int64_t next_duration(std::int64_t previous, std::int64_t normal, bool root_success, u32 matches, u32 unanswered,
+                           u32 threshold, std::int64_t cap);
+/** §6.9: impute unmeasured sampled peers: the upper median of measured ones, else its rtt. */
+std::vector<std::int64_t> impute(const std::vector<std::optional<std::int64_t>> &measured, const std::vector<std::int64_t> &rtt);
+/** §6.9: earliest start of the next round after one ended at `ended`. */
+std::int64_t next_round_start(std::int64_t round_start, std::int64_t duration, std::int64_t ended, bool any_observation,
+                              bool idle, std::int64_t idle_poll_interval);
+} // namespace snowstorm_v2_oracle::vote

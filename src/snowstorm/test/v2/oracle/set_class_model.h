@@ -1,0 +1,182 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license; see COPYING.
+//
+// §§5,7: classes and sets from an event sequence, with the §7.1 rows, §7.3 outcomes, §7.4
+// association and the §5.5 freeze. Everything specific to the idle rules [D9,D10][SIM] goes
+// through one replaceable function, `IdleBehaviour`, so that a simulation result changes one
+// function and not the model. Round evidence is supplied by the caller (vote_model).
+#pragma once
+#include "constraint_model.h"
+#include "cut_model.h"
+#include <functional>
+#include <map>
+#include <optional>
+
+namespace snowstorm_v2_oracle::set_class {
+using constraint::Final;
+using IdSet = std::set<u64>;
+enum class Class : u8 { open, active, retired, frozen };
+enum class RecordState : u8 { in_flight, awaiting, final_wait };
+struct Item {
+    bool stored_in{};
+    u64 count_in{}, count_out{};
+    Final finality{Final::none};
+};
+struct Record {
+    RecordState state{RecordState::in_flight};
+    u64 recovery_epoch{};          ///< 0 when dormant from an idle path.
+    std::optional<Hash32> expected;
+    std::vector<u64> donors;       ///< Discovery order.
+    u64 retries{};
+    std::optional<Item> item;      ///< Only when targeted at an epoch.
+    u64 fetch_from{};              ///< Peer of the in-flight operation; 0 when none.
+};
+struct Tracked {
+    Body body;
+    Class cls{Class::open};
+    bool live{true};
+};
+/** §7.1's first matching row. */
+enum class Row : u8 { one = 1, two, three, four, five, six, seven, eight };
+struct Discovery {
+    Row row{Row::one};
+    bool registered{};       ///< Donor added to the record.
+    bool fetch{};            ///< A FetchBody must follow, from this donor.
+    bool refused{};          ///< Counted: over quota or P exhausted.
+};
+enum class Outcome : u8 { admitted_matched, not_found, invalid_unbound, invalid_matched, refused_matched };
+struct OutcomeEffect {
+    bool punished{};         ///< A PeerMisbehaved follows.
+    std::optional<u64> retry_from;
+    bool record_ended{};
+    bool entered_final_wait{};
+    bool final_in_consensus_invalid{};
+};
+struct AdmitEffect {
+    bool ignored{};              ///< Exact duplicate, or archived readmission.
+    bool contract_error{};       ///< A live key at another incarnation.
+    bool entered_u{};
+    bool activated{};            ///< §7.4 row 1.
+    bool record_consumed{};
+    bool frozen_conflict_anomaly{};
+    bool rejected_id_counted{};
+};
+struct CutEffect {
+    bool performed{};
+    u64 selected{};
+    u64 deferred{};
+};
+struct FreezeEffect {
+    std::vector<Key> batch;      ///< Ascending.
+    u64 epoch{};
+    CutEffect cut;
+};
+
+class Model;
+/** The one replaceable idle seam. */
+enum class IdleEvent : u8 {
+    discovery_open_body,      ///< Row 2 while W is empty.
+    discovery_dormant,        ///< Row 5 while W is empty.
+    discovery_new,            ///< Row 8 while W is empty.
+    admission_current_target, ///< §7.4 item 2: a record targeting this epoch, W empty.
+    return_step,              ///< §5.4: before selection on every performed cut.
+};
+struct IdleArgs {
+    u64 id{};
+    u64 donor{};
+    Discovery *discovery{};
+};
+using IdleBehaviour = std::function<void(Model &, IdleEvent, const IdleArgs &)>;
+/** §§5.4,7.1,7.4 as written [D9,D10]. */
+void default_idle_behaviour(Model &model, IdleEvent event, const IdleArgs &args);
+
+class Model {
+public:
+    struct Config {
+        bool auto_cut{true};
+        u64 max_donors{8};
+        u64 max_records{UINT64_MAX};
+        u64 max_set_size{UINT64_MAX};
+    };
+    explicit Model(Config config, IdleBehaviour idle = default_idle_behaviour);
+
+    // Events.
+    AdmitEffect admit(const Body &body);
+    void admit_refused_for_capacity(const Body &body);
+    /** Returns false on a ghost removal. */
+    bool remove(const Key &key, u64 incarnation);
+    Discovery discover(u64 id, u64 donor, bool donor_over_quota = false);
+    OutcomeEffect outcome(u64 id, u64 donor, Outcome result, const std::optional<Hash32> &hash = std::nullopt);
+    /** §7.4: a disconnect of `peer`: returns the IDs refetched, each with a new donor. */
+    std::map<u64, u64> disconnect(u64 peer);
+    CutEffect cut();
+    /** §5.5, when the caller's evidence says the predicate holds. */
+    FreezeEffect freeze();
+    void tip(std::span<const Body> surviving);
+    void set_resync_pending(bool value) { resync_pending_ = value; }
+
+    // Evidence, supplied by vote_model or a test script.
+    Item *item(u64 id);
+    /** §8.4: FINAL-out: bodies retire, or a Pending item and record end. */
+    void final_out(u64 id);
+    void final_in(u64 id);
+    /** §7.5: at round end: a retry if one is due, else nullopt. */
+    std::optional<u64> final_wait_retry(u64 id, u64 max_retries);
+    /** §7.5: the two wait limits expiring. */
+    void end_record(u64 id);
+
+    // Sets.
+    std::set<Key> open_set() const;
+    IdSet advertised() const;             ///< A.
+    std::set<Key> working() const;        ///< W.
+    IdSet working_ids() const;
+    IdSet exclusions() const;             ///< X.
+    IdSet pending() const;                ///< P.
+    IdSet reference() const;              ///< Ref.
+    std::set<Key> retired() const;
+    std::set<Key> frozen_set() const;     ///< O_{k-1}.
+    const std::vector<std::vector<Key>> &batches() const { return batches_; }
+    std::optional<Class> class_of(const Key &key) const;
+    bool idle() const { return working().empty(); }
+    bool cut_due() const { return due_; }
+    u64 epoch() const { return epoch_; }
+    const std::map<u64, Record> &records() const { return records_; }
+    const IdSet &probation() const { return probation_; }
+    const IdSet &rejected() const { return rejected_; }
+    const IdSet &local_rejected() const { return local_rejected_; }
+    bool suspended() const { return suspended_; }
+    void set_suspended(bool value) { suspended_ = value; }
+    const std::map<u64, Item> &items() const { return items_; }
+    u64 idle_disclosures() const { return idle_disclosures_; }
+    bool dependency_closed() const;
+    bool veto() const;
+
+    // Used only by the idle behaviour.
+    std::map<u64, Record> &mutable_records() { return records_; }
+    std::map<u64, Item> &mutable_items() { return items_; }
+    std::map<Key, Tracked> &mutable_bodies() { return bodies_; }
+    void note_due(bool discovery);
+    bool auto_cut() const { return config_.auto_cut; }
+    void note_idle_disclosure() { ++idle_disclosures_; }
+
+private:
+    std::vector<const Tracked *> open_bodies_under(u64 id) const;
+    bool id_in_prefix(u64 id) const;
+    bool id_retired(u64 id) const;
+    void register_donor(Record &record, u64 donor);
+    constraint::Result evaluate() const;
+    Config config_;
+    IdleBehaviour idle_;
+    std::map<Key, Tracked> bodies_;
+    std::map<u64, Item> items_;
+    std::map<u64, Record> records_;
+    IdSet probation_, rejected_, local_rejected_;
+    std::set<std::pair<u64, u64>> unavailable_;
+    std::vector<std::vector<Key>> batches_;
+    u64 epoch_{1};
+    bool due_{};
+    bool resync_pending_{};
+    bool suspended_{};
+    u64 idle_disclosures_{};
+};
+} // namespace snowstorm_v2_oracle::set_class
