@@ -1101,6 +1101,12 @@ public:
          */
         const bool m_package_feerates;
         MempoolAdmissionLimits m_limits{};
+        /**
+         * Set when validating a body for the Snowstorm holding set: its
+         * conflicts with the mempool are the caller's concern, and it must
+         * pay for its scripts first.
+         */
+        const HoldValidationArgs *m_hold{nullptr};
 
         /** Parameters for single transaction mempool validation. */
         static ATMPArgs SingleAccept(const Config &config, int64_t accept_time,
@@ -1205,6 +1211,15 @@ public:
     };
 
     // Single transaction acceptance
+    /**
+     * Validate a body as if the mempool held none of its conflicts, adding it
+     * nowhere. The caller establishes that its inputs don't descend from one.
+     */
+    MempoolAcceptResult ValidateForHolding(const CTransactionRef &ptx,
+                                           ATMPArgs &args,
+                                           const HoldValidationArgs &hold)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
     MempoolAcceptResult AcceptSingleTransaction(
         const CTransactionRef &ptx, ATMPArgs &args,
         const PrecomputedAdmissionChecks *precomputed = nullptr,
@@ -1577,14 +1592,14 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     }
 
     // Is it already in the memory pool?
-    if (m_pool.exists(txid)) {
+    if (!args.m_hold && m_pool.exists(txid)) {
         return state.Invalid(TxValidationResult::TX_DUPLICATE,
                              "txn-already-in-mempool");
     }
 
     // Check for conflicts with in-memory transactions
     for (const CTxIn &txin : tx.vin) {
-        if (txin.nFlags == 3) {
+        if (txin.nFlags == 3 || args.m_hold) {
             continue;
         }
         if (const auto ptxConflicting = m_pool.GetConflictTx(txin.prevout)) {
@@ -1679,6 +1694,12 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     ws.m_modified_fees = ws.m_base_fees;
     m_pool.ApplyDelta(txid, ws.m_modified_fees);
     ws.m_lock_points = lock_points;
+
+    if (args.m_hold && args.m_hold->charge_scripts &&
+        !args.m_hold->charge_scripts(ws.m_modified_fees, tx.GetTotalSize())) {
+        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                             HOLD_BUDGET_REJECT_REASON);
+    }
 
     if (defer_script_checks) {
         ws.m_resolved_inputs.resize(tx.vin.size());
@@ -1958,6 +1979,17 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs &args, Workspace &ws) {
             validation_cache.ScriptExecutionCacheHasher());
         validation_cache.m_script_execution_cache.insert(
             ScriptCacheElement{hashCacheEntry, nSigChecksConsensus});
+    } else if (args.m_hold) {
+        // A held parent's outputs are neither in the mempool nor in the UTXO
+        // set, which is what the next call's assertions check.
+        if (!CheckInputScripts(tx, state, m_view,
+                               ws.m_next_block_script_verify_flags,
+                               /*sigCacheStore=*/true,
+                               /*scriptCacheStore=*/true,
+                               tx.GetPrecomputedData(), GetValidationCache(),
+                               nSigChecksConsensus)) {
+            return false;
+        }
     } else if (!CheckInputsFromMempoolAndCache(
             tx, state, m_view, m_pool, ws.m_next_block_script_verify_flags,
             tx.GetPrecomputedData(), GetValidationCache(), nSigChecksConsensus,
@@ -2158,6 +2190,31 @@ bool MemPoolAccept::SubmitPackage(
                                                      effective_feerate_txids));
     }
     return all_submitted;
+}
+
+MempoolAcceptResult
+MemPoolAccept::ValidateForHolding(const CTransactionRef &ptx, ATMPArgs &args,
+                                  const HoldValidationArgs &hold) {
+    AssertLockHeld(cs_main);
+    LOCK(m_pool.cs);
+    const CBlockIndex *tip = m_active_chainstate.m_chain.Tip();
+    Workspace ws(ptx,
+                 GetNextBlockScriptFlags(tip, m_active_chainstate.m_chainman));
+    const std::vector<TxId> single_txid{ptx->GetId()};
+    for (const CTransactionRef &parent : hold.held_parents) {
+        m_viewmempool.PackageAddTransaction(parent);
+    }
+    args.m_hold = &hold;
+    if (!PreChecks(args, ws) || !ConsensusScriptChecks(args, ws)) {
+        return MempoolAcceptResult::Failure(ws.m_state);
+    }
+    if (hold.sig_checks_out) {
+        *hold.sig_checks_out = ws.m_sig_checks_standard;
+    }
+    return MempoolAcceptResult::Success(
+        ws.m_vsize, ws.m_base_fees,
+        CFeeRate(ws.m_modified_fees, static_cast<uint32_t>(ws.m_vsize)),
+        single_txid);
 }
 
 MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(
@@ -3183,6 +3240,26 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
     // still within its size limits
     BlockValidationState stateDummy;
     active_chainstate.FlushStateToDisk(stateDummy, FlushStateMode::PERIODIC);
+    return result;
+}
+
+MempoolAcceptResult ValidateForHolding(Chainstate &active_chainstate,
+                                       const CTransactionRef &tx,
+                                       const HoldValidationArgs &hold) {
+    AssertLockHeld(::cs_main);
+    assert(active_chainstate.GetMempool() != nullptr);
+    CTxMemPool &pool{*active_chainstate.GetMempool()};
+    std::vector<COutPoint> coins_to_uncache;
+    auto args = MemPoolAccept::ATMPArgs::SingleAccept(
+        active_chainstate.m_chainman.GetConfig(), GetTime(),
+        /*bypass_limits=*/false, coins_to_uncache, /*test_accept=*/true,
+        /*heightOverride=*/0);
+    MempoolAcceptResult result = MemPoolAccept(pool, active_chainstate)
+                                     .ValidateForHolding(tx, args, hold);
+    // The body enters no pool, so nothing keeps these coins in use.
+    for (const COutPoint &outpoint : coins_to_uncache) {
+        active_chainstate.CoinsTip().Uncache(outpoint);
+    }
     return result;
 }
 
