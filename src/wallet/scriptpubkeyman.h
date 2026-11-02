@@ -447,6 +447,11 @@ public:
                            const CTxDestination &) override;
 
     bool TopUp(unsigned int size = 0) override;
+    /**
+     * TopUp, writing through batch: a caller that holds an open transaction
+     * on batch (NewKeyPool) passes it so the new keys join that transaction.
+     */
+    bool TopUpWithDB(WalletBatch &batch, unsigned int size = 0);
 
     void MarkUnusedAddresses(const CScript &script) override;
 
