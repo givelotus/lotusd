@@ -12,7 +12,8 @@ SnowstormJournal::SnowstormJournal(size_t capacity, std::function<void()> wake)
     : m_capacity(std::max<size_t>(capacity, 1)), m_wake(std::move(wake)) {}
 
 void SnowstormJournal::Append(Kind kind, const CTransactionRef &tx,
-                              uint64_t entry_id, MemPoolRemovalReason why) {
+                              uint64_t entry_id, MemPoolRemovalReason why,
+                              bool held) {
     {
         LOCK(m_mutex);
         const uint64_t seq{++m_seq};
@@ -23,14 +24,19 @@ void SnowstormJournal::Append(Kind kind, const CTransactionRef &tx,
             if (m_section_start) m_section_start = 0;
         }
         if (!m_overflowed) {
-            m_records.push_back(Record{seq, kind, tx, entry_id, why});
+            m_records.push_back(Record{seq, kind, tx, entry_id, why, held});
         }
     }
     if (m_wake) m_wake();
 }
 
 void SnowstormJournal::OnTxAdded(const CTransactionRef &tx, uint64_t entry_id) {
+    if (m_hooks.after_mempool_add) m_hooks.after_mempool_add(tx);
     Append(Kind::ADD, tx, entry_id, MemPoolRemovalReason::MANUAL);
+}
+
+void SnowstormJournal::OnTxHeld(const CTransactionRef &tx, uint64_t entry_id) {
+    Append(Kind::ADD, tx, entry_id, MemPoolRemovalReason::MANUAL, /*held=*/true);
 }
 
 void SnowstormJournal::OnTxRemoved(const CTransactionRef &tx, uint64_t entry_id,
@@ -49,6 +55,8 @@ void SnowstormJournal::BeginTipSection() {
 
 void SnowstormJournal::EndTipSection(bool changed, const BlockHash &tip,
                                      int height) {
+    // These removals stay inside the section, so the mark covers them.
+    if (changed && m_hooks.before_tip_mark) m_hooks.before_tip_mark();
     {
         LOCK(m_mutex);
         m_section_start.reset();

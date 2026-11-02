@@ -47,6 +47,8 @@ public:
         CTransactionRef tx;
         uint64_t entry_id{0};
         MemPoolRemovalReason why{MemPoolRemovalReason::MANUAL};
+        //! An ADD of a body held beside the mempool, not in it
+        bool held{false};
     };
     struct TipMark {
         uint64_t seq{0};
@@ -77,6 +79,23 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
+     * Record a body entering the holding set, under the same lock as the
+     * mempool's own records. Its removal is an ordinary OnTxRemoved.
+     */
+    void OnTxHeld(const CTransactionRef &tx, uint64_t entry_id)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /** What the holding set has to do in step with the mempool's records. */
+    struct HoldHooks {
+        //! `tx` has just entered the live pool: end any held copy of it.
+        std::function<void(const CTransactionRef &tx)> after_mempool_add;
+        //! The tip changed: the section's settlement mark is about to be written.
+        std::function<void()> before_tip_mark;
+    };
+    /** Install before the host binds to the mempool's policy, and keep for its life. */
+    void SetHoldHooks(HoldHooks hooks) { m_hooks = std::move(hooks); }
+
+    /**
      * Take what can be read: every record outside an open section, and any
      * settlement mark. Records at or below the mark are covered by it.
      */
@@ -96,10 +115,12 @@ public:
 
 private:
     void Append(Kind kind, const CTransactionRef &tx, uint64_t entry_id,
-                MemPoolRemovalReason why) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+                MemPoolRemovalReason why, bool held = false)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     const size_t m_capacity;
     const std::function<void()> m_wake;
+    HoldHooks m_hooks;
 
     mutable Mutex m_mutex;
     std::deque<Record> m_records GUARDED_BY(m_mutex);
