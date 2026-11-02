@@ -20,13 +20,13 @@ struct PeerCaps {
     bool pollable{true};
 };
 /** §7.3: exact status domain. */
-enum class BodyStatus : std::uint8_t { admitted, not_found, invalid, refused };
+enum class BodyStatus : std::uint8_t { admitted, not_found, invalid, refused, held };
 /** §7.3: whether the returned bytes hash to the requested short ID under the
  * requesting tip's key. A short ID alone never substitutes for this check. */
 enum class BodyBinding : std::uint8_t { matched, unbound };
-/** §7.3: why a matched valid body was not admitted. None establishes invalidity, and
- * every value is handled alike (§7.6). */
-enum class RefusalReason : std::uint8_t { policy, resource, context };
+/** §7.3: why a matched valid body was not admitted. None establishes invalidity. hold_limit
+ * and frozen_conflict have their own rows and charge no donor; the rest are handled alike. */
+enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict };
 
 /** §§5.2,11.1: the host admitted this exact incarnation. */
 struct TxAdmitted {
@@ -45,9 +45,12 @@ struct BodyOutcome {
     FetchId fetch_id{};
     BodyStatus status{BodyStatus::not_found};
     BodyBinding binding{BodyBinding::unbound};
-    /** §7.3: hash of the returned body. Required with BodyBinding::matched. */
+    /** §7.3: hash of the returned body. Required on the admitted, held, invalid/matched and
+     * refused rows. not_found with any binding is legal, and this field is then ignored. */
     std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
+    /** §7.3: required with hold_limit: one tracked body the refused body conflicts with. */
+    std::optional<TxKey> conflicting_body;
 };
 /** §11.6: a fresh, nonzero, never-reused connection identity. */
 struct PeerConnected {
@@ -68,6 +71,8 @@ struct TimerFired {};
 /** §5.4: explicit cut. A no-op with a report unless the epoch is idle. Ignores
  * min_cut_interval. */
 struct EpochCutRequest {};
+/** §§1.5,7.3: the holding set has a free slot again. Clears hold backoff. */
+struct HoldSpaceAvailable {};
 /** §11.3: what changed the tip. The reset is identical for both. */
 enum class TipChangeKind : std::uint8_t { connected, disconnected };
 /** §§1.5,11.3: atomically reset to a new tip, delivered only after the transition has
@@ -93,7 +98,7 @@ struct MempoolResync {
 /** §1.2: the complete input alphabet. */
 using Event = std::variant<TxAdmitted, TxRemoved, BodyOutcome, PeerConnected, PeerDisconnected,
                            WireMessage, TimerFired, EpochCutRequest, TipChanged,
-                           JournalOverflowed, MempoolResync>;
+                           JournalOverflowed, MempoolResync, HoldSpaceAvailable>;
 
 /** §1.3: owned wire payload for one peer. The core keeps no outbound queue. */
 struct Send {
@@ -152,8 +157,13 @@ struct CutReport {
 struct ScheduleTimer {
     Time at{};
 };
+/** §§1.3,8.7: this body's item reached FINAL-out, so the host may evict it under pressure. */
+struct HeldEvictable {
+    TxKey key;
+    Incarnation incarnation{};
+};
 /** §1.3: every core effect, in deterministic order. */
-using Action = std::variant<Send, FetchBody, Frozen, PeerMisbehaved, ProtocolAnomaly, CutReport, ScheduleTimer>;
+using Action = std::variant<Send, FetchBody, Frozen, PeerMisbehaved, ProtocolAnomaly, CutReport, ScheduleTimer, HeldEvictable>;
 using Actions = std::vector<Action>;
 } // namespace snowstorm::v2
 /** @} */
