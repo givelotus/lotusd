@@ -309,31 +309,40 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         if (item.sign == Sign::positive) discover(item.item, donor);
     }
 }
-/** §6.7: retried in poll order until none is dirty. Rescue discovers donors and starts fetches,
- * adds no observation and upgrades no earlier abstention. */
+/** §6.7: retries have a rate. At the end of an apply at least rescue_interval after the last retry,
+ * one peel attempt on the next dirty reply in poll order. Changes it causes wait for a later retry. */
 void SnowstormNode::Impl::run_rescue() {
-    for (;;) {
-        std::size_t next = round_.retained.size();
-        for (std::size_t i = 0; i < round_.retained.size(); ++i) {
-            if (round_.retained[i].dirty && (next == round_.retained.size() || round_.retained[i].slot < round_.retained[next].slot)) next = i;
-        }
-        if (next == round_.retained.size()) return;
-        round_.retained[next].dirty = false;
-        std::vector<ShortId> reference;
-        collect_reference(reference);
-        const auto slot = round_.retained[next].slot;
-        const auto donor = round_.retained[next].peer;
-        const auto peeled = run_peeler(reference, round_.retained[next].residual, limits_.max_outbound_claims);
-        if (peeled.error != Error::ok && peeled.error != Error::capacity) {
-            ++counters_.peel_contradictions;
-            continue;  // The attempt is discarded and the reply stays for a later change.
-        }
-        commit_decodes(peeled, donor, false);
-        const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
-        if (peeled.done) drop_retained(slot);
-        for (const auto &item : committed) {
-            if (item.sign == Sign::positive) discover(item.item, donor);
-        }
+    auto &retained = round_.retained;
+    if (std::none_of(retained.begin(), retained.end(), [](const auto &reply) { return reply.dirty; })) return;
+    if (last_rescue_ && now_ - *last_rescue_ < config_.rescue_interval) {
+        ++counters_.rescues_deferred;
+        return;
+    }
+    // Poll order starting after the last one retried, wrapping round.
+    std::size_t next = retained.size();
+    for (std::size_t i = 0; i < retained.size(); ++i) {
+        if (!retained[i].dirty) continue;
+        if (next == retained.size()) { next = i; continue; }
+        const auto rank = [&](std::size_t slot) { return slot >= round_.rescue_cursor ? slot - round_.rescue_cursor : slot + round_.slots.size(); };
+        if (rank(retained[i].slot) < rank(retained[next].slot)) next = i;
+    }
+    last_rescue_ = now_;
+    retained[next].dirty = false;
+    std::vector<ShortId> reference;
+    collect_reference(reference);
+    const auto slot = retained[next].slot;
+    const auto donor = retained[next].peer;
+    round_.rescue_cursor = slot + 1;
+    const auto peeled = run_peeler(reference, retained[next].residual, limits_.max_outbound_claims);
+    if (peeled.error != Error::ok && peeled.error != Error::capacity) {
+        ++counters_.peel_contradictions;
+        return;  // The attempt is discarded and the reply stays for a later change.
+    }
+    commit_decodes(peeled, donor, false);
+    const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
+    if (peeled.done) drop_retained(slot);
+    for (const auto &item : committed) {
+        if (item.sign == Sign::positive) discover(item.item, donor);
     }
 }
 } // namespace snowstorm::v2

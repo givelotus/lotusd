@@ -1330,16 +1330,15 @@ BOOST_AUTO_TEST_CASE(conflict_set_becomes_contested_at_the_bound) {
     BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
     BOOST_CHECK(!body_of(stats, left).effective_in);
     BOOST_CHECK(!body_of(stats, right).effective_in);
-    BOOST_CHECK(body_of(stats, left).blocked_by_conflict);
-    BOOST_CHECK(body_of(stats, right).blocked_by_conflict);
-    // The idle cut returns them to U and doesn't select them. Neither is active afterwards.
-    now += 100;
+    // §8.5: both are contested and neither is blocked, so their items go on gaining evidence.
+    // The idle cut returns them to U and doesn't select them, and the marks outlast it.
+    now += 100000000;
     node.apply(EpochCutRequest{}, now);
     stats = node.stats();
     BOOST_CHECK(body_of(stats, left).body_class == BodyClass::open);
     BOOST_CHECK(body_of(stats, right).body_class == BodyClass::open);
     BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
-    // A tip reset clears the mark, and both sides are selected again.
+    // A tip reset clears the marks and clocks, and both sides are selected again.
     node.apply(tip_event({{left, 1}, {right, 2}}, 2), now);
     stats = node.stats();
     BOOST_CHECK(body_of(stats, left).body_class == BodyClass::active);
@@ -1372,29 +1371,43 @@ BodyOutcome refused_outcome(const FetchBody &fetch, const TxHandle &body, Refusa
     return outcome;
 }
 } // namespace
-/** §7.3: hold_limit needs a name, marks the named set and backs off fetches without charging anyone. */
+/** §7.3: hold_limit needs a valid list, marks its outpoints until the tip, and backs off fetches. */
 BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     auto node = connected_node(3);
-    const TxHandle known = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
-    const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    const OutPointKey shared{make_id(50, 3), 0};
+    const TxHandle known = std::make_shared<Body>(1, std::vector<OutPointKey>{shared});
+    const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
     node.apply(tip_event({{known, 1}}), 0);
     const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
     auto outcome = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
+    // Empty, repeated or unordered lists are illegal, and so is a list on another reason.
     node.apply(outcome, 2);
     BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    outcome.conflict_outpoints = {shared, shared};
+    node.apply(outcome, 2);
+    BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    outcome.conflict_outpoints = {{make_id(90, 3), 0}, shared};
+    node.apply(outcome, 2);
+    BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    auto other_reason = refused_outcome(fetch, stranger, RefusalReason::policy);
+    other_reason.conflict_outpoints = {shared};
+    node.apply(other_reason, 2);
+    BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
     BOOST_CHECK_EQUAL(node.stats().counters.hold_backoffs, 0U);
-    outcome.conflicting_body = TxKey{known->txid(), known->tx_hash()};
+    BOOST_CHECK(body_of(node.stats(), known).effective_in);
+    outcome.conflict_outpoints = {shared};
     node.apply(outcome, 2);
     BOOST_CHECK(node.last_error() == ApiError::ok);
     auto stats = node.stats();
     BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
-    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
+    // A lone body keeps the mark.
     BOOST_CHECK(!body_of(stats, known).effective_in);
     BOOST_CHECK(stats.records.empty());
     for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged + peer.fault_marks_charged, 0U);
     // §7.1 row 4: the backoff stops a later claim. HoldSpaceAvailable lets it fetch again.
     auto poll = prefix_poll(stats, 2, 4);
     const auto claim = [&](Time now) {
+        poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, static_cast<PollId>(now)};
         poll.cells.assign(4, Cell{});
         for (const auto id : {id_of(known), id_of(stranger)}) {
             ScheduleIterator it(id, 3);
@@ -1406,22 +1419,47 @@ BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     BOOST_CHECK(!claim(3));
     node.apply(HoldSpaceAvailable{}, 4);
     BOOST_CHECK(claim(5));
+    // An admission that gives the outpoint two tracked spenders lifts the denial bit, and it's a pair again.
+    node.apply(TxAdmitted{{stranger, 9}, 2}, 6);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, known).effective_in || body_of(stats, stranger).effective_in);
 }
-/** §7.3: a named body the core doesn't track marks nothing, and the backoff still applies. */
-BOOST_AUTO_TEST_CASE(hold_limit_naming_an_untracked_body) {
+/** §7.3: a mark is keyed on the outpoint, so it applies to a body that arrives later. */
+BOOST_AUTO_TEST_CASE(hold_limit_mark_applies_to_a_later_body) {
     auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
     const TxHandle known = tx(1);
-    const TxHandle stranger = tx(2);
-    const TxHandle absent = tx(3);
+    const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+    const TxHandle later = std::make_shared<Body>(3, std::vector<OutPointKey>{shared});
     node.apply(tip_event({{known, 1}}), 0);
     const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
     auto outcome = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
-    outcome.conflicting_body = TxKey{absent->txid(), absent->tx_hash()};
+    outcome.conflict_outpoints = {shared};
     node.apply(outcome, 2);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
+    BOOST_CHECK(body_of(node.stats(), known).effective_in);
+    node.apply(TxAdmitted{{later, 5}, 2}, 3);
     const auto stats = node.stats();
+    BOOST_CHECK(body_of(stats, later).body_class == BodyClass::open);
+    const auto reports = cut_reports(node.apply(EpochCutRequest{}, 4));
+    BOOST_REQUIRE_EQUAL(reports.size(), 1U);
+    BOOST_CHECK(!reports[0].performed);  // W holds `known`, so no cut runs, and `later` waits.
+}
+/** §7.3: hold_budget backs off and sets no mark, so the known side stays in W. */
+BOOST_AUTO_TEST_CASE(hold_budget_sets_no_mark) {
+    auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const TxHandle known = std::make_shared<Body>(1, std::vector<OutPointKey>{shared});
+    const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::hold_budget), 2);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.hold_budget_refusals, 1U);
     BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
-    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 0U);
     BOOST_CHECK(body_of(stats, known).effective_in);
+    for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged + peer.fault_marks_charged, 0U);
 }
 /** §7.3: frozen_conflict ends the record with a local mark and charges no donor. */
 BOOST_AUTO_TEST_CASE(frozen_conflict_outcome) {
@@ -1797,6 +1835,78 @@ BOOST_AUTO_TEST_CASE(repair_ends_and_limits) {
     next = started_repair(node, now, mine);
     request = std::get<RepairReq>(*parse(next.bytes).message);
     BOOST_CHECK(node.apply(WireMessage{next.peer, frame(reply_to(request, 1, {theirs->tx_hash()}))}, now).empty());
+}
+/** §8.1: K follows D down, and a round always samples K peers. */
+BOOST_AUTO_TEST_CASE(k_follows_d_down) {
+    auto config = base_config(5);
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    Time now = 0;
+    diff_round(node, now, {id_of(tx(1))});
+    BOOST_CHECK_EQUAL(node.stats().latched_k, 8U);
+    // Raising D changes nothing inside an epoch.
+    node.apply(PeerConnected{9, {WIRE_VERSION, 100, true}}, now);
+    diff_round(node, now, {id_of(tx(1))});
+    BOOST_CHECK_EQUAL(node.stats().latched_k, 8U);
+    BOOST_CHECK_GT(item_of(node.stats(), id_of(tx(1))).run_length, 0U);
+    // One below K: K falls with it, the runs clear and the counters stay.
+    node.apply(PeerDisconnected{9}, now);
+    node.apply(PeerDisconnected{8}, now);
+    const auto counted = item_of(node.stats(), id_of(tx(1))).count_in;
+    now += 1000000;
+    const auto actions = node.apply(TimerFired{}, now);
+    const auto sends = std::count_if(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Send>(a); });
+    BOOST_CHECK_EQUAL(node.stats().latched_k, 7U);
+    BOOST_CHECK_EQUAL(sends, 7);
+    BOOST_CHECK_EQUAL(item_of(node.stats(), id_of(tx(1))).run_length, 0U);
+    BOOST_CHECK_EQUAL(item_of(node.stats(), id_of(tx(1))).count_in, counted);
+}
+namespace {
+std::vector<Poll> polls_in(const Actions &actions) {
+    std::vector<Poll> polls;
+    for (const auto &action : actions) {
+        if (const auto *send = std::get_if<Send>(&action)) polls.push_back(std::get<Poll>(*parse(send->bytes).message));
+    }
+    return polls;
+}
+} // namespace
+/** §8.5: a contested body keeps gaining evidence, FINAL-in lifts its marks, and rollover doesn't clear them. */
+BOOST_AUTO_TEST_CASE(final_in_lifts_a_mark) {
+    auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const TxHandle left = std::make_shared<Body>(1, std::vector<OutPointKey>{shared});
+    const TxHandle right = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+    const TxHandle anchor = tx(3);  // Keeps W nonempty, so no idle cut discards the items.
+    node.apply(tip_event({{left, 1}, {right, 2}, {anchor, 3}}), 0);
+    Time now = 0;
+    for (int round = 0; round < 30; ++round) {
+        now += 1000000;
+        for (const auto &action : node.apply(TimerFired{}, now)) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        }
+    }
+    auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.contested_sets, 1U);
+    BOOST_CHECK(!body_of(stats, left).effective_in);
+    BOOST_CHECK(!body_of(stats, right).effective_in);
+    BOOST_CHECK(body_of(stats, anchor).effective_in);
+    auto asserted = std::vector<ShortId>{id_of(left), id_of(anchor)};
+    std::sort(asserted.begin(), asserted.end());
+    now += 1000000;
+    int rounds = 0;
+    while (item_of(node.stats(), id_of(left)).finality != Finality::final_in) {
+        BOOST_REQUIRE_LT(++rounds, 40);
+        diff_round(node, now, asserted);
+        // It stays out of W until the lift.
+        if (item_of(node.stats(), id_of(left)).finality != Finality::final_in) BOOST_CHECK(!body_of(node.stats(), left).effective_in);
+    }
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, left).effective_in);
+    BOOST_CHECK(!body_of(stats, right).effective_in);
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

@@ -64,10 +64,10 @@ struct BodyRec {
     mutable bool blocked_dependency{};
     mutable bool kept{};           // Working flag of the §8.5 computation.
     mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
-    // §8.5. The clock and mark live on the body, so they survive an idle cut's return step.
+    // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
     static constexpr std::uint64_t NO_CLOCK{UINT64_MAX};
-    mutable std::uint64_t conflict_clock{NO_CLOCK};  // rounds_ended_ when two members were first tracked.
-    mutable bool contested{};
+    mutable std::uint64_t conflict_clock{NO_CLOCK};  // Refreshed: its set's earliest shared outpoint clock.
+    mutable bool contested{};          // Refreshed: it spends a marked outpoint.
     mutable bool in_conflict_set{};    // Refreshed: a component of two or more unfrozen bodies.
     mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
     mutable bool contributes{};        // Working flag: this body stands for its bucket.
@@ -134,6 +134,12 @@ struct PeerState {
     bool quota_reported{};
     bool over_mark_quota{};
 };
+/** §8.5: one outpoint's clock and marks. They last until the tip. */
+struct OutpointMark {
+    std::uint64_t clock{BodyRec::NO_CLOCK};
+    bool bound{};
+    bool denial{};
+};
 /** One connection's rarely used timing. Apart from PeerState so that record stays within §12's 128 bytes. */
 struct PeerTiming {
     PollId late_poll_id{};  // §6.9: the late record. Poll IDs start at 1, so 0 means empty.
@@ -190,6 +196,7 @@ struct RetainedReply {
 struct Round {
     bool open{};
     bool sampled_all{};  // §8.2: this round sampled every pollable peer.
+    std::size_t rescue_cursor{};  // §6.7: the slot after the last one retried.
     std::uint32_t population{};
     std::uint32_t k{};
     std::uint32_t threshold{};
@@ -231,7 +238,7 @@ struct RoundMemory {
 };
 enum Resource : std::size_t {
     R_BODIES, R_BY_ID, R_SPENT, R_ITEMS, R_RECORDS, R_HASHES, R_TOKENS, R_DEADLINES,
-    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_COUNT
+    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_MARKS, R_COUNT
 };
 } // namespace detail
 
@@ -294,7 +301,13 @@ private:
     void refresh_conflict_sets();
     void advance_conflict_clocks();
     void clear_conflict_marks();
-    void mark_contested(const TxKey &named);
+    void lift_marks_on_final_in();
+    void lift_denial_marks(BodyPtr admitted);
+    bool outpoint_marked(const OutPointKey &outpoint) const;
+    bool spent_by_final_in(const OutPointKey &outpoint) const;
+    detail::OutpointMark *mark_record(const OutPointKey &outpoint);
+    void apply_hold_limit_marks(std::span<const OutPointKey> outpoints);
+    bool valid_conflict_outpoints(const BodyOutcome &event) const;
     void update_bucket_adoption();
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
@@ -330,7 +343,9 @@ private:
     void lost_fetch(ShortId id, Record &record, PeerId failed);
     void enter_final_wait(ShortId id, Record &record);
     void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
-    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, const TxKey &named);
+    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
+    void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash);
+    void enter_hold_backoff(ShortId id);
     void outcome_frozen_conflict(ShortId id);
     bool add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault);
     void charge_mark(PeerId donor, bool fault);
@@ -471,6 +486,9 @@ private:
     detail::TSet<ShortId> hold_backoff_;  // §7.3: stored within the locally rejected limit.
     std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
     std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
+    detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.
+    std::uint64_t marked_outpoints_{};   // Records with a bit set, so an unmarked node pays nothing.
+    std::optional<Time> last_rescue_;    // §6.7.
     detail::TSet<std::pair<PeerId, ShortId>> unavailable_;
     detail::TMap<Root, EpochNumber> prefix_index_;
     detail::TMap<PeerId, detail::PeerState> peers_;

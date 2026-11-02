@@ -141,3 +141,12 @@ IN confidence". The node applies this to stored-OUT members too, so a stored-OUT
 IN run, and it reports `blocked_by_conflict`. The test lane's model at `3aba9e3265` blocks only stored-IN and FINAL-in
 members, and lets the stored-OUT loser build a run. It also lets an adopted body contribute while contested, where the
 node requires it to be eligible. One of the two needs a sentence from the contract. The node keeps the literal text.
+
+## Q21. Contract v5.1 readings
+
+These all follow the review's "Build, don't pin", and the node keeps each behind one place:
+
+- `hold_limit` marking is `apply_hold_limit_marks`, which marks every listed outpoint, including one with two tracked spenders (review N1). The core can't tell whether the host validated first (N4), so it validates only the outcome.
+- A lifted denial's clock keeps running, so a set past the bound is marked at the next round end (N6).
+- `rescues_deferred` counts each `apply` that left a dirty reply because of the rate. The text names the counter without defining it.
+- A clock past `max_indexed_inputs` isn't kept (N5).
