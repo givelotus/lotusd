@@ -282,3 +282,18 @@ No contradiction, one reading to record. §8.5 asks for `conflict_double_final_i
 
 §8.5 says a set's time is that of its earliest clock, and that a restart doesn't move it. These can pull apart. With `o1` first started at t0 and restarted after `o2` started, the lowest round clock is `o2`'s, whose time is later than `o1`'s. Taking that clock's time would let a restart move the set's time, so the node takes the earliest first start among the set's clocks. That reading can only fire sooner, and it never makes the floor longer than the contract's plain case. The time is read at the round's logical end, as the node's other round-end steps do, rather than the time of the call that ended it.
 
+
+## Q31. What a repair request's charge covers (§12), and what's left of the re-review at `f9d43dac78`
+
+No contradiction. R1 of the re-review was a `mode=2` poll building `IDs(O) ∪ A` before its budget check. The scope 1 repair request built `IDs(O)` the same way, by reading. Both now charge from counts: the node keeps `|IDs(O)|`, which changes only at a freeze and at a tip, and `|A ∩ IDs(O)|`, which changes with `A`.
+
+One cost stays outside the charge. A served repair request walks every body to find the ones it lists (`collect_candidate_bodies`, `node_repair.cpp:60`), and pays only for what it finds. The charge can't name the bodies it doesn't list, and §12 prices a repair by the set it answers over. `catchup_serve_interval` bounds it per connection, so the work is one walk per interval per peer. Fixing it would take an index of `W`, which the contract doesn't ask for, so it stays. For the owner, if the walk shows up in a profile.
+
+The other open items, as this node has them:
+
+- **L3.** `bad_alloc` in `apply` after a partial change (`node.cpp:135`) still returns `capacity` with the change in place, which departs from §1.4's atomicity. It can only happen out of memory, and §12's bounds are what's meant to keep the node from there.
+- **L4.** `recompute_candidate` stays O(bodies) where §8.5 states the cost by affected edges (`node_sets.cpp:622`). It runs only for a change that touches the active set, and it wasn't remeasured. Making it incremental is a larger change than this delta, so it's open.
+- **L6.** A reply whose header doesn't match its poll counts as a measurement (`node_poller.cpp:126`). §6.9 says a malformed or invalid-proof arrival counts and is silent on a header mismatch, so this keeps the reading that treats it as an arrival.
+- **R8.** The peeler's merge at the end of `run` is dead on the node's path, because the node resets before each peel. It stays, since the engine's own tests and API use it and a saved branch isn't worth a second path.
+- **R9.** §12 has no row for the cached reference cells. `stats()` counts them and they're capped at `max_cells`. The switches for checking them are global atomics read on the reply path, one relaxed load per reply.
+- **P03, P04.** Q26 calls these lines defence. The re-review shows `release_round`'s invalidation is what keeps the cache right with `auto_cut` off, and `return_step` is reached under the check, so both are load-bearing outside the default configuration, and they stay.
