@@ -321,6 +321,8 @@ class Measure(BitcoinTestFramework):
             result["epochs"] = [i["epoch"] for i in infos]
             result["replies_over_limit"] = [i["host"]["replies_over_limit"] for i in infos]
             result["reply_bytes_dropped"] = [i["host"]["reply_bytes_dropped"] for i in infos]
+            result["reply_bytes_peak_second"] = [
+                i["host"]["reply_bytes_peak_second"] for i in infos]
             result["host"] = infos[0]["host"]
             result["diag_node0"] = infos[0]["diag"]
             result["diag_node1"] = infos[1]["diag"]
