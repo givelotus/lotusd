@@ -481,9 +481,7 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     if (!contradiction && history == nullptr) {
         commit_decodes(peeled, peer, true);
         const std::vector<SignedItem> committed(decoded.begin(), decoded.end());
-        for (const auto &item : committed) {
-            if (item.sign == Sign::positive) discover(item.item, peer);
-        }
+        discover_positives(committed, peer);
     }
 }
 } // namespace snowstorm::v2
