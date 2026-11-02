@@ -168,7 +168,7 @@ BOOST_AUTO_TEST_CASE(inventory_classification) {
     BOOST_CHECK(ClassifyMessage("notfound", inv_tx) == StreamClass::TX_BODY);
 
     for (uint32_t t : {uint32_t{MSG_BLOCK}, uint32_t{MSG_FILTERED_BLOCK},
-                       uint32_t{MSG_CMPCT_BLOCK}}) {
+                       uint32_t{MSG_CMPCT_BLOCK}, uint32_t{MSG_MINED_HEADER}}) {
         const auto inv{SerializeInv({CInv{t, Hash(2)}, CInv{t, Hash(3)}})};
         BOOST_CHECK(ClassifyMessage("inv", inv) == StreamClass::BLOCK);
         BOOST_CHECK(ClassifyMessage("getdata", inv) == StreamClass::BLOCK);

@@ -904,7 +904,8 @@ public:
     }
     std::vector<CTransactionRef> FilterRequestedShortTxResponse(
         NodeId peer_id, const uint256 &epoch_id,
-        std::span<const CTransactionRef> txs) override
+        std::span<const CTransactionRef> txs,
+        bool allow_unsolicited) override
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex, !m_peer_mutex);
     void ProcessShortTxResponse(CNode &node,
                                 std::span<const CTransactionRef> txs) override
@@ -1613,6 +1614,14 @@ private:
         }
         if (node::GetSnowstorm()) {
             features |= txrelay::TXRELAY_SNOWSTORM;
+        }
+        const bool disabled_for_test =
+            Params().GetChainType() == ChainType::REGTEST &&
+            gArgs.GetBoolArg("-testdisablehighbandwidthshorttx", false);
+        if (!disabled_for_test &&
+            (gArgs.GetBoolArg("-highbandwidthtx", false) ||
+             m_opts.txrelay_push_hb)) {
+            features |= txrelay::TXRELAY_HIGH_BANDWIDTH;
         }
         return features;
     }
@@ -3631,6 +3640,11 @@ void PeerManagerImpl::NewPoWValidBlock(
         std::async(std::launch::deferred, [&] {
             return NetMsg::Make(NetMsgType::CMPCTBLOCK, *pcmpctblock);
         })};
+    const bool is_v2_sealed_candidate = !pblock->vtx.empty();
+    const std::shared_future<CSerializedNetMsg> lazy_sealed_ser{
+        std::async(std::launch::deferred, [&] {
+            return NetMsg::Make(NetMsgType::SEALEDHEADER, SealedHeader(*pblock));
+        })};
 
     {
         LOCK(m_most_recent_block_mutex);
@@ -3641,15 +3655,42 @@ void PeerManagerImpl::NewPoWValidBlock(
     }
 
     m_connman.ForEachNode(
-        [this, pindex, &lazy_ser, &hashBlock](CNode *pnode)
+        [this, pindex, &lazy_ser, &lazy_sealed_ser, is_v2_sealed_candidate,
+         &hashBlock](CNode *pnode)
             EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
                 AssertLockHeld(::cs_main);
 
                 if (pnode->fDisconnect) {
                     return;
                 }
+                if (auto known_hash =
+                        m_v2_protocol_handler.GetLastPeerKnownBlock(
+                            pnode->GetId())) {
+                    UpdateBlockAvailability(pnode->GetId(), *known_hash);
+                }
+                if (m_v2_protocol_handler.PeerKnowsBlock(pnode->GetId(),
+                                                         hashBlock)) {
+                    UpdateBlockAvailability(pnode->GetId(), hashBlock);
+                }
                 ProcessBlockAvailability(pnode->GetId());
                 CNodeState &state = *State(pnode->GetId());
+                if (is_v2_sealed_candidate &&
+                    gArgs.GetBoolArg("-highbandwidthtx", false) &&
+                    m_v2_protocol_handler.IsHighBandwidthShortTxPeer(
+                        pnode->GetId()) &&
+                    !PeerHasHeader(&state, pindex) &&
+                    (PeerHasHeader(&state, pindex->pprev) ||
+                     (pindex->pprev && pindex->pprev->pprev == nullptr))) {
+                    LogDebug(BCLog::NET,
+                             "%s sending sealedheader %s to peer=%d\n",
+                             "PeerManager::NewPoWValidBlock",
+                             hashBlock.ToString(), pnode->GetId());
+
+                    const CSerializedNetMsg &ser_sealed{lazy_sealed_ser.get()};
+                    PushMessage(*pnode, ser_sealed.Copy());
+                    state.pindexBestHeaderSent = pindex;
+                    return;
+                }
                 // If the peer has, or we announced to them the previous block
                 // already, but we don't think they have this one, go ahead and
                 // announce it.
@@ -3707,6 +3748,9 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew,
             Peer &peer = *it.second;
             LOCK(peer.m_block_inv_mutex);
             for (const BlockHash &hash : reverse_iterate(vHashes)) {
+                if (m_v2_protocol_handler.PeerKnowsBlock(peer.m_id, hash)) {
+                    continue;
+                }
                 peer.m_blocks_for_headers_relay.push_back(hash);
             }
         }
@@ -4111,12 +4155,16 @@ void PeerManagerImpl::MaybeReconcile() {
 
 std::vector<CTransactionRef> PeerManagerImpl::FilterRequestedShortTxResponse(
     NodeId peer_id, const uint256 &epoch_id,
-    std::span<const CTransactionRef> txs) {
+    std::span<const CTransactionRef> txs, bool allow_unsolicited) {
     AssertLockHeld(g_msgproc_mutex);
     const auto epoch{m_txrelay_index.FindEpoch(epoch_id)};
     std::vector<CTransactionRef> selected;
     if (!epoch ||
         txs.size() > lotus::v2::net::ShortTxResponse::MAX_TXS) {
+        return selected;
+    }
+    if (allow_unsolicited) {
+        selected.assign(txs.begin(), txs.end());
         return selected;
     }
     selected.reserve(txs.size());
@@ -4829,6 +4877,9 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
             }
             // else
             // no response
+        } else if (inv.IsMsgSealedHeader()) {
+            MakeAndPushMessage(pfrom, NetMsgType::SEALEDHEADER,
+                               SealedHeader(*pblock));
         } else if (inv.IsMsgCmpctBlk()) {
             // If a peer is asking for old blocks, we're almost guaranteed they
             // won't have a useful mempool to match against a compact block, and
@@ -7118,6 +7169,15 @@ void PeerManagerImpl::ProcessMessage(
             time_received.time_since_epoch());
     if (m_v2_protocol_handler.TryHandleMessage(pfrom, msg_type, vRecv,
                                                time_received_us)) {
+        if (msg_type == NetMsgType::MINEDHEADER ||
+            msg_type == NetMsgType::SEALEDHEADER ||
+            msg_type == NetMsgType::SEALEDBLOCK) {
+            if (auto known_hash =
+                    m_v2_protocol_handler.GetLastPeerKnownBlock(pfrom.GetId())) {
+                LOCK(cs_main);
+                UpdateBlockAvailability(pfrom.GetId(), *known_hash);
+            }
+        }
         return;
     }
 
@@ -7266,6 +7326,11 @@ void PeerManagerImpl::ProcessMessage(
                 ? flags & OurTxRelayFeatures()
                 : 0;
         MaybeAnnounceSnowstormPeer(pfrom, *peer);
+        // Local opt-in, compact-block negotiation and permissions cannot prove
+        // that the remote peer understands our private block/transaction wire.
+        m_v2_protocol_handler.SetHighBandwidthShortTxPeer(
+            pfrom.GetId(), peer->m_txrelay_features &
+                               txrelay::TXRELAY_HIGH_BANDWIDTH);
         LogDebug(BCLog::NET, "sendinvshort version=%u flags=%u peer=%d\n",
                  version, flags, pfrom.GetId());
         return;
@@ -9301,6 +9366,15 @@ void PeerManagerImpl::ProcessMessage(
             if (spec.GetTxCount() == announcement.tx_count &&
                 spec.GetSubtreeARoot() == sub_a) {
                 locally_accepted = true;
+                std::vector<CTransactionRef> ordered_txs;
+                ordered_txs.reserve(spec.GetTxCount());
+                for (const auto &[_, oentry] : spec.GetOrderedTxs()) {
+                    ordered_txs.push_back(
+                        std::static_pointer_cast<const CTransaction>(
+                            oentry.tx_ref));
+                }
+                m_v2_protocol_handler.RegisterCandidateOverlay(
+                    announcement.prev_block_hash, std::move(ordered_txs));
             }
         }
         m_avalanche->registerMempoolBatch(announcement,
@@ -10899,7 +10973,8 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
         WITH_LOCK(peer->m_block_inv_mutex,
                   return !peer->m_blocks_for_headers_relay.empty());
     if (need_initial_sync || has_headers_to_relay ||
-        m_chainman.IsInitialBlockDownload()) {
+        m_chainman.IsInitialBlockDownload() ||
+        m_v2_protocol_handler.GetLastPeerKnownBlock(pto->GetId()).has_value()) {
         LOCK(cs_main);
 
         CNodeState &state = *State(pto->GetId());
@@ -11025,8 +11100,50 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 }
             }
             if (!fRevertToInv && !vHeaders.empty()) {
-                if (vHeaders.size() == 1 &&
-                    state.m_requested_hb_cmpctblocks) {
+                const bool use_sealed_header =
+                    vHeaders.size() == 1 && pBestIndex != nullptr &&
+                    m_v2_protocol_handler.IsHighBandwidthShortTxPeer(
+                        pto->GetId());
+                if (use_sealed_header) {
+                    std::optional<CSerializedNetMsg> cached_sealed_msg;
+                    {
+                        LOCK(m_most_recent_block_mutex);
+                        if (m_most_recent_block_hash ==
+                                pBestIndex->GetBlockHash() &&
+                            m_most_recent_block &&
+                            !m_most_recent_block->vtx.empty()) {
+                            cached_sealed_msg = NetMsg::Make(
+                                NetMsgType::SEALEDHEADER,
+                                SealedHeader(*m_most_recent_block));
+                        }
+                    }
+                    if (!cached_sealed_msg.has_value()) {
+                        CBlock block;
+                        if (m_chainman.m_blockman.ReadBlock(block,
+                                                            *pBestIndex) &&
+                            !block.vtx.empty()) {
+                            cached_sealed_msg =
+                                NetMsg::Make(NetMsgType::SEALEDHEADER,
+                                             SealedHeader(block));
+                        }
+                    }
+                    if (cached_sealed_msg.has_value()) {
+                        LogDebug(BCLog::NET,
+                                 "%s sending sealedheader %s to peer=%d\n",
+                                 __func__,
+                                 vHeaders.front().GetHash().ToString(),
+                                 pto->GetId());
+                        PushMessage(*pto,
+                                    std::move(cached_sealed_msg.value()));
+                        state.pindexBestHeaderSent = pBestIndex;
+                    } else if (peer->m_prefers_headers) {
+                        MakeAndPushMessage(*pto, NetMsgType::HEADERS, vHeaders);
+                        state.pindexBestHeaderSent = pBestIndex;
+                    } else {
+                        fRevertToInv = true;
+                    }
+                } else if (vHeaders.size() == 1 &&
+                           state.m_requested_hb_cmpctblocks) {
                     // We only send up to 1 block as header-and-ids, as
                     // otherwise probably means we're doing an initial-ish-sync
                     // or they're slow.
@@ -11121,6 +11238,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     // Message: inventory
     //
     std::vector<CInv> vInv;
+    std::vector<CTransactionRef> vShortTxBatch;
     auto addInvAndMaybeFlush = [&](uint32_t type, const uint256 &hash) {
         vInv.emplace_back(type, hash);
         if (vInv.size() == MAX_INV_SZ) {
@@ -11197,6 +11315,16 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
 
         if (auto tx_relay = peer->GetTxRelay()) {
             LOCK(tx_relay->m_tx_inventory_mutex);
+            const bool disable_shorttx_for_test =
+                Params().GetChainType() == ChainType::REGTEST &&
+                gArgs.GetBoolArg("-testdisablehighbandwidthshorttx", false);
+            // Unsolicited bodies (shorttx pushes of 16 or more) only with
+            // -txrelaypushhb: in simulation they save ~0.1 s per hop and
+            // cost a duplicate body most of the time.
+            const bool high_bandwidth_peer =
+                m_opts.txrelay_push_hb && !disable_shorttx_for_test &&
+                !pto->IsBlockOnlyConn() &&
+                (peer->m_txrelay_features & txrelay::TXRELAY_HIGH_BANDWIDTH);
             // Every peer announces transactions on the same fixed relay
             // tick (-txrelaytick) of the monotonic clock; there is no
             // random per-peer delay.
@@ -11285,11 +11413,12 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     };
                     std::vector<Prepared> prepared(prefix.size());
                     ++m_relay_inventory_work.selection_chunks;
-                    // Without a bloom filter only the rank and
+                    // Without a bloom filter or body push only the rank and
                     // fee matter, and those were recorded when the rank was
                     // looked up. They still hold if nothing has been removed
                     // from the mempool since then.
                     const bool need_tx_ref =
+                        high_bandwidth_peer ||
                         static_cast<bool>(tx_relay->m_bloom_filter);
                     const uint64_t removal_seq{m_mempool.GetRemovalSequence()};
                     {
@@ -11364,7 +11493,12 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     }
                 }
 
-                if (const auto epoch{m_txrelay_index.Current()};
+                if (high_bandwidth_peer && vRelayTxs.size() >= 16) {
+                    vShortTxBatch.reserve(vRelayTxs.size());
+                    for (auto &entry : vRelayTxs) {
+                        vShortTxBatch.push_back(std::move(entry.second));
+                    }
+                } else if (const auto epoch{m_txrelay_index.Current()};
                            epoch && (peer->m_txrelay_features &
                                      txrelay::TXRELAY_INVSHORT)) {
                     // 8-byte short ids instead of 36-byte INV entries
@@ -11403,6 +11537,22 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 // back at the next tick.
                 m_txrelay_wake.store(true, std::memory_order_relaxed);
             }
+        }
+    }
+
+    if (!vShortTxBatch.empty()) {
+        for (size_t offset = 0; offset < vShortTxBatch.size();
+             offset += lotus::v2::net::ShortTxResponse::MAX_TXS) {
+            const size_t chunk_end = std::min(
+                offset + lotus::v2::net::ShortTxResponse::MAX_TXS,
+                vShortTxBatch.size());
+            lotus::v2::net::ShortTxResponse resp;
+            resp.scope =
+                static_cast<uint8_t>(lotus::v2::net::ReconScope::LIVE_MEMPOOL);
+            resp.context_id = uint256::ZERO;
+            resp.txs.assign(vShortTxBatch.begin() + offset,
+                            vShortTxBatch.begin() + chunk_end);
+            MakeAndPushMessage(*pto, NetMsgType::SHORTTX, resp);
         }
     }
 
