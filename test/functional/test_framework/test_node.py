@@ -107,7 +107,7 @@ class TestNode:
         self.index = i
         self.p2p_conn_index = 1
         self.datadir = datadir
-        self.bitcoinconf = os.path.join(self.datadir, "ecashd.conf")
+        self.lotusdconf = os.path.join(self.datadir, "lotusd.conf")
         self.stdout_dir = os.path.join(self.datadir, "stdout")
         self.stderr_dir = os.path.join(self.datadir, "stderr")
         self.chain = chain
@@ -147,7 +147,7 @@ class TestNode:
         # Note that common args are set in the config file (see
         # initialize_datadir)
         self.extra_args = list(extra_args) if extra_args is not None else None
-        # Configuration for logging is set as command-line args rather than in the bitcoin.conf file.
+        # Configuration for logging is set as command-line args rather than in the lotusd.conf file.
         # This means that starting a bitcoind using the temp dir to debug a failed test won't
         # spam debug.log.
         self.default_args = [
@@ -179,14 +179,14 @@ class TestNode:
                 "VALGRIND_SUPPRESSIONS_FILE", default_suppressions_file
             )
             self.binary = "valgrind"
-            self.bitcoind_args = [bitcoind] + self.default_args
+            self.lotusdd_args = [bitcoind] + self.default_args
             self.default_args = [
                 f"--suppressions={suppressions_file}",
                 "--gen-suppressions=all",
                 "--exit-on-first-error=yes",
                 "--error-exitcode=1",
                 "--quiet",
-            ] + self.bitcoind_args
+            ] + self.lotusdd_args
 
         if emulator is not None:
             if not os.path.isfile(emulator):
@@ -196,7 +196,7 @@ class TestNode:
         if use_cli and not os.path.isfile(bitcoin_cli):
             raise FileNotFoundError(
                 f"Binary '{bitcoin_cli}' could not be found.\nTry setting it"
-                f" manually:\n\tBITCOINCLI=<path/to/bitcoin-cli> {sys.argv[0]}"
+                f" manually:\n\tBITCOINCLI=<path/to/lotus-cli> {sys.argv[0]}"
             )
         self.cli = TestNodeCLI(bitcoin_cli, self.datadir, self.emulator)
         self.use_cli = use_cli
@@ -342,7 +342,7 @@ class TestNode:
         # If listening and no -bind is given, then bitcoind would bind P2P ports on
         # 0.0.0.0:P and 127.0.0.1:18445 (for incoming Tor connections), where P is
         # a unique port chosen by the test framework and configured as port=P in
-        # bitcoin.conf. To avoid collisions on 127.0.0.1:18445, change it to
+        # lotusd.conf. To avoid collisions on 127.0.0.1:18445, change it to
         # 127.0.0.1:tor_port().
         will_listen = all(e != "-nolisten" and e != "-listen=0" for e in args)
         has_explicit_bind = self.has_explicit_bind or any(
@@ -1211,18 +1211,18 @@ def arg_to_cli(arg):
 
 
 class TestNodeCLI:
-    """Interface to bitcoin-cli for an individual node"""
+    """Interface to lotus-cli for an individual node"""
 
     def __init__(self, binary, datadir, emulator=None):
         self.options = []
         self.binary = binary
         self.datadir = datadir
         self.input = None
-        self.log = logging.getLogger("TestFramework.bitcoincli")
+        self.log = logging.getLogger("TestFramework.lotusdcli")
         self.emulator = emulator
 
     def __call__(self, *options, cli_input=None):
-        # TestNodeCLI is callable with bitcoin-cli command-line options
+        # TestNodeCLI is callable with lotus-cli command-line options
         cli = TestNodeCLI(self.binary, self.datadir, self.emulator)
         cli.options = [str(o) for o in options]
         cli.input = cli_input
@@ -1241,7 +1241,7 @@ class TestNodeCLI:
         return results
 
     def send_cli(self, command=None, *args, **kwargs):
-        """Run bitcoin-cli command. Deserializes returned string as python object."""
+        """Run lotus-cli command. Deserializes returned string as python object."""
         pos_args = [arg_to_cli(arg) for arg in args]
         named_args = [
             str(key) + "=" + arg_to_cli(value) for (key, value) in kwargs.items()
@@ -1252,7 +1252,7 @@ class TestNodeCLI:
         if command is not None:
             p_args += [command]
         p_args += pos_args + named_args
-        self.log.debug(f"Running bitcoin-cli {p_args[2:]}")
+        self.log.debug(f"Running lotus-cli {p_args[2:]}")
         if self.emulator is not None:
             p_args = [self.emulator] + p_args
         process = subprocess.Popen(
