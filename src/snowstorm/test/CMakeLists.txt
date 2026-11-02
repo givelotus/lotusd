@@ -109,3 +109,12 @@ add_custom_target(check-snowstorm-guards
     VERBATIM
 )
 add_dependencies(check-snowstorm check-snowstorm-guards)
+
+# snowstorm-v2:test-registration:begin
+# Contract v4.1 tests. The frozen v1 targets above stay as they are. Nothing below is built by
+# default, and none of it joins `check`, because no v4.1 node exists to link yet.
+#
+# snowstorm-v2-oracle-self-tests links no node code and no Snowstorm library.
+# snowstorm-v2-compile compiles every v2 test object without linking anything.
+add_subdirectory(v2)
+# snowstorm-v2:test-registration:end
