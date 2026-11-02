@@ -85,11 +85,12 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         bool conflicting = false;
         for (const auto body : opened) {
             make_active(body, Preference::out);
-            conflicting = conflicting || conflicts_tracked(body);
+            conflicting = conflicting || conflicts_tracked(body) || has_tracked_parent(body);
         }
         last_call_.reclassified_open_to_active.push_back(id);
         // §8.5: a membership event. An existing Pending item can already prefer IN, a conflict set
-        // has a preferred member even when stored OUT, and a bucket can change which body stands.
+        // has a preferred member even when stored OUT, a bucket can change which body stands, and
+        // closure can block a child at once.
         const auto &item = items_.find(id)->second;
         if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) recompute_candidate();
         return;

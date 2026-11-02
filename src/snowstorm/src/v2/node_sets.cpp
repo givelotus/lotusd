@@ -128,6 +128,14 @@ bool SnowstormNode::Impl::conflicts_tracked(BodyPtr body) const {
     }
     return false;
 }
+/** §8.5: closure reads every in-tip parent, so a body activated beside one can be blocked at once. */
+bool SnowstormNode::Impl::has_tracked_parent(BodyPtr body) const {
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}});
+        if (it != bodies_.end() && it->tx->txid() == input.txid) return true;
+    }
+    return false;
+}
 /** §8.5: whether this body's arrival or departure can change an active body's constraints. */
 bool SnowstormNode::Impl::touches_active(BodyPtr body) const {
     return conflicts_active(body) || has_active_child(body);
@@ -193,7 +201,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
             // §8.5: a membership event. Any tracked rival makes a conflict set, and a bucket can change its body.
-            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body)) recompute_candidate();
+            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body)) recompute_candidate();
         }
         return ApiError::ok;
     }
@@ -660,9 +668,15 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
     for (const auto &body : bodies_) {
         if (body.cls != BodyClass::active) continue;
         set_in_w(&body, body.kept, changed);
-        if (body.blocked_dependency) closure_blocked.push_back(body.id);
+        // §8.5: closure names every child with a parent out of the final O ∪ W, kept or not, whatever
+        // its stored preference, contested or not.
+        const bool removed_by_closure = body.blocked_dependency;
+        if (body.blocked_dependency || (!body.kept && body.contributes && violates(&body))) {
+            body.blocked_dependency = true;
+            closure_blocked.push_back(body.id);
+        }
         // §8.5: every member of a conflict set other than the kept one is blocked.
-        if (!body.kept && body.in_conflict_set && body.contributes && !body.blocked_dependency) body.blocked_conflict = true;
+        if (!body.kept && body.in_conflict_set && body.contributes && !removed_by_closure) body.blocked_conflict = true;
         if (body.contested) {
             // §8.5: effectively OUT but not blocked, and its item goes on gaining evidence, which is how a mark can lift.
             body.blocked_conflict = false;
@@ -676,7 +690,7 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
     std::sort(contested_ids.begin(), contested_ids.end());
     // §8.5: activating a constraint clears the nonterminal IN run, and keeps the counters.
     for (auto &[id, item] : items_) {
-        // Closure blocks whatever the stored preference. A contested body is exempt from the conflict step only.
+        // A contested body is exempt from the conflict step only.
         const bool by_closure = std::binary_search(closure_blocked.begin(), closure_blocked.end(), id);
         const bool by_conflict = !std::binary_search(contested_ids.begin(), contested_ids.end(), id) &&
             (item.preference == Preference::in || std::binary_search(set_blocked.begin(), set_blocked.end(), id));
