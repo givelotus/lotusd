@@ -379,6 +379,10 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         return out;
     }
 
+    BlockHash tip_hash() {
+        return WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash());
+    }
+
     size_t AdmittedCount(const CTransactionRef &tx) {
         const auto hash{Bytes32(tx->GetHash())};
         std::lock_guard lock{state->mutex};
@@ -431,6 +435,7 @@ BOOST_AUTO_TEST_CASE(conflicting_body_is_held_beside_the_mempool) {
     BOOST_CHECK(!InMempool(winner));
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
     BOOST_CHECK_EQUAL(HostCounter("shadow_size"), 2);
+    BOOST_CHECK_EQUAL(HostCounter("loser_jobs"), 0);
     // Held bodies leave only as answers to a body request.
     wire::BodyRequest request;
     request.context = uint256{Span<const uint8_t>{tip.context}};
@@ -693,6 +698,72 @@ BOOST_AUTO_TEST_CASE(mempool_admission_of_a_held_key_ends_it_first) {
     BOOST_CHECK_EQUAL(HostCounter("ghost_removals"), 0);
 }
 
+BOOST_AUTO_TEST_CASE(frozen_winner_drops_loser_and_descendants_then_moves_in) {
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    // A cone wider than one step: a long chain and a fan off the loser.
+    std::vector<CTransactionRef> cone{loser};
+    CTransactionRef tail{loser};
+    for (int i{0}; i < 100; ++i) {
+        tail = admission_test::SignedChild(wallet, tail, 0, true);
+        AdmitDirectly(tail);
+        cone.push_back(tail);
+    }
+    auto other{admission_test::SignedChild(wallet, loser, 1, true)};
+    AdmitDirectly(other);
+    cone.push_back(other);
+    // Untouched by the drop, and in the mempool throughout.
+    const auto bystander{NewTx()};
+    AdmitDirectly(bystander);
+
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    const auto winner_child{admission_test::SignedChild(wallet, winner, 0, true)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 2, winner_child).status == ss::BodyStatus::held);
+
+    // However long it's held, nothing moves before a freeze.
+    Settle();
+    BOOST_CHECK(InMempool(tail));
+    BOOST_CHECK_EQUAL(HostCounter("loser_jobs"), 0);
+
+    Freeze({winner});
+    BOOST_REQUIRE(MempoolReaches([&] { return InMempool(winner); }));
+
+    for (const auto &tx : cone) {
+        BOOST_CHECK(!InMempool(tx));
+        // Each journaled as a conflict, children before parents.
+        const auto stream{StreamOf(tx)};
+        BOOST_REQUIRE(!stream.empty());
+        BOOST_CHECK(stream.back().reason == snowstorm::RemovalReason::conflict);
+    }
+    for (size_t i{1}; i + 1 < cone.size(); ++i) {
+        BOOST_CHECK_LT(StreamOf(cone[i]).back().position, StreamOf(cone[i - 1]).back().position);
+    }
+    BOOST_CHECK(InMempool(bystander));
+    // Its child wasn't frozen, so it stays held.
+    BOOST_CHECK(!InMempool(winner_child));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+
+    // No hold of the locks went over the limit, so this took several.
+    const auto removed{HostCounter("losers_removed")};
+    BOOST_CHECK_EQUAL(removed, int64_t(cone.size()));
+    BOOST_CHECK_LE(HostCounter("loser_step_most"), 64);
+    BOOST_CHECK_GE(HostCounter("loser_steps"), removed / 64);
+
+    // The held incarnation ends, then a new one starts, in that order.
+    BOOST_REQUIRE(MempoolReaches([&] { return StreamOf(winner).size() == 3; }));
+    const auto stream{StreamOf(winner)};
+    BOOST_CHECK(stream[0].admission);
+    BOOST_CHECK(!stream[1].admission);
+    BOOST_CHECK_EQUAL(stream[1].incarnation, stream[0].incarnation);
+    BOOST_CHECK(stream[2].admission);
+    BOOST_CHECK_GT(stream[2].incarnation, stream[1].incarnation);
+    BOOST_CHECK_EQUAL(HostCounter("winners_moved"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("winners_stay_held"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("ghost_removals"), 0);
+    WITH_LOCK(cs_main, m_node.mempool->check(m_node.chainman->ActiveChainstate().CoinsTip(),
+                                             m_node.chainman->ActiveHeight() + 1));
+}
+
 BOOST_AUTO_TEST_CASE(body_conflicting_with_a_frozen_body_is_refused) {
     StartHost();
     const auto output{wallet.outputs[next_output++]};
@@ -707,6 +778,29 @@ BOOST_AUTO_TEST_CASE(body_conflicting_with_a_frozen_body_is_refused) {
     BOOST_CHECK(outcome.conflict_outpoints.empty());
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
     BOOST_CHECK_EQUAL(HostCounter("penalized"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_miner_avoids_the_loser_until_the_drop_is_done) {
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    const auto child{admission_test::SignedChild(wallet, loser, 0, true)};
+    AdmitDirectly(child);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    // Ordinary selection before the freeze reads the mempool, the node's own side.
+    {
+        BOOST_CHECK(!host->RestrictsOrdinarySelection(tip_hash()));
+        BOOST_CHECK(!host->SpendsFrozenInput(*loser));
+    }
+    // cs_main held, so the drop can't start and the loser is still there.
+    LOCK(cs_main);
+    Freeze({winner});
+    BOOST_CHECK(host->RestrictsOrdinarySelection(tip_hash()));
+    BOOST_CHECK(host->SpendsFrozenInput(*loser));
+    BOOST_CHECK(!host->SpendsFrozenInput(*winner));
+    LOCK(m_node.mempool->cs);
+    BOOST_CHECK(host->FindHeld(*winner).has_value());
+    BOOST_CHECK(host->IsHeldTxId(winner->GetId()));
+    BOOST_CHECK(m_node.mempool->exists(loser->GetId()));
 }
 
 BOOST_AUTO_TEST_CASE(admitted_before_outcome) {
