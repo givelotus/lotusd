@@ -135,7 +135,7 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 - **The plurality floor.** `RoundContext::plurality_floor` follows `conflict_plurality_floor`, and T37 pins 29 and 30 at K=37, above K and below `a`. It's provisional.
 - **§6.11's retired child.** T27 runs the trace and carries the design-pending label, since the row is a hand trace.
 - **Pacing.** T18 pins that the hold starts the pacing. Discovery while idle and a requested cut aren't pinned yet.
-- **The third member of a chain.** Once A and B are both FINAL-in and neither is kept, the third member C conflicts with nothing kept, so T27 expects it in W. §8.5 names only A and B. Matches on that W take C to FINAL-in beside B, which is a second pair and a second `conflict_double_final_in`, so §8.5's "once" is per pair in T27, and all three stay out.
+- **The third member of a chain.** Superseded by v5.8: T27 now has none of A, B and C freeze, with C gaining no IN run, since a body directly conflicting a live FINAL-in body, kept or not, is effectively OUT.
 - **`T9_three_node_pending_reference_holder_and_absent_peer`** keeps its name, because the retirement map lists it. It runs at K=8.
 
 ## From contract v5.8
@@ -150,3 +150,15 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 - **`contested_min_time` reads, oracle.** "A set's time is that of its earliest clock, as for its rounds" is read as the earliest first start among the set's shared outpoints, taken separately from the earliest round count. With a restart on one outpoint, the clock earliest by rounds and the one earliest by time can differ, and the text doesn't separate them. No case pins that difference. "Has passed" is read as at or after the time.
 - **Fixtures.** `sample_32` and `sample(k)` set the time to zero, so the two T38 cases, the T38 table and the node's default are what exercise it.
 - **Empty automatic cut ending pacing (§5.4).** No case can see this alone: after an empty cut, every way back to a body goes through `U`, and a change to `U` ends pacing by itself. So the review's H06 has no test, and is equivalent while the rule on `U` stands.
+
+## From contract v5.10 and v5.11
+
+- **The table's bucket-twin row isn't built, because I can't reach it from the text.** It needs one frame to change which body of a bucket contributes, with the same IDs in `W` at both ends. §8.5 says the contributor is the adopted body, or the lower `TxKey` among the "eligible" bodies, and doesn't define eligible. Going through what could change the answer inside a frame:
+  - Bucket membership: a frame can't add a twin, since row 1 stops at an ID in `Ref`. Two open twins under one ID activate together under row 2, which adds the ID to `W`.
+  - Adoption and marks from the bound: these happen at round end. A denial bit comes from a body result, and a mark lifts at FINAL-in's staged step or at `TxAdmitted`. None is a frame (§7.1).
+  - A frozen conflict: this changes at a freeze or a tip.
+  - A no-record set, which is the node lane's route (Q33): it ends when a member is FINAL-in. Rows 2 and 5 activate with a fresh item, and `TxAdmitted`, the path that transfers a FINAL-in item (§7.4), isn't a frame. So no frame makes a FINAL-in member by the text.
+  - A kept rival blocking the lower twin: this is the one thing a frame can do. If a blocked body isn't eligible, the higher twin takes over and that's the swap. "Appears in `X` when no other body keeps its ID in `W`" reads that way. "Candidates are the contributing active members" reads the other way. On 02b16de939 the ID goes to `X`, and the higher twin doesn't contribute, though "a body that doesn't contribute stays active, and its ID stays out of `X`". `T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run` pins only that the root changes and the run clears.
+  So the contract needs to say which, or drop the row. If a blocked body isn't eligible, one assertion in that case becomes the row.
+- **Order "as given".** `wire read_ids` requires a REPLY_DIFF's `missing` to ascend, so one frame's two given orders are only reachable as the diff form and the peel form, and through which body has the lower ID. The order cases use both.
+- **Abstaining after a peel.** Reached with a partial peel, a new connection's balance of C, and a policy asking for the whole `reply_cell_room`: the poll pays its cost and the fallback's extension can't be paid. The built-in policy's fallback didn't reach it in my tries. A charge that stays after the abstention is what tells it from step 4's.

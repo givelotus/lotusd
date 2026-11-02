@@ -63,6 +63,7 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/constraint_tests.cpp
     acceptance/capture_tests.cpp
     acceptance/exclusion_codec_tests.cpp
+    acceptance/frame_tests.cpp
     acceptance/frozen_tests.cpp
     acceptance/determinism_tests.cpp
     acceptance/timing_tests.cpp
