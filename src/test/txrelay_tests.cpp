@@ -359,6 +359,35 @@ BOOST_FIXTURE_TEST_CASE(burst_precompute_keeps_signature_verification,
     BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
 }
 
+// The last owner of an old epoch tears down a whole tree. That must be the thread
+// changing the epoch, not a reader on a network thread.
+BOOST_AUTO_TEST_CASE(replaced_epochs_are_not_freed_by_their_readers) {
+    txrelay::TxRelayIndex index;
+    const auto epoch = [](uint8_t id) {
+        return txrelay::EpochKey{uint256{id}, id, uint64_t{id} + 1};
+    };
+    const auto no_txs = [] { return txrelay::TxRelayIndex::Snapshot{}; };
+    index.SetEpoch(epoch(1), no_txs);
+    // With no reader, nothing stays behind.
+    index.SetEpoch(epoch(2), no_txs);
+    index.SetEpoch(epoch(3), no_txs);
+    BOOST_CHECK_EQUAL(index.RetiredEpochSnapshots(), 0U);
+
+    // A reader holds the snapshot across the change, then finishes.
+    bool once{false};
+    index.ForEachEpoch([&](const txrelay::EpochKey &) {
+        if (!once) {
+            once = true;
+            index.SetEpoch(epoch(4), no_txs);
+        }
+    });
+    BOOST_CHECK_EQUAL(index.RetiredEpochSnapshots(), 1U);
+
+    // The next change frees it, on its own thread.
+    index.SetEpoch(epoch(5), no_txs);
+    BOOST_CHECK_EQUAL(index.RetiredEpochSnapshots(), 0U);
+}
+
 BOOST_AUTO_TEST_CASE(relay_tick_alignment) {
     constexpr auto tick{std::chrono::microseconds{10ms}};
     // Strictly after now, on a multiple of the tick.
