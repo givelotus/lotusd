@@ -508,6 +508,30 @@ ProcessRawTxBatch(
     const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+//! Reject reason when charge_scripts below refuses.
+inline constexpr const char *HOLD_BUDGET_REJECT_REASON{"hold-budget"};
+
+/** What validating a body for the Snowstorm holding set needs from its caller. */
+struct HoldValidationArgs {
+    //! Bodies outside the mempool whose outputs this one may spend
+    std::vector<CTransactionRef> held_parents;
+    //! Asked before any script runs, with the fee and size. False stops there.
+    std::function<bool(Amount fee, size_t size)> charge_scripts;
+    //! Filled in on success, as the mining code needs it
+    int *sig_checks_out{nullptr};
+};
+
+/**
+ * Validate a transaction for consensus and policy against the current state,
+ * including the mempool minimum fee, without adding it anywhere and ignoring
+ * what it conflicts with in the mempool. The caller must have checked that no
+ * input descends from one of those conflicts, as that view doesn't hide them.
+ */
+MempoolAcceptResult ValidateForHolding(Chainstate &active_chainstate,
+                                       const CTransactionRef &tx,
+                                       const HoldValidationArgs &hold)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
 /** Options for AcceptToMemoryPoolStaged. */
 struct StagedAdmissionOptions {
     /**
