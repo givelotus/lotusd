@@ -105,14 +105,24 @@ Bytes deterministic_transcript(bool write) {
     }
     BOOST_REQUIRE(host.run_until(
         [](const Host &h) {
-            bool frozen = false;
             for (NodeId n = 0; n < h.size(); ++n) {
                 if (h.truth(n).size() != 15) return false;
-                frozen = frozen || !h.ledger(n).frozen.empty();
             }
-            return frozen;
+            return true;
         },
         120000000, 8000000));
+    // A qualifying run is out of reach at 10% loss (T16's comment gives the means), so recovery runs
+    // lossy and the freeze this transcript must contain runs with the loss lifted.
+    for (const auto &link : links) host.set_link(link, LinkOptions{750, 100, 0, 1000});
+    BOOST_REQUIRE(host.run_until(
+        [](const Host &h) {
+            for (NodeId n = 0; n < h.size(); ++n) {
+                if (!h.ledger(n).frozen.empty()) return true;
+            }
+            return false;
+        },
+        host.now() + 120000000, 8000000));
+    for (const auto &link : links) host.set_link(link, LinkOptions{750, 100, 100000, 1000});
     host.run_for(2000000, 2000000);
     host.audit();
     BOOST_REQUIRE(host.equal_truth());
