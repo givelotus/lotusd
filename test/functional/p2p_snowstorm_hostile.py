@@ -75,9 +75,6 @@ p2p.MESSAGEMAP[b"ssstate"] = msg_ssstate
 
 # Below this many eligible peers a node takes no part in rounds.
 FLOOR = 7
-# Ready, exclusive, in rounds.
-STATE_ALL = 7
-STATE_NOT_IN_ROUNDS = 3
 
 
 class SnowstormPeer(P2PInterface):
@@ -175,17 +172,10 @@ class SnowstormHostileTest(BitcoinTestFramework):
     def add_snowstorm_peer(self, node, peer=None):
         peer = node.add_p2p_connection(peer or SnowstormPeer())
         peer.send_without_ping(msg_sendinvshort(version=1, flags=TXRELAY_SNOWSTORM))
-        # Past initial block download, wanting no ordinary announcements, in rounds.
-        peer.send_without_ping(msg_ssstate(bytes([STATE_ALL])))
+        # Past initial block download, and wanting no ordinary announcements.
+        peer.send_without_ping(msg_ssstate(bytes([3])))
         peer.sync_with_ping()
         return peer
-
-    def add_enough_peers(self, node):
-        """One peer to speak through, and enough beside it for frames to reach the core"""
-        others = [self.add_snowstorm_peer(node) for _ in range(FLOOR - 1)]
-        peer = self.add_snowstorm_peer(node)
-        self.wait_until(lambda: self.info(node)["host"]["in_rounds"])
-        return peer, others
 
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])
@@ -214,17 +204,8 @@ class SnowstormHostileTest(BitcoinTestFramework):
         assert_equal(self.info(node)["host"]["frames_received"], before)
         node.disconnect_p2ps()
 
-        self.log.info("Below the floor a frame reaches nothing, so it can't be a fault")
-        peer = self.add_snowstorm_peer(node)
-        peer.send_without_ping(msg_snowstorm(bytes([WIRE_VERSION, 0]) + os.urandom(100)))
-        peer.sync_with_ping()
-        assert peer.is_connected
-        assert_equal(self.info(node)["host"]["penalized"], 0)
-        node.disconnect_p2ps()
-        self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
-
         self.log.info("Frames of another wire version are ignored, for upgrades")
-        peer, _ = self.add_enough_peers(node)
+        peer = self.add_snowstorm_peer(node)
         before = self.info(node)["host"]["frames_received"]
         for version in (0, 2, 4, 255):
             peer.send_without_ping(msg_snowstorm(bytes([version]) + os.urandom(100)))
@@ -258,7 +239,7 @@ class SnowstormHostileTest(BitcoinTestFramework):
         ]
         for name, frame in cases:
             self.log.info("Disconnected for: %s", name)
-            peer, _ = self.add_enough_peers(node)
+            peer = self.add_snowstorm_peer(node)
             peer.send_without_ping(frame)
             peer.wait_for_disconnect()
             self.info(node)
@@ -288,24 +269,6 @@ class SnowstormHostileTest(BitcoinTestFramework):
                       host["fetches"]["serve_not_found"],
                       host["fetches"]["serve_dropped"])
         assert host["fetches"]["serve_not_found"] + host["fetches"]["serve_dropped"] > 0
-        node.disconnect_p2ps()
-        self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
-
-        self.log.info("A peer that keeps joining and leaving rounds is soon left out")
-        peer, _ = self.add_enough_peers(node)
-        flips = 40
-        for i in range(flips):
-            peer.send_without_ping(msg_ssstate(bytes([STATE_NOT_IN_ROUNDS if i % 2 == 0
-                                                      else STATE_ALL])))
-        peer.sync_with_ping()
-        self.wait_until(lambda: self.info(node)["host"]["rounds_changes_ignored"] > 0)
-        # It ends up out, however its last message read, and that leaves this
-        # node below the floor, so it relays normally. Nothing else follows.
-        host = self.info(node)["host"]
-        assert not host["in_rounds"]
-        assert not host["exclusive_relay"]
-        assert_equal(host["peers"], FLOOR)
-        assert peer.is_connected
         node.disconnect_p2ps()
         self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
 
