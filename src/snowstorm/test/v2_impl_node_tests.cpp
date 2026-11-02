@@ -796,8 +796,10 @@ const ItemObservation &item_of(const Stats &stats, ShortId id) {
     BOOST_REQUIRE(found != stats.items.end());
     return *found;
 }
-SnowstormNode connected_node(PeerId peers) {
-    SnowstormNode node(base_config(5));
+SnowstormNode connected_node(PeerId peers, std::uint32_t contested_bound = 0) {
+    auto config = base_config(5);
+    config.contested_bound = contested_bound;
+    SnowstormNode node(config);
     for (PeerId peer = 1; peer <= peers; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     return node;
 }
@@ -1300,7 +1302,7 @@ BOOST_AUTO_TEST_CASE(wire_additions_of_contract_v5) {
 /** §8.5: 30 rounds on the clock mark a set contested. Its members leave W and cuts, the mark
  * survives an idle cut's return step, and it clears at tip reset. */
 BOOST_AUTO_TEST_CASE(conflict_set_becomes_contested_at_the_bound) {
-    auto node = connected_node(3);
+    auto node = connected_node(3, 30);
     const TxHandle left = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
     const TxHandle right = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
     node.apply(tip_event({{left, 1}, {right, 2}}), 0);
@@ -1957,7 +1959,7 @@ BOOST_AUTO_TEST_CASE(cumulative_poll_service) {
 }
 /** §8.5: a contested body keeps gaining evidence, FINAL-in lifts its marks, and rollover doesn't clear them. */
 BOOST_AUTO_TEST_CASE(final_in_lifts_a_mark) {
-    auto node = connected_node(3);
+    auto node = connected_node(3, 30);
     const OutPointKey shared{make_id(50, 3), 0};
     const TxHandle left = std::make_shared<Body>(1, std::vector<OutPointKey>{shared});
     const TxHandle right = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
@@ -2081,7 +2083,7 @@ BOOST_AUTO_TEST_CASE(two_tracked_spenders_set_no_denial_bit) {
 }
 /** §8.5: the first lift on a running clock restarts it, once. The second leaves it, and the bound follows. */
 BOOST_AUTO_TEST_CASE(a_lift_restarts_a_running_clock_once) {
-    auto node = connected_node(3);
+    auto node = connected_node(3, 30);
     const OutPointKey shared{make_id(50, 3), 0};
     const auto keeper = spender(1, shared), other = spender(2, shared), third = spender(5, shared), fourth = spender(6, shared);
     const auto anchor = tx(3);
@@ -2109,7 +2111,7 @@ BOOST_AUTO_TEST_CASE(a_lift_restarts_a_running_clock_once) {
 }
 /** §8.5: a lift with no running clock starts one, and that doesn't use the restart. */
 BOOST_AUTO_TEST_CASE(a_lift_with_no_clock_starts_one) {
-    auto node = connected_node(3);
+    auto node = connected_node(3, 30);
     const OutPointKey shared{make_id(50, 3), 0};
     const auto lone = spender(1, shared), second = spender(2, shared);
     const auto anchor = tx(3);
@@ -2127,7 +2129,7 @@ BOOST_AUTO_TEST_CASE(a_lift_with_no_clock_starts_one) {
 }
 /** §8.5: the bound fires on a body left alone on the outpoint. */
 BOOST_AUTO_TEST_CASE(bound_fires_at_one_spender) {
-    auto node = connected_node(3);
+    auto node = connected_node(3, 30);
     const OutPointKey shared{make_id(50, 3), 0};
     const auto stays = spender(1, shared), leaves = spender(2, shared);
     const auto anchor = tx(3);
@@ -2146,7 +2148,7 @@ BOOST_AUTO_TEST_CASE(bound_fires_at_one_spender) {
 }
 /** §8.5: no bound bit under a denial bit. The lift then shows the clock wasn't past the bound's mark. */
 BOOST_AUTO_TEST_CASE(no_bound_bit_under_a_denial_bit) {
-    auto node = connected_node(3);
+    auto node = connected_node(3, 30);
     const OutPointKey shared{make_id(50, 3), 0};
     const auto stays = spender(1, shared), leaves = spender(2, shared), returns = spender(5, shared);
     const auto anchor = tx(3);
@@ -2210,6 +2212,33 @@ BOOST_AUTO_TEST_CASE(evidence_gate_stays_off) {
     auto config = base_config(3);
     config.evidence_gate = true;
     BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
+}
+/** §8.5: the bound derived from K, pinned on the built-in table, and nothing outside the table. */
+BOOST_AUTO_TEST_CASE(derived_contested_bound_table) {
+    const auto &table = default_run_table();
+    const std::map<std::uint32_t, std::uint32_t> pinned{{3, 41}, {4, 398}, {5, 66}, {6, 43}, {7, 68}, {8, 42}, {9, 37}, {10, 31}};
+    for (const auto &[k, bound] : pinned) BOOST_CHECK_EQUAL(default_contested_bound(table, k), bound);
+    for (std::uint32_t k = 11; k <= 64; ++k) BOOST_CHECK_EQUAL(default_contested_bound(table, k), 30U);
+    BOOST_CHECK_EQUAL(default_contested_bound(table, 2), 0U);
+    BOOST_CHECK_EQUAL(default_contested_bound(table, table.max_k() + 1), 0U);
+    BOOST_CHECK_EQUAL(default_contested_bound(RunTable{}, 8), 0U);
+}
+/** §8.5: zero reads the derived bound at the round's K, and a nonzero bound is the bound. */
+BOOST_AUTO_TEST_CASE(contested_bound_zero_is_derived) {
+    const auto rounds_to_mark = [](std::uint32_t configured, std::uint32_t limit) {
+        auto node = connected_node(8, configured);
+        const OutPointKey shared{make_id(50, 3), 0};
+        node.apply(tip_event({{spender(1, shared), 1}, {spender(2, shared), 2}}), 0);
+        Time now = 0;
+        for (std::uint32_t round = 1; round <= limit; ++round) {
+            quiet_round(node, now);
+            if (node.stats().counters.contested_sets != 0) return round;
+        }
+        return std::uint32_t{0};
+    };
+    BOOST_CHECK_EQUAL(rounds_to_mark(0, 60), 42U);  // K=8 on the built-in table.
+    BOOST_CHECK_EQUAL(rounds_to_mark(50, 60), 50U);
+    BOOST_CHECK_EQUAL(rounds_to_mark(5, 60), 5U);
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
