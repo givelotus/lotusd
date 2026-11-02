@@ -11,6 +11,7 @@
 #include "capture_model.h"
 #include "common.h"
 #include "constraint_model.h"
+#include "constraint_scenario.h"
 #include "exclusion_shapes.h"
 #include "cut_model.h"
 #include "journal_model.h"
@@ -529,6 +530,165 @@ void constraint_cases() {
         CHECK(brute.working == iterative.working);
         CHECK(brute.blocked_by_dependency == iterative.blocked_by_dependency);
     }
+}
+
+/** §8.5 over whole graphs: the brute-force and iterative closures agree, and W always satisfies
+ * the rule's own invariants, for exhaustive small graphs and random ones. Also what each script
+ * set reaches, since a node comparison is only as thorough as these scenarios are. */
+void constraint_invariants(const o::scenario::Scenario &model) {
+    namespace k = o::constraint;
+    namespace sc = o::scenario;
+    std::vector<k::Active> active;
+    std::vector<o::Body> outside;
+    for (const auto &entry : model.entries()) {
+        if (entry.cls != sc::Class::active) {
+            outside.push_back(entry.body);
+            continue;
+        }
+        k::Active value;
+        value.body = entry.body;
+        value.stored_in = entry.item.stored_in;
+        value.finality = entry.item.final_side == o::vote::Side::in ? k::Final::in : k::Final::none;
+        value.count_in = entry.item.count_in;
+        value.count_out = entry.item.count_out;
+        active.push_back(std::move(value));
+    }
+    const auto iterative = k::evaluate(active, {}, outside, 0);
+    const auto &result = model.result();
+    CHECK(iterative.working == result.working);
+    CHECK(iterative.blocked_by_conflict == result.blocked_by_conflict);
+    CHECK(iterative.blocked_by_dependency == result.blocked_by_dependency);
+    for (const auto &a : model.entries()) {
+        if (!result.working.contains(a.body.key)) continue;
+        CHECK(a.cls == sc::Class::active);
+        CHECK(a.item.stored_in);
+        for (const auto &b : model.entries()) {
+            if (a.body.key != b.body.key && result.working.contains(b.body.key)) CHECK(!o::directly_conflict(a.body, b.body));
+            // Dependency closed, with no prefix in these scenarios.
+            if (o::spends(a.body, b.body)) CHECK(result.working.contains(b.body.key));
+        }
+    }
+    for (const auto &a : model.entries()) {
+        // A blocked item never holds an IN run or an IN FINAL it gained while blocked.
+        const bool blocked = result.blocked_by_conflict.contains(a.body.key) || result.blocked_by_dependency.contains(a.body.key);
+        if (blocked && a.item.final_side == o::vote::Side::none) CHECK(a.item.run_side != o::vote::Side::in || a.item.run_length == 0);
+        CHECK(!(result.blocked_by_conflict.contains(a.body.key) && result.working.contains(a.body.key)));
+        CHECK(!(result.blocked_by_dependency.contains(a.body.key) && result.working.contains(a.body.key)));
+    }
+}
+void constraint_scenario_cases() {
+    namespace k = o::constraint;
+    namespace sc = o::scenario;
+    namespace rt = o::run_table;
+    // Greedy conflict order on a path a-b-c: the margin decides who is visited first, and what
+    // that first body conflicts with loses even if a third body could have kept both ends.
+    const auto a = body(901, {confirmed(901), confirmed(950)}), b = body(902, {confirmed(902), confirmed(950), confirmed(951)}),
+               c = body(903, {confirmed(903), confirmed(951)});
+    {   // b ahead: b alone survives.
+        std::vector<k::Active> list{{a, true, k::Final::none, 1, 0}, {b, true, k::Final::none, 3, 0}, {c, true, k::Final::none, 1, 0}};
+        const auto result = k::evaluate(list, {});
+        CHECK((result.working == std::set<o::Key>{b.key}));
+        CHECK((result.blocked_by_conflict == std::set<o::Key>{a.key, c.key}));
+    }
+    {   // a ahead of b ahead of c: a is kept, b loses to a, and c, with b gone, is kept.
+        std::vector<k::Active> list{{a, true, k::Final::none, 3, 0}, {b, true, k::Final::none, 2, 0}, {c, true, k::Final::none, 1, 0}};
+        const auto result = k::evaluate(list, {});
+        CHECK((result.working == std::set<o::Key>{a.key, c.key}));
+        CHECK((result.blocked_by_conflict == std::set<o::Key>{b.key}));
+    }
+    {   // FINAL-in beats any margin, and a negative margin ranks by value rather than as unsigned.
+        std::vector<k::Active> list{{a, true, k::Final::in, 0, 2}, {b, true, k::Final::none, 9, 0}};
+        CHECK((k::evaluate(list, {}).working == std::set<o::Key>{a.key}));
+        std::vector<k::Active> signs{{a, true, k::Final::none, 0, 2}, {b, true, k::Final::none, 1, 2}};
+        CHECK((k::evaluate(signs, {}).working == std::set<o::Key>{b.key}));
+    }
+    {   // Stored OUT takes no part in a conflict, and a parent that is stored OUT blocks its child.
+        const auto child = body(904, {confirmed(904), output_of(a)});
+        std::vector<k::Active> list{{a, false}, {b, true, k::Final::none, 1, 0}, {child, true}};
+        const auto result = k::evaluate(list, {});
+        CHECK((result.working == std::set<o::Key>{b.key}));
+        CHECK((result.blocked_by_dependency == std::set<o::Key>{child.key}));
+        CHECK(result.blocked_by_conflict.empty());
+    }
+    // Whole scenarios.
+    rt::KEntry table;
+    CHECK(rt::build_k(8, {1, 5}, {1, 1000000000}, table) == rt::Build::ok);
+    o::vote::RunLaw law;
+    law.a = table.a;
+    law.score = [&](u32 y) { return static_cast<u64>(table.e[y - table.a]); };
+    law.qualifies = [&](u64 r, u64 sum) { return table.item.qualifies(r, sum); };
+    law.run_max = table.item.run_max;
+    const auto everyone = [](const std::vector<o::Body> &bodies) {
+        std::map<u64, u32> support;
+        for (const auto &value : bodies) support[value.id] = 8;
+        return support;
+    };
+    const auto exhaustive = [&](u32 n, bool deps, std::span<const sc::Target> targets) {
+        sc::Coverage total;
+        u64 seed = 0;
+        std::vector<sc::Target> chosen(n);
+        for (const auto &graph : sc::small_graphs(n, deps)) {
+            ++seed;
+            const auto bodies = sc::materialize(graph, seed, 1, 2);
+            u64 combinations = 1;
+            for (u32 i = 0; i < n; ++i) combinations *= targets.size();
+            for (u64 index = 0; index < combinations; ++index) {
+                u64 digits = index;
+                for (u32 i = 0; i < n; ++i, digits /= targets.size()) chosen[i] = targets[digits % targets.size()];
+                sc::Scenario model(8, law, bodies);
+                bool going = model.round(everyone(bodies));
+                for (u32 round = 0; going && round < sc::TARGET_ROUNDS; ++round) {
+                    std::map<u64, u32> support;
+                    support[bodies[0].id] = 8;
+                    for (u32 i = 0; i < n; ++i) support[bodies[i + 1].id] = sc::support_for(chosen[i], round);
+                    going = model.round(model.settled(std::move(support)));
+                    constraint_invariants(model);
+                }
+                total.add(model.coverage());
+            }
+        }
+        return total;
+    };
+    const auto conflict = exhaustive(3, false, sc::ALL_TARGETS_WITH_LATE);
+    CHECK(conflict.won_by_final > 0);
+    CHECK(conflict.won_by_margin > 0);
+    CHECK(conflict.won_by_key > 0);
+    CHECK(conflict.double_final > 0);
+    CHECK(conflict.final_in > 0);
+    CHECK(conflict.final_out > 0);
+    CHECK(conflict.unblocked > 0);
+    CHECK(conflict.in_run_cleared > 0);
+    CHECK(conflict.row_two > 0);
+    CHECK(conflict.deferred_at_cut > 0);
+    const auto mixed = exhaustive(3, true, sc::ALL_TARGETS);
+    CHECK(mixed.dependency_blocked > 0);
+    CHECK(mixed.stopped == 0); // settled() kept each script to what the text states.
+    // Four bodies, all 4096 graphs, with the three targets that keep every body active.
+    const std::array<sc::Target, 3> lively{sc::Target::in_strong, sc::Target::in_weak, sc::Target::out};
+    const auto four = exhaustive(4, true, lively);
+    CHECK(four.won_by_margin > 0);
+    CHECK(four.won_by_key > 0);
+    CHECK(four.dependency_blocked > 0);
+    // Random graphs, above and below the brute-force limit.
+    o::SplitMix64 rng{2026110};
+    sc::Coverage random;
+    for (u32 i = 0; i < 400; ++i) {
+        const u32 n = i < 360 ? 4 + static_cast<u32>(rng.bounded(9)) : 16 + static_cast<u32>(rng.bounded(25));
+        const auto graph = sc::random_graph(rng, n, i % 2 ? 150000 : 0, 150000);
+        const auto bodies = sc::materialize(graph, 5000 + i, 1, 2);
+        std::vector<sc::Target> mode(bodies.size());
+        for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
+        sc::Scenario model(8, law, bodies);
+        bool going = model.round(everyone(bodies));
+        for (u32 round = 0; going && round < 24; ++round) {
+            going = model.round(model.settled(sc::random_support(rng, bodies, mode, 8)));
+            constraint_invariants(model);
+        }
+        random.add(model.coverage());
+    }
+    CHECK(random.stopped == 0);
+    CHECK(random.won_by_key > 0);
+    CHECK(random.dependency_blocked > 0);
 }
 
 void capture_cases() {
@@ -1145,6 +1305,7 @@ int main() {
     run_table_cases();
     cut_cases();
     constraint_cases();
+    constraint_scenario_cases();
     capture_cases();
     vote_cases();
     set_class_cases();
