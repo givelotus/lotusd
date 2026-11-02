@@ -174,6 +174,9 @@ struct Fetch {
 
 struct PeerState {
     double reply_allowance{REPLY_BYTES_BURST};
+    //! The second of replies being counted, for the peak in getsnowstorminfo.
+    snowstorm::Time reply_second_start{0};
+    uint64_t reply_second_bytes{0};
     snowstorm::Time reply_refilled_at{0};
     std::deque<CSerializedNetMsg> outbox;
     size_t outbox_bytes{0};
@@ -661,6 +664,7 @@ private:
         uint64_t hold_space_events{0};
         uint64_t replies_over_limit{0};
         uint64_t reply_bytes_dropped{0};
+        uint64_t reply_bytes_peak_second{0};
         uint64_t not_found{0};
         uint64_t invalid{0};
         uint64_t unbound{0};
@@ -1267,6 +1271,13 @@ bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
     // bursts of 20,000 transactions on loopback went over half this rate. A dropped
     // reply is a late one: the peer loses its slot and isn't punished.
     const snowstorm::Time now{ClockNow()};
+    if (now - peer.reply_second_start >= 1000000) {
+        peer.reply_second_start = now;
+        peer.reply_second_bytes = 0;
+    }
+    peer.reply_second_bytes += frame.size();
+    m_counters.reply_bytes_peak_second =
+        std::max(m_counters.reply_bytes_peak_second, peer.reply_second_bytes);
     peer.reply_allowance = std::min(
         REPLY_BYTES_BURST, peer.reply_allowance + REPLY_BYTES_PER_SECOND *
                                                       double(now - peer.reply_refilled_at) / 1e6);
@@ -2797,6 +2808,7 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("in_rounds", m_enough_peers.load());
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
+    host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
     host.pushKV("held_size", m_shadow_held);
     host.pushKV("bodies_held", o.held);
     host.pushKV("frozen_conflicts", o.frozen_conflicts);
