@@ -300,6 +300,7 @@ class Measure(BitcoinTestFramework):
             result["host"] = infos[0]["host"]
             result["diag_node0"] = infos[0]["diag"]
             result["diag_node1"] = infos[1]["diag"]
+            result["fetches_node0"] = infos[0]["fetches"]
             result["fetches_node1"] = infos[1]["fetches"]
             result["core_node1"] = infos[1]["core"]
             result["freeze_samples_tail"] = samples[-5:]
