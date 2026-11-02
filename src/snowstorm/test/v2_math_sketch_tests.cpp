@@ -334,6 +334,61 @@ BOOST_AUTO_TEST_CASE(publication_moves_are_in_the_work) {
     BOOST_CHECK_LT(run.continue_extension(~std::uint64_t{0}).work, 8 * 64 + CELLS * 2 + 64);
 }
 
+// A stale position after a remove loses the next item added: it lands below the position
+// and nobody visits it. Reach this with every current item staged but nothing published.
+BOOST_AUTO_TEST_CASE(remove_after_all_items_staged_keeps_the_next_add) {
+    const SymbolIndex maximum = 1023;
+    SketchEngine engine(16, 64, maximum);
+    Rng rng(0x51e7d000);
+    std::vector<ShortId> ids;
+    for (int i = 0; i < 8; ++i) {
+        ids.push_back(rng.nonzero());
+        BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    }
+    BOOST_REQUIRE(engine.begin_extension({0, 32}) == Error::ok);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(!engine.continue_extension(1).done);
+    BOOST_REQUIRE(engine.remove(ids.back()) == Error::ok);
+    ids.pop_back();
+    ids.push_back(rng.nonzero());
+    BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    while (engine.extension_active()) BOOST_REQUIRE(engine.continue_extension(1).error == Error::ok);
+    BOOST_CHECK_EQUAL(engine.view().indices.size(), 32U);
+    check_against_encode(engine, ids, rng, maximum);
+}
+
+// Hits past 2^32 cannot be in a 32-bit row. Mean hits below 2^32 are about 44, so a few
+// items in a hundred pass that height with room left in the row: they are the case that
+// matters, and random ranges almost never land on one of their hits. Walk to the top first,
+// so the later read of each aimed cell goes through the row.
+BOOST_AUTO_TEST_CASE(hits_above_32_bits_stay_out_of_the_row) {
+    const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
+    Rng rng(0x51e7e000);
+    constexpr std::size_t WANTED = 16;
+    std::vector<ShortId> ids;
+    std::vector<SymbolIndex> aimed;
+    while (ids.size() < WANTED) {
+        const auto id = rng.nonzero();
+        const auto hits = full_schedule(id);
+        std::size_t low = 0;
+        while (low < hits.size() && hits[low] <= 0xffffffffULL) ++low;
+        if (low >= 32 || low >= hits.size() || hits[low] > maximum) continue;
+        ids.push_back(id);
+        aimed.push_back(hits[low]);
+    }
+    SketchEngine engine(WANTED + 1, WANTED + 8, maximum);
+    for (const auto id : ids) BOOST_REQUIRE(engine.add(id) == Error::ok);
+    BOOST_REQUIRE(engine.cache_range({maximum, maximum + 1}) == Error::ok);
+    for (const auto index : aimed) BOOST_REQUIRE(engine.cache_range({index, index + 1}) == Error::ok);
+    check_against_encode(engine, ids, rng, maximum);
+    // And through the update path: a remove must clear those cells exactly.
+    for (const auto id : ids) BOOST_REQUIRE(engine.remove(id) == Error::ok);
+    const auto view = engine.view();
+    for (std::size_t i = 0; i < view.indices.size(); ++i) {
+        BOOST_REQUIRE_EQUAL(view.counts[i], 0);
+        BOOST_REQUIRE_EQUAL(view.s1[i], 0U);
+    }
+}
+
 // The row's size is a claim about reachable ranges, not about all of them.
 BOOST_AUTO_TEST_CASE(row_covers_nearly_every_item_only_at_reachable_indices) {
     Rng rng(0x51e7f000);
