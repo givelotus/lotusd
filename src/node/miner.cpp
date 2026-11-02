@@ -217,6 +217,21 @@ bool BlockAssembler::addFrozenOverlay(const CTxMemPool &mempool,
         for (auto layer{overlay}; layer && usable; layer = layer->prev) {
             for (const CTransactionRef &tx : layer->batch) {
                 const auto it = mempool.mapTx.find(tx->GetId());
+                // A frozen body may be resident only in the holding set, while
+                // the mempool still has the loser it is about to drop.
+                if (const auto held{snowstorm->FindHeld(*tx)}) {
+                    if (fitter.isBelowBlockMinFeeRate(CFeeRate(
+                            held->fee, tx->GetTotalSize())) ||
+                        !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks) ||
+                        !CheckTx(*tx)) {
+                        usable = false;
+                        break;
+                    }
+                    fitter.addTx(tx->GetTotalSize(), held->sig_checks, held->fee);
+                    selected.emplace_back(tx, held->fee, held->sig_checks);
+                    members.insert(tx->GetId());
+                    continue;
+                }
                 if (it == mempool.mapTx.end() ||
                     (*it)->GetTx().GetHash() != tx->GetHash() ||
                     fitter.isBelowBlockMinFeeRate((*it)->GetModifiedFeeRate()) ||
@@ -237,7 +252,8 @@ bool BlockAssembler::addFrozenOverlay(const CTxMemPool &mempool,
             }
             for (const CTxIn &in : entry.tx->vin) {
                 if (in.nFlags != 3 &&
-                    mempool.mapTx.find(in.prevout.GetTxId()) != mempool.mapTx.end() &&
+                    (mempool.mapTx.find(in.prevout.GetTxId()) != mempool.mapTx.end() ||
+                     snowstorm->IsHeldTxId(in.prevout.GetTxId())) &&
                     !members.count(in.prevout.GetTxId())) {
                     usable = false;
                     break;
@@ -390,8 +406,13 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             }
         }
 
+        // These precomputed sets can hold a loser the drop hasn't reached.
+        const auto *snowstorm{node::GetSnowstorm()};
+        const bool avoid_frozen_inputs{
+            snowstorm &&
+            snowstorm->OrdinarySelectionRestricted(pindexPrev->GetBlockHash())};
         if (!use_speculative_overlay && !shouldAddFinalizedTxs &&
-            !m_used_frozen_overlay) {
+            !m_used_frozen_overlay && !avoid_frozen_inputs) {
             for (auto it = frozen_epochs.rbegin(); it != frozen_epochs.rend();
                  ++it) {
                 if (try_use_overlay_layer(*it)) {
@@ -401,7 +422,8 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         }
 
         if (!use_speculative_overlay && !shouldAddFinalizedTxs &&
-            !m_used_frozen_overlay && spec_overlay.GetTxCount() > 0 &&
+            !m_used_frozen_overlay && !avoid_frozen_inputs &&
+            spec_overlay.GetTxCount() > 0 &&
             spec_overlay.GetTxCount() == m_mempool->size()) {
             try_use_overlay_layer(spec_overlay);
         }
@@ -410,7 +432,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             if (shouldAddFinalizedTxs) {
                 addFinalizedTxs(*m_mempool);
             } else {
-                addTxs(*m_mempool);
+                addTxs(*m_mempool, avoid_frozen_inputs);
             }
         }
     }
@@ -602,7 +624,8 @@ bool BlockAssembler::CheckTx(const CTransaction &tx) const {
  * the partial ordering of transactions is maintained.  That is to say
  * children come after parents, despite having a potentially larger fee.
  */
-void BlockAssembler::addTxs(const CTxMemPool &mempool) {
+void BlockAssembler::addTxs(const CTxMemPool &mempool, bool avoid_frozen_inputs) {
+    const auto *snowstorm{avoid_frozen_inputs ? node::GetSnowstorm() : nullptr};
     // mapped_value is the number of mempool parents that are still needed for
     // the entry. We decrement this count each time we add a parent of the entry
     // to the block.
@@ -656,6 +679,12 @@ void BlockAssembler::addTxs(const CTxMemPool &mempool) {
         // Get a new or old transaction in mapTx to evaluate.
         bool isFromBacklog = false;
         const CTxMemPoolEntryRef &entry = nextEntry(isFromBacklog);
+
+        // The loser of a frozen body. Its children then never lose their last
+        // missing parent, so they stay out as well.
+        if (snowstorm && snowstorm->SpendsFrozenInput(entry->GetTx())) {
+            continue;
+        }
 
         if (blockFitter.isBelowBlockMinFeeRate(entry->GetModifiedFeeRate())) {
             // Since the txs are sorted by fee, bail early if there is none that
