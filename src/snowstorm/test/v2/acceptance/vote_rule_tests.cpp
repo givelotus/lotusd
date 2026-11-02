@@ -161,7 +161,7 @@ BOOST_AUTO_TEST_CASE(T37_tie_coin_only_at_a_full_sample_with_one_draw_per_round)
 // Mutation: without the coin, this start keeps its labels swapped at K=D with identical delays, and
 // the wait for the frozen state runs out.
 BOOST_AUTO_TEST_CASE(T37_exact_half_split_at_k_equals_d_leaves_the_lock) {
-    for (const std::size_t nodes : {std::size_t{4}, std::size_t{6}, std::size_t{8}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{10}, std::size_t{12}}) {
         for (std::uint64_t seed = 0; seed < 8; ++seed) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " seed=" << seed) {
                 const auto base = make_body(37400), split = make_body(37401);
