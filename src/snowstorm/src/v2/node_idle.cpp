@@ -10,9 +10,35 @@ void SnowstormNode::Impl::idle_disclosure() {
     ++counters_.idle_disclosures;
     if (config_.auto_cut) cut_due_ = true;
 }
+/** §5.4: U changed, so a cut is due, and it may pass an earlier empty cut in this round. */
+void SnowstormNode::Impl::open_set_changed() {
+    cut_due_ = true;
+    due_from_open_set_ = true;
+}
+/** §5.4 [D10]: at most one automatic idle cut between round ends, except that a cut which selected
+ * nothing doesn't hold back one made due by U changing. The limit is off at D<3, where no round
+ * ends. Rollover, tip and requested cuts neither count nor clear the window. */
+bool SnowstormNode::Impl::cut_rate_allows() const noexcept {
+    if (!round_window_cut_) return true;
+    if (pollable_peers() < 3) return true;
+    return round_window_cut_empty_ && due_from_open_set_;
+}
+void SnowstormNode::Impl::perform_automatic_cut() {
+    const bool counted = pollable_peers() >= 3;
+    perform_cut();
+    if (!counted) return;
+    round_window_cut_ = true;
+    round_window_cut_empty_ = last_cut_selected_ == 0;
+}
+/** Contract review N1: the window clears at every round end and at tip reset. */
+void SnowstormNode::Impl::clear_cut_window() noexcept {
+    round_window_cut_ = false;
+    round_window_cut_empty_ = false;
+}
 /** §5.4 [D10]: every performed cut first returns active and retired bodies to U and discards
  * item state. Records go dormant. W is empty here, so no root run is lost. */
 void SnowstormNode::Impl::return_step() {
+    clear_repairs();
     for (auto it = records_.begin(); it != records_.end();) {
         const auto id = it->first;
         const bool waiting = it->second.state == RecordState::final_in_waiting;
@@ -23,7 +49,8 @@ void SnowstormNode::Impl::return_step() {
     std::vector<ShortId> reference;
     if (!round_.retained.empty()) collect_reference(reference);
     for (auto &[id, record] : records_) {
-        if (record.waited) clear_deadline(id, record);
+        // A record that retried and now awaits admission keeps that state's own limit (§7.5).
+        if (record.waited && record.state != RecordState::awaiting_admission) clear_deadline(id, record);
         record.waited = false;
         record.recovery_epoch = 0;
     }

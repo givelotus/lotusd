@@ -30,6 +30,7 @@ add_library(snowstorm STATIC
     src/v2/node.cpp
     src/v2/node_sets.cpp
     src/v2/node_idle.cpp
+    src/v2/node_repair.cpp
     src/v2/node_recovery.cpp
     src/v2/node_responder.cpp
     src/v2/node_poller.cpp

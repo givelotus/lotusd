@@ -370,7 +370,8 @@ BOOST_AUTO_TEST_CASE(T22_basis_check_alias) {
         d.send(poll, diff_reply(poll, claim_for(poll, implied, without(implied, ida)), options));
         // The round is still open to read the slot, until the last one resolves.
         if (i == 0) {
-            const auto *slot = slot_of(s.host.stats(s.node), poll.peer);
+            const auto slot_stats = s.host.stats(s.node);
+            const auto *slot = slot_of(slot_stats, poll.peer);
             BOOST_REQUIRE(slot != nullptr);
             BOOST_CHECK(slot->state == SlotState::terminal);
             BOOST_CHECK(slot->cause == TerminalCause::basis_check_mismatch);
@@ -487,6 +488,9 @@ BOOST_AUTO_TEST_CASE(T22_residual_invariant_under_ref_changes) {
     std::vector<std::uint64_t> only_cell{0};
     require_stalled(o::capture::peel(updated_twice, only_cell, model.ref()));
     BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return holds(h.stats(s.node).advertised_ids, id1); }, s.host.now() + 10000000));
+    // §6.7: a retry waits for the end of an apply at least rescue_interval after the last one.
+    s.host.run_for(Config{}.rescue_interval);
+    s.host.timer(s.node);
     const auto last = s.host.stats(s.node);
     BOOST_REQUIRE(last.round.open);
     BOOST_CHECK(holds(last.probation, id1));
@@ -561,6 +565,9 @@ BOOST_AUTO_TEST_CASE(T22_minus_then_plus_across_attempts) {
     model.reference_remove(idx);
     BOOST_REQUIRE(model.invariant_holds());
     require_decodes(peel_model(model), {idy, idw});
+    // §6.7: a retry waits for the end of an apply at least rescue_interval after the last one.
+    s.host.run_for(Config{}.rescue_interval);
+    s.host.timer(s.node);
     const auto last = s.host.stats(s.node);
     BOOST_REQUIRE(last.round.open);
     // The decode's positives became Pending, so they joined Ref as well.
@@ -572,7 +579,8 @@ BOOST_AUTO_TEST_CASE(T22_minus_then_plus_across_attempts) {
     BOOST_CHECK(fetch_peers(s.host, s.node, idw) == std::vector<PeerId>{p0});
     // Rescue adds no observation: the undecoded reply cast no vote on c.
     d.end_round();
-    const auto *item = find_item(s.host.stats(s.node), idc);
+    const auto item_stats = s.host.stats(s.node);
+    const auto *item = find_item(item_stats, idc);
     BOOST_REQUIRE(item != nullptr);
     BOOST_CHECK_EQUAL(item->count_in, 0U);
     BOOST_CHECK_EQUAL(item->count_out, 0U);
@@ -685,16 +693,18 @@ BOOST_AUTO_TEST_CASE(T22_w_change_invalidates_root_scoring) {
             BOOST_CHECK(view.working_root == oracle_root({key_of(c)}));
         }
         // Proofs over the captured candidates, as an honest peer holding the captured root sends.
-        d.answer_match({idc, idg}, threshold(K8));
+        // t_in of K=8, not a: 6 of 8 is a root success, and would also count against a stored-IN item.
+        const std::uint32_t stay_in = ov::thresholds(K8, threshold(K8)).t_in;
+        d.answer_match({idc, idg}, stay_in);
         const auto polls = d.polls();
-        for (std::size_t i = 0; i < threshold(K8); ++i) BOOST_CHECK(slot_of(s.host.stats(s.node), polls[i].peer)->state == SlotState::voted);
+        for (std::size_t i = 0; i < stay_in; ++i) BOOST_CHECK(slot_of(s.host.stats(s.node), polls[i].peer)->state == SlotState::voted);
         d.end_round();
         const auto first = s.host.stats(s.node);
         auto model = stored_in();
-        model.round(K8, threshold(K8), 0, law);
+        model.round(K8, stay_in, 0, law);
         check_item(first, idc, model);
         ov::RootRun run;
-        if (!change) run.round(threshold(K8), root);
+        if (!change) run.round(stay_in, root);
         BOOST_CHECK_EQUAL(first.root_run_length, run.length);
         BOOST_CHECK_EQUAL(first.root_run_score, run.score);
         BOOST_CHECK(s.host.ledger(s.node).reports.empty());
