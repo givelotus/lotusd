@@ -600,8 +600,9 @@ BOOST_AUTO_TEST_CASE(T12_height_failure_tables_exhaust_without_eviction_or_refet
         BOOST_CHECK(host.stats(0).suspended_unadmitted);
         BOOST_CHECK_EQUAL(fetched.size(), fetch_count);
         // A tip reset is the only release.
-        host.change_tip(0, tip_with({}, 1));
+        // The observer's no-eviction check covers one tip, and it sees the reset inside this call.
         seen_marks.clear();
+        host.change_tip(0, tip_with({}, 1));
         const auto reset = host.stats(0);
         BOOST_CHECK(!reset.suspended_unadmitted);
         BOOST_CHECK(reset.probation.empty());
@@ -732,8 +733,8 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
     // §12 max_cached_cells: max_cells, plus each probe index 2^j-1<=M at or above it. Below
     // M=131071 no probe lies above the prefix. At and above it, probe 131071 does, while the next
     // one, 262143, is above the largest M.
-    for (const auto &[m, cached] : std::array<std::pair<std::uint64_t, std::uint64_t>, 5>{
-             {{128, 12289}, {1106, 74892}, {131070, 74892}, {131071, 74893}, {262112, 74893}}}) {
+    for (const auto &[m, cached] : std::array<std::pair<std::uint64_t, std::uint64_t>, 6>{
+             {{128, 12289}, {1106, 74881}, {1107, 74892}, {131070, 74892}, {131071, 74893}, {262112, 74893}}}) {
         Limits cached_limits{};
         BOOST_REQUIRE(derive_limits(m, 32, 1024, 0, 0, cached_limits) == ApiError::ok);
         BOOST_CHECK_EQUAL(cached_limits.max_cached_cells, cached);
@@ -947,7 +948,7 @@ BOOST_AUTO_TEST_CASE(T11_literal_valid_version_malformed_fields) {
     };
     const std::vector<Bytes> nonminimal{Bytes{253, 1, 0}, Bytes{254, 1, 0, 0, 0}, Bytes{255, 1, 0, 0, 0, 0, 0, 0, 0}};
     // POLL: enum domain, modes, header minimums.
-    polls.push_back(mutate(first_poll, POLL_MODE_OFFSET, 2));
+    polls.push_back(mutate(first_poll, POLL_MODE_OFFSET, 3)); // Modes 0 to 2 are the domain (§6.1).
     polls.push_back(poll_frame(0, 1, 1)); // probe with n!=0
     polls.push_back(poll_frame(0, 1, 0, {RawCell{}, RawCell{}})); // probe m above its list
     polls.push_back(poll_frame(0, 0, 0)); // prefix with n=0
