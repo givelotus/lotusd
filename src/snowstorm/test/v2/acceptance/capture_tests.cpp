@@ -687,16 +687,18 @@ BOOST_AUTO_TEST_CASE(T22_w_change_invalidates_root_scoring) {
             BOOST_CHECK(view.working_root == oracle_root({key_of(c)}));
         }
         // Proofs over the captured candidates, as an honest peer holding the captured root sends.
-        d.answer_match({idc, idg}, threshold(K8));
+        // t_in of K=8, not a: 6 of 8 is a root success, and would also count against a stored-IN item.
+        const std::uint32_t stay_in = ov::thresholds(K8, threshold(K8)).t_in;
+        d.answer_match({idc, idg}, stay_in);
         const auto polls = d.polls();
-        for (std::size_t i = 0; i < threshold(K8); ++i) BOOST_CHECK(slot_of(s.host.stats(s.node), polls[i].peer)->state == SlotState::voted);
+        for (std::size_t i = 0; i < stay_in; ++i) BOOST_CHECK(slot_of(s.host.stats(s.node), polls[i].peer)->state == SlotState::voted);
         d.end_round();
         const auto first = s.host.stats(s.node);
         auto model = stored_in();
-        model.round(K8, threshold(K8), 0, law);
+        model.round(K8, stay_in, 0, law);
         check_item(first, idc, model);
         ov::RootRun run;
-        if (!change) run.round(threshold(K8), root);
+        if (!change) run.round(stay_in, root);
         BOOST_CHECK_EQUAL(first.root_run_length, run.length);
         BOOST_CHECK_EQUAL(first.root_run_score, run.score);
         BOOST_CHECK(s.host.ledger(s.node).reports.empty());

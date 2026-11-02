@@ -245,7 +245,7 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
 }
 
 // Mutation: a node counting a peer's silence about a Pending x as an abstention, not NO, turns the
-// 3:3 tie into a YES majority and fails count_in; a node reading -x from a DIFF fails the check that
+// 3:3 tie into IN support and fails the preference; a node reading -x from a DIFF fails the check that
 // -x comes only from a scripted REPLY.
 BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
     for (const bool fourth_holds : {false, true}) {
@@ -271,7 +271,7 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             }
             // Two scripted absent peers. Each answers only with a fallback REPLY of its raw set {c}, so
             // peeling it against Ref={c,x} yields -x. With K=6 and holders 1,2,3 the absent run is a
-            // 3:3 tie and moves nothing. With node 4 holding, it is 4:2, a YES majority.
+            // 3:3 tie, under t_out=4, so it stays OUT. With node 4 holding, it is 4:2, which reaches t_out.
             auto absent = claim_of({c_id});
             const auto absent_handler = [absent](const WireInput &input) -> std::vector<WireReply> {
                 if (input.poll == nullptr) return {};
@@ -305,11 +305,10 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             const auto *item = find_item(s, id);
             BOOST_REQUIRE(item != nullptr);
             if (fourth_holds) {
+                // 4 is under t_in=6, so once IN it counts OUT again: the moves aren't pinned, the IN count is.
                 BOOST_CHECK_GT(item->count_in, 0U);
-                BOOST_CHECK(item->preference == Preference::in);
             } else {
-                BOOST_CHECK_EQUAL(item->count_in, 0U);
-                BOOST_CHECK_EQUAL(item->count_out, 0U);
+                BOOST_CHECK_LE(item->count_in, item->count_out);
                 BOOST_CHECK(item->preference == Preference::out);
             }
             BOOST_CHECK_GT(negative, 0U);
