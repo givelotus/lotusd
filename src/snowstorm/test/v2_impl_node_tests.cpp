@@ -2665,6 +2665,86 @@ BOOST_AUTO_TEST_CASE(a_clock_keeps_its_rounds_across_a_drop_below_seven) {
     quiet_round(node, now);
     BOOST_CHECK_EQUAL(node.stats().counters.contested_sets, 1U);
 }
+namespace {
+/** Every peer votes the body out. W empties, so the next timer cuts and selects it again. */
+void refuse_round(SnowstormNode &node, Time &now, const OpenRound &round) {
+    for (const auto &[peer, poll] : round.polls) node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, {}))}, now);
+    BOOST_REQUIRE(!node.stats().round.open);
+}
+/** Fires the timer in small steps until a round opens, and returns it. */
+OpenRound next_round_when_due(SnowstormNode &node, Time &now, Time limit) {
+    OpenRound round;
+    for (const Time stop = now + limit; now < stop; now += 1000) {
+        const auto actions = node.apply(TimerFired{}, now);
+        if (!node.stats().round.open) continue;
+        for (const auto &action : actions) {
+            if (const auto *send = std::get_if<Send>(&action)) round.polls.emplace_back(send->peer, std::get<Poll>(*parse(send->bytes).message));
+        }
+        round.advertised = node.stats().advertised_ids;
+        return round;
+    }
+    BOOST_FAIL("no round opened");
+    return round;
+}
+} // namespace
+/** §5.4: a repeated identical automatic idle cut opens its next round no sooner than one idle poll
+ * interval after the previous start, and only that round. */
+BOOST_AUTO_TEST_CASE(repeated_idle_cut_paces_its_next_round) {
+    auto config = base_config(5);
+    config.idle_poll_interval = 500000;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto body = tx(1), arrival = tx(2);
+    node.apply(tip_event({{body, 1}}), 0);
+    Time now = 1000;
+    constexpr Time LIMIT = 2000000;
+    const auto start_of = [&] { return node.stats().round.start; };
+    // Tip cut, then a first automatic cut: nothing to compare with, so no pacing.
+    auto round = next_round_when_due(node, now, LIMIT);
+    refuse_round(node, now, round);
+    auto previous = start_of();
+    round = next_round_when_due(node, now, LIMIT);
+    BOOST_CHECK_LT(start_of() - previous, 500000);
+    // The next automatic cut selects the same body: paced.
+    refuse_round(node, now, round);
+    previous = start_of();
+    round = next_round_when_due(node, now, LIMIT);
+    BOOST_CHECK_GE(start_of() - previous, 500000);
+    // A round that keeps the body is followed by an ordinary one, not another paced one.
+    const auto keep = sorted_ids({body});
+    for (const auto &[peer, poll] : round.polls) node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, keep))}, now);
+    BOOST_REQUIRE(!node.stats().round.open);
+    previous = start_of();
+    round = next_round_when_due(node, now, LIMIT);
+    BOOST_CHECK_LT(start_of() - previous, 500000);
+    // Vote it out twice more, to reach a paced state, and then a changed U ends it.
+    refuse_round(node, now, round);
+    round = next_round_when_due(node, now, LIMIT);
+    refuse_round(node, now, round);
+    previous = start_of();
+    node.apply(TxAdmitted{{arrival, 2}, 2}, now);
+    round = next_round_when_due(node, now, LIMIT);
+    BOOST_CHECK_LT(start_of() - previous, 500000);
+}
+/** §5.4: a tip reset forgets the previous cut, so the same set isn't taken for a repeat. */
+BOOST_AUTO_TEST_CASE(tip_reset_ends_cut_pacing) {
+    auto config = base_config(5);
+    config.idle_poll_interval = 500000;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto body = tx(1);
+    node.apply(tip_event({{body, 1}}), 0);
+    Time now = 1000;
+    constexpr Time LIMIT = 2000000;
+    auto round = next_round_when_due(node, now, LIMIT);
+    refuse_round(node, now, round);
+    round = next_round_when_due(node, now, LIMIT);
+    refuse_round(node, now, round);
+    node.apply(tip_event({{body, 1}}, 2), now);
+    const auto previous = now;
+    (void)next_round_when_due(node, now, LIMIT);
+    BOOST_CHECK_LT(now - previous, 500000);
+}
 /** §12: first-peel cost on the owner thread, unbudgeted by the contract, which leaves it to be measured.
  * Not run by default. Reproduce in an optimised build with:
  *   snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_first_peel_cost --log_level=message */
