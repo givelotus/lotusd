@@ -483,6 +483,8 @@ private:
     const uint64_t m_max_set;
     uint64_t m_max_body_inputs{0};
     const bool m_exclusive;
+    const size_t m_waiting_cap;
+    const bool m_waiting_cap_transient;
     std::atomic<bool> m_enough_peers{false};
     const Clock::time_point m_epoch{Clock::now()};
 
@@ -740,6 +742,9 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_park_time(args.GetIntArg("-snowstormparkms", DEFAULT_PARK_MS) * 1000),
       m_max_set(uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET))),
       m_exclusive(args.GetBoolArg("-snowstormexclusive", DEFAULT_SNOWSTORM_EXCLUSIVE)),
+      m_waiting_cap(size_t(std::max<int64_t>(
+          1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
+      m_waiting_cap_transient(args.GetBoolArg("-snowstormwaittransient", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
@@ -754,7 +759,12 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
         "-snowstormjournalcap", std::max<int64_t>(int64_t(m_max_set) * 2, 65536))};
     m_journal = std::make_unique<SnowstormJournal>(size_t(journal_capacity),
                                                    [this] { WakeForJournal(); });
-    m_holding.emplace(SnowstormHolding::LimitsFor(m_max_set), m_mempool);
+    {
+        SnowstormHolding::Limits limits{SnowstormHolding::LimitsFor(m_max_set)};
+        limits.max_per_donor = size_t(std::max<int64_t>(
+            1, args.GetIntArg("-snowstormholdperdonor", int64_t(limits.max_per_donor))));
+        m_holding.emplace(limits, m_mempool);
+    }
     m_journal->SetHoldHooks(
         {[this](const CTransactionRef &tx) NO_THREAD_SAFETY_ANALYSIS {
              EndHeldBeforeAdmission(tx);
@@ -1573,9 +1583,13 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
         CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
         return;
     }
-    if (m_waiting_count >= MAX_WAITING_FOR_PARENT) {
+    if (m_waiting_count >= m_waiting_cap) {
         ++m_counters.wait_refused_cap;
-        CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
+        // A context refusal lasts until the tip, though the set drains as parents
+        // arrive. As a budget refusal, the body is asked for again a second on.
+        CompleteVerdict(ev.fetch_id, fetch,
+                        m_waiting_cap_transient ? AdmissionVerdict::REFUSED_HOLD_BUDGET
+                                                : AdmissionVerdict::REFUSED_CONTEXT);
         return;
     }
     ++m_counters.parent_waits;
