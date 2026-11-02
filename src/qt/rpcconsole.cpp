@@ -26,7 +26,6 @@
 #include <util/threadnames.h>
 
 #ifdef ENABLE_WALLET
-#include <wallet/bdb.h>
 #include <wallet/db.h>
 #include <wallet/wallet.h>
 #endif
@@ -567,14 +566,9 @@ RPCConsole::RPCConsole(interfaces::Node &node,
     ui->WalletSelector->setVisible(false);
     ui->WalletSelectorLabel->setVisible(false);
 
-// set library version labels
-#ifdef ENABLE_WALLET
-    ui->berkeleyDBVersion->setText(
-        QString::fromStdString(BerkeleyDatabaseVersion()));
-#else
+// set library version labels: wallets no longer use Berkeley DB
     ui->label_berkeleyDBVersion->hide();
     ui->berkeleyDBVersion->hide();
-#endif
     // Register RPC timer interface
     rpcTimerInterface = new QtRPCTimerInterface();
     // avoid accidentally overwriting an existing, non QTThread
