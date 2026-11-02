@@ -56,6 +56,47 @@ Range random_range(Rng &rng, SymbolIndex maximum) {
 }
 } // namespace
 
+namespace {
+/** Every hit of one item in the whole index domain, from the public iterator. */
+std::vector<SymbolIndex> full_schedule(ShortId id) {
+    std::vector<SymbolIndex> hits;
+    ScheduleIterator iterator(id, (std::uint64_t{1} << 40) - 1);
+    while (const auto index = iterator.next()) hits.push_back(*index);
+    return hits;
+}
+/** What one item's cursor must do, worked out from its schedule alone: a statement of the
+ * walking rule that shares no code with the engine. Hits are read from the row, or walked
+ * from its end. Forward walking takes one step per hit newly passed.
+ */
+class StepModel {
+    static constexpr std::size_t ROW = 32;
+    std::vector<SymbolIndex> hits_;
+    std::size_t walked_{1};
+    std::size_t row_length() const {
+        std::size_t length = 0;
+        while (length < walked_ && length < ROW && hits_[length] <= 0xffffffffULL) ++length;
+        return length;
+    }
+public:
+    explicit StepModel(ShortId id) : hits_(full_schedule(id)) {}
+    std::uint64_t extend(Range range) {
+        std::uint64_t steps = 0;
+        const auto last = hits_[walked_ - 1];
+        const auto high = std::min(range.end, last + 1);
+        if (range.begin < high) {
+            const auto stored = row_length();
+            if (stored < walked_ && hits_[stored - 1] < high) {
+                auto j = stored;
+                while (j < hits_.size() && hits_[j] < high) { ++j; ++steps; }
+                ++steps;  // The step that finds the first hit at or past the end.
+            }
+        }
+        while (walked_ < hits_.size() && hits_[walked_] < range.end) { ++walked_; ++steps; }
+        return steps;
+    }
+};
+} // namespace
+
 BOOST_AUTO_TEST_SUITE(snowstorm_math_sketch)
 
 // Required check: arbitrary extension orders, including overlapping, non-contiguous
@@ -153,7 +194,7 @@ BOOST_AUTO_TEST_CASE(budget_bounds_each_call_and_always_makes_progress) {
     BOOST_CHECK_EQUAL(calls, ITEMS + 1);
     // Schedule walks reach about 2*ln(4096)=17 hits per item, so no item is near this.
     BOOST_CHECK_LT(largest_item, 128U);
-    BOOST_CHECK_LT(total, ITEMS * 64 + 3 * 4096);
+    BOOST_CHECK_LT(total, ITEMS * 64 + 2 * 4096);
     // Monotone walk: re-requesting the range, or a smaller one, walks nothing.
     BOOST_REQUIRE(engine.cache_range({0, 4096}) == Error::ok);
     BOOST_CHECK(!engine.extension_active());
@@ -185,9 +226,10 @@ BOOST_AUTO_TEST_CASE(hostile_ranges_refused_without_mutation) {
     check_against_encode(engine, ids, rng, maximum);
 }
 
-// The maximum-index range walks every item to the top of the domain. The monotone
-// walk means a peer repeating it costs one item comparison per item afterwards.
-BOOST_AUTO_TEST_CASE(repeated_high_index_ranges_do_not_repeat_walks) {
+// The maximum-index range walks every item to the top of the domain. A range above the walked
+// position then costs one comparison per item. One below it and past the row repeats the
+// walk from the row's end, for every extension, and the charge has to say so.
+BOOST_AUTO_TEST_CASE(repeated_high_index_ranges_are_charged_for_their_walks) {
     constexpr std::size_t ITEMS = 256;
     const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
     SketchEngine engine(ITEMS, 512, maximum);
@@ -204,8 +246,110 @@ BOOST_AUTO_TEST_CASE(repeated_high_index_ranges_do_not_repeat_walks) {
     BOOST_REQUIRE(engine.begin_extension({maximum - 1, maximum}) == Error::ok);
     const auto second = engine.continue_extension(~std::uint64_t{0});
     BOOST_REQUIRE(second.done);
-    BOOST_CHECK_LE(second.work, ITEMS + 8);
+    BOOST_CHECK_LE(second.work, ITEMS * 2 + 8);
+    BOOST_REQUIRE(engine.begin_extension({maximum / 2, maximum / 2 + 1}) == Error::ok);
+    const auto third = engine.continue_extension(~std::uint64_t{0});
+    BOOST_REQUIRE(third.done);
+    // About 20 hits lie past the row at this height, so each item pays for them.
+    BOOST_CHECK_GT(third.work, ITEMS * 10);
     check_against_encode(engine, ids, rng, maximum);
+}
+
+// Generator steps measured against a model built from the schedule alone, for ranges above,
+// inside and far past the row, ascending and descending. `work` covers every one of them.
+BOOST_AUTO_TEST_CASE(work_covers_every_measured_schedule_step) {
+    constexpr std::size_t ITEMS = 64;
+    const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
+    SketchEngine engine(ITEMS, 512, maximum);
+    Rng rng(0x51e7a000);
+    std::vector<StepModel> models;
+    for (std::size_t i = 0; i < ITEMS; ++i) {
+        const auto id = rng.nonzero();
+        BOOST_REQUIRE(engine.add(id) == Error::ok);
+        models.emplace_back(id);
+    }
+    std::vector<Range> ranges{{0, 8}, {8, 16}, {4, 32}, {1000, 1004}, {1u << 20, (1u << 20) + 2}};
+    for (std::uint64_t k = 0; k < 8; ++k) ranges.push_back({maximum / 2 + k * 3, maximum / 2 + k * 3 + 1});
+    for (std::uint64_t k = 0; k < 8; ++k) ranges.push_back({maximum / 4 - k * 5, maximum / 4 - k * 5 + 1});
+    ranges.push_back({maximum, maximum + 1});
+    for (std::uint64_t k = 1; k < 8; ++k) ranges.push_back({maximum - k * 7, maximum - k * 7 + 1});
+    for (const auto range : ranges) {
+        BOOST_TEST_CONTEXT("range " << range.begin << " to " << range.end) {
+            std::uint64_t expected = 0;
+            for (auto &model : models) expected += model.extend(range);
+            const auto before = engine.schedule_steps();
+            BOOST_REQUIRE(engine.begin_extension(range) == Error::ok);
+            std::uint64_t work = 0;
+            while (engine.extension_active()) work += engine.continue_extension(7).work;
+            BOOST_CHECK_EQUAL(engine.schedule_steps() - before, expected);
+            BOOST_CHECK_GE(work, expected + ITEMS);
+        }
+    }
+}
+
+// A remove must not walk an item whose schedule has no hit near the cached cells. Removing
+// the early exit that gives this repeats the walk per remove, though every cell stays exact.
+BOOST_AUTO_TEST_CASE(remove_walks_nothing_when_no_hit_falls_in_cached_cells) {
+    constexpr std::size_t ITEMS = 128;
+    const SymbolIndex maximum = (std::uint64_t{1} << 39) - 1;
+    SketchEngine engine(ITEMS, 8, maximum);
+    Rng rng(0x51e7b000);
+    std::vector<ShortId> ids;
+    for (std::size_t i = 0; i < ITEMS; ++i) {
+        ids.push_back(rng.nonzero());
+        BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    }
+    BOOST_REQUIRE(engine.cache_range({maximum, maximum + 1}) == Error::ok);
+    const auto before = engine.schedule_steps();
+    for (std::size_t i = 0; i < ITEMS / 2; ++i) BOOST_REQUIRE(engine.remove(ids[i]) == Error::ok);
+    BOOST_CHECK_EQUAL(engine.schedule_steps(), before);
+}
+
+// The charge has to reach publication. A descending one-cell range rotates every cached cell,
+// and merging alternate indices moves about S*log2(S)/2 cells.
+BOOST_AUTO_TEST_CASE(publication_moves_are_in_the_work) {
+    constexpr std::size_t CELLS = 4096;
+    SketchEngine engine(8, 2 * CELLS + 2, 1u << 16);
+    Rng rng(0x51e7c000);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(engine.add(rng.nonzero()) == Error::ok);
+    BOOST_REQUIRE(engine.cache_range({1, CELLS + 1}) == Error::ok);
+    BOOST_REQUIRE(engine.begin_extension({0, 1}) == Error::ok);
+    const auto rotated = engine.continue_extension(~std::uint64_t{0});
+    BOOST_REQUIRE(rotated.done);
+    BOOST_CHECK_GE(rotated.work, CELLS);
+
+    SketchEngine alternate(8, 2 * CELLS + 2, 1u << 16);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(alternate.add(rng.nonzero()) == Error::ok);
+    for (std::uint64_t i = 0; i < CELLS; ++i) BOOST_REQUIRE(alternate.cache_range({2 * i, 2 * i + 1}) == Error::ok);
+    BOOST_REQUIRE(alternate.begin_extension({0, 2 * CELLS}) == Error::ok);
+    const auto merged = alternate.continue_extension(~std::uint64_t{0});
+    BOOST_REQUIRE(merged.done);
+    BOOST_CHECK_GE(merged.work, CELLS * 10);  // Labelling and setup alone come to about 3.
+    BOOST_CHECK_EQUAL(alternate.view().indices.size(), 2 * CELLS);
+    // The other half of the claim: a range joining a consecutive run needs no search.
+    SketchEngine run(8, 2 * CELLS, 1u << 16);
+    for (int i = 0; i < 8; ++i) BOOST_REQUIRE(run.add(rng.nonzero()) == Error::ok);
+    BOOST_REQUIRE(run.cache_range({0, CELLS}) == Error::ok);
+    BOOST_REQUIRE(run.begin_extension({0, CELLS + 4}) == Error::ok);
+    BOOST_CHECK_LT(run.continue_extension(~std::uint64_t{0}).work, 8 * 64 + CELLS * 2 + 64);
+}
+
+// The row's size is a claim about reachable ranges, not about all of them.
+BOOST_AUTO_TEST_CASE(row_covers_nearly_every_item_only_at_reachable_indices) {
+    Rng rng(0x51e7f000);
+    const auto share_over_row = [&](SymbolIndex end) {
+        std::size_t over = 0;
+        constexpr std::size_t SAMPLES = 4000;
+        for (std::size_t i = 0; i < SAMPLES; ++i) {
+            ScheduleIterator iterator(rng.nonzero(), end - 1);
+            std::size_t hits = 0;
+            while (iterator.next()) ++hits;
+            if (hits > 32) ++over;
+        }
+        return static_cast<double>(over) / SAMPLES;
+    };
+    BOOST_CHECK_LT(share_over_row(131072), 0.05);
+    BOOST_CHECK_GT(share_over_row(std::uint64_t{1} << 39), 0.95);
 }
 
 BOOST_AUTO_TEST_CASE(storage_growth_keeps_staged_cells) {

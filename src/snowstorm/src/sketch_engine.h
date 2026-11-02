@@ -17,8 +17,14 @@ struct SketchMemory {
             symbol_capacity * (sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t));
     }
 };
-/** Outcome of one budgeted extension call. `work` is what this call really did, in
- * units of one item visited, one schedule hit or one cell written or moved.
+/** Outcome of one budgeted extension call. `work` is what this call really did, in units
+ * of one item visited, one schedule hit read or stepped past, including steps below the
+ * range and repeats of hits past the row, or one cell written or moved, with a cell's
+ * columns counting once. A search of cached indices that are not consecutive charges its
+ * comparisons per hit. `work` is therefore an upper bound on those operations, and
+ * it may charge a hit twice: once read, once written. Units are not equal in time: a
+ * generator step measured about 15 times the rest, so a time limit derived from `work`
+ * has to assume the dearest shape.
  */
 struct ExtensionProgress {
     Error error{Error::ok};
@@ -37,10 +43,12 @@ public:
     SketchEngine(SketchEngine &&) noexcept;
     SketchEngine &operator=(SketchEngine &&) noexcept;
     void clear() noexcept;
-    /** Complete extension in one call. The work is proportional to the current items
-     * and to the cells the range adds or moves. A range reachable by a peer should use
-     * the budgeted calls below, because this one never yields. An extension already
-     * in progress is completed first.
+    /** Complete extension in one call. A range costs at least one visit per current item
+     * however few cells it adds, plus the cells moved to keep indices sorted, up to every
+     * cached cell. So many small ranges cost far more than one call covering them: up to
+     * max_cells*N in all. A range reachable by a peer should use the budgeted calls below,
+     * because this one never yields. An extension already in progress is completed first,
+     * also without yielding.
      */
     Error cache_range(Range range) noexcept;
     /** Start a resumable extension. It validates and stages only: no cached cell or
@@ -51,14 +59,20 @@ public:
     Error begin_extension(Range range) noexcept;
     /** Do about `budget` units of the started extension. budget==0 is invalid_argument.
      * Any other budget makes progress: it does at least one whole item or the final
-     * publication, which may exceed it by that one step. Done with no active extension
-     * reports done at no work. add and remove stay valid between calls, and an item
-     * added or removed meanwhile is reflected exactly in the published cells.
+     * publication, which may exceed it by that one step, and which cannot be preempted.
+     * The excess is in `work`. Done with no active extension reports done at no work. add
+     * and remove stay valid between calls, and an item added or removed meanwhile is
+     * reflected exactly in the published cells. They walk at most one item's schedule
+     * each, and return no charge.
      */
     ExtensionProgress continue_extension(std::uint64_t budget) noexcept;
     /** Drop an unfinished extension. Published cells are untouched. */
     void cancel_extension() noexcept;
     bool extension_active() const noexcept;
+    /** Every schedule generator step this engine has taken, by any call except the const
+     * encode. For tests that compare the charge with what really ran.
+     */
+    std::uint64_t schedule_steps() const noexcept;
     Error add(ShortId item) noexcept;
     Error remove(ShortId item) noexcept;
     std::size_t size() const noexcept;
