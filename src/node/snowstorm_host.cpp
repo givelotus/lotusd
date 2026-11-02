@@ -59,7 +59,9 @@ constexpr size_t MAX_INBOX_BYTES{128 * 1024 * 1024};
 //! A peer's frames waiting for its send buffer to drain. The core treats its
 //! messages as lossy, so this drops rather than growing.
 constexpr size_t MAX_PEER_OUTBOX_BYTES{8 * 1024 * 1024};
-constexpr size_t MAX_ADMISSION_QUEUE{4096};
+//! Least capacity of the admission queue. It scales with the set size: a token holds
+//! its one body either way, and refusing one marks it rejected until the next tip.
+constexpr size_t MIN_ADMISSION_QUEUE{4096};
 constexpr size_t MAX_WAITING_FOR_PARENT{4096};
 constexpr size_t MAX_INPUTS_WAITED_ON{64};
 constexpr size_t MAX_JOB_QUEUE{64};
@@ -1156,7 +1158,7 @@ void SnowstormHost::EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) {
     bool queued{false};
     {
         LOCK(m_admission_mutex);
-        if (m_admission_queue.size() < MAX_ADMISSION_QUEUE) {
+        if (m_admission_queue.size() < std::max<size_t>(MIN_ADMISSION_QUEUE, 2 * m_max_set)) {
             m_admission_queue.emplace_back(fetch_id, fetch.tx);
             m_diag.admission_queue_high_water = std::max<uint64_t>(
                 m_diag.admission_queue_high_water, m_admission_queue.size());
