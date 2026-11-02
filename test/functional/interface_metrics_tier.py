@@ -2,8 +2,8 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test the metrics of this tier's own features at /metrics: snapshot
-publications, fast sync state, block template build
+"""Test the metrics of this tier's own features at /metrics: sealed-header
+block rebuilds, snapshot publications, fast sync state, block template build
 time and the adaptive block capacity."""
 
 import time
@@ -16,7 +16,12 @@ from test_framework.wallet import MiniWallet
 
 class TierMetricsTest(BitcoinTestFramework):
     num_nodes = 2
-    extra_args = [["-metrics"], ["-metrics"]]
+    # Sealed headers go to high-bandwidth peers (the framework turns them
+    # off by default)
+    extra_args = [
+        ["-metrics", "-highbandwidthtx=1", "-testdisablehighbandwidthshorttx=0"],
+        ["-metrics", "-highbandwidthtx=1", "-testdisablehighbandwidthshorttx=0"],
+    ]
 
     def fresh_scrape(self, i):
         """A scrape past the one-second rendering cache"""
@@ -31,6 +36,11 @@ class TierMetricsTest(BitcoinTestFramework):
         wallet = MiniWallet(node)
 
         s = scrape(node)
+        self.log.info("Every label set is present")
+        assert_equal(
+            s.label_values(m("sealed_headers_total"), "outcome"),
+            {"rebuilt", "already_have", "fallback", "invalid", "rejected"},
+        )
         self.log.info("Fast sync is idle")
         assert_equal(s.value(m("snapshot_sync_state"), state="idle"), 1)
         assert_equal(s.total(m("snapshot_sync_state")), 1)
@@ -44,6 +54,7 @@ class TierMetricsTest(BitcoinTestFramework):
 
         self.log.info("Snapshots are published; mining builds templates")
         before = self.fresh_scrape(0)
+        before_peer = self.fresh_scrape(1)
         self.generate(wallet, 3)
         wallet.send_self_transfer(from_node=node)
         self.sync_mempools()
@@ -65,6 +76,16 @@ class TierMetricsTest(BitcoinTestFramework):
                 ),
                 4,
             )
+
+        self.log.info("The peer rebuilds the blocks from sealed headers")
+        s = self.fresh_scrape(1)
+        rebuilt = self.delta(
+            s, before_peer, m("sealed_headers_total"), outcome="rebuilt"
+        )
+        assert rebuilt >= 1, s.series(m("sealed_headers_total"))
+        assert_equal(
+            self.delta(s, before_peer, m("sealed_headers_total"), outcome="invalid"), 0
+        )
 
 
 if __name__ == "__main__":
