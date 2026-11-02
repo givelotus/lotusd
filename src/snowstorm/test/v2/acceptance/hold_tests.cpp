@@ -153,6 +153,48 @@ BOOST_AUTO_TEST_CASE(T39_hold_budget_sets_no_mark_enters_backoff_and_clears_on_s
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
 }
 
+// §1.5 item 11, §7.3, v5.11: a lone spender's hold_budget has no mark, bit or clock, and no other donor refetches until
+// HoldSpaceAvailable. Mutation: a mark or a bit shows in the flags. A clock started at the refusal fires at the first round end after
+// the conflict arrives, since rounds past the bound have gone by, and a clock started when two are tracked hasn't.
+BOOST_AUTO_TEST_CASE(T39_hold_budget_for_a_lone_spender_has_no_mark_bit_or_clock_and_waits_for_space) {
+    const auto c = make_body(39290), x = make_body(39291), y = make_conflict(39292, x);
+    Scripted s(39290, K32 + 1, 512, {c}, [](Config &config) {
+        sample_32(config);
+        config.contested_bound = 3;
+    }, long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
+    rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::hold_budget));
+    const auto all = claimed({idc, idx});
+    d.await();
+    d.answer_diff(all);
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return find_record(h.stats(s.node), idx) == nullptr; }, s.host.now() + 30000000));
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idx), 1U);
+    for (unsigned i = 0; i < 5; ++i) { // Every other peer names it, past the bound's rounds.
+        d.await();
+        d.answer_diff(all);
+    }
+    auto after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idx), 1U);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    BOOST_CHECK(s.host.ledger(s.node).reports.empty());
+    BodyRule held;
+    held.status = BodyStatus::held;
+    held.body = x;
+    rule_all(s.host, s.node, s.peers, idx, held);
+    s.host.apply(s.node, Event{HoldSpaceAvailable{}});
+    d.await();
+    d.answer_diff(all);
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idx), 2U);
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return find_body(h.stats(s.node), key_of(x)) != nullptr; }, s.host.now() + 30000000));
+    s.host.admit(s.node, y);
+    d.await();
+    d.abstain_all();
+    after = s.host.stats(s.node);
+    BOOST_CHECK(observed(after, x).body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+}
+
 // Mutation: a HoldSpaceAvailable that fetches on its own fails the count before the disclosure. Backoff
 // surviving the event, on either tip, fails the count after it. The event carries no tip context, so
 // one arriving on a new tip with nothing in backoff is no error.
