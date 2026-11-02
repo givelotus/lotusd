@@ -3504,6 +3504,245 @@ BOOST_AUTO_TEST_CASE(cumulative_size_count_follows_the_set) {
     BOOST_CHECK_GT(detail::reference_checks.load(), checks);
 }
 namespace {
+/** A poll whose cells hold just `ids`, so a node finds each one it doesn't advertise. */
+Bytes disclosing_poll(const Stats &stats, const std::vector<ShortId> &ids, std::uint64_t poll_id) {
+    Poll poll;
+    poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, poll_id};
+    poll.nonce.fill(4);
+    poll.mode = PollMode::prefix;
+    poll.root.fill(0x55);
+    poll.set_size = ids.size();
+    poll.n = ids.size() * 3 / 2 + 8;
+    poll.cells.assign(static_cast<std::size_t>(poll.n), Cell{});
+    for (const auto id : ids) {
+        ScheduleIterator it(id, poll.n - 1);
+        while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+    }
+    return frame(poll);
+}
+/** A busy node's life, with frames disclosing many open bodies among conflicts and chains. Returns a
+ * digest of all it did, and it counts the frames that reached a batched choice. */
+struct DiscoveryRun {
+    std::uint64_t digest{14695981039346656037ULL};
+    std::uint64_t disclosures{}, active_conflicted{};
+};
+DiscoveryRun discovery_workload(std::uint64_t seed) {
+    std::mt19937_64 random(seed);
+    auto config = base_config(5, 2048);
+    config.contested_bound = 4 + random() % 4;
+    SnowstormNode node(config);
+    DiscoveryRun run;
+    const auto mix = [&](std::uint64_t value) { run.digest = (run.digest ^ value) * 1099511628211ULL; };
+    std::map<ShortId, TxHandle> pool;
+    std::map<FetchId, ShortId> fetches;
+    std::vector<TxHandle> known;
+    std::uint64_t next_name = 1;
+    Incarnation incarnation = 1;
+    JournalSeq seq = 1;
+    Time now = 1;
+    const auto note = [&](const Actions &actions) {
+        for (const auto &action : actions) {
+            mix(action.index());
+            if (const auto *send = std::get_if<Send>(&action)) {
+                mix(send->peer);
+                for (const auto byte : send->bytes) mix(byte);
+            } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
+                mix(fetch->short_id);
+                fetches[fetch->fetch_id] = fetch->short_id;
+            } else if (const auto *anomaly = std::get_if<ProtocolAnomaly>(&action)) {
+                mix(static_cast<std::uint64_t>(anomaly->kind));
+            }
+        }
+    };
+    // Spends a shared coin, a parent's output, or both, so conflicts and chains mix.
+    const auto fresh = [&] {
+        const auto name = next_name++;
+        std::vector<OutPointKey> inputs;
+        if (random() % 3 == 0) inputs.push_back({make_id(50000 + random() % 40, 3), 0});
+        if (!known.empty() && random() % 2 == 0) inputs.push_back({known[random() % known.size()]->txid(), static_cast<std::uint32_t>(name)});
+        if (inputs.empty()) inputs.push_back({make_id(90000 + name, 3), 0});
+        std::sort(inputs.begin(), inputs.end());
+        auto body = spending(name, std::move(inputs));
+        known.push_back(body);
+        pool[id_of(body)] = body;
+        return body;
+    };
+    for (PeerId peer = 1; peer <= 8; ++peer) note(node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0));
+    note(node.apply(tip_event({}, seq), 0));
+    const auto subset = [&] {
+        std::vector<ShortId> ids;
+        for (const auto &[id, body] : pool) if (random() % 4 != 0) ids.push_back(id);
+        return ids;
+    };
+    for (int step = 0; step < 120; ++step) {
+        now += 1 + static_cast<Time>(random() % 300000);
+        switch (random() % 5) {
+        case 0:
+            for (auto count = random() % 16; count > 0; --count) note(node.apply(TxAdmitted{{fresh(), incarnation++}, ++seq}, now));
+            break;
+        case 1: {
+            // A poll that names many IDs the node holds only open.
+            note(node.apply(WireMessage{static_cast<PeerId>(1 + random() % 8), disclosing_poll(node.stats(), subset(), step + 1)}, now));
+            break;
+        }
+        case 2:
+            if (!fetches.empty()) {
+                auto it = fetches.begin();
+                std::advance(it, static_cast<std::ptrdiff_t>(random() % fetches.size()));
+                BodyOutcome outcome;
+                outcome.fetch_id = it->first;
+                const auto body = pool.at(it->second);
+                outcome.status = BodyStatus::held;
+                outcome.binding = BodyBinding::matched;
+                outcome.body_tx_hash = body->tx_hash();
+                note(node.apply(outcome, now));
+                note(node.apply(TxAdmitted{{body, incarnation++}, ++seq}, now));
+                fetches.erase(it);
+            }
+            break;
+        default: {
+            // A round whose diffs each disclose a different share of what peers hold.
+            now += 2000000;
+            const auto opened = node.apply(TimerFired{}, now);
+            note(opened);
+            const auto advertised = node.stats().advertised_ids;
+            const auto strangers = subset();
+            for (const auto &action : opened) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send == nullptr) continue;
+                const auto parsed = parse(send->bytes);
+                const auto *poll = parsed.message ? std::get_if<Poll>(&*parsed.message) : nullptr;
+                if (poll == nullptr) continue;
+                if (random() % 5 == 0) {
+                    note(node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll->header, AbstainReason::resource_limited})}, now));
+                    continue;
+                }
+                auto asserted = strangers;
+                asserted.erase(std::remove_if(asserted.begin(), asserted.end(), [&](ShortId) { return random() % 8 == 0; }), asserted.end());
+                note(node.apply(WireMessage{send->peer, frame(diff_for(*poll, advertised, asserted))}, now));
+            }
+            break;
+        }
+        }
+        const auto stats = node.stats();
+        mix(stats.epoch);
+        mix(stats.idle);
+        mix(stats.counters.idle_disclosures);
+        for (const auto byte : stats.working_root) mix(byte);
+        for (const auto &body : stats.bodies) {
+            mix(body.item);
+            mix(static_cast<std::uint64_t>(body.body_class));
+            mix(body.effective_in * 4 + body.blocked_by_conflict * 2 + body.blocked_by_dependency);
+            run.active_conflicted += body.body_class == BodyClass::active && body.blocked_by_conflict;
+        }
+        for (const auto &item : stats.items) {
+            mix(item.item);
+            mix(static_cast<std::uint64_t>(item.preference));
+            mix(item.count_in);
+            mix(item.count_out);
+            mix(item.run_length);
+            mix(static_cast<std::uint64_t>(item.finality));
+        }
+        run.disclosures = stats.counters.idle_disclosures;
+    }
+    return run;
+}
+/** A node at `bodies` open bodies, idle or not, and a poll that discloses them all. */
+struct DisclosedCone {
+    SnowstormNode node;
+    Bytes poll;
+    Time now;
+};
+DisclosedCone disclosed_cone(std::uint64_t bodies, bool busy, bool pairs) {
+    auto config = base_config(5, 65536);
+    config.auto_cut = busy;
+    config.responder_budget = {std::uint64_t{1} << 40, std::uint64_t{1} << 40, 1, std::uint64_t{1} << 40, std::uint64_t{1} << 40};
+    DisclosedCone cone{SnowstormNode(config), {}, 2000000};
+    for (PeerId peer = 1; peer <= 8; ++peer) cone.node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto anchor = tx(1);
+    cone.node.apply(tip_event(busy ? std::vector<AdmittedEntry>{{anchor, 1}} : std::vector<AdmittedEntry>{}), 0);
+    if (busy) cone.node.apply(TimerFired{}, 1000000);
+    std::vector<TxHandle> listed;
+    for (std::uint64_t i = 0; i < bodies; ++i) {
+        std::vector<OutPointKey> inputs;
+        if (pairs) inputs.push_back({make_id(70000 + i / 2, 3), 0});
+        else if (i < 2) inputs.push_back({make_id(70000, 3), 0});
+        else inputs.push_back({listed[static_cast<std::size_t>((i - 2) / 2)]->txid(), static_cast<std::uint32_t>(i)});
+        listed.push_back(spending(10 + i, std::move(inputs)));
+        cone.node.apply(TxAdmitted{{listed.back(), i + 2}, i + 2}, cone.now);
+    }
+    const auto stats = cone.node.stats();
+    auto ids = sorted_ids({anchor});
+    if (!busy) ids.clear();
+    for (const auto &body : listed) ids.push_back(id_of(body));
+    std::sort(ids.begin(), ids.end());
+    cone.poll = disclosing_poll(stats, ids, 1);
+    return cone;
+}
+} // namespace
+/** Batching a frame's discoveries changes the work: every frame, action, root and body's state matches a
+ * node walking the sets for each ID. The one exception is a frame whose earlier IDs empty W, which is rare
+ * enough that these seeds don't reach it (CONTRACT-QUESTIONS Q32 has the rate and what differs). */
+BOOST_AUTO_TEST_CASE(batched_discovery_matches_one_by_one) {
+    std::uint64_t disclosures = 0, conflicted = 0;
+    std::set<std::uint64_t> seen;
+    for (std::uint64_t seed = 1; seed <= 60; ++seed) {
+        detail::discover_batch_disabled = true;
+        const auto single = discovery_workload(seed);
+        detail::discover_batch_disabled = false;
+        const auto batched = discovery_workload(seed);
+        BOOST_CHECK_EQUAL(batched.digest, single.digest);
+        disclosures += batched.disclosures;
+        conflicted += batched.active_conflicted;
+        seen.insert(batched.digest);
+    }
+    // The workload did reach what it's here to compare.
+    BOOST_CHECK_GT(disclosures, 200U);
+    BOOST_CHECK_GT(conflicted, 500U);
+    BOOST_CHECK_GT(seen.size(), 50U);
+}
+/** §7.1: while idle only a contested body activates. The sets are current for one frame and no longer: a
+ * body that came in between frames, on a marked outpoint with no rival, is contested for the next. */
+BOOST_AUTO_TEST_CASE(a_later_frame_sees_a_later_bodys_mark) {
+    auto node = timed_node(5, 0);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto left = spender(1, shared), right = spender(2, shared);
+    node.apply(tip_event({{left, 1}, {right, 2}}), 0);
+    Time now = 0;
+    rounds_until_contested(node, now, 100000, 0, 2000000);
+    JournalSeq seq = 1;
+    node.apply(removal(left, 1, ++seq), now);
+    node.apply(removal(right, 2, ++seq), now);
+    BOOST_REQUIRE(node.stats().idle);
+    const auto other = tx(40), late = spender(3, shared);
+    node.apply(TxAdmitted{{other, 3}, ++seq}, now);
+    const std::vector<ShortId> first{id_of(other)};
+    node.apply(WireMessage{1, disclosing_poll(node.stats(), first, 1)}, ++now);
+    BOOST_CHECK(body_of(node.stats(), other).body_class == BodyClass::open);
+    node.apply(TxAdmitted{{late, 4}, ++seq}, now);
+    const std::vector<ShortId> second{id_of(late)};
+    node.apply(WireMessage{2, disclosing_poll(node.stats(), second, 2)}, ++now);
+    BOOST_CHECK(body_of(node.stats(), late).body_class == BodyClass::active);
+}
+/** One frame walks the conflict sets a bounded number of times, whatever it discloses, idle or not, across
+ * a cone or conflict pairs. Each walk is O(bodies), so one per ID was quadratic. */
+BOOST_AUTO_TEST_CASE(a_frame_walks_the_conflict_sets_once) {
+    for (const std::uint64_t bodies : {500U, 2000U}) {
+        for (const auto &[busy, pairs] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}}) {
+            auto cone = disclosed_cone(bodies, busy, pairs);
+            const auto before = detail::conflict_refreshes.load();
+            const auto actions = cone.node.apply(WireMessage{1, cone.poll}, cone.now + 1);
+            const auto walks = detail::conflict_refreshes.load() - before;
+            BOOST_CHECK_LE(walks, 2U);
+            BOOST_REQUIRE_EQUAL(actions.size() != 0, true);
+            // It did discover: an idle node counted each ID, and a busy one activated them.
+            const auto stats = cone.node.stats();
+            if (busy) BOOST_CHECK_EQUAL(stats.advertised_ids.size(), bodies + 1);
+            else BOOST_CHECK_EQUAL(stats.counters.idle_disclosures, bodies);
+        }
+    }
+}
+namespace {
 /** The schedule step as first written, with exact integer arithmetic throughout. */
 Error schedule_next_exact(SymbolIndex current, std::uint32_t draw, SymbolIndex max_index, SymbolIndex &next) {
     using Wide = unsigned __int128;

@@ -228,7 +228,7 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
     round_sizing().record(DecodedObservation{difference, difference});
     const auto donor = slot.peer;
-    for (const auto id : reply.missing) discover(id, donor);
+    discover_all(reply.missing, donor);
 }
 /** §§6.6, 6.7. */
 void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &reply) {
@@ -322,9 +322,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
     }
     // §6.7: committed positives start fetches. They may mark retained replies dirty.
     const std::vector<SignedItem> committed(decoded.begin(), decoded.end());
-    for (const auto &item : committed) {
-        if (item.sign == Sign::positive) discover(item.item, donor);
-    }
+    discover_positives(committed, donor);
 }
 /** §6.11: a catch-up round decodes against Ref ∪ IDs(O). */
 const std::vector<ShortId> &SnowstormNode::Impl::poller_reference() {
@@ -409,8 +407,6 @@ void SnowstormNode::Impl::run_rescue() {
     commit_decodes(peeled, donor, false);
     const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
     if (peeled.done) drop_retained(slot);
-    for (const auto &item : committed) {
-        if (item.sign == Sign::positive) discover(item.item, donor);
-    }
+    discover_positives(committed, donor);
 }
 } // namespace snowstorm::v2
