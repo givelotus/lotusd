@@ -70,10 +70,10 @@ constexpr size_t MAX_JOB_QUEUE{64};
 //! The core opens no round with fewer peers than this, so nothing would spread.
 constexpr size_t MIN_PEERS_TO_RECONCILE{7};
 //! Bytes of core replies taken from one peer, per second and at once. See the
-//! reply limit in Handle(EvWire): a full reply is the largest frame, and a peer
-//! can send two in a row, then one each two seconds.
-constexpr double REPLY_BYTES_BURST{2.0 * ss::MAX_MESSAGE_BYTES};
-constexpr double REPLY_BYTES_PER_SECOND{1024 * 1024};
+//! reply limit in TakeReplyBytes: a full reply is the largest frame, and a peer
+//! can send four in a row, then one each second.
+constexpr double REPLY_BYTES_BURST{4.0 * ss::MAX_MESSAGE_BYTES};
+constexpr double REPLY_BYTES_PER_SECOND{2 * 1024 * 1024};
 constexpr size_t MAX_PARKED_HEADERS{32};
 constexpr size_t MAX_SCHEDULED_TIMERS{4096};
 //! Most overlays a sealed header's root is compared with, newest first.
@@ -1224,8 +1224,9 @@ bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
             return true;
     }
     // A reply that costs the owner the most is about 30 MB per second of its time,
-    // so this limit keeps seven hostile peers to about a quarter of the thread. A
-    // dropped reply is a late one: the peer loses its slot and isn't punished.
+    // so this limit keeps seven hostile peers to about half the thread. Honest
+    // bursts of 20,000 transactions on loopback went over half this rate. A dropped
+    // reply is a late one: the peer loses its slot and isn't punished.
     const snowstorm::Time now{ClockNow()};
     peer.reply_allowance = std::min(
         REPLY_BYTES_BURST, peer.reply_allowance + REPLY_BYTES_PER_SECOND *

@@ -1150,8 +1150,7 @@ BOOST_AUTO_TEST_CASE(replies_past_a_peers_byte_limit_are_dropped) {
         BOOST_CHECK(!host->OnMessage(peer, std::string{node::SNOWSTORM_MSG_CORE}, recv));
         Settle();
     }};
-    send(PEER_A, ss::Kind::reply);
-    send(PEER_A, ss::Kind::reply);
+    for (int i{0}; i < 4; ++i) send(PEER_A, ss::Kind::reply);
     BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 0);
     send(PEER_A, ss::Kind::reply);
     BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 1);
