@@ -17,7 +17,9 @@ inline constexpr std::size_t HEADER = 82;
 inline constexpr std::size_t CELL = 28;
 inline constexpr u64 MAX_CELLS = 74892;
 inline constexpr u64 MAX_IDS = 262123;
-enum Kind : u8 { POLL = 0, MATCH = 1, REPLY = 2, DIFF = 3, ABSTAIN = 4 };
+enum Kind : u8 { POLL = 0, MATCH = 1, REPLY = 2, DIFF = 3, ABSTAIN = 4, REPAIR_REQ = 5, REPAIR_REPLY = 6 };
+inline constexpr u64 MAX_REPAIR_RANGES = 16;
+inline constexpr u64 MAX_REPAIR_HASHES = 4;
 enum Encoding : u8 { RAW = 0, BITMAP = 1, RANK = 2 };
 enum Reason : u8 { BEHIND_EPOCH = 0, PREFIX_MISMATCH = 1, RESOURCE_LIMITED = 2, TIP_MISMATCH = 3 };
 
@@ -67,7 +69,31 @@ struct Abstain {
     u8 reason{};
     bool operator==(const Abstain &) const = default;
 };
-using Message = std::variant<Poll, Match, Reply, Diff, Abstain>;
+struct RepairRange {
+    u64 lo{}, hi{};
+    bool operator==(const RepairRange &) const = default;
+};
+struct RepairReq {
+    Header header;
+    Nonce16 nonce{};
+    Hash32 root{};
+    u8 scope{};
+    std::vector<RepairRange> ranges;
+    bool operator==(const RepairReq &) const = default;
+};
+struct RepairRangeReply {
+    u64 count{};
+    Proof16 xor_value{};
+    std::vector<Hash32> hashes;
+    bool operator==(const RepairRangeReply &) const = default;
+};
+struct RepairReply {
+    Header header;
+    Hash32 root_vote{};
+    std::vector<RepairRangeReply> ranges;
+    bool operator==(const RepairReply &) const = default;
+};
+using Message = std::variant<Poll, Match, Reply, Diff, Abstain, RepairReq, RepairReply>;
 
 /** §6.1: canonical (minimal) CompactSize. */
 void put_compact(Bytes &out, u64 value);
