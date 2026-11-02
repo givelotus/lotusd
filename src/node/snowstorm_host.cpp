@@ -14,6 +14,7 @@
 #include <net/v2_protocol_handler.h>
 #include <net_processing.h>
 #include <netmessagemaker.h>
+#include <node/snowstorm_core.h>
 #include <node/snowstorm_journal.h>
 #include <node/snowstorm_policy.h>
 #include <protocol.h>
@@ -232,6 +233,20 @@ struct ParkedHeader {
     snowstorm::Time deadline;
 };
 
+/** The real core. */
+class RealCore final : public SnowstormCore {
+public:
+    explicit RealCore(ss::Config config) : m_node(std::move(config)) {}
+    ss::Actions apply(const ss::Event &event, snowstorm::Time now) override {
+        return m_node.apply(event, now);
+    }
+    ss::ApiError last_error() const override { return m_node.last_error(); }
+    ss::Stats stats() const override { return m_node.stats(); }
+
+private:
+    ss::SnowstormNode m_node;
+};
+
 /**
  * The owner of the sans-IO Snowstorm core.
  *
@@ -251,7 +266,8 @@ struct ParkedHeader {
  */
 class SnowstormHost final : public SnowstormInterface, public MempoolPolicy {
 public:
-    SnowstormHost(const ArgsManager &args, SnowstormDependencies deps);
+    SnowstormHost(const ArgsManager &args, SnowstormDependencies deps,
+                  const SnowstormCoreFactory &factory);
     ~SnowstormHost() override;
 
     void Start() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
@@ -417,7 +433,7 @@ private:
     std::atomic<uint64_t> m_template_invalid{0};
 
     // Owner: touched only by the owner thread, after Start().
-    std::unique_ptr<ss::SnowstormNode> m_core;
+    std::unique_ptr<SnowstormCore> m_core;
     std::shared_ptr<const ss::CommitmentFunction> m_commitment;
     snowstorm::Time m_last_time{0};
     uint64_t m_core_seq{0};
@@ -549,7 +565,8 @@ ss::Config MakeConfig(const ArgsManager &args,
     return config;
 }
 
-SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps)
+SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps,
+                             const SnowstormCoreFactory &factory)
     : m_connman(deps.connman), m_peerman(deps.peerman), m_mempool(deps.mempool),
       m_chainman(deps.chainman), m_policy(deps.policy),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
@@ -559,7 +576,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_exclusive(args.GetBoolArg("-snowstormexclusive", DEFAULT_SNOWSTORM_EXCLUSIVE)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
-    m_core = std::make_unique<ss::SnowstormNode>(MakeConfig(args, m_commitment));
+    m_core = factory(MakeConfig(args, m_commitment));
     const int64_t journal_capacity{args.GetIntArg(
         "-snowstormjournalcap", std::max<int64_t>(int64_t(m_max_set) * 2, 65536))};
     m_journal = std::make_unique<SnowstormJournal>(size_t(journal_capacity),
@@ -2188,7 +2205,15 @@ bool SnowstormCompiled() {
 
 std::unique_ptr<SnowstormInterface> MakeSnowstormHost(const ArgsManager &args,
                                                       SnowstormDependencies deps) {
-    return std::make_unique<SnowstormHost>(args, deps);
+    return MakeSnowstormHostWithCore(args, deps, [](ss::Config config) {
+        return std::make_unique<RealCore>(std::move(config));
+    });
+}
+
+std::unique_ptr<SnowstormInterface>
+MakeSnowstormHostWithCore(const ArgsManager &args, SnowstormDependencies deps,
+                          const SnowstormCoreFactory &factory) {
+    return std::make_unique<SnowstormHost>(args, deps, factory);
 }
 
 } // namespace node
