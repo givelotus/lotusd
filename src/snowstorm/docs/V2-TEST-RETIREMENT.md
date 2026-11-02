@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.6 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.6.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -360,3 +360,11 @@ Where this section differs from an earlier one, this section wins.
 | T38, T33, T39 to T41 | Bound defaults: 69, 43, 38, 73, 47, 47, 37, 34, 50, 39 at K=7 to 16, and 30 at K=37. Cases at K=32 and 37 don't move |
 | T18 | Add §5.4's pacing: a repeated identical idle cut waits for `idle_poll_interval`, and a changed `U`, a freeze, a rollover or a tip ends that |
 | T27 | Add the three-way case in §8.5: A-B on `o1`, B-C on `o2`, all marked, A then B reaching FINAL-in: `o1` alone lifts, `conflict_double_final_in` once, neither freezes. Add a relatch past the bound |
+
+## Changes for contract v5.6.1
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| T27 | Closure blocks a child no conflict step kept. Add a stored-OUT child in no set whose parent leaves `W`: its run clears at step 3 and the next step 2 gives none. Add a child of a stored-OUT parent, and a contested child. The mixed and large random cases change where this occurs, 79 times by the test lane's count |
