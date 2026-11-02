@@ -69,9 +69,11 @@ constexpr size_t MAX_INPUTS_WAITED_ON{64};
 constexpr size_t MAX_JOB_QUEUE{64};
 //! The core opens no round with fewer peers than this, so nothing would spread.
 constexpr size_t MIN_PEERS_TO_RECONCILE{7};
-//! A peer that says it joins and leaves rounds faster than this is left out.
-constexpr double ROUNDS_CHANGE_BURST{16};
-constexpr double ROUNDS_CHANGES_PER_SECOND{1.0 / 60};
+//! Bytes of core replies taken from one peer, per second and at once. See the
+//! reply limit in Handle(EvWire): a full reply is the largest frame, and a peer
+//! can send two in a row, then one each two seconds.
+constexpr double REPLY_BYTES_BURST{2.0 * ss::MAX_MESSAGE_BYTES};
+constexpr double REPLY_BYTES_PER_SECOND{1024 * 1024};
 constexpr size_t MAX_PARKED_HEADERS{32};
 constexpr size_t MAX_SCHEDULED_TIMERS{4096};
 //! Most overlays a sealed header's root is compared with, newest first.
@@ -170,14 +172,8 @@ struct Fetch {
 };
 
 struct PeerState {
-    int64_t rtt_us{0};
-    //! The peer says it takes part in rounds.
-    bool takes_part{false};
-    //! The core knows this peer: it can be sampled.
-    bool in_core{false};
-    //! How often the peer may still change its mind, which costs the core work.
-    double rounds_changes{ROUNDS_CHANGE_BURST};
-    snowstorm::Time rounds_changed_at{0};
+    double reply_allowance{REPLY_BYTES_BURST};
+    snowstorm::Time reply_refilled_at{0};
     std::deque<CSerializedNetMsg> outbox;
     size_t outbox_bytes{0};
     double serve_allowance{SERVE_BURST};
@@ -191,10 +187,6 @@ struct EvPeerReady {
 };
 struct EvPeerGone {
     NodeId peer;
-};
-struct EvPeerRounds {
-    NodeId peer;
-    bool takes_part;
 };
 struct EvWire {
     NodeId peer;
@@ -235,7 +227,7 @@ struct EvPark {
 struct EvInfo {
     std::shared_ptr<std::promise<UniValue>> reply;
 };
-using InboxEvent = std::variant<EvPeerReady, EvPeerGone, EvPeerRounds, EvWire, EvBody, EvServe,
+using InboxEvent = std::variant<EvPeerReady, EvPeerGone, EvWire, EvBody, EvServe,
                                 EvAdmissionDone, EvCapture, EvPark, EvInfo>;
 struct InboxItem {
     InboxEvent event;
@@ -345,12 +337,7 @@ public:
     bool ReconcilesExclusively() const override {
         return m_exclusive && m_enough_peers.load(std::memory_order_relaxed);
     }
-    bool TakesPartInRounds() const override {
-        return m_takes_part.load(std::memory_order_relaxed);
-    }
     void OnPeerReady(NodeId peer, std::chrono::microseconds rtt) override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
-    void OnPeerRounds(NodeId peer, bool takes_part) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void OnPeerGone(NodeId peer) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     std::optional<std::string> OnMessage(NodeId peer, const std::string &type,
@@ -398,10 +385,8 @@ private:
     ss::ApiError Apply(const ss::Event &event) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     //! Follow the peer count, and announce what reconciliation can no longer spread.
-    void UpdateRelayGate(bool enough) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    void UpdateRoundMembership() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
-    void RemoveFromCore(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
-    void Handle(EvPeerRounds &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    bool TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame);
     void Handle(EvPeerReady &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvPeerGone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvWire &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -471,9 +456,6 @@ private:
     const uint64_t m_max_set;
     uint64_t m_max_body_inputs{0};
     const bool m_exclusive;
-    //! This node's own eligible peers reach the floor. Peers are told.
-    std::atomic<bool> m_takes_part{false};
-    //! So do those of them that said the same: the core has them, and rounds run.
     std::atomic<bool> m_enough_peers{false};
     const Clock::time_point m_epoch{Clock::now()};
 
@@ -646,7 +628,8 @@ private:
         uint64_t hold_limits{0};
         uint64_t hold_budgets{0};
         uint64_t hold_space_events{0};
-        uint64_t rounds_changes_ignored{0};
+        uint64_t replies_over_limit{0};
+        uint64_t reply_bytes_dropped{0};
         uint64_t not_found{0};
         uint64_t invalid{0};
         uint64_t unbound{0};
@@ -704,9 +687,7 @@ ss::Config MakeConfig(const ArgsManager &args,
         config.contested_bound = uint32_t(args.GetIntArg("-snowstormcontestedbound", 0));
     }
     if (args.IsArgSet("-snowstormsamplesize")) {
-        // K is never below the floor, however this is set.
-        config.sample_size = uint32_t(std::max<int64_t>(
-            args.GetIntArg("-snowstormsamplesize", 0), MIN_PEERS_TO_RECONCILE));
+        config.sample_size = uint32_t(args.GetIntArg("-snowstormsamplesize", 0));
     }
     return config;
 }
@@ -868,10 +849,6 @@ bool SnowstormHost::PushJob(Job job) {
 
 void SnowstormHost::OnPeerReady(NodeId peer, std::chrono::microseconds rtt) {
     Push(EvPeerReady{peer, std::max<int64_t>(rtt.count(), 1)});
-}
-
-void SnowstormHost::OnPeerRounds(NodeId peer, bool takes_part) {
-    Push(EvPeerRounds{peer, takes_part});
 }
 
 void SnowstormHost::OnPeerGone(NodeId peer) {
@@ -1173,78 +1150,18 @@ void SnowstormHost::Execute(ss::Actions &actions) {
 }
 
 void SnowstormHost::Handle(EvPeerReady &ev) {
-    m_peers.try_emplace(ev.peer).first->second.rtt_us = ev.rtt_us;
-    UpdateRoundMembership();
+    m_peers.try_emplace(ev.peer);
+    ss::PeerConnected connected;
+    connected.peer = snowstorm::PeerId(ev.peer) + 1;
+    connected.caps.protocol_version = ss::WIRE_VERSION;
+    connected.caps.rtt = ev.rtt_us;
+    connected.caps.pollable = true;
+    Apply(connected);
+    UpdateRelayGate();
 }
 
-void SnowstormHost::Handle(EvPeerRounds &ev) {
-    auto it{m_peers.find(ev.peer)};
-    if (it == m_peers.end()) return;
-    PeerState &peer{it->second};
-    if (ev.takes_part == peer.takes_part) return;
-    const snowstorm::Time now{ClockNow()};
-    peer.rounds_changes = std::min(
-        ROUNDS_CHANGE_BURST,
-        peer.rounds_changes +
-            ROUNDS_CHANGES_PER_SECOND * double(now - peer.rounds_changed_at) / 1e6);
-    peer.rounds_changed_at = now;
-    if (peer.rounds_changes < 1) {
-        ++m_counters.rounds_changes_ignored;
-        // Whichever way it went, this peer doesn't get sampled for a while.
-        if (!peer.takes_part) return;
-        peer.takes_part = false;
-    } else {
-        peer.rounds_changes -= 1;
-        peer.takes_part = ev.takes_part;
-    }
-    UpdateRoundMembership();
-}
-
-void SnowstormHost::UpdateRoundMembership() {
-    const bool takes_part{m_peers.size() >= MIN_PEERS_TO_RECONCILE};
-    m_takes_part.store(takes_part, std::memory_order_relaxed);
-    const size_t members{size_t(std::count_if(
-        m_peers.begin(), m_peers.end(),
-        [](const auto &peer) { return peer.second.takes_part; }))};
-    // K is at least the floor, so short of it the core has nobody to sample. Its
-    // sets and frozen history stay: rounds pick up again when peers come back.
-    const bool enough{takes_part && members >= MIN_PEERS_TO_RECONCILE};
-    for (auto &[id, peer] : m_peers) {
-        const bool wanted{enough && peer.takes_part};
-        if (wanted == peer.in_core) continue;
-        peer.in_core = wanted;
-        if (wanted) {
-            ss::PeerConnected connected;
-            connected.peer = snowstorm::PeerId(id) + 1;
-            connected.caps.protocol_version = ss::WIRE_VERSION;
-            connected.caps.rtt = peer.rtt_us;
-            connected.caps.pollable = true;
-            Apply(connected);
-        } else {
-            RemoveFromCore(id);
-        }
-    }
-    UpdateRelayGate(enough);
-}
-
-void SnowstormHost::RemoveFromCore(NodeId peer) {
-    Apply(ss::PeerDisconnected{snowstorm::PeerId(peer) + 1});
-    // The core has cancelled this peer's tokens. Each still gets its one
-    // outcome, which it will count as stale.
-    std::vector<uint64_t> gone;
-    for (const auto &[id, fetch] : m_fetches) {
-        if (fetch.peer == peer) gone.push_back(id);
-    }
-    for (const uint64_t id : gone) {
-        ss::BodyOutcome outcome;
-        outcome.fetch_id = id;
-        outcome.status = ss::BodyStatus::not_found;
-        outcome.binding = ss::BodyBinding::unbound;
-        Complete(id, outcome);
-    }
-}
-
-void SnowstormHost::UpdateRelayGate(bool enough) {
+void SnowstormHost::UpdateRelayGate() {
+    const bool enough{m_peers.size() >= MIN_PEERS_TO_RECONCILE};
     const bool had{m_enough_peers.exchange(enough, std::memory_order_relaxed)};
     if (!had || enough || !m_exclusive) return;
     // These were left to reconciliation, which has now stopped. What froze has
@@ -1262,19 +1179,29 @@ void SnowstormHost::UpdateRelayGate(bool enough) {
 }
 
 void SnowstormHost::Handle(EvPeerGone &ev) {
-    auto it{m_peers.find(ev.peer)};
-    if (it == m_peers.end()) return;
-    const bool in_core{it->second.in_core};
-    m_peers.erase(it);
-    if (in_core) RemoveFromCore(ev.peer);
-    UpdateRoundMembership();
-    for (auto parked{m_parked.begin()}; parked != m_parked.end();) {
-        if (parked->second.peer == ev.peer) {
+    if (m_peers.erase(ev.peer) == 0) return;
+    Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
+    UpdateRelayGate();
+    // The core has cancelled this peer's tokens. Each still gets its one
+    // outcome, which it will count as stale.
+    std::vector<uint64_t> gone;
+    for (const auto &[id, fetch] : m_fetches) {
+        if (fetch.peer == ev.peer) gone.push_back(id);
+    }
+    for (const uint64_t id : gone) {
+        ss::BodyOutcome outcome;
+        outcome.fetch_id = id;
+        outcome.status = ss::BodyStatus::not_found;
+        outcome.binding = ss::BodyBinding::unbound;
+        Complete(id, outcome);
+    }
+    for (auto it{m_parked.begin()}; it != m_parked.end();) {
+        if (it->second.peer == ev.peer) {
             ++m_counters.parked_purged;
-            RemovePendingBlock(parked->first);
-            parked = m_parked.erase(parked);
+            RemovePendingBlock(it->first);
+            it = m_parked.erase(it);
         } else {
-            ++parked;
+            ++it;
         }
     }
 }
@@ -1283,11 +1210,40 @@ void SnowstormHost::Handle(EvWire &ev) {
     ++m_counters.frames_received;
     m_counters.bytes_received += ev.bytes.size();
     CountWire(m_diag.received, ev.bytes);
-    // Below the floor this node takes no part, so a poll gets no answer either.
-    const auto peer{m_peers.find(ev.peer)};
-    if (peer == m_peers.end() || !peer->second.in_core) return;
+    auto peer{m_peers.find(ev.peer)};
+    if (peer == m_peers.end()) return;
+    if (!TakeReplyBytes(peer->second, ev.bytes)) return;
     Apply(ss::WireMessage{snowstorm::PeerId(ev.peer) + 1,
                           snowstorm::ByteSpan{ev.bytes}});
+}
+
+bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
+    if (frame.size() < 2 || frame[0] != ss::WIRE_VERSION) return true;
+    switch (ss::Kind(frame[1])) {
+        case ss::Kind::reply_match:
+        case ss::Kind::reply:
+        case ss::Kind::reply_diff:
+        case ss::Kind::reply_abstain:
+        case ss::Kind::repair_reply:
+            break;
+        default:
+            return true;
+    }
+    // A reply that costs the owner the most is about 30 MB per second of its time,
+    // so this limit keeps seven hostile peers to about a quarter of the thread. A
+    // dropped reply is a late one: the peer loses its slot and isn't punished.
+    const snowstorm::Time now{ClockNow()};
+    peer.reply_allowance = std::min(
+        REPLY_BYTES_BURST, peer.reply_allowance + REPLY_BYTES_PER_SECOND *
+                                                      double(now - peer.reply_refilled_at) / 1e6);
+    peer.reply_refilled_at = now;
+    if (peer.reply_allowance < double(frame.size())) {
+        ++m_counters.replies_over_limit;
+        m_counters.reply_bytes_dropped += frame.size();
+        return false;
+    }
+    peer.reply_allowance -= double(frame.size());
+    return true;
 }
 
 void SnowstormHost::Register(
@@ -2803,9 +2759,9 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("bytes_received", o.bytes_received);
     host.pushKV("outbox_drops", o.outbox_drops);
     host.pushKV("exclusive_relay", ReconcilesExclusively());
-    host.pushKV("takes_part_in_rounds", TakesPartInRounds());
-    host.pushKV("rounds_changes_ignored", m_counters.rounds_changes_ignored);
     host.pushKV("in_rounds", m_enough_peers.load());
+    host.pushKV("replies_over_limit", m_counters.replies_over_limit);
+    host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("held_size", m_shadow_held);
     host.pushKV("bodies_held", o.held);
     host.pushKV("frozen_conflicts", o.frozen_conflicts);
