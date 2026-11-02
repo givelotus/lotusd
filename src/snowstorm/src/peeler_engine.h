@@ -3,6 +3,7 @@
 #pragma once
 #include <snowstorm/peeler.h>
 #include "cell_soa.h"
+#include "claim_index.h"
 namespace snowstorm::detail {
 /** Borrowed for one run() only. Invoked after the complete atomic One/Two
  * transition and audit publication. Must not allocate, call the host, or reenter
@@ -32,7 +33,8 @@ class PeelerEngine {
                   sizeof(Change) <= MAX_RECORD_BYTES);
     PeelerCapacity limits_, storage_{};
     std::vector<ItemPowers> reference_;
-    std::vector<ShortId> claims_;
+    ClaimIndex claims_;
+    std::size_t pending_additions_{}, pending_removals_{};
     std::vector<SymbolIndex> indices_;
     CellSoA raw_, residual_;
     std::vector<std::uint64_t> versions_;
@@ -52,6 +54,7 @@ class PeelerEngine {
     Error stage_delta(const DecodeResult &decoded) noexcept;
     Error stage_item(const SignedItem &item) noexcept;
     void apply_delta(const DecodeResult &decoded) noexcept;
+    void flush_reference() noexcept;
     Error commit(std::size_t pos, const DecodeResult &decoded, DecodePolicy policy,
                  std::span<SignedItem> output, std::span<DecodeAudit> audit,
                  PeelResult &result, PeelObserver observer) noexcept;
@@ -69,6 +72,7 @@ public:
     Error reference_change(ShortId item, Sign sign) noexcept;
     PeelResult run(std::span<SignedItem> output, std::span<DecodeAudit> audit,
                    DecodePolicy policy, PeelObserver observer = {}) noexcept;
+    /** Complete between calls. A run's changes are merged in as it returns. */
     std::span<const ItemPowers> reference_items() const noexcept { return reference_; }
     PeelerCapacity storage() const noexcept { return storage_; }
     std::size_t claim_count() const noexcept { return claims_.size(); }
