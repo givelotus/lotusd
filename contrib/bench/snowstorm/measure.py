@@ -252,6 +252,8 @@ class Measure(BitcoinTestFramework):
                     point["admission_busy_s"] = [
                         round(i["diag"]["admission_busy_us"] / 1e6, 1) for i in infos]
                     point["live_fetches"] = [i["fetches"]["live"] for i in infos]
+                    point["replies_over_limit"] = [
+                        i["host"]["replies_over_limit"] for i in infos]
                     point["root"] = [i["working_root"][:8] for i in infos]
                     point["prefix"] = [i["prefix_root"][:8] for i in infos]
                     point["run"] = [i["root_run_length"] for i in infos]
@@ -317,6 +319,8 @@ class Measure(BitcoinTestFramework):
             result["frozen_sizes"] = [i["frozen"]["overlay_size"] for i in infos]
             result["frozen_roots"] = len({i["frozen"]["overlay_root"] for i in infos})
             result["epochs"] = [i["epoch"] for i in infos]
+            result["replies_over_limit"] = [i["host"]["replies_over_limit"] for i in infos]
+            result["reply_bytes_dropped"] = [i["host"]["reply_bytes_dropped"] for i in infos]
             result["host"] = infos[0]["host"]
             result["diag_node0"] = infos[0]["diag"]
             result["diag_node1"] = infos[1]["diag"]
