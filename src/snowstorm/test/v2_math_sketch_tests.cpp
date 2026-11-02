@@ -468,6 +468,36 @@ BOOST_AUTO_TEST_CASE(cached_cell_limit_matches_the_probe_list) {
     }
 }
 
+// One staged range at a time. A second request is told so and can see which range holds the
+// slot, and a parked extension blocks neither updates nor reads. Cancelling frees the slot.
+BOOST_AUTO_TEST_CASE(a_parked_extension_is_visible_and_blocks_nothing_else) {
+    const SymbolIndex maximum = 1023;
+    SketchEngine engine(16, 128, maximum);
+    Rng rng(0x51e81000);
+    std::vector<ShortId> ids;
+    for (int i = 0; i < 8; ++i) {
+        ids.push_back(rng.nonzero());
+        BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    }
+    BOOST_CHECK(!engine.extension_range().has_value());
+    BOOST_REQUIRE(engine.begin_extension({0, 64}) == Error::ok);
+    BOOST_REQUIRE(!engine.continue_extension(1).done);
+    BOOST_REQUIRE(engine.extension_range().has_value());
+    BOOST_CHECK_EQUAL(engine.extension_range()->end, 64U);
+    BOOST_CHECK(engine.begin_extension({100, 101}) == Error::invalid_argument);
+    ids.push_back(rng.nonzero());
+    BOOST_REQUIRE(engine.add(ids.back()) == Error::ok);
+    BOOST_REQUIRE(engine.remove(ids.front()) == Error::ok);
+    ids.erase(ids.begin());
+    std::vector<Cell> direct(4), through_engine(4);
+    BOOST_REQUIRE(encode(ids, {500, 504}, direct) == Error::ok);
+    BOOST_REQUIRE(engine.encode({500, 504}, through_engine) == Error::ok);
+    for (std::size_t i = 0; i < 4; ++i) BOOST_CHECK_EQUAL(through_engine[i].s1, direct[i].s1);
+    engine.cancel_extension();
+    BOOST_CHECK(!engine.extension_range().has_value());
+    BOOST_CHECK(engine.begin_extension({100, 101}) == Error::ok);
+}
+
 BOOST_AUTO_TEST_CASE(storage_growth_keeps_staged_cells) {
     Rng rng(0x51e75000);
     const SymbolIndex maximum = 1023;

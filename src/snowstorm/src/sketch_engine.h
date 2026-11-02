@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see COPYING.
 #pragma once
 #include <snowstorm/sketch.h>
+#include <optional>
 namespace snowstorm::detail {
 /** Exact owned allocation layout, without caller/owner object storage. */
 struct SketchMemory {
@@ -68,6 +69,12 @@ public:
      * view changes until the final continue_extension call publishes the whole range.
      * Errors leave the cache unchanged, and starting a second one is invalid_argument.
      * A range already cached, or empty, starts nothing.
+     *
+     * There is one staged extension, so the caller decides what a request for a different
+     * range does, using extension_range(). If it simply refused, a peer could park a large
+     * range and block every other uncached range. Continuing the staged range first, at
+     * the requester's charge, or cancelling it, both prevent that. Parked work holds only
+     * cells it already reserved, and add, remove and encode keep working.
      */
     Error begin_extension(Range range) noexcept;
     /** Do about `budget` units of the started extension. budget==0 is invalid_argument.
@@ -82,6 +89,8 @@ public:
     /** Drop an unfinished extension. Published cells are untouched. */
     void cancel_extension() noexcept;
     bool extension_active() const noexcept;
+    /** The staged range, while one is active. */
+    std::optional<Range> extension_range() const noexcept;
     /** Every schedule generator step this engine has taken, by any call except the const
      * encode. For tests that compare the charge with what really ran.
      */

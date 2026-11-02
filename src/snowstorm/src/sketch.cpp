@@ -414,6 +414,10 @@ detail::ExtensionProgress detail::SketchEngine::continue_extension(std::uint64_t
 }
 void detail::SketchEngine::cancel_extension() noexcept { impl_->extension = {}; }
 bool detail::SketchEngine::extension_active() const noexcept { return impl_->extension.active; }
+std::optional<Range> detail::SketchEngine::extension_range() const noexcept {
+    if (!impl_->extension.active) return std::nullopt;
+    return impl_->extension.range;
+}
 std::uint64_t detail::SketchEngine::schedule_steps() const noexcept { return impl_->steps; }
 Error detail::SketchEngine::add(ShortId item) noexcept {
     if (item == 0) return Error::invalid_id;
