@@ -1482,6 +1482,11 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         if not self.is_chronik_compiled():
             raise SkipTest("Chronik indexer has not been compiled.")
 
+    def skip_if_no_snowstorm(self):
+        """Skip the running test if the Snowstorm host has not been compiled."""
+        if not self.config["components"].getboolean("ENABLE_SNOWSTORM", fallback=False):
+            raise SkipTest("Snowstorm host has not been compiled.")
+
     def skip_if_no_chronik_token_index(self):
         """Skip the running test of the Chronik SLP/ALP token index: Lotus V2
         nodes do not index SLP/ALP tokens (-chroniktokenindex is off and
