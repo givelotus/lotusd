@@ -386,6 +386,9 @@ public:
     virtual void UpdateLastBlockAnnounceTime(NodeId node,
                                              int64_t time_in_seconds) = 0;
 
+    /** Whether a header's chain has too little work to be worth any effort. */
+    virtual bool HeaderWorkTooLow(const CBlockHeader &header) { return false; }
+
     /** Mark a peer for protocol misbehavior. */
     virtual void DiscouragePeer(NodeId peer_id,
                                const std::string &reason = "") {}

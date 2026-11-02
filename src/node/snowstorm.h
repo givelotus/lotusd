@@ -122,6 +122,12 @@ public:
                                             const CTransactionRef &coinbase,
                                             NodeId peer) = 0;
 
+    /**
+     * Whether a rebuild of this block is under way, or its header is parked. The
+     * ordinary download doesn't request it meanwhile. Bounded by the queues.
+     */
+    virtual bool IsBlockPending(const BlockHash &hash) const = 0;
+
     /** The newest overlay on `tip` old enough for a template, lock-free. */
     virtual std::shared_ptr<const SnowstormFrozenLayer>
     ChooseTemplate(const BlockHash &tip) const = 0;

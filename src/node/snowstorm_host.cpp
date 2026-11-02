@@ -21,6 +21,7 @@
 #include <sync.h>
 #include <txmempool.h>
 #include <util/check.h>
+#include <util/hasher.h>
 #include <util/strencodings.h>
 #include <util/thread.h>
 #include <util/time.h>
@@ -264,6 +265,7 @@ public:
                                     const CTransactionRef &coinbase,
                                     NodeId peer) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex);
+    bool IsBlockPending(const BlockHash &hash) const override;
     std::shared_ptr<const SnowstormFrozenLayer>
     ChooseTemplate(const BlockHash &tip) const override;
     bool HasFrozen(const BlockHash &tip) const override;
@@ -299,6 +301,8 @@ private:
         return std::atomic_load(&m_view);
     }
     bool PushJob(Job job) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    bool AddPendingBlock(const BlockHash &hash);
+    void RemovePendingBlock(const BlockHash &hash);
 
     // Threads.
     void OwnerThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -382,6 +386,10 @@ private:
     Mutex m_jobs_mutex;
     std::condition_variable m_jobs_cv;
     std::deque<Job> m_jobs GUARDED_BY(m_jobs_mutex);
+
+    // Blocks being rebuilt or parked. Also a leaf.
+    mutable StdMutex m_pending_mutex;
+    std::unordered_set<BlockHash, SaltedUint256Hasher> m_pending_blocks GUARDED_BY(m_pending_mutex);
 
     // Published.
     std::shared_ptr<const SnowstormFrozenView> m_view;
@@ -608,6 +616,21 @@ void SnowstormHost::WakeForJournal() {
     m_inbox_cv.notify_one();
 }
 
+bool SnowstormHost::AddPendingBlock(const BlockHash &hash) {
+    StdLockGuard lock(m_pending_mutex);
+    return m_pending_blocks.insert(hash).second;
+}
+
+void SnowstormHost::RemovePendingBlock(const BlockHash &hash) {
+    StdLockGuard lock(m_pending_mutex);
+    m_pending_blocks.erase(hash);
+}
+
+bool SnowstormHost::IsBlockPending(const BlockHash &hash) const {
+    StdLockGuard lock(m_pending_mutex);
+    return m_pending_blocks.count(hash) > 0;
+}
+
 bool SnowstormHost::PushJob(Job job) {
     {
         LOCK(m_jobs_mutex);
@@ -663,6 +686,11 @@ SnowstormReceipt SnowstormHost::OnSealedHeader(const CBlockHeader &header,
         ++m_receipt_misses;
         return SnowstormReceipt::MISS;
     }
+    const BlockHash hash{header.GetHash()};
+    // Another peer announced it first; that rebuild or parking covers this one.
+    if (!AddPendingBlock(hash)) {
+        return SnowstormReceipt::PARKED;
+    }
     std::shared_ptr<const SnowstormFrozenLayer> match;
     size_t searched{0};
     for (auto layer{view->head}; layer && searched < MAX_LAYERS_SEARCHED;
@@ -683,6 +711,7 @@ SnowstormReceipt SnowstormHost::OnSealedHeader(const CBlockHeader &header,
             if (empty_match) ++m_receipt_empty_hits;
             return SnowstormReceipt::HIT;
         }
+        RemovePendingBlock(hash);
         ++m_receipt_misses;
         return SnowstormReceipt::MISS;
     }
@@ -692,6 +721,7 @@ SnowstormReceipt SnowstormHost::OnSealedHeader(const CBlockHeader &header,
         ++m_receipt_parked;
         return SnowstormReceipt::PARKED;
     }
+    RemovePendingBlock(hash);
     ++m_receipt_misses;
     return SnowstormReceipt::MISS;
 }
@@ -901,6 +931,7 @@ void SnowstormHost::Handle(EvPeerGone &ev) {
     for (auto it{m_parked.begin()}; it != m_parked.end();) {
         if (it->second.peer == ev.peer) {
             ++m_counters.parked_purged;
+            RemovePendingBlock(it->first);
             it = m_parked.erase(it);
         } else {
             ++it;
@@ -1227,6 +1258,7 @@ void SnowstormHost::CheckDeadlines() {
     for (auto it{m_parked.begin()}; it != m_parked.end();) {
         if (it->second.deadline <= now) {
             ++m_counters.parked_timeouts;
+            RemovePendingBlock(it->first);
             SendBlockFallback(it->second.peer, it->first);
             it = m_parked.erase(it);
         } else {
@@ -1386,6 +1418,9 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_frozen_head.reset();
     SetFrozenView(tip, height, nullptr);
     m_counters.parked_purged += m_parked.size();
+    for (const auto &[hash, parked] : m_parked) {
+        RemovePendingBlock(hash);
+    }
     m_parked.clear();
 
     m_shadow_by_short.clear();
@@ -1545,9 +1580,12 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
             it->second.header.hashMerkleRoot) {
             ++m_counters.parked_resolved;
             ++m_receipt_hits;
-            PushJob(JobReceipt{it->second.header, it->second.coinbase,
-                               it->second.peer, m_frozen_head,
-                               m_tip_generation.load()});
+            if (!PushJob(JobReceipt{it->second.header, it->second.coinbase,
+                                    it->second.peer, m_frozen_head,
+                                    m_tip_generation.load()})) {
+                RemovePendingBlock(it->first);
+                SendBlockFallback(it->second.peer, it->first);
+            }
             it = m_parked.erase(it);
         } else {
             ++it;
@@ -1574,7 +1612,8 @@ void SnowstormHost::HandleMisbehavior(const ss::PeerMisbehaved &action) {
 
 void SnowstormHost::Handle(EvPark &ev) {
     const BlockHash hash{ev.header.GetHash()};
-    if (!m_have_tip || ev.header.hashPrevBlock != m_tip || m_parked.count(hash)) {
+    if (!m_have_tip || ev.header.hashPrevBlock != m_tip) {
+        RemovePendingBlock(hash);
         return;
     }
     // At most one header per peer, plus a small global limit. Anything else
@@ -1584,6 +1623,7 @@ void SnowstormHost::Handle(EvPark &ev) {
         [&](const auto &entry) { return entry.second.peer == ev.peer; })};
     if (peer_busy || m_parked.size() >= MAX_PARKED_HEADERS) {
         ++m_receipt_park_refused;
+        RemovePendingBlock(hash);
         SendBlockFallback(ev.peer, hash);
         return;
     }
@@ -1596,6 +1636,9 @@ void SnowstormHost::Handle(EvPark &ev) {
                                m_tip_generation.load()})) {
             return;
         }
+        RemovePendingBlock(hash);
+        SendBlockFallback(ev.peer, hash);
+        return;
     }
     m_parked.emplace(hash, ParkedHeader{ev.header, ev.coinbase, ev.peer,
                                         ClockNow() + m_park_time});
@@ -1739,6 +1782,7 @@ void SnowstormHost::RunReceipt(const JobReceipt &job) {
     if (job.tip_generation != m_tip_generation.load()) {
         // The tip moved. If that was this block, the fallback is ignored.
         ++m_receipt_stale;
+        RemovePendingBlock(hash);
         SendBlockFallback(job.peer, hash);
         return;
     }
@@ -1755,6 +1799,7 @@ void SnowstormHost::RunReceipt(const JobReceipt &job) {
     // validation on it, so a wrong rebuild can't mark a good block invalid.
     if (BlockMerkleRoot(*block) != job.header.hashMerkleRoot) {
         ++m_receipt_root_mismatch;
+        RemovePendingBlock(hash);
         SendBlockFallback(job.peer, hash);
         return;
     }
@@ -1762,6 +1807,7 @@ void SnowstormHost::RunReceipt(const JobReceipt &job) {
     const std::shared_ptr<const CBlock> shared{std::move(block)};
     const bool accepted{m_chainman.ProcessNewBlock(shared, /*force_processing=*/true,
                                                    /*min_pow_checked=*/true, &new_block)};
+    RemovePendingBlock(hash);
     if (accepted) {
         ++m_receipt_accepted;
     } else {
