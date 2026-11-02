@@ -21,7 +21,11 @@ using namespace snowstorm::v2::test::recovery;
 
 namespace {
 std::function<void(Config &)> sample(std::uint32_t k) {
-    return [k](Config &config) { config.sample_size = k; };
+    // Rounds here take simulated milliseconds, so §8.5's contested_min_time is off. T38's own cases test it.
+    return [k](Config &config) {
+        config.sample_size = k;
+        config.contested_min_time = 0;
+    };
 }
 ov::ItemState stored(bool in) {
     ov::ItemState state;

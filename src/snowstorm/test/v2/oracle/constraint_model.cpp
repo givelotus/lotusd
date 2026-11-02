@@ -54,9 +54,11 @@ void MarkStore::observe(std::span<const Body> tracked) {
         const auto found = records_.find(outpoint);
         if (found != records_.end()) {
             if (!found->second.clock) found->second.clock = ended_;
+            if (!found->second.first_started) found->second.first_started = now_;
         } else if (records_.size() < record_limit_) {
             // §12's limit on a clock is unspecified beyond "refused": no count is kept for it here.
             records_[outpoint].clock = ended_;
+            records_[outpoint].first_started = now_;
         }
     }
 }
@@ -72,14 +74,16 @@ void MarkStore::round_end(std::span<const Body> tracked, std::span<const Body> n
             if (!set.contains(body.key)) continue;
             for (const auto &input : body.inputs) ++spenders[input];
         }
-        std::optional<u64> earliest;
+        std::optional<u64> earliest, first_started;
         for (const auto &[outpoint, count] : spenders) {
             if (count < 2) continue;
             const auto found = records_.find(outpoint);
             if (found == records_.end() || !found->second.clock) continue;
             earliest = earliest ? std::min(*earliest, *found->second.clock) : *found->second.clock;
+            // §8.5: "A set's time is that of its earliest clock, as for its rounds", and a restart doesn't move it.
+            first_started = first_started ? std::min(*first_started, *found->second.first_started) : *found->second.first_started;
         }
-        if (!earliest || ended_ - *earliest < bound_) continue;
+        if (!earliest || ended_ - *earliest < bound_ || now_ - *first_started < min_time_) continue;
         for (const auto &[outpoint, count] : spenders) {
             if (count < 2) continue;
             // An outpoint carrying a denial bit takes no bound bit, since its body is already out.
@@ -93,7 +97,7 @@ void MarkStore::round_end(std::span<const Body> tracked, std::span<const Body> n
         for (const auto &input : body.inputs) spenders[input].push_back(&body);
     }
     for (auto &[outpoint, record] : records_) {
-        if (!record.clock || record.denial || ended_ - *record.clock < bound_) continue;
+        if (!record.clock || record.denial || ended_ - *record.clock < bound_ || now_ - *record.first_started < min_time_) continue;
         const auto found = spenders.find(outpoint);
         if (found == spenders.end() || found->second.size() != 1) continue;
         if (!final_in.contains(found->second.front()->key)) record.bound = true;

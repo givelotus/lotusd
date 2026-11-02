@@ -144,3 +144,9 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 - **A-B, C-D, then B-C.** The middle pair can't land last unless B and C land in one round, for the same reason, or both are held by other marks. T27's three arms land in one round, A and D then B and C, and A and B then C and D. All give 3.
 - **Q23's fourth reading** is already `T38_a_set_with_no_record_...`, so three new cases cover the rest. The fifth, refusing `evidence_gate=true`, has no test here: the text allows either.
 - **`expect_only_c_in_w` on D.** After B's FINAL-in lifts `o3`, D conflicts a live FINAL-in and is blocked, as C is in the three-way case. That's read from the same sentence and isn't stated for D.
+
+## From contract v5.9
+
+- **`contested_min_time` reads, oracle.** "A set's time is that of its earliest clock, as for its rounds" is read as the earliest first start among the set's shared outpoints, taken separately from the earliest round count. With a restart on one outpoint, the clock earliest by rounds and the one earliest by time can differ, and the text doesn't separate them. No case pins that difference. "Has passed" is read as at or after the time.
+- **Fixtures.** `sample_32` and `sample(k)` set the time to zero, so the two T38 cases, the T38 table and the node's default are what exercise it.
+- **Empty automatic cut ending pacing (§5.4).** No case can see this alone: after an empty cut, every way back to a body goes through `U`, and a change to `U` ends pacing by itself. So the review's H06 has no test, and is equivalent while the rule on `U` stands.

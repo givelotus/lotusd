@@ -255,7 +255,7 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 std::map<ShortId, NodeId> difference_holder;
                 for (const auto &[holder, body] : differences) difference_holder[host.id_of(holder, body)] = holder;
                 std::map<std::pair<NodeId, ShortId>, unsigned> fetches;
-                std::array<bool, 4> frozen_once{};
+                std::array<bool, MIN_NODES> frozen_once{};
                 std::map<std::tuple<NodeId, PeerId, PollId>, unsigned> replies;
                 host.observe_actions([&](NodeId n, Time, std::string_view, std::span<const Action> actions) {
                     for (const auto &action : actions) {

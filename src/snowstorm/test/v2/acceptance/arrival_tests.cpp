@@ -262,8 +262,9 @@ BOOST_AUTO_TEST_CASE(T17_ordinary_arrival_changes_no_root_cell_vote_capture_or_r
     }
 }
 
-// Mutation: a node where an ordinary admission touches the epoch, or which takes C IN from one peer's
-// disclosure, ends at a different set or freezes an AB root; `E` reaching a peer fails the wire check.
+// At these seeds C reaches W first, in both orders, and the epoch freezes ABC, so this pins that branch and the worked
+// case's end state. T13 and T17's other cases pin admissions and one peer's disclosure. Mutation: `E` reaching a peer or
+// fetched fails the wire check, E or D in the epoch fails the open class, and C missing from the batch fails the end.
 BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
     for (const auto order : {Order::e_before_c, Order::e_after_c}) {
         BOOST_TEST_CONTEXT(name_of(order)) {
@@ -291,7 +292,8 @@ BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
             // the first batch in each.
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return working_of(h.stats(0)).contains(key_of(C)) || !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
             const auto s = host.stats(0);
-            if (host.ledger(0).frozen.empty()) {
+            BOOST_REQUIRE(host.ledger(0).frozen.empty());
+            {
                 BOOST_CHECK(working_of(s) == key_set({A, B, C}));
                 BOOST_CHECK(keys_with(s, BodyClass::open) == key_set({D, E}));
                 BOOST_CHECK_EQUAL(s.epoch, 1U);
@@ -300,12 +302,12 @@ BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
                 }
                 for (NodeId n = 1; n < MIN_NODES; ++n) BOOST_CHECK(!host.truth(n).contains(e_id));
             }
-            // Fresh confidence, then a freeze of AB or ABC, with D and E not touched.
+            // Fresh confidence, then a freeze of ABC, with D and E not touched.
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
             const auto &batch = host.ledger(0).frozen.front();
             std::set<TxKey> frozen;
             for (const auto &entry : batch.batch) frozen.insert(entry.key);
-            BOOST_CHECK(frozen == key_set({A, B, C}) || frozen == key_set({A, B}));
+            BOOST_CHECK(frozen == key_set({A, B, C}));
             BOOST_CHECK(batch.overlay_root == oracle_root(frozen));
             host.audit();
         }
