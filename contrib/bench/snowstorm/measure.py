@@ -12,7 +12,9 @@ RPC to one or more of them, and reports:
 - how long a block built on the set takes to reach the slowest peer
 - traffic per message type, CPU seconds and peak RSS for each node
 
---mode=ordinary runs the same burst through ordinary relay, as a baseline. All
+--mode=ordinary runs the same burst through ordinary relay, as a baseline.
+--origins, --rate and --extra change the burst's shape and the nodes' settings, and
+--profile-at runs the macOS sample tool on nodes 0 and 1 during the burst. All
 nodes share this machine and loopback, so this measures the software's costs, not
 a network. Latency is bounded below by polling and doesn't model propagation.
 
@@ -73,13 +75,25 @@ class Measure(BitcoinTestFramework):
         parser.add_argument("--idle-seconds", type=int, default=10)
         parser.add_argument("--timeout", type=int, default=600)
         parser.add_argument("--json", default=None)
+        parser.add_argument("--origins", type=int, default=1,
+                            help="nodes the burst is submitted to, shared evenly")
+        parser.add_argument("--rate", type=float, default=0,
+                            help="transactions per second in total, 0 for no pacing")
+        parser.add_argument("--extra", action="append", default=[],
+                            help="an extra argument for every node, repeatable")
+        parser.add_argument("--profile-at", type=float, default=0,
+                            help="seconds into the burst to run the macOS sample tool")
+        parser.add_argument("--profile-seconds", type=int, default=20)
+        parser.add_argument("--profile-out", default="",
+                            help="path prefix for the sample tool's output")
 
     def set_test_params(self):
         self.num_nodes = self.options.nodes
         self.setup_clean_chain = True
         self.rpc_timeout = 600
         args = SNOWSTORM if self.options.mode == "snowstorm" else ORDINARY
-        self.extra_args = [list(args) for _ in range(self.num_nodes)]
+        self.extra_args = [list(args) + self.options.extra
+                           for _ in range(self.num_nodes)]
 
     def skip_test_if_missing_module(self):
         if self.options.mode == "snowstorm":
@@ -163,16 +177,30 @@ class Measure(BitcoinTestFramework):
         traffic = self.traffic()
         batches = [txs[i::options.submitters] for i in range(options.submitters)]
         submit_ends = []
-        def submit(batch):
+        # (position in the burst, seconds), to see whether admission slows as the
+        # mempool grows.
+        submit_times = []
+        spacing = options.submitters / options.rate if options.rate else 0
+        def submit(index, batch):
             # An RPC connection can't be shared between threads.
-            rpc = get_rpc_proxy(node0.url, node0.index, timeout=600)
-            for tx in batch:
+            target = self.nodes[index % options.origins]
+            rpc = get_rpc_proxy(target.url, target.index, timeout=600)
+            began = time.time()
+            for position, tx in enumerate(batch):
+                if spacing:
+                    delay = began + position * spacing - time.time()
+                    if delay > 0:
+                        time.sleep(delay)
+                before = time.time()
                 rpc.sendrawtransaction(tx["hex"])
+                submit_times.append(
+                    (position * options.submitters, time.time() - before))
             submit_ends.append(time.time())
 
         self.log.info("Submitting")
         start = time.time()
-        threads = [threading.Thread(target=submit, args=(b,)) for b in batches]
+        threads = [threading.Thread(target=submit, args=(i, b))
+                   for i, b in enumerate(batches)]
         for thread in threads:
             thread.start()
         pending = set(range(self.num_nodes))
@@ -182,7 +210,36 @@ class Measure(BitcoinTestFramework):
         peak_rss = [0] * self.num_nodes
         deadline = start + options.timeout
         samples = []
+        series = []
+        next_series = start
+        profiler = []
+        if options.profile_at:
+            def profile():
+                time.sleep(options.profile_at)
+                for i in (0, 1):
+                    profiler.append(subprocess.Popen(
+                        ["sample", str(self.nodes[i].process.pid),
+                         str(options.profile_seconds), "-file",
+                         f"{options.profile_out}node{i}.txt"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            threading.Thread(target=profile).start()
         while time.time() < deadline:
+            if time.time() >= next_series:
+                next_series += 5
+                point = {"t": round(time.time() - start, 1),
+                         "mempool": [n.getmempoolinfo()["size"] for n in self.nodes]}
+                if self.snowstorm():
+                    infos = [n.getsnowstorminfo() for n in self.nodes]
+                    point["frozen"] = [i["frozen"]["overlay_size"] for i in infos]
+                    point["epoch"] = [i["epoch"] for i in infos]
+                    point["core_bytes_sent"] = [
+                        i["host"]["bytes_sent"] for i in infos]
+                    point["owner_busy_s"] = [
+                        round(i["diag"]["owner_busy_us"] / 1e6, 1) for i in infos]
+                    point["admission_busy_s"] = [
+                        round(i["diag"]["admission_busy_us"] / 1e6, 1) for i in infos]
+                    point["live_fetches"] = [i["fetches"]["live"] for i in infos]
+                series.append(point)
             for node in list(pending):
                 if self.nodes[node].getmempoolinfo()["size"] >= options.txs:
                     pending.discard(node)
@@ -207,7 +264,16 @@ class Measure(BitcoinTestFramework):
             time.sleep(0.25)
         for thread in threads:
             thread.join()
+        for process in profiler:
+            process.wait()
         result["submit_seconds"] = round(max(submit_ends) - start, 3)
+        result["series"] = series
+        tenth = max(options.txs // 10, 1)
+        by_decile = {}
+        for position, seconds in submit_times:
+            by_decile.setdefault(position // tenth, []).append(seconds)
+        result["submit_ms_by_decile"] = [
+            round(1000 * sum(v) / len(v), 2) for _, v in sorted(by_decile.items())]
         result["all_mempools_seconds"] = spread_at and round(spread_at, 3)
         result["all_frozen_seconds"] = frozen_at and round(frozen_at, 3)
         result["spread_bytes_sent"] = self.traffic_delta(traffic)
@@ -221,6 +287,8 @@ class Measure(BitcoinTestFramework):
             result["frozen_roots"] = len({i["frozen"]["overlay_root"] for i in infos})
             result["epochs"] = [i["epoch"] for i in infos]
             result["host"] = infos[0]["host"]
+            result["diag_node0"] = infos[0]["diag"]
+            result["diag_node1"] = infos[1]["diag"]
             result["fetches_node1"] = infos[1]["fetches"]
             result["core_node1"] = infos[1]["core"]
             result["freeze_samples_tail"] = samples[-5:]
