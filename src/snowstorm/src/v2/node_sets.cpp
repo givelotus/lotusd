@@ -96,10 +96,19 @@ Item &SnowstormNode::Impl::fresh_item(ShortId id, Preference preference) {
     }
     return it->second;
 }
+/** §5.1: A is the sketch. An ID already in O counts once in the cumulative raw set. */
+void SnowstormNode::Impl::advertise(ShortId id) {
+    (void)sketch_.add(id);
+    if (frozen_id_count_ != 0 && has_body_class(id, BodyClass::frozen)) ++advertised_frozen_;
+}
+void SnowstormNode::Impl::stop_advertising(ShortId id) {
+    (void)sketch_.remove(id);
+    if (frozen_id_count_ != 0 && has_body_class(id, BodyClass::frozen)) --advertised_frozen_;
+}
 void SnowstormNode::Impl::make_active(BodyPtr body, Preference fresh_preference) {
     with_ref(body->id, [&] {
         auto &item = fresh_item(body->id, fresh_preference);
-        if (item.active_bodies++ == 0) (void)sketch_.add(body->id);
+        if (item.active_bodies++ == 0) advertise(body->id);
     });
     body->cls = BodyClass::active;
     --open_bodies_;
@@ -227,7 +236,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
         const bool before = in_ref(id);
         {
             auto &item = fresh_item(id, Preference::out);
-            if (item.active_bodies++ == 0) (void)sketch_.add(id);
+            if (item.active_bodies++ == 0) advertise(id);
             body->cls = BodyClass::active;
             --open_bodies_;
             ++active_bodies_;
@@ -288,7 +297,7 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
     with_ref(id, [&] {
         const auto item = items_.find(id);
         if (--item->second.active_bodies == 0) {
-            (void)sketch_.remove(id);
+            stop_advertising(id);
             // §5.3: the item's lifetime ends with its last active body.
             const bool pending = item->second.pending;
             items_.erase(item);
@@ -730,6 +739,7 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
 }
 void SnowstormNode::Impl::clear_sketch() {
     sketch_.clear();
+    advertised_frozen_ = 0;
     cached_cells_ = 0;
     sparse_probe_cached_ = false;
 }
@@ -888,6 +898,11 @@ void SnowstormNode::Impl::freeze() {
     }
     batch.size = frozen.batch.size();
     batches_.push_back(std::move(batch));
+    {
+        std::vector<ShortId> frozen_ids;
+        collect_frozen_ids(frozen_ids);
+        frozen_id_count_ = frozen_ids.size();
+    }
     prefix_index_.emplace(prefix_root_, k);
     // Released first, so no ref_delta runs against replies that are about to go.
     release_round();

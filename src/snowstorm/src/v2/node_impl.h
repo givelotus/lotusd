@@ -295,6 +295,9 @@ private:
     BodyPtr insert_body(const AdmittedEntry &entry, ShortId id);
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
+    void advertise(ShortId id);
+    void stop_advertising(ShortId id);
+    std::uint64_t cumulative_raw_size() const noexcept { return frozen_id_count_ + sketch_.size() - advertised_frozen_; }
     void report_double_final(BodyPtr body, bool reached);
     void remove_tracked(BodyPtr body);
     detail::Item &fresh_item(ShortId id, Preference preference);
@@ -519,6 +522,9 @@ private:
     std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
     std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
     detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.
+    // §§6.11, 12: |IDs(O) ∪ A| with no walk, so a poll can be refused before any work.
+    std::uint64_t frozen_id_count_{};    // |IDs(O)|. Changes only at a freeze and a tip.
+    std::uint64_t advertised_frozen_{};  // |A ∩ IDs(O)|.
     std::uint64_t marked_outpoints_{};   // Records with a bit set, so an unmarked node pays nothing.
     std::optional<Time> last_rescue_;    // §6.7.
     bool catchup_{};                     // §6.11.

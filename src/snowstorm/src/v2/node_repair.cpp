@@ -168,12 +168,9 @@ void SnowstormNode::Impl::handle_repair_request(PeerId peer, detail::PeerState &
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;
     }
+    // §12: before any work, as for a poll.
     std::uint64_t held = history != nullptr ? history->ids.size() : candidate_ids_;
-    if (cumulative) {
-        std::vector<ShortId> frozen;
-        collect_frozen_ids(frozen);
-        held += frozen.size();
-    }
+    if (cumulative) held += frozen_id_count_;
     const auto cost = poll_base_ + held + request.ranges.size();
     refill(state);
     if (!can_pay(state, cost)) {

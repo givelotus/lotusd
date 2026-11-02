@@ -356,7 +356,7 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
         }
         item.retired_bodies += item.active_bodies;
         item.active_bodies = 0;
-        (void)sketch_.remove(id);
+        stop_advertising(id);
         // A record bound to another body under this ID cannot stay current without an item.
         if (const auto record = records_.find(id); record != records_.end() && record->second.recovery_epoch == epoch_) {
             record->second.recovery_epoch = 0;

@@ -23,6 +23,7 @@
 #include "../src/v2/siphash.h"
 #include "../src/peeler_engine.h"
 #include "../src/v2/reference_check.h"
+#include "v2_impl_heap.h"
 namespace snowstorm::v2 {
 namespace {
 TxId make_id(std::uint64_t value, Byte tag) {
@@ -3384,6 +3385,123 @@ BOOST_AUTO_TEST_CASE(a_sets_min_time_is_its_earliest_clocks) {
     const auto stats = node.stats();
     BOOST_CHECK(!body_of(stats, a).effective_in);
     BOOST_CHECK(!body_of(stats, b).effective_in);
+}
+/** §8.5: a pair that reaches FINAL-in by voting, both admitted all along, reports at that round end.
+ * Abstentions make it contested first, as no other route leaves both members with a run. */
+BOOST_AUTO_TEST_CASE(a_pair_reaching_final_in_by_votes_reports_once) {
+    const auto a = spending(1, {O1}), b = spending(2, {O1, O2}), c = spending(3, {O2});
+    auto config = base_config(5);
+    config.contested_bound = 3;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto anchor = tx(9);
+    node.apply(tip_event({{anchor, 1}, {a, 2}, {b, 3}, {c, 4}}), 0);
+    Time now = 0;
+    for (int round = 0; round < 6; ++round) quiet_round(node, now);
+    const auto wanted = sorted_ids({a, b, anchor});
+    std::size_t reports = 0;
+    for (int round = 0; round < 60; ++round) {
+        const auto open = open_round(node, now);
+        for (const auto &[peer, poll] : open.polls) {
+            for (const auto &action : node.apply(WireMessage{peer, frame(diff_for(poll, open.advertised, wanted))}, now)) {
+                const auto *anomaly = std::get_if<ProtocolAnomaly>(&action);
+                reports += anomaly != nullptr && anomaly->kind == Anomaly::conflict_double_final_in;
+            }
+        }
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(a)).finality == Finality::final_in);
+    BOOST_REQUIRE(item_of(stats, id_of(b)).finality == Finality::final_in);
+    BOOST_CHECK_EQUAL(reports, 1U);
+    BOOST_CHECK(!body_of(stats, a).effective_in);
+    BOOST_CHECK(!body_of(stats, b).effective_in);
+    BOOST_CHECK(!body_of(stats, c).effective_in);
+    BOOST_CHECK(item_of(stats, id_of(c)).finality != Finality::final_in);
+}
+namespace {
+/** A cumulative poll of an empty set, which the wire allows and a responder can serve. */
+Poll cumulative_poll(const Stats &stats, std::uint64_t request) {
+    Poll poll;
+    poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, request};
+    poll.nonce.fill(4);
+    poll.mode = PollMode::cumulative;
+    poll.root = stats.working_root;
+    poll.set_size = 0;
+    poll.n = 4;
+    poll.cells.assign(4, Cell{});
+    return poll;
+}
+} // namespace
+/** §12: "charged before any work". A refused request walks no set, so it costs the same however much
+ * the node holds. Time isn't stable enough to assert, while bytes on the heap are exact. */
+BOOST_AUTO_TEST_CASE(a_refused_cumulative_request_builds_no_set) {
+    BOOST_REQUIRE(heap_bytes_visible());
+    constexpr std::uint64_t HELD = 4096;
+    auto config = base_config(5, 8192);
+    config.responder_budget.peer_units_per_second = 100;
+    config.responder_budget.peer_burst_units = 100;
+    config.responder_budget.poll_base_units = 1;
+    config.responder_budget.node_units_per_second = 100;
+    config.responder_budget.node_burst_units = 100;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 0; i < HELD; ++i) entries.push_back({tx(i + 1), i + 1});
+    node.apply(tip_event(std::move(entries)), 0);
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.advertised_ids.size(), HELD);
+    const auto measure = [&](PeerId peer, const Bytes &bytes) {
+        const auto before = heap_bytes();
+        const auto actions = node.apply(WireMessage{peer, bytes}, 1);
+        const auto used = heap_bytes() - before;
+        BOOST_CHECK(abstain_reason(actions) == AbstainReason::resource_limited);
+        return used;
+    };
+    // Eight bytes an ID: a set would cost more than this however it was built.
+    const auto limit = HELD * 8 / 2;
+    BOOST_CHECK_LT(measure(1, frame(cumulative_poll(stats, 1))), limit);
+    RepairReq request;
+    request.header = {stats.tip_context, stats.epoch, stats.prefix_root, 2};
+    request.nonce.fill(9);
+    request.root = stats.working_root;
+    request.scope = 1;
+    request.ranges = {{0, UINT64_MAX}};
+    BOOST_CHECK_LT(measure(2, frame(request)), limit);
+}
+/** The count a request is charged on is kept by hand. A freeze, a retirement and later admissions each
+ * change it, and each served request compares it with the set it then builds. */
+BOOST_AUTO_TEST_CASE(cumulative_size_count_follows_the_set) {
+    Net net(10);
+    const std::vector<TxHandle> bodies{tx(1), tx(2), tx(3)};
+    for (std::size_t i = 0; i < 10; ++i) net.tip(i, bodies);
+    detail::reference_cache_check = true;
+    const auto mismatches = detail::reference_mismatches.load();
+    const auto checks = detail::reference_checks.load();
+    std::uint64_t request = 1000;
+    PeerId peer = 2;
+    const auto serve = [&] {
+        const auto stats = net.nodes[0].stats();
+        peer = peer == 10 ? 2 : peer + 1;
+        net.nodes[0].apply(WireMessage{peer, frame(cumulative_poll(stats, ++request))}, net.now);
+    };
+    serve();
+    BOOST_REQUIRE(net.run(60000000, [&] { return !net.frozen[0].empty(); }));
+    serve();
+    // The frozen IDs leave A as their retirement passes, and new bodies join it.
+    for (int step = 0; step < 6; ++step) {
+        net.run(net.now + 2000000, [] { return false; });
+        serve();
+        if (step == 2) {
+            for (const auto &body : {tx(4), tx(5)}) {
+                net.pool[id_of(body)] = body;
+                for (std::size_t i = 0; i < 10; ++i) net.drive(i, TxAdmitted{{body, net.next_incarnation++}, ++net.seq[i]});
+            }
+            serve();
+        }
+    }
+    detail::reference_cache_check = false;
+    BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
+    BOOST_CHECK_GT(detail::reference_checks.load(), checks);
 }
 namespace {
 /** The schedule step as first written, with exact integer arithmetic throughout. */
