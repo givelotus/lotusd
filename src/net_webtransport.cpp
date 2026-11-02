@@ -78,6 +78,7 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"invshort", StreamClass::TX_ANNOUNCE},
         {"mempool", StreamClass::TX_ANNOUNCE},
         {"snowstorm", StreamClass::TX_ANNOUNCE},
+        {"ssstate", StreamClass::TX_ANNOUNCE},
         // Transaction bodies.
         {"tx", StreamClass::TX_BODY},
         {"getshorttx", StreamClass::TX_BODY},

@@ -102,10 +102,12 @@ class SnowstormBlockTest(BitcoinTestFramework):
         return txids, roots.pop()
 
     def run_test(self):
-        self.wait_for_peers()
         node0 = self.nodes[0]
         wallet = MiniWallet(node0)
         self.generate(wallet, 110)
+        # Neither side of a link counts the other until both have left initial
+        # block download.
+        self.wait_for_peers()
         self.sync_blocks()
         self.wait_settled_on_tip(self.nodes)
 

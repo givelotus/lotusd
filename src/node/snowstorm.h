@@ -38,10 +38,16 @@ static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
 inline constexpr std::string_view SNOWSTORM_MSG_CORE{"snowstorm"};
 inline constexpr std::string_view SNOWSTORM_MSG_GETBODY{"ssgetbody"};
 inline constexpr std::string_view SNOWSTORM_MSG_BODY{"ssbody"};
+inline constexpr std::string_view SNOWSTORM_MSG_STATE{"ssstate"};
+//! ssstate flags, sent whenever they change. A peer that hasn't said is neither.
+//! The sender is past initial block download, so it can answer for bodies.
+inline constexpr uint8_t SNOWSTORM_STATE_READY{1 << 0};
+//! The sender relies on reconciliation, and wants no ordinary announcements.
+inline constexpr uint8_t SNOWSTORM_STATE_EXCLUSIVE{1 << 1};
 
 inline bool IsSnowstormMessage(std::string_view type) {
     return type == SNOWSTORM_MSG_CORE || type == SNOWSTORM_MSG_GETBODY ||
-           type == SNOWSTORM_MSG_BODY;
+           type == SNOWSTORM_MSG_BODY || type == SNOWSTORM_MSG_STATE;
 }
 
 /**

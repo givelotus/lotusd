@@ -387,6 +387,11 @@ extern const char *SNOWSTORM;
 extern const char *SSGETBODY;
 extern const char *SSBODY;
 /**
+ * What a Snowstorm peer can do now: past initial block download, and relying on
+ * reconciliation. Sent when it changes.
+ */
+extern const char *SSSTATE;
+/**
  * Short-id transaction announcements: {uint256 epoch_id, vector<uint64>
  * short_ids}. epoch_id names the key the ids were computed with (the
  * sender's chain tip, see net/txrelay_index.h). Missing transactions are
