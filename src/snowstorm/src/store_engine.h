@@ -28,6 +28,7 @@ struct StoreMemory {
 class StoreEngine {
     class Impl;
     std::unique_ptr<Impl> impl_;
+    Error reserve_cells(Range range) noexcept;
 public:
     explicit StoreEngine(std::uint64_t maximum);
     ~StoreEngine();
@@ -41,7 +42,13 @@ public:
     Error pinned(std::uint64_t token, Sequence &seq) const noexcept;
     StoreSnapshot snapshot(Sequence seq) const;
     Error encode_snapshot(Sequence seq, Range range, std::span<Cell> output) const noexcept;
+    /** Completes in one call and never yields, so it is for local use. */
     Error cache_range(Range range) noexcept;
+    /** The budgeted path for a range a peer can reach (§12). Refuses beyond
+     * cached_cell_limit, and otherwise behaves as SketchEngine's calls of the same names. */
+    Error begin_extension(Range range) noexcept;
+    ExtensionProgress continue_extension(std::uint64_t budget) noexcept;
+    void cancel_extension() noexcept;
     Sequence sequence() const noexcept;
     std::optional<Sequence> admission_sequence(ShortId item) const noexcept;
     bool contains(ShortId item) const noexcept;

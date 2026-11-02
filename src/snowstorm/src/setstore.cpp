@@ -206,18 +206,40 @@ Error detail::StoreEngine::encode_snapshot(Sequence seq, Range range, std::span<
     }
     return Error::ok;
 }
-Error detail::StoreEngine::cache_range(Range range) noexcept {
-    const auto cached = impl_->cache.cache_range(range);
-    if (cached != Error::capacity) return cached;
+Error detail::StoreEngine::reserve_cells(Range range) noexcept {
     const auto indices = impl_->cache.view().indices;
     const auto first = std::lower_bound(indices.begin(), indices.end(), range.begin);
     const auto last = std::lower_bound(indices.begin(), indices.end(), range.end);
-    const auto needed = indices.size() + (range.end - range.begin) - static_cast<std::size_t>(last - first);
-    if (needed > impl_->limits.max_cells) return Error::capacity;
-    try { impl_->cache.reserve_symbols(needed); }
+    const std::uint64_t needed = indices.size() + (range.end - range.begin) - static_cast<std::size_t>(last - first);
+    const auto limit = cached_cell_limit(impl_->limits.max_cells, impl_->limits.max_set_size);
+    if (needed > limit) return Error::capacity;
+    // Doubling, so a run of misses moves the existing cells only a logarithmic number of times.
+    const std::uint64_t have = impl_->cache.memory().symbol_capacity;
+    if (needed <= have) return Error::ok;
+    try { impl_->cache.reserve_symbols(static_cast<std::size_t>(std::min(limit, std::max(needed, 2 * have)))); }
     catch (const std::bad_alloc &) { return Error::capacity; }
+    return Error::ok;
+}
+/** Local use only: this never yields. A range a peer can reach goes through the budgeted calls
+ * below (§12). The contract v4 node drives SketchEngine itself and never reaches this store. */
+Error detail::StoreEngine::cache_range(Range range) noexcept {
+    const auto cached = impl_->cache.cache_range(range);
+    if (cached != Error::capacity) return cached;
+    const auto reserved = reserve_cells(range);
+    if (reserved != Error::ok) return reserved;
     return impl_->cache.cache_range(range);
 }
+Error detail::StoreEngine::begin_extension(Range range) noexcept {
+    if (range.begin > range.end) return Error::invalid_range;
+    if (impl_->cache.extension_active()) return impl_->cache.begin_extension(range);
+    const auto reserved = reserve_cells(range);
+    if (reserved != Error::ok) return reserved;
+    return impl_->cache.begin_extension(range);
+}
+detail::ExtensionProgress detail::StoreEngine::continue_extension(std::uint64_t budget) noexcept {
+    return impl_->cache.continue_extension(budget);
+}
+void detail::StoreEngine::cancel_extension() noexcept { impl_->cache.cancel_extension(); }
 Sequence detail::StoreEngine::sequence() const noexcept { return impl_->seq; }
 std::optional<Sequence> detail::StoreEngine::admission_sequence(ShortId item) const noexcept {
     const auto found = impl_->id_position(item);
