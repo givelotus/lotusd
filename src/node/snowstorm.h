@@ -98,7 +98,8 @@ public:
 
     /**
      * Whether a peer that negotiated Snowstorm gets transactions only through
-     * it, and no ordinary announcements.
+     * it, and no ordinary announcements. Never while this node has too few peers
+     * for the core to open a round, or transactions would go nowhere.
      */
     virtual bool ReconcilesExclusively() const = 0;
 
