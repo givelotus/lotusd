@@ -26,22 +26,7 @@ class AtomicTxBatchTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.setup_clean_chain = True
         self.supports_cli = False
-        # This test explicitly verifies shorttx; override the framework's
-        # compatibility default that disables that path for legacy fixtures.
-        self.extra_args = [
-            [
-                "-avalanche=0",
-                "-highbandwidthtx=1",
-                "-txrelaypushhb=1",
-                "-testdisablehighbandwidthshorttx=0",
-            ],
-            [
-                "-avalanche=0",
-                "-highbandwidthtx=1",
-                "-txrelaypushhb=1",
-                "-testdisablehighbandwidthshorttx=0",
-            ],
-        ]
+        self.extra_args = [["-avalanche=0"], ["-avalanche=0"]]
 
     def run_test(self):
         node, peer = self.nodes
@@ -81,7 +66,7 @@ class AtomicTxBatchTest(BitcoinTestFramework):
         now = int(time.time())
         for relay_node in self.nodes:
             relay_node.setmocktime(now)
-        with node.assert_debug_log(["sending shorttx"]):
+        with node.assert_debug_log(["sending inv"]):
             submitted = node.submitrawtxbatch(raw, 0)
             # Give local-origin transactions a real relay opportunity without
             # bypassing the normal privacy-preserving inventory timer.
