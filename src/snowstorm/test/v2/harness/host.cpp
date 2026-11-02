@@ -63,6 +63,8 @@ public:
         TxHandle body;
         Incarnation incarnation{};
         bool notified{true};
+        /** The response whose admission this notification owes, for a body-service admission. */
+        std::optional<DeliveryObservation> admission_packet;
     };
     struct FetchExpectation {
         PeerId peer{};
@@ -287,8 +289,11 @@ public:
             const Root previous = i == 0 ? oracle_root({}) : s.batches[i - 1].overlay_root;
             require(s.batches[i].prefix_root == previous, "a batch's prefix root is not the previous overlay root");
         }
-        require(s.epoch == s.batches.size() + 1, "epoch differs from batches plus one");
-        require(s.prefix_root == oracle_root(keys_of_class(s, BodyClass::frozen)), "prefix root differs from frozen membership");
+        // §11.4: before the first tip there is no epoch or prefix to check.
+        if (owner.has_tip) {
+            require(s.epoch == s.batches.size() + 1, "epoch differs from batches plus one");
+            require(s.prefix_root == oracle_root(keys_of_class(s, BodyClass::frozen)), "prefix root differs from frozen membership");
+        }
         // §12: limits.
         const auto &l = s.limits;
         require(s.records.size() <= l.max_pending, "P exceeded");
@@ -911,7 +916,7 @@ public:
         if (actually_admits) {
             admitted_key = key_of(rule.body);
             if (!owner.live.contains(*admitted_key)) {
-                owner.live[*admitted_key] = {rule.body, owner.next_incarnation++, false};
+                owner.live[*admitted_key] = {rule.body, owner.next_incarnation++, false, outcome};
                 owner.known[*admitted_key] = rule.body;
             }
         }
@@ -938,13 +943,14 @@ public:
         auto &owner = node(n);
         auto &entry = owner.live.at(key);
         entry.notified = true;
+        const auto pending_packet = entry.admission_packet;
         for (auto it = owner.fetches.begin(); it != owner.fetches.end();) {
             if (it->second.item == id_under(owner, key.tx_hash) && it->second.awaiting) it = owner.fetches.erase(it);
             else ++it;
         }
         call(n, "admit", TxAdmitted{AdmittedEntry{entry.body, entry.incarnation}, ++owner.seq});
         if (delivery_observer) {
-            DeliveryObservation notification;
+            DeliveryObservation notification = pending_packet.value_or(DeliveryObservation{});
             notification.local_node = n;
             notification.traffic_class = TrafficClass::body_admission;
             notification.tip = owner.tip.context;
@@ -1142,6 +1148,16 @@ std::optional<Incarnation> Host::incarnation_of(NodeId n, const TxKey &key) cons
 Actions Host::apply(NodeId n, const Event &event) {
     impl_->ensure_mutable();
     impl_->call(n, "apply", event);
+    // A test answering a token by hand completes it here too, so a later refetch is not mistaken
+    // for a second operation. A rejected outcome leaves the token live, as it does in the core.
+    if (const auto *outcome = std::get_if<BodyOutcome>(&event)) {
+        auto &fetches = impl_->node(n).fetches;
+        const auto live = fetches.find(outcome->fetch_id);
+        if (live != fetches.end() && !live->second.awaiting && impl_->node(n).core->last_error() != ApiError::host_contract_error) {
+            if (outcome->status == BodyStatus::admitted) live->second.awaiting = true;
+            else fetches.erase(live);
+        }
+    }
     return impl_->node(n).last_actions;
 }
 const Actions &Host::last_actions(NodeId n) const { return impl_->node(n).last_actions; }
