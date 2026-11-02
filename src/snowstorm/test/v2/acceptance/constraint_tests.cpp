@@ -4,6 +4,7 @@
 // §§7.5,8.5 (T27): derived constraints and the FINAL-in freeze veto. Every call is also audited
 // against the brute-force fixed point in test/v2/oracle/constraint_model.
 #include "../oracle/constraint_model.h"
+#include "../oracle/constraint_scenario.h"
 #include "fixture_v2.h"
 #include "round_driver.h"
 
@@ -91,6 +92,123 @@ struct FinalInPending {
 private:
     mutable Stats stats_;
 };
+namespace sc = o::scenario;
+constexpr std::uint32_t K8 = 8;
+/** One epoch of a scenario against one node: every round, every body and item are compared with
+ * the model of the votes. The host audit also checks each call's W against §8.5's brute force. */
+void run_against_node(std::uint64_t seed, const sc::Graph &graph, std::uint32_t rounds,
+                      const std::function<std::map<std::uint64_t, std::uint32_t>(const std::vector<o::Body> &, const sc::Scenario &, std::uint32_t)> &script,
+                      sc::Coverage &total) {
+    auto tip = default_tip(0);
+    const auto bodies = sc::materialize(graph, seed, tip.key.k0, tip.key.k1);
+    std::vector<TxHandle> handles;
+    for (const auto &body : bodies) {
+        std::vector<OutPointKey> inputs;
+        for (const auto &input : body.inputs) inputs.push_back({input.txid, input.index});
+        handles.push_back(std::make_shared<TestBody>(body.key.txid, body.key.hash, std::move(inputs)));
+    }
+    tip.surviving = handles;
+    HostOptions options;
+    options.retain_observations = false;
+    options.retain_transcript = false;
+    Host host(seed, options);
+    auto config = default_config(4096, seed);
+    config.sample_size = K8;
+    const auto node = host.add_node(std::move(config), tip);
+    for (std::uint32_t i = 0; i < K8; ++i) host.connect_wire(node, silent_peer(), long_first_round());
+    Driver d(host, node);
+    sc::Scenario model(K8, item_law(K8), bodies);
+    bool pair_seen = false;
+    const auto compare = [&] {
+        const auto stats = host.stats(node);
+        for (const auto &entry : model.entries()) {
+            TxKey key{entry.body.key.txid, entry.body.key.hash};
+            const auto *body = find_body(stats, key);
+            BOOST_REQUIRE(body != nullptr);
+            const auto wanted = entry.cls == sc::Class::open ? BodyClass::open : entry.cls == sc::Class::active ? BodyClass::active : BodyClass::retired;
+            BOOST_CHECK(body->body_class == wanted);
+            if (entry.cls != sc::Class::active) continue;
+            BOOST_CHECK_EQUAL(body->effective_in, model.result().working.contains(entry.body.key));
+            BOOST_CHECK_EQUAL(body->blocked_by_conflict, model.result().blocked_by_conflict.contains(entry.body.key));
+            BOOST_CHECK_EQUAL(body->blocked_by_dependency, model.result().blocked_by_dependency.contains(entry.body.key));
+            check_item(stats, entry.body.id, entry.item);
+        }
+        pair_seen = pair_seen || model.double_final_pairs() != 0;
+        BOOST_CHECK_EQUAL(anomalies_of(host, node, Anomaly::conflict_double_final_in), pair_seen ? 1U : 0U);
+        BOOST_CHECK(!stats.idle);
+    };
+    BOOST_TEST_CONTEXT("seed " << seed) {
+        compare();
+        for (std::uint32_t round = 0; round < rounds; ++round) {
+            BOOST_TEST_CONTEXT("round " << round) {
+                d.await();
+                const auto support = script(bodies, model, round);
+                const auto polls = d.polls();
+                BOOST_REQUIRE_EQUAL(polls.size(), K8);
+                for (std::uint32_t slot = 0; slot < K8; ++slot) {
+                    IdSet asserted;
+                    for (const auto &[id, count] : support) {
+                        if (slot < count) asserted.insert(id);
+                    }
+                    auto claim = claim_of(asserted, asserted);
+                    claim.root = other_root(polls[slot].poll.root);
+                    d.send(polls[slot], diff_reply(polls[slot], claim));
+                }
+                if (!model.round(support)) break;
+                compare();
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(frozen_count(host, node), 0U); // No MATCH was ever sent.
+    BOOST_CHECK(host.ledger(node).reports.empty());
+    total.add(model.coverage());
+}
+std::map<std::uint64_t, std::uint32_t> everyone(const std::vector<o::Body> &bodies) {
+    std::map<std::uint64_t, std::uint32_t> support;
+    for (const auto &body : bodies) support[body.id] = K8;
+    return support;
+}
+/** Every graph with every per-body vote target: round 0 discloses all, then the targets run. */
+sc::Coverage exhaustive_small_graphs(std::uint64_t first_seed, bool dependencies, std::span<const sc::Target> targets) {
+    sc::Coverage total;
+    std::uint64_t seed = first_seed;
+    for (const auto &graph : sc::small_graphs(3, dependencies)) {
+        for (const auto t1 : targets) {
+            for (const auto t2 : targets) {
+                for (const auto t3 : targets) {
+                    const std::array<sc::Target, 3> chosen{t1, t2, t3};
+                    run_against_node(++seed, graph, sc::TARGET_ROUNDS + 1,
+                                     [&](const std::vector<o::Body> &bodies, const sc::Scenario &model, std::uint32_t round) {
+                                         if (round == 0) return everyone(bodies);
+                                         std::map<std::uint64_t, std::uint32_t> support;
+                                         support[bodies[0].id] = K8;
+                                         for (std::size_t i = 0; i < 3; ++i) support[bodies[i + 1].id] = sc::support_for(chosen[i], round - 1);
+                                         return model.settled(std::move(support));
+                                     },
+                                     total);
+                }
+            }
+        }
+    }
+    return total;
+}
+sc::Coverage random_graphs(std::uint64_t seed, std::uint32_t graphs, std::uint32_t min_bodies, std::uint32_t max_bodies, std::uint32_t parent_ppm, std::uint32_t conflict_ppm, std::uint32_t rounds) {
+    sc::Coverage total;
+    o::SplitMix64 rng{seed};
+    for (std::uint32_t i = 0; i < graphs; ++i) {
+        const auto n = min_bodies + static_cast<std::uint32_t>(rng.bounded(max_bodies - min_bodies + 1));
+        const auto graph = sc::random_graph(rng, n, parent_ppm, conflict_ppm);
+        std::vector<sc::Target> mode(n + 1);
+        for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
+        run_against_node(seed + i, graph, rounds,
+                         [&](const std::vector<o::Body> &bodies, const sc::Scenario &model, std::uint32_t round) {
+                             if (round == 0) return everyone(bodies);
+                             return model.settled(sc::random_support(rng, bodies, mode, K8));
+                         },
+                         total);
+    }
+    return total;
+}
 BodyRule holds_forever(const TxHandle &) { return failing(BodyStatus::not_found, BodyBinding::unbound, 600000000); }
 /** Fails after FINAL-in is reached in round 4, about 3 ms after the fetch. */
 std::function<BodyRule(const TxHandle &)> fails_after_final(BodyStatus status, BodyBinding binding, Time delay = 3500) {
@@ -723,6 +841,51 @@ BOOST_AUTO_TEST_CASE(T27_nonfinal_pending_never_vetoes) {
     BOOST_CHECK(record->recovery_epoch != after.epoch);
     BOOST_CHECK(record->fetch_id.has_value());
     BOOST_CHECK(!holds(after.reference, idx));
+}
+
+// Mutation: any wrong tiebreak or stage order, including a double FINAL-in picking a winner, moves
+// W or a flag in one of the exhaustive scripts. These cover all conflict patterns on three bodies.
+BOOST_AUTO_TEST_CASE(T27_exhaustive_small_conflict_graphs_against_the_model) {
+    const auto total = exhaustive_small_graphs(2710000, false, sc::ALL_TARGETS_WITH_LATE);
+    BOOST_CHECK_GT(total.won_by_final, 0U);
+    BOOST_CHECK_GT(total.won_by_margin, 0U);
+    BOOST_CHECK_GT(total.won_by_key, 0U);
+    BOOST_CHECK_GT(total.double_final, 0U);
+    BOOST_CHECK_GT(total.final_out, 0U);
+    BOOST_CHECK_GT(total.unblocked, 0U);
+    BOOST_CHECK_GT(total.in_run_cleared, 0U);
+}
+
+// Mutation: closure stopping early, or a child treated as blocked after its parent returned, moves
+// a flag. All 64 conflict and dependency patterns on three bodies, each with 125 vote targets.
+BOOST_AUTO_TEST_CASE(T27_exhaustive_small_mixed_graphs_against_the_model, SNOWSTORM_SIM) {
+    const auto total = exhaustive_small_graphs(2720000, true, sc::ALL_TARGETS);
+    BOOST_CHECK_GT(total.dependency_blocked, 0U);
+    BOOST_CHECK_GT(total.won_by_key, 0U);
+    BOOST_CHECK_GT(total.unblocked, 0U);
+}
+
+// Mutation: as above, under graphs and sustained churn no hand-picked case reaches.
+BOOST_AUTO_TEST_CASE(T27_random_conflict_graphs_at_scale) {
+    const auto total = random_graphs(2730000, 2000, 4, 12, 0, 200000, 25);
+    BOOST_CHECK_EQUAL(total.stopped, 0U);
+    BOOST_CHECK_GT(total.won_by_final, 0U);
+    BOOST_CHECK_GT(total.won_by_margin, 0U);
+    BOOST_CHECK_GT(total.won_by_key, 0U);
+    BOOST_CHECK_GT(total.unblocked, 0U);
+}
+BOOST_AUTO_TEST_CASE(T27_random_mixed_graphs_at_scale, SNOWSTORM_SIM) {
+    const auto total = random_graphs(2740000, 2000, 4, 12, 150000, 200000, 25);
+    BOOST_CHECK_EQUAL(total.stopped, 0U);
+    BOOST_CHECK_GT(total.dependency_blocked, 0U);
+    BOOST_CHECK_GT(total.won_by_key, 0U);
+}
+// Above the audit's brute-force limit, where a linear scan and a wrong recomputation part ways.
+BOOST_AUTO_TEST_CASE(T27_random_large_graphs, SNOWSTORM_SIM) {
+    const auto total = random_graphs(2750000, 100, 16, 40, 60000, 60000, 25);
+    BOOST_CHECK_EQUAL(total.stopped, 0U);
+    BOOST_CHECK_GT(total.dependency_blocked, 0U);
+    BOOST_CHECK_GT(total.conflict_blocked, 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
