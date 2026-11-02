@@ -1,10 +1,10 @@
 # Voting override: design note
 
-**Not normative.** Contract v3 has no voting override (§7.6). Nothing in the specification, headers or tests may depend on this note. It records one design for a later version, moved out of the v2 text after review H6, and no part of it has been implemented or measured.
+**Not normative.** The contract has no voting override (§7.6), and whether to keep it that way is an open owner question. Nothing in the specification, headers or tests may depend on this note. It records one design for a later version, moved out of the v2 text after review H6, and no part of it has been implemented or measured.
 
 ## What it would do
 
-If a strict majority decides a body that a host refused on policy alone, a host could choose to admit it under consensus rules. That could also resolve the minority stall in §13, because a node could replace its conflicting body. It never allows a body that fails consensus validation.
+If a strict majority decides a body that a host refused on policy alone, a host could choose to admit it under consensus rules. That could also help with the split in §13, because a node could replace its conflicting body. It would not help a split with no majority: nothing reaches FINAL-in there. It never allows a body that fails consensus validation.
 
 ## Why v2's query was removed
 
@@ -20,6 +20,6 @@ v2 had `admission_authorization(fetch_id, hash)`, called immediately before a co
 ## What a later version would need to decide
 
 - Which trigger counts as enough (FINAL-in alone, or FINAL-in plus a retained donor).
-- Replacing a conflicting body, the part that fixes the §13 stall, needs its own eviction rule at the host.
+- Replacing a conflicting body needs its own eviction rule at the host. In the core it stays behind one seam (§7.6): the host's removal and admission reach it through the journal.
 - Whether a config flag gates it, and how T33 and T27 change.
 - A simulation of the attacker's cost, since an override moves policy authority to whoever controls a majority of a node's sample.

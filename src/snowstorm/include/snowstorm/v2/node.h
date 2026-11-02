@@ -9,7 +9,7 @@
 #include <snowstorm/v2/stats.h>
 #include <snowstorm/v2/types.h>
 #include <snowstorm/v2/wire.h>
-/** @defgroup snowstorm_v2_node Snowstorm contract v3 node
+/** @defgroup snowstorm_v2_node Snowstorm contract v4 node
  * CONTRACT ONLY: nothing in this header has a definition yet. It declares the v3 core:
  * a deterministic, single-owner, sans-IO state machine with bounded state. Nothing here
  * adds a block-validity rule, and no local result establishes finality.
@@ -60,6 +60,8 @@ struct Config {
     std::uint32_t max_final_in_retries{3};
     /** §7.5: longest FINAL-in Pending veto before it is abandoned. */
     Time final_in_wait_limit{30000000};
+    /** §7.5: longest wait for the TxAdmitted owed after an admitted outcome. */
+    Time awaiting_admission_limit{30000000};
     /** §12: indexed spent-input limits. Zero selects the derived default. */
     std::uint64_t max_indexed_inputs{};
     std::uint64_t max_inputs_per_body{};

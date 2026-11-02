@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see COPYING.
 #pragma once
 #include <snowstorm/v2/types.h>
-/** @defgroup snowstorm_v2_commitment Snowstorm contract v3 root function
+/** @defgroup snowstorm_v2_commitment Snowstorm contract v4 root function
  * CONTRACT ONLY. §1.6: replaces v1's RootFn(tip, all candidate bodies). The tip
  * is not an input, and each change costs its delta rather than the whole set.
  * @{

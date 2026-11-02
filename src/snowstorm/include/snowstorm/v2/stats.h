@@ -5,7 +5,7 @@
 #include <snowstorm/v2/events.h>
 #include <snowstorm/v2/limits.h>
 #include <snowstorm/v2/wire.h>
-/** @defgroup snowstorm_v2_stats Snowstorm contract v3 observation
+/** @defgroup snowstorm_v2_stats Snowstorm contract v4 observation
  * CONTRACT ONLY. §10. Values are caller-owned copies from a const call. They let an
  * independent harness recompute the core's sets and votes. They are never core inputs.
  * @{
@@ -93,8 +93,10 @@ struct PeerObservation {
     bool pollable{};
     Time reply_estimate{};
     std::uint64_t responder_budget{};
-    /** §12: marks and live records charged to this connection, and whether it is over quota. */
-    std::uint64_t failure_marks_charged{};
+    /** §12: marks charged to this connection on this tip, live records charged to it, and
+     * whether it is over quota. Marks and the flag reset at tip reset. */
+    std::uint64_t fault_marks_charged{};
+    std::uint64_t refusal_marks_charged{};
     std::uint64_t claims_charged{};
     bool over_quota{};
     std::uint64_t state_bytes{};
@@ -148,6 +150,7 @@ struct Counters {
     std::uint64_t idle_disclosures{};
     std::uint64_t donor_quota_refusals{};
     std::uint64_t node_budget_abstentions{};
+    std::uint64_t awaiting_admission_expired{};
 };
 /** §10: complete read-only observation. */
 struct Stats {

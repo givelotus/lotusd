@@ -74,9 +74,11 @@ bool run_qualifies(const RunTable &table, std::uint32_t k, RunScope scope,
 ApiError normal_round_duration(std::span<const Time> estimates, std::uint32_t threshold,
                                std::uint32_t deadline_factor, Time max_duration,
                                Time &duration) noexcept;
-/** §6.9: the next duration. Doubles up to max_duration exactly when there was no root
- * success and matches+unanswered reaches the threshold, and otherwise decays to the larger
- * of `normal` and half of `current`. `unanswered` excludes terminal slots. */
+/** §6.9: the next duration, computed at the next round start after its sample is drawn, so
+ * `normal` is that sample's. `root_success`, the matches and `unanswered` are the ended
+ * round's, with terminal slots excluded. Doubles up to max_duration exactly when there was no
+ * root success and matches+unanswered reaches the threshold. Otherwise the larger of `normal`
+ * and half of `current`. */
 Time next_round_duration(Time current, Time normal, bool root_success,
                          std::uint32_t current_root_matches, std::uint32_t unanswered,
                          std::uint32_t threshold, Time max_duration) noexcept;

@@ -93,7 +93,7 @@ is a contract only and has not been implemented or measured.
 Contract v3, in the next heading, supersedes these where it says so. They are kept
 because the reasoning still explains the entries v3 did not change.
 
-### Owner defaults (provisional)
+### Provisional defaults
 
 Each default has a tag used in the specification. To revise one, change the named
 sections and the listed tests. No other text should depend on it.
@@ -178,8 +178,9 @@ consequential or ambiguous, so they are listed for review rather than settled.
 
 These belong to contract v3, which resolves the independent review of v2 in
 `docs/plans/snowstorm-node/contract-v2-review.md`. **Every decision here is
-provisional pending owner review.** The coordinator chose them with reasoning from the
-review, and no agent message substitutes for the owner's decision. v3 is a contract only
+provisional, and no owner answer exists yet.** The coordinator chose them, including
+the answers to review questions Q1 to Q6, with reasoning from the review. No agent
+message substitutes for the owner's decision. v3 is a contract only
 and has not been implemented or measured. Tags marked SIM depend on a separate simulation
 lane that had not reported when this was written.
 
@@ -189,8 +190,8 @@ lane that had not reported when this was written.
 |---|---|---|---|---|---|
 | D1 | Unchanged, but applies only while `W` is nonempty | §§5.7, 7.1 | T17, T19 | Only then is there a root run to protect | With D9 |
 | D2–D5 | Unchanged | As v2 | As v2 | Not contested by the review | As v2 |
-| D6 | **Rewritten.** No voting override in this version. Variant and conflict stalls are accepted and documented. Override stays as a later possibility | §§7.5, 7.6, 13 | T33 | Owner answered Q2: override later. `admission_authorization` conflicted with the threading model, and a two-phase grant is unbuilt design | The non-normative `V3-OVERRIDE-DESIGN-NOTE.md` holds the design. Nothing depends on it |
-| D7 | K=32 kept and configurable, latched by D13 and capped by D11. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | Owner chose K=32. K=33's advantage is a calculation only (y=24, about 70% support: 41 rounds, against 70 at K=32 and y=23), and remains an open measurement | Change `sample_size`, with table coverage |
+| D6 | **Rewritten.** No voting override in this version. Variant and conflict stalls are documented. Override stays as a later possibility | §§7.5, 7.6, 13 | T33 | The coordinator's provisional answer to Q2: override later. See the corrected blast radius in the v4 section, which makes this an open owner question. `admission_authorization` conflicted with the threading model, and a two-phase grant is unbuilt design | The non-normative `V3-OVERRIDE-DESIGN-NOTE.md` holds the design. Nothing depends on it |
+| D7 | K=32 kept and configurable, latched by D13 and capped by D11. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | K=32 is a provisional default, not an owner choice. K=33's advantage is a calculation only (y=24, about 70% support: 41 rounds, against 70 at K=32 and y=23), and remains an open measurement | Change `sample_size`, with table coverage |
 | D8 | Unchanged. **SIM** for its effect on chains | §8.5 | T27 | Review M7 expects convergence, and suspects a child can reach a real FINAL-out | Awaits the simulation lane |
 | D9 | **SIM.** While `W` is empty, discovery never classifies OUT. An open body stays in `U`, a recovered body reaches `U` on admission, and an idle cut becomes due. Disclosure affects cut timing, never content | §§5.4, 7.1, 7.4 | T29 | Review B1. A toy model supports the direction: 0 frozen against 200 at spread of two rounds | §§5.4 and 7.1 only |
 | D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
@@ -198,20 +199,18 @@ lane that had not reported when this was written.
 | D12 | Failure marks charged to the donor, with a quota per connection. Global ceiling reachable only through many PeerIds | §§7.3, 12 | T12, T35 | Review B4 | §12 quotas |
 | D13 | K latched at the first round after a reset. Raised only at rollover, tip or performed idle cut. Lowered only when `D<success_threshold(K)` | §8.1 | T30 | Review B5 | §8.1 |
 | D14 | `max_round_duration` (16 s default, unmeasured) and decay toward normal | §6.9 | T21 | Review B6 | §6.9 |
-| D15 | State selected by prefix root against retained records, epoch number as hint. A node that froze a losing prefix stays isolated until the next tip. No rejoin protocol | §§5.7, 6.4, 13 | T32 | Owner answered Q1 | §6.4 |
-| D16 | Ground short-ID collisions have no repair, and §13 states the true blast radius (whole tip) and an estimated cost (about 2^32 work per tip). `same_ids_different_root` is observable | §§6.6, 13 | T23 | Owner answered Q3 | §13 |
+| D15 | State selected by prefix root against retained records, epoch number as hint. A node that froze a losing prefix stays isolated until the next tip. No rejoin protocol | §§5.7, 6.4, 13 | T32 | The coordinator's provisional answer to Q1 | §6.4 |
+| D16 | Ground short-ID collisions have no repair, and §13 states the true blast radius (whole tip) and an estimated cost (about 2^32 work per tip). `same_ids_different_root` is observable | §§6.6, 13 | T23 | The coordinator's provisional answer to Q3 | §13 |
 | D17 | `TipChanged` is delivered after the reorg settles. There is no `TipSettled` event or settling state in the core | §§1.5, 11.3 | T36 | See below | §§1.5, 11.3 |
 | D18 | Node-wide responder bucket, per-poll base cost, charge at upper bound before work, balances starting small | §§6.4, 12 | T34 | Review H4 | §12 |
 
 ### Questions decided while writing v3
 
 1. **H8: `TipSettled` or `TipChanged` after re-admission?** Taken: `TipChanged` after
-   re-admission. Read at `origin/main` `666033be0e`: `ActivateBestChain` holds `cs_main`
-   and `MempoolMutex()` across its whole loop; `ActivateBestChainStep` runs
-   `updateMempoolForReorg`, which re-admits and then trims, inside that lock; the
-   invalidate path holds the same locks and runs it at scope exit. So one "settled" journal
-   mark can be written at the end of the same critical section with no new lock and no
-   blocking. The host's owner thread applies journal entries to a shadow set up to that
+   re-admission. Read at `origin/main` `666033be0e`, and corrected by the v4 section:
+   `ActivateBestChainStep` runs `updateMempoolForReorg`, which re-admits and then trims,
+   inside `cs_main` and `MempoolMutex()`. So one "settled" journal mark can be written at
+   the end of the same critical section with no new lock and no blocking. The host's owner thread applies journal entries to a shadow set up to that
    mark and delivers one event. `TipSettled` needs the same mark, and adds core state, a
    lost-signal stall and a timeout. Fast-sync paths with no re-admission mark at once.
 2. **Is `T_r` the exact tail of the integer sum?** Taken: a normative round-up recursion
@@ -244,7 +243,8 @@ lane that had not reported when this was written.
 
 ### Open items
 
-- **Owner review** of every tag above, and of Q6, K=33 versus K=32.
+- **Owner review** of every tag above, and of Q1 to Q6, K=33 versus K=32 among them.
+  The coordinator's answers are not owner answers.
 - **Simulation lane:** D9, D10, D8 on chains, and `min_cut_interval=0`.
 - **Unmeasured values:** `max_round_duration`, all budgets and quotas, `min_cut_interval`
   and the `apply(empty, M)` cost of about 4.7 million hash operations at maximum M.
@@ -254,3 +254,81 @@ lane that had not reported when this was written.
   is offline work.
 - **§8.8:** nothing bounds the probability of a split freeze. Live asynchronous replies and
   correlated preferences are open obligations.
+
+## Contract v4 decisions
+
+These belong to contract v4, which resolves the independent re-review in
+`docs/plans/snowstorm-node/contract-v3-review.md`. **Everything is still provisional and
+unfrozen, and no owner answer exists yet.** Earlier tags stay in force, except as stated.
+
+### Open owner question: D6
+
+**The blast radius is larger than v3 said.** A variant or conflict split stops the whole
+network for that tip, not a minority. By calculation, assuming independent support at K=32,
+expected rounds to freeze are about 3.3 million at 65% agreement, 686 at 70%, 24 at 75% and
+8.9 at 80%. An even split, which an ordinary double-spend race can produce, stops everyone.
+The attacker's cost is one transaction per block. A simulation is checking the numbers.
+Ordinary block validity and relay are unaffected.
+
+The D6 decision itself is unchanged for now: no override or replacement in this version. The
+owner has to decide whether that still stands. Everything depending on it sits behind one
+seam, the `refused` row of §7.3 and `RefusalReason` (§7.6), and a later replacement would
+reach the core through the journal as ordinary removals and admissions. So adding it stays
+additive. Only T33 and that row would change.
+
+### Decisions taken
+
+1. **N1. When do charges reset?** Taken: at tip reset, with the over-quota flag. Reconnects
+   already buy a new quota, so this costs no security, and it stops honest long-lived peers
+   being muted permanently (§§11.3, 12).
+2. **How is `failure_quota` kept from being aimed at honest peers?** Taken: split marks into
+   fault and refusal. Both count toward `Q`, since they use the same storage, but the report
+   fires only when fault marks alone reach `Q`. An attacker's split can still spend an honest
+   peer's quota at one node until the next tip. That is stated in §13.
+3. **M3. How does an awaiting record exit?** Alternative: a journal position in
+   `BodyOutcome`. Taken: `awaiting_admission_limit`, for final and nonfinal records. It needs
+   no change to the host event and covers any lost notification. The cost is that a very slow
+   admission loses item state and enters `U`.
+4. **M1 and L2.** The return step is now unconditional on every performed idle cut and sets
+   `recovery_epoch` to 0, so §8.1's "no run exists at those points" is true without exception.
+5. **M2.** A live record's discloser is registered as an alternate, uncharged, without being
+   able to change anything else, and an over-quota donor is not registered.
+6. **M4.** Row 2 is now an open body, ahead of the quota row, because it creates no claim.
+   While suspended, only an `awaiting_admission` record retargets from dormant.
+7. **M5.** A cut stays due until performed, and only `TimerFired` performs an idle cut. A
+   cut with an empty selection counts as performed.
+8. **M6.** The decay's `normal` is computed at the next round start, for that round's sample.
+9. **M7 and L4.** One list per scope, inclusive of its `R`. Generators need arbitrary
+   precision for `v(y)` and `e'`, and 256 bits for the recursion.
+10. **Math lane interfaces.** `FallbackInput` lends `{index, empty}` cells and a workspace.
+    Both floor fields say the bound holds only for honest cells. Extension work is charged as
+    it runs, and a distinct ID counts both its 56-byte item record and 128-byte schedule row.
+    The 128-byte rule now reads per record type.
+11. **Parking.** Miner-template lag and bounded receiver parking are named as local host
+    policies, §1.5 item 10, with no core state. They are Stage D work.
+
+### H8 corrections to D17
+
+D17 stands. These correct its reasoning, at `origin/main` `666033be0e`, and name the mark sites:
+
+- **`ActivateBestChain`:** the locks span the **inner** loop only, from `validation.cpp:7811`,
+  and are released between segments. Each section is consistent and settled, so one mark per
+  section. A deep reorg coalesces only because of the fixed slot.
+- **`UnwindBlock`:** one scope covers all disconnects, with re-admission in a `Defer` at scope
+  exit (`:8104`). The mark goes after it runs, by an RAII object declared before `deferred`
+  or inside the lambda. It is also needed where `disconnectpool.isEmpty()` skips the update,
+  and on the `ret=false` path. `UpdatedBlockTip` does not fire here, so the mark is the only
+  signal.
+- **`ActivateVerifiedFastSyncPivot`:** mark only on the branch that changes the tip. The else
+  branch (`:4149`) calls `ConnectBlockReset` with no tip change, so a hook there would be false.
+- **Snapshot activation** (`:11712`): needs its own mark.
+- **Others:** `PreciousBlock` reaches `ActivateBestChain`. `LoadChainTip` precedes mempool load
+  and is covered by §11.4. System-error returns (`:7586`, `:7674`) are fatal, and RAII covers
+  them.
+- **First mark:** `importMempool` removals (`:7579`) precede the first `ConnectBlockReset`.
+  The first mark goes at the section's first mutation, or the owner reads only up to a
+  settlement mark.
+
+### Declined
+
+Nothing in the re-review's Medium or Low lists was declined.

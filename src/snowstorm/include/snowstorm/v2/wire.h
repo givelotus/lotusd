@@ -5,7 +5,7 @@
 #include <snowstorm/v2/types.h>
 #include <variant>
 /** @defgroup snowstorm_v2_wire Snowstorm wire version 3
- * CONTRACT ONLY. §6.1 fixes the byte layouts. Contract v3 uses wire version 3;
+ * CONTRACT ONLY. §6.1 fixes the byte layouts. Contract v4 uses wire version 3;
  * the v1 REQ/SYMBOLS/CLOSE grammar in <snowstorm/messages.h> is retired. A poll
  * nonce and candidate proof give correlation and consistency between the two
  * endpoints. Neither authenticates a peer to a third party.

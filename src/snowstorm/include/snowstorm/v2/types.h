@@ -3,9 +3,9 @@
 #pragma once
 #include <snowstorm/types.h>
 #include <compare>
-/** @defgroup snowstorm_v2_types Snowstorm contract v3 identity and scalar types
+/** @defgroup snowstorm_v2_types Snowstorm contract v4 identity and scalar types
  * CONTRACT ONLY: these are declarations, not an implementation. Section numbers
- * refer to the contract v3 normative span in the parent repository's
+ * refer to the contract v4 normative span in the parent repository's
  * docs/lotus-v2/snowstorm.md. Primitive aliases (Byte, ShortId, PeerId, Time,
  * TxId, TxHash, Root, TipContext, ShortIdKey, RemovalReason) are reused from
  * <snowstorm/types.h>, whose semantics for them are unchanged.
@@ -90,8 +90,8 @@ enum class Misbehavior : std::uint8_t {
     invalid_body,
     body_not_found,
     wrong_body_binding,
-    /** §12: this connection reached its failure-mark quota. An honest peer can reach
-     * it when local policy refuses much of what it relays. */
+    /** §12: this connection's fault marks alone reached its quota, within one tip. A quota
+     * reached with refusal marks is never reported, since those can be aimed at honest peers. */
     failure_quota,
 };
 /** §§7.3,7.5,8.5: conditions the host should log; none authorizes admission. */

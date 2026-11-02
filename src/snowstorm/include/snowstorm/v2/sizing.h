@@ -18,11 +18,25 @@ struct DecodedObservation {
     std::uint64_t start_difference{};
     std::uint64_t current_difference{};
 };
-/** §6.8: a reply that did not fully decode. `lower_bound` is only a lower bound:
- * a failed peel is never treated as the exact size of the difference. */
+/** §6.8: a reply that did not fully decode. A failed peel is never treated as the exact
+ * size of the difference. */
 struct CensoredFailure {
     std::uint64_t cells_received{};
+    /** §6.8: peeled+3 after a stuck cell, which is a lower bound only if the cells were
+     * honest. A forged cell gives the same value with no difference. It may size a local
+     * request and is never relied on against a peer. */
     std::uint64_t lower_bound{};
+};
+/** §6.8: one cell of a residual: whether it is empty at this schedule index. */
+struct ResidualCell {
+    SymbolIndex index{};
+    bool empty{};
+};
+/** §6.8: caller-owned scratch for one estimate from residual cells. Floating point here can
+ * change bytes and rounds only, never a vote, root or membership decision. */
+struct ResidualTerm {
+    double log_q{};
+    double p{};
 };
 /** §6.8: one poller-side sample from a timely correlated reply of the current round.
  * Inbound polls, late replies, rescue and abstentions produce no sample. */
@@ -34,13 +48,18 @@ struct FallbackInput {
     std::uint64_t poll_n{};
     std::uint64_t local_set_size{};
     std::uint64_t remote_set_size{};
-    /** §6.8: distinct items recovered by the failed attempt: a lower bound only. */
+    /** §6.8: distinct items recovered by the failed attempt. The difference is at least this
+     * plus 3 only if the cells were honest; see CensoredFailure. */
     std::uint64_t decoded_before_stall{};
     /** §6.8: pre-peel residual cells that were zero and nonzero at nonzero indices. */
     std::uint64_t zero_residuals{};
     std::uint64_t nonzero_residuals{};
     /** §6.8: smallest sent probe index whose residual is zero, else the largest sent. */
     SymbolIndex probe_bracket{};
+    /** §6.8: this attempt's residual, strictly ascending by index, with `workspace` at least
+     * as long. Both are borrowed for the call and retained by nothing. */
+    std::span<const ResidualCell> residual_cells;
+    std::span<ResidualTerm> workspace;
 };
 /** §6.8: what a poller asks for next. */
 struct PollShape {

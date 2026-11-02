@@ -139,7 +139,9 @@ struct ProtocolAnomaly {
     ShortId item{};
     std::optional<TxKey> key;
 };
-/** §5.4: the result of a cut attempt, returned for both automatic and requested cuts. */
+/** §5.4: the result of a cut attempt, returned for both automatic and requested cuts.
+ * `performed` is true whenever the epoch was idle with no resync pending, even with an empty
+ * selection. A declined cut leaves an idle cut due. */
 struct CutReport {
     EpochNumber epoch{};
     bool performed{};
