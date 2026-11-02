@@ -100,6 +100,35 @@ BOOST_AUTO_TEST_CASE(potential_deadlock_detected) {
 #endif
 }
 
+BOOST_AUTO_TEST_CASE(try_lock_adds_no_lock_order) {
+#ifdef DEBUG_LOCKORDER
+    const bool prev = g_debug_lockorder_abort;
+    g_debug_lockorder_abort = false;
+#endif
+    Mutex mutex1, mutex2, mutex3;
+    {
+        LOCK2(mutex1, mutex2);
+    }
+    // The reverse of an established order, but this cannot wait for mutex1.
+    {
+        LOCK(mutex2);
+        TRY_LOCK(mutex1, lock1);
+        BOOST_CHECK(!!lock1);
+    }
+    // The other way round: holding a try lock, the blocking lock can wait.
+    {
+        TRY_LOCK(mutex3, lock3);
+        BOOST_CHECK(!!lock3);
+        LOCK(mutex1);
+    }
+#ifdef DEBUG_LOCKORDER
+    BOOST_CHECK_EXCEPTION(LOCK2(mutex1, mutex3), std::logic_error,
+                          HasReason("potential deadlock detected"));
+    g_debug_lockorder_abort = prev;
+#endif
+    BOOST_CHECK(LockStackEmpty());
+}
+
 BOOST_AUTO_TEST_CASE(inconsistent_lock_order_detected) {
 #ifdef DEBUG_LOCKORDER
     bool prev = g_debug_lockorder_abort;
