@@ -147,9 +147,8 @@ CTxMemPool::CTxMemPool(const Config &config, Options opts)
       m_orphanage(std::make_unique<TxOrphanage>()),
       m_conflicting(std::make_unique<TxConflicting>()),
       m_opts{std::move(opts)} {
-    // lock free clear
-    _clear();
     LOCK(cs);
+    _clear();
     node::PublishMempoolSnapshot(*this);
 }
 
