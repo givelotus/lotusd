@@ -4,6 +4,7 @@
 // The idle rules marked [SIM] in §§5.4 and 7.1, kept together because the simulation lane may
 // change them: what an idle disclosure does, and the return step of a performed cut.
 #include "node_impl.h"
+#include "node_vote_rules.h"
 namespace snowstorm::v2 {
 /** §5.4 [D9]: a disclosure while idle affects cut timing, never content. */
 void SnowstormNode::Impl::idle_disclosure() {
@@ -12,23 +13,47 @@ void SnowstormNode::Impl::idle_disclosure() {
 }
 /** §5.4: U changed, so a cut is due, and it may pass an earlier empty cut in this round. */
 void SnowstormNode::Impl::open_set_changed() {
+    end_cut_pacing();
     cut_due_ = true;
     due_from_open_set_ = true;
 }
 /** §5.4 [D10]: at most one automatic idle cut between round ends, except that a cut which selected
- * nothing doesn't hold back one made due by U changing. The limit is off at D<3, where no round
- * ends. Rollover, tip and requested cuts neither count nor clear the window. */
+ * nothing doesn't hold back one made due by U changing. The limit is off at D<7, where no round
+ * opens. Rollover, tip and requested cuts neither count nor clear the window. */
 bool SnowstormNode::Impl::cut_rate_allows() const noexcept {
     if (!round_window_cut_) return true;
-    if (pollable_peers() < 3) return true;
+    if (pollable_peers() < rules::MIN_K) return true;
     return round_window_cut_empty_ && due_from_open_set_;
 }
 void SnowstormNode::Impl::perform_automatic_cut() {
-    const bool counted = pollable_peers() >= 3;
+    const bool counted = pollable_peers() >= rules::MIN_K;
     perform_cut();
+    note_automatic_cut();
     if (!counted) return;
     round_window_cut_ = true;
     round_window_cut_empty_ = last_cut_selected_ == 0;
+}
+/** §5.4: compares what this cut selected with the previous automatic idle cut, by W's root. */
+void SnowstormNode::Impl::note_automatic_cut() {
+    if (last_cut_selected_ == 0) {
+        end_cut_pacing();
+        return;
+    }
+    const auto &root = working_root();
+    if (repeated_cut_root_ && *repeated_cut_root_ == root) {
+        pace_next_round_ = now_ - repeated_cut_start_ >= config_.repeat_cut_hold;
+        return;
+    }
+    // The first cut of a new run of repeats starts the hold.
+    pace_next_round_ = false;
+    repeated_cut_root_ = root;
+    repeated_cut_start_ = now_;
+}
+/** §5.4: a changed U, a freeze, a rollover, a tip or an empty automatic cut: a round then opens as
+ * usual, and the hold starts again with the next cut. A disclosure and a requested cut don't come here. */
+void SnowstormNode::Impl::end_cut_pacing() noexcept {
+    pace_next_round_ = false;
+    repeated_cut_root_.reset();
 }
 /** Contract review N1: the window clears at every round end and at tip reset. */
 void SnowstormNode::Impl::clear_cut_window() noexcept {
@@ -38,6 +63,7 @@ void SnowstormNode::Impl::clear_cut_window() noexcept {
 /** §5.4 [D10]: every performed cut first returns active and retired bodies to U and discards
  * item state. Records go dormant. W is empty here, so no root run is lost. */
 void SnowstormNode::Impl::return_step() {
+    invalidate_reference();
     clear_repairs();
     for (auto it = records_.begin(); it != records_.end();) {
         const auto id = it->first;
