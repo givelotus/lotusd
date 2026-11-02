@@ -470,6 +470,10 @@ enum ServiceFlags : uint64_t {
     // Same advertised host:port accepts P2P WebTransport on UDP.
     NODE_WEBTRANSPORT = (1 << 26),
 
+    // NODE_TXRELAY_SHORTIDS means the node understands sendinvshort. Stock nodes
+    // don't set it, so they are never sent the message.
+    NODE_TXRELAY_SHORTIDS = (1 << 27),
+
     // Explicit opt-in for private mempool batch announcements and polls.
     NODE_MERKLIX_EPOCH = (1 << 28),
 };
