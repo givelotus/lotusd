@@ -40,10 +40,17 @@ void SnowstormNode::Impl::note_automatic_cut() {
         return;
     }
     const auto &root = working_root();
-    pace_next_round_ = repeated_cut_root_ && *repeated_cut_root_ == root;
+    if (repeated_cut_root_ && *repeated_cut_root_ == root) {
+        pace_next_round_ = now_ - repeated_cut_start_ >= config_.repeat_cut_hold;
+        return;
+    }
+    // The first cut of a new run of repeats starts the hold.
+    pace_next_round_ = false;
     repeated_cut_root_ = root;
+    repeated_cut_start_ = now_;
 }
-/** §5.4: a changed U, a freeze, a rollover or a tip: a round then opens as usual. */
+/** §5.4: a changed U, a freeze, a rollover, a tip or an empty automatic cut: a round then opens as
+ * usual, and the hold starts again with the next cut. A disclosure and a requested cut don't come here. */
 void SnowstormNode::Impl::end_cut_pacing() noexcept {
     pace_next_round_ = false;
     repeated_cut_root_.reset();
