@@ -188,21 +188,22 @@ lane that had not reported when this was written.
 
 | Tag | Default | Sections | Tests | Reasoning | To change it |
 |---|---|---|---|---|---|
-| D1 | Unchanged, but applies only while `W` is nonempty | §§5.7, 7.1 | T17, T19 | Only then is there a root run to protect | With D9 |
+| D1 | Unchanged, but applies only while `W` is nonempty. A strict majority of K is `t_out` (§8.2) | §§5.7, 7.1 | T17, T19 | Only then is there a root run to protect | With D9 |
 | D2–D5 | Unchanged | As v2 | As v2 | Not contested by the review | As v2 |
-| D6 | **Rewritten.** No voting override in this version. Variant and conflict stalls are documented. Override stays as a later possibility | §§7.5, 7.6, 13 | T33 | The coordinator's provisional answer to Q2: override later. See the corrected blast radius in the v4 section, which makes this an open owner question. `admission_authorization` conflicted with the threading model, and a two-phase grant is unbuilt design | The non-normative `V3-OVERRIDE-DESIGN-NOTE.md` holds the design. Nothing depends on it |
-| D7 | K defaults to 37 (`a=23`, `q=0.4645`), configurable, latched by D13 and capped by D11. K=32 stays valid and in the built-in table range. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | The owner prefers a prime K and is choosing between candidates. 37 is the coordinator's pick from those. Primality has no mathematical benefit here: what matters is how the threshold rounds. Calculation only, with independent `Bin(K,f)` support and root budget 1e-9: expected rounds to freeze at f=0.70 are 958 (K=31), 686 (K=32), 622 (K=33), 292 (K=37) and 199 (K=41); at f=0.90 they are 3.5, 3.4, 3.4, 3.2 and 3.1. `R` is 263 at K=37 against 94 at K=33, which only affects the slowest path at exactly the gate | Change `sample_size`, with table coverage |
-| D8 | Unchanged. **SIM** for its effect on chains | §8.5 | T27 | Review M7 expects convergence, and suspects a child can reach a real FINAL-out | Awaits the simulation lane |
-| D9 | **SIM.** While `W` is empty, discovery never classifies OUT. An open body stays in `U`, a recovered body reaches `U` on admission, and an idle cut becomes due. Disclosure affects cut timing, never content | §§5.4, 7.1, 7.4 | T29 | Review B1. A toy model supports the direction: 0 frozen against 200 at spread of two rounds | §§5.4 and 7.1 only |
-| D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` and, from v4.5, at most one automatic idle cut per round | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
+| D6 | **Rewritten for v5, provisional candidate.** A host holds a validated conflicting body (holding set), votes pick the side in `W`, an unresolved set leaves after 30 rounds, and after a freeze the host drops the loser in bounded steps. **This reverses the earlier default that a frozen winner doesn't replace the loser,** which was the coordinator's recommendation | §§1.5, 5.4, 7.3, 7.6, 8.2, 8.5, 13 | T33, T37-T41 | The owner's direction on double spends, the v5 draft's review and the simulation. See the v5 section | §1.5 items 11 and 12, §8.5. `V3-OVERRIDE-DESIGN-NOTE.md` is superseded |
+| D7 | K defaults to 37 (`a=23`, `q=0.4645`), configurable, latched by D13 and capped by D11. K=32 stays valid and in the built-in table range. `D<3` idles; K from 3 to 7 owes no stall with every peer honest and answering, and tolerates no fault. K of 8 or more is the floor for tolerating a silent or hostile peer | §§8.1, 8.3 | T9, T16, T13 | The owner prefers a prime K and is choosing between candidates. 37 is the coordinator's pick from those. Primality has no mathematical benefit here: what matters is how the threshold rounds. Calculation only, with independent `Bin(K,f)` support and root budget 1e-9: expected rounds to freeze at f=0.70 are 958 (K=31), 686 (K=32), 622 (K=33), 292 (K=37) and 199 (K=41); at f=0.90 they are 3.5, 3.4, 3.4, 3.2 and 3.1. `R` is 263 at K=37 against 94 at K=33, which only affects the slowest path at exactly the gate | Change `sample_size`, with table coverage |
+| D8 | Unchanged. **SIM** for its effect on chains under flips and the new vote rule, which is untested | §8.5 | T27 | Review M7 expects convergence, and suspects a child can reach a real FINAL-out | Awaits simulation |
+| D9 | **Resolved as variant B, in the model only.** While `W` is empty, discovery never classifies OUT. An open body stays in `U`, a recovered body reaches `U` on admission, and an idle cut becomes due. Disclosure affects cut timing, never content | §§5.4, 7.1, 7.4 | T29 | The simulation: variant A froze 0.00 in its load cells. Not node evidence | §§5.4 and 7.1 only |
+| D10 | **Resolved as variant B, with the return step, in the model only.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance. B' (discovery rule only) is rejected. At most one automatic idle cut per window, and the empty-cut rule of §5.4. `min_cut_interval` stays 0, and no nonzero value is known safe | §5.4 | T18, T29 | B against B': one transaction 1.00 against 0.65 to 0.95, and fetch 10 at rate 0.1 gave 1.00 against 0.00. The cut limit never fired unforced, and is kept as a bound | §5.4 only |
 | D11 | Score on a fixed integer lattice, `s=4`, `T_r` over the integer sum by a normative integer recursion with `Q=2^120`. `sample_size` at most 128; the built-in table covers K in 3..64 | §8.3 | T13 | Review B2. `s=4` against `s=8` differs negligibly (K=32, y=23: 70 against 69 rounds), and `s=2` is visibly worse | Change the constants in `evidence.h`, table bytes and vectors |
 | D12 | Failure marks charged to the donor, with a quota per connection. Global ceiling reachable only through many PeerIds | §§7.3, 12 | T12, T35 | Review B4 | §12 quotas |
-| D13 | K latched at the first round after a reset. Raised only at rollover, tip or performed idle cut. Lowered only when `D<success_threshold(K)` | §8.1 | T30 | Review B5 | §8.1 |
-| D14 | `max_round_duration` (16 s default, unmeasured) and decay toward normal | §6.9 | T21 | Review B6 | §6.9 |
-| D15 | State selected by prefix root against retained records, epoch number as hint. A node that froze a losing prefix stays isolated until the next tip. No rejoin protocol | §§5.7, 6.4, 13 | T32 | The coordinator's provisional answer to Q1 | §6.4 |
-| D16 | Ground short-ID collisions have no repair, and §13 states the true blast radius (whole tip) and an estimated cost (about 2^32 work per tip). `same_ids_different_root` is observable | §§6.6, 13 | T23 | The coordinator's provisional answer to Q3 | §13 |
+| D13 | K latched at the first round after a reset. Raised only at rollover, tip or performed idle cut. Lowered only when `D<t_in(K)`, changed in v5 from `success_threshold(K)` | §8.1 | T30 | Review B5. Reversed hysteresis would otherwise drive every item OUT at `D=a` | §8.1 |
+| D14 | `max_round_duration` (16 s default, unmeasured) and decay toward normal. From v5, a late reply updates its peer's estimate and casts no vote | §6.9 | T16, T21, T52 | Review B6, and node review B2 | §6.9 |
+| D15 | State selected by prefix root against retained records, epoch number as hint. From v5, a node apart from its peers rejoins by catch-up (`mode=2`), appending later batches. A node that froze the losing side of a real conflict stays split until the next tip | §§5.7, 6.4, 6.11, 13 | T32, T42-T46 | The owner's direction on losing prefixes, and the v5 draft's review (B2, H1) | §6.11 |
+| D16 | Ground short-ID collisions: one body per bucket in `W`, adoption by `root_vote`, and a repair exchange with per-peer limits. Marks on the repair path key by hash | §§3.2, 6.1, 6.6, 6.12, 8.5, 13 | T23, T47-T51 | The v5 draft's review (H5, M4) | §§6.12, 8.5 |
 | D17 | `TipChanged` is delivered after the reorg settles. There is no `TipSettled` event or settling state in the core | §§1.5, 11.3 | T36 | See below | §§1.5, 11.3 |
-| D18 | Node-wide responder bucket, per-poll base cost, charge at upper bound before work, balances starting small | §§6.4, 12 | T34 | Review H4 | §12 |
+| D18 | Node-wide responder bucket, per-poll base cost, charge at upper bound before work, balances starting small. Reply peels draw on no budget, and peel work has a stated bound from v5 | §§6.4, 12 | T34 | Review H4, node review H2 | §12 |
+| D19 | **New in v5, provisional.** In a round sampling every pollable peer, a node draws one coin and skips this round's §8.2 update on items below `a` on both sides when it is 0 | §§1.4, 8.2 | T7, T37 | Node review B1. Reversed hysteresis doesn't remove the lock. A skipped update equals an ignored round | §8.2 |
 
 ### Questions decided while writing v3
 
@@ -408,7 +409,7 @@ v4.5 applies `docs/plans/snowstorm-node/contract-v4.4-review.md` in the parent. 
 
 - **The observed loop.** A voted-down body can't repeat within one `apply` or one round, since a vote needs replies to a round opened after the cut, and those arrive in later calls. So it is already bounded at once per round, and the contract now says so and keeps that as a stated cost: a voted-off node doesn't freeze until the tip. That loop never made a node unsafe.
 - **What the limit newly bounds.** Repeated cuts driven by disclosures or removals between round ends, including the large deferred `U` case T18 pinned.
-- **The empty-cut exception.** Idle rounds are `idle_poll_interval` apart, 1 second by default, and a wait of about two round durations between selections is what fails in the review's model. So an empty cut doesn't hold back a cut made due by `U` changing. The cost is that a host admission that leaves `U` entirely deferred can still cost one selection, which a valid transaction has to pay for.
+- **The empty-cut exception.** Idle rounds are `idle_poll_interval` apart, 1 second by default. So an empty cut doesn't hold back a cut made due by `U` changing. Corrected after the delta review: the failure at about two round durations comes from a **repeating** wait on re-selection, which this limit never causes, and not from a one-time wait before first selection. The exception saves 1 to 4 rounds of first-selection latency in that review's toy model, and liveness doesn't need it. The cost is that a host admission that leaves `U` entirely deferred can still cost one selection, which a valid transaction has to pay for.
 - **Selection** doesn't depend on earlier votes.
 
 If a later vote rule needs a host that tracks both bodies, the review's smaller answer is an ordering rule among conflicting bodies. That isn't adopted here.
@@ -419,3 +420,51 @@ If a later vote rule needs a host that tracks both bodies, the review's smaller 
 - **M2.** §13's even-split claim holds with only the pair in `W`. With other items, the pair may drop out and the rest freeze, so the stall band at load may be nearer 60% to 72%. This is from the toy model, for the simulation lane to confirm.
 - **M3.** §5.4 and `node.h` warn about a nonzero `min_cut_interval` of about two round durations or more.
 - **L1, L2.** A small minority can't stop a freeze, though it can delay one. A probation-marked Pending ID isn't in `Ref`, in §7.1 too.
+
+## Contract v5: provisional candidate for owner review
+
+v5 is built on v4.5. Its evidence is a simulation model, hand reasoning and a few small models of single sections. None of it is node evidence, and the owner has decided none of it. Only the quoted direction is the owner's: "a double spend shouldn't stall things. Snowstorm should flip everything to one side or the other like snowball unless something is whack."
+
+### Vote rule (§8.2)
+
+Reversed hysteresis with `t_in=24`, `t_out=19`, cap 2 and FINAL-in gate 31 at K=37. The formula for other K is unverified. At 10% hostile it froze 1.00 against seven attackers at three loads, with one exception (contrarian, rate 100, spread 5: 0.90 frozen at all nodes, 1.00 per node, latency 25). Echo at 20% is cured, and contrarian and random-guess attackers beat it at 15-20%. **So no 20% liveness claim is made.** Rejected, with reasons in the simulation lane's report: MATCH casts no item vote, IN-biased thresholds, accept voting, and a deadline for every item.
+
+### Where the raw results differ from the summary given to this contract
+
+- **`off_chain`.** The contract was asked to note that prefix splits appeared only at 26/23 under 20% echo. In the raw cells they also appear at 26/19 (1 run of 660) and 28/21 (1 of 54). At 24/19 there are none at 20% (90 runs), and 4 at 30% echo. §13 states the raw counts.
+- **Baseline.** 0.88/0.85/0.47 and 0.29/0.07/0.01 are worst-attacker figures averaged over spreads. The worst single spread gives 0.72/0.65/0.27 and 0.26/0.06/0.01. §13 gives both.
+- **Bound cells.** The double-spend cells at 1.00 ran 25/19 and 26/19. **24/19 with the bound was never run,** and §13 lists it as untested.
+- **Fabricated IDs.** The raw results are about one fetch outcome per tick: 600 over 600 ticks and 300 over 300, at 20% hostile, on v4.5's rules, 25/19 and 26/19 only. They aren't 600 over 300.
+
+### Conflict rules (§§1.5, 7.3, 7.6, 8.5)
+
+Applied from `docs/plans/snowstorm-node/v5-draft-review.md`: B1 (contested state, preferred member, capped counters), H2 (stated in §13), H3 (one-shot outpoint limit, fee-rate eviction, a byte limit, a rate-based script budget, denial marks the set contested), H4 (own depth number, stepped removal), M1 (uncharged `frozen_conflict`), M2 (hold backoff, needing a new event), M3 (host journals the removal first).
+
+**The review recommended dropping replacement, and the coordinator's provisional default followed it.** The simulation then showed that default failing as a standalone rule, and the coordinator reversed it and asked for this note. v5 holds the winner as a host-verified body as the base flow and drops the loser after a freeze, with no lock hold above `loser_step_limit` entries. §7.6's sentence that no vote can cause a host to admit anything is replaced.
+
+### Catch-up and repair (§§6.11, 6.12)
+
+B2 (exit needs a freeze and a good prefix probe), H1 (`behind_epoch` only after a long wait), H5 (one body per bucket, adoption by `root_vote`), M4 (marks by hash), and the review's lower-severity notes, are applied. All are hand reasoning.
+
+### Run table
+
+Checked, and unchanged. Score and `T_r` don't read counters, and the gate only removes paths, so §8.3's budget proof still holds. The sentence that `a` is the single threshold for every role was wrong after this, and T13's map obligation changes with it. No frozen fixture is invalidated by the table.
+
+### Node review blockers (§§6.9, 8.2, 12)
+
+- **B1.** Checked with `scratchpad/v3/lock.py`, a lock-step model of §8.2 alone, not durable and not the node. Reversed hysteresis has the same lock as the majority rule, at exact half split at K=D and even N, and at no other start. The coin at `n=D` gave none in 30 seeds per start, for N from 4 to 38, at most 24 rounds. It draws per round and not per item, so a round costs one draw. The reviewer's patch used a coin at every round below `a`. Limiting it to `n=D` leaves the N=200 evidence untouched, and rests on the review's result that `D>K` escapes the lock.
+- **B2.** A late reply updates the estimate. One record per peer, keeping the oldest, because a newer record would replace the one the slow reply is answering, forever, once the reply time passes two rounds. The reviewer's unbounded patch cured four scenarios. This bounded form hasn't run.
+- **H2.** §12 now requires a sort and merge per commit. Reply peels draw on no budget.
+- **M2.** K=3 stays valid. It owes no stall with all peers honest and answering, and D7 is reworded.
+
+### Test-lane questions (C2, C3, C4, C6, C7, C8)
+
+See `CONTRACT.md`. C8 widens node review B1: T9 at 20 nodes locked on a 10:10 split with identical delays. T9's added jitter is a workaround, and the rule has to pass without it.
+
+### Cut rate (§5.4)
+
+Delta review N1 and N2, and the simulation's 5040 cut runs (variant B, K=37, N=200, 5 to 10 seeds per cell). No nonzero `min_cut_interval` is known safe. The cut limit never fired unforced. A cut counts as empty only if nothing is eligible at that moment, and a version running an empty cut ahead of a due real cut froze 0 in all 9 cells.
+
+### Choices made here that the simulation didn't run
+
+K lowered at `D<t_in(K)`. The conflict counter rule starting when the node knows of the conflict, not from the body's start. Per-item vote counts for the `a` floor. `hold_limit` not contesting a set with a FINAL-in member. Any value in §1.5 items 11 and 12 and in §§6.11 and 6.12.
