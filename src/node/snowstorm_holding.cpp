@@ -1,0 +1,285 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <node/snowstorm_holding.h>
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
+
+namespace node {
+
+namespace {
+//! A mint input has no outpoint to spend.
+bool SpendsAnOutput(const CTxIn &in) {
+    return in.nFlags != 3;
+}
+//! Most donors the buckets remember. A new donor past this starts a new table:
+//! it can only be given a full bucket, and the node-wide one still applies.
+constexpr size_t MAX_DONOR_BUCKETS{1024};
+} // namespace
+
+SnowstormHolding::Limits SnowstormHolding::LimitsFor(uint64_t max_set) {
+    Limits limits;
+    limits.max_bodies = std::max<uint64_t>(16, max_set / 64);
+    limits.max_per_donor = std::max<size_t>(4, limits.max_bodies / 16);
+    return limits;
+}
+
+SnowstormHolding::SnowstormHolding(Limits limits, CTxMemPool &mempool)
+    : m_mempool(mempool), m_limits(limits) {}
+
+std::span<const PoolKey> SnowstormHolding::HeldSpenders(const COutPoint &outpoint) const
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.HeldSpendersOf(outpoint);
+}
+
+CTransactionRef SnowstormHolding::LiveSpender(const COutPoint &outpoint) const
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.GetConflictTx(outpoint);
+}
+
+std::vector<PoolKey> SnowstormHolding::HeldDescendants(const Key &key) const
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.HeldDescendantsOf(key);
+}
+
+std::vector<const HeldEntry *> SnowstormHolding::HeldOrdered() const
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.HeldOrdered();
+}
+
+const HeldEntry *SnowstormHolding::Hold(CTransactionRef tx, Amount fee, int sig_checks,
+                                        std::vector<PoolKey> parents)
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.Hold(std::move(tx), fee, sig_checks, std::move(parents));
+}
+
+std::optional<HeldEntry> SnowstormHolding::Evict(const Key &key) NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.EvictHeld(key);
+}
+
+int64_t SnowstormHolding::RateOf(Amount fee, size_t size) {
+    return (fee / SATOSHI) * 1000 / int64_t(std::max<size_t>(size, 1));
+}
+
+const SnowstormHolding::Body *SnowstormHolding::Find(const Key &key) const {
+    auto it{m_bodies.find(key)};
+    return it == m_bodies.end() ? nullptr : &it->second;
+}
+
+const SnowstormHolding::Body *SnowstormHolding::FindByTxId(const TxId &txid) const {
+    auto it{m_bodies.lower_bound(Key{txid, TxHash{}})};
+    return it != m_bodies.end() && it->first.txid == txid ? &it->second : nullptr;
+}
+
+bool SnowstormHolding::Spends(const COutPoint &outpoint) const {
+    return !HeldSpenders(outpoint).empty();
+}
+
+std::vector<const SnowstormHolding::Body *>
+SnowstormHolding::HeldParents(const CTransaction &tx) const {
+    std::vector<const Body *> parents;
+    for (const CTxIn &in : tx.vin) {
+        if (!SpendsAnOutput(in)) continue;
+        const Body *parent{FindByTxId(in.prevout.GetTxId())};
+        if (parent && std::find(parents.begin(), parents.end(), parent) == parents.end()) {
+            parents.push_back(parent);
+        }
+    }
+    return parents;
+}
+
+int SnowstormHolding::DepthOf(const CTransaction &tx) const {
+    int depth{0};
+    for (const Body *parent : HeldParents(tx)) {
+        depth = std::max(depth, parent->depth + 1);
+    }
+    return depth;
+}
+
+std::set<SnowstormHolding::Key>
+SnowstormHolding::HeldAncestors(const CTransaction &tx) const {
+    std::set<Key> found;
+    std::deque<const CTransaction *> work{&tx};
+    while (!work.empty()) {
+        const CTransaction *next{work.front()};
+        work.pop_front();
+        for (const Body *parent : HeldParents(*next)) {
+            if (found.insert(KeyOf(*parent->entry->tx)).second) {
+                work.push_back(parent->entry->tx.get());
+            }
+        }
+    }
+    return found;
+}
+
+bool SnowstormHolding::DonorAtLimit(NodeId donor) const {
+    auto it{m_per_donor.find(donor)};
+    return it != m_per_donor.end() && it->second >= m_limits.max_per_donor;
+}
+
+double SnowstormHolding::Refill(Bucket &bucket, uint64_t rate, int64_t now_us) {
+    // Holds a second's worth.
+    if (!bucket.started) {
+        bucket.tokens = double(rate);
+        bucket.started = true;
+    } else if (now_us > bucket.updated_us) {
+        bucket.tokens = std::min(double(rate),
+                                 bucket.tokens + double(rate) *
+                                                     double(now_us - bucket.updated_us) / 1e6);
+    }
+    bucket.updated_us = std::max(bucket.updated_us, now_us);
+    return bucket.tokens;
+}
+
+bool SnowstormHolding::ChargeScripts(NodeId donor, Amount fee, size_t size,
+                                     size_t inputs, int64_t floor_sat_per_kb,
+                                     int64_t now_us) {
+    const int64_t rate{RateOf(fee, size)};
+    const int64_t multiple{
+        std::clamp<int64_t>(rate / std::max<int64_t>(floor_sat_per_kb, 1), 1, 8)};
+    const double cost{double(std::max<size_t>(inputs, 1)) / double(multiple)};
+    const double node_tokens{Refill(m_node_bucket, m_limits.budget_rate, now_us)};
+    if (m_donor_buckets.size() >= MAX_DONOR_BUCKETS && !m_donor_buckets.count(donor)) {
+        m_donor_buckets.clear();
+    }
+    Bucket &donor_bucket{m_donor_buckets[donor]};
+    const double donor_tokens{Refill(
+        donor_bucket, m_limits.budget_rate / m_limits.donor_rate_divisor, now_us)};
+    if (node_tokens < cost || donor_tokens < cost) return false;
+    m_node_bucket.tokens -= cost;
+    donor_bucket.tokens -= cost;
+    return true;
+}
+
+std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(const CTransaction &tx) const {
+    // The same body again, held or live, takes no other place.
+    const Key self{KeyOf(tx)};
+    std::vector<COutPoint> listed;
+    for (const CTxIn &in : tx.vin) {
+        if (!SpendsAnOutput(in)) continue;
+        const auto held{HeldSpenders(in.prevout)};
+        size_t others{size_t(std::count_if(held.begin(), held.end(),
+                                           [&](const PoolKey &key) { return !(key == self); }))};
+        if (const auto live{LiveSpender(in.prevout)}; live && live->GetHash() != tx.GetHash()) {
+            ++others;
+        }
+        if (others >= m_limits.max_per_outpoint) listed.push_back(in.prevout);
+    }
+    std::sort(listed.begin(), listed.end());
+    listed.erase(std::unique(listed.begin(), listed.end()), listed.end());
+    return listed;
+}
+
+std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
+    size_t size, Amount fee, const std::set<Key> &protect,
+    const std::function<bool(const Key &)> &is_frozen,
+    const std::function<bool(const Key &, uint64_t)> &evictable) const {
+    if (size > m_limits.max_bytes) return std::nullopt;
+    std::vector<Key> plan;
+    std::set<Key> planned;
+    size_t bodies{m_bodies.size()};
+    size_t bytes{m_bytes};
+    const auto fits{[&] {
+        return bodies < m_limits.max_bodies && bytes + size <= m_limits.max_bytes;
+    }};
+    const auto add{[&](const Key &candidate) {
+        const std::vector<Key> cone{WithDescendants(candidate)};
+        for (const Key &key : cone) {
+            if (protect.count(key) || is_frozen(key)) return false;
+        }
+        // Children first, so a removal never leaves one without its parent.
+        for (auto it{cone.rbegin()}; it != cone.rend(); ++it) {
+            if (planned.insert(*it).second) {
+                plan.push_back(*it);
+                --bodies;
+                bytes -= m_bodies.at(*it).entry->tx->GetTotalSize();
+            }
+        }
+        return true;
+    }};
+    const int64_t own_rate{RateOf(fee, size)};
+    for (const bool named : {true, false}) {
+        for (const auto &[rate, key] : m_by_rate) {
+            if (fits()) break;
+            if (!named && rate >= own_rate) break;
+            if (planned.count(key)) continue;
+            if (named && !evictable(key, m_bodies.at(key).entry->entry_id)) continue;
+            add(key);
+        }
+    }
+    if (!fits()) return std::nullopt;
+    return plan;
+}
+
+const SnowstormHolding::Body *SnowstormHolding::Insert(CTransactionRef tx, Amount fee,
+                                                       int sig_checks, Body body) {
+    const Key key{KeyOf(*tx)};
+    if (m_bodies.count(key)) return nullptr;
+    std::vector<PoolKey> parents;
+    for (const Body *parent : HeldParents(*tx)) parents.push_back(KeyOf(*parent->entry->tx));
+    const size_t size{tx->GetTotalSize()};
+    body.entry = Hold(std::move(tx), fee, sig_checks, std::move(parents));
+    if (!body.entry) return nullptr;
+    m_bytes += size;
+    ++m_per_donor[body.first_donor];
+    m_by_rate.insert(RateKey{RateOf(fee, size), key});
+    return &m_bodies.emplace(key, body).first->second;
+}
+
+std::optional<HeldEntry> SnowstormHolding::Remove(const Key &key) {
+    auto it{m_bodies.find(key)};
+    if (it == m_bodies.end()) return std::nullopt;
+    const Body body{it->second};
+    m_bodies.erase(it);
+    const size_t size{body.entry->tx->GetTotalSize()};
+    m_bytes -= size;
+    if (auto donor{m_per_donor.find(body.first_donor)};
+        donor != m_per_donor.end() && --donor->second == 0) {
+        m_per_donor.erase(donor);
+    }
+    m_by_rate.erase(RateKey{RateOf(body.entry->fee, size), key});
+    return Evict(key);
+}
+
+std::vector<SnowstormHolding::Key>
+SnowstormHolding::WithDescendants(const Key &key) const {
+    // Callers remove in reverse, children first, so a removal never leaves a
+    // body without its parent.
+    std::vector<Key> cone{key};
+    for (const Key &descendant : HeldDescendants(key)) cone.push_back(descendant);
+    return cone;
+}
+
+std::vector<HeldEntry> SnowstormHolding::ClearForTip() {
+    std::vector<const HeldEntry *> ordered{HeldOrdered()};
+    std::vector<Key> keys;
+    keys.reserve(ordered.size());
+    for (auto it{ordered.rbegin()}; it != ordered.rend(); ++it) {
+        keys.push_back(KeyOf(*(*it)->tx));
+    }
+    std::vector<HeldEntry> bodies;
+    bodies.reserve(keys.size());
+    for (const Key &key : keys) {
+        if (auto entry{Evict(key)}) bodies.push_back(std::move(*entry));
+    }
+    m_bodies.clear();
+    m_by_rate.clear();
+    m_per_donor.clear();
+    m_bytes = 0;
+    return bodies;
+}
+
+std::vector<const HeldEntry *> SnowstormHolding::Ordered() const {
+    return HeldOrdered();
+}
+
+} // namespace node
