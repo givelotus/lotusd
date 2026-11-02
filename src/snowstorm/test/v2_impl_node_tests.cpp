@@ -72,6 +72,8 @@ Config base_config(std::uint64_t seed, std::uint64_t m = 256) {
     config.sample_size = 8;
     config.commitment = std::make_shared<Commitment>();
     config.rng_seed = seed;
+    // Simulated rounds here are short, so a bound is by rounds unless a case asks for the time as well.
+    config.contested_min_time = 0;
     return config;
 }
 const ShortIdKey KEY{11, 22};
@@ -3287,6 +3289,101 @@ BOOST_AUTO_TEST_CASE(a_chain_all_final_in_reports_each_pair) {
             BOOST_CHECK(anomaly == nullptr || anomaly->kind != Anomaly::conflict_double_final_in);
         }
     }
+}
+namespace {
+SnowstormNode timed_node(std::uint32_t bound, Time min_time) {
+    auto config = base_config(5);
+    config.contested_bound = bound;
+    config.contested_min_time = min_time;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    return node;
+}
+/** Abstaining rounds every `step` until a set is contested, and the time of that round's end. */
+Time rounds_until_contested(SnowstormNode &node, Time &now, Time step, std::uint64_t already, Time limit) {
+    while (now < limit) {
+        now += step;
+        for (const auto &action : node.apply(TimerFired{}, now)) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        }
+        if (node.stats().counters.contested_sets > already) return now;
+    }
+    BOOST_FAIL("never contested");
+    return 0;
+}
+} // namespace
+/** §8.5: rounds past the bound mark nothing before the time, and the first round end after it marks. */
+BOOST_AUTO_TEST_CASE(contested_min_time_holds_the_bound) {
+    BOOST_CHECK_EQUAL(Config{}.contested_min_time, 2000000);
+    auto node = timed_node(5, 2000000);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto left = spender(1, shared), right = spender(2, shared);
+    node.apply(tip_event({{left, 1}, {right, 2}}), 0);
+    Time now = 0;
+    // Rounds every 100 ms pass a bound of 5 at 500 ms, and the clock started at the tip.
+    const auto marked = rounds_until_contested(node, now, 100000, 0, 10000000);
+    BOOST_CHECK_EQUAL(marked, 2000000);
+    const auto stats = node.stats();
+    BOOST_CHECK(!body_of(stats, left).effective_in);
+    BOOST_CHECK(!body_of(stats, right).effective_in);
+}
+/** §8.5: it's a floor under the rounds and adds nothing once they've taken longer. */
+BOOST_AUTO_TEST_CASE(contested_min_time_adds_nothing_to_slow_rounds) {
+    auto node = timed_node(5, 2000000);
+    const OutPointKey shared{make_id(50, 3), 0};
+    node.apply(tip_event({{spender(1, shared), 1}, {spender(2, shared), 2}}), 0);
+    Time now = 0;
+    BOOST_CHECK_EQUAL(rounds_until_contested(node, now, 1000000, 0, 20000000), 5000000);
+}
+/** §8.5: zero turns it off, so the rounds alone decide. */
+BOOST_AUTO_TEST_CASE(contested_min_time_zero_is_off) {
+    auto node = timed_node(5, 0);
+    const OutPointKey shared{make_id(50, 3), 0};
+    node.apply(tip_event({{spender(1, shared), 1}, {spender(2, shared), 2}}), 0);
+    Time now = 0;
+    BOOST_CHECK_EQUAL(rounds_until_contested(node, now, 100000, 0, 2000000), 500000);
+    auto config = base_config(5);
+    config.contested_min_time = -1;
+    BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
+}
+/** §8.5: a lift's restart gives the rounds back and doesn't move the time. */
+BOOST_AUTO_TEST_CASE(a_restart_does_not_move_the_min_time) {
+    auto node = timed_node(10, 30000000);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto keeper = spender(1, shared), other = spender(2, shared), third = spender(5, shared);
+    const auto anchor = tx(3);
+    node.apply(tip_event({{keeper, 1}, {other, 2}, {anchor, 3}}), 0);
+    Time now = 0;
+    for (int round = 0; round < 5; ++round) quiet_round(node, now);
+    node.apply(TxRemoved{{other->txid(), other->tx_hash()}, 2, RemovalReason::other, 2}, now);
+    deny(node, anchor, spender(7, shared), {shared}, now);
+    BOOST_REQUIRE_EQUAL(node.stats().counters.contested_sets, 1U);  // The denial, which the time doesn't hold.
+    node.apply(TxAdmitted{{third, 4}, 3}, now);
+    // Well past the restarted clock's 10 rounds, and 30 s from the clock's first start, not the lift's.
+    const auto marked = rounds_until_contested(node, now, 1000000, 1, 60000000);
+    BOOST_CHECK_GE(marked, 30000000);
+    BOOST_CHECK_LE(marked, 31000000);
+}
+/** §8.5: a set's time is its earliest clock's. A later outpoint joining the set doesn't move it, and
+ * the set's shared outpoints are marked together. */
+BOOST_AUTO_TEST_CASE(a_sets_min_time_is_its_earliest_clocks) {
+    auto node = timed_node(5, 30000000);
+    const OutPointKey first{make_id(50, 3), 0}, second{make_id(51, 3), 0};
+    const auto a = spender(1, first);
+    const TxHandle b = std::make_shared<Body>(2, std::vector<OutPointKey>{first, second});
+    const auto c = spender(3, second);
+    node.apply(tip_event({{a, 1}, {b, 2}}), 0);
+    Time now = 0;
+    for (int round = 0; round < 20; ++round) quiet_round(node, now);
+    node.apply(TxAdmitted{{c, 3}, 2}, now);
+    const auto marked = rounds_until_contested(node, now, 1000000, 0, 60000000);
+    BOOST_CHECK_EQUAL(marked, 30000000);
+    const auto stats = node.stats();
+    BOOST_CHECK(!body_of(stats, a).effective_in);
+    BOOST_CHECK(!body_of(stats, b).effective_in);
 }
 namespace {
 /** The schedule step as first written, with exact integer arithmetic throughout. */

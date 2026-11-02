@@ -369,7 +369,7 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
     }
     // The earliest clock among a set's outpoints, gathered on the first body of each. A clock goes on
     // counting for an outpoint down to one spender, so that body keeps it.
-    std::vector<std::pair<BodyPtr, std::uint64_t>> clocks;
+    std::vector<std::pair<BodyPtr, detail::OutpointMark *>> clocks;
     std::vector<BodyPtr> unrecorded;
     for (auto it = spent_.begin(); it != spent_.end();) {
         BodyPtr first = nullptr;
@@ -389,8 +389,11 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
             auto found = marks_.find(input);
             if (shared && found == marks_.end() && marks_.size() < limits_.max_indexed_inputs) found = marks_.try_emplace(input).first;
             if (found != marks_.end()) {
-                if (shared && found->second.clock == detail::BodyRec::NO_CLOCK) found->second.clock = rounds_ended_;
-                if (found->second.clock != detail::BodyRec::NO_CLOCK) clocks.emplace_back(first, found->second.clock);
+                if (shared && found->second.clock == detail::BodyRec::NO_CLOCK) {
+                    found->second.clock = rounds_ended_;
+                    found->second.clock_started = now_;
+                }
+                if (found->second.clock != detail::BodyRec::NO_CLOCK) clocks.emplace_back(first, &found->second);
             } else if (shared) {
                 unrecorded.push_back(first);
             }
@@ -399,12 +402,15 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
     }
     struct Shared {
         std::uint64_t clock{detail::BodyRec::NO_CLOCK};
+        Time clock_started{std::numeric_limits<Time>::max()};
         bool retired{}, final_in{}, unrecorded{}, counted{};
     };
     std::map<BodyPtr, Shared> sets;
-    for (const auto &[body, clock] : clocks) {
+    for (const auto &[body, mark] : clocks) {
         auto &entry = sets[conflict_root(body)];
-        entry.clock = std::min(entry.clock, clock);
+        entry.clock = std::min(entry.clock, mark->clock);
+        // The earliest first start, not the first start of the lowest clock, or a restart could move it.
+        entry.clock_started = std::min(entry.clock_started, mark->clock_started);
     }
     for (const auto body : unrecorded) sets[conflict_root(body)].unrecorded = true;
     for (const auto &body : bodies_) {
@@ -423,6 +429,7 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
         if (found == sets.end()) continue;
         auto &entry = found->second;
         body.conflict_clock = entry.clock;
+        body.conflict_clock_started = entry.clock_started;
         if (!body.in_conflict_set) continue;
         body.set_has_retired = entry.retired;
         // §8.5: with no room for a record, the set is out until the tip or a member's FINAL-in.
@@ -475,7 +482,7 @@ void SnowstormNode::Impl::lift_denial_marks(BodyPtr admitted) {
     if (lifted) recompute_candidate();
 }
 /** §8.7 step 3: lift for FINAL-in, then mark each set whose clock has reached the bound. */
-void SnowstormNode::Impl::advance_conflict_clocks() {
+void SnowstormNode::Impl::advance_conflict_clocks(Time logical_end) {
     lift_marks_on_final_in();
     ++rounds_ended_;
     refresh_conflict_sets();
@@ -492,7 +499,9 @@ void SnowstormNode::Impl::advance_conflict_clocks() {
     // §8.5: zero selects the bound derived from this round's K. Off the table nothing can fire.
     const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : default_contested_bound(*table_, round_.k);
     const auto due = [&](BodyPtr root) {
-        return bound != 0 && !exempt[root] && root->conflict_clock != detail::BodyRec::NO_CLOCK && rounds_ended_ - root->conflict_clock >= bound;
+        if (bound == 0 || exempt[root] || root->conflict_clock == detail::BodyRec::NO_CLOCK || rounds_ended_ - root->conflict_clock < bound) return false;
+        // §8.5: a floor under the rounds, in time. It adds nothing once they've taken longer.
+        return config_.contested_min_time == 0 || logical_end - root->conflict_clock_started >= config_.contested_min_time;
     };
     std::map<BodyPtr, bool> counted;
     for (auto it = spent_.begin(); it != spent_.end();) {
