@@ -45,6 +45,7 @@
 #include <node/blockstorage.h>
 #include <node/metrics.h>
 #include <node/miner.h>
+#include <node/snowstorm.h>
 #include <node/txadmission.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
@@ -472,6 +473,8 @@ struct Peer {
      * sendinvshort that we also support: we may use them towards it.
      */
     std::atomic<uint64_t> m_txrelay_features{0};
+    /** Whether the Snowstorm host has been told about this peer */
+    std::atomic<bool> m_snowstorm_announced{false};
 
     /**
      * The feerate in the most recent BIP133 `feefilter` message sent to the
@@ -1693,6 +1696,12 @@ private:
 
     /** Short ids of the mempool's transactions, per epoch (chain tip) */
     txrelay::TxRelayIndex m_txrelay_index;
+    /**
+     * Tell the Snowstorm host about a peer once it has negotiated the feature
+     * and has a measured round trip, whichever comes last.
+     */
+    void MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer)
+        EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     /** Features we offer in sendinvshort (txrelay::Feature) */
     uint64_t OurTxRelayFeatures() const {
         uint64_t features{0};
@@ -1703,6 +1712,9 @@ private:
                 if (gArgs.GetBoolArg("-txreconfull", true))
                     features |= txrelay::TXRELAY_FULL_MEMPOOL;
             }
+        }
+        if (node::GetSnowstorm()) {
+            features |= txrelay::TXRELAY_SNOWSTORM;
         }
         const bool disabled_for_test =
             Params().GetChainType() == ChainType::REGTEST &&
@@ -3074,8 +3086,21 @@ scheduleLater:
                               avalanchePeriodicNetworkingInterval);
 }
 
+void PeerManagerImpl::MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer) {
+    auto *snowstorm{node::GetSnowstorm()};
+    if (!snowstorm || peer.m_snowstorm_announced ||
+        !(peer.m_txrelay_features & txrelay::TXRELAY_SNOWSTORM)) {
+        return;
+    }
+    const auto rtt{node.m_min_ping_time.load()};
+    if (rtt == std::chrono::microseconds::max()) return;
+    peer.m_snowstorm_announced = true;
+    snowstorm->OnPeerReady(node.GetId(), rtt);
+}
+
 void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
     NodeId nodeid = node.GetId();
+    if (auto *snowstorm{node::GetSnowstorm()}) snowstorm->OnPeerGone(nodeid);
     m_full_recon.RemovePeer(nodeid);
     m_v2_protocol_handler.RemovePeer(nodeid);
     {
@@ -4563,6 +4588,8 @@ void PeerManagerImpl::DrainRelayQueue() {
     };
     std::vector<PeerRef> peers;
     std::vector<Target> targets;
+    const auto *snowstorm{node::GetSnowstorm()};
+    const bool skip_snowstorm_peers{snowstorm && snowstorm->ReconcilesExclusively()};
     {
         LOCK(m_peer_mutex);
         peers.reserve(m_peer_map.size());
@@ -4570,6 +4597,10 @@ void PeerManagerImpl::DrainRelayQueue() {
         for (const auto &[id, peer] : m_peer_map) {
             auto *relay = peer->GetTxRelay();
             if (!relay) {
+                continue;
+            }
+            if (skip_snowstorm_peers &&
+                (peer->m_txrelay_features & txrelay::TXRELAY_SNOWSTORM)) {
                 continue;
             }
             LOCK(relay->m_tx_inventory_mutex);
@@ -7483,6 +7514,16 @@ void PeerManagerImpl::ProcessMessage(
         return;
     }
 
+    if (auto *snowstorm{node::GetSnowstorm()};
+        snowstorm && node::IsSnowstormMessage(msg_type)) {
+        if (peer->m_txrelay_features & txrelay::TXRELAY_SNOWSTORM) {
+            if (auto reason{snowstorm->OnMessage(pfrom.GetId(), msg_type, vRecv)}) {
+                Misbehaving(*peer, *reason);
+            }
+        }
+        return;
+    }
+
     if (m_full_recon.Handle(pfrom, msg_type, vRecv, time_received)) return;
 
     if (m_v2_protocol_handler.TryHandleMessage(pfrom, msg_type, vRecv,
@@ -7650,6 +7691,7 @@ void PeerManagerImpl::ProcessMessage(
         m_v2_protocol_handler.SetHighBandwidthShortTxPeer(
             pfrom.GetId(), peer->m_txrelay_features &
                                txrelay::TXRELAY_HIGH_BANDWIDTH);
+        MaybeAnnounceSnowstormPeer(pfrom, *peer);
         LogDebug(BCLog::NET, "sendinvshort version=%u flags=%u peer=%d\n",
                  version, flags, pfrom.GetId());
         return;
@@ -10225,6 +10267,7 @@ void PeerManagerImpl::ProcessMessage(
                     if (ping_time.count() >= 0) {
                         // Let connman know about this successful ping-pong
                         pfrom.PongReceived(ping_time);
+                        MaybeAnnounceSnowstormPeer(pfrom, *peer);
                         if (auto *metrics{node::GetNodeMetrics()}) {
                             metrics->p2p_ping_seconds.RecordDuration(
                                 ping_time, pfrom.MetricTransport());
@@ -10601,8 +10644,12 @@ bool PeerManagerImpl::ProcessMessages(const Config &config, CNode *pfrom,
          msg.m_type == NetMsgType::GETSHORTTX ||
          (msg.m_type == NetMsgType::SHORTTX &&
           m_tx_admission_retained_budget.HasRoom(msg.m_recv.size())));
+    // Reconciliation mustn't wait for a slow validation, and Snowstorm's
+    // messages don't change the mempool on this thread.
+    const bool snowstorm_message =
+        node::GetSnowstorm() && node::IsSnowstormMessage(msg.m_type);
     if (parallel_admission && !admit_in_parallel && !pipeline_short_id_relay &&
-        peer->m_tx_admission_pending > 0) {
+        !snowstorm_message && peer->m_tx_admission_pending > 0) {
         // Keep this peer's message order: handle it after the verdicts.
         peer->m_tx_admission_held_msg.emplace(std::move(msg));
         return admission_progress;
