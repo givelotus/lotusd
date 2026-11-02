@@ -1908,5 +1908,50 @@ BOOST_AUTO_TEST_CASE(final_in_lifts_a_mark) {
     BOOST_CHECK(body_of(stats, left).effective_in);
     BOOST_CHECK(!body_of(stats, right).effective_in);
 }
+/** §8.5: a conflict set counts every tracked body, so an open body coming or going moves W at once. */
+BOOST_AUTO_TEST_CASE(open_body_forms_and_ends_a_conflict_set) {
+    auto node = connected_node(3);
+    const auto keeper = tx(9);
+    const TxHandle mine = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    const TxHandle theirs = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    node.apply(tip_event({{mine, 1}, {keeper, 2}}), 0);
+    Time now = 0;
+    diff_round(node, now, {id_of(keeper)});
+    auto stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(mine)).preference == Preference::out);
+    BOOST_CHECK(!body_of(stats, mine).effective_in);
+    node.apply(TxAdmitted{{theirs, 3}, 2}, now);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, theirs).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, mine).effective_in);
+    node.apply(TxRemoved{{theirs->txid(), theirs->tx_hash()}, 3, RemovalReason::other, 3}, now);
+    BOOST_CHECK(!body_of(node.stats(), mine).effective_in);
+}
+/** §§3.1,8.5: a parent that arrives open holds its active child out of W until it leaves again. */
+BOOST_AUTO_TEST_CASE(open_parent_holds_an_active_child) {
+    auto node = connected_node(3);
+    const auto keeper = tx(9);
+    const auto parent = tx(7);
+    const TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}});
+    node.apply(tip_event({{child, 1}, {keeper, 2}}), 0);
+    BOOST_CHECK(body_of(node.stats(), child).effective_in);
+    node.apply(TxAdmitted{{parent, 3}, 2}, 0);
+    BOOST_CHECK(!body_of(node.stats(), child).effective_in);
+    BOOST_CHECK(body_of(node.stats(), child).blocked_by_dependency);
+    node.apply(TxRemoved{{parent->txid(), parent->tx_hash()}, 3, RemovalReason::other, 3}, 0);
+    BOOST_CHECK(body_of(node.stats(), child).effective_in);
+}
+/** §8.5: the other body of a bucket stands for it as soon as the first is removed. */
+BOOST_AUTO_TEST_CASE(bucket_survivor_stands_after_a_removal) {
+    const auto first = colliding(1, COLLIDING_A), second = colliding(2, COLLIDING_B);
+    auto node = connected_node(3);
+    node.apply(tip_event({{first, 1}, {second, 2}}), 0);
+    const bool first_low = first->txid() < second->txid();
+    const auto &low = first_low ? first : second;
+    const auto &high = first_low ? second : first;
+    const Incarnation low_incarnation = first_low ? 1 : 2;
+    node.apply(TxRemoved{{low->txid(), low->tx_hash()}, low_incarnation, RemovalReason::other, 2}, 0);
+    BOOST_CHECK(body_of(node.stats(), high).effective_in);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
