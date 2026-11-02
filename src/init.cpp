@@ -3698,6 +3698,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
         nLocalServices = ServiceFlags(nLocalServices | NODE_UTXO_SHARD);
     }
 
+    if (args.GetBoolArg("-txrelayshortids", DEFAULT_TXRELAY_SHORTIDS)) {
+        nLocalServices = ServiceFlags(nLocalServices | NODE_TXRELAY_SHORTIDS);
+    }
+
     PeerManager::Options peerman_opts{};
     ApplyArgsManOptions(args, peerman_opts);
 
