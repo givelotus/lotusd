@@ -118,6 +118,16 @@ bool SnowstormNode::Impl::conflicts_active(BodyPtr body) const {
     }
     return false;
 }
+/** §8.5: conflict sets count every tracked spender, so an open or retired rival makes one. */
+bool SnowstormNode::Impl::conflicts_tracked(BodyPtr body) const {
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto range = spent_.equal_range(input);
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second != body && it->second->cls != BodyClass::frozen) return true;
+        }
+    }
+    return false;
+}
 /** §8.5: whether this body's arrival or departure can change an active body's constraints. */
 bool SnowstormNode::Impl::touches_active(BodyPtr body) const {
     return conflicts_active(body) || has_active_child(body);
@@ -182,7 +192,8 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             end_record(id, false);
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
-            if (item.preference == Preference::in || conflicts_active(body)) recompute_candidate();
+            // §8.5: a membership event. Any tracked rival makes a conflict set, and a bucket can change its body.
+            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body)) recompute_candidate();
         }
         return ApiError::ok;
     }

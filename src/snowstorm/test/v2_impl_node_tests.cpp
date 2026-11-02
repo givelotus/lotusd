@@ -2213,6 +2213,46 @@ BOOST_AUTO_TEST_CASE(evidence_gate_stays_off) {
     config.evidence_gate = true;
     BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
 }
+namespace {
+std::vector<ShortId> sorted_ids(std::initializer_list<TxHandle> bodies) {
+    std::vector<ShortId> ids;
+    for (const auto &body : bodies) ids.push_back(id_of(body));
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+/** One peer's complete difference: the asserted set, as a diff against the round's advertised set. */
+ReplyDiff diff_for(const Poll &poll, const std::vector<ShortId> &advertised, const std::vector<ShortId> &asserted) {
+    ReplyDiff diff;
+    diff.header = poll.header;
+    diff.root_vote.fill(0x77);
+    diff.set_size = asserted.size();
+    diff.basis_check = basis_check(poll.nonce, asserted);
+    std::set_difference(advertised.begin(), advertised.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+    std::set_difference(asserted.begin(), asserted.end(), advertised.begin(), advertised.end(), std::back_inserter(diff.missing));
+    return diff;
+}
+/** A round left open, with what it advertised and each peer's poll. */
+struct OpenRound {
+    std::vector<ShortId> advertised;
+    std::vector<std::pair<PeerId, Poll>> polls;
+};
+OpenRound open_round(SnowstormNode &node, Time &now) {
+    OpenRound round;
+    now += 1000000;
+    for (const auto &action : node.apply(TimerFired{}, now)) {
+        if (const auto *send = std::get_if<Send>(&action)) round.polls.emplace_back(send->peer, std::get<Poll>(*parse(send->bytes).message));
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    round.advertised = stats.advertised_ids;
+    return round;
+}
+void abstain_rest(SnowstormNode &node, const OpenRound &round, std::size_t first, Time now) {
+    for (std::size_t i = first; i < round.polls.size(); ++i) {
+        node.apply(WireMessage{round.polls[i].first, frame(ReplyAbstain{round.polls[i].second.header, AbstainReason::resource_limited})}, now);
+    }
+}
+} // namespace
 /** §8.5: the bound derived from K, pinned on the built-in table, and nothing outside the table. */
 BOOST_AUTO_TEST_CASE(derived_contested_bound_table) {
     const auto &table = default_run_table();
@@ -2239,6 +2279,102 @@ BOOST_AUTO_TEST_CASE(contested_bound_zero_is_derived) {
     BOOST_CHECK_EQUAL(rounds_to_mark(0, 60), 42U);  // K=8 on the built-in table.
     BOOST_CHECK_EQUAL(rounds_to_mark(50, 60), 50U);
     BOOST_CHECK_EQUAL(rounds_to_mark(5, 60), 5U);
+}
+/** §8.5: a stored-OUT member not kept is blocked: no IN run, and its counters go on moving. Step 2
+ * doesn't see its own counter updates, so overtaking gives no run that round. */
+BOOST_AUTO_TEST_CASE(stored_out_member_not_kept_is_blocked) {
+    auto node = connected_node(8);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto kept = spender(1, shared), member = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{kept, 1}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{member, 2}, 2}, 0);
+    Time now = 0;
+    // The disclosure activates it stored OUT with the higher key and level counters.
+    auto round = open_round(node, now);
+    const auto with_member = sorted_ids({kept, member, anchor});
+    node.apply(WireMessage{round.polls[0].first, frame(diff_for(round.polls[0].second, round.advertised, with_member))}, now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, member).body_class == BodyClass::active);
+    BOOST_CHECK(item_of(stats, id_of(member)).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, member).blocked_by_conflict);
+    BOOST_CHECK(!body_of(stats, member).effective_in);
+    BOOST_CHECK(body_of(stats, kept).effective_in);
+    abstain_rest(node, round, 1, now);
+    BOOST_REQUIRE(!node.stats().round.open);
+    // Every peer now says YES to it and NO to the kept member.
+    const auto asserted = sorted_ids({member, anchor});
+    diff_round(node, now, asserted);
+    stats = node.stats();
+    const auto &item = item_of(stats, id_of(member));
+    BOOST_CHECK_GT(item.count_in, 0U);
+    BOOST_CHECK_EQUAL(item.run_length, 0U);
+    BOOST_CHECK(!item.run_side.has_value());
+    // It overtook at step 3, so the next round's votes give it a run.
+    BOOST_CHECK(body_of(stats, member).effective_in);
+    BOOST_CHECK(body_of(stats, kept).blocked_by_conflict);
+    diff_round(node, now, asserted);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(member)).run_length, 1U);
+    BOOST_CHECK(item_of(stats, id_of(member)).run_side == Preference::in);
+}
+/** §8.5: a disclosure earlier in the round blocks a member before step 2 reads it. */
+BOOST_AUTO_TEST_CASE(disclosure_blocks_before_the_round_scores) {
+    auto node = connected_node(8);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto lower = spender(1, shared), higher = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{higher, 2}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{lower, 1}, 2}, 0);
+    BOOST_CHECK(body_of(node.stats(), higher).effective_in);
+    Time now = 0;
+    const auto round = open_round(node, now);
+    const auto asserted = sorted_ids({lower, higher, anchor});
+    for (std::size_t i = 0; i < round.polls.size(); ++i) {
+        node.apply(WireMessage{round.polls[i].first, frame(diff_for(round.polls[i].second, round.advertised, asserted))}, now);
+        if (i != 0) continue;
+        const auto stats = node.stats();
+        BOOST_CHECK(body_of(stats, lower).effective_in);
+        BOOST_CHECK(!body_of(stats, higher).effective_in);
+        BOOST_CHECK(body_of(stats, higher).blocked_by_conflict);
+    }
+    BOOST_REQUIRE(!node.stats().round.open);
+    const auto stats = node.stats();
+    // Unanimous YES, read as blocked: the counters moved and there is no IN run.
+    BOOST_CHECK_GT(item_of(stats, id_of(higher)).count_in, 0U);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(higher)).run_length, 0U);
+}
+/** §8.5: an open rival makes a conflict set, so a body activated beside one is a candidate at once. */
+BOOST_AUTO_TEST_CASE(activation_beside_an_open_rival_recomputes) {
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto first = spender(1, shared), second = spender(2, shared), anchor = tx(3);
+    {   // §7.1 row 2, from a reply.
+        auto node = connected_node(8);
+        node.apply(tip_event({{anchor, 3}}), 0);
+        node.apply(TxAdmitted{{first, 1}, 2}, 0);
+        node.apply(TxAdmitted{{second, 2}, 3}, 0);
+        Time now = 0;
+        const auto round = open_round(node, now);
+        const auto asserted = sorted_ids({second, anchor});
+        node.apply(WireMessage{round.polls[0].first, frame(diff_for(round.polls[0].second, round.advertised, asserted))}, now);
+        const auto stats = node.stats();
+        BOOST_REQUIRE(body_of(stats, second).body_class == BodyClass::active);
+        BOOST_CHECK(body_of(stats, second).effective_in);
+    }
+    {   // §7.4 row 1, TxAdmitted with a live target.
+        auto node = connected_node(8);
+        node.apply(tip_event({{anchor, 3}}), 0);
+        node.apply(TxAdmitted{{first, 1}, 2}, 0);
+        const auto fetch = fetch_stranger(node, anchor, second, 2, 1);
+        BodyOutcome outcome;
+        outcome.fetch_id = fetch.fetch_id;
+        outcome.status = BodyStatus::held;
+        outcome.binding = BodyBinding::matched;
+        outcome.body_tx_hash = second->tx_hash();
+        node.apply(outcome, 2);
+        node.apply(TxAdmitted{{second, 2}, 3}, 3);
+        const auto stats = node.stats();
+        BOOST_REQUIRE(body_of(stats, second).body_class == BodyClass::active);
+        BOOST_CHECK(body_of(stats, second).effective_in);
+    }
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
