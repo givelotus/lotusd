@@ -211,6 +211,8 @@ struct InboxItem {
     InboxEvent event;
     NodeId charged_peer{-1};
     size_t charged_bytes{0};
+    //! When it was queued, on the owner's clock, to measure how far behind it is.
+    snowstorm::Time queued_at{0};
 };
 
 struct JobCapture {};
@@ -383,6 +385,9 @@ private:
     Mutex m_admission_mutex;
     std::condition_variable m_admission_cv;
     std::deque<std::pair<uint64_t, CTransactionRef>> m_admission_queue GUARDED_BY(m_admission_mutex);
+    std::atomic<uint64_t> m_admission_busy_us{0};
+    std::atomic<uint64_t> m_admission_lock_us{0};
+    std::atomic<uint64_t> m_admission_count{0};
     Mutex m_jobs_mutex;
     std::condition_variable m_jobs_cv;
     std::deque<Job> m_jobs GUARDED_BY(m_jobs_mutex);
@@ -440,6 +445,45 @@ private:
     std::vector<int64_t> m_latency;
     size_t m_latency_next{0};
     uint64_t m_latency_count{0};
+
+    /**
+     * Where the owner's time and the core's traffic go. Owner-thread only, and
+     * cheap enough to leave on: the costs of a burst can't be inferred from outside.
+     */
+    struct WireCount {
+        uint64_t frames{0};
+        uint64_t bytes{0};
+    };
+    struct WireCounts {
+        //! By wire kind: poll, match, reply, diff, abstain, other.
+        std::array<WireCount, 6> kinds;
+        //! Abstentions by reason: behind_epoch, prefix_mismatch, resource_limited,
+        //! tip_mismatch.
+        std::array<uint64_t, 4> abstain{};
+    };
+    struct ApplyTiming {
+        uint64_t calls{0};
+        uint64_t total_us{0};
+        int64_t max_us{0};
+    };
+    struct Diagnostics {
+        WireCounts sent;
+        WireCounts received;
+        //! By the index of the core's Event variant, with a last slot for any other.
+        std::array<ApplyTiming, 12> apply;
+        uint64_t owner_busy_us{0};
+        uint64_t inbox_items{0};
+        uint64_t inbox_lag_us{0};
+        int64_t inbox_lag_max_us{0};
+        uint64_t inbox_high_water{0};
+        uint64_t admission_queue_high_water{0};
+    } m_diag;
+    static void CountWire(WireCounts &counts, Span<const uint8_t> frame);
+    /** Log each round's final state. For -snowstormtrace: it copies the core's stats. */
+    void TraceRound();
+    const bool m_trace;
+    snowstorm::Time m_traced_round{-1};
+    std::string m_traced_line;
 
     struct OwnerCounters {
         uint64_t tokens_registered{0};
@@ -513,7 +557,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_park_time(args.GetIntArg("-snowstormparkms", DEFAULT_PARK_MS) * 1000),
       m_max_set(uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET))),
       m_exclusive(args.GetBoolArg("-snowstormexclusive", DEFAULT_SNOWSTORM_EXCLUSIVE)),
-      m_commitment(lotus::v2::MakeSnowstormCommitment()) {
+      m_commitment(lotus::v2::MakeSnowstormCommitment()),
+      m_trace(args.GetBoolArg("-snowstormtrace", false)) {
     m_core = std::make_unique<ss::SnowstormNode>(MakeConfig(args, m_commitment));
     const int64_t journal_capacity{args.GetIntArg(
         "-snowstormjournalcap", std::max<int64_t>(int64_t(m_max_set) * 2, 65536))};
@@ -601,7 +646,7 @@ bool SnowstormHost::Push(InboxEvent event, NodeId charged_peer, size_t bytes,
             bytes = 0;
         }
         notify = m_inbox.empty();
-        m_inbox.push_back(InboxItem{std::move(event), charged_peer, bytes});
+        m_inbox.push_back(InboxItem{std::move(event), charged_peer, bytes, ClockNow()});
     }
     if (notify) m_inbox_cv.notify_one();
     return true;
@@ -812,7 +857,13 @@ void SnowstormHost::OwnerThread() {
             }
             break;
         }
+        const snowstorm::Time busy_from{ClockNow()};
+        m_diag.inbox_high_water = std::max<uint64_t>(m_diag.inbox_high_water, items.size());
         for (auto &item : items) {
+            const int64_t lag{ClockNow() - item.queued_at};
+            m_diag.inbox_lag_us += uint64_t(std::max<int64_t>(lag, 0));
+            m_diag.inbox_lag_max_us = std::max(m_diag.inbox_lag_max_us, lag);
+            ++m_diag.inbox_items;
             std::visit([this](auto &ev) { Handle(ev); }, item.event);
         }
         // Journal entries above a capture wait until it is delivered.
@@ -830,12 +881,21 @@ void SnowstormHost::OwnerThread() {
             RepairMembership();
         }
         FlushOutboxes();
+        m_diag.owner_busy_us += uint64_t(ClockNow() - busy_from);
     }
 }
 
 ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
     m_last_time = std::max(m_last_time, ClockNow());
+    const auto apply_from{std::chrono::steady_clock::now()};
     ss::Actions actions{m_core->apply(event, m_last_time)};
+    const int64_t apply_us{std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now() - apply_from)
+                               .count()};
+    auto &timing{m_diag.apply[std::min<size_t>(event.index(), m_diag.apply.size() - 1)]};
+    ++timing.calls;
+    timing.total_us += uint64_t(apply_us);
+    timing.max_us = std::max(timing.max_us, apply_us);
     const ss::ApiError error{m_core->last_error()};
     if (error != ss::ApiError::ok) {
         ++m_counters.api_errors;
@@ -843,6 +903,7 @@ ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
         if (error == ss::ApiError::capacity) ++m_counters.capacity_errors;
         LogDebug(BCLog::NET, "snowstorm: core call failed: %s\n", ApiErrorName(error));
     }
+    if (m_trace) TraceRound();
     Execute(actions);
     // Outcomes owed for fetches that couldn't start are delivered after the
     // call that asked for them finishes.
@@ -942,6 +1003,7 @@ void SnowstormHost::Handle(EvPeerGone &ev) {
 void SnowstormHost::Handle(EvWire &ev) {
     ++m_counters.frames_received;
     m_counters.bytes_received += ev.bytes.size();
+    CountWire(m_diag.received, ev.bytes);
     auto peer{m_peers.find(ev.peer)};
     if (peer == m_peers.end()) return;
     if (!TakeReplyBytes(peer->second, ev.bytes)) return;
@@ -1067,6 +1129,8 @@ void SnowstormHost::EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) {
         LOCK(m_admission_mutex);
         if (m_admission_queue.size() < MAX_ADMISSION_QUEUE) {
             m_admission_queue.emplace_back(fetch_id, fetch.tx);
+            m_diag.admission_queue_high_water = std::max<uint64_t>(
+                m_diag.admission_queue_high_water, m_admission_queue.size());
             queued = true;
         }
     }
@@ -1655,6 +1719,7 @@ void SnowstormHost::SendFrame(NodeId peer, std::string_view type,
     PeerState &state{it->second};
     ++m_counters.frames_sent;
     m_counters.bytes_sent += bytes.size();
+    if (type == SNOWSTORM_MSG_CORE) CountWire(m_diag.sent, bytes);
     CSerializedNetMsg msg;
     msg.m_type = std::string{type};
     msg.data = std::move(bytes);
@@ -1714,8 +1779,12 @@ void SnowstormHost::AdmissionThread() {
             m_admission_queue.pop_front();
         }
         AdmissionVerdict verdict{AdmissionVerdict::REFUSED_CONTEXT};
+        const auto started{std::chrono::steady_clock::now()};
         {
             LOCK(cs_main);
+            m_admission_lock_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                std::chrono::steady_clock::now() - started)
+                                                .count());
             if (!m_chainman.IsInitialBlockDownload()) {
                 const MempoolAcceptResult result{m_chainman.ProcessTransaction(work.second)};
                 if (result.m_result_type != MempoolAcceptResult::ResultType::INVALID) {
@@ -1734,6 +1803,10 @@ void SnowstormHost::AdmissionThread() {
                 }
             }
         }
+        m_admission_busy_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                            std::chrono::steady_clock::now() - started)
+                                            .count());
+        ++m_admission_count;
         Push(EvAdmissionDone{work.first, verdict});
     }
 }
@@ -1813,6 +1886,80 @@ void SnowstormHost::RunReceipt(const JobReceipt &job) {
     } else {
         ++m_receipt_rejected;
     }
+}
+
+void SnowstormHost::CountWire(WireCounts &counts, Span<const uint8_t> frame) {
+    const size_t kind{frame.size() > 1 ? std::min<size_t>(frame[1], 5) : 5};
+    ++counts.kinds[kind].frames;
+    counts.kinds[kind].bytes += frame.size();
+    constexpr size_t REASON_OFFSET{ss::COMMON_HEADER_BYTES};
+    if (kind == size_t(ss::Kind::reply_abstain) && frame.size() > REASON_OFFSET &&
+        frame[REASON_OFFSET] < counts.abstain.size()) {
+        ++counts.abstain[frame[REASON_OFFSET]];
+    }
+}
+
+void SnowstormHost::TraceRound() {
+    const ss::Stats stats{m_core->stats()};
+    // A round that closed logs its last state seen open, so a reply that closes
+    // the round isn't in its line.
+    if (!m_traced_line.empty() && (!stats.round.open || stats.round.start != m_traced_round)) {
+        LogPrintf("snowstorm-round %s\n", m_traced_line);
+        m_traced_line.clear();
+    }
+    if (!stats.round.open) return;
+    m_traced_round = stats.round.start;
+    std::string slots;
+    for (const auto &slot : stats.round.slots) {
+        slots += strprintf("%d:%d:%d:%d,", slot.peer, int(slot.state), int(slot.cause),
+                           int(slot.root_match));
+    }
+    uint64_t open{0}, active{0}, retired{0}, frozen{0}, blocked_conflict{0}, blocked_dep{0},
+        effective{0};
+    for (const auto &body : stats.bodies) {
+        switch (body.body_class) {
+            case ss::BodyClass::open: ++open; break;
+            case ss::BodyClass::active: ++active; break;
+            case ss::BodyClass::retired: ++retired; break;
+            case ss::BodyClass::frozen: ++frozen; break;
+        }
+        blocked_conflict += body.blocked_by_conflict;
+        blocked_dep += body.blocked_by_dependency;
+        effective += body.effective_in;
+    }
+    uint64_t in{0}, out{0}, final_in{0}, final_out{0};
+    std::string items;
+    for (const auto &item : stats.items) {
+        (item.preference == ss::Preference::in ? in : out) += 1;
+        final_in += item.finality == ss::Finality::final_in;
+        final_out += item.finality == ss::Finality::final_out;
+        if (stats.items.size() <= 16) {
+            items += strprintf("%016x:%s:c%d/%d:run%d:%d:f%d,", uint64_t(item.item),
+                               item.preference == ss::Preference::in ? "in" : "out",
+                               item.count_in, item.count_out, item.run_length,
+                               item.run_score, int(item.finality));
+        }
+    }
+    std::string records;
+    if (stats.records.size() <= 16) {
+        for (const auto &record : stats.records) {
+            records += strprintf("%016x:%d:e%d:d%d:r%d,", uint64_t(record.item), int(record.state),
+                                 record.recovery_epoch, record.donors.size(), record.retries);
+        }
+    }
+    m_traced_line = strprintf(
+        "t=%d epoch=%d k=%d a=%d pop=%d slots=%s captured=%d duration_us=%d root=%s captured_root=%s "
+        "prefix=%s run=%d/%d open=%d active=%d retired=%d frozen=%d effective=%d blocked=%d/%d "
+        "items=%d in=%d out=%d final=%d/%d records=%d probation=%d rejected=%d local_rejected=%d "
+        "exclusions=%d reference=%d item_detail=%s record_detail=%s",
+        stats.round.start, stats.epoch, stats.round.k, stats.round.threshold,
+        stats.round.population, slots, stats.round.captured_records, stats.round.duration,
+        Hex(stats.working_root).substr(0, 12), Hex(stats.round.captured_root).substr(0, 12),
+        Hex(stats.prefix_root).substr(0, 12), stats.root_run_length, stats.root_run_score, open,
+        active, retired, frozen, effective, blocked_conflict, blocked_dep, stats.items.size(), in,
+        out, final_in, final_out, stats.records.size(), stats.probation.size(),
+        stats.rejected.size(), stats.local_rejected.size(), stats.exclusions.size(),
+        stats.reference.size(), items, records);
 }
 
 UniValue SnowstormHost::BuildInfo() const {
@@ -1922,6 +2069,49 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("capacity_errors", o.capacity_errors);
     host.pushKV("prefix_breaks", o.prefix_breaks);
     info.pushKV("host", std::move(host));
+
+    const auto wire{[](const WireCounts &counts) {
+        static constexpr std::array KINDS{"poll", "match", "reply", "diff", "abstain", "other"};
+        static constexpr std::array REASONS{"behind_epoch", "prefix_mismatch",
+                                            "resource_limited", "tip_mismatch"};
+        UniValue out{UniValue::VOBJ};
+        for (size_t i{0}; i < KINDS.size(); ++i) {
+            UniValue kind{UniValue::VOBJ};
+            kind.pushKV("frames", counts.kinds[i].frames);
+            kind.pushKV("bytes", counts.kinds[i].bytes);
+            out.pushKV(KINDS[i], std::move(kind));
+        }
+        for (size_t i{0}; i < REASONS.size(); ++i) {
+            out.pushKV(std::string{"abstain_"} + REASONS[i], counts.abstain[i]);
+        }
+        return out;
+    }};
+    UniValue diag{UniValue::VOBJ};
+    diag.pushKV("sent", wire(m_diag.sent));
+    diag.pushKV("received", wire(m_diag.received));
+    static constexpr std::array EVENTS{
+        "tx_admitted", "tx_removed", "body_outcome", "peer_connected", "peer_disconnected",
+        "wire_message", "timer", "cut_request", "tip_changed", "journal_overflowed",
+        "mempool_resync", "other"};
+    UniValue apply{UniValue::VOBJ};
+    for (size_t i{0}; i < m_diag.apply.size(); ++i) {
+        UniValue timing{UniValue::VOBJ};
+        timing.pushKV("calls", m_diag.apply[i].calls);
+        timing.pushKV("total_us", m_diag.apply[i].total_us);
+        timing.pushKV("max_us", m_diag.apply[i].max_us);
+        apply.pushKV(EVENTS[i], std::move(timing));
+    }
+    diag.pushKV("apply", std::move(apply));
+    diag.pushKV("owner_busy_us", m_diag.owner_busy_us);
+    diag.pushKV("inbox_items", m_diag.inbox_items);
+    diag.pushKV("inbox_lag_us", m_diag.inbox_lag_us);
+    diag.pushKV("inbox_lag_max_us", m_diag.inbox_lag_max_us);
+    diag.pushKV("inbox_high_water", m_diag.inbox_high_water);
+    diag.pushKV("admission_count", m_admission_count.load());
+    diag.pushKV("admission_busy_us", m_admission_busy_us.load());
+    diag.pushKV("admission_lock_us", m_admission_lock_us.load());
+    diag.pushKV("admission_queue_high_water", m_diag.admission_queue_high_water);
+    info.pushKV("diag", std::move(diag));
 
     UniValue fetches{UniValue::VOBJ};
     fetches.pushKV("registered", o.tokens_registered);
