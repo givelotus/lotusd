@@ -219,11 +219,11 @@ BOOST_AUTO_TEST_CASE(T42_behind_or_mismatched_continuously_for_the_wait) {
     BOOST_CHECK_GE(r.s.host.now(), start + wait);
 }
 
-// Rounds at K=3,D=3 and K=D=37, every peer answering after 200 ms: the run reaches its length. Mutation: a
-// probe taking one of K's places makes y<a at K=3, and the run never starts. Spacing rounds below the interval
-// fails the check, and a cleared run fails the exact length.
-BOOST_AUTO_TEST_CASE(T43_catchup_rounds_reach_a_run_at_k3_and_k37_on_200ms_links) {
-    for (const std::uint32_t k : {3U, K37}) {
+// Rounds at K=D=7 and K=D=37, every peer answering after 200 ms: the run reaches its length. Mutation: a
+// probe taking one of K's places fails the count of polls at K. Spacing rounds below the interval fails the
+// check, and a cleared run fails the exact length.
+BOOST_AUTO_TEST_CASE(T43_catchup_rounds_reach_a_run_at_k7_and_k37_on_200ms_links) {
+    for (const std::uint32_t k : {7U, K37}) {
         BOOST_TEST_CONTEXT("K=D=" << k) {
             const auto c = make_body(43000 + k);
             LinkOptions link;

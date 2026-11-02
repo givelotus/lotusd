@@ -1169,6 +1169,30 @@ void vote_cases() {
     item.round(8, 5, 1, law);
     CHECK(item.count_in == 3 && item.stored_in);
     // Cap 2: a full lead takes 3 failing rounds to lose, and the smaller counter is what rises.
+    // §8.2's plurality floor, and y=n moves nothing at any floor.
+    const v::RoundContext in_a_set{true, false};
+    const auto after_one = [&](u32 k, u32 yes, u32 no, u32 a, v::RoundContext context) {
+        v::ItemState item;
+        item.update_counters(k, yes, no, a, context);
+        return std::pair{item.count_in, item.count_out};
+    };
+    using Counts = std::pair<u64, u64>;
+    CHECK((after_one(37, 15, 14, 23, in_a_set) == Counts{0, 0})); // 29, under K-floor(K/5)=30.
+    CHECK((after_one(37, 16, 14, 23, in_a_set) == Counts{1, 0}));
+    CHECK((after_one(37, 14, 16, 23, in_a_set) == Counts{0, 1}));
+    CHECK((after_one(37, 15, 15, 23, in_a_set) == Counts{0, 0}));
+    CHECK((after_one(37, 18, 18, 23, in_a_set) == Counts{0, 0}));
+    CHECK((after_one(37, 19, 2, 23, in_a_set) == Counts{1, 0})); // A majority doesn't read the floor.
+    CHECK((after_one(8, 4, 3, 6, in_a_set) == Counts{1, 0}));    // 7, at K-floor(K/5)=7.
+    CHECK((after_one(8, 3, 3, 6, in_a_set) == Counts{0, 0}));
+    v::RoundContext low = in_a_set;
+    low.plurality_floor = 10; // Raised to a.
+    CHECK((after_one(37, 12, 10, 23, low) == Counts{0, 0}));
+    CHECK((after_one(37, 12, 11, 23, low) == Counts{1, 0}));
+    v::RoundContext off = in_a_set;
+    off.plurality_floor = 38; // Above K.
+    CHECK((after_one(37, 18, 17, 23, off) == Counts{0, 0}));
+    CHECK((after_one(37, 12, 11, 23, {}) == Counts{0, 1})); // Outside a set, hysteresis alone.
     v::ItemState capped;
     capped.stored_in = true;
     for (int i = 0; i < 5; ++i) capped.update_counters(8, 7, 1, 6);
