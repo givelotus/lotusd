@@ -19,7 +19,7 @@ These are the dependencies currently used by Bitcoin ABC. You can find instructi
 | Python (tests) |  | [3.10](https://www.python.org/downloads) |  |  |
 | SQLite | [3.32.1](https://sqlite.org/download.html) | 3.7.17 |  |  |
 | systemtap ([tracing](tracing.md))| | | | |
-| ZeroMQ | [4.3.1](https://github.com/zeromq/libzmq/releases) | 4.1.5 | No |  |
+| ZeroMQ | [4.3.1](https://github.com/zeromq/libzmq/releases) | 4.1.5 | No |  |  |
 
 Controlling dependencies
 ------------------------

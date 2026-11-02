@@ -15,8 +15,6 @@
 class ArgsManager;
 
 namespace common {
-struct LegacyImportState;
-
 enum class ConfigStatus {
     //! Failed generically.
     FAILED,
@@ -42,8 +40,7 @@ using SettingsAbortFn = std::function<bool(
  * Read config files, and create datadir and settings.json if they don't exist.
  */
 std::optional<ConfigError>
-InitConfig(ArgsManager &args, SettingsAbortFn settings_abort_fn = nullptr,
-           LegacyImportState *import_state = nullptr);
+InitConfig(ArgsManager &args, SettingsAbortFn settings_abort_fn = nullptr);
 } // namespace common
 
 #endif // BITCOIN_COMMON_INIT_H
