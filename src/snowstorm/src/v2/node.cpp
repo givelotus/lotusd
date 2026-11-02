@@ -82,6 +82,7 @@ SnowstormNode::Impl::Impl(Config config)
       unavailable_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_UNAVAILABLE])),
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),
       peers_(detail::TrackedAlloc<std::pair<const PeerId, detail::PeerState>>(resources_[detail::R_PEERS])),
+      peer_timing_(detail::TrackedAlloc<std::pair<const PeerId, detail::PeerTiming>>(resources_[detail::R_PEER_TIMING])),
       sketch_(static_cast<std::size_t>(limits_.max_set_size), 0, limits_.max_symbol_index),
       peeler_limits_(peeler_limits(limits_)),
       peeler_start_(peeler_start(limits_)),
@@ -178,6 +179,7 @@ void SnowstormNode::Impl::handle(const PeerConnected &event) {
     if (event.peer == 0 || event.caps.rtt <= 0) { error_ = ApiError::invalid_argument; return; }
     if (peers_.count(event.peer) != 0) { error_ = ApiError::host_contract_error; return; }
     if (peers_.size() >= limits_.max_peers) { error_ = ApiError::capacity; return; }
+    peer_timing_[event.peer];
     auto &state = peers_[event.peer];
     state.compatible = event.caps.protocol_version == WIRE_VERSION;
     state.pollable = event.caps.pollable;
@@ -195,6 +197,7 @@ void SnowstormNode::Impl::handle(const PeerDisconnected &event) {
         drop_retained(i);
     }
     forget_donor(event.peer);
+    peer_timing_.erase(event.peer);
     peers_.erase(found);
 }
 /** §6.5: the framing checks, in their stated order. */
@@ -311,7 +314,7 @@ Stats SnowstormNode::Impl::stats() const {
         o.refusal_marks_charged = state.refusal_marks;
         o.claims_charged = state.claims;
         o.over_quota = state.over_mark_quota;
-        o.state_bytes = sizeof(detail::PeerState);
+        o.state_bytes = sizeof(detail::PeerState) + sizeof(detail::PeerTiming);
         s.peers.push_back(o);
     }
     // §12: every allocation belongs to fixed bytes, one record capacity, or a named variable payload.
@@ -340,6 +343,7 @@ Stats SnowstormNode::Impl::stats() const {
     node_based("unavailable", detail::R_UNAVAILABLE, l.max_failure_marks);
     node_based("batch_index", detail::R_PREFIX_INDEX, l.max_batches);
     node_based("peers", detail::R_PEERS, l.max_peers);
+    node_based("peer_timing", detail::R_PEER_TIMING, l.max_peers);
     bounded_vector("donors", donor_records, donor_capacity, sizeof(PeerId), l.max_donor_records);
     bounded_vector("batches", batches_.size(), batches_.capacity(), sizeof(detail::BatchRecord), l.max_batches);
     variable("batch_ids", batch_id_bytes);

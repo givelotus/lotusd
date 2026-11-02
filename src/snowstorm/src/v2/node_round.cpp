@@ -287,7 +287,10 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     std::uint32_t unanswered{};
     bool observed = false;
     for (const auto &slot : round_.slots) {
-        if (slot.state == SlotState::unanswered) ++unanswered;
+        if (slot.state == SlotState::unanswered) {
+            ++unanswered;
+            note_late_record(slot);
+        }
         observed = observed || slot.observed;
     }
     next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);

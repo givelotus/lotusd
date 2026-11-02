@@ -124,6 +124,11 @@ struct PeerState {
     bool quota_reported{};
     bool over_mark_quota{};
 };
+/** One connection's rarely used timing. Apart from PeerState so that record stays within §12's 128 bytes. */
+struct PeerTiming {
+    PollId late_poll_id{};  // §6.9: the late record. Poll IDs start at 1, so 0 means empty.
+    Time late_sent{};
+};
 /** §6.5: one captured record. Vote totals accumulate here as replies arrive. */
 struct CaptureRecord {
     ShortId id{};
@@ -193,7 +198,7 @@ struct RoundMemory {
 };
 enum Resource : std::size_t {
     R_BODIES, R_BY_ID, R_SPENT, R_ITEMS, R_RECORDS, R_HASHES, R_TOKENS, R_DEADLINES,
-    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_COUNT
+    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_COUNT
 };
 } // namespace detail
 
@@ -320,6 +325,7 @@ private:
     // --- node_poller.cpp.
     void handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes);
     void resolve_terminal(detail::Slot &slot, TerminalCause cause);
+    void note_late_record(const detail::Slot &slot);
     void handle_match(detail::Slot &slot, const ReplyMatch &reply);
     void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
     void handle_fallback(std::size_t slot_index, const Reply &reply);
@@ -408,6 +414,7 @@ private:
     detail::TSet<std::pair<PeerId, ShortId>> unavailable_;
     detail::TMap<Root, EpochNumber> prefix_index_;
     detail::TMap<PeerId, detail::PeerState> peers_;
+    detail::TMap<PeerId, detail::PeerTiming> peer_timing_;
     std::vector<detail::BatchRecord> batches_;
     mutable std::vector<TxHandle> view_members_;
     detail::Bucket node_budget_;
