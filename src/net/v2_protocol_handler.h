@@ -727,6 +727,15 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     std::optional<BlockHash> GetLastPeerKnownBlock(NodeId peer_id) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    // What block announcement needs to know about each peer. Announcing runs
+    // under CConnman's m_nodes_mutex, and this class holds m_mutex while calling
+    // CConnman, so the announcer must read this before it iterates the nodes.
+    struct PeerAnnounceView {
+        std::optional<BlockHash> last_known_block;
+        bool high_bandwidth{false};
+    };
+    std::unordered_map<NodeId, PeerAnnounceView> GetPeerAnnounceViews() const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     // A sealed header from this peer was dropped by the rate limit or did not
     // connect, so the peer may have blocks this node never heard about. No later
     // announcement is guaranteed, so the caller must ask for headers.
