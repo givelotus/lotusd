@@ -293,22 +293,22 @@ BOOST_AUTO_TEST_CASE(T16_rtt_rise_after_connect_raises_the_estimate_through_late
     BOOST_CHECK_GE(following.round.duration, normal);
 }
 
-// Mutation: without the coin, the listed seed keeps its 2:2 split at zero jitter and the wait runs out.
+// Mutation: without the coin, T7 static's seed at delta=1000 trial=12 runs out the wait, on a review's no-coin node with
+// T7's own options. The review's old seed and the fresh ones were K=3 cases, and now only pin settling: no-coin passes them.
 BOOST_AUTO_TEST_CASE(T7_stuck_seeds_settle_at_zero_jitter) {
     struct Row {
         std::size_t delta;
         std::uint64_t trial, seed;
     };
-    // The first is the review's seed, set up as T7's own trial loop does.
-    {
-        const Row row{100, 8, 16003495287348616245ULL};
+    // Each is set up as T7's own trial loop does.
+    for (const Row row : {Row{100, 8, 16003495287348616245ULL}, Row{1000, 12, 11615174064402436006ULL}}) {
         std::mt19937_64 bodies(row.seed);
         std::vector<TxHandle> commons;
         for (unsigned i = 0; i < 8; ++i) commons.push_back(make_body(bodies()));
-        std::vector<std::vector<TxHandle>> held(4, commons);
-        for (std::size_t i = 0; i < row.delta; ++i) held[(i + row.trial) % 4].push_back(make_body(bodies()));
+        std::vector<std::vector<TxHandle>> held(MIN_NODES, commons);
+        for (std::size_t i = 0; i < row.delta; ++i) held[(i + row.trial) % MIN_NODES].push_back(make_body(bodies()));
         Held mesh(row.seed, held, 2048, cheap());
-        BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, 4, 8 + row.delta); }, 60000000, 20000000));
+        BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, MIN_NODES, 8 + row.delta); }, 60000000, 20000000));
     }
     // Stuck rates were about 8% at delta 100 and 7% at delta 200, so 100 fresh seeds each find many.
     for (const std::size_t delta : {std::size_t{100}, std::size_t{200}}) {
@@ -316,8 +316,8 @@ BOOST_AUTO_TEST_CASE(T7_stuck_seeds_settle_at_zero_jitter) {
         for (unsigned trial = 0; trial < 100; ++trial) {
             const auto seed = seeds();
             BOOST_TEST_CONTEXT("delta=" << delta << " seed=" << seed) {
-                Held mesh(seed, spread(seed, 4, delta), 2048, cheap());
-                BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, 4, 8 + delta); }, 60000000, 20000000));
+                Held mesh(seed, spread(seed, MIN_NODES, delta), 2048, cheap());
+                BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, MIN_NODES, 8 + delta); }, 60000000, 20000000));
             }
         }
     }
@@ -326,7 +326,7 @@ BOOST_AUTO_TEST_CASE(T7_stuck_seeds_settle_at_zero_jitter) {
 // Mutation: without late replies, the slow group's estimates stay at the 1 ms cap, and the node never
 // hears the slow peers: the wait runs out at K=D at each size.
 BOOST_AUTO_TEST_CASE(T7_two_latency_groups_settle_with_default_caps) {
-    for (const std::size_t nodes : {std::size_t{4}, std::size_t{8}, std::size_t{16}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{12}, std::size_t{16}}) {
         for (std::uint64_t trial = 0; trial < 4; ++trial) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " trial=" << trial) {
                 const auto seed = 0x7432677270ULL + nodes * 100 + trial;
@@ -345,7 +345,7 @@ BOOST_AUTO_TEST_CASE(T7_two_latency_groups_settle_with_default_caps) {
 // Mutation: without late replies a x16 RTT jump on one trial in three stays stuck in epoch 1, past
 // any wait, at K=D with honest caps.
 BOOST_AUTO_TEST_CASE(T52_rtt_jump_of_sixteen_times_settles_at_k_equals_d) {
-    for (const std::size_t nodes : {std::size_t{4}, std::size_t{8}, std::size_t{16}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{12}, std::size_t{16}}) {
         for (std::uint64_t trial = 0; trial < 6; ++trial) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " trial=" << trial) {
                 const auto seed = 0x74526a756d70ULL + nodes * 100 + trial;

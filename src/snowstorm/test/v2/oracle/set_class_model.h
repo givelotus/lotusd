@@ -102,6 +102,7 @@ public:
         u64 max_records{UINT64_MAX};
         u64 max_set_size{UINT64_MAX};
         u32 contested_bound{30}; ///< §8.5's default from K=26 up. This model has no K, so a caller at lower K sets it.
+        u64 contested_min_time{2000000}; ///< §8.5's default. Zero turns it off.
         u64 max_mark_records{UINT64_MAX}; ///< §12: max_indexed_inputs.
     };
     explicit Model(Config config, IdleBehaviour idle = default_idle_behaviour);
@@ -125,7 +126,10 @@ public:
     /** §7.3: HoldSpaceAvailable clears hold backoff. */
     void hold_space_available() { hold_backoff_.clear(); }
     /** §8.7 step 3: one round ended, for the contested clocks. Exit 1 happens in final_in(). */
-    void round_ended();
+    /** §8.7 step 3 at time `now`, which clocks starting afterwards read too. */
+    void round_ended(u64 now);
+    /** Time for clocks that start before the next round end. */
+    void advance_time(u64 now);
 
     // Evidence, supplied by vote_model or a test script.
     Item *item(u64 id);
