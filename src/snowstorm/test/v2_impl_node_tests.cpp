@@ -3159,6 +3159,136 @@ BOOST_AUTO_TEST_CASE(closure_leaves_a_pending_childs_final_in_at_admission) {
     BOOST_CHECK(!body_of(stats, f.child).effective_in);
 }
 namespace {
+/** Bodies this node has only as Pending, voted to FINAL-in by peers who hold them, beside a kept anchor. */
+struct FinalPending {
+    SnowstormNode node = connected_node(8);
+    TxHandle anchor = tx(9);
+    Time now = 0;
+    JournalSeq seq = 1;
+    explicit FinalPending(std::vector<TxHandle> tracked = {}) {
+        std::vector<AdmittedEntry> entries{{anchor, 1}};
+        Incarnation incarnation = 2;
+        for (const auto &body : tracked) entries.push_back({body, incarnation++});
+        node.apply(tip_event(std::move(entries)), 0);
+    }
+    /** Half the peers also assert `split`, which so gets no run either way. */
+    void finish(const std::vector<TxHandle> &pending, const std::vector<TxHandle> &split = {}) {
+        auto listed = pending;
+        listed.push_back(anchor);
+        std::vector<ShortId> ids;
+        for (const auto &body : listed) ids.push_back(id_of(body));
+        auto with_split = ids;
+        for (const auto &body : split) with_split.push_back(id_of(body));
+        std::sort(ids.begin(), ids.end());
+        std::sort(with_split.begin(), with_split.end());
+        std::vector<std::vector<ShortId>> votes(4, ids);
+        votes.insert(votes.end(), 4, with_split);
+        for (int round = 0; round < 60; ++round) {
+            vote_round(node, now, votes);
+            const auto stats = node.stats();
+            const bool done = std::all_of(pending.begin(), pending.end(), [&](const TxHandle &body) {
+                const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(body); });
+                return found != stats.items.end() && found->finality == Finality::final_in;
+            });
+            if (done) return;
+        }
+        BOOST_FAIL("never FINAL-in");
+    }
+    /** How many double FINAL-in anomalies its admission emitted. */
+    std::size_t admit(const TxHandle &body, Incarnation incarnation) {
+        std::size_t count = 0;
+        for (const auto &action : node.apply(TxAdmitted{{body, incarnation}, ++seq}, now)) {
+            if (const auto *anomaly = std::get_if<ProtocolAnomaly>(&action)) count += anomaly->kind == Anomaly::conflict_double_final_in;
+        }
+        return count;
+    }
+};
+TxHandle spending(std::uint64_t name, std::vector<OutPointKey> inputs) { return std::make_shared<Body>(name, std::move(inputs)); }
+const OutPointKey O1{make_id(61, 3), 0}, O2{make_id(62, 3), 0}, O3{make_id(63, 3), 0};
+} // namespace
+/** §8.5: once per unordered pair. On A-B, C-D and B-C, all FINAL-in, that's 3, where a flag per item
+ * gave 2. */
+BOOST_AUTO_TEST_CASE(double_final_in_is_once_per_pair) {
+    const auto a = spending(1, {O1}), b = spending(2, {O1, O2}), c = spending(3, {O2, O3}), d = spending(4, {O3});
+    {
+        FinalPending f;
+        f.finish({a, b, c, d});
+        BOOST_CHECK_EQUAL(f.admit(a, 10), 0U);
+        BOOST_CHECK_EQUAL(f.admit(b, 11), 1U);
+        BOOST_CHECK_EQUAL(f.admit(d, 12), 0U);
+        BOOST_CHECK_EQUAL(f.admit(c, 13), 2U);
+        const auto stats = f.node.stats();
+        for (const auto &body : {a, b, c, d}) BOOST_CHECK(!body_of(stats, body).effective_in);
+    }
+    {
+        // A-B, then C-D, with B-C the last pair to form.
+        FinalPending f;
+        const auto e = spending(5, {O1}), g = spending(6, {O1, O2}), h = spending(7, {O2});
+        f.finish({e, g, h});
+        BOOST_CHECK_EQUAL(f.admit(h, 10) + f.admit(e, 11), 0U);
+        BOOST_CHECK_EQUAL(f.admit(g, 12), 2U);
+    }
+    {
+        // Two shared outpoints are one pair.
+        FinalPending f;
+        const auto one = spending(1, {O1, O2}), two = spending(2, {O1, O2});
+        f.finish({one, two});
+        BOOST_CHECK_EQUAL(f.admit(one, 10) + f.admit(two, 11), 1U);
+    }
+}
+/** §8.5: a body conflicting a live FINAL-in body, kept or not, is effectively OUT and blocked. C
+ * conflicts only B, B isn't kept, and C gains no IN run until B is gone. */
+BOOST_AUTO_TEST_CASE(third_member_of_a_double_final_chain_stays_out) {
+    const auto a = spending(1, {O1}), b = spending(2, {O1, O2}), c = spending(3, {O2});
+    FinalPending f({c});
+    // C gets no run while the pair finishes.
+    f.finish({a, b}, {c});
+    BOOST_REQUIRE(item_of(f.node.stats(), id_of(c)).finality == Finality::none);
+    BOOST_CHECK_EQUAL(f.admit(a, 10), 0U);
+    BOOST_CHECK_EQUAL(f.admit(b, 11), 1U);
+    auto stats = f.node.stats();
+    BOOST_CHECK(!body_of(stats, a).effective_in);
+    BOOST_CHECK(!body_of(stats, b).effective_in);
+    BOOST_CHECK(!body_of(stats, c).effective_in);
+    BOOST_CHECK(body_of(stats, c).blocked_by_conflict);
+    // YES on C moves its counters and gives no run.
+    const auto counted = item_of(stats, id_of(c)).count_in;
+    const std::vector<std::vector<ShortId>> yes(8, sorted_ids({a, b, c, f.anchor}));
+    vote_round(f.node, f.now, yes);
+    stats = f.node.stats();
+    BOOST_CHECK_GT(item_of(stats, id_of(c)).count_in, counted);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(c)).run_length, 0U);
+    BOOST_CHECK(!body_of(stats, c).effective_in);
+    // With B gone, nothing live conflicts C or A. C then follows its own preference, in no set.
+    f.node.apply(removal(b, 11, ++f.seq), f.now);
+    stats = f.node.stats();
+    BOOST_CHECK(body_of(stats, a).effective_in);
+    BOOST_CHECK(!body_of(stats, c).blocked_by_conflict);
+}
+/** §8.5: C reaching FINAL-in before B gives A-B and B-C, 2 anomalies, and all three stay out. */
+BOOST_AUTO_TEST_CASE(a_chain_all_final_in_reports_each_pair) {
+    const auto a = spending(1, {O1}), b = spending(2, {O1, O2}), c = spending(3, {O2});
+    FinalPending f;
+    f.finish({a, b, c});
+    BOOST_CHECK_EQUAL(f.admit(a, 10), 0U);
+    BOOST_CHECK_EQUAL(f.admit(c, 11), 0U);
+    auto stats = f.node.stats();
+    BOOST_CHECK(body_of(stats, a).effective_in);
+    BOOST_CHECK(body_of(stats, c).effective_in);
+    BOOST_CHECK_EQUAL(f.admit(b, 12), 2U);
+    stats = f.node.stats();
+    for (const auto &body : {a, b, c}) BOOST_CHECK(!body_of(stats, body).effective_in);
+    // Another round reports nothing more, as the pairs already exist.
+    const auto round = open_round(f.node, f.now);
+    const auto every = sorted_ids({a, b, c, f.anchor});
+    for (const auto &[peer, poll] : round.polls) {
+        for (const auto &action : f.node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, every))}, f.now)) {
+            const auto *anomaly = std::get_if<ProtocolAnomaly>(&action);
+            BOOST_CHECK(anomaly == nullptr || anomaly->kind != Anomaly::conflict_double_final_in);
+        }
+    }
+}
+namespace {
 /** The schedule step as first written, with exact integer arithmetic throughout. */
 Error schedule_next_exact(SymbolIndex current, std::uint32_t draw, SymbolIndex max_index, SymbolIndex &next) {
     using Wide = unsigned __int128;
