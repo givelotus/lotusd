@@ -160,12 +160,24 @@ BOOST_AUTO_TEST_CASE(T37_both_sides_of_a_split_at_ninety_sixty_five_and_even) {
                 ov::ItemState mf = stored(true), ms = stored(false);
                 const ov::RoundContext in_set{true};
                 const auto law = item_law(k);
+                // §8.5: larger margin, then lower key, keeps a member. The other is blocked, and a blocked item
+                // gains no IN run, both as the round starts and once the counters have moved.
+                const auto first_is_kept = [&] {
+                    const auto margin = [](const ov::ItemState &m) { return static_cast<std::int64_t>(m.count_in) - static_cast<std::int64_t>(m.count_out); };
+                    return margin(mf) != margin(ms) ? margin(mf) > margin(ms) : first_lower;
+                };
+                const auto clear_in_run = [](ov::ItemState &m) {
+                    if (m.run_side == ov::Side::in) m.clear_run();
+                };
                 // Few rounds, so that neither side reaches FINAL and the contested bound stays far.
                 for (unsigned round = 0; round < 2; ++round) {
                     d.await();
                     vote(d, k, {{idc, k}, {idf, first_yes}, {ids, k - first_yes}});
+                    const bool first_kept_at_start = first_is_kept();
                     mf.round(k, first_yes, k - first_yes, law, in_set);
                     ms.round(k, k - first_yes, first_yes, law, in_set);
+                    clear_in_run(first_kept_at_start ? ms : mf);
+                    clear_in_run(first_is_kept() ? ms : mf);
                     const auto after = s.host.stats(s.node);
                     check_item(after, idf, mf);
                     check_item(after, ids, ms);
@@ -303,23 +315,26 @@ BOOST_AUTO_TEST_CASE(T21_silence_moves_a_preference_only_at_the_narrow_stated_co
     const std::uint32_t k = 37;
     const auto a = threshold(k);
     BOOST_REQUIRE_EQUAL(a, 23U);
-    const auto c = make_body(21700);
-    Scripted s(21700, k + 1, 512, {c}, {}, long_first_round());
+    // §5.4: W emptying at this TimerFired would cut and discard c's item. A conflict set's rule keeps a
+    // member in W on these same replies, since any majority counts there, so W stays nonempty throughout.
+    const auto c = make_body(21700), keep = make_body(21701), rival = make_conflict(21702, keep);
+    Scripted s(21700, k + 1, 512, {c, keep, rival}, {}, long_first_round());
     Driver d(s.host, s.node);
-    const auto idc = s.host.id_of(s.node, c);
+    const auto idc = s.host.id_of(s.node, c), idk = s.host.id_of(s.node, keep);
     // 15 silent, all others YES: below `a`, and ignored.
     d.await();
-    vote(d, k - 15, {{idc, k - 15}});
+    vote(d, k - 15, {{idc, k - 15}, {idk, k - 15}});
     d.end_round();
     expect_counts(s.host.stats(s.node), idc, 0, 0, Preference::in);
     // 14 silent: `a` votes, below t_in, so it counts OUT against a stored-IN item.
     d.await();
-    vote(d, k - 14, {{idc, k - 14}});
+    vote(d, k - 14, {{idc, k - 14}, {idk, k - 14}});
     d.end_round();
+    BOOST_REQUIRE(observed(s.host.stats(s.node), keep).effective_in);
     expect_counts(s.host.stats(s.node), idc, 0, 1, Preference::out);
     // 13 silent: back up to t_in's side, and at stored OUT even t_out is enough.
     d.await();
-    vote(d, k - 13, {{idc, k - 13}});
+    vote(d, k - 13, {{idc, k - 13}, {idk, k - 13}});
     d.end_round();
     expect_counts(s.host.stats(s.node), idc, 1, 1, Preference::out);
 }
