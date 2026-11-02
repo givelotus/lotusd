@@ -49,6 +49,32 @@ inline bool IsSnowstormMessage(std::string_view type) {
  * one allocation rather than a copy of the cumulative set.
  */
 struct SnowstormFrozenLayer {
+    SnowstormFrozenLayer() = default;
+    SnowstormFrozenLayer(const SnowstormFrozenLayer &) = delete;
+    SnowstormFrozenLayer &operator=(const SnowstormFrozenLayer &) = delete;
+    /**
+     * Frees the layers only this one kept alive, in a loop. Releasing them by
+     * recursion overflows a thread's stack on a long chain, and a chain can be
+     * as long as the set: each freeze may hold a single transaction.
+     */
+    ~SnowstormFrozenLayer() {
+        // While this thread unwinds a chain, the layer it is releasing passes
+        // its link back here instead of releasing it.
+        thread_local std::shared_ptr<const SnowstormFrozenLayer> *t_next{nullptr};
+        if (t_next) {
+            *t_next = std::move(prev);
+            return;
+        }
+        std::shared_ptr<const SnowstormFrozenLayer> next{std::move(prev)};
+        t_next = &next;
+        while (next) {
+            // Releasing the last reference runs the branch above, which fills
+            // `next` again. Another holder keeps the rest alive and ends this.
+            [[maybe_unused]] const auto released{std::move(next)};
+        }
+        t_next = nullptr;
+    }
+
     std::shared_ptr<const SnowstormFrozenLayer> prev;
     uint64_t epoch{0};
     std::array<uint8_t, 32> overlay_root{};
