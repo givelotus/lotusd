@@ -4,8 +4,10 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Nucleation relay: short-id transaction announcements (invshort).
 
-1. A node offers sendinvshort after verack. A P2P peer that offers it back
-   gets 8-byte short ids; a peer that does not gets ordinary INVs.
+1. A node offers sendinvshort after verack to a peer advertising
+   NODE_TXRELAY_SHORTIDS. A P2P peer that offers it back gets 8-byte short ids;
+   a peer that does not gets ordinary INVs, and one without the bit is never
+   offered it.
 2. A P2P peer announcing a short id the node lacks gets a getshorttx for it
    under the announced epoch.
 3. Six nodes relay over invshort only and all receive every transaction.
@@ -15,6 +17,8 @@
 """
 
 from test_framework.messages import (
+    NODE_NETWORK,
+    NODE_TXRELAY_SHORTIDS,
     TXRELAY_INVSHORT,
     msg_invshort,
     msg_sendinvshort,
@@ -50,6 +54,9 @@ class ShortIdPeer(P2PInterface):
         self.getshorttx.append(message)
 
 
+CAPABLE = NODE_NETWORK | NODE_TXRELAY_SHORTIDS
+
+
 class TxRelayInvShortTest(BitcoinTestFramework):
     num_nodes = 6
     topology = "none"
@@ -67,12 +74,16 @@ class TxRelayInvShortTest(BitcoinTestFramework):
         self.wallet.rescan_utxos()
         self.log.info("Short ids only to peers that negotiate them")
         stock = node.add_p2p_connection(ShortIdPeer(offer=False))
-        nucl = node.add_p2p_connection(ShortIdPeer(offer=True))
+        declined = node.add_p2p_connection(ShortIdPeer(offer=False), services=CAPABLE)
+        nucl = node.add_p2p_connection(ShortIdPeer(offer=True), services=CAPABLE)
         self.wait_until(lambda: nucl.offered is not None)
+        self.wait_until(lambda: declined.offered is not None)
         assert_equal(nucl.offered & TXRELAY_INVSHORT, TXRELAY_INVSHORT)
         nucl.sync_with_ping()
         txid = self.wallet.send_self_transfer(from_node=node)["txid"]
         self.wait_until(lambda: int(txid, 16) in stock.invs)
+        self.wait_until(lambda: int(txid, 16) in declined.invs)
+        assert_equal(stock.offered, None)
         self.wait_until(lambda: len(nucl.short_ids) == 1)
         assert int(txid, 16) not in nucl.invs
         epoch, _ = nucl.short_ids[0]
@@ -82,7 +93,7 @@ class TxRelayInvShortTest(BitcoinTestFramework):
     def test_request(self):
         node = self.nodes[0]
         self.log.info("A missing short id is fetched with getshorttx")
-        nucl = node.add_p2p_connection(ShortIdPeer(offer=True))
+        nucl = node.add_p2p_connection(ShortIdPeer(offer=True), services=CAPABLE)
         self.wait_until(lambda: nucl.offered is not None)
         nucl.sync_with_ping()
         tx = self.wallet.create_self_transfer()["tx"]
