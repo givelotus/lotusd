@@ -516,6 +516,12 @@ public:
         }
         // A reply: it must answer the POLL being applied, with its header echoed.
         require(inbound_poll != nullptr && inbound_poll->message, "node emitted a reply outside a POLL");
+        // §6.12: a refused repair request may draw an abstention, which echoes the request's header.
+        if (const auto *request = std::get_if<oracle_wire::RepairReq>(&*inbound_poll->message)) {
+            const auto *abstain = std::get_if<oracle_wire::Abstain>(&*parsed.message);
+            require(abstain != nullptr && abstain->header == request->header, "a repair request drew a reply other than an echoing abstention");
+            return;
+        }
         const auto &asked = std::get<oracle_wire::Poll>(*inbound_poll->message);
         const auto header = std::visit(
             [](const auto &m) -> oracle_wire::Header {
@@ -595,7 +601,7 @@ public:
         std::optional<oracle_wire::Parsed> inbound;
         if (const auto *wire_message = std::get_if<WireMessage>(&event)) {
             auto parsed = oracle_wire::parse(wire_message->bytes);
-            if (parsed.verdict == oracle_wire::Verdict::ok && std::holds_alternative<oracle_wire::Poll>(*parsed.message)) inbound = std::move(parsed);
+            if (parsed.verdict == oracle_wire::Verdict::ok && (std::holds_alternative<oracle_wire::Poll>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReq>(*parsed.message))) inbound = std::move(parsed);
         }
         std::optional<Stats> before;
         if (full_observation()) before = owner.core->stats();
