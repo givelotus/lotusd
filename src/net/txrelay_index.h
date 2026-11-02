@@ -46,9 +46,6 @@ enum Feature : uint64_t {
     TXRELAY_RECON = 1 << 1,
     //! Complete immutable full-mempool scope5 framing (not legacy windows).
     TXRELAY_FULL_MEMPOOL = 1 << 3,
-    // Accept sealedheader block announcements and unsolicited shorttx bodies.
-    // This is separate from ordinary compact blocks and short-id requests.
-    TXRELAY_HIGH_BANDWIDTH = 1 << 2,
 };
 /** Version of the sendinvshort message we send */
 static constexpr uint32_t SENDINVSHORT_VERSION{1};
