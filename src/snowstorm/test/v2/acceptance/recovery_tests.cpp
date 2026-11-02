@@ -613,9 +613,10 @@ BOOST_AUTO_TEST_CASE(T19_callback_before_and_after_result_reach_the_same_state) 
 
 BOOST_AUTO_TEST_CASE(T19_body_after_its_epoch_froze_enters_open_and_consumes_the_dormant_record) {
     // Mutation: keeping the target across a freeze votes a later epoch with old evidence, which §5.5
-    // forbids; failing to consume it holds the reservation until the tip.
+    // forbids; failing to consume it holds the reservation until the tip. `next` keeps W nonempty in
+    // the next epoch, so §7.4 row 2 isn't what sends x to U.
     Rig r(0x743139640004ULL);
-    const auto x = make_body(0x8004);
+    const auto x = make_body(0x8004), next = make_body(0x8005);
     r.stall_everywhere(x);
     for (unsigned round = 0; round < 2; ++round) r.round_matching();
     // An inbound poll discloses x without spending the run.
@@ -624,9 +625,11 @@ BOOST_AUTO_TEST_CASE(T19_body_after_its_epoch_froze_enters_open_and_consumes_the
     const auto id = fetches.front().short_id;
     const auto targeted = r.st();
     BOOST_REQUIRE_EQUAL(find_record(targeted, id)->recovery_epoch, targeted.epoch);
+    r.host.admit(r.node, next);
     r.drive_freeze();
     const auto after_freeze = r.st();
     BOOST_REQUIRE_EQUAL(after_freeze.epoch, 2U);
+    BOOST_REQUIRE(has_class(after_freeze, next, BodyClass::active));
     const auto *dormant = find_record(after_freeze, id);
     BOOST_REQUIRE(dormant != nullptr);
     BOOST_CHECK_NE(dormant->recovery_epoch, after_freeze.epoch);
