@@ -156,7 +156,10 @@ struct Counters {
     std::uint64_t late_replies{};
     std::uint64_t held_bodies{};
     std::uint64_t hold_backoffs{};
+    std::uint64_t hold_budget_refusals{};
     std::uint64_t contested_sets{};
+    std::uint64_t contested_marks_dropped{};
+    std::uint64_t rescues_deferred{};
     std::uint64_t catchup_rounds{};
     std::uint64_t repairs_started{};
     std::uint64_t repair_polls{};

@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v5 actually contradicts |
+| Retired | 13 | Asserts something v5.1 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -266,3 +266,31 @@ Where this section differs from a row above, this section wins. Dispositions abo
 | T52 late replies | §§6.5, 6.9, 11.5 | `vote_model` | The record's oldest-stands rule, reply time above two rounds, kind 4 not measuring, release on disconnect, and no vote. The node review's scenarios at K=D, with N=4, 8 and 16 and a ×16 RTT jump |
 
 Tests must cover both `-parallelmempool` settings in the daemon boundary cases.
+
+## Changes for contract v5.1
+
+Where this section differs from an earlier one, this section wins. The same warning applies: don't pin a simulated number as a required result. **T45 and T38 as written for v5 can't pass and are replaced here.** No test should pin §13's refused-body stall as required behaviour: it is an open defect, and a fix is expected to change it.
+
+| Group | Change |
+|---|---|
+| T10 | Adds `hold_budget`: nonpunitive, no mark, backoff |
+| T12 | Adds retries at most one per `rescue_interval`, by operation count |
+| T19 | Row 2 no longer excludes contested members. In the idle column, a contested open body becomes active and makes no cut due, and any other stays in `U` |
+| T27 | A contested member keeps its IN run, and its stored preference has no effect until a lift |
+| T30 | `K=min(K,D)` at each round start. No clear at `D>=K`, at most one clear per value of K per epoch below it, no unsampled places, majority counters kept. **Replaces "K lowered only at `D<t_in(K)`".** The review's case: K latched at 37, D falls to 24, one silent or always-NO peer, and every item stays in, with freezing |
+| T31 | A `hold_budget` on a FINAL-in record enters waiting, and backoff doesn't stop its retries |
+| T32 | Its catch-up half follows T42 and T45 below |
+| T38 contested state | Clock per outpoint, running across rollovers, earliest for a merged set, 30 rounds, immunity with a FINAL-in or frozen member. **A mark survives rollover and idle cuts and clears at tip reset, replacing "clearing at rollover".** A later body spending the outpoint is marked, and a lone body keeps its mark. FINAL-in lifts the marks on the outpoints it spends. A denial bit lifts at a later `TxAdmitted` giving two tracked spenders, and a bound bit doesn't. The limit of `max_indexed_inputs`, with a count |
+| T39 hold outcomes and bounds | `conflict_outpoints` required on `hold_limit` and illegal on anything else: unsorted, duplicate, empty, oversized. A mark on an outpoint no tracked body spends yet, applied when the body arrives, in both orders. `hold_budget` sets no mark. `HoldSpaceAvailable` clears backoff, then a disclosure refetches, in order, across a tip change too. The one-shot limit counts distinct bodies, and an over-limit body draws `hold_limit`. An over-donor-limit body draws `hold_budget` |
+| T40 | Adds the pause between steps |
+| T42 catch-up trigger | At `> K-a`, including the larger side of a split at a 35% other-prefix share. Not at `K-a` exactly, one round or inbound polls. `prefix_isolated_rounds` at the same count |
+| T43 catch-up subset | At K=3, D=3 and at K=D=37, with every peer honest, on 200 ms links: a run reaches its length. Rounds no closer than the poll interval. A refused poll doesn't restart the responder's interval. The probe is outside K, casts no vote, and exit needs a non-abstaining probe plus a freeze, or `W` empty |
+| T44 | A superset whose extra nobody selects freezes nothing more, and moves to the standing interval after the wait |
+| T45 minorities | **At 75-80% holders, the minority that hasn't frozen takes the winner and freezes other traffic.** A denied node freezes nothing more while holders' roots differ, then recovers after `HoldSpaceAvailable`. A marked node holding the winner recovers on FINAL-in. A node that froze the loser: anomaly, batch unchanged, standing interval, **no later batch, replacing "other items appended"**, unless at least `a` peers share its root, and reset at the tip |
+| T46 | Adds the probe's charge, and the interval at 500 ms |
+| T50 | Adds a hostile share of reporters occupying repair capacity, not just one peer |
+| T52 | A frame under 82 bytes sets no estimate |
+
+| New group | Section | Oracle | Required cases |
+|---|---|---|---|
+| T53 hostile retained reply | §§6.7, 12 | Hand count, on the fixed peel form | A hostile retained `max_cells` reply under a stream of admissions: attempts bounded by `rescue_interval` whatever the rate, round robin across dirty replies, a dirty reply released at round end, no timer scheduled, deterministic across runs. Measure the time per attempt at M=65536. The measurement isn't a pass condition |
