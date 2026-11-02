@@ -292,6 +292,15 @@ public:
      */
     virtual void RelayTransaction(const TxId &txid) = 0;
 
+    /**
+     * Announce mempool transactions to every relay peer that may lack them,
+     * reconciling peers included. A peer told of one already, by this or by any
+     * other relay on this connection, isn't told again.
+     *
+     * @return the number of announcements queued.
+     */
+    virtual size_t RelayStalled(std::span<const TxId> txids) = 0;
+
     /** Batch interface; implementations may coalesce peer locking. */
     virtual void
     RelayTransactionBatch(std::span<const CTransactionRef> txs,

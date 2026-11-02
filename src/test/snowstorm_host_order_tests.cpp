@@ -711,6 +711,38 @@ BOOST_AUTO_TEST_CASE(winner_trimmed_as_it_moves_in_is_held_again) {
     BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*winner).has_value()));
 }
 
+BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
+    args.ForceSetArg("-snowstormstalledrelaysecs", "30");
+    StartHost();
+    const auto tx{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2, true, 2)};
+    AdmitDirectly(tx);
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("stalled_relay_bodies"), 0);
+    SetMockTime(GetTime() + 31);
+    BOOST_CHECK(MempoolReaches([&] { return HostCounter("stalled_relay_bodies") == 1; }));
+    // Past the next look.
+    UninterruptibleSleep(std::chrono::milliseconds{2500});
+    BOOST_CHECK_EQUAL(HostCounter("stalled_relay_bodies"), 1);
+    SetMockTime(0);
+}
+
+BOOST_AUTO_TEST_CASE(stalled_relay_skips_held_and_frozen_until_a_tip) {
+    args.ForceSetArg("-snowstormstalledrelaysecs", "30");
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    const auto frozen{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2, true, 2)};
+    AdmitDirectly(frozen);
+    Freeze({frozen});
+    Settle();
+    SetMockTime(GetTime() + 31);
+    // Only the loser: it's in the mempool, not frozen, and whatever its class.
+    BOOST_CHECK(MempoolReaches([&] { return HostCounter("stalled_relay_bodies") == 1; }));
+    UninterruptibleSleep(std::chrono::milliseconds{2500});
+    BOOST_CHECK_EQUAL(HostCounter("stalled_relay_bodies"), 1);
+    SetMockTime(0);
+}
+
 BOOST_AUTO_TEST_CASE(body_spending_what_it_replaces_is_refused) {
     StartHost();
     const auto [loser, other]{Conflict()};

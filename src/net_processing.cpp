@@ -1047,6 +1047,8 @@ public:
     void SendPings() override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void RelayTransaction(const TxId &txid) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
+    size_t RelayStalled(std::span<const TxId> txids) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void RelayTransactionBatch(
         std::span<const CTransactionRef> txs,
         std::optional<bool> is_local = std::nullopt) override
@@ -4172,6 +4174,61 @@ void PeerManagerImpl::RelayTransaction(const TxId &txid) {
     if (queued >= m_next_relay_drain.load(std::memory_order_relaxed)) {
         m_connman.WakeMessageHandler();
     }
+}
+
+size_t PeerManagerImpl::RelayStalled(std::span<const TxId> txids) {
+    using EntryFacts = txrelay::RelayInventoryQueue::EntryFacts;
+    struct Due {
+        TxId txid;
+        uint64_t rank;
+        EntryFacts facts;
+    };
+    const auto index_now{GetTime<std::chrono::microseconds>()};
+    const uint64_t removal_seq{m_mempool.GetRemovalSequence()};
+    std::vector<Due> due;
+    due.reserve(txids.size());
+    {
+        RCULock lock;
+        for (const TxId &txid : txids) {
+            m_mempool.withEntry(txid, [&](const CTxMemPoolEntry &entry) {
+                due.push_back({txid, entry.GetEntryId(),
+                               EntryFacts{entry.GetFee(),
+                                          static_cast<uint32_t>(entry.GetTxSize()),
+                                          removal_seq}});
+            });
+        }
+    }
+    if (due.empty()) return 0;
+    for (const Due &item : due) {
+        m_txrelay_index.Add(item.txid, index_now);
+        if (!m_mempool.exists(item.txid)) m_txrelay_index.Remove(item.txid);
+    }
+    std::vector<PeerRef> peers;
+    {
+        LOCK(m_peer_mutex);
+        peers.reserve(m_peer_map.size());
+        for (const auto &[id, peer] : m_peer_map) peers.push_back(peer);
+    }
+    size_t announced{0};
+    for (const PeerRef &peer : peers) {
+        auto *relay{peer->GetTxRelay()};
+        if (!relay) continue;
+        LOCK(relay->m_tx_inventory_mutex);
+        if (!relay->m_relay_ready ||
+            !WITH_LOCK(relay->m_bloom_filter_mutex, return relay->m_relay_txs)) {
+            continue;
+        }
+        for (const Due &item : due) {
+            if (relay->m_tx_inventory_known_filter.contains(item.txid)) continue;
+            relay->m_tx_inventory_to_send.SetRank(item.txid, item.rank, item.facts);
+            ++announced;
+        }
+    }
+    if (announced > 0) {
+        m_txrelay_wake.store(true, std::memory_order_relaxed);
+        m_connman.WakeMessageHandler();
+    }
+    return announced;
 }
 
 void PeerManagerImpl::RelayTransactionBatch(
