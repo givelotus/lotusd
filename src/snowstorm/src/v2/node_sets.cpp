@@ -180,6 +180,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
         }
         return ApiError::ok;
     }
+    if (repair_admission(entry, id)) return ApiError::ok;
     // §7.4 row 2: everything else enters U.
     insert_body(entry, id);
     open_set_changed();
@@ -699,6 +700,7 @@ void SnowstormNode::Impl::freeze() {
     release_round();
     make_records_dormant();
     clear_conflict_marks();
+    clear_repairs();
     for (const auto &body : bodies_) {
         if (body.in_w) {
             body.cls = BodyClass::frozen;

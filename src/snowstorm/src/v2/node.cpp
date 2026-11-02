@@ -151,6 +151,8 @@ std::optional<Time> SnowstormNode::Impl::next_wakeup() const {
         consider(earliest);
     }
     if (!deadlines_.empty()) consider(deadlines_.begin()->first);
+    for (const auto &session : repairs_) consider(session.deadline);
+    for (const auto &fetch : repair_fetches_) consider(fetch.deadline);
     return at;
 }
 /** §6.9: earliest future time the host should fire. An obsolete timer is harmless. */
@@ -169,6 +171,7 @@ void SnowstormNode::Impl::handle(const TimerFired &) {
     if (!has_tip_) return;
     if (round_.open && now_ >= round_.deadline) end_round(round_.deadline);
     expire_records();
+    expire_repairs();
     if (idle_cut_ready() && (!last_cut_ || now_ - *last_cut_ >= config_.min_cut_interval)) perform_automatic_cut();
     if (can_open_round() && now_ >= earliest_round_open()) open_round();
 }
@@ -198,6 +201,7 @@ void SnowstormNode::Impl::handle(const PeerDisconnected &event) {
         drop_retained(i);
     }
     forget_donor(event.peer);
+    forget_repair_peer(event.peer);
     peer_timing_.erase(event.peer);
     peers_.erase(found);
 }
@@ -219,6 +223,15 @@ void SnowstormNode::Impl::handle(const WireMessage &event) {
     if (bytes.size() < COMMON_HEADER_BYTES) { misbehaved(event.peer, Misbehavior::malformed_message); return; }
     if (bytes[1] == static_cast<Byte>(Kind::poll)) {
         handle_poll(event.peer, found->second, bytes);
+        return;
+    }
+    // §6.12: repair frames are correlated apart from a round's slots.
+    if (bytes[1] == static_cast<Byte>(Kind::repair_req)) {
+        handle_repair_request(event.peer, found->second, bytes);
+        return;
+    }
+    if (bytes[1] == static_cast<Byte>(Kind::repair_reply)) {
+        handle_repair_reply(event.peer, bytes);
         return;
     }
     const auto correlation = peek_correlation(bytes);
@@ -345,6 +358,11 @@ Stats SnowstormNode::Impl::stats() const {
     node_based("batch_index", detail::R_PREFIX_INDEX, l.max_batches);
     node_based("peers", detail::R_PEERS, l.max_peers);
     node_based("peer_timing", detail::R_PEER_TIMING, l.max_peers);
+    {
+        std::uint64_t repair_bytes = vector_bytes(repairs_) + vector_bytes(repair_fetches_) + vector_bytes(repair_failed_);
+        for (const auto &session : repairs_) repair_bytes += vector_bytes(session.ranges);
+        variable("repair", repair_bytes);
+    }
     bounded_vector("donors", donor_records, donor_capacity, sizeof(PeerId), l.max_donor_records);
     bounded_vector("batches", batches_.size(), batches_.capacity(), sizeof(detail::BatchRecord), l.max_batches);
     variable("batch_ids", batch_id_bytes);
