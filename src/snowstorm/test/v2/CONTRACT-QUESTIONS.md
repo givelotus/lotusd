@@ -130,3 +130,11 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 
 - The map asks for the several-holders change to `T12_fifty` to be recorded before freeze. It is recorded only in the test comment, because `docs/` is off limits to this lane.
 - CONTRACT-v1 `check_frozen` already fails by design. Registering v2 in `test/CMakeLists.txt` changes that frozen file, as the brief instructed.
+
+**From contract v5.6.1.**
+
+- **Closure for an unkept child.** `blocked_by_dependency` is set for a child whose parent is outside the prefix and W, whichever other flag it has, so an unkept stored-OUT member can carry both flags. The contract says "every active non-kept child that violates". The node agrees on every graph T27 ran.
+- **A body with no contributing bucket place.** The review's Pending gap is open in this contract, so no case pins a Pending child.
+- **The fallback's floor.** `RoundContext::fallback_floor` is a parameter. T37 votes above both `a` and K-floor(K/5), or below both, so it doesn't pin a value between them.
+- **The third member of a chain.** Once A and B are both FINAL-in and neither is kept, the third member C conflicts with nothing kept, so T27 expects it in W. §8.5 names only A and B.
+- **`T9_three_node_pending_reference_holder_and_absent_peer`** keeps its name, because the retirement map lists it. It runs at K=8.
