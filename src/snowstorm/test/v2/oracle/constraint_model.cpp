@@ -277,6 +277,8 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         const auto &body = candidate->body;
         bool ok = !dropped.contains(body.key) && !conflicts_with_prefix(body);
         for (const auto *k : kept) ok = ok && !directly_conflict(body, k->body);
+        // §8.5: and no other live FINAL-in body, kept or not. `dropped` holds only the pairs themselves.
+        for (const auto &a : active) ok = ok && (&a == candidate || !final_in(a) || !directly_conflict(body, a.body));
         if (ok) {
             kept.push_back(candidate);
             if (!candidate->stored_in) result.preferred_stored_out.insert(body.key);

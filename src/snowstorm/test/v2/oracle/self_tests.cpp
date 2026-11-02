@@ -837,6 +837,29 @@ void constraint_cases() {
     pair = {{x, true, k::Final::in}, {y, true, k::Final::in}};
     result = k::evaluate(pair, {});
     CHECK(result.working.empty() && result.double_final_in.size() == 1);
+    // §8.5, v5.8: a body conflicting any live FINAL-in body is out, kept or not. Chain x-y-z, then w on z.
+    const auto chain_x = body(0x58, {confirmed(0x58)}), chain_y = body(0x59, {confirmed(0x58), confirmed(0x59)}), chain_z = body(0x5a, {confirmed(0x59), confirmed(0x5a)}), chain_w = body(0x5b, {confirmed(0x5a)});
+    for (const bool stored_in : {true, false}) {
+        std::vector<k::Active> third{{chain_x, true, k::Final::in}, {chain_y, true, k::Final::in}, {chain_z, stored_in, k::Final::none, 8, 0}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.double_final_in.size() == 1 && result.blocked_by_conflict.contains(chain_z.key));
+    }
+    // A contested third member keeps its exception: not blocked, and it can still make another pair.
+    {
+        std::vector<k::Active> third{{chain_x, true, k::Final::in}, {chain_y, true, k::Final::in}, {chain_z, true, k::Final::none, 8, 0, true}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.contested.contains(chain_z.key) && !result.blocked_by_conflict.contains(chain_z.key));
+        third = {{chain_x, true, k::Final::in}, {chain_y, true, k::Final::in}, {chain_z, true, k::Final::in}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.double_final_in.size() == 2);
+        third.push_back({chain_w, true, k::Final::in});
+        result = k::evaluate(third, {});
+        CHECK(result.working.empty() && result.double_final_in.size() == 3);
+        // Both ends FINAL-in and the middle not: both kept, and the middle is out.
+        third = {{chain_x, true, k::Final::in}, {chain_y, true, k::Final::none, 8, 0}, {chain_z, true, k::Final::in}};
+        result = k::evaluate(third, {});
+        CHECK(result.working.size() == 2 && result.double_final_in.empty() && result.blocked_by_conflict.contains(chain_y.key));
+    }
     // Conflict with the prefix blocks a FINAL-in.
     const std::vector<o::Body> frozen_x{x};
     std::vector<k::Active> loser{{y, true, k::Final::in}};
@@ -848,6 +871,10 @@ void constraint_cases() {
     result = k::evaluate(no_restore, {});
     CHECK(result.working.empty());
     CHECK(result.blocked_by_conflict.contains(loser_w.key) && result.blocked_by_dependency.contains(winner.key));
+    // §8.5, v5.8: the same with the winner FINAL-in, and a rival that outvotes it.
+    no_restore = {{q, false}, {winner, true, k::Final::in, 8, 0}, {loser_w, true, k::Final::none, 8, 0}};
+    result = k::evaluate(no_restore, {});
+    CHECK(result.working.empty() && result.blocked_by_conflict.contains(loser_w.key) && result.blocked_by_dependency.contains(winner.key));
     // Enumeration and iteration agree over random instances.
     std::mt19937_64 rng(11);
     for (int trial = 0; trial < 3000; ++trial) {
