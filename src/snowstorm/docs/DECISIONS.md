@@ -295,7 +295,7 @@ additive. Only T33 and that row would change.
    able to change anything else, and an over-quota donor is not registered.
 6. **M4.** Row 2 is now an open body, ahead of the quota row, because it creates no claim.
    While suspended, only an `awaiting_admission` record retargets from dormant.
-7. **M5.** A cut stays due until performed, and only `TimerFired` performs an idle cut. A
+7. **M5.** A cut stays due until performed, and only `TimerFired` performs an automatic idle cut. A
    cut with an empty selection counts as performed.
 8. **M6.** The decay's `normal` is computed at the next round start, for that round's sample.
 9. **M7 and L4.** One list per scope, inclusive of its `R`. Generators need arbitrary
@@ -332,3 +332,15 @@ D17 stands. These correct its reasoning, at `origin/main` `666033be0e`, and name
 ### Declined
 
 Nothing in the re-review's Medium or Low lists was declined.
+
+## Contract v4.1 corrections
+
+v4.1 applies corrections V1 to V6 and the smaller notes from the "v4 verification" section of
+`docs/plans/snowstorm-node/contract-v3-review.md`. It adds no decision, and everything stays
+provisional. Two entries needed a definition rather than rewording:
+
+- **Refund (V5).** v4's "difference between that bound and the cells actually sent" could read
+  as refunding nearly everything. It now reads `reply_cell_room` minus cells sent, so a
+  mid-extension abstention, which sends none, refunds that part only.
+- **Sizing and votes (V4).** Sizing, and any platform variation in it, can change abstentions,
+  runs and FINAL timing. It cannot change what a decoded reply votes.

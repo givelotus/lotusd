@@ -5,8 +5,9 @@
 #include <snowstorm/v2/wire.h>
 #include <variant>
 /** @defgroup snowstorm_v2_sizing Snowstorm request and fallback sizing policy
- * CONTRACT ONLY. §6.8. Sizing affects bytes and rounds only; it can never change a
- * vote, a root or a membership decision. The interface and its hostile-input bounds are
+ * CONTRACT ONLY. §6.8. Sizing can change bytes, rounds and whether a reply decodes, and so
+ * abstentions, runs and FINAL timing. It can never change a root, what a decoded reply votes
+ * or a REPLY_MATCH. The interface and its hostile-input bounds are
  * normative. The policy itself is open: defaults are configurable starting points, not
  * measured recommendations, and sizing evidence is under separate review.
  * @{
@@ -32,8 +33,8 @@ struct ResidualCell {
     SymbolIndex index{};
     bool empty{};
 };
-/** §6.8: caller-owned scratch for one estimate from residual cells. Floating point here can
- * change bytes and rounds only, never a vote, root or membership decision. */
+/** §6.8: caller-owned scratch for one estimate from residual cells. Floating point here has
+ * only the effects sizing can have: it never changes a root or what a decoded reply votes. */
 struct ResidualTerm {
     double log_q{};
     double p{};
@@ -56,7 +57,7 @@ struct FallbackInput {
     std::uint64_t nonzero_residuals{};
     /** §6.8: smallest sent probe index whose residual is zero, else the largest sent. */
     SymbolIndex probe_bracket{};
-    /** §6.8: this attempt's residual, strictly ascending by index, with `workspace` at least
+    /** §6.8: this attempt's pre-peel residual, strictly ascending by index, with `workspace` at least
      * as long. Both are borrowed for the call and retained by nothing. */
     std::span<const ResidualCell> residual_cells;
     std::span<ResidualTerm> workspace;

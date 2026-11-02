@@ -4,7 +4,7 @@
 
 ## What it would do
 
-If a strict majority decides a body that a host refused on policy alone, a host could choose to admit it under consensus rules. That could also help with the split in §13, because a node could replace its conflicting body. It would not help a split with no majority: nothing reaches FINAL-in there. It never allows a body that fails consensus validation.
+If a strict majority decides a body that a host refused on policy alone, a host could choose to admit it under consensus rules. That could also help with the split in §13, because a node could replace its conflicting body. It would not help a split with no majority, since nothing reaches FINAL-in there. By calculation, assuming independent support at K=32, a FINAL-in trigger does not help a 65/35 split either: an item run faces the same binomial at a tighter budget, so it needs at least the roughly 3.3 million rounds of §13. It helps only above about 72% agreement. A lower split would need a trigger on majority preference, which is a weaker condition. A simulation is checking these numbers. It never allows a body that fails consensus validation.
 
 ## Why v2's query was removed
 

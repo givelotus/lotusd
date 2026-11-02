@@ -1,14 +1,14 @@
 # Snowstorm executable contract
 
-## Contract v4 status
+## Contract v4.1 status
 
-**Contract v4 is a contract only. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`. That hash identifies a draft resolving the independent re-review of v3, not a frozen revision. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
+**Contract v4.1 is a contract only. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `442fd5031635f07d049dd0cc982c2722e18d227c6dd94ab79dc1728c16a43706`. That hash identifies a draft resolving the independent re-review of v3 and its v4 verification, not a frozen revision. The v4 draft, SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4-span.md`. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
 
 All its decisions are provisional and no owner answer exists yet, and the rules marked [SIM] are subject to a simulation lane. [DECISIONS.md](docs/DECISIONS.md) lists what is open.
 
-No manifest for v2, v3 or v4 exists. `ACCEPTANCE.sha256` still records v1, and it is unchanged. **`check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` therefore fail at this commit, and this is expected.** The checked-in specification, this file and `node.h` differ from the v1 manifest, and `include/snowstorm/v2/` contains files it does not list. Do not update the manifest to make them pass. [The freeze procedure](docs/V2-FREEZE-PROCEDURE.md) defines how the contract freezes, and how to verify v1 from its own commits in the meantime.
+No manifest for any contract after v1 exists. `ACCEPTANCE.sha256` still records v1, and it is unchanged. **`check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` therefore fail at this commit, and this is expected.** The checked-in specification, this file and `node.h` differ from the v1 manifest, and `include/snowstorm/v2/` contains files it does not list. Do not update the manifest to make them pass. [The freeze procedure](docs/V2-FREEZE-PROCEDURE.md) defines how the contract freezes, and how to verify v1 from its own commits in the meantime.
 
-Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted, changed or retired, with its node count. Build counts, trial results and link states below are v1 history, and are not evidence for v4.
+Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted, changed or retired, with its node count. Build counts, trial results and link states below are v1 history, and are not evidence for v4.1.
 
 ### Contract changes to the sections below
 
@@ -26,7 +26,7 @@ These replace the v1 obligations when the new tests exist. Prescribed counts car
 |---|---|---|---|
 | T1–T5 | §2, §4 | Kept | All v1 workloads unchanged |
 | T6 | None (implementation primitive) | Kept | `SetStore` primitive. No normative section requires it; re-map if the implementation stops using logs or pins |
-| T7 | §6 | Adapted, one changed | 7,000 fresh poll-and-reply trials, on at least 4 nodes |
+| T7 | §6 | Adapted, two changed | 7,000 fresh poll-and-reply trials, on at least 4 nodes |
 | T8 | §§5, 7 | Adapted, two changed, one retired | Consecutive rounds, all removal reasons, body and disconnect ordering, at `D>=3` |
 | T9 | §§6.7, 7.1 | Two changed | 5/20/100 nodes; a 3-node case moves to at least 4 because `D<3` idles |
 | T10 | §§7.1–7.4 | Adapted, one changed, one retired | Fake and real mixtures, probation, policy refusal, stale tokens |
