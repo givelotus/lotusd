@@ -479,4 +479,252 @@ BOOST_AUTO_TEST_CASE(T37_final_in_lengths_at_k37) {
     BOOST_CHECK(find_item(after, idc)->preference == Preference::in);
 }
 
+// §8.2's fallback, away from the floor's value: the replies are above both `a` and K-floor(K/5), or below both.
+// Mutation: no fallback fails the plurality's counts, and a move at y=n or under the floor fails the rest.
+BOOST_AUTO_TEST_CASE(T37_the_fallback_moves_on_a_plurality_above_the_floor_at_k8_and_k37) {
+    struct Row {
+        std::uint32_t k, voters, larger, even_voters, under_voters, under_yes;
+    };
+    for (const auto &row : {Row{8, 7, 4, 6, 5, 3}, Row{37, 31, 18, 30, 22, 12}}) {
+        BOOST_TEST_CONTEXT("K=" << row.k) {
+            const auto seed = seed_with_lower_first(37800 + row.k * 10);
+            const auto a = make_body(seed), b = make_conflict(seed + 1, a), c = make_body(seed + 2);
+            Scripted s(seed, row.k + 1, 512, {c, a, b}, sample(row.k), long_first_round());
+            Driver d(s.host, s.node);
+            const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c);
+            const auto smaller = row.voters - row.larger;
+            // Neither side is over K/2, and the plurality moves each member its own way.
+            BOOST_REQUIRE_LE(row.larger, row.k / 2);
+            d.await();
+            vote(d, row.voters, {{idc, row.voters}, {ida, row.larger}, {idb, smaller}});
+            expect_counts(s.host.stats(s.node), ida, 1, 0, Preference::in);
+            expect_counts(s.host.stats(s.node), idb, 0, 1, Preference::out);
+            d.await();
+            vote(d, row.voters, {{idc, row.voters}, {ida, smaller}, {idb, smaller}});
+            expect_counts(s.host.stats(s.node), ida, 1, 1, Preference::in);
+            expect_counts(s.host.stats(s.node), idb, 0, 2, Preference::out);
+            // y=n moves nothing.
+            d.await();
+            vote(d, row.even_voters, {{idc, row.even_voters}, {ida, row.even_voters / 2}, {idb, row.even_voters / 2}});
+            expect_counts(s.host.stats(s.node), ida, 1, 1, Preference::in);
+            expect_counts(s.host.stats(s.node), idb, 0, 2, Preference::out);
+            // Under the floor, a plurality moves nothing.
+            d.await();
+            vote(d, row.under_voters, {{idc, row.under_voters}, {ida, row.under_yes}, {idb, row.under_yes}});
+            expect_counts(s.host.stats(s.node), ida, 1, 1, Preference::in);
+            expect_counts(s.host.stats(s.node), idb, 0, 2, Preference::out);
+        }
+    }
+}
+
+// §8.5's closure, all at K=32: a=21, t_in=22, t_out=17, gate 27. Thirty voters, so 10 YES counts OUT with no OUT run.
+// Mutation: flagging only a kept body, or skipping the clear at step 3, keeps the run. Reading step 2's blocking
+// after step 3 gives no run in the first such round, or one a round early when the parent returns.
+BOOST_AUTO_TEST_CASE(T27_a_stored_out_child_in_no_set_loses_its_run_when_its_parent_leaves_and_regains_it_after) {
+    const std::uint32_t k = 32;
+    const auto c = make_body(27900), p = make_body(27901), child = make_child(27902, {p});
+    Scripted s(27900, k + 1, 512, {c, p, child}, sample(k), long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idh = s.host.id_of(s.node, child);
+    const auto go = [&](std::uint32_t parent_yes, std::uint32_t child_yes) {
+        d.await();
+        vote(d, 30, {{idc, 30}, {idp, parent_yes}, {idh, child_yes}});
+        return s.host.stats(s.node);
+    };
+    go(22, 10);
+    auto after = go(10, 10);
+    expect_counts(after, idh, 0, 2, Preference::out);
+    expect_counts(after, idp, 1, 1, Preference::in);
+    BOOST_CHECK(observed(after, p).effective_in);
+    BOOST_CHECK(!observed(after, child).effective_in);
+    BOOST_CHECK(!observed(after, child).blocked_by_dependency);
+    // The parent leaves W at step 3 of the round that gave the child a run at step 2, so the run clears there.
+    after = go(10, 30);
+    BOOST_CHECK(!observed(after, p).effective_in);
+    BOOST_CHECK(observed(after, child).blocked_by_dependency);
+    BOOST_CHECK(!observed(after, child).blocked_by_conflict);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_score, 0U);
+    expect_counts(after, idh, 1, 2, Preference::out);
+    // The next step 2 gives none, and the counters go on: 1:3 to 4:3 brings the parent back at the last of these.
+    after = go(10, 30);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    BOOST_CHECK(observed(after, child).blocked_by_dependency);
+    for (unsigned round = 0; round < 2; ++round) {
+        after = go(22, 30);
+        BOOST_CHECK(!observed(after, p).effective_in);
+        BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    }
+    // The parent enters W at step 3, so this round's step 2 still gave the child no run.
+    after = go(22, 30);
+    BOOST_CHECK(observed(after, p).effective_in);
+    BOOST_CHECK(!observed(after, child).blocked_by_dependency);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    // The next round's votes do.
+    after = go(22, 30);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 1U);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_score, score(k, 30));
+}
+
+// The owner's ruling on §8.5: closure's removal at step 3 isn't exempt. Mutation: clearing only what step 2 saw blocked
+// keeps the run of a member that was kept when the round started.
+BOOST_AUTO_TEST_CASE(T27_a_kept_stored_out_member_closure_removes_at_step_3_loses_its_run_that_round) {
+    const std::uint32_t k = 32;
+    const auto p = make_body(27910), c = make_body(27911);
+    std::uint64_t seed = 27920;
+    while (!(key_of(make_child(seed, {p})) < key_of(make_conflict(seed + 1, make_child(seed, {p}))))) seed += 10;
+    const auto child = make_child(seed, {p}), rival = make_conflict(seed + 1, child);
+    Scripted s(seed, k + 1, 512, {c, p, child, rival}, sample(k), long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idh = s.host.id_of(s.node, child),
+               idr = s.host.id_of(s.node, rival);
+    // Both stored OUT at 0:2, and the lower key is kept. 19 NO is a conflict majority under `a`, so no OUT run.
+    d.await();
+    vote(d, 30, {{idc, 30}, {idp, 22}, {idh, 11}, {idr, 11}});
+    d.await();
+    vote(d, 30, {{idc, 30}, {idp, 10}, {idh, 11}, {idr, 11}});
+    auto after = s.host.stats(s.node);
+    expect_counts(after, idh, 0, 2, Preference::out);
+    BOOST_CHECK(observed(after, child).effective_in);
+    BOOST_CHECK(observed(after, p).effective_in);
+    d.await();
+    vote(d, 30, {{idc, 30}, {idp, 10}, {idh, 30}, {idr, 11}});
+    after = s.host.stats(s.node);
+    BOOST_CHECK(!observed(after, p).effective_in);
+    BOOST_CHECK(!observed(after, child).effective_in);
+    BOOST_CHECK(observed(after, child).blocked_by_dependency);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    expect_counts(after, idh, 1, 2, Preference::out);
+}
+
+// §8.5: "a child of a parent that is only stored OUT". Mutation: treating stored OUT as enough to block fails the
+// kept parent's arm. Reading only kept children fails nothing here, since this child is stored IN, so the stored-OUT
+// child above covers that. A run past the first round fails the run and FINAL checks.
+BOOST_AUTO_TEST_CASE(T27_a_child_of_a_stored_out_parent_is_blocked_unless_that_parent_is_kept) {
+    const std::uint32_t k = 32;
+    { // A plain parent, stored OUT and so outside W. A y that would be FINAL-in in three rounds buys nothing.
+        const auto c = make_body(27930), p = make_body(27931), child = make_child(27932, {p});
+        Scripted s(27930, k + 1, 512, {c, p, child}, sample(k), long_first_round());
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idh = s.host.id_of(s.node, child);
+        for (unsigned round = 0; round < 5; ++round) {
+            d.await();
+            vote(d, 30, {{idc, 30}, {idp, 10}, {idh, 30}});
+            const auto after = s.host.stats(s.node);
+            BOOST_CHECK(!observed(after, p).effective_in);
+            BOOST_CHECK(observed(after, child).blocked_by_dependency);
+            BOOST_CHECK(!observed(after, child).effective_in);
+            BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+            BOOST_CHECK(find_item(after, idh)->finality == Finality::none);
+        }
+    }
+    { // A parent stored OUT and kept as its set's preferred member is in W, so its child isn't blocked.
+        const auto seed = seed_with_lower_first(27940);
+        const auto p = make_body(seed), rival = make_conflict(seed + 1, p), c = make_body(seed + 2), child = make_child(seed + 3, {p});
+        Scripted s(seed, k + 1, 512, {c, p, rival, child}, sample(k), long_first_round());
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idr = s.host.id_of(s.node, rival),
+                   idh = s.host.id_of(s.node, child);
+        for (unsigned round = 0; round < 2; ++round) {
+            d.await();
+            vote(d, 30, {{idc, 30}, {idp, 11}, {idr, 11}, {idh, 30}});
+        }
+        const auto after = s.host.stats(s.node);
+        BOOST_CHECK(find_item(after, idp)->preference == Preference::out);
+        BOOST_CHECK(observed(after, p).effective_in);
+        BOOST_CHECK(!observed(after, child).blocked_by_dependency);
+        BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 2U);
+    }
+}
+
+// §8.5: "It also includes a contested child": the exception is for the mark and the conflict step, not closure.
+// Mutation: exempting a contested ID from closure keeps its run past the parent's exit, and clearing it for being
+// contested fails the run before that.
+BOOST_AUTO_TEST_CASE(T27_a_contested_child_keeps_its_run_until_its_parent_leaves_w) {
+    const std::uint32_t k = 32, bound = 30;
+    const auto c = make_body(27950), p = make_body(27951), child = make_child(27952, {p}), rival = make_conflict(27953, child);
+    Scripted s(27950, k + 1, 512, {c, p, child, rival}, sample(k), long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idh = s.host.id_of(s.node, child),
+               idr = s.host.id_of(s.node, rival);
+    // y=n holds the pair still until the bound, and 22 keeps the parent IN with no run.
+    for (std::uint32_t round = 0; round < bound; ++round) {
+        d.await();
+        vote(d, k, {{idc, k}, {idp, 22}, {idh, k / 2}, {idr, k / 2}});
+    }
+    BOOST_REQUIRE_GE(s.host.stats(s.node).counters.contested_sets, 1U);
+    // Three rounds at 15 YES, 17 NO take the parent from a lead of two to stored OUT, with no OUT run.
+    d.await();
+    vote(d, k, {{idc, k}, {idp, 15}, {idh, k / 2}, {idr, k / 2}});
+    d.await();
+    vote(d, k, {{idc, k}, {idp, 15}, {idh, k}, {idr, k / 2}});
+    auto after = s.host.stats(s.node);
+    BOOST_CHECK(observed(after, p).effective_in);
+    BOOST_CHECK(!observed(after, child).effective_in);
+    BOOST_CHECK(!observed(after, child).blocked_by_dependency);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 1U);
+    d.await();
+    vote(d, k, {{idc, k}, {idp, 15}, {idh, k}, {idr, k / 2}});
+    after = s.host.stats(s.node);
+    BOOST_CHECK(!observed(after, p).effective_in);
+    BOOST_CHECK(observed(after, child).blocked_by_dependency);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    d.await();
+    vote(d, k, {{idc, k}, {idp, 15}, {idh, k}, {idr, k / 2}});
+    after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    BOOST_CHECK(find_item(after, idh)->finality == Finality::none);
+}
+
+// §8.5's three-way exception: A-B on o1, B-C on o2, all marked. Mutation: lifting o2 as well blocks B, and it never
+// runs. Blocking B once A is kept does the same. Emitting per round fails the count, and keeping either fails W.
+BOOST_AUTO_TEST_CASE(T27_three_way_chain_of_marks_lifts_one_outpoint_and_ends_in_a_double_final_in) {
+    const std::uint32_t k = 32, bound = 30;
+    const auto a = make_body(27960), other = make_body(27961), c = make_body(27962);
+    std::vector<OutPointKey> inputs{a->spent_inputs()[0], other->spent_inputs()[0]};
+    std::sort(inputs.begin(), inputs.end());
+    const auto b = make_spender(27963, std::move(inputs));
+    Scripted s(27960, k + 1, 512, {c, a, b, other}, sample(k), long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b),
+               ido = s.host.id_of(s.node, other);
+    const auto round = [&](std::uint32_t a_yes, std::uint32_t b_yes) {
+        d.await();
+        vote(d, k, {{idc, k}, {ida, a_yes}, {idb, b_yes}, {ido, k / 2}});
+        return s.host.stats(s.node);
+    };
+    for (std::uint32_t i = 0; i < bound; ++i) round(k / 2, k / 2);
+    auto after = s.host.stats(s.node);
+    BOOST_REQUIRE_GE(after.counters.contested_sets, 1U);
+    BOOST_CHECK(!observed(after, a).effective_in);
+    BOOST_CHECK(!observed(after, b).effective_in);
+    BOOST_CHECK(!observed(after, other).effective_in);
+    unsigned rounds = 0;
+    while (find_item(after, ida)->finality != Finality::final_in && rounds++ < 16) after = round(k, k / 2);
+    BOOST_REQUIRE(find_item(after, ida)->finality == Finality::final_in);
+    BOOST_CHECK(observed(after, a).effective_in);
+    BOOST_CHECK(!observed(after, b).effective_in);
+    BOOST_CHECK(!observed(after, other).effective_in); // o2's mark stands.
+    BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 0U);
+    rounds = 0;
+    after = round(k, k);
+    BOOST_CHECK_EQUAL(find_item(after, idb)->run_length, 1U); // Contested through o2, so not blocked by A.
+    while (find_item(after, idb)->finality != Finality::final_in && rounds++ < 16) after = round(k, k);
+    BOOST_REQUIRE(find_item(after, idb)->finality == Finality::final_in);
+    BOOST_CHECK(!observed(after, a).effective_in);
+    BOOST_CHECK(!observed(after, b).effective_in);
+    BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 1U);
+    // B's FINAL-in lifted o2, and neither of the pair is kept, so the third member conflicts with nothing kept and joins W.
+    BOOST_CHECK(observed(after, other).effective_in);
+    BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(other)}));
+    for (unsigned i = 0; i < 16 && frozen_count(s.host, s.node) == 0; ++i) {
+        d.await();
+        d.answer_match({idc, ido});
+    }
+    BOOST_REQUIRE_GE(frozen_count(s.host, s.node), 1U);
+    BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 1U);
+    const auto &batch = s.host.ledger(s.node).frozen.front().batch;
+    BOOST_CHECK(std::none_of(batch.begin(), batch.end(), [&](const FrozenEntry &e) { return e.key == key_of(a) || e.key == key_of(b); }));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
