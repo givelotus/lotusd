@@ -1,11 +1,12 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 //
-// Contract v5.1 §6.11's mechanics (T42, T43, T44, T46) and its frozen-loser row (T45's part the review
-// cleared). Peers are scripted and quiet, and their replies wait 200 ms where a case says so.
+// Contract v5.3 §6.11's mechanics (T42, T43, T44, T46) and its frozen-loser row (T45). Peers are scripted and
+// quiet, and their replies wait 200 ms where a case says so.
 //
-// Not here, by the review's "don't pin" list: a catch-up node reaching its peers' root under traffic or
-// with a retired ID, FINAL-out during catch-up, and recovery after HoldSpaceAvailable on a denied route.
+// Not required here, as v5.3 lists them as evidence only: catch-up converging under traffic or loss, and a
+// recovered node rejoining past the bound. Whether a node that froze the loser should have a second lineage
+// or a batch-only match is the owner's, and no case asks for one.
 #include "fixture_v2.h"
 #include "peer_script.h"
 #include "round_driver.h"
@@ -267,6 +268,10 @@ BOOST_AUTO_TEST_CASE(T43_the_probe_casts_no_vote_and_is_never_parsed) {
     const auto opened = r.d.await(120000000, 0);
     const auto probe = r.open_probe(opened.round.start);
     BOOST_REQUIRE(probe.has_value());
+    // §6.11: the probe follows the round's polls.
+    BOOST_REQUIRE_GE(r.sent.size(), K8 + 1U);
+    BOOST_CHECK(Rig::is_probe(r.sent.back().poll) && r.sent.back().poll.mode != 2);
+    for (std::size_t i = r.sent.size() - K8 - 1; i + 1 < r.sent.size(); ++i) BOOST_CHECK_EQUAL(r.sent[i].poll.mode, 2U);
     const auto before = r.s.host.stats(r.s.node);
     auto claim = claimed({idc, idh});
     claim.root = other_root(probe->poll.root);
@@ -290,6 +295,27 @@ BOOST_AUTO_TEST_CASE(T43_the_probe_casts_no_vote_and_is_never_parsed) {
     r.s.host.inject(r.s.node, next_probe->peer, bare);
     BOOST_CHECK(r.s.host.ledger(r.s.node).reports.empty());
     for (const auto &poll : r.polls()) r.d.send(poll, abstain_reply(poll.poll, ow::RESOURCE_LIMITED));
+}
+
+// §6.11 and §8.4: FINAL-out works in catch-up as it does elsewhere. Mutation: suspending the retire step
+// during catch-up leaves x active.
+BOOST_AUTO_TEST_CASE(T43_final_out_works_in_catchup_as_elsewhere) {
+    const auto c = make_body(43300), x = make_body(43301);
+    Rig r(43300, K8, K8, {c, x});
+    const auto idc = r.s.host.id_of(r.s.node, c);
+    r.enter();
+    bool retired = false;
+    for (unsigned round = 0; round < 16 && !retired; ++round) {
+        r.d.await(120000000, 0);
+        BOOST_REQUIRE(r.in_catchup_round());
+        for (const auto &poll : r.polls()) {
+            auto claim = claimed({idc});
+            claim.root = other_root(poll.poll.root);
+            r.d.send(poll, diff_reply(poll, claim));
+        }
+        retired = observed(r.s.host.stats(r.s.node), x).body_class == BodyClass::retired;
+    }
+    BOOST_CHECK(retired);
 }
 
 // Mutation: leaving on a freeze alone fails the arm where the probe abstains. Leaving on a good probe alone
@@ -501,6 +527,36 @@ struct Responder {
     }
 };
 } // namespace
+
+// Mutation: one timer for mode 2 and REPAIR_REQ refuses the second kind of request here, in either order.
+BOOST_AUTO_TEST_CASE(T46_mode_2_and_repair_requests_keep_separate_timers) {
+    Responder p(46200);
+    const std::set<std::uint64_t> both{p.idx, p.idc};
+    const auto repair = [&](PeerId peer) {
+        const auto stats = p.r.s.host.stats(p.r.s.node);
+        ow::RepairReq request;
+        request.header = {stats.tip_context, stats.epoch, stats.prefix_root, ++p.next_id};
+        request.nonce[0] = static_cast<Byte>(p.next_id);
+        request.root = stats.working_root;
+        request.scope = 1;
+        request.ranges = {{1, ~std::uint64_t{0}}};
+        p.r.s.host.inject(p.r.s.node, peer, ow::encode(ow::Message{request}));
+        for (const auto &send : sends_in(p.r.s.host.last_actions(p.r.s.node))) {
+            const auto parsed = ow::parse(send.bytes);
+            if (parsed.verdict == ow::Verdict::ok && std::holds_alternative<ow::RepairReply>(*parsed.message)) return true;
+        }
+        return false;
+    };
+    const auto root = p.r.s.host.stats(p.r.s.node).working_root;
+    const auto poll_first = p.r.s.peers[0], repair_first = p.r.s.peers[1];
+    BOOST_CHECK(!p.refused(p.ask(poll_first, p.cumulative(root, both))));
+    BOOST_CHECK(repair(poll_first));
+    BOOST_CHECK(repair(repair_first));
+    BOOST_CHECK(!p.refused(p.ask(repair_first, p.cumulative(root, both))));
+    // Each timer still stands on its own.
+    BOOST_CHECK(p.refused(p.ask(poll_first, p.cumulative(root, both))));
+    BOOST_CHECK(!repair(repair_first));
+}
 
 // Mutation: a 1 s interval fails the served poll at 500 ms. A refusal restarting the interval fails it too. An
 // interval shared between connections fails the second peer. Selecting the state by prefix fails the set's proof.

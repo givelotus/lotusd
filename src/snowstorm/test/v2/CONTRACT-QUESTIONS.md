@@ -6,7 +6,7 @@ Each entry names the section, the reading the tests take and where the reading i
 
 The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and those entries below are history. C1 and C5 stand as they were.
 
-**Held by the review of contract v5.1, tagged `@design_pending` or not written.** "Every `hold_limit` marks" and `conflict_outpoints` nonempty with two tracked spenders (`T38_pending_every_hold_limit_marks_with_two_tracked_spenders`). The denial lift's clock and "rejoins" (`T38_pending_denial_bit_lifts_when_the_refused_body_is_tracked`). The clock's limit behaviour. FINAL-out during catch-up. Catch-up reaching a peer's root under traffic or with a retired ID. Recovery after `HoldSpaceAvailable` on a denied route. Any figure from §13's denial band table, and §13's refused-body defect. T45's rows other than the frozen loser wait on these.
+**Not required, by the v5.3 delta's definite list.** Evidence only: catch-up converging under traffic or loss, a recovered node rejoining past the bound including case A, and any §13 figure. Owner decisions: §7.7 with the flag on, a refuser majority vote, a lone body's mark or clock at refusal, and a second lineage or batch-only match for a node that froze the loser. `T38_hold_limit_marks_a_lone_tracked_body_until_the_tip` and `T38_a_mark_on_an_untracked_outpoint_applies_when_the_body_arrives` are tagged `@design_pending` for the lone body. Restart case B stays pinned, as the delta lists it, and asserts nothing about the lone body before its lift.
 
 **Readings taken from contract v5.1.**
 
@@ -20,7 +20,10 @@ The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and thos
 - **§6.11 standing interval.** The wait runs from entering catch-up. The cases allow one standing interval's margin past it before they require the spacing.
 - **§8.5 and §10: `blocked_by_conflict` on a contested member.** §8.5 says a contested body isn't blocked by the conflict step, so T38's contested-member case expects the flag clear. It's the only T38 case that pins the flag.
 - **§8.1: K below 8 under loss.** The text says K below 8 tolerates no fault, so T16's lossy arm runs at K=8 and its lossless arms at K=3 and 4. The lossy arm asserts exact sets and no exclusions, and a node may have frozen them by then.
-- **A sentence cut short.** §6.11's "Costs and open points" paragraph reads, in full, "A retained-overlay MATCH", in the span with the stated hash. v5's text went on. Nothing is pinned from it.
+- **§8.5: a body in a larger set with a clock on another outpoint down to one spender.** "A set of one" is read per outpoint: past the bound, that outpoint is marked, if the body isn't frozen or FINAL-in. No test reaches this combination.
+- **§8.5: the frozen spender at the bound.** The oracle treats a frozen spender as a member, so its set takes no bound bit.
+- **T39's order.** §1.5 doesn't state count before `H`. The delta asks for count first, and the coordinator confirmed that as intended. Only the core's half is reachable here: it marks what the list names.
+- **T54's "identical".** Read as the review reads it: the same outcomes as the flag-off oracle, `displace` false and `gate_fetches` 0, since no build without the field exists.
 
 **Not reachable from the core's public API.** §1.5 item 12 with `loser_step_pause`, and §1.5's one-shot, per-donor, script-budget and `H` limits, are host behaviour. T39's host arms and T40 need the daemon boundary. T53's time per attempt at M=65536 is a measurement and has no case.
 
