@@ -314,3 +314,20 @@ At the merge, each peel and each `missing` is one call: `handle_diff`, `handle_f
 
 **N1 of the daemon re-review, from the core's side.** Yes, a core stops cutting in that state, and the code says so. `perform_cut` and `idle_cut_ready` need `w_bodies_ == 0`. W empties by a freeze, or by bodies leaving it. `evaluate_freeze` needs a qualifying root run, and a node whose peers assert a body it refused never sees its own root, so nothing freezes. Peers asserting the body means no FINAL-out either, and no rule moves a W member back while the node isn't idle. Rounds go on throughout. A scratch case with one anchor and 8 peers asserting one refused body ran 240 rounds and 1,920 polls with `cuts_performed` at 1, no batch, not idle, and a later unrelated body open throughout. This is §13's open defect, and the contract's rows accept it for a single node, so the core is doing what it says. A FINAL-in item with no body also blocks a freeze directly (`final_in_pending`), which is a second way there.
 
+## Q33. Contract v5.11's frame: order, the twin comparison, and F4's figure
+
+**Ascending order** is in `discover_all`, ahead of both paths, so the kept comparison with the old path still compares batching alone. The cone driver stays within N2's scaling: 0.020, 0.040 and 0.042 s for 10,000 bodies idle, busy and in pairs.
+
+**The twin comparison needs no change.** §§7.1 and 8.6 compare `ρ` at the frame's two ends. The node compares each body's `in_w` before and after the frame's one recompute (`set_in_w`), and any flip clears the run. That is body-level, so a twin swap counts, and a commitment over the same bodies gives the same `ρ`. I traced this by reading and haven't run a swap inside a frame, because I found only one route to one. A body whose ID has an active twin takes row 1, so a frame can't activate a twin by its own ID. `contributes` also doesn't read conflicts, so a rival doesn't swap it. Eligibility reads `contested` and frozen conflicts, and within a frame only a FINAL-in activation lifting a no-record set can change that. So the test case the retirement map asks for will be hard to build through a frame.
+
+**F4's reading of when the node recomputes is short by one condition.** §7.1 says an activation recomputes only if it conflicts, or its item is IN or already has active bodies, giving about `H` per cut. The code also recomputes when the body has a tracked parent (`has_tracked_parent`, `discover`), which closure needs. So any chained traffic recomputes, with no conflict and no `H` limit. Measured with one ID per poll, on default budgets, 8 peers in turn, with no host:
+
+| Frames | Bodies | Owner time | Worst `apply` | Refused |
+|---|---|---:|---:|---:|
+| Busy, flat, no parents | 2,000 | 0.18 s | 0.23 ms | 0 |
+| Busy, cone | 2,000 | 0.73 s | 0.98 ms | 0 |
+| Busy, cone | 10,000, stopped after 1 simulated second | 11.0 s for 6,387 frames | 3.8 ms | 856 |
+| Idle, cone, the walk the figure leaves out | 10,000 | 2.8 s | 3.5 ms | 0 |
+
+So the worst case is about one recompute per chained body, 10,000 of them at about 1.7 ms on average here, not 1,024 at 2.6 ms. The default budget refused 856 polls in that run, against 6,387 served. The driver sends far faster than a real peer, so this shows what the budget allows, not a rate seen on a network. Each step is short, so the owner stays responsive between frames. An activated child stored OUT with no rival can't change W, so its own flags could be updated without a walk, which would remove most of this. That isn't built, and the check the node would need is the one `recompute_candidate` runs now.
+
