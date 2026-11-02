@@ -24,11 +24,10 @@
 /** Marks a case that depends on a rule under simulation ([SIM]). Run with --run_test=@sim, or
  * exclude with --run_test=!@sim. */
 #define SNOWSTORM_SIM (*boost::unit_test::label("sim"))
-/** Marks a case pinning v4.1 behaviour that a design in progress may change: the variant stall,
- * losing-prefix isolation, and "no repair" for short-ID collisions. Run with
+/** Marks a case whose expectation a contract revision in progress may change: K lowering (T30), and
+ * losing-prefix isolation (T32), which v5 inverts once catch-up is settled. Run with
  * --run_test=@design_pending, or exclude with --run_test=!@design_pending. */
 #define SNOWSTORM_DESIGN_PENDING (*boost::unit_test::label("design_pending"))
-#define SNOWSTORM_SIM_DESIGN_PENDING (*boost::unit_test::label("sim") * boost::unit_test::label("design_pending"))
 
 namespace snowstorm::v2::test {
 /** Tip at `height` whose complete live set is `surviving`. */
