@@ -1,6 +1,8 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 #include "host.h"
+#include <cstdio>
+#include <cstdlib>
 #include "../oracle/capture_model.h"
 #include "../oracle/common.h"
 #include "../oracle/constraint_model.h"
@@ -374,8 +376,7 @@ public:
                 }
                 for (const auto &b : s.bodies) {
                     if (b.body_class != BodyClass::active) continue;
-                    // §10's flags say why a stored IN body is outside W. A stored-OUT member has no such reason.
-                    if (items.at(b.item)->preference != Preference::in) continue;
+                    // §10: why a body, stored IN or OUT, is blocked.
                     require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
                     require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
                 }
