@@ -642,14 +642,15 @@ BOOST_AUTO_TEST_CASE(T27_three_way_chain_of_marks_lifts_one_outpoint_and_ends_in
     // B's FINAL-in lifted o2, and neither of the pair is kept, so the third member conflicts with nothing kept and joins W.
     BOOST_CHECK(observed(after, other).effective_in);
     BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(other)}));
-    for (unsigned i = 0; i < 16 && frozen_count(s.host, s.node) == 0; ++i) {
+    // Matches on that W take it to FINAL-in as well, beside B: a second pair, so a second anomaly, and W is then c alone.
+    for (unsigned i = 0; i < 32 && frozen_count(s.host, s.node) == 0; ++i) {
         d.await();
-        d.answer_match({idc, ido});
+        d.answer_match(observed(s.host.stats(s.node), other).effective_in ? IdSet{idc, ido} : IdSet{idc});
     }
     BOOST_REQUIRE_GE(frozen_count(s.host, s.node), 1U);
-    BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 1U);
+    BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 2U);
     const auto &batch = s.host.ledger(s.node).frozen.front().batch;
-    BOOST_CHECK(std::none_of(batch.begin(), batch.end(), [&](const FrozenEntry &e) { return e.key == key_of(a) || e.key == key_of(b); }));
+    BOOST_CHECK(std::none_of(batch.begin(), batch.end(), [&](const FrozenEntry &e) { return e.key == key_of(a) || e.key == key_of(b) || e.key == key_of(other); }));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
