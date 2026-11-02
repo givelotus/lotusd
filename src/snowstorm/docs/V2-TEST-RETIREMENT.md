@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.3 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.3.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v5.3 actually contradicts |
+| Retired | 13 | Asserts something v5.3.1 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -315,6 +315,6 @@ Where this section differs from an earlier one, this section wins. Don't pin any
 | Group | Change |
 |---|---|
 | T38 | The first lift with a running clock restarts it and sets the restart bit, once per outpoint per tip. A second denial and lift leaves the clock running, and past the bound the bound bit follows. The pair is in `W` at most 60 rounds on an outpoint. No bound bit while a denial bit is set. A clock runs on, and the bound fires, once an outpoint is down to one spender, including a removal still in the journal. A lift with no running clock starts one and doesn't use the restart |
-| T39 | Host case: a count refusal for a two-input body lists only the outpoint at the limit, so a lone spender of the other is unmarked |
+| T39 | Host case: a count refusal for a two-input body lists only the outpoint at the limit, so a lone spender of the other is unmarked. When a body is over the count and `H` is also full, the host checks the count first, so the count's list applies |
 | T45 | Over the count, the node stays apart until the tip with the gate off. A recovered node isn't past the bound on its first lift |
 | T54 evidence gate, new | Only with `evidence_gate` true. **With it false, frames, state and actions are identical to a build without it.** `gate_waiting` collects votes and contributes nothing else. 3 consecutive rounds at `y>=a`, and a miss clears the count. One `displace` fetch per outpoint per tip, whatever its result. A second refused body on that outpoint gets none. Host: exceeds the count by one, displaces a held body first on a listed outpoint, never a mempool or frozen one |
