@@ -63,6 +63,8 @@ struct Config {
     Time final_in_wait_limit{30000000};
     /** §7.5: longest wait for the TxAdmitted owed after an admitted outcome. */
     Time awaiting_admission_limit{30000000};
+    /** §7.7: optional evidence gate. An owner decision, off by default: not shown safe. */
+    bool evidence_gate{false};
     /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. */
     std::uint32_t contested_bound{30};
     /** §6.11: placeholder values, none measured. */
