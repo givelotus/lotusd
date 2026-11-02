@@ -159,6 +159,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.scenario_chained_transactions()
         self.scenario_conflict()
         self.scenario_competing_block_while_parked()
+        self.scenario_initial_block_download()
         self.scenario_journal_overflow()
         self.scenario_capacity()
         self.scenario_parallel_admission_and_eviction()
@@ -452,6 +453,48 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.connect_nodes(OFF, 0)
         self.wait_for_peers()
         self.clear()
+
+    def scenario_initial_block_download(self):
+        self.log.info("A node in initial block download refuses bodies, then rejoins")
+        self.clear()
+        self.wallet.rescan_utxos()
+        behind = self.nodes[MESH - 1]
+        rest = self.nodes[:MESH - 1]
+        # Time runs ahead of the tip, so this node starts out believing it's behind.
+        ahead = int(time.time()) + 100000
+        self.restart_node(MESH - 1, self.mesh_args[MESH - 1] + [
+            "-maxtipage=1000", f"-mocktime={ahead}"])
+        assert behind.getblockchaininfo()["initialblockdownload"]
+        for i in range(MESH - 1):
+            self.connect_nodes(i, MESH - 1)
+        self.wait_for_peers()
+
+        # The others don't depend on it: each still has three peers.
+        txids = [self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+                 for _ in range(5)]
+        self.wait_until(lambda: all(
+            set(txids) <= set(n.getrawmempool()) for n in rest), timeout=60)
+        self.wait_until(lambda: self.info(behind)["fetches"]["refused"] > 0, timeout=60)
+        assert_equal(behind.getmempoolinfo()["size"], 0)
+        self.log_state("during download")
+        assert behind.getblockchaininfo()["initialblockdownload"]
+
+        # A new tip it believes is recent ends the download, and it follows again.
+        behind.setmocktime(0)
+        self.clear()
+        assert not behind.getblockchaininfo()["initialblockdownload"]
+        self.log.info("Bodies reach it once it has left the download")
+        txids = [self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
+                 for _ in range(5)]
+        self.wait_until(lambda: all(
+            set(txids) <= set(n.getrawmempool()) for n in self.mesh()), timeout=60)
+        self.wait_frozen(5)
+        self.assert_tokens_settled()
+        self.clear()
+        self.restart_node(MESH - 1, self.mesh_args[MESH - 1])
+        for i in range(MESH - 1):
+            self.connect_nodes(i, MESH - 1)
+        self.wait_for_peers()
 
     def restart_mesh(self, extra):
         for i in range(MESH):
