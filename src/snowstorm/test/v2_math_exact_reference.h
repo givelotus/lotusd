@@ -143,6 +143,61 @@ std::optional<Value> run_threshold(const std::vector<RunAtom<Value>> &atoms, con
     }
     return result;
 }
+/** Section 8.3's table procedure as the contract states it, in integers with Q=2^120 and
+ * rounding up at each step. Unlike run_threshold it can report the published T_r exactly,
+ * including at a boundary atom. Advance one round at a time.
+ */
+class RoundedRuns {
+    Integer q_{Integer(1) << 120};
+    std::uint32_t a_, k_;
+    std::vector<std::int64_t> scores_;
+    std::vector<Integer> v_;
+    std::map<std::int64_t, Integer> mass_;
+    static Integer ceiling(const Fraction &value) {
+        const Integer top = boost::multiprecision::numerator(value);
+        const Integer bottom = boost::multiprecision::denominator(value);
+        return (top + bottom - 1) / bottom;
+    }
+public:
+    RoundedRuns(std::uint32_t k, const Fraction &p0, std::uint32_t a, const LatticeScore &model)
+        : a_(a), k_(k), scores_(model.per_success) {
+        v_.resize(k + 1);
+        for (auto y = a; y <= k; ++y) v_[y] = ceiling(Fraction(q_) * 2 * binomial_mass(k, p0, y));
+        mass_[0] = q_;
+    }
+    void next() {
+        std::map<std::int64_t, Integer> result;
+        for (const auto &[score, weight] : mass_) {
+            for (auto y = a_; y <= k_; ++y) {
+                const Integer product = weight * v_[y];
+                result[score + scores_[y]] += (product + q_ - 1) / q_;
+            }
+        }
+        mass_ = std::move(result);
+    }
+    Integer tau(const Fraction &b) const {
+        const Fraction scaled = Fraction(q_) * 4 * b;
+        return Integer(boost::multiprecision::numerator(scaled) / boost::multiprecision::denominator(scaled));
+    }
+    /** The least attainable score whose upper tail G is within tau, if any. */
+    std::optional<std::int64_t> threshold(const Fraction &b) const {
+        const auto limit = tau(b);
+        std::optional<std::int64_t> result;
+        Integer tail = 0;
+        for (auto entry = mass_.rbegin(); entry != mass_.rend(); ++entry) {
+            tail += entry->second;
+            if (tail > limit) break;
+            result = entry->first;
+        }
+        return result;
+    }
+    /** Whether every all-success path of this length qualifies. */
+    bool all_paths_fit(const Fraction &b) const {
+        Integer tail = 0;
+        for (const auto &entry : mass_) tail += entry.second;
+        return tail <= tau(b);
+    }
+};
 /** The length-specific budget of section 8.3, for r >= 3: b * 2^-(r-2). */
 inline Fraction run_budget(const Fraction &b, std::uint32_t r) {
     return b / Fraction(Integer(1) << (r - 2));

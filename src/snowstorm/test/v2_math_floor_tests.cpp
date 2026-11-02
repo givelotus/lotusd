@@ -53,9 +53,12 @@ BOOST_AUTO_TEST_CASE(floor_holds_for_honest_failed_peels) {
                 std::vector<DecodeAudit> audit(2 * d + 8);
                 const auto result = peeler.run(output, audit);
                 const auto floor = detail::honest_difference_floor(result.item_count, result.stuck, result.error);
+                // Claims have room for every item, so no honest peel here may stop on an error.
+                BOOST_REQUIRE(result.error == Error::ok);
                 if (result.done) {
                     BOOST_REQUIRE(!floor.has_value());
-                } else if (floor) {
+                } else {
+                    BOOST_REQUIRE(floor.has_value());
                     ++failed;
                     BOOST_REQUIRE_LE(floor->at_least, d);
                 }
@@ -64,6 +67,23 @@ BOOST_AUTO_TEST_CASE(floor_holds_for_honest_failed_peels) {
     }
     BOOST_TEST_MESSAGE("honest failed peels " << failed);
     BOOST_CHECK_GT(failed, 2000U);
+}
+
+// An honest peel can stop on an error too. It reports no floor: cells it never tried count as
+// stuck, and those may hold one or two items.
+BOOST_AUTO_TEST_CASE(honest_peel_stopped_at_its_claim_limit_gives_no_floor) {
+    Rng rng(0xdec00008);
+    const auto all = sorted_ids(rng, 40);
+    const auto residual = honest_residual(all, {}, 128);
+    Peeler peeler({8, 128, 4, 4095});
+    BOOST_REQUIRE(peeler.reset({}) == Error::ok);
+    BOOST_REQUIRE(peeler.append(residual) == Error::ok);
+    std::vector<SignedItem> output(4);
+    std::vector<DecodeAudit> audit(4);
+    const auto result = peeler.run(output, audit);
+    BOOST_REQUIRE(result.error == Error::capacity);
+    BOOST_CHECK_GT(result.stuck, 0U);
+    BOOST_CHECK(!detail::honest_difference_floor(result.item_count, result.stuck, result.error).has_value());
 }
 
 // The limit of the helper, as a test: a single forged cell yields floor 3 between two

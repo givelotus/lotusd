@@ -279,4 +279,47 @@ BOOST_AUTO_TEST_CASE(large_honest_sketches_are_local_maxima) {
     }
 }
 
+// What the estimate does not promise. Forged patterns are aimed at chosen values and come back
+// as a plain estimate, and upper_bound is all that limits the outcome.
+BOOST_AUTO_TEST_CASE(forged_patterns_steer_the_estimate_up_to_the_caller_bound) {
+    constexpr std::size_t CELLS = 65536;
+    std::vector<OccupancyTerm> workspace(CELLS);
+    Rng rng(0x0cc0000f);
+    const auto forged_for = [&](double target) {
+        std::vector<OccupancyCell> cells(CELLS);
+        for (std::size_t i = 0; i < CELLS; ++i) {
+            const auto index = static_cast<double>(i);
+            const auto uniform = static_cast<double>(rng.next() >> 11) * 0x1p-53;
+            cells[i] = {i, i != 0 && uniform < std::pow(index / (index + 2), target)};
+        }
+        return cells;
+    };
+    for (const double target : {100.0, 10000.0}) {
+        const auto cells = forged_for(target);
+        const auto estimate = estimate_occupancy(cells, workspace, {1, std::uint64_t{1} << 30, 16, 8});
+        BOOST_REQUIRE(estimate.status == OccupancyStatus::estimate);
+        BOOST_CHECK_GT(static_cast<double>(estimate.value), target / 2);
+        BOOST_CHECK_LT(static_cast<double>(estimate.value), target * 2);
+        // The same cells with a smaller bound cannot report above that bound.
+        const auto capped = estimate_occupancy(cells, workspace, {1, estimate.value / 2, 16, 8});
+        BOOST_CHECK(capped.status == OccupancyStatus::censored);
+        BOOST_CHECK_LE(capped.value, estimate.value / 2);
+    }
+}
+
+// Index 0 holds no information about d, so it does not count toward min_cells.
+BOOST_AUTO_TEST_CASE(gate_counts_only_informative_cells) {
+    const auto with_cells = [](std::size_t informative) {
+        std::vector<OccupancyCell> cells{{0, false}};
+        for (std::size_t i = 1; i <= informative; ++i) cells.push_back({i, i > informative / 2});
+        return cells;
+    };
+    std::vector<OccupancyTerm> workspace(32);
+    const OccupancyConfig config{1, 1024, 16, 1};
+    const auto below = estimate_occupancy(with_cells(15), workspace, config);
+    BOOST_CHECK(below.status == OccupancyStatus::censored);
+    BOOST_CHECK(below.reason == OccupancyCensor::too_few_cells);
+    BOOST_CHECK(estimate_occupancy(with_cells(16), workspace, config).reason != OccupancyCensor::too_few_cells);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

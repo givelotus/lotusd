@@ -302,7 +302,8 @@ additive. Only T33 and that row would change.
    precision for `v(y)` and `e'`, and 256 bits for the recursion.
 10. **Math lane interfaces.** `FallbackInput` lends `{index, empty}` cells and a workspace.
     Both floor fields say the bound holds only for honest cells. Extension work is charged as
-    it runs, and a distinct ID counts both its 56-byte item record and 128-byte schedule row.
+    it runs, and a distinct ID counts its 56-byte item record and 128-byte schedule row, plus
+    the 32-byte slot table share that v4.2 added.
     The 128-byte rule now reads per record type.
 11. **Parking.** Miner-template lag and bounded receiver parking are named as local host
     policies, §1.5 item 10, with no core state. They are Stage D work.
@@ -344,3 +345,18 @@ provisional. Two entries needed a definition rather than rewording:
   mid-extension abstention, which sends none, refunds that part only.
 - **Sizing and votes (V4).** Sizing, and any platform variation in it, can change abstentions,
   runs and FINAL timing. It cannot change what a decoded reply votes.
+
+## Contract v4.2 corrections
+
+v4.2 applies four corrections from the finished math work. It adds no decision or rule, changes
+no budget figure, and everything stays provisional.
+
+- **Cached cells.** `max_cells+1` from M=131071, because probe 131071 lies above the prefix.
+- **Units.** Extension work is an upper bound, with re-walks and non-consecutive searches
+  charged, and one hit possibly charged twice.
+- **Unit costs.** One run under load measured about 5 to 90 ns per unit. Any time limit must
+  assume the dearest shape. If all of the node-wide `2^24` units per second were extension work,
+  the dearest shape would be about 1.5 seconds of work per second, so that default needs
+  measuring before it can be called a time bound.
+- **Bytes and §2.** 216 bytes per item at maximum M, about 57 MB, in place of 184 and 48 MB. §2's
+  results are normative, and its table and instruction choices are implementation.

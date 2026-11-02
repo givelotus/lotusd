@@ -178,4 +178,117 @@ BOOST_AUTO_TEST_CASE(enumeration_refuses_what_it_cannot_afford) {
     BOOST_CHECK(!run_threshold(std::vector<RunAtom<TailProductScore::Value>>{}, Fraction(1)).has_value());
 }
 
+// A budget equal to a cumulative probability admits that atom, and any less does not. Every
+// comparison above leaves slack, so this is the only test of the boundary itself.
+BOOST_AUTO_TEST_CASE(run_threshold_admits_a_budget_met_exactly) {
+    const Fraction beta(1, 5);
+    constexpr std::uint32_t K = 8;
+    const auto p0 = null_probability(beta);
+    const auto a = success_threshold(K, beta);
+    std::vector<std::int64_t> table(K + 1, 0);
+    for (auto y = a; y <= K; ++y) table[y] = lattice_score(binomial_tail(K, p0, y), 4);
+    const auto atoms = run_distribution(K, p0, a, 3, LatticeScore{table});
+    BOOST_REQUIRE_GE(atoms.size(), 3U);
+    Fraction cumulative = 0;
+    for (std::size_t i = 0; i < atoms.size(); ++i) {
+        cumulative += atoms[i].probability;
+        const auto exact = run_threshold(atoms, cumulative);
+        BOOST_REQUIRE(exact.has_value());
+        BOOST_CHECK_EQUAL(*exact, atoms[i].score);
+        // A hair under: the atom falls out.
+        const auto under = run_threshold(atoms, cumulative - Fraction(1, Integer(1) << 400));
+        if (i == 0) BOOST_CHECK(!under.has_value());
+        else BOOST_CHECK_EQUAL(*under, atoms[i - 1].score);
+    }
+}
+
+// Contract section 8.3's check values at beta_max=1/5 and epsilon=10^-9, by two routes: exact
+// fractions over every run, and the rounded integer procedure the contract itself defines.
+// The contract's own table says it is from a scratch calculator, so this is the independent
+// statement of those numbers. A root run has b=epsilon and an item side b=epsilon/2. If the
+// score moves again, these numbers and LatticeScore's table are what change.
+BOOST_AUTO_TEST_CASE(section_8_3_check_values) {
+    struct Row {
+        std::uint32_t k, a;
+        std::int64_t score_a, score_k;
+        std::uint32_t root_r, item_r;
+        std::optional<std::int64_t> root_t3, item_t3, root_t4, item_t4;
+    };
+    const std::vector<Row> rows{
+        {3, 3, 35, 35, 24, 24, {}, {}, {}, {}},
+        {8, 6, 26, 94, 42, 44, {}, {}, {}, {}},
+        {16, 11, 25, 188, 47, 48, 564, 564, 570, 581},
+        {32, 20, 17, 377, 244, 253, 572, 585, 635, 649},
+        {64, 39, 16, 754, 1423, 1474, 594, 611, 660, 677},
+        {128, 78, 18, 1509, 193, 200, 605, 622, 672, 690},
+    };
+    const Fraction beta(1, 5), epsilon(1, 1000000000), root_b = epsilon, item_b = epsilon / 2;
+    constexpr unsigned S = 4;
+    for (const auto &row : rows) {
+        BOOST_TEST_CONTEXT("K=" << row.k) {
+            const auto p0 = null_probability(beta);
+            BOOST_REQUIRE_EQUAL(success_threshold(row.k, beta), row.a);
+            std::vector<std::int64_t> table(row.k + 1, 0);
+            for (auto y = row.a; y <= row.k; ++y) table[y] = lattice_score(binomial_tail(row.k, p0, y), S);
+            BOOST_CHECK_EQUAL(table[row.a], row.score_a);
+            BOOST_CHECK_EQUAL(table[row.k], row.score_k);
+            const LatticeScore model{table};
+            RoundedRuns rounded(row.k, p0, row.a, model);
+            for (std::uint32_t r = 1; r <= 4; ++r) {
+                rounded.next();
+                if (r < 3) continue;
+                const auto root = r == 3 ? row.root_t3 : row.root_t4;
+                const auto item = r == 3 ? row.item_t3 : row.item_t4;
+                BOOST_CHECK(rounded.threshold(root_b) == root);
+                BOOST_CHECK(rounded.threshold(item_b) == item);
+                // Full enumeration is too slow in exact fractions at K=128.
+                if (row.k > 64) continue;
+                const auto atoms = run_distribution(row.k, p0, row.a, r, model);
+                BOOST_REQUIRE(!atoms.empty());
+                BOOST_CHECK(run_threshold(atoms, run_budget(root_b, r)) == root);
+                BOOST_CHECK(run_threshold(atoms, run_budget(item_b, r)) == item);
+            }
+            // R, where every all-success path fits: 2^r*q^r <= 4b. Rounding moves this only
+            // for a path total within about 2^-100 of the limit, and the small tables below
+            // confirm it through the rounded procedure.
+            const auto doubled = 2 * binomial_tail(row.k, p0, row.a);
+            for (const auto &[r, b] : {std::pair{row.root_r, root_b}, std::pair{row.item_r, item_b}}) {
+                BOOST_CHECK(power(doubled, r) <= 4 * b);
+                BOOST_CHECK(power(doubled, r - 1) > 4 * b);
+            }
+        }
+    }
+    // K=8 first qualifies at length 6 for both scopes. R by the rounded procedure, for the
+    // tables small enough to walk that far.
+    {
+        const auto p0 = null_probability(beta);
+        std::vector<std::int64_t> table(9, 0);
+        for (std::uint32_t y = 6; y <= 8; ++y) table[y] = lattice_score(binomial_tail(8, p0, y), S);
+        RoundedRuns rounded(8, p0, 6, LatticeScore{table});
+        for (std::uint32_t r = 1; r <= 6; ++r) {
+            rounded.next();
+            if (r < 3) continue;
+            const auto expected = r == 6 ? std::optional<std::int64_t>{564} : std::nullopt;
+            BOOST_CHECK(rounded.threshold(root_b) == expected);
+            BOOST_CHECK(rounded.threshold(item_b) == expected);
+        }
+    }
+    for (const auto &row : rows) {
+        if (row.k > 16) continue;
+        const auto p0 = null_probability(beta);
+        std::vector<std::int64_t> table(row.k + 1, 0);
+        for (auto y = row.a; y <= row.k; ++y) table[y] = lattice_score(binomial_tail(row.k, p0, y), S);
+        RoundedRuns rounded(row.k, p0, row.a, LatticeScore{table});
+        std::optional<std::uint32_t> root_r, item_r;
+        for (std::uint32_t r = 1; r <= row.item_r; ++r) {
+            rounded.next();
+            if (r < 3) continue;
+            if (!root_r && rounded.all_paths_fit(root_b)) root_r = r;
+            if (!item_r && rounded.all_paths_fit(item_b)) item_r = r;
+        }
+        BOOST_CHECK(root_r == std::optional<std::uint32_t>{row.root_r});
+        BOOST_CHECK(item_r == std::optional<std::uint32_t>{row.item_r});
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

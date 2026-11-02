@@ -23,6 +23,7 @@ struct Limits {
     std::uint64_t max_inputs_per_body{};   ///< A body above this is a capacity error.
     std::uint64_t max_symbol_index{};      ///< min(2^39-1,64M+4096).
     std::uint64_t max_cells{};             ///< min(max_symbol_index+1,WIRE_MAX_CELLS).
+    std::uint64_t max_cached_cells{};      ///< max_cells plus each probe index 2^j-1<=M at or above it; also bounds a staged extension.
     std::uint64_t max_retained_cells{};    ///< K*max_cells across retained replies.
     std::uint64_t max_inbound_claims{};    ///< 2M signed items per inbound peel.
     std::uint64_t max_outbound_claims{};   ///< 2M+P signed items per reply peel.
