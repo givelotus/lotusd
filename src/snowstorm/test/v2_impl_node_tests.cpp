@@ -2962,6 +2962,79 @@ BOOST_AUTO_TEST_CASE(closure_leaves_a_pending_childs_final_in_at_admission) {
     BOOST_CHECK(!body_of(stats, f.child).effective_in);
 }
 namespace {
+/** The schedule step as first written, with exact integer arithmetic throughout. */
+Error schedule_next_exact(SymbolIndex current, std::uint32_t draw, SymbolIndex max_index, SymbolIndex &next) {
+    using Wide = unsigned __int128;
+    constexpr auto scale = std::uint64_t{1} << 32;
+    constexpr auto bound = std::uint64_t{1} << 40;
+    const auto reaches = [](SymbolIndex index, std::uint64_t remaining, Wide target) {
+        return Wide{remaining} * (Wide{index} + 1) * (Wide{index} + 2) >= target;
+    };
+    const auto root_of = [](Wide value) {
+        const auto high = static_cast<std::uint64_t>(value >> 64);
+        const auto bits = high ? 64 + std::bit_width(high) : std::bit_width(static_cast<std::uint64_t>(value));
+        Wide root = Wide{1} << ((bits + 1) / 2);
+        while (true) {
+            const auto better = (root + value / root) / 2;
+            if (better >= root) return root;
+            root = better;
+        }
+    };
+    if (current >= bound || max_index >= bound) return Error::invalid_range;
+    if (current >= max_index) return Error::exhausted;
+    const auto remaining = scale - draw;
+    const Wide target = Wide{scale} * (Wide{current} + 1) * (Wide{current} + 2);
+    if (!reaches(max_index, remaining, target)) return Error::exhausted;
+    auto candidate = current + 1;
+    if (!reaches(candidate, remaining, target)) {
+        const auto threshold = (target + remaining - 1) / remaining;
+        const auto root = root_of(4 * threshold + 1);
+        candidate = std::max(candidate, static_cast<SymbolIndex>((root - 3) / 2));
+        if (!reaches(candidate, remaining, target)) ++candidate;
+        if (candidate > current + 1 && reaches(candidate - 1, remaining, target)) --candidate;
+    }
+    next = candidate;
+    return Error::ok;
+}
+} // namespace
+/** The search from a floating estimate gives the exact step, across the whole range of each input. */
+BOOST_AUTO_TEST_CASE(schedule_step_matches_exact_arithmetic) {
+    std::mt19937_64 random(99);
+    constexpr auto bound = std::uint64_t{1} << 40;
+    const auto index_like = [&]() -> SymbolIndex {
+        switch (random() % 6) {
+        case 0: return random() % 16;
+        case 1: return random() % 74892;
+        case 2: return 74892 + random() % 1024 - 512;
+        case 3: return random() % bound;
+        case 4: return bound - 1 - random() % 1024;
+        default: return (std::uint64_t{1} << (random() % 40)) + random() % 8 - 4;
+        }
+    };
+    const auto draw_like = [&]() -> std::uint32_t {
+        switch (random() % 5) {
+        case 0: return static_cast<std::uint32_t>(random() % 16);
+        case 1: return UINT32_MAX - static_cast<std::uint32_t>(random() % 16);
+        case 2: return static_cast<std::uint32_t>((std::uint64_t{1} << 32) - (std::uint64_t{1} << (random() % 32)));
+        default: return static_cast<std::uint32_t>(random());
+        }
+    };
+    std::uint64_t ok = 0;
+    for (int trial = 0; trial < 3000000; ++trial) {
+        const auto current = index_like();
+        const auto draw = draw_like();
+        const SymbolIndex max_index = random() % 2 == 0 ? bound - 1 : index_like();
+        SymbolIndex fast = 0, exact = 0;
+        const auto fast_error = schedule_next(current, draw, max_index, fast);
+        const auto exact_error = schedule_next_exact(current, draw, max_index, exact);
+        BOOST_REQUIRE(fast_error == exact_error);
+        if (fast_error != Error::ok) continue;
+        ++ok;
+        if (fast != exact) BOOST_REQUIRE_EQUAL(fast, exact);
+    }
+    BOOST_CHECK_GT(ok, 1000000U);
+}
+namespace {
 /** Random events on one node, with every reply shape that reaches the reference: a digest of all it
  * sends and asks for, and of where it ends. */
 std::string reference_workload(std::uint64_t seed) {
