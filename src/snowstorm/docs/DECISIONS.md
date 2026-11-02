@@ -191,7 +191,7 @@ lane that had not reported when this was written.
 | D1 | Unchanged, but applies only while `W` is nonempty | §§5.7, 7.1 | T17, T19 | Only then is there a root run to protect | With D9 |
 | D2–D5 | Unchanged | As v2 | As v2 | Not contested by the review | As v2 |
 | D6 | **Rewritten.** No voting override in this version. Variant and conflict stalls are documented. Override stays as a later possibility | §§7.5, 7.6, 13 | T33 | The coordinator's provisional answer to Q2: override later. See the corrected blast radius in the v4 section, which makes this an open owner question. `admission_authorization` conflicted with the threading model, and a two-phase grant is unbuilt design | The non-normative `V3-OVERRIDE-DESIGN-NOTE.md` holds the design. Nothing depends on it |
-| D7 | K=32 kept and configurable, latched by D13 and capped by D11. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | K=32 is a provisional default, not an owner choice. K=33's advantage is a calculation only (y=24, about 70% support: 41 rounds, against 70 at K=32 and y=23), and remains an open measurement | Change `sample_size`, with table coverage |
+| D7 | K defaults to 37 (`a=23`, `q=0.4645`), configurable, latched by D13 and capped by D11. K=32 stays valid and in the built-in table range. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | The owner prefers a prime K and is choosing between candidates. 37 is the coordinator's pick from those. Primality has no mathematical benefit here: what matters is how the threshold rounds. Calculation only, with independent `Bin(K,f)` support and root budget 1e-9: expected rounds to freeze at f=0.70 are 958 (K=31), 686 (K=32), 622 (K=33), 292 (K=37) and 199 (K=41); at f=0.90 they are 3.5, 3.4, 3.4, 3.2 and 3.1. `R` is 263 at K=37 against 94 at K=33, which only affects the slowest path at exactly the gate | Change `sample_size`, with table coverage |
 | D8 | Unchanged. **SIM** for its effect on chains | §8.5 | T27 | Review M7 expects convergence, and suspects a child can reach a real FINAL-out | Awaits the simulation lane |
 | D9 | **SIM.** While `W` is empty, discovery never classifies OUT. An open body stays in `U`, a recovered body reaches `U` on admission, and an idle cut becomes due. Disclosure affects cut timing, never content | §§5.4, 7.1, 7.4 | T29 | Review B1. A toy model supports the direction: 0 frozen against 200 at spread of two rounds | §§5.4 and 7.1 only |
 | D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
@@ -243,7 +243,7 @@ lane that had not reported when this was written.
 
 ### Open items
 
-- **Owner review** of every tag above, and of Q1 to Q6, K=33 versus K=32 among them.
+- **Owner review** of every tag above, and of Q1 to Q6, and the choice among prime K candidates.
   The coordinator's answers are not owner answers.
 - **Simulation lane:** D9, D10, D8 on chains, and `min_cut_interval=0`.
 - **Unmeasured values:** `max_round_duration`, all budgets and quotas, `min_cut_interval`
@@ -266,7 +266,7 @@ unfrozen, and no owner answer exists yet.** Earlier tags stay in force, except a
 **The blast radius is larger than v3 said.** A variant or conflict split stops the whole
 network for that tip, not a minority. By calculation, assuming independent support at K=32,
 expected rounds to freeze are about 3.3 million at 65% agreement, 686 at 70%, 24 at 75% and
-8.9 at 80%. An even split, which an ordinary double-spend race can produce, stops everyone.
+8.9 at 80%. At K=37, the v4.3 default, they are about 1.7 million, 292, 18 and 7.4. An even split, which an ordinary double-spend race can produce, stops everyone.
 The attacker's cost is one transaction per block. A simulation is checking the numbers.
 Ordinary block validity and relay are unaffected.
 
@@ -360,3 +360,18 @@ no budget figure, and everything stays provisional.
   measuring before it can be called a time bound.
 - **Bytes and §2.** 216 bytes per item at maximum M, about 57 MB, in place of 184 and 48 MB. §2's
   results are normative, and its table and instruction choices are implementation.
+
+## Contract v4.3 default K
+
+v4.3 changes the default `sample_size` from 32 to 37 and nothing else. It adds no semantics, and
+everything stays provisional. See D7 for the reasoning and its limits.
+
+- **K=32 remains supported.** It stays valid and in the built-in table range. Its check values
+  and vectors stay wherever they test the formula rather than the default.
+- **K=37 check values.** `a=23`, `e'(a)=17`, `e'(K)=436`, `R` 263 root and 272 item, `T_3` 578
+  and 595, `T_4` 643 and 660, from the scratch integer generator that also reproduces the K=32
+  row. This is not an independent oracle.
+- **Correction to earlier reasoning.** D7 used to say K=33 beats K=32 at about 70% support, by 41
+  rounds against 70. That compared 72.7% support with 71.9%, so most of the gap came from how the
+  fraction rounds to a whole peer count. At the same f the gap is about 10%: 622 against 686 rounds
+  at f=0.70.
