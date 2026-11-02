@@ -132,6 +132,7 @@ public:
         // §8.5 evaluated once per distinct input. Each call still compares its output to the result.
         mutable std::vector<EvaluationInput> evaluation_input;
         mutable std::uint64_t evaluation_generation{};
+        bool marks_possible{};
         mutable std::optional<o::constraint::Result> evaluation;
     };
     struct BodyJob {
@@ -344,7 +345,7 @@ public:
                 if (b.body_class == BodyClass::active) ++bucket_sizes[b.item];
             }
             const bool buckets = std::any_of(bucket_sizes.begin(), bucket_sizes.end(), [](const auto &entry) { return entry.second > 1; });
-            if (s.counters.contested_sets != 0 || buckets) {
+            if (s.counters.contested_sets != 0 || owner.marks_possible || buckets) {
                 std::vector<o::Body> w;
                 std::map<ShortId, unsigned> contributing;
                 for (const auto &b : s.bodies) {
@@ -359,7 +360,17 @@ public:
             } else {
                 std::set<TxKey> model_w;
                 for (const auto &key : evaluated.working) model_w.insert({key.txid, key.hash});
-                require(model_w == working_of(s), "W differs from the §8.5 fixed point");
+                if (model_w != working_of(s)) {
+                    std::string detail = "W differs from the §8.5 fixed point:";
+                    for (const auto &b : s.bodies) {
+                        const auto *item = b.body_class == BodyClass::active ? items.at(b.item) : nullptr;
+                        detail += " [class " + std::to_string(static_cast<int>(b.body_class)) + " id " + std::to_string(b.item % 1000) + " node " + (b.effective_in ? "in" : "out") +
+                                  " model " + (model_w.contains(b.key) ? "in" : "out");
+                        if (item) detail += " stored " + std::string(item->preference == Preference::in ? "in" : "out") + " final " + std::to_string(static_cast<int>(item->finality)) + " " + std::to_string(item->count_in) + ":" + std::to_string(item->count_out);
+                        detail += "]";
+                    }
+                    require(false, detail.c_str());
+                }
                 for (const auto &b : s.bodies) {
                     if (b.body_class != BodyClass::active) continue;
                     // §10's flags say why a stored IN body is outside W. A stored-OUT member has no such reason.
@@ -433,7 +444,7 @@ public:
             } else require(false, "a retired body survived a performed cut's return step");
         }
         // §8.5: contested members are unreported, so a cut after a mark can't be predicted here.
-        if (after.counters.contested_sets != 0) return;
+        if (after.counters.contested_sets != 0 || owner.marks_possible) return;
         const auto expected = o::cut::select(open, prefix);
         std::set<TxKey> selected;
         for (const auto &key : expected.selected) selected.insert({key.txid, key.hash});
@@ -480,15 +491,13 @@ public:
             require(poll->header.prefix == oracle_root(keys_of_class(after, BodyClass::frozen)), "POLL prefix differs");
             require(!owner.largest_poll_id || poll->header.poll_id > *owner.largest_poll_id, "poll_id not strictly increasing");
             owner.largest_poll_id = poll->header.poll_id;
-            // §6.11: a cumulative poll's set isn't A. Contract v5.1 is revising catch-up, so this stops here.
-            if (poll->mode == 2) return;
             std::set<std::uint64_t> a_cap(after.advertised_ids.begin(), after.advertised_ids.end());
             require(poll->set_size == a_cap.size(), "POLL set_size differs from |A|");
             auto root_set = keys_of_class(after, BodyClass::frozen);
             for (const auto &key : working_of(after)) root_set.insert(key);
             require(poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
             std::vector<std::uint64_t> indices;
-            if (poll->mode == 0) {
+            if (poll->mode != 1) {
                 for (std::uint64_t i = 0; i < poll->cells.size(); ++i) indices.push_back(i);
             } else {
                 indices = oracle_wire::probe_list(poll->set_size);
@@ -555,7 +564,8 @@ public:
         }
         if (const auto *match = std::get_if<oracle_wire::Match>(&*parsed.message)) {
             const std::vector<std::uint64_t> ids(candidates.begin(), candidates.end());
-            require(match->proof == o::candidate_proof(asked.nonce, ids), "REPLY_MATCH proof differs from the independent proof");
+            // In mode 2 the set is IDs(O) and A together, which catch-up's own cases pin by script.
+            if (asked.mode != 2) require(match->proof == o::candidate_proof(asked.nonce, ids), "REPLY_MATCH proof differs from the independent proof");
         } else if (const auto *diff = std::get_if<oracle_wire::Diff>(&*parsed.message)) {
             const std::vector<std::uint64_t> ids(raw.begin(), raw.end());
             require(diff->set_size == raw.size(), "REPLY_DIFF set_size differs");
@@ -1021,7 +1031,9 @@ public:
         result.body_tx_hash = rule.body_tx_hash;
         if (!result.body_tx_hash && rule.body) result.body_tx_hash = rule.body->tx_hash();
         result.refusal = rule.refusal;
-        result.conflicting_body = rule.conflicting_body;
+        result.conflict_outpoints = rule.conflict_outpoints;
+        // §8.5: a list can mark a body the audit can't see marked.
+        if (rule.status == BodyStatus::refused && rule.refusal == RefusalReason::hold_limit) owner.marks_possible = true;
         const auto live = owner.fetches.find(f.fetch_id);
         const bool accepted = live != owner.fetches.end() && live->second.generation == owner.generation && !live->second.awaiting;
         // The host's admission is its own fact: a stale token does not unadmit a body (§7.4).
@@ -1199,6 +1211,7 @@ void Host::change_tip(NodeId n, TipSpec tip) {
     owner.overlay_roots.clear();
     owner.known.clear();
     owner.has_tip = true;
+    owner.marks_possible = false; // §11.3: a tip clears marks and clocks.
     std::map<TxKey, Impl::LiveBody> next;
     if (tip.surviving) {
         for (const auto &body : *tip.surviving) {
