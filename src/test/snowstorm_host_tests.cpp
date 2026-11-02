@@ -4,7 +4,9 @@
 
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/snowstorm_root.h>
+#include <net/snowstorm_net.h>
 #include <node/snowstorm_journal.h>
+#include <node/snowstorm_policy.h>
 #include <script/script.h>
 
 #include <test/util/random.h>
@@ -217,6 +219,120 @@ BOOST_AUTO_TEST_CASE(journal_overflow_is_bounded_and_keeps_tip_marks) {
     BOOST_CHECK(!drained.overflowed);
     BOOST_REQUIRE_EQUAL(drained.records.size(), 1U);
     BOOST_CHECK(drained.records[0].tx == later);
+}
+
+BOOST_AUTO_TEST_CASE(admission_failures_map_to_the_right_outcome) {
+    using node::snowstorm_policy::AdmissionVerdict;
+    using node::snowstorm_policy::ClassifyFailure;
+    const auto classify = [](TxValidationResult result, const std::string &reason = "",
+                             bool same = false) {
+        return ClassifyFailure(result, reason, same);
+    };
+    // Only a consensus failure of the matched body makes it invalid.
+    BOOST_CHECK(classify(TxValidationResult::TX_CONSENSUS) == AdmissionVerdict::INVALID);
+    for (const auto result :
+         {TxValidationResult::TX_INPUTS_NOT_STANDARD, TxValidationResult::TX_NOT_STANDARD,
+          TxValidationResult::TX_MEMPOOL_POLICY, TxValidationResult::TX_PACKAGE_RECONSIDERABLE,
+          TxValidationResult::TX_AVALANCHE_RECONSIDERABLE}) {
+        BOOST_CHECK(classify(result) == AdmissionVerdict::REFUSED_POLICY);
+    }
+    BOOST_CHECK(classify(TxValidationResult::TX_MEMPOOL_POLICY, "mempool full") ==
+                AdmissionVerdict::REFUSED_RESOURCE);
+    BOOST_CHECK(classify(TxValidationResult::TX_NO_MEMPOOL) == AdmissionVerdict::REFUSED_RESOURCE);
+    BOOST_CHECK(classify(TxValidationResult::TX_UNKNOWN) == AdmissionVerdict::REFUSED_RESOURCE);
+    BOOST_CHECK(classify(TxValidationResult::TX_RESULT_UNSET) == AdmissionVerdict::REFUSED_RESOURCE);
+    BOOST_CHECK(classify(TxValidationResult::TX_CONFLICT) == AdmissionVerdict::REFUSED_CONTEXT);
+    BOOST_CHECK(classify(TxValidationResult::TX_PREMATURE_SPEND) == AdmissionVerdict::REFUSED_CONTEXT);
+    // A child that arrives first stays open.
+    BOOST_CHECK(classify(TxValidationResult::TX_MISSING_INPUTS) == AdmissionVerdict::WAIT_FOR_PARENT);
+    BOOST_CHECK(classify(TxValidationResult::TX_CHILD_BEFORE_PARENT) == AdmissionVerdict::WAIT_FOR_PARENT);
+    // A duplicate is an admission only of the very same body.
+    BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", true) == AdmissionVerdict::ADMITTED);
+    BOOST_CHECK(classify(TxValidationResult::TX_DUPLICATE, "", false) == AdmissionVerdict::REFUSED_CONTEXT);
+}
+
+BOOST_AUTO_TEST_CASE(tip_keys_depend_on_the_tip_and_have_separate_domains) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const BlockHash tip{BlockHash{rng.rand256()}};
+    const auto keys{node::snowstorm_policy::DeriveTipKeys(tip, 5)};
+    const auto same{node::snowstorm_policy::DeriveTipKeys(tip, 5)};
+    BOOST_CHECK(keys.context == same.context && keys.k0 == same.k0 && keys.k1 == same.k1);
+    const auto other_height{node::snowstorm_policy::DeriveTipKeys(tip, 6)};
+    BOOST_CHECK(keys.context != other_height.context && keys.k0 != other_height.k0);
+    const auto other_tip{node::snowstorm_policy::DeriveTipKeys(BlockHash{rng.rand256()}, 5)};
+    BOOST_CHECK(keys.context != other_tip.context && keys.k1 != other_tip.k1);
+    uint64_t context_k0;
+    std::memcpy(&context_k0, keys.context.data(), 8);
+    BOOST_CHECK(context_k0 != keys.k0);
+}
+
+BOOST_AUTO_TEST_CASE(body_messages_round_trip_and_reject_bad_frames) {
+    namespace wire = node::snowstorm_net;
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const auto stream = [](const std::vector<uint8_t> &bytes) {
+        return DataStream{MakeByteSpan(bytes)};
+    };
+
+    wire::BodyRequest request;
+    request.context = rng.rand256();
+    request.entries.push_back({7, 9});
+    request.entries.push_back({8, 10});
+    auto encoded{wire::EncodeBodyRequest(request)};
+    auto s1{stream(encoded)};
+    const auto decoded{wire::DecodeBodyRequest(s1)};
+    BOOST_REQUIRE(decoded);
+    BOOST_CHECK(decoded->context == request.context);
+    BOOST_REQUIRE_EQUAL(decoded->entries.size(), 2U);
+    BOOST_CHECK_EQUAL(decoded->entries[1].short_id, 10U);
+
+    // Every truncation and a trailing byte fail, without throwing.
+    for (size_t size{0}; size < encoded.size(); ++size) {
+        auto s{stream({encoded.begin(), encoded.begin() + size})};
+        BOOST_CHECK(!wire::DecodeBodyRequest(s));
+    }
+    auto trailing{encoded};
+    trailing.push_back(0);
+    auto s2{stream(trailing)};
+    BOOST_CHECK(!wire::DecodeBodyRequest(s2));
+
+    // A count above the limit fails before anything is allocated for it.
+    DataStream too_many;
+    too_many << request.context;
+    WriteCompactSize(too_many, wire::MAX_GETBODY_ENTRIES + 1);
+    BOOST_CHECK(!wire::DecodeBodyRequest(too_many));
+    DataStream huge;
+    huge << request.context;
+    WriteCompactSize(huge, uint64_t{1} << 40);
+    BOOST_CHECK(!wire::DecodeBodyRequest(huge));
+
+    const auto tx{RandomTx(rng)};
+    auto s3{stream(wire::EncodeBodyFound(42, *tx))};
+    const auto found{wire::DecodeBodyResponse(s3)};
+    BOOST_REQUIRE(found && found->tx);
+    BOOST_CHECK_EQUAL(found->fetch_id, 42U);
+    BOOST_CHECK(found->tx->GetHash() == tx->GetHash());
+
+    auto s4{stream(wire::EncodeBodyNotFound(43))};
+    const auto missing{wire::DecodeBodyResponse(s4)};
+    BOOST_REQUIRE(missing);
+    BOOST_CHECK(missing->not_found && !missing->tx);
+
+    // Bad transaction bytes still answer the request.
+    auto corrupt{wire::EncodeBodyFound(44, *tx)};
+    corrupt.resize(corrupt.size() - 1);
+    auto s5{stream(corrupt)};
+    const auto bad{wire::DecodeBodyResponse(s5)};
+    BOOST_REQUIRE(bad);
+    BOOST_CHECK(bad->malformed_body && !bad->tx && !bad->not_found);
+    BOOST_CHECK_EQUAL(bad->fetch_id, 44U);
+
+    // A frame with no token can't be attributed to a request.
+    auto s6{stream({1, 2, 3})};
+    BOOST_CHECK(!wire::DecodeBodyResponse(s6));
+    // An unknown status isn't a body.
+    DataStream unknown;
+    unknown << uint64_t{1} << uint8_t{7};
+    BOOST_CHECK(!wire::DecodeBodyResponse(unknown));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
