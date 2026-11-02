@@ -693,7 +693,8 @@ BOOST_AUTO_TEST_CASE(T8_real_collision_body_removal_updates_root_and_tip_rekeys)
     BOOST_CHECK_EQUAL(before.advertised_ids.front(), COLLISION_ID);
     BOOST_REQUIRE_EQUAL(before.bodies.size(), 2U);
     r.ensure_open();
-    BOOST_CHECK(r.poll_of(r.peer(0)).poll.root == oracle_root({key_of(bodies[0]), key_of(bodies[1])}));
+    // §8.5: one body per bucket contributes, the lower TxKey. The other stays active.
+    BOOST_CHECK(r.poll_of(r.peer(0)).poll.root == oracle_root({std::min(key_of(bodies[0]), key_of(bodies[1]))}));
 
     r.host.remove(r.node, key_of(bodies[0]), RemovalReason::variant);
     const auto after = r.st();

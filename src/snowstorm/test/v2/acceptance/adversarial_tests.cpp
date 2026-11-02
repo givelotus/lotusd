@@ -948,7 +948,7 @@ BOOST_AUTO_TEST_CASE(T11_literal_valid_version_malformed_fields) {
     };
     const std::vector<Bytes> nonminimal{Bytes{253, 1, 0}, Bytes{254, 1, 0, 0, 0}, Bytes{255, 1, 0, 0, 0, 0, 0, 0, 0}};
     // POLL: enum domain, modes, header minimums.
-    polls.push_back(mutate(first_poll, POLL_MODE_OFFSET, 2));
+    polls.push_back(mutate(first_poll, POLL_MODE_OFFSET, 3)); // Modes 0 to 2 are the domain (§6.1).
     polls.push_back(poll_frame(0, 1, 1)); // probe with n!=0
     polls.push_back(poll_frame(0, 1, 0, {RawCell{}, RawCell{}})); // probe m above its list
     polls.push_back(poll_frame(0, 0, 0)); // prefix with n=0

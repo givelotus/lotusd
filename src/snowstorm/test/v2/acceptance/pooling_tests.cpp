@@ -303,11 +303,13 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             BOOST_CHECK(!f.host.truth(0).contains(id));
             const auto *item = find_item(s, id);
             if (fourth_holds) {
-                BOOST_CHECK(holds(s.reference, id));
-                BOOST_REQUIRE(find_record(s, id) != nullptr);
-                BOOST_REQUIRE(item != nullptr);
-                // 4 is under t_in=6, so once IN it counts OUT again: the moves aren't pinned, the IN count is.
-                BOOST_CHECK_GT(item->count_in, 0U);
+                // §8.1: at K from 4 to 6, t_in=K, so a holder short of unanimity sheds x, and its NO can end this
+                // record by FINAL-out. While the record stands, it stays in Ref, and the IN count is pinned.
+                if (find_record(s, id) != nullptr) {
+                    BOOST_CHECK(holds(s.reference, id));
+                    BOOST_REQUIRE(item != nullptr);
+                    BOOST_CHECK_GT(item->count_in, 0U);
+                }
             } else if (item != nullptr) {
                 BOOST_CHECK_LE(item->count_in, item->count_out);
                 BOOST_CHECK(item->preference == Preference::out);
