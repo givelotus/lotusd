@@ -1956,5 +1956,176 @@ BOOST_AUTO_TEST_CASE(bucket_survivor_stands_after_a_removal) {
     // One event, one change of W, though the survivor took the removed body's place in it.
     BOOST_CHECK_EQUAL(node.stats().counters.root_changes, changes + 1);
 }
+namespace {
+/** One round with every peer abstaining: the counters stay still and only the clock runs. */
+void quiet_round(SnowstormNode &node, Time &now) {
+    now += 1000000;
+    for (const auto &action : node.apply(TimerFired{}, now)) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+    }
+}
+TxHandle spender(std::uint64_t seed, const OutPointKey &outpoint) {
+    return std::make_shared<Body>(seed, std::vector<OutPointKey>{outpoint});
+}
+/** A hold_limit for a body the node fetched from a peer, listing these outpoints. */
+void deny(SnowstormNode &node, const TxHandle &known, const TxHandle &refused, std::vector<OutPointKey> outpoints, Time &now) {
+    const auto fetch = fetch_stranger(node, known, refused, 2, ++now);
+    auto outcome = refused_outcome(fetch, refused, RefusalReason::hold_limit);
+    outcome.conflict_outpoints = std::move(outpoints);
+    node.apply(outcome, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+}
+} // namespace
+/** §7.3: an outpoint with two tracked spenders takes no denial bit, and the bound covers the set. */
+BOOST_AUTO_TEST_CASE(two_tracked_spenders_set_no_denial_bit) {
+    auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto left = spender(1, shared), right = spender(2, shared), refused = spender(4, shared);
+    const auto anchor = tx(3);
+    node.apply(tip_event({{left, 1}, {right, 2}, {anchor, 3}}), 0);
+    const bool left_in = body_of(node.stats(), left).effective_in;
+    BOOST_REQUIRE(left_in != body_of(node.stats(), right).effective_in);
+    Time now = 0;
+    deny(node, anchor, refused, {shared}, now);
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 0U);
+    BOOST_CHECK_EQUAL(body_of(stats, left).effective_in, left_in);
+}
+/** §8.5: the first lift on a running clock restarts it, once. The second leaves it, and the bound follows. */
+BOOST_AUTO_TEST_CASE(a_lift_restarts_a_running_clock_once) {
+    auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto keeper = spender(1, shared), other = spender(2, shared), third = spender(5, shared), fourth = spender(6, shared);
+    const auto anchor = tx(3);
+    node.apply(tip_event({{keeper, 1}, {other, 2}, {anchor, 3}}), 0);
+    Time now = 0;
+    quiet_round(node, now);  // The clock is running from the tip.
+    for (int round = 0; round < 9; ++round) quiet_round(node, now);
+    // One spender leaves and the survivor is denied: 10 rounds on, then the second spender returns.
+    node.apply(TxRemoved{{other->txid(), other->tx_hash()}, 2, RemovalReason::other, 2}, now);
+    deny(node, anchor, spender(7, shared), {shared}, now);
+    BOOST_CHECK(!body_of(node.stats(), keeper).effective_in);
+    node.apply(TxAdmitted{{third, 4}, 3}, now);
+    // Restarted, so 29 more rounds aren't enough, where the old clock would have fired after 20.
+    node.apply(TxRemoved{{third->txid(), third->tx_hash()}, 4, RemovalReason::other, 4}, now);
+    for (int round = 0; round < 29; ++round) quiet_round(node, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.contested_sets, 1U);  // Only the denial so far.
+    // A second denial and lift uses no restart, and the bound follows at the next round end.
+    deny(node, anchor, spender(8, shared), {shared}, now);
+    node.apply(TxAdmitted{{fourth, 5}, 5}, now);
+    quiet_round(node, now);
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 3U);  // Two denials and now the bound.
+    BOOST_CHECK(!body_of(stats, keeper).effective_in);
+    BOOST_CHECK(!body_of(stats, fourth).effective_in);
+}
+/** §8.5: a lift with no running clock starts one, and that doesn't use the restart. */
+BOOST_AUTO_TEST_CASE(a_lift_with_no_clock_starts_one) {
+    auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto lone = spender(1, shared), second = spender(2, shared);
+    const auto anchor = tx(3);
+    node.apply(tip_event({{lone, 1}, {anchor, 3}}), 0);
+    Time now = 0;
+    deny(node, anchor, spender(7, shared), {shared}, now);
+    BOOST_CHECK(!body_of(node.stats(), lone).effective_in);
+    node.apply(TxAdmitted{{second, 4}, 2}, now);
+    BOOST_CHECK(body_of(node.stats(), lone).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(node.stats(), lone).effective_in);
+    for (int round = 0; round < 29; ++round) quiet_round(node, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.contested_sets, 1U);
+    quiet_round(node, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.contested_sets, 2U);
+}
+/** §8.5: the bound fires on a body left alone on the outpoint. */
+BOOST_AUTO_TEST_CASE(bound_fires_at_one_spender) {
+    auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto stays = spender(1, shared), leaves = spender(2, shared);
+    const auto anchor = tx(3);
+    node.apply(tip_event({{stays, 1}, {leaves, 2}, {anchor, 3}}), 0);
+    Time now = 0;
+    quiet_round(node, now);
+    node.apply(TxRemoved{{leaves->txid(), leaves->tx_hash()}, 2, RemovalReason::other, 2}, now);
+    for (int round = 0; round < 28; ++round) quiet_round(node, now);
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 0U);
+    BOOST_CHECK(body_of(stats, stays).effective_in);
+    quiet_round(node, now);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
+    BOOST_CHECK(!body_of(stats, stays).effective_in);
+}
+/** §8.5: no bound bit under a denial bit. The lift then shows the clock wasn't past the bound's mark. */
+BOOST_AUTO_TEST_CASE(no_bound_bit_under_a_denial_bit) {
+    auto node = connected_node(3);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto stays = spender(1, shared), leaves = spender(2, shared), returns = spender(5, shared);
+    const auto anchor = tx(3);
+    node.apply(tip_event({{stays, 1}, {leaves, 2}, {anchor, 3}}), 0);
+    Time now = 0;
+    quiet_round(node, now);
+    node.apply(TxRemoved{{leaves->txid(), leaves->tx_hash()}, 2, RemovalReason::other, 2}, now);
+    deny(node, anchor, spender(7, shared), {shared}, now);
+    for (int round = 0; round < 40; ++round) quiet_round(node, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.contested_sets, 1U);  // The denial alone.
+    node.apply(TxAdmitted{{returns, 4}, 3}, now);
+    const auto stats = node.stats();
+    // With a bound bit set under the denial, this lift would have left both bodies out.
+    BOOST_CHECK(body_of(stats, stays).effective_in);
+}
+/** §8.5 at the limit: a set with no room for a record is contested with no record, and a denied lone
+ * body isn't marked, and both are counted. A member's FINAL-in would end the first. */
+BOOST_AUTO_TEST_CASE(no_room_for_a_record) {
+    auto config = base_config(5);
+    config.max_indexed_inputs = 8;
+    config.max_inputs_per_body = 8;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 3; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto anchor = tx(3);
+    node.apply(tip_event({{anchor, 3}}), 0);
+    std::vector<OutPointKey> filler;
+    for (std::uint32_t i = 0; i < 8; ++i) filler.push_back({make_id(70, 3), i});
+    Time now = 0;
+    deny(node, anchor, spender(7, filler[0]), filler, now);
+    BOOST_REQUIRE_EQUAL(node.stats().counters.contested_marks_dropped, 0U);
+    const OutPointKey other{make_id(71, 3), 0};
+    const auto lone = spender(8, other);
+    node.apply(TxAdmitted{{lone, 8}, 2}, now);
+    deny(node, anchor, spender(9, other), {other}, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.contested_marks_dropped, 1U);
+    const OutPointKey shared{make_id(72, 3), 0};
+    const auto left = spender(1, shared), right = spender(2, shared);
+    node.apply(TxAdmitted{{left, 1}, 3}, now);
+    node.apply(TxAdmitted{{right, 2}, 4}, now);
+    quiet_round(node, now);
+    BOOST_CHECK_EQUAL(node.stats().counters.contested_marks_dropped, 2U);
+    // The contested pair stays in U at a cut, and the unmarked lone body goes in.
+    node.apply(TxRemoved{{anchor->txid(), anchor->tx_hash()}, 3, RemovalReason::other, 5}, now);
+    const auto reports = cut_reports(node.apply(EpochCutRequest{}, ++now));
+    BOOST_REQUIRE_EQUAL(reports.size(), 1U);
+    BOOST_CHECK(reports[0].performed);
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.contested_marks_dropped, 2U);
+    BOOST_CHECK(body_of(stats, left).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, right).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, lone).effective_in);
+}
+/** §7.7 with the flag off: no displacing fetch and no gate counter. The flag-on path isn't built. */
+BOOST_AUTO_TEST_CASE(evidence_gate_stays_off) {
+    auto node = connected_node(3);
+    const auto known = tx(1), stranger = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
+    BOOST_CHECK(!fetch.displace);
+    BOOST_CHECK_EQUAL(node.stats().counters.gate_fetches, 0U);
+    auto config = base_config(3);
+    config.evidence_gate = true;
+    BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
