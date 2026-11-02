@@ -223,6 +223,9 @@ struct InboxItem {
     snowstorm::Time queued_at{0};
 };
 
+//! What queueing an item costs besides its payload: the item, and an allocation.
+constexpr size_t INBOX_ITEM_OVERHEAD{sizeof(InboxItem) + 64};
+
 struct JobCapture {};
 struct JobReceipt {
     CBlockHeader header;
@@ -671,6 +674,9 @@ bool SnowstormHost::Push(InboxEvent event, NodeId charged_peer, size_t bytes,
             bytes = SIZE_MAX;
         }
         if (droppable) {
+            // An item costs memory beyond its payload, or tiny frames would hold
+            // far more than these limits imply.
+            if (bytes != SIZE_MAX) bytes += INBOX_ITEM_OVERHEAD;
             size_t &peer_bytes{m_peer_inbox_bytes[charged_peer]};
             if (bytes > MAX_INBOX_BYTES - std::min(m_inbox_bytes, MAX_INBOX_BYTES) ||
                 peer_bytes + std::min(bytes, MAX_INBOX_BYTES) > MAX_PEER_INBOX_BYTES) {
