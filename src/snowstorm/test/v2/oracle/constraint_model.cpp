@@ -79,8 +79,21 @@ void MarkStore::round_end(std::span<const Body> tracked, std::span<const Body> n
         if (!earliest || ended_ - *earliest < bound_) continue;
         for (const auto &[outpoint, count] : spenders) {
             if (count < 2) continue;
+            // An outpoint carrying a denial bit takes no bound bit, since its body is already out.
+            if (denial_bit(outpoint)) continue;
             if (auto *record = record_for_mark(outpoint)) record->bound = true;
         }
+    }
+    // A clock runs on with one spender left: that body is a set of one for the bound's conditions.
+    std::map<Outpoint, std::vector<const Body *>> spenders;
+    for (const auto &body : tracked) {
+        for (const auto &input : body.inputs) spenders[input].push_back(&body);
+    }
+    for (auto &[outpoint, record] : records_) {
+        if (!record.clock || record.denial || ended_ - *record.clock < bound_) continue;
+        const auto found = spenders.find(outpoint);
+        if (found == spenders.end() || found->second.size() != 1) continue;
+        if (!final_in.contains(found->second.front()->key)) record.bound = true;
     }
 }
 MarkStore::Record *MarkStore::record_for_mark(const Outpoint &outpoint) {
@@ -92,8 +105,12 @@ MarkStore::Record *MarkStore::record_for_mark(const Outpoint &outpoint) {
     }
     return &records_[outpoint];
 }
-void MarkStore::deny(std::span<const Outpoint> outpoints, std::span<const Body> live_final_in) {
+void MarkStore::deny(std::span<const Outpoint> outpoints, std::span<const Body> tracked, std::span<const Body> live_final_in) {
     for (const auto &outpoint : outpoints) {
+        const auto spenders = std::count_if(tracked.begin(), tracked.end(), [&](const Body &body) {
+            return std::find(body.inputs.begin(), body.inputs.end(), outpoint) != body.inputs.end();
+        });
+        if (spenders >= 2) continue;
         const bool spent_by_final_in = std::any_of(live_final_in.begin(), live_final_in.end(), [&](const Body &body) {
             return std::find(body.inputs.begin(), body.inputs.end(), outpoint) != body.inputs.end();
         });
@@ -114,7 +131,12 @@ void MarkStore::admitted(const Body &admitted, std::span<const Body> tracked) {
         const auto spenders = std::count_if(tracked.begin(), tracked.end(), [&](const Body &body) {
             return std::find(body.inputs.begin(), body.inputs.end(), input) != body.inputs.end();
         });
-        if (spenders >= 2) found->second.denial = false;
+        if (spenders < 2) continue;
+        found->second.denial = false;
+        if (found->second.clock && !found->second.restarted) {
+            found->second.clock = ended_;
+            found->second.restarted = true;
+        }
     }
     observe(tracked);
 }
@@ -136,6 +158,27 @@ std::set<Key> MarkStore::contested_among(std::span<const Body> tracked) const {
         if (contested(body)) out.insert(body.key);
     }
     return out;
+}
+std::set<Key> MarkStore::contested_with_no_record(std::span<const Body> tracked, const std::set<Key> &final_or_frozen) const {
+    std::set<Key> out;
+    if (records_.size() < record_limit_) return out;
+    for (const auto &set : conflict_sets(tracked)) {
+        if (std::any_of(set.begin(), set.end(), [&](const Key &key) { return final_or_frozen.contains(key); })) continue;
+        std::map<Outpoint, u32> spenders;
+        for (const auto &body : tracked) {
+            if (!set.contains(body.key)) continue;
+            for (const auto &input : body.inputs) ++spenders[input];
+        }
+        const bool unrecorded = std::any_of(spenders.begin(), spenders.end(), [&](const auto &entry) {
+            return entry.second >= 2 && !records_.contains(entry.first);
+        });
+        if (unrecorded) out.insert(set.begin(), set.end());
+    }
+    return out;
+}
+bool MarkStore::restart_bit(const Outpoint &outpoint) const {
+    const auto found = records_.find(outpoint);
+    return found != records_.end() && found->second.restarted;
 }
 void MarkStore::reset() {
     records_.clear();
