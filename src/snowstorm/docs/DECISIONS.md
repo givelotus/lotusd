@@ -537,3 +537,14 @@ Applied from the `## v5.2 delta` section of `docs/plans/snowstorm-node/contract-
 - **Lone body.** The pinned mark stays, and §13 records the owner decision.
 - **`vr`.** Stated in §13 with its cost. The refuser majority vote isn't added.
 - **N2, N3 and N7 close, from `v6n2`,** 1,440 runs, 5 seeds per cell, model only. They came from the missing overlay comparison. With it, a subset converges with no loss at shares up to 30%, the larger side reaches .996 or better, and suppressing FINAL-out changes nothing, so there's no such rule. **A stall remains at 19% per-slot loss at a 30% share, on both sides, with the mechanism untraced.** §6.11 and §13 say so, along with the reliance on shared batch boundaries. The `tgt` rows of that table are a variant no rule here uses.
+
+## Contract v5.3.1: text corrections from the delta review of v5.3
+
+Applied from the `## v5.3 delta` section of `docs/plans/snowstorm-node/contract-v5-review.md`, at the coordinator's request. The review found no safety blockers. No rule changes, and the owner has decided none of it.
+
+- **R1. This author's v5.3 claims were wrong.** The figure .582 to 1.000 came from a case with no lift, which the restart doesn't reach, and this file's "same effect in that scenario" doesn't hold. §8.5 now gives cases A, B and C, and §6.11 says that case A past the bound doesn't rejoin that way. The restart stays as a rule. Only case C, not run, needs it.
+- **§13.** The cells named "random guess" are `adv_vote=10`, YES on all. The 338 off-chain runs include 102 bar-`g` runs that weren't listed.
+- **§6.11.** Suppressing FINAL-out cures one failing cell, so "changes nothing" was too strong, and no rule follows.
+- **§7.7.** Its evidence is a different rule. G1 to G5 are recorded as things to fix before the gate is turned on.
+- **T39.** Count first when a body is over the count and `H` is also full.
+- **Editorial.** "Held" leftovers in §6.11, "no simulation result" there and in §13, and "Exit 2 is hand reasoning".
