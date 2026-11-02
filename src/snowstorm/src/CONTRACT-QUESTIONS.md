@@ -77,3 +77,16 @@ Reading used: literal, which the oracle shares. Seed 2730009 of `T27_random_conf
 ## Q12. Removal that empties `W` with nothing else tracked (§5.3 against §5.4)
 
 §5.3 makes a cut due whenever a removal empties `W`. §5.4 adds "with active or retired bodies present". Reading used: §5.3 for removals, and §5.4 for `W` emptying any other way. An empty cut is harmless.
+
+## Q13. §13's 65% row does not hold when the minority is at most K-a
+
+§13 says a 65/35 split stops both sides, citing about 1.7 million rounds at K=37. That figure is
+the binomial model. §8.1 draws distinct peers, so a majority node with D=39, 25 supporters and 14
+others always gets y >= 23 = a, because a sample of 37 can hold at most 14 of the others. Every
+round succeeds and the root run qualifies at length 263. An exact calculation over the built-in
+table reproduces the binomial row (1.734 million, 292, 17.9, 7.44) and gives 263 rounds for this
+case. Other nearby populations go the other way: D=41 with 26 supporters gives about 10^19 rounds.
+
+The node follows §8.6 and §8.7 and freezes the majority side. T33_stated_splits expects no freeze
+at this population. Its comment calls the case a row of §13's table, and it counts 200 rounds for
+node 0 and then 200 more for the last node, so the run passes length 263.
