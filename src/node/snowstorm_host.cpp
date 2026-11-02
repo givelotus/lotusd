@@ -284,6 +284,7 @@ constexpr size_t LOSER_STEP_VISITS{4 * LOSER_STEP_LIMIT};
 constexpr size_t HOLD_ANCESTOR_WALK{1024};
 //! How often the stalled relay looks, and what one look may do. A pass holds the
 //! mempool lock, and a backlog takes more passes rather than a longer one.
+constexpr size_t MAX_PENDING_DISPUTED{1024};
 constexpr int64_t STALLED_PASS_INTERVAL_US{1000000};
 constexpr size_t STALLED_PASS_BODIES{1000};
 constexpr size_t STALLED_PASS_VISITS{20000};
@@ -402,7 +403,15 @@ private:
         return std::atomic_load(&m_view);
     }
     bool PushJob(Job job) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    bool AddPendingBlock(const BlockHash &hash);
+    enum class PendingAnswer {
+        //! The first copy of this block.
+        ADDED,
+        //! A repeat with the same coinbase: that copy's rebuild or parking covers it.
+        COVERED,
+        //! Copies with different coinbases were seen: fall back.
+        DISPUTED,
+    };
+    PendingAnswer AddPendingBlock(const BlockHash &hash, const TxHash &coinbase);
     void RemovePendingBlock(const BlockHash &hash);
 
     // Threads.
@@ -524,7 +533,13 @@ private:
 
     // Blocks being rebuilt or parked. Also a leaf.
     mutable StdMutex m_pending_mutex;
-    std::unordered_set<BlockHash, SaltedUint256Hasher> m_pending_blocks GUARDED_BY(m_pending_mutex);
+    //! Blocks on their way, with the coinbase of the first copy seen.
+    std::unordered_map<BlockHash, TxHash, SaltedUint256Hasher> m_pending_blocks
+        GUARDED_BY(m_pending_mutex);
+    //! Blocks seen with different coinbases, until the tip changes. Each needs a
+    //! header with valid work, and the bound only stops this memory from growing.
+    std::unordered_set<BlockHash, SaltedUint256Hasher> m_pending_disputed
+        GUARDED_BY(m_pending_mutex);
 
     // Holding set: beside the mempool and under its lock (§1.5 item 11).
     std::optional<SnowstormHolding> m_holding GUARDED_BY(m_mempool.cs);
@@ -550,6 +565,7 @@ private:
     std::atomic<uint64_t> m_receipt_hits{0};
     std::atomic<uint64_t> m_receipt_empty_hits{0};
     std::atomic<uint64_t> m_receipt_misses{0};
+    std::atomic<uint64_t> m_receipt_disputed{0};
     std::atomic<uint64_t> m_receipt_parked{0};
     std::atomic<uint64_t> m_receipt_park_refused{0};
     std::atomic<uint64_t> m_receipt_accepted{0};
@@ -890,9 +906,19 @@ void SnowstormHost::WakeForJournal() {
     m_inbox_cv.notify_one();
 }
 
-bool SnowstormHost::AddPendingBlock(const BlockHash &hash) {
+SnowstormHost::PendingAnswer SnowstormHost::AddPendingBlock(const BlockHash &hash,
+                                                            const TxHash &coinbase) {
     StdLockGuard lock(m_pending_mutex);
-    return m_pending_blocks.insert(hash).second;
+    if (m_pending_disputed.count(hash)) return PendingAnswer::DISPUTED;
+    const auto [it, added]{m_pending_blocks.try_emplace(hash, coinbase)};
+    if (added) return PendingAnswer::ADDED;
+    if (it->second == coinbase) return PendingAnswer::COVERED;
+    // The root binds the coinbase, so one of these peers lied, and nothing here
+    // says which. A parked copy can't be trusted to end well, so this block goes
+    // the ordinary way, and stays there whoever speaks next.
+    m_pending_blocks.erase(it);
+    if (m_pending_disputed.size() < MAX_PENDING_DISPUTED) m_pending_disputed.insert(hash);
+    return PendingAnswer::DISPUTED;
 }
 
 void SnowstormHost::RemovePendingBlock(const BlockHash &hash) {
@@ -961,9 +987,14 @@ SnowstormReceipt SnowstormHost::OnSealedHeader(const CBlockHeader &header,
         return SnowstormReceipt::MISS;
     }
     const BlockHash hash{header.GetHash()};
-    // Another peer announced it first; that rebuild or parking covers this one.
-    if (!AddPendingBlock(hash)) {
-        return SnowstormReceipt::PARKED;
+    switch (AddPendingBlock(hash, coinbase->GetHash())) {
+        case PendingAnswer::ADDED: break;
+        // Another peer announced it first; that rebuild or parking covers this one.
+        case PendingAnswer::COVERED: return SnowstormReceipt::PARKED;
+        case PendingAnswer::DISPUTED:
+            ++m_receipt_disputed;
+            ++m_receipt_misses;
+            return SnowstormReceipt::MISS;
     }
     std::shared_ptr<const SnowstormFrozenLayer> match;
     size_t searched{0};
@@ -1901,6 +1932,10 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_hold_budget_outstanding = false;
     m_hold_space_due = false;
     SetFrozenView(tip, height, nullptr);
+    {
+        StdLockGuard lock(m_pending_mutex);
+        m_pending_disputed.clear();
+    }
     m_counters.parked_purged += m_parked.size();
     for (const auto &[hash, parked] : m_parked) {
         RemovePendingBlock(hash);
@@ -3074,6 +3109,7 @@ UniValue SnowstormHost::BuildInfo() const {
     receipt.pushKV("hits", m_receipt_hits.load());
     receipt.pushKV("empty_hits", m_receipt_empty_hits.load());
     receipt.pushKV("misses", m_receipt_misses.load());
+    receipt.pushKV("disputed", m_receipt_disputed.load());
     receipt.pushKV("parked", m_receipt_parked.load());
     receipt.pushKV("park_refused", m_receipt_park_refused.load());
     receipt.pushKV("parked_now", uint64_t(m_parked.size()));
