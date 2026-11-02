@@ -6,6 +6,8 @@
 
 #include <leveldb/db.h>
 #include <mdbx.h>
+#include <mdbx_batch.h>
+#include <mdbx_bounds.h>
 #include <uint256.h>
 
 #include <test/util/random.h>
@@ -13,7 +15,11 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <fstream>
+
 #include <memory>
+#include <optional>
 
 struct CDBWrapperTestAccess {
     static MDBX_env *Env(CDBWrapper &db) { return db.m_env; }
@@ -31,6 +37,28 @@ static bool is_null_key(const std::vector<uint8_t> &key) {
 }
 
 BOOST_FIXTURE_TEST_SUITE(dbwrapper_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(root_page_must_fit_the_backed_mapping) {
+    BOOST_CHECK(mdbx_page_backed(4096, 4096, 8192, 16384));
+    BOOST_CHECK(!mdbx_page_backed(4096, 4096, 8191, 16384));
+    BOOST_CHECK(!mdbx_page_backed(8192, 4096, 8192, 16384));
+    BOOST_CHECK(!mdbx_page_backed(0, 4096, 0, 16384));
+}
+
+BOOST_AUTO_TEST_CASE(duplicate_prefix_requires_twelve_declared_bytes) {
+    CDBWrapper db({.path = m_args.GetDataDirBase() / "dup_prefix",
+                   .cache_bytes = 1 << 20, .memory_only = true});
+    MDBX_txn *txn = nullptr;
+    BOOST_REQUIRE_EQUAL(mdbx_txn_begin(CDBWrapperTestAccess::Env(db), nullptr,
+                                       MDBX_TXN_READWRITE, &txn), MDBX_SUCCESS);
+    MDBX_dbi dbi;
+    BOOST_REQUIRE_EQUAL(mdbx_dbi_open(txn, nullptr, MDBX_DB_DEFAULTS, &dbi),
+                        MDBX_SUCCESS);
+    const uint8_t data[12]{};
+    const MDBX_batch_dup_op op{data, 1, data, 11, 2};
+    BOOST_CHECK_EQUAL(mdbx_batch_dup_apply(txn, dbi, &op, 1), MDBX_EINVAL);
+    mdbx_txn_abort(txn);
+}
 
 BOOST_AUTO_TEST_CASE(dbwrapper_durability_policy) {
     const auto path = m_args.GetDataDirBase() / "bounded_sync";
@@ -585,6 +613,140 @@ BOOST_AUTO_TEST_CASE(leveldb_to_mdbx_migration) {
         BOOST_CHECK(mdb.Read(k2, got2));
         BOOST_CHECK_EQUAL(got2, v2);
     }
+}
+
+static constexpr int MIGRATION_TEST_ENTRIES{1000};
+
+//! Write enough to a new LevelDB database that a migration has work to sync.
+static void MakeLevelDBForMigration(const fs::path &path) {
+    fs::create_directories(path);
+    leveldb::Options options;
+    options.create_if_missing = true;
+    leveldb::DB *ldb{nullptr};
+    BOOST_REQUIRE(leveldb::DB::Open(options, fs::PathToString(path), &ldb).ok());
+    const auto as_slice = [](const DataStream &stream) {
+        return leveldb::Slice{reinterpret_cast<const char *>(stream.data()),
+                              stream.size()};
+    };
+    for (int i = 0; i < MIGRATION_TEST_ENTRIES; ++i) {
+        DataStream key{};
+        key << i;
+        DataStream value{};
+        value << i * 7;
+        BOOST_REQUIRE(
+            ldb->Put(leveldb::WriteOptions{}, as_slice(key), as_slice(value))
+                .ok());
+    }
+    delete ldb;
+}
+
+static void CheckMigratedEntries(const CDBWrapper &db) {
+    for (int i = 0; i < MIGRATION_TEST_ENTRIES; ++i) {
+        int value{0};
+        BOOST_REQUIRE(db.Read(i, value));
+        BOOST_CHECK_EQUAL(value, i * 7);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_migration_is_durable_before_leveldb_is_retired) {
+    const fs::path path{m_args.GetDataDirBase() / "dbwrapper_migration_sync"};
+    MakeLevelDBForMigration(path);
+    std::optional<uint64_t> unsynced;
+    bool current_present{false};
+    dbwrapper_private::SetLevelDBRetireHookForTesting([&](uint64_t bytes) {
+        unsynced = bytes;
+        current_present = fs::exists(path / "CURRENT");
+    });
+    {
+        CDBWrapper db({.path = path, .cache_bytes = 1 << 20});
+        CheckMigratedEntries(db);
+    }
+    dbwrapper_private::SetLevelDBRetireHookForTesting(nullptr);
+    BOOST_REQUIRE(unsynced.has_value());
+    BOOST_CHECK_EQUAL(*unsynced, 0U);
+    BOOST_CHECK(current_present);
+    BOOST_CHECK(!fs::exists(path / "CURRENT"));
+    BOOST_CHECK(fs::exists(path / "leveldb.bak" / "CURRENT"));
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_migration_fails_if_leveldb_cannot_be_retired) {
+    if (geteuid() == 0) {
+        return; // Directory permissions do not bind root.
+    }
+    const fs::path path{m_args.GetDataDirBase() / "dbwrapper_migration_fail"};
+    MakeLevelDBForMigration(path);
+    // The next open must not start from this database while CURRENT would
+    // still send a later open back to the old LevelDB contents.
+    dbwrapper_private::SetLevelDBRetireHookForTesting([&](uint64_t) {
+        std::error_code ec;
+        fs::permissions(path, fs::perms::owner_read | fs::perms::owner_exec,
+                        ec);
+        BOOST_REQUIRE(!ec);
+    });
+    BOOST_CHECK_THROW(CDBWrapper({.path = path, .cache_bytes = 1 << 20}),
+                      dbwrapper_error);
+    dbwrapper_private::SetLevelDBRetireHookForTesting(nullptr);
+    fs::permissions(path, fs::perms::owner_all);
+    BOOST_CHECK(fs::exists(path / "CURRENT"));
+
+    // The migration is repeated from the untouched LevelDB database.
+    CDBWrapper db({.path = path, .cache_bytes = 1 << 20});
+    CheckMigratedEntries(db);
+    BOOST_CHECK(!fs::exists(path / "CURRENT"));
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_migration_tidies_after_its_commit_point) {
+    const fs::path path{m_args.GetDataDirBase() / "dbwrapper_migration_tidy"};
+    MakeLevelDBForMigration(path);
+    { CDBWrapper db({.path = path, .cache_bytes = 1 << 20}); }
+
+    // As if a crash came between moving CURRENT and moving the other files.
+    fs::path manifest;
+    for (const auto &entry : fs::directory_iterator{path / "leveldb.bak"}) {
+        if (fs::PathToString(entry.path().filename()).rfind("MANIFEST-", 0) == 0) {
+            manifest = entry.path().filename();
+        }
+    }
+    BOOST_REQUIRE(!manifest.empty());
+    fs::rename(path / "leveldb.bak" / manifest, path / manifest);
+
+    CDBWrapper db({.path = path, .cache_bytes = 1 << 20});
+    CheckMigratedEntries(db);
+    BOOST_CHECK(!fs::exists(path / manifest));
+    BOOST_CHECK(fs::exists(path / "leveldb.bak" / manifest));
+}
+
+// A database is not judged by bytes of its file. The node once refused to
+// start when bytes 150 to 177 of mdbx.dat were not zero, which is true of any
+// database after 65,536 commits; such a database reopens and reads back.
+BOOST_AUTO_TEST_CASE(reopens_after_many_commits) {
+    const fs::path ph = m_args.GetDataDirBase() / "dbwrapper_many_commits";
+    const uint32_t commits = 66'000;
+    {
+        CDBWrapper dbw({.path = ph,
+                        .cache_bytes = 1 << 20,
+                        .memory_only = false,
+                        .wipe_data = true,
+                        .obfuscate = false});
+        for (uint32_t i = 0; i < commits; ++i) {
+            dbw.Write(uint8_t{'c'}, i);
+        }
+    }
+    {
+        std::ifstream file(ph / "mdbx.dat", std::ios::binary);
+        char head[200]{};
+        BOOST_REQUIRE(file.read(head, sizeof(head)));
+        BOOST_CHECK(std::any_of(head + 150, head + 178,
+                                [](char byte) { return byte != 0; }));
+    }
+    CDBWrapper reopened({.path = ph,
+                         .cache_bytes = 1 << 20,
+                         .memory_only = false,
+                         .wipe_data = false,
+                         .obfuscate = false});
+    uint32_t last = 0;
+    BOOST_REQUIRE(reopened.Read(uint8_t{'c'}, last));
+    BOOST_CHECK_EQUAL(last, commits - 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
