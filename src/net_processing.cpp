@@ -7607,6 +7607,10 @@ void PeerManagerImpl::ProcessMessage(
         snowstorm && node::IsSnowstormMessage(msg_type)) {
         if (!(peer->m_txrelay_features & txrelay::TXRELAY_SNOWSTORM)) return;
         if (msg_type == node::SNOWSTORM_MSG_STATE) {
+            if (vRecv.size() != 1) {
+                Misbehaving(*peer, "malformed-ssstate");
+                return;
+            }
             uint8_t flags;
             vRecv >> flags;
             // Past initial block download is for good. Clearing it wouldn't undo
