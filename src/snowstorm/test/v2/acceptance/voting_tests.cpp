@@ -287,7 +287,8 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
 
         BOOST_REQUIRE(s.host.run_until(
             [&](const Host &h) {
-                const auto *r = find_record(h.stats(s.node), idx);
+                const auto r_stats = h.stats(s.node);
+                const auto *r = find_record(r_stats, idx);
                 return r != nullptr && r->state == RecordState::awaiting_admission;
             },
             s.host.now() + 3000));

@@ -512,7 +512,8 @@ BOOST_AUTO_TEST_CASE(T27_each_entry_to_final_in_waiting) {
     const auto settle = [](FinalInPending &f, Misbehavior reason, std::size_t reports) {
         BOOST_REQUIRE(f.s.host.run_until(
             [&](const Host &h) {
-                const auto *r = find_record(h.stats(f.s.node), f.idx);
+                const auto r_stats = h.stats(f.s.node);
+                const auto *r = find_record(r_stats, f.idx);
                 return r != nullptr && r->state == RecordState::final_in_waiting;
             },
             f.s.host.now() + 16000000));
@@ -536,7 +537,8 @@ BOOST_AUTO_TEST_CASE(T27_each_entry_to_final_in_waiting) {
         FinalInPending f(27820, holds_forever, holds_forever);
         BOOST_REQUIRE(f.item().finality == Finality::final_in);
         for (unsigned guard = 0; guard < 16; ++guard) {
-            const auto *record = find_record(f.s.host.stats(f.s.node), f.idx);
+            const auto record_stats = f.s.host.stats(f.s.node);
+            const auto *record = find_record(record_stats, f.idx);
             if (record == nullptr || record->state == RecordState::final_in_waiting) break;
             const auto stats = f.s.host.stats(f.s.node);
             const auto token = find_record(stats, f.idx)->fetch_id;
@@ -565,7 +567,8 @@ BOOST_AUTO_TEST_CASE(T27_each_entry_to_final_in_waiting) {
         FinalInPending f(27830 + static_cast<std::uint64_t>(reason), refuse, holds_forever);
         BOOST_REQUIRE(f.s.host.run_until(
             [&](const Host &h) {
-                const auto *r = find_record(h.stats(f.s.node), f.idx);
+                const auto r_stats = h.stats(f.s.node);
+                const auto *r = find_record(r_stats, f.idx);
                 return r != nullptr && r->state == RecordState::final_in_waiting;
             },
             f.s.host.now() + 1000000));
@@ -583,7 +586,8 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_actual_admission) {
     FinalInPending f(27900, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound));
     BOOST_REQUIRE(f.s.host.run_until(
         [&](const Host &h) {
-            const auto *r = find_record(h.stats(f.s.node), f.idx);
+            const auto r_stats = h.stats(f.s.node);
+            const auto *r = find_record(r_stats, f.idx);
             return r != nullptr && r->state == RecordState::final_in_waiting;
         },
         f.s.host.now() + 16000000));
@@ -634,7 +638,8 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_idle_cut, SNOWSTORM_SIM) {
     FinalInPending f(27920, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound));
     BOOST_REQUIRE(f.s.host.run_until(
         [&](const Host &h) {
-            const auto *r = find_record(h.stats(f.s.node), f.idx);
+            const auto r_stats = h.stats(f.s.node);
+            const auto *r = find_record(r_stats, f.idx);
             return r != nullptr && r->state == RecordState::final_in_waiting;
         },
         f.s.host.now() + 16000000));
@@ -688,7 +693,8 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_tip_reset) {
     FinalInPending f(27940, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound));
     BOOST_REQUIRE(f.s.host.run_until(
         [&](const Host &h) {
-            const auto *r = find_record(h.stats(f.s.node), f.idx);
+            const auto r_stats = h.stats(f.s.node);
+            const auto *r = find_record(r_stats, f.idx);
             return r != nullptr && r->state == RecordState::final_in_waiting;
         },
         f.s.host.now() + 16000000));
@@ -712,7 +718,8 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_abandonment_after_the_last_retry) {
     FinalInPending f(27950, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound));
     BOOST_REQUIRE(f.s.host.run_until(
         [&](const Host &h) {
-            const auto *r = find_record(h.stats(f.s.node), f.idx);
+            const auto r_stats = h.stats(f.s.node);
+            const auto *r = find_record(r_stats, f.idx);
             return r != nullptr && r->state == RecordState::final_in_waiting;
         },
         f.s.host.now() + 16000000));
@@ -756,7 +763,8 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_wait_limit_even_below_three_peers) {
                      [](Config &config) { config.final_in_wait_limit = limit; });
     BOOST_REQUIRE(f.s.host.run_until(
         [&](const Host &h) {
-            const auto *r = find_record(h.stats(f.s.node), f.idx);
+            const auto r_stats = h.stats(f.s.node);
+            const auto *r = find_record(r_stats, f.idx);
             return r != nullptr && r->state == RecordState::final_in_waiting;
         },
         f.s.host.now() + 16000000));
@@ -810,7 +818,8 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_awaiting_admission_limit) {
         assert_set(d, {idc, idx});
         BOOST_REQUIRE(s.host.run_until(
             [&](const Host &h) {
-                const auto *r = find_record(h.stats(s.node), idx);
+                const auto r_stats = h.stats(s.node);
+                const auto *r = find_record(r_stats, idx);
                 return r != nullptr && r->state == RecordState::awaiting_admission;
             },
             s.host.now() + 1000000));

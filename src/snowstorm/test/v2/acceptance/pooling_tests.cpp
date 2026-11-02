@@ -535,7 +535,8 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
             // precedes row 4) makes it active on the next disclosure.
             f.host.admit(0, x);
             BOOST_CHECK(f.host.truth(0).contains(id));
-            const auto *open = find_body(f.host.stats(0), key_of(x));
+            const auto open_stats = f.host.stats(0);
+            const auto *open = find_body(open_stats, key_of(x));
             BOOST_REQUIRE(open != nullptr);
             BOOST_CHECK(open->body_class == BodyClass::open);
             BOOST_REQUIRE(f.host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, id); }, f.host.now() + 1000000));
