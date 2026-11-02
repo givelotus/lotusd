@@ -83,3 +83,90 @@ ordinary, aligned and shared ownership allocations and an allocation-free
 control. Earlier ordinary-counter snapshots were optimized away around a
 shared allocation; independent disassembly identified the cause. Requested
 bytes remain measured from actual ownership, without a hardcoded body size.
+
+## Contract v2 decisions
+
+These decisions belong to contract v2 in the parent repository's
+`docs/lotus-v2/snowstorm.md`. Nothing above this heading is changed by them. v2
+is a contract only and has not been implemented or measured.
+
+### Owner defaults (provisional)
+
+Each default has a tag used in the specification. To revise one, change the named
+sections and the listed tests. No other text should depend on it.
+
+| Tag | Default | Sections | Tests | Effect of changing it |
+|---|---|---|---|---|
+| D1 | A recovered, admitted item enters `W` only through `A` and a strict majority vote | §5.7, §7.1 | T17, T19 | Immediate entry would let one peer reset the root run with each valid disclosure |
+| D2 | "Verified recovery" means matching ID and hash plus validation. Only §§1–4 of `mempool-reconciliation.md` are adopted | §0, §7.1 | T19 | Its proposal IDs, Merklix zoom and wire commands stay out |
+| D3 | The baseline is the binomial gate with v3 polls | §6, §8.3 | T13, T21 | Only the threshold functions and vectors change |
+| D4 | The cut happens at freeze and when idle, and `EpochCutRequest` stays public | §5.4 | T18 | A host can already set `auto_cut=false` |
+| D5 | A body arriving after its epoch froze goes to `U`, and the fetch token stays | §5.5, §7.4 | T19 | Records go dormant at freeze instead of ending |
+| D6 | Voting may override host policy refusal, per the paper's full rule. The host decides each request. It is implemented after the basic epoch flow, and `policy_override` is off until then | §7.5 | T27 | The flag gates all of §7.5 |
+| D7 | K defaults to `min(D,32)` as a Config value, and `D<3` idles | §8.1 | T9, T16 | Change `sample_size`, or the idle rule in §8.1 and §6.9 |
+| D8 | Dependency closure is a derived constraint: a child is effectively OUT while an in-tip parent is outside `O_{k-1} ∪ W` | §8.5 | T27 | A pure rule, so no stored state depends on it |
+
+### Questions decided while writing the contract
+
+Each entry gives the question, the alternative and what was taken. These were
+consequential or ambiguous, so they are listed for review rather than settled.
+
+1. **Where do v2 declarations live?** Alternative: replace the v1 headers now.
+   Taken: `snowstorm::v2` in `include/snowstorm/v2/`, because the frozen v1 harness
+   and acceptance sources must keep compiling until adapted. This is a stage gate,
+   not compatibility: v1 declarations are removed once in the retirement commit.
+2. **Can a host admit a body whose short ID was rejected for recovery?**
+   Alternative: keep the v1 exception that blocks it. Taken: yes, it enters `U`.
+   The host's admission is the same logical admission, and blocking lets a ground
+   invalid body censor a valid one. Rejection suppresses fetching only. Retires
+   `T10_matching_invalid_collision_rejects_late_valid_body_explicitly`.
+3. **What does idle mean?** Alternative: no active bodies at all. Taken: effective
+   `W` is empty. Otherwise peers could prevent a cut indefinitely by disclosing IDs
+   that never reach a majority.
+4. **What happens with a ground short-ID collision?** Alternative: add a repair
+   protocol for colliding bodies. Taken: no repair. It can stall a root run for
+   that tip, is counted as `same_ids_different_root` and falls back to ordinary
+   relay. Roughly 2^32 work creates one. §13 states this limitation.
+5. **How are REPLY cells bounded?** Alternative: the paper's static formula, which
+   leaves 4 cells at maximum M. Taken: a per-message bound after the exclusion list.
+6. **How does a poller detect a wrong basis?** Alternative: trust the sketch.
+   Taken: add `basis_check`. A finite-syndrome alias could otherwise apply a
+   positional exclusion to the wrong ID. A mismatch is terminal and nonpunitive.
+7. **May a fallback REPLY use positional or Elias–Fano exclusions?** Alternative:
+   adopt them. Taken: raw only, since the poller may lack the set, and raw keeps the
+   grammar small. Only REPLY_DIFF has positional encodings.
+8. **How does a responder report a different tip?** Alternative: silence or reuse
+   `prefix_mismatch`. Taken: add `tip_mismatch`, so the poller is not left waiting
+   for a reply that will never be useful.
+9. **Do abstentions update reply-time estimates?** Alternative: yes. Taken: no,
+   because they do not measure transfer of a reply, and they could be used to shrink
+   deadlines.
+10. **What stops a node spinning when every peer abstains at once?** Taken: a round
+    with no observations delays the next start to `round start + duration`. An
+    idle node also respects `idle_poll_interval`.
+11. **How is Config expressed?** Alternative: doubles. Taken: exact rationals, because
+    protocol decisions are exact.
+12. **What does `Frozen` carry?** Alternative: the paper's full cumulative set.
+    Taken: `E_k` plus the overlay view, because emitting the cumulative set at every
+    freeze costs quadratic bytes per tip.
+13. **Is there a bucket-wide removal?** Alternative: keep it. Taken: no, because
+    the host always knows the exact body.
+14. **Does a responder need a work budget?** Taken: yes. One small poll can cost
+    O(M) in proofs and historical encoding, and that work is not proportional to
+    received bytes. Defaults are derived and configurable, not measured.
+15. **Does the freeze check keep a separate manifest class for v2 headers?**
+    Taken: no. `include/snowstorm/` already matches the checker's allowed paths.
+16. **Do parents unknown to the core block a child?** Alternative: yes. Taken: no,
+    they are treated as confirmed, and it is a host duty not to forward an
+    untracked in-mempool parent's child. The core cannot tell these apart.
+
+### Open risks
+
+- **Exact run-threshold cost.** Exact `T_r` at K of 128 or more may be expensive. An
+  implementation may need digest-pinned certified tables, which §8.3 permits. This
+  has not been tried.
+- **Maximum M.** v2 keeps M at or below 262,112. Above that, one message cannot
+  carry a complete exclusion list.
+- **Unmeasured behaviour.** No measurement covers chained transactions under
+  dependency closure, completion on all-terminal rounds, or the isolated
+  recovered-item path. Sizing defaults are under separate review.

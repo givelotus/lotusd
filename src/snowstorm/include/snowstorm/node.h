@@ -1,6 +1,11 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 #pragma once
+// CONTRACT STATUS. This header now has two parts. The declarations below are contract
+// v1, kept only so the existing v1 harness and acceptance sources keep compiling until
+// their planned retirement step (src/snowstorm/docs/V2-TEST-RETIREMENT.md). They are
+// retired semantics: new work targets snowstorm::v2 in <snowstorm/v2/node.h>, included at
+// the end of this file. Neither version has an implementation in this tree.
 #include <snowstorm/stats.h>
 #include <functional>
 /** @defgroup snowstorm_node_contract Snowstorm node public contract
@@ -96,3 +101,4 @@ private:
 };
 } // namespace snowstorm
 /** @} */
+#include <snowstorm/v2/node.h>

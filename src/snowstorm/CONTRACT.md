@@ -1,5 +1,43 @@
 # Snowstorm executable contract
 
+## Contract v2 status
+
+**Contract v2 is a contract only. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The review-draft span has marker-inclusive SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`. That hash identifies a draft under review, not a frozen revision.
+
+No v2 manifest exists. `ACCEPTANCE.sha256` still records v1, and it is unchanged. **`check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` therefore fail at this commit, and this is expected.** The checked-in specification, this file and `node.h` differ from the v1 manifest, and `include/snowstorm/v2/` contains files it does not list. Do not update the manifest to make them pass. [The freeze procedure](docs/V2-FREEZE-PROCEDURE.md) defines how v2 freezes, and how to verify v1 from its own commits in the meantime.
+
+Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted or retired. [DECISIONS.md](docs/DECISIONS.md) records the owner defaults and decided questions. Build counts, trial results and link states below are v1 history, and are not evidence for v2.
+
+### v2 changes to the sections below
+
+These apply on top of the unchanged v1 text below:
+
+- **Commitment.** v2 uses the pure `CommitmentFunction` of §1.6 with no tip input, in place of the caller-supplied RootFn.
+- **Spec references.** Section numbers in the v1 obligation table refer to the archived v1 span in the parent repository, at `docs/plans/snowstorm-node/archive/snowstorm-core-v1-span.md`.
+- **Spec root.** `SNOWSTORM_SPEC_ROOT` must name a tree carrying the marked span. The `main` branch's `docs/lotus-v2/snowstorm.md` has no markers and fails closed.
+
+### v2 acceptance obligations
+
+These replace the v1 obligations when the v2 tests exist. Prescribed counts carry over unless the retirement map says otherwise, and every count remains a floor.
+
+| Test | v2 section | Status against v1 | Required coverage |
+|---|---|---|---|
+| T1–T5 | §2, §4 | Kept | All v1 workloads unchanged |
+| T6 | §3 | Kept | `SetStore` primitive; re-map if the implementation stops using logs or pins |
+| T7 | §6 | Adapted | 7,000 fresh poll-and-reply trials |
+| T8 | §§5, 7 | Adapted | Consecutive rounds, all removal reasons, body and disconnect ordering |
+| T9 | §§6.7, 7.1 | Adapted | 5/20/100 nodes; a 3-node case moves to at least 4 because `D<3` idles |
+| T10 | §§7.1–7.4 | Adapted, one retired | Fake and real mixtures, probation, policy refusal, stale tokens |
+| T11 | §6.1 | Adapted | 100,000 malformed inputs per message kind, goldens and every truncation |
+| T12 | §12 | Adapted, three retired | Every limit, soak and fixed floors |
+| T13 | §8 | Adapted, six retired | Exact threshold and run vectors, votes and freeze predicate |
+| T14 | §1, §9 | Unchanged guard | Test and oracle boundary checks |
+| T15 | §9 | Adapted | Byte-identical transcripts in one process and across two |
+| T16 | §6.9 | Adapted, two retired | Loss, RTT jumps and captured deadlines |
+| T17–T28 | §§1.6, 5–8, 11, 12 | New | Listed in the retirement map, including ordinary arrival, cuts, recovery, frozen history, abstentions, captured references, hostile input, async validation, transitions, sizing, constraints and commitment deltas |
+
+## Contract v1 provenance (historical)
+
 This directory contains the public contract, independent test oracles, deterministic host and acceptance suite for the new reconciliation core. Contract authoring does not implement the library. The implementation must be written by a different agent after the complete artifact review and freeze gate.
 
 The authoritative specification is the uniquely marked section of the parent repository's `docs/lotus-v2/snowstorm.md`. Its marker-inclusive SHA256 for this user-authorized live-support correction is `a8bf64af0022f6f840c56160d55755c7b6b974cb44445f3c097dd1001cc1a238`. The suspension correction marker hash `71294dfcac0fad07ecc9fd0177ab9ad7b77e9c50d144333d75bd2e7bd947192c` remains historical provenance. The original frozen marker hash `1adfb6b9859ac6cd580aa968a98aae0773654023e0456ccbbc44e387fabc4927` is retained as historical provenance. The intermediate artifact-review clarification hash `1a503dc8f606e97c82ee1a70d2a59c45ec382983a575f6caa5b0ea7407073cd6` remains preserved in the review history; the subsequent reviewed delta qualifies mandatory full acceptance auditing versus explicit simulator observation and defines transport-hook scope. The earlier preauthoring proposal hash `7ff645de6a46d3ffb0246c56c161da83315ab35aa0af0f4e1625faeb216d1cd6` remains historical approval provenance; the independent artifact review approved the precise prefreeze clarification delta before this replacement. Do not copy that specification into this submodule. Historical miniblock, geometric-decimation, SnapBlock and previous simulator results are not evidence for this core.
@@ -31,7 +69,7 @@ Use explicit `SNOWSTORM_SPEC_ROOT` for portable builds; Git-derived superproject
 
 After freeze nobody, including the contract author, may change a frozen file to make an implementation pass. A demonstrated contract defect stops dependent work and is reported with evidence. Do not update hashes, weaken a test, lower a trial count or modify the marker span as an implementation workaround.
 
-## Acceptance obligations
+## Acceptance obligations (v1, historical)
 
 All tests retain their complete prescribed counts. Smoke runs are useful diagnostics but never acceptance evidence. Each randomized trial records a reproducible seed; fresh trials use distinct derived seeds. Failure output identifies the relevant trial, peer/session and observation.
 
@@ -61,6 +99,8 @@ The separately labelled same-session negative-to-positive adversarial trace esta
 A Two decode's audit preserves the original pair cell and membership bits. It is not checked as two fictitious singleton decodes. Per-call diagnostics include transient sessions closed before `stats()` and are bounded without silent truncation. Memory observations include retained capacities, padding, pins, Pending, donors, probation, unavailable/local-refused records, Actions and diagnostics; moving a peer-keyed map to a global owner does not exclude it from the node total.
 
 ## Build and evidence gates
+
+The commands and gates below remain the procedure. Their recorded results are v1 history.
 
 `ENABLE_SNOWSTORM` defaults OFF. OFF configuration/build must add no Snowstorm targets, sources, dependencies or flags; compare with the saved prechange baseline. An identical binary is not claimed without reproducible-build evidence.
 
