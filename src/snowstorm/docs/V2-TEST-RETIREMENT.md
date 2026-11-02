@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.4 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.5 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v5.4 actually contradicts |
+| Retired | 13 | Asserts something v5.5 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -331,3 +331,17 @@ Where this section differs from an earlier one, this section wins.
 | T35 | The worked case completes with the new `t_in` |
 | T37 | `T37_both_sides` models blocking in `ItemState` |
 | T21, T22 | These need another body that stays in `W`, since §5.4's cut discards item state in the same `TimerFired` |
+
+## Changes for contract v5.5
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| §8.2 table | `t_in` is 3, 3, 4, 5, 5 and 6 at K=3 to 8. K=3 stays at 3, undoing v5.4's row. K=8 goes from 7 to 6. `a+1` from K=9, so 12, 21, 24 and 40 at K=16, 32, 37 and 64 don't move |
+| T7, T9, T17 | At K=3, one lagging peer sheds until it fetches, and a refuser sheds the body while other traffic freezes without it. A silent peer holds off a freeze with no churn. At K=4 to 8, one silent or lacking peer leaves a stored-IN item IN. At K=7 and 8, two silent peers leave it IN too, and the root qualifies in 111 and 42 rounds |
+| T13 | K=8 row is `{8, 6, 6, 5, 7}`, and K=3 stays |
+| T21, T22 | K=8's "6 replies of 8" now stays IN. The T22 cases passed on a scratch build with the oracle's formula changed, with no other edit |
+| T35 | The worked case completes. Its first batch can lack `x`, since K=3 peers shed it while N1 lacks it |
+| T33, T37 to T41 | `Config{}.contested_bound` is zero. A case at K of 10 or less using the default sees the derived bound. Explicit values and K of 11 or more are unchanged |
+| T27 | Can pin the delay: at K=37 with margin 8 and `y>=33`, a member overtakes in round 9 and reaches FINAL-in in round 12, with no run for the overtaking round |
