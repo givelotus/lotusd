@@ -64,13 +64,21 @@ class msg_ssbody(RawFrame):
     msgtype = b"ssbody"
 
 
+class msg_ssstate(RawFrame):
+    msgtype = b"ssstate"
+
+
 p2p.MESSAGEMAP[b"snowstorm"] = msg_snowstorm
 p2p.MESSAGEMAP[b"ssgetbody"] = msg_ssgetbody
 p2p.MESSAGEMAP[b"ssbody"] = msg_ssbody
+p2p.MESSAGEMAP[b"ssstate"] = msg_ssstate
 
 
 class SnowstormPeer(P2PInterface):
     """Offers the feature, and ignores everything the node sends it"""
+
+    def on_ssstate(self, message):
+        pass
 
     def on_snowstorm(self, message):
         pass
@@ -160,6 +168,8 @@ class SnowstormHostileTest(BitcoinTestFramework):
     def add_snowstorm_peer(self, node, peer=None):
         peer = node.add_p2p_connection(peer or SnowstormPeer())
         peer.send_without_ping(msg_sendinvshort(version=1, flags=TXRELAY_SNOWSTORM))
+        # Past initial block download, and wanting no ordinary announcements.
+        peer.send_without_ping(msg_ssstate(bytes([3])))
         peer.sync_with_ping()
         return peer
 
