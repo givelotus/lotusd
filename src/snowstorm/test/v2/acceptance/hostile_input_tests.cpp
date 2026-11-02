@@ -146,7 +146,8 @@ BOOST_AUTO_TEST_CASE(T23_malformed_cells) {
 // Mutation: keying item or record state by hash or body, not ID, splits the bucket; associating a
 // colliding body with a record bound to another hash admits a body nobody fetched; accepting a
 // matched outcome by ID alone takes a hash that does not map to it.
-BOOST_AUTO_TEST_CASE(T23_grinding_collisions_on_short_ids) {
+// Design pending: a later design may repair short-ID collisions, which would change this area.
+BOOST_AUTO_TEST_CASE(T23_grinding_collisions_on_short_ids, SNOWSTORM_DESIGN_PENDING) {
     // A pair found by search under this key, worked offline and rechecked here independently.
     constexpr ShortIdKey key{0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL};
     constexpr ShortId collision = 0xf59bc9a6ce828e7bULL;
