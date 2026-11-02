@@ -808,7 +808,7 @@ void SetupServerArgs(NodeContext &node) {
                   node::DEFAULT_SNOWSTORM),
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     for (const char *name :
-         {"-snowstormmaxset=<n>", "-snowstormsamplesize=<n>",
+         {"-snowstormmaxset=<n>", "-snowstormsamplesize=<n>", "-snowstormcontestedbound=<n>",
           "-snowstormidlepollms=<n>", "-snowstormmincutms=<n>",
           "-snowstormfetchtimeoutms=<n>", "-snowstormtemplatelagms=<n>",
           "-snowstormparkms=<n>", "-snowstormjournalcap=<n>",

@@ -733,6 +733,9 @@ ss::Config MakeConfig(const ArgsManager &args,
         args.GetIntArg("-snowstormidlepollms", DEFAULT_IDLE_POLL_MS) * 1000;
     config.min_cut_interval =
         args.GetIntArg("-snowstormmincutms", DEFAULT_MIN_CUT_MS) * 1000;
+    if (args.IsArgSet("-snowstormcontestedbound")) {
+        config.contested_bound = uint32_t(args.GetIntArg("-snowstormcontestedbound", 0));
+    }
     if (args.IsArgSet("-snowstormsamplesize")) {
         // K is never below the floor, however this is set.
         config.sample_size = uint32_t(std::max<int64_t>(

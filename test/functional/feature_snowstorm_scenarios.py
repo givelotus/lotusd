@@ -332,7 +332,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
                           self.info(n)["core"]["local_rejected"])
 
         # Each node holds both bodies by now, one of them outside its mempool. How
-        # this side resolves is the core's.
+        # this side resolves is the core's: feature_snowstorm_conflict.py requires it.
         churn = [(self.info(n)["core"]["cuts_performed"],
                   self.info(n)["core"]["root_changes"]) for n in self.mesh()]
         time.sleep(2)
