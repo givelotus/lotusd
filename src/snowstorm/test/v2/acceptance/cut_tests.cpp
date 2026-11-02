@@ -130,6 +130,7 @@ BOOST_AUTO_TEST_CASE(T18_selection_matches_model_over_random_dags_and_conflicts)
             const auto expected = o::cut::select(open, {});
             BOOST_CHECK(o::cut::postconditions_hold(open, {}, expected));
             std::set<o::Key> selected(expected.selected.begin(), expected.selected.end());
+            selected.insert(expected.active_out.begin(), expected.active_out.end());
             for (const auto &body : s.bodies) {
                 const auto want = selected.contains({body.key.txid, body.key.tx_hash}) ? BodyClass::active : BodyClass::open;
                 BOOST_CHECK(body.body_class == want);
@@ -138,7 +139,8 @@ BOOST_AUTO_TEST_CASE(T18_selection_matches_model_over_random_dags_and_conflicts)
             BOOST_REQUIRE_EQUAL(reports.size(), 1U);
             BOOST_CHECK(reports[0].performed);
             BOOST_CHECK_EQUAL(reports[0].selected, expected.selected.size());
-            BOOST_CHECK_EQUAL(reports[0].deferred, expected.deferred.size());
+            // Whether `deferred` counts an active-OUT body is unstated, so either count is accepted.
+            BOOST_CHECK(reports[0].deferred == expected.deferred.size() || reports[0].deferred == expected.deferred.size() + expected.active_out.size());
         }
     }
 }
@@ -164,8 +166,9 @@ BOOST_AUTO_TEST_CASE(T18_completeness_with_no_age_filter_or_count_limit) {
     BOOST_CHECK(!s.idle);
 }
 
-// Mutation: breaking conflict ties by TxKey, not arrival, fails one of the two orders; selecting a
-// child whose parent was deferred fails the deferred chain; dropping deferred bodies fails U.
+// Mutation: breaking conflict ties by TxKey, not arrival, fails one of the two orders; leaving the
+// loser in U, not active and stored OUT, fails its class; selecting a child of that loser fails the
+// deferred chain, since only a selected parent satisfies rule 2; dropping deferred bodies fails U.
 BOOST_AUTO_TEST_CASE(T18_conflicts_deferred_children_and_parent_chains) {
     for (const bool p_first : {true, false}) {
         BOOST_TEST_CONTEXT("first arrival " << (p_first ? "P" : "Q")) {
@@ -192,14 +195,20 @@ BOOST_AUTO_TEST_CASE(T18_conflicts_deferred_children_and_parent_chains) {
             const auto &loser_child = p_first ? child_q : child_p;
             BOOST_CHECK(class_of(s, winner) == BodyClass::active);
             BOOST_CHECK(class_of(s, winner_child) == BodyClass::active);
-            BOOST_CHECK(class_of(s, loser) == BodyClass::open);
+            // §5.4: it fails only rule 1, through a selected body, so both sides are voted on.
+            BOOST_CHECK(class_of(s, loser) == BodyClass::active);
+            BOOST_REQUIRE(find_item(s, host.id_of(0, loser)) != nullptr);
+            BOOST_CHECK(find_item(s, host.id_of(0, loser))->preference == Preference::out);
+            BOOST_CHECK_EQUAL(find_item(s, host.id_of(0, loser))->count_in + find_item(s, host.id_of(0, loser))->count_out, 0U);
             BOOST_CHECK(class_of(s, loser_child) == BodyClass::open);
             // The grandchild follows Q only.
             BOOST_CHECK(class_of(s, grandchild_q) == (p_first ? BodyClass::open : BodyClass::active));
             const auto reports = reports_in(host.last_actions(0));
             BOOST_REQUIRE_EQUAL(reports.size(), 1U);
             BOOST_CHECK_EQUAL(reports[0].selected, p_first ? 2U : 3U);
-            BOOST_CHECK_EQUAL(reports[0].deferred, p_first ? 3U : 2U);
+            // Whether `deferred` counts the active-OUT body is unstated, so either count is accepted.
+            const auto stays_open = p_first ? 2U : 1U;
+            BOOST_CHECK(reports[0].deferred == stays_open || reports[0].deferred == stays_open + 1);
         }
     }
     // A parent chain admitted in full reverse: one cut selects all of it.
@@ -234,6 +243,99 @@ BOOST_AUTO_TEST_CASE(T18_prefix_conflict_is_deferred_and_frozen_parent_satisfies
     BOOST_CHECK(class_of(s, conflict) == BodyClass::open);
     BOOST_CHECK(class_of(s, child) == BodyClass::active);
     BOOST_CHECK(class_of(s, p) == BodyClass::frozen);
+}
+
+/** Three silent peers, so D=3, with rounds that stay open until a case ends them. */
+void three_silent_peers(Host &host, NodeId node) {
+    LinkOptions link;
+    link.initial_rtt = 100000;
+    for (unsigned i = 0; i < 3; ++i) host.connect_wire(node, silent_peer(), link);
+}
+std::uint64_t cuts_of(const Host &host) { return host.stats(0).counters.cuts_performed; }
+
+// Mutation: no window lets a second cut run at once and fails the count straight after the removal. A
+// window never cleared by a round end leaves the body open. Counting a cut at D<3 stops the second arm,
+// which has no round end to clear it. A tip reset that leaves the window fails the third.
+BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
+    { // D=3: a real cut, then a removal and a new body. The second cut waits for a round end.
+        Host host(0x7418e0ULL);
+        host.add_node(default_config(64), tip_with({}));
+        three_silent_peers(host, 0);
+        const auto x = make_body(0x18e0001), y = make_body(0x18e0002);
+        host.run_for(1);
+        host.admit(0, x);
+        const auto before = cuts_of(host);
+        host.run_for(1);
+        BOOST_REQUIRE_EQUAL(cuts_of(host), before + 1);
+        BOOST_REQUIRE(class_of(host.stats(0), x) == BodyClass::active);
+        host.remove(0, key_of(x));
+        host.admit(0, y);
+        host.run_for(1);
+        BOOST_CHECK_EQUAL(cuts_of(host), before + 1);
+        BOOST_CHECK(class_of(host.stats(0), y) == BodyClass::open);
+        BOOST_REQUIRE(host.run_until([&](const Host &h) { return class_of(h.stats(0), y) == BodyClass::active; }, host.now() + 120000000));
+        BOOST_CHECK_EQUAL(cuts_of(host), before + 2);
+    }
+    { // D<3: no round ends here, so these cuts don't count, and each runs at once.
+        Host host(0x7418e1ULL);
+        host.add_node(default_config(64), tip_with({}));
+        std::uint64_t seed = 0x18e1000;
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto body = make_body(++seed);
+            const auto before = cuts_of(host);
+            host.admit(0, body);
+            host.run_for(1);
+            BOOST_CHECK_EQUAL(cuts_of(host), before + 1);
+            BOOST_CHECK(class_of(host.stats(0), body) == BodyClass::active);
+            host.remove(0, key_of(body));
+            host.run_for(1);
+            BOOST_CHECK_GE(cuts_of(host), before + 2);
+        }
+    }
+    { // A tip reset clears the count, and its own cut doesn't count.
+        Host host(0x7418e2ULL);
+        host.add_node(default_config(64), tip_with({}));
+        three_silent_peers(host, 0);
+        const auto x = make_body(0x18e2001), y = make_body(0x18e2002);
+        host.run_for(1);
+        host.admit(0, x);
+        host.run_for(1);
+        host.remove(0, key_of(x));
+        host.change_tip(0, tip_with({}, 1));
+        host.admit(0, y);
+        host.run_for(1);
+        BOOST_CHECK(class_of(host.stats(0), y) == BodyClass::active);
+    }
+}
+
+// Mutation: an empty cut that holds back the next, or one that re-arms itself, fails the exact count.
+// One running while an eligible body waits would show selected=0 in the last report.
+BOOST_AUTO_TEST_CASE(T18_one_cut_per_u_change_while_u_stays_deferred_and_an_eligible_body_is_selected) {
+    Host host(0x7418e3ULL);
+    const auto p = make_body(0x18e3000);
+    host.add_node(default_config(64), tip_with({p}));
+    const auto scripted = freeze_first_batch(host, 0, p);
+    (void)scripted;
+    host.run_for(1000);
+    BOOST_REQUIRE(host.stats(0).idle);
+    for (std::uint64_t i = 0; i < 5; ++i) {
+        const auto before = cuts_of(host);
+        const auto reports = host.ledger(0).cuts.size();
+        host.admit(0, make_conflict(0x18e3001 + i, p));
+        host.run_for(1);
+        BOOST_CHECK_EQUAL(cuts_of(host), before + 1);
+        BOOST_REQUIRE_EQUAL(host.ledger(0).cuts.size(), reports + 1);
+        BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 0U);
+    }
+    const auto settled = cuts_of(host);
+    host.run_for(100000);
+    BOOST_CHECK_EQUAL(cuts_of(host), settled);
+    // A body arriving just after an empty cut isn't delayed, and is selected.
+    const auto fresh = make_body(0x18e3100);
+    host.admit(0, fresh);
+    host.run_for(1);
+    BOOST_CHECK(class_of(host.stats(0), fresh) == BodyClass::active);
+    BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 1U);
 }
 
 // Mutation: skipping the report, advancing the epoch or freezing on an empty selection each fails.
@@ -380,13 +482,26 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
     const auto y = make_body(0x1880003);
     const auto z = make_body(0x1880004);
     Host host(0x7418c9ULL);
-    host.add_node(default_config(64), tip_with({c, r}));
+    auto config = default_config(64);
+    config.max_final_in_retries = 100000; // The wait below must outlast §7.5's retries.
+    host.add_node(std::move(config), tip_with({c, r}));
     const auto c_id = host.id_of(0, c);
     const auto r_id = host.id_of(0, r);
     const auto y_id = host.id_of(0, y);
     const auto z_id = host.id_of(0, z);
     // The peers lack r and hold y: r collects NO to FINAL-out, while y collects YES to FINAL-in as Pending.
-    auto scripted = honest_peers(host, 0, {c, y});
+    ScriptedPeers scripted;
+    for (const auto &body : {c, y}) {
+        scripted.claim->raw.insert(host.id_of(0, body));
+        scripted.claim->candidates.insert(host.id_of(0, body));
+    }
+    scripted.claim->root = claim_root(std::vector<TxHandle>{c, y});
+    const auto muted = std::make_shared<bool>(false);
+    for (unsigned i = 0; i < 3; ++i) {
+        scripted.peers.push_back(host.connect_wire(0, [inner = honest_peer(scripted.claim, 500), muted](const WireInput &input) {
+            return *muted ? std::vector<WireReply>{} : inner(input);
+        }));
+    }
     const auto donor = scripted.peers[0];
     for (const auto peer : scripted.peers) {
         BodyRule refusal;
@@ -402,6 +517,17 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
         const auto *body = find_body(s, key_of(r));
         return record != nullptr && record->state == RecordState::final_in_waiting && body != nullptr && body->body_class == BodyClass::retired;
     }, 5000000));
+    // §7.5 retries a waiting record at each round end, and a retry leaves that state. So the peers
+    // fall silent, and the case proceeds from a waiting record inside a round with nothing in
+    // flight, whose deadline lies after the cut's timer.
+    *muted = true;
+    const auto silent_from = host.now() + 1000;
+    BOOST_REQUIRE(host.run_until([&](const Host &h) {
+        if (h.now() < silent_from) return false;
+        const auto now_stats = h.stats(0);
+        const auto *record = find_record(now_stats, y_id);
+        return record != nullptr && record->state == RecordState::final_in_waiting && now_stats.round.open && now_stats.round.deadline > h.now();
+    }, host.now() + 60000000));
     // A second, ordinary Pending record, in flight with a slow fetch.
     BodyRule slow;
     slow.body = z;
@@ -504,7 +630,8 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
                 host.inject(0, discoverer, disclosure_poll(before, poll_id++, {id}));
                 BOOST_CHECK_EQUAL(host.stats(0).counters.cuts_performed, before.counters.cuts_performed);
                 BOOST_CHECK_EQUAL(host.stats(0).counters.idle_disclosures, before.counters.idle_disclosures + 1);
-                BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).counters.cuts_performed > before.counters.cuts_performed; }, host.now() + 1000));
+                // §5.4's window: a second automatic cut waits for the next round end.
+                BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).counters.cuts_performed > before.counters.cuts_performed; }, host.now() + 5000000));
                 const auto after = host.stats(0);
                 BOOST_CHECK(after.idle);
                 BOOST_CHECK(class_of(after, deferred) == BodyClass::open);
@@ -566,10 +693,11 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
         host.add_node(default_config(64), tip_with({c}));
         auto claim = std::make_shared<PeerClaim>();
         claim->root = filled(0xa7);
-        // Three peers holding nothing: their replies are NO on c, so the first round empties W.
+        // Four peers holding nothing, so K=4 and a=3: three NO replies empty W at the first round's end,
+        // however the fourth slot resolves.
         std::vector<PeerId> peers;
-        for (std::size_t i = 0; i < 3; ++i) {
-            const auto is_last = i == 2;
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto is_last = i == 3;
             peers.push_back(host.connect_wire(0, [=](const WireInput &input) -> std::vector<WireReply> {
                 if (input.poll == nullptr) return {};
                 if (!is_last) return {{honest_reply(*input.poll, *claim), 100}};
@@ -590,8 +718,6 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
                 }
             }
         });
-        // Two NO votes are strictly more than K/2 at K=3, so the first round's end empties W, whichever
-        // way the third slot resolves.
         host.run_for(100000);
         return out;
     };
@@ -643,13 +769,17 @@ BOOST_AUTO_TEST_CASE(T18_large_deferred_open_set_with_zero_interval_pins_cuts_pe
         host.run_for(10000);
     }
     const auto after = host.stats(0);
-    BOOST_CHECK_EQUAL(after.counters.cuts_performed - base_cuts, messages);
+    // §5.4's window: one automatic cut per round end, and idle rounds are idle_poll_interval apart, so
+    // 200 messages 10 ms apart see at most three round ends. Rows making it due can't buy more.
+    BOOST_CHECK_GE(after.counters.cuts_performed - base_cuts, 1U);
+    BOOST_CHECK_LE(after.counters.cuts_performed - base_cuts, 4U);
     BOOST_CHECK_EQUAL(after.counters.idle_disclosures - base.counters.idle_disclosures, messages);
-    BOOST_REQUIRE_EQUAL(host.ledger(0).cuts.size() - first_report, messages);
+    BOOST_REQUIRE_EQUAL(host.ledger(0).cuts.size() - first_report, after.counters.cuts_performed - base_cuts);
     for (std::size_t i = first_report; i < host.ledger(0).cuts.size(); ++i) {
         const auto &report = host.ledger(0).cuts[i];
         BOOST_CHECK(report.performed);
         BOOST_CHECK_EQUAL(report.selected, 0U);
+        // These conflict with the frozen prefix, so none has an active-OUT form.
         BOOST_CHECK_EQUAL(report.deferred, deferred_count);
     }
     // Outside the responder budget: the cuts never turn a poll into an abstention.

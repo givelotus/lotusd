@@ -100,6 +100,90 @@ void primitives() {
 void wire_cases() {
     namespace w = o::wire;
     w::Header h{fill(0xaa), 2, fill(0xbb), 7};
+    {
+        // §6.1: kinds 5 and 6, written out byte by byte, since the contract has no goldens for them.
+        o::Bytes expected{3, 5};
+        const auto append = [&](std::initializer_list<int> pattern, int repeat) {
+            for (int i = 0; i < repeat; ++i) {
+                for (const int value : pattern) expected.push_back(static_cast<u8>(value));
+            }
+        };
+        append({0xaa}, 32);
+        append({2, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({0xbb}, 32);
+        append({7, 0, 0, 0, 0, 0, 0, 0}, 1);
+        const o::Bytes header_only = expected;
+        for (int i = 0; i < 16; ++i) expected.push_back(static_cast<u8>(i));
+        append({0xcc}, 32);
+        append({1, 2}, 1);                      // scope 1, two ranges.
+        append({5, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({5, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({9, 0, 0, 0, 0, 0, 0, 0}, 1);
+        append({255, 255, 255, 255, 255, 255, 255, 255}, 1);
+        w::RepairReq request{h, {}, fill(0xcc), 1, {{5, 5}, {9, UINT64_MAX}}};
+        for (u8 i = 0; i < 16; ++i) request.nonce[i] = i;
+        CHECK(w::encode(request) == expected);
+        const auto parsed_request = w::parse(expected);
+        CHECK(parsed_request.verdict == w::Verdict::ok && std::get<w::RepairReq>(*parsed_request.message) == request);
+        const auto repair_rejected = [](w::RepairReq value) { return w::parse(w::encode(value)).verdict == w::Verdict::malformed; };
+        auto hostile = request;
+        hostile.scope = 2;
+        CHECK(repair_rejected(hostile));
+        hostile = request;
+        hostile.ranges.clear();
+        CHECK(repair_rejected(hostile));
+        hostile = request;
+        hostile.ranges = {{9, 5}};
+        CHECK(repair_rejected(hostile));
+        hostile.ranges = {{5, 9}, {9, 12}}; // Not disjoint.
+        CHECK(repair_rejected(hostile));
+        hostile.ranges = {{9, 12}, {5, 6}}; // Not ascending.
+        CHECK(repair_rejected(hostile));
+        hostile.ranges.clear();
+        for (u64 i = 0; i < 17; ++i) hostile.ranges.push_back({2 * i, 2 * i});
+        CHECK(repair_rejected(hostile));
+        hostile.ranges.pop_back();
+        CHECK(w::parse(w::encode(hostile)).verdict == w::Verdict::ok);
+        w::RepairReply reply{h, fill(0xdd), {{2, {}, {}}, {1, {}, {fill(1), fill(2), fill(3), fill(4)}}}};
+        o::Bytes reply_bytes = header_only;
+        reply_bytes[1] = 6;
+        for (int i = 0; i < 32; ++i) reply_bytes.push_back(0xdd);
+        reply_bytes.push_back(2);
+        reply_bytes.push_back(2);
+        for (int i = 0; i < 7 + 16; ++i) reply_bytes.push_back(0);
+        reply_bytes.push_back(0);
+        reply_bytes.push_back(1);
+        for (int i = 0; i < 7 + 16; ++i) reply_bytes.push_back(0);
+        reply_bytes.push_back(4);
+        for (u8 v = 1; v <= 4; ++v) {
+            const auto hash = fill(v);
+            reply_bytes.insert(reply_bytes.end(), hash.begin(), hash.end());
+        }
+        CHECK(w::encode(reply) == reply_bytes);
+        const auto parsed_reply = w::parse(reply_bytes);
+        CHECK(parsed_reply.verdict == w::Verdict::ok && std::get<w::RepairReply>(*parsed_reply.message) == reply);
+        reply.ranges[1].hashes.push_back(fill(5));
+        CHECK(w::parse(w::encode(reply)).verdict == w::Verdict::malformed);
+        // A range count the remaining bytes can't hold is refused before any allocation.
+        auto huge = header_only;
+        huge[1] = 6;
+        for (int i = 0; i < 32; ++i) huge.push_back(0xdd);
+        huge.push_back(0xfe);
+        huge.insert(huge.end(), {0xff, 0xff, 0xff, 0x7f});
+        CHECK(w::parse(huge).verdict == w::Verdict::malformed);
+        // A kind at or above 7 is unknown.
+        auto unknown = header_only;
+        unknown[1] = 7;
+        CHECK(w::parse(unknown).verdict == w::Verdict::malformed);
+        // Mode 2: n>=1 and m=n, like prefix mode, and a probe's n=0 is malformed there.
+        w::Poll cumulative{h, {}, fill(0xcc), 0, 2, 1, {snowstorm_oracle::Cell{}}};
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::ok);
+        cumulative.n = 0;
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::malformed);
+        cumulative.n = 1;
+        cumulative.mode = 3;
+        CHECK(w::parse(w::encode(cumulative)).verdict == w::Verdict::malformed);
+    }
     // §6.1 goldens.
     std::string header = "aa";
     std::string golden = "0304";
@@ -417,6 +501,43 @@ o::Outpoint confirmed(u32 n) { return {fill(0xfe), n}; }
 o::Outpoint output_of(const o::Body &parent, u32 n = 0) { return {parent.key.txid, n}; }
 
 void cut_cases() {
+    {
+        namespace d = o::cut;
+        // §5.4: the second side of a conflict is active OUT, its parent rule met.
+        const auto left = body(90, {confirmed(90)}, 1), right = body(91, {confirmed(90)}, 2);
+        const std::vector<o::Body> sides{left, right};
+        auto both = d::select(sides, {});
+        CHECK(both.selected.size() == 1 && both.selected[0] == left.key);
+        CHECK(both.active_out.size() == 1 && both.active_out[0] == right.key && both.deferred.empty());
+        CHECK(d::postconditions_hold(sides, {}, both));
+        // A conflict with the prefix stays deferred.
+        const std::vector<o::Body> frozen_left{left};
+        const std::vector<o::Body> just_right{right};
+        const auto against_prefix = d::select(just_right, frozen_left);
+        CHECK(against_prefix.deferred.size() == 1 && against_prefix.active_out.empty());
+        CHECK(d::postconditions_hold(just_right, frozen_left, against_prefix));
+        // A child of the active-OUT side is deferred, since its parent isn't selected.
+        const auto child_right = body(92, {output_of(right)}, 3);
+        const std::vector<o::Body> with_child{left, right, child_right};
+        const auto chain = d::select(with_child, {});
+        CHECK(chain.deferred.size() == 1 && chain.deferred[0] == child_right.key);
+        CHECK(d::postconditions_hold(with_child, {}, chain));
+        // Rule 3: a contested member is deferred, even when otherwise selectable.
+        const std::set<o::Key> marked{left.key, right.key};
+        const auto held_back = d::select(sides, {}, {}, marked);
+        CHECK(held_back.selected.empty() && held_back.active_out.empty() && held_back.deferred.size() == 2);
+        CHECK(d::postconditions_hold(sides, {}, held_back, marked));
+        // §3.1: a child of two tracked variants is selected with whichever variant is selected.
+        o::Body v1 = body(93, {confirmed(93)}, 4), v2 = v1;
+        v2.key.hash = fill(0x66);
+        v2.incarnation = 5;
+        const auto child_v = body(94, {output_of(v1)}, 6);
+        const std::vector<o::Body> variants{v1, v2, child_v};
+        const auto q7 = d::select(variants, {});
+        CHECK(q7.selected.size() == 2 && q7.active_out.size() == 1 && q7.deferred.empty());
+        CHECK(std::find(q7.selected.begin(), q7.selected.end(), child_v.key) != q7.selected.end());
+        CHECK(d::postconditions_hold(variants, {}, q7));
+    }
     namespace c = o::cut;
     // Chain with child's incarnation below its parent's: topological order wins.
     const auto parent = body(5, {confirmed(1)}, 9);
@@ -432,7 +553,9 @@ void cut_cases() {
     const std::vector<o::Body> conflict{kid, b, a};
     result = c::select(conflict, {});
     CHECK(result.selected.size() == 1 && result.selected[0] == a.key);
-    CHECK(result.deferred.size() == 2);
+    // §5.4: the loser is voted on from stored OUT, and its child waits for it.
+    CHECK(result.active_out.size() == 1 && result.active_out[0] == b.key);
+    CHECK(result.deferred.size() == 1 && result.deferred[0] == kid.key);
     CHECK(c::postconditions_hold(conflict, {}, result));
     // Conflict with the prefix, and parent in the prefix.
     const std::vector<o::Body> prefix{a};
@@ -464,6 +587,220 @@ void cut_cases() {
 
 void constraint_cases() {
     namespace k = o::constraint;
+    {
+        // §8.5: with no retired member, the larger margin among stored-OUT members is preferred.
+        const auto m1 = body(70, {confirmed(70)}), m2 = body(71, {confirmed(70)}), lone = body(72, {confirmed(72)});
+        std::vector<k::Active> pair{{m1, false, k::Final::none, 1, 3}, {m2, false, k::Final::none, 2, 3}, {lone, false}};
+        auto preferred = k::evaluate(pair, {});
+        CHECK((preferred.working == std::set<o::Key>{m2.key}));
+        CHECK((preferred.preferred_stored_out == std::set<o::Key>{m2.key}));
+        // A lone stored-OUT body isn't in a set, so it's simply OUT.
+        CHECK(!preferred.working.contains(lone.key));
+        // Stored IN with a smaller margin than a stored-OUT member: the margin decides.
+        pair = {{m1, true, k::Final::none, 1, 1}, {m2, false, k::Final::none, 3, 1}};
+        CHECK((k::evaluate(pair, {}).working == std::set<o::Key>{m2.key}));
+        // A retired member removes the stored-OUT candidates, leaving stored IN and FINAL-in.
+        const auto m3 = body(73, {confirmed(70)});
+        k::Context retired;
+        retired.retired.insert(m3.key);
+        const std::vector<o::Body> gone{m3};
+        pair = {{m1, false, k::Final::none, 5, 1}, {m2, true, k::Final::none, 0, 0}};
+        CHECK((k::evaluate(pair, {}, gone, 16, retired).working == std::set<o::Key>{m2.key}));
+        pair = {{m1, false, k::Final::none, 5, 1}};
+        CHECK(k::evaluate(pair, {}, gone, 16, retired).working.empty());
+        // Contested members are all effectively OUT, aren't blocked, and leave the rest of W alone.
+        std::vector<k::Active> marked{{m1, true}, {m2, false}, {lone, true}};
+        marked[0].contested = marked[1].contested = true;
+        const auto after_mark = k::evaluate(marked, {});
+        CHECK((after_mark.working == std::set<o::Key>{lone.key}));
+        CHECK(after_mark.blocked_by_conflict.empty());
+        CHECK((after_mark.contested == std::set<o::Key>{m1.key, m2.key}));
+        // A lone contested body is out too, and an unmarked rival is the set's candidate.
+        std::vector<k::Active> one_marked{{m1, true}};
+        one_marked[0].contested = true;
+        CHECK(k::evaluate(one_marked, {}).working.empty());
+        // Conflict sets are components: a chain of conflicts is one set of three.
+        const auto c1 = body(74, {confirmed(74)}), c2 = body(75, {confirmed(74), confirmed(75)}), c3 = body(76, {confirmed(75)});
+        const std::vector<o::Body> chain{c1, c2, c3, lone};
+        const auto components = k::conflict_sets(chain);
+        CHECK(components.size() == 1 && components[0].size() == 3);
+        // §8.5 marks: per outpoint, 30 ended rounds, the earliest clock for a set, FINAL-in immune.
+        k::MarkStore marks(30);
+        const std::vector<o::Body> two{m1, m2};
+        for (int i = 0; i < 29; ++i) {
+            marks.round_end(two, {}, {});
+            CHECK(marks.contested_among(two).empty());
+        }
+        marks.round_end(two, {}, {});
+        CHECK((marks.contested_among(two) == std::set<o::Key>{m1.key, m2.key}));
+        CHECK(marks.bound_bit(confirmed(70)) && !marks.denial_bit(confirmed(70)));
+        // A later body spending the outpoint is contested on arrival, and a lone body keeps the mark.
+        CHECK(marks.contested(m3));
+        const std::vector<o::Body> lone_member{m1};
+        marks.round_end(lone_member, {}, {});
+        CHECK(marks.contested(m1) && marks.contested(m2));
+        // A set's FINAL-in member keeps every member from the bound.
+        k::MarkStore immune(3);
+        for (int i = 0; i < 5; ++i) immune.round_end(two, {}, {m1.key});
+        CHECK(immune.contested_among(two).empty());
+        // A merged set runs on its earliest clock, and marks all its shared outpoints together.
+        k::MarkStore merging(10);
+        const auto far = body(77, {confirmed(77)}), bridge = body(78, {confirmed(70), confirmed(77)}), far2 = body(79, {confirmed(77)});
+        const std::vector<o::Body> old_set{m1, m2}, both{m1, m2, far, far2, bridge};
+        for (int i = 0; i < 6; ++i) merging.round_end(old_set, {}, {});
+        std::vector<o::Body> separate{m1, m2, far, far2};
+        for (int i = 0; i < 2; ++i) merging.round_end(separate, {}, {});
+        CHECK(merging.contested_among(separate).empty());
+        for (int i = 0; i < 2; ++i) merging.round_end(both, {}, {});
+        CHECK(merging.contested_among(both).size() == 5);
+        // A clock keeps running while its outpoint has one tracked spender, or none.
+        k::MarkStore running(5);
+        running.round_end(two, {}, {});
+        const std::vector<o::Body> nothing;
+        for (int i = 0; i < 2; ++i) running.round_end(nothing, {}, {});
+        for (int i = 0; i < 1; ++i) running.round_end(two, {}, {});
+        CHECK(running.contested_among(two).empty());
+        running.round_end(two, {}, {});
+        CHECK(running.contested_among(two).size() == 2);
+        // Exit 1: FINAL-in lifts the marks on its own outpoints and no others, and a set with a
+        // FINAL-in member isn't marked again.
+        std::vector<o::Body> newly{bridge};
+        merging.round_end(both, newly, {bridge.key});
+        CHECK(!merging.marked(confirmed(70)) && !merging.marked(confirmed(77)));
+        CHECK(!merging.contested(m1));
+        k::MarkStore partial(1);
+        const auto wide = body(84, {confirmed(84), confirmed(85)}), one = body(85, {confirmed(84)}), other = body(86, {confirmed(85)});
+        const std::vector<o::Body> trio{one, other, wide};
+        partial.round_end(trio, {}, {});
+        CHECK(partial.contested_among(trio).size() == 3);
+        partial.lift(one);
+        CHECK(!partial.marked(confirmed(84)) && partial.marked(confirmed(85)) && partial.contested(other) && partial.contested(wide) && !partial.contested(one));
+        // Denial: bit by outpoint, with or without a tracked spender, never on a live FINAL-in's.
+        k::MarkStore denied(30);
+        const std::vector<o::Outpoint> list{confirmed(70), confirmed(77)};
+        const std::vector<o::Body> final_in_far{far};
+        denied.deny(list, {}, final_in_far);
+        CHECK(denied.denial_bit(confirmed(70)) && !denied.bound_bit(confirmed(70)) && !denied.marked(confirmed(77)));
+        CHECK(denied.contested(m1));
+        // Exit 2: a later admission giving two tracked spenders lifts a denial bit, not a bound bit,
+        // and the clock starts there.
+        const std::vector<o::Body> m1_alone{m1};
+        denied.admitted(m1, m1_alone);
+        CHECK(denied.denial_bit(confirmed(70)));
+        denied.admitted(m2, two);
+        CHECK(!denied.marked(confirmed(70)));
+        k::MarkStore bound_stays(1);
+        bound_stays.round_end(two, {}, {});
+        const std::vector<o::Body> with_third{m1, m2, m3};
+        bound_stays.admitted(m3, with_third);
+        CHECK(bound_stays.bound_bit(confirmed(70)));
+        // §7.3: two tracked spenders set no denial bit. One does.
+        const std::vector<o::Outpoint> shared70{confirmed(70)};
+        k::MarkStore two_spenders(30);
+        two_spenders.deny(shared70, two, {});
+        CHECK(!two_spenders.marked(confirmed(70)));
+        // §8.5: the bound fires at one spender, on a clock two spenders started.
+        k::MarkStore one_left(3);
+        one_left.observe(two);
+        const std::vector<o::Body> m1_only{m1};
+        one_left.round_end(m1_only, {}, {});
+        one_left.round_end(m1_only, {}, {});
+        CHECK(!one_left.marked(confirmed(70)));
+        one_left.round_end(m1_only, {}, {});
+        CHECK(one_left.bound_bit(confirmed(70)) && one_left.contested(m1));
+        // A FINAL-in spender at one left stops it, and a denial bit takes no bound bit.
+        k::MarkStore final_left(1);
+        final_left.observe(two);
+        final_left.round_end(m1_only, {}, std::set<o::Key>{m1.key});
+        CHECK(!final_left.marked(confirmed(70)));
+        k::MarkStore no_bound(1);
+        no_bound.observe(two);
+        no_bound.deny(shared70, m1_only, {});
+        no_bound.round_end(m1_only, {}, {});
+        CHECK(no_bound.denial_bit(confirmed(70)) && !no_bound.bound_bit(confirmed(70)));
+        // Case B: a lift with no running clock starts one, and the restart stays unused.
+        k::MarkStore case_b(30);
+        case_b.deny(shared70, m1_only, {});
+        for (int i = 0; i < 40; ++i) case_b.round_end(m1_only, {}, {});
+        CHECK(case_b.denial_bit(confirmed(70)));
+        case_b.admitted(m2, two);
+        CHECK(!case_b.marked(confirmed(70)) && !case_b.restart_bit(confirmed(70)));
+        for (int i = 0; i < 29; ++i) case_b.round_end(two, {}, {});
+        CHECK(!case_b.marked(confirmed(70)));
+        case_b.round_end(two, {}, {});
+        CHECK(case_b.bound_bit(confirmed(70)));
+        // Case C: one displaced, then denied. The first lift restarts, and a later one doesn't. So
+        // the pair is in W for at most 30 rounds on each side of the restart, and the bound follows.
+        k::MarkStore case_c(30);
+        case_c.observe(two);
+        for (int i = 0; i < 29; ++i) case_c.round_end(two, {}, {});
+        case_c.deny(shared70, m1_only, {});
+        CHECK(case_c.denial_bit(confirmed(70)));
+        case_c.admitted(m2, two);
+        CHECK(!case_c.marked(confirmed(70)) && case_c.restart_bit(confirmed(70)));
+        for (int i = 0; i < 29; ++i) case_c.round_end(two, {}, {});
+        CHECK(!case_c.marked(confirmed(70)));
+        case_c.deny(shared70, m1_only, {});
+        for (int i = 0; i < 5; ++i) case_c.round_end(m1_only, {}, {});
+        case_c.admitted(m2, two);
+        CHECK(!case_c.marked(confirmed(70)));
+        case_c.round_end(two, {}, {});
+        CHECK(case_c.bound_bit(confirmed(70)));
+        // Case A: two spenders at the refusal, so no lift and no restart. The clock runs to the bound.
+        k::MarkStore case_a(2);
+        case_a.observe(two);
+        case_a.deny(shared70, two, {});
+        case_a.round_end(two, {}, {});
+        case_a.round_end(two, {}, {});
+        CHECK(case_a.bound_bit(confirmed(70)) && !case_a.restart_bit(confirmed(70)));
+        // Both arrival orders end the same: bit set, then the admission lifts it; or tracked first and no bit.
+        k::MarkStore order_one(30), order_two(30);
+        order_one.deny(shared70, m1_only, {});
+        order_one.admitted(m2, two);
+        order_two.observe(two);
+        order_two.deny(shared70, two, {});
+        CHECK(!order_one.marked(confirmed(70)) && !order_two.marked(confirmed(70)));
+        // §8.5 at the limit: a set with an unrecorded shared outpoint is contested with no record,
+        // until FINAL-in of a member, and a spender leaving returns the other to W.
+        k::MarkStore packed(30, 1);
+        const std::vector<o::Outpoint> elsewhere{confirmed(77)};
+        packed.deny(elsewhere, {}, {});
+        CHECK((packed.contested_with_no_record(two, {}) == std::set<o::Key>{m1.key, m2.key}));
+        CHECK(packed.contested_with_no_record(two, {m1.key}).empty());
+        CHECK(packed.contested_with_no_record(m1_only, {}).empty());
+        CHECK(k::MarkStore(30, 10).contested_with_no_record(two, {}).empty());
+        // §12's record limit: a new mark isn't recorded, and is counted. Reset clears everything.
+        k::MarkStore full(30, 1);
+        full.deny(list, {}, {});
+        CHECK(full.marked(confirmed(70)) && !full.marked(confirmed(77)) && full.dropped() == 1);
+        full.reset();
+        CHECK(!full.marked(confirmed(70)));
+        // §8.5 buckets: lower key contributes, or the adopted body. The other stays active.
+        auto b1 = body(80, {confirmed(80)}), b2 = body(81, {confirmed(81)});
+        b2.id = b1.id;
+        const std::vector<k::Active> bucket{{b1, true}, {b2, true}};
+        auto plain = k::evaluate(bucket, {});
+        const auto lower = std::min(b1.key, b2.key), higher = std::max(b1.key, b2.key);
+        CHECK((plain.working == std::set<o::Key>{lower}));
+        CHECK((plain.not_contributing == std::set<o::Key>{higher}));
+        k::Context adopted;
+        adopted.adopted[b1.id] = higher;
+        CHECK((k::evaluate(bucket, {}, {}, 16, adopted).working == std::set<o::Key>{higher}));
+        // §3.1: a child's parent is met by TxId, by whichever variant is kept.
+        o::Body v1 = body(82, {confirmed(82)}), v2 = v1;
+        v2.key.hash = fill(0x77);
+        v2.id = 9999;
+        const auto child = body(83, {confirmed(83), output_of(v1)});
+        const std::vector<k::Active> variants{{v1, false, k::Final::none, 0, 3}, {v2, true, k::Final::none, 3, 0}, {child, true}};
+        const auto q7 = k::evaluate(variants, {});
+        CHECK(q7.working.contains(child.key) && q7.working.contains(v2.key) && !q7.working.contains(v1.key));
+        const auto q7_iter = k::evaluate(variants, {}, {}, 0);
+        CHECK(q7_iter.working == q7.working);
+        // A variant frozen meets it too.
+        const std::vector<o::Body> frozen_v{v2};
+        const std::vector<k::Active> just_child{{child, true}};
+        CHECK(k::evaluate(just_child, frozen_v, std::vector<o::Body>{v1}).working.contains(child.key));
+    }
     const auto p = body(1, {confirmed(1)}), c1 = body(2, {output_of(p)}), c2 = body(3, {output_of(c1)});
     // Chain with its head OUT: closure removes both children.
     std::vector<k::Active> chain{{p, false}, {c1, true}, {c2, true}};
@@ -554,7 +891,11 @@ void constraint_invariants(const o::scenario::Scenario &model) {
         value.count_out = entry.item.count_out;
         active.push_back(std::move(value));
     }
-    const auto iterative = k::evaluate(active, {}, outside, 0);
+    k::Context context;
+    for (const auto &entry : model.entries()) {
+        if (entry.cls == sc::Class::retired) context.retired.insert(entry.body.key);
+    }
+    const auto iterative = k::evaluate(active, {}, outside, 0, context);
     const auto &result = model.result();
     CHECK(iterative.working == result.working);
     CHECK(iterative.blocked_by_conflict == result.blocked_by_conflict);
@@ -562,7 +903,7 @@ void constraint_invariants(const o::scenario::Scenario &model) {
     for (const auto &a : model.entries()) {
         if (!result.working.contains(a.body.key)) continue;
         CHECK(a.cls == sc::Class::active);
-        CHECK(a.item.stored_in);
+        CHECK(a.item.stored_in || result.preferred_stored_out.contains(a.body.key));
         for (const auto &b : model.entries()) {
             if (a.body.key != b.body.key && result.working.contains(b.body.key)) CHECK(!o::directly_conflict(a.body, b.body));
             // Dependency closed, with no prefix in these scenarios.
@@ -637,7 +978,7 @@ void constraint_scenario_cases() {
                 u64 digits = index;
                 for (u32 i = 0; i < n; ++i, digits /= targets.size()) chosen[i] = targets[digits % targets.size()];
                 sc::Scenario model(8, law, bodies);
-                bool going = model.round(everyone(bodies));
+                bool going = model.round(model.settled(everyone(bodies)));
                 for (u32 round = 0; going && round < sc::TARGET_ROUNDS; ++round) {
                     std::map<u64, u32> support;
                     support[bodies[0].id] = 8;
@@ -654,15 +995,18 @@ void constraint_scenario_cases() {
     CHECK(conflict.won_by_final > 0);
     CHECK(conflict.won_by_margin > 0);
     CHECK(conflict.won_by_key > 0);
-    CHECK(conflict.double_final > 0);
+    // Under §8.5 a blocked member can't gain IN confidence, so votes alone never reach a double
+    // FINAL-in here. A live case reaches it by a Pending FINAL-in's admission (T27).
     CHECK(conflict.final_in > 0);
     CHECK(conflict.final_out > 0);
     CHECK(conflict.unblocked > 0);
     CHECK(conflict.in_run_cleared > 0);
-    CHECK(conflict.row_two > 0);
-    CHECK(conflict.deferred_at_cut > 0);
+    CHECK(conflict.active_out_at_cut > 0);
+    CHECK(conflict.preferred_stored_out > 0);
     const auto mixed = exhaustive(3, true, sc::ALL_TARGETS);
     CHECK(mixed.dependency_blocked > 0);
+    CHECK(mixed.row_two > 0);
+    CHECK(mixed.deferred_at_cut > 0);
     CHECK(mixed.stopped == 0); // settled() kept each script to what the text states.
     // Four bodies, all 4096 graphs, with the three targets that keep every body active.
     const std::array<sc::Target, 3> lively{sc::Target::in_strong, sc::Target::in_weak, sc::Target::out};
@@ -680,7 +1024,7 @@ void constraint_scenario_cases() {
         std::vector<sc::Target> mode(bodies.size());
         for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
         sc::Scenario model(8, law, bodies);
-        bool going = model.round(everyone(bodies));
+        bool going = model.round(model.settled(everyone(bodies)));
         for (u32 round = 0; going && round < 24; ++round) {
             going = model.round(model.settled(sc::random_support(rng, bodies, mode, 8)));
             constraint_invariants(model);
@@ -797,31 +1141,102 @@ void vote_cases() {
     const u64 ex3[] = {3};
     votes = v::votes_for_partial_reply(cap, {9}, {2}, ex3);
     CHECK(votes.at(9) == v::Vote::yes && votes.at(2) == v::Vote::no && votes.at(3) == v::Vote::no && votes.at(1) == v::Vote::abstain);
-    // §8.2: strict majority of K, not of voters; K=8 needs 5, ties keep the preference.
+    // §§8.2,8.3: the table of §8.2, from the formula. a comes from §8.3's check values.
+    const auto thresholds_are = [](u32 k, u32 a, u32 t_in, u32 t_out, u32 gate) {
+        const auto t = v::thresholds(k, a);
+        return t.t_in == t_in && t.t_out == t_out && t.gate == gate;
+    };
+    CHECK(thresholds_are(3, 3, 3, 2, 3));
+    CHECK(thresholds_are(8, 6, 7, 5, 7));
+    CHECK(thresholds_are(16, 11, 12, 9, 14));
+    CHECK(thresholds_are(32, 20, 21, 17, 27));
+    CHECK(thresholds_are(37, 23, 24, 19, 31));
+    CHECK(thresholds_are(64, 39, 40, 33, 54));
+    // §8.2 outside a conflict set. K=8: a=6, t_in=7, t_out=5, gate 7.
     v::RunLaw law{6, [](u32 y) { return u64{y} * 4; }, [](u64 r, u64) { return r >= 3; }, 42};
     v::ItemState item;
     item.stored_in = true;
-    item.round(8, 4, 0, law);
-    CHECK(item.count_in == 0 && item.run_length == 0);
-    item.round(8, 5, 0, law);
-    CHECK(item.count_in == 1 && item.stored_in && item.run_length == 0);
-    item.round(8, 0, 5, law);
-    CHECK(item.count_out == 1 && item.stored_in); // A tie keeps the value.
-    item.round(8, 0, 5, law);
+    item.round(8, 4, 1, law); // Under a votes: ignored.
+    CHECK(item.count_in == 0 && item.count_out == 0 && item.stored_in);
+    item.round(8, 5, 1, law); // At a, below t_in: counts OUT, and equal counters move on one.
+    CHECK(item.count_out == 1 && item.count_in == 0 && !item.stored_in);
+    item.round(8, 4, 2, law); // Stored OUT, below t_out: OUT again.
     CHECK(item.count_out == 2 && !item.stored_in);
-    // Runs: side change starts anew; missed round clears; FINAL latches.
-    item.round(8, 6, 0, law);
-    item.round(8, 6, 0, law);
-    CHECK(item.run_side == v::Side::in && item.run_length == 2 && item.run_score == 48);
-    item.round(8, 0, 6, law);
-    CHECK(item.run_side == v::Side::out && item.run_length == 1);
-    item.round(8, 4, 3, law);
-    CHECK(item.run_length == 0 && item.run_side == v::Side::none);
-    for (int i = 0; i < 3; ++i) item.round(8, 7, 0, law);
-    CHECK(item.final_side == v::Side::in);
-    const auto final_counters = item.count_in;
-    item.round(8, 7, 0, law);
-    CHECK(item.count_in == final_counters);
+    item.round(8, 5, 1, law); // Stored OUT, at t_out: IN. Still behind.
+    CHECK(item.count_in == 1 && item.count_out == 2 && !item.stored_in);
+    item.round(8, 5, 1, law); // A tie keeps the value.
+    CHECK(item.count_in == 2 && item.count_out == 2 && !item.stored_in);
+    item.round(8, 5, 1, law);
+    CHECK(item.count_in == 3 && item.stored_in);
+    // Cap 2: a full lead takes 3 failing rounds to lose, and the smaller counter is what rises.
+    v::ItemState capped;
+    capped.stored_in = true;
+    for (int i = 0; i < 5; ++i) capped.update_counters(8, 7, 1, 6);
+    CHECK(capped.count_in == 5 && capped.count_out == 3);
+    capped.update_counters(8, 6, 2, 6);
+    CHECK(capped.stored_in);
+    capped.update_counters(8, 6, 2, 6);
+    CHECK(capped.stored_in && capped.count_in == capped.count_out); // A tie keeps IN.
+    capped.update_counters(8, 6, 2, 6);
+    CHECK(!capped.stored_in);
+    // §8.2 in a conflict set: a strict majority of K, nothing else, cap 8.
+    const v::RoundContext in_set{true, false};
+    v::ItemState contested_item;
+    contested_item.stored_in = true;
+    contested_item.update_counters(8, 4, 4, 6, in_set);
+    CHECK(contested_item.count_in == 0 && contested_item.count_out == 0 && contested_item.stored_in);
+    contested_item.update_counters(8, 5, 0, 6, in_set); // Below a, and it still counts.
+    CHECK(contested_item.count_in == 1);
+    for (int i = 0; i < 20; ++i) contested_item.update_counters(8, 0, 5, 6, in_set);
+    CHECK(contested_item.count_out == 20 && contested_item.count_in == 12 && !contested_item.stored_in);
+    // A difference above a new cap is clamped at the next update (§8.2).
+    v::ItemState joined;
+    joined.count_in = 9;
+    joined.stored_in = true;
+    joined.update_counters(8, 0, 5, 6, in_set);
+    CHECK(joined.count_in == 9 && joined.count_out == 1);
+    joined.count_in = 20;
+    joined.count_out = 0;
+    joined.update_counters(8, 7, 1, 6);
+    CHECK(joined.count_in == 21 && joined.count_out == 19);
+    // §8.2 D19: the coin skips only where neither side reached a, and leaves runs to §8.3.
+    const v::RoundContext coin{false, true};
+    v::ItemState coined;
+    coined.stored_in = true;
+    coined.update_counters(8, 5, 1, 6, coin);
+    CHECK(coined.count_in == 0 && coined.count_out == 0 && coined.stored_in);
+    coined.update_counters(8, 6, 2, 6, coin); // y reached a, so it isn't skipped.
+    CHECK(coined.count_out == 1);
+    coined.update_counters(8, 2, 6, 6, coin);
+    CHECK(coined.count_out == 2);
+    // §8.3: the IN side's gate. y=6 reaches a but not the gate: a round without success.
+    v::ItemState gated;
+    gated.stored_in = true;
+    gated.round(8, 7, 1, law);
+    gated.round(8, 7, 1, law);
+    CHECK(gated.run_side == v::Side::in && gated.run_length == 2 && gated.run_score == 56);
+    gated.round(8, 6, 2, law);
+    CHECK(gated.run_length == 0 && gated.run_side == v::Side::none);
+    // OUT stays at a.
+    gated.round(8, 2, 6, law);
+    CHECK(gated.run_side == v::Side::out && gated.run_length == 1);
+    gated.round(8, 7, 1, law);
+    CHECK(gated.run_side == v::Side::in && gated.run_length == 1);
+    // §8.4: FINAL-in sets stored IN with the counters kept, even with count_out larger.
+    v::ItemState flipped;
+    flipped.stored_in = true;
+    for (int i = 0; i < 12; ++i) flipped.round(8, 0, 5, law, in_set);
+    CHECK(flipped.count_out == 12 && flipped.count_in == 4 && !flipped.stored_in);
+    for (int i = 0; i < 3; ++i) flipped.round(8, 8, 0, law, in_set);
+    CHECK(flipped.final_side == v::Side::in && flipped.stored_in && flipped.count_in < flipped.count_out);
+    const auto final_counters = flipped.count_in;
+    flipped.round(8, 8, 0, law, in_set); // Immutable.
+    CHECK(flipped.count_in == final_counters);
+    // FINAL-out at a, and preference then stays as the counters left it.
+    v::ItemState shed;
+    shed.stored_in = true;
+    for (int i = 0; i < 3; ++i) shed.round(8, 2, 6, law);
+    CHECK(shed.final_side == v::Side::out && !shed.stored_in);
     // Clamp at R.
     v::RootRun root;
     v::RunLaw clamp{2, [](u32) { return u64{5}; }, [](u64, u64) { return false; }, 3};
@@ -830,15 +1245,24 @@ void vote_cases() {
     root.round(1, clamp);
     CHECK(root.length == 0 && root.score == 0);
     // K latch.
-    const auto a = [](u32 k) { return k == 8 ? 6u : k == 32 ? 20u : k; };
     v::Latch latch{32};
-    CHECK(!latch.at_round_start(40, a) && latch.k == 32);
-    CHECK(!latch.at_round_start(20, a) && latch.k == 32); // Success still reachable.
-    CHECK(latch.sampled(20) == 20);
-    CHECK(latch.at_round_start(19, a) && latch.k == 19);
-    CHECK(!latch.at_round_start(40, a) && latch.k == 19); // Raised only by reset.
+    CHECK(!latch.at_round_start(40) && latch.k == 32);
+    CHECK(!latch.at_round_start(32) && latch.k == 32); // D at K clears nothing.
+    CHECK(latch.at_round_start(31) && latch.k == 31);  // Below K, K follows D at once.
+    CHECK(latch.sampled() == 31);
+    CHECK(!latch.at_round_start(31) && latch.k == 31);
+    CHECK(!latch.at_round_start(40) && latch.k == 31); // Raised only by reset, so a flap clears once.
+    CHECK(!latch.at_round_start(31) && latch.k == 31);
+    CHECK(latch.at_round_start(24) && latch.k == 24);  // Once per value of K.
+    CHECK(!latch.at_round_start(2) && latch.k == 24);  // D<3 opens no round.
     latch.reset();
-    CHECK(!latch.at_round_start(40, a) && latch.k == 32);
+    CHECK(!latch.at_round_start(40) && latch.k == 32);
+    // §6.11's count: more than K-a.
+    CHECK(!v::past_catchup_trigger(14, 37, 23) && v::past_catchup_trigger(15, 37, 23));
+    // §6.9: catch-up spacing.
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000) == 1100);
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000, 1000) == 2000);
+    CHECK(v::next_round_start(1000, 100, 1100, true, false, 5000, 10000) == 11000);
     // Durations.
     CHECK(v::normal_duration({10, 40, 20, 30}, 2, 4, 1000) == 80);
     CHECK(v::normal_duration({10, 40, 20, 30}, 4, 4, 100) == 100);
@@ -865,6 +1289,111 @@ void set_class_cases() {
     namespace s = o::set_class;
     const auto a = body(1, {confirmed(1)}), b = body(2, {confirmed(2)}), c = body(3, {confirmed(3)});
     const auto d = body(4, {confirmed(4)}), e = body(5, {confirmed(5)});
+    {
+        // §7.3 v5 rows and §7.1 rows 2 and 4.
+        s::Model n({});
+        n.admit(a);
+        n.tip(std::vector<o::Body>{a});
+        CHECK(n.discover(c.id, 7).row == s::Row::eight);
+        n.outcome(c.id, 7, s::Outcome::held_matched, c.key.hash);
+        CHECK(n.records().at(c.id).state == s::RecordState::awaiting);
+        // hold_limit: the record ends, backoff stops a refetch, and HoldSpaceAvailable clears it.
+        CHECK(n.discover(d.id, 7).row == s::Row::eight);
+        const std::vector<o::Outpoint> shared{d.inputs.front()};
+        const auto limited = n.outcome(d.id, 7, s::Outcome::refused_hold_limit, d.key.hash, shared);
+        CHECK(limited.record_ended && limited.entered_hold_backoff && !limited.punished);
+        CHECK(n.marks().denial_bit(d.inputs.front()));
+        CHECK(n.discover(d.id, 8).row == s::Row::four);
+        n.hold_space_available();
+        CHECK(n.discover(d.id, 8).row == s::Row::eight);
+        // hold_limit on a FINAL-in record waits.
+        n.final_in(d.id);
+        CHECK(n.outcome(d.id, 8, s::Outcome::refused_hold_limit, d.key.hash, shared).entered_final_wait);
+        // hold_budget: the same record and backoff, with no mark.
+        {
+            s::Model b1({});
+            b1.tip(std::vector<o::Body>{a});
+            CHECK(b1.discover(d.id, 7).row == s::Row::eight);
+            const auto budget = b1.outcome(d.id, 7, s::Outcome::refused_hold_budget, d.key.hash);
+            CHECK(budget.record_ended && budget.entered_hold_backoff && !budget.punished);
+            CHECK(!b1.marks().marked(d.inputs.front()));
+            CHECK(b1.discover(d.id, 8).row == s::Row::four);
+            b1.hold_space_available();
+            CHECK(b1.discover(d.id, 8).row == s::Row::eight);
+            b1.final_in(d.id);
+            CHECK(b1.outcome(d.id, 8, s::Outcome::refused_hold_budget, d.key.hash).entered_final_wait);
+            CHECK(b1.final_wait_retry(d.id, 3).has_value());
+        }
+        // frozen_conflict: the record ends and x is locally rejected, reported if FINAL-in.
+        CHECK(n.discover(e.id, 7).row == s::Row::eight);
+        n.final_in(e.id);
+        const auto frozen_refusal = n.outcome(e.id, 7, s::Outcome::refused_frozen_conflict, e.key.hash);
+        CHECK(frozen_refusal.record_ended && frozen_refusal.final_in_frozen_conflict && !frozen_refusal.punished);
+        CHECK(n.local_rejected().contains(e.id));
+        // Row 2 activates a contested body too: it stays effectively OUT, and W doesn't change.
+        s::Model m({});
+        m.tip(std::vector<o::Body>{a});
+        m.admit(b);
+        CHECK(m.discover(b.id, 7).row == s::Row::two);
+        CHECK(*m.class_of(b.key) == s::Class::active && !m.items().at(b.id).stored_in);
+        // Row 2's two columns with a mark, and a mark on an outpoint nothing spends yet.
+        {
+            const std::vector<o::Outpoint> first{a.inputs.front()};
+            s::Model idle({});
+            idle.tip(std::vector<o::Body>{});
+            CHECK(idle.discover(a.id, 7).row == s::Row::eight); // A record, for a list to arrive on.
+            idle.outcome(a.id, 7, s::Outcome::refused_hold_limit, a.key.hash, first);
+            CHECK(idle.marks().marked(a.inputs.front()));
+            idle.admit(a);
+            CHECK(idle.contested(a.key) && *idle.class_of(a.key) == s::Class::open);
+            // The body waits in U through a cut, since rule 3 still fails.
+            CHECK(idle.idle());
+            CHECK(idle.cut().selected == 0 && *idle.class_of(a.key) == s::Class::open);
+            CHECK(!idle.cut_due());
+            CHECK(idle.discover(a.id, 8).row == s::Row::two);
+            CHECK(*idle.class_of(a.key) == s::Class::active && !idle.cut_due());
+            CHECK(idle.working().empty());
+            // A body with no mark in the same idle epoch stays in U, and makes a cut due.
+            idle.admit(d);
+            idle.cut();
+            CHECK(*idle.class_of(d.key) == s::Class::active);
+            // The active contested body lost its state at that cut and is open again.
+            CHECK(*idle.class_of(a.key) == s::Class::open);
+            s::Model idle2({.auto_cut = true});
+            idle2.tip(std::vector<o::Body>{});
+            idle2.admit(d);
+            CHECK(idle2.discover(d.id, 7).row == s::Row::two);
+            CHECK(*idle2.class_of(d.key) == s::Class::open && idle2.cut_due());
+            // Rollover, an idle cut and the return step keep a mark, and the tip clears it.
+            s::Model rolled({});
+            rolled.tip(std::vector<o::Body>{d});
+            CHECK(rolled.discover(a.id, 7).row == s::Row::eight);
+            rolled.outcome(a.id, 7, s::Outcome::refused_hold_limit, a.key.hash, first);
+            rolled.freeze();
+            CHECK(rolled.marks().marked(a.inputs.front()));
+            rolled.tip(std::vector<o::Body>{d});
+            CHECK(!rolled.marks().marked(a.inputs.front()));
+            // Exit 1 through the item.
+            s::Model lifted({});
+            lifted.tip(std::vector<o::Body>{d});
+            CHECK(lifted.discover(a.id, 7).row == s::Row::eight);
+            lifted.outcome(a.id, 7, s::Outcome::refused_hold_limit, a.key.hash, first);
+            lifted.admit(a);
+            CHECK(lifted.discover(a.id, 8).row == s::Row::two);
+            CHECK(!lifted.working().contains(a.key));
+            lifted.final_in(a.id);
+            CHECK(!lifted.marks().marked(a.inputs.front()) && lifted.working().contains(a.key));
+        }
+        // FINAL-in sets stored IN (§8.4).
+        m.final_in(b.id);
+        CHECK(m.items().at(b.id).stored_in && m.working().contains(b.key));
+        // §5.4: a body failing only rule 1 is active OUT, voted on, and outside W.
+        const auto x1 = body(95, {confirmed(95)}), x2 = body(96, {confirmed(95)});
+        s::Model q({});
+        q.tip(std::vector<o::Body>{x1, x2});
+        CHECK(q.class_of(x1.key) == s::Class::active && q.class_of(x2.key) == s::Class::active);
+        CHECK(q.working().size() == 1);
+    }
     // §5.7 worked case, row by row, with E before C's admission.
     {
         s::Model n({});

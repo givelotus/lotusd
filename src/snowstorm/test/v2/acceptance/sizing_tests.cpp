@@ -476,8 +476,8 @@ BOOST_AUTO_TEST_CASE(T26_short_fallback_can_only_leave_a_reply_undecoded) {
         const auto a_id = s.host.id_of(s.node, a);
         const auto c_id = s.host.id_of(s.node, c);
         const auto polls = await_polls(s, 0);
-        // §8.2: a counter moves only on a strict majority of K=3, so two peers answer alike.
-        for (std::size_t peer = 0; peer < 2; ++peer) {
+        // §8.2: under a=3 votes are ignored at K=3, so all three peers answer alike.
+        for (std::size_t peer = 0; peer < 3; ++peer) {
             s.host.inject(s.node, polls[peer].peer, fallback_reply(polls[peer].poll, claim_of(s.host, s.node, {c}, {0x4401, 0x4402}), cells));
         }
         await_polls(s, newest(polls));

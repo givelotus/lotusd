@@ -73,6 +73,8 @@ struct BodyRule {
     /** Overrides the outcome's hash; a missing one defaults to the body's. */
     std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
+    /** §7.3: required with hold_limit and illegal otherwise, as the case wants to send it. */
+    std::vector<OutPointKey> conflict_outpoints;
     Time result_delay{500};
     Time admission_delay{};
     /** False models a TxAdmitted lost to journal overflow: the host holds the body, unnotified. */
@@ -169,6 +171,7 @@ struct NodeLedger {
     std::vector<Frozen> frozen;
     std::vector<PeerMisbehaved> reports;
     std::vector<ProtocolAnomaly> anomalies;
+    std::vector<HeldEvictable> evictable;
     std::vector<CutReport> cuts;
     std::vector<Time> timers;
     std::uint64_t sends{};

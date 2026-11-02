@@ -274,11 +274,16 @@ BOOST_AUTO_TEST_CASE(T34_both_buckets_are_checked_and_neither_charged_on_refusal
         BOOST_CHECK(refused.last_call.decodes.empty());
         BOOST_CHECK(refused.records.empty());
         BOOST_CHECK(s.host.ledger(s.node).fetches.empty());
-        // Refill caps at each burst: 16C per second tops up 4C within one second.
+        // Refill caps at each burst: 16C per second tops up 4C within one second. A node reads no
+        // clock (§1.1), so the next poll is what shows it: one MATCH nets 66 from each full bucket.
         s.host.run_for(1000000);
+        auto match = poll_over(s.host.stats(s.node), {id}, 1, 191);
+        match.root = oracle_root({key_of(c)});
+        s.host.inject(s.node, peer, ow::encode(match));
+        BOOST_REQUIRE(std::holds_alternative<ow::Match>(reply_to(s, peer)));
         const auto refilled = s.host.stats(s.node);
-        BOOST_CHECK_EQUAL(peer_of(refilled, peer).responder_budget, 4 * c_of(128));
-        BOOST_CHECK_EQUAL(refilled.node_responder_budget, NODE_BURST);
+        BOOST_CHECK_EQUAL(peer_of(refilled, peer).responder_budget, 4 * c_of(128) - 66);
+        BOOST_CHECK_EQUAL(refilled.node_responder_budget, NODE_BURST - 66);
     }
     {
         // The node bucket cannot pay: the peer is not charged either.
@@ -368,9 +373,15 @@ BOOST_AUTO_TEST_CASE(T34_mid_extension_abstention_refunds_room_and_resumes) {
         config.responder_budget.node_units_per_second = std::uint64_t{1} << 40;
         config.responder_budget.node_burst_units = std::uint64_t{1} << 40;
     });
+    // The node reads no clock (§1.1), so a first poll is what brings in the refill.
     twin.host.run_for(1000000);
+    // A one-cell poll reads only the cached prefix, so the maximal poll below is still the first.
+    Ids twin_ids;
+    for (const auto &body : bodies) twin_ids.insert(twin.host.id_of(twin.node, body));
+    twin.host.inject(twin.node, twin.peers[0], ow::encode(poll_over(twin.host.stats(twin.node), twin_ids, 1, 1)));
+    (void)reply_to(twin, twin.peers[0]);
     const auto twin_before = peer_of(twin.host.stats(twin.node), twin.peers[0]).responder_budget;
-    twin.host.inject(twin.node, twin.peers[0], maximal_poll(twin, 1));
+    twin.host.inject(twin.node, twin.peers[0], maximal_poll(twin, 2));
     const auto twin_reply = reply_to(twin, twin.peers[0]);
     BOOST_REQUIRE(!std::holds_alternative<ow::Abstain>(twin_reply));
     const auto twin_cells = std::holds_alternative<ow::Reply>(twin_reply) ? std::get<ow::Reply>(twin_reply).cells.size() : 0;
@@ -395,9 +406,10 @@ BOOST_AUTO_TEST_CASE(T34_mid_extension_abstention_refunds_room_and_resumes) {
     std::uint64_t attempts = 1, total_work = 0;
     bool finished = false;
     for (PollId id = 2; id < 200 && !finished; ++id) {
+        // 100 ms refills 1.6C (§12), which pays for the poll. The node reads no clock (§1.1), so
+        // the balance it is about to use comes from arithmetic and not from Stats.
         s.host.run_for(100000);
-        const auto balance = peer_of(s.host.stats(s.node), peer).responder_budget;
-        if (balance < c_of(128)) continue;
+        const auto balance = std::min(4 * c_of(128), peer_of(s.host.stats(s.node), peer).responder_budget + 16 * c_of(128) / 10);
         ++attempts;
         s.host.inject(s.node, peer, maximal_poll(s, id));
         const auto next = reply_to(s, peer);
@@ -598,8 +610,13 @@ BOOST_AUTO_TEST_CASE(T35_worked_case_completes_through_other_peers) {
     }
     const auto attacker = h.connect_wire(0, silent_peer());
     const auto start = h.stats(0);
+    // One cell decodes at most two differences (§4.4), so a usable poll stays within two of the
+    // node's raw set for as long as the node recovers x: it names c, x and one fabricated ID.
+    const Ids shared{h.id_of(0, c), h.id_of(0, x)};
     for (std::uint64_t i = 0; i < 40; ++i) {
-        h.send_wire(0, attacker, ow::encode(poll_over(start, {0x8000 + i}, 1, i + 1)), static_cast<Time>(i * 200));
+        Ids claimed = shared;
+        claimed.insert(0x8000 + i);
+        h.send_wire(0, attacker, ow::encode(poll_over(start, claimed, 1, i + 1)), static_cast<Time>(i * 200));
     }
     BOOST_REQUIRE(h.run_until([](const Host &host) { return converged_frozen(host); }, 240000000, 6000000));
     const auto after = h.stats(0);

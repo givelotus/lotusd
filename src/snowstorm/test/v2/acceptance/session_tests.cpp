@@ -296,6 +296,11 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 if (full) {
                     host.observe([&](const Observation &o) {
                         if (frozen_once[o.node]) return;
+                        // §5.5 step 6: the freezing call's own rollover cuts, so its post-call W is
+                        // already that of the next epoch, where every node holds the differences.
+                        for (const auto &action : o.actions) {
+                            if (std::holds_alternative<Frozen>(action)) return;
+                        }
                         // A node lacking a difference never has it in W before its first freeze. The
                         // holder cuts it IN, so the holder's first batch is what shows it left.
                         for (const auto &[id, holder] : difference_holder) {
@@ -703,7 +708,8 @@ BOOST_AUTO_TEST_CASE(T8_real_collision_body_removal_updates_root_and_tip_rekeys)
     BOOST_CHECK_EQUAL(before.advertised_ids.front(), COLLISION_ID);
     BOOST_REQUIRE_EQUAL(before.bodies.size(), 2U);
     r.ensure_open();
-    BOOST_CHECK(r.poll_of(r.peer(0)).poll.root == oracle_root({key_of(bodies[0]), key_of(bodies[1])}));
+    // §8.5: one body per bucket contributes, the lower TxKey. The other stays active.
+    BOOST_CHECK(r.poll_of(r.peer(0)).poll.root == oracle_root({std::min(key_of(bodies[0]), key_of(bodies[1]))}));
 
     r.host.remove(r.node, key_of(bodies[0]), RemovalReason::variant);
     const auto after = r.st();
@@ -749,6 +755,10 @@ BOOST_AUTO_TEST_CASE(T8_same_peer_positive_after_negative_and_removed_readmitted
     auto &host = mesh.host;
     const auto id = host.id_of(0, x);
     const auto cid = host.id_of(0, c);
+    // By the time x is captured here, c has frozen and epoch 2 is under way. A second common body
+    // keeps W nonempty once x is removed, so the later +x takes §7.1 row 8's targeted column.
+    const auto later = make_body(8302);
+    for (const NodeId n : {0U, 1U, 2U, 3U}) host.admit(n, later);
     // Node 1's other peers stay out of this body, so only the scripted peer can disclose it later.
     for (const NodeId other : {2U, 3U}) {
         BodyRule refuse;
@@ -984,6 +994,11 @@ BOOST_AUTO_TEST_CASE(T8_pending_depends_on_current_fetch_or_live_decode_provenan
             delayed.body = x;
             delayed.result_delay = 50000;
             if (ancient) {
+                // Node 1 votes x OUT once the others do, which drops it from its root, so it next
+                // discloses x in epoch 2. A body cut there keeps node 0's W nonempty at that point,
+                // and §7.1 row 8's targeted column applies. The idle column is checked below.
+                const auto later = make_body(0x70656e646c617465ULL);
+                for (const NodeId n : {0U, 1U, 2U, 3U}) host.admit(n, later);
                 BOOST_REQUIRE(host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, id); }, 1000000));
                 host.body_rule(0, donor, id, delayed);
                 host.remove(0, key_of(x), RemovalReason::expiry);

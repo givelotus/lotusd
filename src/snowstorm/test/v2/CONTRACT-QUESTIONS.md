@@ -1,6 +1,51 @@
 # Contract questions from the v2 test lane
 
-Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Nothing here has been checked against a node, because none exists yet. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule.
+Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule. The readings were then judged again from the contract when a first node failed cases; no reading here was changed to suit that node. Reviewed again for contract v5 (daemon `35de4f007f`, span `66ac5626…b651`); that pass is at the top.
+
+## Contract v5: readings taken and items held
+
+The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and those entries below are history. C1 and C5 stand as they were.
+
+**Not required, by the v5.3 delta's definite list.** Evidence only: catch-up converging under traffic or loss, a recovered node rejoining past the bound including case A, and any §13 figure. Owner decisions: §7.7 with the flag on, a refuser majority vote, a lone body's mark or clock at refusal, and a second lineage or batch-only match for a node that froze the loser. `T38_hold_limit_marks_a_lone_tracked_body_until_the_tip` and `T38_a_mark_on_an_untracked_outpoint_applies_when_the_body_arrives` are tagged `@design_pending` for the lone body. Restart case B stays pinned, as the delta lists it, and asserts nothing about the lone body before its lift.
+
+**Readings taken from contract v5.1.**
+
+- **§6.11: where a probe is listed.** §12 gives it an extra slot, and `Stats.round.slots` isn't said to include it. The tests find a probe by its frame and filter it from a cumulative round's K polls.
+- **§6.7: the first retry.** With no earlier retry, the first `apply` is read as eligible. Tests that need a retry to have run advance `rescue_interval` and fire a timer, so they accept either reading.
+- **§6.7: counting attempts.** `Stats` has no attempt count. T53 counts falls in `retained_reply_cells`, which a full decode causes, so a retry that decodes nothing isn't seen. `rescues_deferred` is checked only to be nonzero.
+- **§8.5 at `max_indexed_inputs`.** The limit counts outpoint records, each a mark, a clock or both (§12). T38 pins the exact drop count on a run with no clock, since a clock's limit behaviour isn't pinned.
+- **§7.1 row 2, idle column.** A contested body's disclosure makes no cut due. Whether it counts in `idle_disclosures` isn't stated, and isn't pinned.
+- **§8.5 and `contested_sets`.** Marks are by outpoint, so what this counter counts isn't stated. Tests check it only for zero before a bound and nonzero after. Behaviour is checked through the flags and the root.
+- **§6.11 T42's 35% share.** Read as sampled slots at K=37, D=100: the trigger needs more than 14 of the 37 slots, so the case counts its own draw and expects entry on that round.
+- **§6.11 standing interval.** The wait runs from entering catch-up. The cases allow one standing interval's margin past it before they require the spacing.
+- **§8.5 and §10: `blocked_by_conflict` on a contested member.** §8.5 says a contested body isn't blocked by the conflict step, so T38's contested-member case expects the flag clear. It's the only T38 case that pins the flag.
+- **§8.1: K below 8 under loss.** The text says K below 8 tolerates no fault, so T16's lossy arm runs at K=8 and its lossless arms at K=3 and 4. The lossy arm asserts exact sets and no exclusions, and a node may have frozen them by then.
+- **§8.5: a body in a larger set with a clock on another outpoint down to one spender.** "A set of one" is read per outpoint: past the bound, that outpoint is marked, if the body isn't frozen or FINAL-in. No test reaches this combination.
+- **§8.5: the frozen spender at the bound.** The oracle treats a frozen spender as a member, so its set takes no bound bit.
+- **T39's order.** §1.5 doesn't state count before `H`. The delta asks for count first, and the coordinator confirmed that as intended. Only the core's half is reachable here: it marks what the list names.
+- **T54's "identical".** Read as the review reads it: the same outcomes as the flag-off oracle, `displace` false and `gate_fetches` 0, since no build without the field exists.
+
+**Not reachable from the core's public API.** §1.5 item 12 with `loser_step_pause`, and §1.5's one-shot, per-donor, script-budget and `H` limits, are host behaviour. T39's host arms and T40 need the daemon boundary. T53's time per attempt at M=65536 is a measurement and has no case.
+
+**Readings the tests take.**
+
+- **§8.5 "eligible" in the one-body-per-bucket rule.** Read as active, not contested, and with no direct conflict with `O`.
+- **§5.1 against §8.5 on a frozen member.** §5.1 builds conflict sets from non-frozen bodies, and §8.5 speaks of a set with a frozen member. Immunity with a frozen member isn't pinned. T38 pins immunity with a FINAL-in member.
+- **§5.4 and `CutReport.deferred`.** Whether it counts an active-OUT body is unstated. The audit and T18 accept both counts. `selected` excludes it.
+- **§5.4: a child of an active-OUT parent.** Rule 2 needs a body "already selected", and an active-OUT body wasn't selected, so the child stays in `U`. `T18_conflicts_deferred_children_and_parent_chains` pins this.
+- **§6.1 `REPAIR_REPLY.range_count`.** The table has no limit for a reply's count. The oracle doesn't judge 0 or above 16, and a reply's count differing from the request's is left unpinned.
+- **§6.12: scope in a repair.** Step 1 says `scope` 1 for the cumulative state while the responder serves both. The tests accept either from a poller, and the responder is pinned at both.
+- **§6.12: a request inside `catchup_serve_interval`.** What it draws is unstated. T51 pins only that no `REPAIR_REPLY` comes back.
+- **§8.5: a stored-OUT member once another member is retired.** It isn't a candidate, so it is "every other member" and so blocked. Read literally, it can't gain IN confidence until its counters put it stored IN. T27 pins only the end state.
+- **§10 and `Stats`.** `Stats` doesn't report contested or adopted bodies per body, so when `contested_sets` is nonzero or a bucket holds two bodies, the audit checks §8.5's invariants, not an exact `W`. Hand cases check the exact `W` in those states.
+- **§10: `blocked_by_conflict` for a stored-OUT member.** The field's comment covers stored IN only. The audit compares it for stored-IN bodies, and T27's scripted arms check it only when the blocked item has moved stored IN.
+- **`contested_sets`, `held_bodies` and `hold_backoffs`.** Read as gauges or running counts: tests check 0, 1 and at least 1 in states where either reading gives the same value.
+- **§6.9 and §11.5: a late reply and `stale_replies`.** One matching the late record counts in `late_replies`. T13 and T21 accept it in either counter, and T52 pins `late_replies`.
+- **§5.7 at K=3.** `t_in` needs all three peers, and the table's "majority moves C IN" assumes the holders keep C. With N1 lacking it, the holders can shed C and AB can freeze first, which is the section's last paragraph. `T17_worked_case_end_state_on_four_live_nodes` accepts both.
+- **§6.12: a refused repair request's reply.** The contract doesn't say whether it gets REPLY_ABSTAIN or nothing. The audit accepts an abstention echoing the request's header.
+
+**Gaps in this lane.** T12's peel obligation "by operation count" has no public counter, so it is untested here: `T23_overcapacity_*` pin the limit and nothing committed above it. T39's host limits, T40 and T41's depth limit need a real mempool and belong to the daemon boundary, on both `-parallelmempool` settings.
+
 
 ## Most likely to matter
 
@@ -21,6 +66,8 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 **C6. §7.3 and `events.h`.** The `body_tx_hash` comment says "Required with BodyBinding::matched", but §7.3's table requires a hash only on the admitted, invalid/matched and refused rows. Reading: not_found/matched with no hash is legal and is handled as not_found. `T8_body_result_ignored_hash_fields_do_not_become_contract_errors` pins this.
 
 **C7. §11.5 counters.** "Ignored, counted" names no counter. Reading: stale journal inputs increment `stale_journal_events`, replies with no slot increment `stale_replies`, duplicates increment `duplicate_replies`, and incompatible peers increment `unknown_peer_messages`. Several cases pin these exactly.
+
+**C8. §8.2: an exact even split at K=D with synchronised rounds never settles.** A node has no vote of its own, so at 20 nodes and K=19 an item held IN by exactly 10 gives each IN node 9 IN and 10 OUT, and each OUT node 10 IN and 9 OUT. Everyone counts the other side's majority, the counters tie and then pass, and the two groups swap every other round with no success on either side. No item reaches FINAL and no root run forms. Seen with a node in `T9_full_mesh_5_20_100_nodes_with_always_on_pooling`: counters reached 1005 and 1004 after 2 simulated seconds, with the two groups still 10 and 10. It takes identical link delays, so 100 microseconds of jitter ends it. §13 already says a roughly even split stops freezing for the tip, so the tests treat this as permitted and T9 now uses jitter. The contract author may want to state whether counting a node's own preference, or any tie-break, is intended here.
 
 ## Sets, cuts and discovery
 

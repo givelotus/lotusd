@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v4.3 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.3.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v4.3 actually contradicts |
+| Retired | 13 | Asserts something v5.3.1 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -196,24 +196,125 @@ An **independent oracle** is written from the span alone, in `test/oracle/`. It 
 |---|---|---|---|
 | T13 (replacement) | §8.3 | `run_table_model`: slow exact-rational recursion, and a second independent generator for the table digest | Exact thresholds and vectors listed above, and table bytes with separate root and item lists inclusive of each `R`. Also a test that no role uses a threshold other than `success_threshold`, that `run_qualifies` never allocates, and that clamping at `R` holds |
 | T17 ordinary arrival | §5.2, §5.7 | `set_class_model`: classes and sets from the event sequence | `AB\|D` versus `ABC\|D` with ordinary E arriving before C's admission, and in the other order. Both end at `ABC\|DE` with fresh ABC confidence. E changes no root, cell, vote, capture or run. Also: if AB froze first, it is not rewritten |
-| T18 cut | §5.4 | `cut_model`: selection by §5.4 over random DAGs and conflicts | Completeness, conflicts, deferred children, parent chains, empty cut, non-idle request declined, arrivals after a cut, `auto_cut` off, `min_cut_interval`, no assignment by admission itself, the unconditional return step with `recovery_epoch` 0, each idle-cut trigger, a declined cut staying due and rescheduled by the resync, an automatic idle cut run only from `TimerFired`, with one transcript whichever event ended the round, and a large permanently deferred `U` with `min_cut_interval=0`, where idle disclosures drive repeated cuts at `O(\|U\| log \|U\|)` each outside the responder budget: pin the cut count and work per received message |
+| T18 cut | §5.4 | `cut_model`: selection by §5.4 over random DAGs and conflicts | Completeness, conflicts, deferred children, parent chains, empty cut, non-idle request declined, arrivals after a cut, `auto_cut` off, `min_cut_interval`, no assignment by admission itself, the unconditional return step with `recovery_epoch` 0, each idle-cut trigger, a declined cut staying due and rescheduled by the resync, an automatic idle cut run only from `TimerFired`, with one transcript whichever event ended the round, and a large permanently deferred `U` with `min_cut_interval=0`, where idle disclosures drive repeated cuts at `O(\|U\| log \|U\|)` each outside the responder budget: pin the cut count and work per received message. Also the cut rate: at most one automatic idle cut between round ends, an empty cut not holding back a later cut made due by `U` changing, and no limit for rollover, tip, requested cuts or `D<3`. A removal that empties `W` with nothing else tracked makes a cut due. A child is satisfied by either variant of its parent TxId |
 | T19 recovery | §7.1, §7.4 | `set_class_model` | Every row of §7.1 in both idle and nonidle states, with its precedence (including rejected-with-open-body, suspended-with-open-body and over-quota-with-open-body). Row 1 registers an uncharged alternate for a live record. Row 5 with a probation mark and while suspended. Already-admitted recovery with no second admission; duplicates; removal then readmission; callback before and after result; body after its epoch froze goes to U and consumes a dormant record; stale token ignored |
 | T20 frozen history | §5.5, §5.6 | Existing commitment oracle | Batches immutable under removal and later voting; cumulative and prefix roots equal an independent oracle; historical polls answer `E_e` read-only; memory excludes per-epoch copies; `Frozen` chain checks |
 | T21 abstention and delay | §6.5, §6.9, §8.2 | `vote_model`: votes and durations from a transcript | Terminal abstentions versus delayed replies: no vote and no K change; no waiting after the last reply; old replies not admitted to later rounds; consumed evidence not upgraded by rescue; growth and decay, with decay using the next sample's normal duration; `max_round_duration`; all-abstain spacing; lost messages; full blackout then heal; `D<3` timers and restart at `D=3` |
 | T22 captured references | §6.2, §6.5, §6.7 | `capture_model`: `B_j`, exclusions and residuals | Capture survives live-set change; `B_j` immutable; equal-sized sets with nonzero difference decode correctly and do not get a minimal reply; `basis_check` alias case; residual invariant under `Ref` changes with a mutation proof; −x then +x across attempts; correlation by fixed offsets |
-| T23 hostile input | §6.1, §6.6, §7.1, §12 | Hand-written literal bytes | Malformed cells; grinding collisions on short IDs; overcapacity at 2M and 2M+P; hostile exclusions in each encoding (unknown ID, outside basis, oversize, wrong population, trailing bytes). Also each of: bitmap with `set_size=2^64-1` and `exclusion_bytes=0`; rank first 5 then gap `2^64-1`; rank gap `FD 01 00` (noncanonical); `exclusion_count` above `exclusion_bytes` under rank; more than 262123 ranks; POLL with `set_size=2^31-1` and equal cell 0 draws `resource_limited`; probe with `n!=0` or `m` above its list; aliased `wanted` nonpunitive; short and uncorrelated frames. Rejected ID with host admission; §7.1 row precedence; and no assertion, unchecked allocation or overflow |
+| T23 hostile input | §6.1, §6.6, §7.1, §12 | Hand-written literal bytes | Malformed cells; grinding collisions on short IDs; overcapacity at 2M and 2M+P; hostile exclusions in each encoding (unknown ID, outside basis, oversize, wrong population, trailing bytes). Also each of: bitmap with `set_size=2^64-1` and `exclusion_bytes=0`; rank first 5 then gap `2^64-1`; rank gap `FD 01 00` (noncanonical); `exclusion_count` above `exclusion_bytes` under rank; more than 262123 ranks; POLL with `set_size=2^31-1` and equal cell 0 draws `resource_limited`; probe with `n!=0` or `m` above its list; aliased `wanted` nonpunitive; short and uncorrelated frames; an unknown kind with a matching `poll_id` leaves its slot open and is counted; a peel over its claim limit commits nothing; a probe above the node's M abstains. Rejected ID with host admission; §7.1 row precedence; and no assertion, unchecked allocation or overflow |
 | T24 async validation | §7.3, §7.4, §11.5 | Script of expected token states | `BodyOutcome` after cancel, disconnect and reorg is stale. A real admission still arrives by the journal. A removed and readmitted body cannot be promoted by an old callback. Capacity-refused admission ends its record. Parent closure duty of §1.5 at the host fixture |
 | T25 transitions | §11 | `journal_model`: live set from a journal with loss | Journal overflow and resync, including wrong context, over M after the diff and idempotence; freeze and cut withheld while pending; stale sequence numbers; connect, disconnect and coalesced reorg reset; surviving above M; restart convergence; all of the §11.5 table; `last_error()` after every local failure; an `admitted` outcome after a resync that omitted the body expires at `awaiting_admission_limit`, with its veto |
 | T26 sizing | §6.8 | Bounds only, because the policy is open | Decoded versus censored samples; a failed peel is not an exact bound; rollover reset; bounded fallback with floor; malicious samples and short fallbacks cannot change what a decoded reply votes or any REPLY_MATCH, though they can leave a reply undecoded and so abstaining; bounded banks; probing stops after first prefix; no repeated cell index within one message; the pre-peel residual list and workspace are borrowed; all-empty and all-nonempty lists produce no unchecked float-to-integer conversion; and forged cells give the same `peeled+3` with no effect beyond sizing. Assert these rules, not numeric defaults |
-| T27 constraints | §7.5, §8.5 | `constraint_model`: the §8.5 fixed point by brute force | Dependency closure on chains; effective conflict resolution and tiebreaks; double FINAL-in anomaly; run clearing and no fabricated FINAL-out; each entry to `final_in_waiting`; every veto exit. No override case: §7.6 |
+| T27 constraints | §7.5, §8.5 | `constraint_model`: the §8.5 fixed point by brute force | Dependency closure on chains; effective conflict resolution and tiebreaks; double FINAL-in anomaly; run clearing and no fabricated FINAL-out; each entry to `final_in_waiting`; every veto exit; reaching FINAL-in with `count_out` larger sets stored IN and blocks a conflicting body, so the state of seed 2730009 can't arise; a child with two tracked variants of its parent. No override case: §7.6 |
 | T28 commitment | §1.6 | Independent from-scratch commitment | `apply` equals the oracle across random insert and erase paths; path independence; empty root; cost counted against the delta; `noexcept`; view use from a second thread |
 | T29 staggered and idle arrival | §§5.4, 7.1 [SIM] | `set_class_model`, multi-node | Arrival spread over many rounds, with staggered cuts and several nodes; a single holder; a disclosing peer causing early cuts changes timing but never content; return step and stranding removed. Bounds adjusted to the simulation result before freeze |
 | T30 peer churn during a run | §8.1 | `vote_model` | Connect and disconnect toggling between rounds cannot clear a run while success remains reachable, for `D` at and below K=32 and the default K=37, and above. K lowered only when `D<success_threshold(K)`, and raised only at rollover, tip or performed idle cut. Scoring stays against latched K |
 | T31 Pending with no donors | §§7.3–7.5, 8.4 | `set_class_model` | FINAL-out on Pending ends item and record, and a later body enters `U`. FINAL-in Pending after `not_found`, refusal or disconnect enters `final_in_waiting`. Disconnect with no alternate adds no mark. Late claim supplies a donor. Limit and retry exits, and the awaiting limit for final and nonfinal records |
 | T32 prefix selection and isolation | §§5.7, 6.4, 13 | `set_class_model` | Identical overlays reached with different epoch numbers reconcile by prefix root. A node with a losing prefix draws `prefix_mismatch` from `ABC` peers until the next tip, with `prefix_isolated_rounds` counting. No rejoin. Abstention reason follows the epoch hint, and state selection does not |
-| T33 host-refused split | §§7.6, 13 | `vote_model` | Pins the stated limitation on both sides of a variant or conflict split. At 65/35 and at an even split, no side freezes within a bounded number of rounds, each host refuses the other side's body, nothing invalid is produced, and the next tip recovers. At an 80/20 split the majority freezes and the minority does not. Round counts follow §13 only after the simulation lane confirms them. Depends on open owner question D6: any override or replacement changes only this test and the §7.3 `refused` row |
+| T33 host-refused split | §§7.6, 13 | `vote_model` | Pins the stated limitation on both sides of a variant or conflict split. With only the split pair in `W`, at an even split, and at 65/35 from `D=41` upward, no side freezes within a bounded number of rounds, each host refuses the other side's body, nothing invalid is produced, and the next tip recovers. At 65/35 with `D` from 37 to 40 and K=37, the majority freezes within 263 rounds and the minority does not, so a population of 39 is that case and not the stall. At an 80/20 split the majority freezes and the minority does not. The fixture must state whether other items are in `W`, because an even-split pair may drop out and let them freeze (§13). Round counts follow §13's two tables only after the simulation lane confirms them. Depends on open owner question D6: any override or replacement changes only this test and the §7.3 `refused` row |
 | T34 aggregate budget | §§6.4, 12 | Arithmetic of §12 by hand | Charge before work; both buckets checked; refund after reply; distinct peers cannot exceed the node bucket; a new connection starts at `C`; reconnects buy one poll; a mid-extension abstention refunds the `reply_cell_room` part only; extension work charged as it runs within the stated bounds of one item or one publication past budget, not as exact balances, and resumed rather than repeated after an abstention; historical service stages nothing; byte accounting counts the item record, the schedule row and the slot table per ID; cached and staged cells reach `max_cells+1` from M=131071 and stay at `max_cells` below it |
 | T35 failure-mark attack | §12 | Hand count | One peer fabricating IDs at full rate: stops at `Q`, gets `failure_quota` once, and the worked case still completes through other peers. Charges and the flag reset at tip reset, so an honest peer with occasional `not_found` is never permanently muted. Refusal marks alone reach `Q` and refuse claims with no `PeerMisbehaved`. `max_donor_claims` stops one peer filling `P`. The global ceiling needs at least `ceil(F/Q)` PeerIds |
 | T36 reorg and journal order | §§1.5, 11.2, 11.3 | `journal_model` | Reorg with staggered re-admission and post-reorg trim yields one `TipChanged` with complete `surviving`; deep reorg coalesces. Overflow across a tip. Tip mark not lost. Marks on an empty or failed unwind and none for a reset with no tip change, at the host fixture. Removals before the first mark are not forwarded. Resync with entries in any order; `S` equal to last applied; later entries held and applied after; an awaiting record absent from `entries` ends |
 
 No T-number above implies that the case can pass under [SIM] rules until the simulation lane reports.
+
+## Changes for contract v5
+
+Where this section differs from a row above, this section wins. Dispositions above haven't been recounted. The v5 rules are a provisional candidate, so these are obligations for that candidate. **Don't pin a simulated number as a required result.** Rules hold, numbers don't.
+
+### Changed groups
+
+| Group | Change |
+|---|---|
+| T7 | `T7_static_reconciliation_7000_fresh_trials` must pass at K=3 on the node review's seeds, including delta 100 at zero jitter, with no stuck trial. Also pin the two-latency-group cases at N=4, 8 and 16 |
+| T9 | `T9_full_mesh_5_20_100_nodes_with_always_on_pooling` must also pass with **zero link jitter**, including K=D=19 at 20 nodes. The 100 µs of jitter added at `5ac464ff5a` is a workaround, and the test lane adds this case |
+| T10 | Adds `held`, `hold_limit` and `frozen_conflict`, the last two charging no donor. The "every `RefusalReason` handled alike" statement ends |
+| T11 | Adds `mode=2` and kinds 5 and 6, goldens and malformed cases. A kind at or above 7 is now the unknown kind |
+| T12 | Adds repair bounds, late records in fixed peer bytes, and peel work without a `c × |Ref|` term, by operation count |
+| T13 | The obligation that no role uses a threshold other than `success_threshold` ends. `t_in`, `t_out` and the gate are derived and pinned at K in 3, 8, 16, 32, 37, 64, with K=37 alone marked as simulated. **Table bytes, `e'_K`, `T_r`, `R` and the digest don't change** |
+| T16 | Adds an RTT rise after connect, with a late reply raising the estimate |
+| T18 | Adds the cut window (cleared at each round end and at tip reset, not counting cuts at `D<3`), an empty cut only when nothing is eligible, no empty cut ahead of a due real cut, a removal and a discovery-caused cut waiting, a body failing only conflict with a selected body becoming active OUT, and one cut per `U` change when `U` stays entirely deferred. Don't pin "doesn't freeze in that time" except while peers keep voting the node off |
+| T19 | Row 2 excludes contested members. Row 4 adds hold backoff |
+| T21 | Adds a late reply casting no vote, decoding nothing and never matching a later round's slot. "Silence alone cannot move a preference" has the narrow exception of §8.2 |
+| T23 | Adds hostile `mode=2` and repair frames. Its grinding case expects §8.5 and §6.12 |
+| T27 | Adds counters capped at 2 and 8, a preferred member stored OUT, no preferred member once a member is retired, contested members OUT, one body per bucket. **Preference follows the larger counter except for FINAL items,** which the map previously left out (§8.4) |
+| T29 | Stays, for variant B. The cut rules above apply |
+| T30 | K lowered only at `D<t_in(K)` |
+| T31 | A `hold_limit` on a FINAL-in record enters waiting. `frozen_conflict` ends the record and emits `final_in_frozen_conflict` |
+| T32 | Its prefix-selection half stays. Its isolation half inverts: catch-up follows, except for a node that froze the losing side of a real conflict |
+| T33 | Replaced. It pinned the stall, and now asserts the flip, the contested exit, and that other items freeze |
+
+### New groups
+
+| Group | Section | Oracle | Required cases |
+|---|---|---|---|
+| T37 vote rules and flip | §§8.2, 8.3, 8.5 | `vote_model`, `constraint_model` | Each threshold both sides. Under `a` votes ignored. Cap of 2 needing 3 failing rounds from a full lead. The tie coin only at `n=D`, one draw per round, deterministic by seed, and exact half splits at K=D leaving the lock. Both sides of a split at 90/10, 65/35 and even; `W` and root follow preference; a flip clears the run |
+| T38 contested state | §8.5 | `constraint_model` | The clock, merged sets, 30 rounds, immunity with a FINAL-in or frozen member, stickiness against votes, surviving an idle cut, clearing at rollover and tip, the pair waiting in `U`, and the rest of `W` freezing |
+| T39 hold outcomes and bounds | §§1.5, 7.3 | `set_class_model`, host cases | `held` in both arrival orders, a dead token, row 2 reclassification, no double admission. Hold backoff stops a refetch and clears on `HoldSpaceAvailable`. `HeldEvictable` on FINAL-out only. Each host limit at its boundary, including the one-shot outpoint limit |
+| T40 dropping the loser | §§1.5, 7.6 | Host cases | Journal order, steps at most `loser_step_limit`, no owner lock, a tip change discarding the job, a large descendant cone, unchanged batch and overlay, failed revalidation, miner selection during the drop |
+| T41 chains | §§1.5, 8.5 | Host cases, `constraint_model` | A held child of a held parent, depth limit, flip and flip back |
+| T42 catch-up trigger | §6.11 | `set_class_model` | Not fired by a minority of mismatches, one round, inbound polls or a merely ahead node. Time-based `behind_epoch` |
+| T43 catch-up subset | §6.11 | `set_class_model` | Different epoch numbers, MATCH on a retained overlay, later freeze, a probe, exit only after both, earlier batches byte-identical |
+| T44 catch-up, each has an extra | §6.11 | `set_class_model` | `X` spreads, or `X` is rejected and the node stays a superset |
+| T45 minorities | §§6.11, 13 | `set_class_model`, multi-node | **At 75-80% holders, the minority that hasn't frozen takes the winner and freezes other traffic.** A denied minority. A node that froze the loser: anomaly, batch unchanged, other items appended, tip reset clears it |
+| T46 catch-up cost | §§6.11, 12 | Hand count | Charge before proof, no state retained, the serve interval, no extra bytes or allocation on a normal run |
+| T47 repair at no cost | §6.12 | Hand count | Zero frames and state on ordinary runs, including equal-ID rounds below the trigger |
+| T48 narrowing | §6.12 | `wire_model` | One and several differing buckets, at small and maximum M |
+| T49 buckets | §§6.12, 8.5 | `constraint_model` | One body in `W`, compatible or not. Adoption at `a` reports of `root_vote`. Lower `TxKey` otherwise. A minority follows |
+| T50 hostile repair | §§6.10, 6.12 | Hand-written bytes | Forged XOR, a hash not mapping to its ID, an oversized bucket, a differing count, a fake trigger, a peer occupying repair capacity, an invalid twin not blocking the real body |
+| T51 cumulative scope | §6.12 | `set_class_model` | A collision in a frozen batch appends a compatible body, and leaves the batch untouched |
+| T52 late replies | §§6.5, 6.9, 11.5 | `vote_model` | The record's oldest-stands rule, reply time above two rounds, kind 4 not measuring, release on disconnect, and no vote. The node review's scenarios at K=D, with N=4, 8 and 16 and a ×16 RTT jump |
+
+Tests must cover both `-parallelmempool` settings in the daemon boundary cases.
+
+## Changes for contract v5.1
+
+Where this section differs from an earlier one, this section wins. The same warning applies: don't pin a simulated number as a required result. **T45 and T38 as written for v5 can't pass and are replaced here.** No test should pin §13's refused-body stall as required behaviour: it is an open defect, and a fix is expected to change it.
+
+| Group | Change |
+|---|---|
+| T10 | Adds `hold_budget`: nonpunitive, no mark, backoff |
+| T12 | Adds retries at most one per `rescue_interval`, by operation count |
+| T19 | Row 2 no longer excludes contested members. In the idle column, a contested open body becomes active and makes no cut due, and any other stays in `U` |
+| T27 | A contested member keeps its IN run, and its stored preference has no effect until a lift |
+| T30 | `K=min(K,D)` at each round start. No clear at `D>=K`, at most one clear per value of K per epoch below it, no unsampled places, majority counters kept. **Replaces "K lowered only at `D<t_in(K)`".** The review's case: K latched at 37, D falls to 24, one silent or always-NO peer, and every item stays in, with freezing |
+| T31 | A `hold_budget` on a FINAL-in record enters waiting, and backoff doesn't stop its retries |
+| T32 | Its catch-up half follows T42 and T45 below |
+| T38 contested state | Clock per outpoint, running across rollovers, earliest for a merged set, 30 rounds, immunity with a FINAL-in or frozen member. **A mark survives rollover and idle cuts and clears at tip reset, replacing "clearing at rollover".** A later body spending the outpoint is marked, and a lone body keeps its mark. FINAL-in lifts the marks on the outpoints it spends. A denial bit lifts at a later `TxAdmitted` giving two tracked spenders, and a bound bit doesn't. The limit of `max_indexed_inputs`, with a count |
+| T39 hold outcomes and bounds | `conflict_outpoints` required on `hold_limit` and illegal on anything else: unsorted, duplicate, empty, oversized. A mark on an outpoint no tracked body spends yet, applied when the body arrives, in both orders. `hold_budget` sets no mark. `HoldSpaceAvailable` clears backoff, then a disclosure refetches, in order, across a tip change too. The one-shot limit counts distinct bodies, and an over-limit body draws `hold_limit`. An over-donor-limit body draws `hold_budget` |
+| T40 | Adds the pause between steps |
+| T42 catch-up trigger | At `> K-a`, including the larger side of a split at a 35% other-prefix share. Not at `K-a` exactly, one round or inbound polls. `prefix_isolated_rounds` at the same count |
+| T43 catch-up subset | At K=3, D=3 and at K=D=37, with every peer honest, on 200 ms links: a run reaches its length. Rounds no closer than the poll interval. A refused poll doesn't restart the responder's interval. The probe is outside K, casts no vote, and exit needs a non-abstaining probe plus a freeze, or `W` empty |
+| T44 | A superset whose extra nobody selects freezes nothing more, and moves to the standing interval after the wait |
+| T45 minorities | **At 75-80% holders, the minority that hasn't frozen takes the winner and freezes other traffic.** A denied node freezes nothing more while holders' roots differ, then recovers after `HoldSpaceAvailable`. A marked node holding the winner recovers on FINAL-in. A node that froze the loser: anomaly, batch unchanged, standing interval, **no later batch, replacing "other items appended"**, unless at least `a` peers share its root, and reset at the tip |
+| T46 | Adds the probe's charge, and the interval at 500 ms |
+| T50 | Adds a hostile share of reporters occupying repair capacity, not just one peer |
+| T52 | A frame under 82 bytes sets no estimate |
+
+| New group | Section | Oracle | Required cases |
+|---|---|---|---|
+| T53 hostile retained reply | §§6.7, 12 | Hand count, on the fixed peel form | A hostile retained `max_cells` reply under a stream of admissions: attempts bounded by `rescue_interval` whatever the rate, round robin across dirty replies, a dirty reply released at round end, no timer scheduled, deterministic across runs. Measure the time per attempt at M=65536. The measurement isn't a pass condition |
+
+## Changes for contract v5.2
+
+Where this section differs from an earlier one, this section wins. **Don't test completion of catch-up under traffic, or FINAL-out's behaviour in catch-up, as required.** Both are held (§6.11). Quiet-network cases stay.
+
+| Group | Change |
+|---|---|
+| T38 | `hold_limit` listing an outpoint with two tracked spenders sets no bit. One with one spender sets it. A second spender's `TxAdmitted` after the outcome lifts it, in both arrival orders. A lift leaves a running clock alone, and past the bound the bound bit follows at the next round end. At the table's limit, a conflict set with an unrecorded outpoint is contested with no record, and a denied lone body isn't marked, counted |
+| T39 | Host case: `hold_limit` only after validation, so a bad-signature body at a full `H` never lists an outpoint. With no budget to validate, `hold_budget` |
+| T43 | The probe follows the round's polls. A one-poll budget serves `mode=2`, the probe abstains and nothing else changes. Quiet network only |
+| T45 | Recovery after `HoldSpaceAvailable` applies when `H` was the limit. Over the count, the node stays apart until the tip. Quiet network only for the subset case |
+| T46 | Retained overlay lookup by root with no scan, at M records. `mode=2` and REPAIR_REQ on separate timers |
+| Sizing tests | "Never returns to probing" is about sizing only, and a catch-up probe gives no sample |
+
+## Changes for contract v5.3
+
+Where this section differs from an earlier one, this section wins. Don't pin any figure in §13's denial tables, the refused-body defect, or catch-up's figures under traffic or loss. **The hold on FINAL-out in catch-up ends: it works there as elsewhere.** A run of catch-up under traffic is worth having on a node, as evidence, not yet as a required result. **T38's "a lift leaves a running clock alone" is replaced.**
+
+| Group | Change |
+|---|---|
+| T38 | The first lift with a running clock restarts it and sets the restart bit, once per outpoint per tip. A second denial and lift leaves the clock running, and past the bound the bound bit follows. The pair is in `W` at most 60 rounds on an outpoint. No bound bit while a denial bit is set. A clock runs on, and the bound fires, once an outpoint is down to one spender, including a removal still in the journal. A lift with no running clock starts one and doesn't use the restart |
+| T39 | Host case: a count refusal for a two-input body lists only the outpoint at the limit, so a lone spender of the other is unmarked. When a body is over the count and `H` is also full, the host checks the count first, so the count's list applies |
+| T45 | Over the count, the node stays apart until the tip with the gate off. A recovered node isn't past the bound on its first lift |
+| T54 evidence gate, new | Only with `evidence_gate` true. **With it false, frames, state and actions are identical to a build without it.** `gate_waiting` collects votes and contributes nothing else. 3 consecutive rounds at `y>=a`, and a miss clears the count. One `displace` fetch per outpoint per tip, whatever its result. A second refused body on that outpoint gets none. Host: exceeds the count by one, displaces a held body first on a listed outpoint, never a mempool or frozen one |

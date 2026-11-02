@@ -48,6 +48,11 @@ std::size_t PeelerEngine::lower(SymbolIndex index) const noexcept {
     return std::lower_bound(indices_.begin(), indices_.end(), index) - indices_.begin();
 }
 bool PeelerEngine::contains(ShortId item) const noexcept {
+    switch (claims_.pending(item)) {
+    case ClaimIndex::Pending::add: return true;
+    case ClaimIndex::Pending::remove: return false;
+    case ClaimIndex::Pending::none: break;
+    }
     const auto it = ref_lower(reference_, item);
     return it != reference_.end() && it->item == item;
 }
@@ -74,6 +79,7 @@ Error PeelerEngine::reset(std::span<const ShortId> reference) noexcept {
     }
     reference_.clear();
     for (const auto id : reference) reference_.push_back(item_powers(id));
+    pending_additions_ = pending_removals_ = 0;
     claims_.clear(); indices_.clear(); versions_.clear(); work_.clear(); snapshot_.clear();
     pairs_.clear(); staged_.clear(); changes_.clear();
     std::fill(queued_.begin(), queued_.end(), 0);
@@ -140,7 +146,7 @@ Error PeelerEngine::stage_item(const SignedItem &item) noexcept {
     return Error::ok;
 }
 Error PeelerEngine::stage_delta(const DecodeResult &decoded) noexcept {
-    auto size = static_cast<std::int64_t>(reference_.size());
+    auto size = static_cast<std::int64_t>(reference_.size() + pending_additions_ - pending_removals_);
     changes_.clear();
     for (std::size_t i = 0; i < decoded.size; ++i) {
         size += static_cast<int>(decoded.items[i].sign);
@@ -154,20 +160,46 @@ Error PeelerEngine::stage_delta(const DecodeResult &decoded) noexcept {
     }
     return Error::ok;
 }
+/** A commit records its reference changes, and flush_reference() merges them once. Editing the
+ * sorted vector here would cost |reference| per claim, which a peer could ask for. */
 void PeelerEngine::apply_delta(const DecodeResult &decoded) noexcept {
-    // Remove before insert so a full reference can atomically exchange two IDs.
     for (std::size_t i = 0; i < decoded.size; ++i) {
         const auto &item = decoded.items[i];
-        if (item.sign == Sign::negative) reference_.erase(ref_lower(reference_, item.item));
-    }
-    for (std::size_t i = 0; i < decoded.size; ++i) {
-        const auto &item = decoded.items[i];
-        if (item.sign == Sign::positive) reference_.insert(ref_lower(reference_, item.item), item_powers(item.item));
-        assert(contains(item.item) == (item.sign == Sign::positive));
+        assert(contains(item.item) == (item.sign == Sign::negative));
+        claims_.insert(item.item, item.sign == Sign::positive ? ClaimIndex::Pending::add : ClaimIndex::Pending::remove);
+        ++(item.sign == Sign::positive ? pending_additions_ : pending_removals_);
     }
     for (const auto &change : changes_) {
         residual_.put(change.pos, change.cell); ++versions_[change.pos]; mark(change.pos);
     }
+}
+/** One pass over the reference, removals before additions so a full reference can exchange IDs. */
+void PeelerEngine::flush_reference() noexcept {
+    if (!claims_.has_pending()) return;
+    if (pending_removals_ != 0) {
+        auto read = reference_.begin(), write = reference_.begin();
+        claims_.walk_pending(true, [&](ShortId item, ClaimIndex::Pending change) noexcept {
+            if (change != ClaimIndex::Pending::remove) return;
+            const auto found = std::lower_bound(read, reference_.end(), item,
+                [](const ItemPowers &powers, ShortId id) { return powers.item < id; });
+            write = std::move(read, found, write);
+            read = found + 1;
+        });
+        write = std::move(read, reference_.end(), write);
+        reference_.erase(write, reference_.end());
+    }
+    if (pending_additions_ != 0) {
+        auto source = reference_.size();
+        reference_.resize(source + pending_additions_);
+        auto target = reference_.size();
+        claims_.walk_pending(false, [&](ShortId item, ClaimIndex::Pending change) noexcept {
+            if (change != ClaimIndex::Pending::add) return;
+            while (source != 0 && reference_[source - 1].item > item) reference_[--target] = reference_[--source];
+            reference_[--target] = item_powers(item);
+        });
+    }
+    claims_.clear_pending();
+    pending_additions_ = pending_removals_ = 0;
 }
 Error PeelerEngine::restart_pass() noexcept {
     if (pass_ == std::numeric_limits<std::uint64_t>::max()) return Error::overflow;
@@ -182,14 +214,16 @@ Error PeelerEngine::reference_change(ShortId item, Sign sign) noexcept {
     const DecodeResult decoded{DecodeKind::one, {{{item, sign}, {}}}, 1};
     const auto error = stage_delta(decoded);
     if (error != Error::ok) return error;
+    claims_.clear();  // The claims end with this pass, so they need no room here.
     apply_delta(decoded);
+    flush_reference();
     return restart_pass();
 }
 Error PeelerEngine::commit(std::size_t pos, const DecodeResult &decoded, DecodePolicy policy,
                           std::span<SignedItem> output, std::span<DecodeAudit> audit,
                           PeelResult &result, PeelObserver observer) noexcept {
     for (std::size_t i = 0; i < decoded.size; ++i) {
-        if (std::binary_search(claims_.begin(), claims_.end(), decoded.items[i].item)) return Error::inconsistent_symbols;
+        if (claims_.contains(decoded.items[i].item)) return Error::inconsistent_symbols;
     }
     if (decoded.size > storage_.max_claims - claims_.size()) return Error::capacity;
     const auto error = stage_delta(decoded);
@@ -202,9 +236,7 @@ Error PeelerEngine::commit(std::size_t pos, const DecodeResult &decoded, DecodeP
     for (std::size_t i = 0; i < decoded.size; ++i) proof.in_reference_before[i] = contains(decoded.items[i].item);
     apply_delta(decoded);
     for (std::size_t i = 0; i < decoded.size; ++i) {
-        const auto &item = decoded.items[i];
-        claims_.insert(std::lower_bound(claims_.begin(), claims_.end(), item.item), item.item);
-        output[result.item_count++] = item;
+        output[result.item_count++] = decoded.items[i];
     }
     audit[result.audit_count++] = proof;
     if (observer.committed) observer.committed(observer.context, proof);
@@ -268,6 +300,7 @@ PeelResult PeelerEngine::run(std::span<SignedItem> output, std::span<DecodeAudit
         if (result.error == Error::ok) result.error = pairs(policy, output, audit, result, observer);
         if (result.error != Error::ok) { mark_all(); break; }
     }
+    flush_reference();
     for (std::size_t pos = 0; pos < indices_.size(); ++pos) result.stuck += !cell_is_zero(residual_.get(pos));
     result.done = result.error == Error::ok && result.stuck == 0;
     result.decode_steps = steps_;
@@ -281,7 +314,7 @@ Error PeelerEngine::observations(std::span<ResidualObservation> output, std::siz
 }
 PeelerMemory PeelerEngine::memory() const noexcept {
     constexpr auto COLUMN_BYTES = sizeof(std::int32_t) + 3 * sizeof(std::uint64_t);
-    return {{{reference_.capacity(), sizeof(ItemPowers)}, {claims_.capacity(), sizeof(ShortId)},
+    return {{{reference_.capacity(), sizeof(ItemPowers)}, {claims_.capacity(), sizeof(ClaimIndex::Node)},
         {indices_.capacity(), sizeof(SymbolIndex)}, {raw_.capacity(), COLUMN_BYTES},
         {residual_.capacity(), COLUMN_BYTES}, {versions_.capacity(), sizeof(std::uint64_t)},
         {queued_.capacity(), sizeof(std::uint8_t)}, {work_.capacity(), sizeof(std::size_t)},

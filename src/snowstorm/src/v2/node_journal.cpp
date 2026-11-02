@@ -168,6 +168,18 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     last_seq_ = event.seq;
     resync_pending_ = false;
     cut_due_ = false;
+    due_from_open_set_ = false;
+    clear_cut_window();
+    hold_backoff_.clear();
+    evictable_.clear();
+    clear_conflict_marks();
+    catchup_ = false;
+    catchup_frozen_ = false;
+    isolated_rounds_ = 0;
+    behind_since_.reset();
+    clear_repairs();
+    repair_failed_.clear();
+    for (auto &[peer, timing] : peer_timing_) timing.late_poll_id = 0;
     last_cut_.reset();
     suspended_ = false;
     latched_k_ = 0;

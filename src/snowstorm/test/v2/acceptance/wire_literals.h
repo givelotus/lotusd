@@ -192,6 +192,20 @@ inline bool same_message(const Message &production, const oracle_wire::Message &
                static_cast<std::uint8_t>(p->encoding) == m.encoding && p->exclusion_count == m.exclusion_count &&
                std::equal(p->exclusion_payload.begin(), p->exclusion_payload.end(), m.payload.begin(), m.payload.end());
     }
+    if (const auto *p = std::get_if<RepairReq>(&production)) {
+        const auto &m = std::get<oracle_wire::RepairReq>(model);
+        return same_header(p->header, m.header) && std::equal(p->nonce.begin(), p->nonce.end(), m.nonce.begin()) &&
+               std::equal(p->root.begin(), p->root.end(), m.root.begin()) && p->scope == m.scope &&
+               std::equal(p->ranges.begin(), p->ranges.end(), m.ranges.begin(), m.ranges.end(), [](const RepairRange &a, const oracle_wire::RepairRange &b) { return a.lo == b.lo && a.hi == b.hi; });
+    }
+    if (const auto *p = std::get_if<RepairReply>(&production)) {
+        const auto &m = std::get<oracle_wire::RepairReply>(model);
+        return same_header(p->header, m.header) && std::equal(p->root_vote.begin(), p->root_vote.end(), m.root_vote.begin()) &&
+               std::equal(p->ranges.begin(), p->ranges.end(), m.ranges.begin(), m.ranges.end(), [](const RepairRangeReply &a, const oracle_wire::RepairRangeReply &b) {
+                   return a.count == b.count && std::equal(a.xor_value.begin(), a.xor_value.end(), b.xor_value.begin()) &&
+                          std::equal(a.hashes.begin(), a.hashes.end(), b.hashes.begin(), b.hashes.end(), [](const auto &x, const auto &y) { return std::equal(x.begin(), x.end(), y.begin()); });
+               });
+    }
     const auto &p = std::get<ReplyAbstain>(production);
     const auto &m = std::get<oracle_wire::Abstain>(model);
     return same_header(p.header, m.header) && static_cast<std::uint8_t>(p.reason) == m.reason;

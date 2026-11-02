@@ -58,11 +58,13 @@ struct Entry {
 struct Coverage {
     u64 rounds{}, conflict_blocked{}, dependency_blocked{}, won_by_final{}, won_by_margin{}, won_by_key{};
     u64 double_final{}, final_in{}, final_out{}, unblocked{}, in_run_cleared{}, row_two{}, deferred_at_cut{}, stopped{};
+    u64 active_out_at_cut{}, preferred_stored_out{}, contested{};
     void add(const Coverage &o) {
         rounds += o.rounds; conflict_blocked += o.conflict_blocked; dependency_blocked += o.dependency_blocked;
         won_by_final += o.won_by_final; won_by_margin += o.won_by_margin; won_by_key += o.won_by_key;
         double_final += o.double_final; final_in += o.final_in; final_out += o.final_out; unblocked += o.unblocked;
         in_run_cleared += o.in_run_cleared; row_two += o.row_two; deferred_at_cut += o.deferred_at_cut; stopped += o.stopped;
+        active_out_at_cut += o.active_out_at_cut; preferred_stored_out += o.preferred_stored_out; contested += o.contested;
     }
 };
 class Scenario {
@@ -71,10 +73,14 @@ public:
     Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies) : k_(k), law_(std::move(law)) {
         const auto cut = cut::select(bodies, {});
         const std::set<Key> selected(cut.selected.begin(), cut.selected.end());
+        const std::set<Key> active_out(cut.active_out.begin(), cut.active_out.end());
         for (auto &body : bodies) {
             Entry entry;
-            entry.cls = selected.contains(body.key) ? Class::active : Class::open;
-            entry.item.stored_in = true;
+            const bool out = active_out.contains(body.key);
+            entry.cls = selected.contains(body.key) || out ? Class::active : Class::open;
+            // §5.4: a selected body starts IN, and a body failing only rule 1 starts OUT.
+            entry.item.stored_in = !out;
+            coverage_.active_out_at_cut += out ? 1 : 0;
             coverage_.deferred_at_cut += entry.cls == Class::open ? 1 : 0;
             entry.body = std::move(body);
             entries_.push_back(std::move(entry));
@@ -98,14 +104,25 @@ public:
             if (yes < law_.a) continue;
             if (unpinned_in_success(entry)) return stop("an IN success whose effect the text does not pin");
         }
+        const auto sets_before = tracked_sets();
+        std::set<Key> final_before;
+        for (const auto &entry : entries_) {
+            if (entry.item.final_side == vote::Side::in) final_before.insert(entry.body.key);
+        }
         for (auto &entry : entries_) {
             if (entry.cls != Class::active || entry.item.final_side != vote::Side::none) continue;
             const auto yes = yes_of(entry.body.id);
-            const bool blocked = before.blocked_by_conflict.contains(entry.body.key) || before.blocked_by_dependency.contains(entry.body.key);
-            entry.item.round(k_, yes, k_ - yes, law_);
+            const bool blocked = is_blocked(before, entry.body.key);
+            const vote::RoundContext context{in_a_set(sets_before, entry.body.key), false};
+            auto counters_only = entry.item;
+            counters_only.update_counters(k_, yes, k_ - yes, law_.a, context);
+            entry.item.round(k_, yes, k_ - yes, law_, context);
             if (blocked) {
                 // §8.5: a blocked item cannot gain IN confidence. Its counters are §8.2's.
-                if (entry.item.final_side == vote::Side::in) entry.item.final_side = vote::Side::none;
+                if (entry.item.final_side == vote::Side::in) {
+                    entry.item.final_side = vote::Side::none;
+                    entry.item.stored_in = counters_only.stored_in;
+                }
                 if (entry.item.run_side == vote::Side::in) entry.item.clear_run();
             }
             coverage_.final_in += entry.item.final_side == vote::Side::in ? 1 : 0;
@@ -122,12 +139,24 @@ public:
                 ++coverage_.row_two;
             }
         }
+        // §8.7 step 3: marks lift for this round's FINAL-in, clocks at the bound mark, then §8.5 gives W.
+        std::vector<Body> tracked, newly_final_in;
+        std::set<Key> final_in;
+        for (const auto &entry : entries_) {
+            tracked.push_back(entry.body);
+            if (entry.item.final_side != vote::Side::in) continue;
+            final_in.insert(entry.body.key);
+            if (!final_before.contains(entry.body.key)) newly_final_in.push_back(entry.body);
+        }
+        const auto contested_before = marks_.contested_among(tracked).size();
+        marks_.round_end(tracked, newly_final_in, final_in);
+        const auto contested_after = marks_.contested_among(tracked).size();
+        coverage_.contested += contested_after > contested_before ? contested_after - contested_before : 0;
         evaluate();
         for (auto &entry : entries_) {
             const auto &key = entry.body.key;
-            const bool blocked = result_.blocked_by_conflict.contains(key) || result_.blocked_by_dependency.contains(key);
-            const bool was = before.blocked_by_conflict.contains(key) || before.blocked_by_dependency.contains(key);
-            coverage_.unblocked += was && !blocked ? 1 : 0;
+            const bool blocked = is_blocked(result_, key);
+            coverage_.unblocked += is_blocked(before, key) && !blocked ? 1 : 0;
             if (blocked && entry.item.final_side == vote::Side::none && entry.item.run_side == vote::Side::in) {
                 entry.item.clear_run();
                 ++coverage_.in_run_cleared;
@@ -152,13 +181,26 @@ public:
     const std::string &stop_reason() const { return stop_reason_; }
     u64 double_final_pairs() const { return result_.double_final_in.size(); }
 private:
+    std::vector<std::set<Key>> tracked_sets() const {
+        std::vector<Body> tracked;
+        for (const auto &entry : entries_) tracked.push_back(entry.body);
+        return constraint::conflict_sets(tracked);
+    }
+    static bool in_a_set(const std::vector<std::set<Key>> &sets, const Key &key) {
+        return std::any_of(sets.begin(), sets.end(), [&](const std::set<Key> &set) { return set.contains(key); });
+    }
+    /** §8.5: every member a conflict step didn't keep is blocked, and closure blocks the rest. */
+    bool is_blocked(const constraint::Result &result, const Key &key) const {
+        if (result.blocked_by_conflict.contains(key) || result.blocked_by_dependency.contains(key)) return true;
+        // §8.5: a contested body isn't blocked by the conflict step, and its IN run goes on.
+        if (result.contested.contains(key)) return false;
+        return in_a_set(tracked_sets(), key) && !result.working.contains(key);
+    }
     bool unpinned_in_success(const Entry &entry) const {
-        const bool blocked = result_.blocked_by_conflict.contains(entry.body.key) || result_.blocked_by_dependency.contains(entry.body.key);
-        if (blocked && entry.item.run_side == vote::Side::out) return true; // Does it end the OUT run?
+        if (is_blocked(result_, entry.body.key) && entry.item.run_side == vote::Side::out) return true; // Does it end the OUT run?
         if (entry.item.stored_in) return false;
         for (const auto &other : entries_) {
-            // A stored-OUT body is not among §8.5's blocked set, yet is called effectively OUT.
-            if (other.cls == Class::active && other.item.final_side == vote::Side::in && other.body.key != entry.body.key && directly_conflict(entry.body, other.body)) return true;
+            // A stored-OUT child with a parent outside W is effectively OUT, yet not named as blocked.
             if (other.cls != Class::retired && spends(entry.body, other.body) && !result_.working.contains(other.body.key)) return true;
             if (other.cls == Class::retired && spends(entry.body, other.body)) return true;
         }
@@ -183,9 +225,15 @@ private:
             value.finality = entry.item.final_side == vote::Side::in ? constraint::Final::in : constraint::Final::none;
             value.count_in = entry.item.count_in;
             value.count_out = entry.item.count_out;
+            value.contested = marks_.contested(entry.body);
             active.push_back(std::move(value));
         }
-        result_ = constraint::evaluate(active, {}, outside);
+        constraint::Context context;
+        for (const auto &entry : entries_) {
+            if (entry.cls == Class::retired) context.retired.insert(entry.body.key);
+        }
+        result_ = constraint::evaluate(active, {}, outside, 16, context);
+        coverage_.preferred_stored_out += result_.preferred_stored_out.size();
         coverage_.conflict_blocked += result_.blocked_by_conflict.size();
         coverage_.dependency_blocked += result_.blocked_by_dependency.size();
         classify(active);
@@ -223,8 +271,9 @@ private:
     constraint::Result result_;
     Coverage coverage_;
     std::string stop_reason_;
+    constraint::MarkStore marks_;
 };
-/** Vote targets: each round's support for an item, K=8 (a=6, and only y=8 can reach FINAL fast). */
+/** Vote targets: each round's support for an item, K=8 (a=6, t_in=7, gate 7, and only y=8 can reach FINAL fast). */
 enum class Target : u8 { in_strong, in_weak, out, final_in, final_out, late_in, late_from_out };
 inline constexpr std::array<Target, 5> ALL_TARGETS{Target::in_strong, Target::in_weak, Target::out, Target::final_in, Target::final_out};
 /** Adds the pair of scripts that reach FINAL-in in one round, for §8.5's double FINAL-in: five
@@ -232,8 +281,8 @@ inline constexpr std::array<Target, 5> ALL_TARGETS{Target::in_strong, Target::in
 inline constexpr std::array<Target, 7> ALL_TARGETS_WITH_LATE{Target::in_strong, Target::in_weak, Target::out, Target::final_in, Target::final_out, Target::late_in, Target::late_from_out};
 inline u32 support_for(Target target, u32 round) {
     switch (target) {
-    case Target::in_strong: return 6;
-    case Target::in_weak: return round % 2 == 0 ? 6 : 4; // A tie at 4 of 8: no majority.
+    case Target::in_strong: return 7;
+    case Target::in_weak: return round % 2 == 0 ? 7 : 4; // 4 of 8: no majority, and OUT if stored IN.
     case Target::out: return 2;
     case Target::final_in: return 8;
     case Target::final_out: return 0;

@@ -55,15 +55,36 @@ void ItemState::clear_run() {
     run_length = 0;
     run_score = 0;
 }
-void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law) {
-    if (final_side != Side::none) return; // §8.4: immutable, no further updates.
-    // §8.2: strictly more than K/2, once per side.
-    if (2 * u64{yes} > k) ++count_in;
-    if (2 * u64{no} > k) ++count_out;
+Thresholds thresholds(u32 k, u32 a) {
+    return {std::min(k, a + 1), k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
+}
+void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context) {
+    // §8.2 D19: the skip leaves what an ignored round leaves, and only where neither side reached a.
+    if (context.coin_skips && yes < a && no < a) return;
+    enum class Count { none, in, out } count = Count::none;
+    if (context.in_conflict_set) {
+        if (2 * u64{yes} > k) count = Count::in;
+        else if (2 * u64{no} > k) count = Count::out;
+    } else if (u64{yes} + no >= a) {
+        const auto t = thresholds(k, a);
+        count = yes >= (stored_in ? t.t_in : t.t_out) ? Count::in : Count::out;
+    }
+    if (count == Count::in) ++count_in;
+    if (count == Count::out) ++count_out;
+    // Only an update caps, so a difference above a new cap is clamped at the next update (§8.2).
+    if (count != Count::none) {
+        const u64 cap = context.in_conflict_set ? CONFLICT_COUNTER_CAP : COUNTER_CAP;
+        if (count_in > count_out + cap) count_out = count_in - cap;
+        if (count_out > count_in + cap) count_in = count_out - cap;
+    }
     if (count_in > count_out) stored_in = true;
     else if (count_out > count_in) stored_in = false;
-    // §8.3.
-    const Side success = yes >= law.a ? Side::in : no >= law.a ? Side::out : Side::none;
+}
+void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law, RoundContext context) {
+    if (final_side != Side::none) return; // §8.4: immutable, no further updates.
+    update_counters(k, yes, no, law.a, context);
+    // §8.3: IN at the gate, OUT and the root at a. Below the gate is a round without success.
+    const Side success = yes >= thresholds(k, law.a).gate ? Side::in : no >= law.a ? Side::out : Side::none;
     if (success == Side::none) {
         clear_run();
         return;
@@ -78,7 +99,10 @@ void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law) {
         ++run_length;
         run_score += law.score(support);
     }
-    if (law.qualifies(run_length, run_score)) final_side = success;
+    if (law.qualifies(run_length, run_score)) {
+        final_side = success;
+        if (success == Side::in) stored_in = true; // §8.4: the counters keep their values.
+    }
 }
 void RootRun::round(u32 matches, const RunLaw &law) {
     if (matches < law.a) {
@@ -96,21 +120,16 @@ void RootRun::clear() {
     score = 0;
 }
 void Latch::reset() { k = 0; }
-bool Latch::at_round_start(u32 d, const std::function<u32(u32)> &threshold) {
+bool Latch::at_round_start(u32 d) {
     if (d < 3) return false; // §8.1: D<3 opens no round, so nothing latches.
-    const u32 wanted = std::min(d, sample_size);
     if (k == 0) {
-        k = wanted;
+        k = std::min(d, sample_size);
         return false;
     }
-    if (d < threshold(k)) {
-        const bool changed = wanted != k;
-        k = wanted;
-        return changed;
-    }
-    return false;
+    if (d >= k) return false;
+    k = d;
+    return true;
 }
-u32 Latch::sampled(u32 d) const { return std::min(d, k); }
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap) {
     std::sort(estimates.begin(), estimates.end());
     const std::int64_t t = estimates.at(threshold - 1);
@@ -137,10 +156,11 @@ std::vector<std::int64_t> impute(const std::vector<std::optional<std::int64_t>> 
     return out;
 }
 std::int64_t next_round_start(std::int64_t start, std::int64_t duration, std::int64_t ended, bool any_observation,
-                              bool idle, std::int64_t idle_interval) {
+                              bool idle, std::int64_t idle_interval, std::int64_t catchup_interval) {
     std::int64_t at = ended;
     if (!any_observation) at = std::max(at, start + duration);
     if (idle) at = std::max(at, start + idle_interval);
+    if (catchup_interval != 0) at = std::max(at, start + catchup_interval);
     return at;
 }
 } // namespace snowstorm_v2_oracle::vote

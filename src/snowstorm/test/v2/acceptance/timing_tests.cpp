@@ -163,9 +163,11 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
     // The map's Changed entry: bodies have several holders here, not one. Each body is held by
     // every node but one, and that node recovers it. Convergence on a body held by one node is
     // the single-holder case, which T29 covers under the simulation lane's result.
-    for (std::size_t nodes : {4U, 5U}) {
+    // §8.1: K below 8 tolerates no fault, so loss runs only at K=8, where 2% each way leaves most rounds at t_in.
+    for (std::size_t nodes : {4U, 5U, 9U}) {
         for (Time rtt : {Time{1000}, Time{3000}}) {
-            for (std::uint32_t loss : {0U, 100000U}) {
+            for (std::uint32_t loss : {0U, 20000U}) {
+                if ((loss != 0) != (nodes == 9)) continue;
                 Host host(0x716000 + nodes * 100 + rtt + loss, HostOptions{false, false});
                 std::uint64_t rounds = 0, votes = 0;
                 host.observe([&](const Observation &observed) {
@@ -187,23 +189,21 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
                 for (std::size_t i = 0; i < nodes; ++i) {
                     for (std::size_t j = i + 1; j < nodes; ++j) host.connect(i, j, LinkOptions{rtt / 2, 0, loss, 1000});
                 }
-                // K=3 at four nodes needs all three replies, and at 10% loss a unanimous run long
-                // enough to freeze is out of reach, so that one combination asserts exact sets only.
-                const bool expect_freeze = nodes == 5 || loss == 0;
+                // The lossy runs assert exact sets only: every node holds every body, and has refused none. A node may have frozen them.
+                const bool expect_freeze = loss == 0;
                 const std::size_t total = nodes * 4;
                 const bool reached = host.run_until(
                     [&](const Host &h) {
                         if (!h.equal_truth() || h.truth(0).size() != total) return false;
                         if (expect_freeze) return converged_frozen(h);
-                        const auto first = h.stats(0);
                         for (std::size_t i = 0; i < nodes; ++i) {
                             const auto s = h.stats(i);
-                            if (s.advertised_ids.size() != total || s.advertised_ids != first.advertised_ids || !s.exclusions.empty()) return false;
+                            if (!s.exclusions.empty()) return false;
                         }
                         return true;
                     },
                     120000000, 6000000);
-                BOOST_REQUIRE(reached);
+                BOOST_TEST_CONTEXT("nodes " << nodes << " rtt " << rtt << " loss " << loss) { BOOST_REQUIRE(reached); }
                 host.audit();
                 BOOST_CHECK_GT(rounds, 0U);
                 BOOST_CHECK_GT(votes, 0U);

@@ -403,32 +403,61 @@ BOOST_AUTO_TEST_CASE(T13_run_qualifies_never_allocates_or_fails) {
     BOOST_CHECK_EQUAL(empty.max_k(), 0U);
 }
 
-// Mutation: a separate fixed count for any role, such as K/2+1, fails at K=8, 16 or 32: for the
-// item gate, the root gate, the deadline order statistic or the doubling predicate.
-BOOST_AUTO_TEST_CASE(T13_no_role_uses_a_threshold_other_than_success_threshold) {
+// Mutation: a wrong rounding in t_in, t_out or the gate fails the hand table. Letting an item succeed
+// at a, or the root only at the gate, fails the live arm at K=8, 16 or 32. A fixed count such as
+// K/2+1 in the deadline order statistic or the doubling predicate fails the last two arms.
+BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_own) {
+    // §8.2's table, by hand. Only K=37 has been simulated, and the rest are the same formula.
+    struct Row {
+        std::uint32_t k, a, t_in, t_out, gate;
+    };
+    for (const auto &row : {Row{3, 3, 3, 2, 3}, Row{8, 6, 7, 5, 7}, Row{16, 11, 12, 9, 14}, Row{32, 20, 21, 17, 27},
+                            Row{37, 23, 24, 19, 31}, Row{64, 39, 40, 33, 54}}) {
+        BOOST_TEST_CONTEXT("K=" << row.k) {
+            const auto node = vote_thresholds(row.k, row.a);
+            BOOST_CHECK_EQUAL(node.t_in, row.t_in);
+            BOOST_CHECK_EQUAL(node.t_out, row.t_out);
+            BOOST_CHECK_EQUAL(node.final_in_gate, row.gate);
+            const auto model = ov::thresholds(row.k, row.a);
+            BOOST_CHECK_EQUAL(model.t_in, row.t_in);
+            BOOST_CHECK_EQUAL(model.t_out, row.t_out);
+            BOOST_CHECK_EQUAL(model.gate, row.gate);
+        }
+    }
     for (const std::uint32_t k : {8U, 16U, 32U}) {
         const auto a = threshold(k);
+        const auto gate = ov::thresholds(k, a).gate;
         const auto seed = 13100 + k;
         const auto configure = [k](Config &config) { config.sample_size = k; };
-        // Item and root gates, at a-1 and at a.
+        // The root gate at a-1 and a, and the item's IN gate at g-1 and g.
         {
             const auto c = make_body(seed);
             Scripted s(seed, k, 512, {c}, configure, with_rtt(4000000));
             Driver dr(s.host, s.node);
             const auto id = s.host.id_of(s.node, c);
+            const auto law = item_law(k), root = root_law(k);
+            auto model = ov::ItemState{};
+            model.stored_in = true;
+            ov::RootRun run;
             auto opened = dr.await();
             BOOST_REQUIRE_EQUAL(opened.round.threshold, a);
-            dr.answer_match({id}, a - 1, true);
-            auto after = s.host.stats(s.node);
-            BOOST_CHECK_EQUAL(find_item(after, id)->run_length, 0U);
-            BOOST_CHECK_EQUAL(after.root_run_length, 0U);
-            dr.await();
-            dr.answer_match({id}, a, true);
-            after = s.host.stats(s.node);
-            BOOST_CHECK_EQUAL(find_item(after, id)->run_length, 1U);
-            BOOST_CHECK_EQUAL(find_item(after, id)->run_score, score(k, a));
-            BOOST_CHECK_EQUAL(after.root_run_length, 1U);
-            BOOST_CHECK_EQUAL(after.root_run_score, score(k, a));
+            for (const std::uint32_t y : {k, a - 1, gate - 1, gate}) {
+                BOOST_TEST_CONTEXT("y=" << y) {
+                    dr.answer_match({id}, y, true);
+                    model.round(k, y, 0, law);
+                    run.round(y, root);
+                    const auto after = s.host.stats(s.node);
+                    check_item(after, id, model);
+                    BOOST_CHECK_EQUAL(after.root_run_length, run.length);
+                    BOOST_CHECK_EQUAL(after.root_run_score, run.score);
+                    dr.await();
+                }
+            }
+            // By hand: a root success at g-1 and at g, and an item success only at g.
+            BOOST_CHECK_EQUAL(run.length, 2U);
+            BOOST_CHECK_EQUAL(run.score, score(k, gate - 1) + score(k, gate));
+            BOOST_CHECK_EQUAL(model.run_length, 1U);
+            BOOST_CHECK_EQUAL(model.run_score, score(k, gate));
         }
         // The deadline order statistic: the a-th smallest estimate, for one sample of all K peers.
         {
@@ -519,7 +548,7 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
     const auto law = item_law(K32);
     auto model = stored(true);
 
-    // Twelve terminal slots, three for each abstention reason, and 20 delayed matches.
+    // Eleven terminal slots across the abstention reasons, and 21 delayed matches, enough to stay IN.
     const auto opened = d.await(120000000, 0);
     const auto polls = d.polls();
     const std::array<std::pair<std::uint8_t, TerminalCause>, 4> reasons{{
@@ -528,28 +557,28 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
         {oracle_wire::RESOURCE_LIMITED, TerminalCause::abstain_resource_limited},
         {oracle_wire::TIP_MISMATCH, TerminalCause::abstain_tip_mismatch},
     }};
-    for (std::size_t i = 0; i < 12; ++i) d.send(polls[i], abstain_reply(polls[i].poll, reasons[i % 4].first));
+    for (std::size_t i = 0; i < 11; ++i) d.send(polls[i], abstain_reply(polls[i].poll, reasons[i % 4].first));
     auto now = s.host.stats(s.node);
     BOOST_CHECK(now.round.open);
     BOOST_CHECK_EQUAL(now.round.k, K32);
     for (const auto &slot : now.round.slots) {
         const auto it = std::find_if(polls.begin(), polls.end(), [&](const PollRecord &p) { return p.peer == slot.peer; });
         const auto index = static_cast<std::size_t>(it - polls.begin());
-        if (index < 12) {
+        if (index < 11) {
             BOOST_CHECK(slot.state == SlotState::terminal);
             BOOST_CHECK(slot.cause == reasons[index % 4].second);
         } else {
             BOOST_CHECK(slot.state == SlotState::unanswered);
         }
     }
-    for (std::size_t i = 12; i < 32; ++i) s.host.send_wire(s.node, polls[i].peer, match_reply(polls[i].poll, {id}), 10000 + static_cast<Time>(i));
+    for (std::size_t i = 11; i < 32; ++i) s.host.send_wire(s.node, polls[i].peer, match_reply(polls[i].poll, {id}), 10000 + static_cast<Time>(i));
     s.host.run_for(9000);
     BOOST_CHECK(s.host.stats(s.node).round.open);
     BOOST_CHECK_EQUAL(find_item(s.host.stats(s.node), id)->count_in, 0U);
     s.host.run_for(2000);
     now = s.host.stats(s.node);
     BOOST_CHECK(opened.round.deadline > s.host.now());
-    model.round(K32, 20, 0, law);
+    model.round(K32, 21, 0, law);
     check_item(now, id, model);
     BOOST_CHECK_EQUAL(now.latched_k, K32);
     BOOST_CHECK_EQUAL(now.root_run_length, 1U);
@@ -559,14 +588,19 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
     const auto second_polls = d.polls();
     const auto beyond = second.round.deadline - s.host.now() + 1;
     for (const auto &poll : second_polls) s.host.send_wire(s.node, poll.peer, match_reply(poll.poll, {id}), beyond);
-    const auto stale_before = s.host.stats(s.node).counters.stale_replies;
+    // §6.9: an unanswered slot's old reply may match the peer's late record and count there instead.
+    const auto stale_or_late = [&] {
+        const auto counters = s.host.stats(s.node).counters;
+        return counters.stale_replies + counters.late_replies;
+    };
+    const auto stale_before = stale_or_late();
     s.host.advance_to(second.round.deadline);
     model.round(K32, 0, 0, law);
     check_item(s.host.stats(s.node), id, model);
     s.host.run_for(1);
     now = s.host.stats(s.node);
     check_item(now, id, model);
-    BOOST_CHECK_EQUAL(now.counters.stale_replies, stale_before + K32);
+    BOOST_CHECK_EQUAL(stale_or_late(), stale_before + K32);
     BOOST_CHECK_EQUAL(now.root_run_length, 0U);
     BOOST_CHECK_EQUAL(now.latched_k, K32);
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
@@ -623,7 +657,8 @@ BOOST_AUTO_TEST_CASE(T21_old_replies_not_admitted_to_later_rounds) {
     auto before = s.host.stats(s.node);
     for (const auto &old : old_polls) d.send(old, match_reply(old.poll, {id}));
     auto after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.counters.stale_replies, before.counters.stale_replies + K32);
+    // §6.9: each may match its peer's late record, which counts there and not here.
+    BOOST_CHECK_EQUAL(after.counters.stale_replies + after.counters.late_replies, before.counters.stale_replies + before.counters.late_replies + K32);
     BOOST_CHECK(after.round.open);
     for (const auto &slot : after.round.slots) BOOST_CHECK(slot.state == SlotState::unanswered);
     BOOST_CHECK(after.last_call.decodes.empty());
@@ -669,10 +704,11 @@ BOOST_AUTO_TEST_CASE(T21_consumed_evidence_not_upgraded_by_rescue) {
     std::optional<std::uint64_t> cells;
     o::capture::Peeled partial;
     for (std::uint64_t m = 1; m <= 64 && !cells; ++m) {
-        const auto encoded = snowstorm_oracle::encode(std::set<std::uint64_t>(raw.begin(), raw.end()), 0, m);
+        // peel takes a residual. With ref inside raw, raw minus Encode(ref) is the encoding of the extras.
+        const auto residual = snowstorm_oracle::encode(std::set<std::uint64_t>(extra_ids.begin(), extra_ids.end()), 0, m);
         std::vector<std::uint64_t> indices;
         for (std::uint64_t i = 0; i < m; ++i) indices.push_back(i);
-        const auto outcome = o::capture::peel(encoded, indices, ref);
+        const auto outcome = o::capture::peel(residual, indices, ref);
         if (!outcome.complete && !outcome.contradiction && (!outcome.partial.positive.empty())) {
             cells = m;
             partial = outcome.partial;
@@ -741,7 +777,7 @@ BOOST_AUTO_TEST_CASE(T21_growth_and_decay_from_the_next_samples_normal_duration)
         std::uint32_t matches, unanswered; // The rest of the K slots abstain.
     };
     // No more than three successes in a row, so the root run does not reach a freeze at K=8.
-    const std::array<Step, 8> script{{{8, 0}, {6, 0}, {5, 3}, {0, 8}, {0, 0}, {0, a}, {0, a - 1}, {a - 1, 1}}};
+    const std::array<Step, 8> script{{{8, 0}, {7, 0}, {5, 3}, {0, 8}, {0, 0}, {0, a}, {0, a - 1}, {a - 1, 1}}};
     auto opened = d.await(120000000, 0);
     BOOST_REQUIRE_EQUAL(opened.round.k, k);
     BOOST_CHECK_EQUAL(opened.round.duration, 4 * rtt);
@@ -953,21 +989,19 @@ BOOST_AUTO_TEST_CASE(T21_d_below_three_timers_and_restart_at_three) {
     BOOST_CHECK_EQUAL(s.host.stats(s.node).counters.cuts_performed, cuts + 1);
 }
 
-// Mutation: re-latching K=min(D,sample_size) whenever D changes clears the run and fails the
-// exact length and score.
-BOOST_AUTO_TEST_CASE(T30_toggling_between_rounds_keeps_the_run_up_to_sample_size) {
-    const auto c = make_body(30001);
-    Scripted s(30001, 32, 512, {c}, sample_32, long_first_round());
+// Mutation: K following D upward fails the K checks, and a clear at D>=K fails the run's length and
+// score at every population.
+BOOST_AUTO_TEST_CASE(T30_churn_at_or_above_k_clears_nothing) {
+    const auto c = make_body(30002);
+    Scripted s(30002, 64, 512, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
-    const auto a = threshold(K32);
-    const auto rootlaw = root_law(K32), itemlaw = item_law(K32);
+    const auto y = threshold(K32) + 1; // t_in: y=a would shed the item, and clear the run with it.
+    const auto rootlaw = root_law(K32);
     ov::RootRun run;
-    auto item = stored(true);
     ov::Latch latch{K32};
     std::vector<PeerId> live = s.peers;
-    // D toggles among 32, 20, 23, always at or above a=20 and never above sample_size.
-    const std::array<std::size_t, 10> populations{32, 20, 23, 20, 32, 25, 20, 28, 20, 21};
+    const std::array<std::size_t, 8> populations{64, 33, 64, 40, 70, 33, 100, 32};
     for (const auto population : populations) {
         while (live.size() > population) {
             s.host.disconnect_peer(s.node, live.back());
@@ -975,25 +1009,25 @@ BOOST_AUTO_TEST_CASE(T30_toggling_between_rounds_keeps_the_run_up_to_sample_size
         }
         while (live.size() < population) live.push_back(s.host.connect_wire(s.node, silent_peer(), long_first_round()));
         const auto opened = d.await();
-        BOOST_CHECK(!latch.at_round_start(static_cast<std::uint32_t>(population), [](std::uint32_t k) { return threshold(k); }));
-        BOOST_CHECK_EQUAL(opened.round.k, K32);
-        BOOST_CHECK_EQUAL(opened.round.threshold, a);
-        BOOST_CHECK_EQUAL(opened.round.slots.size(), latch.sampled(static_cast<std::uint32_t>(population)));
-        // Exactly a of the sample match and any others abstain: a low score, so no run qualifies.
-        d.answer_match({id}, a, true);
-        run.round(a, rootlaw);
-        item.round(K32, a, 0, itemlaw);
+        BOOST_CHECK(!latch.at_round_start(static_cast<std::uint32_t>(population)));
+        BOOST_REQUIRE_EQUAL(opened.round.k, latch.k);
+        BOOST_CHECK_EQUAL(opened.round.population, population);
+        BOOST_REQUIRE_EQUAL(opened.round.slots.size(), latch.sampled());
+        d.answer_match({id}, y, true);
+        run.round(y, rootlaw);
         const auto after = s.host.stats(s.node);
-        BOOST_CHECK_EQUAL(after.latched_k, K32);
         BOOST_CHECK_EQUAL(after.root_run_length, run.length);
         BOOST_CHECK_EQUAL(after.root_run_score, run.score);
-        check_item(after, id, item);
     }
-    BOOST_CHECK_EQUAL(run.length, populations.size());
-    BOOST_CHECK_EQUAL(run.score, populations.size() * score(K32, a));
-    BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 0U);
+}
 
-    // A change during a round does not abandon it. The slot goes terminal, and the rest still count.
+// Mutation: abandoning a round on a change of population fails its start, and dropping observations
+// already supplied fails the voted slot. Lowering K by the disconnect itself fails the last check.
+BOOST_AUTO_TEST_CASE(T30_a_change_during_a_round_affects_only_the_next) {
+    const auto c = make_body(30001);
+    Scripted s(30001, 32, 512, {c}, sample_32, long_first_round());
+    Driver d(s.host, s.node);
+    const auto id = s.host.id_of(s.node, c);
     const auto opened = d.await();
     const auto polls = d.polls();
     d.send(polls[0], match_reply(polls[0].poll, {id}));
@@ -1011,96 +1045,67 @@ BOOST_AUTO_TEST_CASE(T30_toggling_between_rounds_keeps_the_run_up_to_sample_size
     BOOST_CHECK_EQUAL(now.latched_k, K32);
 }
 
-// Mutation: K following D upward between rounds fails D above sample_size.
-BOOST_AUTO_TEST_CASE(T30_toggling_above_sample_size_keeps_the_run) {
-    const auto c = make_body(30002);
-    Scripted s(30002, 64, 512, {c}, sample_32, long_first_round());
-    Driver d(s.host, s.node);
-    const auto id = s.host.id_of(s.node, c);
-    const auto a = threshold(K32);
-    const auto rootlaw = root_law(K32);
-    ov::RootRun run;
-    std::vector<PeerId> live = s.peers;
-    const std::array<std::size_t, 8> populations{64, 33, 64, 40, 70, 33, 100, 32};
-    for (const auto population : populations) {
-        while (live.size() > population) {
-            s.host.disconnect_peer(s.node, live.back());
-            live.pop_back();
-        }
-        while (live.size() < population) live.push_back(s.host.connect_wire(s.node, silent_peer(), long_first_round()));
-        const auto opened = d.await();
-        BOOST_REQUIRE_EQUAL(opened.round.k, K32);
-        BOOST_CHECK_EQUAL(opened.round.population, population);
-        BOOST_REQUIRE_EQUAL(opened.round.slots.size(), K32);
-        d.answer_match({id}, a, true);
-        run.round(a, rootlaw);
-        const auto after = s.host.stats(s.node);
-        BOOST_CHECK_EQUAL(after.root_run_length, run.length);
-        BOOST_CHECK_EQUAL(after.root_run_score, run.score);
-    }
-}
-
-// Mutation: lowering K at D<K rather than at D<a clears a run still in reach and fails D=20.
-// Mutation: clearing the counters on a K change fails the counter assertions.
-BOOST_AUTO_TEST_CASE(T30_k_lowered_only_when_d_below_threshold) {
+// Mutation: lowering only at D<t_in or D<a keeps K=32 at D=25. Clearing the counters on a change fails
+// count_in. Raising K when D returns, or clearing again at the same value of K, fails the flap: a
+// peer flapping could then clear a run each time.
+BOOST_AUTO_TEST_CASE(T30_k_follows_d_down_at_each_round_start_and_clears_once_per_value) {
     const auto c = make_body(30003);
     Scripted s(30003, 32, 512, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
-    const auto a32 = threshold(K32);
     std::vector<PeerId> live = s.peers;
-    const auto shrink = [&](std::size_t population) {
-        while (live.size() > population) {
+    const auto population = [&](std::size_t want) {
+        while (live.size() > want) {
             s.host.disconnect_peer(s.node, live.back());
             live.pop_back();
         }
+        while (live.size() < want) live.push_back(s.host.connect_wire(s.node, silent_peer(), long_first_round()));
     };
+    const auto y32 = ov::thresholds(K32, threshold(K32)).gate; // §8.3: below the gate an item has no run.
     d.await();
-    d.answer_match({id}, a32, true);
-    shrink(20); // Exactly a: not lowered.
-    auto opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, K32);
-    d.answer_match({id}, a32, true);
+    d.answer_match({id}, y32, true);
+    d.await();
+    d.answer_match({id}, y32, true);
     auto after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.root_run_length, 2U);
-    BOOST_CHECK_EQUAL(find_item(after, id)->run_length, 2U);
-    BOOST_CHECK_EQUAL(find_item(after, id)->count_in, 2U);
+    BOOST_REQUIRE_EQUAL(after.root_run_length, 2U);
+    BOOST_REQUIRE_EQUAL(find_item(after, id)->run_length, 2U);
+    BOOST_REQUIRE_EQUAL(find_item(after, id)->count_in, 2U);
 
-    // D=19 is below a=20, so success is impossible: K=19, at the next round's start.
-    shrink(19);
+    population(25);
     BOOST_CHECK_EQUAL(s.host.stats(s.node).latched_k, K32); // Not by the disconnect itself.
-    opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, 19U);
-    BOOST_CHECK_EQUAL(opened.round.threshold, threshold(19));
+    auto opened = d.await();
+    BOOST_CHECK_EQUAL(opened.round.k, 25U);
+    BOOST_CHECK_EQUAL(opened.round.threshold, threshold(25));
+    BOOST_CHECK_EQUAL(opened.round.slots.size(), 25U); // n=K: no unsampled places.
     BOOST_CHECK_EQUAL(opened.root_run_length, 0U);
     BOOST_CHECK_EQUAL(find_item(opened, id)->run_length, 0U);
-    BOOST_CHECK_EQUAL(find_item(opened, id)->count_in, 2U); // The counters survive a K change.
-    BOOST_REQUIRE_EQUAL(threshold(19), 12U);
-    d.answer_match({id}, 12, true);
+    BOOST_CHECK_EQUAL(find_item(opened, id)->count_in, 2U);
+    const auto y25 = ov::thresholds(25, threshold(25)).gate;
+    d.answer_match({id}, y25, true);
     after = s.host.stats(s.node);
     BOOST_CHECK_EQUAL(after.root_run_length, 1U);
-    BOOST_CHECK_EQUAL(after.root_run_score, score(19, 12));
+    BOOST_CHECK_EQUAL(after.root_run_score, score(25, y25)); // Scored against the new K.
 
-    // D rises back: K is not raised outside a rollover, a tip or a performed idle cut.
-    while (live.size() < 32) live.push_back(s.host.connect_wire(s.node, silent_peer(), long_first_round()));
-    for (unsigned round = 0; round < 3; ++round) {
-        opened = d.await();
-        BOOST_CHECK_EQUAL(opened.round.k, 19U);
-        BOOST_CHECK_EQUAL(opened.round.slots.size(), 19U);
-        d.answer_match({id}, 12, true);
-    }
-    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, 4U);
-    // D=12 is exactly a(19): not lowered. D=11 is below it: K=11.
-    shrink(12);
+    // D returns, and falls back to the same K: nothing clears.
+    population(32);
     opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, 19U);
-    d.answer_match({id}, 12, true);
-    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, 5U);
-    shrink(11);
+    BOOST_CHECK_EQUAL(opened.round.k, 25U);
+    BOOST_CHECK_EQUAL(opened.round.slots.size(), 25U);
+    d.answer_match({id}, y25, true);
+    population(25);
     opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, 11U);
+    BOOST_CHECK_EQUAL(opened.round.k, 25U);
+    BOOST_CHECK_EQUAL(opened.root_run_length, 2U);
+    d.answer_match({id}, y25, true);
+    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, 3U);
+
+    // A new, lower value clears once more.
+    population(24);
+    opened = d.await();
+    BOOST_CHECK_EQUAL(opened.round.k, 24U);
     BOOST_CHECK_EQUAL(opened.root_run_length, 0U);
-    BOOST_CHECK_EQUAL(opened.round.threshold, threshold(11));
+    BOOST_CHECK_EQUAL(find_item(opened, id)->run_length, 0U);
+    BOOST_CHECK_GE(find_item(opened, id)->count_in, 2U);
 }
 
 // Mutation: raising K at any round start, on a declined cut, or not raising at each listed point
@@ -1166,46 +1171,8 @@ BOOST_AUTO_TEST_CASE(T30_k_raised_only_at_rollover_tip_or_performed_idle_cut) {
     }
 }
 
-// Mutation: scoring with K=n rather than the latched K gives other scores and fails these checks.
-BOOST_AUTO_TEST_CASE(T30_scoring_stays_against_latched_k) {
-    const auto c = make_body(30007);
-    Scripted s(30007, 32, 512, {c}, sample_32, long_first_round());
-    Driver d(s.host, s.node);
-    const auto id = s.host.id_of(s.node, c);
-    std::vector<PeerId> live = s.peers;
-    d.await();
-    d.abstain_all();
-    while (live.size() > 25) {
-        s.host.disconnect_peer(s.node, live.back());
-        live.pop_back();
-    }
-    // All 25 of 25 match: a score of e'_32(25), not of e'_25(25).
-    auto opened = d.await();
-    BOOST_REQUIRE_EQUAL(opened.round.slots.size(), 25U);
-    BOOST_REQUIRE_EQUAL(opened.round.k, K32);
-    d.answer_match({id});
-    auto after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.root_run_score, score(K32, 25));
-    BOOST_CHECK_EQUAL(find_item(after, id)->run_score, score(K32, 25));
-    BOOST_REQUIRE_NE(score(K32, 25), score(25, 25));
-    // 19 of 25: a majority of K, and no success against a=20, though a(25) is lower.
-    BOOST_REQUIRE_LT(threshold(25), 19U + 1);
-    opened = d.await();
-    d.answer_match({id}, 19, true);
-    after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.root_run_length, 0U);
-    BOOST_CHECK_EQUAL(find_item(after, id)->run_length, 0U);
-    BOOST_CHECK_EQUAL(find_item(after, id)->count_in, 2U);
-    // 16 of 25 is not strictly more than K/2, though it is more than n/2.
-    opened = d.await();
-    d.answer_match({id}, 16, true);
-    after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(find_item(after, id)->count_in, 2U);
-}
-
-// Mutation: a latch hard-coding 32, or one following D upward or to D below K while a is in reach,
-// fails the exact K, length and score at each population of the default sample_size.
-BOOST_AUTO_TEST_CASE(T30_default_k37_toggling_keeps_the_run_at_below_and_above_sample_size) {
+// Mutation: a latch hard-coding 32 fails K=37. A clear at D>=37 fails the length and the score.
+BOOST_AUTO_TEST_CASE(T30_default_k37_above_and_at_k_keeps_the_run) {
     const auto c = make_body(30008);
     BOOST_REQUIRE_EQUAL(Config{}.sample_size, K37);
     Scripted s(30008, 64, 512, {c}, {}, long_first_round());
@@ -1217,8 +1184,7 @@ BOOST_AUTO_TEST_CASE(T30_default_k37_toggling_keeps_the_run_at_below_and_above_s
     ov::RootRun run;
     ov::Latch latch{K37};
     std::vector<PeerId> live = s.peers;
-    // Above K, exactly K, between a and K, K=32, exactly a, and back above.
-    const std::array<std::size_t, 12> populations{64, 37, 23, 32, 36, 38, 23, 24, 37, 70, 33, 23};
+    const std::array<std::size_t, 8> populations{64, 37, 38, 37, 70, 40, 37, 41};
     for (const auto population : populations) {
         while (live.size() > population) {
             s.host.disconnect_peer(s.node, live.back());
@@ -1226,76 +1192,92 @@ BOOST_AUTO_TEST_CASE(T30_default_k37_toggling_keeps_the_run_at_below_and_above_s
         }
         while (live.size() < population) live.push_back(s.host.connect_wire(s.node, silent_peer(), long_first_round()));
         const auto opened = d.await();
-        BOOST_CHECK(!latch.at_round_start(static_cast<std::uint32_t>(population), [](std::uint32_t k) { return threshold(k); }));
+        BOOST_CHECK(!latch.at_round_start(static_cast<std::uint32_t>(population)));
         BOOST_REQUIRE_EQUAL(opened.round.k, K37);
         BOOST_CHECK_EQUAL(opened.round.threshold, a);
         BOOST_CHECK_EQUAL(opened.round.population, population);
-        BOOST_REQUIRE_EQUAL(opened.round.slots.size(), std::min<std::size_t>(population, K37));
-        d.answer_match({id}, a, true);
-        run.round(a, rootlaw);
+        BOOST_REQUIRE_EQUAL(opened.round.slots.size(), K37);
+        d.answer_match({id}, a + 1, true); // t_in: y=a would shed the item.
+        run.round(a + 1, rootlaw);
         const auto after = s.host.stats(s.node);
         BOOST_CHECK_EQUAL(after.latched_k, K37);
         BOOST_CHECK_EQUAL(after.root_run_length, run.length);
         BOOST_CHECK_EQUAL(after.root_run_score, run.score);
     }
-    BOOST_CHECK_EQUAL(run.score, populations.size() * score(K37, a));
+    BOOST_CHECK_EQUAL(run.score, populations.size() * score(K37, a + 1));
     BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 0U);
 }
 
-// Mutation: lowering at D<37 rather than at D<23 clears a run still in reach and fails D=23.
-// Mutation: clearing counters on the change fails count_in, and raising on D's return fails K=22.
-BOOST_AUTO_TEST_CASE(T30_default_k37_lowered_only_when_d_below_threshold) {
+// The review's case. Mutation: v5's rule, lowering only at D<t_in(37)=24, keeps K=37 at D=24, where
+// every y is at most 23: a unanimous sample less one peer sheds each item and nothing freezes.
+BOOST_AUTO_TEST_CASE(T30_k37_falling_to_d24_with_one_bad_peer_keeps_every_item_and_freezes) {
+    for (const bool always_no : {false, true}) {
+        BOOST_TEST_CONTEXT("one peer " << (always_no ? "always NO" : "silent")) {
+            const auto b1 = make_body(30010 + always_no), b2 = make_body(30020 + always_no);
+            Scripted s(30010 + always_no, 37, 512, {b1, b2}, {}, long_first_round());
+            Driver d(s.host, s.node);
+            const IdSet ids{s.host.id_of(s.node, b1), s.host.id_of(s.node, b2)};
+            auto opened = d.await();
+            BOOST_REQUIRE_EQUAL(opened.round.k, K37);
+            d.answer_match(ids);
+            for (std::size_t i = 24; i < s.peers.size(); ++i) s.host.disconnect_peer(s.node, s.peers[i]);
+            for (unsigned round = 0; round < 64 && frozen_count(s.host, s.node) == 0; ++round) {
+                opened = d.await();
+                BOOST_REQUIRE_EQUAL(opened.round.k, 24U);
+                BOOST_REQUIRE_EQUAL(opened.round.slots.size(), 24U);
+                const auto polls = d.polls();
+                for (std::size_t i = 0; i + 1 < polls.size(); ++i) d.send(polls[i], match_reply(polls[i].poll, ids));
+                if (always_no) {
+                    PeerClaim none;
+                    none.root = other_root(polls.back().poll.root);
+                    d.send(polls.back(), diff_reply(polls.back(), none));
+                }
+                const auto after = s.host.stats(s.node);
+                if (frozen_count(s.host, s.node) != 0) break;
+                for (const auto id : ids) BOOST_CHECK(find_item(after, id)->preference == Preference::in);
+                d.end_round();
+            }
+            BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), 1U);
+            BOOST_CHECK_EQUAL(s.host.ledger(s.node).frozen.front().batch.size(), 2U);
+        }
+    }
+}
+
+// Mutation: reading §8.1's K from D upward, or a bound on 37 rather than on the new K, fails the checks.
+BOOST_AUTO_TEST_CASE(T30_default_k37_follows_d_down_and_scores_against_the_new_k) {
     const auto c = make_body(30009);
     Scripted s(30009, 37, 512, {c}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
     const auto a37 = threshold(K37);
     std::vector<PeerId> live = s.peers;
-    const auto shrink = [&](std::size_t population) {
-        while (live.size() > population) {
+    const auto population = [&](std::size_t want) {
+        while (live.size() > want) {
             s.host.disconnect_peer(s.node, live.back());
             live.pop_back();
         }
+        while (live.size() < want) live.push_back(s.host.connect_wire(s.node, silent_peer(), long_first_round()));
     };
     auto opened = d.await();
     BOOST_CHECK_EQUAL(opened.round.k, K37);
-    d.answer_match({id}, a37, true);
-    shrink(32); // K=32 is what a smaller fixture latches, but this latch stays at 37.
+    d.answer_match({id}, a37 + 1, true); // t_in: y=a would shed the item.
+    BOOST_CHECK_EQUAL(find_item(s.host.stats(s.node), id)->count_in, 1U);
+    population(32);
     opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, K37);
-    BOOST_CHECK_EQUAL(opened.round.slots.size(), 32U);
-    d.answer_match({id}, a37, true);
-    shrink(a37); // Exactly a: not lowered.
-    opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, K37);
-    d.answer_match({id}, a37, true);
-    auto after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.root_run_length, 3U);
-    BOOST_CHECK_EQUAL(find_item(after, id)->count_in, 3U);
-    // One below a: success is impossible, so K=D, at the next round's start.
-    const auto below = a37 - 1;
-    shrink(below);
-    BOOST_CHECK_EQUAL(s.host.stats(s.node).latched_k, K37);
-    opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, below);
-    BOOST_CHECK_EQUAL(opened.round.threshold, threshold(below));
+    BOOST_CHECK_EQUAL(opened.round.k, K32);
+    BOOST_CHECK_EQUAL(opened.round.threshold, threshold(K32));
     BOOST_CHECK_EQUAL(opened.root_run_length, 0U);
-    BOOST_CHECK_EQUAL(find_item(opened, id)->run_length, 0U);
-    BOOST_CHECK_EQUAL(find_item(opened, id)->count_in, 3U);
-    d.answer_match({id}, threshold(below), true);
-    after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.root_run_length, 1U);
-    BOOST_CHECK_EQUAL(after.root_run_score, score(below, threshold(below)));
-    // D returns past K=37: no raise without a rollover, a tip or a performed idle cut.
-    while (live.size() < 40) live.push_back(s.host.connect_wire(s.node, silent_peer(), long_first_round()));
+    BOOST_CHECK_EQUAL(find_item(opened, id)->count_in, 1U);
+    d.answer_match({id});
+    auto after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(after.root_run_score, score(K32, K32));
+    BOOST_CHECK_EQUAL(find_item(after, id)->run_score, score(K32, K32));
+    BOOST_REQUIRE_NE(score(K32, K32), score(K37, K32));
+    population(40);
     opened = d.await();
-    BOOST_CHECK_EQUAL(opened.round.k, below);
-    BOOST_CHECK_EQUAL(opened.round.slots.size(), below);
+    BOOST_CHECK_EQUAL(opened.round.k, K32);
+    BOOST_CHECK_EQUAL(opened.round.slots.size(), K32);
     d.abstain_all();
-    // A tip raises it to the new default again.
-    s.host.change_tip(s.node, tip_with({c}, 1));
-    BOOST_CHECK_EQUAL(s.host.stats(s.node).latched_k, 0U);
-    BOOST_CHECK_EQUAL(d.await().round.k, K37);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -27,7 +27,7 @@ struct Limits {
     std::uint64_t max_retained_cells{};    ///< K*max_cells across retained replies.
     std::uint64_t max_inbound_claims{};    ///< 2M signed items per inbound peel.
     std::uint64_t max_outbound_claims{};   ///< 2M+P signed items per reply peel.
-    std::uint64_t max_donors_per_id{};     ///< min(D,8).
+    std::uint64_t max_donors_per_id{};     ///< min(peers,8). The node passes the largest D, 1024, so a record holds up to 8.
     std::uint64_t max_donor_records{};     ///< 8*(M+P+F).
     std::uint64_t max_actions{};           ///< 16(D+1)+4*max_cells+4P records per call.
     std::uint64_t peer_floor_bytes{};      ///< 1024.

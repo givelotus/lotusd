@@ -27,6 +27,8 @@ Config validated(Config config) {
     if (config.max_round_duration <= 0 || config.final_in_wait_limit <= 0 || config.awaiting_admission_limit <= 0) bad("durations must be positive");
     if (config.min_cut_interval < 0 || config.idle_poll_interval < 0) bad("intervals must not be negative");
     if (!config.commitment) bad("commitment is required");
+    // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
+    if (config.evidence_gate) bad("evidence_gate isn't built");
     Limits limits;
     if (derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
@@ -79,9 +81,12 @@ SnowstormNode::Impl::Impl(Config config)
       probation_(detail::TrackedAlloc<ShortId>(resources_[detail::R_PROBATION])),
       rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_REJECTED])),
       local_rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
+      hold_backoff_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
+      marks_(detail::TrackedAlloc<std::pair<const OutPointKey, detail::OutpointMark>>(resources_[detail::R_MARKS])),
       unavailable_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_UNAVAILABLE])),
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),
       peers_(detail::TrackedAlloc<std::pair<const PeerId, detail::PeerState>>(resources_[detail::R_PEERS])),
+      peer_timing_(detail::TrackedAlloc<std::pair<const PeerId, detail::PeerTiming>>(resources_[detail::R_PEER_TIMING])),
       sketch_(static_cast<std::size_t>(limits_.max_set_size), 0, limits_.max_symbol_index),
       peeler_limits_(peeler_limits(limits_)),
       peeler_start_(peeler_start(limits_)),
@@ -117,10 +122,10 @@ Actions SnowstormNode::Impl::apply(const Event &event, Time now) {
     try {
         if (round_.open && now_ > round_.deadline) end_round(round_.deadline);
         std::visit([&](const auto &value) { handle(value); }, event);
-        run_rescue();
         if (round_.open && std::none_of(round_.slots.begin(), round_.slots.end(), [](const auto &slot) { return slot.state == SlotState::unanswered; })) {
             end_round(now_);
         }
+        if (round_.open) run_rescue();  // §6.7: at the end of an apply.
         schedule_timer();
         // §1.6: the commitment runs only inside apply, so stats() always finds the root ready.
         ensure_working_view();
@@ -137,7 +142,7 @@ std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
     return count;
 }
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
-    return has_tip_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_;
+    return has_tip_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
 }
 std::optional<Time> SnowstormNode::Impl::next_wakeup() const {
     std::optional<Time> at;
@@ -149,6 +154,8 @@ std::optional<Time> SnowstormNode::Impl::next_wakeup() const {
         consider(earliest);
     }
     if (!deadlines_.empty()) consider(deadlines_.begin()->first);
+    for (const auto &session : repairs_) consider(session.deadline);
+    for (const auto &fetch : repair_fetches_) consider(fetch.deadline);
     return at;
 }
 /** §6.9: earliest future time the host should fire. An obsolete timer is harmless. */
@@ -167,7 +174,8 @@ void SnowstormNode::Impl::handle(const TimerFired &) {
     if (!has_tip_) return;
     if (round_.open && now_ >= round_.deadline) end_round(round_.deadline);
     expire_records();
-    if (idle_cut_ready() && (!last_cut_ || now_ - *last_cut_ >= config_.min_cut_interval)) perform_cut();
+    expire_repairs();
+    if (idle_cut_ready() && (!last_cut_ || now_ - *last_cut_ >= config_.min_cut_interval)) perform_automatic_cut();
     if (can_open_round() && now_ >= earliest_round_open()) open_round();
 }
 void SnowstormNode::Impl::handle(const EpochCutRequest &) {
@@ -178,6 +186,7 @@ void SnowstormNode::Impl::handle(const PeerConnected &event) {
     if (event.peer == 0 || event.caps.rtt <= 0) { error_ = ApiError::invalid_argument; return; }
     if (peers_.count(event.peer) != 0) { error_ = ApiError::host_contract_error; return; }
     if (peers_.size() >= limits_.max_peers) { error_ = ApiError::capacity; return; }
+    peer_timing_[event.peer];
     auto &state = peers_[event.peer];
     state.compatible = event.caps.protocol_version == WIRE_VERSION;
     state.pollable = event.caps.pollable;
@@ -195,6 +204,8 @@ void SnowstormNode::Impl::handle(const PeerDisconnected &event) {
         drop_retained(i);
     }
     forget_donor(event.peer);
+    forget_repair_peer(event.peer);
+    peer_timing_.erase(event.peer);
     peers_.erase(found);
 }
 /** §6.5: the framing checks, in their stated order. */
@@ -215,6 +226,15 @@ void SnowstormNode::Impl::handle(const WireMessage &event) {
     if (bytes.size() < COMMON_HEADER_BYTES) { misbehaved(event.peer, Misbehavior::malformed_message); return; }
     if (bytes[1] == static_cast<Byte>(Kind::poll)) {
         handle_poll(event.peer, found->second, bytes);
+        return;
+    }
+    // §6.12: repair frames are correlated apart from a round's slots.
+    if (bytes[1] == static_cast<Byte>(Kind::repair_req)) {
+        handle_repair_request(event.peer, found->second, bytes);
+        return;
+    }
+    if (bytes[1] == static_cast<Byte>(Kind::repair_reply)) {
+        handle_repair_reply(event.peer, bytes);
         return;
     }
     const auto correlation = peek_correlation(bytes);
@@ -311,7 +331,7 @@ Stats SnowstormNode::Impl::stats() const {
         o.refusal_marks_charged = state.refusal_marks;
         o.claims_charged = state.claims;
         o.over_quota = state.over_mark_quota;
-        o.state_bytes = sizeof(detail::PeerState);
+        o.state_bytes = sizeof(detail::PeerState) + sizeof(detail::PeerTiming);
         s.peers.push_back(o);
     }
     // §12: every allocation belongs to fixed bytes, one record capacity, or a named variable payload.
@@ -340,6 +360,13 @@ Stats SnowstormNode::Impl::stats() const {
     node_based("unavailable", detail::R_UNAVAILABLE, l.max_failure_marks);
     node_based("batch_index", detail::R_PREFIX_INDEX, l.max_batches);
     node_based("peers", detail::R_PEERS, l.max_peers);
+    node_based("peer_timing", detail::R_PEER_TIMING, l.max_peers);
+    node_based("outpoint_marks", detail::R_MARKS, l.max_indexed_inputs);
+    {
+        std::uint64_t repair_bytes = vector_bytes(repairs_) + vector_bytes(repair_fetches_) + vector_bytes(repair_failed_);
+        for (const auto &session : repairs_) repair_bytes += vector_bytes(session.ranges);
+        variable("repair", repair_bytes);
+    }
     bounded_vector("donors", donor_records, donor_capacity, sizeof(PeerId), l.max_donor_records);
     bounded_vector("batches", batches_.size(), batches_.capacity(), sizeof(detail::BatchRecord), l.max_batches);
     variable("batch_ids", batch_id_bytes);

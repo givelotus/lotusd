@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 
 namespace snowstorm_v2_oracle::set_class {
 using constraint::Final;
@@ -44,13 +45,15 @@ struct Discovery {
     bool fetch{};            ///< A FetchBody must follow, from this donor.
     bool refused{};          ///< Counted: over quota or P exhausted.
 };
-enum class Outcome : u8 { admitted_matched, not_found, invalid_unbound, invalid_matched, refused_matched };
+enum class Outcome : u8 { admitted_matched, held_matched, not_found, invalid_unbound, invalid_matched, refused_matched, refused_hold_limit, refused_hold_budget, refused_frozen_conflict };
 struct OutcomeEffect {
     bool punished{};         ///< A PeerMisbehaved follows.
     std::optional<u64> retry_from;
     bool record_ended{};
     bool entered_final_wait{};
     bool final_in_consensus_invalid{};
+    bool final_in_frozen_conflict{};  ///< §7.3: frozen_conflict on a FINAL-in record.
+    bool entered_hold_backoff{};      ///< §7.3: hold_limit or hold_budget.
 };
 struct AdmitEffect {
     bool ignored{};              ///< Exact duplicate, or archived readmission.
@@ -64,6 +67,7 @@ struct AdmitEffect {
 struct CutEffect {
     bool performed{};
     u64 selected{};
+    u64 active_out{};  ///< §5.4: failing only rule 1, through a selected body.
     u64 deferred{};
 };
 struct FreezeEffect {
@@ -97,6 +101,8 @@ public:
         u64 max_donors{8};
         u64 max_records{UINT64_MAX};
         u64 max_set_size{UINT64_MAX};
+        u32 contested_bound{30};
+        u64 max_mark_records{UINT64_MAX}; ///< §12: max_indexed_inputs.
     };
     explicit Model(Config config, IdleBehaviour idle = default_idle_behaviour);
 
@@ -106,7 +112,9 @@ public:
     /** Returns false on a ghost removal. */
     bool remove(const Key &key, u64 incarnation);
     Discovery discover(u64 id, u64 donor, bool donor_over_quota = false);
-    OutcomeEffect outcome(u64 id, u64 donor, Outcome result, const std::optional<Hash32> &hash = std::nullopt);
+    /** `conflict_outpoints` is hold_limit's list (§7.3). */
+    OutcomeEffect outcome(u64 id, u64 donor, Outcome result, const std::optional<Hash32> &hash = std::nullopt,
+                          std::span<const Outpoint> conflict_outpoints = {});
     /** §7.4: a disconnect of `peer`: returns the IDs refetched, each with a new donor. */
     std::map<u64, u64> disconnect(u64 peer);
     CutEffect cut();
@@ -114,6 +122,10 @@ public:
     FreezeEffect freeze();
     void tip(std::span<const Body> surviving);
     void set_resync_pending(bool value) { resync_pending_ = value; }
+    /** §7.3: HoldSpaceAvailable clears hold backoff. */
+    void hold_space_available() { hold_backoff_.clear(); }
+    /** §8.7 step 3: one round ended, for the contested clocks. Exit 1 happens in final_in(). */
+    void round_ended();
 
     // Evidence, supplied by vote_model or a test script.
     Item *item(u64 id);
@@ -144,7 +156,11 @@ public:
     const IdSet &probation() const { return probation_; }
     const IdSet &rejected() const { return rejected_; }
     const IdSet &local_rejected() const { return local_rejected_; }
+    const IdSet &hold_backoff() const { return hold_backoff_; }
     bool suspended() const { return suspended_; }
+    /** §8.5: marks and clocks, which only a tip resets. */
+    const constraint::MarkStore &marks() const { return marks_; }
+    bool contested(const Key &key) const;
     void set_suspended(bool value) { suspended_ = value; }
     const std::map<u64, Item> &items() const { return items_; }
     u64 idle_disclosures() const { return idle_disclosures_; }
@@ -160,17 +176,23 @@ public:
     void note_idle_disclosure() { ++idle_disclosures_; }
 
 private:
+    AdmitEffect admit_body(const Body &body);
     std::vector<const Tracked *> open_bodies_under(u64 id) const;
     bool id_in_prefix(u64 id) const;
     bool id_retired(u64 id) const;
     void register_donor(Record &record, u64 donor);
     constraint::Result evaluate() const;
+    std::vector<Body> tracked_not_frozen() const;
+    std::vector<Body> live_final_in() const;
+    std::vector<Body> all_tracked() const;
+    std::set<Key> final_or_frozen() const;
     Config config_;
     IdleBehaviour idle_;
     std::map<Key, Tracked> bodies_;
     std::map<u64, Item> items_;
     std::map<u64, Record> records_;
-    IdSet probation_, rejected_, local_rejected_;
+    IdSet probation_, rejected_, local_rejected_, hold_backoff_;
+    constraint::MarkStore marks_;
     std::set<std::pair<u64, u64>> unavailable_;
     std::vector<std::vector<Key>> batches_;
     u64 epoch_{1};

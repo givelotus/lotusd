@@ -147,7 +147,7 @@ BOOST_AUTO_TEST_CASE(T23_malformed_cells) {
 // colliding body with a record bound to another hash admits a body nobody fetched; accepting a
 // matched outcome by ID alone takes a hash that does not map to it.
 // Design pending: a later design may repair short-ID collisions, which would change this area.
-BOOST_AUTO_TEST_CASE(T23_grinding_collisions_on_short_ids, SNOWSTORM_DESIGN_PENDING) {
+BOOST_AUTO_TEST_CASE(T23_grinding_collisions_on_short_ids) {
     // A pair found by search under this key, worked offline and rechecked here independently.
     constexpr ShortIdKey key{0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL};
     constexpr ShortId collision = 0xf59bc9a6ce828e7bULL;
@@ -277,12 +277,15 @@ BOOST_AUTO_TEST_CASE(T23_overcapacity_inbound_peel_at_two_m) {
             BOOST_CHECK(diff->missing.empty());
             BOOST_CHECK_EQUAL(f.host.ledger(0).fetches.size(), 2U);
         } else {
+            // §12: a peel over its claim limit commits nothing, and the poll gets the fallback.
             BOOST_CHECK(std::holds_alternative<oracle_wire::Reply>(*reply));
+            BOOST_CHECK_EQUAL(committed_claims(after, f.bad()), 0U);
+            BOOST_CHECK(f.host.ledger(0).fetches.empty());
         }
     }
 }
 
-// Mutation: a reply peel without the 2M+P limit commits 37 claims; a first donor without the claim
+// Mutation: a reply peel without the 2M+P limit, or one committing a part above it, commits claims at 37; a first donor without the claim
 // limit starts more than 16 fetches from one reply.
 BOOST_AUTO_TEST_CASE(T23_overcapacity_reply_peel_at_two_m_plus_p) {
     // M=1: 2M+P=36 signed claims per reply peel. A first donor carries at most 16 live records.
@@ -316,6 +319,11 @@ BOOST_AUTO_TEST_CASE(T23_overcapacity_reply_peel_at_two_m_plus_p) {
             BOOST_CHECK_GT(after.counters.donor_quota_refusals + after.counters.recovery_records_refused,
                            before.counters.donor_quota_refusals + before.counters.recovery_records_refused);
             BOOST_CHECK(slot->state == SlotState::voted);
+        } else {
+            // §12: over the limit commits nothing, since a partial list would let the sender choose.
+            BOOST_CHECK_EQUAL(committed_claims(after, f.bad()), 0U);
+            BOOST_CHECK(f.host.ledger(0).fetches.empty());
+            BOOST_CHECK(after.records.empty());
         }
     }
     // A reply beyond this node's cell limit is terminal with no fault (§6.1, "as a reply").
@@ -885,7 +893,14 @@ BOOST_AUTO_TEST_CASE(T23_no_assertion_unchecked_allocation_or_overflow) {
 // Mutation: any parser rule the oracle has and production lacks, or the reverse, shows up as a
 // disagreement on one of these frames.
 BOOST_AUTO_TEST_CASE(T23_production_parse_agrees_with_the_independent_parser) {
-    const std::array<Bytes, 9> frames{
+    oracle_wire::RepairReq repair_request;
+    repair_request.ranges = {{1, 9}, {10, 10}};
+    oracle_wire::RepairReply repair_reply;
+    repair_reply.ranges.push_back({2, {}, {}});
+    repair_reply.ranges.push_back({1, {}, {snowstorm_v2_oracle::Hash32{}}});
+    const std::array<Bytes, 11> frames{
+        oracle_wire::encode(oracle_wire::Message{repair_request}),
+        oracle_wire::encode(oracle_wire::Message{repair_reply}),
         poll_frame(),
         poll_frame(3, 1, 0, {RawCell{3, 1, 2, 3}, RawCell{1, 4, 5, 6}}),
         match_frame(),

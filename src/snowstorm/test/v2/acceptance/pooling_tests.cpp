@@ -118,10 +118,15 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // Mutation: a node that pools by refetching on each disclosure fails the one-fetch-per-ID count; a
 // node deriving K from the population fails K=8 at 100 nodes; one sampling sticky peers fails the
-// sampled-then-absent check.
+// sampled-then-absent check. Without §8.2's coin, K=D=19 at 20 nodes keeps a 10:10 split forever at zero
+// jitter, and the wait for quiescence runs out.
 BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
+    // Zero jitter is the contract's case. The small jitter stays as a second shape, not a workaround, and
+    // at 100 nodes K<D anyway, so that size runs once for its cost.
+    for (const Time jitter : {Time{0}, Time{100}})
     for (const std::size_t nodes : {std::size_t{5}, std::size_t{20}, std::size_t{100}}) {
-        BOOST_TEST_CONTEXT("T9 nodes=" << nodes) {
+        if (nodes == 100 && jitter != 0) continue;
+        BOOST_TEST_CONTEXT("T9 nodes=" << nodes << " jitter=" << jitter) {
             // Full audit on every call, without retaining quadratic histories.
             Host host(0x74396d657368ULL + nodes, {false, false});
             for (NodeId n = 0; n < nodes; ++n) {
@@ -192,7 +197,7 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
                 }
             });
             for (NodeId a = 0; a < nodes; ++a) {
-                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b);
+                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b, LinkOptions{500, jitter, 0, 1000});
             }
             const auto quiescent = [&] {
                 if (nodes == 100 && samples.size() < 4) return false;
@@ -242,7 +247,7 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
 }
 
 // Mutation: a node counting a peer's silence about a Pending x as an abstention, not NO, turns the
-// 3:3 tie into a YES majority and fails count_in; a node reading -x from a DIFF fails the check that
+// 3:3 tie into IN support and fails the preference; a node reading -x from a DIFF fails the check that
 // -x comes only from a scripted REPLY.
 BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
     for (const bool fourth_holds : {false, true}) {
@@ -268,7 +273,7 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             }
             // Two scripted absent peers. Each answers only with a fallback REPLY of its raw set {c}, so
             // peeling it against Ref={c,x} yields -x. With K=6 and holders 1,2,3 the absent run is a
-            // 3:3 tie and moves nothing. With node 4 holding, it is 4:2, a YES majority.
+            // 3:3 tie, under t_out=4, so it stays OUT. With node 4 holding, it is 4:2, which reaches t_out.
             auto absent = claim_of({c_id});
             const auto absent_handler = [absent](const WireInput &input) -> std::vector<WireReply> {
                 if (input.poll == nullptr) return {};
@@ -297,18 +302,23 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             f.host.run_for(50000);
             const auto s = f.host.stats(0);
             BOOST_CHECK(!f.host.truth(0).contains(id));
-            BOOST_CHECK(holds(s.reference, id));
-            BOOST_REQUIRE(find_record(s, id) != nullptr);
             BOOST_CHECK_EQUAL(s.latched_k, 6U);
             const auto *item = find_item(s, id);
-            BOOST_REQUIRE(item != nullptr);
             if (fourth_holds) {
-                BOOST_CHECK_GT(item->count_in, 0U);
-                BOOST_CHECK(item->preference == Preference::in);
-            } else {
-                BOOST_CHECK_EQUAL(item->count_in, 0U);
-                BOOST_CHECK_EQUAL(item->count_out, 0U);
+                // §8.1: at K from 4 to 6, t_in=K, so a holder short of unanimity sheds x, and its NO can end this
+                // record by FINAL-out. While the record stands, it stays in Ref, and the IN count is pinned.
+                if (find_record(s, id) != nullptr) {
+                    BOOST_CHECK(holds(s.reference, id));
+                    BOOST_REQUIRE(item != nullptr);
+                    BOOST_CHECK_GT(item->count_in, 0U);
+                }
+            } else if (item != nullptr) {
+                BOOST_CHECK_LE(item->count_in, item->count_out);
                 BOOST_CHECK(item->preference == Preference::out);
+            } else {
+                // Three holders of six fall short of t_in at the holders, who can shed x. Then a unanimous
+                // NO at this node reaches FINAL-out, which ends a Pending item with its record (§8.4).
+                BOOST_CHECK(find_record(s, id) == nullptr);
             }
             BOOST_CHECK_GT(negative, 0U);
             f.host.audit();
@@ -536,7 +546,8 @@ BOOST_AUTO_TEST_CASE(T10_wrong_body_is_peer_local_and_policy_rejection_is_not_fr
             // precedes row 4) makes it active on the next disclosure.
             f.host.admit(0, x);
             BOOST_CHECK(f.host.truth(0).contains(id));
-            const auto *open = find_body(f.host.stats(0), key_of(x));
+            const auto open_stats = f.host.stats(0);
+            const auto *open = find_body(open_stats, key_of(x));
             BOOST_REQUIRE(open != nullptr);
             BOOST_CHECK(open->body_class == BodyClass::open);
             BOOST_REQUIRE(f.host.run_until([&](const Host &h) { return holds(h.stats(0).advertised_ids, id); }, f.host.now() + 1000000));

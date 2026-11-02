@@ -1,6 +1,6 @@
 # Voting override: design note
 
-**Not normative.** The contract has no voting override (§7.6), and whether to keep it that way is an open owner question. Nothing in the specification, headers or tests may depend on this note. It records one design for a later version, moved out of the v2 text after review H6, and no part of it has been implemented or measured.
+**Superseded by contract v5 (§1.5 items 11 and 12, §7.6), and kept as history. Not normative.** Nothing in the specification, headers or tests may depend on this note. It records one design for a later version, moved out of the v2 text after review H6, and no part of it has been implemented or measured.
 
 ## What it would do
 

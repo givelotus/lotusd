@@ -1,14 +1,123 @@
 # Snowstorm executable contract
 
-## Contract v4.3 status
+## Contract v5.3.1 status
 
-**Contract v4.3 is a contract only. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `91ad2e58cd09bb13ededeabe3cbb877d91b1769d0ac02933fbe3295f6ac11c95`. That hash identifies a draft resolving the independent re-review of v3 and its v4 verification, with corrections from the math work and a new default `sample_size`, not a frozen revision. The v4.2 draft, SHA256 `fcf856bb476e3cfeb1014b86615d89ceca5b029b5c4be2933abfe11cb007713c`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.2-span.md`. The v4.1 draft, SHA256 `442fd5031635f07d049dd0cc982c2722e18d227c6dd94ab79dc1728c16a43706`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.1-span.md`. The v4 draft, SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4-span.md`. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
+**Contract v5.3.1 is a contract only, and its vote, conflict, catch-up and repair rules are a provisional candidate for owner review. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `ff499b8808352ba717d53d6d873943098774c8bfc7799ca22df2bdc67be9fee5`. That hash identifies a draft resolving the independent re-review of v3, its v4 verification, the node implementer's questions and the reviews of v4.4, v4.5, the v5 draft, v5, v5.1, v5.2, v5.3 and the node, with corrections from the math work and a new default `sample_size`, not a frozen revision. The v5.3 draft, SHA256 `a53ae4a8a1c2e9cd1583b51628b634e1316fecb2b01f1231cf548dbc564e977b`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.3-span.md`. The v5.2 draft, SHA256 `326e7de9e31a4f1ac60d281334d56270b2023c22e440f80076d9ef6134f44f46`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.2-span.md`. The v5.1 draft, SHA256 `40a7943fd13d52455fe418a4e710053a6ae2cd143d2e3643d48597a8ed5f3bb1`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.1-span.md`. The v5 draft, SHA256 `66ac5626e59ae0dfd1352bcfea8fa0c29f21e705b4b845f215eb31e5298bb651`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5-span.md`. The v4.5 draft, SHA256 `b5547770ad9ad033c85c4de0de28d4674cf48179f090f3e8b7ccc0513ef50723`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.5-span.md`. The v4.4 draft, SHA256 `2d7f493503d38358adb4e3da94b163ba81b65803a54a1cc3359b5d487d31c5e5`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.4-span.md`. The v4.3 draft, SHA256 `91ad2e58cd09bb13ededeabe3cbb877d91b1769d0ac02933fbe3295f6ac11c95`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.3-span.md`. The v4.2 draft, SHA256 `fcf856bb476e3cfeb1014b86615d89ceca5b029b5c4be2933abfe11cb007713c`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.2-span.md`. The v4.1 draft, SHA256 `442fd5031635f07d049dd0cc982c2722e18d227c6dd94ab79dc1728c16a43706`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.1-span.md`. The v4 draft, SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4-span.md`. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
 
-All its decisions are provisional and no owner answer exists yet, and the rules marked [SIM] are subject to a simulation lane. [DECISIONS.md](docs/DECISIONS.md) lists what is open.
+All its decisions are provisional. Rules marked [SIM] rest on a simulation model, not a node, and §13 states the gaps. **The model supports liveness at about 10% hostile peers, not 20%.** **§13 records an open defect: in the model, a valid body some honest nodes refuse stalls unrelated traffic with no attacker, and no rule here fixes it.** [DECISIONS.md](docs/DECISIONS.md) lists what is open. The owner hasn't decided the following provisional defaults, and can reverse any of them: K=37; an unresolved double spend may leave after bounded time and wait for a block; a node takes a double spend's winner through the holding set, and its host drops the loser from the mempool after a freeze, in bounded steps; a real conflict frozen on both sides stays split until the next tip; a flip may override first-seen. **The drop reverses an earlier default**, that a frozen winner doesn't replace the loser, which was the coordinator's recommendation and never the owner's. The simulation goes against that default as a standalone rule (§13).
+
+## What contract v5 changes for the node and tests
+
+| Rule | Sections | Node code | Oracles | Tests |
+|---|---|---|---|---|
+| Reversed hysteresis, caps, tie coin | §8.2 | `node_vote_rules.h` `update_majority`; `node_round.cpp` step 2 | `vote_model`, `constraint_scenario.h` | T13, T21, T27, T30, T37 |
+| FINAL-in gate | §8.3 | `node_vote_rules.h` `round_side` | `vote_model` | T13, T27. No change to `run_table_model`: table and digest are unchanged |
+| K latched and following `D` down (changed in v5.1) | §8.1 | `node_round.cpp` K latch | `vote_model` | T30 |
+| Preferred member, contested state, one body per bucket | §8.5 | `node_sets.cpp` conflict step and selection | `constraint_model`, `cut_model` | T18, T27, T37, T38, T49 |
+| Second body active OUT at a cut | §5.4 | `node_sets.cpp` `perform_cut` | `cut_model` | T18 |
+| Held, hold backoff, `frozen_conflict`, `HoldSpaceAvailable`, `HeldEvictable` | §§1.2, 1.3, 7.1, 7.3 | `node_recovery.cpp`, `node.cpp` | `set_class_model` | T10, T19, T31, T39 |
+| Cut window, empty-cut rule | §5.4 | `node.cpp`, `node_sets.cpp` | `cut_model` | T18, T29 |
+| Late replies | §§6.5, 6.9, 11.5 | `node_poller.cpp` | `vote_model` | T16, T21, T52 |
+| Catch-up | §§6.1, 6.2, 6.4-6.6, 6.11 | `wire.cpp`, `node_responder.cpp`, `node_poller.cpp`, `limits.cpp` | `wire_model`, `capture_model`, `set_class_model` | T11, T23, T32, T42-T46 |
+| Repair | §§6.1, 6.10, 6.12 | `wire.cpp`, `node_responder.cpp`, `node_poller.cpp`, `node_recovery.cpp` | `wire_model` | T11, T23, T47-T51 |
+| Peel work bound | §12 | `peeler_engine.cpp` | Bounds by hand | T12, T23 |
+| Holding set and loser drop | §§1.5, 7.6, 11.3 | Host only | Host cases | T40, T41, daemon boundary cases |
+
+## What contract v5.3.1 changes for the node and tests
+
+**Text only, with no rule changes.** T39 fixes the order when a body is over the count and `H` is also full: count first.
+
+## What contract v5.3 changes for the node and tests
+
+**Pinned rules changed: none in meaning.** The review's v5.2 "build, don't pin yet" items are now settled as below.
+
+| Rule | Change | Node code | Oracles | Tests |
+|---|---|---|---|---|
+| §1.5 count refusal | Lists only outpoints at the limit. Host sentence, and the core and its checks don't change | Host | None | T39, host case |
+| §8.5 bound at one spender | A clock keeps running, and the bound still fires, once an outpoint is down to one spender | `node_sets.cpp` | `constraint_model` | T38 |
+| §8.5 restart | **Reverses v5.2's "a lift leaves a running clock alone".** The first lift with a running clock restarts it, once per outpoint per tip, with a third bit. No bound bit is set on an outpoint carrying a denial bit | `node_sets.cpp`, `limits.cpp` | `constraint_model` | T38, T45 |
+| §6.11 costs | Restores a sentence v5.1's edit cut. No rule changes | None | None | None |
+| §7.7 evidence gate | **Optional, off by default, an owner decision.** `Config.evidence_gate`, `FetchBody.displace`, `gate_fetches`. Building it is optional, and with the flag off nothing may differ | `node_recovery.cpp`, `node_round.cpp` if built; host | None required | T54, only with the flag on |
+
+**Settled from `v6n2`:** N2, N3 and N7 close, with no rule, and §6.11 says what the model shows, including a stall under loss. FINAL-out works in catch-up as it does elsewhere, so the retire step needn't stay switchable. **Owner decisions with no rule here:** a refuser majority vote, and a lone body's mark or clock at refusal (§13).
+
+## What contract v5.2 changes for the node and tests
+
+**The build-and-pin list in the v5.1 delta review is unchanged.** The additions below touch those rules only where shown, and each adds to the rule rather than changing it.
+
+| Rule | Change | Pinned rule touched? | Node code | Tests |
+|---|---|---|---|---|
+| §7.3 `hold_limit` | The core marks a listed outpoint only with fewer than two tracked spenders | **Marks: yes, additive.** The review listed this as don't-pin. `conflict_outpoints` checks, including nonempty, don't change, since the core applies the test | `node_recovery.cpp` | T38, T39 |
+| §1.5 item 11 | `hold_limit` only after validation, else `hold_budget` | No. Host only | Host | T39, host case |
+| §8.5 limit | A conflict set with no room for a record is contested with no record | No. The review left this unspecified | `node_sets.cpp`, `limits.cpp` | T38 |
+| §8.5 exit 2 | A lift doesn't restart a running clock, and the bound bit can follow | No. The review listed this as don't-pin. No new state | `node_sets.cpp` | T38, T45 |
+| §6.11 probe | Sent after the round's polls | **Probe frame: additive order only** | `node_poller.cpp` | T43 |
+| §§6.11, 6.12 timers | `mode=2` and REPAIR_REQ keep separate timers | **§6.12's limits: states what was open** | `node_responder.cpp` | T46, T50 |
+| §6.8 | The "never returns to probing" sentence is limited to sizing | No | None | Sizing tests |
+| §6.11 retained | Every overlay of the tip, at most M records, found by index | No. States §§5.6 and 12 | `node_responder.cpp`, if it scans | T46 |
+
+**Held, with no rule:** FINAL-out during catch-up (keep the retire step switchable), and any claim about catch-up finishing under traffic. The review's N2, N3 and N7 came from a model without the retained-root comparison.
+
+## What contract v5.1 changes for the node and tests
+
+**Rules the v5 review listed as ready, changed here.** Everything else on that list is unchanged, byte for byte where this table doesn't name it.
+
+| Ready rule | Change | Why |
+|---|---|---|
+| §5.4 selection, condition 3 | Reads "it isn't contested", since marks are by outpoint. A contested body still isn't selected, and stays open | B1 |
+| §1.5 item 12 drop steps | Adds a `loser_step_pause` between steps, starting value 1 ms. Additive, host only | M3 |
+| §7.3 event field | `conflicting_body` is replaced by `conflict_outpoints`, and `hold_budget` is added | B1, M2: the core can't derive an untracked body's outpoints |
+| §6.9 late record | Adds the 82-byte length rule | L1 |
+| §6.12 responder | Its interval is `catchup_serve_interval`, now 500 ms | B2 |
+| §12 peel | The form is unchanged. Retries get a rate (§6.7), which the review made a condition of this rule | H3 |
+
+**New or changed work.**
+
+| Rule | Sections | Node code | Oracles | Tests |
+|---|---|---|---|---|
+| Marks by outpoint to the tip, clocks across rollover, FINAL-in and tracking lifts | §§5.5, 7.3, 8.5, 8.7, 11.3, 12 | `node_sets.cpp`, `node_round.cpp`, `limits.cpp` | `constraint_model`, `cut_model` | T27, T38 |
+| A contested body activated by disclosure, in both columns | §7.1 row 2 | `node_recovery.cpp` | `set_class_model` | T19 |
+| `hold_budget`, `conflict_outpoints`, recovery after `HoldSpaceAvailable` | §§1.5, 7.3 | `node_recovery.cpp`, `node.cpp`; host | `set_class_model` | T10, T31, T39 |
+| K follows `D` down at each round start | §8.1 | `node_round.cpp` | `vote_model` | T30 |
+| Catch-up: `> K-a` trigger, paced rounds, probe outside K, exit, serve interval | §§6.9, 6.11, 10, 12 | `node_round.cpp`, `node_poller.cpp`, `node_responder.cpp`, `limits.cpp` | `set_class_model`, `vote_model` | T32, T42-T46 |
+| Retry rate | §§6.7, 12 | `node_poller.cpp` | Hand count | T12, T53 |
+
+## Test-lane questions answered in v5
+
+These answer `src/snowstorm/test/v2/CONTRACT-QUESTIONS.md` at `5ac464ff5a` on `snowstorm/node-tests`. C1 stays as §6.2 says, and C5 needs no contract text.
+
+| Q | Rule | Sections | Effect |
+|---|---|---|---|
+| C2 | The test's reading is right. An even split sheds the pair through NO votes. With a common body, `W` becomes that body and it can freeze. With only the pair, nothing can | §13 | T33 is replaced for v5 (retirement map). Its `design_pending` tag can go when that case exists |
+| C3 | `s`, first and last K and `a` are u32, and the tag is 21 bytes with no terminator. Both existing generators already do this, so **the digest doesn't change** | §8.3 | None |
+| C4 | `stats()` makes no commitment call. `working_root` is the root as last computed, current at each POLL and `Frozen`. Calls at construction are allowed | §§1.6, 10 | T28 stands as read |
+| C6 | The test's reading stands. A hash is required only on the named rows, and `not_found`/matched is legal. The `events.h` comment is corrected | §7.3 | `T8_body_result_ignored_hash_fields_do_not_become_contract_errors` stands |
+| C7 | The test's reading stands, with `ghost_removals` and `stale_body_outcomes` named as well | §11.5 | None |
+| C8 | A node still doesn't count its own preference. The tie coin of §8.2 is the tie-break, and §13 no longer permits this lock | §8.2 | T9 must pass at zero jitter |
+
+## Implementation questions answered in v4.4 and v4.5
+
+These answer Q1 to Q13 of `src/snowstorm/src/CONTRACT-QUESTIONS.md` at `78b6974c1b` on `snowstorm/node-impl`. "Stands" means the implementer's reading is now the rule, and needs no node change.
+
+| Q | Rule | Sections | Node code | Tests |
+|---|---|---|---|---|
+| 1 | Stands. Only reply kinds 1 to 4 correlate. An unknown kind leaves the slot open and is counted | §6.5 | None | T23: add the case |
+| 2 | Stands. A well-formed exclusion list that doesn't decode is terminal, no effects, no penalty | §§6.6, 6.10 | None | T23: pin it |
+| 3 | Stands. §5.1 is right and §7.2 is corrected: a probation-marked Pending ID is in `P`, not `Ref` | §7.2 | None | T19 row 5 already covers it |
+| 4 | Stands. The limit is 8 whatever `D` is | §§7.2, 12 | None | None |
+| 5 | Stands. Field meanings are now stated | §12, `stats.h` | None | None |
+| 6 | Stands. A probe above this node's M abstains | §§6.1, 12 | None | T23: pin it |
+| 7 | **Changed.** A parent requirement is met by TxId: any one body with that TxId in `O_{k-1} ∪ W` satisfies it | §§3.1, 5.4, 8.5 | `node_sets.cpp`: both parent counts, and §8.5's closure | T18, T27: add a child with two tracked variants. `cut_model` and `constraint_model` require every tracked body and need this rule |
+| 8 | **New in v4.5, replacing v4.4's sit-out.** At most one automatic idle cut between round ends. Selection doesn't depend on earlier votes, and a voted-off node re-selects at most once per round until the tip | §5.4 | `node.cpp` `idle_cut_ready`, `next_wakeup`, TimerFired handling; `node_sets.cpp` `perform_cut`; the empty-cut exception and round-end reset | T18: `T18_large_deferred_open_set_with_zero_interval_pins_cuts_per_message` changes, and add the limit's cases. T29 and `cut_model` stay as at v4.3 |
+| 9 | Stands. The `set_size` limit is 262112 for every node | §6.1 | None | T23 already covers it |
+| 10 | **Changed.** FINAL-in with stored OUT cannot exist: reaching FINAL-in sets stored IN | §8.4 | `node_round.cpp`, the staged FINAL-in step | T27 (seed 2730009), T13. `constraint_scenario.h` and `vote_model` share the old reading and need this rule |
+| 11 | Stands. A peel over its claim limit commits nothing | §12 | None | T23: pin it |
+| 12 | Stands in effect. A cut is due whenever `W` becomes empty, which removes the difference between §5.3 and §5.4 | §5.4 | None | T18: pin it |
+| 13 | **Corrected text.** §13 now separates small populations from the binomial limit | §13 | None | `T33_stated_splits_stop_both_sides_and_the_next_tip_recovers` uses a population of 39, where the majority does freeze. It has to change its population or its expectation |
 
 No manifest for any contract after v1 exists. `ACCEPTANCE.sha256` still records v1, and it is unchanged. **`check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` therefore fail at this commit, and this is expected.** The checked-in specification, this file and `node.h` differ from the v1 manifest, and `include/snowstorm/v2/` contains files it does not list. Do not update the manifest to make them pass. [The freeze procedure](docs/V2-FREEZE-PROCEDURE.md) defines how the contract freezes, and how to verify v1 from its own commits in the meantime.
 
-Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted, changed or retired, with its node count. Build counts, trial results and link states below are v1 history, and are not evidence for v4.3.
+Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted, changed or retired, with its node count. Build counts, trial results and link states below are v1 history, and are not evidence for v5.
 
 ### Contract changes to the sections below
 

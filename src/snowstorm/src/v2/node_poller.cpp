@@ -15,6 +15,15 @@ void SnowstormNode::Impl::resolve_terminal(Slot &slot, TerminalCause cause) {
     slot.state = SlotState::terminal;
     slot.cause = cause;
 }
+/** §6.9: an unanswered slot becomes its peer's late record, unless a younger record stands. */
+void SnowstormNode::Impl::note_late_record(const Slot &slot) {
+    const auto peer = peer_timing_.find(slot.peer);
+    if (peer == peer_timing_.end()) return;
+    auto &state = peer->second;
+    if (state.late_poll_id != 0 && now_ - state.late_sent < config_.max_round_duration) return;
+    state.late_poll_id = slot.poll_id;
+    state.late_sent = slot.sent;
+}
 void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, rules::ItemVote vote) {
     if (vote == rules::ItemVote::abstain) return;
     if (vote == rules::ItemVote::yes) ++record.yes; else ++record.no;
@@ -68,6 +77,12 @@ void SnowstormNode::Impl::drop_retained(std::size_t slot) {
 }
 /** §6.5: only a correlated frame is parsed. */
 void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes) {
+    // §6.11: a probe reads only the kind, and for an abstention its reason. It is never parsed.
+    if (round_.open && round_.probe_poll_id != 0 && peer == round_.probe_peer && correlation.poll_id == round_.probe_poll_id) {
+        round_.probe_answered = correlation.kind != Kind::reply_abstain;
+        round_.probe_poll_id = 0;
+        return;
+    }
     std::size_t slot_index = round_.slots.size();
     if (round_.open) {
         for (std::size_t i = 0; i < round_.slots.size(); ++i) {
@@ -75,6 +90,15 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
         }
     }
     if (slot_index == round_.slots.size()) {
+        // §6.9: only after no current slot matched. Reads the fixed bytes only, and casts no vote.
+        auto &timing = peer_timing_.find(peer)->second;
+        if (correlation.kind != Kind::reply_abstain && timing.late_poll_id != 0 && correlation.poll_id == timing.late_poll_id) {
+            state.estimate = std::max<Time>(1, now_ - timing.late_sent);
+            timing.late_poll_id = 0;
+            ++counters_.late_replies;
+            return;
+        }
+        if (correlation.kind == Kind::reply_abstain && abort_repair_on_abstain(peer, correlation.poll_id)) return;
         ++counters_.stale_replies;
         return;
     }
@@ -107,7 +131,10 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
     if (const auto *abstain = std::get_if<ReplyAbstain>(&*parsed.message)) {
         // An abstention does not measure transfer of a reply (§6.9).
         switch (abstain->reason) {
-        case AbstainReason::behind_epoch: resolve_terminal(slot, TerminalCause::abstain_behind_epoch); break;
+        case AbstainReason::behind_epoch:
+            resolve_terminal(slot, TerminalCause::abstain_behind_epoch);
+            ++round_.behind_abstentions;
+            break;
         case AbstainReason::prefix_mismatch:
             resolve_terminal(slot, TerminalCause::abstain_prefix_mismatch);
             ++round_.prefix_mismatches;
@@ -152,7 +179,10 @@ void SnowstormNode::Impl::vote_all(Slot &slot, std::span<const ShortId> asserted
         vote(record, slot, rules::asserted_vote(yes));
         if (yes && record.candidate) ++agreeing;
     }
-    if (agreeing == round_.candidates.size() && asserted.size() == round_.candidates.size()) ++counters_.same_ids_different_root;
+    if (agreeing == round_.candidates.size() && asserted.size() == round_.candidates.size()) {
+        ++counters_.same_ids_different_root;
+        slot.same_ids = true;
+    }
 }
 void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     if (reply.root_vote == round_.root) {
@@ -160,6 +190,7 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
         misbehaved(slot.peer, Misbehavior::inconsistent_reply);
         return;
     }
+    slot.root_vote = reply.root_vote;
     // set_size needs no limit here: the checked sum below ties it to lists that are limited.
     if (reply.missing.size() + reply.wanted.size() > limits_.max_outbound_claims) {
         resolve_terminal(slot, TerminalCause::over_limit);
@@ -207,6 +238,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         misbehaved(slot.peer, Misbehavior::inconsistent_reply);
         return;
     }
+    slot.root_vote = reply.root_vote;
     // Q9 as for a poll. An exclusion list longer than Ref plus every claim could never be valid.
     if (reply.set_size > detail::LARGEST_CONFIGURABLE_M || reply.cells.size() > limits_.max_cells ||
         reply.exclusions.size() > limits_.max_set_size + limits_.max_outbound_claims) {
@@ -216,7 +248,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
     ++round_.sizing.fallback_replies;
     const auto donor = slot.peer;
     std::vector<ShortId> reference;
-    collect_reference(reference);
+    poller_reference(reference);
     std::vector<SymbolIndex> indices(reply.cells.size());
     std::vector<Cell> encoded(reply.cells.size());
     for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
@@ -261,7 +293,10 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
                 if (yes && record.candidate) ++agreeing;
             }
             const auto asserted = static_cast<unsigned __int128>(reply.set_size) - reply.exclusions.size();
-            if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) ++counters_.same_ids_different_root;
+            if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) {
+                ++counters_.same_ids_different_root;
+                slot.same_ids = true;
+            }
             ++round_.sizing.decoded_replies;
             const std::uint64_t count = plus.size() + minus.size();
             sizing_policy_->record(DecodedObservation{count, count});
@@ -283,31 +318,50 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         if (item.sign == Sign::positive) discover(item.item, donor);
     }
 }
-/** §6.7: retried in poll order until none is dirty. Rescue discovers donors and starts fetches,
- * adds no observation and upgrades no earlier abstention. */
+/** §6.11: a catch-up round decodes against Ref ∪ IDs(O). */
+void SnowstormNode::Impl::poller_reference(std::vector<ShortId> &out) const {
+    collect_reference(out);
+    if (!round_.cumulative) return;
+    std::vector<ShortId> frozen, merged;
+    collect_frozen_ids(frozen);
+    merged.reserve(out.size() + frozen.size());
+    std::set_union(out.begin(), out.end(), frozen.begin(), frozen.end(), std::back_inserter(merged));
+    out.swap(merged);
+}
+/** §6.7: retries have a rate. At the end of an apply at least rescue_interval after the last retry,
+ * one peel attempt on the next dirty reply in poll order. Changes it causes wait for a later retry. */
 void SnowstormNode::Impl::run_rescue() {
-    for (;;) {
-        std::size_t next = round_.retained.size();
-        for (std::size_t i = 0; i < round_.retained.size(); ++i) {
-            if (round_.retained[i].dirty && (next == round_.retained.size() || round_.retained[i].slot < round_.retained[next].slot)) next = i;
-        }
-        if (next == round_.retained.size()) return;
-        round_.retained[next].dirty = false;
-        std::vector<ShortId> reference;
-        collect_reference(reference);
-        const auto slot = round_.retained[next].slot;
-        const auto donor = round_.retained[next].peer;
-        const auto peeled = run_peeler(reference, round_.retained[next].residual, limits_.max_outbound_claims);
-        if (peeled.error != Error::ok && peeled.error != Error::capacity) {
-            ++counters_.peel_contradictions;
-            continue;  // The attempt is discarded and the reply stays for a later change.
-        }
-        commit_decodes(peeled, donor, false);
-        const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
-        if (peeled.done) drop_retained(slot);
-        for (const auto &item : committed) {
-            if (item.sign == Sign::positive) discover(item.item, donor);
-        }
+    auto &retained = round_.retained;
+    if (std::none_of(retained.begin(), retained.end(), [](const auto &reply) { return reply.dirty; })) return;
+    if (last_rescue_ && now_ - *last_rescue_ < config_.rescue_interval) {
+        ++counters_.rescues_deferred;
+        return;
+    }
+    // Poll order starting after the last one retried, wrapping round.
+    std::size_t next = retained.size();
+    for (std::size_t i = 0; i < retained.size(); ++i) {
+        if (!retained[i].dirty) continue;
+        if (next == retained.size()) { next = i; continue; }
+        const auto rank = [&](std::size_t slot) { return slot >= round_.rescue_cursor ? slot - round_.rescue_cursor : slot + round_.slots.size(); };
+        if (rank(retained[i].slot) < rank(retained[next].slot)) next = i;
+    }
+    last_rescue_ = now_;
+    retained[next].dirty = false;
+    std::vector<ShortId> reference;
+    poller_reference(reference);
+    const auto slot = retained[next].slot;
+    const auto donor = retained[next].peer;
+    round_.rescue_cursor = slot + 1;
+    const auto peeled = run_peeler(reference, retained[next].residual, limits_.max_outbound_claims);
+    if (peeled.error != Error::ok && peeled.error != Error::capacity) {
+        ++counters_.peel_contradictions;
+        return;  // The attempt is discarded and the reply stays for a later change.
+    }
+    commit_decodes(peeled, donor, false);
+    const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
+    if (peeled.done) drop_retained(slot);
+    for (const auto &item : committed) {
+        if (item.sign == Sign::positive) discover(item.item, donor);
     }
 }
 } // namespace snowstorm::v2

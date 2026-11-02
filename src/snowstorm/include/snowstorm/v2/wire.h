@@ -36,9 +36,9 @@ static_assert(POLL_HEADER_MAX == 156 && REPLY_HEADER_MAX == 140 && DIFF_HEADER_M
 static_assert(WIRE_MAX_CELLS == 74892 && WIRE_MAX_IDS == 262123);
 
 /** §6.1: exact wire discriminants. */
-enum class Kind : std::uint8_t { poll = 0, reply_match = 1, reply = 2, reply_diff = 3, reply_abstain = 4 };
+enum class Kind : std::uint8_t { poll = 0, reply_match = 1, reply = 2, reply_diff = 3, reply_abstain = 4, repair_req = 5, repair_reply = 6 };
 /** §6.1: POLL cell selection. */
-enum class PollMode : std::uint8_t { prefix = 0, probe = 1 };
+enum class PollMode : std::uint8_t { prefix = 0, probe = 1, cumulative = 2 };
 /** §6.1: why a responder cast no vote. Exact byte values. */
 enum class AbstainReason : std::uint8_t {
     behind_epoch = 0, prefix_mismatch = 1, resource_limited = 2, tip_mismatch = 3,
@@ -94,8 +94,33 @@ struct ReplyAbstain {
     Header header;
     AbstainReason reason{AbstainReason::resource_limited};
 };
-/** §6.1: the five wire message kinds. */
-using Message = std::variant<Poll, ReplyMatch, Reply, ReplyDiff, ReplyAbstain>;
+/** §§6.1,6.12: one ID range of a repair request. */
+struct RepairRange {
+    ShortId lo{};
+    ShortId hi{};
+};
+/** §§6.1,6.12: kind 5. */
+struct RepairReq {
+    Header header;
+    Nonce nonce{};
+    Root root{};
+    std::uint8_t scope{};
+    std::vector<RepairRange> ranges;
+};
+/** §§6.1,6.12: the answer for one range. hashes is nonempty only where lo equals hi. */
+struct RepairRangeReply {
+    std::uint64_t count{};
+    Proof xor_value{};
+    std::vector<TxHash> hashes;
+};
+/** §§6.1,6.12: kind 6. */
+struct RepairReply {
+    Header header;
+    Root root_vote{};
+    std::vector<RepairRangeReply> ranges;
+};
+/** §6.1: the seven wire message kinds. */
+using Message = std::variant<Poll, ReplyMatch, Reply, ReplyDiff, ReplyAbstain, RepairReq, RepairReply>;
 
 /** §6.1: structural parse result. No partial message escapes an error. */
 enum class ParseError : std::uint8_t {

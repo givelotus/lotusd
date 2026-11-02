@@ -51,8 +51,9 @@ struct Config {
     /** §5.4: cut at freeze, at tip and when an idle cut is due. When false, only
      * EpochCutRequest cuts. */
     bool auto_cut{true};
-    /** §5.4: smallest spacing of automatic idle cuts, and so of re-votes. Zero is
-     * unmeasured and subject to simulation. */
+    /** §5.4: smallest spacing of automatic idle cuts, and so of re-votes. No nonzero value is
+     * known safe. In the simulation model, not a node, nonzero values fail at about 3 to 4
+     * ticks at moderate arrival rates. The bound is in time, not rounds. */
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};
@@ -62,6 +63,21 @@ struct Config {
     Time final_in_wait_limit{30000000};
     /** §7.5: longest wait for the TxAdmitted owed after an admitted outcome. */
     Time awaiting_admission_limit{30000000};
+    /** §7.7: optional evidence gate. An owner decision, off by default: not shown safe. */
+    bool evidence_gate{false};
+    /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. */
+    std::uint32_t contested_bound{30};
+    /** §6.11: placeholder values, none measured. */
+    Time catchup_behind_wait{60000000};
+    Time catchup_poll_interval{1000000};
+    Time catchup_serve_interval{500000};
+    Time catchup_standing_interval{10000000};
+    /** §6.7: node-wide spacing of retained-reply retries. A placeholder, not measured. */
+    Time rescue_interval{125000};
+    /** §6.12: placeholder values, none measured. */
+    std::uint32_t repair_concurrency{4};
+    std::uint32_t repair_bucket_max{4};
+    Time repair_peer_interval{10000000};
     /** §12: indexed spent-input limits. Zero selects the derived default. */
     std::uint64_t max_indexed_inputs{};
     std::uint64_t max_inputs_per_body{};
