@@ -234,6 +234,14 @@ bool SnowstormNode::Impl::select_state(const Header &header, const detail::Batch
     history = &batches_[static_cast<std::size_t>(found->second - 1)];
     return true;
 }
+/** §6.11: how many batches lead up to the retained overlay with this root, or 0 if none has it. An
+ * overlay root is the next epoch's prefix root, so the prefix index serves both, and the first
+ * prefix, which no overlay has, is the only entry to skip. */
+std::size_t SnowstormNode::Impl::retained_overlay_count(const Root &root) const {
+    if (root == prefix_root_) return batches_.size();
+    const auto found = prefix_index_.find(root);
+    return found == prefix_index_.end() ? 0 : static_cast<std::size_t>(found->second - 1);
+}
 /** §6.4, in its stated order. */
 void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, ByteSpan bytes) {
     const auto parsed = parse(bytes);
@@ -330,13 +338,12 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
             proof_over(std::move(candidates));
             return;
         }
-        std::vector<ShortId> prefix;
-        for (const auto &batch : batches_) {
-            prefix.insert(prefix.end(), batch.ids.begin(), batch.ids.end());
-            if (poll.root == batch.overlay_root) {
-                proof_over(std::move(prefix));
-                return;
-            }
+        // Found by index. Only the proof's own IDs are then walked, and the poll's charge covers those.
+        if (const auto overlays = retained_overlay_count(poll.root); overlays != 0) {
+            std::vector<ShortId> prefix;
+            for (std::size_t i = 0; i < overlays; ++i) prefix.insert(prefix.end(), batches_[i].ids.begin(), batches_[i].ids.end());
+            proof_over(std::move(prefix));
+            return;
         }
     } else if (poll.root == selected_root) {
         if (history != nullptr) candidates = history->ids;

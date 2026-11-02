@@ -73,10 +73,6 @@ constexpr RoundSide round_side(std::uint32_t yes, std::uint32_t no, std::uint32_
 }
 /** §8.1 [D13]: K follows D down at a round start, and nothing else lowers it. */
 constexpr bool lowers_k(std::uint32_t d, std::uint32_t k) noexcept { return d < k; }
-/** §8.4 against the review's N2: whether FINAL-out retires an item's bodies during catch-up. v5.1 says
- * it does, and a node then deadlocks on an ID it retired, so v5.2 may turn this off. When off, the OUT
- * run still moves the stored preference, and the item stays active with its run at the top. */
-constexpr bool FINAL_OUT_RETIRES_IN_CATCHUP{true};
 /** §§8.3, 8.4: the item reaches FINAL on this side at its first qualifying length. */
 constexpr bool final_gate(bool run_qualifies, detail::RunSide) noexcept { return run_qualifies; }
 /** §8.4: FINAL-in sets the stored preference to IN, whatever the counters say. They keep their values. */

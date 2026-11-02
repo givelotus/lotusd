@@ -303,7 +303,6 @@ void SnowstormNode::Impl::score_items() {
             ++item.run_length;
             item.run_score += table_->score(k, support);
         }
-        if (side == detail::RunSide::out && catchup_ && !rules::FINAL_OUT_RETIRES_IN_CATCHUP) continue;
         if (rules::final_gate(run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score), side)) staged.emplace_back(record.id, side);
     }
     for (const auto &[id, side] : staged) {
