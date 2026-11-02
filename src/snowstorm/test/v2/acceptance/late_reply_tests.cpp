@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 //
-// Contract v5 §6.9's late record (T52, and the new obligations of T16 and T21), and the live scenarios
+// Contract v5.1 §6.9's late record (T52, and the new obligations of T16 and T21), and the live scenarios
 // that it and the tie coin were written to clear (T7, T52), at zero link jitter. None pins a time: a
 // stuck node shows up as the wait running out, against a generous budget.
 #include "fixture_v2.h"
@@ -88,7 +88,7 @@ HostOptions cheap() {
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // Mutation: discarding a late reply leaves the estimate stale. Letting it vote moves the counters.
-// Decoding or fetching from it fails the fetch and decode checks. Parsing it fails on the garbage tail.
+// Decoding or fetching from it fails the fetch and decode checks. Parsing it fails on the bare frame.
 BOOST_AUTO_TEST_CASE(T52_late_reply_sets_the_estimate_and_does_nothing_else) {
     const auto c = make_body(52000), hidden = make_body(52001);
     Scripted s(52000, K8, 512, {c}, k8, with_rtt(1000));
@@ -124,12 +124,37 @@ BOOST_AUTO_TEST_CASE(T52_late_reply_sets_the_estimate_and_does_nothing_else) {
     // Only fixed bytes are read: a valid header with a garbage tail measures, unpunished.
     auto second = leave_unanswered(d, peer);
     s.host.run_for(1000);
-    auto garbage = match_reply(second.poll, {idc});
-    garbage.resize(85); // Correct fixed bytes, then a frame no parser would accept.
-    s.host.inject(s.node, peer, garbage);
+    auto bare = match_reply(second.poll, {idc});
+    bare.resize(oracle_wire::HEADER); // Exactly the 82 fixed bytes: no parser would accept this MATCH.
+    s.host.inject(s.node, peer, bare);
     const auto tail = s.host.stats(s.node);
     BOOST_CHECK_EQUAL(tail.counters.late_replies, again.counters.late_replies + 1);
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
+}
+
+// Mutation: reading offsets 74-81 out of a shorter frame, as a bounds slip would, measures here. Treating it as
+// ignorable loses §6.5's report. Spending the record fails the frame that follows it.
+BOOST_AUTO_TEST_CASE(T52_a_frame_under_82_bytes_sets_no_estimate_and_is_malformed) {
+    const auto c = make_body(52100);
+    Scripted s(52100, K8, 512, {c}, k8, with_rtt(1000));
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c);
+    const PeerId peer = d.await(120000000, 0).round.slots.front().peer;
+    d.abstain_all();
+    const auto left = leave_unanswered(d, peer);
+    s.host.run_for(1000);
+    const auto before = s.host.stats(s.node);
+    auto shorter = match_reply(left.poll, {idc});
+    shorter.resize(oracle_wire::HEADER - 1);
+    s.host.inject(s.node, peer, shorter);
+    auto after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(after.counters.late_replies, before.counters.late_replies);
+    BOOST_CHECK_EQUAL(estimate_of(after, peer), estimate_of(before, peer));
+    BOOST_CHECK_EQUAL(s.host.ledger(s.node).reports.size(), 1U);
+    s.host.run_for(1000);
+    s.host.inject(s.node, peer, match_reply(left.poll, {idc}));
+    after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(after.counters.late_replies, before.counters.late_replies + 1);
 }
 
 // Mutation: letting kind 4 measure moves the estimate, or spends the record, and fails the later reply.

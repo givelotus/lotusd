@@ -6,7 +6,23 @@ Each entry names the section, the reading the tests take and where the reading i
 
 The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and those entries below are history. C1 and C5 stand as they were.
 
-**Held for contract v5.1, not pinned.** T38's parts on a `hold_limit` mark and its lifetime, including clearing at rollover. T43 and T45 (catch-up completion). T42, T44 and T46, since the review clears none of §6.11. `conflicting_body` when nothing tracked can be named, and budget exhaustion with `HoldSpaceAvailable`. K lowering: every T30 case carries `@design_pending` with its v4.5 expectations, which are stale until the rule is settled. T32's isolation half also stays tagged. T51's append after a collision in a frozen batch depends on §6.11, so only the responder's scope 1 is pinned.
+**Held by the review of contract v5.1, tagged `@design_pending` or not written.** "Every `hold_limit` marks" and `conflict_outpoints` nonempty with two tracked spenders (`T38_pending_every_hold_limit_marks_with_two_tracked_spenders`). The denial lift's clock and "rejoins" (`T38_pending_denial_bit_lifts_when_the_refused_body_is_tracked`). The clock's limit behaviour. FINAL-out during catch-up. Catch-up reaching a peer's root under traffic or with a retired ID. Recovery after `HoldSpaceAvailable` on a denied route. Any figure from §13's denial band table, and §13's refused-body defect. T45's rows other than the frozen loser wait on these.
+
+**Readings taken from contract v5.1.**
+
+- **§6.11: where a probe is listed.** §12 gives it an extra slot, and `Stats.round.slots` isn't said to include it. The tests find a probe by its frame and filter it from a cumulative round's K polls.
+- **§6.7: the first retry.** With no earlier retry, the first `apply` is read as eligible. Tests that need a retry to have run advance `rescue_interval` and fire a timer, so they accept either reading.
+- **§6.7: counting attempts.** `Stats` has no attempt count. T53 counts falls in `retained_reply_cells`, which a full decode causes, so a retry that decodes nothing isn't seen. `rescues_deferred` is checked only to be nonzero.
+- **§8.5 at `max_indexed_inputs`.** The limit counts outpoint records, each a mark, a clock or both (§12). T38 pins the exact drop count on a run with no clock, since a clock's limit behaviour isn't pinned.
+- **§7.1 row 2, idle column.** A contested body's disclosure makes no cut due. Whether it counts in `idle_disclosures` isn't stated, and isn't pinned.
+- **§8.5 and `contested_sets`.** Marks are by outpoint, so what this counter counts isn't stated. Tests check it only for zero before a bound and nonzero after. Behaviour is checked through the flags and the root.
+- **§6.11 T42's 35% share.** Read as sampled slots at K=37, D=100: the trigger needs more than 14 of the 37 slots, so the case counts its own draw and expects entry on that round.
+- **§6.11 standing interval.** The wait runs from entering catch-up. The cases allow one standing interval's margin past it before they require the spacing.
+- **§8.5 and §10: `blocked_by_conflict` on a contested member.** §8.5 says a contested body isn't blocked by the conflict step, so T38's contested-member case expects the flag clear. It's the only T38 case that pins the flag.
+- **§8.1: K below 8 under loss.** The text says K below 8 tolerates no fault, so T16's lossy arm runs at K=8 and its lossless arms at K=3 and 4. The lossy arm asserts exact sets and no exclusions, and a node may have frozen them by then.
+- **A sentence cut short.** §6.11's "Costs and open points" paragraph reads, in full, "A retained-overlay MATCH", in the span with the stated hash. v5's text went on. Nothing is pinned from it.
+
+**Not reachable from the core's public API.** §1.5 item 12 with `loser_step_pause`, and §1.5's one-shot, per-donor, script-budget and `H` limits, are host behaviour. T39's host arms and T40 need the daemon boundary. T53's time per attempt at M=65536 is a measurement and has no case.
 
 **Readings the tests take.**
 

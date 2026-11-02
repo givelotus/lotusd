@@ -71,7 +71,10 @@ struct RepairPeer {
                 if (entry.first >= range.lo && entry.first <= range.hi) inside.push_back(entry);
             }
             ow::RepairRangeReply row;
-            row.count = inside.size();
+            // §6.12: the count is of candidate IDs. A hash list is the bodies under one.
+            std::set<ShortId> ids;
+            for (const auto &entry : inside) ids.insert(entry.first);
+            row.count = ids.size();
             row.xor_value = bucket_xor(request.nonce, inside);
             if (range.lo == range.hi) {
                 for (const auto &entry : inside) row.hashes.push_back(entry.second);
@@ -123,6 +126,20 @@ struct Rig {
             }
             auto claim = claimed(ids);
             claim.root = root ? *root : other_root(polls[i].poll.root);
+            d.send(polls[i], diff_reply(polls[i], claim));
+        }
+    }
+    /** `reporters` name `root` in a DIFF, and the rest answer MATCH: every slot votes YES on `ids`, so the
+     * items stay IN, while no root success forms below `a` matches. */
+    void report_with_all_voting_yes(Driver &d, const IdSet &ids, std::uint32_t reporters, const Root &root) {
+        const auto polls = d.polls();
+        for (std::uint32_t i = 0; i < polls.size(); ++i) {
+            if (i >= reporters) {
+                d.send(polls[i], match_reply(polls[i].poll, ids));
+                continue;
+            }
+            auto claim = claimed(ids);
+            claim.root = root;
             d.send(polls[i], diff_reply(polls[i], claim));
         }
     }
@@ -329,9 +346,10 @@ BOOST_AUTO_TEST_CASE(T48_narrowing_finds_one_differing_bucket_at_small_and_large
             Rig rig(48000 + others, surviving, 8192);
             Driver d(rig.host, rig.node);
             IdSet ids;
+            // §8.5: one body per bucket contributes, so the peers' candidate under this ID is b1 alone.
             for (const auto &body : surviving) {
                 ids.insert(rig.host.id_of(rig.node, body));
-                rig.repair->truth.emplace_back(rig.host.id_of(rig.node, body), body->tx_hash());
+                if (body != b0) rig.repair->truth.emplace_back(rig.host.id_of(rig.node, body), body->tx_hash());
             }
             rig.repair->truth.emplace_back(COLLISION_ID, b1->tx_hash());
             std::sort(rig.repair->truth.begin(), rig.repair->truth.end());
@@ -385,12 +403,12 @@ BOOST_AUTO_TEST_CASE(T49_one_body_per_bucket_lower_key_then_adoption_at_a_report
             const auto twin_root = oracle_root({key_of(c), key_of(higher)});
             // One short of `a` reports of the substituted root, with the ID still YES.
             d.await();
-            rig.report_same_ids(d, {idc, COLLISION_ID}, threshold(K32) - 1, twin_root);
+            rig.report_with_all_voting_yes(d, {idc, COLLISION_ID}, threshold(K32) - 1, twin_root);
             d.end_round();
             BOOST_CHECK(rig.host.stats(rig.node).working_root == oracle_root({key_of(c), key_of(lower)}));
             // Exactly `a` reports: the minority follows, with no new vote type.
             d.await();
-            rig.report_same_ids(d, {idc, COLLISION_ID}, threshold(K32), twin_root);
+            rig.report_with_all_voting_yes(d, {idc, COLLISION_ID}, threshold(K32), twin_root);
             d.end_round();
             after = rig.host.stats(rig.node);
             BOOST_CHECK(after.working_root == twin_root);
@@ -407,7 +425,7 @@ BOOST_AUTO_TEST_CASE(T50_hostile_repair_replies) {
     const auto [b0, b1] = collision_bodies();
     const auto start = [&](std::uint64_t seed, const std::function<void(ow::RepairReply &)> &tamper) {
         auto rig = std::make_unique<Rig>(seed, std::vector<TxHandle>{b0});
-        rig->repair->truth = {{COLLISION_ID, b0->tx_hash()}, {COLLISION_ID, b1->tx_hash()}};
+        rig->repair->truth = {{COLLISION_ID, b1->tx_hash()}};
         rig->repair->tamper = tamper;
         return rig;
     };
