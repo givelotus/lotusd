@@ -261,9 +261,16 @@ void collect_body(Host &host, std::vector<BodyEvent> &events) {
 /** Exactly one terminal per token. A token offered less than `timeout` before `now` may still
  * be running, so it owes at most one. */
 void exactly_one_terminal_per_token(const std::vector<BodyEvent> &events, Time now = std::numeric_limits<Time>::max(), Time timeout = 0) {
-    std::map<FetchId, Time> issued;
-    std::map<FetchId, unsigned> results, admissions;
-    std::map<FetchId, std::uint64_t> requests;
+    // Tokens are unique per node only (§7.3), so each is keyed by its requesting node.
+    using Token = std::pair<NodeId, FetchId>;
+    const auto token_of = [](const BodyEvent &e) {
+        // A response's packet, and a result delivered through it, belong to the donor's end.
+        const auto requester = e.traffic_class == TrafficClass::body_request ? e.local_node : e.receiver.value_or(e.local_node);
+        return Token{requester, *e.token};
+    };
+    std::map<Token, Time> issued;
+    std::map<Token, unsigned> results, admissions;
+    std::map<Token, std::uint64_t> requests;
     std::set<std::uint64_t> packets;
     for (const auto &e : events) {
         if (e.stage == DeliveryStage::offered) {
@@ -273,21 +280,21 @@ void exactly_one_terminal_per_token(const std::vector<BodyEvent> &events, Time n
         }
         if (e.traffic_class == TrafficClass::body_request && e.stage == DeliveryStage::offered) {
             BOOST_REQUIRE(e.token);
-            issued[*e.token] = e.time;
-            requests[*e.token] = e.packet;
+            issued[token_of(e)] = e.time;
+            requests[token_of(e)] = e.packet;
         }
         if (e.traffic_class == TrafficClass::body_response && e.stage == DeliveryStage::offered) {
             BOOST_REQUIRE(e.token);
             BOOST_REQUIRE(e.parent);
-            BOOST_CHECK_EQUAL(*e.parent, requests.at(*e.token));
+            BOOST_CHECK_EQUAL(*e.parent, requests.at(token_of(e)));
         }
         if (e.stage == DeliveryStage::result_callback) {
             BOOST_REQUIRE(e.token);
-            ++results[*e.token];
+            ++results[token_of(e)];
         }
         if (e.stage == DeliveryStage::admission_callback) {
             BOOST_REQUIRE(e.token);
-            ++admissions[*e.token];
+            ++admissions[token_of(e)];
         }
     }
     BOOST_REQUIRE(!issued.empty());
@@ -1098,6 +1105,8 @@ BOOST_AUTO_TEST_CASE(Host_body_inventory_is_looked_up_at_request_arrival) {
         const auto serve = policy.serve;
         const auto expected_hash = r.x->tx_hash();
         policy.serve = [&](const BodyRequestDelivery &in) {
+            // Former holders can fetch x too, from one another's polls. This case is about node 0's.
+            if (in.fetch.requester != NodeId{0}) return serve(in);
             ++serves;
             if (in.available_body) {
                 ++served_with_body;
@@ -1124,9 +1133,7 @@ BOOST_AUTO_TEST_CASE(Host_body_inventory_is_looked_up_at_request_arrival) {
             BOOST_REQUIRE(h.ledger(0).fetches.empty());
             remove_from_holders();
         }
-        BOOST_REQUIRE(h.run_until([&](const Host &) {
-            return std::any_of(events.begin(), events.end(), [](const BodyEvent &e) { return e.traffic_class == TC::body_request && e.stage == DS::offered; });
-        }, h.now() + 1000000));
+        BOOST_REQUIRE(h.run_until([&](const Host &) { return !h.ledger(0).fetches.empty(); }, h.now() + 1000000));
         if (admit_after_fetch) {
             const auto donor = r.donor_link(h.ledger(0).fetches.front().peer).right;
             BOOST_CHECK(!h.truth(donor).contains(h.id_of(donor, r.x)));
