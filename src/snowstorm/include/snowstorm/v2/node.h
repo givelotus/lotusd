@@ -9,18 +9,22 @@
 #include <snowstorm/v2/stats.h>
 #include <snowstorm/v2/types.h>
 #include <snowstorm/v2/wire.h>
-/** @defgroup snowstorm_v2_node Snowstorm contract v2 node
- * CONTRACT ONLY: nothing in this header has a definition yet. It declares the v2 core:
+/** @defgroup snowstorm_v2_node Snowstorm contract v3 node
+ * CONTRACT ONLY: nothing in this header has a definition yet. It declares the v3 core:
  * a deterministic, single-owner, sans-IO state machine with bounded state. Nothing here
  * adds a block-validity rule, and no local result establishes finality.
  * @{
  */
 namespace snowstorm::v2 {
-/** §12: per-peer responder work allowance. A poll whose cost exceeds the balance draws
- * REPLY_ABSTAIN(resource_limited). Zero selects the derived default of §12. */
+/** §12: responder work allowance: one bucket per peer and one for the node. A poll is
+ * charged its upper-bound cost in both before any work, and draws
+ * REPLY_ABSTAIN(resource_limited) unless both can pay. Zero selects the derived default. */
 struct ResponderBudget {
-    std::uint64_t units_per_second{};
-    std::uint64_t burst_units{};
+    std::uint64_t peer_units_per_second{};
+    std::uint64_t peer_burst_units{};
+    std::uint64_t poll_base_units{};
+    std::uint64_t node_units_per_second{};
+    std::uint64_t node_burst_units{};
 };
 /** §1.4: the complete configuration. Every field is validated at construction. */
 struct Config {
@@ -30,24 +34,30 @@ struct Config {
     Rational epsilon{1, 1000000000};
     /** §12: M, in [1, floor((2^21-256)/8)]. */
     std::uint64_t max_set_size{};
-    /** §8.1: upper limit on K, in [3,1024]. K=min(D,sample_size); D<3 opens no round. */
+    /** §§1.4,8.1: upper limit on K, in [3,MAX_SAMPLE_SIZE]. K is latched at min(D,sample_size);
+     * D<3 opens no round. */
     std::uint32_t sample_size{32};
     /** §6.9: multiplier on the threshold order statistic. */
     std::uint32_t deadline_factor{4};
+    /** §6.9: cap on any round duration. A configurable starting value, not a measurement. */
+    Time max_round_duration{16000000};
+    /** §8.3: covers 3..sample_size for this beta_max and epsilon. Null selects
+     * default_run_table(). The constructor never runs the generator. */
+    std::shared_ptr<const RunTable> run_table;
     /** §1.6: the host's commitment. Required. */
     std::shared_ptr<const CommitmentFunction> commitment;
     /** §1.4: seed of the only randomness source. */
     std::uint64_t rng_seed{};
-    /** §5.4: cut at freeze and when idle. When false, only EpochCutRequest cuts. */
+    /** §5.4: cut at freeze, at tip and when an idle cut is due. When false, only
+     * EpochCutRequest cuts. */
     bool auto_cut{true};
-    /** §5.4: smallest spacing of automatic idle cuts. */
+    /** §5.4: smallest spacing of automatic idle cuts, and so of re-votes. Zero is
+     * unmeasured and subject to simulation. */
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};
-    /** §7.5: enable the voting override of host policy refusal. */
-    bool policy_override{};
-    /** §7.5: resource or context retries before a FINAL-in wait is abandoned. */
-    std::uint32_t max_override_retries{3};
+    /** §7.5: retries before a FINAL-in wait is abandoned. */
+    std::uint32_t max_final_in_retries{3};
     /** §7.5: longest FINAL-in Pending veto before it is abandoned. */
     Time final_in_wait_limit{30000000};
     /** §12: indexed spent-input limits. Zero selects the derived default. */
@@ -55,15 +65,18 @@ struct Config {
     std::uint64_t max_inputs_per_body{};
     /** §12: per-peer responder work allowance. */
     ResponderBudget responder_budget;
-    /** §6.8: sizing defaults and the coding model. A null model selects the built-in. */
+    /** §6.8: sizing defaults, the coding model and the policy. The policy is open: null
+     * selects the built-in for either. */
     SizingConfig sizing;
     std::shared_ptr<const SizingModel> sizing_model;
+    std::shared_ptr<SizingPolicy> sizing_policy;
 };
 /** §§1.1,1.2: one owner serializes every call. The core performs no IO, reads no clock,
  * keeps no outbound queue and calls no host service except the pure commitment. */
 class SnowstormNode {
 public:
-    /** §1.4: invalid Config throws std::invalid_argument before protocol allocation. */
+    /** §1.4: an invalid or infeasible Config throws std::invalid_argument before protocol
+     * allocation. */
     explicit SnowstormNode(Config config);
     ~SnowstormNode();
     SnowstormNode(SnowstormNode &&) noexcept;
@@ -71,11 +84,10 @@ public:
     SnowstormNode(const SnowstormNode &) = delete;
     SnowstormNode &operator=(const SnowstormNode &) = delete;
     /** §1.2: the only mutating entry point. Remote bytes never throw or assert. Backward
-     * time returns no actions, sets last_api_error and changes nothing. */
+     * time returns no actions, sets last_error() and changes nothing. */
     Actions apply(const Event &event, Time now);
-    /** §7.5: pure query, on the owner's thread, immediately before a consensus-only
-     * commit. Allow requires a live token, this exact hash and a current trigger. */
-    AdmissionAuthorization admission_authorization(FetchId fetch_id, const TxHash &hash) const noexcept;
+    /** §1.4: constant time. The result of the most recent apply: ok, or its failure. */
+    ApiError last_error() const noexcept;
     /** §10: read-only value copy; may allocate; never part of a hot path. */
     Stats stats() const;
 private:

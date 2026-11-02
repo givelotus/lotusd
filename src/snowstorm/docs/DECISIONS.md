@@ -90,6 +90,9 @@ These decisions belong to contract v2 in the parent repository's
 `docs/lotus-v2/snowstorm.md`. Nothing above this heading is changed by them. v2
 is a contract only and has not been implemented or measured.
 
+Contract v3, in the next heading, supersedes these where it says so. They are kept
+because the reasoning still explains the entries v3 did not change.
+
 ### Owner defaults (provisional)
 
 Each default has a tag used in the specification. To revise one, change the named
@@ -170,3 +173,84 @@ consequential or ambiguous, so they are listed for review rather than settled.
 - **Unmeasured behaviour.** No measurement covers chained transactions under
   dependency closure, completion on all-terminal rounds, or the isolated
   recovered-item path. Sizing defaults are under separate review.
+
+## Contract v3 decisions
+
+These belong to contract v3, which resolves the independent review of v2 in
+`docs/plans/snowstorm-node/contract-v2-review.md`. **Every decision here is
+provisional pending owner review.** The coordinator chose them with reasoning from the
+review, and no agent message substitutes for the owner's decision. v3 is a contract only
+and has not been implemented or measured. Tags marked SIM depend on a separate simulation
+lane that had not reported when this was written.
+
+### Defaults (provisional)
+
+| Tag | Default | Sections | Tests | Reasoning | To change it |
+|---|---|---|---|---|---|
+| D1 | Unchanged, but applies only while `W` is nonempty | §§5.7, 7.1 | T17, T19 | Only then is there a root run to protect | With D9 |
+| D2–D5 | Unchanged | As v2 | As v2 | Not contested by the review | As v2 |
+| D6 | **Rewritten.** No voting override in this version. Variant and conflict stalls are accepted and documented. Override stays as a later possibility | §§7.5, 7.6, 13 | T33 | Owner answered Q2: override later. `admission_authorization` conflicted with the threading model, and a two-phase grant is unbuilt design | The non-normative `V3-OVERRIDE-DESIGN-NOTE.md` holds the design. Nothing depends on it |
+| D7 | K=32 kept and configurable, latched by D13 and capped by D11. `D<3` idles; K of 8 or more is the practical floor | §§8.1, 8.3 | T9, T16, T13 | Owner chose K=32. K=33's advantage is a calculation only (y=24, about 70% support: 41 rounds, against 70 at K=32 and y=23), and remains an open measurement | Change `sample_size`, with table coverage |
+| D8 | Unchanged. **SIM** for its effect on chains | §8.5 | T27 | Review M7 expects convergence, and suspects a child can reach a real FINAL-out | Awaits the simulation lane |
+| D9 | **SIM.** While `W` is empty, discovery never classifies OUT. An open body stays in `U`, a recovered body reaches `U` on admission, and an idle cut becomes due. Disclosure affects cut timing, never content | §§5.4, 7.1, 7.4 | T29 | Review B1. A toy model supports the direction: 0 frozen against 200 at spread of two rounds | §§5.4 and 7.1 only |
+| D10 | **SIM.** An idle cut returns active-OUT and retired bodies to `U`, discarding item state, with no epoch advance, limited by `min_cut_interval` | §5.4 | T18, T29 | Removes stranding to the next tip. `min_cut_interval=0` stays the default and is unmeasured | §5.4 only |
+| D11 | Score on a fixed integer lattice, `s=4`, `T_r` over the integer sum by a normative integer recursion with `Q=2^120`. `sample_size` at most 128; the built-in table covers K in 3..64 | §8.3 | T13 | Review B2. `s=4` against `s=8` differs negligibly (K=32, y=23: 70 against 69 rounds), and `s=2` is visibly worse | Change the constants in `evidence.h`, table bytes and vectors |
+| D12 | Failure marks charged to the donor, with a quota per connection. Global ceiling reachable only through many PeerIds | §§7.3, 12 | T12, T35 | Review B4 | §12 quotas |
+| D13 | K latched at the first round after a reset. Raised only at rollover, tip or performed idle cut. Lowered only when `D<success_threshold(K)` | §8.1 | T30 | Review B5 | §8.1 |
+| D14 | `max_round_duration` (16 s default, unmeasured) and decay toward normal | §6.9 | T21 | Review B6 | §6.9 |
+| D15 | State selected by prefix root against retained records, epoch number as hint. A node that froze a losing prefix stays isolated until the next tip. No rejoin protocol | §§5.7, 6.4, 13 | T32 | Owner answered Q1 | §6.4 |
+| D16 | Ground short-ID collisions have no repair, and §13 states the true blast radius (whole tip) and an estimated cost (about 2^32 work per tip). `same_ids_different_root` is observable | §§6.6, 13 | T23 | Owner answered Q3 | §13 |
+| D17 | `TipChanged` is delivered after the reorg settles. There is no `TipSettled` event or settling state in the core | §§1.5, 11.3 | T36 | See below | §§1.5, 11.3 |
+| D18 | Node-wide responder bucket, per-poll base cost, charge at upper bound before work, balances starting small | §§6.4, 12 | T34 | Review H4 | §12 |
+
+### Questions decided while writing v3
+
+1. **H8: `TipSettled` or `TipChanged` after re-admission?** Taken: `TipChanged` after
+   re-admission. Read at `origin/main` `666033be0e`: `ActivateBestChain` holds `cs_main`
+   and `MempoolMutex()` across its whole loop; `ActivateBestChainStep` runs
+   `updateMempoolForReorg`, which re-admits and then trims, inside that lock; the
+   invalidate path holds the same locks and runs it at scope exit. So one "settled" journal
+   mark can be written at the end of the same critical section with no new lock and no
+   blocking. The host's owner thread applies journal entries to a shadow set up to that
+   mark and delivers one event. `TipSettled` needs the same mark, and adds core state, a
+   lost-signal stall and a timeout. Fast-sync paths with no re-admission mark at once.
+2. **Is `T_r` the exact tail of the integer sum?** Taken: a normative round-up recursion
+   instead. The exact rational tail needs numerators of about 18.8 kbit. Rounding each mass
+   up keeps the budget as an upper bound, scaling by `2^r` makes the threshold constant at
+   `4b`, and two exact fixed-point implementations give portable bytes with 256-bit
+   intermediates. Exact-rational and fixed-point calculators agreed at K of 3, 4, 5, 8, 16
+   (r up to 30–50) and 32 (r up to 12). This is a refinement of the coordinator's rule.
+3. **Can an idle cut raise K?** The review said raise only at rollover. Taken: also at a
+   performed idle cut and a tip, since no run exists at those points. Otherwise a node that
+   started small would stay small while idle.
+4. **Do donors have a claim limit as well as a mark quota?** Taken: yes,
+   `max(16, floor(P/8))` live records per first donor. The review's marks quota alone leaves
+   a sibling attack in which one peer fills `P` with slow fetches. This goes beyond the
+   coordinator's list.
+5. **How does a resync end an awaiting record (B3e)?** The review compared the record's
+   sequence with `S`. `BodyOutcome` carries no sequence, so taken: any awaiting record
+   whose body is absent from `entries` ends. The rare cost is that a body committed above
+   `S` arrives as an ordinary admission to `U`, without item state.
+6. **Does an override flag stay as a stub?** Taken: no.
+   `policy_override`, `policy_waiting`, `AdmissionMode`, `AdmissionAuthorization`,
+   `override_declined` and `BodyOutcome.descriptor` are removed from the headers, since
+   nothing in the base flow may depend on them.
+7. **Is the veto still gated?** Taken: no. FINAL-in waiting and its exits are unconditional
+   (§7.5).
+8. **H5 shape?** Taken: `ApiError last_error() const noexcept`, which is simpler than an
+   action, since every failure stays local and needs no ordering against other actions.
+9. **Is a run table part of the core's memory bound?** Taken: no. It is shared, immutable
+   and built outside the core, so it counts as host memory.
+
+### Open items
+
+- **Owner review** of every tag above, and of Q6, K=33 versus K=32.
+- **Simulation lane:** D9, D10, D8 on chains, and `min_cut_interval=0`.
+- **Unmeasured values:** `max_round_duration`, all budgets and quotas, `min_cut_interval`
+  and the `apply(empty, M)` cost of about 4.7 million hash operations at maximum M.
+- **Sizing:** the policy is open (§6.8). The interface and hostile-input bounds are fixed.
+- **Run table digest:** not recorded until Stage B, with two independently written
+  generators. Table generation at K in 3..128 needs about `1.1·10^12` DP transitions, so it
+  is offline work.
+- **§8.8:** nothing bounds the probability of a split freeze. Live asynchronous replies and
+  correlated preferences are open obligations.

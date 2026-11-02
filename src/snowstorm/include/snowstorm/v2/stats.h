@@ -5,7 +5,7 @@
 #include <snowstorm/v2/events.h>
 #include <snowstorm/v2/limits.h>
 #include <snowstorm/v2/wire.h>
-/** @defgroup snowstorm_v2_stats Snowstorm contract v2 observation
+/** @defgroup snowstorm_v2_stats Snowstorm contract v3 observation
  * CONTRACT ONLY. §10. Values are caller-owned copies from a const call. They let an
  * independent harness recompute the core's sets and votes. They are never core inputs.
  * @{
@@ -31,11 +31,14 @@ struct ItemObservation {
     std::uint64_t count_out{};
     std::optional<Preference> run_side;
     std::uint64_t run_length{};
+    /** §8.3: integer sum of e'_K(y) over the current run. */
+    std::uint64_t run_score{};
     Finality finality{Finality::none};
 };
 /** §7.2: state of a per-ID recovery record. */
-enum class RecordState : std::uint8_t { in_flight, awaiting_admission, policy_waiting, final_in_waiting };
-/** §7.2: one recovery record; `recovery_epoch` is the target it can still associate with. */
+enum class RecordState : std::uint8_t { in_flight, awaiting_admission, final_in_waiting };
+/** §7.2: one recovery record; `recovery_epoch` is the target it can still associate with, or
+ * 0 for a record created while idle. */
 struct RecordObservation {
     ShortId item{};
     RecordState state{RecordState::in_flight};
@@ -44,7 +47,7 @@ struct RecordObservation {
     std::optional<FetchId> fetch_id;
     std::optional<TxHash> expected_tx_hash;
     std::vector<PeerId> donors;
-    std::uint32_t override_retries{};
+    std::uint32_t retries{};
 };
 /** §5.5: one sealed batch. */
 struct BatchObservation {
@@ -53,12 +56,13 @@ struct BatchObservation {
     Root prefix_root{};
     std::uint64_t size{};
 };
-/** §6.5: resolution of one sampled slot. K never shrinks; these only classify slots. */
+/** §6.5: resolution of one sampled slot. These only classify slots: K is not affected. */
 enum class SlotState : std::uint8_t { unanswered, voted, terminal };
 /** §6.5: why a slot resolved without a vote. */
 enum class TerminalCause : std::uint8_t {
     none, abstain_behind_epoch, abstain_prefix_mismatch, abstain_resource_limited,
-    abstain_tip_mismatch, malformed, invalid_proof, inconsistent_reply, disconnected,
+    abstain_tip_mismatch, malformed, header_mismatch, invalid_proof, inconsistent_reply,
+    over_limit, basis_check_mismatch, reconstruction_mismatch, diff_mismatch, disconnected,
 };
 /** §6.5: one sampled slot of the current round. */
 struct SlotObservation {
@@ -76,7 +80,7 @@ struct RoundObservation {
     std::uint32_t threshold{};
     Time start{};
     Time deadline{};
-    Time duration_floor{};
+    Time duration{};
     Root captured_root{};
     std::uint64_t captured_records{};
     std::vector<SlotObservation> slots;
@@ -89,6 +93,10 @@ struct PeerObservation {
     bool pollable{};
     Time reply_estimate{};
     std::uint64_t responder_budget{};
+    /** §12: marks and live records charged to this connection, and whether it is over quota. */
+    std::uint64_t failure_marks_charged{};
+    std::uint64_t claims_charged{};
+    bool over_quota{};
     std::uint64_t state_bytes{};
 };
 /** §12: exact byte attribution for one resource class. */
@@ -135,11 +143,16 @@ struct Counters {
     std::uint64_t same_ids_different_root{};
     std::uint64_t responder_budget_abstentions{};
     std::uint64_t recovery_records_refused{};
+    std::uint64_t prefix_isolated_rounds{};
+    std::uint64_t rejected_id_admissions{};
+    std::uint64_t idle_disclosures{};
+    std::uint64_t donor_quota_refusals{};
+    std::uint64_t node_budget_abstentions{};
 };
 /** §10: complete read-only observation. */
 struct Stats {
     Limits limits;
-    ApiError last_api_error{ApiError::ok};
+    ApiError last_error{ApiError::ok};
     TipContext tip_context{};
     TipGeneration tip_generation{};
     EpochNumber epoch{};
@@ -150,6 +163,13 @@ struct Stats {
     bool suspended_unadmitted{};
     JournalSeq last_journal_seq{};
     std::uint64_t root_run_length{};
+    std::uint64_t root_run_score{};
+    /** §8.1: the latched K, or 0 before the first round of this reset. */
+    std::uint32_t latched_k{};
+    /** §8.3: identity of the run table in use. */
+    std::array<Byte, 32> run_table_digest{};
+    /** §12: node-wide responder bucket balance. */
+    std::uint64_t node_responder_budget{};
     std::vector<BodyObservation> bodies;
     std::vector<ShortId> advertised_ids;
     std::vector<ShortId> exclusions;

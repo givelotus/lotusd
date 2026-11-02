@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see COPYING.
 #pragma once
 #include <snowstorm/v2/types.h>
-/** @defgroup snowstorm_v2_limits Snowstorm contract v2 resource limits
+/** @defgroup snowstorm_v2_limits Snowstorm contract v3 resource limits
  * CONTRACT ONLY. §12. All values are exact derived limits or named Config values, and
  * all products are checked. Exceeding one is a typed outcome, never an assertion.
  * @{
@@ -14,6 +14,8 @@ struct Limits {
     std::uint64_t max_peers{};             ///< D limit, at most 1024.
     std::uint64_t max_pending{};           ///< P=2M+32: one reservation per ID across all record states.
     std::uint64_t max_failure_marks{};     ///< F=8M+128: per mark table.
+    std::uint64_t max_donor_failure_marks{}; ///< Q=max(16,floor(F/64)) per connection.
+    std::uint64_t max_donor_claims{};      ///< max(16,floor(P/8)) live records per first donor.
     std::uint64_t max_item_records{};      ///< M+P.
     std::uint64_t max_capture_records{};   ///< M+P: one shared capture per round.
     std::uint64_t max_batches{};           ///< M: batches are nonempty and disjoint.

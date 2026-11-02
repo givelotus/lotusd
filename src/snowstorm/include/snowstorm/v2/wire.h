@@ -5,7 +5,7 @@
 #include <snowstorm/v2/types.h>
 #include <variant>
 /** @defgroup snowstorm_v2_wire Snowstorm wire version 3
- * CONTRACT ONLY. §6.1 fixes the byte layouts. Contract v2 uses wire version 3;
+ * CONTRACT ONLY. §6.1 fixes the byte layouts. Contract v3 uses wire version 3;
  * the v1 REQ/SYMBOLS/CLOSE grammar in <snowstorm/messages.h> is retired. A poll
  * nonce and candidate proof give correlation and consistency between the two
  * endpoints. Neither authenticates a peer to a third party.
@@ -101,14 +101,26 @@ using Message = std::variant<Poll, ReplyMatch, Reply, ReplyDiff, ReplyAbstain>;
 enum class ParseError : std::uint8_t {
     ok, unsupported_version, unknown_kind, truncated, trailing_bytes, noncanonical_size,
     oversize, invalid_field, unordered_ids, count_overflow, invalid_set_count,
+    /** A bounded allocation failed locally. Not a fault of the sender. */
+    resource_limit,
 };
 struct ParseResult {
     ParseError error{ParseError::ok};
     std::optional<Message> message;
 };
 /** §6.1: stateless and noexcept. Lengths, arithmetic and grammar are checked before
- * any message-owned allocation. Allocation is bounded by the input's own length. */
+ * any message-owned allocation. Allocation is bounded by the input's own length, and an
+ * allocation failure returns resource_limit. */
 ParseResult parse(ByteSpan bytes) noexcept;
+/** §6.5: the identity a frame claims before any parse. */
+struct Correlation {
+    Kind kind{Kind::poll};
+    PollId poll_id{};
+};
+/** §6.5: reads only the fixed header bytes, allocates nothing and cannot fail on length.
+ * Returns a value exactly for a frame of at least COMMON_HEADER_BYTES, version WIRE_VERSION
+ * and a known non-POLL kind. Only a frame that correlates to a live slot is then parsed. */
+std::optional<Correlation> peek_correlation(ByteSpan bytes) noexcept;
 /** §6.1: canonical size, or false if the message exceeds a structural cap. */
 bool serialized_size(const Message &message, std::size_t &bytes) noexcept;
 /** §6.1: canonical encoding into caller storage; bytes_written=0 on failure. */
@@ -123,8 +135,9 @@ bool probe_indices(std::uint64_t set_size, std::size_t cap, std::vector<SymbolIn
 /** §6.2: sender's encoding rule: shortest of the three, ties to the lowest value. */
 ExclusionEncoding choose_encoding(std::span<const ShortId> basis,
                                   std::span<const ShortId> exclusions) noexcept;
-/** §6.2: decode exclusions against `basis`, the ascending reconstructed raw set.
- * Fails on any ID or rank outside the basis, wrong length, or count mismatch. */
+/** §§6.1,6.2: decode exclusions against `basis`, the ascending reconstructed raw set.
+ * Fails on any ID or rank outside the basis, wrong length, count mismatch, a noncanonical
+ * rank CompactSize or a rank addition that wraps. */
 bool decode_exclusions(const ReplyDiff &reply, std::span<const ShortId> basis,
                        std::vector<ShortId> &out);
 } // namespace snowstorm::v2

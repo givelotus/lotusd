@@ -1,40 +1,45 @@
 # Snowstorm executable contract
 
-## Contract v2 status
+## Contract v3 status
 
-**Contract v2 is a contract only. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The review-draft span has marker-inclusive SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`. That hash identifies a draft under review, not a frozen revision.
+**Contract v3 is a contract only. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`. That hash identifies a draft resolving the independent review of v2, not a frozen revision. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
 
-No v2 manifest exists. `ACCEPTANCE.sha256` still records v1, and it is unchanged. **`check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` therefore fail at this commit, and this is expected.** The checked-in specification, this file and `node.h` differ from the v1 manifest, and `include/snowstorm/v2/` contains files it does not list. Do not update the manifest to make them pass. [The freeze procedure](docs/V2-FREEZE-PROCEDURE.md) defines how v2 freezes, and how to verify v1 from its own commits in the meantime.
+Its decisions are provisional pending owner review, and the rules marked [SIM] are subject to a simulation lane. [DECISIONS.md](docs/DECISIONS.md) lists what is open.
 
-Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted or retired. [DECISIONS.md](docs/DECISIONS.md) records the owner defaults and decided questions. Build counts, trial results and link states below are v1 history, and are not evidence for v2.
+No v2 or v3 manifest exists. `ACCEPTANCE.sha256` still records v1, and it is unchanged. **`check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` therefore fail at this commit, and this is expected.** The checked-in specification, this file and `node.h` differ from the v1 manifest, and `include/snowstorm/v2/` contains files it does not list. Do not update the manifest to make them pass. [The freeze procedure](docs/V2-FREEZE-PROCEDURE.md) defines how v3 freezes, and how to verify v1 from its own commits in the meantime.
 
-### v2 changes to the sections below
+Existing acceptance sources still target v1 and have not been changed. [The retirement map](docs/V2-TEST-RETIREMENT.md) marks each of the 104 cases kept, adapted, changed or retired, with its node count. Build counts, trial results and link states below are v1 history, and are not evidence for v3.
+
+### v3 changes to the sections below
 
 These apply on top of the unchanged v1 text below:
 
-- **Commitment.** v2 uses the pure `CommitmentFunction` of §1.6 with no tip input, in place of the caller-supplied RootFn.
+- **Commitment.** v3 uses the pure `CommitmentFunction` of §1.6 with no tip input, in place of the caller-supplied RootFn.
 - **Spec references.** Section numbers in the v1 obligation table refer to the archived v1 span in the parent repository, at `docs/plans/snowstorm-node/archive/snowstorm-core-v1-span.md`.
 - **Spec root.** `SNOWSTORM_SPEC_ROOT` must name a tree carrying the marked span. The `main` branch's `docs/lotus-v2/snowstorm.md` has no markers and fails closed.
 
-### v2 acceptance obligations
+### v3 acceptance obligations
 
-These replace the v1 obligations when the v2 tests exist. Prescribed counts carry over unless the retirement map says otherwise, and every count remains a floor.
+These replace the v1 obligations when the v3 tests exist. Prescribed counts carry over unless the retirement map says otherwise, and every count remains a floor. Test authors must differ from both the implementer and the contract author.
 
-| Test | v2 section | Status against v1 | Required coverage |
+| Test | v3 section | Status against v1 | Required coverage |
 |---|---|---|---|
 | T1–T5 | §2, §4 | Kept | All v1 workloads unchanged |
-| T6 | §3 | Kept | `SetStore` primitive; re-map if the implementation stops using logs or pins |
-| T7 | §6 | Adapted | 7,000 fresh poll-and-reply trials |
-| T8 | §§5, 7 | Adapted | Consecutive rounds, all removal reasons, body and disconnect ordering |
+| T6 | None (implementation primitive) | Kept | `SetStore` primitive. No normative section requires it; re-map if the implementation stops using logs or pins |
+| T7 | §6 | Adapted | 7,000 fresh poll-and-reply trials, on at least 4 nodes |
+| T8 | §§5, 7 | Adapted, one retired | Consecutive rounds, all removal reasons, body and disconnect ordering, at `D>=3` |
 | T9 | §§6.7, 7.1 | Adapted | 5/20/100 nodes; a 3-node case moves to at least 4 because `D<3` idles |
 | T10 | §§7.1–7.4 | Adapted, one retired | Fake and real mixtures, probation, policy refusal, stale tokens |
 | T11 | §6.1 | Adapted | 100,000 malformed inputs per message kind, goldens and every truncation |
-| T12 | §12 | Adapted, three retired | Every limit, soak and fixed floors |
-| T13 | §8 | Adapted, six retired | Exact threshold and run vectors, votes and freeze predicate |
+| T12 | §12 | Adapted, three changed, three retired | Every limit, soak and fixed floors. Failure-table exhaustion by one peer is now an attack that stops at a quota |
+| T13 | §8 | Adapted, three changed, six retired | Exact threshold and run vectors, votes and freeze predicate |
 | T14 | §1, §9 | Unchanged guard | Test and oracle boundary checks |
 | T15 | §9 | Adapted | Byte-identical transcripts in one process and across two |
-| T16 | §6.9 | Adapted, two retired | Loss, RTT jumps and captured deadlines |
+| T16 | §6.9 | Adapted, one changed, two retired | Loss, RTT jumps and captured deadlines |
 | T17–T28 | §§1.6, 5–8, 11, 12 | New | Listed in the retirement map, including ordinary arrival, cuts, recovery, frozen history, abstentions, captured references, hostile input, async validation, transitions, sizing, constraints and commitment deltas |
+| T29–T36 | §§5.4, 5.7, 6.4, 7, 8.1, 11, 12, 13 | New | Staggered and idle arrival, peer churn during a run, Pending with no donors, prefix selection and isolation, host-refused variant, aggregate budget, failure-mark attack, reorg and journal order |
+
+T17, T18, T19, T21, T22, T25 and T27 each name an independent oracle in the map, in addition to the existing ones.
 
 ## Contract v1 provenance (historical)
 

@@ -19,15 +19,14 @@ struct PeerCaps {
     /** §8.1: whether this peer may be sampled. A nonpollable peer is still served. */
     bool pollable{true};
 };
-/** §7.3: the mode a body must be validated and admitted under. */
-enum class AdmissionMode : std::uint8_t { standard_policy, consensus_only };
 /** §7.3: exact status domain. */
 enum class BodyStatus : std::uint8_t { admitted, not_found, invalid, refused };
 /** §7.3: whether the returned bytes hash to the requested short ID under the
  * requesting tip's key. A short ID alone never substitutes for this check. */
 enum class BodyBinding : std::uint8_t { matched, unbound };
-/** §§7.3,7.5: why a matched valid body was not admitted. None establishes invalidity. */
-enum class RefusalReason : std::uint8_t { policy, resource, context, override_declined };
+/** §7.3: why a matched valid body was not admitted. None establishes invalidity, and
+ * every value is handled alike (§7.6). */
+enum class RefusalReason : std::uint8_t { policy, resource, context };
 
 /** §§5.2,11.1: the host admitted this exact incarnation. */
 struct TxAdmitted {
@@ -46,10 +45,9 @@ struct BodyOutcome {
     FetchId fetch_id{};
     BodyStatus status{BodyStatus::not_found};
     BodyBinding binding{BodyBinding::unbound};
-    std::optional<TxHash> expected_tx_hash;
+    /** §7.3: hash of the returned body. Required with BodyBinding::matched. */
+    std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
-    /** §7.5: the validated body, required for a policy refusal when override is on. */
-    TxHandle descriptor;
 };
 /** §11.6: a fresh, nonzero, never-reused connection identity. */
 struct PeerConnected {
@@ -67,11 +65,13 @@ struct WireMessage {
 };
 /** §6.9: the host's clock reached a scheduled time, or later. */
 struct TimerFired {};
-/** §5.4: explicit cut. A no-op with a report unless the epoch is idle. */
+/** §5.4: explicit cut. A no-op with a report unless the epoch is idle. Ignores
+ * min_cut_interval. */
 struct EpochCutRequest {};
 /** §11.3: what changed the tip. The reset is identical for both. */
 enum class TipChangeKind : std::uint8_t { connected, disconnected };
-/** §11.3: atomically reset to a new tip; `surviving` is the complete live set. */
+/** §§1.5,11.3: atomically reset to a new tip, delivered only after the transition has
+ * settled. `surviving` is the complete live set and `seq` the settlement position. */
 struct TipChanged {
     TipContext context{};
     ShortIdKey key{};
@@ -79,12 +79,12 @@ struct TipChanged {
     TipChangeKind kind{TipChangeKind::connected};
     std::vector<AdmittedEntry> surviving;
 };
-/** §11.2: the host lost journal entries after `last_good_seq` for this tip. */
+/** §11.2: the host lost journal entries on this tip. Stale only for a wrong context. */
 struct JournalOverflowed {
     TipContext context{};
-    JournalSeq last_good_seq{};
 };
-/** §11.2: authoritative live set at journal position `seq`, on the same tip. */
+/** §11.2: authoritative live set at journal position `seq`, on the same tip, in any
+ * order. Stale for a wrong context or a `seq` below the last applied. */
 struct MempoolResync {
     TipContext context{};
     JournalSeq seq{};
@@ -100,13 +100,12 @@ struct Send {
     PeerId peer{};
     Bytes bytes;
 };
-/** §§7.2,7.3: ask the host to fetch, validate and admit under `mode`. */
+/** §§7.2,7.3: ask the host to fetch, validate and admit under its ordinary rules. */
 struct FetchBody {
     PeerId peer{};
     ShortId short_id{};
     FetchId fetch_id{};
-    AdmissionMode mode{AdmissionMode::standard_policy};
-    /** §7.5: present for a retry of an already validated body. */
+    /** §7.5: present for a retry whose body hash is already known. */
     std::optional<TxHash> expected_tx_hash;
 };
 /** §5.5: one member of a frozen batch. */
@@ -154,8 +153,5 @@ struct ScheduleTimer {
 /** §1.3: every core effect, in deterministic order. */
 using Action = std::variant<Send, FetchBody, Frozen, PeerMisbehaved, ProtocolAnomaly, CutReport, ScheduleTimer>;
 using Actions = std::vector<Action>;
-
-/** §7.5: answer to the host's pre-commit query. */
-enum class AdmissionAuthorization : std::uint8_t { deny, allow };
 } // namespace snowstorm::v2
 /** @} */

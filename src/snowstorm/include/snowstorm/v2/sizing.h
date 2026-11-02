@@ -6,8 +6,9 @@
 #include <variant>
 /** @defgroup snowstorm_v2_sizing Snowstorm request and fallback sizing policy
  * CONTRACT ONLY. §6.8. Sizing affects bytes and rounds only; it can never change a
- * vote, a root or a membership decision. Defaults are configurable starting points,
- * not measured recommendations: sizing evidence is under separate review.
+ * vote, a root or a membership decision. The interface and its hostile-input bounds are
+ * normative. The policy itself is open: defaults are configurable starting points, not
+ * measured recommendations, and sizing evidence is under separate review.
  * @{
  */
 namespace snowstorm::v2 {

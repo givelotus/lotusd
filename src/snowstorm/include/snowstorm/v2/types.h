@@ -3,9 +3,9 @@
 #pragma once
 #include <snowstorm/types.h>
 #include <compare>
-/** @defgroup snowstorm_v2_types Snowstorm contract v2 identity and scalar types
+/** @defgroup snowstorm_v2_types Snowstorm contract v3 identity and scalar types
  * CONTRACT ONLY: these are declarations, not an implementation. Section numbers
- * refer to the contract v2 normative span in the parent repository's
+ * refer to the contract v3 normative span in the parent repository's
  * docs/lotus-v2/snowstorm.md. Primitive aliases (Byte, ShortId, PeerId, Time,
  * TxId, TxHash, Root, TipContext, ShortIdKey, RemovalReason) are reused from
  * <snowstorm/types.h>, whose semantics for them are unchanged.
@@ -63,8 +63,8 @@ enum class BodyClass : std::uint8_t { open, active, retired, frozen };
 enum class Preference : std::uint8_t { out = 0, in = 1 };
 /** §8.4: terminal item decision within one item lifetime. */
 enum class Finality : std::uint8_t { none, final_in, final_out };
-/** §1.4: outcome of the last public call. Every nonok value leaves protocol
- * state unchanged except where §11 states otherwise. */
+/** §1.4: outcome of the most recent apply, read through last_error(). Every nonok
+ * value leaves protocol state unchanged except where §11 states otherwise. */
 enum class ApiError : std::uint8_t {
     ok,
     invalid_argument,
@@ -76,9 +76,12 @@ enum class ApiError : std::uint8_t {
     no_tip,
     unknown_peer,
     exhausted,
+    /** §8.3: no run table can be built within the stated bounds. */
+    infeasible,
 };
-/** §6.10: faults attributable to one peer's message or body. Nonanswers, stalled
- * peels, peel contradictions and received abstentions are never in this list. */
+/** §6.10: conditions attributable to one peer's message, body or quota use. Nonanswers,
+ * stalled peels, peel contradictions and received abstentions are never in this list.
+ * Each is a diagnostic: the host chooses any penalty. */
 enum class Misbehavior : std::uint8_t {
     malformed_message,
     oversize_or_limit,
@@ -87,6 +90,9 @@ enum class Misbehavior : std::uint8_t {
     invalid_body,
     body_not_found,
     wrong_body_binding,
+    /** §12: this connection reached its failure-mark quota. An honest peer can reach
+     * it when local policy refuses much of what it relays. */
+    failure_quota,
 };
 /** §§7.3,7.5,8.5: conditions the host should log; none authorizes admission. */
 enum class Anomaly : std::uint8_t {
