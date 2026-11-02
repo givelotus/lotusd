@@ -158,7 +158,7 @@ class Measure(BitcoinTestFramework):
     def run_test(self):
         options = self.options
         result = {"mode": options.mode, "txs": options.txs, "nodes": options.nodes,
-                  "submitters": options.submitters}
+                  "submitters": options.submitters, "load_at_start": os.getloadavg()}
         node0 = self.nodes[0]
         wallet = MiniWallet(node0)
         self.make_utxos(wallet, options.txs)
@@ -244,6 +244,7 @@ class Measure(BitcoinTestFramework):
                 if self.snowstorm():
                     infos = [n.getsnowstorminfo() for n in self.nodes]
                     point["frozen"] = [i["frozen"]["overlay_size"] for i in infos]
+                    point["load"] = os.getloadavg()[0]
                     point["epoch"] = [i["epoch"] for i in infos]
                     point["core_bytes_sent"] = [
                         i["host"]["bytes_sent"] for i in infos]
@@ -262,7 +263,8 @@ class Measure(BitcoinTestFramework):
                         {k: i["core"][k] for k in ("items", "exclusions", "records",
                                                    "probation", "local_rejected",
                                                    "root_changes", "cuts_performed",
-                                                   "stale_replies")}
+                                                   "stale_replies", "catchup_rounds",
+                                                   "prefix_isolated_rounds")}
                         for i in infos]
                     point["received"] = [
                         {"match": i["diag"]["received"]["match"]["frames"],
@@ -301,6 +303,7 @@ class Measure(BitcoinTestFramework):
             process.wait()
         result["submit_seconds"] = round(max(submit_ends) - start, 3)
         result["series"] = series
+        result["load_at_end"] = os.getloadavg()
         tenth = max(options.txs // 10, 1)
         by_decile = {}
         for position, seconds in submit_times:
