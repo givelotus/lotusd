@@ -1,13 +1,13 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.3.1 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.4 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
 | Kept | 22 | Runs unchanged |
 | Adapted | 54 | Same obligation and same final assertions, on a new API or node count |
 | Changed | 15 | Same subject, but a final assertion or path changes. The entry says how |
-| Retired | 13 | Asserts something v5.3.1 actually contradicts |
+| Retired | 13 | Asserts something v5.4 actually contradicts |
 | **Total** | **104** | |
 
 A case is retired only on an actual semantic conflict, cited below, and each retirement names its replacement or says none is needed. Prescribed workload counts stay in force unless the entry says otherwise. "Five nodes" and similar counts are floors, not a licence to reduce an existing count. A list check confirmed these names and files match `BOOST_AUTO_TEST_CASE` in `test/acceptance/` one for one.
@@ -318,3 +318,16 @@ Where this section differs from an earlier one, this section wins. Don't pin any
 | T39 | Host case: a count refusal for a two-input body lists only the outpoint at the limit, so a lone spender of the other is unmarked. When a body is over the count and `H` is also full, the host checks the count first, so the count's list applies |
 | T45 | Over the count, the node stays apart until the tip with the gate off. A recovered node isn't past the bound on its first lift |
 | T54 evidence gate, new | Only with `evidence_gate` true. **With it false, frames, state and actions are identical to a build without it.** `gate_waiting` collects votes and contributes nothing else. 3 consecutive rounds at `y>=a`, and a miss clears the count. One `displace` fetch per outpoint per tip, whatever its result. A second refused body on that outpoint gets none. Host: exceeds the count by one, displaces a held body first on a listed outpoint, never a mempool or frozen one |
+
+## Changes for contract v5.4
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| §8.2 table | K=3 is `t_in=2`. K=4, 5 and 6 are 3, 4 and 5. Every other K is unchanged |
+| T7, T9, T17 | At K=3 to 6, one silent or lacking peer leaves every stored-IN item IN. At K=3, a silent peer still prevents a freeze, with no churn. Two silent peers at K=7 and 8 still shed |
+| T27 | **The second arm of `T27_counter_cap` is wrong.** A stored-OUT member that isn't kept is blocked and gets no IN run. Add its overtaking, or the bound, as how it reaches FINAL-in. The scenario model applies row 2 at reply time, before reading blocking for step 2 |
+| T35 | The worked case completes with the new `t_in` |
+| T37 | `T37_both_sides` models blocking in `ItemState` |
+| T21, T22 | These need another body that stays in `W`, since §5.4's cut discards item state in the same `TimerFired` |
