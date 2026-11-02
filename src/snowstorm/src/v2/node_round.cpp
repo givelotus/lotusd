@@ -44,7 +44,7 @@ void SnowstormNode::Impl::open_round() {
     bool lowered = false;
     if (k == 0) {
         k = std::min(d, config_.sample_size);
-    } else if (d < table_->threshold(k)) {
+    } else if (rules::lowers_k(d, table_->threshold(k))) {
         k = std::min(d, config_.sample_size);
         lowered = true;
     }
@@ -87,6 +87,7 @@ void SnowstormNode::Impl::open_round() {
     auto &round = round_;
     round.open = true;
     round.population = d;
+    round.sampled_all = n == d;
     round.k = k;
     round.threshold = threshold;
     round.start = now_;
@@ -176,6 +177,9 @@ void SnowstormNode::Impl::score_items() {
     const auto k = round_.k;
     const auto a = round_.threshold;
     const auto top = table_->max_run_length(k, RunScope::item_side);
+    const auto bars = vote_thresholds(k, a);
+    // §8.2 [D19]: drawn at every full-sample round, whether or not an item uses it.
+    const bool coin_zero = round_.sampled_all && detail::bounded(rng_state_, 2) == 0;
     std::vector<std::pair<ShortId, detail::RunSide>> staged;
     for (const auto &record : round_.capture) {
         const auto found = items_.find(record.id);
@@ -183,11 +187,13 @@ void SnowstormNode::Impl::score_items() {
         auto &item = found->second;
         if (item.finality != Finality::none) continue;
         if (record.yes != 0 || record.no != 0) last_call_.round_votes_applied.push_back(record.id);
-        const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k);
-        item.count_in = majority.count_in;
-        item.count_out = majority.count_out;
-        item.preference = majority.preference;
-        const auto [side, support] = rules::round_side(record.yes, record.no, a, item.blocked);
+        if (!rules::coin_skips_update(coin_zero, record.yes, record.no, a)) {
+            const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k, a, bars, item.in_conflict);
+            item.count_in = majority.count_in;
+            item.count_out = majority.count_out;
+            item.preference = majority.preference;
+        }
+        const auto [side, support] = rules::round_side(record.yes, record.no, a, bars.final_in_gate, item.blocked);
         if (side == detail::RunSide::none) {
             item.run_side = side;
             item.run_length = 0;
@@ -229,7 +235,10 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
         if (it->second->cls == BodyClass::active) moved.push_back(it->second);
     }
     bool changed = false;
-    for (const auto body : moved) set_in_w(body, false, changed);
+    for (const auto body : moved) {
+        set_in_w(body, false, changed);
+        evictable_.push_back(HeldEvictable{body->key(), body->incarnation});
+    }
     with_ref(id, [&] {
         for (const auto body : moved) {
             body->cls = BodyClass::retired;
@@ -265,9 +274,14 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     clear_cut_window();
     const auto changes_before = counters_.root_changes;
     // 2. Counters, preferences, runs and FINAL for captured live items.
+    refresh_conflict_sets();
     score_items();
-    // 3. Anomalies are published inside the computation of the current W.
+    // 3. Anomalies are published inside the computation of the current W, after clocks advance.
+    advance_conflict_clocks();
+    update_bucket_adoption();
     recompute_candidate();
+    for (const auto &evictable : evictable_) out_.emplace_back(evictable);
+    evictable_.clear();
     // 4. A changed W has already cleared the run. Otherwise score the round's root matches.
     const bool changed = counters_.root_changes != changes_before;
     std::uint32_t y{};
