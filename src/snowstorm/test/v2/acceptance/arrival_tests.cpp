@@ -61,12 +61,6 @@ std::set<TxKey> working_of(const Stats &stats) {
     }
     return out;
 }
-std::set<TxKey> cumulative_of(const Stats &stats) {
-    auto out = working_of(stats);
-    const auto frozen = keys_with(stats, BodyClass::frozen);
-    out.insert(frozen.begin(), frozen.end());
-    return out;
-}
 std::set<TxKey> key_set(const std::vector<TxHandle> &bodies) {
     std::set<TxKey> out;
     for (const auto &body : bodies) out.insert(key_of(body));

@@ -76,15 +76,6 @@ ScriptedPeers honest_peers(Host &host, NodeId node, const std::vector<TxHandle> 
     for (std::size_t i = 0; i < count; ++i) out.peers.push_back(host.connect_wire(node, honest_peer(out.claim, 500)));
     return out;
 }
-void set_claim(Host &host, NodeId node, PeerClaim &claim, const std::vector<TxHandle> &raw, const std::vector<TxHandle> &cumulative) {
-    claim.raw.clear();
-    claim.candidates.clear();
-    for (const auto &body : raw) {
-        claim.raw.insert(host.id_of(node, body));
-        claim.candidates.insert(host.id_of(node, body));
-    }
-    claim.root = claim_root(cumulative);
-}
 /** A node that froze E_1={p} through unanimous scripted matches, leaving it idle in epoch 2. */
 ScriptedPeers freeze_first_batch(Host &host, NodeId node, const TxHandle &p) {
     auto peers = honest_peers(host, node, {p});
