@@ -84,10 +84,11 @@ struct Latch {
     u32 k{};               ///< 0 until latched.
     /** Tip, rollover, performed idle cut: K is unset and set at the next round's start. */
     void reset();
-    /** §8.1: at a round start, set K if unset, lower it if D<threshold(K). True if K changed. */
-    bool at_round_start(u32 d, const std::function<u32(u32)> &threshold);
-    /** §8.1: peers to sample. */
-    u32 sampled(u32 d) const;
+    /** §8.1: at a round start, set K if unset, else K=min(K,D). True if that lowered K, which
+     * clears nonterminal runs and keeps the counters. */
+    bool at_round_start(u32 d);
+    /** §8.1: peers to sample: always K, with no unsampled places. */
+    u32 sampled() const { return k; }
 };
 /** §6.9: the threshold-th smallest of `estimates`, times factor, within [1,cap]. */
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap);
