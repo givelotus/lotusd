@@ -1,6 +1,6 @@
 # Contract questions from the v2 test lane
 
-Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Nothing here has been checked against a node, because none exists yet. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule.
+Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule. The readings were then judged again from the contract when a first node failed cases; no reading here was changed to suit that node.
 
 ## Most likely to matter
 
@@ -21,6 +21,8 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 **C6. §7.3 and `events.h`.** The `body_tx_hash` comment says "Required with BodyBinding::matched", but §7.3's table requires a hash only on the admitted, invalid/matched and refused rows. Reading: not_found/matched with no hash is legal and is handled as not_found. `T8_body_result_ignored_hash_fields_do_not_become_contract_errors` pins this.
 
 **C7. §11.5 counters.** "Ignored, counted" names no counter. Reading: stale journal inputs increment `stale_journal_events`, replies with no slot increment `stale_replies`, duplicates increment `duplicate_replies`, and incompatible peers increment `unknown_peer_messages`. Several cases pin these exactly.
+
+**C8. §8.2: an exact even split at K=D with synchronised rounds never settles.** A node has no vote of its own, so at 20 nodes and K=19 an item held IN by exactly 10 gives each IN node 9 IN and 10 OUT, and each OUT node 10 IN and 9 OUT. Everyone counts the other side's majority, the counters tie and then pass, and the two groups swap every other round with no success on either side. No item reaches FINAL and no root run forms. Seen with a node in `T9_full_mesh_5_20_100_nodes_with_always_on_pooling`: counters reached 1005 and 1004 after 2 simulated seconds, with the two groups still 10 and 10. It takes identical link delays, so 100 microseconds of jitter ends it. §13 already says a roughly even split stops freezing for the tip, so the tests treat this as permitted and T9 now uses jitter. The contract author may want to state whether counting a node's own preference, or any tie-break, is intended here.
 
 ## Sets, cuts and discovery
 
