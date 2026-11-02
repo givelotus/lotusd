@@ -1,0 +1,267 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <node/snowstorm_holding.h>
+
+#include <primitives/transaction.h>
+#include <random.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <optional>
+#include <set>
+#include <vector>
+
+using node::SnowstormHolding;
+
+namespace {
+
+TxId TxIdOf(uint8_t n) {
+    uint256 value;
+    *value.begin() = n;
+    return TxId{value};
+}
+
+/** A body spending these outpoints, one output, of about `pad` bytes. */
+CTransactionRef Body(std::vector<COutPoint> inputs, uint32_t salt = 0, size_t pad = 100) {
+    CMutableTransaction mtx;
+    mtx.nLockTime = salt;
+    for (const auto &in : inputs) mtx.vin.emplace_back(in);
+    const std::vector<uint8_t> script(pad, 0x51);
+    mtx.vout.emplace_back(SATOSHI, CScript(script.begin(), script.end()));
+    return MakeTransactionRef(std::move(mtx));
+}
+
+void Add(SnowstormHolding &set, const CTransactionRef &tx, Amount fee, NodeId donor = 1) {
+    static uint64_t next_id{0};
+    SnowstormHolding::Body body;
+    body.tx = tx;
+    body.entry_id = ++next_id;
+    body.fee = fee;
+    body.first_donor = donor;
+    body.depth = set.DepthOf(*tx);
+    set.Insert(std::move(body));
+}
+
+const auto NOT_FROZEN{[](const SnowstormHolding::Key &) { return false; }};
+const auto NOT_NAMED{[](const SnowstormHolding::Key &, uint64_t) { return false; }};
+const auto NO_SPENDER{[](const COutPoint &) -> std::optional<TxHash> { return std::nullopt; }};
+
+SnowstormHolding::Limits Small(size_t bodies) {
+    SnowstormHolding::Limits limits;
+    limits.max_bodies = bodies;
+    return limits;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(snowstorm_holding_tests)
+
+BOOST_AUTO_TEST_CASE(limits_follow_the_set_size) {
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_bodies, 16U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_per_donor, 4U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_bodies, 16384U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_per_donor, 1024U);
+}
+
+BOOST_AUTO_TEST_CASE(one_shot_count_never_frees_and_lists_only_the_full_outpoint) {
+    SnowstormHolding set{Small(16)};
+    const COutPoint full{TxIdOf(1), 0};
+    const COutPoint open{TxIdOf(2), 0};
+    const TxHash mempool_body{uint256::ONE};
+    const auto spender{[&](const COutPoint &outpoint) -> std::optional<TxHash> {
+        if (outpoint == full) return mempool_body;
+        return std::nullopt;
+    }};
+    const auto second{Body({full}, 2)};
+    const auto third{Body({full}, 3)};
+    set.CountOutpoints(*second, spender);
+    Add(set, second, 100 * SATOSHI);
+    BOOST_CHECK(set.OutpointsAtLimit(*third, spender).empty());
+    set.CountOutpoints(*third, spender);
+    Add(set, third, 100 * SATOSHI);
+
+    const auto over{set.OutpointsAtLimit(*Body({open, full}, 4), spender)};
+    BOOST_REQUIRE_EQUAL(over.size(), 1U);
+    BOOST_CHECK(over[0] == full);
+    // A body that's already been counted can come back.
+    BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*second)));
+    BOOST_CHECK(set.OutpointsAtLimit(*second, spender).empty());
+    // Leaving doesn't free the count, for a fresh body.
+    BOOST_CHECK_EQUAL(set.OutpointsAtLimit(*Body({full}, 5), spender).size(), 1U);
+    // Nor does the mempool's body stopping being there.
+    BOOST_CHECK_EQUAL(set.OutpointsAtLimit(*Body({full}, 5), NO_SPENDER).size(), 1U);
+    // A new tip starts again.
+    set.ClearForTip();
+    BOOST_CHECK(set.OutpointsAtLimit(*Body({full}, 5), spender).empty());
+}
+
+BOOST_AUTO_TEST_CASE(a_full_set_displaces_named_then_cheaper_never_frozen) {
+    SnowstormHolding set{Small(3)};
+    const auto cheap{Body({COutPoint{TxIdOf(1), 0}})};
+    const auto middle{Body({COutPoint{TxIdOf(2), 0}})};
+    const auto dear{Body({COutPoint{TxIdOf(3), 0}})};
+    Add(set, cheap, 100 * SATOSHI);
+    Add(set, middle, 200 * SATOSHI);
+    Add(set, dear, 300 * SATOSHI);
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const size_t size{cheap->GetTotalSize()};
+
+    // Below everything held, and nothing named: no room.
+    BOOST_CHECK(!set.PlanRoom(size, 50 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED));
+    // Above the cheapest, it goes.
+    auto plan{set.PlanRoom(size, 150 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED)};
+    BOOST_REQUIRE(plan);
+    BOOST_REQUIRE_EQUAL(plan->size(), 1U);
+    BOOST_CHECK((*plan)[0] == key(cheap));
+    // A named body goes first, whatever its rate and the new body's.
+    const auto name_dear{[&](const SnowstormHolding::Key &k, uint64_t) { return k == key(dear); }};
+    plan = set.PlanRoom(size, 50 * SATOSHI, {}, NOT_FROZEN, name_dear);
+    BOOST_REQUIRE(plan);
+    BOOST_CHECK((*plan)[0] == key(dear));
+    // A frozen body stays, so the next cheapest goes.
+    const auto freeze_cheap{[&](const SnowstormHolding::Key &k) { return k == key(cheap); }};
+    plan = set.PlanRoom(size, 250 * SATOSHI, {}, freeze_cheap, NOT_NAMED);
+    BOOST_REQUIRE(plan);
+    BOOST_CHECK((*plan)[0] == key(middle));
+    // So does a new body's own ancestor.
+    plan = set.PlanRoom(size, 250 * SATOSHI, {key(cheap)}, NOT_FROZEN, NOT_NAMED);
+    BOOST_REQUIRE(plan);
+    BOOST_CHECK((*plan)[0] == key(middle));
+}
+
+BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first) {
+    SnowstormHolding set{Small(3)};
+    const auto parent{Body({COutPoint{TxIdOf(1), 0}})};
+    const auto child{Body({COutPoint{parent->GetId(), 0}})};
+    const auto grandchild{Body({COutPoint{child->GetId(), 0}})};
+    Add(set, parent, 100 * SATOSHI);
+    Add(set, child, 900 * SATOSHI);
+    Add(set, grandchild, 900 * SATOSHI);
+    BOOST_CHECK_EQUAL(set.DepthOf(*grandchild), 2);
+    BOOST_CHECK_EQUAL(set.HeldAncestors(*grandchild).size(), 2U);
+    const auto plan{set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED)};
+    BOOST_REQUIRE(plan);
+    BOOST_REQUIRE_EQUAL(plan->size(), 3U);
+    BOOST_CHECK((*plan)[0] == SnowstormHolding::KeyOf(*grandchild));
+    BOOST_CHECK((*plan)[2] == SnowstormHolding::KeyOf(*parent));
+    // A frozen descendant keeps the whole cone.
+    const auto keep{[&](const SnowstormHolding::Key &k) {
+        return k == SnowstormHolding::KeyOf(*child);
+    }};
+    BOOST_CHECK(!set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, keep, NOT_NAMED));
+}
+
+BOOST_AUTO_TEST_CASE(size_limit_counts_bytes_too) {
+    auto limits{Small(100)};
+    const auto big{Body({COutPoint{TxIdOf(1), 0}}, 0, 900)};
+    limits.max_bytes = big->GetTotalSize() + 10;
+    SnowstormHolding set{limits};
+    Add(set, big, 100 * SATOSHI);
+    BOOST_CHECK(!set.PlanRoom(big->GetTotalSize(), 50 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED));
+    BOOST_CHECK(set.PlanRoom(10, 50 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED));
+    BOOST_CHECK(!set.PlanRoom(limits.max_bytes + 1, 900000 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED));
+}
+
+BOOST_AUTO_TEST_CASE(donors_are_counted_while_bodies_stay) {
+    auto limits{Small(100)};
+    limits.max_per_donor = 2;
+    SnowstormHolding set{limits};
+    const auto first{Body({COutPoint{TxIdOf(1), 0}})};
+    Add(set, first, SATOSHI, 7);
+    BOOST_CHECK(!set.DonorAtLimit(7));
+    Add(set, Body({COutPoint{TxIdOf(2), 0}}), SATOSHI, 7);
+    BOOST_CHECK(set.DonorAtLimit(7));
+    BOOST_CHECK(!set.DonorAtLimit(8));
+    set.Remove(SnowstormHolding::KeyOf(*first));
+    BOOST_CHECK(!set.DonorAtLimit(7));
+}
+
+BOOST_AUTO_TEST_CASE(script_budget_prefers_a_higher_fee_rate_and_refills) {
+    auto limits{Small(16)};
+    limits.budget_rate = 80;
+    limits.donor_rate_divisor = 8;
+    SnowstormHolding set{limits};
+    const int64_t floor{1000};
+    const Amount low{100 * SATOSHI};
+    const Amount high{800 * SATOSHI};
+    // A donor gets a tenth-of-a-second burst here: 10 at the floor.
+    for (int i{0}; i < 10; ++i) {
+        BOOST_CHECK(set.ChargeScripts(1, low, 100, 1, floor, 0));
+    }
+    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 1, floor, 0));
+    // Refused charges cost nothing, and another donor still has its own.
+    BOOST_CHECK(set.ChargeScripts(2, low, 100, 1, floor, 0));
+    // An eighth at 8x the floor, which fits where a floor body doesn't.
+    SnowstormHolding other{limits};
+    for (int i{0}; i < 80; ++i) {
+        BOOST_CHECK(other.ChargeScripts(3, high, 100, 1, floor, 0));
+    }
+    BOOST_CHECK(!other.ChargeScripts(3, high, 100, 1, floor, 0));
+    // More inputs cost more.
+    SnowstormHolding wide{limits};
+    BOOST_CHECK(!wide.ChargeScripts(4, low, 100, 11, floor, 0));
+    BOOST_CHECK(wide.ChargeScripts(4, low, 100, 10, floor, 0));
+    // It refills with time, up to one second's worth.
+    BOOST_CHECK(!wide.ChargeScripts(4, low, 100, 1, floor, 0));
+    BOOST_CHECK(wide.ChargeScripts(4, low, 100, 10, floor, 2000000));
+    BOOST_CHECK(!wide.ChargeScripts(4, low, 100, 1, floor, 2000000));
+    // The node's rate caps what donors can take together.
+    SnowstormHolding node{limits};
+    int charged{0};
+    for (NodeId donor{0}; donor < 100; ++donor) {
+        charged += node.ChargeScripts(donor, low, 100, 1, floor, 0);
+    }
+    BOOST_CHECK_EQUAL(charged, 80);
+}
+
+BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {
+    // R -> A -> X -> Y -> C and R -> B -> C: a walk by levels reaches C from B
+    // before Y, its other parent. Removal takes a cone in reverse, children
+    // first, so the cone must put every parent before its children.
+    SnowstormHolding set{Small(16)};
+    const auto r{Body({COutPoint{TxIdOf(1), 0}})};
+    const auto a{Body({COutPoint{r->GetId(), 0}})};
+    const auto b{Body({COutPoint{r->GetId(), 1}})};
+    const auto x{Body({COutPoint{a->GetId(), 0}})};
+    const auto y{Body({COutPoint{x->GetId(), 0}})};
+    const auto c{Body({COutPoint{y->GetId(), 0}, COutPoint{b->GetId(), 0}})};
+    std::map<TxId, CTransactionRef> by_id;
+    for (const auto &tx : {r, a, b, x, y, c}) {
+        Add(set, tx, SATOSHI);
+        by_id[tx->GetId()] = tx;
+    }
+    const auto cone{set.WithDescendants(SnowstormHolding::KeyOf(*r))};
+    BOOST_REQUIRE_EQUAL(cone.size(), 6U);
+    BOOST_CHECK(cone[0] == SnowstormHolding::KeyOf(*r));
+    std::map<TxId, size_t> at;
+    for (size_t i{0}; i < cone.size(); ++i) at[cone[i].txid] = i;
+    for (size_t i{0}; i < cone.size(); ++i) {
+        for (const CTxIn &in : by_id.at(cone[i].txid)->vin) {
+            const auto parent{at.find(in.prevout.GetTxId())};
+            if (parent != at.end()) BOOST_CHECK_LT(parent->second, i);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(clearing_returns_children_before_parents) {
+    SnowstormHolding set{Small(16)};
+    const auto parent{Body({COutPoint{TxIdOf(1), 0}})};
+    const auto child{Body({COutPoint{parent->GetId(), 0}})};
+    Add(set, parent, SATOSHI);
+    Add(set, child, SATOSHI);
+    const auto ordered{set.Ordered()};
+    BOOST_CHECK(ordered[0]->tx == parent);
+    BOOST_CHECK(ordered[1]->tx == child);
+    const auto bodies{set.ClearForTip()};
+    BOOST_REQUIRE_EQUAL(bodies.size(), 2U);
+    BOOST_CHECK(bodies[0].tx == child);
+    BOOST_CHECK(bodies[1].tx == parent);
+    BOOST_CHECK_EQUAL(set.Size(), 0U);
+    BOOST_CHECK_EQUAL(set.Bytes(), 0U);
+    BOOST_CHECK(!set.Spends(COutPoint{TxIdOf(1), 0}));
+    BOOST_CHECK(!set.FindByTxId(parent->GetId()));
+}
+
+BOOST_AUTO_TEST_SUITE_END()
