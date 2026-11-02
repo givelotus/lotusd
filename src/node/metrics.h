@@ -99,6 +99,8 @@ namespace metric_labels {
     const std::vector<std::string> &BlockParkReasons();
     //! Databases, index = MetricDatabaseIndex()
     const std::vector<std::string> &Databases();
+    //! Index = SealedHeaderOutcome
+    const std::vector<std::string> &SealedHeaderOutcomes();
     //! Index = SnapshotKind
     const std::vector<std::string> &SnapshotKinds();
     //! Index = lotus::v2::net::FastSyncSwarmState
@@ -270,6 +272,8 @@ struct NodeMetrics {
     metrics::EventHistogram &db_commit_seconds;
 
     // This tier's features
+    //! By SealedHeaderOutcome
+    metrics::Counter &sealed_headers;
     //! By round (0 = summary, 1 = bucket) x result (0 = matched, 1 = differ)
     metrics::Counter &merklix_rounds;
     //! By round: short ids found missing, in rounds that found some
@@ -507,8 +511,21 @@ inline void CountValidationCacheLookup(bool script_execution,
  */
 size_t MetricDatabaseIndex(const std::string &path) noexcept;
 
+enum class SealedHeaderOutcome : size_t {
+    REBUILT,
+    ALREADY_HAVE,
+    FALLBACK,
+    INVALID,
+    REJECTED,
+};
 enum class SnapshotKind : size_t { CHAIN_TIP, BEST_HEADER, MEMPOOL };
 enum class AdaptiveLimit : size_t { MAX, TARGET, MAX_GENERATED, EMA };
+
+inline void CountSealedHeader(SealedHeaderOutcome outcome) noexcept {
+    if (auto *m{GetNodeMetrics()}) {
+        m->sealed_headers.Add(size_t(outcome));
+    }
+}
 
 /** Start time of a snapshot publication, or the epoch without metrics */
 inline std::chrono::steady_clock::time_point SnapshotPublishStart() noexcept {
