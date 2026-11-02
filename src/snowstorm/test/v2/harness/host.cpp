@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 #include "host.h"
+#include "../oracle/capture_model.h"
 #include "../oracle/common.h"
 #include "../oracle/constraint_model.h"
 #include "../oracle/cut_model.h"
@@ -460,6 +461,11 @@ public:
             require(diff->basis_check == o::basis_check(asked.nonce, ids), "REPLY_DIFF basis_check differs");
             for (const auto id : diff->missing) require(raw.contains(id), "missing lists an ID the responder lacks");
             for (const auto id : diff->wanted) require(!raw.contains(id), "wanted lists an ID the responder holds");
+            // §6.2: the sender's rule. A receiver accepts a longer valid form, so this is checked here.
+            const std::vector<std::uint64_t> excluded(exclusions.begin(), exclusions.end());
+            require(diff->encoding == o::capture::choose_encoding(ids, excluded), "REPLY_DIFF does not use the shortest encoding, ties to the lowest");
+            const auto decoded = o::capture::decode_exclusions(diff->encoding, diff->exclusion_count, diff->payload, ids);
+            require(decoded && *decoded == excluded, "REPLY_DIFF exclusions differ from X");
         } else if (const auto *reply = std::get_if<oracle_wire::Reply>(&*parsed.message)) {
             require(reply->set_size == raw.size(), "REPLY set_size differs");
             require(as_set(reply->exclusions) == exclusions, "REPLY exclusions differ from X");

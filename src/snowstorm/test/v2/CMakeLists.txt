@@ -7,6 +7,7 @@ add_library(snowstorm-v2-oracle OBJECT EXCLUDE_FROM_ALL
     oracle/cut_model.cpp
     oracle/constraint_model.cpp
     oracle/capture_model.cpp
+    oracle/exclusion_shapes.cpp
     oracle/vote_model.cpp
     oracle/set_class_model.cpp
     oracle/journal_model.cpp
@@ -61,6 +62,7 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/evidence_tests.cpp
     acceptance/constraint_tests.cpp
     acceptance/capture_tests.cpp
+    acceptance/exclusion_codec_tests.cpp
     acceptance/frozen_tests.cpp
     acceptance/determinism_tests.cpp
     acceptance/timing_tests.cpp
