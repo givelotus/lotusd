@@ -110,11 +110,22 @@ static void potential_deadlock_detected(const LockPair &mismatch,
         LogPrintf(" %s\n", i.second.ToString());
     }
     if (g_debug_lockorder_abort) {
-        tfm::format(
-            std::cerr,
-            "Assertion failed: detected inconsistent lock order for %s, "
-            "details in debug log.\n",
-            s2.back().second.ToString());
+        tfm::format(std::cerr,
+                    "Assertion failed: detected inconsistent lock order for "
+                    "%s.\n",
+                    s2.back().second.ToString());
+        // The logger writes from its own thread, so abort() would lose the
+        // lines above, and with them the only account of the two orders.
+        for (const auto &[title, stack] :
+             {std::pair<const char *, const LockStack &>{"Previous lock order:",
+                                                         s1},
+              std::pair<const char *, const LockStack &>{"Current lock order:",
+                                                         s2}}) {
+            tfm::format(std::cerr, "%s\n", title);
+            for (const LockStackItem &i : stack) {
+                tfm::format(std::cerr, " %s\n", i.second.ToString());
+            }
+        }
         abort();
     }
     throw std::logic_error(
@@ -143,7 +154,8 @@ static void double_lock_detected(const void *mutex,
 }
 
 template <typename MutexType>
-static void push_lock(MutexType *c, const CLockLocation &locklocation) {
+static void push_lock(MutexType *c, const CLockLocation &locklocation,
+                      bool fTry) {
     constexpr bool is_recursive_mutex =
         std::is_base_of<RecursiveMutex, MutexType>::value ||
         std::is_base_of<std::recursive_mutex, MutexType>::value;
@@ -168,6 +180,12 @@ static void push_lock(MutexType *c, const CLockLocation &locklocation) {
             lock_stack.pop_back();
             double_lock_detected(c, lock_stack_copy);
             // double_lock_detected() does not return.
+        }
+
+        // A try lock never waits, so it adds no edge to the graph of who can
+        // wait for whom. Blocking locks taken while it is held still do.
+        if (fTry) {
+            continue;
         }
 
         const LockPair p1 = std::make_pair(i.first, c);
@@ -203,8 +221,10 @@ static void pop_lock() {
 template <typename MutexType>
 void EnterCritical(const char *pszName, const char *pszFile, int nLine,
                    MutexType *cs, bool fTry) {
-    push_lock(cs, CLockLocation(pszName, pszFile, nLine, fTry,
-                                util::ThreadGetInternalName()));
+    push_lock(cs,
+              CLockLocation(pszName, pszFile, nLine, fTry,
+                            util::ThreadGetInternalName()),
+              fTry);
 }
 template void EnterCritical(const char *, const char *, int, Mutex *, bool);
 template void EnterCritical(const char *, const char *, int, RecursiveMutex *,
