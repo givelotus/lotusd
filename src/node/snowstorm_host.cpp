@@ -1169,8 +1169,17 @@ void SnowstormHost::Handle(EvWire &ev) {
 }
 
 bool SnowstormHost::TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame) {
-    // Every kind but a poll counts, so a kind this core doesn't know is limited too.
-    if (frame.size() < 2 || frame[0] != ss::WIRE_VERSION || ss::Kind(frame[1]) == ss::Kind::poll) return true;
+    if (frame.size() < 2 || frame[0] != ss::WIRE_VERSION) return true;
+    switch (ss::Kind(frame[1])) {
+        case ss::Kind::reply_match:
+        case ss::Kind::reply:
+        case ss::Kind::reply_diff:
+        case ss::Kind::reply_abstain:
+        case ss::Kind::repair_reply:
+            break;
+        default:
+            return true;
+    }
     // A reply that costs the owner the most is about 30 MB per second of its time,
     // so this limit keeps seven hostile peers to about half the thread. Honest
     // bursts of 20,000 transactions on loopback went over half this rate. A dropped
