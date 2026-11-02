@@ -228,7 +228,7 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
     round_sizing().record(DecodedObservation{difference, difference});
     const auto donor = slot.peer;
-    discover_all(reply.missing, donor);
+    discover_all(std::vector<ShortId>(reply.missing.begin(), reply.missing.end()), donor);
 }
 /** §§6.6, 6.7. */
 void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &reply) {

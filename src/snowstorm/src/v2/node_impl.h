@@ -359,7 +359,7 @@ private:
     // --- node_recovery.cpp.
     void discover(ShortId id, PeerId donor);
     /** Every ID a frame disclosed, with one refresh and one recompute for the frame. */
-    void discover_all(std::span<const ShortId> ids, PeerId donor);
+    void discover_all(std::vector<ShortId> ids, PeerId donor);
     void discover_positives(std::span<const SignedItem> items, PeerId donor);
     bool over_quota(PeerId donor) const;
     bool usable_donor(ShortId id, PeerId peer) const;

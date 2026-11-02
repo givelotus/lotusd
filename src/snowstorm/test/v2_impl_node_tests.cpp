@@ -3724,6 +3724,31 @@ BOOST_AUTO_TEST_CASE(a_later_frame_sees_a_later_bodys_mark) {
     node.apply(WireMessage{2, disclosing_poll(node.stats(), second, 2)}, ++now);
     BOOST_CHECK(body_of(node.stats(), late).body_class == BodyClass::active);
 }
+/** §7.1: a frame's IDs are tested in ascending order, because row 3 reads a quota that fills as the frame
+ * goes. So a donor over its quota gets exactly its lowest IDs recorded, whatever order the peel found them
+ * in, idle or not. */
+BOOST_AUTO_TEST_CASE(a_frame_over_a_quota_records_its_lowest_ids) {
+    for (const bool busy : {false, true}) {
+        auto node = connected_node(8);
+        node.apply(tip_event(busy ? std::vector<AdmittedEntry>{{tx(1), 1}} : std::vector<AdmittedEntry>{}), 0);
+        if (busy) {
+            node.apply(TimerFired{}, 1000000);
+            BOOST_REQUIRE(!node.stats().idle);
+        }
+        const auto quota = node.stats().limits.max_donor_claims;
+        std::vector<ShortId> ids;
+        for (std::uint64_t i = 0; i < quota + 30; ++i) ids.push_back(id_of(tx(100 + i)));
+        std::sort(ids.begin(), ids.end());
+        const auto actions = node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, 1000001);
+        std::vector<ShortId> fetched;
+        for (const auto &action : actions) {
+            if (const auto *fetch = std::get_if<FetchBody>(&action)) fetched.push_back(fetch->short_id);
+        }
+        // Ascending, and the first `quota` of the frame.
+        BOOST_CHECK_EQUAL_COLLECTIONS(fetched.begin(), fetched.end(), ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(quota));
+        BOOST_CHECK_EQUAL(node.stats().counters.donor_quota_refusals, 30U);
+    }
+}
 /** One frame walks the conflict sets a bounded number of times, whatever it discloses, idle or not, across
  * a cone or conflict pairs. Each walk is O(bodies), so one per ID was quadratic. */
 BOOST_AUTO_TEST_CASE(a_frame_walks_the_conflict_sets_once) {
