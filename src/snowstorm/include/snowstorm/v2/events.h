@@ -51,9 +51,10 @@ struct BodyOutcome {
      * refused rows. not_found with any binding is legal, and this field is then ignored. */
     std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
-    /** §7.3: required with hold_limit and illegal otherwise: the outpoints the refused body
-     * shares with bodies the host tracks, ascending, unique, nonempty, at most
-     * max_inputs_per_body. The core needn't track those bodies yet. */
+    /** §7.3: required with hold_limit and illegal otherwise: for a full H, the outpoints the
+     * refused body shares with bodies the host tracks; for the one-shot count, only those at that
+     * limit. Ascending, unique, nonempty, at most max_inputs_per_body. The core needn't track
+     * those bodies yet, and marks only outpoints with fewer than two tracked spenders. */
     std::vector<OutPointKey> conflict_outpoints;
 };
 /** §11.6: a fresh, nonzero, never-reused connection identity. */
@@ -117,6 +118,8 @@ struct FetchBody {
     FetchId fetch_id{};
     /** §7.5: present for a retry whose body hash is already known. */
     std::optional<TxHash> expected_tx_hash;
+    /** §7.7: optional gate, off by default. May exceed the count by one and displace a held body. */
+    bool displace{false};
 };
 /** §5.5: one member of a frozen batch. */
 struct FrozenEntry {

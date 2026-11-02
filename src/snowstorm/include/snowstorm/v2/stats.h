@@ -160,6 +160,7 @@ struct Counters {
     std::uint64_t contested_sets{};
     std::uint64_t contested_marks_dropped{};
     std::uint64_t rescues_deferred{};
+    std::uint64_t gate_fetches{};
     std::uint64_t catchup_rounds{};
     std::uint64_t repairs_started{};
     std::uint64_t repair_polls{};
