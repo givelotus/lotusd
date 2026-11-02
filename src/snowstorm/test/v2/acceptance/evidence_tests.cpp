@@ -932,5 +932,27 @@ BOOST_AUTO_TEST_CASE(T21_full_blackout_then_heal) {
     BOOST_CHECK_EQUAL(rolled.round.duration, 2000);
 }
 
+// Mutation: abandoning a round on a change of population fails its start, and dropping observations
+// already supplied fails the voted slot.
+BOOST_AUTO_TEST_CASE(T30_a_change_during_a_round_affects_only_the_next) {
+    const auto c = make_body(30001);
+    Scripted s(30001, 32, 512, {c}, sample_32, long_first_round());
+    Driver d(s.host, s.node);
+    const auto id = s.host.id_of(s.node, c);
+    const auto opened = d.await();
+    const auto polls = d.polls();
+    d.send(polls[0], match_reply(polls[0].poll, {id}));
+    s.host.disconnect_peer(s.node, polls[0].peer);
+    s.host.disconnect_peer(s.node, polls[1].peer);
+    auto now = s.host.stats(s.node);
+    BOOST_CHECK(now.round.start == opened.round.start);
+    const auto slot = std::find_if(now.round.slots.begin(), now.round.slots.end(), [&](const auto &value) { return value.peer == polls[1].peer; });
+    BOOST_REQUIRE(slot != now.round.slots.end());
+    BOOST_CHECK(slot->state == SlotState::terminal);
+    BOOST_CHECK(slot->cause == TerminalCause::disconnected);
+    const auto voted = std::find_if(now.round.slots.begin(), now.round.slots.end(), [&](const auto &value) { return value.peer == polls[0].peer; });
+    BOOST_REQUIRE(voted != now.round.slots.end());
+    BOOST_CHECK(voted->state == SlotState::voted); // Observations already supplied stand.
+}
 
 BOOST_AUTO_TEST_SUITE_END()
