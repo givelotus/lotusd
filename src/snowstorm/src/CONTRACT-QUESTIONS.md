@@ -150,3 +150,14 @@ These all follow the review's "Build, don't pin", and the node keeps each behind
 - A lifted denial's clock keeps running, so a set past the bound is marked at the next round end (N6).
 - `rescues_deferred` counts each `apply` that left a dirty reply because of the rate. The text names the counter without defining it.
 - A clock past `max_indexed_inputs` isn't kept (N5).
+
+## Q22. Below K=8 one silent or lacking peer takes every stored-IN item OUT (§8.2)
+
+§8.2 has `t_in = min(K, a+1)`, which is K itself at K=3, 4 and 6 (a=3, 3 and 5). A stored-IN item then counts OUT unless every sampled peer says YES, and an item at equal counters moves on one count. So one silent peer, or one peer that lacks the item, moves it on the first round. The Silence paragraph describes this as a narrow case, with 14 silent peers needed at K=37, and it isn't narrow at these sizes.
+
+Two runs show what follows. The node does what the text says in both.
+
+- T35's worked case: four nodes and one silent wire peer. The node with the silent peer has K=4 and sees at most y=3, so all its items go OUT in one round. W empties, the idle cut returns them and selects them again as stored IN, and this repeats every round, 4 ms apart. Its peers' counters passed 39,000 by 80 simulated seconds, with no freeze, until the host's event budget ran out.
+- T9's three-node case: four holders at K=4 and one node lacking x. Each holder sees y=3 of 4, so all four go OUT together, and the lacking node then sees a unanimous NO and reaches FINAL-out on its Pending x.
+
+§8.2 says only K=37 has been simulated. Any small network sits at these sizes, regtest included. The node keeps the literal rule. `vote_thresholds` is in the frozen `evidence.h`, so a change comes through the contract.
