@@ -32,11 +32,9 @@ class SnowstormConflictTest(BitcoinTestFramework):
     def add_options(self, parser):
         parser.add_argument("--meshsize", type=int, default=8,
                             help="Nodes in the mesh, each sampling all the others")
-        parser.add_argument("--contestedbound", type=int, default=1000000,
+        parser.add_argument("--contestedbound", type=int, default=0,
                             help="Rounds before an unresolved pair goes out for the tip. "
-                                 "Rounds here take milliseconds, so the default of 30 can "
-                                 "fire before a side wins, and then neither does. Set 30 "
-                                 "to see that.")
+                                 "0 is the contract's default, derived from K.")
 
     def set_test_params(self):
         self.num_nodes = self.options.meshsize
