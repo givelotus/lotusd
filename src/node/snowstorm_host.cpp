@@ -284,6 +284,10 @@ public:
     void EndTipSection(bool changed, const BlockHash &tip, int height) override {
         m_journal->EndTipSection(changed, tip, height);
     }
+    std::shared_ptr<const TemplateLayer>
+    TemplateOverlay(const BlockHash &tip) const override {
+        return ChooseTemplate(tip);
+    }
 
 private:
     // Inbox: any thread.
