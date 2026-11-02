@@ -136,11 +136,13 @@ COMMON_ARGS = [
 
 class SnowstormHostileTest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 4
+        # Node 4 stays apart until the last case.
+        self.num_nodes = 5
         self.setup_clean_chain = True
         self.extra_args = [COMMON_ARGS] * self.num_nodes
         self.honest = (0, 1, 2)
         self.victim = 3
+        self.spare = 4
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_snowstorm()
@@ -165,12 +167,15 @@ class SnowstormHostileTest(BitcoinTestFramework):
         self.wallet = MiniWallet(self.nodes[0])
         self.log.info("Bring every node to one tip over ordinary links")
         self.connect_nodes(self.victim, 0)
+        self.connect_nodes(self.spare, 0)
         self.generate(self.wallet, 110)
         self.sync_blocks()
         self.disconnect_nodes(self.victim, 0)
+        self.disconnect_nodes(self.spare, 0)
 
         self.test_malformed_frames()
-        self.test_lying_responders()
+        far_sides = self.test_lying_responders()
+        self.test_one_lying_path_among_four(far_sides)
 
     def test_malformed_frames(self):
         node = self.nodes[self.victim]
@@ -387,6 +392,29 @@ class SnowstormHostileTest(BitcoinTestFramework):
                        and self.info(n)["fetches"]["registered"]
                        == self.info(n)["fetches"]["completed"] for n in everyone)
         self.wait_until(settled, timeout=60)
+        return far_sides
+
+    def test_one_lying_path_among_four(self, far_sides):
+        self.log.info("With a fourth peer, K=4 asks for 3 of 4, so one lying path is "
+                      "no longer every round's veto")
+        spare = self.nodes[self.spare]
+        for i in self.honest:
+            self.connect_nodes(i, self.spare)
+        self.sync_blocks([self.nodes[i] for i in self.honest] + [spare])
+        self.wait_until(lambda: all(
+            self.info(self.nodes[i])["host"]["peers"] == 4 for i in self.honest))
+        self.settle_on_new_tip()
+        for far in far_sides:
+            far.mode = "withhold"
+        node0 = self.nodes[0]
+        txids = {self.wallet.send_self_transfer(from_node=node0)["txid"] for _ in range(6)}
+        time.sleep(10)
+        honest = [self.nodes[i] for i in self.honest]
+        self.log.info("After 10s, K=%s, honest nodes hold %s of %d and froze %s, victim "
+                      "holds %d", [self.info(n)["core"]["round_k"] for n in honest],
+                      [len(txids & set(n.getrawmempool())) for n in honest], len(txids),
+                      [self.info(n)["frozen"]["overlay_size"] for n in honest],
+                      len(txids & set(self.nodes[self.victim].getrawmempool())))
 
 
 if __name__ == "__main__":
