@@ -379,6 +379,14 @@ extern const char *SHORTTX;
  */
 extern const char *SENDINVSHORT;
 /**
+ * Snowstorm's frames. They use string types while the protocol settles, so they
+ * have no short ID in the p2p-v2 table. Listing them in the known types makes
+ * their traffic visible per message in getpeerinfo rather than under "*other*".
+ */
+extern const char *SNOWSTORM;
+extern const char *SSGETBODY;
+extern const char *SSBODY;
+/**
  * Short-id transaction announcements: {uint256 epoch_id, vector<uint64>
  * short_ids}. epoch_id names the key the ids were computed with (the
  * sender's chain tip, see net/txrelay_index.h). Missing transactions are
