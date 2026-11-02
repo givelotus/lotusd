@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
+#include <string>
 #include <map>
 #include <queue>
 #include <random>
@@ -3150,38 +3152,93 @@ BOOST_AUTO_TEST_CASE(residual_only_append_matches_a_full_append) {
         BOOST_CHECK(fast.observations(observed, written) == Error::invalid_argument);
     }
 }
-/** §12: first-peel cost on the owner thread, unbudgeted by the contract, which leaves it to be measured.
- * Not run by default. Reproduce in an optimised build with:
- *   snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_first_peel_cost --log_level=message */
+/** §12: first-peel cost on the owner thread, which the contract leaves to be measured. Not run by
+ * default. In each of ROUNDS rounds the first HOSTILE slots send a reply of one shape, and the rest abstain. Run in
+ * an optimised build with, for example:
+ *   PEEL_M=65536 PEEL_BODIES=30000 PEEL_K=37 PEEL_HOSTILE=7 PEEL_CELLS=74892 PEEL_SHAPE=pairs \
+ *     snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_first_peel_cost --log_level=message
+ * Shapes: decode (STRANGERS new IDs), fresh (the same, different for each slot), zero (the reference
+ * itself), pairs (every residual cell counts 2 and is random, so each is tried as a pair and none
+ * decodes), singles (the same at count 1), stuck (the same at count 3, which nothing tries). */
 BOOST_AUTO_TEST_CASE(measure_first_peel_cost, *boost::unit_test::disabled()) {
-    constexpr std::uint64_t BODIES = 30000, STRANGERS = 40000, CELLS = 74892;
-    auto config = base_config(5, 65536);
+    const auto env = [](const char *name, std::uint64_t fallback) {
+        const char *value = std::getenv(name);
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
+    };
+    const auto m = env("PEEL_M", 65536), bodies = env("PEEL_BODIES", 30000), strangers = env("PEEL_STRANGERS", 40000);
+    const auto cells_count = env("PEEL_CELLS", 74892), k = env("PEEL_K", 8);
+    const auto hostile = env("PEEL_HOSTILE", k);
+    const std::string shape = std::getenv("PEEL_SHAPE") != nullptr ? std::getenv("PEEL_SHAPE") : "decode";
+    auto config = base_config(5, m);
+    config.sample_size = static_cast<std::uint32_t>(k);
     SnowstormNode node(config);
-    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    for (PeerId peer = 1; peer <= k; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     std::vector<AdmittedEntry> entries;
-    entries.reserve(BODIES);
-    for (std::uint64_t name = 1; name <= BODIES; ++name) entries.push_back({tx(name), name});
+    entries.reserve(bodies);
+    for (std::uint64_t name = 1; name <= bodies; ++name) entries.push_back({tx(name), name});
     node.apply(tip_event(std::move(entries)), 0);
     Time now = 0;
-    const auto round = open_round(node, now);
-    std::vector<Cell> cells(CELLS);
+    auto round = open_round(node, now);
+    std::vector<Cell> cells(cells_count);
     const auto place = [&](ShortId id) {
-        ScheduleIterator it(id, CELLS - 1);
+        ScheduleIterator it(id, cells_count - 1);
         while (const auto index = it.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)], id, Sign::positive);
     };
     for (const auto id : round.advertised) place(id);
-    for (std::uint64_t name = BODIES + 1; name <= BODIES + STRANGERS; ++name) place(id_of(tx(name)));
-    for (std::size_t slot = 0; slot < round.polls.size(); ++slot) {
-        Reply reply;
-        reply.header = round.polls[slot].second.header;
-        reply.root_vote.fill(0x77);
-        reply.set_size = BODIES + STRANGERS;
-        reply.cells = cells;
-        const auto bytes = frame(reply);
-        const auto start = std::chrono::steady_clock::now();
-        const auto actions = node.apply(WireMessage{round.polls[slot].first, bytes}, now);
-        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
-        BOOST_TEST_MESSAGE("slot " << slot << ": " << elapsed << " us, " << bytes.size() << " bytes, " << actions.size() << " actions");
+    std::uint64_t set_size = bodies;
+    const auto base_cells = cells;
+    if (shape == "fresh") {
+        set_size += strangers;
+    } else if (shape == "decode") {
+        for (std::uint64_t name = bodies + 1; name <= bodies + strangers; ++name) place(id_of(tx(name)));
+        set_size += strangers;
+    } else if (shape != "zero") {
+        const std::int32_t count = shape == "pairs" ? 2 : shape == "singles" ? 1 : 3;
+        std::mt19937_64 random(7);
+        for (auto &cell : cells) {
+            cell.count += count;
+            cell.s1 ^= random(); cell.s3 ^= random(); cell.s5 ^= random();
+        }
+        set_size += static_cast<std::uint64_t>(count);
+    }
+    const auto rounds = env("PEEL_ROUNDS", 2);
+    for (std::uint64_t index = 0; index < rounds; ++index) {
+        double hostile_us = 0, other_us = 0;
+        std::uint64_t bytes_sent = 0, attempted = 0;
+        for (std::size_t slot = 0; slot < round.polls.size(); ++slot) {
+            Bytes bytes;
+            if (slot < hostile) {
+                if (shape == "fresh") {
+                    // Each slot of each round claims its own IDs, so none is in Ref for the next.
+                    cells = base_cells;
+                    const auto first = bodies + 1 + (index * hostile + slot) * strangers;
+                    for (std::uint64_t name = first; name < first + strangers; ++name) place(id_of(tx(name)));
+                }
+                Reply reply;
+                reply.header = round.polls[slot].second.header;
+                reply.root_vote.fill(0x77);
+                reply.set_size = set_size;
+                reply.cells = cells;
+                bytes = frame(reply);
+            } else {
+                bytes = frame(ReplyAbstain{round.polls[slot].second.header, AbstainReason::resource_limited});
+            }
+            const auto start = std::chrono::steady_clock::now();
+            const auto actions = node.apply(WireMessage{round.polls[slot].first, bytes}, now);
+            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+            if (slot < hostile) {
+                hostile_us += static_cast<double>(elapsed);
+                bytes_sent += bytes.size();
+                ++attempted;
+                BOOST_TEST_MESSAGE("round " << index << " slot " << slot << ": " << elapsed << " us, " << bytes.size() << " bytes, " << actions.size() << " actions");
+            } else {
+                other_us += static_cast<double>(elapsed);
+            }
+        }
+        const auto stats = node.stats();
+        BOOST_TEST_MESSAGE("round " << index << " hostile_us=" << hostile_us << " other_us=" << other_us << " slots=" << attempted
+            << " bytes=" << bytes_sent << " contradictions=" << stats.counters.peel_contradictions << " reference=" << stats.reference.size());
+        if (index + 1 < rounds) round = open_round(node, now);
     }
 }
 BOOST_AUTO_TEST_SUITE_END()
