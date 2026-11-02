@@ -306,7 +306,9 @@ The other open items, as this node has them:
 
 **How often.** A workload built to stress this, with conflicts and chains and half the frames disclosing most of a pool, differed in 4 of 3,000 seeds. All 4 show the pattern above: more `idle_disclosures` one-by-one, more active bodies batched. The other 2,996 match on every frame, action, root and body. The test keeps 60 seeds that don't reach it.
 
-This takes the more conservative side of a contract silent on it, in that nothing is decided sooner. It is open to the owner: an exact match would need updating W by affected edges.
+Contract v5.10 adopts this as §7.1's frame, and corrects "nothing is decided sooner", which this entry first said: a run that one ID at a time would clear and then restore now stands.
+
+At the merge, each peel and each `missing` is one call: `handle_diff`, `handle_fallback`, `run_rescue` and `handle_poll`, each with one peel or list and one `discover_all`. A contradiction makes no frame. A POLL fits "one peel's committed positives" through §6.4 step 7, with one case the text leaves to reading: a poll that peels and then abstains because its fallback can't be paid for makes no frame, since nothing was committed. One `apply` can hold two frames, a reply's and then a rescue's, and each reads idle for itself.
 
 **L4** stays open, since it's different work. One recompute is still O(bodies), 2.6 ms at 10,000 bodies. Discovery now does it at most once per frame. An admitted body that joins the active set beside a tracked parent or a rival does it once per `apply`, so fetching a 10,000 cone costs about 26 s of owner time in total, in steps of 2.6 ms that other work can run between. §8.5 states the cost by affected edges, so this still departs from it.
 
