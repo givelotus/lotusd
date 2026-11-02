@@ -101,3 +101,35 @@ M=65536 after the peel fix, 12000 claims in 20000 cells take about 33 ms for abo
 about 420 ns per charged unit, against §12's 5 to 90 ns per unit worked. Those claims take 228000 to 456000
 generator steps, so counted per step it is about 70 to 145 ns. The node charges what §12 says. Reply peels
 have no budget at all. Both are for the contract to decide.
+
+## Q15. A `hold_limit` that names something the core can't find (§7.3)
+
+§7.3 says the outcome names "one tracked body". It doesn't say what happens if the host names a body that
+isn't tracked, or is frozen. Reading used: the backoff still applies and nothing is marked, since marking
+would act on a claim the core can't check, and a missing name stays a `host_contract_error`. The review
+lists `conflicting_body` on any other reason as unstated: the node ignores it.
+
+## Q16. Who is eligible for a bucket (§8.5)
+
+"The lower `TxKey` among the bucket's eligible bodies" doesn't define eligible. Reading used: active, not in a
+contested set, and with no direct conflict with a frozen body.
+
+## Q17. A preferred member at zero counters (§§5.4 and 8.5)
+
+§5.4 stores the selected side IN and the second side OUT, both with zero counters. §8.5 orders candidates by
+margin and then by lower `TxKey`, with stored-OUT members included, so at a cut the second side is preferred
+whenever its key is lower. A child of the selected side is then held out by closure, while a child of the
+second side stays in `U` because selection doesn't count its parent as selected. The node follows the text.
+It does make peers agree at once, but it may not be what §5.4 meant by selecting a body.
+
+## Q18. Repair failure marks (§§6.12 and 12)
+
+§6.12 keys failure marks by hash and §12's quota lists only the four ID tables. Reading used: a hash mark is
+kept up to `max_failure_marks`, not_found and invalid charge the donor a fault mark, and refusals charge nothing.
+A repair-bound record also needs a limit, since `admitted` waits for a `TxAdmitted` that may not come. It uses
+`awaiting_admission_limit` from the start of the fetch.
+
+## Q19. `repair_failed_` and adoption on replies that failed to verify (§8.5)
+
+"Reported by at least `a` replies" could include a reply later found invalid. Reading used: only slots that ended
+as voted count. That includes an undecoded fallback reply, whose `root_vote` is a free claim in any case.
