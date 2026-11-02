@@ -140,7 +140,7 @@ as voted count. That includes an undecoded fallback reply, whose `root_vote` is 
 IN confidence". The node applies this to stored-OUT members too, so a stored-OUT side that isn't preferred gains no
 IN run, and it reports `blocked_by_conflict`. The test lane's model at `3aba9e3265` blocks only stored-IN and FINAL-in
 members, and lets the stored-OUT loser build a run. It also lets an adopted body contribute while contested, where the
-node requires it to be eligible. One of the two needs a sentence from the contract. The node keeps the literal text.
+node requires it to be eligible. One of the two needs a sentence from the contract. The node keeps the literal text. Later test-lane models treat the loser as blocked too (Q24).
 
 ## Q21. Contract v5.1 readings
 
@@ -168,3 +168,12 @@ Two runs show what follows. The node does what the text says in both.
 - With no spender left, nothing is marked. A later body on that outpoint keeps the old clock, so past the bound it is marked at the next round end.
 - A set contested for lack of a record has nothing stored, so it returns to an ordinary set if a spender leaves and the others still share an outpoint with a record. `contested_marks_dropped` counts such a set once, when its bodies are first seen that way.
 - `Config.evidence_gate = true` is refused at construction, since §7.7's flag-on path isn't built. The contract allows a node to build it. Refusing it stops a host believing the gate is on.
+
+## Q24. Where acceptance cases at `f575c69764` ask for something other than the text
+
+The node keeps its reading in each. The tests are the test lane's to change.
+
+- **A stored-OUT loser and FINAL-in (Q20).** `T27_counter_cap`'s second arm wants a stored-OUT member behind on margin to reach FINAL-in on three unanimous rounds. §8.5 says every other member is blocked and that a blocked item cannot gain IN confidence, and the test lane's own `Scenario::is_blocked` treats that member as blocked, which is why the T27 conflict graphs pass. The two can't both hold.
+- **A blocked stored-IN item in `T37_both_sides`.** With `first_lower` false, its own `first_kept` has the lower-key stored-OUT side kept at equal counters, so the first arrival is blocked in round 1, but `check_item` then wants that item to gain an IN run from `ItemState`, which doesn't model blocking.
+- **A disclosure during a round (T27 mixed and large).** The scenario model evaluates blocking before the round's disclosures and applies them after. §7.1 row 2 activates a body when the reply arrives, and §8.5 recomputes at that membership event, so a body activated mid-round can block another before round end. Traced at seed 2723505: disclosed `e888` has the lower key at zero counters, `ea8c` is blocked until round end, and the node gives it no IN run where the model gives one. The audit agrees with the node's W after every call.
+- **A W that empties (T21 silence, both T22 cases).** Each expects an item's counters after a round in which W empties: one body, or 6 replies of 8 under `t_in=7`. §5.4 makes a cut due and the same `TimerFired` performs it, and the return step discards all item state. Traced in all three. These cases need another body that stays in W.
