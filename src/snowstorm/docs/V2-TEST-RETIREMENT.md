@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.10 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.11 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -411,3 +411,18 @@ Where this section differs from an earlier one, this section wins. Don't pin `st
 | New: `auto_cut` off | In the later-IDs frame, `y` stays active stored OUT until an `EpochCutRequest` |
 | New: votes before the cut | With a nonzero `min_cut_interval`, votes gained by `y` before the cut are discarded by it |
 | Daemon | `rel-floodstall` and `rel-burst` with item 13 built: unrelated transactions reach every node. No assertion on freezing |
+
+## Changes for contract v5.11
+
+Where this section differs from an earlier one, this section wins. Don't pin `stalled_relay_after`'s 30 s, the F4 figure, or either outcome of N1. **The review requires "run survives" and its opposite below before freeze.**
+
+| Group | Change |
+|---|---|
+| v5.10's order case | Now holds at a quota too: rows 3 and 6 are read in ascending ID order. Add a frame that crosses a donor quota, in both given orders, with the same IDs refused |
+| New: bucket twin | A frame that swaps a bucket twin's contributing body, with the same IDs, clears the root run. This is "run survives"'s opposite |
+| New: poll abstains after peeling | A poll that decodes positives when the fallback prefix can't be paid for: REPLY_ABSTAIN(resource_limited), no `FetchBody`, no `Ref` change, no row 2 activation. With budget, the same poll does start the fetch |
+| New: two frames | One `apply` where a reply's frame changes `W` and the rescue restores it: the root run stays cleared. If the reply's frame empties `W`, the rescue's IDs take the idle column |
+| Host: `hold_budget` | A per-donor refusal has no mark, bit or clock for a lone spender, and no refetch from another donor until `HoldSpaceAvailable`. A case that assumes another donor delivers at once is wrong |
+| Daemon, replacing v5.10's | With item 13 built: an open, an active and a retired body all relay once past the age. A cut, a rollover and a tip reset don't restart age, a new admission does, and a relay at admission uses the once. A held body doesn't relay, and a frozen one doesn't until a tip undoes it. `rel-floodstall` and `rel-burst` again: unrelated transactions on every node. Record frozen counts, with no assertion: freezing may change |
+| N1 at a larger D | One run of about `D×64` pairs at D above 7, to test the hand ceiling. Records, not asserts |
+| Notes, not cases | The tests tree's `CONTRACT-QUESTIONS.md` still says T27 expects C in W, and this file's T27 note says "neither freezes": v5.8 requires none of A, B and C freezes, with C gaining no IN run |
