@@ -4,6 +4,7 @@
 // T11 and T12: wire grammar, and resource bounds under hostile peers. Scripted frames come from
 // the hand-written builders in wire_literals.h or from the oracle encoder.
 #include "fixture_v2.h"
+#include "peer_script.h"
 #include "wire_literals.h"
 #include "../../oracle/schedule.h"
 #include <snowstorm/peeler.h>
@@ -15,18 +16,6 @@ namespace {
 using namespace literal;
 namespace capture_model = snowstorm_v2_oracle::capture;
 
-HostOptions light() {
-    HostOptions options;
-    options.retain_observations = false;
-    options.retain_transcript = false;
-    return options;
-}
-NodeId add_live(Host &host, std::uint64_t m, std::uint64_t seed, std::vector<TxHandle> surviving = {},
-                const std::function<void(Config &)> &configure = {}) {
-    auto config = default_config(m, seed);
-    if (configure) configure(config);
-    return host.add_node(std::move(config), tip_with(std::move(surviving)));
-}
 /** §12, as observable: live within capacity within maximum, and the per-record byte bound. */
 void allocation_bounds(const Stats &s) {
     BOOST_CHECK_EQUAL(s.limits.peer_floor_bytes, 1024U);
@@ -39,65 +28,6 @@ void allocation_bounds(const Stats &s) {
         accounted += a.capacity_records * a.record_bytes + a.variable_bytes;
     }
     BOOST_CHECK_LE(accounted, s.total_requested_bytes);
-}
-const SlotObservation *slot_of(const Stats &stats, PeerId peer) {
-    for (const auto &slot : stats.round.slots) {
-        if (slot.peer == peer) return &slot;
-    }
-    return nullptr;
-}
-const PeerObservation *peer_of(const Stats &stats, PeerId peer) {
-    for (const auto &p : stats.peers) {
-        if (p.peer == peer) return &p;
-    }
-    return nullptr;
-}
-/** Runs until `peer` has an unanswered slot in an open round, and returns its poll. */
-PollRecord fresh_slot(Host &host, NodeId node, PeerId peer, Time within = 300000000) {
-    const auto ready = host.run_until(
-        [&](const Host &h) {
-            const auto stats = h.stats(node);
-            if (!stats.round.open) return false;
-            const auto *slot = slot_of(stats, peer);
-            return slot != nullptr && slot->state == SlotState::unanswered && h.poll_record(node, peer, slot->poll_id).has_value();
-        },
-        host.now() + within);
-    if (!ready) throw std::runtime_error("no slot opened for the peer");
-    const auto stats = host.stats(node);
-    return *host.poll_record(node, peer, slot_of(stats, peer)->poll_id);
-}
-std::size_t reports_against(const Host &host, NodeId node, PeerId peer) {
-    const auto &reports = host.ledger(node).reports;
-    return static_cast<std::size_t>(std::count_if(reports.begin(), reports.end(), [&](const PeerMisbehaved &m) { return m.peer == peer; }));
-}
-IdSet with_set(IdSet base, const IdSet &more) {
-    base.insert(more.begin(), more.end());
-    return base;
-}
-/** A peer asserting `a_cap ∪ yes ∪ excluded`, whose candidates are the capture's plus `yes`, under
- * a root that is not the poll's. `yes` entries get votes, `excluded` ones are named only. */
-PeerClaim claim_on(const PollRecord &poll, const IdSet &yes, const IdSet &excluded, std::uint64_t root_seed = 0xd1ff) {
-    PeerClaim claim;
-    claim.raw = with_set(with_set(poll.a_cap, yes), excluded);
-    claim.candidates = with_set(poll.candidates, yes);
-    claim.root = hash_from_seed(root_seed);
-    return claim;
-}
-BodyRule held_forever(const TxHandle &body) {
-    BodyRule rule;
-    rule.body = body;
-    rule.result_delay = 1000000000;
-    rule.deliver_admission = false;
-    return rule;
-}
-BodyRule failing_rule(BodyStatus status, const TxHash &hash) {
-    BodyRule rule;
-    rule.status = status;
-    rule.binding = status == BodyStatus::not_found ? BodyBinding::unbound : BodyBinding::matched;
-    if (status != BodyStatus::not_found) rule.body_tx_hash = hash;
-    rule.result_delay = 1;
-    rule.deliver_admission = false;
-    return rule;
 }
 std::size_t table_size(const Stats &s, BodyStatus outcome) {
     return outcome == BodyStatus::not_found ? s.probation.size() : outcome == BodyStatus::invalid ? s.rejected.size() : s.local_rejected.size();
@@ -465,6 +395,33 @@ BOOST_AUTO_TEST_CASE(T11_inconsistent_raw_cells_terminate_without_iteration_cap)
     BOOST_CHECK(find_record(ended, x) == nullptr);
 }
 
+// Mutation: a churn log, or any per-admission state not released on removal, grows here. This keeps
+// the one obligation of the retired own-churn case: no reference exists to expire, and state stays
+// bounded through 256 admit and remove cycles.
+BOOST_AUTO_TEST_CASE(T12_state_stays_bounded_through_256_admit_and_remove_cycles) {
+    Host host(0x712c, light());
+    add_live(host, 1, 0x712c);
+    for (unsigned i = 0; i < 3; ++i) host.connect_wire(0, silent_peer());
+    std::uint64_t after_first = 0;
+    for (std::uint64_t i = 0; i < 256; ++i) {
+        const auto body = make_body(700000 + i);
+        host.admit(0, body);
+        BOOST_REQUIRE(host.last_error(0) == ApiError::ok);
+        BOOST_REQUIRE_EQUAL(host.stats(0).bodies.size(), 1U);
+        host.remove(0, key_of(body), RemovalReason::trim);
+        BOOST_REQUIRE(host.last_error(0) == ApiError::ok);
+        const auto s = host.stats(0);
+        BOOST_CHECK(s.bodies.empty());
+        BOOST_CHECK(s.advertised_ids.empty());
+        BOOST_CHECK(s.reference.empty());
+        BOOST_CHECK(s.records.empty());
+        BOOST_CHECK(s.items.empty());
+        allocation_bounds(s);
+        if (i == 0) after_first = s.total_requested_bytes;
+        BOOST_CHECK_LE(s.total_requested_bytes, after_first);
+    }
+}
+
 // Mutation: state that grows per height (a per-tip table not released at reset) fails the 1.1
 // ratio, and a resource near its cap under honest load fails the half-capacity check.
 BOOST_AUTO_TEST_CASE(T12_fifty_heights_twenty_nodes_allocated_byte_soak, SNOWSTORM_SIM) {
@@ -558,7 +515,7 @@ BOOST_AUTO_TEST_CASE(T12_height_failure_tables_exhaust_without_eviction_or_refet
                 // and every earlier ID is repeated as a hostile second claim.
                 if (next[d] < ids[d].size()) ++next[d];
                 const IdSet named(ids[d].begin(), ids[d].begin() + static_cast<std::ptrdiff_t>(next[d]));
-                return {{diff_reply(poll, claim_on(poll, {}, named, 0x7120 + d)), 100}};
+                return {{diff_reply(poll, claim_on(poll, named, {}, 0x7120 + d)), 100}};
             });
         }
         for (std::size_t d = 0; d < donors; ++d) {
