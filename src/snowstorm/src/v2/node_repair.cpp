@@ -230,7 +230,9 @@ void SnowstormNode::Impl::handle_repair_reply(PeerId peer, ByteSpan bytes) {
     std::vector<BodyPtr> bodies;
     collect_candidate_bodies(nullptr, bodies);
     std::vector<ShortId> ids;
-    collect_candidates(ids);
+    ids.reserve(bodies.size());
+    for (const auto body : bodies) ids.push_back(body->id);
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     std::vector<RepairRange> differing;
     std::vector<std::pair<ShortId, TxHash>> wanted;
     for (std::size_t i = 0; i < reply.ranges.size(); ++i) {
@@ -319,10 +321,15 @@ bool SnowstormNode::Impl::repair_outcome(const BodyOutcome &event) {
         error_ = ApiError::host_contract_error;
         return true;
     }
-    if (event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_limit && event.conflict_outpoints.empty()) {
+    if (!valid_conflict_outpoints(event)) {
         error_ = ApiError::host_contract_error;
         return true;
     }
+    if (event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_limit) {
+        apply_hold_limit_marks(event.conflict_outpoints);
+        recompute_candidate();
+    }
+    if (event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_budget) ++counters_.hold_budget_refusals;
     if (event.status == BodyStatus::admitted || event.status == BodyStatus::held) {
         if (event.status == BodyStatus::held) ++counters_.held_bodies;
         found->awaiting_admission = true;

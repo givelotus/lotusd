@@ -39,13 +39,13 @@ void SnowstormNode::Impl::open_round() {
         if (state.compatible && state.pollable) population.push_back(peer);
     }
     const auto d = static_cast<std::uint32_t>(population.size());
-    // §8.1: K is raised only where no run exists, and lowered only when success is impossible.
+    // §8.1: K is raised only where no run exists, and follows D down everywhere else.
     auto k = latched_k_;
     bool lowered = false;
     if (k == 0) {
         k = std::min(d, config_.sample_size);
-    } else if (rules::lowers_k(d, table_->threshold(k))) {
-        k = std::min(d, config_.sample_size);
+    } else if (rules::lowers_k(d, k)) {
+        k = d;
         lowered = true;
     }
     const auto threshold = table_->threshold(k);
@@ -318,7 +318,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     memory_.root_success = success;
     memory_.matches = y;
     memory_.unanswered = unanswered;
-    if (2 * std::uint64_t{round_.prefix_mismatches} > round_.k) ++counters_.prefix_isolated_rounds;
+    if (round_.prefix_mismatches > round_.k - round_.threshold) ++counters_.prefix_isolated_rounds;
     // §7.5: waiting records retry at each round end.
     retry_waiting_records();
     // 6. Freeze. Steps 7 and 8 are the timer computed when this call finishes.

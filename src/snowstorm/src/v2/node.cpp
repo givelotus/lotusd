@@ -80,6 +80,7 @@ SnowstormNode::Impl::Impl(Config config)
       rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_REJECTED])),
       local_rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       hold_backoff_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
+      marks_(detail::TrackedAlloc<std::pair<const OutPointKey, detail::OutpointMark>>(resources_[detail::R_MARKS])),
       unavailable_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_UNAVAILABLE])),
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),
       peers_(detail::TrackedAlloc<std::pair<const PeerId, detail::PeerState>>(resources_[detail::R_PEERS])),
@@ -119,10 +120,10 @@ Actions SnowstormNode::Impl::apply(const Event &event, Time now) {
     try {
         if (round_.open && now_ > round_.deadline) end_round(round_.deadline);
         std::visit([&](const auto &value) { handle(value); }, event);
-        run_rescue();
         if (round_.open && std::none_of(round_.slots.begin(), round_.slots.end(), [](const auto &slot) { return slot.state == SlotState::unanswered; })) {
             end_round(now_);
         }
+        if (round_.open) run_rescue();  // §6.7: at the end of an apply.
         schedule_timer();
         // §1.6: the commitment runs only inside apply, so stats() always finds the root ready.
         ensure_working_view();
@@ -358,6 +359,7 @@ Stats SnowstormNode::Impl::stats() const {
     node_based("batch_index", detail::R_PREFIX_INDEX, l.max_batches);
     node_based("peers", detail::R_PEERS, l.max_peers);
     node_based("peer_timing", detail::R_PEER_TIMING, l.max_peers);
+    node_based("outpoint_marks", detail::R_MARKS, l.max_indexed_inputs);
     {
         std::uint64_t repair_bytes = vector_bytes(repairs_) + vector_bytes(repair_fetches_) + vector_bytes(repair_failed_);
         for (const auto &session : repairs_) repair_bytes += vector_bytes(session.ranges);
