@@ -25,6 +25,13 @@ The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and thos
 - **T39's order.** §1.5 doesn't state count before `H`. The delta asks for count first, and the coordinator confirmed that as intended. Only the core's half is reachable here: it marks what the list names.
 - **T54's "identical".** Read as the review reads it: the same outcomes as the flag-off oracle, `displace` false and `gate_fetches` 0, since no build without the field exists.
 
+**From contract v5.5.**
+
+- **T37's exact half.** The even arm is removed, since the review's F1 changes what the conflict rule does there in v5.6. T38's `EvenPair` still answers K/2 on each member, as a way to hold a pair still until the bound, and will need other votes when F1 lands.
+- **K below 7.** The owner set K>=7, and v5.6 makes lower K invalid. No new case pins behaviour there. T35 and T37's exact-half case moved to K>=7. The rest, which v5.5 still allows, are listed in the report for moving or retiring when the floor lands, and `SNOWSTORM_TEST_REPORT_K=1` prints each case's lowest K.
+- **`constraint_scenario.h`'s bound.** The scenarios run at K=8, so their marks use §8.5's 42. `set_class_model` has no K, so it keeps the 30 of K=11 and up, and a caller at lower K sets it.
+- **A kept member removed by closure.** §8.5's "activating either constraint clears the blocked item's nonterminal IN run" is read to include a stored-OUT member kept by the conflict step and then removed by dependency closure at step 3.
+
 **Not reachable from the core's public API.** §1.5 item 12 with `loser_step_pause`, and §1.5's one-shot, per-donor, script-budget and `H` limits, are host behaviour. T39's host arms and T40 need the daemon boundary. T53's time per attempt at M=65536 is a measurement and has no case.
 
 **Readings the tests take.**
@@ -38,7 +45,7 @@ The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and thos
 - **§6.12: a request inside `catchup_serve_interval`.** What it draws is unstated. T51 pins only that no `REPAIR_REPLY` comes back.
 - **§8.5: a stored-OUT member once another member is retired.** It isn't a candidate, so it is "every other member" and so blocked. Read literally, it can't gain IN confidence until its counters put it stored IN. T27 pins only the end state.
 - **§10 and `Stats`.** `Stats` doesn't report contested or adopted bodies per body, so when `contested_sets` is nonzero or a bucket holds two bodies, the audit checks §8.5's invariants, not an exact `W`. Hand cases check the exact `W` in those states.
-- **§10: `blocked_by_conflict` for a stored-OUT member.** The field's comment covers stored IN only. The audit compares it for stored-IN bodies, and T27's scripted arms check it only when the blocked item has moved stored IN.
+- **§10: `blocked_by_conflict` for a stored-OUT member.** Settled by v5.5's `stats.h`: the flags say why a body, stored IN or OUT, is blocked. T27 compares them for every active body.
 - **`contested_sets`, `held_bodies` and `hold_backoffs`.** Read as gauges or running counts: tests check 0, 1 and at least 1 in states where either reading gives the same value.
 - **§6.9 and §11.5: a late reply and `stale_replies`.** One matching the late record counts in `late_replies`. T13 and T21 accept it in either counter, and T52 pins `late_replies`.
 - **§5.7 at K=3.** `t_in` needs all three peers, and the table's "majority moves C IN" assumes the holders keep C. With N1 lacking it, the holders can shed C and AB can freeze first, which is the section's last paragraph. `T17_worked_case_end_state_on_four_live_nodes` accepts both.

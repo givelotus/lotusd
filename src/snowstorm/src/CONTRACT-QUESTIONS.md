@@ -104,6 +104,8 @@ have no budget at all. Both are for the contract to decide.
 
 ## Q15. A `hold_limit` that names something the core can't find (§7.3)
 
+**Resolved, contract v5.4:** superseded by v5.2. §7.3 has no `conflicting_body` and names no body, so a missing name can't occur.
+
 §7.3 says the outcome names "one tracked body". It doesn't say what happens if the host names a body that
 isn't tracked, or is frozen. Reading used: the backoff still applies and nothing is marked, since marking
 would act on a claim the core can't check, and a missing name stays a `host_contract_error`. The review
@@ -136,6 +138,8 @@ as voted count. That includes an undecoded fallback reply, whose `root_vote` is 
 
 ## Q20. Whether a stored-OUT loser is blocked (§8.5)
 
+**Resolved, contract v5.4:** the node's reading stands. A stored-OUT member that isn't kept is blocked, with no IN run and no FINAL-in, and its counters go on moving.
+
 §8.5 says of a conflict set: "every other member is effectively OUT and blocked", and "a blocked item cannot gain
 IN confidence". The node applies this to stored-OUT members too, so a stored-OUT side that isn't preferred gains no
 IN run, and it reports `blocked_by_conflict`. The test lane's model at `3aba9e3265` blocks only stored-IN and FINAL-in
@@ -149,10 +153,12 @@ Contract v5.3 settles two of these. Marks follow its two-spender test and FINAL-
 - A lifted denial's first running clock restarts, once per outpoint per tip, as v5.3 says. A second lift leaves it, and past the bound the bound bit follows at the next round end.
 - Repair's and catch-up's `catchup_serve_interval` run on separate timers per connection (review N8's question).
 - `rescues_deferred` counts each `apply` that left a dirty reply because of the rate. The text names the counter without defining it.
-- A cumulative poll's cell count is the sizing shape, or at least a quarter of the cumulative set, since §6.11 gives none. A cumulative round shares the active sizing bank, not its own.
+- A cumulative poll's cell count is the sizing shape, or at least a quarter of the cumulative set, since §6.11 gives none. A cumulative round now has its own sizing bank, as §6.8 says (Q25).
 - A clock past `max_indexed_inputs` isn't kept (N5).
 
 ## Q22. Below K=8 one silent or lacking peer takes every stored-IN item OUT (§8.2)
+
+**Resolved, contract v5.5:** `t_in` is `a` at K up to 8 and `a+1` from K=9, which replaces v5.4's `min(K-1, a+1)`. The node reads it through `vote_thresholds`.
 
 §8.2 has `t_in = min(K, a+1)`, which is K itself at K=3, 4 and 6 (a=3, 3 and 5). A stored-IN item then counts OUT unless every sampled peer says YES, and an item at equal counters moves on one count. So one silent peer, or one peer that lacks the item, moves it on the first round. The Silence paragraph describes this as a narrow case, with 14 silent peers needed at K=37, and it isn't narrow at these sizes.
 
@@ -165,6 +171,8 @@ Two runs show what follows. The node does what the text says in both.
 
 ## Q23. Contract v5.3 readings
 
+**Resolved, contract v5.4:** all five readings stand.
+
 - "Tracked spenders" in §7.3's two-spender test counts every body the core has indexed as spending the outpoint, whatever its class. §8.5's sets leave frozen bodies out, and §7.3 doesn't.
 - A clock also counts toward its body's set after the outpoint is down to one spender. A lone body on such an outpoint is a set of one for the bound, and it isn't in a conflict set for §8.2 or for the preferred member.
 - With no spender left, nothing is marked. A later body on that outpoint keeps the old clock, so past the bound it is marked at the next round end.
@@ -173,9 +181,95 @@ Two runs show what follows. The node does what the text says in both.
 
 ## Q24. Where acceptance cases at `f575c69764` ask for something other than the text
 
+**Resolved, contract v5.4:** on timing, the node's reading stands: blocking is read after the round's reply-time disclosures. The fixes to `T27`, `T37`, `T21` and `T22` are the test lane's.
+
 The node keeps its reading in each. The tests are the test lane's to change.
 
 - **A stored-OUT loser and FINAL-in (Q20).** `T27_counter_cap`'s second arm wants a stored-OUT member behind on margin to reach FINAL-in on three unanimous rounds. §8.5 says every other member is blocked and that a blocked item cannot gain IN confidence, and the test lane's own `Scenario::is_blocked` treats that member as blocked, which is why the T27 conflict graphs pass. The two can't both hold.
 - **A blocked stored-IN item in `T37_both_sides`.** With `first_lower` false, its own `first_kept` has the lower-key stored-OUT side kept at equal counters, so the first arrival is blocked in round 1, but `check_item` then wants that item to gain an IN run from `ItemState`, which doesn't model blocking.
 - **A disclosure during a round (T27 mixed and large).** The scenario model evaluates blocking before the round's disclosures and applies them after. §7.1 row 2 activates a body when the reply arrives, and §8.5 recomputes at that membership event, so a body activated mid-round can block another before round end. Traced at seed 2723505: disclosed `e888` has the lower key at zero counters, `ea8c` is blocked until round end, and the node gives it no IN run where the model gives one. The audit agrees with the node's W after every call.
 - **A W that empties (T21 silence, both T22 cases).** Each expects an item's counters after a round in which W empties: one body, or 6 replies of 8 under `t_in=7`. §5.4 makes a cut due and the same `TimerFired` performs it, and the return step discards all item state. Traced in all three. These cases need another body that stays in W.
+
+## Q25. A host policy can't hold a cumulative round's bank (§6.8)
+
+**Resolved, contract v5.6:** the node's reading stands. A host `SizingPolicy` holds the normal bank only and can't choose a cumulative length.
+
+
+§6.8 says a cumulative round keeps its own prefix and samples, and `SizingPolicy` holds the sizing state, but `SizingPolicy` has no call that says which bank a sample or a close belongs to. The node therefore gives cumulative rounds a second built-in policy, even when `Config::sizing_policy` is set, so a host policy sees no cumulative sample and doesn't choose a cumulative length. It is cleared on leaving catch-up, on rollover and on a tip change, with its allocation kept, since §12 reserves the two banks once. Keeping the host's policy out is the reading that can't disturb its normal bank. A host wanting to size cumulative rounds would need a new call in `sizing.h`.
+
+## Q26. A per-operation budget for first peels isn't in the contract (§12)
+
+**Answered, contract v5.6:** no budget, and §12's estimate is marked unverified. The node adds none. A measurement follows, for the owner's decision.
+
+`measure_first_peel_cost`, a disabled case in `test/v2_impl_node_tests.cpp`: M=65536, K=8, 30000 active bodies, and one 2.1 MB reply per slot of 74892 cells holding 40000 strangers. The build is `-O3 -DNDEBUG` with the tree's hardening flags, on an Apple M5 Max with 18 cores. Three to four unrelated Python jobs and a simulator were running, with a load average near 7, so most cores were free. Five runs of the plain binary and five of a copy timed inside `handle_fallback`. The timing patch isn't in the tree. Its totals are within a few percent of the plain binary's, and the median round total is 1.69 s (1.61 to 1.74) for eight slots.
+
+Medians in ms, from the timed copy:
+
+| Slot | Claims | Reference encode | Peel | Claim commit | Votes | Fetch start | Total `apply` |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 40000 | 27.7 | 177.7 | 1.5 | 1.2 | 24.6 | 233.2 |
+| 1 | 23612 | 42.3 | 153.9 | 0.5 | 1.3 | 18.9 | 220.7 |
+| 2 | 7224 | 58.4 | 130.2 | 0.2 | 1.0 | 8.1 | 198.8 |
+| 3 to 6 | 0 | 64.6 | 118 to 120 | 0.0 | 0.6 | 0.0 | 184 to 186 |
+| 7, which also ends the round | 0 | 64.3 | 117.6 | 0.0 | 0.6 | 0.0 | 219.4 |
+
+What this shows, for this reply shape only:
+
+- **§12's 5 to 20 ms is low by ten to forty times** at this size.
+- **Most of the cost isn't claims.** A reply that decodes nothing still takes about 185 ms: 65 ms encoding the reference over the reply's cells and 118 ms in the peeler with no claim. The reference here had grown to about 70000 IDs. Which part of the peeler takes that hasn't been split further.
+- **The owner thread can't absorb it at K=37.** Seven hostile slots at this cost are about 1.3 to 1.6 s of work per round against §12's 200 ms round, for 14.7 MB sent. Honest fallback replies this large cost the same.
+
+That table is the node before the optimization below, and §12's figures quote it.
+
+**After the optimization, at `71348f7afb`.** The same build flags, 5 runs, medians, K=37 with seven hostile slots and the others abstaining, and a real run rather than scaling. Load average 4.5 to 5.1 on an 18-core M5 Max, with a test binary, a simulator and other jobs running. Ms of owner thread per round, in the hostile slots. The first round includes the one encoding of the reference. Later rounds are the sustained cost. Before the change the same run took 532 ms for `zero`, 552 for `pairs`, 1298 for `decode`.
+
+| M, bodies | Reply | Shape | First round | Later rounds | MB per owner-thread second, later rounds |
+|---:|---:|---|---:|---:|---:|
+| 65536, 30000 | 2.1 MB | Reference only, or random at count 1 or 3 | 35 to 37 | 19 to 22 | 660 to 790 |
+| 65536, 30000 | 2.1 MB | Random at count 2 | 58 | 42 | 350 |
+| 65536, 30000 | 2.1 MB | 40000 claims, the same in each slot | 204 | 29 | 500 |
+| 65536, 30000 | 2.1 MB | 40000 claims per slot, all different | 668 | 155 to 176 | 95 |
+| 65536, 30000 | 2.1 MB | 20000 claims per slot, all different | 671 | 213 to 264 | 69 |
+| 65536, 30000 | 2.1 MB | 10000 claims per slot, all different | 546 | 772, then 317 | 46 |
+| 16384, 7500 | 2.1 MB | Random at count 2 | 47 | 40 | 370 |
+| 16384, 7500 | 2.1 MB | 10000 claims per slot, all different | 280 | 483 to 487 | 30 |
+| 4096, 1900 | 2.1 MB | Random at count 2 | 40 | 37 | 400 |
+| 4096, 1900 | 2.1 MB | 2500 claims per slot, all different | 77 | 116 to 118 | 126 |
+| 65536, 30000 | 524 KB | Random at count 2, then 9923 different claims | 21, 117 | 10, 35 to 39 | 375, 106 |
+| 65536, 30000 | 131 KB | Random at count 2, then 2480 different claims | 12, 37 | 3, 12 | 287, 80 |
+| 65536, 30000 | 33 KB | Random at count 2, then 620 different claims | 9, 18 | 1.4, 5 to 6 | 164, 50 |
+
+Every reply keeps its full length at M=4096, since `max_cells` is 74892 from M of about 1100 up. At K=8 with every slot hostile, the last slot also pays the round's end, 21 to 79 ms at M=65536. That is the work every round does, about 20 ms at 30000 items and 50 to 65 ms at 100000. At K=37 an abstaining slot ends the round, so the table leaves it out.
+
+What it found, in order of size:
+
+- **Encoding per reply is gone.** A reply used to encode Ref over its cells. Now Ref's encoding is kept and updated by `ref_delta`, so a reply subtracts it, about 3 ms at full length. It's rebuilt only after a cut, tip or freeze, or when a reply is longer than any before, and that costs 5 to 18 ms at these sizes. It's kept between rounds. `reference_cache` reports up to `max_cells` cells and Ref's IDs, about 3 MB at M=65536, which §12's table of retained state doesn't list.
+- **The 118 ms was a second encoding.** The peeler rebuilt each cell's raw value for `observations()`, which the node never calls. Dropping that took a zero-claim peel to about 3 ms.
+- **The schedule step was two thirds of claim cost,** in 128-bit division and a Newton root per hit. Exact multiplications from a floating estimate give the same index, and a claim now costs about 7 microseconds once Ref has stopped growing, and up to 18 while retained replies are taking its updates.
+- **Early exit wasn't used.** A partial decode votes and every cell can still decode after a later claim, so a shorter path wouldn't give the same outcome. Cells that can't decode are already rejected cheaply: `pairs` costs 3 ms more than `zero`.
+- **The simulator's `snowstorm_fountain.h` wasn't ported beyond its dense lookup.** Its `itab.get_seq` and `apply_claim` insert unknown IDs into a persistent table, which the porting checks forbid.
+
+**What's left is claims.** A 2.1 MB reply of all-new IDs costs 100 to 190 ms in one slot while Ref grows, and 17 to 70 ms per slot once it has stopped growing, since a claim refused by a donor's quota or `P`'s limit is still peeled. So the worst sustained case found is 30 MB per owner-thread second, at M=16384 with claims per slot just inside a reply, and I searched only a few claim counts. An attacker with seven peers sending 240 Mbit/s between them could fill the thread, if rounds keep arriving that fast. A reply that claims nothing costs 3 to 6 ms, and at 1 Gbit/s fills about a sixth to a third of it.
+
+These options remain, and none is built:
+
+- **Peel on a worker.** Needs a contract change. §1.1 has one owner and no threads, §6.7 peels and applies a reply within its arrival, and a vote is fixed then, so a result arriving later would have to be a new event, with a rule for a round that has ended. It's the only one that keeps every reply's outcome as it is, and the only one that adds nondeterminism for the host to handle.
+- **A limit on reply cells from the requester's own estimate.** Needs a contract change. §6.8 says such an estimate is never relied on against a peer, and today a reply within `max_cells` is peeled. Cost scales with cells, as the table shows. But a low estimate would turn an honest large reply into a terminal slot, which changes votes. Q26's answer in v5.6 declined that for budgets.
+- **Dropping a peer that keeps sending replies that don't decode.** The core can't do it: §6.10 never emits `PeerMisbehaved` for a stalled peel and it keeps no reputation counters. The host can disconnect by its own rule with no contract change, but it can't see which replies decoded without a new per-peer counter, which is a small contract addition. An honest peer behind a large difference looks the same, and at these numbers the drop rule would need to tolerate it. A plain limit on bytes per peer per second needs nothing from the contract.
+
+## Q27. Where the node still allows K below 7
+
+**Resolved, contract v5.6, and implemented:** `sample_size` starts at 7, `D<7` opens no round, and the table and digest keep their rows from K=3 as non-operating points. The list below is what the question held; only `run_table.cpp`'s rows remain, and `default_contested_bound` and `vote_thresholds` still answer below 7, though no node reaches them there.
+
+
+The owner has decided K is at least 7, and a contract revision will state what happens below that. Until then nothing below is removed or changed, and no time goes into its behaviour there:
+
+- `node.cpp` `validated()` and `limits.cpp` accept `sample_size` from 3.
+- `node_round.cpp` `can_open_round` and `node_idle.cpp` (cut counting) use 3 pollable peers as the floor, and K follows D down to it (`rules::lowers_k`).
+- `run_table.cpp` has rows from K=3, and they are in the digest, so removing them changes the table's identity unless the revision says otherwise. `run_qualifies`'s length floor of 3 is a run length, not a K.
+- `default_contested_bound` and `vote_thresholds` answer for K=3 to 6, and `derived_contested_bound_table` pins those values.
+- Most cases in `test/v2_impl_node_tests.cpp` use `connected_node(3)`, so K=3. The cases added for v5.5 use K=8.
+
+## Q28. Contract v5.7's rulings, as the node takes them
+
+No contradiction. For the record: `plurality_floor` uses `default_plurality_floor` as it is when the value is zero, and doesn't raise it to `a`, since §8.2 raises only a nonzero value. The two can't differ at K of 7 or more with the table's `a`. A negative `repeat_cut_hold` is refused at construction, as the other intervals are, which the contract doesn't state. Closure at a Pending admission needed no code: a Pending item has no active body, so it isn't blocked, and admission of a body with a tracked parent or a preference of IN recomputes the candidate, where the rule clears a nonterminal IN run and leaves a FINAL-in.

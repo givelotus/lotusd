@@ -45,6 +45,8 @@ void PeelerEngine::reserve_storage(PeelerCapacity storage) {
     storage_ = storage;
 }
 std::size_t PeelerEngine::lower(SymbolIndex index) const noexcept {
+    // A dense prefix, the usual case, needs no search: an index is its own position.
+    if (indices_.empty() || indices_.back() + 1 == indices_.size()) return static_cast<std::size_t>(std::min<SymbolIndex>(index, indices_.size()));
     return std::lower_bound(indices_.begin(), indices_.end(), index) - indices_.begin();
 }
 bool PeelerEngine::contains(ShortId item) const noexcept {
@@ -83,7 +85,7 @@ Error PeelerEngine::reset(std::span<const ShortId> reference) noexcept {
     claims_.clear(); indices_.clear(); versions_.clear(); work_.clear(); snapshot_.clear();
     pairs_.clear(); staged_.clear(); changes_.clear();
     std::fill(queued_.begin(), queued_.end(), 0);
-    steps_ = 0; pass_ = 1;
+    steps_ = 0; pass_ = 1; raw_valid_ = true;
     return Error::ok;
 }
 Error PeelerEngine::stage_append(std::span<const IndexedCell> input) noexcept {
@@ -105,15 +107,27 @@ Error PeelerEngine::stage_append(std::span<const IndexedCell> input) noexcept {
         if (indices_.size() + staged_.size() == storage_.max_symbols) return Error::capacity;
         staged_.insert(staged, {entry.index, entry.cell, entry.cell});
     }
-    return reconstruct_raw();
+    return Error::ok;
 }
 Error PeelerEngine::reconstruct_raw() noexcept {
     return apply_scheduled(std::span<const ItemPowers>(reference_), std::span<Staged>(staged_),
         Sign::positive, [](Staged &entry) -> Cell & { return entry.raw; });
 }
 Error PeelerEngine::append(std::span<const IndexedCell> input) noexcept {
+    auto error = stage_append(input);
+    if (error == Error::ok) error = reconstruct_raw();
+    if (error != Error::ok || staged_.empty()) return error;
+    commit_staged();
+    return Error::ok;
+}
+Error PeelerEngine::append_residual(std::span<const IndexedCell> input) noexcept {
     const auto error = stage_append(input);
     if (error != Error::ok || staged_.empty()) return error;
+    raw_valid_ = false;
+    commit_staged();
+    return Error::ok;
+}
+void PeelerEngine::commit_staged() noexcept {
     for (const auto &entry : staged_) {
         const auto pos = lower(entry.index);
         for (auto dest = indices_.size(); dest > pos; --dest) {
@@ -124,7 +138,6 @@ Error PeelerEngine::append(std::span<const IndexedCell> input) noexcept {
         raw_.put(pos, entry.raw); residual_.put(pos, entry.residual);
     }
     mark_all();
-    return Error::ok;
 }
 Error PeelerEngine::stage_item(const SignedItem &item) noexcept {
     if (indices_.empty()) return Error::ok;
@@ -308,6 +321,7 @@ PeelResult PeelerEngine::run(std::span<SignedItem> output, std::span<DecodeAudit
 }
 Error PeelerEngine::observations(std::span<ResidualObservation> output, std::size_t &written) const noexcept {
     if (output.size() < indices_.size()) return Error::capacity;
+    if (!raw_valid_) return Error::invalid_argument;
     for (std::size_t pos = 0; pos < indices_.size(); ++pos) output[pos] = {indices_[pos], raw_.get(pos), residual_.get(pos)};
     written = indices_.size();
     return Error::ok;

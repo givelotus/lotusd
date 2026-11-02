@@ -161,7 +161,7 @@ BOOST_AUTO_TEST_CASE(T37_tie_coin_only_at_a_full_sample_with_one_draw_per_round)
 // Mutation: without the coin, this start keeps its labels swapped at K=D with identical delays, and
 // the wait for the frozen state runs out.
 BOOST_AUTO_TEST_CASE(T37_exact_half_split_at_k_equals_d_leaves_the_lock) {
-    for (const std::size_t nodes : {std::size_t{4}, std::size_t{6}, std::size_t{8}}) {
+    for (const std::size_t nodes : {std::size_t{8}, std::size_t{10}, std::size_t{12}}) {
         for (std::uint64_t seed = 0; seed < 8; ++seed) {
             BOOST_TEST_CONTEXT("nodes=" << nodes << " seed=" << seed) {
                 const auto base = make_body(37400), split = make_body(37401);
@@ -220,10 +220,10 @@ BOOST_AUTO_TEST_CASE(T37_w_and_root_follow_preference_and_a_flip_clears_the_run)
 
 // Mutation: the conflict rule's y>K/2 replaced by t_in or t_out fails the 65/35 arms, where only a
 // strict majority counts. Dropping stored-OUT candidates strands the arm where the first arrival
-// loses. The even arm fails if K/2 counts as a majority.
+// loses. An exact half has no arm: what the conflict rule does there is under review (v5.5 delta, F1).
 BOOST_AUTO_TEST_CASE(T37_both_sides_of_a_split_at_ninety_sixty_five_and_even) {
     const std::uint32_t k = 32;
-    for (const std::uint32_t first_yes : {29U, 21U, 16U, 3U, 11U}) { // 90/10, 65/35, even, and the reverses.
+    for (const std::uint32_t first_yes : {29U, 21U, 3U, 11U}) { // 90/10, 65/35, and the reverses.
         for (const bool first_lower : {true, false}) {
             BOOST_TEST_CONTEXT("first arrival YES " << first_yes << " first lower " << first_lower) {
                 std::uint64_t seed = 37600 + first_yes * 100;
@@ -235,12 +235,24 @@ BOOST_AUTO_TEST_CASE(T37_both_sides_of_a_split_at_ninety_sixty_five_and_even) {
                 ov::ItemState mf = stored(true), ms = stored(false);
                 const ov::RoundContext in_set{true, false};
                 const auto law = item_law(k);
+                // §8.5: larger margin, then lower key, keeps a member. The other is blocked, and a blocked item
+                // gains no IN run, both as the round starts and once the counters have moved.
+                const auto first_is_kept = [&] {
+                    const auto margin = [](const ov::ItemState &m) { return static_cast<std::int64_t>(m.count_in) - static_cast<std::int64_t>(m.count_out); };
+                    return margin(mf) != margin(ms) ? margin(mf) > margin(ms) : first_lower;
+                };
+                const auto clear_in_run = [](ov::ItemState &m) {
+                    if (m.run_side == ov::Side::in) m.clear_run();
+                };
                 // Few rounds, so that neither side reaches FINAL and the contested bound stays far.
                 for (unsigned round = 0; round < 2; ++round) {
                     d.await();
                     vote(d, k, {{idc, k}, {idf, first_yes}, {ids, k - first_yes}});
+                    const bool first_kept_at_start = first_is_kept();
                     mf.round(k, first_yes, k - first_yes, law, in_set);
                     ms.round(k, k - first_yes, first_yes, law, in_set);
+                    clear_in_run(first_kept_at_start ? ms : mf);
+                    clear_in_run(first_is_kept() ? ms : mf);
                     const auto after = s.host.stats(s.node);
                     check_item(after, idf, mf);
                     check_item(after, ids, ms);
@@ -252,8 +264,7 @@ BOOST_AUTO_TEST_CASE(T37_both_sides_of_a_split_at_ninety_sixty_five_and_even) {
                 BOOST_CHECK(observed(after, first).effective_in == first_kept);
                 BOOST_CHECK(observed(after, second).effective_in == !first_kept);
                 BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(first_kept ? first : second)}));
-                if (first_yes == 16) BOOST_CHECK_EQUAL(mf.count_in + mf.count_out, 0U);
-                else BOOST_CHECK(first_kept == (first_yes > 16));
+                BOOST_CHECK(first_kept == (first_yes > 16));
             }
         }
     }
@@ -291,24 +302,53 @@ BOOST_AUTO_TEST_CASE(T27_counter_cap_of_eight_and_final_in_sets_stored_in) {
         expect_counts(after, idb, 12, 4, Preference::in);
         BOOST_CHECK(observed(after, b).effective_in);
         BOOST_CHECK(!observed(after, a).effective_in);
-        // Three unanimous rounds for a, with b's NO below `a`: FINAL-in with stored IN and
-        // count_in<count_out, and b, with the larger counter, is blocked and not retired.
-        for (unsigned round = 0; round < 3; ++round) {
-            d.await();
-            vote(d, k, {{idc, k}, {ida, k}, {idb, 13}});
-        }
-        after = s.host.stats(s.node);
-        BOOST_REQUIRE(find_item(after, ida)->finality == Finality::final_in);
-        expect_counts(after, ida, 7, 12, Preference::in);
-        BOOST_CHECK(observed(after, a).effective_in);
-        BOOST_CHECK(!observed(after, b).effective_in);
-        BOOST_CHECK(observed(after, b).blocked_by_conflict);
-        BOOST_CHECK(observed(after, b).body_class == BodyClass::active);
-        // Immutable from here.
+        // §8.5: unanimous votes give the stored-OUT member behind no run. It stays blocked.
         d.await();
-        vote(d, k, {{idc, k}, {ida, 0}, {idb, 13}});
-        expect_counts(s.host.stats(s.node), ida, 7, 12, Preference::in);
+        vote(d, k, {{idc, k}, {ida, k}, {idb, 13}});
+        after = s.host.stats(s.node);
+        BOOST_CHECK_EQUAL(find_item(after, ida)->run_length, 0U);
+        BOOST_CHECK(observed(after, a).blocked_by_conflict);
+        BOOST_CHECK(find_item(after, ida)->finality == Finality::none);
     }
+}
+
+// §8.5's stated delay. Mutation: letting step 2 see its own counter updates gives a run in the overtaking round,
+// and FINAL-in a round early. A run for a blocked stored-OUT member reaches FINAL-in in round 3.
+BOOST_AUTO_TEST_CASE(T27_a_member_at_margin_eight_overtakes_in_nine_and_is_final_in_at_twelve) {
+    const std::uint32_t k = 37;
+    // The member behind has the higher key, so a tie at round 8 doesn't keep it.
+    const auto seed = seed_with_lower_first(27830);
+    const auto ahead = make_body(seed), behind = make_conflict(seed + 1, ahead), c = make_body(seed + 2);
+    Scripted s(seed, k + 1, 512, {c, ahead, behind}, sample(k), long_first_round());
+    Driver d(s.host, s.node);
+    const auto ida = s.host.id_of(s.node, ahead), idb = s.host.id_of(s.node, behind), idc = s.host.id_of(s.node, c);
+    for (unsigned round = 0; round < 12; ++round) {
+        d.await();
+        vote(d, 19, {{idc, 19}, {ida, 19}, {idb, 0}});
+        d.end_round();
+    }
+    auto after = s.host.stats(s.node);
+    expect_counts(after, ida, 12, 4, Preference::in);
+    expect_counts(after, idb, 4, 12, Preference::out);
+    // Unanimous on the one behind, and a NO majority on the other that stays below `a`, so that it can't retire first.
+    for (unsigned round = 1; round <= 12; ++round) {
+        BOOST_TEST_CONTEXT("round " << round) {
+            d.await();
+            vote(d, k, {{idc, k}, {idb, k}, {ida, 18}});
+            after = s.host.stats(s.node);
+            BOOST_CHECK_EQUAL(observed(after, behind).effective_in, round >= 9);
+            BOOST_CHECK_EQUAL(find_item(after, idb)->run_length, round <= 9 ? 0U : round - 9);
+            BOOST_CHECK_EQUAL(find_item(after, idb)->finality == Finality::final_in, round == 12);
+        }
+    }
+    expect_counts(after, idb, 16, 12, Preference::in);
+    BOOST_CHECK(!observed(after, ahead).effective_in);
+    BOOST_CHECK(observed(after, ahead).blocked_by_conflict);
+    BOOST_CHECK(observed(after, ahead).body_class == BodyClass::active);
+    // Immutable from here.
+    d.await();
+    vote(d, k, {{idc, k}, {idb, 0}, {ida, 18}});
+    expect_counts(s.host.stats(s.node), idb, 16, 12, Preference::in);
 }
 
 // Mutation: keeping a stored-OUT member once another is retired fails the third check. Ignoring
@@ -378,23 +418,26 @@ BOOST_AUTO_TEST_CASE(T21_silence_moves_a_preference_only_at_the_narrow_stated_co
     const std::uint32_t k = 37;
     const auto a = threshold(k);
     BOOST_REQUIRE_EQUAL(a, 23U);
-    const auto c = make_body(21700);
-    Scripted s(21700, k + 1, 512, {c}, {}, long_first_round());
+    // §5.4: W emptying at this TimerFired would cut and discard c's item. A conflict set's rule keeps a
+    // member in W on these same replies, since any majority counts there, so W stays nonempty throughout.
+    const auto c = make_body(21700), keep = make_body(21701), rival = make_conflict(21702, keep);
+    Scripted s(21700, k + 1, 512, {c, keep, rival}, {}, long_first_round());
     Driver d(s.host, s.node);
-    const auto idc = s.host.id_of(s.node, c);
+    const auto idc = s.host.id_of(s.node, c), idk = s.host.id_of(s.node, keep);
     // 15 silent, all others YES: below `a`, and ignored.
     d.await();
-    vote(d, k - 15, {{idc, k - 15}});
+    vote(d, k - 15, {{idc, k - 15}, {idk, k - 15}});
     d.end_round();
     expect_counts(s.host.stats(s.node), idc, 0, 0, Preference::in);
     // 14 silent: `a` votes, below t_in, so it counts OUT against a stored-IN item.
     d.await();
-    vote(d, k - 14, {{idc, k - 14}});
+    vote(d, k - 14, {{idc, k - 14}, {idk, k - 14}});
     d.end_round();
+    BOOST_REQUIRE(observed(s.host.stats(s.node), keep).effective_in);
     expect_counts(s.host.stats(s.node), idc, 0, 1, Preference::out);
     // 13 silent: back up to t_in's side, and at stored OUT even t_out is enough.
     d.await();
-    vote(d, k - 13, {{idc, k - 13}});
+    vote(d, k - 13, {{idc, k - 13}, {idk, k - 13}});
     d.end_round();
     expect_counts(s.host.stats(s.node), idc, 1, 1, Preference::out);
 }

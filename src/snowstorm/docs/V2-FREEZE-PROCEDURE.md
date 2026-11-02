@@ -1,6 +1,6 @@
 # Snowstorm contract freeze procedure
 
-This procedure defines how the contract, now at v5.3.1, becomes frozen. The file keeps its V2 name so
+This procedure defines how the contract, now at v5.7, becomes frozen. The file keeps its V2 name so
 links stay stable. It follows the two earlier
 corrections, `bc1107c390` and `e09f8e8f08`:
 
@@ -11,13 +11,13 @@ corrections, `bc1107c390` and `e09f8e8f08`:
 - the manifest and trust anchor were recorded separately.
 
 A frozen revision is never rewritten. A freeze adds a new revision beside the v1 history.
-Contracts v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2 and v5.3 were reviewed and never frozen, and are archived, so they have no manifest.
+Contracts v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2, v5.3, v5.3.1, v5.4 and v5.5 were reviewed and never frozen, and are archived, so they have no manifest.
 
 ## Current state
 
-Stage A is complete for v5.3.1: specification span, headers, retirement map and this
-procedure. The v5.3.1 span has SHA256
-`ff499b8808352ba717d53d6d873943098774c8bfc7799ca22df2bdc67be9fee5`. No manifest for it exists, and none must exist until step 5. Stage B
+Stage A is complete for v5.7: specification span, headers, retirement map and this
+procedure. The v5.7 span has SHA256
+`6d694b091aeeeea0d4fa8dbf5063fdba60c3f8245a1dd792e274634f4a4613fd`. No manifest for it exists, and none must exist until step 5. Stage B
 must not start before the owner has reviewed the provisional decisions (step 1).
 
 `check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` fail at this point by
@@ -55,8 +55,11 @@ v4.4 span `2d7f493503d38358adb4e3da94b163ba81b65803a54a1cc3359b5d487d31c5e5`, th
 v4.5 span `b5547770ad9ad033c85c4de0de28d4674cf48179f090f3e8b7ccc0513ef50723`, the archived
 v5 span `66ac5626e59ae0dfd1352bcfea8fa0c29f21e705b4b845f215eb31e5298bb651`, the archived
 v5.1 span `40a7943fd13d52455fe418a4e710053a6ae2cd143d2e3643d48597a8ed5f3bb1`, the archived
-v5.2 span `326e7de9e31a4f1ac60d281334d56270b2023c22e440f80076d9ef6134f44f46`, and the archived
-v5.3 span `a53ae4a8a1c2e9cd1583b51628b634e1316fecb2b01f1231cf548dbc564e977b`.
+v5.2 span `326e7de9e31a4f1ac60d281334d56270b2023c22e440f80076d9ef6134f44f46`, the archived
+v5.3 span `a53ae4a8a1c2e9cd1583b51628b634e1316fecb2b01f1231cf548dbc564e977b`, the archived
+v5.3.1 span `ff499b8808352ba717d53d6d873943098774c8bfc7799ca22df2bdc67be9fee5`, the archived
+v5.4 span `126f3cdc081df8a6a2b21176e1cb1207c1bf80fb777aa2db0995b01a07bc0cce`, and the archived
+v5.5 span `f3993fc9a74cbe0c43b9a5b3bc610c513b12541b475c1739185576fdd19be63b`.
 
 These earlier anchors remain immutable:
 
@@ -87,7 +90,7 @@ The manifest digest recorded in the existing history for the last correction is
    must pass. This step also removes the v1 declarations once, in a single commit, along
    with `snowstorm::v2` becoming the sole namespace if the owner prefers.
 3. **Independent review.** A reviewer who wrote neither the contract nor the tests:
-   - recomputes the span hash and the v1, v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2 and v5.3 archive hashes;
+   - recomputes the span hash and the v1, v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2, v5.3, v5.3.1, v5.4 and v5.5 archive hashes;
    - runs oracle self-tests, compiles acceptance objects and confirms the link failure;
    - tampers with each file class and with extra files, and confirms the check fails;
    - compares OFF-build outputs with a baseline;

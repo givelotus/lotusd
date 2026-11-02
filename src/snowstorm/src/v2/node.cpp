@@ -6,6 +6,7 @@
 // transcript.
 #include "node_impl.h"
 #include "sizing_builtin.h"
+#include "node_vote_rules.h"
 #include <algorithm>
 #include <stdexcept>
 namespace snowstorm::v2 {
@@ -22,10 +23,10 @@ Config validated(Config config) {
     const auto bad = [](const char *what) { throw std::invalid_argument(what); };
     if (config.beta_max.den == 0 || static_cast<unsigned __int128>(config.beta_max.num) * 3 >= config.beta_max.den) bad("beta_max must be in [0,1/3)");
     if (config.epsilon.den == 0 || config.epsilon.num == 0 || config.epsilon.num >= config.epsilon.den) bad("epsilon must be in (0,1)");
-    if (config.sample_size < 3 || config.sample_size > MAX_SAMPLE_SIZE) bad("sample_size must be in [3,128]");
+    if (config.sample_size < rules::MIN_K || config.sample_size > MAX_SAMPLE_SIZE) bad("sample_size must be in [7,128]");
     if (config.deadline_factor == 0) bad("deadline_factor must be positive");
     if (config.max_round_duration <= 0 || config.final_in_wait_limit <= 0 || config.awaiting_admission_limit <= 0) bad("durations must be positive");
-    if (config.min_cut_interval < 0 || config.idle_poll_interval < 0) bad("intervals must not be negative");
+    if (config.min_cut_interval < 0 || config.idle_poll_interval < 0 || config.repeat_cut_hold < 0) bad("intervals must not be negative");
     if (!config.commitment) bad("commitment is required");
     // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
     if (config.evidence_gate) bad("evidence_gate isn't built");
@@ -69,6 +70,7 @@ SnowstormNode::Impl::Impl(Config config)
       commitment_(config_.commitment),
       sizing_model_(config_.sizing_model),
       sizing_policy_(config_.sizing_policy),
+      catchup_sizing_(detail::make_builtin_sizing_policy(config_.sizing_model, config_.sizing)),
       rng_state_(config_.rng_seed),
       bodies_(detail::BodyLess{}, detail::TrackedAlloc<detail::BodyRec>(resources_[detail::R_BODIES])),
       by_id_(detail::TrackedAlloc<std::pair<const ShortId, BodyPtr>>(resources_[detail::R_BY_ID])),
@@ -382,6 +384,7 @@ Stats SnowstormNode::Impl::stats() const {
     variable("sketch_rows", sketch.schedule_row_bytes);
     bounded_vector("sketch_symbols", cached_cells_ + (sparse_probe_cached_ ? 1 : 0), sketch.symbol_capacity, sizeof(SymbolIndex) + sizeof(std::int32_t) + 3 * sizeof(std::uint64_t), l.max_cached_cells);
     variable("peeler", peeler_.allocated_bytes());
+    variable("reference_cache", vector_bytes(reference_ids_) + vector_bytes(reference_cells_) + vector_bytes(cumulative_reference_));
     bounded_vector("peel_output", peeler_.storage().max_claims, peel_items_.capacity(), sizeof(SignedItem), l.max_outbound_claims);
     bounded_vector("peel_audit", peeler_.storage().max_claims, peel_audits_.capacity(), sizeof(DecodeAudit), l.max_outbound_claims);
     bounded_vector("sizing_workspace", sizing_cells_.size(), sizing_cells_.capacity(), sizeof(ResidualCell) + sizeof(ResidualTerm), l.max_cells);

@@ -305,8 +305,8 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             BOOST_CHECK_EQUAL(s.latched_k, 6U);
             const auto *item = find_item(s, id);
             if (fourth_holds) {
-                // §8.1: at K from 4 to 6, t_in=K, so a holder short of unanimity sheds x, and its NO can end this
-                // record by FINAL-out. While the record stands, it stays in Ref, and the IN count is pinned.
+                // §8.2: x can be shed or end by FINAL-out, depending on the replies. While the record stands, it stays
+                // in Ref, and the IN count is pinned.
                 if (find_record(s, id) != nullptr) {
                     BOOST_CHECK(holds(s.reference, id));
                     BOOST_REQUIRE(item != nullptr);

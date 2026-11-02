@@ -69,8 +69,13 @@ void SnowstormNode::Impl::sync_ref(ShortId id, bool before) {
 }
 /** §6.7: one net Ref change is applied exactly once at scheduled indices of every retained reply. */
 void SnowstormNode::Impl::ref_delta(ShortId id, Sign sign) {
-    if (round_.retained.empty()) return;
+    reference_ids_valid_ = false;
+    if (round_.retained.empty() && reference_cells_.empty()) return;
     const auto powers = item_powers(id);
+    if (!reference_cells_.empty()) {
+        ScheduleIterator iterator(id, reference_cells_.size() - 1);
+        while (const auto index = iterator.next()) (void)cell_add(reference_cells_[static_cast<std::size_t>(*index)], powers, sign);
+    }
     // Encode_i(Ref) is subtracted in the residual, so adding to Ref subtracts here.
     const auto residual_sign = sign == Sign::positive ? Sign::negative : Sign::positive;
     for (auto &reply : round_.retained) {
@@ -115,6 +120,24 @@ bool SnowstormNode::Impl::conflicts_active(BodyPtr body) const {
         for (auto it = range.first; it != range.second; ++it) {
             if (it->second != body && it->second->cls == BodyClass::active) return true;
         }
+    }
+    return false;
+}
+/** §8.5: conflict sets count every tracked spender, so an open or retired rival makes one. */
+bool SnowstormNode::Impl::conflicts_tracked(BodyPtr body) const {
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto range = spent_.equal_range(input);
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second != body && it->second->cls != BodyClass::frozen) return true;
+        }
+    }
+    return false;
+}
+/** §8.5: closure reads every in-tip parent, so a body activated beside one can be blocked at once. */
+bool SnowstormNode::Impl::has_tracked_parent(BodyPtr body) const {
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}});
+        if (it != bodies_.end() && it->tx->txid() == input.txid) return true;
     }
     return false;
 }
@@ -182,7 +205,8 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             end_record(id, false);
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
-            if (item.preference == Preference::in || conflicts_active(body)) recompute_candidate();
+            // §8.5: a membership event. Any tracked rival makes a conflict set, and a bucket can change its body.
+            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body)) recompute_candidate();
         }
         return ApiError::ok;
     }
@@ -435,8 +459,10 @@ void SnowstormNode::Impl::advance_conflict_clocks() {
         auto &entry = exempt[conflict_root(&body)];
         entry = entry || final_in || conflicts_frozen(body.tx->spent_inputs(), &body);
     }
+    // §8.5: zero selects the bound derived from this round's K. Off the table nothing can fire.
+    const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : default_contested_bound(*table_, round_.k);
     const auto due = [&](BodyPtr root) {
-        return !exempt[root] && root->conflict_clock != detail::BodyRec::NO_CLOCK && rounds_ended_ - root->conflict_clock >= config_.contested_bound;
+        return bound != 0 && !exempt[root] && root->conflict_clock != detail::BodyRec::NO_CLOCK && rounds_ended_ - root->conflict_clock >= bound;
     };
     std::map<BodyPtr, bool> counted;
     for (auto it = spent_.begin(); it != spent_.end();) {
@@ -643,12 +669,19 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         }
     }
     bool changed = already_changed;
-    std::vector<ShortId> set_blocked, contested_ids;
+    std::vector<ShortId> set_blocked, closure_blocked, contested_ids;
     for (const auto &body : bodies_) {
         if (body.cls != BodyClass::active) continue;
         set_in_w(&body, body.kept, changed);
+        // §8.5: closure names every child with a parent out of the final O ∪ W, kept or not, whatever
+        // its stored preference, contested or not.
+        const bool removed_by_closure = body.blocked_dependency;
+        if (body.blocked_dependency || (!body.kept && body.contributes && violates(&body))) {
+            body.blocked_dependency = true;
+            closure_blocked.push_back(body.id);
+        }
         // §8.5: every member of a conflict set other than the kept one is blocked.
-        if (!body.kept && body.in_conflict_set && body.contributes && !body.blocked_dependency) body.blocked_conflict = true;
+        if (!body.kept && body.in_conflict_set && body.contributes && !removed_by_closure) body.blocked_conflict = true;
         if (body.contested) {
             // §8.5: effectively OUT but not blocked, and its item goes on gaining evidence, which is how a mark can lift.
             body.blocked_conflict = false;
@@ -658,12 +691,15 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         if (body.blocked_conflict) set_blocked.push_back(body.id);
     }
     std::sort(set_blocked.begin(), set_blocked.end());
+    std::sort(closure_blocked.begin(), closure_blocked.end());
     std::sort(contested_ids.begin(), contested_ids.end());
     // §8.5: activating a constraint clears the nonterminal IN run, and keeps the counters.
     for (auto &[id, item] : items_) {
-        const bool blocked = item.active_bodies > 0 && item.w_bodies == 0 &&
-            !std::binary_search(contested_ids.begin(), contested_ids.end(), id) &&
+        // A contested body is exempt from the conflict step only.
+        const bool by_closure = std::binary_search(closure_blocked.begin(), closure_blocked.end(), id);
+        const bool by_conflict = !std::binary_search(contested_ids.begin(), contested_ids.end(), id) &&
             (item.preference == Preference::in || std::binary_search(set_blocked.begin(), set_blocked.end(), id));
+        const bool blocked = item.active_bodies > 0 && item.w_bodies == 0 && (by_closure || by_conflict);
         if (blocked && !item.blocked && item.finality == Finality::none && item.run_side == detail::RunSide::in) {
             item.run_side = detail::RunSide::none;
             item.run_length = 0;
@@ -872,6 +908,8 @@ void SnowstormNode::Impl::freeze() {
     next_shape_.reset();
     prefix_cells_ = 0;
     sizing_policy_->on_epoch_rollover();
+    clear_catchup_sizing();
+    end_cut_pacing();
     if (open_bodies_ != 0) cut_due_ = true;
     out_.emplace_back(std::move(frozen));
     if (config_.auto_cut) perform_cut();

@@ -244,6 +244,11 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
         Scripted s(13005 + stays_out, 32, 512, {c}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
+        std::size_t associations = 0;
+        s.host.observe([&](const Observation &observation) {
+            const auto &associated = observation.after.last_call.associated_on_admission;
+            associations += static_cast<std::size_t>(std::count(associated.begin(), associated.end(), idx));
+        });
         BodyRule rule;
         rule.body = x;
         rule.result_delay = stays_out ? 4500 : 3500;
@@ -330,11 +335,6 @@ BOOST_AUTO_TEST_CASE(T13_pending_lambda_survives_result_timer_and_transfers_on_a
         check_item(after, idx, mx);
         BOOST_CHECK(holds(after.advertised_ids, idx));
         BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idx), 1U);
-        std::size_t associations = 0;
-        for (const auto &observation : s.host.observations()) {
-            associations += static_cast<std::size_t>(std::count(observation.after.last_call.associated_on_admission.begin(),
-                                                                observation.after.last_call.associated_on_admission.end(), idx));
-        }
         BOOST_CHECK_EQUAL(associations, 1U);
         if (stays_out) {
             // Arm B: OUT, so W is unchanged, and x is advertised and excluded.

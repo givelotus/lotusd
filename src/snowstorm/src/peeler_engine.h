@@ -45,12 +45,14 @@ class PeelerEngine {
     std::vector<Change> changes_;
     std::vector<std::uint64_t> cubes_, inverses_, inverse_scratch_;
     std::uint64_t steps_{}, pass_{1};
+    bool raw_valid_{true};
     std::size_t lower(SymbolIndex index) const noexcept;
     ReferenceView reference_view() const noexcept;
     void mark(std::size_t pos) noexcept;
     void mark_all() noexcept;
     Error stage_append(std::span<const IndexedCell> input) noexcept;
     Error reconstruct_raw() noexcept;
+    void commit_staged() noexcept;
     Error stage_delta(const DecodeResult &decoded) noexcept;
     Error stage_item(const SignedItem &item) noexcept;
     void apply_delta(const DecodeResult &decoded) noexcept;
@@ -68,6 +70,10 @@ public:
     void reserve_storage(PeelerCapacity storage);
     Error reset(std::span<const ShortId> reference) noexcept;
     Error append(std::span<const IndexedCell> input) noexcept;
+    /** As append, for a caller that will not read observations(): it skips rebuilding each cell's raw
+     * value from the reference, which costs a schedule walk per reference item, and changes nothing a
+     * run does. observations() then refuses until the next reset(). */
+    Error append_residual(std::span<const IndexedCell> input) noexcept;
     Error restart_pass() noexcept;
     Error reference_change(ShortId item, Sign sign) noexcept;
     PeelResult run(std::span<SignedItem> output, std::span<DecodeAudit> audit,

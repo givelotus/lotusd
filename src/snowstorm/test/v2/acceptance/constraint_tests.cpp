@@ -3,6 +3,7 @@
 //
 // §§7.5,8.5 (T27): derived constraints and the FINAL-in freeze veto. Every call is also audited
 // against the brute-force fixed point in test/v2/oracle/constraint_model.
+#include <sstream>
 #include "../oracle/constraint_model.h"
 #include "../oracle/constraint_scenario.h"
 #include "fixture_v2.h"
@@ -94,6 +95,20 @@ private:
 };
 namespace sc = o::scenario;
 constexpr std::uint32_t K8 = 8;
+/** Every entry's class, W membership, parents, votes and run, for a failure message. */
+std::string describe(const sc::Scenario &model) {
+    std::ostringstream out;
+    for (const auto &entry : model.entries()) {
+        out << "\n  " << entry.body.id % 100000 << " class " << static_cast<int>(entry.cls) << (model.result().working.contains(entry.body.key) ? " W" : " -")
+            << (entry.item.stored_in ? " stored-in " : " stored-out ") << entry.item.count_in << ":" << entry.item.count_out << " run " << static_cast<int>(entry.item.run_side) << "/" << entry.item.run_length
+            << " final " << static_cast<int>(entry.item.final_side) << " conflict " << model.result().blocked_by_conflict.contains(entry.body.key) << " dep " << model.result().blocked_by_dependency.contains(entry.body.key);
+        for (const auto &other : model.entries()) {
+            if (o::spends(entry.body, other.body)) out << " parent " << other.body.id % 100000;
+            if (&other != &entry && o::directly_conflict(entry.body, other.body)) out << " rival " << other.body.id % 100000;
+        }
+    }
+    return out.str();
+}
 /** One epoch of a scenario against one node: every round, every body and item are compared with
  * the model of the votes. The host audit also checks each call's W against §8.5's brute force. */
 void run_against_node(std::uint64_t seed, const sc::Graph &graph, std::uint32_t rounds,
@@ -130,12 +145,12 @@ void run_against_node(std::uint64_t seed, const sc::Graph &graph, std::uint32_t 
             BOOST_CHECK(body->body_class == wanted);
             if (entry.cls != sc::Class::active) continue;
             BOOST_CHECK_EQUAL(body->effective_in, model.result().working.contains(entry.body.key));
-            // §10's flags say why a stored IN body is outside W. A stored-OUT member has no such reason.
-            if (entry.item.stored_in) {
-                BOOST_CHECK_EQUAL(body->blocked_by_conflict, model.result().blocked_by_conflict.contains(entry.body.key));
-                BOOST_CHECK_EQUAL(body->blocked_by_dependency, model.result().blocked_by_dependency.contains(entry.body.key));
+            // §10: why a body, stored IN or OUT, is blocked.
+            BOOST_CHECK_EQUAL(body->blocked_by_conflict, model.result().blocked_by_conflict.contains(entry.body.key));
+            BOOST_CHECK_EQUAL(body->blocked_by_dependency, model.result().blocked_by_dependency.contains(entry.body.key));
+            BOOST_TEST_CONTEXT("item " << entry.body.id % 100000 << " of: " << describe(model)) {
+                check_item(stats, entry.body.id, entry.item);
             }
-            check_item(stats, entry.body.id, entry.item);
         }
         pair_seen = pair_seen || model.double_final_pairs() != 0;
         BOOST_CHECK_EQUAL(anomalies_of(host, node, Anomaly::conflict_double_final_in), pair_seen ? 1U : 0U);
@@ -183,7 +198,7 @@ sc::Coverage exhaustive_small_graphs(std::uint64_t first_seed, bool dependencies
                     const std::array<sc::Target, 3> chosen{t1, t2, t3};
                     run_against_node(++seed, graph, sc::TARGET_ROUNDS + 1,
                                      [&](const std::vector<o::Body> &bodies, const sc::Scenario &model, std::uint32_t round) {
-                                         if (round == 0) return everyone(bodies);
+                                         if (round == 0) return model.settled(everyone(bodies));
                                          std::map<std::uint64_t, std::uint32_t> support;
                                          support[bodies[0].id] = K8;
                                          for (std::size_t i = 0; i < 3; ++i) support[bodies[i + 1].id] = sc::support_for(chosen[i], round - 1);
@@ -206,7 +221,7 @@ sc::Coverage random_graphs(std::uint64_t seed, std::uint32_t graphs, std::uint32
         for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
         run_against_node(seed + i, graph, rounds,
                          [&](const std::vector<o::Body> &bodies, const sc::Scenario &model, std::uint32_t round) {
-                             if (round == 0) return everyone(bodies);
+                             if (round == 0) return model.settled(everyone(bodies));
                              return model.settled(sc::random_support(rng, bodies, mode, K8));
                          },
                          total);

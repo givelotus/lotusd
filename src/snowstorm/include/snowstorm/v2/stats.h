@@ -19,7 +19,7 @@ struct BodyObservation {
     BodyClass body_class{BodyClass::open};
     bool live{true};
     bool effective_in{};
-    /** §8.5: why a stored IN body is outside W. */
+    /** §8.5: why a body, stored IN or OUT, is blocked. A contested body isn't. */
     bool blocked_by_conflict{};
     bool blocked_by_dependency{};
 };

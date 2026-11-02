@@ -18,7 +18,7 @@ struct Active {
 };
 struct Result {
     std::set<Key> working;                  ///< W.
-    std::set<Key> blocked_by_conflict;      ///< Stored IN or FINAL-in, removed by the conflict step.
+    std::set<Key> blocked_by_conflict;      ///< Any member the conflict step didn't keep, stored IN or OUT.
     std::set<Key> blocked_by_dependency;    ///< Kept, then removed by closure.
     std::set<Key> preferred_stored_out;     ///< Kept while stored OUT: §8.5's preferred member.
     std::set<Key> not_contributing;         ///< Active, but its bucket contributes another body.

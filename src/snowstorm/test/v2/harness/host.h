@@ -159,8 +159,13 @@ struct TransportDecision {
 };
 using TransportPolicy = std::function<TransportDecision(const TransportInput &)>;
 struct HostOptions {
-    bool retain_observations{true};
-    bool retain_transcript{true};
+    /** Opt in only where a case reads them: each observation holds two full Stats, and a long run
+     * reaches tens of GiB. Reading a list that isn't retained throws. */
+    bool retain_observations{false};
+    bool retain_transcript{false};
+    /** Reaching either limit throws, naming it, so a case never runs on with part of a record. */
+    std::size_t max_retained_observation_bytes{std::size_t{256} << 20};
+    std::size_t max_retained_transcript_bytes{std::size_t{256} << 20};
     /** Simulation mode omits automatic Stats and audits and requires retain_observations off.
      * Everything else, including the calls made, is the same. */
     ObservationMode observation_mode{ObservationMode::full_every_call};
@@ -249,7 +254,9 @@ public:
     ShortIdKey key_of_tip(NodeId) const;
     const NodeLedger &ledger(NodeId) const;
     NodeLedger &mutable_ledger(NodeId);
+    /** Throws unless retain_observations is on. */
     const std::vector<Observation> &observations() const;
+    std::size_t observation_count() const;
     const Transcript &transcript() const;
     const Traffic &traffic() const;
     const TestCommitment &commitment(NodeId) const;
