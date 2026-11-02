@@ -28,14 +28,15 @@ SNOWSTORM_ARGS = [
     "-snowstormparkms=1500",
     "-debug=net",
 ]
-# Nodes 0-3 are a full mesh, so each has the three peers a round needs. Node 4
+# Nodes 0-7 are a full mesh, so each has the seven peers a round needs. The leaf
 # hangs off node 0 alone, so it never freezes and every header misses.
-MESH = 4
+MESH = 8
+LEAF = MESH
 
 
 class SnowstormBlockTest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 5
+        self.num_nodes = MESH + 1
         self.setup_clean_chain = True
         self.extra_args = [SNOWSTORM_ARGS] * self.num_nodes
 
@@ -45,7 +46,7 @@ class SnowstormBlockTest(BitcoinTestFramework):
     def setup_network(self):
         self.setup_nodes()
         self.connect_mesh()
-        self.connect_nodes(4, 0)
+        self.connect_nodes(LEAF, 0)
 
     def connect_mesh(self):
         for a in range(MESH):
@@ -142,7 +143,7 @@ class SnowstormBlockTest(BitcoinTestFramework):
 
         # Earlier blocks held nothing but a coinbase, and those can match this
         # node's empty overlay.
-        node4_before = self.info(self.nodes[4])["receipt"]
+        node4_before = self.info(self.nodes[LEAF])["receipt"]
 
         self.log.info("Mine it, and let peers rebuild it from the sealed header")
         start = time.time()
@@ -166,7 +167,7 @@ class SnowstormBlockTest(BitcoinTestFramework):
         self.assert_shadow_is_mempool(self.mesh())
 
         self.log.info("The node with no overlay parks the header, then falls back")
-        node4 = self.nodes[4]
+        node4 = self.nodes[LEAF]
         self.wait_until(lambda: node4.getbestblockhash() == block_hash, timeout=20)
         receipt = self.info(node4)["receipt"]
         assert_equal(receipt["accepted"], node4_before["accepted"])
@@ -219,7 +220,7 @@ class SnowstormBlockTest(BitcoinTestFramework):
         txids, _ = self.freeze(wallet, 4)
         before = self.info(self.nodes[1])
         self.restart_node(1, extra_args=SNOWSTORM_ARGS)
-        for other in (0, 2, 3):
+        for other in [i for i in range(MESH) if i != 1]:
             self.connect_nodes(1, other)
         node1 = self.nodes[1]
         self.wait_for_peers()
@@ -285,21 +286,19 @@ class SnowstormBlockTest(BitcoinTestFramework):
         self.assert_shadow_is_mempool(self.mesh())
         for n in self.mesh():
             self.wait_until(lambda: n.getmempoolinfo()["size"] == 0, timeout=30)
-        self.wait_until(lambda: self.nodes[4].getbestblockhash() == block_hash, timeout=30)
+        self.wait_until(lambda: self.nodes[LEAF].getbestblockhash() == block_hash, timeout=30)
 
     def test_competing_chain(self, wallet):
         self.log.info("Losing a chain to a heavier one settles on one TipChanged per section")
-        node0, node2 = self.nodes[0], self.nodes[2]
-        self.disconnect_nodes(0, 2)
-        self.disconnect_nodes(0, 3)
-        self.disconnect_nodes(1, 2)
-        self.disconnect_nodes(1, 3)
+        node0, other_side = self.nodes[0], self.nodes[MESH // 2]
+        for a, b in self.across_the_split():
+            self.disconnect_nodes(a, b)
         # Each side now has too few peers to open a round, so this is a plain
         # chain split as far as the hosts care.
         txid = wallet.send_self_transfer(from_node=node0)["txid"]
         short_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
         assert txid in node0.getblock(short_hash, 1)["tx"]
-        long_hashes = self.generate(node2, 2, sync_fun=self.no_op)
+        long_hashes = self.generate(other_side, 2, sync_fun=self.no_op)
         self.connect_mesh_missing()
         self.wait_until(lambda: all(n.getbestblockhash() == long_hashes[-1]
                                     for n in self.mesh()), timeout=60)
@@ -314,8 +313,11 @@ class SnowstormBlockTest(BitcoinTestFramework):
             assert_equal(info["fetches"]["registered"],
                          info["fetches"]["completed"] + info["fetches"]["live"])
 
+    def across_the_split(self):
+        return [(a, b) for a in range(MESH // 2) for b in range(MESH // 2, MESH)]
+
     def connect_mesh_missing(self):
-        for a, b in ((0, 2), (0, 3), (1, 2), (1, 3)):
+        for a, b in self.across_the_split():
             self.connect_nodes(a, b)
 
     def no_op(self):

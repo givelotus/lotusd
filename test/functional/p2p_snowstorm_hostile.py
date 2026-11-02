@@ -73,6 +73,12 @@ p2p.MESSAGEMAP[b"ssgetbody"] = msg_ssgetbody
 p2p.MESSAGEMAP[b"ssbody"] = msg_ssbody
 p2p.MESSAGEMAP[b"ssstate"] = msg_ssstate
 
+# Below this many eligible peers a node takes no part in rounds.
+FLOOR = 7
+# Ready, exclusive, in rounds.
+STATE_ALL = 7
+STATE_NOT_IN_ROUNDS = 3
+
 
 class SnowstormPeer(P2PInterface):
     """Offers the feature, and ignores everything the node sends it"""
@@ -144,13 +150,14 @@ COMMON_ARGS = [
 
 class SnowstormHostileTest(BitcoinTestFramework):
     def set_test_params(self):
-        # Node 4 stays apart until the last case.
-        self.num_nodes = 5
+        # The honest nodes have six peers among them and one path to the victim,
+        # which is the floor for rounds. The spare stays apart until the last case.
+        self.num_nodes = 9
         self.setup_clean_chain = True
         self.extra_args = [COMMON_ARGS] * self.num_nodes
-        self.honest = (0, 1, 2)
-        self.victim = 3
-        self.spare = 4
+        self.honest = tuple(range(7))
+        self.victim = 7
+        self.spare = 8
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_snowstorm()
@@ -168,10 +175,17 @@ class SnowstormHostileTest(BitcoinTestFramework):
     def add_snowstorm_peer(self, node, peer=None):
         peer = node.add_p2p_connection(peer or SnowstormPeer())
         peer.send_without_ping(msg_sendinvshort(version=1, flags=TXRELAY_SNOWSTORM))
-        # Past initial block download, and wanting no ordinary announcements.
-        peer.send_without_ping(msg_ssstate(bytes([3])))
+        # Past initial block download, wanting no ordinary announcements, in rounds.
+        peer.send_without_ping(msg_ssstate(bytes([STATE_ALL])))
         peer.sync_with_ping()
         return peer
+
+    def add_enough_peers(self, node):
+        """One peer to speak through, and enough beside it for frames to reach the core"""
+        others = [self.add_snowstorm_peer(node) for _ in range(FLOOR - 1)]
+        peer = self.add_snowstorm_peer(node)
+        self.wait_until(lambda: self.info(node)["host"]["in_rounds"])
+        return peer, others
 
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])
@@ -185,7 +199,7 @@ class SnowstormHostileTest(BitcoinTestFramework):
 
         self.test_malformed_frames()
         far_sides = self.test_lying_responders()
-        self.test_one_lying_path_among_four(far_sides)
+        self.test_one_lying_path_among_eight(far_sides)
 
     def test_malformed_frames(self):
         node = self.nodes[self.victim]
@@ -200,8 +214,17 @@ class SnowstormHostileTest(BitcoinTestFramework):
         assert_equal(self.info(node)["host"]["frames_received"], before)
         node.disconnect_p2ps()
 
-        self.log.info("Frames of another wire version are ignored, for upgrades")
+        self.log.info("Below the floor a frame reaches nothing, so it can't be a fault")
         peer = self.add_snowstorm_peer(node)
+        peer.send_without_ping(msg_snowstorm(bytes([WIRE_VERSION, 0]) + os.urandom(100)))
+        peer.sync_with_ping()
+        assert peer.is_connected
+        assert_equal(self.info(node)["host"]["penalized"], 0)
+        node.disconnect_p2ps()
+        self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
+
+        self.log.info("Frames of another wire version are ignored, for upgrades")
+        peer, _ = self.add_enough_peers(node)
         before = self.info(node)["host"]["frames_received"]
         for version in (0, 2, 4, 255):
             peer.send_without_ping(msg_snowstorm(bytes([version]) + os.urandom(100)))
@@ -210,7 +233,7 @@ class SnowstormHostileTest(BitcoinTestFramework):
             lambda: self.info(node)["host"]["frames_received"] == before + 4)
         assert peer.is_connected
         self.log.info("So are frames of a kind this version doesn't know")
-        for kind in (5, 77, 255):
+        for kind in (7, 77, 255):
             peer.send_without_ping(msg_snowstorm(
                 bytes([WIRE_VERSION, kind]) + os.urandom(100)))
         peer.sync_with_ping()
@@ -235,11 +258,12 @@ class SnowstormHostileTest(BitcoinTestFramework):
         ]
         for name, frame in cases:
             self.log.info("Disconnected for: %s", name)
-            peer = self.add_snowstorm_peer(node)
+            peer, _ = self.add_enough_peers(node)
             peer.send_without_ping(frame)
             peer.wait_for_disconnect()
             self.info(node)
             node.disconnect_p2ps()
+            self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
         assert_equal(self.info(node)["host"]["penalized"], 3)
 
         self.log.info("Answers nobody asked for are counted and dropped")
@@ -267,6 +291,24 @@ class SnowstormHostileTest(BitcoinTestFramework):
         node.disconnect_p2ps()
         self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
 
+        self.log.info("A peer that keeps joining and leaving rounds is soon left out")
+        peer, _ = self.add_enough_peers(node)
+        flips = 40
+        for i in range(flips):
+            peer.send_without_ping(msg_ssstate(bytes([STATE_NOT_IN_ROUNDS if i % 2 == 0
+                                                      else STATE_ALL])))
+        peer.sync_with_ping()
+        self.wait_until(lambda: self.info(node)["host"]["rounds_changes_ignored"] > 0)
+        # It ends up out, however its last message read, and that leaves this
+        # node below the floor, so it relays normally. Nothing else follows.
+        host = self.info(node)["host"]
+        assert not host["in_rounds"]
+        assert not host["exclusive_relay"]
+        assert_equal(host["peers"], FLOOR)
+        assert peer.is_connected
+        node.disconnect_p2ps()
+        self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
+
     def attach_forwarders(self):
         """The victim's only links run through one forwarder per honest node"""
         victim = self.nodes[self.victim]
@@ -279,9 +321,9 @@ class SnowstormHostileTest(BitcoinTestFramework):
             self.add_snowstorm_peer(victim, near)
             self.add_snowstorm_peer(self.nodes[i], far)
             pairs.append(far)
-        self.wait_until(lambda: self.info(victim)["host"]["peers"] == 3)
+        self.wait_until(lambda: self.info(victim)["host"]["peers"] == FLOOR)
         self.wait_until(lambda: all(
-            self.info(self.nodes[i])["host"]["peers"] == 3 for i in self.honest))
+            self.info(self.nodes[i])["host"]["peers"] == FLOOR for i in self.honest))
         return pairs
 
     def settle_on_new_tip(self, *, empty=False):
@@ -344,13 +386,13 @@ class SnowstormHostileTest(BitcoinTestFramework):
             assert_equal(victim.getrawmempool(), [])
             assert_equal(self.info(victim)["fetches"]["admitted"], admitted_before)
             # A wrong body isn't a framing fault, so nobody was disconnected.
-            assert_equal(self.info(victim)["host"]["peers"], 3)
+            assert_equal(self.info(victim)["host"]["peers"], FLOOR)
             for n in honest:
-                assert_equal(self.info(n)["host"]["peers"], 3)
+                assert_equal(self.info(n)["host"]["peers"], FLOOR)
             self.settle_on_new_tip()
 
-        self.log.info("With three peers each round needs every vote, so "
-                      "this victim holds up the honest nodes while it's lied to")
+        self.log.info("With exactly seven peers, the victim is in every honest "
+                      "node's sample, so see how far they get while it's lied to")
         for far in far_sides:
             far.mode = "withhold"
         all_txids = {self.wallet.send_self_transfer(from_node=node0)["txid"]
@@ -385,10 +427,12 @@ class SnowstormHostileTest(BitcoinTestFramework):
         finally:
             self.log_state("recovered")
 
-        self.log.info("All four freeze the same set")
+        self.log.info("All of them freeze the same set")
         def frozen():
-            return all(self.info(n)["frozen"]["overlay_size"] == len(all_txids)
-                       for n in everyone)
+            # A block carried only the frozen part of an earlier case, so what
+            # it left behind is here too.
+            return all(self.info(n)["frozen"]["overlay_size"]
+                       == n.getmempoolinfo()["size"] >= len(all_txids) for n in everyone)
         try:
             self.wait_until(frozen, timeout=120)
             self.log.info("Everyone froze after %.2fs", time.time() - start)
@@ -404,15 +448,15 @@ class SnowstormHostileTest(BitcoinTestFramework):
         self.wait_until(settled, timeout=60)
         return far_sides
 
-    def test_one_lying_path_among_four(self, far_sides):
-        self.log.info("With a fourth peer, K=4 asks for 3 of 4, so one lying path is "
-                      "no longer every round's veto")
+    def test_one_lying_path_among_eight(self, far_sides):
+        self.log.info("With an eighth peer, see how far the honest nodes get with "
+                      "one lying path among their samples")
         spare = self.nodes[self.spare]
         for i in self.honest:
             self.connect_nodes(i, self.spare)
         self.sync_blocks([self.nodes[i] for i in self.honest] + [spare])
         self.wait_until(lambda: all(
-            self.info(self.nodes[i])["host"]["peers"] == 4 for i in self.honest))
+            self.info(self.nodes[i])["host"]["peers"] == FLOOR + 1 for i in self.honest))
         self.settle_on_new_tip()
         for far in far_sides:
             far.mode = "withhold"
@@ -425,6 +469,10 @@ class SnowstormHostileTest(BitcoinTestFramework):
                       [len(txids & set(n.getrawmempool())) for n in honest], len(txids),
                       [self.info(n)["frozen"]["overlay_size"] for n in honest],
                       len(txids & set(self.nodes[self.victim].getrawmempool())))
+        # Close the forwarders while nodes are still reading, or their backlog can
+        # outlast the framework's wait for the network thread to stop.
+        for node in self.nodes:
+            node.disconnect_p2ps()
 
 
 if __name__ == "__main__":

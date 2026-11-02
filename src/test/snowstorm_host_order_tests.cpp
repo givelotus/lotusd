@@ -183,8 +183,11 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             }
             return false;
         }));
-        host->OnPeerReady(PEER_A, std::chrono::milliseconds{1});
-        host->OnPeerReady(PEER_B, std::chrono::milliseconds{1});
+        // More than the floor of seven, so that a test can lose a peer.
+        for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
+            host->OnPeerReady(peer, std::chrono::milliseconds{1});
+            host->OnPeerRounds(peer, true);
+        }
         Settle();
     }
 
@@ -779,7 +782,7 @@ BOOST_AUTO_TEST_CASE(outbox_limits_each_peer) {
     // The queue goes with the peer, so a disconnect can't strand it.
     host->OnPeerGone(PEER_B);
     Settle();
-    BOOST_CHECK_EQUAL(HostCounter("peers"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("peers"), 8);
 }
 
 BOOST_AUTO_TEST_CASE(replies_past_a_peers_byte_limit_are_dropped) {

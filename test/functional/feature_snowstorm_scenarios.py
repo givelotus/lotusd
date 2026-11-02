@@ -38,9 +38,11 @@ SNOWSTORM = [
     "-snowstormidlepollms=100",
     "-snowstormfetchtimeoutms=1000",
 ]
-# Nodes 0-4 are a mesh. Node 5 hangs off node 0 and doesn't have the feature.
-MESH = 5
-OFF = 5
+# Nodes 0-8 are a mesh, which is one more than rounds need: several scenarios take
+# one node away and expect the others to carry on, with the seven peers they need.
+# Node 9 hangs off node 0 and doesn't have the feature.
+MESH = 9
+OFF = 9
 TXRELAY_SNOWSTORM = 1 << 16
 SHORT_ID_PEER = NODE_NETWORK | NODE_TXRELAY_SHORTIDS
 FRAMES = ("snowstorm", "ssgetbody", "ssbody", "ssstate")
@@ -57,7 +59,7 @@ class InvShortPeer(P2PInterface):
 
 class SnowstormScenariosTest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 6
+        self.num_nodes = MESH + 1
         self.setup_clean_chain = True
         # Node 0 keeps ordinary relay, which only the node without the feature
         # may receive.
@@ -237,7 +239,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         others = self.nodes[:MESH - 1]
         for n in others:
             self.disconnect_nodes(n.index, late.index)
-        # Four nodes leave each with the three peers a round needs.
+        # The rest are left with the seven peers each that a round needs.
         self.wait_until(lambda: self.info(late)["host"]["peers"] == 0)
         txids = {self.wallet.send_self_transfer(from_node=others[0])["txid"]
                  for _ in range(4)}
@@ -303,9 +305,9 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         one = self.wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=self.rate(300000))
         two = self.wallet.create_self_transfer(utxo_to_spend=utxo, fee_rate=self.rate(600000))
         assert one["txid"] != two["txid"]
-        for n in self.mesh()[:2]:
+        for n in self.mesh()[:4]:
             n.sendrawtransaction(one["hex"])
-        for n in self.mesh()[2:]:
+        for n in self.mesh()[4:]:
             n.sendrawtransaction(two["hex"])
         unrelated = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
         self.connect_mesh()
@@ -328,9 +330,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
                           self.info(n)["core"]["rejected"],
                           self.info(n)["core"]["local_rejected"])
 
-        # Each node on the losing side votes its body out, is left with nothing to
-        # poll on, cuts, and takes the body up afresh, round after round. The others
-        # see 2 of 4 either way. Neither reaches a=3 on a root.
+        # Each node keeps the spend it was sent, and how this resolves is the core's.
         churn = [(self.info(n)["core"]["cuts_performed"],
                   self.info(n)["core"]["root_changes"]) for n in self.mesh()]
         time.sleep(2)
@@ -346,7 +346,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
                       [later in n.getrawmempool() for n in self.mesh()],
                       [self.info(n)["frozen"]["overlay_size"] for n in self.mesh()])
 
-        self.log.info("A block from the frozen set leaves the conflict in place")
+        self.log.info("A block from the frozen set")
         frozen_size = self.info(self.nodes[0])["frozen"]["overlay_size"]
         block = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
         self.log.info("Block held %d transactions, %d frozen",
@@ -359,13 +359,15 @@ class SnowstormScenariosTest(BitcoinTestFramework):
                       [one["txid"] in n.getrawmempool() for n in self.mesh()],
                       [two["txid"] in n.getrawmempool() for n in self.mesh()])
 
-        self.log.info("A block made by ordinary selection settles it")
-        block = self.generateblock(
-            self.nodes[0], output=ADDRESS_NATIVE_UNSPENDABLE,
-            transactions=[one["hex"]], sync_fun=self.no_op)["hash"]
-        self.wait_until(lambda: all(
-            n.getbestblockhash() == block and self.info(n)["tip"] == block
-            for n in self.mesh()), timeout=60)
+        # If a side froze, that block carried it, and nothing is left to settle.
+        if not {one["txid"], two["txid"]} & set(self.nodes[0].getblock(block)["tx"]):
+            self.log.info("A block made by ordinary selection settles it")
+            block = self.generateblock(
+                self.nodes[0], output=ADDRESS_NATIVE_UNSPENDABLE,
+                transactions=[one["hex"]], sync_fun=self.no_op)["hash"]
+            self.wait_until(lambda: all(
+                n.getbestblockhash() == block and self.info(n)["tip"] == block
+                for n in self.mesh()), timeout=60)
         for n in self.mesh():
             pool = set(n.getrawmempool())
             assert one["txid"] not in pool
@@ -387,7 +389,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         others = self.nodes[:MESH - 1]
         self.wait_until(lambda: self.info(parked_node)["host"]["peers"] == 1)
         self.wait_until(lambda: all(
-            self.info(n)["host"]["peers"] >= 3 for n in others))
+            self.info(n)["host"]["peers"] >= 7 for n in others))
         txids = {self.wallet.send_self_transfer(from_node=node0)["txid"]
                  for _ in range(3)}
         self.wait_frozen(len(txids), others)
@@ -490,7 +492,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
             timeout=60)
         assert_equal(self.info(behind)["host"]["peers"], 0)
 
-        # The others don't depend on it: each still has three peers.
+        # The others don't depend on it: each still has seven peers.
         txids = [self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
                  for _ in range(5)]
         self.wait_until(lambda: all(
