@@ -53,9 +53,10 @@ Bytes canonical_event(const Event &event) {
                 b.push_back(e.body_tx_hash ? 1 : 0);
                 if (e.body_tx_hash) append(b, *e.body_tx_hash);
                 b.push_back(static_cast<Byte>(e.refusal));
-                if (e.conflicting_body) {
-                    append(b, e.conflicting_body->txid);
-                    append(b, e.conflicting_body->tx_hash);
+                u64(b, e.conflict_outpoints.size());
+                for (const auto &outpoint : e.conflict_outpoints) {
+                    append(b, outpoint.txid);
+                    u64(b, outpoint.index);
                 }
             } else if constexpr (std::is_same_v<T, PeerConnected>) {
                 u64(b, e.peer);
