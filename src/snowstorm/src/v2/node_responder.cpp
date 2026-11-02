@@ -252,14 +252,16 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         send_abstain(peer, header, AbstainReason::tip_mismatch);
         return;
     }
-    // §6.11's cumulative service arrives with catch-up, which is waiting on contract v5.1.
-    if (poll.mode == PollMode::cumulative) {
+    // §6.11: mode 2 selects the cumulative state, whatever the prefix. A refusal doesn't restart the interval.
+    const bool cumulative = poll.mode == PollMode::cumulative;
+    auto &timing = peer_timing_.find(peer)->second;
+    if (cumulative && timing.cumulative_served && now_ - *timing.cumulative_served < config_.catchup_serve_interval) {
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;
     }
     // Step 3.
     const detail::BatchRecord *history = nullptr;
-    if (!select_state(header, history)) {
+    if (!cumulative && !select_state(header, history)) {
         send_abstain(peer, header, header.epoch > epoch_ ? AbstainReason::behind_epoch : AbstainReason::prefix_mismatch);
         return;
     }
@@ -282,8 +284,17 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;
     }
-    const std::uint64_t raw_count = history != nullptr ? history->ids.size() : sketch_.size();
-    const std::uint64_t excluded = history != nullptr ? 0 : raw_count - candidate_ids_;
+    std::vector<ShortId> frozen_ids;
+    if (cumulative) collect_frozen_ids(frozen_ids);
+    std::vector<ShortId> cumulative_raw;
+    if (cumulative) {
+        std::vector<ShortId> advertised;
+        collect_advertised(advertised);
+        cumulative_raw.reserve(advertised.size() + frozen_ids.size());
+        std::set_union(advertised.begin(), advertised.end(), frozen_ids.begin(), frozen_ids.end(), std::back_inserter(cumulative_raw));
+    }
+    const std::uint64_t raw_count = cumulative ? cumulative_raw.size() : history != nullptr ? history->ids.size() : sketch_.size();
+    const std::uint64_t excluded = history != nullptr ? 0 : sketch_.size() - candidate_ids_;
     const auto room = reply_cell_room(limits_, excluded);
     const auto cost = poll_base_ + raw_count + cells_in + room;
     refill(state);
@@ -295,6 +306,7 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         return;
     }
     charge(state, cost);
+    if (cumulative) timing.cumulative_served = now_;
     const auto limited = [&] {
         // §12: no cells were sent, so all of the room comes back and the extension work stays.
         refund(state, room);
@@ -304,7 +316,29 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     // Step 5: root.
     std::vector<ShortId> raw, candidates, exclusions;
     const Root selected_root = history != nullptr ? history->overlay_root : working_root();
-    if (poll.root == selected_root) {
+    if (cumulative) {
+        // §6.11: the working root, or a retained overlay root, each with the proof over its own IDs.
+        const auto proof_over = [&](std::vector<ShortId> ids) {
+            std::sort(ids.begin(), ids.end());
+            ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+            send_message(peer, ReplyMatch{header, candidate_proof(poll.nonce, ids)});
+            refund(state, room);
+        };
+        if (poll.root == selected_root) {
+            collect_candidates(candidates);
+            candidates.insert(candidates.end(), frozen_ids.begin(), frozen_ids.end());
+            proof_over(std::move(candidates));
+            return;
+        }
+        std::vector<ShortId> prefix;
+        for (const auto &batch : batches_) {
+            prefix.insert(prefix.end(), batch.ids.begin(), batch.ids.end());
+            if (poll.root == batch.overlay_root) {
+                proof_over(std::move(prefix));
+                return;
+            }
+        }
+    } else if (poll.root == selected_root) {
         if (history != nullptr) candidates = history->ids;
         else collect_candidates(candidates);
         send_message(peer, ReplyMatch{header, candidate_proof(poll.nonce, candidates)});
@@ -312,14 +346,17 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         return;
     }
     // Step 6: peel the poll's cells minus the encoding of the selected raw set, once.
-    if (history != nullptr) {
+    if (cumulative) {
+        raw = cumulative_raw;
+        collect_exclusions(exclusions);
+    } else if (history != nullptr) {
         raw = history->ids;
     } else {
         collect_advertised(raw);
         collect_exclusions(exclusions);
     }
     std::vector<Cell> mine;
-    if (history != nullptr) {
+    if (history != nullptr || cumulative) {
         mine.assign(indices.size(), Cell{});
         encode_ids(raw, indices, mine);
     } else if (poll.mode == PollMode::prefix) {
@@ -369,7 +406,7 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
             node.sizing_terms_.resize(sizing);
             node.sizing_terms_.shrink_to_fit();
         }
-    } release{*this, history != nullptr, peeler_.storage(), peel_items_.size(), peel_audits_.size(), held_sizing};
+    } release{*this, history != nullptr || cumulative, peeler_.storage(), peel_items_.size(), peel_audits_.size(), held_sizing};
     PeelResult peeled;
     if (!contradiction) {
         peeled = run_peeler(raw, residual, limits_.max_inbound_claims);
@@ -420,7 +457,7 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         reply.set_size = raw.size();
         reply.exclusions = exclusions;
         reply.cells.assign(static_cast<std::size_t>(length), Cell{});
-        if (history != nullptr) {
+        if (history != nullptr || cumulative) {
             std::vector<SymbolIndex> prefix(static_cast<std::size_t>(length));
             for (std::size_t i = 0; i < prefix.size(); ++i) prefix[i] = i;
             encode_ids(raw, prefix, reply.cells);
