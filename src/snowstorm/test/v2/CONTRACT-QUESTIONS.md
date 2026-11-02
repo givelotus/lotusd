@@ -1,6 +1,29 @@
 # Contract questions from the v2 test lane
 
-Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule. The readings were then judged again from the contract when a first node failed cases; no reading here was changed to suit that node.
+Each entry names the section, the reading the tests take and where the reading is pinned. The tests take the most conservative reading and avoid pinning ambiguous behaviour where they can. Written against contract v4.1, and checked against v4.3 (span `91ad2e58…1c95`), which changes the default `sample_size` and no other rule. The readings were then judged again from the contract when a first node failed cases; no reading here was changed to suit that node. Reviewed again for contract v5 (daemon `35de4f007f`, span `66ac5626…b651`); that pass is at the top.
+
+## Contract v5: readings taken and items held
+
+The answers to C2, C3, C4, C6, C7 and C8 in `CONTRACT.md` are in force, and those entries below are history. C1 and C5 stand as they were.
+
+**Held for contract v5.1, not pinned.** T38's parts on a `hold_limit` mark and its lifetime, including clearing at rollover. T43 and T45 (catch-up completion). T42, T44 and T46, since the review clears none of §6.11. `conflicting_body` when nothing tracked can be named, and budget exhaustion with `HoldSpaceAvailable`. K lowering: every T30 case carries `@design_pending` with its v4.5 expectations, which are stale until the rule is settled. T32's isolation half also stays tagged. T51's append after a collision in a frozen batch depends on §6.11, so only the responder's scope 1 is pinned.
+
+**Readings the tests take.**
+
+- **§8.5 "eligible" in the one-body-per-bucket rule.** Read as active, not contested, and with no direct conflict with `O`.
+- **§5.1 against §8.5 on a frozen member.** §5.1 builds conflict sets from non-frozen bodies, and §8.5 speaks of a set with a frozen member. Immunity with a frozen member isn't pinned. T38 pins immunity with a FINAL-in member.
+- **§5.4 and `CutReport.deferred`.** Whether it counts an active-OUT body is unstated. The audit and T18 accept both counts. `selected` excludes it.
+- **§5.4: a child of an active-OUT parent.** Rule 2 needs a body "already selected", and an active-OUT body wasn't selected, so the child stays in `U`. `T18_conflicts_deferred_children_and_parent_chains` pins this.
+- **§6.1 `REPAIR_REPLY.range_count`.** The table has no limit for a reply's count. The oracle doesn't judge 0 or above 16, and a reply's count differing from the request's is left unpinned.
+- **§6.12: scope in a repair.** Step 1 says `scope` 1 for the cumulative state while the responder serves both. The tests accept either from a poller, and the responder is pinned at both.
+- **§6.12: a request inside `catchup_serve_interval`.** What it draws is unstated. T51 pins only that no `REPAIR_REPLY` comes back.
+- **§8.5: a stored-OUT member once another member is retired.** It isn't a candidate, so it is "every other member" and so blocked. Read literally, it can't gain IN confidence until its counters put it stored IN. T27 pins only the end state.
+- **§10 and `Stats`.** `Stats` doesn't report contested or adopted bodies per body, so when `contested_sets` is nonzero or a bucket holds two bodies, the audit checks §8.5's invariants, not an exact `W`. Hand cases check the exact `W` in those states.
+- **§10: `blocked_by_conflict` for a stored-OUT member.** The field's comment covers stored IN only. The audit compares it for stored-IN bodies, and T27's scripted arms check it only when the blocked item has moved stored IN.
+- **`contested_sets`, `held_bodies` and `hold_backoffs`.** Read as gauges or running counts: tests check 0, 1 and at least 1 in states where either reading gives the same value.
+
+**Gaps in this lane.** T12's peel obligation "by operation count" has no public counter, so it is untested here: `T23_overcapacity_*` pin the limit and nothing committed above it. T39's host limits, T40 and T41's depth limit need a real mempool and belong to the daemon boundary, on both `-parallelmempool` settings.
+
 
 ## Most likely to matter
 
