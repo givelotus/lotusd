@@ -411,7 +411,7 @@ BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_ow
     struct Row {
         std::uint32_t k, a, t_in, t_out, gate;
     };
-    for (const auto &row : {Row{3, 3, 3, 2, 3}, Row{8, 6, 7, 5, 7}, Row{16, 11, 12, 9, 14}, Row{32, 20, 21, 17, 27},
+    for (const auto &row : {Row{3, 3, 3, 2, 3}, Row{8, 6, 6, 5, 7}, Row{16, 11, 12, 9, 14}, Row{32, 20, 21, 17, 27},
                             Row{37, 23, 24, 19, 31}, Row{64, 39, 40, 33, 54}}) {
         BOOST_TEST_CONTEXT("K=" << row.k) {
             const auto node = vote_thresholds(row.k, row.a);

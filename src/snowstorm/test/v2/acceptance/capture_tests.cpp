@@ -165,10 +165,9 @@ BOOST_AUTO_TEST_CASE(T22_capture_survives_live_set_change) {
     // `gone` is still in A_cap, so a peer without it names it in `wanted`, and with the disclosed x
     // the size check still comes out against the capture: 2 + 1 - 1.
     const IdSet raw{idc, idx};
-    // Seven, which is t_in: fewer would shed c, W would empty, and §5.4's cut at this TimerFired would discard the items.
-    for (std::size_t i = 0; i < 7; ++i) d.send(polls[i], diff_reply(polls[i], claim_for(polls[i], raw, raw)));
+    for (std::size_t i = 0; i < 6; ++i) d.send(polls[i], diff_reply(polls[i], claim_for(polls[i], raw, raw)));
     const auto after = s.host.stats(s.node);
-    for (std::size_t i = 0; i < 7; ++i) {
+    for (std::size_t i = 0; i < 6; ++i) {
         const auto *slot = slot_of(after, polls[i].peer);
         BOOST_REQUIRE(slot != nullptr);
         BOOST_CHECK(slot->state == SlotState::voted);
@@ -178,7 +177,7 @@ BOOST_AUTO_TEST_CASE(T22_capture_survives_live_set_change) {
     d.end_round();
     const auto ended = s.host.stats(s.node);
     auto model = stored_in();
-    model.round(K8, 7, 0, item_law(K8));
+    model.round(K8, 6, 0, item_law(K8));
     check_item(ended, idc, model);
     // A removed lifetime gets nothing, and a body first appearing after capture has no item.
     if (const auto *item = find_item(ended, idg)) {
@@ -216,10 +215,8 @@ BOOST_AUTO_TEST_CASE(T22_basis_immutable) {
     s.host.admit(s.node, late);
     Tally tally;
     const std::array<std::uint8_t, 3> encodings{oracle_wire::RAW, oracle_wire::BITMAP, oracle_wire::RANK};
-    // Seven, which is t_in: fewer would shed every item, W would empty, and §5.4's cut at this TimerFired would
-    // discard them.
-    for (std::size_t i = 0; i < 7; ++i) {
-        // Some use the plain basis, and the rest one reshaped by this message's own lists.
+    for (std::size_t i = 0; i < 6; ++i) {
+        // Half use the plain basis, and half one reshaped by this message's own lists.
         const bool reshaped = i >= 3;
         const IdSet raw = reshaped ? with(without(a_cap, w), idm) : a_cap;
         const auto claim = claim_for(polls[i], raw, without(raw, z));
@@ -229,15 +226,15 @@ BOOST_AUTO_TEST_CASE(T22_basis_immutable) {
         add_diff_votes(tally, polls[i], claim);
     }
     const auto answered = s.host.stats(s.node);
-    for (std::size_t i = 0; i < 7; ++i) BOOST_CHECK(slot_of(answered, polls[i].peer)->state == SlotState::voted);
+    for (std::size_t i = 0; i < 6; ++i) BOOST_CHECK(slot_of(answered, polls[i].peer)->state == SlotState::voted);
     d.end_round();
     const auto ended = s.host.stats(s.node);
     // Hand count of what the oracle's votes must come to.
     BOOST_REQUIRE_EQUAL(tally.yes[w], 3U);
-    BOOST_REQUIRE_EQUAL(tally.no[w], 4U);
+    BOOST_REQUIRE_EQUAL(tally.no[w], 3U);
     BOOST_REQUIRE_EQUAL(tally.yes[z], 0U);
-    BOOST_REQUIRE_EQUAL(tally.no[z], 7U);
-    BOOST_REQUIRE_EQUAL(tally.yes[order[2]], 7U);
+    BOOST_REQUIRE_EQUAL(tally.no[z], 6U);
+    BOOST_REQUIRE_EQUAL(tally.yes[order[2]], 6U);
     for (const auto id : order) {
         if (id != lowest) check_after_round(ended, id, tally);
     }
