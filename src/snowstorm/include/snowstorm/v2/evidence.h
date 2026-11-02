@@ -33,7 +33,7 @@ inline constexpr std::uint64_t NO_RUN_THRESHOLD{UINT64_MAX};
 /** §8.3: min{y : Pr[Binomial(K,(1+beta)/2) >= y] < 1/2}. Requires 3<=K<=MAX_SAMPLE_SIZE and
  * 0<=beta<1/3. Returns invalid_argument otherwise, with `threshold` unchanged. */
 ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &threshold) noexcept;
-/** §§8.2,8.3: provisional v5.6 vote thresholds, derived from K and a. `t_in` is a at K=7 and 8
+/** §§8.2,8.3: provisional v5.7 vote thresholds, derived from K and a. `t_in` is a at K=7 and 8
  * and a+1 from K=9. K is at least 7 (§8.1). Only K=37 has been simulated at scale, giving 24, 19
  * and 31. */
 struct VoteThresholds {
@@ -45,6 +45,8 @@ constexpr VoteThresholds vote_thresholds(std::uint32_t k, std::uint32_t a) noexc
     const std::uint32_t five_sixths = (5 * k + 5) / 6;
     return {k <= 8 ? a : a + 1, k / 2 + 1, a > five_sixths ? a : five_sixths};
 }
+/** §8.2: the plurality floor when `conflict_plurality_floor` is zero. */
+constexpr std::uint32_t default_plurality_floor(std::uint32_t k) noexcept { return k - k / 5; }
 /** §8.2: largest counter difference outside and inside a conflict set. */
 inline constexpr std::uint32_t VOTE_COUNTER_CAP{2};
 inline constexpr std::uint32_t CONFLICT_COUNTER_CAP{8};
