@@ -101,7 +101,7 @@ public:
         u64 max_donors{8};
         u64 max_records{UINT64_MAX};
         u64 max_set_size{UINT64_MAX};
-        u32 contested_bound{30};
+        u32 contested_bound{30}; ///< §8.5's default from K=26 up. This model has no K, so a caller at lower K sets it.
         u64 max_mark_records{UINT64_MAX}; ///< §12: max_indexed_inputs.
     };
     explicit Model(Config config, IdleBehaviour idle = default_idle_behaviour);
