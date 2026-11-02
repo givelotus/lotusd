@@ -77,12 +77,18 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         std::vector<BodyPtr> opened;
         const auto range = by_id_.equal_range(id);
         for (auto it = range.first; it != range.second; ++it) {
-            if (it->second->cls == BodyClass::open) opened.push_back(it->second);
+            if (it->second->cls == BodyClass::open && !it->second->contested) opened.push_back(it->second);
         }
-        for (const auto body : opened) make_active(body, Preference::out);
+        if (opened.empty()) return;  // Every open body here is in a contested set.
+        bool conflicting = false;
+        for (const auto body : opened) {
+            make_active(body, Preference::out);
+            conflicting = conflicting || conflicts_active(body);
+        }
         last_call_.reclassified_open_to_active.push_back(id);
-        // §8.5: a membership event. An existing Pending item can already prefer IN.
-        if (items_.find(id)->second.preference == Preference::in) recompute_candidate();
+        // §8.5: a membership event. An existing Pending item can already prefer IN, and a conflict
+        // set has a preferred member even when stored OUT.
+        if (conflicting || items_.find(id)->second.preference == Preference::in) recompute_candidate();
         return;
     }
     // Row 3.
@@ -91,7 +97,7 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         return;
     }
     // Row 4.
-    if (rejected_.count(id) != 0 || local_rejected_.count(id) != 0) return;
+    if (rejected_.count(id) != 0 || local_rejected_.count(id) != 0 || hold_backoff_.count(id) != 0) return;
     // Row 5.
     if (record != records_.end() && record->second.recovery_epoch != epoch_) {
         register_donor(id, record->second, donor);
@@ -203,13 +209,15 @@ void SnowstormNode::Impl::charge_mark(PeerId donor, bool fault) {
 /** §12: a new mark charges its donor. Reaching the ceiling suspends rather than evicts. */
 bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault) {
     if (table.count(id) != 0) return false;
-    if (table.size() >= limits_.max_failure_marks) {
+    // §7.3: hold backoff is stored within the locally rejected limit.
+    const auto shared = &table == &local_rejected_ ? hold_backoff_.size() : 0;
+    if (table.size() + shared >= limits_.max_failure_marks) {
         suspended_ = true;
         return false;
     }
     table.insert(id);
     charge_mark(donor, fault);
-    if (table.size() >= limits_.max_failure_marks) suspended_ = true;
+    if (table.size() + shared >= limits_.max_failure_marks) suspended_ = true;
     return true;
 }
 /** §7.6, the one seam: everything that depends on [D6] is this row of §7.3. A later version that
@@ -224,6 +232,31 @@ void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId don
     end_record(id, true);
     add_mark(local_rejected_, id, donor, false);
 }
+/** §7.3: nonpunitive, and charges no donor. The name is checked before this is called. */
+void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, const TxKey &named) {
+    if (hold_backoff_.size() + local_rejected_.size() >= limits_.max_failure_marks) suspended_ = true;
+    else if (hold_backoff_.insert(id).second) ++counters_.hold_backoffs;
+    mark_contested(named);
+    const auto item = items_.find(id);
+    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+        hashes_[id] = hash;
+        enter_final_wait(id, record);
+    } else {
+        end_record(id, true);
+    }
+    recompute_candidate();
+}
+/** §7.3: nonpunitive. Peers that haven't frozen yet disclose this body in good faith. */
+void SnowstormNode::Impl::outcome_frozen_conflict(ShortId id) {
+    const auto item = items_.find(id);
+    if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id);
+    end_record(id, true);
+    if (local_rejected_.size() + hold_backoff_.size() >= limits_.max_failure_marks) suspended_ = true;
+    else local_rejected_.insert(id);
+}
+void SnowstormNode::Impl::handle(const HoldSpaceAvailable &) {
+    hold_backoff_.clear();
+}
 /** §7.3. A dead token is ignored before any field is read; illegal live values change nothing. */
 void SnowstormNode::Impl::handle(const BodyOutcome &event) {
     const auto token = tokens_.find(event.fetch_id);
@@ -234,7 +267,7 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
     }
     const auto status = static_cast<std::uint8_t>(event.status);
     const auto binding = static_cast<std::uint8_t>(event.binding);
-    if (status > static_cast<std::uint8_t>(BodyStatus::refused) || binding > static_cast<std::uint8_t>(BodyBinding::unbound)) {
+    if (status > static_cast<std::uint8_t>(BodyStatus::held) || binding > static_cast<std::uint8_t>(BodyBinding::unbound)) {
         error_ = ApiError::host_contract_error;
         return;
     }
@@ -263,6 +296,9 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
     const auto item = items_.find(id);
     const bool was_final_in = item != items_.end() && item->second.finality == Finality::final_in;
     switch (event.status) {
+    case BodyStatus::held:
+        ++counters_.held_bodies;
+        [[fallthrough]];
     case BodyStatus::admitted:
         tokens_.erase(token);
         record.state = RecordState::awaiting_admission;
@@ -294,9 +330,19 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         return;
     }
     case BodyStatus::refused:
+        if (event.refusal == RefusalReason::hold_limit && !event.conflicting_body) {
+            error_ = ApiError::host_contract_error;
+            return;
+        }
         tokens_.erase(token);
         record.has_token = false;
-        outcome_refused(id, record, donor, *event.body_tx_hash);
+        if (event.refusal == RefusalReason::hold_limit) {
+            outcome_hold_limit(id, record, *event.body_tx_hash, *event.conflicting_body);
+        } else if (event.refusal == RefusalReason::frozen_conflict) {
+            outcome_frozen_conflict(id);
+        } else {
+            outcome_refused(id, record, donor, *event.body_tx_hash);
+        }
         return;
     }
 }
@@ -319,6 +365,7 @@ void SnowstormNode::Impl::retry_waiting_records() {
     if (suspended_) return;
     for (auto &[id, record] : records_) {
         if (record.state != RecordState::final_in_waiting || record.retries >= config_.max_final_in_retries) continue;
+        if (hold_backoff_.count(id) != 0) continue;  // §7.3: backoff stops fetches.
         for (const auto donor : record.donors) {
             if (usable_donor(id, donor)) {
                 ++record.retries;

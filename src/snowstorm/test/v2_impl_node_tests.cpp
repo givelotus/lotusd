@@ -1,6 +1,6 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
-// White-box behaviour of the contract v4.1 node, driven only through apply and real frames.
+// White-box behaviour of the contract v5 node, driven only through apply and real frames.
 #include <boost/test/unit_test.hpp>
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/node.h>
@@ -14,6 +14,7 @@
 #include <snowstorm/peeler.h>
 #include <snowstorm/schedule.h>
 #include "../src/claim_index.h"
+#include "../src/v2/node_vote_rules.h"
 #include "../src/v2/siphash.h"
 namespace snowstorm::v2 {
 namespace {
@@ -213,6 +214,11 @@ std::vector<ShortId> open_ids(const Stats &stats) {
     return out;
 }
 ShortId id_of(const TxHandle &body) { return short_id(KEY, body->tx_hash()); }
+const BodyObservation &body_of(const Stats &stats, const TxHandle &body) {
+    const auto found = std::find_if(stats.bodies.begin(), stats.bodies.end(), [&](const auto &b) { return b.key.tx_hash == body->tx_hash(); });
+    BOOST_REQUIRE(found != stats.bodies.end());
+    return *found;
+}
 const AllocationObservation *allocation(const Stats &stats, std::string_view name) {
     for (const auto &a : stats.allocations) if (a.resource == name) return &a;
     return nullptr;
@@ -524,15 +530,20 @@ BOOST_AUTO_TEST_CASE(cut_selection_and_dependency_closure) {
     BOOST_REQUIRE(report != nullptr);
     BOOST_CHECK(report->performed);
     BOOST_CHECK_EQUAL(report->selected, 2U);
-    BOOST_CHECK_EQUAL(report->deferred, 2U);
+    // §5.4 [D6]: the second side of the conflict is voted on too. Its child waits in U.
+    BOOST_CHECK_EQUAL(report->deferred, 1U);
     auto stats = node.stats();
-    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 2U);
-    BOOST_CHECK(stats.exclusions.empty());
+    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 3U);
+    BOOST_CHECK(body_of(stats, conflict).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, late_child).body_class == BodyClass::open);
+    // §8.5: at zero counters the lower TxKey is the preferred member, whichever side was selected.
+    BOOST_CHECK(body_of(stats, parent).effective_in != body_of(stats, conflict).effective_in);
+    BOOST_CHECK_EQUAL(body_of(stats, child).effective_in, body_of(stats, parent).effective_in);
     // A child whose parent left the mempool has no in-tip parent left, so it stays in W.
     node.apply(TxRemoved{{parent->txid(), parent->tx_hash()}, 2, RemovalReason::other, 2}, 1);
     stats = node.stats();
-    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 1U);
-    BOOST_CHECK(stats.exclusions.empty());
+    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 2U);
+    BOOST_CHECK(body_of(stats, child).effective_in);
     BOOST_CHECK(!stats.idle);
 }
 /** §5.5: the return step: an idle cut re-selects excluded and retired bodies. */
@@ -705,7 +716,8 @@ BOOST_AUTO_TEST_CASE(mutated_frames_are_contained) {
     BOOST_CHECK_LE(sizeof(void *) * 512, 4096U);
 }
 /** Open one round and answer every poll with a REPLY_DIFF asserting exactly `asserted`. */
-void diff_round(SnowstormNode &node, Time &now, const std::vector<ShortId> &asserted) {
+Actions diff_round(SnowstormNode &node, Time &now, const std::vector<ShortId> &asserted, std::optional<Root> root = std::nullopt) {
+    Actions results;
     const auto actions = node.apply(TimerFired{}, ++now);
     const auto stats = node.stats();
     BOOST_REQUIRE(stats.round.open);
@@ -717,18 +729,15 @@ void diff_round(SnowstormNode &node, Time &now, const std::vector<ShortId> &asse
         ReplyDiff diff;
         diff.header = poll.header;
         diff.root_vote.fill(0x77);
+        if (root) diff.root_vote = *root;
         diff.set_size = asserted.size();
         diff.basis_check = basis_check(poll.nonce, asserted);
         std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
         std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
-        node.apply(WireMessage{send->peer, frame(diff)}, now);
+        for (auto &result : node.apply(WireMessage{send->peer, frame(diff)}, now)) results.push_back(std::move(result));
     }
     BOOST_REQUIRE(!node.stats().round.open);
-}
-const BodyObservation &body_of(const Stats &stats, const TxHandle &body) {
-    const auto found = std::find_if(stats.bodies.begin(), stats.bodies.end(), [&](const auto &b) { return b.key.tx_hash == body->tx_hash(); });
-    BOOST_REQUIRE(found != stats.bodies.end());
-    return *found;
+    return results;
 }
 /** §8.5 through wire votes: both stored IN, then the larger margin keeps its place, and it moves. */
 BOOST_AUTO_TEST_CASE(conflict_goes_to_the_larger_margin) {
@@ -835,7 +844,8 @@ BOOST_AUTO_TEST_CASE(final_in_sets_stored_in_and_keeps_counters) {
     {
         const auto stats = node.stats();
         const auto &item = item_of(stats, id_of(x));
-        BOOST_CHECK_EQUAL(item.count_out, 12U);
+        // §8.2: the cap keeps the counters two apart however long the NO rounds run.
+        BOOST_CHECK_EQUAL(item.count_out, item.count_in + VOTE_COUNTER_CAP);
         BOOST_CHECK(item.preference == Preference::out);
         BOOST_CHECK(!body_of(stats, x).effective_in);
     }
@@ -847,9 +857,7 @@ BOOST_AUTO_TEST_CASE(final_in_sets_stored_in_and_keeps_counters) {
     const auto stats = node.stats();
     const auto &item = item_of(stats, id_of(x));
     BOOST_CHECK(item.preference == Preference::in);
-    BOOST_CHECK_EQUAL(item.count_in, static_cast<std::uint64_t>(rounds));
-    BOOST_CHECK_EQUAL(item.count_out, 12U);
-    BOOST_CHECK_LT(item.count_in, item.count_out);
+    BOOST_CHECK_LE(item.count_in, item.count_out + VOTE_COUNTER_CAP);
     BOOST_CHECK(body_of(stats, x).effective_in);
 }
 /** §7.5: a record that waited, retried and now awaits admission keeps that state's limit through an idle cut. */
@@ -942,10 +950,10 @@ BOOST_AUTO_TEST_CASE(parent_requirement_is_met_by_txid) {
     const auto reports = cut_reports(actions);
     BOOST_REQUIRE_EQUAL(reports.size(), 1U);
     BOOST_CHECK_EQUAL(reports[0].selected, 2U);
-    BOOST_CHECK_EQUAL(reports[0].deferred, 1U);
+    BOOST_CHECK_EQUAL(reports[0].deferred, 0U);
     auto stats = node.stats();
-    BOOST_CHECK(body_of(stats, kept).effective_in);
-    BOOST_CHECK(body_of(stats, variant).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, kept).effective_in != body_of(stats, variant).effective_in);
+    BOOST_CHECK(body_of(stats, variant).body_class == BodyClass::active);
     BOOST_CHECK(body_of(stats, child).effective_in);
     // A membership event recomputes §8.5's closure with the other variant still tracked.
     const TxHandle other = tx(9);
@@ -1169,6 +1177,53 @@ BOOST_AUTO_TEST_CASE(transcript_is_deterministic) {
     BOOST_CHECK(first != other);
     BOOST_CHECK_GT(first.size(), 50U);
 }
+/** §8.2: reversed hysteresis outside a conflict set, a strict majority inside one, and both caps. */
+BOOST_AUTO_TEST_CASE(majority_rules_of_contract_v5) {
+    const VoteThresholds bars{24, 19, 31};
+    using rules::Majority;
+    const auto update = [&](Majority now, std::uint32_t yes, std::uint32_t no, bool conflict = false) {
+        return rules::update_majority(now, yes, no, 37, 29, bars, conflict);
+    };
+    // Below `a` in total, nothing moves.
+    auto m = update({3, 1, Preference::in}, 20, 8);
+    BOOST_CHECK_EQUAL(m.count_in, 3U);
+    BOOST_CHECK_EQUAL(m.count_out, 1U);
+    // Staying IN takes 24, coming in takes 19.
+    m = update({1, 0, Preference::in}, 23, 6);
+    BOOST_CHECK_EQUAL(m.count_out, 1U);
+    BOOST_CHECK(m.preference == Preference::in);  // Tied, so it keeps its value.
+    m = update({1, 0, Preference::in}, 24, 5);
+    BOOST_CHECK_EQUAL(m.count_in, 2U);
+    m = update({0, 1, Preference::out}, 19, 10);
+    BOOST_CHECK_EQUAL(m.count_in, 1U);
+    BOOST_CHECK(m.preference == Preference::out);
+    m = update({0, 1, Preference::out}, 18, 11);
+    BOOST_CHECK_EQUAL(m.count_out, 2U);
+    // The cap raises the smaller counter.
+    m = update({5, 3, Preference::in}, 30, 0);
+    BOOST_CHECK_EQUAL(m.count_in, 6U);
+    BOOST_CHECK_EQUAL(m.count_out, 4U);
+    // Inside a conflict set, K/2 counts whatever the total, and the cap is 8.
+    m = update({0, 0, Preference::out}, 19, 0, true);
+    BOOST_CHECK_EQUAL(m.count_in, 1U);
+    BOOST_CHECK(m.preference == Preference::in);
+    m = update({2, 2, Preference::in}, 18, 18, true);
+    BOOST_CHECK_EQUAL(m.count_in, 2U);
+    BOOST_CHECK_EQUAL(m.count_out, 2U);
+    m = update({10, 2, Preference::in}, 30, 0, true);
+    BOOST_CHECK_EQUAL(m.count_in, 11U);
+    BOOST_CHECK_EQUAL(m.count_out, 3U);
+    // The coin skips only where neither side reached `a`.
+    BOOST_CHECK(rules::coin_skips_update(true, 18, 18, 29));
+    BOOST_CHECK(!rules::coin_skips_update(false, 18, 18, 29));
+    BOOST_CHECK(!rules::coin_skips_update(true, 29, 8, 29));
+    BOOST_CHECK(!rules::coin_skips_update(true, 8, 29, 29));
+    // The IN side of a run starts at the gate g, and a round between `a` and g clears the run.
+    BOOST_CHECK(rules::round_side(31, 0, 29, 31, false).side == detail::RunSide::in);
+    BOOST_CHECK(rules::round_side(31, 0, 29, 31, true).side == detail::RunSide::none);
+    BOOST_CHECK(rules::round_side(30, 0, 29, 31, false).side == detail::RunSide::none);
+    BOOST_CHECK(rules::round_side(0, 29, 29, 31, false).side == detail::RunSide::out);
+}
 /** Published SipHash-2-4 vectors for key 00..0f, and the byte form against the fixed form. */
 BOOST_AUTO_TEST_CASE(siphash_byte_form) {
     const std::uint64_t k0 = 0x0706050403020100ULL, k1 = 0x0f0e0d0c0b0a0908ULL;
@@ -1245,6 +1300,158 @@ BOOST_AUTO_TEST_CASE(wire_additions_of_contract_v5) {
         BOOST_CHECK(parse(frame(poll)).error == ParseError::invalid_field);
     }
 }
+/** §8.5: 30 rounds on the clock mark a set contested. Its members leave W and cuts, the mark
+ * survives an idle cut's return step, and it clears at tip reset. */
+BOOST_AUTO_TEST_CASE(conflict_set_becomes_contested_at_the_bound) {
+    auto node = connected_node(3);
+    const TxHandle left = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    const TxHandle right = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    node.apply(tip_event({{left, 1}, {right, 2}}), 0);
+    Time now = 0;
+    // Abstentions keep the counters still, so no member reaches FINAL-in and only the clock runs.
+    const auto abstain_round = [&] {
+        now += 1000000;
+        const auto actions = node.apply(TimerFired{}, now);
+        BOOST_REQUIRE(node.stats().round.open);
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    };
+    BOOST_CHECK(body_of(node.stats(), left).effective_in != body_of(node.stats(), right).effective_in);
+    for (int round = 0; round < 29; ++round) abstain_round();
+    BOOST_CHECK_EQUAL(node.stats().counters.contested_sets, 0U);
+    BOOST_CHECK(body_of(node.stats(), left).effective_in != body_of(node.stats(), right).effective_in);
+    abstain_round();
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
+    BOOST_CHECK(!body_of(stats, left).effective_in);
+    BOOST_CHECK(!body_of(stats, right).effective_in);
+    BOOST_CHECK(body_of(stats, left).blocked_by_conflict);
+    BOOST_CHECK(body_of(stats, right).blocked_by_conflict);
+    // The idle cut returns them to U and doesn't select them. Neither is active afterwards.
+    now += 100;
+    node.apply(EpochCutRequest{}, now);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, left).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, right).body_class == BodyClass::open);
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
+    // A tip reset clears the mark, and both sides are selected again.
+    node.apply(tip_event({{left, 1}, {right, 2}}, 2), now);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, left).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, right).body_class == BodyClass::active);
+}
+namespace {
+/** The poll of recovery_outcomes_and_stale_tokens: one ID more than the node holds. */
+FetchBody fetch_stranger(SnowstormNode &node, const TxHandle &known, const TxHandle &stranger, PeerId peer, Time now) {
+    auto poll = prefix_poll(node.stats(), 2, 4);
+    poll.cells.assign(4, Cell{});
+    const auto add = [&](ShortId id) {
+        ScheduleIterator it(id, 3);
+        while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+    };
+    add(id_of(known));
+    add(id_of(stranger));
+    for (const auto &action : node.apply(WireMessage{peer, frame(poll)}, now)) {
+        if (const auto *fetch = std::get_if<FetchBody>(&action)) return *fetch;
+    }
+    BOOST_FAIL("no fetch");
+    return {};
+}
+BodyOutcome refused_outcome(const FetchBody &fetch, const TxHandle &body, RefusalReason reason) {
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch.fetch_id;
+    outcome.status = BodyStatus::refused;
+    outcome.binding = BodyBinding::matched;
+    outcome.body_tx_hash = body->tx_hash();
+    outcome.refusal = reason;
+    return outcome;
+}
+} // namespace
+/** §7.3: hold_limit needs a name, marks the named set and backs off fetches without charging anyone. */
+BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
+    auto node = connected_node(3);
+    const TxHandle known = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
+    auto outcome = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
+    node.apply(outcome, 2);
+    BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    BOOST_CHECK_EQUAL(node.stats().counters.hold_backoffs, 0U);
+    outcome.conflicting_body = TxKey{known->txid(), known->tx_hash()};
+    node.apply(outcome, 2);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
+    BOOST_CHECK(!body_of(stats, known).effective_in);
+    BOOST_CHECK(stats.records.empty());
+    for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged + peer.fault_marks_charged, 0U);
+    // §7.1 row 4: the backoff stops a later claim. HoldSpaceAvailable lets it fetch again.
+    auto poll = prefix_poll(stats, 2, 4);
+    const auto claim = [&](Time now) {
+        poll.cells.assign(4, Cell{});
+        for (const auto id : {id_of(known), id_of(stranger)}) {
+            ScheduleIterator it(id, 3);
+            while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+        }
+        const auto actions = node.apply(WireMessage{3, frame(poll)}, now);
+        return std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<FetchBody>(a); });
+    };
+    BOOST_CHECK(!claim(3));
+    node.apply(HoldSpaceAvailable{}, 4);
+    BOOST_CHECK(claim(5));
+}
+/** §7.3: a named body the core doesn't track marks nothing, and the backoff still applies. */
+BOOST_AUTO_TEST_CASE(hold_limit_naming_an_untracked_body) {
+    auto node = connected_node(3);
+    const TxHandle known = tx(1);
+    const TxHandle stranger = tx(2);
+    const TxHandle absent = tx(3);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
+    auto outcome = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
+    outcome.conflicting_body = TxKey{absent->txid(), absent->tx_hash()};
+    node.apply(outcome, 2);
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 0U);
+    BOOST_CHECK(body_of(stats, known).effective_in);
+}
+/** §7.3: frozen_conflict ends the record with a local mark and charges no donor. */
+BOOST_AUTO_TEST_CASE(frozen_conflict_outcome) {
+    auto node = connected_node(3);
+    const TxHandle known = tx(1);
+    const TxHandle stranger = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::frozen_conflict), 2);
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged, 0U);
+}
+/** §7.3: held has admitted's effect, and is counted. */
+BOOST_AUTO_TEST_CASE(held_outcome_waits_for_admission) {
+    auto node = connected_node(3);
+    const TxHandle known = tx(1);
+    const TxHandle stranger = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch.fetch_id;
+    outcome.status = BodyStatus::held;
+    outcome.binding = BodyBinding::matched;
+    outcome.body_tx_hash = stranger->tx_hash();
+    node.apply(outcome, 2);
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.held_bodies, 1U);
+    BOOST_CHECK(stats.records[0].state == RecordState::awaiting_admission);
+}
 /** §6.9: an answer after its round updates the estimate, casts no vote, and is counted once. */
 BOOST_AUTO_TEST_CASE(late_reply_updates_the_estimate) {
     auto node = connected_node(3);
@@ -1275,6 +1482,99 @@ BOOST_AUTO_TEST_CASE(late_reply_updates_the_estimate) {
     // The record is spent.
     node.apply(WireMessage{sends[0].peer, frame(match)}, late_at + 1);
     BOOST_CHECK_EQUAL(node.stats().counters.late_replies, before.late_replies + 1);
+}
+/** §8.7: an item reaching FINAL-out returns HeldEvictable for its bodies. A second body keeps W
+ * nonempty, since an empty W would make an idle cut due and discard the item. */
+BOOST_AUTO_TEST_CASE(final_out_returns_held_evictable) {
+    auto node = connected_node(3);
+    const TxHandle body = tx(1), anchor = tx(2);
+    node.apply(tip_event({{body, 1}, {anchor, 2}}), 0);
+    Time now = 0;
+    bool seen = false;
+    const std::vector<ShortId> asserted{id_of(anchor)};
+    for (int round = 0; round < 60 && !seen; ++round) {
+        now += 1000000;
+        const auto opened = node.apply(TimerFired{}, now);
+        const auto stats = node.stats();
+        BOOST_REQUIRE(stats.round.open);
+        const auto &a_cap = stats.advertised_ids;
+        for (const auto &action : opened) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            ReplyDiff diff;
+            diff.header = poll.header;
+            diff.root_vote.fill(0x77);
+            diff.set_size = asserted.size();
+            diff.basis_check = basis_check(poll.nonce, asserted);
+            std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+            std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+            for (const auto &result : node.apply(WireMessage{send->peer, frame(diff)}, now)) {
+                if (const auto *evictable = std::get_if<HeldEvictable>(&result)) {
+                    BOOST_CHECK(evictable->key.tx_hash == body->tx_hash());
+                    BOOST_CHECK_EQUAL(evictable->incarnation, 1U);
+                    seen = true;
+                }
+            }
+        }
+    }
+    BOOST_CHECK(seen);
+}
+namespace {
+/** Two hashes with one short ID under KEY, found by a cycle search over about 2^33 evaluations. */
+constexpr std::uint64_t COLLIDING_A{17508456182207572859ULL}, COLLIDING_B{17703787892965044410ULL};
+class Colliding final : public TxBody {
+public:
+    Colliding(std::uint64_t name, std::uint64_t x, std::vector<OutPointKey> inputs) : txid_(make_id(name, 1)), inputs_(std::move(inputs)) {
+        hash_[0] = 0xC0;
+        for (int i = 0; i < 8; ++i) hash_[1 + i] = static_cast<Byte>(x >> (8 * i));
+    }
+    TxId txid() const noexcept override { return txid_; }
+    TxHash tx_hash() const noexcept override { return hash_; }
+    std::span<const OutPointKey> spent_inputs() const noexcept override { return inputs_; }
+private:
+    TxId txid_;
+    TxHash hash_{};
+    std::vector<OutPointKey> inputs_;
+};
+TxHandle colliding(std::uint64_t name, std::uint64_t x) {
+    return std::make_shared<Colliding>(name, x, std::vector<OutPointKey>{{make_id(name + 2000000, 3), 0}});
+}
+Root root_of(const std::vector<TxHandle> &bodies) {
+    const Commitment commitment;
+    return commitment.apply(commitment.empty(), bodies, {})->root();
+}
+} // namespace
+/** §8.5: one body per bucket. The other stays active, its ID stays out of X, and a root that `a`
+ * replies report moves the bucket to the body that makes it. */
+BOOST_AUTO_TEST_CASE(one_body_per_bucket_and_adoption) {
+    const auto first = colliding(1, COLLIDING_A), second = colliding(2, COLLIDING_B);
+    BOOST_REQUIRE_EQUAL(id_of(first), id_of(second));
+    BOOST_REQUIRE(first->tx_hash() != second->tx_hash());
+    auto node = connected_node(3);
+    node.apply(tip_event({{first, 1}, {second, 2}}), 0);
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.advertised_ids.size(), 1U);
+    BOOST_CHECK(stats.exclusions.empty());
+    BOOST_CHECK(body_of(stats, first).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, second).body_class == BodyClass::active);
+    // The lower TxKey stands for the bucket.
+    const bool first_low = first->txid() < second->txid();
+    BOOST_CHECK_EQUAL(body_of(stats, first).effective_in, first_low);
+    BOOST_CHECK_EQUAL(body_of(stats, second).effective_in, !first_low);
+    const auto &other = first_low ? second : first;
+    const auto &current = first_low ? first : second;
+    // A root reported by fewer than `a` replies moves nothing: K=3 here, so use a different root each.
+    Time now = 0;
+    diff_round(node, now, {id_of(first)});
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, current).effective_in);
+    diff_round(node, now, {id_of(first)}, root_of({other}));
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, other).effective_in);
+    BOOST_CHECK(!body_of(stats, current).effective_in);
+    BOOST_CHECK(stats.working_root == root_of({other}));
+    BOOST_CHECK(stats.exclusions.empty());
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

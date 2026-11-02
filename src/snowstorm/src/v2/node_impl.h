@@ -64,6 +64,14 @@ struct BodyRec {
     mutable bool blocked_dependency{};
     mutable bool kept{};           // Working flag of the §8.5 computation.
     mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
+    // §8.5. The clock and mark live on the body, so they survive an idle cut's return step.
+    static constexpr std::uint64_t NO_CLOCK{UINT64_MAX};
+    mutable std::uint64_t conflict_clock{NO_CLOCK};  // rounds_ended_ when two members were first tracked.
+    mutable bool contested{};
+    mutable bool in_conflict_set{};    // Refreshed: a component of two or more unfrozen bodies.
+    mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
+    mutable bool contributes{};        // Working flag: this body stands for its bucket.
+    mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
 };
@@ -91,6 +99,8 @@ struct Item {
     bool pending{};
     bool blocked{};
     bool double_final_reported{};
+    bool in_conflict{};  // §8.2: an active body of this item is in a conflict set.
+    const BodyRec *adopted{};  // §8.5: the body a majority's root showed for this bucket.
 };
 /** §7.2: one recovery record. The expected hash lives in its own small table. */
 struct RecoveryRecord {
@@ -147,6 +157,8 @@ struct Slot {
     TerminalCause cause{TerminalCause::none};
     bool root_match{};
     bool observed{};
+    bool same_ids{};  // §6.6: this reply showed equal IDs under a different root.
+    Root root_vote{}; // §8.5: the reported root, read when the slot ends as voted.
 };
 /** §6.7: an incomplete fallback reply: its cells and one invariant residual per index. */
 struct RetainedReply {
@@ -157,6 +169,7 @@ struct RetainedReply {
 };
 struct Round {
     bool open{};
+    bool sampled_all{};  // §8.2: this round sampled every pollable peer.
     std::uint32_t population{};
     std::uint32_t k{};
     std::uint32_t threshold{};
@@ -224,7 +237,7 @@ private:
     void handle(const TipChanged &event);
     void handle(const JournalOverflowed &event);
     void handle(const MempoolResync &event);
-    void handle(const HoldSpaceAvailable &) {}
+    void handle(const HoldSpaceAvailable &event);
     void schedule_timer();
     std::optional<Time> next_wakeup() const;
     std::uint32_t pollable_peers() const noexcept;
@@ -257,6 +270,14 @@ private:
         mutate();
         sync_ref(id, before);
     }
+    static BodyPtr conflict_root(BodyPtr body);
+    void refresh_conflict_sets();
+    void advance_conflict_clocks();
+    void clear_conflict_marks();
+    void mark_contested(const TxKey &named);
+    void update_bucket_adoption();
+    bool body_eligible(BodyPtr body) const;
+    void choose_bucket_contributors();
     void recompute_candidate();
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
@@ -289,6 +310,8 @@ private:
     void lost_fetch(ShortId id, Record &record, PeerId failed);
     void enter_final_wait(ShortId id, Record &record);
     void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
+    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, const TxKey &named);
+    void outcome_frozen_conflict(ShortId id);
     bool add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault);
     void charge_mark(PeerId donor, bool fault);
     void set_deadline(ShortId id, Record &record, Time at);
@@ -411,6 +434,9 @@ private:
     detail::TMap<FetchId, ShortId> tokens_;
     detail::TSet<std::pair<Time, ShortId>> deadlines_;
     detail::TSet<ShortId> probation_, rejected_, local_rejected_;
+    detail::TSet<ShortId> hold_backoff_;  // §7.3: stored within the locally rejected limit.
+    std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
+    std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
     detail::TSet<std::pair<PeerId, ShortId>> unavailable_;
     detail::TMap<Root, EpochNumber> prefix_index_;
     detail::TMap<PeerId, detail::PeerState> peers_;

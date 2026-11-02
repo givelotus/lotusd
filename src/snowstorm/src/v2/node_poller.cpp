@@ -169,7 +169,10 @@ void SnowstormNode::Impl::vote_all(Slot &slot, std::span<const ShortId> asserted
         vote(record, slot, rules::asserted_vote(yes));
         if (yes && record.candidate) ++agreeing;
     }
-    if (agreeing == round_.candidates.size() && asserted.size() == round_.candidates.size()) ++counters_.same_ids_different_root;
+    if (agreeing == round_.candidates.size() && asserted.size() == round_.candidates.size()) {
+        ++counters_.same_ids_different_root;
+        slot.same_ids = true;
+    }
 }
 void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     if (reply.root_vote == round_.root) {
@@ -177,6 +180,7 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
         misbehaved(slot.peer, Misbehavior::inconsistent_reply);
         return;
     }
+    slot.root_vote = reply.root_vote;
     // set_size needs no limit here: the checked sum below ties it to lists that are limited.
     if (reply.missing.size() + reply.wanted.size() > limits_.max_outbound_claims) {
         resolve_terminal(slot, TerminalCause::over_limit);
@@ -224,6 +228,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         misbehaved(slot.peer, Misbehavior::inconsistent_reply);
         return;
     }
+    slot.root_vote = reply.root_vote;
     // Q9 as for a poll. An exclusion list longer than Ref plus every claim could never be valid.
     if (reply.set_size > detail::LARGEST_CONFIGURABLE_M || reply.cells.size() > limits_.max_cells ||
         reply.exclusions.size() > limits_.max_set_size + limits_.max_outbound_claims) {
@@ -278,7 +283,10 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
                 if (yes && record.candidate) ++agreeing;
             }
             const auto asserted = static_cast<unsigned __int128>(reply.set_size) - reply.exclusions.size();
-            if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) ++counters_.same_ids_different_root;
+            if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) {
+                ++counters_.same_ids_different_root;
+                slot.same_ids = true;
+            }
             ++round_.sizing.decoded_replies;
             const std::uint64_t count = plus.size() + minus.size();
             sizing_policy_->record(DecodedObservation{count, count});
