@@ -34,7 +34,7 @@ SNOWSTORM_ARGS = [
 
 class SnowstormReconciliationTest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 5
+        self.num_nodes = 8
         self.setup_clean_chain = True
         self.extra_args = [SNOWSTORM_ARGS] * self.num_nodes
 
