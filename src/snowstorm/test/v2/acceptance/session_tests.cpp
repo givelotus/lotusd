@@ -39,8 +39,8 @@ void accepts(Rational beta, Rational epsilon) {
     auto config = valid_config();
     config.beta_max = beta;
     config.epsilon = epsilon;
-    config.sample_size = 3;
-    config.run_table = table_for(beta, epsilon, 3);
+    config.sample_size = 7;
+    config.run_table = table_for(beta, epsilon, 7);
     BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
 }
 BodyOutcome outcome_of(FetchId token, BodyStatus status, BodyBinding binding, std::optional<TxHash> hash) {
@@ -92,10 +92,10 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     const Rational default_beta{1, 5}, default_epsilon{1, 1000000000};
     const auto small = table_for(default_beta, default_epsilon, 8);
     rejects([&](Config &c) { c.sample_size = 9; c.run_table = small; });
-    const auto other_beta = table_for(Rational{1, 4}, default_epsilon, 3);
-    rejects([&](Config &c) { c.sample_size = 3; c.run_table = other_beta; });
-    const auto other_epsilon = table_for(default_beta, Rational{1, 1000}, 3);
-    rejects([&](Config &c) { c.sample_size = 3; c.run_table = other_epsilon; });
+    const auto other_beta = table_for(Rational{1, 4}, default_epsilon, 7);
+    rejects([&](Config &c) { c.sample_size = 7; c.run_table = other_beta; });
+    const auto other_epsilon = table_for(default_beta, Rational{1, 1000}, 7);
+    rejects([&](Config &c) { c.sample_size = 7; c.run_table = other_epsilon; });
     // A non-default parameter with a null table selects a table that does not match it.
     rejects([](Config &c) { c.beta_max = Rational{1, 4}; });
     rejects([](Config &c) { c.epsilon = Rational{1, 1000}; });
@@ -115,7 +115,7 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     }
     {
         auto config = valid_config();
-        config.sample_size = 3;
+        config.sample_size = 7;
         BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
     }
     {
@@ -257,11 +257,11 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 std::mt19937_64 bodies(seed);
                 std::vector<TxHandle> commons;
                 for (unsigned i = 0; i < 8; ++i) commons.push_back(make_body(bodies()));
-                std::vector<std::vector<TxHandle>> held(4, commons);
+                std::vector<std::vector<TxHandle>> held(MIN_NODES, commons);
                 std::vector<std::pair<NodeId, TxHandle>> differences;
                 for (std::size_t i = 0; i < delta; ++i) {
                     auto body = make_body(bodies());
-                    const NodeId holder = (i + trial) % 4;
+                    const NodeId holder = (i + trial) % MIN_NODES;
                     held[holder].push_back(body);
                     differences.emplace_back(holder, std::move(body));
                 }
@@ -270,7 +270,7 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 std::map<ShortId, NodeId> difference_holder;
                 for (const auto &[holder, body] : differences) difference_holder[host.id_of(holder, body)] = holder;
                 std::map<std::pair<NodeId, ShortId>, unsigned> fetches;
-                std::array<bool, 4> frozen_once{};
+                std::array<bool, MIN_NODES> frozen_once{};
                 std::map<std::tuple<NodeId, PeerId, PollId>, unsigned> replies;
                 host.observe_actions([&](NodeId n, Time, std::string_view, std::span<const Action> actions) {
                     for (const auto &action : actions) {
@@ -310,13 +310,13 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 }
                 const auto quiet = [&](const Host &h) {
                     // Reads the ledger first, so a large trial does not copy Stats at every event.
-                    for (NodeId n = 0; n < 4; ++n) {
+                    for (NodeId n = 0; n < MIN_NODES; ++n) {
                         std::size_t batched = 0;
                         for (const auto &batch : h.ledger(n).frozen) batched += batch.batch.size();
                         if (batched != 8 + delta) return false;
                     }
                     const auto first = h.stats(0);
-                    for (NodeId n = 0; n < 4; ++n) {
+                    for (NodeId n = 0; n < MIN_NODES; ++n) {
                         const auto stats = h.stats(n);
                         if (stats.batches.empty() || stats.prefix_root != first.prefix_root || !stats.records.empty()) return false;
                         if (stats.bodies.size() != 8 + delta) return false;
@@ -328,7 +328,7 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 };
                 BOOST_REQUIRE(host.run_until(quiet, 60000000, 20000000));
                 for (const auto &[id, holder] : difference_holder) {
-                    for (NodeId n = 0; n < 4; ++n) {
+                    for (NodeId n = 0; n < MIN_NODES; ++n) {
                         const auto found = fetches.find({n, id});
                         BOOST_CHECK_EQUAL(found == fetches.end() ? 0U : found->second, n == holder ? 0U : 1U);
                     }
@@ -336,7 +336,7 @@ BOOST_AUTO_TEST_CASE(T7_static_reconciliation_7000_fresh_trials) {
                 // §6.8 leaves the prefix open, so this asserts one reply per poll, not which kind.
                 for (const auto &[slot, count] : replies) BOOST_CHECK_EQUAL(count, 1U);
                 if (delta <= 2) BOOST_CHECK(!replies.empty());
-                for (NodeId n = 0; n < 4; ++n) {
+                for (NodeId n = 0; n < MIN_NODES; ++n) {
                     const auto stats = host.stats(n);
                     const auto truth = host.truth(n);
                     std::set<ShortId> candidates(stats.advertised_ids.begin(), stats.advertised_ids.end());
@@ -364,9 +364,9 @@ BOOST_AUTO_TEST_CASE(T8_ten_sessions_with_all_removal_reasons_and_live_churn, SN
     std::mt19937_64 rng(0x743872656d6f7665ULL);
     std::vector<TxHandle> commons;
     for (unsigned i = 0; i < 8; ++i) commons.push_back(make_body(rng()));
-    std::array<std::vector<TxHandle>, 4> inventory;
+    std::array<std::vector<TxHandle>, MIN_NODES> inventory;
     std::vector<std::vector<TxHandle>> held;
-    for (NodeId n = 0; n < 4; ++n) {
+    for (NodeId n = 0; n < MIN_NODES; ++n) {
         auto bodies = commons;
         for (unsigned i = 0; i < 80; ++i) {
             auto body = make_body(rng());
@@ -385,7 +385,7 @@ BOOST_AUTO_TEST_CASE(T8_ten_sessions_with_all_removal_reasons_and_live_churn, SN
     unsigned mutation = 0;
     const auto class_index = [](BodyClass value) { return static_cast<std::size_t>(value); };
     const auto churn = [&](unsigned round, unsigned phase) {
-        for (NodeId n = 0; n < 4; ++n) {
+        for (NodeId n = 0; n < MIN_NODES; ++n) {
             const auto count = (round + phase + n) % 6;
             counts[count] = true;
             for (unsigned j = 0; j < count; ++j) {
@@ -440,7 +440,7 @@ BOOST_AUTO_TEST_CASE(T8_ten_sessions_with_all_removal_reasons_and_live_churn, SN
     BOOST_REQUIRE(host.run_until([](const Host &h) { return converged_frozen(h, 1); }, host.now() + 60000000));
     std::set<TxKey> common_keys;
     for (const auto &body : commons) common_keys.insert(key_of(body));
-    for (NodeId n = 0; n < 4; ++n) {
+    for (NodeId n = 0; n < MIN_NODES; ++n) {
         const auto stats = host.stats(n);
         for (const auto &key : common_keys) {
             const auto *found = find_body(stats, key);
@@ -464,7 +464,7 @@ BOOST_AUTO_TEST_CASE(T8_ten_sessions_with_all_removal_reasons_and_live_churn, SN
     BOOST_CHECK_GT(host.traffic().audits, 0U);
     host.audit();
 
-    // Retired never arises with certainty inside ten K=3 rounds, since FINAL takes 24. This scripted
+    // Retired doesn't arise with certainty in a short mesh run. This scripted
     // node reaches it directly, so the case covers every class of §5.3.
     Rig r(0x743872657469ULL);
     const auto z = make_body(0x7a7a7a7a7aULL);
@@ -492,10 +492,10 @@ BOOST_AUTO_TEST_CASE(T8_awaiting_admission_survives_timer_and_transfers_score) {
     // admission, loses the counters this case compares across the admission.
     const auto c = make_body(0x63ULL);
     const auto x = make_body(0x123876ULL);
-    Held mesh(0x74386177616974ULL, {{c}, {c, x}, {c, x}, {c, x}}, 32);
+    Held mesh(0x74386177616974ULL, with_bystanders({{c}}, {c, x}), 32);
     auto &host = mesh.host;
     const auto id = host.id_of(0, x);
-    for (const NodeId donor : {1U, 2U, 3U}) {
+    for (NodeId donor = 1; donor < MIN_NODES; ++donor) {
         BodyRule rule;
         rule.body = x;
         rule.result_delay = 500;
@@ -555,7 +555,7 @@ BOOST_AUTO_TEST_CASE(T8_tip_reset_cancels_awaiting_old_body_callback) {
     const auto c = make_body(0x63ULL);
     const auto x = make_body(1234);
     const auto y = make_body(1235);
-    Held mesh(0x7438616261ULL, {{c}, {c, x, y}, {c, x, y}, {c, x, y}}, 32);
+    Held mesh(0x7438616261ULL, with_bystanders({{c}, {c, x, y}, {c, x, y}, {c, x, y}}, {c}), 32);
     auto &host = mesh.host;
     const auto id = host.id_of(0, x);
     const auto yid = host.id_of(0, y);
@@ -599,11 +599,11 @@ BOOST_AUTO_TEST_CASE(T7_honest_root_match_with_excluded_raw_extra) {
     // Mutation: a MATCH voting YES on all of A, rather than NO on non-candidates, gives `extra` no
     // NO votes and leaves its counters wrong. Peeling a matching poll would disclose raw differences.
     const auto common = make_body(7720), extra = make_body(7721);
-    Held mesh(0x74376578636cULL, {{common, extra}, {common}, {common}, {common}, {common}}, 32);
+    Held mesh(0x74376578636cULL, with_bystanders({{common, extra}, {common}, {common}, {common}, {common}}, {common}), 32);
     auto &host = mesh.host;
     const auto id = host.id_of(0, extra);
     const auto common_id = host.id_of(0, common);
-    for (NodeId b = 1; b < 5; ++b) {
+    for (NodeId b = 1; b < MIN_NODES; ++b) {
         BodyRule delayed;
         delayed.body = extra;
         delayed.result_delay = 1000000;
@@ -618,7 +618,7 @@ BOOST_AUTO_TEST_CASE(T7_honest_root_match_with_excluded_raw_extra) {
     const auto stats = host.stats(0);
     // Candidates match on {common}, while raw A differs: the peers do not hold the extra yet.
     BOOST_CHECK(host.truth(0).contains(id));
-    for (NodeId b = 1; b < 5; ++b) {
+    for (NodeId b = 1; b < MIN_NODES; ++b) {
         BOOST_CHECK(!holds(host.stats(b).advertised_ids, id));
         BOOST_CHECK(!host.truth(b).contains(id));
     }
@@ -694,7 +694,7 @@ BOOST_AUTO_TEST_CASE(T7_echoed_root_never_authenticates_fake_raw_body) {
 BOOST_AUTO_TEST_CASE(T8_real_collision_body_removal_updates_root_and_tip_rekeys) {
     // Mutation: a bucket-wide removal drops both bodies under the ID, and fails the surviving-body
     // checks. Keeping IDs across a tip fails the rekey assertion.
-    Rig r(0x7438636f6c6cULL, 3, 32, {}, /*idle=*/true);
+    Rig r(0x7438636f6c6cULL, MIN_PEERS, 32, {}, /*idle=*/true);
     const auto bodies = collision_bodies();
     for (const auto &body : bodies) {
         BOOST_REQUIRE_EQUAL(snowstorm_v2_oracle::short_id(COLLISION_KEY.k0, COLLISION_KEY.k1, body->tx_hash()), COLLISION_ID);
@@ -751,16 +751,13 @@ BOOST_AUTO_TEST_CASE(T8_same_peer_positive_after_negative_and_removed_readmitted
     // and leave its counters nonzero at that round's end. A sticky minus set suppresses the +x.
     const auto c = make_body(0x63ULL);
     const auto x = make_body(8301);
-    Held mesh(0x74387369676eULL, {{c}, {c, x}, {c}, {c}}, 32);
+    Held mesh(0x74387369676eULL, with_bystanders({{c}, {c, x}, {c}, {c}}, {c}), 32);
     auto &host = mesh.host;
     const auto id = host.id_of(0, x);
     const auto cid = host.id_of(0, c);
-    // By the time x is captured here, c has frozen and epoch 2 is under way. A second common body
-    // keeps W nonempty once x is removed, so the later +x takes §7.1 row 8's targeted column.
     const auto later = make_body(8302);
-    for (const NodeId n : {0U, 1U, 2U, 3U}) host.admit(n, later);
     // Node 1's other peers stay out of this body, so only the scripted peer can disclose it later.
-    for (const NodeId other : {2U, 3U}) {
+    for (NodeId other = 2; other < MIN_NODES; ++other) {
         BodyRule refuse;
         refuse.status = BodyStatus::refused;
         refuse.body = x;
@@ -807,6 +804,10 @@ BOOST_AUTO_TEST_CASE(T8_same_peer_positive_after_negative_and_removed_readmitted
         }
     });
     BOOST_REQUIRE(host.run_until([&](const Host &) { return saw_negative; }, 1000000));
+    // A second common body, in the same cut as x, keeps W nonempty once x is removed, so the later +x takes
+    // §7.1 row 8's targeted column.
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return find_body(h.stats(0), key_of(x)) != nullptr; }, host.now() + 1000000));
+    for (NodeId n = 0; n < MIN_NODES; ++n) host.admit(n, later);
     BOOST_REQUIRE(host.run_until(
         [&](const Host &h) {
             const auto stats = h.stats(0);
@@ -814,6 +815,8 @@ BOOST_AUTO_TEST_CASE(T8_same_peer_positive_after_negative_and_removed_readmitted
         },
         host.now() + 1000000));
     const auto first_incarnation = *host.incarnation_of(0, key_of(x));
+    // K=7 freezes quickly, so a journal overflow's veto now holds node 0's epoch still.
+    host.overflow_journal(0);
     // A round whose capture holds this lifetime of x, at the instant it opens.
     BOOST_REQUIRE(host.run_until(
         [&](const Host &h) {
@@ -882,7 +885,7 @@ BOOST_AUTO_TEST_CASE(T8_disconnect_retries_known_alternate_without_waiting_old_r
     // invalid result would reject a body the host has genuinely admitted.
     const auto c = make_body(0x63ULL);
     const auto x = make_body(0x646973636f6eULL);
-    Held mesh(0x743864697372ULL, {{c}, {c, x}, {c, x}, {c}}, 32);
+    Held mesh(0x743864697372ULL, with_bystanders({{c}, {c, x}, {c, x}, {c}}, {c}), 32);
     auto &host = mesh.host;
     const auto id = host.id_of(0, x);
     BodyRule stalled;
@@ -932,7 +935,7 @@ BOOST_AUTO_TEST_CASE(T8_awaiting_admission_survives_donor_disconnect_until_callb
         BOOST_TEST_CONTEXT("end by tip " << end_by_tip) {
             const auto c = make_body(0x63ULL);
             const auto x = make_body(0x617761697464ULL);
-            Held mesh(0x743861776469ULL + end_by_tip, {{c}, {c, x}, {c}, {c}}, 32);
+            Held mesh(0x743861776469ULL + end_by_tip, with_bystanders({{c}, {c, x}, {c}, {c}}, {c}), 32);
             auto &host = mesh.host;
             const auto id = host.id_of(0, x);
             BodyRule rule;
@@ -986,7 +989,7 @@ BOOST_AUTO_TEST_CASE(T8_pending_depends_on_current_fetch_or_live_decode_provenan
         BOOST_TEST_CONTEXT("ancient recovery " << ancient) {
             const auto c = make_body(0x63ULL);
             const auto x = make_body(0x70656e646974656dULL);
-            Held mesh(0x70656e646c697665ULL + ancient, {{c}, {c, x}, {c}, {c}}, 32);
+            Held mesh(0x70656e646c697665ULL + ancient, with_bystanders({{c}, {c, x}, {c}, {c}}, {c}), 32);
             auto &host = mesh.host;
             const auto id = host.id_of(0, x);
             const auto donor = mesh.peer_at(0, 1);
@@ -1053,7 +1056,7 @@ BOOST_AUTO_TEST_CASE(T8_pending_depends_on_current_fetch_or_live_decode_provenan
 
     // A dormant record, created while idle, holds a fetch and stays out of P and Ref.
     {
-        Rig r(0x70656e64646f726dULL, 3, 32, {}, /*idle=*/true);
+        Rig r(0x70656e64646f726dULL, MIN_PEERS, 32, {}, /*idle=*/true);
         const auto x = make_body(0x70656e6432ULL);
         const auto fetch = r.disclose(r.peer(0), x);
         BOOST_CHECK_EQUAL(fetch.peer, r.peer(0));
