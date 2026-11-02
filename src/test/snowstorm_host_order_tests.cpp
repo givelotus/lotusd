@@ -318,6 +318,27 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
 
 BOOST_FIXTURE_TEST_SUITE(snowstorm_host_order_tests, OrderSetup)
 
+BOOST_AUTO_TEST_CASE(invalid_body_penalizes_its_donor) {
+    StartHost();
+    const auto good{NewTx()};
+    // The inputs are there, and the signature doesn't verify under any rules.
+    CMutableTransaction forged{*good};
+    BOOST_REQUIRE(!forged.vin[0].scriptSig.empty());
+    std::vector<uint8_t> script(forged.vin[0].scriptSig.begin(), forged.vin[0].scriptSig.end());
+    script[script.size() / 2] ^= 1;
+    forged.vin[0].scriptSig = CScript(script.begin(), script.end());
+    const auto tx{MakeTransactionRef(std::move(forged))};
+    Fetch(PEER_A, ShortIdOf(tx), 7);
+    SendBody(PEER_A, 7, tx);
+    BOOST_REQUIRE(OutcomeArrives(7));
+    Settle();
+    const auto outcomes{state->Outcomes(7)};
+    BOOST_REQUIRE_EQUAL(outcomes.size(), 1U);
+    BOOST_CHECK(outcomes[0].status == ss::BodyStatus::invalid);
+    BOOST_CHECK(!InMempool(tx));
+    BOOST_CHECK_EQUAL(HostCounter("penalized"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(admitted_before_outcome) {
     StartHost();
     const auto tx{NewTx()};
