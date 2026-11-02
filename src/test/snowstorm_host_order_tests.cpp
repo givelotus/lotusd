@@ -178,7 +178,6 @@ struct OrderSetup : public TestChain100Setup {
         // More than the floor of seven, so that a test can lose a peer.
         for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
             host->OnPeerReady(peer, std::chrono::milliseconds{1});
-            host->OnPeerRounds(peer, true);
         }
         Settle();
     }
@@ -1172,6 +1171,29 @@ BOOST_AUTO_TEST_CASE(outbox_limits_each_peer) {
     host->OnPeerGone(PEER_B);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("peers"), 8);
+}
+
+BOOST_AUTO_TEST_CASE(replies_past_a_peers_byte_limit_are_dropped) {
+    StartHost();
+    const auto send{[&](NodeId peer, ss::Kind kind) {
+        // The largest frame, which is the largest honest fallback at any M.
+        std::vector<uint8_t> frame(ss::MAX_MESSAGE_BYTES);
+        frame[0] = ss::WIRE_VERSION;
+        frame[1] = uint8_t(kind);
+        DataStream recv{MakeByteSpan(frame)};
+        BOOST_CHECK(!host->OnMessage(peer, std::string{node::SNOWSTORM_MSG_CORE}, recv));
+        Settle();
+    }};
+    send(PEER_A, ss::Kind::reply);
+    send(PEER_A, ss::Kind::reply);
+    BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 0);
+    send(PEER_A, ss::Kind::reply);
+    BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("reply_bytes_dropped"), ss::MAX_MESSAGE_BYTES);
+    // Another peer has its own limit, and a poll isn't a reply.
+    send(PEER_B, ss::Kind::reply);
+    send(PEER_A, ss::Kind::poll);
+    BOOST_CHECK_EQUAL(HostCounter("replies_over_limit"), 1);
 }
 
 BOOST_AUTO_TEST_CASE(body_requests_over_the_allowance_wait) {
