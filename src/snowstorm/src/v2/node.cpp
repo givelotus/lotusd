@@ -26,7 +26,7 @@ Config validated(Config config) {
     if (config.sample_size < rules::MIN_K || config.sample_size > MAX_SAMPLE_SIZE) bad("sample_size must be in [7,128]");
     if (config.deadline_factor == 0) bad("deadline_factor must be positive");
     if (config.max_round_duration <= 0 || config.final_in_wait_limit <= 0 || config.awaiting_admission_limit <= 0) bad("durations must be positive");
-    if (config.min_cut_interval < 0 || config.idle_poll_interval < 0 || config.repeat_cut_hold < 0) bad("intervals must not be negative");
+    if (config.min_cut_interval < 0 || config.idle_poll_interval < 0 || config.repeat_cut_hold < 0 || config.contested_min_time < 0) bad("intervals must not be negative");
     if (!config.commitment) bad("commitment is required");
     // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
     if (config.evidence_gate) bad("evidence_gate isn't built");

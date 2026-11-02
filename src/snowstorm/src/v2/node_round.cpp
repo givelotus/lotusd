@@ -285,7 +285,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     refresh_conflict_sets();
     score_items();
     // 3. Anomalies are published inside the computation of the current W, after clocks advance.
-    advance_conflict_clocks();
+    advance_conflict_clocks(logical_end);
     update_bucket_adoption();
     recompute_candidate();
     for (const auto &evictable : evictable_) out_.emplace_back(evictable);
