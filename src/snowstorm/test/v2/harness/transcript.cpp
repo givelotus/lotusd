@@ -53,6 +53,10 @@ Bytes canonical_event(const Event &event) {
                 b.push_back(e.body_tx_hash ? 1 : 0);
                 if (e.body_tx_hash) append(b, *e.body_tx_hash);
                 b.push_back(static_cast<Byte>(e.refusal));
+                if (e.conflicting_body) {
+                    append(b, e.conflicting_body->txid);
+                    append(b, e.conflicting_body->tx_hash);
+                }
             } else if constexpr (std::is_same_v<T, PeerConnected>) {
                 u64(b, e.peer);
                 b.push_back(e.caps.protocol_version);
@@ -132,6 +136,10 @@ void Transcript::action(std::uint64_t node, Time time, const Action &action) {
                 b.push_back(a.performed ? 1 : 0);
                 u64(b, a.selected);
                 u64(b, a.deferred);
+            } else if constexpr (std::is_same_v<T, HeldEvictable>) {
+                append(b, a.key.txid);
+                append(b, a.key.tx_hash);
+                u64(b, a.incarnation);
             } else {
                 u64(b, static_cast<std::uint64_t>(a.at));
             }
