@@ -764,6 +764,16 @@ target_link_libraries(server
 	walletpwa
 )
 
+# The Snowstorm reconciliation host. A build without it has no Snowstorm code,
+# and -snowstorm is refused at startup.
+if(ENABLE_SNOWSTORM)
+	target_sources(server PRIVATE
+		lotus_v2/snowstorm_root.cpp
+		node/snowstorm_journal.cpp
+	)
+	target_link_libraries(server snowstorm)
+endif()
+
 # The Boost.Beast HTTP/WebSocket server detects TLS on the RPC port and
 # supports zstd content encoding.
 include(BrewHelper)
