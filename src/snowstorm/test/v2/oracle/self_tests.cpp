@@ -1133,6 +1133,50 @@ void set_class_cases() {
     namespace s = o::set_class;
     const auto a = body(1, {confirmed(1)}), b = body(2, {confirmed(2)}), c = body(3, {confirmed(3)});
     const auto d = body(4, {confirmed(4)}), e = body(5, {confirmed(5)});
+    {
+        // §7.3 v5 rows and §7.1 rows 2 and 4.
+        s::Model n({});
+        n.admit(a);
+        n.tip(std::vector<o::Body>{a});
+        CHECK(n.discover(c.id, 7).row == s::Row::eight);
+        n.outcome(c.id, 7, s::Outcome::held_matched, c.key.hash);
+        CHECK(n.records().at(c.id).state == s::RecordState::awaiting);
+        // hold_limit: the record ends, backoff stops a refetch, and HoldSpaceAvailable clears it.
+        CHECK(n.discover(d.id, 7).row == s::Row::eight);
+        const auto limited = n.outcome(d.id, 7, s::Outcome::refused_hold_limit, d.key.hash);
+        CHECK(limited.record_ended && limited.entered_hold_backoff && !limited.punished);
+        CHECK(n.discover(d.id, 8).row == s::Row::four);
+        n.hold_space_available();
+        CHECK(n.discover(d.id, 8).row == s::Row::eight);
+        // hold_limit on a FINAL-in record waits.
+        n.final_in(d.id);
+        CHECK(n.outcome(d.id, 8, s::Outcome::refused_hold_limit, d.key.hash).entered_final_wait);
+        // frozen_conflict: the record ends and x is locally rejected, reported if FINAL-in.
+        CHECK(n.discover(e.id, 7).row == s::Row::eight);
+        n.final_in(e.id);
+        const auto frozen_refusal = n.outcome(e.id, 7, s::Outcome::refused_frozen_conflict, e.key.hash);
+        CHECK(frozen_refusal.record_ended && frozen_refusal.final_in_frozen_conflict && !frozen_refusal.punished);
+        CHECK(n.local_rejected().contains(e.id));
+        // Row 2 leaves contested members open.
+        s::Model m({});
+        m.tip(std::vector<o::Body>{a});
+        m.admit(b);
+        m.set_contested({b.key});
+        CHECK(m.discover(b.id, 7).row == s::Row::two);
+        CHECK(*m.class_of(b.key) == s::Class::open && !m.items().contains(b.id));
+        m.set_contested({});
+        CHECK(m.discover(b.id, 7).row == s::Row::two);
+        CHECK(*m.class_of(b.key) == s::Class::active && !m.items().at(b.id).stored_in);
+        // FINAL-in sets stored IN (§8.4).
+        m.final_in(b.id);
+        CHECK(m.items().at(b.id).stored_in && m.working().contains(b.key));
+        // §5.4: a body failing only rule 1 is active OUT, voted on, and outside W.
+        const auto x1 = body(95, {confirmed(95)}), x2 = body(96, {confirmed(95)});
+        s::Model q({});
+        q.tip(std::vector<o::Body>{x1, x2});
+        CHECK(q.class_of(x1.key) == s::Class::active && q.class_of(x2.key) == s::Class::active);
+        CHECK(q.working().size() == 1);
+    }
     // §5.7 worked case, row by row, with E before C's admission.
     {
         s::Model n({});
