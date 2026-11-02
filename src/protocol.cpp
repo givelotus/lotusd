@@ -61,9 +61,6 @@ const char *GETAVAADDR = "getavaaddr";
 const char *GETAVAPROOFS = "getavaproofs";
 const char *AVAPROOFS = "avaproofs";
 const char *AVAPROOFSREQ = "avaproofsreq";
-const char *MINEDHEADER = "minedheader";
-const char *SEALEDHEADER = "sealedheader";
-const char *SEALEDBLOCK = "sealedblock";
 const char *MERKLIXSYNC = "merklixsync";
 const char *GETMERKLIXBUCK = "getmerklixbuck";
 const char *MERKLIXBUCK = "merklixbuck";
@@ -82,9 +79,6 @@ bool IsBlockLike(const std::string &strCommand) {
     return strCommand == NetMsgType::BLOCK ||
            strCommand == NetMsgType::CMPCTBLOCK ||
            strCommand == NetMsgType::BLOCKTXN ||
-           strCommand == NetMsgType::MINEDHEADER ||
-           strCommand == NetMsgType::SEALEDHEADER ||
-           strCommand == NetMsgType::SEALEDBLOCK ||
            strCommand == NetMsgType::UTXOSHARD ||
            strCommand == NetMsgType::BLOCKUNDO;
 }
@@ -137,9 +131,6 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::GETAVAPROOFS,
     NetMsgType::AVAPROOFS,
     NetMsgType::AVAPROOFSREQ,
-    NetMsgType::MINEDHEADER,
-    NetMsgType::SEALEDHEADER,
-    NetMsgType::SEALEDBLOCK,
     NetMsgType::MERKLIXSYNC,
     NetMsgType::GETMERKLIXBUCK,
     NetMsgType::MERKLIXBUCK,
@@ -262,8 +253,6 @@ std::string CInv::GetMessageType() const {
             return cmd.append(NetMsgType::MERKLEBLOCK);
         case MSG_CMPCT_BLOCK:
             return cmd.append(NetMsgType::CMPCTBLOCK);
-        case MSG_SEALED_HEADER:
-            return cmd.append(NetMsgType::SEALEDHEADER);
         case MSG_AVA_MEMPOOL_BATCH:
             return cmd.append(NetMsgType::AVABATCH);
         case MSG_AVA_PROOF:
