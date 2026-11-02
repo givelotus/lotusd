@@ -63,7 +63,7 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     auto model = stored(true);
     ov::RootRun run;
 
-    // Exactly a MATCH replies, the rest terminal: a success against full K.
+    // A unanimous round first, so that the a-of-K round below ties the counters and leaves W alone.
     auto opened = d.await();
     BOOST_REQUIRE_EQUAL(opened.round.k, K32);
     BOOST_REQUIRE_EQUAL(opened.round.threshold, threshold32);
@@ -74,23 +74,29 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
         // A MATCH closes without peeling or a reply.
         BOOST_CHECK(s.host.stats(s.node).last_call.decodes.empty());
         BOOST_CHECK(sends_in(s.host.last_actions(s.node)).empty());
-        for (std::size_t i = 1; i < polls.size(); ++i) {
-            if (i < threshold32) s.host.inject(s.node, polls[i].peer, match_reply(polls[i].poll, candidates));
-            else s.host.inject(s.node, polls[i].peer, abstain_reply(polls[i].poll, oracle_wire::RESOURCE_LIMITED));
-        }
+        for (std::size_t i = 1; i < polls.size(); ++i) s.host.inject(s.node, polls[i].peer, match_reply(polls[i].poll, candidates));
     }
+    model.round(K32, K32, 0, law);
+    run.round(K32, root);
+    BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_score, run.score);
+
+    // Exactly a MATCH replies, the rest terminal: a root success against full K. For the item, 20 is
+    // below t_in=21, so it counts OUT: a 1-1 tie, which keeps IN and leaves W and the root run alone.
+    d.await();
+    d.answer_match(candidates, threshold32, true);
     auto after = s.host.stats(s.node);
     model.round(K32, threshold32, 0, law);
     run.round(threshold32, root);
     check_item(after, ida, model);
     check_item(after, idb, model);
-    BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 0U);
+    BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 1U);
+    BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
     BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK_EQUAL(after.root_run_length, run.length);
     BOOST_CHECK_EQUAL(after.root_run_score, run.score);
-    BOOST_CHECK_EQUAL(run.score, score(K32, threshold32));
+    BOOST_CHECK_EQUAL(run.score, score(K32, K32) + score(K32, threshold32));
 
-    // 19 of 32 with 13 terminal: a strict majority moves the counter, and it is no success. If
+    // 19 of 32 with 13 terminal: fewer than a votes, so the round is ignored, and no success. If
     // terminal slots lowered K to 19, this would be unanimous.
     d.await();
     d.answer_match(candidates, 19, true);
@@ -98,18 +104,20 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     model.round(K32, 19, 0, law);
     run.round(19, root);
     check_item(after, ida, model);
-    BOOST_CHECK_EQUAL(model.count_in, 2U);
+    BOOST_CHECK_EQUAL(model.count_in, 1U);
+    BOOST_CHECK_EQUAL(model.count_out, 1U);
     BOOST_CHECK_EQUAL(model.run_length, 0U);
     BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK_EQUAL(after.root_run_length, 0U);
 
-    // 16 of 32 is not strictly more than K/2.
+    // 21 of 32, with 11 terminal: abstentions aren't NO, and t_in counts against full K.
     d.await();
-    d.answer_match(candidates, 16, true);
+    d.answer_match(candidates, 21, true);
     after = s.host.stats(s.node);
-    model.round(K32, 16, 0, law);
+    model.round(K32, 21, 0, law);
     check_item(after, ida, model);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 2U);
+    BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
 
     // A wholly silent round votes nothing, and K stands.
     d.await();
@@ -118,7 +126,7 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     model.round(K32, 0, 0, law);
     check_item(after, ida, model);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 2U);
-    BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 0U);
+    BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
     BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
 }
@@ -393,9 +401,11 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
         BOOST_REQUIRE_LT(root_t3, item_t3);
         const auto a = threshold(K32);
         std::optional<std::array<std::uint32_t, 3>> chosen;
-        for (std::uint32_t y1 = a; y1 <= K32 && !chosen; ++y1) {
-            for (std::uint32_t y2 = a; y2 <= K32 && !chosen; ++y2) {
-                for (std::uint32_t y3 = a; y3 <= K32 && !chosen; ++y3) {
+        // From t_in up, so that the item stays IN and W is unchanged, whatever its item run does.
+        const auto lowest = ov::thresholds(K32, a).t_in;
+        for (std::uint32_t y1 = lowest; y1 <= K32 && !chosen; ++y1) {
+            for (std::uint32_t y2 = lowest; y2 <= K32 && !chosen; ++y2) {
+                for (std::uint32_t y3 = lowest; y3 <= K32 && !chosen; ++y3) {
                     const auto sum = score(K32, y1) + score(K32, y2) + score(K32, y3);
                     if (sum >= root_t3 && sum < item_t3) chosen = std::array<std::uint32_t, 3>{y1, y2, y3};
                 }
@@ -412,7 +422,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
             const auto opened = d.await();
             if (round == 2) {
                 BOOST_CHECK(find_item(opened, idc)->finality == Finality::none);
-                BOOST_CHECK_EQUAL(find_item(opened, idc)->run_length, 2U);
+                BOOST_CHECK_EQUAL(find_item(opened, idc)->run_length, model.run_length);
             }
             d.answer_match({idc}, (*chosen)[round], true);
             model.round(K32, (*chosen)[round], 0, law);
