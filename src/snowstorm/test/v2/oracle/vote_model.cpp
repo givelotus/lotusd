@@ -63,6 +63,11 @@ void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext cont
     if (context.in_conflict_set) {
         if (2 * u64{yes} > k) count = Count::in;
         else if (2 * u64{no} > k) count = Count::out;
+        // §8.2's fallback: a plurality among enough answers, and with y=n no move.
+        else if (u64{yes} + no >= (context.fallback_floor != 0 ? context.fallback_floor : a)) {
+            if (yes > no) count = Count::in;
+            else if (no > yes) count = Count::out;
+        }
     } else if (u64{yes} + no >= a) {
         const auto t = thresholds(k, a);
         count = yes >= (stored_in ? t.t_in : t.t_out) ? Count::in : Count::out;
