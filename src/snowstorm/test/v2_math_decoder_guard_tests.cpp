@@ -168,6 +168,8 @@ BOOST_AUTO_TEST_CASE(random_forged_sessions_terminate_with_received_cells_intact
 
 // Looking at an unknown candidate must not insert it anywhere that persists. The daemon
 // has no ID-keyed schedule cache today, but its per-item arrays are the nearest thing.
+// This checks what the engine and store expose. The next test covers state private to a
+// peel or decode.
 BOOST_AUTO_TEST_CASE(unknown_lookups_do_not_insert) {
     Rng rng(0xdec00005);
     detail::SketchEngine engine(64, 256, (std::uint64_t{1} << 39) - 1);
@@ -215,6 +217,39 @@ BOOST_AUTO_TEST_CASE(unknown_lookups_do_not_insert) {
     BOOST_CHECK_EQUAL(engine.memory().requested_bytes(), memory);
     BOOST_CHECK_EQUAL(store.stats().state_bytes, store_bytes);
     BOOST_CHECK(copy_cells() == cells_before);
+}
+
+// A cache hidden inside a decode or peel would grow on the heap, and these calls have no other
+// reason to allocate. Earlier cases may already have grown it, so the trials far exceed the
+// peels before this point, to cross a capacity doubling. This is as far as a black-box test
+// reaches: a table reserved in advance and written in place would not be seen, and that would
+// take reading the code to find.
+BOOST_AUTO_TEST_CASE(unknown_ids_in_a_peel_allocate_nothing) {
+    Rng rng(0xdec00009);
+    const std::vector<ShortId> reference;
+    std::vector<SignedItem> output(4);
+    std::vector<DecodeAudit> audit(4);
+    Peeler peeler({4, 4, 4, 4095});
+    const auto peel_unknown = [&] {
+        const auto unknown = rng.nonzero();
+        Cell forged{};
+        BOOST_REQUIRE(cell_add(forged, unknown, Sign::positive) == Error::ok);
+        (void)decode(forged, 0, {&reference, in_set});
+        BOOST_REQUIRE(peeler.reset({}) == Error::ok);
+        const IndexedCell cell{0, forged};
+        BOOST_REQUIRE(peeler.append(std::span(&cell, 1)) == Error::ok);
+        (void)peeler.run(output, audit);
+    };
+    peel_unknown();
+    BOOST_REQUIRE_MESSAGE(snowstorm_math_test::heap_probe_sees_allocation(),
+                          "no way to observe allocation in this build, so this test proves nothing");
+    const auto before = snowstorm_math_test::heap_probe();
+    bool clean = true;
+    for (int trial = 0; trial < 100000; ++trial) {
+        peel_unknown();
+        clean = clean && snowstorm_math_test::heap_probe() == before;
+    }
+    BOOST_CHECK(clean);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
