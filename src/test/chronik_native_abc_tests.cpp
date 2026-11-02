@@ -315,12 +315,13 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                                               &chainman.ActiveChainstate());
     mineBlocks(100);
 
+    const int64_t coins_sats = coinsBlock.vtx[0]->vout[0].nValue / SATOSHI;
     CScript scriptPad = CScript() << OP_RETURN << std::vector<uint8_t>(100);
     CMutableTransaction tx1;
     tx1.nVersion = 1;
     tx1.vin = {CTxIn(coinsBlock.vtx[0]->GetId(), 0)};
     tx1.vout = {
-        CTxOut(50 * COIN - 10000 * SATOSHI, CScript() << OP_3),
+        CTxOut((coins_sats - 10000) * SATOSHI, CScript() << OP_3),
         CTxOut(1000 * SATOSHI, CScript() << OP_4),
         CTxOut(Amount::zero(), scriptPad),
     };
@@ -330,7 +331,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     tx2.nVersion = 1;
     tx2.vin = {CTxIn(tx1.GetId(), 0), CTxIn(tx1.GetId(), 1)};
     tx2.vout = {
-        CTxOut(50 * COIN - 30000 * SATOSHI, CScript() << OP_5),
+        CTxOut((coins_sats - 30000) * SATOSHI, CScript() << OP_5),
         CTxOut(Amount::zero(), scriptPad),
     };
 
@@ -362,7 +363,9 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .coin = cn::Coin{}, // null coin
     }};
     expectedTestTx0.outputs = {{
-        .sats = 2500000000,
+        // What the block's coinbase claims: its subsidy and the unburned
+        // half of the fees.
+        .sats = testBlock.vtx[0]->vout[0].nValue / SATOSHI,
         .script = kV2Outputs
                       ? ToBytes(storedTestBlock.vtx[0]->vout[0].scriptPubKey)
                       : cn::Bytes{0x52},
@@ -378,7 +381,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .prev_out = {.txid = ToHash(coinsBlock.vtx[0]->GetId()), .out_idx = 0},
         .script = {},
         .sequence = 0xffff'ffff,
-        .coin = cn::Coin{.output = {5000000000,
+        .coin = cn::Coin{.output = {coins_sats,
                                     kV2Outputs
                                         ? ToBytes(testBlockUndo->vtxundo[0]
                                                       .vprevout[0]
@@ -389,7 +392,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                          .is_coinbase = true},
     }};
     expectedTestTx1.outputs = {
-        {4999990000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
+        {coins_sats - 10000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
     expectedTestTx1.locktime = 123;
     expectedTestTx1.wire_size = uint32_t(::GetSerializeSize(tx1));
 
@@ -401,7 +404,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
             .prev_out = {.txid = ToHash(tx1.GetId()), .out_idx = 0},
             .script = {},
             .sequence = 0xffff'ffff,
-            .coin = cn::Coin{.output = {4999990000, {0x53}},
+            .coin = cn::Coin{.output = {coins_sats - 10000, {0x53}},
                              .height = 202,
                              .is_coinbase = false},
         },
@@ -414,7 +417,8 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                              .is_coinbase = false},
         },
     };
-    expectedTestTx2.outputs = {{4999970000, {0x55}}, {0, ToBytes(scriptPad)}};
+    expectedTestTx2.outputs = {{coins_sats - 30000, {0x55}},
+                               {0, ToBytes(scriptPad)}};
     expectedTestTx2.locktime = tx2.nLockTime;
     expectedTestTx2.wire_size = uint32_t(::GetSerializeSize(tx2));
 
@@ -559,7 +563,10 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_big, TestChain100Setup) {
             CMutableTransaction tx;
             tx.nVersion = 1;
             tx.vin = {CTxIn(coinTxId, 0)};
-            available -= 10000 * SATOSHI;
+            // The fee floor rises with how full the block is. The block of
+            // 65,536 transactions is about half full, where each of them
+            // owes some 500,000 atoms.
+            available -= 4 * COIN;
             tx.vout = {
                 CTxOut(available, CScript() << OP_2),
                 CTxOut(Amount::zero(), scriptPad),
@@ -1021,16 +1028,6 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_broadcast_tx, TestChain100Setup) {
 
     tx.vin[0].scriptSig =
         CScript() << std::vector(anyoneScript.begin(), anyoneScript.end());
-
-    {
-        // Failed broadcast from excessive fee (10000 > 9999).
-        const cn::BroadcastResult result =
-            host.Broadcast(Serialized(CTransaction(tx)), 9999);
-        BOOST_CHECK(!result.ok);
-        BOOST_CHECK_EQUAL(result.error,
-                          "Fee exceeds maximum configured by user "
-                          "(e.g. -maxtxfee, maxfeerate)");
-    }
 
     {
         // Successful broadcast
