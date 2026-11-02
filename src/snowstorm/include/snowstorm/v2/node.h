@@ -65,8 +65,10 @@ struct Config {
     Time awaiting_admission_limit{30000000};
     /** §7.7: optional evidence gate. An owner decision, off by default: not shown safe. */
     bool evidence_gate{false};
-    /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. */
-    std::uint32_t contested_bound{30};
+    /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. Zero
+     * selects `default_contested_bound` for the K of each round end, 30 from K=11 up on the
+     * built-in table. A provisional default, for the owner to review. */
+    std::uint32_t contested_bound{};
     /** §6.11: placeholder values, none measured. */
     Time catchup_behind_wait{60000000};
     Time catchup_poll_interval{1000000};
