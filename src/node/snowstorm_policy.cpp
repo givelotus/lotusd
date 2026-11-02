@@ -22,21 +22,32 @@ AdmissionVerdict ClassifyFailure(TxValidationResult result,
         case TxValidationResult::TX_CHILD_BEFORE_PARENT:
             return AdmissionVerdict::WAIT_FOR_PARENT;
         case TxValidationResult::TX_DUPLICATE:
-            return same_body_resident ? AdmissionVerdict::ADMITTED
-                                      : AdmissionVerdict::REFUSED_CONTEXT;
+            if (same_body_resident) return AdmissionVerdict::ADMITTED;
+            // The same TxId with another body is a variant, which conflicts.
+            return reject_reason == "txn-already-in-mempool"
+                       ? AdmissionVerdict::HOLD_CANDIDATE
+                       : AdmissionVerdict::REFUSED_CONTEXT;
         case TxValidationResult::TX_PREMATURE_SPEND:
-        case TxValidationResult::TX_CONFLICT:
             return AdmissionVerdict::REFUSED_CONTEXT;
+        case TxValidationResult::TX_CONFLICT:
+            // Nothing can displace a body avalanche has finalized.
+            return reject_reason == "finalized-tx-conflict"
+                       ? AdmissionVerdict::REFUSED_CONTEXT
+                       : AdmissionVerdict::HOLD_CANDIDATE;
         case TxValidationResult::TX_MEMPOOL_POLICY:
             if (reject_reason == "mempool full" ||
                 reject_reason == "mempool min fee not met") {
                 return AdmissionVerdict::REFUSED_RESOURCE;
             }
             return AdmissionVerdict::REFUSED_POLICY;
+        case TxValidationResult::TX_AVALANCHE_RECONSIDERABLE:
+            // The mempool's ordinary conflict test reports this result.
+            return reject_reason == "txn-mempool-conflict"
+                       ? AdmissionVerdict::HOLD_CANDIDATE
+                       : AdmissionVerdict::REFUSED_POLICY;
         case TxValidationResult::TX_INPUTS_NOT_STANDARD:
         case TxValidationResult::TX_NOT_STANDARD:
         case TxValidationResult::TX_PACKAGE_RECONSIDERABLE:
-        case TxValidationResult::TX_AVALANCHE_RECONSIDERABLE:
             return AdmissionVerdict::REFUSED_POLICY;
         case TxValidationResult::TX_NO_MEMPOOL:
         case TxValidationResult::TX_UNKNOWN:

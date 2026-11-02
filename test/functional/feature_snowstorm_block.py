@@ -72,7 +72,8 @@ class SnowstormBlockTest(BitcoinTestFramework):
 
     def assert_shadow_is_mempool(self, nodes):
         def agree():
-            return all(self.info(n)["host"]["shadow_size"] == n.getmempoolinfo()["size"]
+            return all(self.info(n)["host"]["shadow_size"] ==
+                       n.getmempoolinfo()["size"] + self.info(n)["host"]["held_size"]
                        for n in nodes)
         self.wait_until(agree, timeout=30)
         for n in nodes:
