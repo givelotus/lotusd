@@ -2,10 +2,10 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Below 7 eligible peers a node takes no part in rounds and relays normally.
+"""Below 7 eligible peers a node opens no rounds, and relays normally.
 
-Rounds need at least 8 nodes, each with 7 peers. A node tells its peers whether it
-has enough of its own, and doesn't sample one that doesn't, as it wouldn't answer.
+Rounds need at least 8 nodes, each with 7 peers. A node below that still answers
+polls, since it's someone else's peer and they would lose a voter.
 """
 
 import time
@@ -93,7 +93,7 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
         self.test_seven_peers_reaches_the_floor()
         self.test_dropping_from_seven_to_six_mid_epoch()
         self.test_coming_back_on_the_same_tip()
-        self.test_one_lost_link_stops_a_bare_mesh()
+        self.test_one_lost_link_leaves_the_others_in_rounds()
         self.test_unspread_transactions_when_peers_leave()
         self.test_leaf_behind_a_reconciling_node()
         self.test_peer_in_download_is_not_counted()
@@ -106,7 +106,6 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
         assert_equal(self.fetched(SEVEN), [0] * FLOOR)
         for i in SEVEN:
             assert_equal(self.frozen(i), 0)
-            assert_equal(self.info(self.nodes[i])["host"]["takes_part_in_rounds"], False)
 
     def test_seven_peers_reaches_the_floor(self):
         self.log.info("A seventh peer turns rounds on and ordinary relay off")
@@ -133,8 +132,6 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
         self.unlink(self.eighth)
         self.wait_for_peers({**{i: FLOOR - 1 for i in SEVEN}, EIGHTH: 0})
         self.wait_for_rounds(EIGHT, False)
-        for i in SEVEN:
-            assert_equal(self.info(self.nodes[i])["host"]["takes_part_in_rounds"], False)
         self.log.info("Whatever hadn't spread moves by ordinary relay, as does anything new")
         self.wait_until(lambda: self.holds(SEVEN, in_flight), timeout=60)
         before = self.fetched(SEVEN)
@@ -162,28 +159,28 @@ class SnowstormFewPeersTest(BitcoinTestFramework):
                           for i in EIGHT}), 1)
         assert_equal(self.nodes[0].getbestblockhash(), tip)
 
-    def test_one_lost_link_stops_a_bare_mesh(self):
-        self.log.info("In a mesh of exactly eight, one lost link stops rounds for all")
+    def test_one_lost_link_leaves_the_others_in_rounds(self):
+        self.log.info("One lost link stops rounds only on its two ends, which still answer")
         lost = (0, EIGHTH)
         self.unlink([lost])
         others = SEVEN[1:]
         self.wait_for_peers({**{i: FLOOR for i in others}, 0: FLOOR - 1, EIGHTH: FLOOR - 1})
-        self.wait_for_rounds(EIGHT, False)
-        # The others have their seven, but two of them won't answer.
-        for i in others:
-            assert_equal(self.info(self.nodes[i])["host"]["takes_part_in_rounds"], True)
-        for i in lost:
-            assert_equal(self.info(self.nodes[i])["host"]["takes_part_in_rounds"], False)
-        before = self.fetched(EIGHT)
+        self.wait_for_rounds(lost, False)
+        self.wait_for_rounds(others, True)
+        before = self.fetched(others)
+        size = self.nodes[1].getmempoolinfo()["size"]
         txid = self.send(from_node=1)
-        self.wait_until(lambda: self.holds(EIGHT, txid), timeout=60)
-        assert_equal(self.fetched(EIGHT), before)
-        self.log.info("Getting the link back starts them again")
+        # The others freeze it with the two ends as voters, and those two hear of it
+        # by ordinary announcement, not from a round of their own.
+        self.wait_until(lambda: self.holds(EIGHT, txid) and all(
+            self.frozen(i) == size + 1 for i in others), timeout=60)
+        assert_equal(self.fetched(others), [
+            b + (0 if i == 1 else 1) for i, b in zip(others, before)])
+        self.log.info("Getting the link back starts rounds on those two")
         self.link([lost])
         self.wait_for_rounds(EIGHT, True)
-        size = self.nodes[0].getmempoolinfo()["size"]
         self.wait_until(lambda: all(
-            self.frozen(i) == size for i in EIGHT), timeout=60)
+            self.frozen(i) == size + 1 for i in EIGHT), timeout=60)
 
     def settle_on_new_tip(self, linked):
         tip = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
