@@ -63,12 +63,15 @@ struct Config {
     Time final_in_wait_limit{30000000};
     /** §7.5: longest wait for the TxAdmitted owed after an admitted outcome. */
     Time awaiting_admission_limit{30000000};
-    /** §8.5: rounds before an unresolved conflict set becomes contested. */
+    /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. */
     std::uint32_t contested_bound{30};
     /** §6.11: placeholder values, none measured. */
     Time catchup_behind_wait{60000000};
-    Time catchup_serve_interval{1000000};
+    Time catchup_poll_interval{1000000};
+    Time catchup_serve_interval{500000};
     Time catchup_standing_interval{10000000};
+    /** §6.7: node-wide spacing of retained-reply retries. A placeholder, not measured. */
+    Time rescue_interval{125000};
     /** §6.12: placeholder values, none measured. */
     std::uint32_t repair_concurrency{4};
     std::uint32_t repair_bucket_max{4};
