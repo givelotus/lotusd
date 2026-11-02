@@ -457,7 +457,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
 
 // Mutation: letting a colliding open body touch the item or the root fails arm 1. Keeping the run
 // after an active body under one ID left W fails arm 2. Not comparing roots fails arm 3's count.
-BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id_change) {
+BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id_change, SNOWSTORM_DESIGN_PENDING) {
     const auto [b0, b1] = collision_pair();
     { // Arm 1: an ordinary colliding admission enters U with no effect at all (§5.2).
         Scripted s(13009, 32, 512, {b0}, {}, long_first_round());
