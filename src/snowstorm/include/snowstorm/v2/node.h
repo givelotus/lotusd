@@ -57,6 +57,9 @@ struct Config {
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};
+    /** §5.4: how long a run of repeated automatic idle cuts lasts before the next round is paced.
+     * Zero paces from the first repeat. Provisional, and not run on the simulator. */
+    Time repeat_cut_hold{4000000};
     /** §7.5: retries before a FINAL-in wait is abandoned. */
     std::uint32_t max_final_in_retries{3};
     /** §7.5: longest FINAL-in Pending veto before it is abandoned. */
@@ -69,6 +72,11 @@ struct Config {
      * selects `default_contested_bound` for the K of each round end, 30 at K=37 on the built-in
      * table. A provisional default, for the owner to review. */
     std::uint32_t contested_bound{};
+    /** §8.2: smallest y+n at which the plurality moves a conflict member. Zero selects
+     * `default_plurality_floor` for the K of each round end, 30 at K=37. A lower value is raised to
+     * a, and a value above K turns the fallback off. Provisional, pending the owner's decision on
+     * whether selective reply delay is in scope. */
+    std::uint32_t conflict_plurality_floor{};
     /** §6.11: placeholder values, none measured. */
     Time catchup_behind_wait{60000000};
     Time catchup_poll_interval{1000000};
