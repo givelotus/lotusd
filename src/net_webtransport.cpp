@@ -91,6 +91,9 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"cmpctblock", StreamClass::BLOCK},
         {"getblocktxn", StreamClass::BLOCK},
         {"blocktxn", StreamClass::BLOCK},
+        {"minedheader", StreamClass::BLOCK},
+        {"sealedheader", StreamClass::BLOCK},
+        {"sealedblock", StreamClass::BLOCK},
         {"getblockundo", StreamClass::BLOCK},
         {"blockundo", StreamClass::BLOCK},
         {"getutxoroots", StreamClass::BLOCK},
@@ -152,6 +155,7 @@ StreamClass ClassifyInventoryType(uint32_t inv_type, bool announcement) {
         case MSG_BLOCK:
         case MSG_FILTERED_BLOCK:
         case MSG_CMPCT_BLOCK:
+        case MSG_MINED_HEADER:
             return StreamClass::BLOCK;
         case MSG_AVA_PROOF:
         case MSG_AVA_STAKE_CONTENDER:
