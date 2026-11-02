@@ -65,6 +65,8 @@ constexpr size_t MIN_ADMISSION_QUEUE{4096};
 constexpr size_t MAX_WAITING_FOR_PARENT{4096};
 constexpr size_t MAX_INPUTS_WAITED_ON{64};
 constexpr size_t MAX_JOB_QUEUE{64};
+//! The core opens no round with fewer peers than this, so nothing would spread.
+constexpr size_t MIN_PEERS_TO_RECONCILE{3};
 constexpr size_t MAX_PARKED_HEADERS{32};
 constexpr size_t MAX_SCHEDULED_TIMERS{4096};
 //! Most overlays a sealed header's root is compared with, newest first.
@@ -222,7 +224,11 @@ struct JobReceipt {
     std::shared_ptr<const SnowstormFrozenLayer> layer;
     uint64_t tip_generation;
 };
-using Job = std::variant<JobCapture, JobReceipt>;
+//! Announce these by ordinary relay, which can touch the mempool.
+struct JobRelay {
+    std::vector<TxId> txids;
+};
+using Job = std::variant<JobCapture, JobReceipt, JobRelay>;
 
 struct ParkedHeader {
     CBlockHeader header;
@@ -270,7 +276,9 @@ public:
 
     void Start() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
     void Stop() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
-    bool ReconcilesExclusively() const override { return m_exclusive; }
+    bool ReconcilesExclusively() const override {
+        return m_exclusive && m_enough_peers.load(std::memory_order_relaxed);
+    }
     void OnPeerReady(NodeId peer, std::chrono::microseconds rtt) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void OnPeerGone(NodeId peer) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
@@ -312,6 +320,8 @@ private:
     // Owner.
     ss::ApiError Apply(const ss::Event &event) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    //! Follow the peer count, and announce what reconciliation can no longer spread.
+    void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     void Handle(EvPeerReady &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvPeerGone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void Handle(EvWire &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -358,6 +368,7 @@ private:
     const snowstorm::Time m_park_time;
     const uint64_t m_max_set;
     const bool m_exclusive;
+    std::atomic<bool> m_enough_peers{false};
     const Clock::time_point m_epoch{Clock::now()};
 
     std::unique_ptr<SnowstormJournal> m_journal;
@@ -977,11 +988,29 @@ void SnowstormHost::Handle(EvPeerReady &ev) {
     connected.caps.rtt = ev.rtt_us;
     connected.caps.pollable = true;
     Apply(connected);
+    UpdateRelayGate();
+}
+
+void SnowstormHost::UpdateRelayGate() {
+    const bool enough{m_peers.size() >= MIN_PEERS_TO_RECONCILE};
+    const bool had{m_enough_peers.exchange(enough, std::memory_order_relaxed)};
+    if (!had || enough || !m_exclusive) return;
+    // These were left to reconciliation, which has now stopped. What froze has
+    // reached the peers that voted for it, so only the rest needs announcing,
+    // and each peer's known filter stops repeats if a peer keeps flapping.
+    JobRelay relay;
+    for (const auto &[_, entry] : m_shadow) {
+        if (m_retained.count(entry.short_id) == 0) relay.txids.push_back(entry.tx->GetId());
+    }
+    if (!relay.txids.empty() && !PushJob(std::move(relay))) {
+        LogPrintf("snowstorm: job queue full, not announcing after losing peers\n");
+    }
 }
 
 void SnowstormHost::Handle(EvPeerGone &ev) {
     if (m_peers.erase(ev.peer) == 0) return;
     Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
+    UpdateRelayGate();
     // The core has cancelled this peer's tokens. Each still gets its one
     // outcome, which it will count as stale.
     std::vector<uint64_t> gone;
@@ -1804,6 +1833,10 @@ void SnowstormHost::AdmissionThread() {
                                             std::chrono::steady_clock::now() - started)
                                             .count());
         ++m_admission_count;
+        // Below the peer floor, a peer that has only ordinary relay may be behind us.
+        if (verdict == AdmissionVerdict::ADMITTED && !ReconcilesExclusively()) {
+            m_peerman.RelayTransaction(work.second->GetId());
+        }
         Push(EvAdmissionDone{work.first, verdict});
     }
 }
@@ -1822,6 +1855,8 @@ void SnowstormHost::JobThread() {
         }
         if (std::holds_alternative<JobCapture>(job)) {
             RunCapture();
+        } else if (const auto *relay{std::get_if<JobRelay>(&job)}) {
+            for (const TxId &txid : relay->txids) m_peerman.RelayTransaction(txid);
         } else {
             RunReceipt(std::get<JobReceipt>(job));
         }
@@ -2056,6 +2091,7 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("bytes_sent", o.bytes_sent);
     host.pushKV("bytes_received", o.bytes_received);
     host.pushKV("outbox_drops", o.outbox_drops);
+    host.pushKV("exclusive_relay", ReconcilesExclusively());
     host.pushKV("inbox_drops", m_inbox_drops.load());
     host.pushKV("misbehaved", o.misbehaved);
     host.pushKV("penalized", o.penalized);
