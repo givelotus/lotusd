@@ -5,6 +5,7 @@
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/node.h>
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <queue>
 #include <random>
@@ -2386,6 +2387,69 @@ BOOST_AUTO_TEST_CASE(activation_beside_an_open_rival_recomputes) {
         BOOST_CHECK(body_of(stats, second).effective_in);
     }
 }
+/** §6.7: at most one retry per rescue_interval, and a deferred one is counted per apply. */
+BOOST_AUTO_TEST_CASE(retry_rate_limits_peel_attempts) {
+    auto node = connected_node(8);
+    const auto anchor = tx(1), x = tx(2), y = tx(3), z = tx(4);
+    node.apply(tip_event({{anchor, 1}}), 0);
+    Time now = 0;
+    const auto round = open_round(node, now);
+    // One cell holding three unknown items is stuck, and stays so until the reference changes.
+    const auto stuck = [&](const Poll &poll) {
+        Reply reply;
+        reply.header = poll.header;
+        reply.root_vote.fill(0x77);
+        reply.set_size = 4;
+        reply.cells.resize(1);
+        for (const auto &body : {anchor, x, y, z}) (void)cell_add(reply.cells[0], id_of(body), Sign::positive);
+        return reply;
+    };
+    const auto fetches = [](const Actions &actions) {
+        return std::count_if(actions.begin(), actions.end(), [](const Action &action) { return std::holds_alternative<FetchBody>(action); });
+    };
+    const auto answer_abstain = [&](std::size_t slot, Time at) {
+        return node.apply(WireMessage{round.polls[slot].first, frame(ReplyAbstain{round.polls[slot].second.header, AbstainReason::resource_limited})}, at);
+    };
+    for (std::size_t slot = 0; slot < 2; ++slot) {
+        BOOST_CHECK_EQUAL(fetches(node.apply(WireMessage{round.polls[slot].first, frame(stuck(round.polls[slot].second))}, now)), 0);
+    }
+    BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 0U);
+    // Disclosing x changes the reference: the end of this apply retries one reply, which yields y and z.
+    const auto disclosed = node.apply(WireMessage{round.polls[2].first, frame(diff_for(round.polls[2].second, round.advertised, sorted_ids({anchor, x})))}, now);
+    BOOST_CHECK_EQUAL(fetches(disclosed), 3);
+    BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 0U);
+    // The other reply is dirty, and inside the interval it waits.
+    (void)answer_abstain(3, now + 1);
+    BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 1U);
+    (void)answer_abstain(4, now + 2);
+    BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 2U);
+    BOOST_REQUIRE(node.stats().round.open);
+    // At the interval it runs, finishes, and nothing is left to defer.
+    (void)answer_abstain(5, now + 125000);
+    BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 2U);
+    (void)answer_abstain(6, now + 125001);
+    BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 2U);
+}
+/** §7.3: a frozen_conflict refusal is reported only during catch-up. */
+BOOST_AUTO_TEST_CASE(frozen_conflict_with_network_only_in_catchup) {
+    const auto reported = [](const Actions &actions) {
+        return std::count_if(actions.begin(), actions.end(), [](const Action &action) {
+            const auto *anomaly = std::get_if<ProtocolAnomaly>(&action);
+            return anomaly != nullptr && anomaly->kind == Anomaly::frozen_conflict_with_network;
+        });
+    };
+    auto node = connected_node(8);
+    const auto known = tx(1), outside = tx(2), inside = tx(3);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto before = fetch_stranger(node, known, outside, 2, 1);
+    BOOST_CHECK_EQUAL(reported(node.apply(refused_outcome(before, outside, RefusalReason::frozen_conflict), 2)), 0);
+    Time now = 2;
+    isolated_round(node, now);
+    isolated_round(node, now);
+    BOOST_REQUIRE_EQUAL(node.stats().counters.prefix_isolated_rounds, 2U);
+    const auto during = fetch_stranger(node, known, inside, 2, ++now);
+    BOOST_CHECK_EQUAL(reported(node.apply(refused_outcome(during, inside, RefusalReason::frozen_conflict), ++now)), 1);
+}
 /** §6.8: a cumulative round keeps its own prefix and samples: nothing reaches the normal bank, the
  * next cumulative poll is sized from them, and leaving catch-up clears them. */
 BOOST_AUTO_TEST_CASE(cumulative_rounds_keep_their_own_sizing_bank) {
@@ -2462,6 +2526,40 @@ BOOST_AUTO_TEST_CASE(cumulative_rounds_keep_their_own_sizing_bank) {
     BOOST_REQUIRE(!again.empty());
     BOOST_REQUIRE(again.front().mode == PollMode::cumulative);
     BOOST_CHECK_EQUAL(again.front().n, cold.n);
+}
+/** §12: first-peel cost on the owner thread, unbudgeted by the contract, which leaves it to be measured.
+ * Not run by default. Reproduce in an optimised build with:
+ *   snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_first_peel_cost --log_level=message */
+BOOST_AUTO_TEST_CASE(measure_first_peel_cost, *boost::unit_test::disabled()) {
+    constexpr std::uint64_t BODIES = 30000, STRANGERS = 40000, CELLS = 74892;
+    auto config = base_config(5, 65536);
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    entries.reserve(BODIES);
+    for (std::uint64_t name = 1; name <= BODIES; ++name) entries.push_back({tx(name), name});
+    node.apply(tip_event(std::move(entries)), 0);
+    Time now = 0;
+    const auto round = open_round(node, now);
+    std::vector<Cell> cells(CELLS);
+    const auto place = [&](ShortId id) {
+        ScheduleIterator it(id, CELLS - 1);
+        while (const auto index = it.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+    };
+    for (const auto id : round.advertised) place(id);
+    for (std::uint64_t name = BODIES + 1; name <= BODIES + STRANGERS; ++name) place(id_of(tx(name)));
+    for (std::size_t slot = 0; slot < round.polls.size(); ++slot) {
+        Reply reply;
+        reply.header = round.polls[slot].second.header;
+        reply.root_vote.fill(0x77);
+        reply.set_size = BODIES + STRANGERS;
+        reply.cells = cells;
+        const auto bytes = frame(reply);
+        const auto start = std::chrono::steady_clock::now();
+        const auto actions = node.apply(WireMessage{round.polls[slot].first, bytes}, now);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+        BOOST_TEST_MESSAGE("slot " << slot << ": " << elapsed << " us, " << bytes.size() << " bytes, " << actions.size() << " actions");
+    }
 }
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
