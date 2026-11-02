@@ -324,6 +324,17 @@ class SnowstormScenariosTest(BitcoinTestFramework):
                           self.info(n)["core"]["rejected"],
                           self.info(n)["core"]["local_rejected"])
 
+        # Each node on the losing side votes its body out, is left with nothing to
+        # poll on, cuts, and takes the body up afresh, round after round. The others
+        # see 2 of 4 either way. Neither reaches a=3 on a root.
+        churn = [(self.info(n)["core"]["cuts_performed"],
+                  self.info(n)["core"]["root_changes"]) for n in self.mesh()]
+        time.sleep(2)
+        self.log.info("Over 2s of the conflict, cuts and root changes per node: %s", [
+            (self.info(n)["core"]["cuts_performed"] - cuts,
+             self.info(n)["core"]["root_changes"] - changes)
+            for n, (cuts, changes) in zip(self.mesh(), churn)])
+
         self.log.info("Does a later transaction get past the open conflict?")
         later = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
         time.sleep(5)
