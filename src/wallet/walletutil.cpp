@@ -33,41 +33,6 @@ fs::path GetWalletDir() {
     return path;
 }
 
-bool IsBerkeleyBtree(const fs::path &path) {
-    if (!fs::exists(path)) {
-        return false;
-    }
-
-    // A Berkeley DB Btree file has at least 4K.
-    // This check also prevents opening lock files.
-    std::error_code ec;
-    auto size = fs::file_size(path, ec);
-    if (ec) {
-        LogPrintf("%s: %s %s\n", __func__, ec.message(),
-                  fs::PathToString(path));
-    }
-    if (size < 4096) {
-        return false;
-    }
-
-    std::ifstream file{path, std::ios::binary};
-    if (!file.is_open()) {
-        return false;
-    }
-
-    // Magic bytes start at offset 12
-    file.seekg(12, std::ios::beg);
-    uint32_t data = 0;
-    // Read 4 bytes of file to compare against magic
-    file.read((char *)&data, sizeof(data));
-
-    // Berkeley DB Btree magic bytes, from:
-    //  https://github.com/file/file/blob/5824af38469ec1ca9ac3ffd251e7afe9dc11e227/magic/Magdir/database#L74-L75
-    //  - big endian systems - 00 05 31 62
-    //  - little endian systems - 62 31 05 00
-    return data == 0x00053162 || data == 0x62310500;
-}
-
 std::vector<fs::path> ListWalletDir() {
     const fs::path wallet_dir = GetWalletDir();
     const size_t offset = fs::PathToString(wallet_dir).size() + 1;
