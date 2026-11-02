@@ -252,6 +252,11 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         send_abstain(peer, header, AbstainReason::tip_mismatch);
         return;
     }
+    // §6.11's cumulative service arrives with catch-up, which is waiting on contract v5.1.
+    if (poll.mode == PollMode::cumulative) {
+        send_abstain(peer, header, AbstainReason::resource_limited);
+        return;
+    }
     // Step 3.
     const detail::BatchRecord *history = nullptr;
     if (!select_state(header, history)) {
