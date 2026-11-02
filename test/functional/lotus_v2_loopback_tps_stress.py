@@ -262,7 +262,6 @@ def main():
                 "-par=8",
                 "-maxmempool=500",
                 "-checkmempool=0",
-                "-highbandwidthtx=1",
                 "-adaptiveblocksize=1",
                 "-whitelist=127.0.0.1",
             ]
