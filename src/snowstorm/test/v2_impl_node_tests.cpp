@@ -5,6 +5,7 @@
 #include <snowstorm/short_id.h>
 #include <snowstorm/v2/node.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <map>
 #include <queue>
@@ -2164,9 +2165,9 @@ void abstain_rest(SnowstormNode &node, const OpenRound &round, std::size_t first
 /** §8.5: the bound derived from K, pinned on the built-in table, and nothing outside the table. */
 BOOST_AUTO_TEST_CASE(derived_contested_bound_table) {
     const auto &table = default_run_table();
-    const std::map<std::uint32_t, std::uint32_t> pinned{{3, 41}, {4, 398}, {5, 66}, {6, 43}, {7, 68}, {8, 42}, {9, 37}, {10, 31}};
-    for (const auto &[k, bound] : pinned) BOOST_CHECK_EQUAL(default_contested_bound(table, k), bound);
-    for (std::uint32_t k = 11; k <= 64; ++k) BOOST_CHECK_EQUAL(default_contested_bound(table, k), 30U);
+    const std::array<std::uint32_t, 19> pinned{69, 43, 38, 73, 47, 47, 37, 34, 50, 39, 37, 32, 30, 38, 33, 31, 30, 30, 32};
+    for (std::uint32_t k = 7; k <= 25; ++k) BOOST_CHECK_EQUAL(default_contested_bound(table, k), pinned[k - 7]);
+    for (std::uint32_t k = 26; k <= 64; ++k) BOOST_CHECK_EQUAL(default_contested_bound(table, k), 30U);
     BOOST_CHECK_EQUAL(default_contested_bound(table, 2), 0U);
     BOOST_CHECK_EQUAL(default_contested_bound(table, table.max_k() + 1), 0U);
     BOOST_CHECK_EQUAL(default_contested_bound(RunTable{}, 8), 0U);
@@ -2184,7 +2185,7 @@ BOOST_AUTO_TEST_CASE(contested_bound_zero_is_derived) {
         }
         return std::uint32_t{0};
     };
-    BOOST_CHECK_EQUAL(rounds_to_mark(0, 60), 42U);  // K=8 on the built-in table.
+    BOOST_CHECK_EQUAL(rounds_to_mark(0, 60), 43U);  // K=8 on the built-in table.
     BOOST_CHECK_EQUAL(rounds_to_mark(50, 60), 50U);
     BOOST_CHECK_EQUAL(rounds_to_mark(5, 60), 5U);
 }
