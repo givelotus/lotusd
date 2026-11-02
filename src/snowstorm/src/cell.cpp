@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see COPYING.
 #include <snowstorm/cell.h>
 #include <snowstorm/gf64.h>
+#include "field_batch.h"
 #include "wire_bytes.h"
 #include "cell_count.h"
 #include <bit>
@@ -14,8 +15,8 @@ constexpr std::size_t SYNDROME_BYTES = sizeof(std::uint64_t);
 constexpr std::size_t CELL_BYTES = COUNT_BYTES + 3 * SYNDROME_BYTES;
 }
 ItemPowers item_powers(ShortId x) noexcept {
-    const auto squared = gf64::square(x);
-    return {x, gf64::mul(squared, x), gf64::mul(gf64::square(squared), x)};
+    const auto powers = gf64::detail::odd_powers(x);
+    return {x, powers.cube, powers.fifth};
 }
 Error cell_add(Cell &cell, ShortId x, Sign sign) noexcept {
     return cell_add(cell, item_powers(x), sign);

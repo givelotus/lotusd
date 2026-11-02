@@ -3,9 +3,10 @@
 //
 // Benchmarks for the mathematical optimizations. Build and run:
 //   ninja -C <build> snowstorm-math-bench
-//   <build>/src/snowstorm/snowstorm-math-bench [sketch] ...
+//   <build>/src/snowstorm/snowstorm-math-bench [sketch] [field] ...
 // Each figure is the fastest of several repetitions, which reduces, and does not
 // remove, interference from other work on the machine. Compare ratios on one run.
+#include "../src/field_batch.h"
 #include "../src/sketch_engine.h"
 #include <snowstorm/schedule.h>
 #include <algorithm>
@@ -121,6 +122,68 @@ void bench_extension() {
                     direct * 1e3, replaced / batched);
     }
 }
+
+/** Short arrays held in cache, repeated, so a figure reflects arithmetic and not
+ * memory bandwidth, which other jobs on a shared machine also consume. */
+void bench_field() {
+    std::puts("field kernels, ns per element, 4096 elements in cache");
+    constexpr std::size_t COUNT = 4096, ROUNDS = 256, TOTAL = COUNT * ROUNDS;
+    std::vector<std::uint64_t> a(COUNT), b(COUNT), output(COUNT), scratch(COUNT);
+    std::vector<gf64::detail::OddPowers> powers(COUNT);
+    for (auto &value : a) { value = rng(); if (value == 0) value = 1; }
+    for (auto &value : b) { value = rng(); if (value == 0) value = 1; }
+    const auto timed = [&](int repetitions, auto &&round) {
+        return best_seconds(repetitions, [&] { for (std::size_t r = 0; r < ROUNDS; ++r) round(); }) * 1e9 / TOTAL;
+    };
+    const auto dispatched_mul = timed(9, [&] {
+        for (std::size_t i = 0; i < COUNT; ++i) output[i] = gf64::mul(a[i], b[i]);
+        sink = output[0];
+    });
+    const auto dispatched_powers = timed(9, [&] {
+        std::uint64_t accumulated = 0;
+        for (std::size_t i = 0; i < COUNT; ++i) {
+            const auto squared = gf64::square(a[i]);
+            accumulated ^= gf64::mul(squared, a[i]) ^ gf64::mul(gf64::square(squared), a[i]);
+        }
+        sink = accumulated;
+    });
+    const auto dispatched_inverse = timed(9, [&] {
+        std::uint64_t product = 1;
+        for (std::size_t i = 0; i < COUNT; ++i) { scratch[i] = product; product = gf64::mul(product, a[i]); }
+        auto inverse = gf64::inv(product).value;
+        for (std::size_t i = COUNT; i != 0; --i) {
+            output[i - 1] = gf64::mul(inverse, scratch[i - 1]);
+            inverse = gf64::mul(inverse, a[i - 1]);
+        }
+        sink = output[0];
+    });
+    std::printf("call gf64::mul per multiply: mul %.2f; x^3,x^5 %.2f; batch inverse %.2f\n",
+                dispatched_mul, dispatched_powers, dispatched_inverse);
+    for (const auto backend : {gf64::Backend::portable, gf64::Backend::pmull, gf64::Backend::pclmul}) {
+        if (!gf64::backend_available(backend)) continue;
+        const int repetitions = backend == gf64::Backend::portable ? 3 : 9;
+        const auto mul = timed(repetitions, [&] {
+            (void)gf64::detail::mul_batch_backend(backend, a, b, output);
+            sink = output[0];
+        });
+        const auto odd = timed(repetitions, [&] {
+            (void)gf64::detail::odd_powers_batch_backend(backend, a, powers);
+            sink = powers[0].cube;
+        });
+        const auto inverse = timed(repetitions, [&] {
+            (void)gf64::detail::batch_inv_backend(backend, a, output, scratch);
+            sink = output[0];
+        });
+        std::printf("inlined kernel, backend %d: mul %.2f; x^3,x^5 %.2f; batch inverse %.2f\n",
+                    static_cast<int>(backend), mul, odd, inverse);
+    }
+    const auto powers_call = timed(9, [&] {
+        std::uint64_t accumulated = 0;
+        for (std::size_t i = 0; i < COUNT; ++i) accumulated ^= item_powers(a[i]).fifth;
+        sink = accumulated;
+    });
+    std::printf("item_powers per call, through its kernel: %.2f\n", powers_call);
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -130,5 +193,6 @@ int main(int argc, char **argv) {
         return false;
     };
     if (wanted("sketch")) bench_extension();
+    if (wanted("field")) bench_field();
     return 0;
 }
