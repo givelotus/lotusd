@@ -41,7 +41,23 @@ struct RunLaw {
     u64 run_max{};                                 ///< R of this scope.
 };
 enum class Side : u8 { none, in, out };
-/** §§8.2,8.3,8.4: one item lifetime. */
+/** §§8.2,8.3: the derived thresholds, with `a` from whichever table the caller holds. */
+struct Thresholds {
+    u32 t_in{};  ///< min(K, a+1).
+    u32 t_out{}; ///< floor(K/2)+1.
+    u32 gate{};  ///< max(a, ceil(5K/6)): FINAL-in's gate.
+};
+Thresholds thresholds(u32 k, u32 a);
+inline constexpr u64 COUNTER_CAP = 2;          ///< §8.2: outside a conflict set.
+inline constexpr u64 CONFLICT_COUNTER_CAP = 8; ///< §8.2: in a conflict set.
+/** What §8.2's update reads beyond the votes. Both default to the plain case. */
+struct RoundContext {
+    bool in_conflict_set{};
+    /** §8.2 D19: the round sampled every pollable peer and its one bounded(2) drew 0. The caller
+     * draws, since it holds the node's stream; a round with n<D draws nothing. */
+    bool coin_skips{};
+};
+/** §§8.2-8.4: one item lifetime. */
 struct ItemState {
     bool stored_in{};
     u64 count_in{}, count_out{};
@@ -49,7 +65,9 @@ struct ItemState {
     u64 run_length{}, run_score{};
     Side final_side{Side::none};
     /** §§8.2-8.4: one round with `yes` and `no` votes, against latched K. */
-    void round(u32 k, u32 yes, u32 no, const RunLaw &item_law);
+    void round(u32 k, u32 yes, u32 no, const RunLaw &item_law, RoundContext context = {});
+    /** §8.2 alone, with no effect on runs or FINAL. */
+    void update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context = {});
     /** §8.3: a change of K clears a nonterminal run and never the counters. */
     void clear_run();
 };
@@ -66,10 +84,11 @@ struct Latch {
     u32 k{};               ///< 0 until latched.
     /** Tip, rollover, performed idle cut: K is unset and set at the next round's start. */
     void reset();
-    /** §8.1: at a round start, set K if unset, lower it if D<threshold(K). True if K changed. */
-    bool at_round_start(u32 d, const std::function<u32(u32)> &threshold);
-    /** §8.1: peers to sample. */
-    u32 sampled(u32 d) const;
+    /** §8.1: at a round start, set K if unset, else K=min(K,D). True if that lowered K, which
+     * clears nonterminal runs and keeps the counters. */
+    bool at_round_start(u32 d);
+    /** §8.1: peers to sample: always K, with no unsampled places. */
+    u32 sampled() const { return k; }
 };
 /** §6.9: the threshold-th smallest of `estimates`, times factor, within [1,cap]. */
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap);
@@ -78,7 +97,11 @@ std::int64_t next_duration(std::int64_t previous, std::int64_t normal, bool root
                            u32 threshold, std::int64_t cap);
 /** §6.9: impute unmeasured sampled peers: the upper median of measured ones, else its rtt. */
 std::vector<std::int64_t> impute(const std::vector<std::optional<std::int64_t>> &measured, const std::vector<std::int64_t> &rtt);
-/** §6.9: earliest start of the next round after one ended at `ended`. */
+/** §6.9: earliest start of the next round after one ended at `ended`. `catchup_interval` is
+ * catchup_poll_interval or catchup_standing_interval in catch-up (§6.11), and 0 otherwise. */
 std::int64_t next_round_start(std::int64_t round_start, std::int64_t duration, std::int64_t ended, bool any_observation,
-                              bool idle, std::int64_t idle_poll_interval);
+                              bool idle, std::int64_t idle_poll_interval, std::int64_t catchup_interval = 0);
+/** §6.11: a count of slots that fires the catch-up trigger: more than K-a. The same count makes a
+ * round one of `prefix_isolated_rounds` (§10). */
+inline bool past_catchup_trigger(u32 slots, u32 k, u32 a) { return slots > k - a; }
 } // namespace snowstorm_v2_oracle::vote

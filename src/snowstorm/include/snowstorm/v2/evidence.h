@@ -33,6 +33,20 @@ inline constexpr std::uint64_t NO_RUN_THRESHOLD{UINT64_MAX};
 /** §8.3: min{y : Pr[Binomial(K,(1+beta)/2) >= y] < 1/2}. Requires 3<=K<=MAX_SAMPLE_SIZE and
  * 0<=beta<1/3. Returns invalid_argument otherwise, with `threshold` unchanged. */
 ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &threshold) noexcept;
+/** §§8.2,8.3: provisional v5 vote thresholds, derived from K and a. Only K=37 has been
+ * simulated, giving 24, 19 and 31. Other K are unverified. */
+struct VoteThresholds {
+    std::uint32_t t_in{};
+    std::uint32_t t_out{};
+    std::uint32_t final_in_gate{};
+};
+constexpr VoteThresholds vote_thresholds(std::uint32_t k, std::uint32_t a) noexcept {
+    const std::uint32_t five_sixths = (5 * k + 5) / 6;
+    return {a + 1 < k ? a + 1 : k, k / 2 + 1, a > five_sixths ? a : five_sixths};
+}
+/** §8.2: largest counter difference outside and inside a conflict set. */
+inline constexpr std::uint32_t VOTE_COUNTER_CAP{2};
+inline constexpr std::uint32_t CONFLICT_COUNTER_CAP{8};
 /** §8.3: which budget a run spends. */
 enum class RunScope : std::uint8_t { item_side, root };
 /** §8.3: immutable run table for one beta and epsilon, covering K in 3..max_k. Copies share
