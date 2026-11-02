@@ -472,6 +472,12 @@ public:
                             nullptr, known_parent_iters);
     }
 
+    /**
+     * An id in the same increasing sequence as entries, for a body tracked
+     * beside the mempool. Bodies that share a stream then stay in order.
+     */
+    uint64_t AllocateEntryId() { return nextEntryId++; }
+
     void removeRecursive(const CTransaction &tx, MemPoolRemovalReason reason)
         EXCLUSIVE_LOCKS_REQUIRED(cs);
     void removeConflicts(const CTransaction &tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
