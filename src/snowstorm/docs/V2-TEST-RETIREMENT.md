@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.8 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.9 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -387,3 +387,12 @@ Where this section differs from an earlier one, this section wins.
 |---|---|
 | T27 three-way | C stays out of `W` after B's FINAL-in and gains no IN run. The anomaly pin becomes 1, and none of A, B and C freezes |
 | T27, new | C reaching FINAL-in before B gives 2. A-B, C-D, then B-C, all FINAL-in, gives 3 on node and oracle. A body conflicting a FINAL-in member that closure removed stays out |
+
+## Changes for contract v5.9
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| Bound cases, chiefly T38, and check T21, T41, T45 and the oracle self-tests | A bound reached in under 2 s of simulated time no longer marks. Set `contested_min_time` to zero, or advance time |
+| New | No mark before the time with rounds past the bound. A mark at the first round end after it. A lift's restart not moving it. Zero turning it off |
