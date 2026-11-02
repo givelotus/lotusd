@@ -712,140 +712,106 @@ BOOST_AUTO_TEST_CASE(T32_losing_prefix_is_isolated_until_the_next_tip, SNOWSTORM
 }
 
 namespace {
-enum class SplitKind { conflict, variant };
-/** Hosts hold one side only, and refuse the other side's body, each a matched refusal with its hash. */
+/** §13's population: 40 nodes, 39 peers each at K=37. Each node starts with one side of the pair and with
+ * every body of `others`. The other side reaches it by a fetch that its host keeps, which the core can't
+ * tell from an admission (§1.5 item 11). */
 struct Split {
     Host host;
-    std::vector<TxHandle> sides;
-    std::size_t majority;
-    std::vector<std::uint64_t> polls;
-    Split(std::uint64_t seed, SplitKind kind, std::size_t nodes, std::size_t first_side)
-        : host(seed, HostOptions{false, false}), majority(first_side), polls(nodes) {
-        // No common body: W holds only the node's own side, so a node that sheds it has empty W, which
-        // §8.7 never freezes. A common body would let nodes shed both sides by votes and then freeze the
-        // common part, which §13's stable-root calculation does not cover. That is an open question.
-        const auto one = make_body(seed);
-        const auto other = kind == SplitKind::conflict ? make_conflict(seed + 1, one) : make_variant(seed + 1, one);
-        sides = {one, other};
+    TxHandle one, other;
+    std::vector<TxHandle> others;
+    std::size_t nodes;
+    Split(std::uint64_t seed, std::size_t nodes_, std::size_t first_side, std::size_t common)
+        : host(seed, HostOptions{false, false}), one(make_body(seed)), other(make_conflict(seed + 1, one)), nodes(nodes_) {
+        for (std::size_t i = 0; i < common; ++i) others.push_back(make_body(seed + 2 + i));
         for (NodeId n = 0; n < nodes; ++n) {
-            host.add_node(default_config(64, seed * 1000003 + n), tip_with({n < first_side ? one : other}));
+            auto held = others;
+            held.push_back(n < first_side ? one : other);
+            host.add_node(default_config(64, seed * 1000003 + n), tip_with(held));
         }
-        std::vector<Connection> links;
         for (NodeId a = 0; a < nodes; ++a) {
-            for (NodeId b = a + 1; b < nodes; ++b) links.push_back(host.connect(a, b));
+            for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b);
         }
-        const auto refuse = [&](NodeId n, PeerId peer) {
-            const auto &foreign = n < first_side ? other : one;
-            BodyRule rule;
-            rule.status = BodyStatus::refused;
-            rule.refusal = RefusalReason::policy;
-            rule.body_tx_hash = foreign->tx_hash();
-            rule.deliver_admission = false;
-            host.body_rule(n, peer, host.id_of(n, foreign), rule);
-        };
-        for (const auto &link : links) {
-            refuse(link.left, link.left_peer);
-            refuse(link.right, link.right_peer);
-        }
-        host.observe_actions([this](NodeId n, Time, std::string_view, std::span<const Action> actions) {
-            for (const auto &action : actions) {
-                if (const auto *send = std::get_if<Send>(&action); send && send->bytes.size() > 1 && send->bytes[1] == oracle_wire::POLL) ++polls[n];
-            }
-        });
     }
-    /** Until node `n` has polled for `rounds` rounds of K. */
-    bool run_rounds(NodeId n, std::uint64_t rounds, std::uint32_t k, Time deadline) {
-        const auto target = polls[n] + rounds * k;
-        for (Time t = 0; t < deadline; t += 10000) {
-            host.run_for(10000, 5000000);
-            if (polls[n] >= target) return true;
+    bool frozen(NodeId n) const { return !host.ledger(n).frozen.empty(); }
+    bool batch_has(NodeId n, const TxHandle &body) const {
+        for (const auto &batch : host.ledger(n).frozen) {
+            for (const auto &member : batch.batch) {
+                if (member.key == key_of(body)) return true;
+            }
         }
         return false;
     }
-    void check_nothing_invalid(std::size_t nodes) const {
-        for (NodeId n = 0; n < nodes; ++n) {
-            const auto s = host.stats(n);
-            BOOST_CHECK(s.rejected.empty());
-            for (const auto &report : host.ledger(n).reports) {
-                BOOST_ERROR("a refusal drew a report: " << static_cast<unsigned>(report.reason));
-            }
-            for (const auto &anomaly : host.ledger(n).anomalies) {
-                BOOST_CHECK(anomaly.kind != Anomaly::final_in_consensus_invalid);
-            }
-        }
+    /** Every listed body in some batch at every node, or the deadline. Only bodies, not the pair. */
+    bool others_frozen_everywhere(Time deadline) {
+        return host.run_until(
+            [&](const Host &) {
+                for (NodeId n = 0; n < nodes; ++n) {
+                    for (const auto &body : others) {
+                        if (!batch_has(n, body)) return false;
+                    }
+                }
+                return true;
+            },
+            deadline, 200000000);
     }
 };
 } // namespace
 
-// Mutation: treating a refusal as invalidity fails the empty reports and rejected table; a voting
-// override that admits the other side fails the truth; a root counted across sides fails the no-freeze.
-BOOST_AUTO_TEST_CASE(T33_stated_splits_stop_both_sides_and_the_next_tip_recovers, SNOWSTORM_SIM_DESIGN_PENDING) {
-    const std::size_t nodes = 40; // Population 39 with the default K=37, a row of §13's table.
-    const std::uint64_t bounded_rounds = 200;
-    for (const auto kind : {SplitKind::conflict, SplitKind::variant}) {
-        for (const std::size_t first_side : {std::size_t{26}, std::size_t{20}}) { // 65/35 and even.
-            BOOST_TEST_CONTEXT("kind " << static_cast<int>(kind) << " first side " << first_side) {
-                Split split(0x7433a0ULL + static_cast<std::uint64_t>(kind) * 1000 + first_side, kind, nodes, first_side);
-                BOOST_REQUIRE(split.run_rounds(0, bounded_rounds, 37, 120000000));
-                BOOST_REQUIRE(split.run_rounds(nodes - 1, bounded_rounds, 37, 120000000));
-                for (NodeId n = 0; n < nodes; ++n) {
-                    BOOST_CHECK(split.host.ledger(n).frozen.empty());
-                    const auto &own = n < first_side ? split.sides[0] : split.sides[1];
-                    const auto &foreign = n < first_side ? split.sides[1] : split.sides[0];
-                    BOOST_CHECK(split.host.truth(n).contains(split.host.id_of(n, own)));
-                    BOOST_CHECK(!split.host.truth(n).contains(split.host.id_of(n, foreign)));
-                    BOOST_CHECK(holds(split.host.stats(n).local_rejected, split.host.id_of(n, foreign)));
-                }
-                split.check_nothing_invalid(nodes);
-                // The next tip recovers.
-                const auto tip = tip_with({split.sides[0]}, 1);
-                for (NodeId n = 0; n < nodes; ++n) {
-                    split.host.mutable_ledger(n).clear();
-                    split.host.change_tip(n, tip);
-                }
-                bool done = false;
-                for (Time t = 0; t < 120000000 && !done; t += 10000) {
-                    split.host.run_for(10000, 5000000);
-                    done = true;
-                    for (NodeId n = 0; n < nodes; ++n) done = done && !split.host.ledger(n).frozen.empty();
-                }
-                BOOST_REQUIRE(done);
-                for (NodeId n = 0; n < nodes; ++n) {
-                    BOOST_CHECK(split.host.ledger(n).frozen.front().overlay_root == oracle_root(key_set({split.sides[0]})));
-                    BOOST_CHECK(split.host.stats(n).local_rejected.empty());
-                }
+// Mutation: a node stalling on a pair that won't resolve fails the common body's freeze. A node with
+// both bodies in W fails the audit on every call. Freezing the side away from an 80/20 majority fails
+// the batch check. Stated population, K=37 and a fixture with others in W; no simulated rate is pinned.
+BOOST_AUTO_TEST_CASE(T33_stated_splits_flip_or_exit_contested_and_other_items_freeze, SNOWSTORM_SIM) {
+    for (const std::size_t first_side : {std::size_t{36}, std::size_t{26}, std::size_t{20}}) { // 90/10, 65/35, even.
+        BOOST_TEST_CONTEXT("first side " << first_side) {
+            Split split(0x7433a0ULL + first_side, 40, first_side, 1);
+            BOOST_REQUIRE(split.others_frozen_everywhere(300000000));
+            for (NodeId n = 0; n < split.nodes; ++n) {
+                const auto stats = split.host.stats(n);
+                // §8.5 per node: never both bodies frozen or effective at one node.
+                BOOST_CHECK(!(split.batch_has(n, split.one) && split.batch_has(n, split.other)));
+                const auto *one = find_body(stats, key_of(split.one));
+                const auto *other = find_body(stats, key_of(split.other));
+                if (one && other) BOOST_CHECK(!(one->effective_in && other->effective_in));
+                BOOST_CHECK(stats.rejected.empty());
+                BOOST_CHECK(split.host.ledger(n).reports.empty());
+            }
+            // The flip: where one side leads, the minority takes it, and nobody freezes the other.
+            // At the even split, either side may win or the pair may go contested, per node.
+            if (first_side != 20) {
+                BOOST_CHECK(split.host.run_until(
+                    [&](const Host &) {
+                        for (NodeId n = 0; n < split.nodes; ++n) {
+                            if (!split.batch_has(n, split.one)) return false;
+                        }
+                        return true;
+                    },
+                    split.host.now() + 300000000, 200000000));
+                for (NodeId n = 0; n < split.nodes; ++n) BOOST_CHECK(!split.batch_has(n, split.other));
             }
         }
     }
 }
 
-// Mutation: requiring near unanimity fails the majority's freeze; a node freezing on a minority root,
-// or admitting across the split, fails the minority's.
-BOOST_AUTO_TEST_CASE(T33_eighty_twenty_majority_freezes_and_minority_does_not, SNOWSTORM_SIM_DESIGN_PENDING) {
-    const std::size_t nodes = 40;
-    const std::size_t majority = 32;
-    for (const auto kind : {SplitKind::conflict, SplitKind::variant}) {
-        BOOST_TEST_CONTEXT("kind " << static_cast<int>(kind)) {
-            Split split(0x7433b0ULL + static_cast<std::uint64_t>(kind), kind, nodes, majority);
-            bool done = false;
-            for (Time t = 0; t < 120000000 && !done; t += 10000) {
-                split.host.run_for(10000, 5000000);
-                done = true;
-                for (NodeId n = 0; n < majority; ++n) done = done && !split.host.ledger(n).frozen.empty();
-            }
-            BOOST_REQUIRE(done);
-            // Minority polling goes on for a bounded time after that, and still nothing freezes there.
-            BOOST_REQUIRE(split.run_rounds(nodes - 1, 200, 37, 120000000));
-            for (NodeId n = 0; n < majority; ++n) {
-                BOOST_CHECK(split.host.ledger(n).frozen.front().overlay_root == oracle_root(key_set({split.sides[0]})));
-            }
-            for (NodeId n = majority; n < nodes; ++n) {
-                BOOST_CHECK(split.host.ledger(n).frozen.empty());
-                BOOST_CHECK(!split.host.truth(n).contains(split.host.id_of(n, split.sides[0])));
-            }
-            split.check_nothing_invalid(nodes);
-        }
+// Mutation: a tip that keeps the old pair's state, or a mark that outlives it, fails the recovery. A node
+// holding both bodies in one batch fails the first check.
+BOOST_AUTO_TEST_CASE(T33_pair_alone_freezes_at_most_one_side_per_node_and_the_next_tip_recovers, SNOWSTORM_SIM) {
+    Split split(0x7433c0ULL, 40, 20, 0);
+    split.host.run_for(60000000, 200000000);
+    for (NodeId n = 0; n < split.nodes; ++n) BOOST_CHECK(!(split.batch_has(n, split.one) && split.batch_has(n, split.other)));
+    const auto tip = tip_with({split.one}, 1);
+    for (NodeId n = 0; n < split.nodes; ++n) {
+        split.host.mutable_ledger(n).clear();
+        split.host.change_tip(n, tip);
     }
+    BOOST_REQUIRE(split.host.run_until(
+        [&](const Host &) {
+            for (NodeId n = 0; n < split.nodes; ++n) {
+                if (!split.frozen(n)) return false;
+            }
+            return true;
+        },
+        split.host.now() + 300000000, 200000000));
+    for (NodeId n = 0; n < split.nodes; ++n) BOOST_CHECK(split.host.ledger(n).frozen.front().overlay_root == oracle_root(key_set({split.one})));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
