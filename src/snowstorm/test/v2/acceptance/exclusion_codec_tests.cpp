@@ -27,10 +27,10 @@ constexpr std::array<unsigned, 7> DENSITIES{0, 10, 50, 250, 500, 900, 1000};
 /** A node with `size` active bodies, whose round is open against three scripted peers. */
 struct Round {
     Scripted scripted;
-    PollRecord polls[3];
-    explicit Round(std::uint64_t seed, std::size_t size) : scripted(seed, 3, 4096, bodies(seed, size)) {
+    PollRecord polls[MIN_PEERS];
+    explicit Round(std::uint64_t seed, std::size_t size) : scripted(seed, MIN_PEERS, 4096, bodies(seed, size)) {
         scripted.open_round();
-        for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t i = 0; i < MIN_PEERS; ++i) {
             const auto record = scripted.last_poll(scripted.peers[i]);
             BOOST_TEST_REQUIRE(record.has_value());
             polls[i] = *record;
@@ -141,7 +141,7 @@ BOOST_AUTO_TEST_CASE(T22_exclusion_shapes_every_valid_encoding_votes_alike_at_a_
                     const auto node = round.scripted.node;
                     const auto shape = shape_from_capture(round.polls[0], permille, drop_one, seed);
                     const std::set<ShortId> excluded(shape.exclusions.begin(), shape.exclusions.end());
-                    for (std::size_t i = 0; i < 3; ++i) {
+                    for (std::size_t i = 0; i < MIN_PEERS; ++i) {
                         host.inject(node, round.scripted.peers[i], w::encode(diff_for(round.polls[i], shape, encoding, drop_one)));
                         BOOST_TEST_REQUIRE((host.last_error(node) == ApiError::ok));
                         if (i < 2) {
@@ -153,8 +153,8 @@ BOOST_AUTO_TEST_CASE(T22_exclusion_shapes_every_valid_encoding_votes_alike_at_a_
                     }
                     BOOST_TEST(host.ledger(node).reports.empty());
                     const auto stats = host.stats(node);
-                    // K=3 and success_threshold(3,1/5)=3, by hand: Pr[Bin(3,3/5)>=2]=0.648 and
-                    // Pr[..>=3]=0.216. Three alike votes are a success for that side.
+                    // K=7 and success_threshold(7,1/5)=5, by hand: Pr[Bin(7,3/5)>=4]=0.710 and
+                    // Pr[..>=5]=0.420. Seven alike votes are a success for that side.
                     for (const auto id : round.polls[0].a_cap) {
                         const auto *item = find_item(stats, id);
                         BOOST_TEST_REQUIRE(item != nullptr);
@@ -199,7 +199,7 @@ BOOST_AUTO_TEST_CASE(T23_exclusion_shapes_hostile_frames_resolve_one_slot_termin
                 BOOST_TEST_REQUIRE(host.ledger(node).reports.size() == 1u);
                 BOOST_TEST((host.ledger(node).reports[0].peer == peer));
                 // A slot that cast no vote leaves K at the latched value (§6.5).
-                BOOST_TEST(stats.round.k == 3u);
+                BOOST_TEST(stats.round.k == MIN_PEERS);
                 BOOST_TEST((host.last_error(node) == ApiError::ok));
                 for (const auto &item : stats.items) BOOST_TEST_REQUIRE(item.run_length == 0u);
             }
@@ -216,16 +216,16 @@ BOOST_AUTO_TEST_CASE(T22_exclusion_shapes_responder_sends_shortest_encoding) {
             Round round(seed, size);
             auto &host = round.scripted.host;
             const auto node = round.scripted.node;
-            auto polls = std::vector<PollRecord>(round.polls, round.polls + 3);
+            auto polls = std::vector<PollRecord>(round.polls, round.polls + MIN_PEERS);
             const auto shape = shape_from_capture(polls[0], permille, false, seed);
             // Three alike votes per round drive the shape's IDs OUT at the node, giving it a real X.
             for (int rounds = 0; rounds < 64 && host.stats(node).exclusions.empty(); ++rounds) {
-                for (std::size_t i = 0; i < 3; ++i) {
+                for (std::size_t i = 0; i < MIN_PEERS; ++i) {
                     host.inject(node, round.scripted.peers[i], w::encode(diff_for(polls[i], shape, sh::expected_encoding(shape), false)));
                 }
                 if (!host.stats(node).exclusions.empty()) break;
                 round.scripted.open_round();
-                for (std::size_t i = 0; i < 3; ++i) polls[i] = *round.scripted.last_poll(round.scripted.peers[i]);
+                for (std::size_t i = 0; i < MIN_PEERS; ++i) polls[i] = *round.scripted.last_poll(round.scripted.peers[i]);
             }
             const auto before = host.stats(node);
             BOOST_TEST_REQUIRE(!before.exclusions.empty());

@@ -219,11 +219,11 @@ BOOST_AUTO_TEST_CASE(T42_behind_or_mismatched_continuously_for_the_wait) {
     BOOST_CHECK_GE(r.s.host.now(), start + wait);
 }
 
-// Rounds at K=3,D=3 and K=D=37, every peer answering after 200 ms: the run reaches its length. Mutation: a
-// probe taking one of K's places makes y<a at K=3, and the run never starts. Spacing rounds below the interval
-// fails the check, and a cleared run fails the exact length.
-BOOST_AUTO_TEST_CASE(T43_catchup_rounds_reach_a_run_at_k3_and_k37_on_200ms_links) {
-    for (const std::uint32_t k : {3U, K37}) {
+// Rounds at K=D=7 and K=D=37, every peer answering after 200 ms: the run reaches its length. Mutation: a
+// probe taking one of K's places fails the count of polls at K. Spacing rounds below the interval fails the
+// check, and a cleared run fails the exact length.
+BOOST_AUTO_TEST_CASE(T43_catchup_rounds_reach_a_run_at_k7_and_k37_on_200ms_links) {
+    for (const std::uint32_t k : {7U, K37}) {
         BOOST_TEST_CONTEXT("K=D=" << k) {
             const auto c = make_body(43000 + k);
             LinkOptions link;
@@ -378,6 +378,134 @@ BOOST_AUTO_TEST_CASE(T43_exit_needs_a_probe_answer_and_a_freeze_or_w_empty) {
         r.d.await(120000000, 0);
         BOOST_CHECK_EQUAL(cumulative_polls(r), seen);
     }
+}
+
+// §6.11: "the decode reference is Ref ∪ IDs(O_{k-1})". A peer one body ahead of a large O answers in few cells.
+// Mutation: a reference without O leaves 60 differences in 16 cells, so x isn't decoded or fetched.
+BOOST_AUTO_TEST_CASE(T43_a_short_reply_decodes_against_the_frozen_ids) {
+    std::vector<TxHandle> bodies;
+    for (unsigned i = 0; i < 60; ++i) bodies.push_back(make_body(43500 + i));
+    Rig r(43500, K8, K8, bodies);
+    IdSet frozen;
+    for (const auto &body : bodies) frozen.insert(r.s.host.id_of(r.s.node, body));
+    for (unsigned round = 0; round < 64 && frozen_count(r.s.host, r.s.node) == 0; ++round) {
+        r.d.await();
+        r.d.answer_match(frozen);
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    const auto c = make_body(43600), x = make_body(43601);
+    r.s.host.admit(r.s.node, c);
+    const auto idc = r.s.host.id_of(r.s.node, c), idx = r.s.host.id_of(r.s.node, x);
+    r.enter();
+    r.d.await(120000000, 0);
+    const auto polls = r.polls();
+    BOOST_REQUIRE_EQUAL(polls.front().poll.mode, 2U);
+    auto raw = frozen;
+    raw.insert(idc);
+    raw.insert(idx);
+    const PeerClaim claim{raw, raw, other_root(polls.front().poll.root)};
+    r.d.send(polls.front(), fallback_reply(polls.front().poll, claim, 16));
+    BOOST_CHECK_EQUAL(fetches_of(r.s.host, r.s.node, idx), 1U);
+}
+
+// §§6.5, 6.11: a probe is correlated by its peer as well as its poll_id. Mutation: accepting another peer's echo counts
+// no stale reply, and lets the idle node of the second part leave catch-up.
+BOOST_AUTO_TEST_CASE(T43_a_probe_answer_from_another_peer_is_stale_and_exits_nothing) {
+    const auto c = make_body(43620);
+    Rig r(43620, K8, K8, {c});
+    r.enter();
+    r.s.host.remove(r.s.node, key_of(c));
+    BOOST_REQUIRE(r.s.host.stats(r.s.node).idle);
+    const auto opened = r.d.await(120000000, 0);
+    const auto probe = r.open_probe(opened.round.start);
+    BOOST_REQUIRE(probe.has_value());
+    const auto other = *std::find_if(r.s.peers.begin(), r.s.peers.end(), [&](PeerId peer) { return peer != probe->peer; });
+    const auto stale = r.s.host.stats(r.s.node).counters.stale_replies;
+    r.s.host.inject(r.s.node, other, match_reply(probe->poll, {}));
+    BOOST_CHECK_EQUAL(r.s.host.stats(r.s.node).counters.stale_replies, stale + 1);
+    r.s.host.inject(r.s.node, probe->peer, abstain_reply(probe->poll, ow::RESOURCE_LIMITED));
+    for (const auto &poll : r.polls()) r.d.send(poll, abstain_reply(poll.poll, ow::RESOURCE_LIMITED));
+    const auto seen = cumulative_polls(r);
+    r.d.await(120000000, 0);
+    BOOST_CHECK_GT(cumulative_polls(r), seen);
+}
+
+// §6.11: "The run isn't cleared on leaving, since the root doesn't change." Mutation: clearing it leaves a run of 0.
+BOOST_AUTO_TEST_CASE(T43_leaving_catchup_keeps_the_root_run) {
+    const auto c = make_body(43640), extra = make_body(43641);
+    Rig r(43640, K8, K8, {c});
+    const auto idc = r.s.host.id_of(r.s.node, c);
+    r.enter();
+    for (unsigned round = 0; round < 64 && frozen_count(r.s.host, r.s.node) == 0; ++round) {
+        const auto opened = r.d.await(120000000, 0);
+        r.answer_probe(opened.round.start, ow::RESOURCE_LIMITED);
+        for (const auto &poll : r.polls()) r.d.send(poll, match_reply(poll.poll, {idc}));
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    r.s.host.admit(r.s.node, extra);
+    BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return find_body(h.stats(r.s.node), key_of(extra))->body_class == BodyClass::active; }, r.s.host.now() + 60000000));
+    // This round's probe answers, and every slot matches the root. Leaving keeps the round's score.
+    const auto opened = r.d.await(120000000, 0);
+    r.answer_probe(opened.round.start, std::nullopt);
+    const auto polls = r.polls();
+    BOOST_REQUIRE_EQUAL(polls.front().poll.mode, 2U);
+    for (const auto &poll : polls) r.d.send(poll, match_reply(poll.poll, poll.candidates));
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    BOOST_CHECK_EQUAL(r.s.host.stats(r.s.node).root_run_length, 1U);
+    const auto seen = cumulative_polls(r);
+    r.d.await(120000000, 0);
+    BOOST_CHECK_EQUAL(cumulative_polls(r), seen);
+    BOOST_CHECK_EQUAL(r.s.host.stats(r.s.node).root_run_length, 1U);
+}
+
+// §6.11: a probe "ends at round end". Mutation: a good answer kept from an earlier round lets a later freeze leave,
+// with every probe since abstaining.
+BOOST_AUTO_TEST_CASE(T43_a_probe_answer_does_not_carry_over_to_a_later_freeze) {
+    const auto c = make_body(43660);
+    Rig r(43660, K8, K8, {c});
+    const auto idc = r.s.host.id_of(r.s.node, c);
+    r.enter();
+    bool first = true;
+    for (unsigned round = 0; round < 64 && frozen_count(r.s.host, r.s.node) == 0; ++round, first = false) {
+        const auto opened = r.d.await(120000000, 0);
+        if (first) r.answer_probe(opened.round.start, std::nullopt);
+        else r.answer_probe(opened.round.start, ow::RESOURCE_LIMITED);
+        for (const auto &poll : r.polls()) r.d.send(poll, match_reply(poll.poll, {idc}));
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    const auto seen = cumulative_polls(r);
+    r.d.await(120000000, 0);
+    BOOST_CHECK_GT(cumulative_polls(r), seen);
+}
+
+// §6.11: "if it is fetched in catch-up the core emits frozen_conflict_with_network". Outside catch-up, it doesn't.
+// Mutation: emitting it on any frozen_conflict outcome fails the count. T45's standing case holds the other side.
+BOOST_AUTO_TEST_CASE(T45_a_frozen_conflict_outside_catchup_is_no_network_conflict) {
+    const auto a = make_body(45100), b = make_conflict(45101, a), c = make_body(45102);
+    Rig r(45100, K8, K8, {a});
+    const auto ida = r.s.host.id_of(r.s.node, a), idb = r.s.host.id_of(r.s.node, b), idc = r.s.host.id_of(r.s.node, c);
+    for (unsigned round = 0; round < 64 && frozen_count(r.s.host, r.s.node) == 0; ++round) {
+        r.d.await();
+        r.d.answer_match({ida});
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    r.s.host.admit(r.s.node, c);
+    BodyRule refused;
+    refused.status = BodyStatus::refused;
+    refused.refusal = RefusalReason::frozen_conflict;
+    refused.body_tx_hash = b->tx_hash();
+    refused.deliver_admission = false;
+    rule_all(r.s.host, r.s.node, r.s.peers, idb, refused);
+    r.d.await();
+    BOOST_REQUIRE_EQUAL(cumulative_polls(r), 0U);
+    for (const auto &poll : r.polls()) {
+        auto claim = claimed({idc, idb});
+        claim.root = other_root(poll.poll.root);
+        r.d.send(poll, diff_reply(poll, claim));
+    }
+    BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return holds(h.stats(r.s.node).local_rejected, idb); }, r.s.host.now() + 30000000));
+    BOOST_REQUIRE_EQUAL(cumulative_polls(r), 0U);
+    BOOST_CHECK_EQUAL(anomalies_of(r.s.host, r.s.node, Anomaly::frozen_conflict_with_network), 0U);
 }
 
 // A superset: this node froze x, and peers assert everything but x, so no root of theirs can match. Mutation:
@@ -614,6 +742,233 @@ BOOST_AUTO_TEST_CASE(T46_retained_overlay_root_matches_and_polls_and_probes_are_
     probe.cells = {snowstorm_oracle::encode(std::set<std::uint64_t>(now.advertised_ids.begin(), now.advertised_ids.end()), 0, 1).front()};
     p.ask(second, probe);
     BOOST_CHECK_LT(peer_of(p.r.s.host.stats(p.r.s.node), second)->responder_budget, probing);
+}
+
+// §6.11: the interval's edges. A poll exactly the interval after the last one served is read as not within it, as §6.9's
+// "no closer than" reads for the poller. Mutation: one microsecond either way moves one of these checks.
+BOOST_AUTO_TEST_CASE(T46_the_responder_interval_is_exact_to_the_microsecond) {
+    const auto interval = Config{}.catchup_serve_interval;
+    Responder p(46200);
+    const auto peer = p.r.s.peers[0];
+    const auto root = p.r.s.host.stats(p.r.s.node).working_root;
+    const std::set<std::uint64_t> both{p.idx, p.idc};
+    BOOST_REQUIRE(!p.refused(p.ask(peer, p.cumulative(root, both))));
+    p.r.s.host.run_for(interval - 1);
+    BOOST_CHECK(p.refused(p.ask(peer, p.cumulative(root, both))));
+    p.r.s.host.run_for(1);
+    BOOST_CHECK(!p.refused(p.ask(peer, p.cumulative(root, both))));
+}
+
+// §6.11: "Budget is charged at §6.4 step 4 on this raw set", the cumulative one. §12's charge is 64 + raw + cells.
+// Mutation: charging the ordinary set takes 60 too few.
+BOOST_AUTO_TEST_CASE(T46_mode_2_is_charged_on_the_cumulative_raw_set) {
+    std::vector<TxHandle> bodies;
+    for (unsigned i = 0; i < 60; ++i) bodies.push_back(make_body(46300 + i));
+    Rig r(46300, K8, K8, bodies);
+    IdSet frozen;
+    for (const auto &body : bodies) frozen.insert(r.s.host.id_of(r.s.node, body));
+    for (unsigned round = 0; round < 64 && frozen_count(r.s.host, r.s.node) == 0; ++round) {
+        r.d.await();
+        r.d.answer_match(frozen);
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    const auto now = r.s.host.stats(r.s.node);
+    const auto peer = r.s.peers.front();
+    ow::Poll poll;
+    poll.header = {now.tip_context, now.epoch, now.prefix_root, 777001};
+    poll.nonce[0] = 0x46;
+    poll.root = now.working_root;
+    poll.set_size = frozen.size();
+    poll.mode = 2;
+    poll.n = 1;
+    poll.cells = snowstorm_oracle::encode(std::set<std::uint64_t>(frozen.begin(), frozen.end()), 0, 1);
+    const auto before = peer_of(now, peer)->responder_budget;
+    r.s.host.inject(r.s.node, peer, ow::encode(ow::Message{poll}));
+    const auto after = peer_of(r.s.host.stats(r.s.node), peer)->responder_budget;
+    BOOST_CHECK_EQUAL(before - after, 64 + frozen.size() + now.advertised_ids.size() + 1);
+}
+
+// §6.11: the cumulative state's exclusions are X, so a reply to mode=2 lists them. Mutation: an empty list.
+BOOST_AUTO_TEST_CASE(T46_a_cumulative_fallback_lists_the_exclusions) {
+    const auto a = make_body(46400), b = make_conflict(46401, a);
+    Rig r(46400, K8, K8, {a, b});
+    r.d.await(120000000, 0);
+    const auto now = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE_EQUAL(now.exclusions.size(), 1U);
+    ow::Poll poll;
+    poll.header = {now.tip_context, now.epoch, now.prefix_root, 777002};
+    poll.nonce[0] = 0x47;
+    poll.root = other_root(now.working_root);
+    std::set<std::uint64_t> many;
+    for (std::uint64_t i = 1; i <= 200; ++i) many.insert(0x4242000ULL + i * 131);
+    poll.set_size = many.size();
+    poll.mode = 2;
+    poll.n = 2;
+    poll.cells = snowstorm_oracle::encode(many, 0, 2);
+    r.s.host.inject(r.s.node, r.s.peers.front(), ow::encode(ow::Message{poll}));
+    bool replied = false;
+    for (const auto &send : sends_in(r.s.host.last_actions(r.s.node))) {
+        const auto parsed = ow::parse(send.bytes);
+        if (parsed.verdict != ow::Verdict::ok) continue;
+        const auto *reply = std::get_if<ow::Reply>(&*parsed.message);
+        if (reply == nullptr) continue;
+        replied = true;
+        BOOST_CHECK(reply->exclusions == std::vector<std::uint64_t>(now.exclusions.begin(), now.exclusions.end()));
+    }
+    BOOST_CHECK(replied);
+}
+
+// §6.11: a retained overlay root draws MATCH "with the proof over that set's IDs", "however far the responder has moved
+// on". Mutation: a count off by one makes each older overlay's proof wrong, which the newest alone can't show.
+BOOST_AUTO_TEST_CASE(T46_every_retained_overlay_root_matches_over_its_own_ids) {
+    Rig r(46500, K8, K8, {make_body(46500), make_body(46501)});
+    std::vector<IdSet> epochs;
+    IdSet current{r.s.host.id_of(r.s.node, make_body(46500)), r.s.host.id_of(r.s.node, make_body(46501))};
+    for (unsigned batch = 0; batch < 3; ++batch) {
+        const auto before = frozen_count(r.s.host, r.s.node);
+        for (unsigned round = 0; round < 64 && frozen_count(r.s.host, r.s.node) == before; ++round) {
+            r.d.await();
+            r.d.answer_match(current);
+        }
+        BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), before + 1);
+        epochs.push_back(current);
+        current.clear();
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto body = make_body(46600 + batch * 10 + i);
+            r.s.host.admit(r.s.node, body);
+            current.insert(r.s.host.id_of(r.s.node, body));
+        }
+        BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return !h.stats(r.s.node).idle; }, r.s.host.now() + 60000000));
+    }
+    const auto now = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE_EQUAL(now.batches.size(), 3U);
+    std::set<std::uint64_t> upto;
+    for (std::size_t e = 0; e < 3; ++e) {
+        upto.insert(epochs[e].begin(), epochs[e].end());
+        ow::Poll poll;
+        poll.header = {now.tip_context, now.epoch, now.prefix_root, 778000 + e};
+        poll.nonce[0] = static_cast<Byte>(0x50 + e);
+        poll.root = now.batches[e].overlay_root;
+        poll.set_size = upto.size();
+        poll.mode = 2;
+        poll.n = 1;
+        poll.cells = snowstorm_oracle::encode(upto, 0, 1);
+        const auto peer = r.s.peers[e];
+        r.s.host.inject(r.s.node, peer, ow::encode(ow::Message{poll}));
+        bool matched = false;
+        for (const auto &send : sends_in(r.s.host.last_actions(r.s.node))) {
+            const auto parsed = ow::parse(send.bytes);
+            if (parsed.verdict != ow::Verdict::ok) continue;
+            if (const auto *match = std::get_if<ow::Match>(&*parsed.message)) {
+                matched = true;
+                BOOST_CHECK(match->proof == o::candidate_proof(poll.nonce, std::vector<std::uint64_t>(upto.begin(), upto.end())));
+            }
+        }
+        BOOST_CHECK(matched);
+    }
+}
+
+// §8.1: K is set "at the first round after a tip reset, a rollover or a performed idle cut". Mutation: with auto_cut off a
+// rollover performs no cut, so a K relatched only at a cut stays at 7.
+BOOST_AUTO_TEST_CASE(T18_k_relatches_at_a_rollover_with_auto_cut_off) {
+    const auto body = make_body(0x18f301);
+    Scripted s(0x18f301, MIN_PEERS, 256, {body}, [](Config &config) {
+        config.auto_cut = false;
+        config.sample_size = 8;
+    });
+    Driver d(s.host, s.node);
+    const auto id = s.host.id_of(s.node, body);
+    s.host.cut_request(s.node);
+    const auto opened = d.await(120000000, 0);
+    BOOST_REQUIRE_EQUAL(opened.round.k, 7U);
+    s.host.connect_wire(s.node, silent_peer());
+    for (unsigned round = 0; round < 64 && s.host.ledger(s.node).frozen.empty(); ++round) {
+        d.answer_match({id});
+        if (s.host.ledger(s.node).frozen.empty()) d.await(120000000, 0);
+    }
+    BOOST_REQUIRE_EQUAL(s.host.ledger(s.node).frozen.size(), 1U);
+    const auto next = d.await(120000000, 0);
+    BOOST_CHECK_EQUAL(next.round.k, 8U);
+    BOOST_CHECK_EQUAL(next.latched_k, 8U);
+}
+
+// §6.7: decoding reads the current reference. With auto_cut off a freeze performs no cut, so nothing else drops a cache a
+// fallback reply filled. Mutation: no invalidation at the freeze decodes against the frozen bodies, 16 differences more
+// than 8 cells carry, and y isn't fetched. The abort build also sees it, on any read.
+BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_freeze_with_auto_cut_off_decodes_against_the_new_reference) {
+    std::vector<TxHandle> bodies;
+    for (unsigned i = 0; i < 16; ++i) bodies.push_back(make_body(0x18f400 + i));
+    Scripted s(0x18f400, MIN_PEERS, 256, bodies, [](Config &config) {
+        config.auto_cut = false;
+        config.sample_size = MIN_PEERS;
+    });
+    Driver d(s.host, s.node);
+    IdSet ids;
+    for (const auto &body : bodies) ids.insert(s.host.id_of(s.node, body));
+    s.host.cut_request(s.node);
+    d.await(120000000, 0);
+    auto polls = d.polls();
+    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{ids, ids, other_root(polls[0].poll.root)}, 64));
+    for (std::size_t i = 1; i < polls.size(); ++i) d.send(polls[i], match_reply(polls[i].poll, ids));
+    for (unsigned round = 0; round < 64 && s.host.ledger(s.node).frozen.empty(); ++round) {
+        d.await(120000000, 0);
+        d.answer_match(ids);
+    }
+    BOOST_REQUIRE_EQUAL(s.host.ledger(s.node).frozen.size(), 1U);
+    const auto x = make_body(0x18f420), y = make_body(0x18f421);
+    s.host.admit(s.node, x);
+    d.await(120000000, 0);
+    polls = d.polls();
+    const auto idy = s.host.id_of(s.node, y);
+    const auto advertised = s.host.stats(s.node).advertised_ids;
+    IdSet raw(advertised.begin(), advertised.end());
+    raw.insert(idy);
+    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{raw, raw, other_root(polls[0].poll.root)}, 8));
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idy), 1U);
+}
+
+// §6.7, the same at an idle cut with nothing to select: contested pairs leave the return step's reference empty, and no
+// selection touches it. Mutation: no invalidation in the return step decodes against 16 old bodies in 8 cells.
+BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference) {
+    constexpr std::uint32_t k = 8;
+    std::vector<TxHandle> bodies;
+    for (unsigned i = 0; i < 8; ++i) {
+        bodies.push_back(make_body(0x18f500 + 2 * i));
+        bodies.push_back(make_conflict(0x18f501 + 2 * i, bodies.back()));
+    }
+    // One more peer than K, so §8.2's coin isn't drawn and y=n stays still.
+    Scripted s(0x18f500, k + 1, 256, bodies, [](Config &config) {
+        config.sample_size = k;
+        config.contested_min_time = 0;
+    });
+    Driver d(s.host, s.node);
+    IdSet ids;
+    std::map<ShortId, std::uint32_t> even;
+    for (const auto &body : bodies) {
+        ids.insert(s.host.id_of(s.node, body));
+        even[s.host.id_of(s.node, body)] = k / 2;
+    }
+    d.await(120000000, 0);
+    auto polls = d.polls();
+    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{ids, ids, other_root(polls[0].poll.root)}, 64));
+    for (std::size_t i = 1; i < polls.size(); ++i) d.send(polls[i], abstain_reply(polls[i].poll, oracle_wire::RESOURCE_LIMITED));
+    for (unsigned round = 0; round < 80 && s.host.stats(s.node).counters.contested_sets == 0; ++round) {
+        d.await(120000000, 0);
+        vote(d, k, even);
+    }
+    BOOST_REQUIRE_GE(s.host.stats(s.node).counters.contested_sets, 1U);
+    // Replies naming them would disclose them, so peers now abstain, and the idle cut leaves everything open.
+    for (unsigned round = 0; round < 8 && !s.host.stats(s.node).advertised_ids.empty(); ++round) {
+        d.await(120000000, 0);
+        d.abstain_all();
+    }
+    const auto y = make_body(0x18f520);
+    const auto idy = s.host.id_of(s.node, y);
+    BOOST_REQUIRE(s.host.stats(s.node).advertised_ids.empty());
+    d.await(120000000, 0);
+    polls = d.polls();
+    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{{idy}, {idy}, other_root(polls[0].poll.root)}, 8));
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idy), 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
