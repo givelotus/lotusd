@@ -822,7 +822,7 @@ public:
         (void)checked_later(now(), plan.service_delay);
         (void)checked_later(now(), plan.result.admission_delay);
         auto &rule = plan.result;
-        if (static_cast<unsigned>(rule.status) > static_cast<unsigned>(BodyStatus::refused) || static_cast<unsigned>(rule.binding) > static_cast<unsigned>(BodyBinding::unbound)) {
+        if (static_cast<unsigned>(rule.status) > static_cast<unsigned>(BodyStatus::held) || static_cast<unsigned>(rule.binding) > static_cast<unsigned>(BodyBinding::unbound)) {
             throw std::invalid_argument("invalid body service outcome enum");
         }
         if (!rule.body_tx_hash && rule.body) rule.body_tx_hash = rule.body->tx_hash();
