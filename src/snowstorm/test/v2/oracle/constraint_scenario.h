@@ -69,8 +69,10 @@ struct Coverage {
 };
 class Scenario {
 public:
-    /** Bodies are all live at the epoch's first cut, with empty prefix. */
-    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies) : k_(k), law_(std::move(law)) {
+    /** Bodies are all live at the epoch's first cut, with empty prefix. `contested_bound` is §8.5's default
+     * at K=8, the K these scenarios run at. */
+    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 43)
+        : k_(k), law_(std::move(law)), marks_(contested_bound) {
         const auto cut = cut::select(bodies, {});
         const std::set<Key> selected(cut.selected.begin(), cut.selected.end());
         const std::set<Key> active_out(cut.active_out.begin(), cut.active_out.end());
@@ -87,11 +89,28 @@ public:
         }
         evaluate();
     }
-    /** One round where all K peers reply: `support[id]` of them assert the ID. An open body with
-     * support is disclosed, by §7.1 row 2, and gets no vote this round. Returns false if stopped. */
+    /** §7.1 row 2 at reply time: an open body with support becomes active stored OUT, before step 2 reads
+     * blocking (§8.5). It gets no vote this round. Returns those it activated. */
+    std::set<Key> disclose(const std::map<u64, u32> &support) {
+        std::set<Key> activated;
+        for (auto &entry : entries_) {
+            const auto it = support.find(entry.body.id);
+            if (entry.cls != Class::open || it == support.end() || it->second == 0) continue;
+            entry.cls = Class::active;
+            entry.item = {};
+            entry.item.stored_in = false;
+            ++coverage_.row_two;
+            activated.insert(entry.body.key);
+        }
+        if (!activated.empty()) evaluate();
+        return activated;
+    }
+    /** One round where all K peers reply: `support[id]` of them assert the ID. Returns false if stopped. */
     bool round(const std::map<u64, u32> &support) {
         if (!stop_reason_.empty()) return false;
         ++coverage_.rounds;
+        // §8.5: step 2 reads the state after every membership event, and doesn't see its own counter updates.
+        const auto activated = disclose(support);
         const auto yes_of = [&](u64 id) {
             const auto it = support.find(id);
             return it == support.end() ? u32{0} : it->second;
@@ -99,7 +118,7 @@ public:
         const auto before = result_;
         // Stop rather than pin what the text leaves open (see the file comment).
         for (const auto &entry : entries_) {
-            if (entry.cls != Class::active || entry.item.final_side != vote::Side::none) continue;
+            if (entry.cls != Class::active || entry.item.final_side != vote::Side::none || activated.contains(entry.body.key)) continue;
             const auto yes = yes_of(entry.body.id);
             if (yes < law_.a) continue;
             if (unpinned_in_success(entry)) return stop("an IN success whose effect the text does not pin");
@@ -110,7 +129,7 @@ public:
             if (entry.item.final_side == vote::Side::in) final_before.insert(entry.body.key);
         }
         for (auto &entry : entries_) {
-            if (entry.cls != Class::active || entry.item.final_side != vote::Side::none) continue;
+            if (entry.cls != Class::active || entry.item.final_side != vote::Side::none || activated.contains(entry.body.key)) continue;
             const auto yes = yes_of(entry.body.id);
             const bool blocked = is_blocked(before, entry.body.key);
             const vote::RoundContext context{in_a_set(sets_before, entry.body.key), false};
@@ -129,14 +148,6 @@ public:
             if (entry.item.final_side == vote::Side::out) {
                 ++coverage_.final_out;
                 entry.cls = Class::retired;
-            }
-        }
-        for (auto &entry : entries_) {
-            if (entry.cls == Class::open && yes_of(entry.body.id) > 0) {
-                entry.cls = Class::active;
-                entry.item = {};
-                entry.item.stored_in = false;
-                ++coverage_.row_two;
             }
         }
         // §8.7 step 3: marks lift for this round's FINAL-in, clocks at the bound mark, then §8.5 gives W.
@@ -167,11 +178,14 @@ public:
     /** The same support with each unpinned IN success (see round()) lowered to a-1: a majority
      * with no run. A script using this reaches only behaviour the text states. */
     std::map<u64, u32> settled(std::map<u64, u32> support) const {
-        for (const auto &entry : entries_) {
-            if (entry.cls != Class::active || entry.item.final_side != vote::Side::none) continue;
+        // Judged as round() will judge it, after this round's disclosures.
+        Scenario after_disclosure = *this;
+        const auto activated = after_disclosure.disclose(support);
+        for (const auto &entry : after_disclosure.entries_) {
+            if (entry.cls != Class::active || entry.item.final_side != vote::Side::none || activated.contains(entry.body.key)) continue;
             const auto it = support.find(entry.body.id);
             if (it == support.end() || it->second < law_.a) continue;
-            if (unpinned_in_success(entry)) it->second = law_.a - 1;
+            if (after_disclosure.unpinned_in_success(entry)) it->second = law_.a - 1;
         }
         return support;
     }
@@ -197,14 +211,7 @@ private:
         return in_a_set(tracked_sets(), key) && !result.working.contains(key);
     }
     bool unpinned_in_success(const Entry &entry) const {
-        if (is_blocked(result_, entry.body.key) && entry.item.run_side == vote::Side::out) return true; // Does it end the OUT run?
-        if (entry.item.stored_in) return false;
-        for (const auto &other : entries_) {
-            // A stored-OUT child with a parent outside W is effectively OUT, yet not named as blocked.
-            if (other.cls != Class::retired && spends(entry.body, other.body) && !result_.working.contains(other.body.key)) return true;
-            if (other.cls == Class::retired && spends(entry.body, other.body)) return true;
-        }
-        return false;
+        return is_blocked(result_, entry.body.key) && entry.item.run_side == vote::Side::out; // Does it end the OUT run?
     }
     bool stop(std::string why) {
         stop_reason_ = std::move(why);
@@ -273,7 +280,7 @@ private:
     std::string stop_reason_;
     constraint::MarkStore marks_;
 };
-/** Vote targets: each round's support for an item, K=8 (a=6, t_in=7, gate 7, and only y=8 can reach FINAL fast). */
+/** Vote targets: each round's support for an item, K=8 (a=6, t_in=6, gate 7, and only y=8 can reach FINAL fast). */
 enum class Target : u8 { in_strong, in_weak, out, final_in, final_out, late_in, late_from_out };
 inline constexpr std::array<Target, 5> ALL_TARGETS{Target::in_strong, Target::in_weak, Target::out, Target::final_in, Target::final_out};
 /** Adds the pair of scripts that reach FINAL-in in one round, for §8.5's double FINAL-in: five

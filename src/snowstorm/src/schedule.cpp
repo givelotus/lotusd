@@ -3,14 +3,13 @@
 #include <snowstorm/schedule.h>
 #include "schedule_cursor.h"
 #include <algorithm>
-#include <bit>
+#include <cmath>
 
 namespace snowstorm {
 namespace {
 using Wide = unsigned __int128;
 constexpr unsigned INDEX_BITS = 40;
 constexpr unsigned DRAW_BITS = 32;
-constexpr unsigned WORD_BITS = 64;
 constexpr auto INDEX_BOUND = std::uint64_t{1} << INDEX_BITS;
 constexpr auto DRAW_SCALE = std::uint64_t{1} << DRAW_BITS;
 constexpr std::uint64_t MIX_INCREMENT = 0x9e3779b97f4a7c15ULL;
@@ -27,21 +26,6 @@ std::uint32_t draw_next(std::uint64_t &state) noexcept {
     value = (value ^ (value >> MIX_SHIFT_SECOND)) * MIX_SECOND;
     return static_cast<std::uint32_t>(value ^ (value >> MIX_SHIFT_LAST));
 }
-/** Newton iteration starts above sqrt and stops at the integer floor.
- * Schedule discriminants fit in 115 bits, so additions cannot overflow.
- */
-Wide integer_sqrt(Wide value) noexcept {
-    if (value == 0) return 0;
-    const auto high = static_cast<std::uint64_t>(value >> WORD_BITS);
-    const auto bits = high ? WORD_BITS + std::bit_width(high)
-                           : std::bit_width(static_cast<std::uint64_t>(value));
-    Wide root = Wide{1} << ((bits + 1) / 2);
-    while (true) {
-        const auto next = (root + value / root) / 2;
-        if (next >= root) return root;
-        root = next;
-    }
-}
 bool reaches(SymbolIndex index, std::uint64_t remaining, Wide target) noexcept {
     return Wide{remaining} * (Wide{index} + 1) * (Wide{index} + 2) >= target;
 }
@@ -53,14 +37,17 @@ Error schedule_next(SymbolIndex current, std::uint32_t draw,
     const auto remaining = DRAW_SCALE - draw;
     const Wide target = Wide{DRAW_SCALE} * (Wide{current} + 1) * (Wide{current} + 2);
     if (!reaches(max_index, remaining, target)) return Error::exhausted;
+    // The result is the least index above current that reaches the target, and reaches() is exact and
+    // monotonic. So a floating estimate only chooses where this search starts, and can't change the
+    // result. Its error is a few steps at most, and a step costs a multiplication, not a division.
     auto candidate = current + 1;
     if (!reaches(candidate, remaining, target)) {
-        const auto threshold = (target + remaining - 1) / remaining;
-        const auto root = integer_sqrt(4 * threshold + 1);
-        candidate = std::max(candidate, static_cast<SymbolIndex>((root - 3) / 2));
-        // The rounded quadratic estimate is at most one below the least solution.
-        if (!reaches(candidate, remaining, target)) ++candidate;
-        if (candidate > current + 1 && reaches(candidate - 1, remaining, target)) --candidate;
+        const auto scaled = (static_cast<double>(current) + 1.0) * (static_cast<double>(current) + 2.0) *
+            (static_cast<double>(DRAW_SCALE) / static_cast<double>(remaining));
+        const auto estimate = static_cast<SymbolIndex>(std::sqrt(scaled + 0.25));
+        candidate = std::clamp(estimate > 1 ? estimate - 1 : 0, candidate, max_index);
+        while (!reaches(candidate, remaining, target)) ++candidate;
+        while (candidate > current + 1 && reaches(candidate - 1, remaining, target)) --candidate;
     }
     next = candidate;
     return Error::ok;
