@@ -1381,6 +1381,19 @@ V2PeerProtocolHandler::GetLastPeerKnownBlock(NodeId peer_id) const {
     return it->second;
 }
 
+std::unordered_map<NodeId, V2PeerProtocolHandler::PeerAnnounceView>
+V2PeerProtocolHandler::GetPeerAnnounceViews() const {
+    LOCK(m_mutex);
+    std::unordered_map<NodeId, PeerAnnounceView> views;
+    for (const auto &[peer_id, block_hash] : m_peer_known_blocks) {
+        views[peer_id].last_known_block = block_hash;
+    }
+    for (const NodeId peer_id : m_high_bandwidth_shorttx_peers) {
+        views[peer_id].high_bandwidth = true;
+    }
+    return views;
+}
+
 bool V2PeerProtocolHandler::PeerHasSealedHeaderGap(NodeId peer_id) const {
     LOCK(m_mutex);
     return m_sealed_header_gaps.count(peer_id) != 0;
