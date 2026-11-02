@@ -48,6 +48,7 @@ add_executable(snowstorm-math-tests
     test/v2_math_llr_tests.cpp
     test/v2_math_decoder_guard_tests.cpp
     test/v2_math_floor_tests.cpp
+    test/v2_math_heap.cpp
 )
 target_compile_features(snowstorm-math-tests PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-math-tests PRIVATE snowstorm Boost::boost)

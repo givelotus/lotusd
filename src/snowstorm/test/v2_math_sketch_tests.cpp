@@ -5,18 +5,12 @@
 #include <boost/test/unit_test.hpp>
 #include <snowstorm/schedule.h>
 #include <algorithm>
-#include <atomic>
-#include <cstdlib>
-#include <stdlib.h>
-#include <new>
 #include <vector>
 
 namespace {
 using namespace snowstorm;
 using detail::SketchEngine;
 using snowstorm_math_test::Rng;
-
-std::atomic<std::uint64_t> heap_calls{0};
 
 /** Each published cell must equal direct encoding of the current IDs, and the engine's
  * own encode must agree for an arbitrary range that may not be cached. */
@@ -59,36 +53,6 @@ Range random_range(Rng &rng, SymbolIndex maximum) {
     else if (shape == 2) { begin = rng.bounded(maximum + 1); length = 1; }  // Sparse probe.
     else { begin = rng.bounded(maximum + 1); length = rng.bounded(64); }    // Anywhere.
     return {begin, std::min(begin + length, maximum + 1)};
-}
-} // namespace
-
-// Replacing global allocation lets a test prove a path never reaches the heap. A
-// jemalloc build force-loads its own definitions, so only other builds, including the
-// sanitizer build, define SNOWSTORM_TEST_COUNT_HEAP and enforce the no-allocation test.
-#ifdef SNOWSTORM_TEST_COUNT_HEAP
-void *operator new(std::size_t size) {
-    heap_calls.fetch_add(1, std::memory_order_relaxed);
-    if (void *pointer = std::malloc(size != 0 ? size : 1)) return pointer;
-    throw std::bad_alloc();
-}
-void *operator new(std::size_t size, std::align_val_t alignment) {
-    heap_calls.fetch_add(1, std::memory_order_relaxed);
-    void *pointer{};
-    if (posix_memalign(&pointer, static_cast<std::size_t>(alignment), size != 0 ? size : 1) == 0) return pointer;
-    throw std::bad_alloc();
-}
-void operator delete(void *pointer) noexcept { std::free(pointer); }
-void operator delete(void *pointer, std::size_t) noexcept { std::free(pointer); }
-void operator delete(void *pointer, std::align_val_t) noexcept { std::free(pointer); }
-void operator delete(void *pointer, std::size_t, std::align_val_t) noexcept { std::free(pointer); }
-#endif
-
-namespace {
-[[maybe_unused]] bool allocation_visible() {
-    const auto before = heap_calls.load();
-    // A direct call: the compiler may elide a new/delete expression pair.
-    ::operator delete(::operator new(8));
-    return heap_calls.load() != before;
 }
 } // namespace
 
@@ -343,19 +307,17 @@ BOOST_AUTO_TEST_CASE(index_arrays_are_bounded_and_charged) {
     BOOST_CHECK_EQUAL(engine.memory().requested_bytes(), memory.requested_bytes());
 }
 
-// Hot paths stay off the heap after construction.
+// Hot paths stay off the heap after construction. The probe fails rather than skips
+// wherever it cannot see allocation.
 BOOST_AUTO_TEST_CASE(extension_and_updates_never_allocate) {
     SketchEngine engine(1024, 2048, (std::uint64_t{1} << 39) - 1);
     Rng rng(0x51e76000);
     std::vector<ShortId> ids;
     for (int i = 0; i < 1024; ++i) ids.push_back(rng.nonzero());
     std::vector<Cell> out(256);
-#ifdef SNOWSTORM_TEST_COUNT_HEAP
-    BOOST_REQUIRE(allocation_visible());
-#else
-    BOOST_TEST_MESSAGE("allocation counter inactive in a jemalloc build");
-#endif
-    const auto before = heap_calls.load();
+    BOOST_REQUIRE_MESSAGE(snowstorm_math_test::heap_probe_sees_allocation(),
+                          "no way to observe allocation in this build, so this test proves nothing");
+    const auto before = snowstorm_math_test::heap_probe();
     for (const auto id : ids) (void)engine.add(id);
     (void)engine.cache_range({8, 64});
     (void)engine.cache_range({0, 128});      // Overlaps, so it merges.
@@ -366,7 +328,7 @@ BOOST_AUTO_TEST_CASE(extension_and_updates_never_allocate) {
     while (engine.extension_active()) (void)engine.continue_extension(4096);
     (void)engine.encode({100000, 100256}, out);
     for (const auto id : ids) (void)engine.remove(id);
-    BOOST_CHECK_EQUAL(heap_calls.load(), before);
+    BOOST_CHECK_EQUAL(snowstorm_math_test::heap_probe(), before);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
