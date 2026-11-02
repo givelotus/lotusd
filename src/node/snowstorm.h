@@ -44,6 +44,9 @@ inline constexpr std::string_view SNOWSTORM_MSG_STATE{"ssstate"};
 inline constexpr uint8_t SNOWSTORM_STATE_READY{1 << 0};
 //! The sender relies on reconciliation, and wants no ordinary announcements.
 inline constexpr uint8_t SNOWSTORM_STATE_EXCLUSIVE{1 << 1};
+//! The sender has enough eligible peers to take part in rounds. A peer that says
+//! otherwise isn't sampled, as it wouldn't answer.
+inline constexpr uint8_t SNOWSTORM_STATE_ROUNDS{1 << 2};
 
 inline bool IsSnowstormMessage(std::string_view type) {
     return type == SNOWSTORM_MSG_CORE || type == SNOWSTORM_MSG_GETBODY ||
@@ -109,8 +112,16 @@ public:
      */
     virtual bool ReconcilesExclusively() const = 0;
 
+    /**
+     * Whether this node has enough eligible peers to take part in rounds, which
+     * it tells them. Below that it is only an ordinary relay.
+     */
+    virtual bool TakesPartInRounds() const = 0;
+
     //! The peer negotiated Snowstorm and has a measured round trip.
     virtual void OnPeerReady(NodeId peer, std::chrono::microseconds rtt) = 0;
+    //! The peer said whether it takes part in rounds.
+    virtual void OnPeerRounds(NodeId peer, bool takes_part) = 0;
     //! The connection is gone. Everything it sent earlier is delivered first.
     virtual void OnPeerGone(NodeId peer) = 0;
     /**
