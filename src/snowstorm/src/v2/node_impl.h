@@ -100,7 +100,6 @@ struct Item {
     RunSide run_side{RunSide::none};
     bool pending{};
     bool blocked{};
-    bool double_final_reported{};
     bool in_conflict{};  // §8.2: an active body of this item is in a conflict set.
     const BodyRec *adopted{};  // §8.5: the body a majority's root showed for this bucket.
 };
@@ -287,6 +286,7 @@ private:
     BodyPtr insert_body(const AdmittedEntry &entry, ShortId id);
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
+    void report_double_final(BodyPtr body, bool reached);
     void remove_tracked(BodyPtr body);
     detail::Item &fresh_item(ShortId id, Preference preference);
     bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;

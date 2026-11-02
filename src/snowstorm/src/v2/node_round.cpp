@@ -219,6 +219,9 @@ void SnowstormNode::Impl::score_items() {
             auto &item = items_.find(id)->second;
             item.finality = Finality::final_in;
             item.preference = rules::final_in_preference();
+            for (auto it = by_id_.lower_bound(id); it != by_id_.end() && it->first == id; ++it) {
+                if (it->second->cls == BodyClass::active) report_double_final(it->second, true);
+            }
         } else {
             apply_final_out(id);
         }
