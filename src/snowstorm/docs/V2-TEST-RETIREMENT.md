@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.9 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.10 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -396,3 +396,18 @@ Where this section differs from an earlier one, this section wins.
 |---|---|
 | Bound cases, chiefly T38, and check T21, T41, T45 and the oracle self-tests | A bound reached in under 2 s of simulated time no longer marks. Set `contested_min_time` to zero, or advance time |
 | New | No mark before the time with rounds past the bound. A mark at the first round end after it. A lift's restart not moving it. Zero turning it off |
+
+## Changes for contract v5.10
+
+Where this section differs from an earlier one, this section wins. Don't pin `stalled_relay_after`'s 30 s, or either outcome of N1.
+
+| Group | Change |
+|---|---|
+| New: later IDs | A frame `[x, y]` where `x` empties `W` and `y` is open: `y` is active stored OUT at the frame's end, a cut is due, and after that cut `y` is back and IN |
+| New: order | The same frame as `[y, x]` gives the same classes, `W`, root and due cut |
+| New: idle frame | A frame starting idle keeps every ID in the idle column. An open non-contested body stays open, and a row 8 ID gets a dormant record |
+| New: row 8 | In the later-IDs frame, a row 8 ID gets a targeted record and FetchBody, and the cut makes that record dormant |
+| New: run survives | A frame that changes `W` and restores it leaves a root run and an IN run standing. A frame that leaves `W` changed clears the root run, as §8.6 says |
+| New: `auto_cut` off | In the later-IDs frame, `y` stays active stored OUT until an `EpochCutRequest` |
+| New: votes before the cut | With a nonzero `min_cut_interval`, votes gained by `y` before the cut are discarded by it |
+| Daemon | `rel-floodstall` and `rel-burst` with item 13 built: unrelated transactions reach every node. No assertion on freezing |

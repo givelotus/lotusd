@@ -1,8 +1,8 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 //
-// Test switches for the poller's cached Encode(Ref). They change nothing a node decides: disabling
-// the cache encodes from nothing at every use, and checking compares the cache with that encoding.
+// Test switches for the poller's cached Encode(Ref) and for batched discovery. They change nothing a node
+// decides: disabling the cache encodes from nothing at every use, and checking compares the cache with that.
 #ifndef SNOWSTORM_V2_REFERENCE_CHECK_H
 #define SNOWSTORM_V2_REFERENCE_CHECK_H
 
@@ -20,6 +20,10 @@ inline std::atomic<bool> reference_cache_check{SNOWSTORM_REFERENCE_CHECK_ABORT !
 inline std::atomic<std::uint64_t> reference_checks{0};
 inline std::atomic<std::uint64_t> reference_cell_checks{0};
 inline std::atomic<std::uint64_t> reference_mismatches{0};
+/** Disabling makes each disclosed ID refresh and recompute by itself, as a frame once did. */
+inline std::atomic<bool> discover_batch_disabled{false};
+/** Full walks of the conflict sets, which is what a frame's cost has to bound. */
+inline std::atomic<std::uint64_t> conflict_refreshes{0};
 inline void note_reference_check(bool equal) noexcept {
     reference_checks.fetch_add(1, std::memory_order_relaxed);
     if (equal) return;

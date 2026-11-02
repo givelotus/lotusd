@@ -620,3 +620,13 @@ Applied at the coordinator's direction, from the wording in the v5.7 delta revie
 - **A lift's restart doesn't move the time,** following the review's "it doesn't restart". The restart still gives the rounds back, so §8.5's 60 rounds stands, with the time as an alternative floor. If a denied node's lift ever needs fetch time at peers too, that would be the place to change.
 - **`Config` has no real fetch timeout, so 2 s is unchecked against one.**
 - **Doubling, by reading.** They cover opposite cases, and §8.5 says so. No run has had both active.
+
+## Contract v5.10: one frame, the denied row, relay, and N1 left open
+
+Written at the coordinator's direction. **None is the owner's decision.** All provisional.
+
+- **One frame reads "idle" once.** From the node's Q32. Q32's "nothing is decided sooner" is corrected: a run that one ID at a time would clear and then restore now stands, which is why §8.6 is amended. Accepted because no round captures inside a frame. Read against the code at `712c768921`. The 4 of 3,000 seeds and the timings are the node lane's, not rechecked.
+- **The denied row.** "If most nodes are denied, roots lack the pair everywhere" holds for one pair. With many pairs, nodes denied different subsets have no majority root.
+- **`stalled_relay_after`.** 30 s is a placeholder, unmeasured. Item 13 restores relay only, and isn't built. The worst case an attacker can reach is ordinary relay.
+- **N1 stays open.** The owner is deciding between the refuser vote and other answers. This text adopts neither that vote nor the stop as a limit. A cut on stall was considered and not proposed: it can't give a denied node its peers' root, and it hasn't been modelled.
+- **The K=37 cut rule isn't here.** It waits for its test. Nothing in this revision depends on it.

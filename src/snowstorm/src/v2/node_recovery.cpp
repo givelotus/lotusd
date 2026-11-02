@@ -59,6 +59,37 @@ void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted)
         start_fetch(id, record, donor);
     });
 }
+/** A frame can disclose thousands of IDs, and one recompute walks every body, so a recompute per ID
+ * would make a frame cost O(IDs x bodies). Nothing between two discoveries reads W except "is the node
+ * idle", so the frame's IDs all take the row they'd take at its start, and W follows them once
+ * (CONTRACT-QUESTIONS Q32). */
+void SnowstormNode::Impl::discover_all(std::span<const ShortId> ids, PeerId donor) {
+    if (detail::discover_batch_disabled.load(std::memory_order_relaxed)) {
+        for (const auto id : ids) discover(id, donor);
+        return;
+    }
+    defer_recompute_ = discovering_ = true;
+    conflict_sets_fresh_ = false;
+    try {
+        for (const auto id : ids) discover(id, donor);
+    } catch (...) {
+        defer_recompute_ = discovering_ = recompute_requested_ = false;
+        throw;
+    }
+    defer_recompute_ = discovering_ = false;
+    if (recompute_requested_) {
+        recompute_requested_ = false;
+        recompute_candidate();
+    }
+}
+void SnowstormNode::Impl::discover_positives(std::span<const SignedItem> items, PeerId donor) {
+    std::vector<ShortId> ids;
+    ids.reserve(items.size());
+    for (const auto &item : items) {
+        if (item.sign == Sign::positive) ids.push_back(item.item);
+    }
+    discover_all(ids, donor);
+}
 /** §7.1: the first matching row, tested in order. The idle column is delegated to the seam. */
 void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
     const bool idle = is_idle();
@@ -72,7 +103,10 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
     if (has_body_class(id, BodyClass::open)) {
         std::vector<BodyPtr> opened;
         const auto range = by_id_.equal_range(id);
-        if (idle) refresh_conflict_sets();
+        if (idle && !conflict_sets_fresh_) {
+            refresh_conflict_sets();
+            conflict_sets_fresh_ = discovering_;
+        }
         bool others = false;
         for (auto it = range.first; it != range.second; ++it) {
             if (it->second->cls != BodyClass::open) continue;
@@ -92,6 +126,8 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         // has a preferred member even when stored OUT, a bucket can change which body stands, and
         // closure can block a child at once.
         const auto &item = items_.find(id)->second;
+        // A FINAL-in member lifts its set's no-record state, which `contested` reads.
+        if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
         if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) recompute_candidate();
         return;
     }
