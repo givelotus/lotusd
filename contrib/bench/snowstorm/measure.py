@@ -79,6 +79,8 @@ class Measure(BitcoinTestFramework):
         parser.add_argument("--idle-seconds", type=int, default=10)
         parser.add_argument("--timeout", type=int, default=600)
         parser.add_argument("--json", default=None)
+        parser.add_argument("--series-seconds", type=float, default=5,
+                            help="seconds between time-series points")
         parser.add_argument("--origins", type=int, default=1,
                             help="nodes the burst is submitted to, shared evenly")
         parser.add_argument("--rate", type=float, default=0,
@@ -236,7 +238,7 @@ class Measure(BitcoinTestFramework):
             threading.Thread(target=profile).start()
         while time.time() < deadline:
             if time.time() >= next_series:
-                next_series += 5
+                next_series += options.series_seconds
                 point = {"t": round(time.time() - start, 1),
                          "mempool": [n.getmempoolinfo()["size"] for n in self.nodes]}
                 if self.snowstorm():
@@ -250,6 +252,24 @@ class Measure(BitcoinTestFramework):
                     point["admission_busy_s"] = [
                         round(i["diag"]["admission_busy_us"] / 1e6, 1) for i in infos]
                     point["live_fetches"] = [i["fetches"]["live"] for i in infos]
+                    point["root"] = [i["working_root"][:8] for i in infos]
+                    point["prefix"] = [i["prefix_root"][:8] for i in infos]
+                    point["run"] = [i["root_run_length"] for i in infos]
+                    point["bodies"] = [i["bodies"] for i in infos]
+                    point["core"] = [
+                        {k: i["core"][k] for k in ("items", "exclusions", "records",
+                                                   "probation", "local_rejected",
+                                                   "root_changes", "cuts_performed",
+                                                   "stale_replies")}
+                        for i in infos]
+                    point["received"] = [
+                        {"match": i["diag"]["received"]["match"]["frames"],
+                         "diff": i["diag"]["received"]["diff"]["frames"],
+                         "reply": i["diag"]["received"]["reply"]["frames"],
+                         "behind": i["diag"]["received"]["abstain_behind_epoch"],
+                         "prefix": i["diag"]["received"]["abstain_prefix_mismatch"],
+                         "limited": i["diag"]["received"]["abstain_resource_limited"]}
+                        for i in infos]
                 series.append(point)
             for node in list(pending):
                 if self.nodes[node].getmempoolinfo()["size"] >= options.txs:
