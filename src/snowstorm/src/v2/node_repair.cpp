@@ -319,7 +319,7 @@ bool SnowstormNode::Impl::repair_outcome(const BodyOutcome &event) {
         error_ = ApiError::host_contract_error;
         return true;
     }
-    if (event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_limit && !event.conflicting_body) {
+    if (event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_limit && event.conflict_outpoints.empty()) {
         error_ = ApiError::host_contract_error;
         return true;
     }

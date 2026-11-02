@@ -4,6 +4,7 @@
 #include <snowstorm/v2/commitment.h>
 #include <snowstorm/v2/types.h>
 #include <variant>
+#include <vector>
 /** @defgroup snowstorm_v2_events Snowstorm typed host events and returned actions
  * CONTRACT ONLY. §§1.2,1.3,11. Everything entering the core is an Event and everything
  * leaving it is an Action, both with explicit time and owned or call-scoped data.
@@ -24,9 +25,10 @@ enum class BodyStatus : std::uint8_t { admitted, not_found, invalid, refused, he
 /** §7.3: whether the returned bytes hash to the requested short ID under the
  * requesting tip's key. A short ID alone never substitutes for this check. */
 enum class BodyBinding : std::uint8_t { matched, unbound };
-/** §7.3: why a matched valid body was not admitted. None establishes invalidity. hold_limit
- * and frozen_conflict have their own rows and charge no donor; the rest are handled alike. */
-enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict };
+/** §7.3: why a matched valid body was not admitted. None establishes invalidity. hold_limit,
+ * hold_budget and frozen_conflict have their own rows and charge no donor; the rest are handled
+ * alike. hold_budget is a transient limit and sets no mark. */
+enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict, hold_budget };
 
 /** §§5.2,11.1: the host admitted this exact incarnation. */
 struct TxAdmitted {
@@ -49,8 +51,10 @@ struct BodyOutcome {
      * refused rows. not_found with any binding is legal, and this field is then ignored. */
     std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
-    /** §7.3: required with hold_limit: one tracked body the refused body conflicts with. */
-    std::optional<TxKey> conflicting_body;
+    /** §7.3: required with hold_limit and illegal otherwise: the outpoints the refused body
+     * shares with bodies the host tracks, ascending, unique, nonempty, at most
+     * max_inputs_per_body. The core needn't track those bodies yet. */
+    std::vector<OutPointKey> conflict_outpoints;
 };
 /** §11.6: a fresh, nonzero, never-reused connection identity. */
 struct PeerConnected {
@@ -71,7 +75,8 @@ struct TimerFired {};
 /** §5.4: explicit cut. A no-op with a report unless the epoch is idle. Ignores
  * min_cut_interval. */
 struct EpochCutRequest {};
-/** §§1.5,7.3: the holding set has a free slot again. Clears hold backoff. */
+/** §§1.5,7.3: holding capacity or budget may be available again. Clears hold backoff. Carries
+ * no tip context, so it can clear a new tip's backoff, at a cost of one refetch per ID at most. */
 struct HoldSpaceAvailable {};
 /** §11.3: what changed the tip. The reset is identical for both. */
 enum class TipChangeKind : std::uint8_t { connected, disconnected };

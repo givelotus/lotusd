@@ -233,10 +233,17 @@ void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId don
     add_mark(local_rejected_, id, donor, false);
 }
 /** §7.3: nonpunitive, and charges no donor. The name is checked before this is called. */
-void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, const TxKey &named) {
+void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints) {
     if (hold_backoff_.size() + local_rejected_.size() >= limits_.max_failure_marks) suspended_ = true;
     else if (hold_backoff_.insert(id).second) ++counters_.hold_backoffs;
-    mark_contested(named);
+    // Contract v5.1 lists outpoints where v5 named a body. Until its outpoint marks are built, each
+    // tracked body spending a listed outpoint has its conflict set marked, as a named one did.
+    std::vector<TxKey> named;
+    for (const auto &outpoint : outpoints) {
+        const auto range = spent_.equal_range(outpoint);
+        for (auto it = range.first; it != range.second; ++it) named.push_back(it->second->key());
+    }
+    for (const auto &key : named) mark_contested(key);
     const auto item = items_.find(id);
     if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
         hashes_[id] = hash;
@@ -331,14 +338,14 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         return;
     }
     case BodyStatus::refused:
-        if (event.refusal == RefusalReason::hold_limit && !event.conflicting_body) {
+        if (event.refusal == RefusalReason::hold_limit && event.conflict_outpoints.empty()) {
             error_ = ApiError::host_contract_error;
             return;
         }
         tokens_.erase(token);
         record.has_token = false;
         if (event.refusal == RefusalReason::hold_limit) {
-            outcome_hold_limit(id, record, *event.body_tx_hash, *event.conflicting_body);
+            outcome_hold_limit(id, record, *event.body_tx_hash, event.conflict_outpoints);
         } else if (event.refusal == RefusalReason::frozen_conflict) {
             outcome_frozen_conflict(id);
         } else {

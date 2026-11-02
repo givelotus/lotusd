@@ -1372,7 +1372,7 @@ BodyOutcome refused_outcome(const FetchBody &fetch, const TxHandle &body, Refusa
     return outcome;
 }
 } // namespace
-/** §7.3: hold_limit needs a name, marks the named set and backs off fetches without charging anyone. */
+/** §7.3: hold_limit needs an outpoint list, marks the set spending it and backs off fetches without charging anyone. */
 BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     auto node = connected_node(3);
     const TxHandle known = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
@@ -1383,7 +1383,7 @@ BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     node.apply(outcome, 2);
     BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
     BOOST_CHECK_EQUAL(node.stats().counters.hold_backoffs, 0U);
-    outcome.conflicting_body = TxKey{known->txid(), known->tx_hash()};
+    outcome.conflict_outpoints = {{make_id(50, 3), 0}};
     node.apply(outcome, 2);
     BOOST_CHECK(node.last_error() == ApiError::ok);
     auto stats = node.stats();
@@ -1407,7 +1407,7 @@ BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     node.apply(HoldSpaceAvailable{}, 4);
     BOOST_CHECK(claim(5));
 }
-/** §7.3: a named body the core doesn't track marks nothing, and the backoff still applies. */
+/** §7.3: an outpoint no tracked body spends marks nothing, and the backoff still applies. */
 BOOST_AUTO_TEST_CASE(hold_limit_naming_an_untracked_body) {
     auto node = connected_node(3);
     const TxHandle known = tx(1);
@@ -1416,7 +1416,7 @@ BOOST_AUTO_TEST_CASE(hold_limit_naming_an_untracked_body) {
     node.apply(tip_event({{known, 1}}), 0);
     const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
     auto outcome = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
-    outcome.conflicting_body = TxKey{absent->txid(), absent->tx_hash()};
+    outcome.conflict_outpoints = {{absent->txid(), 0}};
     node.apply(outcome, 2);
     const auto stats = node.stats();
     BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
