@@ -3673,30 +3673,30 @@ void PeerManagerImpl::NewPoWValidBlock(
         m_most_recent_block_txs.reset();
     }
 
+    const auto announce_views{m_v2_protocol_handler.GetPeerAnnounceViews()};
     m_connman.ForEachNode(
         [this, pindex, &lazy_ser, &lazy_sealed_ser, is_v2_sealed_candidate,
-         &hashBlock](CNode *pnode)
+         &hashBlock, &announce_views](CNode *pnode)
             EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
                 AssertLockHeld(::cs_main);
 
                 if (pnode->fDisconnect) {
                     return;
                 }
-                if (auto known_hash =
-                        m_v2_protocol_handler.GetLastPeerKnownBlock(
-                            pnode->GetId())) {
-                    UpdateBlockAvailability(pnode->GetId(), *known_hash);
-                }
-                if (m_v2_protocol_handler.PeerKnowsBlock(pnode->GetId(),
-                                                         hashBlock)) {
-                    UpdateBlockAvailability(pnode->GetId(), hashBlock);
+                const auto view_it{announce_views.find(pnode->GetId())};
+                const lotus::v2::net::V2PeerProtocolHandler::PeerAnnounceView view{
+                    view_it != announce_views.end()
+                        ? view_it->second
+                        : lotus::v2::net::V2PeerProtocolHandler::PeerAnnounceView{}};
+                if (view.last_known_block) {
+                    UpdateBlockAvailability(pnode->GetId(),
+                                            *view.last_known_block);
                 }
                 ProcessBlockAvailability(pnode->GetId());
                 CNodeState &state = *State(pnode->GetId());
                 if (is_v2_sealed_candidate &&
                     gArgs.GetBoolArg("-highbandwidthtx", false) &&
-                    m_v2_protocol_handler.IsHighBandwidthShortTxPeer(
-                        pnode->GetId()) &&
+                    view.high_bandwidth &&
                     !PeerHasHeader(&state, pindex) &&
                     (PeerHasHeader(&state, pindex->pprev) ||
                      (pindex->pprev && pindex->pprev->pprev == nullptr))) {
