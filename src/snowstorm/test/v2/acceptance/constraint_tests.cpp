@@ -115,7 +115,8 @@ void run_against_node(std::uint64_t seed, const sc::Graph &graph, std::uint32_t 
     auto config = default_config(4096, seed);
     config.sample_size = K8;
     const auto node = host.add_node(std::move(config), tip);
-    for (std::uint32_t i = 0; i < K8; ++i) host.connect_wire(node, silent_peer(), long_first_round());
+    // One more peer than K, so n<D and §8.2's coin isn't drawn: these votes are then a pure function.
+    for (std::uint32_t i = 0; i <= K8; ++i) host.connect_wire(node, silent_peer(), long_first_round());
     Driver d(host, node);
     sc::Scenario model(K8, item_law(K8), bodies);
     bool pair_seen = false;
@@ -239,13 +240,13 @@ BOOST_AUTO_TEST_CASE(T27_dependency_closure_on_chains, SNOWSTORM_SIM) {
 
     d.await();
     BOOST_CHECK_EQUAL(d.polls()[0].poll.set_size, 5U);
-    assert_set(d, all, 20);
-    // Two rounds of a=20 votes against p only: 1-1 keeps IN, then 1-2 moves it OUT. Low scores.
+    assert_set(d, all, 21);
+    // Two rounds of 21 NO on p only: 1-1 keeps IN, then 1-2 moves it OUT. Too few for a run to qualify.
     d.await();
-    assert_set(d, without_p, 20);
+    assert_set(d, without_p, 21);
     BOOST_CHECK(body_of(s.host.stats(s.node), p).effective_in);
     d.await();
-    assert_set(d, without_p, 20);
+    assert_set(d, without_p, 21);
     auto after = s.host.stats(s.node);
     BOOST_CHECK(!body_of(after, p).effective_in);
     for (const auto &child : {c1, c2, c3}) {
@@ -259,7 +260,7 @@ BOOST_AUTO_TEST_CASE(T27_dependency_closure_on_chains, SNOWSTORM_SIM) {
         BOOST_REQUIRE(item != nullptr);
         BOOST_CHECK(item->preference == Preference::in);
         BOOST_CHECK_EQUAL(item->count_in, 3U);
-        BOOST_CHECK_EQUAL(item->count_out, 0U);
+        BOOST_CHECK_EQUAL(item->count_out, 1U); // §8.2: the third IN raises the smaller counter.
         BOOST_CHECK(item->finality == Finality::none);
         BOOST_CHECK_EQUAL(item->run_length, 0U);
     }
@@ -268,11 +269,11 @@ BOOST_AUTO_TEST_CASE(T27_dependency_closure_on_chains, SNOWSTORM_SIM) {
 
     // Two majorities for p: 2-2 keeps OUT, then 3-2 moves IN and restores the closure.
     d.await();
-    assert_set(d, all, 20);
+    assert_set(d, all, 21);
     BOOST_CHECK(!body_of(s.host.stats(s.node), c3).effective_in);
     const auto changes = s.host.stats(s.node).counters.root_changes;
     d.await();
-    assert_set(d, all, 20);
+    assert_set(d, all, 21);
     after = s.host.stats(s.node);
     for (const auto &member : {anchor, p, c1, c2, c3}) {
         BOOST_CHECK(body_of(after, member).effective_in);
@@ -286,9 +287,10 @@ BOOST_AUTO_TEST_CASE(T27_dependency_closure_on_chains, SNOWSTORM_SIM) {
 }
 
 // Mutation: ordering by incarnation, by count_in alone, or letting a higher margin beat FINAL-in
-// picks the wrong winner in one arm.
+// picks the wrong member in one arm. Ignoring a stored-OUT candidate fails the first arm for the
+// key order in which it has the lower TxKey.
 BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
-    // Both key orders: the lower TxKey wins an exact tie whichever was admitted first.
+    // Both key orders: the lower TxKey is preferred at a tie, even when the cut stored it OUT.
     bool saw_lower = false, saw_higher = false;
     for (std::uint64_t seed = 27100; seed < 27200 && !(saw_lower && saw_higher); ++seed) {
         const auto c = make_body(seed), a = make_body(seed + 1000), b = make_conflict(seed + 2000, a);
@@ -298,19 +300,38 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         Scripted s(seed, 32, 512, {c, a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
+        const auto &winner = first_lower ? a : b, &loser = first_lower ? b : a;
+        // §5.4: the first in arrival order is selected, and the other is active and stored OUT.
         const auto opening = s.host.stats(s.node);
         BOOST_CHECK(body_of(opening, a).body_class == BodyClass::active);
-        BOOST_CHECK(body_of(opening, b).body_class == BodyClass::open); // A cut selects only one.
-        // Row 2: disclosure makes the deferred conflict active, with stored OUT and a fresh item.
+        BOOST_CHECK(body_of(opening, b).body_class == BodyClass::active);
+        BOOST_CHECK(find_item(opening, ida)->preference == Preference::in);
+        BOOST_CHECK(find_item(opening, idb)->preference == Preference::out);
+        BOOST_CHECK(body_of(opening, winner).effective_in);
+        BOOST_CHECK(!body_of(opening, loser).effective_in);
+        // Unanimous for both: y>K/2 counts IN in a conflict set, so the margins stay equal.
         d.await();
         assert_set(d, {idc, ida, idb});
         auto after = s.host.stats(s.node);
-        BOOST_CHECK(body_of(after, b).body_class == BodyClass::active);
-        BOOST_CHECK(find_item(after, idb)->preference == Preference::out);
-        BOOST_CHECK(!body_of(after, b).blocked_by_conflict); // Stored OUT: nothing to block.
         BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 1U);
-        BOOST_CHECK_EQUAL(find_item(after, idb)->count_in, 0U);
-        // a: 16 YES and 16 NO, no majority. b: 32 YES. Margins are now 1 and 1: an exact tie.
+        BOOST_CHECK_EQUAL(find_item(after, idb)->count_in, 1U);
+        BOOST_CHECK(find_item(after, idb)->preference == Preference::in);
+        BOOST_CHECK(body_of(after, winner).effective_in);
+        BOOST_CHECK(!body_of(after, loser).effective_in);
+        BOOST_CHECK(body_of(after, loser).blocked_by_conflict);
+        BOOST_CHECK(!body_of(after, winner).blocked_by_conflict);
+        BOOST_CHECK(holds(after.exclusions, s.host.id_of(s.node, loser)));
+        BOOST_CHECK_EQUAL(find_item(after, s.host.id_of(s.node, loser))->run_length, 0U);
+    }
+    BOOST_CHECK(saw_lower && saw_higher);
+
+    { // A larger margin beats a lower key. Exactly K/2 on each side of the lower key's item counts nothing.
+        std::uint64_t seed = 27300;
+        while (!(key_of(make_body(seed + 1)) < key_of(make_conflict(seed + 2, make_body(seed + 1))))) seed += 10;
+        const auto c = make_body(seed), a = make_body(seed + 1), b = make_conflict(seed + 2, a);
+        Scripted s(seed, 32, 512, {c, a, b}, sample_32, long_first_round());
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
         d.await();
         const auto polls = d.polls();
         for (std::size_t i = 0; i < polls.size(); ++i) {
@@ -319,37 +340,19 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
             claim.root = other_root(polls[i].poll.root);
             d.send(polls[i], diff_reply(polls[i], claim));
         }
-        after = s.host.stats(s.node);
-        BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 1U);
+        const auto after = s.host.stats(s.node);
+        BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 0U);
         BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 0U);
         BOOST_CHECK_EQUAL(find_item(after, idb)->count_in, 1U);
-        const auto &winner = first_lower ? a : b, &loser = first_lower ? b : a;
-        BOOST_CHECK(body_of(after, winner).effective_in);
-        BOOST_CHECK(!body_of(after, loser).effective_in);
-        BOOST_CHECK(body_of(after, loser).blocked_by_conflict);
-        BOOST_CHECK(!body_of(after, winner).blocked_by_conflict);
-        BOOST_CHECK(holds(after.exclusions, s.host.id_of(s.node, loser)));
-        BOOST_CHECK(find_item(after, s.host.id_of(s.node, loser))->preference == Preference::in);
-    }
-    BOOST_CHECK(saw_lower && saw_higher);
-
-    { // A larger margin beats a lower key.
-        const auto c = make_body(27300), a = make_body(27301), b = make_conflict(27302, a);
-        Scripted s(27300, 32, 512, {c, a, b}, sample_32, long_first_round());
-        Driver d(s.host, s.node);
-        const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
-        d.await();
-        assert_set(d, {idc, ida, idb}, 20); // a 1-0; b disclosed. Low score.
-        d.await();
-        assert_set(d, {idc, idb}, 20);      // a 1-1, margin 0 and tie keeps IN; b 1-0, margin 1.
-        const auto after = s.host.stats(s.node);
         BOOST_CHECK(find_item(after, ida)->preference == Preference::in);
         BOOST_CHECK(body_of(after, b).effective_in);
         BOOST_CHECK(body_of(after, a).blocked_by_conflict);
     }
     { // FINAL-in comes first, whatever the margins, and a blocked item gains no IN run.
-        const auto c = make_body(27400), a = make_body(27401), b = make_conflict(27402, a);
-        Scripted s(27400, 32, 512, {c, a, b}, sample_32, long_first_round());
+        std::uint64_t seed = 27400;
+        while (!(key_of(make_body(seed + 1)) < key_of(make_conflict(seed + 2, make_body(seed + 1))))) seed += 10;
+        const auto c = make_body(seed), a = make_body(seed + 1), b = make_conflict(seed + 2, a);
+        Scripted s(seed, 32, 512, {c, a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
         for (unsigned round = 0; round < 3; ++round) {
@@ -359,7 +362,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         auto after = s.host.stats(s.node);
         BOOST_REQUIRE(find_item(after, ida)->finality == Finality::final_in);
         BOOST_CHECK(body_of(after, b).blocked_by_conflict);
-        const auto margin_a = static_cast<std::int64_t>(find_item(after, ida)->count_in) - static_cast<std::int64_t>(find_item(after, ida)->count_out);
+        const auto in_a = find_item(after, ida)->count_in, out_a = find_item(after, ida)->count_out;
         for (unsigned round = 0; round < 5; ++round) {
             d.await();
             assert_set(d, {idc, idb});
@@ -369,12 +372,16 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
             BOOST_CHECK_EQUAL(find_item(after, idb)->run_length, 0U);
             BOOST_CHECK(find_item(after, idb)->finality == Finality::none);
         }
-        // FINAL is immutable: its counters did not move, and nothing dethroned it.
-        BOOST_CHECK_EQUAL(static_cast<std::int64_t>(find_item(after, ida)->count_in) - static_cast<std::int64_t>(find_item(after, ida)->count_out), margin_a);
+        // FINAL is immutable, and b's larger margin dethroned nothing.
+        BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, in_a);
+        BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, out_a);
+        BOOST_CHECK_GT(find_item(after, idb)->count_in, in_a);
     }
     { // A frozen winner cannot be replaced within a tip.
-        const auto a = make_body(27500), b = make_conflict(27501, a), next = make_body(27502);
-        Scripted s(27500, 32, 512, {a, b}, sample_32, long_first_round());
+        std::uint64_t seed = 27500;
+        while (!(key_of(make_body(seed)) < key_of(make_conflict(seed + 1, make_body(seed))))) seed += 10;
+        const auto a = make_body(seed), b = make_conflict(seed + 1, a), next = make_body(seed + 2);
+        Scripted s(seed, 32, 512, {a, b}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idn = s.host.id_of(s.node, next);
         s.host.admit(s.node, next);
@@ -384,7 +391,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         }
         BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), 1U);
         auto after = s.host.stats(s.node);
-        BOOST_CHECK(body_of(after, b).body_class == BodyClass::open); // Selection defers it.
+        BOOST_CHECK(body_of(after, b).body_class == BodyClass::open); // It conflicts with O: no active-OUT form.
         BOOST_CHECK(body_of(after, next).body_class == BodyClass::active);
         d.await();
         assert_set(d, {idn, idb});
@@ -398,7 +405,6 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         }
         BOOST_CHECK(find_item(after, idb)->preference == Preference::in);
         BOOST_CHECK(body_of(after, b).blocked_by_conflict);
-        BOOST_CHECK_EQUAL(find_item(after, idb)->run_length, 0U);
         BOOST_CHECK(body_of(after, next).effective_in);
     }
 }
@@ -406,42 +412,40 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
 // Mutation: keeping the lower key of two FINAL-in bodies fails W. Emitting at every recomputation
 // fails the single anomaly. Letting traversal order pick a winner fails the same assertions.
 BOOST_AUTO_TEST_CASE(T27_double_final_in_anomaly_keeps_neither_and_emits_once) {
-    const auto c = make_body(27600), a = make_body(27601), b = make_conflict(27602, a);
-    Scripted s(27600, 32, 512, {c, a, b}, sample_32, long_first_round());
+    // §8.5 keeps one candidate of a set and blocks the rest, so tallies alone can't make two FINAL-in
+    // members. It takes a conflict the node learns late: x reaches FINAL-in while Pending, with no
+    // body to conflict with, against a body that reached FINAL-in on its own. The host holds x's body.
+    const auto c = make_body(27600), a = make_body(27601), x = make_conflict(27602, a);
+    Scripted s(27600, 32, 512, {c, a}, sample_32, long_first_round());
     Driver d(s.host, s.node);
-    const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
-    const IdSet both{idc, ida, idb}, without_b{idc, ida};
-    d.await();
-    assert_set(d, both); // Discloses b. No vote for it.
-    // Two rounds below a=20: strict majorities with no run, so b reaches 0-2 and stays stored OUT,
-    // and so is not blocked. a's run clears.
-    for (unsigned round = 0; round < 2; ++round) {
+    const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idx = s.host.id_of(s.node, x);
+    BodyRule rule;
+    rule.status = BodyStatus::held;
+    rule.body = x;
+    rule.result_delay = 60000000;
+    rule_all(s.host, s.node, s.peers, idx, rule);
+    const auto all = claim_of({idc, ida, idx}, {idc, ida, idx});
+    // Round 1 discloses x. Three more unanimous rounds put x past T_3, and a is past it a round sooner.
+    for (unsigned round = 0; round < 4; ++round) {
         d.await();
-        assert_set(d, without_b, 19);
+        d.answer_diff(all);
     }
     auto after = s.host.stats(s.node);
-    BOOST_REQUIRE_EQUAL(find_item(after, idb)->count_out, 2U);
-    BOOST_REQUIRE_EQUAL(find_item(after, idb)->count_in, 0U);
-    BOOST_REQUIRE(find_item(after, idb)->preference == Preference::out);
-    BOOST_REQUIRE_EQUAL(find_item(after, ida)->run_length, 0U);
-    // Three unanimous rounds: both item runs reach FINAL-in in one round, and b's preference
-    // turns IN by 3-2 in that same round.
-    for (unsigned round = 0; round < 3; ++round) {
-        BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 0U);
-        d.await();
-        assert_set(d, both);
-    }
-    after = s.host.stats(s.node);
     BOOST_REQUIRE(find_item(after, ida)->finality == Finality::final_in);
-    BOOST_REQUIRE(find_item(after, idb)->finality == Finality::final_in);
+    BOOST_REQUIRE(find_item(after, idx)->finality == Finality::final_in);
+    BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 0U);
+    // The outcome comes due while the node keeps polling, and the association makes both FINAL-in live.
+    BOOST_REQUIRE(s.host.run_until(
+        [&](const Host &h) { return find_body(h.stats(s.node), key_of(x)) != nullptr; }, s.host.now() + 70000000));
+    after = s.host.stats(s.node);
     BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 1U);
     BOOST_CHECK(!body_of(after, a).effective_in);
-    BOOST_CHECK(!body_of(after, b).effective_in);
+    BOOST_CHECK(!body_of(after, x).effective_in);
     BOOST_CHECK(body_of(after, c).effective_in);
     BOOST_CHECK(holds(after.exclusions, ida));
-    BOOST_CHECK(holds(after.exclusions, idb));
+    BOOST_CHECK(holds(after.exclusions, idx));
     // Never again, and the batch holds neither.
-    for (unsigned round = 0; round < 4 && frozen_count(s.host, s.node) == 0; ++round) {
+    for (unsigned round = 0; round < 8 && frozen_count(s.host, s.node) == 0; ++round) {
         d.await();
         d.answer_match({idc});
         BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 1U);
@@ -460,14 +464,16 @@ BOOST_AUTO_TEST_CASE(T27_run_clearing_and_no_fabricated_final_out) {
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idh = s.host.id_of(s.node, child);
     const auto law = item_law(K32);
+    // The item gate of K=32: an item run needs at least this much YES.
+    const std::uint32_t gate = ov::thresholds(K32, threshold(K32)).gate;
     d.await();
-    assert_set(d, {idc, idp, idh}, 20);
+    assert_set(d, {idc, idp, idh}, gate);
     BOOST_CHECK_EQUAL(find_item(s.host.stats(s.node), idh)->run_length, 1U);
     d.await();
-    assert_set(d, {idc, idh}, 20);
+    assert_set(d, {idc, idh}, gate);
     BOOST_CHECK_EQUAL(find_item(s.host.stats(s.node), idh)->run_length, 2U);
     d.await();
-    assert_set(d, {idc, idh}, 20);
+    assert_set(d, {idc, idh}, gate);
     auto after = s.host.stats(s.node);
     // p went OUT in this round, which blocks the child. Its IN run clears, and counters stay.
     BOOST_CHECK(!body_of(after, p).effective_in);
@@ -476,15 +482,15 @@ BOOST_AUTO_TEST_CASE(T27_run_clearing_and_no_fabricated_final_out) {
     BOOST_CHECK_EQUAL(item->run_length, 0U);
     BOOST_CHECK_EQUAL(item->run_score, 0U);
     BOOST_CHECK_EQUAL(item->count_in, 3U);
-    BOOST_CHECK_EQUAL(item->count_out, 0U);
+    BOOST_CHECK_EQUAL(item->count_out, 1U); // §8.2: the third IN raises the smaller counter.
     BOOST_CHECK(item->preference == Preference::in);
     BOOST_CHECK(item->finality == Finality::none);
     // Unanimous support cannot give a blocked item an IN run, and no tally turns it FINAL-out.
     ov::ItemState parent;
     parent.stored_in = true;
-    parent.round(K32, 20, 0, law);
-    parent.round(K32, 0, 20, law);
-    parent.round(K32, 0, 20, law);
+    parent.round(K32, gate, 0, law);
+    parent.round(K32, 0, gate, law);
+    parent.round(K32, 0, gate, law);
     for (unsigned round = 0; round < 2; ++round) {
         d.await();
         assert_set(d, {idc, idh});
