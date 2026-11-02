@@ -1251,5 +1251,36 @@ BOOST_AUTO_TEST_CASE(cumulative_poll_abstains_for_now) {
     poll.mode = PollMode::cumulative;
     BOOST_CHECK(abstain_reason(node.apply(WireMessage{1, frame(poll)}, 1)) == AbstainReason::resource_limited);
 }
+/** §6.9: an answer after its round updates the estimate, casts no vote, and is counted once. */
+BOOST_AUTO_TEST_CASE(late_reply_updates_the_estimate) {
+    auto node = connected_node(3);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    const auto opened = node.apply(TimerFired{}, 1);
+    std::vector<Send> sends;
+    for (const auto &action : opened) if (const auto *send = std::get_if<Send>(&action)) sends.push_back(*send);
+    BOOST_REQUIRE_EQUAL(sends.size(), 3U);
+    const auto deadline = node.stats().round.deadline;
+    node.apply(TimerFired{}, deadline);
+    const auto poll = std::get<Poll>(*parse(sends[0].bytes).message);
+    const auto late_at = deadline + 12;
+    const auto before = node.stats().counters;
+    const auto votes_before = item_of(node.stats(), id_of(tx(1))).count_in;
+    ReplyAbstain abstain{poll.header, AbstainReason::resource_limited};
+    node.apply(WireMessage{sends[0].peer, frame(abstain)}, late_at);
+    BOOST_CHECK_EQUAL(node.stats().counters.late_replies, before.late_replies);
+    // A REPLY_MATCH with a garbage proof still counts: only the fixed bytes are read.
+    ReplyMatch match;
+    match.header = poll.header;
+    node.apply(WireMessage{sends[0].peer, frame(match)}, late_at);
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.late_replies, before.late_replies + 1);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(tx(1))).count_in, votes_before);
+    const auto observed = std::find_if(stats.peers.begin(), stats.peers.end(), [&](const auto &peer) { return peer.peer == sends[0].peer; });
+    BOOST_REQUIRE(observed != stats.peers.end());
+    BOOST_CHECK_EQUAL(observed->reply_estimate, late_at - 1);
+    // The record is spent.
+    node.apply(WireMessage{sends[0].peer, frame(match)}, late_at + 1);
+    BOOST_CHECK_EQUAL(node.stats().counters.late_replies, before.late_replies + 1);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

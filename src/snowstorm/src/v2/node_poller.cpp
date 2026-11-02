@@ -15,6 +15,15 @@ void SnowstormNode::Impl::resolve_terminal(Slot &slot, TerminalCause cause) {
     slot.state = SlotState::terminal;
     slot.cause = cause;
 }
+/** §6.9: an unanswered slot becomes its peer's late record, unless a younger record stands. */
+void SnowstormNode::Impl::note_late_record(const Slot &slot) {
+    const auto peer = peer_timing_.find(slot.peer);
+    if (peer == peer_timing_.end()) return;
+    auto &state = peer->second;
+    if (state.late_poll_id != 0 && now_ - state.late_sent < config_.max_round_duration) return;
+    state.late_poll_id = slot.poll_id;
+    state.late_sent = slot.sent;
+}
 void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, rules::ItemVote vote) {
     if (vote == rules::ItemVote::abstain) return;
     if (vote == rules::ItemVote::yes) ++record.yes; else ++record.no;
@@ -75,6 +84,14 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
         }
     }
     if (slot_index == round_.slots.size()) {
+        // §6.9: only after no current slot matched. Reads the fixed bytes only, and casts no vote.
+        auto &timing = peer_timing_.find(peer)->second;
+        if (correlation.kind != Kind::reply_abstain && timing.late_poll_id != 0 && correlation.poll_id == timing.late_poll_id) {
+            state.estimate = std::max<Time>(1, now_ - timing.late_sent);
+            timing.late_poll_id = 0;
+            ++counters_.late_replies;
+            return;
+        }
         ++counters_.stale_replies;
         return;
     }
