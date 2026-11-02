@@ -184,7 +184,7 @@ BOOST_AUTO_TEST_CASE(T28_empty_root_and_views_from_a_second_thread) {
 BOOST_AUTO_TEST_CASE(T28_node_cost_is_counted_against_the_delta) {
     std::vector<TxHandle> bodies;
     for (std::uint64_t i = 0; i < 512; ++i) bodies.push_back(make_body(728500 + i));
-    Scripted s(0x7280, 3, 1024, bodies);
+    Scripted s(0x7280, MIN_PEERS, 1024, bodies);
     s.open_round();
     const auto &commitment = s.host.commitment(s.node);
     // One removal changes W by one body. The node must compute the root before the next poll
@@ -204,18 +204,18 @@ BOOST_AUTO_TEST_CASE(T28_node_keeps_the_call_discipline_through_recovery_rollove
     const auto c = make_body(728901), d = make_body(728902), x = make_body(728903);
     Host h(0x7281);
     h.add_node(default_config(128, 1), tip_with({c, d}));
-    for (NodeId n = 1; n < 4; ++n) h.add_node(default_config(128, 1 + n), tip_with({c, d, x}));
-    for (NodeId a = 0; a < 4; ++a) {
-        for (NodeId b = a + 1; b < 4; ++b) h.connect(a, b);
+    for (NodeId n = 1; n < MIN_NODES; ++n) h.add_node(default_config(128, 1 + n), tip_with({c, d, x}));
+    for (NodeId a = 0; a < MIN_NODES; ++a) {
+        for (NodeId b = a + 1; b < MIN_NODES; ++b) h.connect(a, b);
     }
     BOOST_REQUIRE(h.run_until([](const Host &host) { return converged_frozen(host); }, 120000000, 4000000));
     const auto e = make_body(728904);
-    for (NodeId n = 0; n < 4; ++n) h.admit(n, e);
+    for (NodeId n = 0; n < MIN_NODES; ++n) h.admit(n, e);
     h.remove(1, key_of(e));
     h.admit(1, e);
-    for (NodeId n = 0; n < 4; ++n) h.change_tip(n, tip_with({c, x, e}, 1));
+    for (NodeId n = 0; n < MIN_NODES; ++n) h.change_tip(n, tip_with({c, x, e}, 1));
     h.run_for(5000000, 4000000);
-    for (NodeId n = 0; n < 4; ++n) {
+    for (NodeId n = 0; n < MIN_NODES; ++n) {
         const auto &commitment = h.commitment(n);
         BOOST_CHECK(!commitment.discipline_broken());
         BOOST_CHECK_GT(commitment.apply_calls(), 0U);
