@@ -59,11 +59,12 @@ void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted)
         start_fetch(id, record, donor);
     });
 }
-/** A frame can disclose thousands of IDs, and one recompute walks every body, so a recompute per ID
- * would make a frame cost O(IDs x bodies). Nothing between two discoveries reads W except "is the node
- * idle", so the frame's IDs all take the row they'd take at its start, and W follows them once
- * (CONTRACT-QUESTIONS Q32). */
-void SnowstormNode::Impl::discover_all(std::span<const ShortId> ids, PeerId donor) {
+/** §7.1: one frame. A frame can disclose thousands of IDs, and one recompute walks every body, so a
+ * recompute per ID would make it cost O(IDs x bodies). Nothing between two discoveries reads W except "is
+ * the node idle", so all its IDs take the column for W at the frame's start, and W follows them once. They
+ * go in ascending order because rows 3 and 6 read quotas and suspension, which fill as the frame goes. */
+void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
+    std::sort(ids.begin(), ids.end());
     if (detail::discover_batch_disabled.load(std::memory_order_relaxed)) {
         for (const auto id : ids) discover(id, donor);
         return;
@@ -88,7 +89,7 @@ void SnowstormNode::Impl::discover_positives(std::span<const SignedItem> items, 
     for (const auto &item : items) {
         if (item.sign == Sign::positive) ids.push_back(item.item);
     }
-    discover_all(ids, donor);
+    discover_all(std::move(ids), donor);
 }
 /** §7.1: the first matching row, tested in order. The idle column is delegated to the seam. */
 void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
