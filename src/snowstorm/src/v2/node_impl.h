@@ -16,6 +16,7 @@
 #include <snowstorm/schedule.h>
 #include "../peeler_engine.h"
 #include "../sketch_engine.h"
+#include "reference_check.h"
 #include <map>
 #include <set>
 namespace snowstorm::v2 {
@@ -284,6 +285,8 @@ private:
     void open_set_changed();
     void perform_automatic_cut();
     void clear_cut_window() noexcept;
+    void note_automatic_cut();
+    void end_cut_pacing() noexcept;
 
     // --- node_sets.cpp.
     static bool valid_entry(const AdmittedEntry &entry) noexcept;
@@ -295,6 +298,8 @@ private:
     detail::Item &fresh_item(ShortId id, Preference preference);
     bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;
     bool conflicts_active(BodyPtr body) const;
+    bool conflicts_tracked(BodyPtr body) const;
+    bool has_tracked_parent(BodyPtr body) const;
     bool touches_active(BodyPtr body) const;
     bool has_active_child(BodyPtr body) const;
     bool has_body_class(ShortId id, BodyClass cls) const;
@@ -302,6 +307,9 @@ private:
     bool in_id_a(ShortId id) const;
     void sync_ref(ShortId id, bool before);
     void ref_delta(ShortId id, Sign sign);
+    const std::vector<ShortId> &current_reference();
+    void ensure_reference_cells(std::size_t length);
+    void invalidate_reference() noexcept;
     template <typename F> void with_ref(ShortId id, F &&mutate) {
         const bool before = in_ref(id);
         mutate();
@@ -322,6 +330,8 @@ private:
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
     void recompute_candidate(bool already_changed = false);
+    SizingPolicy &round_sizing() const noexcept { return round_.cumulative ? *catchup_sizing_ : *sizing_policy_; }
+    void clear_catchup_sizing() noexcept;
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
     void clear_root_run();
@@ -399,7 +409,7 @@ private:
     void collect_frozen_ids(std::vector<ShortId> &out) const;
     void send_probe(PeerId peer);
     void update_catchup(Time logical_end);
-    void poller_reference(std::vector<ShortId> &out) const;
+    const std::vector<ShortId> &poller_reference();
     // --- node_repair.cpp: §6.12.
     void start_repair();
     void send_repair_request(detail::RepairSession &session);
@@ -446,6 +456,7 @@ private:
     std::shared_ptr<const CommitmentFunction> commitment_;
     std::shared_ptr<const SizingModel> sizing_model_;
     std::shared_ptr<SizingPolicy> sizing_policy_;
+    std::shared_ptr<SizingPolicy> catchup_sizing_;  // §6.8: a cumulative round's own prefix and samples.
     std::uint64_t peer_rate_{}, peer_burst_{}, peer_start_{}, poll_base_{}, node_rate_{}, node_burst_{};
 
     // One-call state.
@@ -474,6 +485,9 @@ private:
     bool round_window_cut_{};        // §5.4: an automatic idle cut ran since the last round end.
     bool round_window_cut_empty_{};  // That cut selected nothing.
     std::uint64_t last_cut_selected_{};
+    std::optional<Root> repeated_cut_root_;  // §5.4: W's root after the previous automatic idle cut.
+    Time repeated_cut_start_{};              // §5.4: when the first cut of that run of repeats was.
+    bool pace_next_round_{};                 // §5.4: that cut repeated it, after the hold.
     std::optional<Time> last_cut_;
     bool suspended_{};
     bool defer_recompute_{};
@@ -524,6 +538,13 @@ private:
     detail::Round round_;
     detail::RoundMemory memory_;
     std::optional<PollShape> next_shape_;
+    // §6.7: Ref's IDs and Encode(Ref) over a dense prefix, kept by ref_delta, so that replies of one
+    // round don't each encode the whole reference. Peer-chosen IDs reach these only through Ref.
+    std::vector<ShortId> reference_ids_;
+    bool reference_ids_valid_{};
+    std::vector<Cell> reference_cells_;
+    std::vector<ShortId> cumulative_reference_;
+    std::optional<PollShape> catchup_shape_;  // §6.8: with catchup_sizing_.
     std::uint64_t prefix_cells_{};  // §6.8: once nonzero, this epoch never returns to probing.
     std::optional<Time> scheduled_at_;
 
