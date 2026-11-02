@@ -588,14 +588,19 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
     const auto second_polls = d.polls();
     const auto beyond = second.round.deadline - s.host.now() + 1;
     for (const auto &poll : second_polls) s.host.send_wire(s.node, poll.peer, match_reply(poll.poll, {id}), beyond);
-    const auto stale_before = s.host.stats(s.node).counters.stale_replies;
+    // §6.9: an unanswered slot's old reply may match the peer's late record and count there instead.
+    const auto stale_or_late = [&] {
+        const auto counters = s.host.stats(s.node).counters;
+        return counters.stale_replies + counters.late_replies;
+    };
+    const auto stale_before = stale_or_late();
     s.host.advance_to(second.round.deadline);
     model.round(K32, 0, 0, law);
     check_item(s.host.stats(s.node), id, model);
     s.host.run_for(1);
     now = s.host.stats(s.node);
     check_item(now, id, model);
-    BOOST_CHECK_EQUAL(now.counters.stale_replies, stale_before + K32);
+    BOOST_CHECK_EQUAL(stale_or_late(), stale_before + K32);
     BOOST_CHECK_EQUAL(now.root_run_length, 0U);
     BOOST_CHECK_EQUAL(now.latched_k, K32);
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
@@ -652,7 +657,8 @@ BOOST_AUTO_TEST_CASE(T21_old_replies_not_admitted_to_later_rounds) {
     auto before = s.host.stats(s.node);
     for (const auto &old : old_polls) d.send(old, match_reply(old.poll, {id}));
     auto after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.counters.stale_replies, before.counters.stale_replies + K32);
+    // §6.9: each may match its peer's late record, which counts there and not here.
+    BOOST_CHECK_EQUAL(after.counters.stale_replies + after.counters.late_replies, before.counters.stale_replies + before.counters.late_replies + K32);
     BOOST_CHECK(after.round.open);
     for (const auto &slot : after.round.slots) BOOST_CHECK(slot.state == SlotState::unanswered);
     BOOST_CHECK(after.last_call.decodes.empty());

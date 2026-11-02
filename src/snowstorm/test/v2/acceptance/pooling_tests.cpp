@@ -302,17 +302,21 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             f.host.run_for(50000);
             const auto s = f.host.stats(0);
             BOOST_CHECK(!f.host.truth(0).contains(id));
-            BOOST_CHECK(holds(s.reference, id));
-            BOOST_REQUIRE(find_record(s, id) != nullptr);
             BOOST_CHECK_EQUAL(s.latched_k, 6U);
             const auto *item = find_item(s, id);
-            BOOST_REQUIRE(item != nullptr);
             if (fourth_holds) {
+                BOOST_CHECK(holds(s.reference, id));
+                BOOST_REQUIRE(find_record(s, id) != nullptr);
+                BOOST_REQUIRE(item != nullptr);
                 // 4 is under t_in=6, so once IN it counts OUT again: the moves aren't pinned, the IN count is.
                 BOOST_CHECK_GT(item->count_in, 0U);
-            } else {
+            } else if (item != nullptr) {
                 BOOST_CHECK_LE(item->count_in, item->count_out);
                 BOOST_CHECK(item->preference == Preference::out);
+            } else {
+                // Three holders of six fall short of t_in at the holders, who can shed x. Then a unanimous
+                // NO at this node reaches FINAL-out, which ends a Pending item with its record (§8.4).
+                BOOST_CHECK(find_record(s, id) == nullptr);
             }
             BOOST_CHECK_GT(negative, 0U);
             f.host.audit();

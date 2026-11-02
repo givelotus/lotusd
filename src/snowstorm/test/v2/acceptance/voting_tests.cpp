@@ -468,7 +468,7 @@ BOOST_AUTO_TEST_CASE(T13_frozen_requires_both_confidence_barriers_and_emits_once
 
 // Mutation: letting a colliding open body touch the item or the root fails arm 1. Keeping the run
 // after an active body under one ID left W fails arm 2. Not comparing roots fails arm 3's count.
-BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id_change, SNOWSTORM_DESIGN_PENDING) {
+BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id_change) {
     const auto [b0, b1] = collision_pair();
     { // Arm 1: an ordinary colliding admission enters U with no effect at all (§5.2).
         Scripted s(13009, 32, 512, {b0}, sample_32, long_first_round());
@@ -495,19 +495,21 @@ BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id
         d.answer_match({COLLISION_ID});
         BOOST_CHECK_EQUAL(s.host.stats(s.node).root_run_length, 2U);
     }
-    { // Arm 2: both bodies active under one ID; one leaves W, and the ID does not change.
+    { // Arm 2: both bodies active under one ID. §8.5: one contributes, and only its removal moves W.
+        const auto &lower = key_of(b0) < key_of(b1) ? b0 : b1;
+        const auto &higher = key_of(b0) < key_of(b1) ? b1 : b0;
         Scripted s(130091, 32, 512, {b0, b1}, sample_32, long_first_round());
         Driver d(s.host, s.node);
         d.await();
         const auto polls = d.polls();
-        BOOST_CHECK(polls[0].poll.root == oracle_root({key_of(b0), key_of(b1)}));
+        BOOST_CHECK(polls[0].poll.root == oracle_root({key_of(lower)}));
         BOOST_CHECK_EQUAL(polls[0].poll.set_size, 1U);
         d.answer_match({COLLISION_ID});
         const auto before = s.host.stats(s.node);
         BOOST_CHECK_EQUAL(before.root_run_length, 1U);
         BOOST_CHECK_EQUAL(before.advertised_ids.size(), 1U);
         BOOST_CHECK_EQUAL(before.bodies.size(), 2U);
-        s.host.remove(s.node, key_of(b1));
+        s.host.remove(s.node, key_of(lower));
         const auto removed = s.host.stats(s.node);
         BOOST_CHECK_EQUAL(removed.advertised_ids.size(), 1U);
         BOOST_CHECK_EQUAL(removed.bodies.size(), 1U);
@@ -516,7 +518,7 @@ BOOST_AUTO_TEST_CASE(T13_colliding_body_changes_reset_root_confidence_without_id
         BOOST_CHECK_EQUAL(removed.counters.root_changes, before.counters.root_changes + 1);
         // The next round's poll carries the new root, at one set size.
         d.await();
-        BOOST_CHECK(d.polls()[0].poll.root == oracle_root({key_of(b0)}));
+        BOOST_CHECK(d.polls()[0].poll.root == oracle_root({key_of(higher)}));
         BOOST_CHECK_EQUAL(d.polls()[0].poll.set_size, 1U);
     }
     { // Arm 3: a peer with the colliding body: equal IDs, different root.
@@ -561,7 +563,9 @@ BOOST_AUTO_TEST_CASE(T13_unsampled_late_done_is_not_extra_item_evidence) {
         if (std::none_of(first_polls.begin(), first_polls.end(), [peer](const PollRecord &p) { return p.peer == peer; })) unsampled.push_back(peer);
     }
     BOOST_REQUIRE_EQUAL(unsampled.size(), 24U);
-    auto stale = opened.counters.stale_replies;
+    // §6.9: one of a peer's old replies may match its late record and count there instead.
+    const auto stale_or_late = [](const Stats &stats) { return stats.counters.stale_replies + stats.counters.late_replies; };
+    auto stale = stale_or_late(opened);
     // Unsampled peers replay a sampled slot's poll_id: the pair (peer, poll_id) matches no slot.
     for (std::size_t i = 0; i < 8; ++i) {
         s.host.inject(s.node, unsampled[i], match_reply(first_polls[i].poll, {idc}));
@@ -569,7 +573,7 @@ BOOST_AUTO_TEST_CASE(T13_unsampled_late_done_is_not_extra_item_evidence) {
         stale += 2;
     }
     auto after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.counters.stale_replies, stale);
+    BOOST_CHECK_EQUAL(stale_or_late(after), stale);
     BOOST_CHECK(after.round.open);
     for (const auto &slot : after.round.slots) BOOST_CHECK(slot.state == SlotState::unanswered);
     d.end_round();
@@ -586,7 +590,7 @@ BOOST_AUTO_TEST_CASE(T13_unsampled_late_done_is_not_extra_item_evidence) {
             stale += 2;
         }
         after = s.host.stats(s.node);
-        BOOST_CHECK_EQUAL(after.counters.stale_replies, stale);
+        BOOST_CHECK_EQUAL(stale_or_late(after), stale);
         BOOST_REQUIRE(after.round.open);
         BOOST_CHECK(after.round.slots.front().poll_id == polls.front().poll.header.poll_id);
         for (const auto &slot : after.round.slots) BOOST_CHECK(slot.state == SlotState::unanswered);
@@ -601,7 +605,7 @@ BOOST_AUTO_TEST_CASE(T13_unsampled_late_done_is_not_extra_item_evidence) {
     d.send(polls[0], match_reply(polls[0].poll, {idc}));
     stale += 1;
     after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(after.counters.stale_replies, stale);
+    BOOST_CHECK_EQUAL(stale_or_late(after), stale);
     const auto *item = find_item(after, idc);
     BOOST_REQUIRE(item != nullptr);
     BOOST_CHECK_EQUAL(item->count_in, 0U);
