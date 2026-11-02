@@ -61,7 +61,7 @@ BOOST_AUTO_TEST_CASE(T38_the_default_bound_follows_k_as_the_table_states) {
     struct Row {
         std::uint32_t k, bound;
     };
-    for (const auto &row : {Row{7, 68}, Row{8, 42}, Row{9, 37}, Row{10, 31}, Row{11, 30}, Row{16, 30}, Row{32, 30}}) {
+    for (const auto &row : {Row{7, 69}, Row{8, 43}, Row{9, 38}, Row{10, 73}, Row{11, 47}, Row{12, 47}, Row{13, 37}, Row{14, 34}, Row{15, 50}, Row{16, 39}, Row{26, 30}, Row{32, 30}, Row{37, 30}}) {
         BOOST_TEST_CONTEXT("K=" << row.k) {
             BOOST_CHECK_EQUAL(default_contested_bound(default_run_table(), row.k), row.bound);
             BOOST_CHECK_EQUAL(ov::default_contested_bound(row.k, root_law(row.k)), row.bound);
