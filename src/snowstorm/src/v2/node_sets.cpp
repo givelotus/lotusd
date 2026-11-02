@@ -650,9 +650,8 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         // §8.5: every member of a conflict set other than the kept one is blocked.
         if (!body.kept && body.in_conflict_set && body.contributes && !body.blocked_dependency) body.blocked_conflict = true;
         if (body.contested) {
-            // §8.5: effectively OUT, and its item goes on gaining evidence, which is how a mark can lift.
-            const auto &item = items_.find(body.id)->second;
-            body.blocked_conflict = item.preference == Preference::in || item.finality == Finality::final_in;
+            // §8.5: effectively OUT but not blocked, and its item goes on gaining evidence, which is how a mark can lift.
+            body.blocked_conflict = false;
             contested_ids.push_back(body.id);
             continue;
         }
