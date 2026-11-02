@@ -47,7 +47,7 @@ class WalletDirectoryLoggingTest(BitcoinTestFramework):
         selected = events["wallet_directory_selected"]
         assert_equal(selected["directory"], str(directory))
         assert_equal(selected["message"], f"Using wallet directory {directory}")
-        scanned = events["wallet_directory_scan_exception"]
+        scanned = events["wallet_directory_scan_failed"]
         assert_equal(scanned["source_function"], "ListWalletDir")
         assert_equal(scanned["path"], str(blocked))
         assert isinstance(scanned["error"], str) and scanned["error"]

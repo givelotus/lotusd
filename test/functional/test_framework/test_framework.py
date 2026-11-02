@@ -198,7 +198,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     supports_cli: bool = True
     bind_to_localhost_only: bool = True
     default_wallet_name: str = ""
-    wallet_data_filename: str = "wallet.dat"
+    wallet_data_filename: str = "wallet.sqlite"
     # Optional list of wallet names to create and import keys to. If unset,
     # default is len(nodes) * [default_wallet_name]. If wallet names are None,
     # wallet creation is skipped. If list is truncated, wallet creation is
