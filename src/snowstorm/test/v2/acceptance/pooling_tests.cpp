@@ -118,10 +118,15 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // Mutation: a node that pools by refetching on each disclosure fails the one-fetch-per-ID count; a
 // node deriving K from the population fails K=8 at 100 nodes; one sampling sticky peers fails the
-// sampled-then-absent check.
+// sampled-then-absent check. Without §8.2's coin, K=D=19 at 20 nodes keeps a 10:10 split forever at zero
+// jitter, and the wait for quiescence runs out.
 BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
+    // Zero jitter is the contract's case. The small jitter stays as a second shape, not a workaround, and
+    // at 100 nodes K<D anyway, so that size runs once for its cost.
+    for (const Time jitter : {Time{0}, Time{100}})
     for (const std::size_t nodes : {std::size_t{5}, std::size_t{20}, std::size_t{100}}) {
-        BOOST_TEST_CONTEXT("T9 nodes=" << nodes) {
+        if (nodes == 100 && jitter != 0) continue;
+        BOOST_TEST_CONTEXT("T9 nodes=" << nodes << " jitter=" << jitter) {
             // Full audit on every call, without retaining quadratic histories.
             Host host(0x74396d657368ULL + nodes, {false, false});
             for (NodeId n = 0; n < nodes; ++n) {
@@ -192,10 +197,7 @@ BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
                 }
             });
             for (NodeId a = 0; a < nodes; ++a) {
-                // Jitter is needed. With K=D and identical delays every round ends at once, and an item
-                // split 10:10 at 20 nodes never settles under §8.2: each side sees the other side's
-                // majority, since a node has no vote of its own, and the two swap every other round.
-                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b, LinkOptions{500, 100, 0, 1000});
+                for (NodeId b = a + 1; b < nodes; ++b) host.connect(a, b, LinkOptions{500, jitter, 0, 1000});
             }
             const auto quiescent = [&] {
                 if (nodes == 100 && samples.size() < 4) return false;
