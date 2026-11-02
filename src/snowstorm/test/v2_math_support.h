@@ -21,4 +21,10 @@ public:
     }
     std::uint64_t bounded(std::uint64_t exclusive) noexcept { return next() % exclusive; }
 };
+/** A value that changes when this thread allocates: a count of calls in a build replacing
+ * operator new, and jemalloc's allocated-byte counter in a build using jemalloc.
+ */
+std::uint64_t heap_probe() noexcept;
+/** Whether a direct allocation moves the probe. A test depending on it must fail if not. */
+bool heap_probe_sees_allocation() noexcept;
 } // namespace snowstorm_math_test

@@ -294,6 +294,9 @@ Error detail::odd_powers_batch(std::span<const std::uint64_t> input, std::span<O
     return Error::ok;
 }
 
+bool detail::kernels_are_hardware(Backend candidate) noexcept {
+    return &kernels_for(candidate) != &PORTABLE_KERNELS;
+}
 Error detail::odd_powers_batch_backend(Backend candidate, std::span<const std::uint64_t> input,
                                        std::span<OddPowers> output) noexcept {
     if (!backend_available(candidate)) return Error::invalid_argument;
