@@ -1234,8 +1234,9 @@ void WaitForWaiting(OrderSetup &t, int64_t count) {
 } // namespace
 
 BOOST_AUTO_TEST_CASE(one_donor_can_fill_the_waiting_set) {
-    // Review of contract v5.12, M1: the set has no share per donor.
+    // Review of contract v5.12, M1: with no share per donor, one fills the set.
     args.ForceSetArg("-snowstormwaitcap", "8");
+    args.ForceSetArg("-snowstormwaitshare", "0");
     StartHost();
     for (uint64_t id{1}; id <= 8; ++id) SendOrphan(*this, PEER_A, id);
     WaitForWaiting(*this, 8);
@@ -1249,6 +1250,7 @@ BOOST_AUTO_TEST_CASE(one_donor_can_fill_the_waiting_set) {
 BOOST_AUTO_TEST_CASE(a_donor_share_leaves_room_for_others) {
     args.ForceSetArg("-snowstormwaitcap", "8");
     args.ForceSetArg("-snowstormwaitshare", "4");
+    args.ForceSetArg("-snowstormwaitsharepressure", "0");
     StartHost();
     for (uint64_t id{1}; id <= 3; ++id) SendOrphan(*this, PEER_A, id);
     BOOST_REQUIRE(OutcomeArrives(3));
