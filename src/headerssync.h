@@ -29,7 +29,7 @@ struct CompressedHeader {
     CompressedHeader() { hashMerkleRoot.SetNull(); }
 
     CompressedHeader(const CBlockHeader &header) {
-        nVersion = header.nVersion;
+        nVersion = header.nHeaderVersion;
         hashMerkleRoot = header.hashMerkleRoot;
         nTime = header.GetBlockTime();
         nBits = header.nBits;
@@ -38,7 +38,7 @@ struct CompressedHeader {
 
     CBlockHeader GetFullHeader(const BlockHash &hash_prev_block) {
         CBlockHeader ret;
-        ret.nVersion = nVersion;
+        ret.nHeaderVersion = nVersion;
         ret.hashPrevBlock = hash_prev_block;
         ret.hashMerkleRoot = hashMerkleRoot;
         ret.SetBlockTime(nTime);
