@@ -449,10 +449,11 @@ void SnowstormNode::Impl::retry_waiting_records() {
         }
     }
 }
-/** §7.5: a live FINAL-in Pending item vetoes freeze. */
+/** §7.5: a live FINAL-in Pending item vetoes freeze until its own exits. A twin body that joined the
+ * item under §7.1 row 2 isn't one of them, so the record and its veto stay. */
 bool SnowstormNode::Impl::final_in_pending() const {
     for (const auto &[id, item] : items_) {
-        if (item.pending && item.finality == Finality::final_in && item.active_bodies == 0) return true;
+        if (item.pending && item.finality == Finality::final_in) return true;
     }
     return false;
 }
