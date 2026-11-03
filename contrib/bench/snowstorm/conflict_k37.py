@@ -30,7 +30,9 @@ class K37(SnowstormConflictTest):
                             "they land within a millisecond, where a cut delay of 0 still splits")
         parser.add_argument("--trickle",type=float,default=0,
                             help="Ordinary transactions a second throughout, so W isn't empty")
-        parser.add_argument("--mincut-ms",type=int,default=1000,dest="mincut_ms",
+        # 0 is the node default. At 0 most tries reach a 38-0 first look, so pass
+        # --raw-send for even splits; 1000 reproduces the runs before contract v5.12.
+        parser.add_argument("--mincut-ms",type=int,default=0,dest="mincut_ms",
                             help="-snowstormmincutms: the cut delay both spends arrive inside")
     def set_test_params(self):
         super().set_test_params()
