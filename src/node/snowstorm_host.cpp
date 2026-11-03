@@ -1549,6 +1549,7 @@ void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
         case AdmissionVerdict::REFUSED_HOLD_BUDGET:
             ++m_counters.hold_budgets;
             if (scope == HoldScope::NODE) ++m_counters.hold_budgets_node;
+            outcome.hold_scope = scope == HoldScope::NODE ? ss::HoldScope::node : ss::HoldScope::donor;
             outcome.status = ss::BodyStatus::refused;
             outcome.refusal = ss::RefusalReason::hold_budget;
             m_hold_budget_outstanding = true;
