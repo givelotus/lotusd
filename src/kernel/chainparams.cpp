@@ -39,7 +39,7 @@ static CBlock CreateGenesisBlock(const char *pszTimestamp,
     txNew.vout[0].scriptPubKey = genesisOutputScript;
 
     CBlock genesis;
-    genesis.nTime = nTime;
+    genesis.SetBlockTime(nTime);
     genesis.nBits = nBits;
     genesis.nNonce = nNonce;
     genesis.nVersion = nVersion;
