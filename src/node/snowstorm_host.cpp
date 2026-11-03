@@ -207,7 +207,8 @@ struct EvServe {
 /**
  * Whose limit a hold_budget refusal met: one donor's (its per-donor count or
  * bucket, its share of the waiting set, a child's waiting deadline), or the
- * node's (the node-wide script bucket or outpoint count, the full waiting set).
+ * node's (the node-wide script bucket or outpoint count, the mempool ancestor
+ * walk's bound, the full waiting set).
  * Another donor can help only with the first.
  */
 enum class HoldScope : uint8_t { DONOR, NODE };
@@ -2456,7 +2457,12 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         walk.pop_back();
         if (!seen.insert(next).second) continue;
         if (conflicts.count(next)) return AdmissionVerdict::REFUSED_CONTEXT;
-        if (seen.size() > HOLD_ANCESTOR_WALK) return AdmissionVerdict::REFUSED_HOLD_BUDGET;
+        // The walk depends on the body and this node's mempool, so every donor
+        // would meet the same bound: it's the node's limit.
+        if (seen.size() > HOLD_ANCESTOR_WALK) {
+            scope = HoldScope::NODE;
+            return AdmissionVerdict::REFUSED_HOLD_BUDGET;
+        }
         const auto entry{m_mempool.GetIter(next)};
         if (!entry) continue;
         for (const auto &parent : (**entry)->GetMemPoolParentsConst()) {
