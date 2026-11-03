@@ -23,7 +23,7 @@
 class CBlockHeader {
 public:
     // header
-    int32_t nVersion;
+    int32_t nHeaderVersion;
     BlockHash hashPrevBlock;
     uint256 hashMerkleRoot;
     uint32_t nTime;
@@ -33,12 +33,12 @@ public:
     CBlockHeader() { SetNull(); }
 
     SERIALIZE_METHODS(CBlockHeader, obj) {
-        READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot,
+        READWRITE(obj.nHeaderVersion, obj.hashPrevBlock, obj.hashMerkleRoot,
                   obj.nTime, obj.nBits, obj.nNonce);
     }
 
     void SetNull() {
-        nVersion = 0;
+        nHeaderVersion = 0;
         hashPrevBlock = BlockHash();
         hashMerkleRoot.SetNull();
         nTime = 0;
@@ -91,7 +91,7 @@ public:
 
     CBlockHeader GetBlockHeader() const {
         CBlockHeader block;
-        block.nVersion = nVersion;
+        block.nHeaderVersion = nHeaderVersion;
         block.hashPrevBlock = hashPrevBlock;
         block.hashMerkleRoot = hashMerkleRoot;
         block.nTime = nTime;
