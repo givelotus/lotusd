@@ -509,6 +509,8 @@ private:
     const bool m_waiting_share_pressure;
     //! Answer a child past its waiting deadline as not found from its donor.
     const bool m_waiting_charge_donor;
+    //! Write frames to the socket on the owner thread, as other messages are.
+    const bool m_optimistic_send;
     std::atomic<bool> m_enough_peers{false};
     //! For a caller that waits on the owner: when its current pass began (0 when
     //! idle), what it is doing, and the core event it is applying (-1 for none).
@@ -803,6 +805,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_waiting_share(size_t(std::max<int64_t>(0, args.GetIntArg("-snowstormwaitshare", DEFAULT_SNOWSTORM_WAIT_SHARE)))),
       m_waiting_share_pressure(args.GetBoolArg("-snowstormwaitsharepressure", DEFAULT_SNOWSTORM_WAIT_SHARE_PRESSURE)),
       m_waiting_charge_donor(args.GetBoolArg("-snowstormwaitchargedonor", false)),
+      m_optimistic_send(args.GetBoolArg("-snowstormoptimisticsend", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
@@ -2347,7 +2350,7 @@ bool SnowstormHost::TryPush(NodeId peer, CSerializedNetMsg &msg) {
     bool pushed{false};
     m_connman.ForNode(peer, [&](CNode *node) {
         if (node->fDisconnect || node->fPauseSend) return false;
-        m_connman.PushMessage(node, std::move(msg));
+        m_connman.PushMessage(node, std::move(msg), m_optimistic_send);
         pushed = true;
         return true;
     });

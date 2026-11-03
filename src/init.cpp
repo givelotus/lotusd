@@ -812,7 +812,7 @@ void SetupServerArgs(NodeContext &node) {
           "-snowstormidlepollms=<n>", "-snowstormmincutms=<n>",
           "-snowstormfetchtimeoutms=<n>", "-snowstormtemplatelagms=<n>",
           "-snowstormparkms=<n>", "-snowstormjournalcap=<n>",
-          "-snowstormstalledrelaysecs=<n>", "-snowstormwaitcap=<n>", "-snowstormwaitshare=<n>", "-snowstormwaitsharepressure", "-snowstormwaitchargedonor", "-snowstormwaittransient",
+          "-snowstormstalledrelaysecs=<n>", "-snowstormwaitcap=<n>", "-snowstormwaitshare=<n>", "-snowstormwaitsharepressure", "-snowstormwaitchargedonor", "-snowstormoptimisticsend", "-snowstormwaittransient",
           "-snowstormholdperdonor=<n>", "-snowstormexclusive", "-snowstormtrace"}) {
         argsman.AddArg(name,
                        "Snowstorm host tuning; see src/node/snowstorm_host.cpp",
