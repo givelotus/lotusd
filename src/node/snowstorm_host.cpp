@@ -479,7 +479,7 @@ private:
     void CompleteStale(const std::vector<uint64_t> &ids) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void WakeChildrenOf(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
-    void ForgetParentWaits(uint64_t fetch_id, const CTransactionRef &tx);
+    void ForgetParentWaits(uint64_t fetch_id, const Fetch &fetch);
     void CheckDeadlines(snowstorm::Time answered_by) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void SendFrame(NodeId peer, std::string_view type, std::vector<uint8_t> bytes);
     bool TryPush(NodeId peer, CSerializedNetMsg &msg);
@@ -503,6 +503,8 @@ private:
     const int64_t m_stalled_relay_s;
     const size_t m_waiting_cap;
     const bool m_waiting_transient;
+    //! Each donor's share of the waiting set, as a divisor; 0 for none.
+    const size_t m_waiting_share;
     std::atomic<bool> m_enough_peers{false};
     const Clock::time_point m_epoch{Clock::now()};
 
@@ -636,6 +638,7 @@ private:
     std::set<std::pair<snowstorm::Time, uint64_t>> m_fetch_deadlines;
     std::map<snowstorm::TxId, std::set<uint64_t>> m_waiting_by_parent;
     size_t m_waiting_count{0};
+    std::map<NodeId, size_t> m_waiting_by_donor;
     std::vector<ss::BodyOutcome> m_owed_outcomes;
     std::map<NodeId, PeerState> m_peers;
     std::map<BlockHash, ParkedHeader> m_parked;
@@ -704,6 +707,7 @@ private:
         uint64_t wait_refused_deadline{0};
         uint64_t wait_refused_inputs{0};
         uint64_t wait_refused_cap{0};
+        uint64_t wait_refused_share{0};
         uint64_t hold_space_events{0};
         uint64_t replies_over_limit{0};
         uint64_t reply_bytes_dropped{0};
@@ -784,6 +788,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_waiting_cap(size_t(std::max<int64_t>(
           1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
       m_waiting_transient(args.GetBoolArg("-snowstormwaittransient", true)),
+      m_waiting_share(size_t(std::max<int64_t>(0, args.GetIntArg("-snowstormwaitshare", 0)))),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
@@ -1399,7 +1404,7 @@ void SnowstormHost::Complete(uint64_t fetch_id, ss::BodyOutcome outcome) {
     if (it == m_fetches.end()) return;
     m_fetch_deadlines.erase({it->second.deadline, fetch_id});
     if (it->second.state == FetchState::WAITING_FOR_PARENT) {
-        ForgetParentWaits(fetch_id, it->second.tx);
+        ForgetParentWaits(fetch_id, it->second);
     }
     m_fetches.erase(it);
     ++m_counters.tokens_completed;
@@ -1609,9 +1614,13 @@ void SnowstormHost::ServeQueued(NodeId id, PeerState &peer) {
     }
 }
 
-void SnowstormHost::ForgetParentWaits(uint64_t fetch_id, const CTransactionRef &tx) {
+void SnowstormHost::ForgetParentWaits(uint64_t fetch_id, const Fetch &fetch) {
     Assume(m_waiting_count > 0);
     --m_waiting_count;
+    if (auto donor{m_waiting_by_donor.find(fetch.peer)}; donor != m_waiting_by_donor.end()) {
+        if (--donor->second == 0) m_waiting_by_donor.erase(donor);
+    }
+    const CTransactionRef &tx{fetch.tx};
     if (!tx) return;
     for (const CTxIn &in : tx->vin) {
         auto it{m_waiting_by_parent.find(Bytes32(in.prevout.GetTxId()))};
@@ -1654,6 +1663,18 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
         CompleteVerdict(ev.fetch_id, fetch, AdmissionVerdict::REFUSED_CONTEXT);
         return;
     }
+    // One donor's children mustn't fill the set for everyone: each gets a share.
+    if (m_waiting_share > 0) {
+        const auto donor{m_waiting_by_donor.find(fetch.peer)};
+        if (donor != m_waiting_by_donor.end() &&
+            donor->second >= std::max<size_t>(1, m_waiting_cap / m_waiting_share)) {
+            ++m_counters.wait_refused_share;
+            CompleteVerdict(ev.fetch_id, fetch,
+                            m_waiting_transient ? AdmissionVerdict::REFUSED_HOLD_BUDGET
+                                                : AdmissionVerdict::REFUSED_CONTEXT);
+            return;
+        }
+    }
     if (m_waiting_count >= m_waiting_cap) {
         ++m_counters.wait_refused_cap;
         // See above for the deadline: the set drains as parents arrive.
@@ -1674,6 +1695,7 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     }
     fetch.state = FetchState::WAITING_FOR_PARENT;
     ++m_waiting_count;
+    ++m_waiting_by_donor[fetch.peer];
     for (const CTxIn &in : fetch.tx->vin) {
         m_waiting_by_parent[Bytes32(in.prevout.GetTxId())].insert(ev.fetch_id);
     }
@@ -1686,7 +1708,7 @@ void SnowstormHost::WakeChildrenOf(const CTransactionRef &tx) {
     for (const uint64_t id : waiting) {
         auto fetch{m_fetches.find(id)};
         if (fetch == m_fetches.end()) continue;
-        ForgetParentWaits(id, fetch->second.tx);
+        ForgetParentWaits(id, fetch->second);
         fetch->second.state = FetchState::VALIDATING;
         EnqueueAdmission(id, fetch->second);
     }
@@ -1711,7 +1733,7 @@ void SnowstormHost::CheckDeadlines(snowstorm::Time answered_by) {
             continue;
         }
         if (fetch.state == FetchState::WAITING_FOR_PARENT) {
-            ForgetParentWaits(id, fetch.tx);
+            ForgetParentWaits(id, fetch);
             fetch.final_attempt = true;
             fetch.state = FetchState::VALIDATING;
             fetch.deadline = now + m_fetch_timeout;
@@ -3035,6 +3057,7 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("wait_refused_deadline", o.wait_refused_deadline);
     host.pushKV("wait_refused_inputs", o.wait_refused_inputs);
     host.pushKV("wait_refused_cap", o.wait_refused_cap);
+    host.pushKV("wait_refused_share", o.wait_refused_share);
     host.pushKV("hold_space_events", o.hold_space_events);
     host.pushKV("hold_evictions", m_hold_evictions.load());
     host.pushKV("loser_jobs", m_loser_jobs.load());
