@@ -122,7 +122,7 @@ public:
         block.nVersion = nVersion;
         block.hashPrevBlock = hashPrev;
         block.hashMerkleRoot = hashMerkleRoot;
-        block.nTime = nTime;
+        block.SetBlockTime(nTime);
         block.nBits = nBits;
         block.nNonce = nNonce;
         return block.GetHash();
