@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.12 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.13 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -442,3 +442,18 @@ Where this section differs from an earlier one, this section wins. Don't pin the
 | v5.11's daemon row | **Changed.** "Once" is per peer connection, counting only unsuppressed relays: a peer connecting after the age gets it once, a relay at admission that skipped a peer doesn't count, and a healed partition relays across. Frozen bodies aren't relayed |
 | Daemon, waiting child | At the waiting deadline or a full waiting set, the answer is `hold_budget`, and a later disclosure by another donor fetches. `-snowstormwaittransient=0` restores the old answer for a control |
 | Owed runs | An attacker with the 2 s floor. K=37 with floor 0 on fast rounds and the link-at-a-time join. K=8's shape at 0.5 s. Ordinary load with the new cut rule. N1 at K=37. One-ID frames since Q34 |
+
+## Changes for contract v5.13
+
+Where this section differs from an earlier one, this section wins. Don't pin the share's 1/8, the half-full point, `stall_cut_after` or any K=37 rate.
+
+| Group | Change |
+|---|---|
+| Backoff | **Changed from v5.12.** After `hold_budget` with `hold_scope=donor` from donor P, a disclosure by donor Q fetches at once and P's waits for `HoldSpaceAvailable`. With `hold_scope=node`, no donor fetches until then. `hold_limit` as before |
+| `hold_scope` validity | A `hold_budget` outcome without `hold_scope`, and any other outcome with it, are handled as the matching `conflict_outpoints` cases are |
+| FINAL-in after a join | Row 2 joins a twin to a FINAL-in Pending item. A retry then fails: the record enters `final_in_waiting` and keeps its veto, and ends only through §7.5's exits |
+| T18 cut interval | Unchanged from v5.12 |
+| Daemon, waiting child | Deadline refusal: `hold_budget`, `donor`. Full set: `hold_budget`, `node`. Over the share, once the set is half full: `hold_budget`, `donor`. `-snowstormwaitshare=0` turns the share off. The unit cases `one_donor_can_fill_the_waiting_set`, `a_donor_share_leaves_room_for_others` and `a_pressure_share_lets_one_donor_use_the_empty_half` stand |
+| Daemon, item 13 | A reconnecting peer is rescanned once per connection. Add a case that repeated reconnects are bounded by the host's limit |
+| Daemon, item 14 | The owner thread doesn't write frames. Keep the starvation cell as a regression run, not a pinned test |
+| Owed runs | The K=37 stall at loads without starvation, with per-item dumps of more nodes. An attacker against the scoped backoff and the share. The stall cut, if the owner wants it tried |

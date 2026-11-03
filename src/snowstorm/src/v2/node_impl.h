@@ -135,6 +135,8 @@ struct PeerState {
     bool pollable{};
     bool quota_reported{};
     bool over_mark_quota{};
+    std::uint32_t budget_backoffs{};  // §7.3: this donor's entries in the (donor, ID) hold backoff.
+    bool budget_backoff_full{};       // At its share, so every ID of this donor's backs off.
 };
 /** §8.5: one outpoint's clock and marks. They last until the tip. */
 struct OutpointMark {
@@ -378,8 +380,12 @@ private:
     void enter_final_wait(ShortId id, Record &record);
     void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
     void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
-    void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash);
+    void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash, PeerId donor, HoldScope scope);
     void enter_hold_backoff(ShortId id);
+    void enter_budget_backoff(PeerId donor, ShortId id);
+    bool backed_off(PeerId donor, ShortId id) const;
+    std::uint64_t backoff_entries() const noexcept { return hold_backoff_.size() + budget_backoff_.size(); }
+    void clear_budget_backoff();
     void outcome_frozen_conflict(ShortId id);
     bool add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault);
     void charge_mark(PeerId donor, bool fault);
@@ -531,7 +537,8 @@ private:
     detail::TMap<FetchId, ShortId> tokens_;
     detail::TSet<std::pair<Time, ShortId>> deadlines_;
     detail::TSet<ShortId> probation_, rejected_, local_rejected_;
-    detail::TSet<ShortId> hold_backoff_;  // §7.3: stored within the locally rejected limit.
+    detail::TSet<ShortId> hold_backoff_;  // §7.3: per ID: hold_limit, and hold_budget in node scope. Stored within the locally rejected limit.
+    detail::TSet<std::pair<PeerId, ShortId>> budget_backoff_;  // §7.3: hold_budget in donor scope, per (donor, ID). The same.
     std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
     std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
     detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.

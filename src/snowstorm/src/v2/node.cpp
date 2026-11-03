@@ -84,6 +84,7 @@ SnowstormNode::Impl::Impl(Config config)
       rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_REJECTED])),
       local_rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       hold_backoff_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
+      budget_backoff_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_LOCAL_REJECTED])),
       marks_(detail::TrackedAlloc<std::pair<const OutPointKey, detail::OutpointMark>>(resources_[detail::R_MARKS])),
       unavailable_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_UNAVAILABLE])),
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),

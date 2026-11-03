@@ -448,27 +448,57 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
     BOOST_CHECK(observed(st, r.y).effective_in);
 }
 
-// §5.4: "An item in A with W empty loses its state at the next performed cut". Votes y gains before the cut are discarded. Mutation:
-// keeping the item across the cut keeps the counter.
+// §5.4: "An item in A with W empty loses its state at the next performed cut". Since v5.12 a cut that returns a body runs at the
+// next TimerFired whatever min_cut_interval is, and the frame's own round can't vote on y, which its polls didn't cover. So with
+// auto_cut on, y can't gain a vote before the cut, and this arm checks that the cut comes first. Votes before a cut need it held
+// back, which auto_cut off does until EpochCutRequest, and that cut discards them. Mutation: keeping the item across the cut keeps
+// the counter. Holding a returning cut to the 1 s interval lets a round open first, and fails the first arm.
 BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
-    Later r(19950, false, [](Config &config) {
-        config.sample_size = K8;
-        config.min_cut_interval = 30000000;
-        config.idle_poll_interval = 1000000;
-    });
-    const auto cuts = r.cuts();
-    send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, Form::diff);
-    r.expect_end_of_frame();
-    r.rest_abstain();
-    r.d.await();
-    vote(r.d, K8, {{r.idy, 0}});
-    auto st = r.s.host.stats(r.s.node);
-    BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
-    BOOST_CHECK_GE(find_item(st, r.idy)->count_out, 1U);
-    BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return r.cuts() > cuts; }, r.s.host.now() + 60000000));
-    st = r.s.host.stats(r.s.node);
-    BOOST_CHECK_EQUAL(find_item(st, r.idy)->count_in, 0U);
-    BOOST_CHECK_EQUAL(find_item(st, r.idy)->count_out, 0U);
+    // The rest of the frame's round abstains: a vote for c there would put it back in W, and no cut would be due.
+    const auto rest_without_y = [](Later &r, const std::vector<PollRecord> &polls) {
+        for (std::size_t i = 1; i < polls.size(); ++i) r.d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
+    };
+    { // auto_cut on, interval 1 s: the next timer cuts, before any round can vote on y.
+        Later r(19950, false, [](Config &config) {
+            config.sample_size = K8;
+            config.min_cut_interval = 1000000;
+        });
+        const auto cuts = r.cuts();
+        const auto polls = r.d.polls();
+        send_frame(r.d, polls.front(), {r.idx, r.idy}, Form::diff);
+        r.expect_end_of_frame();
+        rest_without_y(r, polls);
+        BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
+        BOOST_CHECK_EQUAL(find_item(r.s.host.stats(r.s.node), r.idy)->count_out, 0U);
+        BOOST_REQUIRE(!r.s.host.stats(r.s.node).round.open);
+        BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return r.cuts() > cuts || h.stats(r.s.node).round.open; }, r.s.host.now() + 60000000));
+        BOOST_CHECK_EQUAL(r.cuts(), cuts + 1);
+        BOOST_CHECK_LT(r.s.host.now(), polls.front().sent + 1000000);
+    }
+    { // auto_cut off: y gains votes in later rounds, and the requested cut discards them.
+        Later r(19960, false, [](Config &config) {
+            config.sample_size = K8;
+            config.auto_cut = false;
+            config.min_cut_interval = 1000000;
+        }, true);
+        const auto cuts = r.cuts();
+        const auto polls = r.d.polls();
+        send_frame(r.d, polls.front(), {r.idx, r.idy}, Form::diff);
+        r.expect_end_of_frame();
+        rest_without_y(r, polls);
+        r.d.await();
+        vote(r.d, K8, {{r.idy, 0}});
+        auto st = r.s.host.stats(r.s.node);
+        BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
+        BOOST_REQUIRE_GE(find_item(st, r.idy)->count_out, 1U);
+        r.s.host.cut_request(r.s.node);
+        BOOST_REQUIRE_EQUAL(r.cuts(), cuts + 1);
+        st = r.s.host.stats(r.s.node);
+        if (const auto *item = find_item(st, r.idy)) {
+            BOOST_CHECK_EQUAL(item->count_in, 0U);
+            BOOST_CHECK_EQUAL(item->count_out, 0U);
+        }
+    }
 }
 
 namespace {

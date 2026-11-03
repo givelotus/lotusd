@@ -84,6 +84,10 @@ target_include_directories(snowstorm-v2-acceptance-objects PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
 )
 target_link_libraries(snowstorm-v2-acceptance-objects PRIVATE Boost::boost)
+# T13's allocation counter replaces global operator new, which jemalloc's archive also defines.
+if(NOT USE_JEMALLOC)
+    target_compile_definitions(snowstorm-v2-acceptance-objects PRIVATE SNOWSTORM_TEST_COUNT_HEAP)
+endif()
 # Compiles every test object and builds the oracle self-tests. Links no node.
 add_custom_target(snowstorm-v2-compile DEPENDS snowstorm-v2-acceptance-objects snowstorm-v2-oracle-self-tests)
 

@@ -175,6 +175,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     due_from_open_set_ = false;
     clear_cut_window();
     hold_backoff_.clear();
+    clear_budget_backoff();
     evictable_.clear();
     clear_conflict_marks();
     catchup_ = false;

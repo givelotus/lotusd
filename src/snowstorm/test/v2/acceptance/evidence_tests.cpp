@@ -27,7 +27,9 @@ using namespace snowstorm::v2::test;
 using namespace snowstorm::v2::test::rounds;
 namespace o = snowstorm_v2_oracle;
 
-// Counts every global allocation in the test binary, to prove run_qualifies makes none.
+// Counts every global allocation in the test binary, to prove run_qualifies makes none. A build with jemalloc links its own
+// global operator new and delete, so the counter is compiled only with jemalloc off, as in the math tests.
+#ifdef SNOWSTORM_TEST_COUNT_HEAP
 namespace {
 std::atomic<std::uint64_t> g_allocations{};
 }
@@ -45,6 +47,7 @@ void operator delete(void *p) noexcept { std::free(p); }
 void operator delete[](void *p) noexcept { std::free(p); }
 void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
+#endif
 
 namespace {
 constexpr std::uint32_t K32 = 32;
@@ -376,7 +379,9 @@ BOOST_AUTO_TEST_CASE(T13_run_qualifies_never_allocates_or_fails) {
     static_assert(noexcept(run_qualifies(std::declval<const RunTable &>(), std::uint32_t{}, RunScope::root, std::uint64_t{}, std::uint64_t{})));
     const auto &table = default_run_table();
     const RunTable empty;
+#ifdef SNOWSTORM_TEST_COUNT_HEAP
     const std::uint64_t before = g_allocations.load();
+#endif
     std::uint64_t yes = 0;
     for (const std::uint32_t k : {0U, 1U, 2U, 3U, 4U, 8U, 16U, 32U, 64U, 65U, 128U, 4096U, UINT32_MAX}) {
         for (const auto scope : {RunScope::root, RunScope::item_side}) {
@@ -390,7 +395,11 @@ BOOST_AUTO_TEST_CASE(T13_run_qualifies_never_allocates_or_fails) {
             }
         }
     }
+#ifdef SNOWSTORM_TEST_COUNT_HEAP
     BOOST_CHECK_EQUAL(g_allocations.load(), before);
+#else
+    BOOST_WARN_MESSAGE(false, "allocation count skipped: built with jemalloc, which owns global operator new; a USE_JEMALLOC=OFF build runs it");
+#endif
     BOOST_CHECK_GT(yes, 0U);
     // Outside K, or on the empty table, every answer is false.
     for (const std::uint32_t k : {0U, 2U, 65U, UINT32_MAX}) {

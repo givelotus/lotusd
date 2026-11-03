@@ -1063,6 +1063,7 @@ public:
         if (!result.body_tx_hash && rule.body) result.body_tx_hash = rule.body->tx_hash();
         result.refusal = rule.refusal;
         result.conflict_outpoints = rule.conflict_outpoints;
+        result.hold_scope = rule.hold_scope;
         // §8.5: a list can mark a body the audit can't see marked.
         if (rule.status == BodyStatus::refused && rule.refusal == RefusalReason::hold_limit) owner.marks_possible = true;
         const auto live = owner.fetches.find(f.fetch_id);

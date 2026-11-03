@@ -141,7 +141,7 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         return;
     }
     // Row 4.
-    if (rejected_.count(id) != 0 || local_rejected_.count(id) != 0 || hold_backoff_.count(id) != 0) return;
+    if (rejected_.count(id) != 0 || local_rejected_.count(id) != 0 || backed_off(donor, id)) return;
     // Row 5.
     if (record != records_.end() && record->second.recovery_epoch != epoch_) {
         register_donor(id, record->second, donor);
@@ -233,7 +233,7 @@ void SnowstormNode::Impl::lost_fetch(ShortId id, Record &record, PeerId failed) 
         }
     }
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         enter_final_wait(id, record);
     } else {
         end_record(id, true);
@@ -254,7 +254,7 @@ void SnowstormNode::Impl::charge_mark(PeerId donor, bool fault) {
 bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, PeerId donor, bool fault) {
     if (table.count(id) != 0) return false;
     // §7.3: hold backoff is stored within the locally rejected limit.
-    const auto shared = &table == &local_rejected_ ? hold_backoff_.size() : 0;
+    const auto shared = &table == &local_rejected_ ? backoff_entries() : 0;
     if (table.size() + shared >= limits_.max_failure_marks) {
         suspended_ = true;
         return false;
@@ -268,7 +268,7 @@ bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, Pee
  * adopts replacement would add a host action here, and no other rule consults a refusal. */
 void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash) {
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         hashes_[id] = hash;
         enter_final_wait(id, record);
         return;
@@ -278,15 +278,48 @@ void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId don
 }
 /** §7.3: stored within the locally rejected limit, and not a mark in §12's sense. */
 void SnowstormNode::Impl::enter_hold_backoff(ShortId id) {
-    if (hold_backoff_.size() + local_rejected_.size() >= limits_.max_failure_marks) suspended_ = true;
+    if (hold_backoff_.count(id) != 0) return;
+    if (backoff_entries() + local_rejected_.size() >= limits_.max_failure_marks) suspended_ = true;
     else if (hold_backoff_.insert(id).second) ++counters_.hold_backoffs;
+}
+/** §7.3: a donor-scoped hold_budget backs off this (donor, ID) only, so another donor can deliver the
+ * body at once. Stored within the locally rejected limit as above. A donor gets at most its mark quota
+ * of entries; past that, every ID it discloses backs off until the backoff clears, so one donor can't
+ * fill the shared limit and suspend the node. */
+void SnowstormNode::Impl::enter_budget_backoff(PeerId donor, ShortId id) {
+    const auto peer = peers_.find(donor);
+    // A disconnected PeerId never discloses again.
+    if (peer == peers_.end() || peer->second.budget_backoff_full || budget_backoff_.count({donor, id}) != 0) return;
+    if (peer->second.budget_backoffs >= limits_.max_donor_failure_marks) {
+        peer->second.budget_backoff_full = true;
+        return;
+    }
+    if (backoff_entries() + local_rejected_.size() >= limits_.max_failure_marks) {
+        suspended_ = true;
+        return;
+    }
+    budget_backoff_.insert({donor, id});
+    ++peer->second.budget_backoffs;
+    ++counters_.hold_backoffs;
+}
+bool SnowstormNode::Impl::backed_off(PeerId donor, ShortId id) const {
+    if (hold_backoff_.count(id) != 0 || budget_backoff_.count({donor, id}) != 0) return true;
+    const auto peer = peers_.find(donor);
+    return peer != peers_.end() && peer->second.budget_backoff_full;
+}
+void SnowstormNode::Impl::clear_budget_backoff() {
+    budget_backoff_.clear();
+    for (auto &[peer, state] : peers_) {
+        state.budget_backoffs = 0;
+        state.budget_backoff_full = false;
+    }
 }
 /** §7.3: nonpunitive, and charges no donor. The list was validated before this is called. */
 void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints) {
     enter_hold_backoff(id);
     apply_hold_limit_marks(outpoints);
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         hashes_[id] = hash;
         enter_final_wait(id, record);
     } else {
@@ -295,19 +328,25 @@ void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const T
     recompute_candidate();
 }
 /** §7.3: a transient limit. The ID backs off, and the pair stays in ordinary voting. */
-void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const TxHash &hash) {
+void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const TxHash &hash, PeerId donor, HoldScope scope) {
     ++counters_.hold_budget_refusals;
-    enter_hold_backoff(id);
+    // §7.3: a node-wide limit backs off every donor of the ID, so donors can't each refetch at once.
+    if (scope == HoldScope::donor) enter_budget_backoff(donor, id);
+    else enter_hold_backoff(id);
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         hashes_[id] = hash;
         enter_final_wait(id, record);
     } else {
         end_record(id, true);
     }
 }
-/** §7.3: required on hold_limit and illegal everywhere else: ascending, unique, nonempty, limited. */
+/** §7.3: the outcome's lists. `conflict_outpoints` is required on hold_limit and illegal everywhere
+ * else: ascending, unique, nonempty, limited. `hold_scope` is required on hold_budget and illegal
+ * everywhere else. */
 bool SnowstormNode::Impl::valid_conflict_outpoints(const BodyOutcome &event) const {
+    const bool budget = event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_budget;
+    if (event.hold_scope.has_value() != budget) return false;
     const bool required = event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_limit;
     const auto &list = event.conflict_outpoints;
     if (!required) return list.empty();
@@ -323,11 +362,13 @@ void SnowstormNode::Impl::outcome_frozen_conflict(ShortId id) {
     if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id);
     if (catchup_) anomaly(Anomaly::frozen_conflict_with_network, id);
     end_record(id, true);
-    if (local_rejected_.size() + hold_backoff_.size() >= limits_.max_failure_marks) suspended_ = true;
+    if (local_rejected_.size() + backoff_entries() >= limits_.max_failure_marks) suspended_ = true;
     else local_rejected_.insert(id);
 }
+/** §7.3: clears every backoff, per ID and per (donor, ID). */
 void SnowstormNode::Impl::handle(const HoldSpaceAvailable &) {
     hold_backoff_.clear();
+    clear_budget_backoff();
 }
 /** §7.3. A dead token is ignored before any field is read; illegal live values change nothing. */
 void SnowstormNode::Impl::handle(const BodyOutcome &event) {
@@ -412,7 +453,7 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         if (event.refusal == RefusalReason::hold_limit) {
             outcome_hold_limit(id, record, *event.body_tx_hash, event.conflict_outpoints);
         } else if (event.refusal == RefusalReason::hold_budget) {
-            outcome_hold_budget(id, record, *event.body_tx_hash);
+            outcome_hold_budget(id, record, *event.body_tx_hash, donor, *event.hold_scope);
         } else if (event.refusal == RefusalReason::frozen_conflict) {
             outcome_frozen_conflict(id);
         } else {
@@ -426,7 +467,7 @@ void SnowstormNode::Impl::expire_records() {
         const auto id = deadlines_.begin()->second;
         const auto &record = records_.find(id)->second;
         const auto item = items_.find(id);
-        const bool final_in = item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0;
+        const bool final_in = item != items_.end() && item->second.finality == Finality::final_in;
         if (record.state == RecordState::awaiting_admission && !final_in) {
             ++counters_.awaiting_admission_expired;
             end_record(id, true);
@@ -460,6 +501,8 @@ bool SnowstormNode::Impl::final_in_pending() const {
 /** §7.4: a disconnect cancels this peer's in-flight tokens. No mark and no charge is made, and an
  * awaiting record is untouched, because the host still owes its notification. */
 void SnowstormNode::Impl::forget_donor(PeerId peer) {
+    // §11.6: a PeerId is terminal once disconnected, so its (donor, ID) backoff can't apply again.
+    for (auto it = budget_backoff_.lower_bound({peer, ShortId{}}); it != budget_backoff_.end() && it->first == peer;) it = budget_backoff_.erase(it);
     std::vector<ShortId> lost;
     for (auto &[id, record] : records_) {
         record.donors.erase(std::remove(record.donors.begin(), record.donors.end(), peer), record.donors.end());

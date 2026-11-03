@@ -58,6 +58,7 @@ Bytes canonical_event(const Event &event) {
                     append(b, outpoint.txid);
                     u64(b, outpoint.index);
                 }
+                b.push_back(e.hold_scope ? static_cast<Byte>(1 + static_cast<unsigned>(*e.hold_scope)) : 0);
             } else if constexpr (std::is_same_v<T, PeerConnected>) {
                 u64(b, e.peer);
                 b.push_back(e.caps.protocol_version);

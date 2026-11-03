@@ -29,6 +29,10 @@ enum class BodyBinding : std::uint8_t { matched, unbound };
  * hold_budget and frozen_conflict have their own rows and charge no donor; the rest are handled
  * alike. hold_budget is a transient limit and sets no mark. */
 enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict, hold_budget };
+/** §7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a waiting share or
+ * a waiting deadline, backed off per (donor, ID). node: the node-wide bucket or a full waiting set,
+ * backed off per ID. */
+enum class HoldScope : std::uint8_t { donor, node };
 
 /** §§5.2,11.1: the host admitted this exact incarnation. */
 struct TxAdmitted {
@@ -56,6 +60,9 @@ struct BodyOutcome {
      * limit. Ascending, unique, nonempty, at most max_inputs_per_body. The core needn't track
      * those bodies yet, and marks only outpoints with fewer than two tracked spenders. */
     std::vector<OutPointKey> conflict_outpoints;
+    /** §7.3: required with hold_budget and illegal otherwise, as conflict_outpoints is with
+     * hold_limit. */
+    std::optional<HoldScope> hold_scope;
 };
 /** §11.6: a fresh, nonzero, never-reused connection identity. */
 struct PeerConnected {

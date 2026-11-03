@@ -7,6 +7,7 @@
 #include "../oracle/constraint_model.h"
 #include "../oracle/constraint_scenario.h"
 #include "fixture_v2.h"
+#include <algorithm>
 #include "recovery_support.h"
 #include <optional>
 #include <set>
@@ -611,6 +612,88 @@ BOOST_AUTO_TEST_CASE(T27_row_2_joins_a_live_pending_item) {
         f.d.answer_match(IdSet(now.advertised_ids.begin(), now.advertised_ids.end()));
         BOOST_CHECK_EQUAL(frozen_count(f.s.host, f.s.node), 0U);
     }
+}
+
+// v5.13 §7.5: after row 2 joins a twin to the FINAL-in Pending item, a retry that fails puts the record back in final_in_waiting
+// with its veto, since an active body under the ID neither ends the record nor exempts it from waiting. Once the twin is active,
+// x is in `Ref` and no peer can name it, so the retry's donor is registered under row 7 before the join. The retry limit is
+// raised so the failure cannot be the last retry. Mutation: ending the record on the failure because a body is active fails
+// the record checks, and a dropped veto fails the freeze count.
+BOOST_AUTO_TEST_CASE(T27_after_a_row_2_join_a_failed_retry_waits_with_its_veto) {
+    const auto refuse_with_hash = [](const TxHandle &x) {
+        auto rule = failing(BodyStatus::refused, BodyBinding::matched, 3500);
+        rule.refusal = RefusalReason::policy;
+        rule.body_tx_hash = x->tx_hash();
+        rule.deliver_admission = false;
+        return rule;
+    };
+    const auto [x, twin] = snowstorm::v2::test::recovery::collision_bodies();
+    FinalInPending f(27950, x, snowstorm::v2::test::recovery::COLLISION_KEY, refuse_with_hash, fails_at_once(BodyStatus::not_found, BodyBinding::unbound),
+                     [](Config &config) { config.max_final_in_retries = 1000; });
+    BOOST_REQUIRE(f.item().finality == Finality::final_in);
+    const auto state_is = [&](RecordState state) {
+        const auto st = f.s.host.stats(f.s.node);
+        const auto *r = find_record(st, f.idx);
+        return r != nullptr && r->state == state;
+    };
+    for (unsigned step = 0; step < 1000 && !state_is(RecordState::final_in_waiting); ++step) f.s.host.run_for(1000);
+    BOOST_REQUIRE(state_is(RecordState::final_in_waiting));
+    f.s.host.body_rule(f.s.node, f.first_donor, f.idx, failing(BodyStatus::not_found, BodyBinding::unbound));
+    for (unsigned round = 0; round < 12 && !holds(f.s.host.stats(f.s.node).probation, f.idx); ++round) f.vetoed_match_rounds(1);
+    BOOST_REQUIRE(holds(f.s.host.stats(f.s.node).probation, f.idx));
+    for (unsigned step = 0; step < 1000 && !state_is(RecordState::final_in_waiting); ++step) f.s.host.run_for(1000);
+    BOOST_REQUIRE(state_is(RecordState::final_in_waiting));
+    BOOST_REQUIRE_EQUAL(f.s.host.id_of(f.s.node, twin), f.idx);
+    auto st = f.s.host.stats(f.s.node);
+    const auto donors = find_record(st, f.idx)->donors;
+    std::vector<PeerId> fresh;
+    for (const auto peer : f.s.peers) {
+        if (peer != f.first_donor && std::find(donors.begin(), donors.end(), peer) == donors.end()) fresh.push_back(peer);
+    }
+    BOOST_REQUIRE_GE(fresh.size(), 2U);
+    const auto disclose = [&](PeerId peer, std::uint64_t poll_id, std::uint8_t nonce) {
+        const auto now = f.s.host.stats(f.s.node);
+        oracle_wire::Poll poll;
+        poll.header = {now.tip_context, now.epoch, now.prefix_root, poll_id};
+        poll.nonce.fill(nonce);
+        poll.root = now.working_root;
+        poll.root[0] ^= 0xff;
+        const std::set<std::uint64_t> ids{f.idc, f.idx};
+        poll.set_size = ids.size();
+        poll.mode = 0;
+        poll.n = 16;
+        poll.cells = snowstorm_oracle::encode(ids, 0, poll.n);
+        f.s.host.inject(f.s.node, peer, oracle_wire::encode(oracle_wire::Message{poll}));
+    };
+    const auto fetched = fetches_of(f.s.host, f.s.node, f.idx);
+    // In probation with no open body, row 7 registers the first fresh peer. Its fetch, now or at the round end, fails after the join.
+    f.s.host.body_rule(f.s.node, fresh[0], f.idx, failing(BodyStatus::not_found, BodyBinding::unbound, 3500));
+    disclose(fresh[0], 27950001, 0x75);
+    st = f.s.host.stats(f.s.node);
+    const auto *registered = find_record(st, f.idx);
+    BOOST_REQUIRE(registered != nullptr);
+    BOOST_REQUIRE(std::find(registered->donors.begin(), registered->donors.end(), fresh[0]) != registered->donors.end() ||
+                  fetches_of(f.s.host, f.s.node, f.idx) > fetched);
+    // The twin arrives and the second fresh peer discloses: row 2 joins the twin to the FINAL-in item.
+    f.s.host.admit(f.s.node, twin);
+    disclose(fresh[1], 27950002, 0x76);
+    st = f.s.host.stats(f.s.node);
+    BOOST_REQUIRE(body_of(st, twin).body_class == BodyClass::active);
+    BOOST_REQUIRE(find_record(st, f.idx) != nullptr);
+    BOOST_REQUIRE(find_item(st, f.idx)->finality == Finality::final_in);
+    // The retry to the registered donor runs and fails.
+    for (unsigned round = 0; round < 12 && fetches_of(f.s.host, f.s.node, f.idx) == fetched; ++round) f.vetoed_match_rounds(1);
+    BOOST_REQUIRE_GT(fetches_of(f.s.host, f.s.node, f.idx), fetched);
+    BOOST_REQUIRE(f.s.host.run_until([&](const Host &) { return state_is(RecordState::final_in_waiting); }, f.s.host.now() + 1000000));
+    BOOST_CHECK(f.item().finality == Finality::final_in);
+    BOOST_CHECK(body_of(f.s.host.stats(f.s.node), twin).body_class == BodyClass::active);
+    for (unsigned round = 0; round < 3; ++round) {
+        f.d.await();
+        const auto now = f.s.host.stats(f.s.node);
+        f.d.answer_match(IdSet(now.advertised_ids.begin(), now.advertised_ids.end()));
+        BOOST_CHECK_EQUAL(frozen_count(f.s.host, f.s.node), 0U);
+    }
+    BOOST_CHECK(state_is(RecordState::final_in_waiting) || state_is(RecordState::in_flight));
 }
 
 // Mutation: ending the record on any no-alternate failure drops the veto. Marking a disconnect as
