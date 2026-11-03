@@ -782,7 +782,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
                                        DEFAULT_SNOWSTORM_STALLED_RELAY_S)),
       m_waiting_cap(size_t(std::max<int64_t>(
           1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
-      m_waiting_transient(args.GetBoolArg("-snowstormwaittransient", false)),
+      m_waiting_transient(args.GetBoolArg("-snowstormwaittransient", true)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
@@ -1639,8 +1639,10 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     // A child can arrive before its parent. Reporting that as a refusal would
     // suppress it until the next tip, so the token stays open until a parent
     // appears or its deadline passes, when it gets one last attempt.
-    // A context refusal lasts until the tip, though a slow parent can still come.
-    // As a budget refusal, the body is asked for again a second on.
+    // A context refusal lasts until the tip, though a slow parent can still come:
+    // a chained burst of 10,000 then stopped freezing until a block. As a budget
+    // refusal, the body is asked for again a second on. -snowstormwaittransient=0
+    // restores the context refusal, for comparison.
     if (fetch.final_attempt) {
         ++m_counters.wait_refused_deadline;
         CompleteVerdict(ev.fetch_id, fetch,
