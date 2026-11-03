@@ -367,7 +367,7 @@ BOOST_AUTO_TEST_CASE(merkle_block_2) {
         "d2c875a390f67c1f6c94cfc617c0ea45afac00180d8f000000004341046a0765b5"
         "865641ce08dd39690aade26dfbf5511430ca428a3089261361cef170e3929a68ae"
         "e3d8d4848b0c5111b0a37b82b86ad559fd2a745b44d8e8d9dfdc0cac00000000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
 
     CBloomFilter filter(10, 0.000001, 0, BLOOM_UPDATE_ALL);
     // Match the first transaction
@@ -483,7 +483,7 @@ BOOST_AUTO_TEST_CASE(merkle_block_2_reversed) {
         "d2c875a390f67c1f6c94cfc617c0ea45afac00180d8f000000004341046a0765b5"
         "865641ce08dd39690aade26dfbf5511430ca428a3089261361cef170e3929a68ae"
         "e3d8d4848b0c5111b0a37b82b86ad559fd2a745b44d8e8d9dfdc0cac00000000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
 
     // Reverse the transactions and recalculate merkle root. The remainder of
     // this test is the same as merkle_block_2 above except the transaction
@@ -603,7 +603,7 @@ BOOST_AUTO_TEST_CASE(merkle_block_2_with_update_none) {
         "d2c875a390f67c1f6c94cfc617c0ea45afac00180d8f000000004341046a0765b5"
         "865641ce08dd39690aade26dfbf5511430ca428a3089261361cef170e3929a68ae"
         "e3d8d4848b0c5111b0a37b82b86ad559fd2a745b44d8e8d9dfdc0cac00000000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
 
     CBloomFilter filter(10, 0.000001, 0, BLOOM_UPDATE_NONE);
     // Match the first transaction
@@ -679,7 +679,7 @@ BOOST_AUTO_TEST_CASE(merkle_block_3_and_serialize) {
                  "1c3be876feaac0442a9f13c5a572742927af1dc623353ecf8c202225f6486"
                  "8137a18cdd85cbbb4c74fbccfd4f49639cf1bdc94a5672bb15ad5d4cac000"
                  "00000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
 
     CBloomFilter filter(10, 0.000001, 0, BLOOM_UPDATE_ALL);
     // Match the only transaction
@@ -708,11 +708,17 @@ BOOST_AUTO_TEST_CASE(merkle_block_3_and_serialize) {
     DataStream merkleStream{};
     merkleStream << merkleBlock;
 
-    std::vector<uint8_t> expected =
-        ParseHex("0100000079cda856b143d9db2c1caff01d1aecc8630d30625d10e8b4b8b00"
-                 "00000000000b50cc069d6a3e33e3ff84a5c41d9d3febe7c770fdcc96b2c3f"
-                 "f60abe184f196367291b4d4c86041b8fa45d630100000001b50cc069d6a3e"
-                 "33e3ff84a5c41d9d3febe7c770fdcc96b2c3ff60abe184f19630101");
+    // The 134-byte header, then the transaction count, the one hash and the
+    // flag bits of the partial Merkle tree.
+    DataStream expected_stream{};
+    expected_stream << block.GetBlockHeader();
+    const std::vector<uint8_t> tree =
+        ParseHex("0100000001b50cc069d6a3e33e3ff84a5c41d9d3febe7c770fdcc96b2c3f"
+                 "f60abe184f19630101");
+    std::vector<uint8_t> expected(UCharCast(expected_stream.data()),
+                                  UCharCast(expected_stream.data()) +
+                                      expected_stream.size());
+    expected.insert(expected.end(), tree.begin(), tree.end());
     auto result{MakeUCharSpan(merkleStream)};
 
     BOOST_CHECK_EQUAL_COLLECTIONS(expected.begin(), expected.end(),
@@ -803,7 +809,7 @@ BOOST_AUTO_TEST_CASE(merkle_block_4) {
         "820edca9ef982c35fda2d255afba340068c5035552368bc7200c1488ffffffff01"
         "00093d00000000001976a9148edb68822f1ad580b043c7b3df2e400f8699eb4888"
         "ac00000000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
 
     CBloomFilter filter(10, 0.000001, 0, BLOOM_UPDATE_ALL);
     // Match the last transaction
@@ -937,7 +943,7 @@ BOOST_AUTO_TEST_CASE(merkle_block_4_test_p2pubkey_only) {
         "820edca9ef982c35fda2d255afba340068c5035552368bc7200c1488ffffffff01"
         "00093d00000000001976a9148edb68822f1ad580b043c7b3df2e400f8699eb4888"
         "ac00000000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
 
     CBloomFilter filter(10, 0.000001, 0, BLOOM_UPDATE_P2PUBKEY_ONLY);
     // Match the generation pubkey
@@ -1044,7 +1050,7 @@ BOOST_AUTO_TEST_CASE(merkle_block_4_test_update_none) {
         "820edca9ef982c35fda2d255afba340068c5035552368bc7200c1488ffffffff01"
         "00093d00000000001976a9148edb68822f1ad580b043c7b3df2e400f8699eb4888"
         "ac00000000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
 
     CBloomFilter filter(10, 0.000001, 0, BLOOM_UPDATE_NONE);
     // Match the generation pubkey
