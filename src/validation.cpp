@@ -6047,6 +6047,14 @@ static bool CheckBlockHeader(const CBlockHeader &block,
                              "high-hash", "proof of work failed");
     }
 
+    // The header commits to the block's size, so an oversized block can be
+    // refused before its body is downloaded.
+    if (block.GetSize() > validationOptions.getExcessiveBlockSize()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-size",
+                             "block header has excessive claimed size");
+    }
+
     return true;
 }
 
@@ -6160,6 +6168,12 @@ bool CheckBlock(const CBlock &block, BlockValidationState &state,
     if (currentBlockSize > nMaxBlockSize) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-length", "size limits failed");
+    }
+
+    if (currentBlockSize != block.GetSize()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-size-mismatch",
+                             "block does not have the size it claims to have");
     }
 
     // And a valid coinbase.
@@ -6303,6 +6317,12 @@ static bool ContextualCheckBlockHeader(
     if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast()) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
                              "time-too-old", "block's timestamp is too early");
+    }
+
+    if (block.nHeight != uint64_t(pindexPrev->nHeight + 1)) {
+        return state.Invalid(
+            BlockValidationResult::BLOCK_INVALID_HEADER, "bad-blk-height",
+            "block height is not one higher than previous block");
     }
 
     // Check timestamp
