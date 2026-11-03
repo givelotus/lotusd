@@ -595,6 +595,7 @@ private:
     std::atomic<bool> m_stalled_pass_queued{false};
     std::atomic<bool> m_stalled_rescan{false};
     int64_t m_stalled_cursor{0};
+    uint64_t m_stalled_peers_ready{0};
     std::set<TxId> m_stalled_seen;
     std::atomic<uint64_t> m_stalled_relay_bodies{0};
     std::atomic<uint64_t> m_stalled_relay_announced{0};
@@ -1266,8 +1267,6 @@ void SnowstormHost::Execute(ss::Actions &actions) {
 
 void SnowstormHost::Handle(EvPeerReady &ev) {
     m_peers.try_emplace(ev.peer);
-    // A new connection has heard nothing, so what's old is due for it too.
-    m_stalled_rescan.store(true);
     ss::PeerConnected connected;
     connected.peer = snowstorm::PeerId(ev.peer) + 1;
     connected.caps.protocol_version = ss::WIRE_VERSION;
@@ -2734,6 +2733,12 @@ void SnowstormHost::RetryLostLoserJob() {
 }
 
 void SnowstormHost::RunStalledRelay() {
+    // A new connection of any kind has heard nothing, so what's old is due for it.
+    const uint64_t ready{m_peerman.RelayPeersReady()};
+    if (ready != m_stalled_peers_ready) {
+        m_stalled_peers_ready = ready;
+        m_stalled_rescan.store(true);
+    }
     if (m_stalled_rescan.exchange(false)) {
         m_stalled_cursor = 0;
         m_stalled_seen.clear();

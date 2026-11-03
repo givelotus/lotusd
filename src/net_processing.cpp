@@ -1049,6 +1049,8 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     size_t RelayStalled(std::span<const TxId> txids) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
+    uint64_t RelayPeersReady() const override { return m_relay_peers_ready.load(); }
+    std::atomic<uint64_t> m_relay_peers_ready{0};
     void RelayTransactionBatch(
         std::span<const CTransactionRef> txs,
         std::optional<bool> is_local = std::nullopt) override
@@ -11982,6 +11984,7 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                 // First send after the handshake: from now on transactions
                 // may be queued for this peer (see RelayTransaction).
                 tx_relay->m_relay_ready = true;
+                ++m_relay_peers_ready;
                 tx_relay->m_next_tx_tick =
                     NextRelayTick(tick_now, m_opts.txrelay_tick);
             }
