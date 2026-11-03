@@ -687,9 +687,9 @@ static RPCHelpMan getblockheader() {
                     result.pushKV("confirmations",
                                   snap->height - hdr->height + 1);
                     result.pushKV("height", hdr->height);
-                    result.pushKV("version", hdr->header.nVersion);
+                    result.pushKV("version", hdr->header.nHeaderVersion);
                     result.pushKV("versionHex",
-                                  strprintf("%08x", hdr->header.nVersion));
+                                  strprintf("%08x", hdr->header.nHeaderVersion));
                     result.pushKV("merkleroot",
                                   hdr->header.hashMerkleRoot.GetHex());
                     result.pushKV("time", hdr->time);
