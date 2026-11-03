@@ -435,7 +435,7 @@ class CTxOut:
 
 
 class CTransaction:
-    __slots__ = ("nLockTime", "nVersion", "vin", "vout")
+    __slots__ = ("nLockTime", "nVersion", "vin", "vout", "_height")
 
     def __init__(self, tx=None):
         if tx is None:
@@ -443,11 +443,13 @@ class CTransaction:
             self.vin = []
             self.vout = []
             self.nLockTime = 0
+            self._height = None
         else:
             self.nVersion = tx.nVersion
             self.vin = copy.deepcopy(tx.vin)
             self.vout = copy.deepcopy(tx.vout)
             self.nLockTime = tx.nLockTime
+            self._height = getattr(tx, "_height", None)
 
     def deserialize(self, f):
         self.nVersion = int.from_bytes(f.read(4), "little")
@@ -492,77 +494,225 @@ class CTransaction:
         )
 
 
+_BLAKE3_IV = (
+    0x6A09E667,
+    0xBB67AE85,
+    0x3C6EF372,
+    0xA54FF53A,
+    0x510E527F,
+    0x9B05688C,
+    0x1F83D9AB,
+    0x5BE0CD19,
+)
+_BLAKE3_MSG_PERM = (2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+
+
+def _rotr32(x: int, n: int) -> int:
+    return ((x >> n) | ((x << (32 - n)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+
+
+def _blake3_g(state: list, a: int, b: int, c: int, d: int, mx: int, my: int):
+    state[a] = (state[a] + state[b] + mx) & 0xFFFFFFFF
+    state[d] = _rotr32(state[d] ^ state[a], 16)
+    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
+    state[b] = _rotr32(state[b] ^ state[c], 12)
+    state[a] = (state[a] + state[b] + my) & 0xFFFFFFFF
+    state[d] = _rotr32(state[d] ^ state[a], 8)
+    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
+    state[b] = _rotr32(state[b] ^ state[c], 7)
+
+
+def _blake3_compress(
+    cv: list, block_words: list, counter: int, block_len: int, flags: int
+) -> list:
+    state = [
+        cv[0],
+        cv[1],
+        cv[2],
+        cv[3],
+        cv[4],
+        cv[5],
+        cv[6],
+        cv[7],
+        _BLAKE3_IV[0],
+        _BLAKE3_IV[1],
+        _BLAKE3_IV[2],
+        _BLAKE3_IV[3],
+        counter & 0xFFFFFFFF,
+        (counter >> 32) & 0xFFFFFFFF,
+        block_len,
+        flags,
+    ]
+    m = list(block_words)
+    for r in range(7):
+        _blake3_g(state, 0, 4, 8, 12, m[0], m[1])
+        _blake3_g(state, 1, 5, 9, 13, m[2], m[3])
+        _blake3_g(state, 2, 6, 10, 14, m[4], m[5])
+        _blake3_g(state, 3, 7, 11, 15, m[6], m[7])
+        _blake3_g(state, 0, 5, 10, 15, m[8], m[9])
+        _blake3_g(state, 1, 6, 11, 12, m[10], m[11])
+        _blake3_g(state, 2, 7, 8, 13, m[12], m[13])
+        _blake3_g(state, 3, 4, 9, 14, m[14], m[15])
+        if r < 6:
+            m = [m[i] for i in _BLAKE3_MSG_PERM]
+    for i in range(8):
+        state[i] ^= state[i + 8]
+        state[i + 8] ^= cv[i]
+    return state[:8]
+
+
+def blake3_single_chunk(data: bytes) -> bytes:
+    num_chunks = max(1, (len(data) + 1023) // 1024)
+    cvs = []
+    for c in range(num_chunks):
+        chunk = data[c * 1024 : (c + 1) * 1024]
+        cv = list(_BLAKE3_IV)
+        num_blocks = max(1, (len(chunk) + 63) // 64)
+        for b in range(num_blocks):
+            blk = chunk[b * 64 : (b + 1) * 64]
+            blk_len = len(blk)
+            padded = blk + b"\x00" * (64 - blk_len)
+            words = [
+                int.from_bytes(padded[i * 4 : (i + 1) * 4], "little") for i in range(16)
+            ]
+            flags = (1 if b == 0 else 0) | (2 if b == num_blocks - 1 else 0)
+            if num_chunks == 1 and b == num_blocks - 1:
+                flags |= 8
+            cv = _blake3_compress(cv, words, c, blk_len, flags)
+        cvs.append(cv)
+        total = c + 1
+        while (
+            (total & 1) == 0 and len(cvs) >= 2 and (total < num_chunks or len(cvs) > 2)
+        ):
+            right = cvs.pop()
+            left = cvs.pop()
+            cvs.append(_blake3_compress(list(_BLAKE3_IV), left + right, 0, 64, 4))
+            total >>= 1
+    while len(cvs) > 1:
+        right = cvs.pop()
+        left = cvs.pop()
+        flags = 4 | (8 if len(cvs) == 0 else 0)
+        cvs.append(_blake3_compress(list(_BLAKE3_IV), left + right, 0, 64, flags))
+    return b"".join(w.to_bytes(4, "little") for w in cvs[0])
+
+
+def lotus_v2_tagged_hash(tag: str, payload: bytes) -> bytes:
+    return blake3_single_chunk(tag.encode("ascii") + b"\x00" + payload)
+
+
 class CBlockHeader:
     __slots__ = (
-        "hashMerkleRoot",
         "hashPrevBlock",
         "nBits",
-        "nNonce",
         "nTime",
-        "nVersion",
+        "nNonce",
+        "nHeaderVersion",
+        "nSize",
+        "nHeight",
+        "hashMerkleRoot",
+        "hashStateRoot",
+        "_auto_size",
     )
 
     def __init__(self, header=None):
         if header is None:
             self.set_null()
         else:
-            self.nVersion = header.nVersion
             self.hashPrevBlock = header.hashPrevBlock
-            self.hashMerkleRoot = header.hashMerkleRoot
-            self.nTime = header.nTime
             self.nBits = header.nBits
+            self.nTime = header.nTime
             self.nNonce = header.nNonce
+            self.nHeaderVersion = header.nHeaderVersion
+            self.nSize = header.nSize
+            self.nHeight = header.nHeight
+            self.hashMerkleRoot = header.hashMerkleRoot
+            self.hashStateRoot = header.hashStateRoot
+            self._auto_size = getattr(header, "_auto_size", self.nSize)
+
+    @property
+    def nVersion(self) -> int:
+        return self.nHeaderVersion
+
+    @nVersion.setter
+    def nVersion(self, val: int):
+        self.nHeaderVersion = val
+
+    def GetBlockTime(self) -> int:
+        return self.nTime
+
+    def SetBlockTime(self, val: int):
+        self.nTime = int(val)
 
     def set_null(self):
-        self.nVersion = 1
         self.hashPrevBlock = 0
-        self.hashMerkleRoot = 0
-        self.nTime = 0
         self.nBits = 0
+        self.nTime = 0
         self.nNonce = 0
+        self.nHeaderVersion = 2
+        self.nSize = 0
+        self.nHeight = 0
+        self.hashMerkleRoot = 0
+        self.hashStateRoot = 0
+        self._auto_size = 0
 
     def deserialize(self, f):
-        self.nVersion = int.from_bytes(f.read(4), "little", signed=True)
         self.hashPrevBlock = deser_uint256(f)
-        self.hashMerkleRoot = deser_uint256(f)
-        self.nTime = int.from_bytes(f.read(4), "little")
         self.nBits = int.from_bytes(f.read(4), "little")
-        self.nNonce = int.from_bytes(f.read(4), "little")
+        self.nTime = int.from_bytes(f.read(6), "little")
+        self.nNonce = int.from_bytes(f.read(8), "little")
+        self.nHeaderVersion = int.from_bytes(f.read(4), "little")
+        self.nSize = int.from_bytes(f.read(8), "little")
+        self.nHeight = int.from_bytes(f.read(8), "little")
+        self.hashMerkleRoot = deser_uint256(f)
+        self.hashStateRoot = deser_uint256(f)
+        self._auto_size = self.nSize
 
     def serialize(self) -> bytes:
         return self._serialize_header()
 
     def _serialize_header(self) -> bytes:
         return (
-            self.nVersion.to_bytes(4, "little", signed=True)
-            + ser_uint256(self.hashPrevBlock)
+            ser_uint256(self.hashPrevBlock)
+            + (self.nBits & 0xFFFFFFFF).to_bytes(4, "little")
+            + (self.nTime & 0xFFFFFFFFFFFF).to_bytes(6, "little")
+            + (self.nNonce & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
+            + (self.nHeaderVersion & 0xFFFFFFFF).to_bytes(4, "little")
+            + (self.nSize & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
+            + (self.nHeight & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
             + ser_uint256(self.hashMerkleRoot)
-            + self.nTime.to_bytes(4, "little")
-            + self.nBits.to_bytes(4, "little")
-            + self.nNonce.to_bytes(4, "little")
+            + ser_uint256(self.hashStateRoot)
         )
+
+    def _hash_bytes(self) -> bytes:
+        hdr = self._serialize_header()
+        chain_id = b"\x00" * 32
+        body_hash = lotus_v2_tagged_hash("Lotus/v2/header/body", chain_id + hdr[50:134])
+        work_hash = lotus_v2_tagged_hash("Lotus/v2/header/work", hdr[32:50] + body_hash)
+        return lotus_v2_tagged_hash("Lotus/v2/blockid", hdr[0:32] + work_hash)
 
     @property
     def hash_hex(self) -> str:
         """Return block header hash as hex string."""
-        return hash256(self._serialize_header())[::-1].hex()
+        return self._hash_bytes()[::-1].hex()
 
     @property
     def hash_int(self) -> int:
         """Return block header hash as integer."""
-        return uint256_from_str(hash256(self._serialize_header()))
+        return uint256_from_str(self._hash_bytes())
 
     def __repr__(self):
         return (
-            f"CBlockHeader(nVersion={self.nVersion} "
+            f"CBlockHeader(nHeaderVersion={self.nHeaderVersion} "
             f"hashPrevBlock={uint256_hex(self.hashPrevBlock)} "
-            f"hashMerkleRoot={uint256_hex(self.hashMerkleRoot)} nTime={self.nTime} "
-            f"nBits={self.nBits:08x} nNonce={self.nNonce:08x})"
+            f"hashMerkleRoot={uint256_hex(self.hashMerkleRoot)} "
+            f"hashStateRoot={uint256_hex(self.hashStateRoot)} "
+            f"nTime={self.nTime} nBits={self.nBits:08x} "
+            f"nNonce={self.nNonce:016x} nSize={self.nSize} nHeight={self.nHeight})"
         )
 
 
 BLOCK_HEADER_SIZE = len(CBlockHeader().serialize())
-assert_equal(BLOCK_HEADER_SIZE, 80)
+assert_equal(BLOCK_HEADER_SIZE, 134)
 
 
 class CBlock(CBlockHeader):
@@ -575,9 +725,14 @@ class CBlock(CBlockHeader):
     def deserialize(self, f):
         super().deserialize(f)
         self.vtx = deser_vector(f, CTransaction)
+        self._auto_size = self.nSize
 
     def serialize(self) -> bytes:
         return super().serialize() + ser_vector(self.vtx)
+
+    def update_size(self):
+        self.nSize = len(self.serialize())
+        self._auto_size = self.nSize
 
     # Calculate the merkle root given a vector of transaction hashes
     def get_merkle_root(self, hashes):
@@ -607,17 +762,26 @@ class CBlock(CBlockHeader):
         return True
 
     def solve(self):
+        if (
+            self.nHeight == 0
+            and self.vtx
+            and getattr(self.vtx[0], "_height", None) is not None
+        ):
+            self.nHeight = self.vtx[0]._height
+        if self.nSize == getattr(self, "_auto_size", 0):
+            self.update_size()
         target = uint256_from_compact(self.nBits)
         while self.hash_int > target:
             self.nNonce += 1
 
     def __repr__(self):
         return (
-            f"CBlock(nVersion={self.nVersion} "
+            f"CBlock(nHeaderVersion={self.nHeaderVersion} "
             f"hashPrevBlock={uint256_hex(self.hashPrevBlock)} "
             f"hashMerkleRoot={uint256_hex(self.hashMerkleRoot)} "
+            f"hashStateRoot={uint256_hex(self.hashStateRoot)} "
             f"nTime={self.nTime} nBits={self.nBits:08x} "
-            f"nNonce={self.nNonce:08x} vtx={self.vtx!r})"
+            f"nNonce={self.nNonce:016x} nSize={self.nSize} nHeight={self.nHeight} vtx={self.vtx!r})"
         )
 
 
