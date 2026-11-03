@@ -22,6 +22,7 @@ VERSIONBITS_TOP_BITS = 0x20000000
 def assert_template(node, block, expect, rehash=True):
     if rehash:
         block.hashMerkleRoot = block.calc_merkle_root()
+    block.update_size()
     rsp = node.getblocktemplate(
         template_request={"data": block.serialize().hex(), "mode": "proposal"}
     )
@@ -96,7 +97,9 @@ class MiningTest(BitcoinTestFramework):
         block.nTime = tmpl["curtime"]
         block.nBits = int(tmpl["bits"], 16)
         block.nNonce = 0
+        block.nHeight = next_height
         block.vtx = [coinbase_tx]
+        block.update_size()
 
         self.log.info("getblocktemplate: Test valid block")
         assert_template(node, block, None)
@@ -258,6 +261,7 @@ class MiningTest(BitcoinTestFramework):
         # Build a "good" block on top of the submitted bad block
         bad_block2 = copy.deepcopy(block)
         bad_block2.hashPrevBlock = bad_block_lock.hash_int
+        bad_block2.nHeight = block.nHeight + 1
         bad_block2.solve()
         assert_raises_rpc_error(
             -25,
