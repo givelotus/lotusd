@@ -45,7 +45,9 @@ struct Discovery {
     bool fetch{};            ///< A FetchBody must follow, from this donor.
     bool refused{};          ///< Counted: over quota or P exhausted.
 };
-enum class Outcome : u8 { admitted_matched, held_matched, not_found, invalid_unbound, invalid_matched, refused_matched, refused_hold_limit, refused_hold_budget, refused_frozen_conflict };
+enum class Outcome : u8 { admitted_matched, held_matched, not_found, invalid_unbound, invalid_matched, refused_matched, refused_hold_limit, refused_hold_budget, refused_frozen_conflict,
+                          /** §7.3 v5.13: hold_budget with hold_scope donor. refused_hold_budget is hold_scope node. */
+                          refused_hold_budget_donor };
 struct OutcomeEffect {
     bool punished{};         ///< A PeerMisbehaved follows.
     std::optional<u64> retry_from;
@@ -124,7 +126,10 @@ public:
     void tip(std::span<const Body> surviving);
     void set_resync_pending(bool value) { resync_pending_ = value; }
     /** §7.3: HoldSpaceAvailable clears hold backoff. */
-    void hold_space_available() { hold_backoff_.clear(); }
+    void hold_space_available() {
+        hold_backoff_.clear();
+        donor_backoff_.clear();
+    }
     /** §8.7 step 3: one round ended, for the contested clocks. Exit 1 happens in final_in(). */
     /** §8.7 step 3 at time `now`, which clocks starting afterwards read too. */
     void round_ended(u64 now);
@@ -161,6 +166,8 @@ public:
     const IdSet &rejected() const { return rejected_; }
     const IdSet &local_rejected() const { return local_rejected_; }
     const IdSet &hold_backoff() const { return hold_backoff_; }
+    /** §7.3 v5.13: (ID, donor) pairs backed off by hold_budget with hold_scope donor. */
+    const std::set<std::pair<u64, u64>> &donor_backoff() const { return donor_backoff_; }
     bool suspended() const { return suspended_; }
     /** §8.5: marks and clocks, which only a tip resets. */
     const constraint::MarkStore &marks() const { return marks_; }
@@ -198,6 +205,7 @@ private:
     IdSet probation_, rejected_, local_rejected_, hold_backoff_;
     constraint::MarkStore marks_;
     std::set<std::pair<u64, u64>> unavailable_;
+    std::set<std::pair<u64, u64>> donor_backoff_;
     std::vector<std::vector<Key>> batches_;
     u64 epoch_{1};
     bool due_{};
