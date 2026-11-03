@@ -27,10 +27,13 @@ SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntr
     for (const auto &input : inputs) spent_.emplace(input, body);
     indexed_inputs_ += inputs.size();
     ++open_bodies_;
+    // Closure reads a new parent for its active children, and a shared or marked outpoint moves the sets.
+    if (!spends_alone(body) || has_active_child(body)) walk_stale_ = true;
     lift_denial_marks(body);
     return body;
 }
 void SnowstormNode::Impl::erase_body(BodyPtr body) {
+    walk_stale_ = true;
     if (const auto item = items_.find(body->id); item != items_.end() && item->second.adopted == body) item->second.adopted = nullptr;
     const auto range = by_id_.equal_range(body->id);
     for (auto it = range.first; it != range.second; ++it) {
@@ -244,8 +247,13 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
             report_double_final(body, false);
-            // §8.5: a membership event. Any tracked rival makes a conflict set, and a bucket can change its body.
-            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body)) recompute_candidate();
+            // §8.5: a membership event. Any tracked rival makes a conflict set, a bucket can change its body,
+            // and a parent stored OUT unmeets an active child's requirement, which can take the child out of W.
+            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body) ||
+                has_active_child(body)) {
+                if (can_update_alone(body)) update_alone(body);
+                else recompute_candidate();
+            }
         }
         return ApiError::ok;
     }
@@ -618,6 +626,89 @@ void SnowstormNode::Impl::choose_bucket_contributors() {
         body.contributes = chosen == &body;
     }
 }
+/** §8.5: a child with an in-tip parent outside O ∪ W. */
+bool SnowstormNode::Impl::violates_closure(BodyPtr body) const {
+    const TxId *previous = nullptr;
+    for (const auto &input : body->tx->spent_inputs()) {
+        if (previous != nullptr && *previous == input.txid) continue;
+        previous = &input.txid;
+        // §3.1: any one body with this TxId in O ∪ W meets the requirement.
+        bool tracked = false, met = false;
+        for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !met; ++it) {
+            tracked = true;
+            met = it->cls == BodyClass::frozen || it->kept;
+        }
+        if (tracked && !met) return true;
+    }
+    return false;
+}
+/** The only spender of each input, none of them with a mark or a clock. So no conflict set holds it. */
+bool SnowstormNode::Impl::spends_alone(BodyPtr body) const {
+    for (const auto &input : body->tx->spent_inputs()) {
+        if (spent_.count(input) != 1 || marks_.find(input) != marks_.end()) return false;
+    }
+    return true;
+}
+/** Whether a body just made active can skip the walk. Stored OUT with no rival it is no candidate, so W
+ * doesn't move, and as it isn't kept it meets no child's requirement that it didn't before. A new body can
+ * unmeet one, which marks the walk stale. A tip's restore keeps its own deferred walk. */
+bool SnowstormNode::Impl::can_update_alone(BodyPtr body) const {
+    if (walk_stale_ || (defer_recompute_ && !discovering_) || detail::alone_update_disabled.load(std::memory_order_relaxed)) return false;
+    const auto &item = items_.find(body->id)->second;
+    return item.preference == Preference::out && item.active_bodies == 1 && spends_alone(body);
+}
+/** What recompute_candidate works out for this one body and its item, and leaves as it is for the rest. */
+void SnowstormNode::Impl::update_alone_flags(BodyPtr body) {
+    auto &item = items_.find(body->id)->second;
+    body->set_parent = body;
+    body->in_conflict_set = false;
+    body->set_has_retired = false;
+    body->conflict_clock = detail::BodyRec::NO_CLOCK;
+    body->contested = false;
+    body->contributes = true;
+    body->kept = false;
+    body->blocked_conflict = false;
+    body->blocked_dependency = violates_closure(body);
+    item.in_conflict = false;
+    const bool blocked = body->blocked_dependency && item.w_bodies == 0;
+    if (blocked && !item.blocked && item.finality == Finality::none && item.run_side == detail::RunSide::in) {
+        item.run_side = detail::RunSide::none;
+        item.run_length = 0;
+        item.run_score = 0;
+    }
+    item.blocked = blocked;
+}
+void SnowstormNode::Impl::update_alone(BodyPtr body) {
+    detail::alone_updates.fetch_add(1, std::memory_order_relaxed);
+    update_alone_flags(body);
+    // With a walk owed anyway, it would be comparing two different states.
+    if (recompute_requested_ || !detail::reference_cache_check.load(std::memory_order_relaxed)) return;
+    const auto state = [&] {
+        std::vector<std::uint64_t> out{w_bodies_, candidate_ids_, counters_.root_changes, counters_.contested_marks_dropped};
+        for (const auto &other : bodies_) {
+            out.push_back(other.in_w * 32U + other.blocked_conflict * 16U + other.blocked_dependency * 8U + other.contested * 4U + other.in_conflict_set * 2U + other.set_has_retired);
+            out.push_back(other.conflict_clock);
+            out.push_back(static_cast<std::uint64_t>(other.conflict_clock_started));
+        }
+        for (const auto &[id, item] : items_) {
+            out.push_back(item.blocked * 2U + item.in_conflict);
+            out.push_back(static_cast<std::uint64_t>(item.run_side));
+            out.push_back(item.run_length);
+            out.push_back(item.run_score);
+        }
+        for (const auto &[input, mark] : marks_) {
+            out.push_back(mark.clock);
+            out.push_back(static_cast<std::uint64_t>(mark.clock_started));
+        }
+        return out;
+    };
+    const auto before = state();
+    const auto deferring = defer_recompute_;
+    defer_recompute_ = false;
+    recompute_candidate();
+    defer_recompute_ = deferring;
+    detail::note_reference_check(state() == before);
+}
 /** §8.5: W from stored preferences and the derived constraints. It fabricates no FINAL-out and
  * overwrites no terminal decision. The result does not depend on any traversal order. */
 void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
@@ -626,6 +717,7 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         if (already_changed) candidate_changed();
         return;
     }
+    walk_stale_ = false;
     refresh_conflict_sets();
     choose_bucket_contributors();
     std::vector<BodyPtr> stored_in;
@@ -671,21 +763,7 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
     // Closure: repeatedly remove a child with an in-tip parent outside O ∪ W [D8].
     std::vector<BodyPtr> work;
     for (const auto body : stored_in) if (body->kept) work.push_back(body);
-    const auto violates = [&](BodyPtr body) {
-        const TxId *previous = nullptr;
-        for (const auto &input : body->tx->spent_inputs()) {
-            if (previous != nullptr && *previous == input.txid) continue;
-            previous = &input.txid;
-            // §3.1: any one body with this TxId in O ∪ W meets the requirement.
-            bool tracked = false, met = false;
-            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !met; ++it) {
-                tracked = true;
-                met = it->cls == BodyClass::frozen || it->kept;
-            }
-            if (tracked && !met) return true;
-        }
-        return false;
-    };
+    const auto violates = [&](BodyPtr body) { return violates_closure(body); };
     while (!work.empty()) {
         const auto body = work.back();
         work.pop_back();
@@ -899,6 +977,7 @@ void SnowstormNode::Impl::freeze() {
     }
     batch.size = frozen.batch.size();
     batches_.push_back(std::move(batch));
+    walk_stale_ = true;
     {
         std::vector<ShortId> frozen_ids;
         collect_frozen_ids(frozen_ids);
