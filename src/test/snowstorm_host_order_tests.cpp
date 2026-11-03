@@ -1261,6 +1261,28 @@ BOOST_AUTO_TEST_CASE(a_donor_share_leaves_room_for_others) {
     BOOST_CHECK(state->Outcomes(4).empty());
 }
 
+BOOST_AUTO_TEST_CASE(a_pressure_share_lets_one_donor_use_the_empty_half) {
+    args.ForceSetArg("-snowstormwaitcap", "8");
+    args.ForceSetArg("-snowstormwaitshare", "4");
+    args.ForceSetArg("-snowstormwaitsharepressure", "1");
+    StartHost();
+    // One donor tries to fill the set: it takes the empty half, then its share
+    // of 2 binds, since it already holds 4.
+    for (uint64_t id{1}; id <= 6; ++id) SendOrphan(*this, PEER_A, id);
+    BOOST_REQUIRE(OutcomeArrives(5));
+    BOOST_REQUIRE(OutcomeArrives(6));
+    BOOST_CHECK(state->Outcomes(5)[0].refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK_EQUAL(HostCounter("wait_refused_share"), 2);
+    BOOST_CHECK_EQUAL(FetchCounter("waiting_for_parent"), 4);
+    // A second donor still finds room.
+    SendOrphan(*this, PEER_B, 7);
+    SendOrphan(*this, PEER_B, 8);
+    WaitForWaiting(*this, 6);
+    BOOST_CHECK_EQUAL(FetchCounter("waiting_for_parent"), 6);
+    BOOST_CHECK(state->Outcomes(7).empty());
+    BOOST_CHECK(state->Outcomes(8).empty());
+}
+
 BOOST_AUTO_TEST_CASE(a_child_past_its_deadline_can_charge_its_donor) {
     args.ForceSetArg("-snowstormfetchtimeoutms", "200");
     args.ForceSetArg("-snowstormwaitchargedonor", "1");
