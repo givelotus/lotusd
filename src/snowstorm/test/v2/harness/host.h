@@ -75,6 +75,8 @@ struct BodyRule {
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise, as the case wants to send it. */
     std::vector<OutPointKey> conflict_outpoints;
+    /** §7.3 v5.13: required with hold_budget and illegal otherwise, as the case wants to send it. */
+    std::optional<HoldScope> hold_scope;
     Time result_delay{500};
     Time admission_delay{};
     /** False models a TxAdmitted lost to journal overflow: the host holds the body, unnotified. */
