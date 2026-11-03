@@ -24,7 +24,7 @@ BOOST_AUTO_TEST_CASE(get_block_header) {
     CBlockHeader header;
     header.nVersion = expectedVersion;
     header.hashMerkleRoot = expectedMerkleRoot;
-    header.nTime = expectedBlockTime;
+    header.SetBlockTime(expectedBlockTime);
     header.nBits = expectedDifficultyBits;
     header.nNonce = expectedNonce;
 
@@ -33,7 +33,7 @@ BOOST_AUTO_TEST_CASE(get_block_header) {
     CBlockHeader checkHeader = index.GetBlockHeader();
     BOOST_CHECK(checkHeader.nVersion == expectedVersion);
     BOOST_CHECK(checkHeader.hashMerkleRoot == expectedMerkleRoot);
-    BOOST_CHECK(checkHeader.nTime == expectedBlockTime);
+    BOOST_CHECK(checkHeader.GetBlockTime() == expectedBlockTime);
     BOOST_CHECK(checkHeader.nBits == expectedDifficultyBits);
     BOOST_CHECK(checkHeader.nNonce == expectedNonce);
 }
@@ -113,7 +113,7 @@ BOOST_AUTO_TEST_CASE(received_time) {
     const int64_t expectedBlockTime = std::numeric_limits<uint32_t>::max();
 
     CBlockHeader header;
-    header.nTime = uint32_t(expectedBlockTime);
+    header.SetBlockTime(uint32_t(expectedBlockTime));
 
     CBlockIndex index = CBlockIndex(header);
 
