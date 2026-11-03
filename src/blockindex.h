@@ -93,7 +93,7 @@ public:
     explicit CBlockIndex() = default;
 
     explicit CBlockIndex(const CBlockHeader &block)
-        : nVersion{block.nVersion}, hashMerkleRoot{block.hashMerkleRoot},
+        : nVersion{block.nHeaderVersion}, hashMerkleRoot{block.hashMerkleRoot},
           nTime{uint32_t(block.GetBlockTime())}, nBits{block.nBits}, nNonce{block.nNonce},
           nTimeReceived{0} {}
 
@@ -119,7 +119,7 @@ public:
 
     CBlockHeader GetBlockHeader() const {
         CBlockHeader block;
-        block.nVersion = nVersion;
+        block.nHeaderVersion = nVersion;
         if (pprev) {
             block.hashPrevBlock = pprev->GetBlockHash();
         }

@@ -315,7 +315,7 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     }
 
     CBlockHeader header;
-    header.nVersion = gbt_res.find_value("version").getInt<int32_t>();
+    header.nHeaderVersion = gbt_res.find_value("version").getInt<int32_t>();
     header.hashPrevBlock = tmpl.prev_block_hash;
     header.hashMerkleRoot =
         uint256S(gbt_res.find_value("merkleroot").get_str());
