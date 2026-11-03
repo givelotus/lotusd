@@ -505,6 +505,8 @@ private:
     const bool m_waiting_transient;
     //! Each donor's share of the waiting set, as a divisor; 0 for none.
     const size_t m_waiting_share;
+    //! Answer a child past its waiting deadline as not found from its donor.
+    const bool m_waiting_charge_donor;
     std::atomic<bool> m_enough_peers{false};
     const Clock::time_point m_epoch{Clock::now()};
 
@@ -789,6 +791,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
           1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
       m_waiting_transient(args.GetBoolArg("-snowstormwaittransient", true)),
       m_waiting_share(size_t(std::max<int64_t>(0, args.GetIntArg("-snowstormwaitshare", 0)))),
+      m_waiting_charge_donor(args.GetBoolArg("-snowstormwaitchargedonor", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
@@ -1653,6 +1656,16 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     // restores the context refusal, for comparison.
     if (fetch.final_attempt) {
         ++m_counters.wait_refused_deadline;
+        // The donor sent a child whose parent never came. Charging the donor lets
+        // the core fetch from another, and costs a donor that keeps doing it.
+        if (m_waiting_charge_donor) {
+            ss::BodyOutcome outcome;
+            outcome.fetch_id = ev.fetch_id;
+            outcome.status = ss::BodyStatus::not_found;
+            outcome.binding = ss::BodyBinding::unbound;
+            Complete(ev.fetch_id, outcome);
+            return;
+        }
         CompleteVerdict(ev.fetch_id, fetch,
                         m_waiting_transient ? AdmissionVerdict::REFUSED_HOLD_BUDGET
                                                 : AdmissionVerdict::REFUSED_CONTEXT);
