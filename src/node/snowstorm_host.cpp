@@ -395,7 +395,7 @@ private:
     // Threads.
     void OwnerThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void AdmissionThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex);
-    void JobThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex);
+    void JobThread() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_frozen_mutex);
     void RunCapture() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void RunReceipt(const JobReceipt &job) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void SendBlockFallback(NodeId peer, const BlockHash &hash);
