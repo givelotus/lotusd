@@ -1154,7 +1154,13 @@ public:
 
     bool ForNode(NodeId id, std::function<bool(CNode *pnode)> func);
 
-    void PushMessage(CNode *pnode, CSerializedNetMsg &&msg);
+    /**
+     * Queue a message for a node. With optimistic_send, a send into an empty
+     * queue is written to the socket on the caller's thread; without it, the
+     * socket handler writes it, so a caller with its own work to do doesn't pay
+     * for the transport's encoding and the socket write.
+     */
+    void PushMessage(CNode *pnode, CSerializedNetMsg &&msg, bool optimistic_send = true);
 
     using NodeFn = std::function<void(CNode *)>;
     void ForEachNode(const NodeFn &func) {

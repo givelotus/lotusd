@@ -4354,7 +4354,8 @@ bool CConnman::NodeFullyConnected(const CNode *pnode) {
     return pnode && pnode->fSuccessfullyConnected && !pnode->fDisconnect;
 }
 
-void CConnman::PushMessage(CNode *pnode, CSerializedNetMsg &&msg) {
+void CConnman::PushMessage(CNode *pnode, CSerializedNetMsg &&msg,
+                           bool optimistic_send) {
     const size_t nMessageSize = msg.PayloadSize();
     LogEvent(BCLog::NETDEBUG, "peer_message_sent",
              "sending {msg_type} ({bytes} bytes) peer={peer_id}")
@@ -4378,7 +4379,8 @@ void CConnman::PushMessage(CNode *pnode, CSerializedNetMsg &&msg) {
     size_t nBytesSent = 0;
     {
         LOCK(pnode->cs_vSend);
-        bool optimisticSend(pnode->vSendMsg.empty());
+        const bool was_empty{pnode->vSendMsg.empty()};
+        bool optimisticSend(optimistic_send && was_empty);
 
         // log total amount of bytes per message type
         pnode->AccountForSentBytes(msg.m_type, nTotalSize);
@@ -4412,6 +4414,9 @@ void CConnman::PushMessage(CNode *pnode, CSerializedNetMsg &&msg) {
                                               pnode->m_sock->PendingEvents())) {
                 WakeSocketHandler();
             }
+        } else if (was_empty) {
+            // The socket handler waits only on sockets with data queued.
+            WakeSocketHandler();
         }
     }
     if (nBytesSent) {
