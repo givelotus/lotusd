@@ -1425,6 +1425,23 @@ void set_class_cases() {
             CHECK(b1.outcome(d.id, 8, s::Outcome::refused_hold_budget, d.key.hash).entered_final_wait);
             CHECK(b1.final_wait_retry(d.id, 3).has_value());
         }
+        // hold_budget with hold_scope donor: only that donor backs off, until HoldSpaceAvailable.
+        {
+            s::Model b2({});
+            b2.tip(std::vector<o::Body>{a});
+            CHECK(b2.discover(d.id, 7).row == s::Row::eight);
+            const auto budget = b2.outcome(d.id, 7, s::Outcome::refused_hold_budget_donor, d.key.hash);
+            CHECK(budget.record_ended && budget.entered_hold_backoff && !budget.punished);
+            CHECK(!b2.marks().marked(d.inputs.front()));
+            CHECK(b2.hold_backoff().empty() && b2.donor_backoff().size() == 1);
+            CHECK(b2.discover(d.id, 7).row == s::Row::four);
+            CHECK(b2.discover(d.id, 8).row == s::Row::eight);
+            CHECK(b2.outcome(d.id, 8, s::Outcome::refused_hold_budget_donor, d.key.hash).record_ended);
+            CHECK(b2.discover(d.id, 8).row == s::Row::four);
+            b2.hold_space_available();
+            CHECK(b2.donor_backoff().empty());
+            CHECK(b2.discover(d.id, 7).row == s::Row::eight);
+        }
         // frozen_conflict: the record ends and x is locally rejected, reported if FINAL-in.
         CHECK(n.discover(e.id, 7).row == s::Row::eight);
         n.final_in(e.id);
