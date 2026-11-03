@@ -226,6 +226,66 @@ BOOST_AUTO_TEST_CASE(T19_frame_crossing_a_donor_quota_refuses_the_same_ids_in_bo
     BOOST_CHECK(refused[Form::diff] == refused[Form::peel]);
 }
 
+// §7.1 v5.12, order at max_pending: row 8's records fill as the frame goes, ascending, so the highest IDs are refused, in both forms.
+// Two other donors fill most of P first, below their own claim limit. Mutation: peel order at the limit refuses other IDs.
+BOOST_AUTO_TEST_CASE(T19_frame_crossing_max_pending_refuses_the_same_ids_in_both_orders) {
+    std::map<Form, std::set<ShortId>> refused;
+    for (const auto form : {Form::diff, Form::peel}) {
+        BOOST_TEST_CONTEXT(name_of(form)) {
+            const auto c = make_body(19350);
+            Scripted s(19350, K8 + 1, 1, {c}, [](Config &config) { config.sample_size = K8; });
+            Driver d(s.host, s.node);
+            const auto limits = s.host.stats(s.node).limits;
+            const auto room = limits.max_pending - 1; // c's ID holds no reservation; one left for the frame below.
+            const auto stall = [&](std::uint64_t seed) {
+                const auto body = make_body(seed);
+                const auto id = s.host.id_of(s.node, body);
+                BodyRule stalled;
+                stalled.body = body;
+                stalled.result_delay = FAR;
+                stalled.deliver_admission = false;
+                rule_all(s.host, s.node, s.peers, id, stalled);
+                return id;
+            };
+            d.await(120000000, 0);
+            auto polls = d.polls();
+            BOOST_REQUIRE_GE(polls.size(), 3U);
+            // Fill to `room - 4` through donors 1 and 2, each under its claim limit.
+            std::uint64_t filled = 0, seed = 19360;
+            IdSet held; // What donor 0 also holds, so its frame differs from Ref only by its own IDs.
+            for (std::size_t donor = 1; donor <= 2; ++donor) {
+                IdSet ids;
+                for (; ids.size() < (room - 4) / 2 + (donor == 2 ? (room - 4) % 2 : 0); ++seed) ids.insert(stall(seed));
+                BOOST_REQUIRE_LE(ids.size(), limits.max_donor_claims);
+                send_frame(d, polls[donor], ids, Form::diff);
+                filled += ids.size();
+                held.insert(ids.begin(), ids.end());
+            }
+            BOOST_REQUIRE_EQUAL(s.host.stats(s.node).records.size(), filled);
+            const auto before = s.host.stats(s.node).counters.recovery_records_refused;
+            std::set<ShortId> ids;
+            for (unsigned i = 0; i < 8; ++i, ++seed) ids.insert(stall(seed + 1000));
+            BOOST_REQUIRE_LE(ids.size(), limits.max_donor_claims);
+            // A fallback peels against Ref, which holds the filled records, so donor 0 holds those too. A DIFF names only its own.
+            IdSet named(ids.begin(), ids.end());
+            if (form == Form::peel) named.insert(held.begin(), held.end());
+            send_frame(d, polls[0], named, form);
+            const auto after = s.host.stats(s.node);
+            const auto taken = limits.max_pending - filled;
+            BOOST_CHECK_EQUAL(after.records.size(), limits.max_pending);
+            BOOST_CHECK_EQUAL(after.counters.recovery_records_refused, before + (ids.size() - taken));
+            for (const auto id : ids) {
+                if (find_record(after, id) == nullptr) refused[form].insert(id);
+            }
+            std::set<ShortId> highest;
+            auto it = ids.rbegin();
+            for (std::size_t i = 0; i < ids.size() - taken; ++i, ++it) highest.insert(*it);
+            BOOST_CHECK(refused[form] == highest);
+        }
+    }
+    BOOST_CHECK(refused[Form::diff] == refused[Form::peel]);
+}
+
 // §7.1: "An idle frame stays idle". Mutation: reading the nonempty column activates y or targets z.
 BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) {
     const auto y = make_body(19500), z = make_body(19501);
@@ -316,10 +376,11 @@ BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_i
     }
 }
 
-// §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. This isn't the table's "swaps a
-// twin with the same IDs", which I couldn't build through a frame: see CONTRACT-QUESTIONS. The set {b0, b1, d} has one spender that
+// §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. Since v5.12 a swap through a frame is
+// reachable only by row 2's join, and this blocks the contributor instead. The set {b0, b1, d} has one spender that
 // shares only b0's outpoint: x, at zero counters, is kept ahead of the bucket, which is below zero, so b0 is blocked, and closure
-// then takes x out through its open parent. This doesn't pin whether b1 takes over. Mutation: no comparison at the frame's end keeps the run.
+// then takes x out through its open parent. Mutation: no comparison at the frame's end keeps the run. A blocked contributor
+// read as ineligible lets b1 take over, and fails the last two checks.
 BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run) {
     using namespace snowstorm::v2::test::recovery;
     const auto [plain0, plain1] = collision_bodies();
@@ -359,6 +420,9 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
     BOOST_CHECK(observed(after, x).body_class == BodyClass::active);
     BOOST_CHECK(after.working_root != low_root);
     BOOST_CHECK_EQUAL(after.root_run_length, 0U);
+    // v5.12 §8.5's eligible: the conflict step doesn't change it, so the higher twin doesn't take over and the ID goes to X.
+    BOOST_CHECK(!observed(after, high).effective_in);
+    BOOST_CHECK(holds(after.exclusions, COLLISION_ID));
 }
 
 // §7.1: with auto_cut off the later IDs stay active stored OUT until a requested cut. Mutation: a cut without a request, or a
