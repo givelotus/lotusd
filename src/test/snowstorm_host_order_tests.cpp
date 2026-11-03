@@ -1261,6 +1261,18 @@ BOOST_AUTO_TEST_CASE(a_donor_share_leaves_room_for_others) {
     BOOST_CHECK(state->Outcomes(4).empty());
 }
 
+BOOST_AUTO_TEST_CASE(a_child_past_its_deadline_can_charge_its_donor) {
+    args.ForceSetArg("-snowstormfetchtimeoutms", "200");
+    args.ForceSetArg("-snowstormwaitchargedonor", "1");
+    StartHost();
+    SendOrphan(*this, PEER_A, 7);
+    BOOST_REQUIRE(OutcomeArrives(7));
+    const auto outcomes{state->Outcomes(7)};
+    BOOST_REQUIRE_EQUAL(outcomes.size(), 1U);
+    BOOST_CHECK(outcomes[0].status == ss::BodyStatus::not_found);
+    BOOST_CHECK_EQUAL(HostCounter("wait_refused_deadline"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(tip_change_settles_removals_and_tokens) {
     StartHost();
     const auto mined{NewTx()};
