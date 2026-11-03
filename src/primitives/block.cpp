@@ -16,8 +16,53 @@
 #include <algorithm>
 #include <cstring>
 
+namespace {
+lotus::v2::ChainId g_active_v2_chain_id{};
+} // namespace
+
+const lotus::v2::ChainId &GetActiveV2ChainId() {
+    return g_active_v2_chain_id;
+}
+
+void SetActiveV2ChainId(const lotus::v2::ChainId &chain_id) {
+    g_active_v2_chain_id = chain_id;
+}
+
+lotus::v2::Header CBlockHeader::ToV2Header() const {
+    lotus::v2::Header h;
+    std::memcpy(h.prev_id.data(), hashPrevBlock.begin(), 32);
+    h.bits = nBits;
+    h.time = static_cast<uint64_t>(GetBlockTime());
+    h.nonce = nNonce;
+    h.version = nHeaderVersion;
+    h.size = nSize;
+    h.height = nHeight;
+    std::memcpy(h.tx_root.data(), hashMerkleRoot.begin(), 32);
+    std::memcpy(h.state_root.data(), hashStateRoot.begin(), 32);
+    return h;
+}
+
+CBlockHeader CBlockHeader::FromV2Header(const lotus::v2::Header &h) {
+    CBlockHeader hdr;
+    std::memcpy(hdr.hashPrevBlock.begin(), h.prev_id.data(), 32);
+    hdr.nBits = h.bits;
+    hdr.SetBlockTime(h.time);
+    hdr.nNonce = h.nonce;
+    hdr.nHeaderVersion = h.version;
+    hdr.nSize = h.size;
+    hdr.nHeight = h.height;
+    std::memcpy(hdr.hashMerkleRoot.begin(), h.tx_root.data(), 32);
+    std::memcpy(hdr.hashStateRoot.begin(), h.state_root.data(), 32);
+    return hdr;
+}
+
 BlockHash CBlockHeader::GetHash() const {
-    return BlockHash{(HashWriter{} << *this).GetHash()};
+    const lotus::v2::Header h = ToV2Header();
+    lotus::v2::Hash id{};
+    lotus::v2::BlockId(GetActiveV2ChainId(), h, id);
+    uint256 out;
+    std::memcpy(out.begin(), id.data(), 32);
+    return BlockHash{out};
 }
 
 std::string CBlock::ToString() const {
