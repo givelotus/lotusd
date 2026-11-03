@@ -59,6 +59,7 @@ static CBlock BuildBlockTestCase(FastRandomContext &ctx) {
     bool mutated;
     block.hashMerkleRoot = BlockMerkleRoot(block, &mutated);
     assert(!mutated);
+    block.SetSize(::GetSerializeSize(block));
 
     GlobalConfig config;
     const Consensus::Params &params = config.GetChainParams().GetConsensus();
@@ -396,6 +397,7 @@ BOOST_AUTO_TEST_CASE(EmptyBlockRoundTripTest) {
     bool mutated;
     block.hashMerkleRoot = BlockMerkleRoot(block, &mutated);
     assert(!mutated);
+    block.SetSize(::GetSerializeSize(block));
 
     GlobalConfig config;
     const Consensus::Params &params = config.GetChainParams().GetConsensus();
