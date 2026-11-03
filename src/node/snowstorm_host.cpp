@@ -505,6 +505,8 @@ private:
     const bool m_waiting_transient;
     //! Each donor's share of the waiting set, as a divisor; 0 for none.
     const size_t m_waiting_share;
+    //! Apply the share only while the waiting set is at least half full.
+    const bool m_waiting_share_pressure;
     //! Answer a child past its waiting deadline as not found from its donor.
     const bool m_waiting_charge_donor;
     std::atomic<bool> m_enough_peers{false};
@@ -791,6 +793,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
           1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
       m_waiting_transient(args.GetBoolArg("-snowstormwaittransient", true)),
       m_waiting_share(size_t(std::max<int64_t>(0, args.GetIntArg("-snowstormwaitshare", 0)))),
+      m_waiting_share_pressure(args.GetBoolArg("-snowstormwaitsharepressure", false)),
       m_waiting_charge_donor(args.GetBoolArg("-snowstormwaitchargedonor", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
@@ -1677,7 +1680,10 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
         return;
     }
     // One donor's children mustn't fill the set for everyone: each gets a share.
-    if (m_waiting_share > 0) {
+    // Under pressure, the share binds only once the set is half full, so a lone
+    // honest donor can use the empty half and the other half stays for others.
+    if (m_waiting_share > 0 &&
+        (!m_waiting_share_pressure || m_waiting_count * 2 >= m_waiting_cap)) {
         const auto donor{m_waiting_by_donor.find(fetch.peer)};
         if (donor != m_waiting_by_donor.end() &&
             donor->second >= std::max<size_t>(1, m_waiting_cap / m_waiting_share)) {
