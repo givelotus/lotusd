@@ -90,7 +90,7 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
             assert len(chaintips) == 1
             assert {
                 "height": 0,
-                "hash": "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
+                "hash": "3a29b73ef594a8b18358a1e099795aed2df4e9617d5477fe2c6e9ba076964179",
                 "branchlen": 0,
                 "status": "active",
             } in chaintips
@@ -112,7 +112,7 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
 
         assert {
             "height": 0,
-            "hash": "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
+            "hash": "3a29b73ef594a8b18358a1e099795aed2df4e9617d5477fe2c6e9ba076964179",
             "branchlen": 0,
             "status": "active",
         } in self.nodes[2].getchaintips()
@@ -157,7 +157,9 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
         new_blocks = []
         hashPrevBlock = int(node.getblockhash(0), 16)
         for i in range(2000):
-            block = create_block(hashprev=hashPrevBlock, tmpl=node.getblocktemplate())
+            block = create_block(
+                hashprev=hashPrevBlock, tmpl=node.getblocktemplate(), height=i + 1
+            )
             block.solve()
             new_blocks.append(block)
             hashPrevBlock = block.hash_int
