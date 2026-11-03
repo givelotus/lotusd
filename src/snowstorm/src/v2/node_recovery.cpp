@@ -129,7 +129,10 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         const auto &item = items_.find(id)->second;
         // A FINAL-in member lifts its set's no-record state, which `contested` reads.
         if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
-        if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) recompute_candidate();
+        if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) {
+            if (opened.size() == 1 && can_update_alone(opened.front())) update_alone(opened.front());
+            else recompute_candidate();
+        }
         return;
     }
     // Row 3.
@@ -446,10 +449,11 @@ void SnowstormNode::Impl::retry_waiting_records() {
         }
     }
 }
-/** §7.5: a live FINAL-in Pending item vetoes freeze. */
+/** §7.5: a live FINAL-in Pending item vetoes freeze until its own exits. A twin body that joined the
+ * item under §7.1 row 2 isn't one of them, so the record and its veto stay. */
 bool SnowstormNode::Impl::final_in_pending() const {
     for (const auto &[id, item] : items_) {
-        if (item.pending && item.finality == Finality::final_in && item.active_bodies == 0) return true;
+        if (item.pending && item.finality == Finality::final_in) return true;
     }
     return false;
 }

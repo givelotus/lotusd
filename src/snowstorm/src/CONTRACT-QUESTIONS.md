@@ -331,3 +331,41 @@ At the merge, each peel and each `missing` is one call: `handle_diff`, `handle_f
 
 So the worst case is about one recompute per chained body, 10,000 of them at about 1.7 ms on average here, not 1,024 at 2.6 ms. The default budget refused 856 polls in that run, against 6,387 served. The driver sends far faster than a real peer, so this shows what the budget allows, not a rate seen on a network. Each step is short, so the owner stays responsive between frames. An activated child stored OUT with no rival can't change W, so its own flags could be updated without a walk, which would remove most of this. That isn't built, and the check the node would need is the one `recompute_candidate` runs now.
 
+## Q34. An activated child with no rival updates itself (§8.5), and a parent that arrives after its child
+
+**What changed.** A body made active only because it has a tracked parent no longer walks every body. Stored OUT, with no other spender and no mark on its inputs, it is no candidate, so W can't move, and as it isn't kept it unmeets no child. `update_alone_flags` works out what `recompute_candidate` would for that body and its item. This closes part of L4. Anything else still walks, and so does the first activation after a change a walk hasn't seen (`walk_stale_`): a new body that shares an outpoint, carries a mark or has an active child, any removal, a return step, a freeze or a tip.
+
+**How it's checked.** `an_activated_child_alone_matches_the_walk` compares every step of a workload with the walking path: every action, root, body and item, with fans, chains and conflicts whose parents arrive in any order, and frames of one ID and of many. 10,000 seeds, about 44,000 updates, no difference. Under the reference check, a walk runs beside each update and compares every body's flags and clock, every item and every mark. The acceptance suite runs that way too.
+
+Three `walk_stale_` sites survive mutation: removal, the return step and the freeze. A walk or the spends-alone test follows each in the cases tried, so by reading they may be redundant. They stay, as they only cost a walk.
+
+**Cost.** Release, 10,000 bodies, no host:
+
+| Path | Walking | Now |
+|---|---:|---:|
+| Fetched and admitted, parents first | 20.5 s, 10,005 walks | 0.020 s, 6 walks |
+| One ID per poll, for 1 simulated second, 6,387 frames | 10.1 s | 1.9 s |
+
+What's left of the second is the poll's own peel and encoding, which the budget does charge for. A frame of many IDs is unchanged at 0.015 to 0.035 s. L4 stays open for what still walks: a body with a rival, an IN item, or a change above, once per `apply`.
+
+**An older departure, found by this work, then fixed.** A targeted admission recomputed on a rival, an IN item, a twin or a tracked parent, and not on an active child. So a parent arriving after its active child left W as it was until the next walk. In a scratch case, a child in W kept `effective_in` and the same root after its parent's admission, and went out at the next round's end. §8.5 says `O ∪ W` is always dependency-closed, and §8.6 says a constraint change clears the run at once. §1.5 item 5 keeps an honest host from sending a child ahead of an in-mempool parent, which narrows it, but a parent reaching the mempool later is still a route.
+
+The targeted admission now also recomputes when the new body has an active child. What changes: in that same `apply`, the child is `blocked_by_dependency`, leaves W, the working root moves, and an IN run on the child's item is cleared, where before all of that waited for the next walk. Nothing changes when the parent arrives first, or enters U, which already recomputed through `touches_active`. `a_parent_admitted_after_its_active_child_blocks_it_at_once` fails without it. The cost is a walk per such parent: a cone fetched children first now walks about once per admission (203 for 400 bodies in `a_cone_activates_without_walking`, which was 3), so that order is back under L4. The contract author is to check this reading against the text.
+
+## Q35. v5.12's cut interval (§5.4)
+
+**Read as written.** `min_cut_interval` now applies to an automatic idle cut only when no body is active or retired, since the return step returns all of those. With any of them, the cut runs at the next `TimerFired`. A requested cut, rollover and the tip are unchanged. `a_cut_that_returns_a_body_ignores_the_interval` covers both sides: a voted-down rival re-selected at the next timer under a 1,000 s interval, and a first selection that still waits.
+
+**Where it differs from the scratch switch.** The daemon's `SS_CUT_RETURN` skipped contested bodies and active bodies stored IN. The text says "an active or retired body", with no exception, and DECISIONS.md says the contested exemption wasn't run, so this follows the text. While idle, a contested body that stays active now cuts at every timer whatever the interval, which DECISIONS.md says costs at a nonzero interval what it does at 0.
+
+## Q36. A twin that joins a FINAL-in Pending item kept no veto (§§7.1 row 2, 7.5)
+
+**Cause.** The freeze veto counted a FINAL-in Pending item only while it had no active body, a condition from v4.2. v5.12's row 2 joins a body with another hash to a live Pending item and keeps the record, and §7.5 lists the veto's exits: actual admission, a consensus-invalid disposition, an idle cut, a resync showing the body absent, a tip reset, or abandonment. A joined twin is none of those, so the veto now holds while the record lives. `T27_row_2_joins_a_live_pending_item` froze a batch before and passes now.
+
+**Left as it is, for the author.** Five other sites read FINAL-in the same way (`finality == final_in && active_bodies == 0`): a refusal, `hold_limit`, `hold_budget`, a lost fetch with no alternate, and the `awaiting_admission` deadline. They choose between `final_in_waiting` and ending the record. §7.5 says any FINAL-in item that loses its fetch waits, with no exception for an active twin. So after a join, a retry that fails ends the record, and its veto with it, where the text keeps it waiting until the retries or `final_in_wait_limit` run out. No case covers that, and changing it changes when a joined item's record ends, so it's for a decision.
+
+## Q37. A hold_budget refusal doesn't say which limit refused it (§§1.5 item 11, 7.3)
+
+The coordinator's correction to v5.12's backoff, from the review's M2: per (donor, ID) only for per-donor limits and the waiting deadline; node-wide refusals, the node-wide script bucket and the waiting cap, stay per ID, so that sybil donors can't each refetch at once. `BodyOutcome` carries `RefusalReason::hold_budget` and nothing else, so the core can't tell them apart. The header isn't this lane's to change.
+
+**Most conservative choice, taken.** `hold_budget` stays per ID, as before v5.12, until v5.13 gives the outcome a way to say which. A per (donor, ID) backoff on a node-wide refusal is the case M2 calls unsafe, and per ID only costs a later donor's fetch until a space event. The per (donor, ID) implementation, with its bound (each donor's entries capped at its mark quota, past which that donor backs off every ID until the backoff clears; all of it within the locally rejected limit; erased when its donor disconnects) and its tests, is kept outside the branch, ready for the field. So v5.12's case that a second donor fetches after a first donor's `hold_budget` fails here, by this choice.

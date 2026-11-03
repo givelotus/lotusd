@@ -7,6 +7,9 @@
 #include "../oracle/constraint_model.h"
 #include "../oracle/constraint_scenario.h"
 #include "fixture_v2.h"
+#include "recovery_support.h"
+#include <optional>
+#include <set>
 #include "round_driver.h"
 
 using snowstorm::PeerId;
@@ -52,7 +55,16 @@ struct FinalInPending {
     PeerId first_donor{};
     FinalInPending(std::uint64_t seed, const std::function<BodyRule(const TxHandle &)> &first_rule,
                    const std::function<BodyRule(const TxHandle &)> &other_rule, const std::function<void(Config &)> &configure = {})
-        : c(make_body(seed)), x(make_body(seed + 1)), s(seed, 32, 512, {c}, configure, long_first_round()), d(s.host, s.node) {
+        : FinalInPending(seed, make_body(seed + 1), std::nullopt, first_rule, other_rule, configure) {}
+    /** The same with a chosen x, and optionally a new tip under `key`, so a twin can share x's short ID. */
+    FinalInPending(std::uint64_t seed, TxHandle chosen, std::optional<snowstorm::ShortIdKey> key, const std::function<BodyRule(const TxHandle &)> &first_rule,
+                   const std::function<BodyRule(const TxHandle &)> &other_rule, const std::function<void(Config &)> &configure = {})
+        : c(make_body(seed)), x(std::move(chosen)), s(seed, 32, 512, {c}, configure, long_first_round()), d(s.host, s.node) {
+        if (key) {
+            auto tip = tip_with({c}, 1);
+            tip.key = *key;
+            s.host.change_tip(s.node, tip);
+        }
         idc = s.host.id_of(s.node, c);
         idx = s.host.id_of(s.node, x);
         const auto holder = claim_of({idc, idx}, {idc, idx});
@@ -526,6 +538,79 @@ BOOST_AUTO_TEST_CASE(T27_run_clearing_and_no_fabricated_final_out) {
     BOOST_CHECK(find_item(after, idh)->finality == Finality::none);
     BOOST_CHECK(body_of(after, c).effective_in);
     BOOST_CHECK(s.host.ledger(s.node).anomalies.empty());
+}
+
+// v5.12 §7.1 row 2: a body under a probation-marked FINAL-in Pending item's ID, with another hash, sits in U (§7.4 step 2). A
+// disclosure then joins it to the live item: active, sharing FINAL-in, with the record and its veto kept and nothing reset.
+// Mutation: a fresh item resets the counters and finality. Ending the record, or dropping its veto, fails the record and the freeze
+// checks. Fetching on the disclosure fails the count.
+BOOST_AUTO_TEST_CASE(T27_row_2_joins_a_live_pending_item) {
+    const auto refuse_with_hash = [](const TxHandle &x) {
+        auto rule = failing(BodyStatus::refused, BodyBinding::matched, 3500);
+        rule.refusal = RefusalReason::policy; // A FINAL-in record waits, with the hash known and no backoff.
+        rule.body_tx_hash = x->tx_hash();
+        rule.deliver_admission = false;
+        return rule;
+    };
+    const auto [x, twin] = snowstorm::v2::test::recovery::collision_bodies();
+    FinalInPending f(27900, x, snowstorm::v2::test::recovery::COLLISION_KEY, refuse_with_hash, fails_at_once(BodyStatus::not_found, BodyBinding::unbound));
+    BOOST_REQUIRE(f.item().finality == Finality::final_in);
+    // The first donor's refusal gave the hash and the wait. Its retry now finds nothing, which marks probation (§7.3).
+    const auto waiting_now = [&] {
+        const auto st = f.s.host.stats(f.s.node);
+        const auto *r = find_record(st, f.idx);
+        return r != nullptr && r->state == RecordState::final_in_waiting;
+    };
+    for (unsigned step = 0; step < 1000 && !waiting_now(); ++step) f.s.host.run_for(1000);
+    BOOST_REQUIRE(waiting_now());
+    f.s.host.body_rule(f.s.node, f.first_donor, f.idx, failing(BodyStatus::not_found, BodyBinding::unbound));
+    for (unsigned round = 0; round < 12 && !holds(f.s.host.stats(f.s.node).probation, f.idx); ++round) f.vetoed_match_rounds(1);
+    auto before = f.s.host.stats(f.s.node);
+    BOOST_REQUIRE(holds(before.probation, f.idx));
+    const auto *waiting = find_record(before, f.idx);
+    BOOST_REQUIRE(waiting != nullptr);
+    BOOST_REQUIRE(waiting->state == RecordState::final_in_waiting);
+    BOOST_REQUIRE(waiting->expected_tx_hash == f.x->tx_hash());
+    BOOST_REQUIRE_EQUAL(f.s.host.id_of(f.s.node, twin), f.idx);
+    f.s.host.admit(f.s.node, twin);
+    before = f.s.host.stats(f.s.node);
+    BOOST_REQUIRE(body_of(before, twin).body_class == BodyClass::open);
+    const auto item = *find_item(before, f.idx);
+    const auto record = *find_record(before, f.idx);
+    const auto fetched = fetches_of(f.s.host, f.s.node, f.idx);
+    // One donor's disclosure, as an inbound poll, so no vote lands with it.
+    oracle_wire::Poll poll;
+    poll.header = {before.tip_context, before.epoch, before.prefix_root, 27900001};
+    poll.nonce.fill(0x27);
+    poll.root = before.working_root;
+    poll.root[0] ^= 0xff; // Any other root, so the poll peels.
+    const std::set<std::uint64_t> ids{f.idc, f.idx};
+    poll.set_size = ids.size();
+    poll.mode = 0;
+    poll.n = 16;
+    poll.cells = snowstorm_oracle::encode(ids, 0, poll.n);
+    f.s.host.inject(f.s.node, f.s.peers.back(), oracle_wire::encode(oracle_wire::Message{poll}));
+    const auto after = f.s.host.stats(f.s.node);
+    BOOST_CHECK(body_of(after, twin).body_class == BodyClass::active);
+    const auto *joined = find_item(after, f.idx);
+    BOOST_REQUIRE(joined != nullptr);
+    BOOST_CHECK(joined->finality == Finality::final_in);
+    BOOST_CHECK_EQUAL(joined->count_in, item.count_in);
+    BOOST_CHECK_EQUAL(joined->count_out, item.count_out);
+    BOOST_CHECK_EQUAL(joined->run_length, item.run_length);
+    BOOST_CHECK(joined->preference == item.preference);
+    const auto *kept = find_record(after, f.idx);
+    BOOST_REQUIRE(kept != nullptr);
+    BOOST_CHECK(kept->state == record.state);
+    BOOST_CHECK(kept->expected_tx_hash == record.expected_tx_hash);
+    BOOST_CHECK_EQUAL(fetches_of(f.s.host, f.s.node, f.idx), fetched);
+    // The veto stands: rounds that match the whole root freeze nothing.
+    for (unsigned round = 0; round < 3; ++round) {
+        f.d.await();
+        const auto now = f.s.host.stats(f.s.node);
+        f.d.answer_match(IdSet(now.advertised_ids.begin(), now.advertised_ids.end()));
+        BOOST_CHECK_EQUAL(frozen_count(f.s.host, f.s.node), 0U);
+    }
 }
 
 // Mutation: ending the record on any no-alternate failure drops the veto. Marking a disconnect as

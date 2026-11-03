@@ -146,13 +146,19 @@ std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
     return has_tip_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
 }
+/** §5.4: `min_cut_interval` delays only a cut that returns no body. The return step returns every
+ * active and retired body, so with any of them the cut runs at the next timer and never delays a re-vote. */
+Time SnowstormNode::Impl::idle_cut_interval() const noexcept {
+    return active_bodies_ == 0 && retired_bodies_ == 0 ? config_.min_cut_interval : 0;
+}
 std::optional<Time> SnowstormNode::Impl::next_wakeup() const {
     std::optional<Time> at;
     const auto consider = [&](Time t) { if (!at || t < *at) at = t; };
     if (round_.open) consider(round_.deadline);
     else if (can_open_round()) consider(earliest_round_open());
     if (idle_cut_ready()) {
-        const auto earliest = !last_cut_ ? 0 : (*last_cut_ > INT64_MAX - config_.min_cut_interval ? INT64_MAX : *last_cut_ + config_.min_cut_interval);
+        const auto interval = idle_cut_interval();
+        const auto earliest = !last_cut_ ? 0 : (*last_cut_ > INT64_MAX - interval ? INT64_MAX : *last_cut_ + interval);
         consider(earliest);
     }
     if (!deadlines_.empty()) consider(deadlines_.begin()->first);
@@ -177,7 +183,7 @@ void SnowstormNode::Impl::handle(const TimerFired &) {
     if (round_.open && now_ >= round_.deadline) end_round(round_.deadline);
     expire_records();
     expire_repairs();
-    if (idle_cut_ready() && (!last_cut_ || now_ - *last_cut_ >= config_.min_cut_interval)) perform_automatic_cut();
+    if (idle_cut_ready() && (!last_cut_ || now_ - *last_cut_ >= idle_cut_interval())) perform_automatic_cut();
     if (can_open_round() && now_ >= earliest_round_open()) open_round();
 }
 void SnowstormNode::Impl::handle(const EpochCutRequest &) {

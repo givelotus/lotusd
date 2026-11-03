@@ -8,6 +8,8 @@
 #include "fixture_v2.h"
 #include "round_driver.h"
 #include "vote_script.h"
+#include <set>
+#include <stdexcept>
 
 using snowstorm::PeerId;
 using snowstorm::ShortId;
@@ -36,6 +38,32 @@ struct Pair {
         d.await();
         d.answer_diff(all);
     }
+    /** One donor's disclosure of every ID, as an inbound poll: the poller is the donor (§6.4 step 7). */
+    void disclose_from(PeerId peer) {
+        s.host.run_for(300000); // Refills the peer's responder budget, so the poll isn't refused for it (§12).
+        const auto st = s.host.stats(s.node);
+        oracle_wire::Poll poll;
+        poll.header = {st.tip_context, st.epoch, st.prefix_root, next_poll_id++};
+        poll.nonce.fill(0x39);
+        poll.nonce[0] = static_cast<std::uint8_t>(next_poll_id); // A fresh nonce per poll.
+        poll.nonce[1] = static_cast<std::uint8_t>(next_poll_id >> 8);
+        poll.root = other_root(st.working_root);
+        const std::set<std::uint64_t> ids{idc, ida, idx};
+        poll.set_size = ids.size();
+        poll.mode = 0;
+        poll.n = 16;
+        poll.cells = snowstorm_oracle::encode(ids, 0, poll.n);
+        s.host.inject(s.node, peer, oracle_wire::encode(oracle_wire::Message{poll}));
+    }
+    /** The donor the latest FetchBody for x went to. */
+    PeerId last_donor() const {
+        const auto &fetches = s.host.ledger(s.node).fetches;
+        for (auto it = fetches.rbegin(); it != fetches.rend(); ++it) {
+            if (it->short_id == idx) return it->peer;
+        }
+        throw std::runtime_error("no fetch for x");
+    }
+    std::uint64_t next_poll_id = 39000001;
 };
 BodyRule refusal(const TxHandle &x, RefusalReason reason, Time delay = 100) {
     BodyRule rule;
@@ -142,7 +170,8 @@ BOOST_AUTO_TEST_CASE(T39_hold_budget_sets_no_mark_enters_backoff_and_clears_on_s
     BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
     BOOST_CHECK(p.s.host.ledger(p.s.node).reports.empty());
     for (const auto &peer : after.peers) BOOST_CHECK_EQUAL(peer.fault_marks_charged + peer.refusal_marks_charged, 0U);
-    p.disclose();
+    // v5.12: the backoff is on (donor, ID), so it's the refusing donor that doesn't fetch.
+    p.disclose_from(p.last_donor());
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
     BodyRule held;
     held.status = BodyStatus::held;
@@ -150,6 +179,105 @@ BOOST_AUTO_TEST_CASE(T39_hold_budget_sets_no_mark_enters_backoff_and_clears_on_s
     p.rule(held);
     p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
     p.disclose();
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
+}
+
+// §1.5 item 11, §7.3: a lone spender's hold_budget has no mark, bit or clock, and the refusing donor doesn't refetch until
+// HoldSpaceAvailable (v5.12: other donors are the per-donor case below). Mutation: a mark or a bit shows in the flags. A clock started at the refusal fires at the first round end after
+// the conflict arrives, since rounds past the bound have gone by, and a clock started when two are tracked hasn't.
+BOOST_AUTO_TEST_CASE(T39_hold_budget_for_a_lone_spender_has_no_mark_bit_or_clock_and_waits_for_space_from_its_donor) {
+    const auto c = make_body(39290), x = make_body(39291), y = make_conflict(39292, x);
+    Scripted s(39290, K32 + 1, 512, {c}, [](Config &config) {
+        sample_32(config);
+        config.contested_bound = 3;
+    }, long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
+    rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::hold_budget));
+    const auto all = claimed({idc, idx});
+    d.await();
+    d.answer_diff(all);
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return find_record(h.stats(s.node), idx) == nullptr; }, s.host.now() + 30000000));
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idx), 1U);
+    const auto refusing = s.host.ledger(s.node).fetches.back().peer;
+    std::uint64_t poll_id = 39290001;
+    for (unsigned i = 0; i < 5; ++i) { // The refusing donor names it again, past the bound's rounds.
+        d.await();
+        d.abstain_all();
+        const auto st = s.host.stats(s.node);
+        oracle_wire::Poll poll;
+        poll.header = {st.tip_context, st.epoch, st.prefix_root, poll_id++};
+        poll.nonce.fill(0x29);
+        poll.root = other_root(st.working_root);
+        const std::set<std::uint64_t> ids{idc, idx};
+        poll.set_size = ids.size();
+        poll.mode = 0;
+        poll.n = 16;
+        poll.cells = snowstorm_oracle::encode(ids, 0, poll.n);
+        s.host.inject(s.node, refusing, oracle_wire::encode(oracle_wire::Message{poll}));
+    }
+    auto after = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idx), 1U);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+    BOOST_CHECK(s.host.ledger(s.node).reports.empty());
+    BodyRule held;
+    held.status = BodyStatus::held;
+    held.body = x;
+    rule_all(s.host, s.node, s.peers, idx, held);
+    s.host.apply(s.node, Event{HoldSpaceAvailable{}});
+    d.await();
+    d.answer_diff(all);
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idx), 2U);
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return find_body(h.stats(s.node), key_of(x)) != nullptr; }, s.host.now() + 30000000));
+    s.host.admit(s.node, y);
+    d.await();
+    d.abstain_all();
+    after = s.host.stats(s.node);
+    BOOST_CHECK(observed(after, x).body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
+}
+
+// v5.12 §7.3: hold_budget backs off per (donor, ID). After P's refusal, Q's disclosure fetches at once and P's doesn't, until
+// HoldSpaceAvailable. Mutation: a backoff per ID fails Q's fetch. No backoff at all fails P's count before the event, and one the
+// event doesn't clear fails it after.
+BOOST_AUTO_TEST_CASE(T39_hold_budget_backs_off_per_donor_and_id) {
+    Pair p(39300);
+    p.rule(refusal(p.x, RefusalReason::hold_budget));
+    const auto peer_p = p.s.peers[0], peer_q = p.s.peers[1];
+    p.disclose_from(peer_p);
+    BOOST_REQUIRE_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
+    BOOST_REQUIRE(p.last_donor() == peer_p);
+    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
+    p.disclose_from(peer_p);
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
+    p.disclose_from(peer_q);
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
+    BOOST_CHECK(p.last_donor() == peer_q);
+    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
+    p.disclose_from(peer_p);
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
+    p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
+    p.disclose_from(peer_p);
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 3U);
+    BOOST_CHECK(p.last_donor() == peer_p);
+}
+
+// v5.12 §7.3: hold_limit's backoff stays per ID, so after P's refusal no donor fetches until HoldSpaceAvailable. Mutation: a
+// per-donor backoff for hold_limit fails Q's count.
+BOOST_AUTO_TEST_CASE(T39_hold_limit_backs_off_every_donor) {
+    Pair p(39310);
+    auto refused = refusal(p.x, RefusalReason::hold_limit);
+    refused.conflict_outpoints = {p.a->spent_inputs()[0]};
+    p.rule(refused);
+    const auto peer_p = p.s.peers[0], peer_q = p.s.peers[1];
+    p.disclose_from(peer_p);
+    BOOST_REQUIRE_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
+    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
+    p.disclose_from(peer_q);
+    p.disclose_from(peer_p);
+    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
+    p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
+    p.disclose_from(peer_q);
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
 }
 
@@ -171,8 +299,8 @@ BOOST_AUTO_TEST_CASE(T39_hold_space_available_clears_backoff_then_a_disclosure_r
     p.d.answer_diff(claimed({idc, ida, idx}));
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idx), fetched + 1);
     BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), idx) == nullptr; }, p.s.host.now() + 30000000));
-    p.d.await();
-    p.d.answer_diff(claimed({idc, ida, idx}));
+    const auto refusing = p.last_donor(); // v5.12: the backoff is this donor's.
+    p.disclose_from(refusing);
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idx), fetched + 1);
     p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idx), fetched + 1);

@@ -117,4 +117,8 @@ add_dependencies(check-snowstorm check-snowstorm-guards)
 # snowstorm-v2-oracle-self-tests links no node code and no Snowstorm library.
 # snowstorm-v2-compile compiles every v2 test object without linking anything.
 add_subdirectory(v2)
+# T15 across processes on a V2 node is snowstorm_v2_determinism_processes, registered in v2/. The v1 test
+# above stays registered and defined, but it needs test-snowstorm, which can't link: a V2 node has no
+# v1 definitions. Disabling it here leaves the frozen v1 registration as written.
+set_tests_properties(snowstorm_acceptance_determinism_processes PROPERTIES DISABLED TRUE)
 # snowstorm-v2:test-registration:end

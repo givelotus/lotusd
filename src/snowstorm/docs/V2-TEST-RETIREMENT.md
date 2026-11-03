@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.11 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.12 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -426,3 +426,19 @@ Where this section differs from an earlier one, this section wins. Don't pin `st
 | Daemon, replacing v5.10's | With item 13 built: an open, an active and a retired body all relay once past the age. A cut, a rollover and a tip reset don't restart age, a new admission does, and a relay at admission uses the once. A held body doesn't relay, and a frozen one doesn't until a tip undoes it. `rel-floodstall` and `rel-burst` again: unrelated transactions on every node. Record frozen counts, with no assertion: freezing may change |
 | N1 at a larger D | One run of about `D×64` pairs at D above 7, to test the hand ceiling. Records, not asserts |
 | Notes, not cases | The tests tree's `CONTRACT-QUESTIONS.md` still says T27 expects C in W, and this file's T27 note says "neither freezes": v5.8 requires none of A, B and C freezes, with C gaining no IN run |
+
+## Changes for contract v5.12
+
+Where this section differs from an earlier one, this section wins. Don't pin the 30 s, the 2 s, a cut interval's latency, or any N1 rate.
+
+| Group | Change |
+|---|---|
+| T18 cut interval | **Changed.** A cut that returns an active or retired body runs at the next `TimerFired` whatever `min_cut_interval` is. A cut that returns none still waits for it. `T18_min_cut_interval_spaces_automatic_cuts_and_not_requests` and the spacing cases in `arrival_tests.cpp` change to that |
+| New: re-vote at a nonzero interval | A body voted out while idle is back and selected at the next timer, with the interval at 1 s |
+| Backoff | **Changed.** After `hold_budget` from donor P, a disclosure by donor Q fetches at once, and P's doesn't until `HoldSpaceAvailable`. After `hold_limit`, no donor fetches until then |
+| Row 2 joins a live item | Probation-marked FINAL-in Pending item, a body under the ID with another hash in `U`, then a disclosure: the body is active and shares FINAL-in, the record and its veto stay, and nothing resets |
+| Eligible | T19's twin case also asserts the higher twin doesn't contribute and the ID is in `X`. The "bucket twin" row is no longer required before freeze. It's reachable only through the row-2 route above |
+| Order at a limit | Add a frame that crosses `max_pending` in both given orders, with the same IDs refused. Row 6 needs no case |
+| v5.11's daemon row | **Changed.** "Once" is per peer connection, counting only unsuppressed relays: a peer connecting after the age gets it once, a relay at admission that skipped a peer doesn't count, and a healed partition relays across. Frozen bodies aren't relayed |
+| Daemon, waiting child | At the waiting deadline or a full waiting set, the answer is `hold_budget`, and a later disclosure by another donor fetches. `-snowstormwaittransient=0` restores the old answer for a control |
+| Owed runs | An attacker with the 2 s floor. K=37 with floor 0 on fast rounds and the link-at-a-time join. K=8's shape at 0.5 s. Ordinary load with the new cut rule. N1 at K=37. One-ID frames since Q34 |

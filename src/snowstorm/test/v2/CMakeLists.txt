@@ -63,6 +63,7 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/constraint_tests.cpp
     acceptance/capture_tests.cpp
     acceptance/exclusion_codec_tests.cpp
+    acceptance/frame_tests.cpp
     acceptance/frozen_tests.cpp
     acceptance/determinism_tests.cpp
     acceptance/timing_tests.cpp
@@ -100,6 +101,17 @@ if(TARGET snowstorm)
         COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_TEST_EXECUTABLE=$<TARGET_FILE:test-snowstorm-v2>"
             "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_determinism.cmake"
         DEPENDS test-snowstorm-v2 VERBATIM)
+    # The same check under CTest. The runner is outside `all`, so a fixture builds it, or the check could only ever
+    # report a missing binary.
+    add_test(NAME snowstorm_v2_determinism_build
+        COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target test-snowstorm-v2 --parallel 4)
+    add_test(NAME snowstorm_v2_determinism_processes
+        COMMAND "${CMAKE_COMMAND}" "-DSNOWSTORM_TEST_EXECUTABLE=$<TARGET_FILE:test-snowstorm-v2>"
+            "-DSNOWSTORM_SPEC_ROOT=${SNOWSTORM_SPEC_ROOT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_determinism.cmake")
+    set_tests_properties(snowstorm_v2_determinism_build PROPERTIES
+        LABELS "snowstorm;contract" FIXTURES_SETUP snowstorm_v2_runner TIMEOUT 3600 RUN_SERIAL TRUE)
+    set_tests_properties(snowstorm_v2_determinism_processes PROPERTIES
+        LABELS "snowstorm;contract" FIXTURES_REQUIRED snowstorm_v2_runner TIMEOUT 300 RUN_SERIAL TRUE)
 endif()
 
 # Guards that need no node. Run with `cmake -P`, or through the custom target.

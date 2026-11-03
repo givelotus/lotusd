@@ -194,6 +194,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     working_dirty_ = false;
     root_run_length_ = 0;
     root_run_score_ = 0;
+    walk_stale_ = true;
     open_bodies_ = active_bodies_ = retired_bodies_ = frozen_bodies_ = w_bodies_ = indexed_inputs_ = candidate_ids_ = 0;
     if (track) {
         for (const auto &entry : event.surviving) insert_body(entry, short_id(key_, entry.tx->tx_hash()));
