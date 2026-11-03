@@ -49,6 +49,7 @@ BOOST_AUTO_TEST_CASE(blockfail) {
     config.SetMaxBlockSize(DEFAULT_MAX_BLOCK_SIZE);
 
     CBlock block;
+    block.SetSize(::GetSerializeSize(block));
     RunCheckOnBlock(config, block, "bad-cb-missing");
 
     CMutableTransaction tx;
@@ -62,6 +63,7 @@ BOOST_AUTO_TEST_CASE(blockfail) {
 
     block.vtx.resize(1);
     block.vtx[0] = MakeTransactionRef(tx);
+    block.SetSize(::GetSerializeSize(block));
     RunCheckOnBlock(config, block);
 
     auto InsecureRandOutPoint = [this]() -> COutPoint {
@@ -72,6 +74,7 @@ BOOST_AUTO_TEST_CASE(blockfail) {
     tx.vin[0].prevout = InsecureRandOutPoint();
     block.vtx[0] = MakeTransactionRef(tx);
 
+    block.SetSize(::GetSerializeSize(block));
     RunCheckOnBlock(config, block, "bad-cb-missing");
 
     // Invalid coinbase
@@ -79,6 +82,7 @@ BOOST_AUTO_TEST_CASE(blockfail) {
     tx.vin[0].scriptSig.resize(0);
     block.vtx[0] = MakeTransactionRef(tx);
 
+    block.SetSize(::GetSerializeSize(block));
     RunCheckOnBlock(config, block, "bad-cb-length");
 
     // Oversize block.
@@ -98,6 +102,7 @@ BOOST_AUTO_TEST_CASE(blockfail) {
     }
 
     // Check that at this point, we still accept the block.
+    block.SetSize(::GetSerializeSize(block));
     RunCheckOnBlock(config, block);
 
     // But reject it with one more transaction as it goes over the maximum

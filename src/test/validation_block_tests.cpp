@@ -132,7 +132,9 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
 std::shared_ptr<CBlock>
 MinerTestingSetup::FinalizeBlock(const Consensus::Params &params,
                                  std::shared_ptr<CBlock> pblock) {
+    pblock->nHeight = m_block_heights.at(pblock->hashPrevBlock) + 1;
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+    pblock->SetSize(::GetSerializeSize(*pblock));
 
     while (!CheckProofOfWork(pblock->GetHash(), pblock->nBits, params)) {
         ++(pblock->nNonce);
