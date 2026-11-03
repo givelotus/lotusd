@@ -4032,6 +4032,92 @@ BOOST_AUTO_TEST_CASE(a_parent_admitted_after_its_active_child_blocks_it_at_once)
     BOOST_CHECK(!body_of(stats, child).effective_in);
     BOOST_CHECK(stats.working_root != root);
 }
+/** §§7.1 row 2, 7.5: a twin joined to a FINAL-in Pending item isn't one of the record's exits. When the
+ * record's retry then fails, it waits again, keeping its expected hash and so its veto. */
+BOOST_AUTO_TEST_CASE(a_joined_twin_keeps_a_final_in_record_waiting_and_its_veto) {
+    const auto stranger = colliding(1, COLLIDING_A), twin = colliding(2, COLLIDING_B);
+    BOOST_REQUIRE_EQUAL(id_of(stranger), id_of(twin));
+    auto node = connected_node(8);
+    const auto common = tx(1);
+    node.apply(tip_event({{common, 1}}), 0);
+    const auto id = id_of(stranger);
+    auto both = std::vector<ShortId>{id_of(common), id};
+    std::sort(both.begin(), both.end());
+    Time now = 0;
+    std::optional<FetchBody> fetch;
+    const auto take_fetch = [&](const Actions &actions) {
+        for (const auto &action : actions) if (const auto *f = std::get_if<FetchBody>(&action)) fetch = *f;
+    };
+    const auto final_in = [&] {
+        const auto stats = node.stats();
+        const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id; });
+        return found != stats.items.end() && found->finality == Finality::final_in;
+    };
+    for (int i = 0; i < 40 && !final_in(); ++i) take_fetch(diff_round(node, now, both));
+    BOOST_REQUIRE(final_in());
+    BOOST_REQUIRE(fetch.has_value());
+    const auto refuse = [&] {
+        BodyOutcome refused;
+        refused.fetch_id = fetch->fetch_id;
+        refused.status = BodyStatus::refused;
+        refused.binding = BodyBinding::matched;
+        refused.refusal = RefusalReason::policy;
+        refused.body_tx_hash = stranger->tx_hash();
+        node.apply(refused, ++now);
+        BOOST_REQUIRE(node.last_error() == ApiError::ok);
+        fetch.reset();
+    };
+    const auto state = [&] {
+        const auto stats = node.stats();
+        BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
+        return stats.records.front().state;
+    };
+    const auto retry = [&] {
+        for (int i = 0; i < 4 && !fetch; ++i) {
+            node.apply(TimerFired{}, ++now);
+            const auto stats = node.stats();
+            if (stats.round.open) take_fetch(node.apply(TimerFired{}, now = std::max(now + 1, stats.round.deadline)));
+        }
+        BOOST_REQUIRE(fetch.has_value());
+    };
+    refuse();
+    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
+    // A retry that finds nothing marks probation (§7.3), which takes the ID out of Ref, so row 2 can join.
+    // The alternate it moves to refuses, and the record waits again with donors left.
+    retry();
+    BodyOutcome missing;
+    missing.fetch_id = fetch->fetch_id;
+    missing.status = BodyStatus::not_found;
+    missing.binding = BodyBinding::unbound;
+    fetch.reset();
+    take_fetch(node.apply(missing, ++now));
+    BOOST_REQUIRE(fetch.has_value());
+    refuse();
+    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
+    {
+        const auto probation = node.stats().probation;
+        BOOST_REQUIRE(std::find(probation.begin(), probation.end(), id) != probation.end());
+    }
+    // The twin has another hash, so it enters U, and a disclosure joins it to the live item.
+    node.apply(TxAdmitted{{twin, 5}, 2}, ++now);
+    BOOST_REQUIRE(body_of(node.stats(), twin).body_class == BodyClass::open);
+    auto ids = node.stats().advertised_ids;
+    if (!std::binary_search(ids.begin(), ids.end(), id)) ids.insert(std::lower_bound(ids.begin(), ids.end(), id), id);
+    node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 9001)}, ++now);
+    BOOST_REQUIRE(body_of(node.stats(), twin).body_class == BodyClass::active);
+    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
+    // The next round end retries, and the retry is refused.
+    retry();
+    refuse();
+    BOOST_CHECK(state() == RecordState::final_in_waiting);
+    BOOST_CHECK(final_in());
+    // The record is live and its item FINAL-in with no operation in flight, which is what §7.5's veto reads.
+    // T27_row_2_joins_a_live_pending_item shows the freeze it holds back.
+    const auto stats = node.stats();
+    BOOST_CHECK(!stats.records.front().fetch_id.has_value());
+    BOOST_CHECK(stats.records.front().expected_tx_hash == stranger->tx_hash());
+    BOOST_CHECK(body_of(stats, twin).body_class == BodyClass::active);
+}
 /** §5.4: `min_cut_interval` delays only a cut that returns no body. A parent fetched after its child
  * leaves both active and out of W, so when the anchor goes the cut runs at the next timer however long
  * the interval. With nothing to return, a first selection still waits for it. */
