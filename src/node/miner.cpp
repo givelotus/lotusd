@@ -264,7 +264,7 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
     pblock->vtx[0] = pblocktemplate->entries[0].tx;
 
     uint64_t nSerializeSize =
-        80 + GetSizeOfCompactSize(pblock->vtx.size()) +
+        lotus::v2::HEADER_SIZE + GetSizeOfCompactSize(pblock->vtx.size()) +
         pblock->vtx[0]->GetTotalSize() +
         (blockFitter.nBlockSize - BlockFitter::COINBASE_RESERVED_SIZE);
 
@@ -285,6 +285,8 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
     // The selected ordered transaction vector is the only source of this root.
     // An overlay count cannot prove transaction identity or mutation freedom.
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+    pblock->nHeight = uint64_t(nHeight);
+    pblock->SetSize(::GetSerializeSize(*pblock));
     pblocktemplate->entries[0].sigChecks = 0;
 
     BlockValidationState state;

@@ -91,6 +91,11 @@ BOOST_AUTO_TEST_CASE(blockfail) {
         tx.vin[0].prevout = InsecureRandOutPoint();
         block.vtx.push_back(MakeTransactionRef(tx));
     }
+    // The count above leaves room for an 80-byte header; drop transactions
+    // until the block with its 134-byte header fits.
+    while (::GetSerializeSize(block) > DEFAULT_MAX_BLOCK_SIZE) {
+        block.vtx.pop_back();
+    }
 
     // Check that at this point, we still accept the block.
     RunCheckOnBlock(config, block);
