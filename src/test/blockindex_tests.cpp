@@ -22,7 +22,7 @@ BOOST_AUTO_TEST_CASE(get_block_header) {
     const uint32_t expectedNonce = 345;
 
     CBlockHeader header;
-    header.nVersion = expectedVersion;
+    header.nHeaderVersion = expectedVersion;
     header.hashMerkleRoot = expectedMerkleRoot;
     header.SetBlockTime(expectedBlockTime);
     header.nBits = expectedDifficultyBits;
@@ -31,7 +31,7 @@ BOOST_AUTO_TEST_CASE(get_block_header) {
     CBlockIndex index = CBlockIndex(header);
 
     CBlockHeader checkHeader = index.GetBlockHeader();
-    BOOST_CHECK(checkHeader.nVersion == expectedVersion);
+    BOOST_CHECK(checkHeader.nHeaderVersion == expectedVersion);
     BOOST_CHECK(checkHeader.hashMerkleRoot == expectedMerkleRoot);
     BOOST_CHECK(checkHeader.GetBlockTime() == expectedBlockTime);
     BOOST_CHECK(checkHeader.nBits == expectedDifficultyBits);
