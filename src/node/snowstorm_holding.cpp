@@ -142,7 +142,7 @@ double SnowstormHolding::Refill(Bucket &bucket, uint64_t rate, int64_t now_us) {
 
 bool SnowstormHolding::ChargeScripts(NodeId donor, Amount fee, size_t size,
                                      size_t inputs, int64_t floor_sat_per_kb,
-                                     int64_t now_us) {
+                                     int64_t now_us, bool *node_short) {
     const int64_t rate{RateOf(fee, size)};
     const int64_t multiple{
         std::clamp<int64_t>(rate / std::max<int64_t>(floor_sat_per_kb, 1), 1, 8)};
@@ -154,7 +154,10 @@ bool SnowstormHolding::ChargeScripts(NodeId donor, Amount fee, size_t size,
     Bucket &donor_bucket{m_donor_buckets[donor]};
     const double donor_tokens{Refill(
         donor_bucket, m_limits.budget_rate / m_limits.donor_rate_divisor, now_us)};
-    if (node_tokens < cost || donor_tokens < cost) return false;
+    if (node_tokens < cost || donor_tokens < cost) {
+        if (node_short) *node_short = node_tokens < cost;
+        return false;
+    }
     m_node_bucket.tokens -= cost;
     donor_bucket.tokens -= cost;
     return true;

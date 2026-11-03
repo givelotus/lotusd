@@ -261,6 +261,28 @@ BOOST_AUTO_TEST_CASE(script_budget_prefers_a_higher_fee_rate_and_refills) {
     BOOST_CHECK_EQUAL(charged, 80);
 }
 
+BOOST_AUTO_TEST_CASE(a_short_script_budget_says_whose_bucket) {
+    auto limits{Small(16)};
+    limits.budget_rate = 80;
+    limits.donor_rate_divisor = 8;
+    const int64_t floor{1000};
+    const Amount low{100 * SATOSHI};
+    // One donor runs out of its own bucket while the node's has room.
+    SnowstormHolding set{limits, pool};
+    for (int i{0}; i < 10; ++i) BOOST_CHECK(set.ChargeScripts(1, low, 100, 1, floor, 0));
+    bool node_short{true};
+    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 1, floor, 0, &node_short));
+    BOOST_CHECK(!node_short);
+    // Many donors together empty the node's bucket.
+    SnowstormHolding node{limits, pool};
+    for (NodeId donor{0}; donor < 8; ++donor) {
+        for (int i{0}; i < 10; ++i) BOOST_CHECK(node.ChargeScripts(donor, low, 100, 1, floor, 0));
+    }
+    node_short = false;
+    BOOST_CHECK(!node.ChargeScripts(100, low, 100, 1, floor, 0, &node_short));
+    BOOST_CHECK(node_short);
+}
+
 BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {
     LOCK(pool.cs);
     // R -> A -> X -> Y -> C and R -> B -> C: a walk by levels reaches C from B

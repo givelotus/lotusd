@@ -205,6 +205,13 @@ struct EvServe {
     NodeId peer;
     snowstorm_net::BodyRequest request;
 };
+/**
+ * Whose limit a hold_budget refusal met: one donor's (its per-donor count or
+ * bucket, its share of the waiting set, a child's waiting deadline), or the
+ * node's (the node-wide script bucket, the full waiting set).
+ * Another donor can help only with the first.
+ */
+enum class HoldScope : uint8_t { DONOR, NODE };
 struct EvAdmissionDone {
     uint64_t fetch_id;
     AdmissionVerdict verdict;
@@ -212,6 +219,8 @@ struct EvAdmissionDone {
     std::vector<ss::OutPointKey> conflict_outpoints;
     //! On REFUSED_HOLD_LIMIT: for holding's room, not the outpoint limit.
     bool hold_limit_from_size{false};
+    //! On REFUSED_HOLD_BUDGET: whose limit it met.
+    HoldScope budget_scope{HoldScope::DONOR};
 };
 struct CaptureEntry {
     CTransactionRef tx;
@@ -460,7 +469,8 @@ private:
      * parent is held, into the holding set if the rules allow it (§1.5 item 11).
      */
     AdmissionVerdict TryHold(NodeId donor, const CTransactionRef &tx,
-                             std::vector<ss::OutPointKey> &listed, bool &from_size)
+                             std::vector<ss::OutPointKey> &listed, bool &from_size,
+                             HoldScope &scope)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** One hold of the locks for a drop (§1.5 item 12). Returns whether it's done. */
     bool RunDropStep(JobDropLoser &job);
@@ -475,7 +485,8 @@ private:
     void Complete(uint64_t fetch_id, ss::BodyOutcome outcome) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void CompleteVerdict(uint64_t fetch_id, const Fetch &fetch, AdmissionVerdict verdict,
                          std::vector<ss::OutPointKey> conflict_outpoints = {},
-                         bool hold_limit_from_size = false) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+                         bool hold_limit_from_size = false,
+                         HoldScope scope = HoldScope::DONOR) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void CompleteStale(const std::vector<uint64_t> &ids) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void WakeChildrenOf(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -718,6 +729,7 @@ private:
         uint64_t frozen_conflicts{0};
         uint64_t hold_limits{0};
         uint64_t hold_budgets{0};
+        uint64_t hold_budgets_node{0};
         uint64_t wait_refused_deadline{0};
         uint64_t wait_refused_inputs{0};
         uint64_t wait_refused_cap{0};
@@ -1487,7 +1499,7 @@ void SnowstormHost::Complete(uint64_t fetch_id, ss::BodyOutcome outcome) {
 void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
                                     AdmissionVerdict verdict,
                                     std::vector<ss::OutPointKey> conflict_outpoints,
-                                    bool hold_limit_from_size) {
+                                    bool hold_limit_from_size, HoldScope scope) {
     ss::BodyOutcome outcome;
     outcome.fetch_id = fetch_id;
     outcome.binding = ss::BodyBinding::matched;
@@ -1535,6 +1547,7 @@ void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
             break;
         case AdmissionVerdict::REFUSED_HOLD_BUDGET:
             ++m_counters.hold_budgets;
+            if (scope == HoldScope::NODE) ++m_counters.hold_budgets_node;
             outcome.status = ss::BodyStatus::refused;
             outcome.refusal = ss::RefusalReason::hold_budget;
             m_hold_budget_outstanding = true;
@@ -1700,7 +1713,8 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     Fetch &fetch{it->second};
     if (ev.verdict != AdmissionVerdict::WAIT_FOR_PARENT) {
         CompleteVerdict(ev.fetch_id, fetch, ev.verdict,
-                        std::move(ev.conflict_outpoints), ev.hold_limit_from_size);
+                        std::move(ev.conflict_outpoints), ev.hold_limit_from_size,
+                        ev.budget_scope);
         return;
     }
     // A child can arrive before its parent. Reporting that as a refusal would
@@ -1749,10 +1763,12 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     }
     if (m_waiting_count >= m_waiting_cap) {
         ++m_counters.wait_refused_cap;
-        // See above for the deadline: the set drains as parents arrive.
+        // See above for the deadline: the set drains as parents arrive. The set
+        // is the node's, so another donor wouldn't help.
         CompleteVerdict(ev.fetch_id, fetch,
                         m_waiting_transient ? AdmissionVerdict::REFUSED_HOLD_BUDGET
-                                                : AdmissionVerdict::REFUSED_CONTEXT);
+                                                : AdmissionVerdict::REFUSED_CONTEXT,
+                        {}, false, HoldScope::NODE);
         return;
     }
     ++m_counters.parent_waits;
@@ -2425,7 +2441,8 @@ bool SnowstormHost::SpendsFrozenInput(const CTransaction &tx) const {
 
 AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
                                         std::vector<ss::OutPointKey> &listed,
-                                        bool &from_size) {
+                                        bool &from_size, HoldScope &scope) {
+    scope = HoldScope::DONOR;
     AssertLockHeld(cs_main);
     LOCK(m_mempool.cs);
     SnowstormHolding &holding{*m_holding};
@@ -2521,21 +2538,22 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         validation.ancestors.push_back(holding.Find(ancestor)->entry->tx);
     }
 
-    if (holding.DonorAtLimit(donor)) {
-        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
-    }
+    if (holding.DonorAtLimit(donor)) return AdmissionVerdict::REFUSED_HOLD_BUDGET;
+    bool node_short{false};
     int sig_checks{0};
     validation.sig_checks_out = &sig_checks;
     const int64_t floor{m_mempool.m_opts.min_relay_feerate.GetFeePerK() / SATOSHI};
     const int64_t now_us{ClockNow()};
     validation.charge_scripts = [&](Amount fee, size_t size)
                                     EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        return holding.ChargeScripts(donor, fee, size, tx->vin.size(), floor, now_us);
+        return holding.ChargeScripts(donor, fee, size, tx->vin.size(), floor, now_us,
+                                     &node_short);
     };
     const MempoolAcceptResult result{
         ValidateOutsideMempool(m_chainman.ActiveChainstate(), tx, validation)};
     if (result.m_result_type != MempoolAcceptResult::ResultType::VALID) {
         if (result.m_state.GetRejectReason() == SCRIPT_CHARGE_REJECT_REASON) {
+            if (node_short) scope = HoldScope::NODE;
             return AdmissionVerdict::REFUSED_HOLD_BUDGET;
         }
         const AdmissionVerdict verdict{snowstorm_policy::ClassifyFailure(
@@ -2616,6 +2634,7 @@ void SnowstormHost::AdmissionThread() {
         AdmissionVerdict verdict{AdmissionVerdict::REFUSED_CONTEXT};
         std::vector<ss::OutPointKey> listed;
         bool from_size{false};
+        HoldScope budget_scope{HoldScope::DONOR};
         const auto started{std::chrono::steady_clock::now()};
         {
             LOCK(cs_main);
@@ -2645,7 +2664,7 @@ void SnowstormHost::AdmissionThread() {
                         result.m_state.GetRejectReason(), same_body);
                     if (verdict == AdmissionVerdict::HOLD_CANDIDATE ||
                         (verdict == AdmissionVerdict::WAIT_FOR_PARENT && held_parent)) {
-                        verdict = TryHold(work.donor, work.tx, listed, from_size);
+                        verdict = TryHold(work.donor, work.tx, listed, from_size, budget_scope);
                     }
                 }
             }
@@ -2658,7 +2677,7 @@ void SnowstormHost::AdmissionThread() {
         if (verdict == AdmissionVerdict::ADMITTED && !ReconcilesExclusively()) {
             m_peerman.RelayTransaction(work.tx->GetId());
         }
-        Push(EvAdmissionDone{work.fetch_id, verdict, std::move(listed), from_size});
+        Push(EvAdmissionDone{work.fetch_id, verdict, std::move(listed), from_size, budget_scope});
     }
 }
 
@@ -3126,6 +3145,7 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("frozen_conflicts", o.frozen_conflicts);
     host.pushKV("hold_limits", o.hold_limits);
     host.pushKV("hold_budgets", o.hold_budgets);
+    host.pushKV("hold_budgets_node", o.hold_budgets_node);
     host.pushKV("wait_refused_deadline", o.wait_refused_deadline);
     host.pushKV("wait_refused_inputs", o.wait_refused_inputs);
     host.pushKV("wait_refused_cap", o.wait_refused_cap);

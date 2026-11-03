@@ -95,10 +95,12 @@ public:
      * A higher fee rate pays less, down to an eighth at 8x the relay floor, so a
      * flood at the floor can't use up what paying bodies need.
      *
-     * @return false, charging nothing, if either bucket can't cover it.
+     * @return false, charging nothing, if either bucket can't cover it. Then
+     *         node_short says whether the node-wide bucket was the short one.
      */
     bool ChargeScripts(NodeId donor, Amount fee, size_t size, size_t inputs,
-                       int64_t floor_sat_per_kb, int64_t now_us);
+                       int64_t floor_sat_per_kb, int64_t now_us,
+                       bool *node_short = nullptr);
 
     /**
      * The outpoints of `tx` at the outpoint limit, ascending: those with that
