@@ -645,3 +645,18 @@ Written at the coordinator's direction, from "Delta review of contracts v5.8, v5
 - **V8.** N=45's status comes from `an_seq1.txt` and `an_seq2.txt`, which have no attacker row for it. The denominators are derived from the base rows of `an_sq5.txt`, not printed there.
 - **Not taken up.** A digest hash in §8.1, which the review notes as Low and for the freeze step.
 - **N1 stays open,** and the refuser vote isn't adopted. The K=37 cut rule waits for its test.
+
+## Contract v5.12: the cut interval, backoff, transient waits, and the v5.11 review
+
+Written at the coordinator's direction, from the daemon lane's runs and "Delta review of contract v5.11". **None is the owner's decision.** All provisional. No finding is rejected.
+
+- **`min_cut_interval` delays only a cut that returns no body.** This is the tested form, as the scratch switch ran it. I considered exempting a cut that returns only contested bodies, so that §7.1's per-round empty cut keeps its interval, but that form wasn't run. At a nonzero interval that cost is then what it is at 0, the default. The harness's default of 1000 should change to 0 or say why.
+- **`hold_budget` backs off per (donor, ID)**, as the switch did. `hold_limit` keeps per ID, since a full `H` or an outpoint count is about this node, not a donor.
+- **The transient wait answer is `hold_budget`.** It's stated under §1.5 item 5 with its flood cost: no donor is charged, and refetches are bounded by space events at once per second per (donor, ID).
+- **"Once" is per peer connection, and only an unsuppressed relay counts,** matching what the daemon lane was told to build (N3).
+- **Eligible** is read as the node and the test author read it, so no code changes. The circular reading is rejected.
+- **The FINAL-in route:** row 2 joins a live Pending item, as §6.12 step 5 does, rather than ending a FINAL-in lifetime.
+- **Q34's `has_active_child`** walks when a parent arrives after its active child. §8.5's closure already requires the child to be blocked at once, so the text needs no change, and the node now meets it.
+- **N7:** the 2 s floor stays. The argument now says a lower floor would likely keep the K=7 and 8 result, that the comparison mixes K, and what's owed.
+- **Refuser vote:** recorded as possibly unnecessary for N1's stalls, which were transient refusals. It stays open for policy refusals, which the model's defect is, and for K=37.
+- **Not run:** ordinary load and any attacker with the new cut rule. An attacker against the new backoff. Rates: every N1 cell is one or two runs.
