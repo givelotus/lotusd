@@ -72,6 +72,8 @@ BodyRule refusal(const TxHandle &x, RefusalReason reason, Time delay = 100) {
     rule.body_tx_hash = x->tx_hash();
     rule.deliver_admission = false;
     rule.result_delay = delay;
+    // §7.3 v5.13: hold_budget always carries a scope. donor is the per-donor count or bucket, the host's common case.
+    if (reason == RefusalReason::hold_budget) rule.hold_scope = HoldScope::donor;
     return rule;
 }
 } // namespace
@@ -237,29 +239,84 @@ BOOST_AUTO_TEST_CASE(T39_hold_budget_for_a_lone_spender_has_no_mark_bit_or_clock
     BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
 }
 
-// v5.12 §7.3: hold_budget backs off per (donor, ID). After P's refusal, Q's disclosure fetches at once and P's doesn't, until
-// HoldSpaceAvailable. Mutation: a backoff per ID fails Q's fetch. No backoff at all fails P's count before the event, and one the
-// event doesn't clear fails it after.
-BOOST_AUTO_TEST_CASE(T39_hold_budget_backs_off_per_donor_and_id) {
-    Pair p(39300);
-    p.rule(refusal(p.x, RefusalReason::hold_budget));
-    const auto peer_p = p.s.peers[0], peer_q = p.s.peers[1];
-    p.disclose_from(peer_p);
-    BOOST_REQUIRE_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
-    BOOST_REQUIRE(p.last_donor() == peer_p);
-    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
-    p.disclose_from(peer_p);
-    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
-    p.disclose_from(peer_q);
-    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
-    BOOST_CHECK(p.last_donor() == peer_q);
-    BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
-    p.disclose_from(peer_p);
-    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
-    p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
-    p.disclose_from(peer_p);
-    BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 3U);
-    BOOST_CHECK(p.last_donor() == peer_p);
+// v5.13 §7.3: hold_budget's backoff follows hold_scope. With donor, after P's refusal Q's disclosure fetches at once and P's waits for
+// HoldSpaceAvailable. With node, no donor fetches until then. Mutation: one backoff for both scopes fails one arm. No backoff at
+// all fails P's count, and one the event doesn't clear fails the count after it.
+BOOST_AUTO_TEST_CASE(T39_hold_budget_backs_off_by_hold_scope) {
+    for (const auto scope : {HoldScope::donor, HoldScope::node}) {
+        BOOST_TEST_CONTEXT((scope == HoldScope::donor ? "donor" : "node")) {
+            Pair p(39300 + static_cast<std::uint64_t>(scope));
+            auto rule = refusal(p.x, RefusalReason::hold_budget);
+            rule.hold_scope = scope;
+            p.rule(rule);
+            const auto peer_p = p.s.peers[0], peer_q = p.s.peers[1];
+            p.disclose_from(peer_p);
+            BOOST_REQUIRE_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
+            BOOST_REQUIRE(p.last_donor() == peer_p);
+            BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
+            BOOST_CHECK(p.s.host.last_error(p.s.node) != ApiError::host_contract_error);
+            p.disclose_from(peer_p);
+            BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
+            p.disclose_from(peer_q);
+            const std::size_t after_q = scope == HoldScope::donor ? 2 : 1;
+            BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), after_q);
+            if (scope == HoldScope::donor) {
+                BOOST_CHECK(p.last_donor() == peer_q);
+                BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return find_record(h.stats(p.s.node), p.idx) == nullptr; }, p.s.host.now() + 30000000));
+                p.disclose_from(peer_p);
+                BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), after_q);
+            }
+            p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
+            p.disclose_from(peer_p);
+            BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), after_q + 1);
+            BOOST_CHECK(p.last_donor() == peer_p);
+        }
+    }
+}
+
+// v5.13 §7.3: hold_scope is required with hold_budget and illegal otherwise, and is checked as conflict_outpoints is: a host
+// contract error before anything changes. Mutation: dropping either check accepts that row, and fails its last_error.
+BOOST_AUTO_TEST_CASE(T39_hold_scope_is_checked_before_anything_changes) {
+    const auto a_input = [](const Pair &p) { return p.a->spent_inputs()[0]; };
+    struct Row {
+        const char *name;
+        std::function<void(Pair &, BodyRule &)> make;
+    };
+    const std::vector<Row> rows{
+        {"hold_budget without a scope", [](Pair &, BodyRule &rule) { rule.refusal = RefusalReason::hold_budget; rule.hold_scope.reset(); }},
+        {"hold_limit with a scope", [&](Pair &p, BodyRule &rule) {
+             rule.refusal = RefusalReason::hold_limit;
+             rule.conflict_outpoints = {a_input(p)};
+             rule.hold_scope = HoldScope::node;
+         }},
+        {"frozen_conflict with a scope", [](Pair &, BodyRule &rule) { rule.refusal = RefusalReason::frozen_conflict; rule.hold_scope = HoldScope::donor; }},
+        {"policy with a scope", [](Pair &, BodyRule &rule) { rule.refusal = RefusalReason::policy; rule.hold_scope = HoldScope::node; }},
+        {"held with a scope", [](Pair &p, BodyRule &rule) { rule.status = BodyStatus::held; rule.body = p.x; rule.hold_scope = HoldScope::donor; }},
+        {"invalid with a scope", [](Pair &, BodyRule &rule) { rule.status = BodyStatus::invalid; rule.hold_scope = HoldScope::donor; }},
+    };
+    std::uint64_t seed = 39700;
+    for (const auto &row : rows) {
+        BOOST_TEST_CONTEXT(row.name) {
+            Pair p(seed += 10);
+            auto rule = refusal(p.x, RefusalReason::resource, 5000);
+            row.make(p, rule);
+            rule.deliver_admission = false;
+            p.rule(rule);
+            p.disclose();
+            ApiError seen = ApiError::ok;
+            BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) {
+                seen = h.last_error(p.s.node);
+                return seen == ApiError::host_contract_error || h.now() > p.s.host.now() + 20000;
+            }, p.s.host.now() + 30000));
+            BOOST_CHECK(seen == ApiError::host_contract_error);
+            const auto after = p.s.host.stats(p.s.node);
+            BOOST_CHECK_EQUAL(after.counters.hold_backoffs, 0U);
+            BOOST_CHECK(observed(after, p.a).effective_in);
+            BOOST_CHECK(after.rejected.empty());
+            BOOST_CHECK(after.local_rejected.empty());
+            BOOST_CHECK(p.s.host.ledger(p.s.node).reports.empty());
+        }
+    }
 }
 
 // v5.12 §7.3: hold_limit's backoff stays per ID, so after P's refusal no donor fetches until HoldSpaceAvailable. Mutation: a
@@ -335,7 +392,11 @@ BOOST_AUTO_TEST_CASE(T39_conflict_outpoints_format_is_checked_before_anything_ch
              rule.refusal = RefusalReason::hold_limit;
              rule.conflict_outpoints = list_of(39600, p.s.host.stats(p.s.node).limits.max_inputs_per_body + 1);
          }},
-        {"hold_budget with a list", [&](Pair &p, BodyRule &rule) { rule.refusal = RefusalReason::hold_budget; rule.conflict_outpoints = {a_input(p)}; }},
+        {"hold_budget with a list", [&](Pair &p, BodyRule &rule) {
+             rule.refusal = RefusalReason::hold_budget;
+             rule.hold_scope = HoldScope::donor;
+             rule.conflict_outpoints = {a_input(p)};
+         }},
         {"frozen_conflict with a list", [&](Pair &p, BodyRule &rule) { rule.refusal = RefusalReason::frozen_conflict; rule.conflict_outpoints = {a_input(p)}; }},
         {"policy with a list", [&](Pair &p, BodyRule &rule) { rule.refusal = RefusalReason::policy; rule.conflict_outpoints = {a_input(p)}; }},
         {"held with a list", [&](Pair &p, BodyRule &rule) { rule.status = BodyStatus::held; rule.body = p.x; rule.conflict_outpoints = {a_input(p)}; }},
