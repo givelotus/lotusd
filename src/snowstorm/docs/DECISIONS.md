@@ -660,3 +660,17 @@ Written at the coordinator's direction, from the daemon lane's runs and "Delta r
 - **N7:** the 2 s floor stays. The argument now says a lower floor would likely keep the K=7 and 8 result, that the comparison mixes K, and what's owed.
 - **Refuser vote:** recorded as possibly unnecessary for N1's stalls, which were transient refusals. It stays open for policy refusals, which the model's defect is, and for K=37.
 - **Not run:** ordinary load and any attacker with the new cut rule. An attacker against the new backoff. Rates: every N1 cell is one or two runs.
+
+## Contract v5.13: hold scope, the waiting share, and the K=37 stall
+
+Written at the coordinator's direction, from "Delta review of contract v5.12", the daemon lane's M1 and K=37 notes and the node lane's Q35 to Q37. **None is the owner's decision.** All provisional. No finding is rejected.
+
+- **`hold_scope` (Q37, M2).** The core can't tell which limit refused, so the host says. It's required with no default, since the tier is unreleased. `donor` covers a per-donor count or bucket, the waiting share and the waiting deadline. `node` covers the node-wide bucket and a full waiting set.
+- **The waiting share (M1)** is the daemon's default form, binding once the set is half full. Charging the donor at a child's timeout is rejected: it stalled honest sequence B. The remaining flood cost, eight uncharged donors filling the set, is stated, not fixed.
+- **§5.4 (Q35).** The core's rule kept its text form after the rerun on `cf682e9419`, 27 of 28. The scratch rule's runs aren't cited for it.
+- **§7.5 (Q36).** A joined twin doesn't end a FINAL-in record. This matches the existing exits, so the node changes rather than the text.
+- **M3.** The 8-node results are framed as runs without contention, where stock A didn't stall either. N1's original loads were machine load averages, a timing condition.
+- **The refuser-vote framing** no longer says host changes may make the vote unnecessary. At K=37 the stall came back, and there is no in-epoch recovery. Its missing bodies were transient refusals, which the vote as written for policy refusals may not cover.
+- **The stall cut** is described as an open proposal for the owner, with its costs. It isn't adopted, since it changes what FINAL means within an epoch.
+- **Item 14, the owner thread,** is host guidance from the daemon's starvation fix.
+- **Not run:** an attacker against the scoped backoff or the share, ordinary load with the cut rule, the stall cut.
