@@ -1421,7 +1421,7 @@ static RPCHelpMan getblocktemplate() {
                 solved_hdr.nVersion = tmpl.nHeaderVersion;
                 solved_hdr.hashPrevBlock = tmpl.prev_block_hash;
                 solved_hdr.hashMerkleRoot = merkle_root;
-                solved_hdr.nTime = static_cast<uint32_t>(curtime);
+                solved_hdr.SetBlockTime(static_cast<uint32_t>(curtime));
                 solved_hdr.nBits = nBits;
                 solved_hdr.nNonce = 0;
 

@@ -94,7 +94,7 @@ public:
 
     explicit CBlockIndex(const CBlockHeader &block)
         : nVersion{block.nVersion}, hashMerkleRoot{block.hashMerkleRoot},
-          nTime{block.nTime}, nBits{block.nBits}, nNonce{block.nNonce},
+          nTime{uint32_t(block.GetBlockTime())}, nBits{block.nBits}, nNonce{block.nNonce},
           nTimeReceived{0} {}
 
     FlatFilePos GetBlockPos() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
@@ -124,7 +124,7 @@ public:
             block.hashPrevBlock = pprev->GetBlockHash();
         }
         block.hashMerkleRoot = hashMerkleRoot;
-        block.nTime = nTime;
+        block.SetBlockTime(nTime);
         block.nBits = nBits;
         block.nNonce = nNonce;
         return block;
