@@ -330,7 +330,7 @@ Discovery Model::discover(u64 id, u64 donor, bool over_quota) {
         return out;
     }
     // Row 4.
-    if (rejected_.contains(id) || local_rejected_.contains(id) || hold_backoff_.contains(id)) {
+    if (rejected_.contains(id) || local_rejected_.contains(id) || hold_backoff_.contains(id) || donor_backoff_.contains({id, donor})) {
         out.row = Row::four;
         return out;
     }
@@ -449,9 +449,12 @@ OutcomeEffect Model::outcome(u64 id, u64 donor, Outcome result, const std::optio
         return effect;
     case Outcome::refused_hold_limit:
     case Outcome::refused_hold_budget:
-        // §7.3: nonpunitive, charges no donor. Only hold_limit sets marks, on the outpoints it lists.
+    case Outcome::refused_hold_budget_donor:
+        // §7.3: nonpunitive, charges no donor. Only hold_limit sets marks, on the outpoints it lists. hold_budget's backoff
+        // follows hold_scope: on the ID for node, as for hold_limit, and on (donor, ID) for donor.
         if (result == Outcome::refused_hold_limit) marks_.deny(conflict_outpoints, all_tracked(), live_final_in());
-        hold_backoff_.insert(id);
+        if (result == Outcome::refused_hold_budget_donor) donor_backoff_.insert({id, donor});
+        else hold_backoff_.insert(id);
         effect.entered_hold_backoff = true;
         if (final_in) {
             record.state = RecordState::final_wait;
@@ -562,6 +565,7 @@ void Model::tip(std::span<const Body> surviving) {
     rejected_.clear();
     local_rejected_.clear();
     hold_backoff_.clear();
+    donor_backoff_.clear();
     marks_.reset();
     unavailable_.clear();
     batches_.clear();
