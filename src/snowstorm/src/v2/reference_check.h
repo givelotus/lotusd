@@ -22,6 +22,10 @@ inline std::atomic<std::uint64_t> reference_cell_checks{0};
 inline std::atomic<std::uint64_t> reference_mismatches{0};
 /** Disabling makes each disclosed ID refresh and recompute by itself, as a frame once did. */
 inline std::atomic<bool> discover_batch_disabled{false};
+/** Disabling makes an activated child with no rival recompute W, as it once did. */
+inline std::atomic<bool> alone_update_disabled{false};
+/** Activations that skipped the walk. */
+inline std::atomic<std::uint64_t> alone_updates{0};
 /** Full walks of the conflict sets, which is what a frame's cost has to bound. */
 inline std::atomic<std::uint64_t> conflict_refreshes{0};
 inline void note_reference_check(bool equal) noexcept {
