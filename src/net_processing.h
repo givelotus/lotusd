@@ -301,6 +301,9 @@ public:
      */
     virtual size_t RelayStalled(std::span<const TxId> txids) = 0;
 
+    /** Counts relay connections as they become ready, so a caller can tell a new one came. */
+    virtual uint64_t RelayPeersReady() const = 0;
+
     /** Batch interface; implementations may coalesce peer locking. */
     virtual void
     RelayTransactionBatch(std::span<const CTransactionRef> txs,
