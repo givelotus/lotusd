@@ -209,20 +209,33 @@ class FullBlockTest(BitcoinTestFramework):
         block(17, spend=out[16], block_size=self.excessive_block_size)
         peer.send_blocks_and_test([self.tip], node)
 
-        # Reject oversized blocks with bad-blk-length error
+        # A block one byte over the limit claims that size in its header. The
+        # node rejects that header, so it never asks for the block; sent
+        # unsolicited, the block fails the same header check: bad-blk-size.
         block(18, spend=out[17], block_size=self.excessive_block_size + 1)
         peer.send_blocks_and_test(
-            [self.tip], node, success=False, reject_reason="bad-blk-length", timeout=360
+            [self.tip],
+            node,
+            success=False,
+            force_send=True,
+            reject_reason="bad-blk-size",
+            timeout=360,
         )
 
-        # Reject way oversized blocks that don't pass the header check
+        # Reject way oversized blocks that don't pass the message header check.
+        # Their block header is rejected too, so send the block unsolicited.
         overrsize = self.excessive_block_size + 256 * 1024 + 1
         block(19, spend=out[17], block_size=overrsize)
         with node.assert_debug_log(
             expected_msgs=[f"Header error: Size too large (block, {overrsize} bytes)"]
         ):
             peer.send_blocks_and_test(
-                [self.tip], node, success=False, timeout=360, expect_disconnect=True
+                [self.tip],
+                node,
+                success=False,
+                force_send=True,
+                timeout=360,
+                expect_disconnect=True,
             )
 
         # Disconnect all the peers now so our node doesn't try to relay the next

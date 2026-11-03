@@ -375,6 +375,7 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     {
         LOCK(cs_main);
         fallback_block->hashMerkleRoot = BlockMerkleRoot(*fallback_block);
+        fallback_block->SetSize(::GetSerializeSize(*fallback_block));
     }
     while (!CheckProofOfWork(fallback_block->GetHash(), fallback_block->nBits,
                              config.GetChainParams().GetConsensus())) {
@@ -883,6 +884,7 @@ BOOST_AUTO_TEST_CASE(adversarial_c1_d1_d2_hardening_gates) {
     {
         LOCK(cs_main);
         overlay_block->hashMerkleRoot = BlockMerkleRoot(*overlay_block);
+        overlay_block->SetSize(::GetSerializeSize(*overlay_block));
     }
     while (!CheckProofOfWork(overlay_block->GetHash(), overlay_block->nBits,
                              config.GetChainParams().GetConsensus())) {
@@ -2417,6 +2419,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
         {
             LOCK(cs_main);
             blk->hashMerkleRoot = BlockMerkleRoot(*blk);
+            blk->SetSize(::GetSerializeSize(*blk));
         }
         while (!CheckProofOfWork(blk->GetHash(), blk->nBits, params)) {
             ++blk->nNonce;
@@ -3832,6 +3835,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
     {
         LOCK(cs_main);
         v2_block->hashMerkleRoot = BlockMerkleRoot(*v2_block);
+        v2_block->SetSize(::GetSerializeSize(*v2_block));
     }
     while (!CheckProofOfWork(v2_block->GetHash(), v2_block->nBits, params)) {
         ++v2_block->nNonce;

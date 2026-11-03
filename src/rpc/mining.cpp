@@ -466,6 +466,7 @@ static RPCHelpMan generateblock() {
 
             // Add transactions
             block.vtx.insert(block.vtx.end(), txs.begin(), txs.end());
+            block.SetSize(GetSerializeSize(block));
 
             {
                 LOCK(cs_main);
