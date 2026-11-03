@@ -64,6 +64,7 @@ PrepareBlock(const Config &config, const NodeContext &node,
     if (block->hashMerkleRoot.IsNull()) {
         block->hashMerkleRoot = BlockMerkleRoot(*block);
     }
+    block->SetSize(::GetSerializeSize(*block));
 
     return block;
 }
@@ -107,4 +108,6 @@ void createCoinbaseAndMerkleRoot(CBlock *pblock, const CBlockIndex *pindexPrev,
 
     pblock->vtx[0] = MakeTransactionRef(std::move(tx_coinbase));
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+    pblock->nHeight = uint64_t(pindexPrev->nHeight + 1);
+    pblock->SetSize(::GetSerializeSize(*pblock));
 }
