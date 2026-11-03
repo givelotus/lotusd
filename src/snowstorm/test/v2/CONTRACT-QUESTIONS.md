@@ -138,7 +138,7 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 - **The plurality floor.** `RoundContext::plurality_floor` follows `conflict_plurality_floor`, and T37 pins 29 and 30 at K=37, above K and below `a`. It's provisional.
 - **§6.11's retired child.** T27 runs the trace and carries the design-pending label, since the row is a hand trace.
 - **Pacing.** T18 pins that the hold starts the pacing. Discovery while idle and a requested cut aren't pinned yet.
-- **The third member of a chain.** Once A and B are both FINAL-in and neither is kept, the third member C conflicts with nothing kept, so T27 expects it in W. §8.5 names only A and B. Matches on that W take C to FINAL-in beside B, which is a second pair and a second `conflict_double_final_in`, so §8.5's "once" is per pair in T27, and all three stay out.
+- **The third member of a chain.** Superseded by v5.8: T27 now has none of A, B and C freeze, with C gaining no IN run, since a body directly conflicting a live FINAL-in body, kept or not, is effectively OUT.
 - **`T9_three_node_pending_reference_holder_and_absent_peer`** keeps its name, because the retirement map lists it. It runs at K=8.
 
 ## From contract v5.8
@@ -154,3 +154,14 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 - **Fixtures.** `sample_32` and `sample(k)` set the time to zero, so the two T38 cases, the T38 table and the node's default are what exercise it.
 - **"Within `catchup_serve_interval`".** T46 reads a poll exactly 500 ms after the last one served as not within it, so it's served. The text could read either way. Please state which: the review's R02 asks for a step to the edge, so something must pin it.
 - **Empty automatic cut ending pacing (§5.4).** No case can see this alone: after an empty cut, every way back to a body goes through `U`, and a change to `U` ends pacing by itself. So the review's H06 has no test, and is equivalent while the rule on `U` stands.
+
+## From contract v5.10 and v5.11
+
+- **The bucket-twin row (v5.11), settled by v5.12.** §8.5 now defines eligible, and the conflict step doesn't change it, so a blocked contributor stays the contributor. `T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run` asserts that the higher twin doesn't contribute and that the ID is in `X`. A swap through a frame is reachable only by row 2's join, and v5.12 drops the row's requirement before freeze. `T27_row_2_joins_a_live_pending_item` covers the join. It needs a body under the ID with another hash, so it uses the collision pair under its key. Its expected hash comes from a `policy` refusal, which makes a FINAL-in record wait with no backoff, and its probation from a later `not_found`.
+- **Order "as given".** `wire read_ids` requires a REPLY_DIFF's `missing` to ascend, so one frame's two given orders are only reachable as the diff form and the peel form, and through which body has the lower ID. The order cases use both.
+- **Abstaining after a peel.** Reached with a partial peel, a new connection's balance of C, and a policy asking for the whole `reply_cell_room`: the poll pays its cost and the fallback's extension can't be paid. The built-in policy's fallback didn't reach it in my tries. A charge that stays after the abstention is what tells it from step 4's.
+
+## From contract v5.12
+
+- **The interval cases.** `T18_min_cut_interval_spaces_automatic_cuts_and_not_requests` needed no change. Its first cut returns no body, so it still waits for the interval, and the request ignores it. The table's change is covered by `T18_a_body_voted_out_while_idle_is_reselected_at_the_next_timer`, which is the re-vote at 1 s, and by `T29_return_step_removes_stranding_and_reselects_without_waiting_the_interval`, renamed from `..._at_most_once_per_interval`. That one's interval is 1 s, so a returning cut held to it would give no cut in 400 ms.
+- **Per-donor backoff and earlier cases.** Cases that disclosed again from every donor after a `hold_budget` refusal now disclose from the refusing donor only, through an inbound poll. That donor's poll comes after a 300 ms refill, so the responder budget doesn't refuse it.
