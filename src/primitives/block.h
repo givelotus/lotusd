@@ -55,6 +55,9 @@ public:
     }
 
     int64_t GetBlockTime() const { return (int64_t)nTime; }
+
+    /** Set the block time as advertised in the block header. */
+    void SetBlockTime(uint64_t time) { nTime = uint32_t(time); }
 };
 
 class CBlock : public CBlockHeader {

@@ -31,7 +31,7 @@ struct CompressedHeader {
     CompressedHeader(const CBlockHeader &header) {
         nVersion = header.nVersion;
         hashMerkleRoot = header.hashMerkleRoot;
-        nTime = header.nTime;
+        nTime = header.GetBlockTime();
         nBits = header.nBits;
         nNonce = header.nNonce;
     }
@@ -41,7 +41,7 @@ struct CompressedHeader {
         ret.nVersion = nVersion;
         ret.hashPrevBlock = hash_prev_block;
         ret.hashMerkleRoot = hashMerkleRoot;
-        ret.nTime = nTime;
+        ret.SetBlockTime(nTime);
         ret.nBits = nBits;
         ret.nNonce = nNonce;
         return ret;
@@ -129,7 +129,7 @@ public:
      * Return the block timestamp of the last header received during the
      * PRESYNC phase.
      */
-    uint32_t GetPresyncTime() const { return m_last_header_received.nTime; }
+    int64_t GetPresyncTime() const { return m_last_header_received.GetBlockTime(); }
 
     /**
      * Return the amount of work in the chain received during the PRESYNC
