@@ -3993,7 +3993,47 @@ BOOST_AUTO_TEST_CASE(an_open_conflict_makes_the_next_activation_walk) {
     BOOST_CHECK_EQUAL(detail::alone_updates.load(), updates);
     BOOST_CHECK_GT(detail::conflict_refreshes.load(), walks);
 }
-/** A cone disclosed one ID per frame, or fetched in either order, walks a few times however large it is. */
+/** §8.5: O ∪ W stays dependency-closed. A parent fetched and admitted after its child entered W is
+ * stored OUT and not kept, so the child leaves W in that same call, not at the next walk. */
+BOOST_AUTO_TEST_CASE(a_parent_admitted_after_its_active_child_blocks_it_at_once) {
+    auto node = connected_node(8);
+    const auto parent = tx(40), anchor = tx(41);
+    const auto child = spending(3, std::vector<OutPointKey>{OutPointKey{parent->txid(), 0}});
+    node.apply(tip_event({{anchor, 1}, {child, 2}}), 0);
+    Time now = 1000000;
+    node.apply(EpochCutRequest{}, now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(stats, child).effective_in);
+    auto ids = stats.advertised_ids;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(parent)), id_of(parent));
+    FetchId fetch{};
+    bool fetched = false;
+    for (const auto &action : node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, ++now)) {
+        if (const auto *f = std::get_if<FetchBody>(&action)) {
+            fetch = f->fetch_id;
+            fetched = true;
+        }
+    }
+    BOOST_REQUIRE(fetched);
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch;
+    outcome.status = BodyStatus::held;
+    outcome.binding = BodyBinding::matched;
+    outcome.body_tx_hash = parent->tx_hash();
+    node.apply(outcome, ++now);
+    const auto root = node.stats().working_root;
+    node.apply(TxAdmitted{{parent, 5}, 5}, now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, parent).body_class == BodyClass::active);
+    BOOST_CHECK(!body_of(stats, parent).effective_in);
+    BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, child).effective_in);
+    BOOST_CHECK(stats.working_root != root);
+}
+/** A cone disclosed one ID per frame, or fetched parents first, walks a few times however large it is.
+ * Fetched children first, it walks at most once per admission. */
 BOOST_AUTO_TEST_CASE(a_cone_activates_without_walking) {
     constexpr std::uint64_t BODIES = 400;
     std::vector<TxHandle> cone;
@@ -4061,7 +4101,9 @@ BOOST_AUTO_TEST_CASE(a_cone_activates_without_walking) {
         }
         const auto walks = detail::conflict_refreshes.load() - before;
         BOOST_CHECK_GT(admitted, BODIES / 8);
-        BOOST_CHECK_LE(walks, 8U);
+        // Children first, each parent stored OUT takes its active child out of W, so it walks (§8.5).
+        if (parents_first) BOOST_CHECK_LE(walks, 8U);
+        else BOOST_CHECK_LE(walks, admitted + 8U);
     }
 }
 /** One frame walks the conflict sets a bounded number of times, whatever it discloses, idle or not, across
