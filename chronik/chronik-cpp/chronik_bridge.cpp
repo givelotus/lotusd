@@ -538,12 +538,10 @@ BlockInfo get_block_info(const CBlockIndex &bindex) {
     };
 }
 
-std::array<uint8_t, 80> get_block_header(const CBlockIndex &index) {
+rust::Vec<uint8_t> get_block_header(const CBlockIndex &index) {
     DataStream ser_header{};
     ser_header << index.GetBlockHeader();
-    std::array<uint8_t, 80> array;
-    std::copy_n(MakeUCharSpan(ser_header).begin(), 80, array.begin());
-    return array;
+    return chronik::util::ToRustVec<uint8_t>(MakeUCharSpan(ser_header));
 }
 
 const CBlockIndex &get_block_ancestor(const CBlockIndex &index,

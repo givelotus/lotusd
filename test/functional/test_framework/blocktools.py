@@ -37,8 +37,8 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
-GENESIS_BLOCK_HEADER = "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4adae5494dffff7f2002000000"
+GENESIS_BLOCK_HASH = "3a29b73ef594a8b18358a1e099795aed2df4e9617d5477fe2c6e9ba076964179"
+GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000000000000000000002000000530100000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a0000000000000000000000000000000000000000000000000000000000000000"
 GENESIS_CB_TXID = "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
 GENESIS_CB_PK = (
     "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38"
@@ -59,6 +59,13 @@ COINBASE_MATURITY = 100
 MIN_BLOCKS_TO_KEEP = 288
 
 
+def prepare_block(block: CBlock) -> CBlock:
+    block.hashMerkleRoot = block.calc_merkle_root()
+    block.update_size()
+    block.solve()
+    return block
+
+
 def create_block(
     hashprev: Optional[int] = None,
     coinbase: Optional[CTransaction] = None,
@@ -67,6 +74,7 @@ def create_block(
     version: Optional[int] = None,
     tmpl: Optional[dict] = None,
     txlist: Optional[list] = None,
+    height: Optional[int] = None,
 ) -> CBlock:
     """Create a block (with regtest difficulty)."""
     block = CBlock()
@@ -80,11 +88,19 @@ def create_block(
     else:
         # difficulty retargeting is disabled in REGTEST chainparams
         block.nBits = 0x207FFFFF
-    block.vtx.append(coinbase or create_coinbase(height=tmpl["height"]))
+    cb = coinbase or create_coinbase(height=tmpl["height"])
+    block.vtx.append(cb)
+    if height is not None:
+        block.nHeight = height
+    elif getattr(cb, "_height", None) is not None:
+        block.nHeight = cb._height
+    elif "height" in tmpl:
+        block.nHeight = int(tmpl["height"])
     if txlist:
         block.vtx.extend(txlist)
         make_conform_to_ctor(block)
     block.hashMerkleRoot = block.calc_merkle_root()
+    block.update_size()
     return block
 
 
@@ -113,6 +129,7 @@ def create_coinbase(
     If pubkey is passed in, the coinbase output will be a P2PK output;
     otherwise an anyone-can-spend output."""
     coinbase = CTransaction()
+    coinbase._height = height
     coinbase.vin.append(
         CTxIn(
             COutPoint(0, 0xFFFFFFFF), script_BIP34_coinbase_height(height), 0xFFFFFFFF
