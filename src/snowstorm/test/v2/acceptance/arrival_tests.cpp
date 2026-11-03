@@ -400,8 +400,8 @@ BOOST_AUTO_TEST_CASE(T29_arrival_spread_over_many_rounds_with_staggered_cuts, SN
         }
     }
     BOOST_CHECK_EQUAL(frozen_nodes, nodes);
-    // No stranding: a retired body in an idle epoch goes back at the next due cut, which is at most
-    // one min_cut_interval away. A node keeping one through 20 samples across 100 ms has stranded it.
+    // No stranding: a retired body in an idle epoch goes back at the next due cut, at the next timer
+    // since v5.12, and never more than one min_cut_interval away. A node keeping one through 20 samples across 100 ms has stranded it.
     std::set<NodeId> stranded;
     for (NodeId n = 0; n < nodes; ++n) stranded.insert(n);
     for (int sample = 0; sample < 20 && !stranded.empty(); ++sample) {
@@ -477,10 +477,11 @@ BOOST_AUTO_TEST_CASE(T29_disclosing_peer_changes_timing_never_content, SNOWSTORM
     BOOST_CHECK(quiet == key_set({b}));
 }
 
-// Mutation: without the return step, a body voted OUT stays active-OUT or retired, the node sits idle
-// and fails the loop's reselection; a node voting again without min_cut_interval fails the spacing.
-BOOST_AUTO_TEST_CASE(T29_return_step_removes_stranding_at_most_once_per_interval, SNOWSTORM_SIM) {
-    const Time interval = 20000;
+// v5.12 §5.4: a cut whose return step returns a body runs at the next TimerFired whatever min_cut_interval is, so the interval
+// never spaces re-votes. Mutation: without the return step, a body voted OUT stays active-OUT or retired, the node sits idle and
+// fails the loop's reselection. Holding a returning cut to the interval gives one cut in the 400 ms, and fails the count.
+BOOST_AUTO_TEST_CASE(T29_return_step_removes_stranding_and_reselects_without_waiting_the_interval, SNOWSTORM_SIM) {
+    const Time interval = 1000000;
     const auto c = make_body(0x2930001);
     Host host(0x7432ULL);
     auto config = default_config(64);
@@ -499,12 +500,41 @@ BOOST_AUTO_TEST_CASE(T29_return_step_removes_stranding_at_most_once_per_interval
         }
     });
     host.run_for(400000);
-    BOOST_REQUIRE_GE(cut_times.size(), 3U);
-    for (std::size_t i = 1; i < cut_times.size(); ++i) BOOST_CHECK_GE(cut_times[i] - cut_times[i - 1], interval);
+    BOOST_CHECK_GE(cut_times.size(), 3U);
     const auto s = host.stats(0);
     BOOST_CHECK(keys_with(s, BodyClass::retired).empty());
     BOOST_CHECK_EQUAL(s.epoch, 1U);
     BOOST_CHECK(host.ledger(0).frozen.empty());
+}
+
+// v5.12 §5.4, the re-vote at a nonzero interval: a body voted out while idle is back and selected at the next TimerFired, with
+// min_cut_interval at 1 s. Mutation: a returning cut that waits for the interval lets a timer go by with the body out, and fails it.
+BOOST_AUTO_TEST_CASE(T18_a_body_voted_out_while_idle_is_reselected_at_the_next_timer) {
+    const auto c = make_body(0x1890001);
+    Host host(0x7418c9ULL);
+    auto config = default_config(64);
+    config.min_cut_interval = 1000000;
+    config.idle_poll_interval = 1000;
+    host.add_node(std::move(config), tip_with({c}));
+    auto peers = honest_peers(host, 0, {}, {});
+    const auto key = key_of(c);
+    std::size_t reselected = 0, missed = 0;
+    host.observe([&](const Observation &o) {
+        if (o.call != "timer") return;
+        const auto *before = find_body(o.before, key);
+        // W is empty and the return step would return c.
+        if (!o.before.idle || before == nullptr || (before->body_class != BodyClass::active && before->body_class != BodyClass::retired)) return;
+        const bool performed = std::any_of(o.actions.begin(), o.actions.end(), [](const Action &action) {
+            const auto *report = std::get_if<CutReport>(&action);
+            return report != nullptr && report->performed;
+        });
+        const auto *after = find_body(o.after, key);
+        if (performed && after != nullptr && after->effective_in) ++reselected;
+        else ++missed;
+    });
+    host.run_for(400000);
+    BOOST_CHECK_GE(reselected, 2U);
+    BOOST_CHECK_EQUAL(missed, 0U);
 }
 
 // Mutation: selecting state by epoch number, not prefix root, draws abstentions here and fails the
