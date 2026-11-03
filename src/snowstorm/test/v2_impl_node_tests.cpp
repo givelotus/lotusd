@@ -1392,6 +1392,7 @@ BodyOutcome refused_outcome(const FetchBody &fetch, const TxHandle &body, Refusa
     outcome.binding = BodyBinding::matched;
     outcome.body_tx_hash = body->tx_hash();
     outcome.refusal = reason;
+    if (reason == RefusalReason::hold_budget) outcome.hold_scope = HoldScope::donor;
     return outcome;
 }
 } // namespace
@@ -3840,6 +3841,173 @@ BOOST_AUTO_TEST_CASE(a_joined_twin_keeps_a_final_in_record_waiting_and_its_veto)
     BOOST_CHECK(!stats.records.front().fetch_id.has_value());
     BOOST_CHECK(stats.records.front().expected_tx_hash == stranger->tx_hash());
     BOOST_CHECK(body_of(stats, twin).body_class == BodyClass::active);
+}
+namespace {
+/** A frame from `peer` disclosing `body` beside every advertised ID, and the fetch of it, if any. */
+std::optional<FetchBody> disclose_one(SnowstormNode &node, PeerId peer, const TxHandle &body, PollId poll_id, Time now) {
+    auto ids = node.stats().advertised_ids;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(body)), id_of(body));
+    for (const auto &action : node.apply(WireMessage{peer, disclosing_poll(node.stats(), ids, poll_id)}, now)) {
+        if (const auto *fetch = std::get_if<FetchBody>(&action); fetch != nullptr && fetch->short_id == id_of(body)) return *fetch;
+    }
+    return std::nullopt;
+}
+} // namespace
+/** §7.3: hold_budget in donor scope backs off that (donor, ID) only, so a second donor fetches the body at once and
+ * the first doesn't until a space event. hold_limit still backs off the ID for every donor. */
+BOOST_AUTO_TEST_CASE(hold_budget_backs_off_per_donor) {
+    auto node = connected_node(8);
+    const auto known = tx(1), body = tx(2), denied = tx(3);
+    node.apply(tip_event({{known, 1}}), 0);
+    Time now = 1;
+    PollId poll = 0;
+    const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
+    const auto first = disclose(2, body);
+    BOOST_REQUIRE(first);
+    node.apply(refused_outcome(*first, body, RefusalReason::hold_budget), ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    BOOST_CHECK(!disclose(2, body));
+    const auto second = disclose(3, body);
+    BOOST_REQUIRE(second);
+    node.apply(refused_outcome(*second, body, RefusalReason::hold_budget), ++now);
+    BOOST_CHECK(!disclose(3, body));
+    BOOST_CHECK(!disclose(2, body));
+    const auto third = disclose(4, denied);
+    BOOST_REQUIRE(third);
+    auto limit = refused_outcome(*third, denied, RefusalReason::hold_limit);
+    limit.conflict_outpoints = {denied->spent_inputs().front()};
+    node.apply(limit, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    BOOST_CHECK(!disclose(5, denied));
+    BOOST_CHECK(!disclose(4, denied));
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 3U);
+    BOOST_CHECK_EQUAL(stats.counters.hold_budget_refusals, 2U);
+    for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged + peer.fault_marks_charged, 0U);
+    node.apply(HoldSpaceAvailable{}, ++now);
+    BOOST_CHECK(disclose(2, body));
+    BOOST_CHECK(disclose(5, denied));
+}
+/** §§7.3, 12: a donor's (donor, ID) backoff is bounded by its mark quota. Past it, that donor backs off
+ * every ID until the backoff clears, and other donors still fetch. The shared limit isn't reached. */
+BOOST_AUTO_TEST_CASE(a_donor_s_budget_backoff_is_bounded) {
+    auto config = base_config(5, 16);
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    Time now = 1;
+    PollId poll = 0;
+    const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
+    // §12 at M=16: max(16, (8*16+128)/64) = 16 entries for one donor.
+    constexpr std::uint64_t SHARE = 16;
+    for (std::uint64_t i = 0; i <= SHARE; ++i) {
+        const auto t = tx(100 + i);
+        const auto fetch = disclose(2, t);
+        BOOST_REQUIRE(fetch);
+        node.apply(refused_outcome(*fetch, t, RefusalReason::hold_budget), ++now);
+        BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    }
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, SHARE);
+    BOOST_CHECK_EQUAL(stats.counters.hold_budget_refusals, SHARE + 1);
+    BOOST_CHECK(!stats.suspended_unadmitted);
+    BOOST_CHECK(!disclose(2, tx(200)));
+    BOOST_CHECK(disclose(3, tx(200)));
+    BOOST_CHECK(disclose(3, tx(100)));
+    node.apply(HoldSpaceAvailable{}, ++now);
+    BOOST_CHECK(disclose(2, tx(201)));
+    BOOST_CHECK(disclose(2, tx(101)));
+}
+/** §11.6: a disconnected donor's (donor, ID) backoff goes with it, and a tip reset clears all of it. */
+BOOST_AUTO_TEST_CASE(budget_backoff_leaves_with_its_donor_and_the_tip) {
+    auto node = connected_node(8);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    Time now = 1;
+    PollId poll = 0;
+    const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
+    const auto body = tx(2);
+    for (const PeerId peer : {PeerId{2}, PeerId{3}}) {
+        const auto fetch = disclose(peer, body);
+        BOOST_REQUIRE(fetch);
+        node.apply(refused_outcome(*fetch, body, RefusalReason::hold_budget), ++now);
+    }
+    const auto stored = [&] {
+        for (const auto &a : node.stats().allocations) if (a.resource == "local_rejected") return a.live_records;
+        return std::uint64_t{0};
+    };
+    BOOST_CHECK_EQUAL(stored(), 2U);
+    node.apply(PeerDisconnected{2}, ++now);
+    BOOST_CHECK_EQUAL(stored(), 1U);
+    BOOST_CHECK(!disclose(3, body));
+    node.apply(tip_event({{tx(1), 1}}, 2), ++now);
+    BOOST_CHECK_EQUAL(stored(), 0U);
+    BOOST_CHECK(disclose(3, body));
+}
+/** §7.3: hold_budget in node scope backs off the ID for every donor, so donors can't each refetch at
+ * once and drain a node-wide limit. A space event clears it. */
+BOOST_AUTO_TEST_CASE(hold_budget_in_node_scope_backs_off_every_donor) {
+    auto node = connected_node(8);
+    const auto body = tx(2);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    Time now = 1;
+    PollId poll = 0;
+    const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
+    const auto first = disclose(2, body);
+    BOOST_REQUIRE(first);
+    auto refused = refused_outcome(*first, body, RefusalReason::hold_budget);
+    refused.hold_scope = HoldScope::node;
+    node.apply(refused, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    for (const PeerId peer : {PeerId{2}, PeerId{3}, PeerId{4}, PeerId{8}}) BOOST_CHECK(!disclose(peer, body));
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
+    BOOST_CHECK_EQUAL(stats.counters.hold_budget_refusals, 1U);
+    for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged + peer.fault_marks_charged, 0U);
+    node.apply(HoldSpaceAvailable{}, ++now);
+    BOOST_CHECK(disclose(3, body));
+}
+/** §7.3: hold_scope is required with hold_budget and illegal on any other outcome, checked before
+ * anything changes, as conflict_outpoints is. */
+BOOST_AUTO_TEST_CASE(hold_scope_is_required_with_hold_budget_and_illegal_otherwise) {
+    struct Row {
+        const char *name;
+        BodyStatus status;
+        RefusalReason reason;
+        std::optional<HoldScope> scope;
+    };
+    const std::vector<Row> rows{
+        {"hold_budget without a scope", BodyStatus::refused, RefusalReason::hold_budget, std::nullopt},
+        {"policy with a scope", BodyStatus::refused, RefusalReason::policy, HoldScope::donor},
+        {"hold_limit with a scope", BodyStatus::refused, RefusalReason::hold_limit, HoldScope::node},
+        {"frozen_conflict with a scope", BodyStatus::refused, RefusalReason::frozen_conflict, HoldScope::donor},
+        {"held with a scope", BodyStatus::held, RefusalReason::resource, HoldScope::donor},
+        {"invalid with a scope", BodyStatus::invalid, RefusalReason::resource, HoldScope::node},
+    };
+    for (const auto &row : rows) {
+        BOOST_TEST_CONTEXT(row.name) {
+            auto node = connected_node(8);
+            const auto body = tx(2);
+            node.apply(tip_event({{tx(1), 1}}), 0);
+            const auto fetch = disclose_one(node, 2, body, 1, 2);
+            BOOST_REQUIRE(fetch);
+            auto outcome = refused_outcome(*fetch, body, row.reason);
+            outcome.status = row.status;
+            outcome.hold_scope = row.scope;
+            if (row.reason == RefusalReason::hold_limit) outcome.conflict_outpoints = {body->spent_inputs().front()};
+            const auto before = node.stats();
+            node.apply(outcome, 3);
+            BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+            const auto after = node.stats();
+            BOOST_CHECK_EQUAL(after.records.size(), before.records.size());
+            BOOST_CHECK_EQUAL(after.counters.hold_backoffs, 0U);
+            BOOST_CHECK_EQUAL(after.counters.hold_budget_refusals, 0U);
+            // The token is still live, so a legal outcome is then accepted.
+            auto legal = refused_outcome(*fetch, body, RefusalReason::hold_budget);
+            node.apply(legal, 4);
+            BOOST_CHECK(node.last_error() == ApiError::ok);
+            BOOST_CHECK_EQUAL(node.stats().counters.hold_budget_refusals, 1U);
+        }
+    }
 }
 /** §5.4: `min_cut_interval` delays only a cut that returns no body. A parent fetched after its child
  * leaves both active and out of W, so when the anchor goes the cut runs at the next timer however long
