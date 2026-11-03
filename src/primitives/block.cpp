@@ -25,7 +25,7 @@ std::string CBlock::ToString() const {
     s << strprintf("CBlock(hash=%s, ver=0x%08x, hashPrevBlock=%s, "
                    "hashMerkleRoot=%s, nTime=%u, nBits=%08x, nNonce=%u, "
                    "vtx=%u)\n",
-                   GetHash().ToString(), nVersion, hashPrevBlock.ToString(),
+                   GetHash().ToString(), nHeaderVersion, hashPrevBlock.ToString(),
                    hashMerkleRoot.ToString(), GetBlockTime(), nBits, nNonce, vtx.size());
     for (const auto &tx : vtx) {
         s << "  " << tx->ToString() << "\n";
