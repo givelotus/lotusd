@@ -322,6 +322,11 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     header.SetBlockTime(static_cast<uint32_t>(gbt_res.find_value("curtime").getInt<int64_t>()));
     header.nBits = tmpl.nBits;
     header.nNonce = 0;
+    header.nHeight = uint64_t(tmpl.next_height);
+    header.SetSize(lotus::v2::HEADER_SIZE +
+                   GetSizeOfCompactSize(1 + tmpl.non_coinbase_txs.size()) +
+                   ::GetSerializeSize(coinbaseTx) +
+                   tmpl.non_cb_serialized_size);
 
     while (!CheckProofOfWork(header.GetHash(), header.nBits, consensusParams)) {
         ++header.nNonce;
@@ -330,7 +335,7 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     DataStream ss_hdr{};
     ss_hdr << header;
     const std::string header_hex = HexStr(ss_hdr);
-    BOOST_CHECK_EQUAL(header_hex.size(), 160U); // 80-byte CBlockHeader
+    BOOST_CHECK_EQUAL(header_hex.size(), 268U); // 134-byte CBlockHeader
     const std::string coinbase_hex = EncodeHexTx(CTransaction(coinbaseTx));
 
     JSONRPCRequest submit_req;
@@ -392,12 +397,12 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_mineraddress_and_submitsealedblock) {
     UniValue gbt_res = gbt_future.get();
     pool.join();
 
-    // Verify 80-byte CBlockHeader (160 hex chars), coinbasetxhex, and blocksize
+    // Verify 134-byte CBlockHeader (268 hex chars), coinbasetxhex, and blocksize
     const std::string header_hex = gbt_res.find_value("headerhex").get_str();
     const std::string cb_hex = gbt_res.find_value("coinbasetxhex").get_str();
-    BOOST_CHECK_EQUAL(header_hex.size(), 160U);
+    BOOST_CHECK_EQUAL(header_hex.size(), 268U);
     BOOST_CHECK(!cb_hex.empty());
-    BOOST_CHECK_GT(gbt_res.find_value("blocksize").getInt<int64_t>(), 80);
+    BOOST_CHECK_GT(gbt_res.find_value("blocksize").getInt<int64_t>(), 134);
 
     CMutableTransaction decoded_cb;
     BOOST_REQUIRE(DecodeHexTx(decoded_cb, cb_hex));
