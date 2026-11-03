@@ -109,7 +109,7 @@ public:
         }
 
         // block header
-        READWRITE(obj.nVersion);
+        READWRITE(obj.nHeaderVersion);
         READWRITE(obj.hashPrev);
         READWRITE(obj.hashMerkleRoot);
         READWRITE(obj.nTime);
@@ -119,7 +119,7 @@ public:
 
     BlockHash ConstructBlockHash() const {
         CBlockHeader block;
-        block.nHeaderVersion = nVersion;
+        block.nHeaderVersion = nHeaderVersion;
         block.hashPrevBlock = hashPrev;
         block.hashMerkleRoot = hashMerkleRoot;
         block.SetBlockTime(nTime);
