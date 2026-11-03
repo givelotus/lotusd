@@ -38,6 +38,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <future>
 #include <map>
@@ -1251,12 +1252,28 @@ void SnowstormHost::OwnerThread() {
 ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
     m_last_time = std::max(m_last_time, ClockNow());
     const auto apply_from{std::chrono::steady_clock::now()};
+    const auto thread_cpu_us{[] {
+        timespec ts{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return int64_t{ts.tv_sec} * 1000000 + ts.tv_nsec / 1000;
+    }};
+    const int64_t cpu_from{thread_cpu_us()};
     m_owner_applying.store(int(event.index()));
     ss::Actions actions{m_core->apply(event, m_last_time)};
     m_owner_applying.store(-1);
     const int64_t apply_us{std::chrono::duration_cast<std::chrono::microseconds>(
                                std::chrono::steady_clock::now() - apply_from)
                                .count()};
+    // A slow call with little CPU was descheduled; with CPU near the wall time,
+    // the call itself cost that much.
+    if (apply_us > 1000000) {
+        const auto *frame{std::get_if<ss::WireMessage>(&event)};
+        LogPrintf("snowstorm: core call took %d ms wall, %d ms thread CPU: event %d, "
+                  "frame kind %d, %u bytes\n",
+                  apply_us / 1000, (thread_cpu_us() - cpu_from) / 1000, int(event.index()),
+                  frame && frame->bytes.size() > 1 ? int(frame->bytes[1]) : -1,
+                  frame ? frame->bytes.size() : 0);
+    }
     if (apply_us > m_pass_apply_max_us) {
         m_pass_apply_max_us = apply_us;
         m_pass_apply_max_kind = int(event.index());
