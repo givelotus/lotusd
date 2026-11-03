@@ -68,7 +68,7 @@ static void SealedBlockMerkleSpine(benchmark::Bench &bench) {
     lotus::v2::ComputeNullMerkleRootAndBranch(non_cb_txs, null_root, branch);
 
     lotus::v2::SealedBlock sb;
-    sb.header.nVersion = 1;
+    sb.header.nHeaderVersion = 1;
     sb.header.nBits = 0x207fffff;
     sb.tx_coinbase = cb_tx;
     sb.coinbase_merkle_branch = branch;
