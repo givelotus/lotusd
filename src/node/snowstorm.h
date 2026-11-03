@@ -38,6 +38,10 @@ static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
 //! Seconds in the mempool before an unfrozen body is relayed despite exclusive
 //! mode. An unmeasured placeholder, above most freeze times for a burst.
 static constexpr int64_t DEFAULT_SNOWSTORM_STALLED_RELAY_S{30};
+//! Each donor's share of the waiting set, as a divisor, binding once the set is
+//! half full (-snowstormwaitshare, -snowstormwaitsharepressure).
+static constexpr int64_t DEFAULT_SNOWSTORM_WAIT_SHARE{8};
+static constexpr bool DEFAULT_SNOWSTORM_WAIT_SHARE_PRESSURE{true};
 //! Wire names. These stay string-typed until the protocol stabilises.
 inline constexpr std::string_view SNOWSTORM_MSG_CORE{"snowstorm"};
 inline constexpr std::string_view SNOWSTORM_MSG_GETBODY{"ssgetbody"};
