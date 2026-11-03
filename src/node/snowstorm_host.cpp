@@ -792,8 +792,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_waiting_cap(size_t(std::max<int64_t>(
           1, args.GetIntArg("-snowstormwaitcap", int64_t(MAX_WAITING_FOR_PARENT))))),
       m_waiting_transient(args.GetBoolArg("-snowstormwaittransient", true)),
-      m_waiting_share(size_t(std::max<int64_t>(0, args.GetIntArg("-snowstormwaitshare", 0)))),
-      m_waiting_share_pressure(args.GetBoolArg("-snowstormwaitsharepressure", false)),
+      m_waiting_share(size_t(std::max<int64_t>(0, args.GetIntArg("-snowstormwaitshare", DEFAULT_SNOWSTORM_WAIT_SHARE)))),
+      m_waiting_share_pressure(args.GetBoolArg("-snowstormwaitsharepressure", DEFAULT_SNOWSTORM_WAIT_SHARE_PRESSURE)),
       m_waiting_charge_donor(args.GetBoolArg("-snowstormwaitchargedonor", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
       m_trace(args.GetBoolArg("-snowstormtrace", false)) {
