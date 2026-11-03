@@ -42,7 +42,7 @@ static CBlock CreateGenesisBlock(const char *pszTimestamp,
     genesis.SetBlockTime(nTime);
     genesis.nBits = nBits;
     genesis.nNonce = nNonce;
-    genesis.nVersion = nVersion;
+    genesis.nHeaderVersion = nVersion;
     genesis.vtx.push_back(MakeTransactionRef(std::move(txNew)));
     genesis.hashPrevBlock.SetNull();
     genesis.hashMerkleRoot = BlockMerkleRoot(genesis);

@@ -119,7 +119,7 @@ public:
 
     BlockHash ConstructBlockHash() const {
         CBlockHeader block;
-        block.nVersion = nVersion;
+        block.nHeaderVersion = nVersion;
         block.hashPrevBlock = hashPrev;
         block.hashMerkleRoot = hashMerkleRoot;
         block.SetBlockTime(nTime);
