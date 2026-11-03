@@ -1244,6 +1244,8 @@ BOOST_AUTO_TEST_CASE(one_donor_can_fill_the_waiting_set) {
     SendOrphan(*this, PEER_B, 9);
     BOOST_REQUIRE(OutcomeArrives(9));
     BOOST_CHECK(state->Outcomes(9)[0].refusal == ss::RefusalReason::hold_budget);
+    // A full waiting set is the node's: another donor would meet it too.
+    BOOST_CHECK(state->Outcomes(9)[0].hold_scope == ss::HoldScope::node);
     BOOST_CHECK_EQUAL(HostCounter("wait_refused_cap"), 1);
 }
 
@@ -1255,6 +1257,7 @@ BOOST_AUTO_TEST_CASE(a_donor_share_leaves_room_for_others) {
     for (uint64_t id{1}; id <= 3; ++id) SendOrphan(*this, PEER_A, id);
     BOOST_REQUIRE(OutcomeArrives(3));
     BOOST_CHECK(state->Outcomes(3)[0].refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK(state->Outcomes(3)[0].hold_scope == ss::HoldScope::donor);
     BOOST_CHECK_EQUAL(HostCounter("wait_refused_share"), 1);
     BOOST_CHECK_EQUAL(FetchCounter("waiting_for_parent"), 2);
     SendOrphan(*this, PEER_B, 4);
