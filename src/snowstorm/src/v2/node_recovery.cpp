@@ -233,7 +233,7 @@ void SnowstormNode::Impl::lost_fetch(ShortId id, Record &record, PeerId failed) 
         }
     }
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         enter_final_wait(id, record);
     } else {
         end_record(id, true);
@@ -268,7 +268,7 @@ bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, Pee
  * adopts replacement would add a host action here, and no other rule consults a refusal. */
 void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash) {
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         hashes_[id] = hash;
         enter_final_wait(id, record);
         return;
@@ -286,7 +286,7 @@ void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const T
     enter_hold_backoff(id);
     apply_hold_limit_marks(outpoints);
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         hashes_[id] = hash;
         enter_final_wait(id, record);
     } else {
@@ -299,7 +299,7 @@ void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const 
     ++counters_.hold_budget_refusals;
     enter_hold_backoff(id);
     const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0) {
+    if (item != items_.end() && item->second.finality == Finality::final_in) {
         hashes_[id] = hash;
         enter_final_wait(id, record);
     } else {
@@ -425,7 +425,7 @@ void SnowstormNode::Impl::expire_records() {
         const auto id = deadlines_.begin()->second;
         const auto &record = records_.find(id)->second;
         const auto item = items_.find(id);
-        const bool final_in = item != items_.end() && item->second.finality == Finality::final_in && item->second.active_bodies == 0;
+        const bool final_in = item != items_.end() && item->second.finality == Finality::final_in;
         if (record.state == RecordState::awaiting_admission && !final_in) {
             ++counters_.awaiting_admission_expired;
             end_record(id, true);
