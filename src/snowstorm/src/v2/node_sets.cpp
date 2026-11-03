@@ -238,8 +238,10 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
             report_double_final(body, false);
-            // §8.5: a membership event. Any tracked rival makes a conflict set, and a bucket can change its body.
-            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body)) {
+            // §8.5: a membership event. Any tracked rival makes a conflict set, a bucket can change its body,
+            // and a parent stored OUT unmeets an active child's requirement, which can take the child out of W.
+            if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body) ||
+                has_active_child(body)) {
                 if (can_update_alone(body)) update_alone(body);
                 else recompute_candidate();
             }
