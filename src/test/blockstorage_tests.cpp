@@ -48,11 +48,11 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
         CBlockIndex *pindex = active_tip->GetAncestor(height);
         CBlock block;
         BOOST_CHECK(chainman.m_blockman.ReadBlock(block, *pindex));
-        // + 81 = CBlockHeader + CompactSize
+        // + 135 = 134-byte CBlockHeader + CompactSize
         CheckReadTx(
             chainman.m_blockman,
             WITH_LOCK(cs_main,
-                      return FlatFilePos(pindex->nFile, pindex->nDataPos + 81)),
+                      return FlatFilePos(pindex->nFile, pindex->nDataPos + 135)),
             *block.vtx[0]);
     }
 
@@ -75,14 +75,14 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
     // Check coinbase tx
     CheckReadTx(chainman.m_blockman,
                 WITH_LOCK(cs_main, return FlatFilePos(ptest->nFile,
-                                                      ptest->nDataPos + 81)),
+                                                      ptest->nDataPos + 135)),
                 *testBlock.vtx[0]);
     // Check 2nd tx
     CheckReadTx(
         chainman.m_blockman,
         WITH_LOCK(cs_main,
                   return FlatFilePos(ptest->nFile,
-                                     ptest->nDataPos + 81 +
+                                     ptest->nDataPos + 135 +
                                          ::GetSerializeSize(testBlock.vtx[0]))),
         *testBlock.vtx[1]);
     // Check undo data of 2nd tx
