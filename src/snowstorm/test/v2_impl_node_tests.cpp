@@ -4032,6 +4032,60 @@ BOOST_AUTO_TEST_CASE(a_parent_admitted_after_its_active_child_blocks_it_at_once)
     BOOST_CHECK(!body_of(stats, child).effective_in);
     BOOST_CHECK(stats.working_root != root);
 }
+/** §5.4: `min_cut_interval` delays only a cut that returns no body. A parent fetched after its child
+ * leaves both active and out of W, so when the anchor goes the cut runs at the next timer however long
+ * the interval. With nothing to return, a first selection still waits for it. */
+BOOST_AUTO_TEST_CASE(a_cut_that_returns_a_body_ignores_the_interval) {
+    constexpr Time INTERVAL = 1000000000;
+    auto config = base_config(5);
+    config.min_cut_interval = INTERVAL;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto parent = tx(40), anchor = tx(41);
+    const auto child = spending(3, std::vector<OutPointKey>{OutPointKey{parent->txid(), 0}});
+    node.apply(tip_event({{anchor, 1}, {child, 2}}), 0);
+    Time now = 1000000;
+    node.apply(EpochCutRequest{}, now);
+    auto ids = node.stats().advertised_ids;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(parent)), id_of(parent));
+    FetchId fetch{};
+    bool fetched = false;
+    for (const auto &action : node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, ++now)) {
+        if (const auto *f = std::get_if<FetchBody>(&action)) {
+            fetch = f->fetch_id;
+            fetched = true;
+        }
+    }
+    BOOST_REQUIRE(fetched);
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch;
+    outcome.status = BodyStatus::held;
+    outcome.binding = BodyBinding::matched;
+    outcome.body_tx_hash = parent->tx_hash();
+    node.apply(outcome, ++now);
+    node.apply(TxAdmitted{{parent, 5}, 5}, now);
+    node.apply(removal(anchor, 1, 6), ++now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(stats.idle);
+    BOOST_REQUIRE(body_of(stats, parent).body_class == BodyClass::active);
+    const auto cuts = stats.counters.cuts_performed;
+    node.apply(TimerFired{}, ++now);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.cuts_performed, cuts + 1);
+    BOOST_CHECK(body_of(stats, parent).effective_in);
+    BOOST_CHECK(body_of(stats, child).effective_in);
+    // Nothing active or retired is left once both go, so the next body waits for the interval.
+    const auto cut_at = now;
+    node.apply(removal(child, 2, 7), ++now);
+    node.apply(removal(parent, 5, 8), ++now);
+    const auto next = tx(42);
+    node.apply(TxAdmitted{{next, 6}, 9}, ++now);
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(TimerFired{}, ++now);
+    BOOST_CHECK(body_of(node.stats(), next).body_class == BodyClass::open);
+    node.apply(TimerFired{}, cut_at + INTERVAL);
+    BOOST_CHECK(body_of(node.stats(), next).body_class == BodyClass::active);
+}
 /** A cone disclosed one ID per frame, or fetched parents first, walks a few times however large it is.
  * Fetched children first, it walks at most once per admission. */
 BOOST_AUTO_TEST_CASE(a_cone_activates_without_walking) {
