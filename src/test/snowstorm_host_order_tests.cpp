@@ -1218,6 +1218,49 @@ BOOST_AUTO_TEST_CASE(child_past_its_waiting_deadline_as_context_for_a_control) {
     BOOST_CHECK(outcome.refusal == ss::RefusalReason::context);
 }
 
+namespace {
+//! Has `peer` deliver a child whose parent nobody has, as fetch `id`.
+void SendOrphan(OrderSetup &t, NodeId peer, uint64_t id) {
+    const auto parent{t.NewTx()};
+    const auto child{admission_test::SignedChild(t.wallet, parent, 0, true)};
+    t.Fetch(peer, t.ShortIdOf(child), id);
+    t.SendBody(peer, id, child);
+}
+void WaitForWaiting(OrderSetup &t, int64_t count) {
+    for (int i{0}; i < 200 && t.FetchCounter("waiting_for_parent") < count; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(one_donor_can_fill_the_waiting_set) {
+    // Review of contract v5.12, M1: the set has no share per donor.
+    args.ForceSetArg("-snowstormwaitcap", "8");
+    StartHost();
+    for (uint64_t id{1}; id <= 8; ++id) SendOrphan(*this, PEER_A, id);
+    WaitForWaiting(*this, 8);
+    BOOST_CHECK_EQUAL(FetchCounter("waiting_for_parent"), 8);
+    SendOrphan(*this, PEER_B, 9);
+    BOOST_REQUIRE(OutcomeArrives(9));
+    BOOST_CHECK(state->Outcomes(9)[0].refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK_EQUAL(HostCounter("wait_refused_cap"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_donor_share_leaves_room_for_others) {
+    args.ForceSetArg("-snowstormwaitcap", "8");
+    args.ForceSetArg("-snowstormwaitshare", "4");
+    StartHost();
+    for (uint64_t id{1}; id <= 3; ++id) SendOrphan(*this, PEER_A, id);
+    BOOST_REQUIRE(OutcomeArrives(3));
+    BOOST_CHECK(state->Outcomes(3)[0].refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK_EQUAL(HostCounter("wait_refused_share"), 1);
+    BOOST_CHECK_EQUAL(FetchCounter("waiting_for_parent"), 2);
+    SendOrphan(*this, PEER_B, 4);
+    WaitForWaiting(*this, 3);
+    BOOST_CHECK_EQUAL(FetchCounter("waiting_for_parent"), 3);
+    BOOST_CHECK(state->Outcomes(4).empty());
+}
+
 BOOST_AUTO_TEST_CASE(tip_change_settles_removals_and_tokens) {
     StartHost();
     const auto mined{NewTx()};
