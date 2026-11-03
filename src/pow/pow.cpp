@@ -71,6 +71,12 @@ bool PermittedDifficultyTransition(const Consensus::Params &params,
 
 bool CheckProofOfWork(const BlockHash &hash, uint32_t nBits,
                       const Consensus::Params &params) {
+    // The main and test genesis blocks keep their original fields and are not
+    // mined again for the new block ID, so they are accepted by hash.
+    if (!params.hashGenesisBlock.IsNull() && hash == params.hashGenesisBlock) {
+        return true;
+    }
+
     arith_uint256 bnTarget;
     if (!NBitsToTarget(params, nBits, bnTarget)) {
         return false;

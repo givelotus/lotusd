@@ -43,6 +43,7 @@ def get_empty_block(
 ) -> CBlock:
     block = CBlock()
     block.nVersion = 0x20000000
+    block.nHeight = height
     block.nTime = block_time
     block.hashPrevBlock = int(base_block_hash, 16)
     # difficulty retargeting is disabled in REGTEST chainparams
@@ -84,7 +85,7 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         self.log.info("Reproduce the assertion in the TestChain100Setup constructor.")
         mine_blocks(100)
         assert_equal(
-            tip, "5afde277a26b6f36aee8f61a1dbf755587e1c6be63e654a88abe2a1ff0fbfb05"
+            tip, "1da55bbba081e3d83fb44efbeee7efb5fc0bbef078dede3fe8264548dc430351"
         )
 
         self.log.info("Check m_assumeutxo_data at height 110.")
@@ -93,11 +94,11 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         assert_equal(info["blocks"], 110)
         assert_equal(
             info["bestblockhash"],
-            "47cfb2b77860d250060e78d3248bb050928765453cbcbdbc121e3c48b99a376c",
+            "16f08d3832cac92c2dc02d48238fcd7837b50cc57dc3353f15826e9558b0bf9c",
         )
         assert_equal(
             node.gettxoutsetinfo()["hash_serialized"],
-            "d754ca97ef24c5132f8d2147c19310b7a6bd136766430304735a73372fe36213",
+            "982172ab2fcae3ab053fb39524ad91e02c1ecef5f77f8e9623d2341600eec168",
         )
 
 
