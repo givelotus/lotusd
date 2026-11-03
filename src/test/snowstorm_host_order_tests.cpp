@@ -1186,6 +1186,38 @@ BOOST_AUTO_TEST_CASE(child_waits_for_parent) {
     BOOST_CHECK(InMempool(child));
 }
 
+namespace {
+ss::BodyOutcome ChildRefusedAtItsDeadline(OrderSetup &t) {
+    const auto parent{t.NewTx()};
+    const auto child{admission_test::SignedChild(t.wallet, parent, 0, true)};
+    t.Fetch(OrderSetup::PEER_A, t.ShortIdOf(child), 7);
+    t.SendBody(OrderSetup::PEER_A, 7, child);
+    BOOST_REQUIRE(t.OutcomeArrives(7));
+    const auto outcomes{t.state->Outcomes(7)};
+    BOOST_REQUIRE_EQUAL(outcomes.size(), 1U);
+    BOOST_CHECK_EQUAL(t.HostCounter("wait_refused_deadline"), 1);
+    return outcomes[0];
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(child_past_its_waiting_deadline_is_a_budget_refusal) {
+    // Its parent can still arrive, so the refusal mustn't last until the tip.
+    args.ForceSetArg("-snowstormfetchtimeoutms", "200");
+    StartHost();
+    const auto outcome{ChildRefusedAtItsDeadline(*this)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_budget);
+}
+
+BOOST_AUTO_TEST_CASE(child_past_its_waiting_deadline_as_context_for_a_control) {
+    args.ForceSetArg("-snowstormfetchtimeoutms", "200");
+    args.ForceSetArg("-snowstormwaittransient", "0");
+    StartHost();
+    const auto outcome{ChildRefusedAtItsDeadline(*this)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::context);
+}
+
 BOOST_AUTO_TEST_CASE(tip_change_settles_removals_and_tokens) {
     StartHost();
     const auto mined{NewTx()};
