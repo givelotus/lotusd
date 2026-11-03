@@ -510,6 +510,14 @@ private:
     //! Answer a child past its waiting deadline as not found from its donor.
     const bool m_waiting_charge_donor;
     std::atomic<bool> m_enough_peers{false};
+    //! For a caller that waits on the owner: when its current pass began (0 when
+    //! idle), what it is doing, and the core event it is applying (-1 for none).
+    std::atomic<int64_t> m_owner_pass_from{0};
+    std::atomic<int> m_owner_phase{0};
+    std::atomic<int> m_owner_applying{-1};
+    //! The longest core call in the current pass, by event index.
+    int64_t m_pass_apply_max_us{0};
+    int m_pass_apply_max_kind{-1};
     const Clock::time_point m_epoch{Clock::now()};
 
     std::unique_ptr<SnowstormJournal> m_journal;
@@ -1075,6 +1083,16 @@ void SnowstormHost::FillInfo(UniValue &out) {
     auto future{reply->get_future()};
     Push(EvInfo{reply});
     if (future.wait_for(std::chrono::seconds{30}) != std::future_status::ready) {
+        const int64_t from{m_owner_pass_from.load()};
+        size_t queued{0};
+        {
+            LOCK(m_inbox_mutex);
+            queued = m_inbox.size();
+        }
+        LogPrintf("snowstorm: owner did not answer in 30 s: pass running %d ms, phase %d, "
+                  "applying event %d, %u items queued\n",
+                  from ? (ClockNow() - from) / 1000 : int64_t{-1}, m_owner_phase.load(),
+                  m_owner_applying.load(), queued);
         throw std::runtime_error("Snowstorm owner did not answer");
     }
     out = future.get();
@@ -1134,19 +1152,34 @@ void SnowstormHost::OwnerThread() {
             break;
         }
         const snowstorm::Time busy_from{ClockNow()};
+        m_owner_pass_from.store(busy_from);
+        m_owner_phase.store(1);
+        m_pass_apply_max_us = 0;
+        m_pass_apply_max_kind = -1;
+        int64_t slowest_item_us{0};
+        size_t slowest_item_kind{0};
         m_diag.inbox_high_water = std::max<uint64_t>(m_diag.inbox_high_water, items.size());
         for (auto &item : items) {
             const int64_t lag{ClockNow() - item.queued_at};
             m_diag.inbox_lag_us += uint64_t(std::max<int64_t>(lag, 0));
             m_diag.inbox_lag_max_us = std::max(m_diag.inbox_lag_max_us, lag);
             ++m_diag.inbox_items;
+            const snowstorm::Time item_from{ClockNow()};
             std::visit([this](auto &ev) { Handle(ev); }, item.event);
+            if (ClockNow() - item_from > slowest_item_us) {
+                slowest_item_us = ClockNow() - item_from;
+                slowest_item_kind = item.event.index();
+            }
         }
+        const snowstorm::Time handled_at{ClockNow()};
+        m_owner_phase.store(2);
         // Journal entries above a capture wait until it is delivered.
         if (!m_capture_pending) {
             DrainJournal();
         }
+        m_owner_phase.store(3);
         CheckDeadlines(drained_at);
+        m_owner_phase.store(4);
         const snowstorm::Time now{ClockNow()};
         // A budget refills with time, so there is no event to wait for. It's one
         // refetch per body per second, and a further refusal restarts this.
@@ -1180,21 +1213,38 @@ void SnowstormHost::OwnerThread() {
             now >= m_last_repair + 1000000) {
             RepairMembership();
         }
+        m_owner_phase.store(5);
         FlushOutboxes();
         for (auto &[id, peer] : m_peers) {
             if (!peer.serve_queue.empty()) ServeQueued(id, peer);
         }
-        m_diag.owner_busy_us += uint64_t(ClockNow() - busy_from);
+        const int64_t pass_us{ClockNow() - busy_from};
+        m_diag.owner_busy_us += uint64_t(pass_us);
+        if (pass_us > 2000000) {
+            LogPrintf("snowstorm: owner pass took %d ms: %u items (slowest %d ms, kind %u), "
+                      "handling %d ms, longest core call %d ms (event %d)\n",
+                      pass_us / 1000, items.size(), slowest_item_us / 1000, slowest_item_kind,
+                      (handled_at - busy_from) / 1000, m_pass_apply_max_us / 1000,
+                      m_pass_apply_max_kind);
+        }
+        m_owner_pass_from.store(0);
+        m_owner_phase.store(0);
     }
 }
 
 ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
     m_last_time = std::max(m_last_time, ClockNow());
     const auto apply_from{std::chrono::steady_clock::now()};
+    m_owner_applying.store(int(event.index()));
     ss::Actions actions{m_core->apply(event, m_last_time)};
+    m_owner_applying.store(-1);
     const int64_t apply_us{std::chrono::duration_cast<std::chrono::microseconds>(
                                std::chrono::steady_clock::now() - apply_from)
                                .count()};
+    if (apply_us > m_pass_apply_max_us) {
+        m_pass_apply_max_us = apply_us;
+        m_pass_apply_max_kind = int(event.index());
+    }
     auto &timing{m_diag.apply[std::min<size_t>(event.index(), m_diag.apply.size() - 1)]};
     ++timing.calls;
     timing.total_us += uint64_t(apply_us);
