@@ -3749,6 +3749,417 @@ BOOST_AUTO_TEST_CASE(a_frame_over_a_quota_records_its_lowest_ids) {
         BOOST_CHECK_EQUAL(node.stats().counters.donor_quota_refusals, 30U);
     }
 }
+namespace {
+/** A node's life with a fixed pool of bodies whose parents arrive in any order: fans, chains and a few
+ * conflicts, admitted, disclosed, fetched, voted on, removed and cut. The digest covers every action,
+ * root, body and item, and the trace holds it after each step. */
+struct ActivationRun {
+    std::uint64_t digest{14695981039346656037ULL};
+    std::vector<std::uint64_t> trace;
+};
+ActivationRun activation_workload(std::uint64_t seed) {
+    std::mt19937_64 random(seed);
+    auto config = base_config(5, 2048);
+    config.contested_bound = 4 + random() % 8;
+    // A nonzero time makes when a clock first started visible.
+    if (random() % 3 != 0) config.contested_min_time = 500000 + static_cast<Time>(random() % 5000000);
+    SnowstormNode node(config);
+    ActivationRun run;
+    const auto mix = [&](std::uint64_t value) { run.digest = (run.digest ^ value) * 1099511628211ULL; };
+    // Shape: how often a body has a parent, how recent it is, and how often a coin is shared.
+    const auto parent_share = 1 + random() % 8, reach = 1 + random() % 40, conflict_share = random() % 3 == 0 ? 0 : 8 + random() % 40;
+    std::vector<TxHandle> pool;
+    for (std::uint64_t name = 1, count = 40 + random() % 120; name <= count; ++name) {
+        std::vector<OutPointKey> inputs;
+        if (!pool.empty() && random() % 8 < parent_share) {
+            const auto back = std::min<std::uint64_t>(pool.size(), 1 + random() % reach);
+            inputs.push_back({pool[pool.size() - back]->txid(), static_cast<std::uint32_t>(name)});
+        }
+        if (conflict_share != 0 && random() % conflict_share == 0) inputs.push_back({make_id(60000 + random() % 8, 3), 0});
+        if (inputs.empty()) inputs.push_back({make_id(90000 + name, 3), 0});
+        std::sort(inputs.begin(), inputs.end());
+        pool.push_back(spending(name, std::move(inputs)));
+    }
+    std::map<ShortId, TxHandle> by_id;
+    for (const auto &body : pool) by_id[id_of(body)] = body;
+    std::map<FetchId, ShortId> fetches;
+    std::map<ShortId, Incarnation> admitted;
+    Incarnation incarnation = 1;
+    JournalSeq seq = 1;
+    Time now = 1;
+    const auto note = [&](const Actions &actions) {
+        for (const auto &action : actions) {
+            mix(action.index());
+            if (const auto *send = std::get_if<Send>(&action)) {
+                mix(send->peer);
+                for (const auto byte : send->bytes) mix(byte);
+            } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
+                mix(fetch->short_id);
+                fetches[fetch->fetch_id] = fetch->short_id;
+            } else if (const auto *anomaly = std::get_if<ProtocolAnomaly>(&action)) {
+                mix(static_cast<std::uint64_t>(anomaly->kind));
+            }
+        }
+    };
+    const auto admit = [&](const TxHandle &body) {
+        if (admitted.count(id_of(body)) != 0) return;
+        admitted[id_of(body)] = incarnation;
+        note(node.apply(TxAdmitted{{body, incarnation++}, ++seq}, now));
+    };
+    const auto any = [&] { return pool[random() % pool.size()]; };
+    const auto subset = [&](std::uint64_t keep, std::uint64_t of) {
+        std::vector<ShortId> ids;
+        for (const auto &[id, body] : by_id) if (random() % of < keep) ids.push_back(id);
+        return ids;
+    };
+    for (PeerId peer = 1; peer <= 8; ++peer) note(node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0));
+    // An anchor every peer asserts keeps W nonempty for stretches, which is when a disclosure activates.
+    const auto anchor = tx(1000000);
+    by_id[id_of(anchor)] = anchor;
+    note(node.apply(tip_event({{anchor, incarnation++}}, seq), 0));
+    for (int step = 0; step < 300; ++step) {
+        now += 1 + static_cast<Time>(random() % 200000);
+        switch (random() % 9) {
+        case 0:
+            for (auto count = 1 + random() % 8; count > 0; --count) admit(any());
+            break;
+        case 1:
+        case 2: {
+            // One ID, the frame an attacker would split into.
+            const std::vector<ShortId> one{id_of(any())};
+            note(node.apply(WireMessage{static_cast<PeerId>(1 + random() % 8), disclosing_poll(node.stats(), one, static_cast<std::uint64_t>(step + 1))}, now));
+            break;
+        }
+        case 3:
+            note(node.apply(WireMessage{static_cast<PeerId>(1 + random() % 8), disclosing_poll(node.stats(), subset(1, 3), static_cast<std::uint64_t>(step + 1))}, now));
+            break;
+        case 4:
+            for (auto count = 1 + random() % 6; count > 0 && !fetches.empty(); --count) {
+                auto it = fetches.begin();
+                std::advance(it, static_cast<std::ptrdiff_t>(random() % fetches.size()));
+                const auto body = by_id.at(it->second);
+                BodyOutcome outcome;
+                outcome.fetch_id = it->first;
+                if (random() % 6 == 0) {
+                    outcome.status = BodyStatus::not_found;
+                    outcome.binding = BodyBinding::unbound;
+                    note(node.apply(outcome, now));
+                } else {
+                    outcome.status = BodyStatus::held;
+                    outcome.binding = BodyBinding::matched;
+                    outcome.body_tx_hash = body->tx_hash();
+                    note(node.apply(outcome, now));
+                    admit(body);
+                }
+                fetches.erase(it);
+            }
+            break;
+        case 5: {
+            const auto body = any();
+            const auto found = admitted.find(id_of(body));
+            if (found != admitted.end() && random() % 4 == 0) {
+                note(node.apply(removal(body, found->second, ++seq), now));
+                admitted.erase(found);
+            }
+            break;
+        }
+        case 6:
+            if (random() % 6 == 0) note(node.apply(EpochCutRequest{}, now));
+            break;
+        default: {
+            now += 2000000;
+            const auto opened = node.apply(TimerFired{}, now);
+            note(opened);
+            const auto advertised = node.stats().advertised_ids;
+            auto asserted = subset(1 + random() % 4, 4);
+            if (!std::binary_search(asserted.begin(), asserted.end(), id_of(anchor))) asserted.insert(std::lower_bound(asserted.begin(), asserted.end(), id_of(anchor)), id_of(anchor));
+            for (const auto &action : opened) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send == nullptr) continue;
+                const auto parsed = parse(send->bytes);
+                const auto *poll = parsed.message ? std::get_if<Poll>(&*parsed.message) : nullptr;
+                if (poll == nullptr) continue;
+                if (random() % 6 == 0) note(node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll->header, AbstainReason::resource_limited})}, now));
+                else note(node.apply(WireMessage{send->peer, frame(diff_for(*poll, advertised, asserted))}, now));
+            }
+            break;
+        }
+        }
+        const auto stats = node.stats();
+        mix(stats.epoch);
+        mix(stats.idle);
+        mix(stats.counters.root_changes);
+        mix(stats.counters.idle_disclosures);
+        mix(stats.counters.contested_sets);
+        for (const auto byte : stats.working_root) mix(byte);
+        for (const auto &body : stats.bodies) {
+            mix(body.item);
+            mix(static_cast<std::uint64_t>(body.body_class));
+            mix(body.effective_in * 4 + body.blocked_by_conflict * 2 + body.blocked_by_dependency);
+        }
+        for (const auto &item : stats.items) {
+            mix(item.item);
+            mix(static_cast<std::uint64_t>(item.preference));
+            mix(item.count_in);
+            mix(item.count_out);
+            mix(item.run_length);
+            mix(item.run_score);
+            mix(static_cast<std::uint64_t>(item.finality));
+        }
+        run.trace.push_back(run.digest);
+    }
+    return run;
+}
+} // namespace
+/** §8.5: updating an activated child with no rival by itself matches walking every body, at every step, and
+ * a walk run beside each update finds nothing to change. */
+BOOST_AUTO_TEST_CASE(an_activated_child_alone_matches_the_walk) {
+    const auto compared = [] {
+        const char *text = std::getenv("SNOWSTORM_ALONE_SEEDS");
+        return text != nullptr ? std::strtoull(text, nullptr, 10) : 60;
+    }();
+    const auto updates_before = detail::alone_updates.load();
+    for (std::uint64_t seed = 1; seed <= compared; ++seed) {
+        detail::alone_update_disabled = true;
+        const auto walked = activation_workload(seed);
+        detail::alone_update_disabled = false;
+        const auto alone = activation_workload(seed);
+        if (alone.digest != walked.digest) {
+            const auto first = static_cast<std::size_t>(std::mismatch(alone.trace.begin(), alone.trace.end(), walked.trace.begin()).first - alone.trace.begin());
+            BOOST_ERROR("seed " << seed << " first differs at step " << first);
+        }
+    }
+    BOOST_TEST_MESSAGE("updates without a walk: " << detail::alone_updates.load() - updates_before);
+    BOOST_CHECK_GT(detail::alone_updates.load(), updates_before + 150);
+    const auto mismatches = detail::reference_mismatches.load();
+    const auto checks = detail::reference_checks.load();
+    detail::reference_cache_check = true;
+    for (std::uint64_t seed = 1; seed <= compared; ++seed) (void)activation_workload(seed);
+    detail::reference_cache_check = false;
+    BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
+    BOOST_CHECK_GT(detail::reference_checks.load(), checks + 100);
+}
+/** §8.5: marks stay on an outpoint after its spenders go. A child arriving on one is contested, and only a
+ * walk sets that, so it doesn't update alone, even with no rival left and nothing else stale. */
+BOOST_AUTO_TEST_CASE(a_child_on_a_marked_outpoint_takes_the_walk) {
+    auto node = timed_node(5, 0);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto left = spender(1, shared), right = spender(2, shared), parent = tx(40), anchor = tx(41);
+    const auto child = spending(3, {OutPointKey{parent->txid(), 0}, shared});
+    node.apply(tip_event({{left, 1}, {right, 2}}), 0);
+    Time now = 0;
+    rounds_until_contested(node, now, 100000, 0, 2000000);
+    JournalSeq seq = 1;
+    node.apply(removal(left, 1, ++seq), now);
+    node.apply(removal(right, 2, ++seq), now);
+    node.apply(TxAdmitted{{anchor, 3}, ++seq}, now);
+    node.apply(EpochCutRequest{}, now);
+    BOOST_REQUIRE(!node.stats().idle);
+    node.apply(TxAdmitted{{parent, 4}, ++seq}, now);
+    node.apply(TxAdmitted{{child, 5}, ++seq}, now);
+    // The round's end walks, so nothing is stale when the child is disclosed.
+    quiet_round(node, now);
+    BOOST_REQUIRE(!node.stats().idle);
+    auto ids = node.stats().advertised_ids;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(child)), id_of(child));
+    const auto updates = detail::alone_updates.load();
+    node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, ++now);
+    BOOST_CHECK(body_of(node.stats(), child).body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(detail::alone_updates.load(), updates);
+}
+/** §8.5: a conflict between two open bodies starts its clock at the next walk. Skipping that walk would
+ * move the clock's start, so such an admission makes the next activation walk, unrelated as it is. */
+BOOST_AUTO_TEST_CASE(an_open_conflict_makes_the_next_activation_walk) {
+    auto node = timed_node(5, 2000000);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto parent = tx(40), anchor = tx(41), left = spender(1, shared), right = spender(2, shared);
+    const auto child = spending(3, std::vector<OutPointKey>{OutPointKey{parent->txid(), 0}});
+    node.apply(tip_event({{anchor, 1}, {parent, 2}, {child, 3}}), 0);
+    Time now = 0;
+    node.apply(EpochCutRequest{}, now);
+    // The cut made it active, and a frame activates only an open body, so it leaves and comes back.
+    node.apply(removal(child, 3, 2), now);
+    node.apply(TxAdmitted{{child, 4}, 3}, now);
+    quiet_round(node, now);
+    BOOST_REQUIRE(!node.stats().idle);
+    node.apply(TxAdmitted{{left, 5}, 4}, now);
+    node.apply(TxAdmitted{{right, 6}, 5}, now);
+    auto ids = node.stats().advertised_ids;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(child)), id_of(child));
+    const auto updates = detail::alone_updates.load();
+    const auto walks = detail::conflict_refreshes.load();
+    node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, ++now);
+    BOOST_CHECK(body_of(node.stats(), child).body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(detail::alone_updates.load(), updates);
+    BOOST_CHECK_GT(detail::conflict_refreshes.load(), walks);
+}
+/** §8.5: O ∪ W stays dependency-closed. A parent fetched and admitted after its child entered W is
+ * stored OUT and not kept, so the child leaves W in that same call, not at the next walk. */
+BOOST_AUTO_TEST_CASE(a_parent_admitted_after_its_active_child_blocks_it_at_once) {
+    auto node = connected_node(8);
+    const auto parent = tx(40), anchor = tx(41);
+    const auto child = spending(3, std::vector<OutPointKey>{OutPointKey{parent->txid(), 0}});
+    node.apply(tip_event({{anchor, 1}, {child, 2}}), 0);
+    Time now = 1000000;
+    node.apply(EpochCutRequest{}, now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(stats, child).effective_in);
+    auto ids = stats.advertised_ids;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(parent)), id_of(parent));
+    FetchId fetch{};
+    bool fetched = false;
+    for (const auto &action : node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, ++now)) {
+        if (const auto *f = std::get_if<FetchBody>(&action)) {
+            fetch = f->fetch_id;
+            fetched = true;
+        }
+    }
+    BOOST_REQUIRE(fetched);
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch;
+    outcome.status = BodyStatus::held;
+    outcome.binding = BodyBinding::matched;
+    outcome.body_tx_hash = parent->tx_hash();
+    node.apply(outcome, ++now);
+    const auto root = node.stats().working_root;
+    node.apply(TxAdmitted{{parent, 5}, 5}, now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, parent).body_class == BodyClass::active);
+    BOOST_CHECK(!body_of(stats, parent).effective_in);
+    BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, child).effective_in);
+    BOOST_CHECK(stats.working_root != root);
+}
+/** §5.4: `min_cut_interval` delays only a cut that returns no body. A parent fetched after its child
+ * leaves both active and out of W, so when the anchor goes the cut runs at the next timer however long
+ * the interval. With nothing to return, a first selection still waits for it. */
+BOOST_AUTO_TEST_CASE(a_cut_that_returns_a_body_ignores_the_interval) {
+    constexpr Time INTERVAL = 1000000000;
+    auto config = base_config(5);
+    config.min_cut_interval = INTERVAL;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto parent = tx(40), anchor = tx(41);
+    const auto child = spending(3, std::vector<OutPointKey>{OutPointKey{parent->txid(), 0}});
+    node.apply(tip_event({{anchor, 1}, {child, 2}}), 0);
+    Time now = 1000000;
+    node.apply(EpochCutRequest{}, now);
+    auto ids = node.stats().advertised_ids;
+    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(parent)), id_of(parent));
+    FetchId fetch{};
+    bool fetched = false;
+    for (const auto &action : node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, ++now)) {
+        if (const auto *f = std::get_if<FetchBody>(&action)) {
+            fetch = f->fetch_id;
+            fetched = true;
+        }
+    }
+    BOOST_REQUIRE(fetched);
+    BodyOutcome outcome;
+    outcome.fetch_id = fetch;
+    outcome.status = BodyStatus::held;
+    outcome.binding = BodyBinding::matched;
+    outcome.body_tx_hash = parent->tx_hash();
+    node.apply(outcome, ++now);
+    node.apply(TxAdmitted{{parent, 5}, 5}, now);
+    node.apply(removal(anchor, 1, 6), ++now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(stats.idle);
+    BOOST_REQUIRE(body_of(stats, parent).body_class == BodyClass::active);
+    const auto cuts = stats.counters.cuts_performed;
+    node.apply(TimerFired{}, ++now);
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.cuts_performed, cuts + 1);
+    BOOST_CHECK(body_of(stats, parent).effective_in);
+    BOOST_CHECK(body_of(stats, child).effective_in);
+    // Nothing active or retired is left once both go, so the next body waits for the interval.
+    const auto cut_at = now;
+    node.apply(removal(child, 2, 7), ++now);
+    node.apply(removal(parent, 5, 8), ++now);
+    const auto next = tx(42);
+    node.apply(TxAdmitted{{next, 6}, 9}, ++now);
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(TimerFired{}, ++now);
+    BOOST_CHECK(body_of(node.stats(), next).body_class == BodyClass::open);
+    node.apply(TimerFired{}, cut_at + INTERVAL);
+    BOOST_CHECK(body_of(node.stats(), next).body_class == BodyClass::active);
+}
+/** A cone disclosed one ID per frame, or fetched parents first, walks a few times however large it is.
+ * Fetched children first, it walks at most once per admission. */
+BOOST_AUTO_TEST_CASE(a_cone_activates_without_walking) {
+    constexpr std::uint64_t BODIES = 400;
+    std::vector<TxHandle> cone;
+    for (std::uint64_t i = 0; i < BODIES; ++i) {
+        const OutPointKey input = i == 0 ? OutPointKey{make_id(70000, 3), 0} : OutPointKey{cone[static_cast<std::size_t>((i - 1) / 2)]->txid(), static_cast<std::uint32_t>(i)};
+        cone.push_back(spending(10 + i, std::vector<OutPointKey>{input}));
+    }
+    const auto busy_node = [] {
+        auto config = base_config(5, 4096);
+        config.responder_budget = {std::uint64_t{1} << 40, std::uint64_t{1} << 40, 1, std::uint64_t{1} << 40, std::uint64_t{1} << 40};
+        SnowstormNode node(config);
+        for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+        node.apply(tip_event({{tx(1), 1}}), 0);
+        node.apply(TimerFired{}, 1000000);
+        BOOST_REQUIRE(!node.stats().idle);
+        return node;
+    };
+    {
+        // Open bodies, then one frame per ID.
+        auto node = busy_node();
+        Time now = 1000001;
+        JournalSeq seq = 1;
+        for (std::uint64_t i = 0; i < BODIES; ++i) node.apply(TxAdmitted{{cone[static_cast<std::size_t>(i)], i + 2}, ++seq}, now);
+        const auto before = detail::conflict_refreshes.load();
+        for (std::uint64_t i = 0; i < BODIES; ++i) {
+            const std::vector<ShortId> one{id_of(cone[static_cast<std::size_t>(i)])};
+            // Every advertised ID has to cancel, so the poll holds them too.
+            auto ids = node.stats().advertised_ids;
+            ids.insert(std::lower_bound(ids.begin(), ids.end(), one[0]), one[0]);
+            node.apply(WireMessage{static_cast<PeerId>(1 + i % 8), disclosing_poll(node.stats(), ids, i + 1)}, ++now);
+        }
+        BOOST_CHECK_LE(detail::conflict_refreshes.load() - before, 8U);
+        BOOST_CHECK_EQUAL(node.stats().advertised_ids.size(), BODIES + 1);
+    }
+    for (const bool parents_first : {true, false}) {
+        // Disclosed, then fetched.
+        auto node = busy_node();
+        Time now = 1000001;
+        JournalSeq seq = 1;
+        std::vector<ShortId> ids;
+        for (const auto &body : cone) ids.push_back(id_of(body));
+        std::sort(ids.begin(), ids.end());
+        std::map<ShortId, FetchId> fetches;
+        // Over a donor's quota, so a few frames from different peers.
+        for (PeerId peer = 1; peer <= 8; ++peer) {
+            for (const auto &action : node.apply(WireMessage{peer, disclosing_poll(node.stats(), ids, peer)}, ++now)) {
+                if (const auto *fetch = std::get_if<FetchBody>(&action)) fetches[fetch->short_id] = fetch->fetch_id;
+            }
+        }
+        BOOST_REQUIRE_GT(fetches.size(), BODIES / 8);
+        auto order = cone;
+        if (!parents_first) std::reverse(order.begin(), order.end());
+        const auto before = detail::conflict_refreshes.load();
+        std::uint64_t admitted = 0;
+        for (const auto &body : order) {
+            const auto found = fetches.find(id_of(body));
+            if (found == fetches.end()) continue;
+            BodyOutcome outcome;
+            outcome.fetch_id = found->second;
+            outcome.status = BodyStatus::held;
+            outcome.binding = BodyBinding::matched;
+            outcome.body_tx_hash = body->tx_hash();
+            node.apply(outcome, ++now);
+            node.apply(TxAdmitted{{body, ++admitted + 1}, ++seq}, now);
+        }
+        const auto walks = detail::conflict_refreshes.load() - before;
+        BOOST_CHECK_GT(admitted, BODIES / 8);
+        // Children first, each parent stored OUT takes its active child out of W, so it walks (§8.5).
+        if (parents_first) BOOST_CHECK_LE(walks, 8U);
+        else BOOST_CHECK_LE(walks, admitted + 8U);
+    }
+}
 /** One frame walks the conflict sets a bounded number of times, whatever it discloses, idle or not, across
  * a cone or conflict pairs. Each walk is O(bodies), so one per ID was quadratic. */
 BOOST_AUTO_TEST_CASE(a_frame_walks_the_conflict_sets_once) {
