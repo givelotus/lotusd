@@ -275,6 +275,7 @@ private:
     void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
     void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
     bool idle_cut_ready() const noexcept;
+    Time idle_cut_interval() const noexcept;
     bool cut_rate_allows() const noexcept;
     void open_set_changed();
     void perform_automatic_cut();
