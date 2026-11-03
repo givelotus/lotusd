@@ -217,8 +217,8 @@ BOOST_AUTO_TEST_CASE(blockmanager_flush_block_file) {
     CBlock block3;
     block3.nHeaderVersion = 3;
 
-    // They are 80 bytes header + 1 byte 0x00 for vtx length
-    constexpr int TEST_BLOCK_SIZE{81};
+    // They are 134 bytes header + 1 byte 0x00 for vtx length
+    constexpr int TEST_BLOCK_SIZE{135};
 
     // Blockstore is empty
     BOOST_CHECK_EQUAL(blockman.CalculateCurrentUsage(), 0);

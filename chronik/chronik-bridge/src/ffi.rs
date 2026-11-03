@@ -130,7 +130,7 @@ mod ffi_inner {
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct RawBlockHeader {
         /// Raw block header
-        pub data: [u8; 80],
+        pub data: Vec<u8>,
     }
 
     /// Wrapper struct for a block hash.
@@ -358,7 +358,7 @@ mod ffi_inner {
         fn get_block_info(block_index: &CBlockIndex) -> BlockInfo;
 
         /// Get the serialized block header for this CBlockIndex.
-        fn get_block_header(block_index: &CBlockIndex) -> [u8; 80];
+        fn get_block_header(block_index: &CBlockIndex) -> Vec<u8>;
 
         /// CBlockIndex::GetAncestor
         fn get_block_ancestor(
