@@ -318,7 +318,7 @@ TestChain100Setup::TestChain100Setup(
         LOCK(::cs_main);
         assert(
             m_node.chainman->ActiveTip()->GetBlockHash().ToString() ==
-            "5afde277a26b6f36aee8f61a1dbf755587e1c6be63e654a88abe2a1ff0fbfb05");
+            "1da55bbba081e3d83fb44efbeee7efb5fc0bbef078dede3fe8264548dc430351");
     }
 }
 
@@ -544,6 +544,21 @@ TestMemPoolEntryHelper::FromTx(const CTransactionRef &tx) const {
  * (0000000000013b8ab2cd513b0261a14096412195a72a0c4827d229dcc7e0f7af) with 9
  * txs.
  */
+CBlock ReadLegacyBlock(DataStream &stream, uint64_t height) {
+    int32_t legacy_version{0};
+    uint32_t legacy_time{0}, legacy_nonce{0};
+    CBlock block;
+    stream >> legacy_version >> block.hashPrevBlock >> block.hashMerkleRoot >>
+        legacy_time >> block.nBits >> legacy_nonce;
+    block.nHeaderVersion = 2;
+    block.SetBlockTime(legacy_time);
+    block.nNonce = legacy_nonce;
+    block.nHeight = height;
+    stream >> block.vtx;
+    block.SetSize(::GetSerializeSize(block));
+    return block;
+}
+
 CBlock getBlock13b8a() {
     CBlock block;
     DataStream stream{ParseHex(
@@ -640,7 +655,7 @@ CBlock getBlock13b8a() {
         "fc8a00c96af966ffffffff02c0e1e400000000001976a9144134e75a6fcb604203"
         "4aab5e18570cf1f844f54788ac404b4c00000000001976a9142b6ba7c9d796b75e"
         "ef7942fc9288edd37c32f5c388ac00000000")};
-    stream >> block;
+    block = ReadLegacyBlock(stream);
     return block;
 }
 

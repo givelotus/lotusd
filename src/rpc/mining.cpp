@@ -147,6 +147,7 @@ static bool GenerateBlock(ChainstateManager &chainman,
                           uint64_t &max_tries, BlockHash &block_hash) {
     block_hash.SetNull();
     block.hashMerkleRoot = BlockMerkleRoot(block);
+    block.SetSize(::GetSerializeSize(block));
 
     const Consensus::Params &params = chainman.GetConsensus();
 
@@ -509,10 +510,10 @@ static RPCHelpMan generateblock() {
 static UniValue MiningProofOfWork(const CChainParams &) {
     UniValue pow(UniValue::VOBJ);
     pow.pushKV("version", 1);
-    pow.pushKV("algorithm", "sha256d");
-    pow.pushKV("headerbytes", 80);
-    pow.pushKV("nonceoffset", 76);
-    pow.pushKV("noncebytes", 4);
+    pow.pushKV("algorithm", "lotus-v2-blockid");
+    pow.pushKV("headerbytes", 134);
+    pow.pushKV("nonceoffset", 42);
+    pow.pushKV("noncebytes", 8);
     pow.pushKV("noncebyteorder", "little");
     pow.pushKV("hashbyteorder", "little");
     pow.pushKV("targetbyteorder", "big");
@@ -1414,7 +1415,7 @@ static RPCHelpMan getblocktemplate() {
                 const uint64_t num_txs = 1 + tmpl.non_coinbase_txs.size();
                 const uint64_t vtx_varint_bytes = GetSizeOfCompactSize(num_txs);
                 const uint64_t total_block_bytes =
-                    80 + vtx_varint_bytes + coinbaseSize +
+                    lotus::v2::HEADER_SIZE + vtx_varint_bytes + coinbaseSize +
                     tmpl.non_cb_serialized_size;
 
                 CBlockHeader solved_hdr;
@@ -1424,6 +1425,8 @@ static RPCHelpMan getblocktemplate() {
                 solved_hdr.SetBlockTime(static_cast<uint32_t>(curtime));
                 solved_hdr.nBits = nBits;
                 solved_hdr.nNonce = 0;
+                solved_hdr.nHeight = uint64_t(tmpl.next_height);
+                solved_hdr.SetSize(total_block_bytes);
 
                 // Cold assembly validates the exact selected transactions and
                 // parent UTXO/script context once. Overlay membership and a
@@ -1801,6 +1804,7 @@ static RPCHelpMan getblocktemplate() {
             if (pblock->hashMerkleRoot.IsNull()) {
                 pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
             }
+            pblock->SetSize(::GetSerializeSize(*pblock));
             result.pushKV("merkleroot", pblock->hashMerkleRoot.GetHex());
             DataStream ss_fb_hdr{};
             ss_fb_hdr << pblock->GetBlockHeader();
@@ -2172,6 +2176,7 @@ static RPCHelpMan getrawunsolvedblock() {
             if (block.hashMerkleRoot.IsNull()) {
                 block.hashMerkleRoot = BlockMerkleRoot(block);
             }
+            block.SetSize(::GetSerializeSize(block));
 
             DataStream ss_block{};
             ss_block << block;

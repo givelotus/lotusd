@@ -63,20 +63,20 @@ BOOST_FIXTURE_TEST_CASE(stakecontender_computeid, TestChain100Setup) {
     ProofId proofid1 = ProofId::fromHex(
         "979dbc3b1351ee12f91f537e04e61fdf93a73d5ebfc317bccd12643b8be87b02");
     BOOST_CHECK_EQUAL(
-        "36653907336187a889c93bd9c75c0f3302ad5b24bdc0df51b4eaef914853d480",
+        "f989c14f31ca4f5b7c84664485d9dce6841ad339d45f626b31bcb438d486e218",
         StakeContenderId(chaintip->GetAncestor(0)->GetBlockHash(), proofid1)
             .ToString());
 
     // Different prevblock should give different hash
     BOOST_CHECK_EQUAL(
-        "f8535480ac419d395127f592c13be827cbbced02614d2c06e4a599eb1cf43034",
+        "cc5168fcd7c7d08eec389465f7fdd1a65d88068b971b67a462d3090b5598d28d",
         StakeContenderId(chaintip->GetBlockHash(), proofid1).ToString());
 
     // So should a different proof id
     ProofId proofid2 = ProofId::fromHex(
         "e01bac293ed39e8d5e06214e7fe0bceb9646ef253ce501dcd7a475f802ab07f1");
     BOOST_CHECK_EQUAL(
-        "e4cafd6af9987403999ae77f3c622027ce765679ab068d215884253b547590f2",
+        "909fee1978ad97380ca554131126973167cd63cc3b61da7455d863f8d64be27a",
         StakeContenderId(chaintip->GetBlockHash(), proofid2).ToString());
 }
 
