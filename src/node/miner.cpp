@@ -41,12 +41,12 @@
 namespace node {
 int64_t UpdateTime(CBlockHeader *pblock, const CChainParams &chainParams,
                    const CBlockIndex *pindexPrev, int64_t adjustedTime) {
-    int64_t nOldTime = pblock->nTime;
+    int64_t nOldTime = pblock->GetBlockTime();
     int64_t nNewTime{
         std::max<int64_t>(pindexPrev->GetMedianTimePast() + 1, adjustedTime)};
 
     if (nOldTime < nNewTime) {
-        pblock->nTime = nNewTime;
+        pblock->SetBlockTime(nNewTime);
     }
 
     // Updating time can change work required on testnet:
@@ -128,7 +128,7 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
         pblock->nVersion = gArgs.GetIntArg("-blockversion", pblock->nVersion);
     }
 
-    pblock->nTime = TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime());
+    pblock->SetBlockTime(TicksSinceEpoch<std::chrono::seconds>(GetAdjustedTime()));
     m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
 
     bool shouldAddFinalizedTxs =
