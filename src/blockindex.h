@@ -74,7 +74,7 @@ public:
     bool m_preconsensus_policy_parked GUARDED_BY(::cs_main){false};
 
     //! block header
-    int32_t nVersion{0};
+    int32_t nHeaderVersion{0};
     uint256 hashMerkleRoot{};
     uint32_t nTime{0};
     uint32_t nBits{0};
@@ -93,7 +93,7 @@ public:
     explicit CBlockIndex() = default;
 
     explicit CBlockIndex(const CBlockHeader &block)
-        : nVersion{block.nHeaderVersion}, hashMerkleRoot{block.hashMerkleRoot},
+        : nHeaderVersion{block.nHeaderVersion}, hashMerkleRoot{block.hashMerkleRoot},
           nTime{uint32_t(block.GetBlockTime())}, nBits{block.nBits}, nNonce{block.nNonce},
           nTimeReceived{0} {}
 
@@ -119,7 +119,7 @@ public:
 
     CBlockHeader GetBlockHeader() const {
         CBlockHeader block;
-        block.nHeaderVersion = nVersion;
+        block.nHeaderVersion = nHeaderVersion;
         if (pprev) {
             block.hashPrevBlock = pprev->GetBlockHash();
         }
