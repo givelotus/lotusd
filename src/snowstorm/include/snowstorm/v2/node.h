@@ -51,9 +51,9 @@ struct Config {
     /** §5.4: cut at freeze, at tip and when an idle cut is due. When false, only
      * EpochCutRequest cuts. */
     bool auto_cut{true};
-    /** §5.4: smallest spacing of automatic idle cuts, and so of re-votes. No nonzero value is
-     * known safe. In the simulation model, not a node, nonzero values fail at about 3 to 4
-     * ticks at moderate arrival rates. The bound is in time, not rounds. */
+    /** §5.4: smallest spacing of an automatic idle cut that returns no body. A cut whose
+     * return step would return an active or retired body ignores it, so it never delays a
+     * re-vote. No nonzero value is known safe: it delays a first selection by up to itself. */
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};
