@@ -39,6 +39,8 @@ struct MinerTestingSetup : public TestingSetup {
                                            const BlockHash &prev_hash);
     std::shared_ptr<CBlock> FinalizeBlock(const Consensus::Params &params,
                                           std::shared_ptr<CBlock> pblock);
+    //! Heights of the blocks built here, which may not be indexed yet.
+    std::map<BlockHash, uint64_t> m_block_heights;
     void BuildChain(const Config &config, const BlockHash &root, int height,
                     const unsigned int invalid_rate,
                     const unsigned int branch_rate, const unsigned int max_size,
@@ -111,11 +113,17 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
 std::shared_ptr<CBlock>
 MinerTestingSetup::FinalizeBlock(const Consensus::Params &params,
                                  std::shared_ptr<CBlock> pblock) {
+    if (m_block_heights.empty()) {
+        m_block_heights[params.hashGenesisBlock] = 0;
+    }
+    pblock->nHeight = m_block_heights.at(pblock->hashPrevBlock) + 1;
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
+    pblock->SetSize(::GetSerializeSize(*pblock));
 
     while (!CheckProofOfWork(pblock->GetHash(), pblock->nBits, params)) {
         ++(pblock->nNonce);
     }
+    m_block_heights[pblock->GetHash()] = pblock->nHeight;
 
     return pblock;
 }
