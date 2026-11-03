@@ -319,8 +319,7 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     header.hashPrevBlock = tmpl.prev_block_hash;
     header.hashMerkleRoot =
         uint256S(gbt_res.find_value("merkleroot").get_str());
-    header.nTime =
-        static_cast<uint32_t>(gbt_res.find_value("curtime").getInt<int64_t>());
+    header.SetBlockTime(static_cast<uint32_t>(gbt_res.find_value("curtime").getInt<int64_t>()));
     header.nBits = tmpl.nBits;
     header.nNonce = 0;
 
