@@ -282,6 +282,7 @@ private:
     void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
     void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
     bool idle_cut_ready() const noexcept;
+    Time idle_cut_interval() const noexcept;
     bool cut_rate_allows() const noexcept;
     void open_set_changed();
     void perform_automatic_cut();
@@ -357,6 +358,11 @@ private:
     void return_step();
 
     // --- node_recovery.cpp.
+    bool violates_closure(BodyPtr body) const;
+    bool spends_alone(BodyPtr body) const;
+    bool can_update_alone(BodyPtr body) const;
+    void update_alone(BodyPtr body);
+    void update_alone_flags(BodyPtr body);
     void discover(ShortId id, PeerId donor);
     /** Every ID a frame disclosed, with one refresh and one recompute for the frame. */
     void discover_all(std::vector<ShortId> ids, PeerId donor);
@@ -500,6 +506,8 @@ private:
     bool suspended_{};
     bool defer_recompute_{};
     bool recompute_requested_{};
+    /** A change a walk hasn't seen could move W or the conflict sets, so an activation can't skip the walk. */
+    bool walk_stale_{true};
     /** Inside discover_all: the conflict sets are current and an idle discover needn't walk them. */
     bool discovering_{}, conflict_sets_fresh_{};
     std::uint32_t latched_k_{};
