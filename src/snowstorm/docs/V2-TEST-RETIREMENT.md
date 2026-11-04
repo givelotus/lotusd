@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.15 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.16 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -482,3 +482,17 @@ Where this section differs from an earlier one, this section wins. v5.14's oracl
 | Daemon, inputs and self-displacement | Over `max_inputs_per_body`: `resource`, a refusal mark, no refetch until the tip. A body whose ancestors include what it would displace: `context`, the same |
 | Proposed rules | Still no tests for scoped clearing or the stall cut |
 | Owed runs | K=37 sequence A, CPU-starved and unloaded, on a host whose space events follow item 11 |
+
+## Changes for contract v5.16
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| Daemon, outpoint table | A bad-signature body refused for a full table marks nothing: validation runs first |
+| Daemon, bucket cap | A body whose charge exceeds the donor bucket is refused `hold_budget` while the bucket isn't full, gets an event when it is, and is then held |
+| Daemon, outstanding | One event answers all refusals outstanding when it's sent. With no new refusal, a limit gaining room later sends nothing more |
+| Daemon, waiting deadline | **Changed from v5.15:** the deadline's event comes when the waited-for parent becomes tracked, not when the set has room. Update the conformance row to match |
+| Daemon, no conflict any more | The race answer is ordinary admission's result, with no refusal mark |
+| Daemon, coin spent twice in held ancestry | `context`, a refusal mark, no refetch until the tip |
+| R1 attack | A regression run of the double spend with a chain of 5 at 38 nodes. It is expected to stop freezing until the block under the current rules. If proposal (a) or (b) is adopted, it should freeze before the block |

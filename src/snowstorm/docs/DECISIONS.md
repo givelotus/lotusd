@@ -698,3 +698,21 @@ Written at the coordinator's direction, from "Delta review of contract v5.14". *
 - **Q6:** "doesn't strengthen", with the Fisher p of about 0.21.
 - **Q7:** scoped clearing now states where `hold_backoff_limit` starts (the latest refusal), that it covers per-ID backoffs too, that `hold_limit` events carry `node`, the total rate (1 + D a second), and that adopting it changes Config and the header. Its gain on a conforming host isn't known.
 - **Q8:** the test map is fixed in V2-TEST-RETIREMENT.md.
+
+## Contract v5.16: holding limits that only a freeze frees
+
+Written at the coordinator's direction, from "Delta review of contract v5.15". **None is the owner's decision.** All provisional. No finding is rejected. One figure is corrected: R1 gives `success_threshold(37)` as 31. By §8.3 it is `a`=23, and 31 is `g`, so a sample fails with more than `K-a`=14 mismatched replies, not 6. The attack stands.
+
+- **R1, options for depth and the walk.**
+  - Room when the held set changes: rejected. Nothing in holding changes before the freeze, so the cycle isn't broken.
+  - Count depth only through ancestors IN in `W`: rejected. The chain is IN once the node moves, so depth doesn't fall.
+  - Let them mark as `hold_limit`: rejected. The refused child shares no tracked outpoint, and the double spend's outpoint has two tracked spenders, which §7.3 doesn't mark.
+  - A FINAL-in exemption reported by the core: works, but needs a new core action and keeps a speculative limit.
+  - **Recommended: (a) drop the depth limit**, relying on `H`, per-donor counts and budgets, which free without a freeze or leave another donor room. And **(b) replace the walk** with a direct-parent check against the conflicts' descendant set, which is exact, because any descendant of a displaced body is displaced.
+  - Both are host-only. Cost: (a) up to `H` held-ancestor visits per body, paid through budgets; (b) a descendant set per conflict, at most the mempool, cached.
+  - Put in item 11 as Proposed for the owner. §13 states the attack meanwhile.
+- **R2:** the charge is capped at the bucket's size rather than refused, so an honest large consolidation can still be held, at one full bucket.
+- **R3:** the full table's `hold_limit` comes after validation, in CONTRACT.md.
+- **R4:** "outstanding" ends at the next event sent. A deadline's room is a tracked parent, matching the scoped-clearing proposal.
+- **R5:** a coin spent twice in held ancestry is `context`, like self-displacement. Avalanche finality is `context` and should be unreachable. The no-conflict race goes back to ordinary admission with no charge, since the body is admissible.
+- **R6:** the scope lists in §7.3 and the `HoldScope` comment are updated.
