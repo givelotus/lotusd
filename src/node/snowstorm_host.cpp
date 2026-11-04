@@ -513,6 +513,9 @@ private:
                              std::vector<ss::OutPointKey> &listed, bool &from_size,
                              BudgetLimit &budget)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    //! The outpoints `tx` spends that a held or mempool body also spends.
+    std::vector<COutPoint> SharedWithTracked(const CTransaction &tx) const
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     /** One hold of the locks for a drop (§1.5 item 12). Returns whether it's done. */
     bool RunDropStep(JobDropLoser &job);
     void ForwardAdmission(ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -2576,6 +2579,18 @@ bool SnowstormHost::SpendsFrozenInput(const CTransaction &tx) const {
     return false;
 }
 
+std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) const {
+    AssertLockHeld(m_mempool.cs);
+    std::vector<COutPoint> shared;
+    for (const CTxIn &in : tx.vin) {
+        if (in.nFlags == 3) continue;
+        if (m_holding->Spends(in.prevout) || m_mempool.GetConflictTx(in.prevout)) {
+            shared.push_back(in.prevout);
+        }
+    }
+    return shared;
+}
+
 AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
                                         std::vector<ss::OutPointKey> &listed,
                                         bool &from_size, BudgetLimit &budget) {
@@ -2742,13 +2757,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
             return named != m_hold_evictable.end() && named->second == incarnation;
         })};
     if (!plan) {
-        std::vector<COutPoint> shared;
-        for (const CTxIn &in : tx->vin) {
-            if (in.nFlags == 3) continue;
-            if (holding.Spends(in.prevout) || m_mempool.GetConflictTx(in.prevout)) {
-                shared.push_back(in.prevout);
-            }
-        }
+        const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
         // A body sharing nothing could not set a mark, and is no candidate.
         if (shared.empty()) return AdmissionVerdict::REFUSED_RESOURCE;
         listed = to_keys(shared);
