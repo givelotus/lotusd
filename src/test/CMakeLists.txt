@@ -80,6 +80,7 @@ if(BUILD_WALLET)
 		../wallet/test/wallet_tests.cpp
 		../wallet/test/walletdb_tests.cpp
 		../wallet/test/wallet_crypto_tests.cpp
+		../wallet/test/v2_wallet_tests.cpp
 	)
 endif()
 
@@ -175,6 +176,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		blockfilter_index_tests.cpp
 		blockindex_tests.cpp
 		blockmanager_tests.cpp
+		v2_candidate_state_tests.cpp
 		blockstatus_tests.cpp
 		blockstorage_tests.cpp
 		bloom_tests.cpp
@@ -187,7 +189,10 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		checkqueue_tests.cpp
 		coins_tests.cpp
 		rpc_batch_snapshot_tests.cpp
-		ecash_state_sync_tests.cpp
+        # Native header-bound SnapSync replaces eCash's StateAnchor API here.
+        # Retain shared storage tests plus the actual native node bridge;
+        # fast_sync_shard_tests covers native proof/disk/reverse primitives.
+		native_state_sync_tests.cpp
 		coinscachepair_tests.cpp
 		coinstatsindex_tests.cpp
 		compilerbug_tests.cpp
@@ -201,6 +206,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		descriptor_tests.cpp
 		dnsseeds_tests.cpp
 		dstencode_tests.cpp
+		fast_sync_shard_tests.cpp
 		feefrac_tests.cpp
 		feerate_tests.cpp
 		flatfile_tests.cpp
@@ -221,10 +227,12 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		logging_event_tests.cpp
 		logging_tests.cpp
 		lotus_tagged_hash_tests.cpp
+		lotus_v2_tests.cpp
 		mempool_admission_tests.cpp
 		mempool_overlay_tests.cpp
 		mempool_policy_tests.cpp
 		mempool_tests.cpp
+		native_batch_admission_tests.cpp
 		merkle_tests.cpp
 		metrics_tests.cpp
 		merkleblock_tests.cpp
@@ -275,6 +283,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		serialize_tests.cpp
 		serialize_intcode_tests.cpp
 		settings_tests.cpp
+		set_reconciliation_tests.cpp
 		shortidprocessor_tests.cpp
 		sigcache_tests.cpp
 		sigcache_sharding_tests.cpp
@@ -293,6 +302,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		timedata_tests.cpp
 		torcontrol_tests.cpp
 		transaction_tests.cpp
+		v2_finality_tests.cpp
 		translation_tests.cpp
 		txindex_tests.cpp
 		txadmission_orphan_tests.cpp
@@ -308,7 +318,6 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		undo_tests.cpp
 		util_tests.cpp
 		util_threadnames_tests.cpp
-		v2_protocol_handler_tests.cpp
 		tx_merklix_tests.cpp
 		validation_block_tests.cpp
 		validation_chainstate_tests.cpp
@@ -316,6 +325,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		validation_flush_tests.cpp
 		validation_tests.cpp
 		validationinterface_tests.cpp
+		v2_protocol_handler_tests.cpp
 		blockindex_comparator_tests.cpp
 
 		# RPC Tests
@@ -386,5 +396,4 @@ else()
 endif()
 
 add_subdirectory(fuzz)
-
 
