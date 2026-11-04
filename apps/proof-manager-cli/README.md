@@ -175,6 +175,17 @@ The unsigned proof contains the already-signed stakes from step 1:
 }
 ```
 
+The proof can also carry the staker's treasury vote: up to 8 weighted payout
+scripts, each with a non-zero weight. A proof without `treasurypayouts`, or
+with an empty list, votes for the network's default treasury slate.
+
+```json
+        "treasurypayouts": [
+            { "script": "76a914abcdefabcdefabcdefabcdefabcdefabcdefabcd88ac", "weight": 7000 },
+            { "script": "a914abcdefabcdefabcdefabcdefabcdefabcdefabcd87", "weight": 3000 }
+        ],
+```
+
 ### 3. Sign the Proof with Master Private Key
 
 Finally, sign the proof itself with the master private key:
