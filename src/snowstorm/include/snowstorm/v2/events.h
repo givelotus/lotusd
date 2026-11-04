@@ -31,7 +31,7 @@ enum class BodyBinding : std::uint8_t { matched, unbound };
 enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict, hold_budget };
 /** §§1.5 item 11, 7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a
  * waiting share or a waiting deadline, backed off per (donor, ID). node: the node-wide bucket, a full
- * waiting set, the ancestor walk or depth under a held parent, backed off per ID. */
+ * waiting set, or a full pool for a body sharing no tracked outpoint, backed off per ID. */
 enum class HoldScope : std::uint8_t { donor, node };
 
 /** §§5.2,11.1: the host admitted this exact incarnation. */

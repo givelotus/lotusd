@@ -716,3 +716,15 @@ Written at the coordinator's direction, from "Delta review of contract v5.15". *
 - **R4:** "outstanding" ends at the next event sent. A deadline's room is a tracked parent, matching the scoped-clearing proposal.
 - **R5:** a coin spent twice in held ancestry is `context`, like self-displacement. Avalanche finality is `context` and should be unreachable. The no-conflict race goes back to ordinary admission with no charge, since the body is admissible.
 - **R6:** the scope lists in §7.3 and the `HoldScope` comment are updated.
+
+## Contract v5.17: holding as a conflict map
+
+**The owner's decision, relayed by the coordinator on 2026-11-04:** the depth and ancestor-walk limits, and proposals (a) and (b) of v5.16, are rejected as arbitrary restrictions. Holding becomes a conflict map, an index from each outpoint to every transaction trying to spend it. The rest is written from that decision and "Delta review of contract v5.16", and is provisional where not stated as decided.
+
+- **The map** replaces conflict detection with a lookup per input, validation with the chain plus the body's own ancestry, and the drop's conflict search with a winner per outpoint.
+- **Ancestry consistency** is one test: no outpoint spent twice within the ancestry. It covers self-displacement and coins spent twice. Persistent ancestry sets make it O(inputs × log n) for a body with one tracked parent. A body with several parents pays a merge bounded by the smaller ancestries, which isn't per input, and is charged to its budget. That's the honest bound.
+- **Memory is shared with the mempool,** with fee-rate eviction across both and no `H` count. A full pool refuses `hold_limit` for a direct conflict, as a full `H` did, and `hold_budget` `node` for a body sharing no outpoint. The S1 tail now has that outcome.
+- **The one-shot count stays.** Memory doesn't stop one output streaming variants, and each variant joins a core conflict set.
+- **Proposed, for the owner:** a FINAL-out mempool body becomes evictable. Without it, a losing side that outbids and fills the pool rebuilds the cycle at mempool scale (§13).
+- **S2** is gone: there is no descendant set. **S3** is gone: there are no repeated held-ancestor walks, and merges are charged. **S4** is gone: one admission decision, no retry. **S5** is stated: up to about 2.4 times undercharge.
+- **Safety.** §7.3's outcomes keep their kinds and the Order rule. §8.5 is unchanged: the core sees the same tracked bodies and direct conflicts, and validity of a body given its inputs' coins is the same as before. **No core, header declaration or wire change.** Only the `HoldScope` comment changes.

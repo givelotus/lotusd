@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.16 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.17 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -496,3 +496,18 @@ Where this section differs from an earlier one, this section wins.
 | Daemon, no conflict any more | The race answer is ordinary admission's result, with no refusal mark |
 | Daemon, coin spent twice in held ancestry | `context`, a refusal mark, no refetch until the tip |
 | R1 attack | A regression run of the double spend with a chain of 5 at 38 nodes. It is expected to stop freezing until the block under the current rules. If proposal (a) or (b) is adopted, it should freeze before the block |
+
+## Changes for contract v5.17
+
+Where this section differs from an earlier one, this section wins. v5.15's and v5.16's daemon rows for depth, the walk and the outpoint table are **retired**. Don't pin the memory share, the bucket size or n.
+
+| Group | Change |
+|---|---|
+| Daemon, map | Two held bodies on both sides of one outpoint and the mempool spender are all found by one lookup. A freeze removes every other spender and its descendants, held or in the mempool part |
+| Daemon, chain | A double spend with a held chain of 1,100 descendants is held whole, with no depth or walk refusal, and the losing node freezes before the block |
+| Daemon, ancestry | Refused `context`: a body spending a coin its own ancestor spends; a body whose parents conflict with each other; a body that would displace its own ancestor. Accepted: the same shapes on separate branches |
+| Daemon, cost | Admitting a body with one held parent at depth 1,000 takes no more work than at depth 1, within a constant |
+| Daemon, memory | With the pool full, a held body with a higher fee rate evicts a mempool body and its descendants. A conflicting body that can't evict is `hold_limit` with its outpoints. A child sharing none is `hold_budget` `node`, and gets an event when a body leaves |
+| Daemon, one-shot | A fourth variant of one outpoint in a tip is `hold_limit`, even after the first three were evicted |
+| Daemon, entry | A body with no conflict and mempool parents is an ordinary admission, with no hold path and no race |
+| R1 attack | The chain-of-5 run should freeze before the block. Add the full-pool variant as an owed run, expected to stall until a block unless the eviction proposal is adopted |
