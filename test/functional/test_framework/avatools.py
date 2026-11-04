@@ -310,6 +310,8 @@ class AvaP2PInterface(NoHandshakeAvaP2PInterface):
         node=None,
         payoutAddress=ADDRESS_ECREG_UNSPENDABLE,
         max_elements: int = AvalancheHello.MAX_ELEMENT_POLL,
+        coinbase_utxos=1,
+        treasury_payouts=None,
     ):
         if (test_framework is not None and node is None) or (
             node is not None and test_framework is None
@@ -331,7 +333,11 @@ class AvaP2PInterface(NoHandshakeAvaP2PInterface):
 
         if test_framework is not None and node is not None:
             self.master_privkey, self.proof = gen_proof(
-                test_framework, node, payoutAddress=payoutAddress
+                test_framework,
+                node,
+                coinbase_utxos=coinbase_utxos,
+                payoutAddress=payoutAddress,
+                treasury_payouts=treasury_payouts,
             )
             delegation_hex = node.delegateavalancheproof(
                 uint256_hex(self.proof.limited_proofid),
@@ -403,10 +409,22 @@ def get_ava_p2p_interface(
     payoutAddress=ADDRESS_ECREG_UNSPENDABLE,
     max_elements: int = AvalancheHello.MAX_ELEMENT_POLL,
     timeout: int = 5,
+    coinbase_utxos=1,
+    treasury_payouts=None,
 ) -> AvaP2PInterface:
-    """Build and return an AvaP2PInterface connected to the specified TestNode."""
+    """Build and return an AvaP2PInterface connected to the specified TestNode.
+
+    The proof stakes coinbase_utxos fresh coinbases, and votes for
+    treasury_payouts ("<address or hex script>[:weight]" strings, empty for the
+    built-in treasury slate).
+    """
     n = AvaP2PInterface(
-        test_framework, node, payoutAddress=payoutAddress, max_elements=max_elements
+        test_framework,
+        node,
+        payoutAddress=payoutAddress,
+        max_elements=max_elements,
+        coinbase_utxos=coinbase_utxos,
+        treasury_payouts=treasury_payouts,
     )
     assert n.master_privkey is not None
     assert n.proof is not None
@@ -446,6 +464,7 @@ def gen_proof(
     expiry=0,
     sync_fun=None,
     payoutAddress=ADDRESS_ECREG_UNSPENDABLE,
+    treasury_payouts=None,
 ):
     blockhashes = test_framework.generate(
         node,
@@ -460,7 +479,12 @@ def gen_proof(
         node, blockhashes, node.get_deterministic_priv_key().key
     )
     proof_hex = node.buildavalancheproof(
-        42, expiry, bytes_to_wif(privkey.get_bytes()), stakes, payoutAddress
+        42,
+        expiry,
+        bytes_to_wif(privkey.get_bytes()),
+        stakes,
+        payoutAddress,
+        treasurypayouts=treasury_payouts or [],
     )
 
     return privkey, avalanche_proof_from_hex(proof_hex)

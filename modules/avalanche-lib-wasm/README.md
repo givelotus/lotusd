@@ -124,6 +124,11 @@ class ProofBuilder {
         privateKey: SecretKey,
     ): boolean;
 
+    // Add a payout to the proof's treasury vote. A proof with no payouts
+    // votes for the network's default treasury slate. At most 8 payouts,
+    // each with a non-zero weight.
+    addTreasuryPayout(script: Uint8Array, weight: number): void;
+
     stakeCount(): number;
     totalStakedAmount(): number;
     build(): Proof;
@@ -143,6 +148,7 @@ class Proof {
     masterPubkey(): PublicKey;
     signedStakes(): SignedStake[];
     payoutScript(): Script;
+    treasuryPayouts(): TreasuryPayout[];
     signature(): SchnorrSignature;
     proofId(): Hash256;
     limitedProofId(): Hash256;
@@ -153,6 +159,20 @@ class Proof {
     verifyProofSignature(): boolean;
     serialize(): Uint8Array;
     toHex(): string;
+}
+```
+
+### TreasuryPayout
+
+One weighted payout of a proof's treasury vote. The treasury share of a
+block is split across the vote's payouts in proportion to their weights.
+
+```typescript
+class TreasuryPayout {
+    constructor(script: Uint8Array, weight: number);
+
+    script: Script;
+    weight: number;
 }
 ```
 
