@@ -13,6 +13,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+
 #include <optional>
 #include <set>
 #include <vector>
@@ -281,6 +283,27 @@ BOOST_AUTO_TEST_CASE(a_short_script_budget_says_whose_bucket) {
     node_short = false;
     BOOST_CHECK(!node.ChargeScripts(100, low, 100, 1, floor, 0, &node_short));
     BOOST_CHECK(node_short);
+}
+
+BOOST_AUTO_TEST_CASE(a_short_bucket_says_when_it_has_room_for_the_charge) {
+    // §1.5 item 11: a bucket has room again once refilled to the refused charge.
+    auto limits{Small(16)};
+    limits.budget_rate = 80;
+    limits.donor_rate_divisor = 8;
+    const int64_t floor{1000};
+    const Amount low{100 * SATOSHI};
+    SnowstormHolding set{limits, pool};
+    // The donor's bucket holds 10 and refills at 10 a second.
+    for (int i{0}; i < 10; ++i) BOOST_CHECK(set.ChargeScripts(1, low, 100, 1, floor, 0));
+    int64_t room_at{-1};
+    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 2, floor, 0, nullptr, &room_at));
+    // A charge of 2 takes 0.2 s to refill.
+    BOOST_CHECK_EQUAL(room_at, 200000);
+    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 2, floor, 199999));
+    BOOST_CHECK(set.ChargeScripts(1, low, 100, 2, floor, 200010));
+    // A charge over what a bucket holds never fits, so no time comes.
+    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 11, floor, 10000000, nullptr, &room_at));
+    BOOST_CHECK_EQUAL(room_at, std::numeric_limits<int64_t>::max());
 }
 
 BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {

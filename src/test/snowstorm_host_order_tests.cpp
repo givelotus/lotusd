@@ -26,7 +26,9 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <variant>
 #include <vector>
 
 namespace ss = snowstorm::v2;
@@ -55,6 +57,8 @@ struct FakeState {
     std::mutex mutex;
     std::condition_variable cv;
     std::vector<ss::Event> events;
+    //! The host's clock at each event, in step with `events`.
+    std::vector<snowstorm::Time> times;
     std::deque<ss::Action> script;
     std::optional<size_t> stall_on;
     bool stalled{false};
@@ -118,6 +122,7 @@ public:
             wire_message->bytes = {};
         }
         m_state->events.push_back(std::move(copy));
+        m_state->times.push_back(now);
         m_state->now = now;
         m_state->cv.notify_all();
         if (m_state->stall_on == event.index()) {
@@ -586,7 +591,7 @@ BOOST_AUTO_TEST_CASE(a_spender_leaving_frees_its_place_with_a_room_event) {
     BOOST_CHECK(InMempool(over) != (HostCounter("held_size") == 3));
 }
 
-BOOST_AUTO_TEST_CASE(over_the_donor_limit_is_budget_and_space_follows) {
+BOOST_AUTO_TEST_CASE(over_the_donor_limit_is_budget_and_another_donor_delivers) {
     // H is then 16, and a donor's share 4.
     args.ForceSetArg("-snowstormmaxset", "64");
     StartHost();
@@ -601,12 +606,171 @@ BOOST_AUTO_TEST_CASE(over_the_donor_limit_is_budget_and_space_follows) {
     BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
     BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_budget);
     BOOST_CHECK(outcome.conflict_outpoints.empty());
-    // Another donor may deliver it, and the core gets told to try.
-    BOOST_CHECK(state->WaitFor(
-        [&] { return std::any_of(state->events.begin(), state->events.end(), [](const auto &e) {
-                  return std::holds_alternative<ss::HoldSpaceAvailable>(e);
-              }); }));
+    BOOST_CHECK(outcome.hold_scope == ss::HoldScope::donor);
+    // The core backs off only this donor, so another may deliver it at once.
     BOOST_CHECK(FetchAndOutcome(PEER_B, id++, body).status == ss::BodyStatus::held);
+}
+
+namespace {
+//! Times of the space events the core was given.
+std::vector<snowstorm::Time> SpaceEventTimes(FakeState &state) {
+    std::lock_guard lock{state.mutex};
+    std::vector<snowstorm::Time> out;
+    for (size_t i{0}; i < state.events.size(); ++i) {
+        if (std::holds_alternative<ss::HoldSpaceAvailable>(state.events[i])) {
+            out.push_back(state.times[i]);
+        }
+    }
+    return out;
+}
+std::optional<snowstorm::Time> OutcomeTime(FakeState &state, uint64_t fetch_id) {
+    std::lock_guard lock{state.mutex};
+    for (size_t i{0}; i < state.events.size(); ++i) {
+        if (const auto *o{std::get_if<ss::BodyOutcome>(&state.events[i])};
+            o && o->fetch_id == fetch_id) {
+            return state.times[i];
+        }
+    }
+    return std::nullopt;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(space_event_waits_for_room_at_the_refusing_limit) {
+    // Contract v5.15, §1.5 item 11 and the daemon's space-event conformance case:
+    // with a hold_budget outstanding and its limit still full, no space event
+    // comes however long it waits, and once the limit has room one comes within
+    // a second. A clock alone isn't room.
+    args.ForceSetArg("-snowstormholdperdonor", "1");
+    StartHost();
+    const auto [first_loser, first]{Conflict()};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, first).status == ss::BodyStatus::held);
+    const auto [second_loser, second]{Conflict()};
+    const auto refused{FetchAndOutcome(PEER_A, 2, second)};
+    BOOST_CHECK(refused.refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK(refused.hold_scope == ss::HoldScope::donor);
+    // The donor's count stays full.
+    std::this_thread::sleep_for(std::chrono::milliseconds{2500});
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("hold_space_events"), 0);
+    BOOST_CHECK(SpaceEventTimes(*state).empty());
+    // The donor's held body leaves holding: its count has room.
+    {
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*first_loser, MemPoolRemovalReason::MANUAL);
+    }
+    AdmitDirectly(first);
+    BOOST_REQUIRE(MempoolReaches([&] { return HostCounter("held_size") == 0; }));
+    const auto left_at{state->now};
+    BOOST_REQUIRE(state->WaitFor([&] {
+        for (const auto &event : state->events) {
+            if (std::holds_alternative<ss::HoldSpaceAvailable>(event)) return true;
+        }
+        return false;
+    }));
+    const auto times{SpaceEventTimes(*state)};
+    BOOST_REQUIRE_EQUAL(times.size(), 1U);
+    BOOST_CHECK_LE(times[0] - left_at, 1500000);
+}
+
+BOOST_AUTO_TEST_CASE(space_event_waits_for_a_bucket_to_refill_to_the_charge) {
+    // A donor's bucket holds a second's worth, here 1 input at the relay floor.
+    args.ForceSetArg("-snowstormholdbudgetrate", "8");
+    args.ForceSetArg("-snowstormholdperdonor", "64");
+    args.ForceSetArg("-snowstormmaxset", "4096");
+    StartHost();
+    uint64_t id{1};
+    std::optional<uint64_t> refused;
+    for (int i{0}; i < 24 && !refused; ++i, ++id) {
+        const auto [loser, body]{Conflict()};
+        const auto outcome{FetchAndOutcome(PEER_A, id, body)};
+        if (outcome.status == ss::BodyStatus::refused) {
+            BOOST_REQUIRE(outcome.refusal == ss::RefusalReason::hold_budget);
+            BOOST_CHECK(outcome.hold_scope == ss::HoldScope::donor);
+            refused = id;
+        }
+    }
+    BOOST_REQUIRE(refused);
+    const auto refused_at{*OutcomeTime(*state, *refused)};
+    const int64_t room_at{HostCounter("hold_bucket_room_at")};
+    BOOST_CHECK_GT(room_at, refused_at);
+    BOOST_REQUIRE(state->WaitFor([&] {
+        for (const auto &event : state->events) {
+            if (std::holds_alternative<ss::HoldSpaceAvailable>(event)) return true;
+        }
+        return false;
+    }));
+    // Not before the bucket has the charge, and soon after.
+    const auto times{SpaceEventTimes(*state)};
+    BOOST_CHECK_GE(times[0], room_at);
+    BOOST_CHECK_LE(times[0] - room_at, 1500000);
+}
+
+BOOST_AUTO_TEST_CASE(space_event_waits_for_a_deadline_refusals_parent) {
+    // A child refused at its waiting deadline has room when a parent it waited
+    // for becomes tracked.
+    args.ForceSetArg("-snowstormfetchtimeoutms", "200");
+    StartHost();
+    const auto parent{NewTx()};
+    const auto child{admission_test::SignedChild(wallet, parent, 0, true)};
+    Fetch(PEER_A, ShortIdOf(child), 1);
+    SendBody(PEER_A, 1, child);
+    BOOST_REQUIRE(OutcomeArrives(1));
+    BOOST_CHECK(state->Outcomes(1)[0].refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK_EQUAL(HostCounter("wait_refused_deadline"), 1);
+    // An unrelated body becoming tracked isn't room.
+    AdmitDirectly(NewTx());
+    std::this_thread::sleep_for(std::chrono::milliseconds{2500});
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("hold_space_events"), 0);
+    AdmitDirectly(parent);
+    BOOST_REQUIRE(MempoolReaches([&] { return AdmittedPosition(parent).has_value(); }));
+    BOOST_REQUIRE(state->WaitFor([&] {
+        for (const auto &event : state->events) {
+            if (std::holds_alternative<ss::HoldSpaceAvailable>(event)) return true;
+        }
+        return false;
+    }));
+    const auto tracked_position{*AdmittedPosition(parent)};
+    const auto tracked_at{[&] {
+        std::lock_guard lock{state->mutex};
+        return state->times[tracked_position];
+    }()};
+    BOOST_CHECK_LE(SpaceEventTimes(*state)[0] - tracked_at, 1500000);
+}
+
+BOOST_AUTO_TEST_CASE(space_event_waits_for_a_place_in_the_waiting_set) {
+    args.ForceSetArg("-snowstormwaitcap", "1");
+    args.ForceSetArg("-snowstormwaitshare", "0");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "60000");
+    StartHost();
+    const auto parent{NewTx()};
+    const auto child{admission_test::SignedChild(wallet, parent, 0, true)};
+    Fetch(PEER_A, ShortIdOf(child), 1);
+    SendBody(PEER_A, 1, child);
+    for (int i{0}; i < 200 && FetchCounter("waiting_for_parent") < 1; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    const auto other_parent{NewTx()};
+    const auto other{admission_test::SignedChild(wallet, other_parent, 0, true)};
+    Fetch(PEER_B, ShortIdOf(other), 2);
+    SendBody(PEER_B, 2, other);
+    BOOST_REQUIRE(OutcomeArrives(2));
+    BOOST_CHECK(state->Outcomes(2)[0].refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK(state->Outcomes(2)[0].hold_scope == ss::HoldScope::node);
+    std::this_thread::sleep_for(std::chrono::milliseconds{2500});
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("hold_space_events"), 0);
+    // The first child's parent arrives, and its place frees.
+    AdmitDirectly(parent);
+    BOOST_REQUIRE(OutcomeArrives(1));
+    const auto freed_at{*OutcomeTime(*state, 1)};
+    BOOST_REQUIRE(state->WaitFor([&] {
+        for (const auto &event : state->events) {
+            if (std::holds_alternative<ss::HoldSpaceAvailable>(event)) return true;
+        }
+        return false;
+    }));
+    BOOST_CHECK_LE(SpaceEventTimes(*state)[0] - freed_at, 1500000);
 }
 
 BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {

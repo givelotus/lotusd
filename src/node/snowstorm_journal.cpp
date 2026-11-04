@@ -13,7 +13,7 @@ SnowstormJournal::SnowstormJournal(size_t capacity, std::function<void()> wake)
 
 void SnowstormJournal::Append(Kind kind, const CTransactionRef &tx,
                               uint64_t entry_id, MemPoolRemovalReason why,
-                              bool held) {
+                              bool held, NodeId donor) {
     {
         LOCK(m_mutex);
         const uint64_t seq{++m_seq};
@@ -24,7 +24,7 @@ void SnowstormJournal::Append(Kind kind, const CTransactionRef &tx,
             if (m_section_start) m_section_start = 0;
         }
         if (!m_overflowed) {
-            m_records.push_back(Record{seq, kind, tx, entry_id, why, held});
+            m_records.push_back(Record{seq, kind, tx, entry_id, why, held, donor});
         }
     }
     if (m_wake) m_wake();
@@ -35,8 +35,9 @@ void SnowstormJournal::OnTxAdded(const CTransactionRef &tx, uint64_t entry_id) {
     Append(Kind::ADD, tx, entry_id, MemPoolRemovalReason::MANUAL);
 }
 
-void SnowstormJournal::OnTxHeld(const CTransactionRef &tx, uint64_t entry_id) {
-    Append(Kind::ADD, tx, entry_id, MemPoolRemovalReason::MANUAL, /*held=*/true);
+void SnowstormJournal::OnTxHeld(const CTransactionRef &tx, uint64_t entry_id,
+                                NodeId donor) {
+    Append(Kind::ADD, tx, entry_id, MemPoolRemovalReason::MANUAL, /*held=*/true, donor);
 }
 
 void SnowstormJournal::OnTxRemoved(const CTransactionRef &tx, uint64_t entry_id,

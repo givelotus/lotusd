@@ -96,11 +96,13 @@ public:
      * flood at the floor can't use up what paying bodies need.
      *
      * @return false, charging nothing, if either bucket can't cover it. Then
-     *         node_short says whether the node-wide bucket was the short one.
+     *         node_short says whether the node-wide bucket was the short one,
+     *         and room_at_us when every short bucket will have refilled to this
+     *         charge: INT64_MAX if one never can, since it holds less.
      */
     bool ChargeScripts(NodeId donor, Amount fee, size_t size, size_t inputs,
                        int64_t floor_sat_per_kb, int64_t now_us,
-                       bool *node_short = nullptr);
+                       bool *node_short = nullptr, int64_t *room_at_us = nullptr);
 
     /**
      * The outpoints of `tx` at the outpoint limit, ascending: those with that
@@ -175,6 +177,8 @@ private:
         bool started{false};
     };
     static double Refill(Bucket &bucket, uint64_t rate, int64_t now_us);
+    //! When a bucket at `tokens` will hold `cost`, refilling at `rate` a second.
+    static int64_t RoomAt(double tokens, double cost, uint64_t rate, int64_t now_us);
     Bucket m_node_bucket;
     std::map<NodeId, Bucket> m_donor_buckets;
 };

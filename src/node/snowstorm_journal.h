@@ -5,6 +5,7 @@
 #ifndef BITCOIN_NODE_SNOWSTORM_JOURNAL_H
 #define BITCOIN_NODE_SNOWSTORM_JOURNAL_H
 
+#include <nodeid.h>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
 #include <sync.h>
@@ -49,6 +50,8 @@ public:
         MemPoolRemovalReason why{MemPoolRemovalReason::MANUAL};
         //! An ADD of a body held beside the mempool, not in it
         bool held{false};
+        //! On a held ADD: the body's first donor, whose held count it uses
+        NodeId donor{-1};
     };
     struct TipMark {
         uint64_t seq{0};
@@ -82,7 +85,7 @@ public:
      * Record a body entering the holding set, under the same lock as the
      * mempool's own records. Its removal is an ordinary OnTxRemoved.
      */
-    void OnTxHeld(const CTransactionRef &tx, uint64_t entry_id)
+    void OnTxHeld(const CTransactionRef &tx, uint64_t entry_id, NodeId donor)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /** What the holding set has to do in step with the mempool's records. */
@@ -115,7 +118,7 @@ public:
 
 private:
     void Append(Kind kind, const CTransactionRef &tx, uint64_t entry_id,
-                MemPoolRemovalReason why, bool held = false)
+                MemPoolRemovalReason why, bool held = false, NodeId donor = -1)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     const size_t m_capacity;
