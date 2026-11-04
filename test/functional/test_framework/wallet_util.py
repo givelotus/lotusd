@@ -5,9 +5,15 @@
 
 from collections import namedtuple
 
-from test_framework.address import byte_to_base58, key_to_p2pkh, script_to_p2sh
+from test_framework.address import (
+    base58_to_byte,
+    byte_to_base58,
+    key_to_p2pkh,
+    script_to_p2sh,
+)
 from test_framework.hash import hash160
 from test_framework.key import ECKey
+from test_framework.messages import lotus_v2_branch_leaf
 from test_framework.script import (
     OP_2,
     OP_3,
@@ -113,3 +119,22 @@ def generate_wif_key():
     k = ECKey()
     k.generate()
     return bytes_to_wif(k.get_bytes(), k.is_compressed)
+
+
+
+def native_v0_leaf_script(script: bytes) -> bytes:
+    """The 45-byte native V2 output encoding committing to `script` as its
+    single V0 leaf (flags 0, one branch, path [0]). The value field is zero;
+    a coinbase or transaction output carries its own value."""
+    leaf = lotus_v2_branch_leaf(script)
+    return b"\x00" + b"\x00" * 8 + b"\x01" + leaf + b"\x01\x01\x00"
+
+
+def native_checksig_script(wif: str) -> bytes:
+    """The native output paying a BIP340 CHECKSIG over the WIF key's x-only
+    public key: the single V0 leaf "<xonly> OP_CHECKSIG (0xbb)"."""
+    payload, _ = base58_to_byte(wif)
+    key = ECKey()
+    key.set(payload[:32], True)
+    xonly = key.get_pubkey().get_bytes()[1:]
+    return native_v0_leaf_script(b"\x20" + xonly + b"\xbb")

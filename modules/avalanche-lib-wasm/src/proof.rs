@@ -24,8 +24,94 @@ pub type LimitedProofId = Hash256;
 
 const MAX_PROOF_STAKES: usize = 1000;
 
+/// Most payouts a proof's treasury vote can name.
+pub const MAX_PROOF_TREASURY_PAYOUTS: usize = 8;
+
 /// Dust threshold for proof stakes (100M XEC = 10,000,000,000 satoshis)
 const PROOF_DUST_THRESHOLD: u64 = 10_000_000_000;
+
+/// One weighted payout of a proof's treasury vote. The treasury share of a
+/// block is split across the payouts in proportion to their weights.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[wasm_bindgen]
+pub struct TreasuryPayout {
+    script: Script,
+    weight: u32,
+}
+
+#[wasm_bindgen]
+impl TreasuryPayout {
+    /// Create a treasury payout.
+    #[wasm_bindgen(constructor)]
+    pub fn new(script: &[u8], weight: u32) -> TreasuryPayout {
+        TreasuryPayout {
+            script: Script::new(script),
+            weight,
+        }
+    }
+
+    /// Get the payout script.
+    #[wasm_bindgen(getter)]
+    pub fn script(&self) -> Script {
+        self.script.clone()
+    }
+
+    /// Get the payout's weight.
+    #[wasm_bindgen(getter)]
+    pub fn weight(&self) -> u32 {
+        self.weight
+    }
+}
+
+impl TreasuryPayout {
+    /// Serialize as the node does: the script with its compact size, then
+    /// the weight as a little-endian u32.
+    pub fn serialize(&self) -> Vec<u8> {
+        let script = self.script.to_bytes();
+        let mut data = write_compact_size(script.len() as u64);
+        data.extend_from_slice(&script);
+        data.extend_from_slice(&self.weight.to_le_bytes());
+        data
+    }
+}
+
+/// Serialize a treasury vote: the payout count, then each payout.
+pub fn serialize_treasury_payouts(payouts: &[TreasuryPayout]) -> Vec<u8> {
+    let mut data = write_compact_size(payouts.len() as u64);
+    for payout in payouts {
+        data.extend_from_slice(&payout.serialize());
+    }
+    data
+}
+
+/// Check if a payout script is standard.
+fn is_standard_payout_script(script: &[u8]) -> bool {
+    // Empty script is not standard
+    if script.is_empty() {
+        return false;
+    }
+
+    // Check for common standard script patterns
+    match script[0] {
+        // P2PKH: OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
+        0x76 => {
+            script.len() == 25
+                && script[1] == 0xa9
+                && script[2] == 0x14
+                && script[23] == 0x88
+                && script[24] == 0xac
+        }
+        // P2SH: OP_HASH160 <20 bytes> OP_EQUAL
+        0xa9 => script.len() == 23 && script[1] == 0x14 && script[22] == 0x87,
+        // P2PK: <33 or 65 bytes> OP_CHECKSIG
+        0x21 | 0x41 => script.len() == 35 || script.len() == 67,
+        // OP_RETURN: OP_RETURN <data>
+        0x6a => {
+            script.len() <= 83 // OP_RETURN + max 80 bytes of data
+        }
+        _ => false,
+    }
+}
 
 /// An Avalanche proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +121,9 @@ pub struct Proof {
     expiration_time: i64,
     formatted_master_pubkey: FormattedPublicKey,
     payout_script: Script,
+    /// The staker's treasury vote. Empty votes for the network's default
+    /// treasury slate.
+    treasury_payouts: Vec<TreasuryPayout>,
     signed_stakes: Vec<SignedStake>,
     signature: SchnorrSignature,
 }
@@ -57,6 +146,12 @@ impl Proof {
     #[wasm_bindgen(js_name = payoutScript)]
     pub fn payout_script(&self) -> Script {
         self.payout_script.clone()
+    }
+
+    /// Get the treasury vote. Empty votes for the network's default slate.
+    #[wasm_bindgen(js_name = treasuryPayouts)]
+    pub fn treasury_payouts(&self) -> Vec<TreasuryPayout> {
+        self.treasury_payouts.clone()
     }
 
     /// Get the proof signature.
@@ -85,6 +180,7 @@ impl Proof {
             self.expiration_time,
             &self.signed_stakes,
             &self.payout_script,
+            &self.treasury_payouts,
         );
         Self::compute_proof_id(&limited_proof_id, &self.master_pubkey())
     }
@@ -97,6 +193,7 @@ impl Proof {
             self.expiration_time,
             &self.signed_stakes,
             &self.payout_script,
+            &self.treasury_payouts,
         )
     }
 
@@ -142,11 +239,35 @@ impl Proof {
         }
 
         // Check payout script is standard
-        if !self.is_standard_payout_script() {
+        if !is_standard_payout_script(self.payout_script.as_slice()) {
             return Some(
                 "Proof validation failed: Payout script is not standard"
                     .to_string(),
             );
+        }
+
+        // Check the treasury vote
+        if self.treasury_payouts.len() > MAX_PROOF_TREASURY_PAYOUTS {
+            return Some(format!(
+                "Proof validation failed: Too many treasury payouts ({} > {})",
+                self.treasury_payouts.len(),
+                MAX_PROOF_TREASURY_PAYOUTS
+            ));
+        }
+        for payout in &self.treasury_payouts {
+            if payout.weight == 0 {
+                return Some(
+                    "Proof validation failed: Treasury payout has zero weight"
+                        .to_string(),
+                );
+            }
+            if !is_standard_payout_script(payout.script.as_slice()) {
+                return Some(
+                    "Proof validation failed: Treasury payout script is not \
+                     standard"
+                        .to_string(),
+                );
+            }
         }
 
         // Check proof signature
@@ -235,39 +356,6 @@ impl Proof {
         None
     }
 
-    /// Check if the payout script is standard.
-    fn is_standard_payout_script(&self) -> bool {
-        let script = self.payout_script.as_slice();
-
-        // Empty script is not standard
-        if script.is_empty() {
-            return false;
-        }
-
-        // Check for common standard script patterns
-        match script[0] {
-            // P2PKH: OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
-            0x76 => {
-                script.len() == 25
-                    && script[1] == 0xa9
-                    && script[2] == 0x14
-                    && script[23] == 0x88
-                    && script[24] == 0xac
-            }
-            // P2SH: OP_HASH160 <20 bytes> OP_EQUAL
-            0xa9 => {
-                script.len() == 23 && script[1] == 0x14 && script[22] == 0x87
-            }
-            // P2PK: <33 or 65 bytes> OP_CHECKSIG
-            0x21 | 0x41 => script.len() == 35 || script.len() == 67,
-            // OP_RETURN: OP_RETURN <data>
-            0x6a => {
-                script.len() <= 83 // OP_RETURN + max 80 bytes of data
-            }
-            _ => false,
-        }
-    }
-
     /// Verify the proof signature against the proof data.
     fn verify_proof_signature(&self) -> bool {
         // The proof signature is simply the limited_proof_id signed by the
@@ -327,6 +415,11 @@ impl Proof {
         data.extend_from_slice(&write_compact_size(script_len));
         data.extend_from_slice(&script_bytes);
 
+        // Serialize the treasury vote
+        data.extend_from_slice(&serialize_treasury_payouts(
+            &self.treasury_payouts,
+        ));
+
         // Serialize signature
         data.extend_from_slice(self.signature.as_ref());
 
@@ -351,9 +444,10 @@ impl Proof {
     /// Deserialize proof from bytes.
     #[wasm_bindgen]
     pub fn deserialize(data: &[u8]) -> Result<Proof, String> {
-        if data.len() < 8 + 8 + 1 + 33 + 1 + 1 + 64 {
+        if data.len() < 8 + 8 + 1 + 33 + 1 + 1 + 1 + 64 {
             // sequence + expiration_time + min pubkey (1 + 33 bytes minimum) +
-            // min stakes count + min script len + signature
+            // min stakes count + min script len + min treasury vote count +
+            // signature
             return Err("Proof data too short".to_string());
         }
 
@@ -444,6 +538,37 @@ impl Proof {
             Script::new(&data[offset..offset + script_len as usize]);
         offset += script_len as usize;
 
+        // Deserialize the treasury vote
+        let (payout_count, payout_count_size) =
+            read_compact_size(&data[offset..])?;
+        offset += payout_count_size;
+        if payout_count > MAX_PROOF_TREASURY_PAYOUTS as u64 {
+            return Err(format!(
+                "Too many treasury payouts: max {}, got {}",
+                MAX_PROOF_TREASURY_PAYOUTS, payout_count
+            ));
+        }
+        let mut treasury_payouts = Vec::with_capacity(payout_count as usize);
+        for _ in 0..payout_count {
+            let (len, len_size) = read_compact_size(&data[offset..])?;
+            offset += len_size;
+            if data.len() < offset + len as usize + 4 {
+                return Err("Invalid proof format: insufficient data for \
+                            treasury payout"
+                    .to_string());
+            }
+            let script = Script::new(&data[offset..offset + len as usize]);
+            offset += len as usize;
+            let weight = u32::from_le_bytes([
+                data[offset],
+                data[offset + 1],
+                data[offset + 2],
+                data[offset + 3],
+            ]);
+            offset += 4;
+            treasury_payouts.push(TreasuryPayout { script, weight });
+        }
+
         // Deserialize signature (64 bytes)
         if data.len() < offset + 64 {
             return Err("Invalid proof format: missing signature".to_string());
@@ -455,6 +580,7 @@ impl Proof {
             expiration_time,
             formatted_master_pubkey,
             payout_script,
+            treasury_payouts,
             signed_stakes,
             signature,
         })
@@ -468,6 +594,7 @@ impl Proof {
         expiration_time: i64,
         master_pubkey: &[u8],
         payout_script: &[u8],
+        treasury_payouts: Vec<TreasuryPayout>,
         signed_stakes: Vec<SignedStake>,
         signature: &[u8],
     ) -> Result<Proof, String> {
@@ -489,6 +616,7 @@ impl Proof {
             expiration_time,
             formatted_master_pubkey,
             payout_script,
+            treasury_payouts,
             signed_stakes,
             signature,
         })
@@ -502,12 +630,14 @@ impl Proof {
         expiration_time: i64,
         signed_stakes: &[SignedStake],
         payout_script: &Script,
+        treasury_payouts: &[TreasuryPayout],
     ) -> LimitedProofId {
         let mut writer = HashWriter::new();
 
         writer.write_u64_le(sequence);
         writer.write_i64_le(expiration_time);
         writer.write_bytes_with_size(payout_script.as_ref());
+        writer.write(&serialize_treasury_payouts(treasury_payouts));
 
         writer.write_compact_size(signed_stakes.len() as u64);
         for signed_stake in signed_stakes {
@@ -535,44 +665,18 @@ impl Proof {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ecash_secp256k1::{Secp256k1, SecretKey};
 
     use super::*;
     use crate::outpoint::TxId;
     use crate::stake::Stake;
 
-    /// Test vector 1: Single stake proof from test_avalanche.py
-    const TEST_PROOF1_HEX: &str =
-        "2a00000000000000fff053650000000021030b4c866585dd868a9d62348a9cd008d6a3\
-        12937048fff31670e7e920cfc7a74401b7fc19792583e9cb39843fc5e22a4e3648ab1cb\
-        18a70290b341ee8d4f550ae24000000001027000000000000788814004104d0de0aaeae\
-        fad02b8bdc8a01a1b8b11c696bd3d66a2c5f10780d95b7df42645cd85228a6fb29940e8\
-        58e7e55842ae2bd115d1ed7cc0e82d934e929c97648cb0abd9740c85a05a7d543c3d301\
-        273d79ff7054758579e30cc05cdfe1aca3374adfe55104b409ffce4a2f19d8a5981d5f0\
-        c79b23edac73352ab2898aca89270282500788bac77505ca17d6d0dcc946ced3990c285\
-        7c73743cd74d881fcbcbc8eaaa8d72812ebb9a556610687ca592fe907a4af024390e0a9\
-        260c4f5ea59e7ac426cc5";
+    /// Test vector 1: the node's single stake proof
+    const TEST_PROOF1_HEX: &str = NODE_PROOF_VECTORS[0].0;
 
-    /// Test vector 2: Three stakes proof from test_avalanche.py
-    const TEST_PROOF2_HEX: &str =
-        "c964aa6fde575e4ce8404581c7be874e21023beefdde700a6bc02036335b4df141c8bc\
-        67bb05a971f5ac2745fd683797dde3030b1e5f35704cb63360aa3d5f444ee35eea4c154\
-        c1af6d4e7595b409ada4b42377764698a915c2ac4000000000f28db322102449fb5237e\
-        fe8f647d32e8b64f06c22d1d40368eaca2a71ffc6a13ecc8bce680da44b13031186044c\
-        d54f0084dcbe703bdb74058a1ddd3efffb347c04d45ced339a41eecedad05f8380a4115\
-        016404a2787f51e27165171976d1925944df0231e4ed76e1f19b2c2a0fcc069b4ace4a0\
-        78cb5cc31e9e19b266d0af41ea8bb0c30c8b47c95a856d9aa000000007dfdd89a210244\
-        9fb5237efe8f647d32e8b64f06c22d1d40368eaca2a71ffc6a13ecc8bce68019201c990\
-        59772f6452efb50579edc11370a94ea0b7fc61f22cbacc1339a22a04a41b20066c61713\
-        8d715d95629a837e4f74633f823dddda0a0a40d0f37b59a4ac098c86414715db364a4e3\
-        2216084c561acdd79e0860b1fdf7497b159cb13230451200296c902ee000000009f2bc7\
-        392102449fb5237efe8f647d32e8b64f06c22d1d40368eaca2a71ffc6a13ecc8bce6800\
-        eb604ecae881ce1eb68dcc1f94725f70aedec1e60077b59eb4ce4b44d5475ba16b8b0b3\
-        70cad583eaf342b4442bc0f09001f1cb1074526c58f2047892f79c25232103843923326\
-        1789dd340bdc1450172d9c671b72ee8c0b2736ed2a3a250760897fdacd6bf9c0c881001\
-        dc5749966a2f6562f291339521b3894326c0740de880565549fc6838933c95fbee05ff5\
-        47ae89bad63e92f552ca3ea4cc01ac3e4869d0dc61b";
+    /// Test vector 2: the node's three stakes proof
+    const TEST_PROOF2_HEX: &str = NODE_PROOF_VECTORS[1].0;
 
     #[test]
     fn test_proof_deserialization_serialization_roundtrip() {
@@ -963,6 +1067,7 @@ mod tests {
             1788965717, // Future timestamp
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             vec![],     // No stakes
             &[0u8; 64], // Dummy signature
         )
@@ -1018,6 +1123,7 @@ mod tests {
             1788965717,
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             signed_stakes,
             &[0u8; 64],
         )
@@ -1063,6 +1169,7 @@ mod tests {
             1788965717,
             &public_key_bytes,
             &non_standard_script,
+            Vec::new(),
             vec![signed_stake],
             &[0u8; 64],
         )
@@ -1116,6 +1223,7 @@ mod tests {
             1788965717,
             &vec![signed_stake.clone()],
             &script,
+            &[],
         );
         let hash_slice = limited_proof_id.as_ref();
         let mut hash_array = [0u8; 32];
@@ -1129,6 +1237,7 @@ mod tests {
             1788965717,
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             vec![signed_stake],
             &schnorr_sig.to_bytes(),
         )
@@ -1179,6 +1288,7 @@ mod tests {
             1, // Past timestamp
             &vec![signed_stake.clone()],
             &script,
+            &[],
         );
         let hash_slice = limited_proof_id.as_ref();
         let mut hash_array = [0u8; 32];
@@ -1192,6 +1302,7 @@ mod tests {
             1, // Past timestamp
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             vec![signed_stake],
             &schnorr_sig.to_bytes(),
         )
@@ -1256,6 +1367,7 @@ mod tests {
             1788965717,
             &vec![signed_stake1.clone(), signed_stake2.clone()],
             &script,
+            &[],
         );
         let hash_slice = limited_proof_id.as_ref();
         let mut hash_array = [0u8; 32];
@@ -1269,6 +1381,7 @@ mod tests {
             1788965717,
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             vec![signed_stake1, signed_stake2],
             &schnorr_sig.to_bytes(),
         )
@@ -1337,6 +1450,7 @@ mod tests {
             1788965717,
             &vec![signed_stake1.clone(), signed_stake2.clone()],
             &script,
+            &[],
         );
         let hash_slice = limited_proof_id.as_ref();
         let mut hash_array = [0u8; 32];
@@ -1350,6 +1464,7 @@ mod tests {
             1788965717,
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             vec![signed_stake1, signed_stake2], // Wrong order
             &schnorr_sig.to_bytes(),
         )
@@ -1399,6 +1514,7 @@ mod tests {
             1788965717,
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             vec![signed_stake],
             &[0u8; 64], // Invalid signature
         )
@@ -1451,6 +1567,7 @@ mod tests {
             2051222400,
             &[signed_stake.clone()],
             &Script::new(&p2pkh_script),
+            &[],
         );
 
         let mut hash_array = [0u8; 32];
@@ -1464,6 +1581,7 @@ mod tests {
             2051222400,
             &public_key_bytes,
             &p2pkh_script,
+            Vec::new(),
             vec![signed_stake],
             schnorr_sig.as_ref(),
         )
@@ -1486,11 +1604,11 @@ mod tests {
         let proof2 = Proof::from_hex(TEST_PROOF2_HEX)
             .expect("Failed to deserialize proof 2");
 
-        // Expected proof IDs (computed from actual proof data)
+        // The proof IDs the node computes
         let expected_proof_id1 =
-            "74c91491e5d6730ea1701817ed6c34e9627904fc3117647cc7d4bce73f56e45a";
+            "61c487b245d2043d421d330a5193b819522d4f0bebf1baacb9c2736321f0a2c2";
         let expected_proof_id2 =
-            "95c9673bc14f3c36e9310297e8df81867b42dd1a7bb7944aeb6c1797fbd2a6d5";
+            "c26dd8341c37b7bd5b598c52b9b57056ff9c0fcd6fea67a9a5ad5ff5539efab2";
 
         // Verify that proof IDs are consistent across multiple calls
         let proof_id1_first = proof1.proof_id();
@@ -1526,11 +1644,12 @@ mod tests {
         let proof2 = Proof::from_hex(TEST_PROOF2_HEX)
             .expect("Failed to deserialize proof 2");
 
-        // Expected limited proof IDs from test_vectors.rs
+        // The limited proof IDs, as the functional test framework computes
+        // them
         let expected_limited_id1 =
-            "e5845c13b93a1c207bd72033c185a2f833eef1748ee62fd49161119ac2c22864";
+            "bbdd77af1435b22dac3b51b2480464efc7c09b4e2e2c79fd977fea3d29396f48";
         let expected_limited_id2 =
-            "7223b8cc572bdf8f123ee7dd0316962f0367b0be8bce9b6e9465d1f413d95616";
+            "28ea94bdbba13ea9adb42eb22cb5bfc364361b23238743c2fca8ad9bd2880f1d";
 
         // Verify that limited proof IDs are consistent across multiple calls
         let limited_id1_first = proof1.limited_proof_id();
@@ -1555,5 +1674,190 @@ mod tests {
 
         // Verify that different proofs have different limited IDs
         assert_ne!(limited_id1_first, limited_id2_first);
+    }
+
+    /// V2 proofs from the node's proof_tests.cpp, each with an empty
+    /// treasury vote, and the proof IDs the node computes for them.
+    const NODE_PROOF_VECTORS: [(&str, &str, &str); 2] = [
+        (
+            "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df1\
+            41c8bc67bb05a971f5ac2745fd683797dde30169a79ff23e1d58c64afad42ad8\
+            1cffe53967e16beb692fc5776bb442c79c5d91de00cf21804712806594010038\
+            e168a32102449fb5237efe8f647d32e8b64f06c22d1d40368eaca2a71ffc6a13\
+            ecc8bce68099f1e258ab54f960102c8b480e1dd5795422791bb8a7a19e5542fe\
+            8b6a76df7fa09a3fd4be62db750131f1fbea6f7bb978288f7fe941c39ef625aa\
+            80576e19fc43410469ab5a892ffa4bb104a3d5760dd893a5502512eea4ba32a6\
+            d6672767be4959c0f70489b803a47a3abf83f30e8d9da978de4027c70ce7e0d3\
+            b0ad62eb08edd8f9ac003672ac2f0bcf4a028a326434f7b568a0ac765cafd68a\
+            3272f5fccdcedfd1731e54042ecdafeb75b4b752dcc400fcc418c8c9b7f5c834\
+            56d7a8d5a2b92f2d39c8",
+            "bbdd77af1435b22dac3b51b2480464efc7c09b4e2e2c79fd977fea3d29396f48",
+            "61c487b245d2043d421d330a5193b819522d4f0bebf1baacb9c2736321f0a2c2",
+        ),
+        (
+            "c964aa6fde575e4ce8404581c7be874e21023beefdde700a6bc02036335b4df1\
+            41c8bc67bb05a971f5ac2745fd683797dde3030b1e5f35704cb63360aa3d5f44\
+            4ee35eea4c154c1af6d4e7595b409ada4b42377764698aaa9da7a9070000000f\
+            28db322102449fb5237efe8f647d32e8b64f06c22d1d40368eaca2a71ffc6a13\
+            ecc8bce680bff436d745ad2517f048748d49425db654ad2db24a89cbf91221f3\
+            d2e8833cbc63395b0b6f25e543bc4c081e57dd7c29e271d0245230077eddfa99\
+            1e418a9cceac098c86414715db364a4e32216084c561acdd79e0860b1fdf7497\
+            b159cb132304512002dcdf1b4c090000009f2bc7392102449fb5237efe8f647d\
+            32e8b64f06c22d1d40368eaca2a71ffc6a13ecc8bce680cbfabd2e54169fa88e\
+            fc205505dca2bd65baf893eb38dfa2bc5a691569ed6606873d8abc9b68951f8a\
+            76db379fb1244d0a1e005d310774f3dbd7863c5f6b060ce4ed76e1f19b2c2a0f\
+            cc069b4ace4a078cb5cc31e9e19b266d0af41ea8bb0c30c8b47c9590627dac06\
+            0000007dfdd89a2102449fb5237efe8f647d32e8b64f06c22d1d40368eaca2a7\
+            1ffc6a13ecc8bce6800d930fdf810c20955b67deb1b7db92a1e4f835da7b4849\
+            54ab1c0b982b3821d627a99fc244c9f9556a3b2b2db0098b5c4ef4578de2df3d\
+            f6b744249d456987881976a914f8172c51efbf34413a308a030fd4b164c5bfcd\
+            8f88ac000236845a24f49f7a2607063a840f61cc51175411156a3d9a4b3a20fd\
+            7697973cfd55d38b9ad631a754236cb915641dedb2c8d15162550fec8ecc1449\
+            1f966268",
+            "28ea94bdbba13ea9adb42eb22cb5bfc364361b23238743c2fca8ad9bd2880f1d",
+            "c26dd8341c37b7bd5b598c52b9b57056ff9c0fcd6fea67a9a5ad5ff5539efab2",
+        ),
+    ];
+
+    #[test]
+    fn test_node_proof_vectors() {
+        for (proof_hex, limited_id, proof_id) in NODE_PROOF_VECTORS {
+            let proof =
+                Proof::from_hex(proof_hex).expect("Failed to read V2 proof");
+            assert_eq!(proof.limited_proof_id().to_hex_le(), limited_id);
+            assert_eq!(proof.proof_id().to_hex_le(), proof_id);
+            assert_eq!(proof.to_hex(), proof_hex);
+        }
+    }
+
+    /// A proof voting 7000:3000 for a P2PKH and a P2SH treasury payout,
+    /// made by the functional test framework, with its limited proof ID and
+    /// proof ID.
+    pub(crate) const TREASURY_VOTE_PROOF_HEX: &str =
+        "2a00000000000000802b437a0000000021030b4c866585dd868a9d62348a9cd0\
+        08d6a312937048fff31670e7e920cfc7a7440124ae50f5d4e81e340b29708ab1\
+        1cab48364e2ae2c53f8439cbe983257919fcb70000000000e40b540200000078\
+        8814004104d0de0aaeaefad02b8bdc8a01a1b8b11c696bd3d66a2c5f10780d95\
+        b7df42645cd85228a6fb29940e858e7e55842ae2bd115d1ed7cc0e82d934e929\
+        c97648cb0a8fe1b5a666286fa88c7f3b4d149797d028437630fe25173ec93f58\
+        38fd72198965bc200213c859894b6a2a9e68acdda09ba58e34561245de355154\
+        431637e4c31976a91489abcdefabbaabbaabbaabbaabbaabbaabbaabba88ac02\
+        1976a914111111111111111111111111111111111111111188ac581b000017a9\
+        14222222222222222222222222222222222222222287b80b00004934a6f49955\
+        532f49d2e3bdf0450ccbe6a609565f686dbe5fde65bd17492e6f6624d7453b5d\
+        924ac47a65a88e0128593c707b82db768f2532293becc0facb71";
+    pub(crate) const TREASURY_VOTE_LIMITED_ID: &str =
+        "3971e9fd1ae764778bcb66d04b4a05b401c559ae78a160b4da1fa793320b0c5f";
+    pub(crate) const TREASURY_VOTE_PROOF_ID: &str =
+        "33ab88a5058ff7ce088eb70824459847ebf7c86f526fb87afe0623b424cd28cb";
+    /// The same proof's IDs with an empty treasury vote.
+    pub(crate) const EMPTY_VOTE_PROOF_ID: &str =
+        "1f346ac70f2677acee0d76d9534b6be87d4c0a1f5716c9a8b122ab9862e3c476";
+
+    #[test]
+    fn test_treasury_vote_vector() {
+        let proof = Proof::from_hex(TREASURY_VOTE_PROOF_HEX)
+            .expect("Failed to read the treasury vote proof");
+        assert_eq!(
+            proof.limited_proof_id().to_hex_le(),
+            TREASURY_VOTE_LIMITED_ID
+        );
+        assert_eq!(proof.proof_id().to_hex_le(), TREASURY_VOTE_PROOF_ID);
+        assert_eq!(proof.to_hex(), TREASURY_VOTE_PROOF_HEX);
+        assert_eq!(proof.verify(), None);
+
+        let payouts = proof.treasury_payouts();
+        assert_eq!(payouts.len(), 2);
+        assert_eq!(
+            payouts[0].script().to_hex(),
+            "76a914111111111111111111111111111111111111111188ac"
+        );
+        assert_eq!(payouts[0].weight(), 7000);
+        assert_eq!(
+            payouts[1].script().to_hex(),
+            "a914222222222222222222222222222222222222222287"
+        );
+        assert_eq!(payouts[1].weight(), 3000);
+    }
+
+    #[test]
+    fn test_treasury_vote_is_signed() {
+        // Changing a weight changes the limited proof ID, so the master
+        // signature no longer verifies.
+        let proof = Proof::from_hex(TREASURY_VOTE_PROOF_HEX).unwrap();
+        let mut payouts = proof.treasury_payouts();
+        payouts[1] = TreasuryPayout::new(&payouts[1].script().to_bytes(), 3001);
+        let changed = Proof::new(
+            proof.sequence(),
+            proof.expiration_time(),
+            &proof.master_pubkey(),
+            &proof.payout_script().to_bytes(),
+            payouts,
+            proof.signed_stakes(),
+            proof.signature().as_ref(),
+        )
+        .unwrap();
+        assert_ne!(changed.proof_id(), proof.proof_id());
+        assert_eq!(
+            changed.verify(),
+            Some(
+                "Proof validation failed: Invalid proof signature".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn test_treasury_vote_validation() {
+        let proof = Proof::from_hex(TREASURY_VOTE_PROOF_HEX).unwrap();
+        let with_payouts = |payouts: Vec<TreasuryPayout>| {
+            Proof::new(
+                proof.sequence(),
+                proof.expiration_time(),
+                &proof.master_pubkey(),
+                &proof.payout_script().to_bytes(),
+                payouts,
+                proof.signed_stakes(),
+                proof.signature().as_ref(),
+            )
+            .unwrap()
+            .verify()
+        };
+        let p2pkh =
+            hex::decode("76a914111111111111111111111111111111111111111188ac")
+                .unwrap();
+
+        assert_eq!(
+            with_payouts(vec![TreasuryPayout::new(&p2pkh, 0)]),
+            Some(
+                "Proof validation failed: Treasury payout has zero weight"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            with_payouts(vec![TreasuryPayout::new(&[0x51], 1)]),
+            Some(
+                "Proof validation failed: Treasury payout script is not \
+                 standard"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            with_payouts(vec![
+                TreasuryPayout::new(&p2pkh, 1);
+                MAX_PROOF_TREASURY_PAYOUTS + 1
+            ]),
+            Some(format!(
+                "Proof validation failed: Too many treasury payouts ({} > {})",
+                MAX_PROOF_TREASURY_PAYOUTS + 1,
+                MAX_PROOF_TREASURY_PAYOUTS
+            ))
+        );
+
+        // A proof whose vote names too many payouts cannot be read.
+        let mut bytes = hex::decode(TREASURY_VOTE_PROOF_HEX).unwrap();
+        let count_at = bytes.len() - 64 - 2 * 4 - (1 + 25) - (1 + 23) - 1;
+        assert_eq!(bytes[count_at], 2);
+        bytes[count_at] = (MAX_PROOF_TREASURY_PAYOUTS + 1) as u8;
+        assert!(Proof::deserialize(&bytes).is_err());
     }
 }

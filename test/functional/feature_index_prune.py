@@ -96,12 +96,11 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
         for node in self.nodes[:2]:
             with node.assert_debug_log(["limited pruning to height 689"]):
                 pruneheight_new = node.pruneblockchain(400)
-                # the prune heights used here and below are magic numbers that are determined by the
-                # thresholds at which block files wrap, so they depend on disk serialization and default block file size.
-                # The difference in number of blocks per block file between
-                # Bitcoin ABC and Bitcoin Core is caused by additional witness
-                # data in coinbase transactions for core.
-                assert_equal(pruneheight_new, 345)
+                # With -fastprune, native blocks after height 127 occupy
+                # 252 bytes each including the disk frame. The 64 KiB
+                # rollover puts heights 0 through 259 in the first file,
+                # including genesis and the shorter early coinbases.
+                assert_equal(pruneheight_new, 259)
 
         self.log.info(
             "check if we can access the tips blockfilter and coinstats when we have pruned some blocks"
@@ -125,10 +124,10 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
                 "muhash"
             ]
 
-        # mine and sync index up to a height that will later be the pruneheight
-        self.generate(node, 338)
-        # Backport note: 3 blk?????.dat file with 346 blocks each makes 1038.
-        self.sync_index(height=1038)
+        # Stop the indices at 780, the first height in the fourth file.
+        # The index startup check needs the indexed block's data as well.
+        self.generate(node, 80)
+        self.sync_index(height=780)
 
         self.restart_without_indices()
 
@@ -142,16 +141,16 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
                 -8, msg, node.gettxoutsetinfo, "muhash", height_hash
             )
 
-        # Up to height 1038 + 462 = 1500
-        self.generate(self.nodes[0], 462)
+        # Advance from height 780 to 1500 with the indices disabled.
+        self.generate(self.nodes[0], 720)
 
         self.log.info(
-            "prune exactly up to the indices best blocks while the indices are disabled"
+            "prune up to the block before the indices' best blocks while the indices are disabled"
         )
         for i in range(3):
             pruneheight_2 = self.nodes[i].pruneblockchain(1000)
-            # 2 * 346 - 1 = 691 blocks
-            assert_equal(pruneheight_2, 691)
+            # The third file ends at height 779. The fourth ends at 1039.
+            assert_equal(pruneheight_2, 779)
             # Restart the nodes again with the indices activated
             self.restart_node(i, extra_args=self.extra_args[i])
 
@@ -168,7 +167,8 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
 
         for i in range(3):
             pruneheight_3 = self.nodes[i].pruneblockchain(2000)
-            assert_greater_than(pruneheight_3, pruneheight_2)
+            # The seventh file ends at 1819. The eighth contains height 2000.
+            assert_equal(pruneheight_3, 1819)
             self.stop_node(i)
 
         self.log.info(
@@ -195,7 +195,9 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
         for node in self.nodes[:2]:
             with node.assert_debug_log(["limited pruning to height 2489"]):
                 pruneheight_new = node.pruneblockchain(2500)
-                assert_equal(pruneheight_new, 6 * 346 - 1)
+                # The 288-block retention window caps pruning at 2212.
+                # The ninth file spans 2080 through 2339, so it stays.
+                assert_equal(pruneheight_new, 2079)
 
         self.log.info(
             "ensure that prune locks don't prevent indices from failing in a reorg scenario"
