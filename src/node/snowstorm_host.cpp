@@ -385,7 +385,7 @@ private:
 class SnowstormHost final : public SnowstormInterface, public MempoolPolicy {
 public:
     SnowstormHost(const ArgsManager &args, SnowstormDependencies deps,
-                  const SnowstormCoreFactory &factory);
+                  const SnowstormCoreFactory &factory, SnowstormBeforeHold before_hold);
     ~SnowstormHost() override;
 
     void Start() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
@@ -511,7 +511,7 @@ private:
      */
     AdmissionVerdict TryHold(NodeId donor, const CTransactionRef &tx,
                              std::vector<ss::OutPointKey> &listed, bool &from_size,
-                             BudgetLimit &budget)
+                             BudgetLimit &budget, bool &no_conflict)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     //! The outpoints `tx` spends that a held or mempool body also spends.
     std::vector<COutPoint> SharedWithTracked(const CTransaction &tx) const
@@ -549,6 +549,7 @@ private:
     CTxMemPool &m_mempool;
     ChainstateManager &m_chainman;
     SnowstormPolicy &m_policy;
+    const SnowstormBeforeHold m_before_hold;
     const snowstorm::Time m_fetch_timeout;
     const snowstorm::Time m_template_lag;
     const snowstorm::Time m_park_time;
@@ -599,6 +600,8 @@ private:
     std::atomic<uint64_t> m_admission_busy_us{0};
     std::atomic<uint64_t> m_admission_lock_us{0};
     std::atomic<uint64_t> m_admission_count{0};
+    //! Ordinary admission tried again, after a conflict left before holding.
+    std::atomic<uint64_t> m_admission_retries{0};
     Mutex m_jobs_mutex;
     std::condition_variable m_jobs_cv;
     std::deque<Job> m_jobs GUARDED_BY(m_jobs_mutex);
@@ -860,9 +863,11 @@ ss::Config MakeConfig(const ArgsManager &args,
 }
 
 SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps,
-                             const SnowstormCoreFactory &factory)
+                             const SnowstormCoreFactory &factory,
+                             SnowstormBeforeHold before_hold)
     : m_connman(deps.connman), m_peerman(deps.peerman), m_mempool(deps.mempool),
       m_chainman(deps.chainman), m_policy(deps.policy),
+      m_before_hold(std::move(before_hold)),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
       m_template_lag(args.GetIntArg("-snowstormtemplatelagms", DEFAULT_TEMPLATE_LAG_MS) * 1000),
       m_park_time(args.GetIntArg("-snowstormparkms", DEFAULT_PARK_MS) * 1000),
@@ -2593,8 +2598,10 @@ std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) 
 
 AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
                                         std::vector<ss::OutPointKey> &listed,
-                                        bool &from_size, BudgetLimit &budget) {
+                                        bool &from_size, BudgetLimit &budget,
+                                        bool &no_conflict) {
     budget = BudgetLimit{};
+    no_conflict = false;
     budget.donor = donor;
     AssertLockHeld(cs_main);
     LOCK(m_mempool.cs);
@@ -2652,7 +2659,9 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     }
     OutsideMempoolArgs validation;
     if (conflicts.empty() && holding.HeldParents(*tx).empty()) {
-        // Nothing in the way any more, so it isn't for this path.
+        // Nothing in the way any more: the conflict left after ordinary admission
+        // refused the body. It isn't for this path, and ordinary admission decides.
+        no_conflict = true;
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
@@ -2823,7 +2832,38 @@ void SnowstormHost::AdmissionThread() {
                         result.m_state.GetRejectReason(), same_body);
                     if (verdict == AdmissionVerdict::HOLD_CANDIDATE ||
                         (verdict == AdmissionVerdict::WAIT_FOR_PARENT && held_parent)) {
-                        verdict = TryHold(work.donor, work.tx, listed, from_size, budget);
+                        if (m_before_hold) m_before_hold();
+                        bool no_conflict{false};
+                        verdict = TryHold(work.donor, work.tx, listed, from_size, budget,
+                                          no_conflict);
+                        // The conflict left in between. One more ordinary attempt
+                        // decides, and its refusal is reported as it is, so the
+                        // donor isn't charged for the race. A further conflict
+                        // gets the context refusal, so this can't repeat.
+                        if (no_conflict) {
+                            ++m_admission_retries;
+                            const MempoolAcceptResult retry{
+                                m_chainman.ProcessTransaction(work.tx)};
+                            if (retry.m_result_type !=
+                                MempoolAcceptResult::ResultType::INVALID) {
+                                verdict = AdmissionVerdict::ADMITTED;
+                            } else {
+                                bool now_same{false};
+                                {
+                                    LOCK(m_mempool.cs);
+                                    auto it{m_mempool.mapTx.find(work.tx->GetId())};
+                                    now_same = it != m_mempool.mapTx.end() &&
+                                               (*it)->GetTx().GetHash() ==
+                                                   work.tx->GetHash();
+                                }
+                                verdict = snowstorm_policy::ClassifyFailure(
+                                    retry.m_state.GetResult(),
+                                    retry.m_state.GetRejectReason(), now_same);
+                                if (verdict == AdmissionVerdict::HOLD_CANDIDATE) {
+                                    verdict = AdmissionVerdict::REFUSED_CONTEXT;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3377,6 +3417,7 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("slowest_frame_kind", m_diag.slowest_frame_kind);
     diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
+    diag.pushKV("admission_retries", m_admission_retries.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
     diag.pushKV("admission_lock_us", m_admission_lock_us.load());
     diag.pushKV("admission_queue_high_water", m_diag.admission_queue_high_water);
@@ -3465,8 +3506,9 @@ std::unique_ptr<SnowstormInterface> MakeSnowstormHost(const ArgsManager &args,
 
 std::unique_ptr<SnowstormInterface>
 MakeSnowstormHostWithCore(const ArgsManager &args, SnowstormDependencies deps,
-                          const SnowstormCoreFactory &factory) {
-    return std::make_unique<SnowstormHost>(args, deps, factory);
+                          const SnowstormCoreFactory &factory,
+                          SnowstormBeforeHold before_hold) {
+    return std::make_unique<SnowstormHost>(args, deps, factory, std::move(before_hold));
 }
 
 } // namespace node
