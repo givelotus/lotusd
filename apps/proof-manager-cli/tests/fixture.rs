@@ -41,10 +41,9 @@ pub const PROOF_MASTER_PRIVATE_KEY: &str =
 pub const STAKES_PRIVATE_KEY: &str =
     "0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d";
 
-// Test vectors from electrum-abc test_avalanche.py
-// This section replicates the test vectors from
-// electrum/electrumabc/tests/test_avalanche.py to ensure the proof-manager CLI
-// returns the same values as the Python implementation.
+// Test vectors from electrum-abc test_avalanche.py, in the V2 format: each
+// has an empty treasury vote, so its master signature and proof IDs were
+// recomputed with the node's functional test framework.
 
 /// Test vector 1: Single stake proof from test_avalanche.py
 #[allow(dead_code)]
@@ -55,14 +54,14 @@ pub const EXPECTED_PROOF1: &str =
     01a1b8b11c696bd3d66a2c5f10780d95b7df42645cd85228a6fb29940e858e7e55842ae2bd1\
     15d1ed7cc0e82d934e929c97648cb0abd9740c85a05a7d543c3d301273d79ff7054758579e3\
     0cc05cdfe1aca3374adfe55104b409ffce4a2f19d8a5981d5f0c79b23edac73352ab2898aca\
-    89270282500788bac77505ca17d6d0dcc946ced3990c2857c73743cd74d881fcbcbc8eaaa8d\
-    72812ebb9a556610687ca592fe907a4af024390e0a9260c4f5ea59e7ac426cc5";
+    8927028250000d1f4322c6e486d04566a3c71989ffecadc1fc775ac741b9f4d857d09ec2c6b\
+    619505330dd8d384cf301459ac16803a0c29fd0701dabc87f8fbdd36b77ed0e27e";
 #[allow(dead_code)]
 pub const EXPECTED_LIMITED_ID1: &str =
-    "e5845c13b93a1c207bd72033c185a2f833eef1748ee62fd49161119ac2c22864";
+    "c068a1c43f8ed6549416e4c47326e8d6c8df127808c3c5b17cf8c1eecf5eb90e";
 #[allow(dead_code)]
 pub const EXPECTED_PROOF_ID1: &str =
-    "74c91491e5d6730ea1701817ed6c34e9627904fc3117647cc7d4bce73f56e45a";
+    "e1d5797eb00ca1a3ae4328fa1735516d0666039f4ba1f11864ced2ae90f1a6da";
 
 /// Test vector 2: Three stakes proof from test_avalanche.py
 #[allow(dead_code)]
@@ -81,14 +80,14 @@ pub const EXPECTED_PROOF2: &str =
     8eaca2a71ffc6a13ecc8bce6800eb604ecae881ce1eb68dcc1f94725f70aedec1e60077b59e\
     b4ce4b44d5475ba16b8b0b370cad583eaf342b4442bc0f09001f1cb1074526c58f2047892f7\
     9c252321038439233261789dd340bdc1450172d9c671b72ee8c0b2736ed2a3a250760897fda\
-    cd6bf9c0c881001dc5749966a2f6562f291339521b3894326c0740de880565549fc6838933c\
-    95fbee05ff547ae89bad63e92f552ca3ea4cc01ac3e4869d0dc61b";
+    c0095f7a1dac628dd856bf80755b80f84026ae96b43e2646f0dad9bb02b3659d7ad577ab0bb\
+    3377f71d3ed0b1d955b3d0c6737eb7627cae1e2aadd3790798a8273f";
 #[allow(dead_code)]
 pub const EXPECTED_LIMITED_ID2: &str =
-    "7223b8cc572bdf8f123ee7dd0316962f0367b0be8bce9b6e9465d1f413d95616";
+    "f1a89ab58f5d53ce28f4fede0d921ff063021d6a0d895d5ca5300c824d4f4b5b";
 #[allow(dead_code)]
 pub const EXPECTED_PROOF_ID2: &str =
-    "95c9673bc14f3c36e9310297e8df81867b42dd1a7bb7944aeb6c1797fbd2a6d5";
+    "7d83396ee20cc7443ea3024d35c1c8fba5030ebffa52b849da807aa6d28ecc8b";
 
 // Test delegation from test_avalanche.py
 #[allow(dead_code)]
@@ -102,26 +101,27 @@ pub const EXPECTED_DELEGATION_HEX: &str =
 pub const EXPECTED_DELEGATION_ID: &str =
     "ffcd49dc98ebdbc90e731a7b0c89939bfe082f15f3aa82aca657176b83669185";
 
-// Test delegation from Electrum test_avalanche.py
-// TestAvalancheDelegationBuilder test case
+// Delegations of EXPECTED_PROOF1 in the V2 format, after Electrum
+// test_avalanche.py's TestAvalancheDelegationBuilder test case. Their level
+// signatures were checked with the node's functional test framework.
 #[allow(dead_code)]
 pub const EXPECTED_1LEVEL_DELEGATION_HEX: &str =
-    "6428c2c29a116191d42fe68e74f1ee33f8a285c13320d77b201c3ab9135c84e521030b4c86\
+    "0eb95ecfeec1f87cb1c5c3087812dfc8d6e82673c4e4169454d68e3fc4a168c021030b4c86\
     6585dd868a9d62348a9cd008d6a312937048fff31670e7e920cfc7a744012103e49f9df52de\
-    2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef22c1dd0a15c32d251dd993\
-    dde979e8f2751a468d622ca7db10bfc11180497d0ff4be928f362fd8fcd5259cef923bb4718\
-    40c307e9bc4f89e5426b4e67b72d90e";
+    2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef73afda5b422619dbee9642\
+    43846aaadf3894ac0146afc2b026d5d93e198115dd26598ff8f845c1fb1e3658f9cdfdc8f4b\
+    0b4c10cb3bed5b6082f276492350ce4";
 
 #[allow(dead_code)]
 pub const EXPECTED_2LEVEL_DELEGATION_HEX: &str =
-    "6428c2c29a116191d42fe68e74f1ee33f8a285c13320d77b201c3ab9135c84e521030b4c86\
+    "0eb95ecfeec1f87cb1c5c3087812dfc8d6e82673c4e4169454d68e3fc4a168c021030b4c86\
     6585dd868a9d62348a9cd008d6a312937048fff31670e7e920cfc7a744022103e49f9df52de\
-    2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef22c1dd0a15c32d251dd993\
-    dde979e8f2751a468d622ca7db10bfc11180497d0ff4be928f362fd8fcd5259cef923bb4718\
-    40c307e9bc4f89e5426b4e67b72d90e2103aac52f4cfca700e7e9824298e0184755112e32f3\
-    59c832f5f6ad2ef62a2c024a77c153340bb951e56df134c66042426f4fe33b670bb2d485f6d\
-    96f9d0d1db525dfa449565b8f424d71615d5f6c9399334b2550d554577ffa2ee8d758eb8ded\
-    88";
+    2dea81cf7838b82521b69f2ea360f1c4eed9e6c89b7d0f9e645ef73afda5b422619dbee9642\
+    43846aaadf3894ac0146afc2b026d5d93e198115dd26598ff8f845c1fb1e3658f9cdfdc8f4b\
+    0b4c10cb3bed5b6082f276492350ce42103aac52f4cfca700e7e9824298e0184755112e32f3\
+    59c832f5f6ad2ef62a2c024a9e1f89a2f6d66fe7debae92195924a76b6f266088f6fdd09f85\
+    cc1096589f880eb97d1b785174f124d8bdff7a93250c5deb1a9eb96aa0069697cc03caa2314\
+    37";
 
 /// Test vector for stakes roundtrip
 #[allow(dead_code)]
@@ -134,3 +134,22 @@ pub const EXPECTED_STAKES_HEX: &str =
 #[allow(dead_code)]
 pub const EXPECTED_STAKE_ID: &str =
     "6a7c6d1790a370ba1324e3d49e23d7eaf5850988437111a0a1b51433ceb4183e";
+
+/// A proof voting 7000:3000 for a P2PKH and a P2SH treasury payout, made with
+/// the node's functional test framework
+#[allow(dead_code)]
+pub const TREASURY_VOTE_PROOF_HEX: &str =
+    "2a00000000000000802b437a0000000021030b4c866585dd868a9d62348a9cd008d6a31293\
+    7048fff31670e7e920cfc7a7440124ae50f5d4e81e340b29708ab11cab48364e2ae2c53f843\
+    9cbe983257919fcb70000000000e40b5402000000788814004104d0de0aaeaefad02b8bdc8a\
+    01a1b8b11c696bd3d66a2c5f10780d95b7df42645cd85228a6fb29940e858e7e55842ae2bd1\
+    15d1ed7cc0e82d934e929c97648cb0a8fe1b5a666286fa88c7f3b4d149797d028437630fe25\
+    173ec93f5838fd72198965bc200213c859894b6a2a9e68acdda09ba58e34561245de3551544\
+    31637e4c31976a91489abcdefabbaabbaabbaabbaabbaabbaabbaabba88ac021976a9141111\
+    11111111111111111111111111111111111188ac581b000017a914222222222222222222222\
+    222222222222222222287b80b00004934a6f49955532f49d2e3bdf0450ccbe6a609565f686d\
+    be5fde65bd17492e6f6624d7453b5d924ac47a65a88e0128593c707b82db768f2532293becc\
+    0facb71";
+#[allow(dead_code)]
+pub const TREASURY_VOTE_PROOF_ID: &str =
+    "33ab88a5058ff7ce088eb70824459847ebf7c86f526fb87afe0623b424cd28cb";
