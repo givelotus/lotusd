@@ -13,6 +13,7 @@ use fixture::{
     EXPECTED_LIMITED_ID2, EXPECTED_PROOF1, EXPECTED_PROOF2, EXPECTED_PROOF_ID1,
     EXPECTED_PROOF_ID2, EXPECTED_STAKES_HEX, EXPECTED_STAKE_ID,
     PROOF_MASTER_PRIVATE_KEY, STAKES_PRIVATE_KEY, TEST_PRIVATE_KEY,
+    TREASURY_VOTE_PROOF_HEX, TREASURY_VOTE_PROOF_ID,
 };
 
 #[test]
@@ -141,8 +142,10 @@ fn test_create_delegation_and_sign() {
         .arg("delegate")
         .arg(&proof_hex)
         .arg("--pubkey")
-        .arg("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b\
-16f81798")
+        .arg(
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b\
+16f81798",
+        )
         .output()
         .unwrap();
 
@@ -853,6 +856,75 @@ fn test_proof_roundtrip() {
         actual_hex, expected_hex,
         "Proof roundtrip failed: expected '{}', got '{}'",
         expected_hex, actual_hex
+    );
+}
+
+#[test]
+fn test_proof_treasury_vote() {
+    // Decoding shows the treasury vote
+    let output = proof_manager_cmd()
+        .arg("decode")
+        .arg(TREASURY_VOTE_PROOF_HEX)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let json_output = String::from_utf8(output.stdout).unwrap();
+    let json: Value = serde_json::from_str(&json_output).unwrap();
+    assert_eq!(
+        json["proof"]["treasurypayouts"],
+        json!([
+            {
+                "script": "76a914111111111111111111111111111111111111111188ac",
+                "weight": 7000
+            },
+            {
+                "script": "a914222222222222222222222222222222222222222287",
+                "weight": 3000
+            }
+        ])
+    );
+
+    // The vote survives the JSON roundtrip
+    let json_file = create_temp_file(&json_output);
+    let hex_output = proof_manager_cmd()
+        .arg("decode")
+        .arg("-i")
+        .arg(json_file.path())
+        .arg("-f")
+        .arg("hex")
+        .output()
+        .unwrap();
+    assert!(hex_output.status.success());
+    assert_eq!(
+        String::from_utf8(hex_output.stdout).unwrap().trim(),
+        TREASURY_VOTE_PROOF_HEX
+    );
+
+    // Signing the JSON again keeps the vote: the proof ID commits to it
+    let signed = proof_manager_cmd()
+        .arg("sign")
+        .arg("--type")
+        .arg("proof")
+        .arg("--input-file")
+        .arg(json_file.path())
+        .arg("--private-key")
+        .arg(PROOF_MASTER_PRIVATE_KEY)
+        .output()
+        .unwrap();
+    assert!(signed.status.success());
+    let signed_file =
+        create_temp_file(&String::from_utf8(signed.stdout).unwrap());
+    let id_output = proof_manager_cmd()
+        .arg("get-id")
+        .arg("--input-file")
+        .arg(signed_file.path())
+        .output()
+        .unwrap();
+    assert!(id_output.status.success());
+    let id_json: Value = serde_json::from_slice(&id_output.stdout).unwrap();
+    assert_eq!(
+        id_json["proof_id"].as_str().unwrap(),
+        TREASURY_VOTE_PROOF_ID
     );
 }
 

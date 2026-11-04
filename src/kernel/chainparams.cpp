@@ -9,6 +9,7 @@
 #include <chainparamsseeds.h>
 #include <consensus/amount.h>
 #include <consensus/merkle.h>
+#include <lotus_v2/commitment.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -27,16 +28,28 @@ static CBlock CreateGenesisBlock(const char *pszTimestamp,
                                  uint32_t nBits, uint32_t nVersion,
                                  const Amount genesisReward) {
     CMutableTransaction txNew;
-    txNew.nVersion = 1;
+    txNew.nVersion = 7;
     txNew.vin.resize(1);
     txNew.vout.resize(1);
+    txNew.vin[0].nFlags = 2;
     txNew.vin[0].scriptSig =
         CScript() << 486604799 << CScriptNum(4)
                   << std::vector<uint8_t>((const uint8_t *)pszTimestamp,
                                           (const uint8_t *)pszTimestamp +
                                               strlen(pszTimestamp));
-    txNew.vout[0].nValue = genesisReward;
-    txNew.vout[0].scriptPubKey = genesisOutputScript;
+    txNew.vin[0].fHasCoinbaseData = true;
+    txNew.vin[0].vCoinbaseData.assign(txNew.vin[0].scriptSig.begin(),
+                                      txNew.vin[0].scriptSig.end());
+    // Genesis intentionally commits this fixed opaque root; it is not a
+    // spendable legacy-script-to-native payment conversion. Preserve its
+    // exact existing output wire bytes and chain identity explicitly.
+    lotus::v2::Output genesis_output;
+    genesis_output.value = static_cast<uint64_t>(genesisReward / SATOSHI);
+    genesis_output.branches = {lotus::v2::BranchLeaf(
+        std::span<const uint8_t>(genesisOutputScript.data(),
+                                 genesisOutputScript.size()))};
+    genesis_output.paths = {{0}};
+    txNew.vout[0] = CTxOut::FromV2Output(genesis_output);
 
     CBlock genesis;
     genesis.SetBlockTime(nTime);
@@ -47,22 +60,16 @@ static CBlock CreateGenesisBlock(const char *pszTimestamp,
     genesis.vtx.push_back(MakeTransactionRef(std::move(txNew)));
     genesis.hashPrevBlock.SetNull();
     genesis.hashMerkleRoot = BlockMerkleRoot(genesis);
+    genesis.hashStateRoot =
+        ComputeV2BlockStateRoot(genesis, BlockHash(), 0, 0, false);
     genesis.SetSize(GetSerializeSize(genesis));
+    RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
     return genesis;
 }
 
 /**
  * Build the genesis block. Note that the output of its generation transaction
  * cannot be spent since it did not originally exist in the database.
- *
- * CBlock(hash=000000000019d6, ver=1, hashPrevBlock=00000000000000,
- * hashMerkleRoot=4a5e1e, nTime=1231006505, nBits=1d00ffff, nNonce=2083236893,
- * vtx=1)
- *   CTransaction(hash=4a5e1e, ver=1, vin.size=1, vout.size=1, nLockTime=0)
- *     CTxIn(COutPoint(000000, -1), coinbase
- * 04ffff001d0104455468652054696d65732030332f4a616e2f32303039204368616e63656c6c6f72206f6e206272696e6b206f66207365636f6e64206261696c6f757420666f722062616e6b73)
- *     CTxOut(nValue=50.00000000, scriptPubKey=0x5F1DF16B2B704C8A578D0B)
- *   vMerkleTree: 4a5e1e
  */
 static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
                                  uint32_t nBits, uint32_t nVersion,
@@ -76,6 +83,27 @@ static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
                   << OP_CHECKSIG;
     return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce,
                               nBits, nVersion, genesisReward);
+}
+
+/**
+ * The slate a staker's empty treasury vote is for, on networks that have
+ * not chosen one: none. An empty vote then counts for no slate, so no part
+ * of the reward goes to an address that nobody holds.
+ */
+static std::vector<std::pair<CScript, uint32_t>> NoDefaultTreasuryOutputs() {
+    return {};
+}
+
+/**
+ * Regtest's default slate, for the tests: two anyone-can-spend scripts,
+ * weighted 7000 and 3000.
+ */
+static std::vector<std::pair<CScript, uint32_t>>
+RegtestDefaultTreasuryOutputs() {
+    return {
+        {CScript() << OP_1, 7000},
+        {CScript() << OP_2, 3000},
+    };
 }
 
 /**
@@ -108,6 +136,11 @@ public:
 
         // The staking rewards are enabled by default on mainnet.
         consensus.enableStakingRewards = true;
+
+        // The default treasury slate, which a staker's empty treasury vote
+        // is for, is not chosen yet: it must be set here before launch.
+        consensus.enableDefaultTreasury = true;
+        consensus.defaultTreasuryOutputs = NoDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -173,26 +206,9 @@ public:
 
         checkpointData = CheckpointData(ChainType::MAIN);
 
-        m_assumeutxo_data = {
-            // v0.31.5
-            {.height = 896'800,
-             .hash_serialized =
-                 AssumeutxoHash{uint256S("0x2f783c045f353b4a900139f8a66c7bcbb62"
-                                         "c93a4f298472d77dad9bfb0186665")},
-             .m_chain_tx_count = 299'407'257,
-             .blockhash =
-                 BlockHash{uint256S("0x0000000000000000297efb200794348b44bff4bf"
-                                    "b31716cf64dc45bac0a251ea")}},
-            // v0.32.0
-            {.height = 916'000,
-             .hash_serialized =
-                 AssumeutxoHash{uint256S("0x20f077a8fcc08bb9cb3753df845c9a4257c"
-                                         "e500684dfa5a95d1061701c4fa35d")},
-             .m_chain_tx_count = 299'856'530,
-             .blockhash =
-                 BlockHash{uint256S("0x00000000000000003fc542691c35873ba4ba7a44"
-                                    "05ce612a62f121988fb8a46d")}},
-        };
+        // eCash snapshot commitments do not authenticate this native chain.
+        // Add native assumptions only with independently verified snapshot data.
+        m_assumeutxo_data = {};
 
         // Data as of block
         // 000000000000000001d2ce557406b017a928be25ee98906397d339c3f68eec5d
@@ -224,7 +240,7 @@ public:
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
         consensus.powLimit = uint256S(
-            "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+            "00007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
@@ -239,6 +255,11 @@ public:
 
         // The staking rewards are disabled by default on testnet.
         consensus.enableStakingRewards = false;
+
+        // The default treasury slate, which a staker's empty treasury vote
+        // is for, is not chosen yet: it must be set here before launch.
+        consensus.enableDefaultTreasury = false;
+        consensus.defaultTreasuryOutputs = NoDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -296,26 +317,9 @@ public:
 
         checkpointData = CheckpointData(ChainType::TESTNET);
 
-        m_assumeutxo_data = {
-            // v0.31.5
-            {.height = 1'661'000,
-             .hash_serialized =
-                 AssumeutxoHash{uint256S("0xc7a2aa5dfdbafa2d6a6613d254d25a2ab9d"
-                                         "893c01099d241f1e7a3785cb5f50f")},
-             .m_chain_tx_count = 63'977'749,
-             .blockhash =
-                 BlockHash{uint256S("0x000000000000c7d18ee9b71a1ab4d8d21aa9d758"
-                                    "7bf260e93df029ccb392d403")}},
-            // v0.32.0
-            {.height = 1'680'000,
-             .hash_serialized =
-                 AssumeutxoHash{uint256S("0x53026f5c5f3bfdbfb3acda49d5531dfcbbb"
-                                         "544cfa0e15e3fcecc22d681aa9986")},
-             .m_chain_tx_count = 63'999'716,
-             .blockhash =
-                 BlockHash{uint256S("0x000000000003c4467ce74a73c902e80b5924cfdf"
-                                    "2695bea8991963f26ac6f4b1")}},
-        };
+        // eCash snapshot commitments do not authenticate this native chain.
+        // Add native assumptions only with independently verified snapshot data.
+        m_assumeutxo_data = {};
 
         // Data as of block
         // 000000000005b07ecf85563034d13efd81c1a29e47e22b20f4fc6919d5b09cd6
@@ -344,6 +348,7 @@ public:
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
+        consensus.allowNullStateRoot = true;
         consensus.fPowNoRetargeting = true;
 
         // two days
@@ -354,6 +359,12 @@ public:
 
         // The staking rewards are disabled by default on regtest.
         consensus.enableStakingRewards = false;
+
+        // Regtest's test slate. Auto-synthesis is disabled by default for
+        // regtest unless opted in via -avalanchedefaulttreasury=1 or
+        // -avalanchetreasuryaddress.
+        consensus.enableDefaultTreasury = false;
+        consensus.defaultTreasuryOutputs = RegtestDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00");
@@ -375,15 +386,15 @@ public:
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
 
-        genesis = CreateGenesisBlock(1296688602, 0, 0x207fffff,
+        genesis = CreateGenesisBlock(1296688602, 4, 0x207fffff,
                                      lotus::v2::kHeaderVersion, 50 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
         assert(consensus.hashGenesisBlock ==
-               uint256S("0x3a29b73ef594a8b18358a1e099795aed2df4e9617d5477fe2c6e"
-                        "9ba076964179"));
+               uint256S("0x5297d8c90656af6365bd4c2280f100b13b6fee2e9d909cd29eb"
+                        "509fa3feb7605"));
         assert(genesis.hashMerkleRoot ==
-               uint256S("0x4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab212"
-                        "7b7afdeda33b"));
+               uint256S("0xab7a9a3a45e6decf448edff44e2904ba8531902e11e5bc8a7bf8"
+                        "833661220aca"));
 
         //! Regtest mode doesn't have any fixed seeds.
         vFixedSeeds.clear();
@@ -400,21 +411,21 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x982172ab2fcae3ab053fb39524ad91e02c1"
-                                         "ecef5f77f8e9623d2341600eec168")},
+                 AssumeutxoHash{uint256S("0x55bfa44a715a7c563ce126e22f5f73fcd9b"
+                                         "51d693659a6e13f8e71629f90c522")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x16f08d3832cac92c2dc02d48238fcd7837b50cc5"
-                                    "7dc3353f15826e9558b0bf9c")}},
+                 BlockHash{uint256S("0x5dd051b6e04941b271ac64a7efba8ace94e77ce0"
+                                    "9665b42ea809e6bcb920a198")}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xa966794ed5a2f9debaefc7ca48dbc5d5e12"
-                                         "a89ff9fe45bd00ec5732d074580a9")},
+                 AssumeutxoHash{uint256S("0x372adda95d453e80ce3d77396daa852c7bf"
+                                         "620be323ea38eb61a34859dafc2b0")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x118a7d5473bccce9b314789e14ce426fc65fb09d"
-                                    "feda0131032bb6d86ed2fd0b")}},
+                 BlockHash{uint256S("0x156d32f7cfa190182e918cca120b40d581ea751c"
+                                    "956a04cb1bf03f2b20c7bf9f")}},
         };
 
         chainTxData = ChainTxData{0, 0, 0};

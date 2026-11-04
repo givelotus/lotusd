@@ -169,6 +169,61 @@ class AvalancheProofTest(BitcoinTestFramework):
             base64.b64encode(proofobj.stakes[0].sig).decode("ascii"),
         )
 
+        self.log.info("Check the treasury vote carried by a proof")
+        # An empty vote is for the built-in treasury slate.
+        assert_equal(decoded_proof["treasurypayouts"], [])
+        assert_equal(proofobj.treasury_payouts, [])
+
+        unspendable_script = "76a914000000000000000000000000000000000000000088ac"
+        p2sh_script = "a914" + "11" * 20 + "87"
+
+        def build_vote_proof(payouts):
+            return node.buildavalancheproof(
+                proof_sequence,
+                proof_expiration,
+                wif_privkey,
+                stakes,
+                ADDRESS_ECREG_UNSPENDABLE,
+                payouts,
+            )
+
+        # A payout without a weight gets the default weight, 100.
+        vote_proof = build_vote_proof([f"{ADDRESS_ECREG_UNSPENDABLE}:3", p2sh_script])
+        decoded_vote = node.decodeavalancheproof(vote_proof)
+        assert_equal(
+            [
+                (p["hex"], p["type"], p["weight"])
+                for p in decoded_vote["treasurypayouts"]
+            ],
+            [(unspendable_script, "pubkeyhash", 3), (p2sh_script, "scripthash", 100)],
+        )
+        vote_obj = FromHex(AvalancheProof(), vote_proof)
+        assert_equal(
+            vote_obj.treasury_payouts,
+            [
+                (bytes.fromhex(unspendable_script), 3),
+                (bytes.fromhex(p2sh_script), 100),
+            ],
+        )
+        assert_equal(decoded_vote["proofid"], uint256_hex(vote_obj.proofid))
+        assert decoded_vote["proofid"] != decoded_proof["proofid"]
+        assert decoded_vote["limitedid"] != decoded_proof["limitedid"]
+
+        # The master signature covers the vote, so changing it invalidates the
+        # proof.
+        vote_obj.treasury_payouts = [(bytes.fromhex(p2sh_script), 1)]
+        altered_vote = vote_obj.serialize().hex()
+        # The RPC builds what it is given; verification rejects a vote for a
+        # non-standard script.
+        nonstandard_vote = build_vote_proof(["51"])
+
+        for bad_payouts, error in [
+            ([p2sh_script] * 9, "At most 8 treasury payouts"),
+            ([f"{p2sh_script}:0"], f"Invalid treasury payout: {p2sh_script}:0"),
+            (["not-an-address"], "Invalid treasury payout: not-an-address"),
+        ]:
+            assert_raises_rpc_error(-8, error, build_vote_proof, bad_payouts)
+
         # Restart the node with this proof
         self.restart_node(
             0,
@@ -401,9 +456,9 @@ class AvalancheProofTest(BitcoinTestFramework):
             "40368eaca2a71ffc6a13ecc8bce6802f5c4b2a2ab7fb315d3b9e0318e4e90faa99"
             "7f28ea6fb31c3487332718079c10131da1acd028a093be651330679bb02bd47105"
             "3e18a590e373a08c2e60ca15f92321038439233261789dd340bdc1450172d9c671"
-            "b72ee8c0b2736ed2a3a250760897fdac3dfb66133d94674a3a6565d8f84e1a31e2"
-            "f79a4bb399c04adc802abcf8b395f62315d3ad8450ba57e11dfb61b1f5a7325094"
-            "d5ffda1f5830e0990dcc2ebb9be8"
+            "b72ee8c0b2736ed2a3a250760897fdac008acd5496bc7aecc22f6e6dccdb958488"
+            "445dc1d5502e59181e9e410ea98f8e23f7c0d821606092b8fd0be445b0ae2e2a66"
+            "ee9ef4489c52b347554a03626c9c05"
         )
 
         bad_sig = (
@@ -415,26 +470,27 @@ class AvalancheProofTest(BitcoinTestFramework):
             "a09a3fd4be62db750131f1fbea6f7bb978288f7fe941c39ef625aa80576e19fc43"
             "410469ab5a892ffa4bb104a3d5760dd893a5502512eea4ba32a6d6672767be4959"
             "c0f70489b803a47a3abf83f30e8d9da978de4027c70ce7e0d3b0ad62eb08edd8f9"
-            "ac5995555107107e656abd8e2852f311ff0f5c4f606695b63ec44e04303e3378a2"
-            "e21e16bf05727240ebee1334d2f858c6c2e3bdd8d289400b99d7f70b35f9d2fa"
+            "ac00ffa48f21e0ef4e4f953a5ab32141d747ce46a39065d8ab7321e824fc9d06a7"
+            "717344b09984920af3ebb5f43889d2879aa0483330aac868ee7e9fe7b15280c02d"
         )
 
-        wrong_order = (
-            "00000000000000000000000000000000210253269c2f402b903876823d5dbe55e0"
-            "7587ad1eabedab80a89197e9d3b869049e026e5c784de9870d66427124dd1c657b"
-            "a38f783d3475d4d4e2f9efe5d05b2907fbfc1a6c5100c817a80400000014000000"
-            "210253269c2f402b903876823d5dbe55e07587ad1eabedab80a89197e9d3b86904"
-            "9e235eea7e3be14fab2c54e6333dc1307f990a88fd6106c2d0615d61fde200bc9a"
-            "c0d7681ec9d49ece57c93208543ae8142ea878a5941ae917f01ccd3c8a9f3ec01e"
-            "d1fb02e131c7c37451780836dfa281056ac22dae68031c655b591cbbbf9a9b08cd"
-            "8a6000c817a80400000014000000210253269c2f402b903876823d5dbe55e07587"
-            "ad1eabedab80a89197e9d3b869049e6d4ca3de37afe93f956d50f2455c11541f09"
-            "f0dca8316fb119ab8a605ff7f5b866df91c1b3df17810b943253b38ac6fa1d8bfc"
-            "cc1cc1151ff91e7d7d531c88911976a91400000000000000000000000000000000"
-            "0000000088acc07fe1333c229902879510ef5c5081d793451aa88253a77b69688d"
-            "01206c035b1c6a0db54d60bd840862030e9a2e35b2f82d92c0e0298e2cde435974"
-            "998d95ed"
+        # Two valid stakes in the wrong order. The master signature covers the
+        # stake order, so re-sign it.
+        wrong_order_obj = FromHex(
+            AvalancheProof(),
+            node.buildavalancheproof(
+                proof_sequence,
+                proof_expiration,
+                wif_privkey,
+                create_coinbase_stakes(node, blockhashes[:2], addrkey0.key),
+            ),
         )
+        wrong_order_obj.stakes.reverse()
+        wrong_order_obj.compute_proof_id()
+        wrong_order_obj.signature = privkey.sign_schnorr(
+            wrong_order_obj.limited_proofid.to_bytes(32, "little")
+        )
+        wrong_order = wrong_order_obj.serialize().hex()
 
         expired = node.buildavalancheproof(
             proof_sequence,
@@ -489,6 +545,8 @@ class AvalancheProofTest(BitcoinTestFramework):
             check_rpc_failure(bad_sig, "invalid-stake-signature")
             check_rpc_failure(wrong_order, "wrong-stake-ordering")
             check_rpc_failure(expired, "expired-proof")
+            check_rpc_failure(altered_vote, "invalid-proof-signature")
+            check_rpc_failure(nonstandard_vote, "treasury-payout-script-non-standard")
             if self.is_wallet_compiled():
                 check_rpc_failure(too_many_utxos, "too-many-utxos")
 
