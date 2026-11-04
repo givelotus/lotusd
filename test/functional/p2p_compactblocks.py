@@ -13,6 +13,8 @@ from test_framework.blocktools import (
     COINBASE_MATURITY,
     create_block,
     make_conform_to_ctor,
+    make_native,
+    V2_OP_TRUE,
 )
 from test_framework.messages import (
     MSG_BLOCK,
@@ -45,10 +47,10 @@ from test_framework.messages import (
     msg_tx,
 )
 from test_framework.p2p import P2PInterface, p2p_lock
-from test_framework.script import OP_TRUE, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, assert_greater_than_or_equal, uint256_hex
+from test_framework.wallet import MiniWallet
 
 # TestP2PConn: A peer we use to send messages to bitcoind, and store responses.
 
@@ -138,8 +140,6 @@ class CompactBlocksTest(BitcoinTestFramework):
     extra_args = [["-acceptnonstdtxn=1"]]
     utxos = []
 
-    requires = {"wallet"}
-
     def build_block_on_tip(self, node):
         block = create_block(tmpl=node.getblocktemplate())
         block.solve()
@@ -158,7 +158,8 @@ class CompactBlocksTest(BitcoinTestFramework):
         tx = CTransaction()
         tx.vin.append(CTxIn(COutPoint(block.vtx[0].txid_int, 0), b""))
         for _ in range(10):
-            tx.vout.append(CTxOut(out_value, CScript([OP_TRUE])))
+            tx.vout.append(CTxOut(out_value, V2_OP_TRUE))
+        make_native(tx)
 
         block2 = self.build_block_on_tip(self.nodes[0])
         block2.vtx.append(tx)
@@ -293,12 +294,13 @@ class CompactBlocksTest(BitcoinTestFramework):
     def test_compactblock_construction(self, test_node):
         node = self.nodes[0]
         # Generate a bunch of transactions.
-        self.generate(node, COINBASE_MATURITY + 1)
+        wallet = MiniWallet(node)
+        self.generate(wallet, 1)
+        self.generate(node, COINBASE_MATURITY)
         num_transactions = 25
-        address = node.getnewaddress()
-
+        wallet.rescan_utxos()
         for _ in range(num_transactions):
-            node.sendtoaddress(address, 100000)
+            wallet.send_self_transfer(from_node=node)
 
         # Wait until we've seen the block announcement for the resulting tip
         tip = int(node.getbestblockhash(), 16)
@@ -380,7 +382,7 @@ class CompactBlocksTest(BitcoinTestFramework):
                 # Already checked prefilled transactions above
                 header_and_shortids.prefilled_txn.pop(0)
             else:
-                tx_hash = block.vtx[index].txid_int
+                tx_hash = block.vtx[index].txhash_int
                 shortid = calculate_shortid(k0, k1, tx_hash)
                 assert_equal(shortid, header_and_shortids.shortids[0])
                 header_and_shortids.shortids.pop(0)
@@ -410,7 +412,7 @@ class CompactBlocksTest(BitcoinTestFramework):
             comp_block.header = CBlockHeader(block)
             comp_block.nonce = 0
             [k0, k1] = comp_block.get_siphash_keys()
-            coinbase_hash = block.vtx[0].txid_int
+            coinbase_hash = block.vtx[0].txhash_int
             comp_block.shortids = [calculate_shortid(k0, k1, coinbase_hash)]
             test_node.send_and_ping(msg_cmpctblock(comp_block.to_p2p()))
             assert_equal(node.getbestblockhash(), uint256_hex(block.hashPrevBlock))
@@ -438,8 +440,9 @@ class CompactBlocksTest(BitcoinTestFramework):
         for _ in range(num_transactions):
             tx = CTransaction()
             tx.vin.append(CTxIn(COutPoint(utxo[0], utxo[1]), b""))
-            tx.vout.append(CTxOut(utxo[2] - 1000, CScript([OP_TRUE])))
+            tx.vout.append(CTxOut(utxo[2] - 1000, V2_OP_TRUE))
             pad_tx(tx)
+            make_native(tx)
             utxo = [tx.txid_int, 0, tx.vout[0].nValue]
             block.vtx.append(tx)
 
@@ -532,8 +535,9 @@ class CompactBlocksTest(BitcoinTestFramework):
         utxo = self.utxos.pop(0)
         tx_no_fee = CTransaction()
         tx_no_fee.vin.append(CTxIn(COutPoint(utxo[0], utxo[1]), b""))
-        tx_no_fee.vout.append(CTxOut(utxo[2], CScript([OP_TRUE])))
+        tx_no_fee.vout.append(CTxOut(utxo[2], V2_OP_TRUE))
         pad_tx(tx_no_fee)
+        make_native(tx_no_fee)
 
         # Check this doesn't make it into the mempool. The tx should be cached
         # into vExtraTxnForCompact and will not be requested when reconstructing
