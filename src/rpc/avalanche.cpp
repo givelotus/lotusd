@@ -10,6 +10,7 @@
 #include <avalanche/proof.h>
 #include <avalanche/proofbuilder.h>
 #include <avalanche/stakecontender.h>
+#include <avalanche/treasury.h>
 #include <avalanche/validation.h>
 #include <common/args.h>
 #include <config.h>
@@ -24,6 +25,7 @@
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
+#include <script/standard.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
 
@@ -252,6 +254,21 @@ static RPCHelpMan buildavalancheproof() {
             },
             {"payoutAddress", RPCArg::Type::STR, RPCArg::Optional::NO,
              "A payout address"},
+            {
+                "treasurypayouts",
+                RPCArg::Type::ARR,
+                RPCArg::Default{UniValue::VARR},
+                strprintf("The staker's treasury vote: up to %u weighted "
+                          "payouts, each \"<address or hex script>[:weight]\" "
+                          "(default weight: %u). Empty votes for the built-in "
+                          "treasury slate.",
+                          AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS,
+                          avalanche::DEFAULT_TREASURY_OUTPUT_WEIGHT),
+                {
+                    {"payout", RPCArg::Type::STR, RPCArg::Optional::OMITTED,
+                     "A weighted treasury payout"},
+                },
+            },
         },
         RPCResult{RPCResult::Type::STR_HEX, "proof",
                   "A string that is a serialized, hex-encoded proof data."},
@@ -277,8 +294,34 @@ static RPCHelpMan buildavalancheproof() {
                                    "Invalid payout address");
             }
 
+            std::vector<avalanche::TreasuryPayout> treasuryPayouts;
+            if (!request.params[5].isNull()) {
+                const UniValue &payouts = request.params[5].get_array();
+                if (payouts.size() >
+                    AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS) {
+                    throw JSONRPCError(
+                        RPC_INVALID_PARAMETER,
+                        strprintf(
+                            "At most %u treasury payouts",
+                            AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS));
+                }
+                for (size_t i = 0; i < payouts.size(); i++) {
+                    CScript script;
+                    uint32_t weight = 0;
+                    if (!avalanche::ParseTreasuryAddressEntry(
+                            payouts[i].get_str(), script, weight)) {
+                        throw JSONRPCError(
+                            RPC_INVALID_PARAMETER,
+                            strprintf("Invalid treasury payout: %s",
+                                      payouts[i].get_str()));
+                    }
+                    treasuryPayouts.emplace_back(std::move(script), weight);
+                }
+            }
+
             avalanche::ProofBuilder pb(sequence, expiration, masterKey,
-                                       GetScriptForDestination(payoutAddress));
+                                       GetScriptForDestination(payoutAddress),
+                                       std::move(treasuryPayouts));
 
             const UniValue &stakes = request.params[3].get_array();
             for (size_t i = 0; i < stakes.size(); i++) {
@@ -381,6 +424,26 @@ static RPCHelpMan decodeavalancheproof() {
                           {RPCResult::Type::STR, "address", "eCash address"},
                       }},
                  }},
+                {RPCResult::Type::ARR,
+                 "treasurypayouts",
+                 "The staker's treasury vote. Empty votes for the built-in "
+                 "treasury slate.",
+                 {
+                     {RPCResult::Type::OBJ,
+                      "",
+                      "",
+                      {
+                          {RPCResult::Type::STR_HEX, "hex",
+                           "Raw payout script in hex format"},
+                          {RPCResult::Type::STR, "asm",
+                           "Decoded payout script"},
+                          {RPCResult::Type::STR, "type",
+                           "The output type (e.g. " + GetAllOutputTypes() +
+                               ")"},
+                          {RPCResult::Type::NUM, "weight",
+                           "The payout's weight"},
+                      }},
+                 }},
                 {RPCResult::Type::STR_HEX, "limitedid",
                  "A hash of the proof data excluding the master key."},
                 {RPCResult::Type::STR_HEX, "proofid",
@@ -436,6 +499,21 @@ static RPCHelpMan decodeavalancheproof() {
             ScriptPubKeyToUniv(payoutScript, payoutScriptObj,
                                /* fIncludeHex */ true);
             result.pushKV("payoutscript", payoutScriptObj);
+
+            UniValue treasuryPayouts(UniValue::VARR);
+            for (const avalanche::TreasuryPayout &payout :
+                 proof.getTreasuryPayouts()) {
+                UniValue payoutObj(UniValue::VOBJ);
+                payoutObj.pushKV("hex", HexStr(payout.scriptPubKey));
+                payoutObj.pushKV("asm", ScriptToAsmStr(payout.scriptPubKey));
+                std::vector<std::vector<uint8_t>> solutions;
+                payoutObj.pushKV(
+                    "type", GetTxnOutputType(Solver(payout.scriptPubKey,
+                                                    solutions)));
+                payoutObj.pushKV("weight", uint64_t(payout.weight));
+                treasuryPayouts.push_back(std::move(payoutObj));
+            }
+            result.pushKV("treasurypayouts", treasuryPayouts);
 
             result.pushKV("limitedid", proof.getLimitedId().ToString());
             result.pushKV("proofid", proof.getId().ToString());
