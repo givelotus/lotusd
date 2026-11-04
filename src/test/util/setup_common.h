@@ -350,14 +350,6 @@ std::ostream &operator<<(std::ostream &os, const ScriptError &err);
 CBlock getBlock13b8a();
 
 /**
- * Read a block stored with the 80-byte eCash header and rebuild it with the
- * Lotus V2 header: the same previous block, Merkle root, time, target and
- * nonce, header version 2, and the block's new size. The transactions are kept
- * as they are. The block ID changes, since it is computed from the new header.
- */
-CBlock ReadLegacyBlock(DataStream &stream, uint64_t height = 0);
-
-/**
  * BOOST_CHECK_EXCEPTION predicates to check the specific validation error.
  * Use as
  * BOOST_CHECK_EXCEPTION(code that throws, exception type, HasReason("foo"));
