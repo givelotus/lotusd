@@ -27,6 +27,11 @@ struct bilingual_str;
 static constexpr int AVALANCHE_MAX_PROOF_STAKES = 1000;
 
 /**
+ * Maximum number of weighted payouts in a proof's treasury vote.
+ */
+static constexpr size_t AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS = 8;
+
+/**
  * Minimum number of confirmations before a stake utxo is mature enough to be
  * included into a proof.
  */
@@ -97,12 +102,37 @@ public:
     bool verify(const StakeCommitment &commitment) const;
 };
 
+/**
+ * One weighted payout of a proof's treasury vote. The treasury share of a
+ * block is split across the payouts in proportion to their weights.
+ */
+struct TreasuryPayout {
+    CScript scriptPubKey;
+    uint32_t weight{0};
+
+    TreasuryPayout() = default;
+    TreasuryPayout(CScript scriptPubKey_, uint32_t weight_)
+        : scriptPubKey(std::move(scriptPubKey_)), weight(weight_) {}
+
+    SERIALIZE_METHODS(TreasuryPayout, obj) {
+        READWRITE(obj.scriptPubKey, obj.weight);
+    }
+
+    bool operator==(const TreasuryPayout &other) const {
+        return scriptPubKey == other.scriptPubKey && weight == other.weight;
+    }
+};
+
 class Proof {
     uint64_t sequence;
     int64_t expirationTime;
     CPubKey master;
     std::vector<SignedStake> stakes;
     CScript payoutScriptPubKey;
+    /**
+     * The staker's treasury vote. Empty means the built-in treasury slate.
+     */
+    std::vector<TreasuryPayout> treasuryPayouts;
     SchnorrSig signature;
 
     LimitedProofId limitedProofId;
@@ -121,10 +151,12 @@ public:
 
     Proof(uint64_t sequence_, int64_t expirationTime_, CPubKey master_,
           std::vector<SignedStake> stakes_, const CScript &payoutScriptPubKey_,
-          SchnorrSig signature_)
+          SchnorrSig signature_,
+          std::vector<TreasuryPayout> treasuryPayouts_ = {})
         : sequence(sequence_), expirationTime(expirationTime_),
           master(std::move(master_)), stakes(std::move(stakes_)),
           payoutScriptPubKey(payoutScriptPubKey_),
+          treasuryPayouts(std::move(treasuryPayouts_)),
           signature(std::move(signature_)) {
         computeProofId();
         computeScore();
@@ -133,6 +165,7 @@ public:
         : sequence(other.sequence), expirationTime(other.expirationTime),
           master(std::move(other.master)), stakes(std::move(other.stakes)),
           payoutScriptPubKey(std::move(other.payoutScriptPubKey)),
+          treasuryPayouts(std::move(other.treasuryPayouts)),
           signature(std::move(other.signature)),
           limitedProofId(std::move(other.limitedProofId)),
           proofid(std::move(other.proofid)), score(other.score) {}
@@ -146,7 +179,8 @@ public:
 
     SERIALIZE_METHODS(Proof, obj) {
         READWRITE(obj.sequence, obj.expirationTime, obj.master, obj.stakes);
-        READWRITE(obj.payoutScriptPubKey, obj.signature);
+        READWRITE(obj.payoutScriptPubKey, obj.treasuryPayouts,
+                  obj.signature);
         SER_READ(obj, obj.computeProofId());
         SER_READ(obj, obj.computeScore());
     }
@@ -162,6 +196,9 @@ public:
     const CPubKey &getMaster() const { return master; }
     const std::vector<SignedStake> &getStakes() const { return stakes; }
     const CScript &getPayoutScript() const { return payoutScriptPubKey; }
+    const std::vector<TreasuryPayout> &getTreasuryPayouts() const {
+        return treasuryPayouts;
+    }
     const SchnorrSig &getSignature() const { return signature; }
 
     const ProofId &getId() const { return proofid; }

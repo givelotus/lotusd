@@ -17,6 +17,31 @@ pub struct WrappedProof {
     pub proof: ProofJson,
 }
 
+/// One weighted payout of a proof's treasury vote
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TreasuryPayoutJson {
+    /// The payout script, in hex
+    pub script: String,
+    pub weight: u32,
+}
+
+/// Convert a JSON treasury vote to the WASM payouts
+pub fn json_to_treasury_payouts(
+    payouts: &[TreasuryPayoutJson],
+) -> Result<Vec<avalanche_lib_wasm::proof::TreasuryPayout>> {
+    payouts
+        .iter()
+        .map(|payout| {
+            let script = hex::decode(&payout.script)
+                .with_context(|| "Invalid treasury payout script hex")?;
+            Ok(avalanche_lib_wasm::proof::TreasuryPayout::new(
+                &script,
+                payout.weight,
+            ))
+        })
+        .collect()
+}
+
 // Proof for both signing workflow and proof creation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProofJson {
@@ -28,6 +53,10 @@ pub struct ProofJson {
     )]
     pub master: Vec<u8>,
     pub payoutscript: String,
+    /// The staker's treasury vote. Empty, or left out, votes for the
+    /// network's default treasury slate.
+    #[serde(default)]
+    pub treasurypayouts: Vec<TreasuryPayoutJson>,
     // IMPORTANT: Proofs contain SIGNED stakes, not unsigned ones
     // Each stake must be signed individually before being included in a proof
     pub stakes: Vec<StakeJson>,
@@ -60,6 +89,8 @@ pub fn json_to_proof(
     let master_pubkey = &proof_config.master;
     let payout_script = hex::decode(&proof_config.payoutscript)
         .with_context(|| "Invalid payoutscript hex")?;
+    let treasury_payouts =
+        json_to_treasury_payouts(&proof_config.treasurypayouts)?;
 
     // Reject unsigned proofs - decode command only works with signed objects
     if proof_config.signature.is_empty() {
@@ -77,6 +108,7 @@ pub fn json_to_proof(
         proof_config.expiration as i64,
         master_pubkey,
         &payout_script,
+        treasury_payouts,
         signed_stakes,
         &signature,
     );
@@ -95,6 +127,14 @@ pub fn proof_to_json(
         expiration: proof.expiration_time() as u64,
         master: proof.master_pubkey(),
         payoutscript: hex::encode(proof.payout_script().to_bytes()),
+        treasurypayouts: proof
+            .treasury_payouts()
+            .into_iter()
+            .map(|payout| TreasuryPayoutJson {
+                script: hex::encode(payout.script().to_bytes()),
+                weight: payout.weight(),
+            })
+            .collect(),
         stakes: proof
             .signed_stakes()
             .into_iter()
