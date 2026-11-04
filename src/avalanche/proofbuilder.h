@@ -17,6 +17,7 @@ class ProofBuilder {
     int64_t expirationTime;
     CKey masterKey;
     CScript payoutScriptPubKey;
+    std::vector<TreasuryPayout> treasuryPayouts;
 
     struct SignedStakeComparator {
         bool operator()(const SignedStake &lhs, const SignedStake &rhs) const {
@@ -27,10 +28,12 @@ class ProofBuilder {
 
 public:
     ProofBuilder(uint64_t sequence_, int64_t expirationTime_, CKey masterKey_,
-                 const CScript &payoutScriptPubKey_)
+                 const CScript &payoutScriptPubKey_,
+                 std::vector<TreasuryPayout> treasuryPayouts_ = {})
         : sequence(sequence_), expirationTime(expirationTime_),
           masterKey(std::move(masterKey_)),
-          payoutScriptPubKey(payoutScriptPubKey_) {}
+          payoutScriptPubKey(payoutScriptPubKey_),
+          treasuryPayouts(std::move(treasuryPayouts_)) {}
 
     [[nodiscard]] bool addUTXO(COutPoint utxo, Amount amount, uint32_t height,
                                bool is_coinbase, CKey key);
