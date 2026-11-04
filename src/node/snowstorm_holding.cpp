@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <limits>
 
 namespace node {
 
@@ -140,9 +141,18 @@ double SnowstormHolding::Refill(Bucket &bucket, uint64_t rate, int64_t now_us) {
     return bucket.tokens;
 }
 
+int64_t SnowstormHolding::RoomAt(double tokens, double cost, uint64_t rate,
+                                 int64_t now_us) {
+    if (tokens >= cost) return now_us;
+    // A bucket holds a second's worth, so a larger charge never fits.
+    if (rate == 0 || cost > double(rate)) return std::numeric_limits<int64_t>::max();
+    return now_us + int64_t(std::ceil((cost - tokens) * 1e6 / double(rate)));
+}
+
 bool SnowstormHolding::ChargeScripts(NodeId donor, Amount fee, size_t size,
                                      size_t inputs, int64_t floor_sat_per_kb,
-                                     int64_t now_us, bool *node_short) {
+                                     int64_t now_us, bool *node_short,
+                                     int64_t *room_at_us) {
     const int64_t rate{RateOf(fee, size)};
     const int64_t multiple{
         std::clamp<int64_t>(rate / std::max<int64_t>(floor_sat_per_kb, 1), 1, 8)};
@@ -156,6 +166,12 @@ bool SnowstormHolding::ChargeScripts(NodeId donor, Amount fee, size_t size,
         donor_bucket, m_limits.budget_rate / m_limits.donor_rate_divisor, now_us)};
     if (node_tokens < cost || donor_tokens < cost) {
         if (node_short) *node_short = node_tokens < cost;
+        if (room_at_us) {
+            *room_at_us = std::max(
+                RoomAt(node_tokens, cost, m_limits.budget_rate, now_us),
+                RoomAt(donor_tokens, cost,
+                       m_limits.budget_rate / m_limits.donor_rate_divisor, now_us));
+        }
         return false;
     }
     m_node_bucket.tokens -= cost;
