@@ -76,6 +76,9 @@ void CTxMemPool::CalculateMemPoolAncestors(
         // GetMemPoolParents() is only valid for entries in the mempool, so we
         // iterate mapTx to find parents.
         for (const CTxIn &in : tx.vin) {
+            if (in.nFlags == 3) {
+                continue;
+            }
             if (!fSearchFinalized &&
                 isAvalancheFinalizedPreConsensus(in.prevout.GetTxId())) {
                 continue;
@@ -155,6 +158,10 @@ CTxMemPool::CTxMemPool(const Config &config, Options opts)
 CTxMemPool::~CTxMemPool() = default;
 
 bool CTxMemPool::isSpent(const COutPoint &outpoint) const {
+    if (!m_utxo_fast_filter.IsSpentInMempool(outpoint.GetTxId().begin(),
+                                             outpoint.GetN())) {
+        return false;
+    }
     return mapNextTx.contains(outpoint);
 }
 
@@ -168,8 +175,10 @@ void CTxMemPool::AddTransactionsUpdated(unsigned int n) {
 
 CTxMemPool::txiter CTxMemPool::addUnchecked(
     CTxMemPoolEntryRef entry,
-    bool search_mempool_parents,
-    std::span<const txiter> batch_parent_iters) {
+    bool has_mempool_parents,
+    const std::vector<int32_t> *batch_parent_indices,
+    const std::vector<txiter> *batch_iters,
+    std::span<const txiter> known_parent_iters) {
     AssertLockHeld(cs);
     // get a guaranteed unique id (in case tests re-use the same object)
     entry->SetEntryId(nextEntryId++);
@@ -183,6 +192,8 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
         Assume(entry->GetFee() == entry->GetModifiedFee());
         entry->UpdateModifiedFee(feeDelta);
     }
+
+    const bool had_mempool_txs = !mapTx.empty();
 
     // Add to memory pool without checking anything.
     // Used by AcceptToMemoryPool(), which DOES do all the appropriate checks.
@@ -203,22 +214,38 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
 
     const CTransactionRef tx = entry->GetSharedTx();
     const TxId *last_parent_txid = nullptr;
-    for (const CTxIn &in : tx->vin) {
+    for (size_t i = 0; i < tx->vin.size(); ++i) {
+        const CTxIn &in = tx->vin[i];
+        if (in.nFlags == 3) {
+            continue;
+        }
         // Admission excludes conflicting claims under cs before reaching here.
         Assume(m_next_tx.insert(in.prevout, tx));
-        m_utxo_fast_filter.MarkSpentInMempool(in.prevout.GetTxId().begin(), in.prevout.GetN());
-        if (search_mempool_parents &&
-            (!last_parent_txid || *last_parent_txid != in.prevout.GetTxId())) {
+        m_utxo_fast_filter.MarkSpentInMempool(in.prevout.GetTxId().begin(),
+                                              in.prevout.GetN());
+        if (has_mempool_parents && had_mempool_txs &&
+            (last_parent_txid == nullptr ||
+             *last_parent_txid != in.prevout.GetTxId())) {
             last_parent_txid = &in.prevout.GetTxId();
-            auto pit = mapTx.find(*last_parent_txid);
-            if (pit != mapTx.end() && pit != newit) {
-                UpdateParent(newit, pit, true);
-                UpdateChild(pit, newit, true);
+            if (batch_parent_indices != nullptr && batch_iters != nullptr &&
+                i < batch_parent_indices->size() &&
+                (*batch_parent_indices)[i] >= 0) {
+                const txiter pit = (*batch_iters)[(*batch_parent_indices)[i]];
+                if (pit != newit) {
+                    UpdateParent(newit, pit, true);
+                    UpdateChild(pit, newit, true);
+                }
+            } else {
+                auto pit = mapTx.find(*last_parent_txid);
+                if (pit != mapTx.end() && pit != newit) {
+                    UpdateParent(newit, pit, true);
+                    UpdateChild(pit, newit, true);
+                }
             }
         }
     }
-    if (!search_mempool_parents) {
-        for (const txiter &pit : batch_parent_iters) {
+    if (!has_mempool_parents) {
+        for (const txiter &pit : known_parent_iters) {
             if (pit != mapTx.end() && pit != newit) {
                 UpdateParent(newit, pit, true);
                 UpdateChild(pit, newit, true);
@@ -290,6 +317,9 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
         }
     }
     for (const CTxIn &txin : tx.vin) {
+        if (txin.nFlags == 3) {
+            continue;
+        }
         // A removed entry only ever gives up its own claims.
         const auto removed_claim{m_next_tx.extractEntry(txin.prevout)};
         Assume(removed_claim && removed_claim->value.get() == &tx);
@@ -392,6 +422,9 @@ void CTxMemPool::removeConflicts(const CTransaction &tx) {
     // Remove transactions which depend on inputs of tx, recursively
     AssertLockHeld(cs);
     for (const CTxIn &txin : tx.vin) {
+        if (txin.nFlags == 3) {
+            continue;
+        }
         if (auto txConflictRef = mapNextTx.get(txin.prevout).value_or(nullptr)) {
             const CTransaction &txConflict = *txConflictRef;
             if (txConflict != tx) {
@@ -567,8 +600,10 @@ void CTxMemPool::SyncMerklixOverlayToTip(const BlockHash &tip_hash,
     AssertLockHeld(cs);
     lotus::v2::Hash tip_id{};
     std::memcpy(tip_id.data(), tip_hash.begin(), 32);
-    if (m_merklix_overlay.IsAnchoredAt(tip_id, next_height, next_mtp)) {
-        FlushPendingOverlayAdds();
+    if (m_merklix_overlay.IsAnchoredAt(tip_id, next_height, next_mtp) &&
+        (m_merklix_overlay.GetSpeculativeOverlay().GetBaseUtxoRoot() !=
+             nullptr ||
+         next_height <= 1)) {
         return;
     }
     if (m_merklix_overlay.GetSpeculativeOverlay().GetTxCount() > 0 ||
@@ -577,9 +612,14 @@ void CTxMemPool::SyncMerklixOverlayToTip(const BlockHash &tip_hash,
     }
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
-    m_merklix_overlay.ReanchorExistingTxs(tip_id, std::move(utxo_root),
-                                          mon_state, next_height, next_mtp);
-    FlushPendingOverlayAdds();
+    GetV2BlockStateSnapshot(tip_hash, utxo_root, mon_state);
+    if (m_merklix_overlay.GetSpeculativeOverlay().GetTxCount() == 0) {
+        m_merklix_overlay.ResetToTip(tip_id, std::move(utxo_root), mon_state,
+                                     next_height, next_mtp);
+    } else {
+        m_merklix_overlay.ReanchorExistingTxs(tip_id, std::move(utxo_root),
+                                              mon_state, next_height, next_mtp);
+    }
 }
 
 void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
@@ -591,6 +631,7 @@ void CTxMemPool::ConnectBlockReset(const BlockHash &new_tip_hash,
     std::memcpy(tip_id.data(), new_tip_hash.begin(), 32);
     std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state = lotus::v2::GetInitialV2MonetaryState();
+    GetV2BlockStateSnapshot(new_tip_hash, utxo_root, mon_state);
     if (mapTx.empty()) {
         m_pending_overlay_adds.clear();
         m_pending_overlay_removes.clear();
@@ -712,6 +753,9 @@ void CTxMemPool::check(const CCoinsViewCache &active_coins_tip,
 
         CTxMemPoolEntry::Parents setParentCheck;
         for (const CTxIn &txin : tx.vin) {
+            if (txin.nFlags == 3) {
+                continue;
+            }
             // Check that every mempool transaction's inputs refer to available
             // coins, or other mempool tx's.
             txiter parentIt = mapTx.find(txin.prevout.GetTxId());
@@ -765,6 +809,9 @@ void CTxMemPool::check(const CCoinsViewCache &active_coins_tip,
         assert(Consensus::CheckTxInputs(tx, dummy_state, mempoolDuplicate,
                                         spendheight, txfee));
         for (const auto &input : tx.vin) {
+            if (input.nFlags == 3) {
+                continue;
+            }
             mempoolDuplicate.SpendCoin(input.prevout);
         }
         AddCoins(mempoolDuplicate, tx, std::numeric_limits<int>::max());
@@ -1203,7 +1250,9 @@ bool CTxMemPool::CanFitRawTxBatch(
                  LiveTxTree::NodeBytes();
         std::set<TxId> parents;
         for (const auto &input : entry->GetTx().vin) {
-            usage += next_tx_node_usage;
+            if (input.nFlags != 3) {
+                usage += next_tx_node_usage;
+            }
             const auto &id = input.prevout.GetTxId();
             if (exists(id) || staged.count(id)) parents.insert(id);
         }
