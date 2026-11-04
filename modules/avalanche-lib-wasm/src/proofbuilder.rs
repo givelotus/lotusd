@@ -10,7 +10,9 @@ use ecash_secp256k1::{Message, Secp256k1, SecretKey};
 use wasm_bindgen::prelude::*;
 
 use crate::key::parse_secret_key;
-use crate::proof::{LimitedProofId, Proof, ProofId};
+use crate::proof::{
+    LimitedProofId, Proof, ProofId, TreasuryPayout, MAX_PROOF_TREASURY_PAYOUTS,
+};
 use crate::pubkey::{FormattedPublicKey, PublicKeyFormat};
 use crate::schnorrsignature::SchnorrSignature;
 use crate::script::Script;
@@ -29,6 +31,7 @@ pub struct ProofBuilder {
     master_secret_key: SecretKey,
     formatted_master_pubkey: FormattedPublicKey,
     payout_script: Script,
+    treasury_payouts: Vec<TreasuryPayout>,
     stakes: BTreeSet<SignedStake>,
 }
 
@@ -57,6 +60,7 @@ impl ProofBuilder {
             master_secret_key,
             formatted_master_pubkey,
             payout_script,
+            treasury_payouts: Vec::new(),
             stakes: BTreeSet::new(),
         })
     }
@@ -102,6 +106,7 @@ impl ProofBuilder {
             master_secret_key,
             formatted_master_pubkey,
             payout_script,
+            treasury_payouts: Vec::new(),
             stakes: BTreeSet::new(),
         })
     }
@@ -120,6 +125,30 @@ impl ProofBuilder {
         }
 
         self.stakes.insert(signed_stake);
+        Ok(())
+    }
+
+    /// Add a payout to the proof's treasury vote. A proof with no payouts
+    /// votes for the network's default treasury slate.
+    #[wasm_bindgen(js_name = addTreasuryPayout)]
+    pub fn add_treasury_payout(
+        &mut self,
+        script: &[u8],
+        weight: u32,
+    ) -> Result<(), String> {
+        if self.treasury_payouts.len() >= MAX_PROOF_TREASURY_PAYOUTS {
+            return Err(format!(
+                "Cannot add more than {} treasury payouts to a proof",
+                MAX_PROOF_TREASURY_PAYOUTS
+            ));
+        }
+        if weight == 0 {
+            return Err(
+                "A treasury payout's weight must not be zero".to_string()
+            );
+        }
+        self.treasury_payouts
+            .push(TreasuryPayout::new(script, weight));
         Ok(())
     }
 
@@ -178,6 +207,7 @@ impl ProofBuilder {
             self.expiration_time,
             &signed_stakes,
             &self.payout_script,
+            &self.treasury_payouts,
         );
 
         // Sign the limited proof ID with the master private key
@@ -196,6 +226,7 @@ impl ProofBuilder {
             self.expiration_time,
             &self.formatted_master_pubkey.serialize(),
             &self.payout_script.to_bytes(),
+            self.treasury_payouts,
             signed_stakes,
             schnorr_signature.as_ref(),
         )
@@ -212,6 +243,7 @@ impl ProofBuilder {
             self.expiration_time,
             &signed_stakes,
             &self.payout_script,
+            &self.treasury_payouts,
         )
     }
 
@@ -264,6 +296,7 @@ impl ProofBuilder {
             self.expiration_time,
             &formatted_master_pubkey.serialize(),
             &self.payout_script.to_bytes(),
+            self.treasury_payouts,
             signed_stakes,
             signature.as_ref(),
         )
@@ -514,6 +547,61 @@ mod tests {
         assert_eq!(proof.expiration_time(), 2051222400);
         assert_eq!(proof.signed_stakes().len(), 1);
         assert_eq!(proof.verify().is_none(), true);
+    }
+
+    #[test]
+    fn test_proof_builder_treasury_vote() {
+        use crate::proof::tests::{
+            EMPTY_VOTE_PROOF_ID, TREASURY_VOTE_PROOF_ID,
+        };
+
+        let master_privkey = hex::decode(PROOF_MASTER_PRIVKEY).unwrap();
+        let payout_script = hex::decode(P2PKH_SCRIPT).unwrap();
+        let new_builder = || {
+            let mut builder = ProofBuilder::new(
+                42,
+                2051222400,
+                &master_privkey,
+                &payout_script,
+            )
+            .unwrap();
+            builder.add_stake(create_test_signed_stake()).unwrap();
+            builder
+        };
+
+        // With no payouts the proof votes for the default slate.
+        let builder = new_builder();
+        assert_eq!(builder.get_proof_id().to_hex_le(), EMPTY_VOTE_PROOF_ID);
+        assert!(builder.build().unwrap().treasury_payouts().is_empty());
+
+        let p2pkh =
+            hex::decode("76a914111111111111111111111111111111111111111188ac")
+                .unwrap();
+        let p2sh =
+            hex::decode("a914222222222222222222222222222222222222222287")
+                .unwrap();
+        let mut builder = new_builder();
+        builder.add_treasury_payout(&p2pkh, 7000).unwrap();
+        builder.add_treasury_payout(&p2sh, 3000).unwrap();
+        assert_eq!(builder.get_proof_id().to_hex_le(), TREASURY_VOTE_PROOF_ID);
+        let proof = builder.build().unwrap();
+        assert_eq!(proof.proof_id().to_hex_le(), TREASURY_VOTE_PROOF_ID);
+        assert_eq!(proof.verify(), None);
+        let payouts = proof.treasury_payouts();
+        assert_eq!(payouts.len(), 2);
+        assert_eq!(payouts[0].script().to_bytes(), p2pkh);
+        assert_eq!(payouts[0].weight(), 7000);
+        assert_eq!(payouts[1].script().to_bytes(), p2sh);
+        assert_eq!(payouts[1].weight(), 3000);
+
+        // The builder refuses a zero weight and more payouts than a proof
+        // can name.
+        let mut builder = new_builder();
+        assert!(builder.add_treasury_payout(&p2pkh, 0).is_err());
+        for _ in 0..MAX_PROOF_TREASURY_PAYOUTS {
+            builder.add_treasury_payout(&p2pkh, 1).unwrap();
+        }
+        assert!(builder.add_treasury_payout(&p2pkh, 1).is_err());
     }
 
     #[test]

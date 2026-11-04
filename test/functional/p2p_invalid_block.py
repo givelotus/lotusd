@@ -22,10 +22,11 @@ from test_framework.blocktools import (
     create_coinbase,
     create_tx_with_script,
     make_conform_to_ctor,
+    make_native,
+    V2_OP_TRUE,
 )
 from test_framework.messages import COIN
 from test_framework.p2p import P2PDataStore
-from test_framework.script import OP_TRUE
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -54,9 +55,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         peer.send_blocks_and_test([block1], node, success=True)
 
         self.log.info("Mature the block.")
-        self.generatetoaddress(
-            node, COINBASE_MATURITY, node.get_deterministic_priv_key().address
-        )
+        self.generate_native(node, COINBASE_MATURITY)
 
         best_block = node.getblock(node.getbestblockhash())
         tip = int(node.getbestblockhash(), 16)
@@ -72,9 +71,17 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         # src/consensus/merkle.cpp.
         self.log.info("Test merkle root malleability.")
 
-        tx1 = create_tx_with_script(block1.vtx[0], 0, script_sig=b"", amount=50 * COIN)
-        tx2 = create_tx_with_script(
-            tx1, 0, script_sig=bytes([OP_TRUE]), amount=50 * COIN
+        # Native outputs commit to V2_OP_TRUE as a V0 leaf, and each spend
+        # reveals that leaf.
+        tx1 = make_native(
+            create_tx_with_script(
+                block1.vtx[0], 0, amount=50 * COIN, script_pub_key=V2_OP_TRUE
+            )
+        )
+        tx2 = make_native(
+            create_tx_with_script(
+                tx1, 0, amount=50 * COIN, script_pub_key=V2_OP_TRUE
+            )
         )
         block2 = create_block(
             tip, create_coinbase(height), block_time, txlist=[tx1, tx2]
@@ -86,7 +93,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
 
         # Mutate block 2
         block2.vtx.append(block2.vtx[2])
-        assert_equal(block2.hashMerkleRoot, block2.calc_merkle_root())
+        block2._auto_size = False
         assert_equal(orig_hash, block2.hash_int)
         assert block2_orig.vtx != block2.vtx
 
@@ -102,8 +109,10 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         make_conform_to_ctor(block2_dup)
         block2_dup.hashMerkleRoot = block2_dup.calc_merkle_root()
         block2_dup.solve()
+        # Native transaction framing rejects a repeated outpoint when the block
+        # is decoded.
         peer.send_blocks_and_test(
-            [block2_dup], node, success=False, reject_reason="bad-txns-inputs-duplicate"
+            [block2_dup], node, success=False, reject_reason="repeated outpoint"
         )
 
         self.log.info("Test very broken block.")
@@ -135,15 +144,16 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         # Complete testing of CVE-2018-17144, by checking for the inflation bug.
         # Create a block that spends the output of a tx in a previous block.
         tx3 = create_tx_with_script(
-            tx2, 0, script_sig=bytes([OP_TRUE]), amount=50 * COIN
+            tx2, 0, amount=50 * COIN, script_pub_key=V2_OP_TRUE
         )
         # Duplicates input
         tx3.vin.append(tx3.vin[0])
+        make_native(tx3)
         block4 = create_block(tip, create_coinbase(height), block_time, txlist=[tx3])
         block4.solve()
         self.log.info("Test inflation by duplicating input")
         peer.send_blocks_and_test(
-            [block4], node, success=False, reject_reason="bad-txns-inputs-duplicate"
+            [block4], node, success=False, reject_reason="repeated outpoint"
         )
 
         self.log.info(

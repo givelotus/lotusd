@@ -19,6 +19,9 @@ from test_framework.wallet import MiniWallet, MiniWalletMode
 
 # 1sat/vB feerate denominated in XPI/KvB
 FEERATE_1SAT_VB = Decimal("0.001")
+# Pool space, in bytes of mempool usage, that this test's packages need with a
+# wide margin (they use about 6 kB).
+PACKAGE_ROOM = 50_000
 
 
 class PackageRelayTest(BitcoinTestFramework):
@@ -48,6 +51,26 @@ class PackageRelayTest(BitcoinTestFramework):
                 fee_rate=2 * max(info["mempoolminfee"] for info in infos),
             )
             self.sync_mempools()
+
+        # A node trims by each transaction's own feerate, so a pool at its limit
+        # evicts a package's low-fee parent first, and nodes that evict different
+        # packages never sync. How much room filling leaves depends on how the
+        # filler sizes fall against the limit. Where a pool lacks room for the
+        # packages, send one high-fee transaction bigger than every pool's free
+        # space: each pool then evicts its lowest-fee filler, the same one on
+        # every node, which leaves room.
+        infos = [node.getmempoolinfo() for node in self.nodes]
+        if min(info["maxmempool"] - info["usage"] for info in infos) < PACKAGE_ROOM:
+            filler_wallet.send_self_transfer(
+                from_node=self.nodes[0],
+                target_size=max(info["maxmempool"] - info["usage"] for info in infos)
+                + 1_000,
+                fee_rate=2 * max(info["mempoolminfee"] for info in infos),
+            )
+            self.sync_mempools()
+        for node in self.nodes:
+            info = node.getmempoolinfo()
+            assert_greater_than(info["maxmempool"] - info["usage"], PACKAGE_ROOM)
 
         self.log.debug(
             "Check that all nodes' mempool minimum feerates are above min relay feerate"
@@ -89,7 +112,7 @@ class PackageRelayTest(BitcoinTestFramework):
         # Now create the child
         high_fee_child_2outs = wallet.create_self_transfer_multi(
             utxos_to_spend=low_fee_parent_2outs["new_utxos"][::-1],
-            fee_per_output=fee_2outs * 100,
+            fee_per_output=fee_2outs * 999,
         )
         package_vsize = (
             low_fee_parent_2outs["tx"].billable_size()

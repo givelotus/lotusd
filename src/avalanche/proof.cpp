@@ -82,6 +82,7 @@ void Proof::computeProofId() {
     ss << sequence;
     ss << expirationTime;
     ss << payoutScriptPubKey;
+    ss << treasuryPayouts;
 
     WriteCompactSize(ss, stakes.size());
     for (const SignedStake &s : stakes) {
@@ -141,6 +142,23 @@ bool Proof::verify(const Amount &stakeUtxoDustThreshold,
     if (!IsStandardPayoutScript(payoutScriptPubKey)) {
         return state.Invalid(ProofValidationResult::INVALID_PAYOUT_SCRIPT,
                              "payout-script-non-standard");
+    }
+
+    if (treasuryPayouts.size() > AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS) {
+        return state.Invalid(ProofValidationResult::INVALID_TREASURY_PAYOUT,
+                             "too-many-treasury-payouts",
+                             strprintf("%u > %u", treasuryPayouts.size(),
+                                       AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS));
+    }
+    for (const TreasuryPayout &payout : treasuryPayouts) {
+        if (payout.weight == 0) {
+            return state.Invalid(ProofValidationResult::INVALID_TREASURY_PAYOUT,
+                                 "treasury-payout-zero-weight");
+        }
+        if (!IsStandardPayoutScript(payout.scriptPubKey)) {
+            return state.Invalid(ProofValidationResult::INVALID_TREASURY_PAYOUT,
+                                 "treasury-payout-script-non-standard");
+        }
     }
 
     const StakeCommitment stakeCommitment = getStakeCommitment();
