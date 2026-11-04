@@ -393,10 +393,10 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
         assert txid in node.getrawmempool()
 
         blockhash = node.getbestblockhash()
-        blocktime = node.getblock(blockhash, 2)["time"]
+        blocktime = node.getblock(blockhash, 2)["time"] + 1
         conflicting_block = create_block(
             int(blockhash, 16),
-            create_coinbase(node.getblockcount() - 1),
+            create_coinbase(node.getblockcount() + 1),
             ntime=blocktime,
         )
         conflicting_tx = wallet.create_self_transfer(utxo_to_spend=utxo)["tx"]
@@ -432,6 +432,7 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
 
         tip = self.generate(node, 1)[0]
         assert_equal(node.getrawmempool(), [])
+        wallet.rescan_utxos()
 
         self.wait_until(lambda: has_finalized_block(tip))
 

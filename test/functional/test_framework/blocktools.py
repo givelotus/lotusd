@@ -19,6 +19,8 @@ from .messages import (
     CTxOut,
     FromHex,
     ToHex,
+    _lotus_v2_encode_output,
+    _lotus_v2_to_output,
 )
 from .script import (
     OP_1,
@@ -37,9 +39,9 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "3a29b73ef594a8b18358a1e099795aed2df4e9617d5477fe2c6e9ba076964179"
-GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d0000000000000000000002000000530100000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a0000000000000000000000000000000000000000000000000000000000000000"
-GENESIS_CB_TXID = "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
+GENESIS_BLOCK_HASH = "5297d8c90656af6365bd4c2280f100b13b6fee2e9d909cd29eb509fa3feb7605"
+GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d000004000000000000000200000053010000000000000000000000000000ca0a22613683f87b8abce5112e903185ba04294ef4df8e44cfdee6453a9a7aab6605b00f317b575be0eaea52ed43fac3eb9fa163dd927244b2ff3c687a1c1796"
+GENESIS_CB_TXID = "d46fb7fb2029d32cd8a6d5555a68afbbb263a525a32c02ee53c3a3d795b94909"
 GENESIS_CB_PK = (
     "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38"
     "c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"
@@ -80,7 +82,8 @@ def create_block(
     block = CBlock()
     if tmpl is None:
         tmpl = {}
-    block.nVersion = version or tmpl.get("version", 1)
+    raw_v = version if version is not None else tmpl.get("version", 2)
+    block.nHeaderVersion = 2 if raw_v in (4, 5, 0x20000000) else raw_v
     block.nTime = ntime or tmpl.get("curtime", int(time.time() + 600))
     block.hashPrevBlock = hashprev or int(tmpl["previousblockhash"], 0x10)
     if tmpl.get("bits") is not None:
@@ -102,6 +105,11 @@ def create_block(
     block.hashMerkleRoot = block.calc_merkle_root()
     block.update_size()
     return block
+
+
+# The V2 numeric literal 1: the anyone-can-spend leaf script of native
+# outputs. (0x51, the legacy OP_TRUE, is not true in the V2 VM.)
+V2_OP_TRUE = bytes([0x4E])
 
 
 def make_conform_to_ctor(block: CBlock):
@@ -126,8 +134,9 @@ def create_coinbase(
 ) -> CTransaction:
     """Create a coinbase transaction, assuming no miner fees.
 
-    If pubkey is passed in, the coinbase output will be a P2PK output;
-    otherwise an anyone-can-spend output."""
+    If pubkey is passed in, the coinbase output commits to a P2PK script;
+    otherwise to the anyone-can-spend V2_OP_TRUE. Coinbase outputs are
+    native, so the script is committed as a V0 leaf (see make_native)."""
     coinbase = CTransaction()
     coinbase._height = height
     coinbase.vin.append(
@@ -145,13 +154,56 @@ def create_coinbase(
     elif script_pubkey is not None:
         coinbaseoutput.scriptPubKey = script_pubkey
     else:
-        coinbaseoutput.scriptPubKey = CScript([OP_TRUE])
+        coinbaseoutput.scriptPubKey = V2_OP_TRUE
     coinbase.vout = [coinbaseoutput]
 
     # Make sure the coinbase is at least 100 bytes
     pad_tx(coinbase)
+    make_native(coinbase)
 
     return coinbase
+
+
+def make_native(tx: CTransaction) -> CTransaction:
+    """Give tx the version 7 form the node accepts for native outputs.
+
+    Every output becomes the native V2 output committing to its script as a
+    V0 leaf (an OP_RETURN script becomes a burn). A coinbase keeps the wrapped
+    grammar with its scriptSig as coinbase data. Any other transaction becomes
+    a pure version 7 transaction whose inputs spend V0 leaves, revealing the
+    input's scriptSig as the leaf script (V2_OP_TRUE when the scriptSig is
+    empty). Output scripts are V2 leaf scripts: the legacy OP_TRUE is not
+    true in the V2 VM, so anyone-can-spend outputs use V2_OP_TRUE. The node
+    rejects legacy scriptPubKeys in version 7 transactions."""
+    tx.nVersion = 7
+    is_coinbase = len(tx.vin) == 1 and tx.vin[0].prevout.txid == 0
+    for out in tx.vout:
+        flags, value, token, branches, paths = _lotus_v2_to_output(out)
+        if is_coinbase:
+            # The wrapped grammar carries the native wire form in the
+            # scriptPubKey; its value field is ignored (the output value is
+            # nValue), so it is written as zero.
+            out.scriptPubKey = _lotus_v2_encode_output(
+                (flags, 0, token, branches, paths)
+            )
+        else:
+            out.nFlags, out.tokenId = flags, token
+            out.vBranches, out.vPaths = branches, paths
+            out.scriptPubKey = _lotus_v2_encode_output(
+                (flags, value, token, branches, paths)
+            )
+    if is_coinbase:
+        txin = tx.vin[0]
+        txin.nFlags = 2
+        txin.fHasCoinbaseData = len(txin.scriptSig) > 0
+        txin.vCoinbaseData = bytes(txin.scriptSig)
+    else:
+        for txin in tx.vin:
+            txin.nFlags, txin.nPathIndex = 1, 0
+            txin.fHasCoinbaseData, txin.vCoinbaseData = False, b""
+            leaf_script = bytes(txin.scriptSig) or V2_OP_TRUE
+            txin.vWitnesses = [(leaf_script, [], [])]
+    return tx
 
 
 def create_tx_with_script(
@@ -320,12 +372,12 @@ class BlockTestMixin:
         if reorder:
             make_conform_to_ctor(block)
         block.hashMerkleRoot = block.calc_merkle_root()
+        block.update_size()
         block.solve()
         # Update the internal state just like in next_block
         self.tip = block
         if block.hash_int != old_sha256:
             self.block_heights[block.hash_int] = self.block_heights[old_sha256]
-            del self.block_heights[old_sha256]
         self.blocks[block_number] = block
         return block
 
@@ -371,7 +423,7 @@ class BlockTestMixin:
         additional_coinbase_value=0,
         script: Optional[CScript] = None,
         spend: Optional[CTransaction] = None,
-        version=4,
+        version=2,
         coinbase_time: Optional[int] = None,
     ) -> CBlock:
         """Create a new block building on the current tip, and advance the tip to it.

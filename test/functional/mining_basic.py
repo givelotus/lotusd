@@ -10,7 +10,7 @@
 import copy
 from decimal import Decimal
 
-from test_framework.blocktools import TIME_GENESIS_BLOCK, create_coinbase
+from test_framework.blocktools import TIME_GENESIS_BLOCK, create_coinbase, make_native
 from test_framework.messages import BLOCK_HEADER_SIZE, CBlock, CBlockHeader
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
@@ -37,10 +37,9 @@ class MiningTest(BitcoinTestFramework):
     def mine_chain(self):
         self.log.info("Create some old blocks")
         node = self.nodes[0]
-        address = node.get_deterministic_priv_key().address
         for t in range(TIME_GENESIS_BLOCK, TIME_GENESIS_BLOCK + 200 * 600, 600):
             node.setmocktime(t)
-            self.generatetoaddress(node, 1, address, sync_fun=self.no_op)
+            self.generate_native(node, 1, sync_fun=self.no_op)
         mining_info = node.getmininginfo()
         assert_equal(mining_info["blocks"], 200)
         assert_equal(mining_info["currentblocktx"], 0)
@@ -49,10 +48,14 @@ class MiningTest(BitcoinTestFramework):
         self.log.info("test blockversion")
         self.restart_node(0, extra_args=[f"-mocktime={t}", "-blockversion=1337"])
         self.connect_nodes(0, 1)
-        assert_equal(1337, self.nodes[0].getblocktemplate()["version"])
+        assert_raises_rpc_error(
+            -1,
+            "CreateNewBlock: TestBlockValidity failed: bad-blk-version, block version must be 2",
+            self.nodes[0].getblocktemplate,
+        )
         self.restart_node(0, extra_args=[f"-mocktime={t}"])
         self.connect_nodes(0, 1)
-        assert_equal(VERSIONBITS_TOP_BITS, self.nodes[0].getblocktemplate()["version"])
+        assert_equal(2, self.nodes[0].getblocktemplate()["version"])
         self.restart_node(0)
         self.connect_nodes(0, 1)
 
@@ -81,7 +84,7 @@ class MiningTest(BitcoinTestFramework):
         assert_equal(mining_info["pooledtx"], 0)
 
         # Mine a block to leave initial block download
-        self.generatetoaddress(node, 1, node.get_deterministic_priv_key().address)
+        self.generate_native(node, 1)
         tmpl = node.getblocktemplate()
         self.log.info("getblocktemplate: Test capability advertised")
         assert "proposal" in tmpl["capabilities"]
@@ -112,9 +115,14 @@ class MiningTest(BitcoinTestFramework):
         self.log.info("getblocktemplate: Test bad input hash for coinbase transaction")
         bad_block = copy.deepcopy(block)
         bad_block.vtx[0].vin[0].prevout.txid += 1
-        assert_template(node, bad_block, "bad-cb-missing")
+        # A native coinbase is identified by its input flags; a non-null
+        # prevout must commit to the parent block and height.
+        assert_template(node, bad_block, "bad-cb-height")
 
         self.log.info("submitblock: Test invalid coinbase transaction")
+        # Without the coinbase input flag the first transaction is an
+        # ordinary transaction.
+        bad_block.vtx[0].vin[0].nFlags = 0
         assert_raises_rpc_error(
             -22,
             "Block does not start with a coinbase",
@@ -140,6 +148,11 @@ class MiningTest(BitcoinTestFramework):
         bad_block = copy.deepcopy(block)
         bad_tx = copy.deepcopy(bad_block.vtx[0])
         bad_tx.vin[0].prevout.txid = 255
+        # An ordinary native spend of the missing outpoint 255:0.
+        bad_tx.vin[0].prevout.n = 0
+        bad_tx.vin[0].nSequence = 0xFFFFFFFF
+        bad_tx.vin[0].scriptSig = b""
+        make_native(bad_tx)
         bad_block.vtx.append(bad_tx)
         assert_template(node, bad_block, "bad-txns-inputs-missingorspent")
         assert_submitblock(bad_block, "bad-txns-inputs-missingorspent")
@@ -249,6 +262,7 @@ class MiningTest(BitcoinTestFramework):
         bad_block_lock = copy.deepcopy(block)
         bad_block_lock.vtx[0].nLockTime = 2**32 - 1
         bad_block_lock.hashMerkleRoot = bad_block_lock.calc_merkle_root()
+        bad_block_lock.nNonce += 1
         bad_block_lock.solve()
         assert_equal(
             node.submitblock(hexdata=bad_block_lock.serialize().hex()),
@@ -296,7 +310,7 @@ class MiningTest(BitcoinTestFramework):
         )
 
         # Building a few blocks should give the same results
-        self.generatetoaddress(node, 10, node.get_deterministic_priv_key().address)
+        self.generate_native(node, 10)
         assert_raises_rpc_error(
             -25,
             "time-too-old",
@@ -317,9 +331,7 @@ class MiningTest(BitcoinTestFramework):
         assert_equal(node.submitblock(hexdata=block.serialize().hex()), "duplicate")
 
         # Sanity check that maxtries supports large integers
-        self.generatetoaddress(
-            node, 1, node.get_deterministic_priv_key().address, pow(2, 32)
-        )
+        self.generate_native(node, 1, maxtries=pow(2, 32))
 
 
 if __name__ == "__main__":

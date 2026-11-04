@@ -110,9 +110,18 @@ class ValidationMetricsTest(BitcoinTestFramework):
             self.delta(s, before, m("utxo_cache_flush_seconds_count"), mode="flush")
             >= 1
         )
+        # gettxout reads the chain snapshot, not the UTXO cache: look the
+        # coins up through mempool admission instead.
         utxo = wallet.get_utxo(mark_as_spent=False)
-        assert node.gettxout(utxo["txid"], utxo["vout"]) is not None
-        assert node.gettxout("00" * 32, 0) is None
+        spend = wallet.create_self_transfer(utxo_to_spend=utxo)
+        assert node.testmempoolaccept([spend["hex"]])[0]["allowed"]
+        absent = wallet.create_self_transfer(
+            utxo_to_spend={**utxo, "txid": "00" * 32, "vout": 0}
+        )
+        assert_equal(
+            node.testmempoolaccept([absent["hex"]])[0]["reject-reason"],
+            "missing-inputs",
+        )
         s2 = self.fresh_scrape()
         name = m("utxo_cache_lookups_total")
         assert self.delta(s2, s, name, result="miss") >= 1
