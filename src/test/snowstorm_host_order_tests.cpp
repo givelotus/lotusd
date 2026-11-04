@@ -155,6 +155,8 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     ArgsManager args;
     std::shared_ptr<FakeState> state{std::make_shared<FakeState>()};
     std::unique_ptr<node::SnowstormInterface> host;
+    //! Run by the admission worker between ordinary admission and holding.
+    std::function<void()> before_hold;
     ss::TipChanged tip;
     static constexpr NodeId PEER_A{10};
     static constexpr NodeId PEER_B{11};
@@ -179,6 +181,9 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
                                         *policy},
             [this](ss::Config) -> std::unique_ptr<node::SnowstormCore> {
                 return std::make_unique<FakeCore>(state);
+            },
+            [this] {
+                if (before_hold) before_hold();
             });
         host->Start();
         BOOST_REQUIRE(state->WaitFor([&] {
@@ -589,6 +594,26 @@ BOOST_AUTO_TEST_CASE(a_spender_leaving_frees_its_place_with_a_room_event) {
     // was its only conflict there, and never both.
     BOOST_CHECK(FetchAndOutcome(PEER_A, 4, over).status != ss::BodyStatus::refused);
     BOOST_CHECK(InMempool(over) != (HostCounter("held_size") == 3));
+}
+
+BOOST_AUTO_TEST_CASE(a_conflict_gone_before_holding_means_ordinary_admission) {
+    // Contract v5.16: if the conflict leaves between ordinary admission and the
+    // holding set, ordinary admission decides, with no refusal for the race.
+    StartHost();
+    const auto [loser, body]{Conflict()};
+    bool removed{false};
+    before_hold = [&] {
+        if (removed) return;
+        removed = true;
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*loser, MemPoolRemovalReason::MANUAL);
+    };
+    const auto outcome{FetchAndOutcome(PEER_A, 1, body)};
+    BOOST_CHECK(removed);
+    BOOST_CHECK(outcome.status == ss::BodyStatus::admitted);
+    BOOST_CHECK(InMempool(body));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+    BOOST_CHECK_EQUAL(Info()["diag"]["admission_retries"].getInt<int64_t>(), 1);
 }
 
 BOOST_AUTO_TEST_CASE(over_the_donor_limit_is_budget_and_another_donor_delivers) {
