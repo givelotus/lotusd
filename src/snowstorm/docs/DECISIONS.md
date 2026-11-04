@@ -674,3 +674,14 @@ Written at the coordinator's direction, from "Delta review of contract v5.12", t
 - **The stall cut** is described as an open proposal for the owner, with its costs. It isn't adopted, since it changes what FINAL means within an epoch.
 - **Item 14, the owner thread,** is host guidance from the daemon's starvation fix.
 - **Not run:** an attacker against the scoped backoff or the share, ordinary load with the cut rule, the stall cut.
+
+## Contract v5.14: the K=37 stall after `hold_scope`, and two proposals
+
+Written at the coordinator's direction, from "Delta review of contract v5.13", the daemon lane's K=37 runs on `c96c6d25ec` and `9f53949426`, and the test author's T27 case. **None is the owner's decision.** All provisional. No finding is rejected.
+
+- **Evidence (P1).** At K=37 sequence A stalled in 4 of 12 CPU-starved runs and 1 of 6 unloaded runs (partially) while the core backed off per ID. Since `hold_scope`, 0 of 5 starved and 0 of 2 unloaded runs stalled. This is stated as fitting the refetch-and-refuse loop, not as the stall being gone. The two pre-fix unloaded stalls are attributed to the earlier host.
+- **The stall cut (P2)** stays an unadopted proposal. The text now says what it wouldn't do: it wouldn't fire before the block, it needs fewer than about `K-a` short peers, and it leaves the cause, so it may cycle. Its safety isn't modelled. The new evidence weakens its case.
+- **Scoped clearing** is proposed, not adopted, with the 59-60 refetches as its evidence. Since per (donor, ID) alone ended them, it saves fetches and isn't needed for the stall. Adopting it would change the `HoldSpaceAvailable` header.
+- **The ancestor walk is `node` scope,** as is a full outpoint table. Both refuse every donor alike.
+- **A row 2 join leaves no route for new donors.** Accepted: it follows from decoding, needs a short-ID collision, and admission or repair can still end the record.
+- **P3 to P5** and the retired-pair wording are corrections, not rule changes.

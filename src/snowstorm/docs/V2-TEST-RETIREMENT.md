@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.13 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.14 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -457,3 +457,15 @@ Where this section differs from an earlier one, this section wins. Don't pin the
 | Daemon, item 13 | A reconnecting peer is rescanned once per connection. Add a case that repeated reconnects are bounded by the host's limit |
 | Daemon, item 14 | The owner thread doesn't write frames. Keep the starvation cell as a regression run, not a pinned test |
 | Owed runs | The K=37 stall at loads without starvation, with per-item dumps of more nodes. An attacker against the scoped backoff and the share. The stall cut, if the owner wants it tried |
+
+## Changes for contract v5.14
+
+Where this section differs from an earlier one, this section wins. Don't pin `stall_cut_after`, `hold_backoff_limit`, the 1,024 walk or any K=37 rate.
+
+| Group | Change |
+|---|---|
+| Row 2 join, donors | T27's case: after the join no disclosure registers a donor. Raising `max_final_in_retries` so the failed retry isn't the last is the right reading of §7.5, which ends the record after the last retry fails. Add: a §6.12 repair that finds the record's expected hash ends the record by admission |
+| Oracle backoff | `refused_hold_budget_donor` and per (ID, donor) backoff apply to `hold_scope=donor` only. `hold_scope=node` backs off per ID. Every `HoldSpaceAvailable` still clears both |
+| Daemon, other host limits | A body over the ancestor walk is refused `hold_budget`, `node`. A full outpoint table is `node` |
+| Proposed rules | No tests for scoped clearing or the stall cut until adopted |
+| Owed runs | More K=37 sequence A under CPU starvation on `hold_scope`, for a rate. The slow-call log if a long core call recurs |
