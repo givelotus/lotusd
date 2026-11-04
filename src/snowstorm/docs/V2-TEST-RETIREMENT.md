@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.14 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.15 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -465,7 +465,20 @@ Where this section differs from an earlier one, this section wins. Don't pin `st
 | Group | Change |
 |---|---|
 | Row 2 join, donors | T27's case: after the join no disclosure registers a donor. Raising `max_final_in_retries` so the failed retry isn't the last is the right reading of §7.5, which ends the record after the last retry fails. Add: a §6.12 repair that finds the record's expected hash ends the record by admission |
-| Oracle backoff | `refused_hold_budget_donor` and per (ID, donor) backoff apply to `hold_scope=donor` only. `hold_scope=node` backs off per ID. Every `HoldSpaceAvailable` still clears both |
 | Daemon, other host limits | A body over the ancestor walk is refused `hold_budget`, `node`. A full outpoint table is `node` |
 | Proposed rules | No tests for scoped clearing or the stall cut until adopted |
 | Owed runs | More K=37 sequence A under CPU starvation on `hold_scope`, for a rate. The slow-call log if a long core call recurs |
+
+## Changes for contract v5.15
+
+Where this section differs from an earlier one, this section wins. v5.14's oracle row repeated v5.13's map and is removed. Don't pin the 1,024 walk, the depth of 3, the table size or any refill rate.
+
+| Group | Change |
+|---|---|
+| Daemon, space-event conformance | With a `hold_budget` outstanding and its limit still full, no `HoldSpaceAvailable` is sent however long it waits. When the limit has room, one is sent within a second. For a donor bucket: refused, then sent once the bucket has refilled to the refused charge, and not before. The current daemon fails this |
+| Daemon, walk refetch | A body refused by the ancestor walk (`hold_budget`, `node`) is refetched after a dropping job removes enough of its ancestors, through a space event, without a block |
+| Daemon, depth | A body over depth 3 under a held parent is refused `hold_budget`, `node`, not a lasting refusal. When a held ancestor leaves holding, a space event comes and the body is refetched and held |
+| Daemon, outpoint table | With the table full, a body is refused `hold_limit` with the outpoints it shares with tracked bodies, and those outpoints are marked at the core |
+| Daemon, inputs and self-displacement | Over `max_inputs_per_body`: `resource`, a refusal mark, no refetch until the tip. A body whose ancestors include what it would displace: `context`, the same |
+| Proposed rules | Still no tests for scoped clearing or the stall cut |
+| Owed runs | K=37 sequence A, CPU-starved and unloaded, on a host whose space events follow item 11 |

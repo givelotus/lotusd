@@ -685,3 +685,16 @@ Written at the coordinator's direction, from "Delta review of contract v5.13", t
 - **The ancestor walk is `node` scope,** as is a full outpoint table. Both refuse every donor alike.
 - **A row 2 join leaves no route for new donors.** Accepted: it follows from decoding, needs a short-ID collision, and admission or repair can still end the record.
 - **P3 to P5** and the retired-pair wording are corrections, not rule changes.
+
+## Contract v5.15: room again, every host limit's outcome, and the evidence's host
+
+Written at the coordinator's direction, from "Delta review of contract v5.14". **None is the owner's decision.** All provisional. No finding is rejected.
+
+- **Q1: the text defines room, and the daemon changes.** Item 11 now says, per limit, what counts as room again, and that a bucket has room once it has refilled to the refused charge. Adopting the daemon's once-a-second timer instead was rejected: it refetches bodies whose limits haven't freed, which is the 59-60 loop in the n16 stall. Leaving room undefined was rejected too: a conforming host would then send nothing for a refilling bucket, and a body only that donor offers would wait for the tip. The K=37 evidence is restated as coming from the timer host. Whether per (donor, ID) removed the stall is kept as a hypothesis.
+- **Q2:** 55 of 91 bodies were refused 59 or 60 times, and 36 were refused 2 to 5 times. "Same donor" is dropped, since the traces have no donor field.
+- **Q3:** the ancestor walk gets room on a dropping job, which sends an event.
+- **Q4:** a full outpoint table is `hold_limit`, the lasting kind, as a full `H` is. It is still refetched once per space event, as any `hold_limit` is.
+- **Q5:** depth over 3 is `node` `hold_budget`, with room when a held body leaves holding. The daemon's tip-long `context` would refuse an honest chain received out of order. Inputs over the bound are `resource`. A body that would displace its own ancestors is `context`.
+- **Q6:** "doesn't strengthen", with the Fisher p of about 0.21.
+- **Q7:** scoped clearing now states where `hold_backoff_limit` starts (the latest refusal), that it covers per-ID backoffs too, that `hold_limit` events carry `node`, the total rate (1 + D a second), and that adopting it changes Config and the header. Its gain on a conforming host isn't known.
+- **Q8:** the test map is fixed in V2-TEST-RETIREMENT.md.
