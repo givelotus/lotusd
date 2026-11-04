@@ -144,8 +144,7 @@ double SnowstormHolding::Refill(Bucket &bucket, uint64_t rate, int64_t now_us) {
 int64_t SnowstormHolding::RoomAt(double tokens, double cost, uint64_t rate,
                                  int64_t now_us) {
     if (tokens >= cost) return now_us;
-    // A bucket holds a second's worth, so a larger charge never fits.
-    if (rate == 0 || cost > double(rate)) return std::numeric_limits<int64_t>::max();
+    if (rate == 0) return std::numeric_limits<int64_t>::max();
     return now_us + int64_t(std::ceil((cost - tokens) * 1e6 / double(rate)));
 }
 
@@ -158,24 +157,27 @@ bool SnowstormHolding::ChargeScripts(NodeId donor, Amount fee, size_t size,
         std::clamp<int64_t>(rate / std::max<int64_t>(floor_sat_per_kb, 1), 1, 8)};
     const double cost{double(std::max<size_t>(inputs, 1)) / double(multiple)};
     const double node_tokens{Refill(m_node_bucket, m_limits.budget_rate, now_us)};
+    // A bucket holds a second's worth. A larger charge is capped at that, so it
+    // waits for a full bucket rather than never fitting.
+    const uint64_t donor_rate{m_limits.budget_rate / m_limits.donor_rate_divisor};
+    const double node_cost{std::min(cost, double(m_limits.budget_rate))};
+    const double donor_cost{std::min(cost, double(donor_rate))};
     if (m_donor_buckets.size() >= MAX_DONOR_BUCKETS && !m_donor_buckets.count(donor)) {
         m_donor_buckets.clear();
     }
     Bucket &donor_bucket{m_donor_buckets[donor]};
-    const double donor_tokens{Refill(
-        donor_bucket, m_limits.budget_rate / m_limits.donor_rate_divisor, now_us)};
-    if (node_tokens < cost || donor_tokens < cost) {
-        if (node_short) *node_short = node_tokens < cost;
+    const double donor_tokens{Refill(donor_bucket, donor_rate, now_us)};
+    if (node_tokens < node_cost || donor_tokens < donor_cost) {
+        if (node_short) *node_short = node_tokens < node_cost;
         if (room_at_us) {
-            *room_at_us = std::max(
-                RoomAt(node_tokens, cost, m_limits.budget_rate, now_us),
-                RoomAt(donor_tokens, cost,
-                       m_limits.budget_rate / m_limits.donor_rate_divisor, now_us));
+            *room_at_us =
+                std::max(RoomAt(node_tokens, node_cost, m_limits.budget_rate, now_us),
+                         RoomAt(donor_tokens, donor_cost, donor_rate, now_us));
         }
         return false;
     }
-    m_node_bucket.tokens -= cost;
-    donor_bucket.tokens -= cost;
+    m_node_bucket.tokens -= node_cost;
+    donor_bucket.tokens -= donor_cost;
     return true;
 }
 

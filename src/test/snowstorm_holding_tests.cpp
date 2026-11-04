@@ -13,8 +13,6 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <limits>
-
 #include <optional>
 #include <set>
 #include <vector>
@@ -246,9 +244,8 @@ BOOST_AUTO_TEST_CASE(script_budget_prefers_a_higher_fee_rate_and_refills) {
         BOOST_CHECK(other.ChargeScripts(3, high, 100, 1, floor, 0));
     }
     BOOST_CHECK(!other.ChargeScripts(3, high, 100, 1, floor, 0));
-    // More inputs cost more.
+    // More inputs cost more, up to a full bucket.
     SnowstormHolding wide{limits, pool};
-    BOOST_CHECK(!wide.ChargeScripts(4, low, 100, 11, floor, 0));
     BOOST_CHECK(wide.ChargeScripts(4, low, 100, 10, floor, 0));
     // It refills with time, up to one second's worth.
     BOOST_CHECK(!wide.ChargeScripts(4, low, 100, 1, floor, 0));
@@ -301,9 +298,24 @@ BOOST_AUTO_TEST_CASE(a_short_bucket_says_when_it_has_room_for_the_charge) {
     BOOST_CHECK_EQUAL(room_at, 200000);
     BOOST_CHECK(!set.ChargeScripts(1, low, 100, 2, floor, 199999));
     BOOST_CHECK(set.ChargeScripts(1, low, 100, 2, floor, 200010));
-    // A charge over what a bucket holds never fits, so no time comes.
-    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 11, floor, 10000000, nullptr, &room_at));
-    BOOST_CHECK_EQUAL(room_at, std::numeric_limits<int64_t>::max());
+}
+
+BOOST_AUTO_TEST_CASE(a_charge_over_a_bucket_is_capped_at_a_full_bucket) {
+    // Contract v5.16: a charge larger than a bucket would otherwise never fit.
+    auto limits{Small(16)};
+    limits.budget_rate = 80;
+    limits.donor_rate_divisor = 8;
+    const int64_t floor{1000};
+    const Amount low{100 * SATOSHI};
+    SnowstormHolding set{limits, pool};
+    // The donor's bucket holds 10. A charge of 11 takes the full bucket.
+    BOOST_CHECK(set.ChargeScripts(1, low, 100, 11, floor, 0));
+    int64_t room_at{-1};
+    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 11, floor, 0, nullptr, &room_at));
+    // It waits for the bucket to fill again, a second.
+    BOOST_CHECK_EQUAL(room_at, 1000000);
+    BOOST_CHECK(!set.ChargeScripts(1, low, 100, 11, floor, 999000));
+    BOOST_CHECK(set.ChargeScripts(1, low, 100, 11, floor, 1000010));
 }
 
 BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {
