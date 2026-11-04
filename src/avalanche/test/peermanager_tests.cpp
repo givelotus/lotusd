@@ -1103,9 +1103,9 @@ BOOST_AUTO_TEST_CASE(proof_accessors) {
     const std::string badProofHex(
         "96527eae083f1f24625f049d9e54bb9a21023beefdde700a6bc02036335b4df141c8b"
         "c67bb05a971f5ac2745fd683797dde3002321023beefdde700a6bc02036335b4df141"
-        "c8bc67bb05a971f5ac2745fd683797dde3ac135da984db510334abe41134e3d4ef09a"
-        "d006b1152be8bc413182bf6f947eac1f8580fe265a382195aa2d73935cabf86d90a8f"
-        "666d0a62385ae24732eca51575");
+        "c8bc67bb05a971f5ac2745fd683797dde3ac0014a5ef26f76eb8566c785f15a8aa1bc"
+        "0f1d247845308b1f73a5999c251c685e0b0f7da55d808379d44a7a2fd53afbf095862"
+        "8521dd1ec84585e85d29f218242a");
     bilingual_str error;
     auto badProof = RCUPtr<Proof>::make();
     BOOST_CHECK(Proof::FromHex(*badProof, badProofHex, error));

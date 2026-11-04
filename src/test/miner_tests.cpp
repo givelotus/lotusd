@@ -142,6 +142,22 @@ static CBlockIndex CreateBlockIndex(int nHeight, CBlockIndex *active_chain_tip)
     return index;
 }
 
+// Raw Lotus VM opcodes differ from the legacy CScript numeric constants.
+static CScript NativeMinerScript(uint8_t opcode) {
+    CScript script;
+    script.push_back(opcode);
+    return script;
+}
+
+static void SetNativeMinerWitness(CTxIn &input, const CScript &script) {
+    input.nFlags = 1;
+    input.nPathIndex = 0;
+    input.scriptSig = script;
+    lotus::v2::BranchWitness witness;
+    witness.script.assign(script.begin(), script.end());
+    input.vWitnesses = {std::move(witness)};
+}
+
 // Test suite for feerate transaction selection.
 // Implemented as an additional function, rather than a separate test case,
 // to allow reusing the blockchain created in CreateNewBlock_validity.
@@ -155,9 +171,10 @@ void MinerTestingSetup::TestPackageSelection(
     // transaction when the high-fee tx has a low fee parent.
     CMutableTransaction tx;
     tx.vin.resize(1);
-    tx.vin[0].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[0], NativeMinerScript(0x4e));
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
     tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = NativeMinerScript(0x4e);
     tx.vout[0].nValue = int64_t(5000000000LL - 1000) * SATOSHI;
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
@@ -180,7 +197,7 @@ void MinerTestingSetup::TestPackageSelection(
     AddUnchecked(entry.Fee(50000 * SATOSHI).Time(GetTime()).FromTx(tx));
 
     std::unique_ptr<CBlockTemplate> pblocktemplate =
-        AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
+        AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey));
 
     // CTOR applies from genesis in this development chain.
     std::vector<TxId> txids = {mediumFeeTxId, parentTxId, highFeeTxId};
@@ -208,7 +225,7 @@ void MinerTestingSetup::TestPackageSelection(
     AddUnchecked(entry.Fee(feeToUse).FromTx(tx));
     BOOST_CHECK(!m_node.mempool->isAvalancheFinalizedPreConsensus(
         highFeeDecendantTxId));
-    pblocktemplate = AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
+    pblocktemplate = AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey));
 
     // Verify that the free tx and its high fee descendant tx didn't get
     // selected.
@@ -232,7 +249,7 @@ static void TestCoinbaseMessageEB(uint64_t eb, std::string cbmsg,
 
     std::unique_ptr<CBlockTemplate> pblocktemplate =
         BlockAssembler{config, chainman.ActiveChainstate(), &mempool}
-            .CreateNewBlock(scriptPubKey);
+            .CreateNewBlock(NativeCoinbaseScript(scriptPubKey));
 
     CBlock *pblock = &pblocktemplate->block;
 
@@ -270,7 +287,7 @@ void MinerTestingSetup::TestBasicMining(
 
     // Just to make sure we can still make simple blocks.
     auto pblocktemplate =
-        AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
+        AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey));
     BOOST_CHECK(pblocktemplate);
 
     const Amount BLOCKSUBSIDY = 50 * COIN;
@@ -280,9 +297,10 @@ void MinerTestingSetup::TestBasicMining(
 
     // block size > limit
     tx.vin.resize(1);
-    tx.vin[0].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[0], NativeMinerScript(0x4e));
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
     tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = NativeMinerScript(0x4e);
     tx.vout[0].nValue = BLOCKSUBSIDY;
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(9000));
@@ -294,7 +312,7 @@ void MinerTestingSetup::TestBasicMining(
     }
 
     BOOST_CHECK(pblocktemplate =
-                    AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey));
+                    AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)));
     m_node.mempool->clear(/*include_finalized_txs=*/true);
 
     // Orphan in mempool, template creation fails. Note that finalizing it will
@@ -302,27 +320,27 @@ void MinerTestingSetup::TestBasicMining(
     if (!m_preconsensus) {
         AddUnchecked(entry.Fee(LOWFEE).Time(GetTime()).FromTx(tx));
         BOOST_CHECK_EXCEPTION(
-            AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey),
+            AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)),
             std::runtime_error, HasReason("bad-txns-inputs-missingorspent"));
     }
     m_node.mempool->clear(/*include_finalized_txs=*/true);
 
     // Child with higher priority than parent.
-    tx.vin[0].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[0], NativeMinerScript(0x4e));
     tx.vin[0].prevout = COutPoint(txFirst[1]->GetId(), 0);
     tx.vout[0].nValue = BLOCKSUBSIDY - HIGHFEE;
     TxId txid = tx.GetId();
     AddUnchecked(entry.Fee(HIGHFEE).Time(GetTime()).FromTx(tx));
     tx.vin[0].prevout = COutPoint(txid, 0);
     tx.vin.resize(2);
-    tx.vin[1].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[1], NativeMinerScript(0x4e));
     tx.vin[1].prevout = COutPoint(txFirst[0]->GetId(), 0);
     // First txn output + fresh coinbase - new txn fee.
     tx.vout[0].nValue = tx.vout[0].nValue + BLOCKSUBSIDY - HIGHERFEE;
     txid = tx.GetId();
     AddUnchecked(entry.Fee(HIGHERFEE).Time(GetTime()).FromTx(tx));
     BOOST_CHECK(pblocktemplate =
-                    AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey));
+                    AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)));
     m_node.mempool->clear(/*include_finalized_txs=*/true);
 
     // Coinbase in mempool, template creation fails.
@@ -335,22 +353,22 @@ void MinerTestingSetup::TestBasicMining(
     AddUnchecked(entry.Fee(LOWFEE).Time(GetTime()).FromTx(tx));
     // Should throw bad-tx-coinbase
     BOOST_CHECK_EXCEPTION(
-        AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey),
+        AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)),
         std::runtime_error, HasReason("bad-tx-coinbase"));
     m_node.mempool->clear(/*include_finalized_txs=*/true);
 
     // Double spend txn pair in mempool, template creation fails.
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
-    tx.vin[0].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[0], NativeMinerScript(0x4e));
     tx.vout[0].nValue = BLOCKSUBSIDY - HIGHFEE;
-    tx.vout[0].scriptPubKey = CScript() << OP_1;
+    tx.vout[0].scriptPubKey = NativeMinerScript(0x4e);
     txid = tx.GetId();
     AddUnchecked(entry.Fee(HIGHFEE).Time(GetTime()).FromTx(tx));
-    tx.vout[0].scriptPubKey = CScript() << OP_2;
+    tx.vout[0].scriptPubKey = NativeMinerScript(0x4f);
     txid = tx.GetId();
     AddUnchecked(entry.Fee(HIGHFEE).Time(GetTime()).FromTx(tx));
     BOOST_CHECK_EXCEPTION(
-        AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey),
+        AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)),
         std::runtime_error, HasReason("bad-txns-inputs-missingorspent"));
     m_node.mempool->clear(/*include_finalized_txs=*/true);
 
@@ -369,7 +387,7 @@ void MinerTestingSetup::TestBasicMining(
         m_node.chainman->ActiveChain().SetTip(*next);
     }
     BOOST_CHECK(pblocktemplate =
-                    AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey));
+                    AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)));
     // Extend to a 210000-long block chain.
     while (m_node.chainman->ActiveHeight() < 210000) {
         CBlockIndex *prev = m_node.chainman->ActiveTip();
@@ -384,25 +402,24 @@ void MinerTestingSetup::TestBasicMining(
     }
 
     BOOST_CHECK(pblocktemplate =
-                    AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey));
+                    AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)));
 
-    // Invalid p2sh txn in mempool, template creation fails
+    // A committed false native branch must fail template self-validation
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
-    tx.vin[0].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[0], NativeMinerScript(0x4e));
     tx.vout[0].nValue = BLOCKSUBSIDY - LOWFEE;
-    CScript script = CScript() << OP_0;
-    tx.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(script));
+    CScript script = NativeMinerScript(0x00);
+    tx.vout[0].scriptPubKey = script;
     txid = tx.GetId();
     AddUnchecked(entry.Fee(LOWFEE).Time(GetTime()).FromTx(tx));
     tx.vin[0].prevout = COutPoint(txid, 0);
-    tx.vin[0].scriptSig = CScript()
-                          << std::vector<uint8_t>(script.begin(), script.end());
+    SetNativeMinerWitness(tx.vin[0], script);
     tx.vout[0].nValue -= LOWFEE;
     txid = tx.GetId();
     AddUnchecked(entry.Fee(LOWFEE).Time(GetTime()).FromTx(tx));
     // Should throw blk-bad-inputs
     BOOST_CHECK_EXCEPTION(
-        AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey),
+        AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)),
         std::runtime_error,
         HasReason(
             "mandatory-script-verify-flag-failed (Script evaluated without "
@@ -431,13 +448,13 @@ void MinerTestingSetup::TestBasicMining(
     prevheights.resize(1);
     // Only 1 transaction.
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
-    tx.vin[0].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[0], NativeMinerScript(0x4e));
     // txFirst[0] is the 2nd block
     tx.vin[0].nSequence = m_node.chainman->ActiveHeight() + 1;
     prevheights[0] = baseheight + 1;
     tx.vout.resize(1);
     tx.vout[0].nValue = BLOCKSUBSIDY - HIGHFEE;
-    tx.vout[0].scriptPubKey = CScript() << OP_1;
+    tx.vout[0].scriptPubKey = NativeMinerScript(0x4e);
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
     tx.nLockTime = 0;
@@ -600,7 +617,7 @@ void MinerTestingSetup::TestBasicMining(
     // BIP68 applies from genesis in this development chain. The deliberately
     // unchecked mempool entries must fail template self-validation here.
     BOOST_CHECK_EXCEPTION(
-        AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey),
+        AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)),
         std::runtime_error, HasReason("bad-txns-nonfinal"));
     // However if we advance height by 1 and time by SEQUENCE_LOCK_TIME, all of
     // them should be mined.
@@ -623,7 +640,7 @@ void MinerTestingSetup::TestBasicMining(
     }
 
     BOOST_CHECK(pblocktemplate =
-                    AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey));
+                    AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)));
     BOOST_CHECK_EQUAL(pblocktemplate->block.vtx.size(), 5UL);
 }
 
@@ -658,8 +675,9 @@ void MinerTestingSetup::TestPrioritisedMining(
     CMutableTransaction tx;
     tx.vin.resize(1);
     tx.vin[0].prevout = COutPoint{txFirst[0]->GetId(), 0};
-    tx.vin[0].scriptSig = CScript() << OP_1;
+    SetNativeMinerWitness(tx.vin[0], NativeMinerScript(0x4e));
     tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = NativeMinerScript(0x4e);
     const int64_t fiveBillion = 5000000000;
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
@@ -719,7 +737,7 @@ void MinerTestingSetup::TestPrioritisedMining(
         !m_node.mempool->isAvalancheFinalizedPreConsensus(hashFreeGrandchild));
 
     auto pblocktemplate =
-        AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
+        AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey));
     BOOST_REQUIRE_EQUAL(pblocktemplate->block.vtx.size(), 6U);
     std::vector<TxId> txids = {hashFreeParent, hashFreePrioritisedTx,
                                hashFreeChild, hashParentTx,
@@ -742,34 +760,37 @@ void MinerTestingSetup::TestPrioritisedMining(
 
 // NOTE: These tests rely on CreateNewBlock doing its own self-validation!
 void MinerTestingSetup::CreateNewBlock_validity() {
-    // The legacy coinbase has no valid miner-fund output.
+    struct RestoreMinerFundArg {
+        bool was_set = gArgs.IsArgSet("-enableminerfund");
+        std::string value = gArgs.GetArg("-enableminerfund", "");
+        ~RestoreMinerFundArg() {
+            if (was_set) {
+                gArgs.ForceSetArg("-enableminerfund", value);
+            } else {
+                gArgs.ClearForcedArg("-enableminerfund");
+            }
+        }
+    } restore_miner_fund;
     gArgs.ForceSetArg("-enableminerfund", "0");
     // Note that by default, these tests run with size accounting enabled.
     GlobalConfig config;
     const CChainParams &chainparams = config.GetChainParams();
-    CScript scriptPubKey =
-        CScript() << ParseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909"
-                              "a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112"
-                              "de5c384df7ba0b8d578a4c702b6bf11d5f")
-                  << OP_CHECKSIG;
+    const CScript scriptPubKey = NativeMinerScript(0x4e); // Native OP_1.
     std::unique_ptr<CBlockTemplate> pblocktemplate;
 
     // Simple block creation, nothing special yet:
     BOOST_CHECK(pblocktemplate =
-                    AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey));
+                    AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey)));
 
     // Build a spendable chain under the current development consensus rules.
     // Historical mainnet nonces no longer satisfy the 120-second ASERT target.
     int baseheight = 0;
     std::vector<CTransactionRef> txFirst;
     for (int i = 0; i < MINER_FIXTURE_BLOCKS; ++i) {
-        pblocktemplate = AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
+        pblocktemplate = AssemblerForTest(chainparams).CreateNewBlock(NativeCoinbaseScript(scriptPubKey));
         CBlock &block = pblocktemplate->block;
         {
             LOCK(cs_main);
-            CMutableTransaction coinbase(*block.vtx[0]);
-            coinbase.vout[0].scriptPubKey = CScript();
-            block.vtx[0] = MakeTransactionRef(std::move(coinbase));
             createCoinbaseAndMerkleRoot(&block, m_node.chainman->ActiveTip(),
                                         config.GetMaxBlockSize());
             if (i == 0) {
@@ -817,8 +838,6 @@ void MinerTestingSetup::CreateNewBlock_validity() {
     m_node.mempool->clear(/*include_finalized_txs=*/true);
 
     TestPrioritisedMining(chainparams, scriptPubKey, txFirst);
-
-    gArgs.ClearForcedArg("-enableminerfund");
 }
 
 BOOST_FIXTURE_TEST_CASE(CreateNewBlock_validity_no_preconsensus,
@@ -930,10 +949,40 @@ BOOST_FIXTURE_TEST_CASE(template_root_is_checked_from_selected_transactions, Tes
     options.test_block_validity = false;
     const auto block_template = node::BlockAssembler(
         node::BlockFitter(GetConfig()), m_node.chainman->ActiveChainstate(),
-        m_node.mempool.get(), options).CreateNewBlock(CScript() << OP_TRUE);
+        m_node.mempool.get(), options).CreateNewBlock(NativeCoinbaseScript(CScript() << OP_TRUE));
     BOOST_REQUIRE(block_template);
     BOOST_CHECK(block_template->block.hashMerkleRoot == BlockMerkleRoot(block_template->block));
     BOOST_CHECK(!block_template->block.m_checked_merkle_root);
+}
+
+// A coinbase output must be the same after a wire round trip as in the
+// miner's memory: legacy inputs spending it are verified against its
+// scriptPubKey, so a script known only to the miner splits the miner from
+// every peer.
+BOOST_FIXTURE_TEST_CASE(coinbase_outputs_survive_wire_round_trip,
+                        TestChain100Setup) {
+    node::BlockAssembler::Options options;
+    options.test_block_validity = false;
+    const CScript payout = NativeCoinbaseScript(
+        GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    const auto block_template = node::BlockAssembler(
+        node::BlockFitter(GetConfig()), m_node.chainman->ActiveChainstate(),
+        m_node.mempool.get(), options).CreateNewBlock(payout);
+    BOOST_REQUIRE(block_template);
+    const CTransaction &coinbase = *block_template->block.vtx[0];
+
+    DataStream ss{};
+    ss << coinbase;
+    const CTransaction decoded(deserialize, ss);
+    BOOST_CHECK_EQUAL(decoded.GetId(), coinbase.GetId());
+    BOOST_CHECK_EQUAL(decoded.GetHash(), coinbase.GetHash());
+    BOOST_REQUIRE_EQUAL(decoded.vout.size(), coinbase.vout.size());
+    BOOST_CHECK(coinbase.vout[0].scriptPubKey == payout);
+    for (size_t i = 0; i < coinbase.vout.size(); ++i) {
+        BOOST_CHECK(decoded.vout[i].scriptPubKey ==
+                    coinbase.vout[i].scriptPubKey);
+        BOOST_CHECK(decoded.vout[i] == coinbase.vout[i]);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(finalized_template_after_deferred_remove_readd_matches_own_root, AvalancheTestChain100Setup) {
@@ -971,10 +1020,139 @@ BOOST_FIXTURE_TEST_CASE(finalized_template_after_deferred_remove_readd_matches_o
     options.test_block_validity = false;
     const auto block_template = node::BlockAssembler(
         node::BlockFitter(config), m_node.chainman->ActiveChainstate(),
-        &pool, options, m_node.avalanche.get()).CreateNewBlock(CScript() << OP_TRUE);
+        &pool, options, m_node.avalanche.get()).CreateNewBlock(NativeCoinbaseScript(CScript() << OP_TRUE));
     BOOST_REQUIRE(block_template);
     BOOST_CHECK_EQUAL(block_template->block.vtx.size(), 3U);
     BOOST_CHECK(block_template->block.hashMerkleRoot == BlockMerkleRoot(block_template->block));
+}
+
+BOOST_AUTO_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay) {
+    LOCK2(cs_main, m_node.mempool->cs);
+    m_node.mempool->clear(/*include_finalized_txs=*/true);
+    TestMemPoolEntryHelper entry;
+
+    CBlockIndex *tip = m_node.chainman->ActiveTip();
+    BOOST_REQUIRE(tip != nullptr);
+
+    // Create a funding transaction with 800 spendable outputs in CoinsTip()
+    // and in the tip's V2 block state snapshot.
+    CMutableTransaction fundTx;
+    fundTx.nVersion = 2;
+    fundTx.vin.resize(1);
+    fundTx.vin[0].prevout = COutPoint(TxId{FastRandomContext().rand256()}, 0);
+    fundTx.vin[0].scriptSig = CScript() << int64_t(1) << OP_TRUE;
+    fundTx.vout.resize(800);
+    for (size_t i = 0; i < 800; ++i) {
+        fundTx.vout[i].nValue = 100000 * SATOSHI;
+        fundTx.vout[i].scriptPubKey = CScript() << OP_TRUE;
+    }
+    CTransactionRef fundRef = MakeTransactionRef(std::move(fundTx));
+    AddCoins(m_node.chainman->ActiveChainstate().CoinsTip(), *fundRef, 1);
+
+    CBlock syntheticTipBlock;
+    syntheticTipBlock.nHeaderVersion = lotus::v2::kHeaderVersion;
+    syntheticTipBlock.nHeight = tip->nHeight;
+    syntheticTipBlock.nBits = tip->nBits;
+    syntheticTipBlock.SetBlockTime(tip->GetBlockTime());
+    CMutableTransaction dummyCb;
+    dummyCb.nVersion = 2;
+    dummyCb.vin.resize(1);
+    dummyCb.vin[0].nFlags = 2;
+    dummyCb.vin[0].scriptSig = CScript() << int64_t(tip->nHeight) << OP_0;
+    dummyCb.vout.emplace_back(200 * SATOSHI, CScript() << OP_TRUE);
+    syntheticTipBlock.vtx.push_back(MakeTransactionRef(std::move(dummyCb)));
+    syntheticTipBlock.vtx.push_back(fundRef);
+    RecordV2BlockState(syntheticTipBlock, tip->GetBlockHash(), BlockHash{},
+                       uint64_t(tip->nHeight), 0);
+
+    const uint64_t nextHeight = uint64_t(tip->nHeight + 1);
+    const uint64_t nextMtp = uint64_t(tip->GetMedianTimePast());
+    m_node.mempool->ConnectBlockReset(tip->GetBlockHash(), nextHeight, nextMtp);
+
+    // Add 800 root transactions + 200 child transactions = 1,000 mempool txs
+    std::vector<CTransactionRef> rootTxs;
+    rootTxs.reserve(800);
+    for (uint32_t i = 0; i < 800; ++i) {
+        CMutableTransaction tx;
+        tx.nVersion = 2;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = COutPoint(fundRef->GetId(), i);
+        tx.vin[0].scriptSig =
+            CScript() << int64_t(i + 1) << std::vector<uint8_t>(48, 0x42);
+        tx.vout.emplace_back(90000 * SATOSHI, CScript() << OP_TRUE);
+        CTransactionRef txRef = MakeTransactionRef(std::move(tx));
+        AddUnchecked(entry.Fee(10000 * SATOSHI).FromTx(txRef));
+        rootTxs.push_back(txRef);
+    }
+    for (uint32_t i = 0; i < 200; ++i) {
+        CMutableTransaction child;
+        child.nVersion = 2;
+        child.vin.resize(1);
+        child.vin[0].prevout = COutPoint(rootTxs[i]->GetId(), 0);
+        child.vin[0].scriptSig =
+            CScript() << int64_t(1000 + i) << std::vector<uint8_t>(48, 0x43);
+        child.vout.emplace_back(80000 * SATOSHI, CScript() << OP_TRUE);
+        CTransactionRef childRef = MakeTransactionRef(std::move(child));
+        AddUnchecked(entry.Fee(10000 * SATOSHI).FromTx(childRef));
+    }
+
+    BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 1000U);
+    BOOST_REQUIRE_EQUAL(
+        m_node.mempool->GetMerklixOverlay().GetSpeculativeOverlay().GetTxCount(),
+        1000U);
+
+    BlockFitter::Options fitterOpts;
+    fitterOpts.blockMinFeeRate = blockMinFeeRate;
+    BlockAssembler::Options asmOpts;
+    asmOpts.test_block_validity = false;
+    asmOpts.add_finalized_txs = false;
+
+    const auto t0 = SteadyClock::now();
+    auto pblocktemplate =
+        BlockAssembler{BlockFitter(fitterOpts),
+                       m_node.chainman->ActiveChainstate(),
+                       m_node.mempool.get(), asmOpts}
+            .CreateNewBlock(NativeCoinbaseScript(CScript() << OP_TRUE));
+    const auto t1 = SteadyClock::now();
+    const double create_new_block_ms = Ticks<MillisecondsDouble>(t1 - t0);
+
+    BOOST_REQUIRE(pblocktemplate != nullptr);
+    const CBlock &block = pblocktemplate->block;
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 1001U);
+
+    // Verify strict CTOR ordering on block.vtx[1..1000]
+    for (size_t i = 2; i < block.vtx.size(); ++i) {
+        BOOST_CHECK(block.vtx[i - 1]->GetId() < block.vtx[i]->GetId());
+    }
+
+    // Time O(1) overlay root extraction vs O(N log N) from-scratch computation
+    const auto &spec =
+        m_node.mempool->GetMerklixOverlay().GetSpeculativeOverlay();
+    const auto t_ov0 = SteadyClock::now();
+    const uint256 ov_merkle =
+        ComputeV2TxRootFromSubtreeA(*block.vtx[0], spec.GetSubtreeARoot());
+    const uint256 ov_state = ComputeV2StateRootFromOverlay(
+        *block.vtx[0], spec, block.nBits, nextHeight, nextMtp, false);
+    const auto t_ov1 = SteadyClock::now();
+    const double overlay_roots_ms = Ticks<MillisecondsDouble>(t_ov1 - t_ov0);
+
+    const auto t_full0 = SteadyClock::now();
+    const uint256 expected_merkle = BlockMerkleRoot(block);
+    const uint256 expected_state = ComputeV2BlockStateRoot(
+        block, tip->GetBlockHash(), nextHeight, nextMtp, false);
+    const auto t_full1 = SteadyClock::now();
+    const double full_roots_ms = Ticks<MillisecondsDouble>(t_full1 - t_full0);
+
+    BOOST_CHECK_EQUAL(block.hashMerkleRoot, expected_merkle);
+    BOOST_CHECK_EQUAL(block.hashStateRoot, expected_state);
+    BOOST_CHECK_EQUAL(ov_merkle, expected_merkle);
+    BOOST_CHECK_EQUAL(ov_state, expected_state);
+
+    BOOST_TEST_MESSAGE(strprintf(
+        "1000-tx CreateNewBlock: %.3f ms | O(1) Overlay Roots: %.4f ms vs "
+        "From-Scratch Roots: %.3f ms (%.1fx speedup)",
+        create_new_block_ms, overlay_roots_ms, full_roots_ms,
+        overlay_roots_ms > 0.0 ? (full_roots_ms / overlay_roots_ms) : 0.0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
