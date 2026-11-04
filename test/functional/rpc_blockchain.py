@@ -129,6 +129,8 @@ class BlockchainTest(BitcoinTestFramework):
             "chain",
             "chainwork",
             "difficulty",
+            "earliest_verified_height",
+            "fast_sync_active",
             "finalized_blockhash",
             "headers",
             "initialblockdownload",
@@ -139,6 +141,7 @@ class BlockchainTest(BitcoinTestFramework):
             "verificationprogress",
             "warnings",
         ]
+
         res = self.nodes[0].getblockchaininfo()
 
         assert_equal(res["time"], TIME_RANGE_END - TIME_RANGE_STEP)
@@ -516,7 +519,7 @@ class BlockchainTest(BitcoinTestFramework):
         assert_equal(blockinfo["height"], blockheaderinfo["height"])
         assert_equal(blockinfo["versionHex"], blockheaderinfo["versionHex"])
         assert_equal(blockinfo["version"], blockheaderinfo["version"])
-        assert_equal(blockinfo["size"], 235)
+        assert_equal(blockinfo["size"], len(bytes.fromhex(node.getblock(blockhash, 0))))
         assert_equal(blockinfo["merkleroot"], blockheaderinfo["merkleroot"])
         # Verify transaction data by check the hex values
         for tx in blockinfo["tx"]:
