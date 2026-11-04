@@ -47,6 +47,7 @@ from .util import (
     tor_port,
     wait_until_helper_internal,
 )
+from .wallet_util import native_checksig_script
 
 BITCOIND_PROC_WAIT_TIMEOUT = 60
 
@@ -528,14 +529,17 @@ class TestNode:
 
     def generate(self, nblocks, maxtries=1000000, **kwargs):
         self.log.debug(
-            "TestNode.generate() dispatches `generate` call to `generatetoaddress`"
+            "TestNode.generate() dispatches `generate` call to `generate_native`"
         )
-        return self.generatetoaddress(
-            nblocks=nblocks,
-            address=self.get_deterministic_priv_key().address,
-            maxtries=maxtries,
-            **kwargs,
-        )
+        return self.generate_native(nblocks, maxtries=maxtries, **kwargs)
+
+    def generate_native(self, nblocks, script=None, **kwargs):
+        """Mine nblocks to a native output: `script` (a 45-byte native output
+        encoding), by default a native CHECKSIG over this node's
+        deterministic key."""
+        if script is None:
+            script = native_checksig_script(self.get_deterministic_priv_key().key)
+        return self.generatetodescriptor(nblocks, f"raw({script.hex()})", **kwargs)
 
     def generateblock(self, *args, invalid_call, **kwargs):
         assert not invalid_call
@@ -556,6 +560,7 @@ class TestNode:
         master: str,
         stakes: List[Dict[str, Any]],
         payoutAddress: str = ADDRESS_ECREG_UNSPENDABLE,
+        treasurypayouts: Optional[List[str]] = None,
     ) -> str:
         return self.__getattr__("buildavalancheproof")(
             sequence=sequence,
@@ -563,6 +568,7 @@ class TestNode:
             master=master,
             stakes=stakes,
             payoutAddress=payoutAddress,
+            treasurypayouts=treasurypayouts or [],
         )
 
     def setmocktime(self, timestamp):
