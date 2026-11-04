@@ -8,8 +8,10 @@
 #include <functional>
 namespace lotus::v2::ava {
 // All amounts map one V2 base unit to one ABC SATOSHI. This adapter retains
-// ABC proof signatures/ids/score; payout script is proof metadata, never a V2
-// coinbase instruction. Only native single-key Payment locks are supported.
+// ABC proof signatures/ids/score. The payout script and the treasury vote are
+// what the soft staking-reward and treasury parking policies ask a coinbase
+// to pay; consensus validity never depends on them. Only native single-key
+// Payment locks are supported.
 struct Profile {
     Hash chain_id{}, genesis_id{}, validation_digest{};
     Amount stake_dust{::avalanche::PROOF_DUST_THRESHOLD};
