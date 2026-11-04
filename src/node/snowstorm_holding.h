@@ -98,7 +98,8 @@ public:
      * @return false, charging nothing, if either bucket can't cover it. Then
      *         node_short says whether the node-wide bucket was the short one,
      *         and room_at_us when every short bucket will have refilled to this
-     *         charge: INT64_MAX if one never can, since it holds less.
+     *         charge. A bucket holds a second's worth, and a charge over that is
+     *         capped at it, so it waits for a full bucket.
      */
     bool ChargeScripts(NodeId donor, Amount fee, size_t size, size_t inputs,
                        int64_t floor_sat_per_kb, int64_t now_us,
