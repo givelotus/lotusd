@@ -250,6 +250,7 @@ mod tests {
             1699999999,
             &master_pubkey_bytes,
             &payout_script.to_bytes(),
+            Vec::new(),
             vec![signed_stake],
             &dummy_sig.to_bytes(),
         )
