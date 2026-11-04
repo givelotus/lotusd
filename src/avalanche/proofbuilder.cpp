@@ -42,7 +42,7 @@ ProofRef ProofBuilder::build() {
 
     return ProofRef::make(sequence, expirationTime, masterKey.GetPubKey(),
                           std::move(signedStakes), payoutScriptPubKey,
-                          std::move(proofSignature));
+                          std::move(proofSignature), treasuryPayouts);
 }
 
 LimitedProofId ProofBuilder::getLimitedProofId() const {
@@ -50,6 +50,7 @@ LimitedProofId ProofBuilder::getLimitedProofId() const {
     ss << sequence;
     ss << expirationTime;
     ss << payoutScriptPubKey;
+    ss << treasuryPayouts;
 
     WriteCompactSize(ss, stakes.size());
     for (const auto &s : stakes) {
