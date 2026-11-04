@@ -53,6 +53,7 @@ TestProofBuilder::getReverseOrderLimitedProofId(ProofBuilder &pb) {
     ss << pb.sequence;
     ss << pb.expirationTime;
     ss << pb.payoutScriptPubKey;
+    ss << pb.treasuryPayouts;
 
     WriteCompactSize(ss, pb.stakes.size());
     for (auto it = pb.stakes.rbegin(); it != pb.stakes.rend(); it++) {
@@ -84,7 +85,7 @@ ProofRef TestProofBuilder::buildWithReversedOrderStakes(ProofBuilder &pb) {
 
     return ProofRef::make(pb.sequence, pb.expirationTime, masterPubKey,
                           std::move(signedStakes), pb.payoutScriptPubKey,
-                          proofSignature);
+                          proofSignature, pb.treasuryPayouts);
 }
 
 LimitedProofId
@@ -93,6 +94,7 @@ TestProofBuilder::getDuplicatedStakeLimitedProofId(ProofBuilder &pb) {
     ss << pb.sequence;
     ss << pb.expirationTime;
     ss << pb.payoutScriptPubKey;
+    ss << pb.treasuryPayouts;
 
     WriteCompactSize(ss, 2 * pb.stakes.size());
     for (auto &s : pb.stakes) {
@@ -125,7 +127,7 @@ ProofRef TestProofBuilder::buildDuplicatedStakes(ProofBuilder &pb) {
 
     return ProofRef::make(pb.sequence, pb.expirationTime, masterPubKey,
                           std::move(signedStakes), pb.payoutScriptPubKey,
-                          proofSignature);
+                          proofSignature, pb.treasuryPayouts);
 }
 
 } // namespace avalanche
