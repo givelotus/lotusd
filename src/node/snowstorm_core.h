@@ -33,10 +33,19 @@ public:
 using SnowstormCoreFactory =
     std::function<std::unique_ptr<SnowstormCore>(snowstorm::v2::Config)>;
 
+/**
+ * Called by the admission worker with cs_main held and the mempool lock free,
+ * after ordinary admission refused a body and before the holding set is tried.
+ * Only tests set it: a change to the mempool in that gap can't be forced
+ * otherwise.
+ */
+using SnowstormBeforeHold = std::function<void()>;
+
 /** MakeSnowstormHost, with a core chosen by the caller. */
 std::unique_ptr<SnowstormInterface>
 MakeSnowstormHostWithCore(const ArgsManager &args, SnowstormDependencies deps,
-                          const SnowstormCoreFactory &factory);
+                          const SnowstormCoreFactory &factory,
+                          SnowstormBeforeHold before_hold = {});
 
 } // namespace node
 
