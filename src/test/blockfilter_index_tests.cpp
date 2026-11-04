@@ -97,11 +97,19 @@ CBlock BuildChainTestingSetup::CreateBlock(
         block.vtx.push_back(MakeTransactionRef(tx));
     }
     createCoinbaseAndMerkleRoot(&block, prev, config.GetMaxBlockSize());
+    block.nHeaderVersion = 2;
+    block.nHeight = uint64_t(prev->nHeight + 1);
+    block.hashStateRoot = ComputeV2BlockStateRoot(
+        block, block.hashPrevBlock, block.nHeight,
+        uint64_t(prev->GetMedianTimePast()), false);
+    block.SetSize(::GetSerializeSize(block));
 
     while (!CheckProofOfWork(block.GetHash(), block.nBits,
                              config.GetChainParams().GetConsensus())) {
         ++block.nNonce;
     }
+    RecordV2BlockState(block, block.GetHash(), block.hashPrevBlock,
+                       block.nHeight, uint64_t(prev->GetMedianTimePast()));
 
     return block;
 }

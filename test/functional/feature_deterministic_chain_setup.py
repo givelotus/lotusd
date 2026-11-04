@@ -42,7 +42,7 @@ def get_empty_block(
     height: int, base_block_hash: str, block_time: int, coinbase_pubkey: bytes
 ) -> CBlock:
     block = CBlock()
-    block.nVersion = 0x20000000
+    block.nVersion = 2
     block.nHeight = height
     block.nTime = block_time
     block.hashPrevBlock = int(base_block_hash, 16)
@@ -85,7 +85,7 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         self.log.info("Reproduce the assertion in the TestChain100Setup constructor.")
         mine_blocks(100)
         assert_equal(
-            tip, "1da55bbba081e3d83fb44efbeee7efb5fc0bbef078dede3fe8264548dc430351"
+            tip, "1b10a65e0c0b43bd9b95af46c5feb3ec7b6c38c8098ba5a9050a09314dcd7789"
         )
 
         self.log.info("Check m_assumeutxo_data at height 110.")
@@ -94,11 +94,11 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         assert_equal(info["blocks"], 110)
         assert_equal(
             info["bestblockhash"],
-            "16f08d3832cac92c2dc02d48238fcd7837b50cc57dc3353f15826e9558b0bf9c",
+            "6f612a6186111e73723d49260a2dc85c426a805776fe5803af805b870c3ff4d8",
         )
         assert_equal(
             node.gettxoutsetinfo()["hash_serialized"],
-            "982172ab2fcae3ab053fb39524ad91e02c1ecef5f77f8e9623d2341600eec168",
+            "979957332cd29814873244760d8573d714663fdc4a30021d662e9dfbf3d330c0",
         )
 
 

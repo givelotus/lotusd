@@ -58,14 +58,14 @@ BOOST_AUTO_TEST_CASE(sanity) {
 BOOST_FIXTURE_TEST_CASE(ban_fork_prior_to_and_at_checkpoints, RegTestingSetup) {
     const CCheckpointData test_checkpoints = {
         .mapCheckpoints = {{2, *BlockHash::FromHex(
-                                   "1c4e166290b2d71ad14840c293c1bfe4b216cfe"
-                                   "a5efa7e7d952ae7481e2569c8")}},
+                                   "77d41bf0338150d1a01cfe7e6148a6d413d76c6"
+                                   "cbcaf128a773a6693815739b8")}},
     };
     const CBlockIndex *pindex = nullptr;
 
     CBlockHeader headerG = Assert(m_node.chainman)->GetParams().GenesisBlock();
     BOOST_CHECK(headerG.GetHash() ==
-                uint256S("3a29b73ef594a8b18358a1e099795aed2df4e9617d5477fe2c6e9ba076964179"));
+                uint256S("720da0e6627eb824fb69ad12fd5162fd02ea91775c4a04e7561c99b7e50723e4"));
 
     {
         BlockValidationState state;
@@ -82,34 +82,34 @@ BOOST_FIXTURE_TEST_CASE(ban_fork_prior_to_and_at_checkpoints, RegTestingSetup) {
     headerA.nHeight = 1;
     headerA.nNonce = 10000;
     BOOST_CHECK(headerA.GetHash() ==
-                uint256S("4518cc8783baba3ec5394a1e4384d1fc47ba39b05bed5eca8b44ceb52b1fa77d"));
+                uint256S("3d1c1248e8bb735664cf223d0cf1ebd398e0854ef215cbdcb89b745a2a7d4fb0"));
 
     headerAA.nHeaderVersion = 2;
     headerAA.hashPrevBlock = headerA.GetHash();
     headerAA.nBits = headerA.nBits;
     headerAA.SetBlockTime(headerA.GetBlockTime() + 120);
     headerAA.nHeight = 2;
-    headerAA.nNonce = 10001;
+    headerAA.nNonce = 10000;
     BOOST_CHECK(headerAA.GetHash() ==
-                uint256S("1c4e166290b2d71ad14840c293c1bfe4b216cfea5efa7e7d952ae7481e2569c8"));
+                uint256S("77d41bf0338150d1a01cfe7e6148a6d413d76c6cbcaf128a773a6693815739b8"));
 
     headerB.nHeaderVersion = 2;
     headerB.hashPrevBlock = headerG.GetHash();
     headerB.nBits = headerG.nBits;
     headerB.SetBlockTime(headerG.GetBlockTime() + 1);
     headerB.nHeight = 1;
-    headerB.nNonce = 20002;
+    headerB.nNonce = 20001;
     BOOST_CHECK(headerB.GetHash() ==
-                uint256S("58620d480c97f90d58f1db9af0c6fe436c3d96910f541903ca820ec242fddb78"));
+                uint256S("7db2a4ce92ad8d70ddfbd8422430be84fc558543c1c95695089b9868ef7bc981"));
 
     headerAB.nHeaderVersion = 2;
     headerAB.hashPrevBlock = headerA.GetHash();
     headerAB.nBits = headerA.nBits;
     headerAB.SetBlockTime(headerG.GetBlockTime() + 2);
     headerAB.nHeight = 2;
-    headerAB.nNonce = 20003;
+    headerAB.nNonce = 20002;
     BOOST_CHECK(headerAB.GetHash() ==
-                uint256S("4087083d6164fdebf0334c50726232a681cbee85f5a8c2a27babc221f7c8fcb3"));
+                uint256S("688395c3bffed1925d633004bca2944518b59a8e1d5a3d82ba034f4eb3f104c1"));
 
     // Headers A and AA should be accepted
     {
