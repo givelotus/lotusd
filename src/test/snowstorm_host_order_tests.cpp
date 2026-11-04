@@ -485,6 +485,38 @@ BOOST_AUTO_TEST_CASE(fourth_body_is_refused_for_only_the_full_outpoint) {
     BOOST_CHECK_EQUAL(HostCounter("hold_space_events"), 0);
 }
 
+BOOST_AUTO_TEST_CASE(a_full_outpoint_table_is_a_hold_limit_after_validation) {
+    // Contract v5.16: the table doesn't free within a tip, so a body it refuses
+    // gets hold_limit with the outpoints it shares with tracked bodies, and only
+    // after validation, so a forged body can't mark one.
+    args.ForceSetArg("-snowstormholdoutpoints", "1");
+    StartHost();
+    const auto [first_loser, first]{Conflict()};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, first).status == ss::BodyStatus::held);
+    const auto [loser, good]{Conflict()};
+    // A forged signature on a full table: invalid, with nothing to mark.
+    CMutableTransaction forged{*good};
+    std::vector<uint8_t> script(forged.vin[0].scriptSig.begin(), forged.vin[0].scriptSig.end());
+    script[script.size() / 2] ^= 1;
+    forged.vin[0].scriptSig = CScript(script.begin(), script.end());
+    const auto bad{FetchAndOutcome(PEER_A, 2, MakeTransactionRef(std::move(forged)))};
+    BOOST_CHECK(bad.status == ss::BodyStatus::invalid);
+    BOOST_CHECK(bad.conflict_outpoints.empty());
+    BOOST_CHECK_EQUAL(HostCounter("hold_limits"), 0);
+    // The valid body: hold_limit, listing the outpoint it shares with the loser.
+    const auto outcome{FetchAndOutcome(PEER_B, 3, good)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_limit);
+    BOOST_REQUIRE_EQUAL(outcome.conflict_outpoints.size(), 1U);
+    BOOST_CHECK(outcome.conflict_outpoints[0].txid == Bytes32(good->vin[0].prevout.GetTxId()));
+    BOOST_CHECK_EQUAL(outcome.conflict_outpoints[0].index, good->vin[0].prevout.GetN());
+    BOOST_CHECK_EQUAL(HostCounter("hold_budgets"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+    // It doesn't free within the tip, so no space event follows.
+    std::this_thread::sleep_for(std::chrono::milliseconds{1500});
+    BOOST_CHECK_EQUAL(HostCounter("hold_space_events"), 0);
+}
+
 BOOST_AUTO_TEST_CASE(over_the_donor_limit_is_budget_and_another_donor_delivers) {
     // H is then 16, and a donor's share 4.
     args.ForceSetArg("-snowstormmaxset", "64");
