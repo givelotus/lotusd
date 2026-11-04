@@ -15,13 +15,9 @@
 
 #include <vector>
 
-/**
- * Percentage of the block reward to be sent to staking rewards.
- */
-static constexpr int STAKING_REWARD_RATIO = 10;
-
 bool StakingRewardsPolicy::operator()(BlockPolicyValidationState &state) {
-    if (!m_blockIndex.pprev) {
+    if (!IsStakingRewardsActivated(m_consensusParams, m_blockIndex.pprev) ||
+        !m_avalanche.isQuorumEstablished()) {
         return true;
     }
 
@@ -30,8 +26,7 @@ bool StakingRewardsPolicy::operator()(BlockPolicyValidationState &state) {
     const BlockHash blockhash = m_blockIndex.GetBlockHash();
 
     std::vector<CScript> winners;
-    if (!IsStakingRewardsActivated(m_consensusParams, m_blockIndex.pprev) ||
-        !m_avalanche.getStakingRewardWinners(m_blockIndex.pprev->GetBlockHash(),
+    if (!m_avalanche.getStakingRewardWinners(m_blockIndex.pprev->GetBlockHash(),
                                              winners)) {
         LogDebug(BCLog::AVALANCHE,
                  "Staking rewards for block %s: not ready yet\n",
