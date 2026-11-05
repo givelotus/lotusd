@@ -232,6 +232,9 @@ enum class HoldRoom : uint8_t {
     WAITING,
     //! One of `parents`, which a child waited for until its deadline, becomes tracked.
     PARENT,
+    //! Holding's room frees: a body leaves or is named, or progress, a walk
+    //! set or a set node ends.
+    SPACE,
     //! Nothing frees within this tip.
     NONE,
 };
@@ -354,6 +357,8 @@ constexpr size_t STALLED_PASS_BODIES{1000};
 constexpr size_t STALLED_PASS_VISITS{20000};
 //! At most one HoldSpaceAvailable per this many microseconds.
 constexpr int64_t HOLD_SPACE_INTERVAL_US{1000000};
+//! How soon a body waiting for holding's room tries again.
+constexpr int64_t HOLD_ROOM_RETRY_US{100000};
 //! Most donors whose held count a space event waits on by name.
 constexpr size_t MAX_ROOM_DONORS{1024};
 //! Most parents of refused children a space event waits on by TxId.
@@ -552,6 +557,11 @@ private:
     //! or a held loser of a frozen batch.
     bool EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation) const
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! Make room for a step's growth: named bodies, then kept progress by
+    //! this body's credit. Whether holding is within `limit` after.
+    bool MakeStepRoom(SnowstormHolding::Progress &progress, const SnowstormHolding::Key &key,
+                      const std::function<size_t()> &limit)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs, cs_main);
     //! Evict named mempool bodies, with their descendants, until a body of
     //! `usage` fits holding's `limit`, or none is left.
     void EvictNamedMempool(size_t usage, const std::function<size_t()> &limit,
@@ -816,6 +826,8 @@ private:
         //! bound, any body becoming tracked counts.
         std::set<snowstorm::TxId> parents;
         bool any_parent{false};
+        //! Holding's room
+        bool space{false};
     } m_room_wanted;
     bool m_hold_space_due{false};
     snowstorm::Time m_last_hold_space{0};
@@ -1414,7 +1426,9 @@ void SnowstormHost::OwnerThread() {
         const snowstorm::Time now{ClockNow()};
         // A bucket refills with time: it has room once it holds the refused charge.
         if (now >= m_room_wanted.bucket_at) m_hold_space_due = true;
-        if (m_room_event.exchange(false) && m_hold_limit_outstanding) m_hold_space_due = true;
+        if (m_room_event.exchange(false) && (m_hold_limit_outstanding || m_room_wanted.space)) {
+            m_hold_space_due = true;
+        }
         if (m_hold_space_due && m_have_tip &&
             now >= m_last_hold_space + HOLD_SPACE_INTERVAL_US) {
             m_hold_space_due = false;
@@ -2270,6 +2284,7 @@ void SnowstormHost::WantRoom(const BudgetLimit &limit) {
             // Every parent arrived after the last attempt: room already.
             if (limit.parents.empty()) m_hold_space_due = true;
             break;
+        case HoldRoom::SPACE: m_room_wanted.space = true; break;
         case HoldRoom::NONE: break;
     }
 }
@@ -2827,6 +2842,41 @@ size_t HoldingShare(size_t max_size) { return max_size / 8; }
 size_t Less(size_t a, size_t b) { return a > b ? a - b : 0; }
 } // namespace
 
+bool SnowstormHost::MakeStepRoom(SnowstormHolding::Progress &progress,
+                                 const SnowstormHolding::Key &key,
+                                 const std::function<size_t()> &limit) {
+    AssertLockHeld(m_mempool.cs);
+    // What the core voted out goes first, held or in the mempool part.
+    EvictNamedMempool(0, limit, progress.set ? &*progress.set : nullptr);
+    if (HoldingUsage() <= limit()) return true;
+    const auto named{m_holding->PlanShrink(
+        Less(limit(), m_room_present),
+        [&](const SnowstormHolding::Key &candidate) {
+            StdLockGuard frozen_lock(m_frozen_mutex);
+            return m_frozen_keys.count(candidate) != 0;
+        },
+        [&](const SnowstormHolding::Key &candidate, uint64_t incarnation)
+            NO_THREAD_SAFETY_ANALYSIS { return EvictableFirst(candidate, incarnation); },
+        /*by_fee_rate=*/false)};
+    for (const auto &out : named) {
+        if (const auto body{m_holding->Remove(out)}) {
+            ++m_hold_evictions;
+            m_journal->OnHeldRemoved(body->tx, body->entry_id, MemPoolRemovalReason::SIZELIMIT);
+        }
+    }
+    const size_t over{Less(HoldingUsage(), limit())};
+    if (over == 0) return true;
+    // Then kept progress, by this body's credit, and only if that is enough.
+    SnowstormHolding::ProgressCredit credit{SnowstormHolding::CreditOf(progress), key, {}, 0};
+    if (m_holding->PlanProgressEvictions(credit, over) < over) return false;
+    for (const auto &other : credit.evict) {
+        m_holding->EndProgress(other);
+        ++m_progress_evicted;
+    }
+    progress.spent += credit.spent;
+    return HoldingUsage() <= limit();
+}
+
 bool SnowstormHost::EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation) const {
     AssertLockHeld(m_mempool.cs);
     const auto *body{m_holding->Find(key)};
@@ -2992,6 +3042,15 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     LOCK(m_mempool.cs);
     SnowstormHolding &holding{*m_holding};
     const auto key{SnowstormHolding::KeyOf(*tx)};
+    // Progress ending, or a walk set or set node freed, is room for holding.
+    const size_t usage_before{HoldingUsage()};
+    const auto note_room{[&]() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+        if (HoldingUsage() < usage_before) m_room_event.store(true);
+    }};
+    struct AtExit {
+        std::function<void()> run;
+        ~AtExit() { run(); }
+    } at_exit{[&]() NO_THREAD_SAFETY_ANALYSIS { note_room(); }};
     // Commit, and every step, is for the tip its token was issued for. After a
     // tip change the progress goes, and the owner answers the token as at any
     // tip change, ignoring this.
@@ -3032,7 +3091,23 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // One step of the ancestry's work, paid for before it runs, then the locks
     // are released. Progress is kept between steps and across a wait.
     auto &progress{holding.ProgressFor(tx, uint256{token_tip})};
+    const size_t max_size{size_t(std::max<int64_t>(0, m_mempool.m_opts.max_size_bytes))};
+    const auto limit_now{[&]() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+        return std::max(HoldingRoom(max_size),
+                        Less(max_size, Less(m_mempool.DynamicMemoryUsage(), m_room_present)));
+    }};
     if (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
+        // A step whose walk sets, set nodes or progress overfilled holding makes
+        // room before the next, as a new held body does, but by nothing's fee
+        // rate: the body's fee isn't validated yet. With no room, it waits.
+        SettleGrace(max_size);
+        if (HoldingUsage() > limit_now() &&
+            !MakeStepRoom(progress, key, limit_now)) {
+            budget.scope = HoldScope::NODE;
+            budget.room = HoldRoom::SPACE;
+            budget.room_at = ClockNow() + HOLD_ROOM_RETRY_US;
+            return AdmissionVerdict::WAIT_FOR_BUDGET;
+        }
         bool node_short{false};
         int64_t room_at{0};
         const size_t charged{
@@ -3146,15 +3221,10 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // Holding's memory limit for this body: its own share, or more while the
     // mempool part leaves room unused. Room the mempool part borrowed of
     // holding's share is taken back below, from its lowest fee rate.
-    const size_t max_size{size_t(std::max<int64_t>(0, m_mempool.m_opts.max_size_bytes))};
     const size_t usage{SnowstormHolding::UsageOf(*tx)};
     // Room moved to holding by namings counts as holding's, and the moved
     // bodies the mempool part still keeps use it.
     SettleGrace(max_size);
-    const auto limit_now{[&]() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        return std::max(HoldingRoom(max_size),
-                        Less(max_size, Less(m_mempool.DynamicMemoryUsage(), m_room_present)));
-    }};
     // Mempool bodies the core voted out go first, with their descendants: their
     // room is already holding's. Never one of this body's own ancestors.
     if (HoldingUsage() + usage > limit_now()) {
@@ -3314,7 +3384,11 @@ void SnowstormHost::AdmissionThread() {
                                  verdict == AdmissionVerdict::WAIT_FOR_PARENT ||
                                  (verdict == AdmissionVerdict::REFUSED_HOLD_LIMIT && from_size)};
             if (!transient) {
+                // Progress ending, and the walk sets and set nodes it frees, is
+                // room for holding.
+                const size_t before{HoldingUsage()};
                 m_holding->EndProgress(SnowstormHolding::KeyOf(*work.tx));
+                if (HoldingUsage() < before) m_room_event.store(true);
             }
             m_hold_progress.store(m_holding->ProgressCount());
             m_hold_walk_sets.store(m_holding->WalkSetCount());

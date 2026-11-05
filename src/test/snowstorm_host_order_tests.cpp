@@ -830,6 +830,31 @@ LongCandidate MakeLongCandidate(OrderSetup &setup, int length) {
     return made;
 }
 
+BOOST_AUTO_TEST_CASE(a_step_that_overfills_holding_waits_then_is_hold_budget_node) {
+    // §1.5 item 11, when they don't fit: a walk set, set nodes or a chunk's
+    // progress that overfills holding's room makes room as a held body does,
+    // and with none to make the body waits, keeping its progress, and at its
+    // deadline is answered hold_budget with node scope.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "1000");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 40)};
+    // A pool so small that holding's room is a few hundred bytes, far less
+    // than a walk of 40 bodies.
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = 2000;
+    const auto outcome{FetchAndOutcome(PEER_A, 1, candidate.winner)};
+    limit = before;
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK(outcome.hold_scope == ss::HoldScope::node);
+    UniValue info{Info()};
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 1);
+    // It stopped well short of the walk.
+    BOOST_CHECK_LT(Diag(info, "hold_step_units"), 40);
+}
+
 BOOST_AUTO_TEST_CASE(a_walk_set_is_kept_while_its_held_body_uses_it) {
     // §1.5 item 11, walk sets: steps of four units end the walk well before the
     // commit, and the set stays for the held body, then for nothing else.
