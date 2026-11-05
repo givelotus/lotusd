@@ -273,6 +273,37 @@ BOOST_AUTO_TEST_CASE(a_charge_over_a_bucket_is_capped_at_a_full_bucket) {
     BOOST_CHECK(set.ChargeScripts(1, low, 100, 11, floor, 1000010));
 }
 
+BOOST_AUTO_TEST_CASE(the_map_lists_every_spender_in_both_parts) {
+    // §1.5 item 11: one lookup finds every body in the pool spending an outpoint.
+    SnowstormHolding set{Small(16)};
+    const COutPoint shared{TxIdOf(1), 0};
+    const auto in_mempool{Body({shared})};
+    const auto held_a{Body({shared, COutPoint{TxIdOf(2), 0}})};
+    const auto held_b{Body({shared, COutPoint{TxIdOf(3), 0}})};
+    set.OnMempoolAdd(*in_mempool);
+    Add(set, held_a, SATOSHI);
+    Add(set, held_b, SATOSHI);
+    const auto *spenders{set.SpendersOf(shared)};
+    BOOST_REQUIRE(spenders);
+    BOOST_CHECK_EQUAL(spenders->size(), 3U);
+    BOOST_CHECK(set.MapMatches({in_mempool}));
+    BOOST_CHECK(!set.MapMatches({}));
+    // Leaving either part takes its entries out, and an empty entry goes.
+    set.Remove(SnowstormHolding::KeyOf(*held_b));
+    BOOST_CHECK(!set.SpendersOf(COutPoint{TxIdOf(3), 0}));
+    BOOST_CHECK_EQUAL(set.SpendersOf(shared)->size(), 2U);
+    set.OnMempoolRemove(*in_mempool);
+    BOOST_CHECK_EQUAL(set.SpendersOf(shared)->size(), 1U);
+    BOOST_CHECK(set.SpendersOf(shared)->front().held);
+    BOOST_CHECK(set.MapMatches({}));
+    // A clear of the mempool keeps the held entries, and a tip drops them.
+    set.OnMempoolAdd(*in_mempool);
+    set.OnMempoolClear();
+    BOOST_CHECK(set.MapMatches({}));
+    set.ClearForTip();
+    BOOST_CHECK_EQUAL(set.MapSize(), 0U);
+}
+
 BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {
     // R -> A -> X -> Y -> C and R -> B -> C: a walk by levels reaches C from B
     // before Y, its other parent. Removal takes a cone in reverse, children

@@ -68,6 +68,15 @@ public:
     /** The limits for a node tracking at most `max_set` bodies. */
     static Limits LimitsFor(uint64_t max_set);
 
+    //! A body in the pool spending an outpoint, in the mempool part or held.
+    struct Spender {
+        Key key;
+        bool held{false};
+        bool operator==(const Spender &o) const {
+            return key == o.key && held == o.held;
+        }
+    };
+
     struct Body {
         CTransactionRef tx;
         uint64_t entry_id{0};
@@ -155,6 +164,22 @@ public:
     /** The bodies, parents before children. */
     std::vector<const Body *> Ordered() const;
 
+    /**
+     * The conflict map (§1.5 item 11): every body in the pool, the mempool part
+     * and holding, that spends this outpoint. Two bodies conflict exactly when
+     * they share an entry. The mempool part is told of through these calls, by
+     * its journal hooks, under the same lock.
+     */
+    const std::vector<Spender> *SpendersOf(const COutPoint &outpoint) const;
+    //! Outpoints with at least one spender.
+    size_t MapSize() const { return m_map.size(); }
+    void OnMempoolAdd(const CTransaction &tx);
+    void OnMempoolRemove(const CTransaction &tx);
+    //! The mempool part was emptied without a removal for each body.
+    void OnMempoolClear();
+    /** Whether the map holds exactly these mempool bodies and the held ones. */
+    bool MapMatches(const std::vector<CTransactionRef> &mempool) const;
+
 private:
     struct RateKey {
         int64_t rate;
@@ -164,6 +189,8 @@ private:
         }
     };
     static int64_t RateOf(Amount fee, size_t size);
+    void MapAdd(const CTransaction &tx, bool held);
+    void MapRemove(const CTransaction &tx, bool held);
 
     const Limits m_limits;
     std::map<Key, Body> m_bodies;
@@ -172,6 +199,7 @@ private:
     //! Every held body spending an output of this TxId
     std::multimap<TxId, Key> m_children;
     std::unordered_map<COutPoint, uint32_t, SaltedOutpointHasher> m_spenders;
+    std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
     std::map<NodeId, size_t> m_per_donor;
     size_t m_bytes{0};
 

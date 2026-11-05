@@ -742,6 +742,11 @@ private:
     void TraceRound();
     void TraceRoundLook();
     const bool m_trace;
+    //! -snowstormcheckmap: compare the conflict map with the pool after each
+    //! change a worker makes, counting mismatches. For tests.
+    const bool m_check_map;
+    std::atomic<uint64_t> m_map_errors{0};
+    void CheckMapIfAsked() EXCLUSIVE_LOCKS_REQUIRED(!m_mempool.cs);
     std::chrono::steady_clock::time_point m_trace_next_look{};
     snowstorm::Time m_traced_round{-1};
     std::string m_traced_line;
@@ -847,7 +852,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_waiting_charge_donor(args.GetBoolArg("-snowstormwaitchargedonor", false)),
       m_optimistic_send(args.GetBoolArg("-snowstormoptimisticsend", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
-      m_trace(args.GetBoolArg("-snowstormtrace", false)) {
+      m_trace(args.GetBoolArg("-snowstormtrace", false)),
+      m_check_map(args.GetBoolArg("-snowstormcheckmap", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
     ss::Limits limits;
     if (ss::derive_limits(config.max_set_size, config.sample_size, 1024,
@@ -875,8 +881,22 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
         {[this](const CTransactionRef &tx) NO_THREAD_SAFETY_ANALYSIS {
              EndHeldBeforeAdmission(tx);
          },
-         [this]() NO_THREAD_SAFETY_ANALYSIS { ClearHoldingForTip(); }});
-    m_mempool.SetJournalSink(m_journal.get());
+         [this]() NO_THREAD_SAFETY_ANALYSIS { ClearHoldingForTip(); },
+         [this](const CTransactionRef &tx) NO_THREAD_SAFETY_ANALYSIS {
+             m_holding->OnMempoolAdd(*tx);
+         },
+         [this](const CTransactionRef &tx) NO_THREAD_SAFETY_ANALYSIS {
+             m_holding->OnMempoolRemove(*tx);
+         },
+         [this]() NO_THREAD_SAFETY_ANALYSIS { m_holding->OnMempoolClear(); }});
+    {
+        // The map starts from what the mempool holds, with no change between.
+        LOCK(m_mempool.cs);
+        for (const auto &entry : m_mempool.mapTx) {
+            m_holding->OnMempoolAdd(entry->GetTx());
+        }
+        m_mempool.SetJournalSink(m_journal.get());
+    }
 }
 
 SnowstormHost::~SnowstormHost() {
@@ -2476,13 +2496,13 @@ void SnowstormHost::EndHeldBeforeAdmission(const CTransactionRef &tx) {
     AssertLockHeld(m_mempool.cs);
     const auto key{SnowstormHolding::KeyOf(*tx)};
     const auto body{m_holding->Remove(key)};
-    if (body) m_journal->OnTxRemoved(body->tx, body->entry_id, MemPoolRemovalReason::MANUAL);
+    if (body) m_journal->OnHeldRemoved(body->tx, body->entry_id, MemPoolRemovalReason::MANUAL);
 }
 
 void SnowstormHost::ClearHoldingForTip() {
     AssertLockHeld(m_mempool.cs);
     for (const auto &body : m_holding->ClearForTip()) {
-        m_journal->OnTxRemoved(body.tx, body.entry_id, MemPoolRemovalReason::REORG);
+        m_journal->OnHeldRemoved(body.tx, body.entry_id, MemPoolRemovalReason::REORG);
     }
 }
 
@@ -2719,7 +2739,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     for (const auto &evicted : *plan) {
         if (const auto body{holding.Remove(evicted)}) {
             ++m_hold_evictions;
-            m_journal->OnTxRemoved(body->tx, body->entry_id, MemPoolRemovalReason::SIZELIMIT);
+            m_journal->OnHeldRemoved(body->tx, body->entry_id, MemPoolRemovalReason::SIZELIMIT);
         }
     }
     holding.CountOutpoints(*tx, spender_of);
@@ -2825,8 +2845,18 @@ void SnowstormHost::AdmissionThread() {
         if (verdict == AdmissionVerdict::ADMITTED && !ReconcilesExclusively()) {
             m_peerman.RelayTransaction(work.tx->GetId());
         }
+        CheckMapIfAsked();
         Push(EvAdmissionDone{work.fetch_id, verdict, std::move(listed), from_size, budget});
     }
+}
+
+void SnowstormHost::CheckMapIfAsked() {
+    if (!m_check_map) return;
+    LOCK(m_mempool.cs);
+    std::vector<CTransactionRef> pool;
+    pool.reserve(m_mempool.mapTx.size());
+    for (const auto &entry : m_mempool.mapTx) pool.push_back(entry->GetSharedTx());
+    if (!m_holding->MapMatches(pool)) ++m_map_errors;
 }
 
 bool SnowstormHost::RunDropStep(JobDropLoser &job) {
@@ -2956,6 +2986,7 @@ void SnowstormHost::JobThread() {
             m_stalled_pass_queued.store(false);
         } else if (auto *drop{std::get_if<JobDropLoser>(&job)}) {
             const bool done{RunDropStep(*drop)};
+            CheckMapIfAsked();
             // Ordinary relay takes peer locks, so it waits until both are free.
             if (!ReconcilesExclusively()) {
                 for (const TxId &txid : drop->relay) m_peerman.RelayTransaction(txid);
@@ -3359,6 +3390,7 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
     diag.pushKV("admission_retries", m_admission_retries.load());
+    diag.pushKV("map_errors", m_map_errors.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
     diag.pushKV("admission_lock_us", m_admission_lock_us.load());
     diag.pushKV("admission_queue_high_water", m_diag.admission_queue_high_water);
