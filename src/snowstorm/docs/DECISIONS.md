@@ -751,3 +751,14 @@ Written at the coordinator's direction, from "Delta review of contract v5.18". A
 - **U4.** A walk set per mempool parent, shared by siblings. The honest delay falls from about 10 s per held body over a 10,000-body mempool ancestry (a minute at the whole mempool part) to that once per parent, plus lookups.
 - **U5.** A relink replaces the loser variant with the winner in the affected sets.
 - **U6 to U8.** Wording ("may be mined"; a braid drains the node bucket; item 15's parking sentence), children pushed one at a time, and **borrowing: recommended and adopted provisionally.** Each part may use the other's unused room, and reclaims its own by evicting borrowers. The mempool part never has less than its 7/8, so T1's safety is kept, and it doesn't need the owner. It also helps a long winner chain at an uncongested node.
+
+## Contract v5.20: transferred room, sound contested test, full commit rechecks
+
+Written at the coordinator's direction, from "Delta review of contract v5.19". Kept to its deltas, since the daemon lane is implementing from v5.19. All provisional except the owner's decisions.
+
+- **V1, the transfer reading.** Room taken from a FINAL-out mempool body moves to holding. The mempool part's 7/8 floor is reduced by it until that conflict's drop, or the tip. Under a loan reading, a congested mempool part would reclaim it by evicting the floor-fee winner chain first, which undoes U2. The cost falls only on room held by bodies voted out.
+- **V2.** The contested test tests held rivals against the complete set. Otherwise it refuses an honest held child of a losing side's mempool descendant.
+- **V3.** The commit adds the tip, `frozen_conflict`, the holding limits, and the mempool part's minimum fee on conversion. Progress survives the deadline answer.
+- **V4.** Relinks swap in mempool walk sets too. Pending sets make commits wait for the swap.
+- **V5.** Kept progress is evictable, first and ahead of every held body, so charged chunks never keep out a held body. Sets in use go with their last user.
+- **V6.** §13: a held body evicts undecided mempool bodies only when they borrow holding's room.

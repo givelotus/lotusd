@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.19 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.20 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -543,3 +543,18 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | Sibling cache | Two held children of one deep mempool parent: the second pays no walk, only its lookups |
 | Borrowing | With holding idle, the mempool part uses holding's room; a held body then evicts only borrowed mempool bodies, lowest fee rate first, until the mempool part is back to 7/8. With the mempool idle, holding uses its room and gives it back on demand |
 | Avalanche | `-snowstorm=1` with pre-consensus requested is refused or forced off at startup |
+
+## Changes for contract v5.20
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| Eviction mid-walk (replaces v5.19's row) | A mempool ancestor evicted between chunks takes its descendants, x's parent among them: the commit finds a missing parent and x goes to item 5's waiting path. It isn't refused, and its kept progress is reused, not recharged, when the parent returns |
+| U2, long chain, congested | As v5.19's row, with ordinary arrivals following the losing cone's FINAL-out: the transferred room isn't reclaimed, and the held chain stays until the freeze |
+| V2, honest descendant | At a losing node, C1' is in the mempool part and C1 held. A held x descending from a mempool child of C1', and conflicting elsewhere, is accepted under either lookup method |
+| V3, frozen batch between chunks | A freeze retains a batch that x conflicts with while x's walk is in progress: the commit refuses x `frozen_conflict` |
+| V3, one-shot fill between chunks | Other variants reach the one-shot count of 3 on x's outpoint mid-walk: the commit refuses x as the one-shot limit says |
+| V3, progress after the deadline | x answered `hold_budget` at the waiting deadline; a refetch before the tip completes x without recharging its finished chunks |
+| V4, relinked mempool child | A mempool child of a losing mempool variant has a walk set used by a held body. After the relink the set names the winner, and a commit during the relink waits for the swap |
+| V5, progress eviction | Holding's room is full and progress is kept: a new held body evicts the progress, not a held body |
