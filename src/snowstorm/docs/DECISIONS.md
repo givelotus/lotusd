@@ -740,3 +740,14 @@ Written at the coordinator's direction, from "Delta review of contract v5.15". *
 - **T6:** the drop finds its cone in steps from a stack revalidated each step, so children added mid-drop are found.
 - **T7:** adopted as decided, with descendants that aren't FINAL-out going too.
 - **T8:** a missing parent goes to the waiting path.
+
+## Contract v5.19: exact lookups, FINAL-out room, commit, and borrowing
+
+Written at the coordinator's direction, from "Delta review of contract v5.18". All provisional except the owner's two decisions, the map and FINAL-out eviction. **Correction:** v5.18's item 11 marked holding's own room as decided. It was the coordinator's direction, not the owner's, and is now marked provisional.
+
+- **U1.** Lookups cover every member newly added by a walk, a walk set or a merge, made after the set is complete. Exactness: a conflicting pair was either already in one parent's checked set, or one member is new and its lookup finds the other. For mempool-only additions the host may instead test the contested mempool bodies against the added set, which is cheaper when few are contested.
+- **U2.** A held body may take the room of mempool bodies named by `HeldEvictable`, and only those. The losing side's own cone then gives its room to the winner's chain as it goes FINAL-out. **Residual:** a winner chain longer than holding's room plus free mempool room plus the FINAL-out bodies, about 8,192 floor-fee bodies at a congested node, paid when mined. A core report of FINAL-in to the host would close it, but that's a core change and isn't proposed.
+- **U3.** A commit step under one lock hold. A dry bucket parks the body on the waiting path, with progress kept by (ID, hash) until the tip or the body leaves, so honest work isn't charged twice. At the deadline the token is answered `hold_budget`, and a refetch resumes.
+- **U4.** A walk set per mempool parent, shared by siblings. The honest delay falls from about 10 s per held body over a 10,000-body mempool ancestry (a minute at the whole mempool part) to that once per parent, plus lookups.
+- **U5.** A relink replaces the loser variant with the winner in the affected sets.
+- **U6 to U8.** Wording ("may be mined"; a braid drains the node bucket; item 15's parking sentence), children pushed one at a time, and **borrowing: recommended and adopted provisionally.** Each part may use the other's unused room, and reclaims its own by evicting borrowers. The mempool part never has less than its 7/8, so T1's safety is kept, and it doesn't need the owner. It also helps a long winner chain at an uncongested node.

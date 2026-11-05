@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.18 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.19 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -527,3 +527,19 @@ Where this section differs from an earlier one, this section wins. v5.17's "Daem
 | Daemon, untracked entry | With M reached, a body conflicting only with an untracked mempool entry is a holding candidate, not an ordinary admission |
 | Daemon, Avalanche | With `-snowstorm=1`, Avalanche pre-consensus doesn't run; block-level Avalanche does |
 | Daemon, charging | A merge or walk step isn't run until its bucket can pay for it, and none is capped |
+
+## Changes for contract v5.19
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| U1, walk | Held h and mempool c spend one outpoint; x spends `h:0` and `c:0`: x is refused `context` |
+| U1, merge | The same pair split across two held parents' sets whose union isn't nested: the child is refused `context` |
+| U2, long chain | At a losing node, a winner chain longer than holding's room is held whole once the losing side's cone goes FINAL-out and its room is taken, and the node freezes before the block. At a congested node with a one-body losing side, a chain longer than holding's room plus that body stalls until the block, as §13 states |
+| Eviction mid-walk | A mempool ancestor evicted between chunks: the commit finds it, redoes the affected work from kept progress, and doesn't charge completed chunks again |
+| Dry bucket | A body whose walk outruns the donor's bucket waits with progress kept, finishes on refill, and at the waiting deadline is answered `hold_budget` and resumes on refetch |
+| U5, relink | After a variant relink, a descendant double-spending the variants' shared input is refused `context` |
+| Sibling cache | Two held children of one deep mempool parent: the second pays no walk, only its lookups |
+| Borrowing | With holding idle, the mempool part uses holding's room; a held body then evicts only borrowed mempool bodies, lowest fee rate first, until the mempool part is back to 7/8. With the mempool idle, holding uses its room and gives it back on demand |
+| Avalanche | `-snowstorm=1` with pre-consensus requested is refused or forced off at startup |
