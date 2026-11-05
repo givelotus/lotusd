@@ -803,6 +803,39 @@ BOOST_AUTO_TEST_CASE(child_of_two_conflicting_held_parents_is_refused) {
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 2);
 }
 
+BOOST_AUTO_TEST_CASE(a_mempool_ancestor_leaving_takes_its_held_descendants) {
+    // §1.5 item 11: an ancestry member that left can't stay in a set, where no
+    // lookup would find its conflicts. Held P is a child of mempool M, and held
+    // X spends a coin M spends. When M is evicted, a child of P and X must not
+    // be held, as no state has M's and X's spends together.
+    StartHost();
+    const auto coin{wallet.outputs[next_output++]};
+    const auto m{admission_test::SignedSpend(wallet, {coin}, 2, true, 2)};
+    AdmitDirectly(m);
+    const auto x{admission_test::SignedSpend(wallet, {coin}, 2, true, 4)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, x).status == ss::BodyStatus::held);
+    const auto other{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {other}, 2, true, 2));
+    const auto p{admission_test::SignedSpend(
+        wallet, {admission_test::SpendableOutput{COutPoint(m->GetId(), 0), m->vout[0].nValue}, other},
+        2, true, 6)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, p).status == ss::BodyStatus::held);
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 2);
+    {
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*m, MemPoolRemovalReason::SIZELIMIT);
+    }
+    // P goes with M.
+    BOOST_CHECK(MempoolReaches([&] { return HostCounter("held_size") == 1; }));
+    const auto c{admission_test::SignedSpend(
+        wallet,
+        {admission_test::SpendableOutput{COutPoint(p->GetId(), 0), p->vout[0].nValue},
+         admission_test::SpendableOutput{COutPoint(x->GetId(), 0), x->vout[0].nValue}},
+        2, true, 8)};
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 3, c).status != ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(child_spending_what_its_held_parent_builds_on_is_refused) {
     StartHost();
     const auto output{wallet.outputs[next_output++]};
