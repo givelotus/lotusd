@@ -379,7 +379,7 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     size_t size, Amount fee, const std::set<Key> &protect,
     const std::function<bool(const Key &)> &is_frozen,
     const std::function<bool(const Key &, uint64_t)> &evictable, size_t limit_usage,
-    std::optional<size_t> usage) const {
+    std::optional<size_t> usage, ProgressCredit *credit, bool by_fee_rate) const {
     const size_t limit{std::min(limit_usage, m_limits.max_bytes)};
     const size_t need{usage.value_or(size)};
     if (need > limit) return std::nullopt;
@@ -407,6 +407,12 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     }};
     const int64_t own_rate{RateOf(fee, size)};
     for (const bool named : {true, false}) {
+        if (!named && credit && !fits() && bodies < m_limits.max_bodies) {
+            // Kept progress, by the credit of charged work, before any body by
+            // fee rate: a bid costs nothing unless it wins.
+            bytes -= std::min(bytes, PlanProgressEvictions(*credit, bytes + need - limit));
+        }
+        if (!named && !by_fee_rate) break;
         for (const auto &[rate, key] : m_by_rate) {
             if (fits()) break;
             if (!named && rate >= own_rate) break;
@@ -417,6 +423,31 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     }
     if (!fits()) return std::nullopt;
     return plan;
+}
+
+size_t SnowstormHolding::PlanProgressEvictions(ProgressCredit &credit, size_t need) const {
+    std::vector<std::pair<uint64_t, const Key *>> by_tokens;
+    by_tokens.reserve(m_progress.size());
+    for (const auto &[key, progress] : m_progress) {
+        if (!(key == credit.self)) by_tokens.emplace_back(progress.tokens, &key);
+    }
+    std::sort(by_tokens.begin(), by_tokens.end(),
+              [](const auto &a, const auto &b) {
+                  return a.first != b.first ? a.first < b.first : *a.second < *b.second;
+              });
+    size_t freed{0};
+    for (const auto &[tokens, key] : by_tokens) {
+        if (freed >= need) break;
+        // Least charged first, so once one is too dear, so is every later one.
+        if (credit.credit <= tokens) break;
+        credit.credit -= tokens;
+        credit.spent += tokens;
+        credit.evict.push_back(*key);
+        // Counted without its set nodes, which other sets may share: it frees
+        // at least this, so the plan can take a little more than it needs.
+        freed += memusage::IncrementalDynamicUsage(m_progress) + m_progress.at(*key).heap;
+    }
+    return freed;
 }
 
 std::vector<SnowstormHolding::Key>
