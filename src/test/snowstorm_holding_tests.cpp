@@ -4,7 +4,10 @@
 
 #include <node/snowstorm_holding.h>
 
+#include <lotus_v2/transaction.h>
 #include <primitives/transaction.h>
+#include <primitives/v2_outputs.h>
+#include <script/script.h>
 #include <random.h>
 
 #include <boost/test/unit_test.hpp>
@@ -30,6 +33,27 @@ CTransactionRef Body(std::vector<COutPoint> inputs, uint32_t salt = 0, size_t pa
     for (const auto &in : inputs) mtx.vin.emplace_back(in);
     const std::vector<uint8_t> script(pad, 0x51);
     mtx.vout.emplace_back(SATOSHI, CScript(script.begin(), script.end()));
+    return MakeTransactionRef(std::move(mtx));
+}
+
+/**
+ * A native body: its TxId leaves out the witness, so another `witness` gives a
+ * variant, with the same TxId, inputs and outputs and another hash.
+ */
+CTransactionRef Native(std::vector<COutPoint> inputs, uint8_t witness, uint32_t salt = 0) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    mtx.nLockTime = salt;
+    for (const auto &in : inputs) {
+        CTxIn txin{in};
+        txin.nFlags = 1;
+        lotus::v2::BranchWitness branch;
+        branch.script = {V2_OP_TRUE};
+        branch.arguments = {{witness}};
+        txin.vWitnesses = {branch};
+        mtx.vin.push_back(std::move(txin));
+    }
+    mtx.vout.push_back(OpTrueOutput(SATOSHI));
     return MakeTransactionRef(std::move(mtx));
 }
 
@@ -71,7 +95,7 @@ BOOST_AUTO_TEST_CASE(outpoint_limit_frees_a_place_and_lists_only_the_full_outpoi
     const COutPoint full{TxIdOf(1), 0};
     const COutPoint open{TxIdOf(2), 0};
     const auto mempool_body{Body({full}, 1)};
-    set.OnMempoolAdd(*mempool_body);
+    set.OnMempoolAdd(mempool_body, 1);
     const auto second{Body({full}, 2)};
     const auto third{Body({full}, 3)};
     BOOST_CHECK(set.OutpointsAtLimit(*second).empty());
@@ -161,7 +185,7 @@ BOOST_AUTO_TEST_CASE(an_outpoints_entry_lives_while_a_body_spends_it) {
     const auto held{Body(inputs)};
     const auto mempool_body{Body({inputs[0]}, 1)};
     Add(set, held, 100 * SATOSHI);
-    set.OnMempoolAdd(*mempool_body);
+    set.OnMempoolAdd(mempool_body, 7);
     BOOST_CHECK_EQUAL(set.MapSize(), 64U);
     // The held body leaves: only the outpoint the mempool's body spends stays.
     BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*held)));
@@ -298,7 +322,7 @@ BOOST_AUTO_TEST_CASE(the_map_lists_every_spender_in_both_parts) {
     const auto in_mempool{Body({shared})};
     const auto held_a{Body({shared, COutPoint{TxIdOf(2), 0}})};
     const auto held_b{Body({shared, COutPoint{TxIdOf(3), 0}})};
-    set.OnMempoolAdd(*in_mempool);
+    set.OnMempoolAdd(in_mempool, 1000);
     Add(set, held_a, SATOSHI);
     Add(set, held_b, SATOSHI);
     const auto *spenders{set.SpendersOf(shared)};
@@ -315,11 +339,70 @@ BOOST_AUTO_TEST_CASE(the_map_lists_every_spender_in_both_parts) {
     BOOST_CHECK(set.SpendersOf(shared)->front().held);
     BOOST_CHECK(set.MapMatches({}));
     // A clear of the mempool keeps the held entries, and a tip drops them.
-    set.OnMempoolAdd(*in_mempool);
+    set.OnMempoolAdd(in_mempool, 1000);
     set.OnMempoolClear();
     BOOST_CHECK(set.MapMatches({}));
     set.ClearForTip();
     BOOST_CHECK_EQUAL(set.MapSize(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(links_join_parents_and_children_in_both_parts) {
+    // §1.5 item 11: for each body in the pool, its parents and children there.
+    SnowstormHolding set{Small(16)};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const auto parent{Body({COutPoint{TxIdOf(1), 0}})};
+    const auto held_child{Body({COutPoint{parent->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
+    const auto grandchild{Body({COutPoint{held_child->GetId(), 0}})};
+    set.OnMempoolAdd(parent, 1000);
+    Add(set, held_child, SATOSHI);
+    Add(set, grandchild, SATOSHI);
+    BOOST_CHECK(set.FindNode(key(held_child))->parents == std::vector{key(parent)});
+    BOOST_CHECK(set.ChildrenOf(key(parent)) == std::vector{key(held_child)});
+    BOOST_CHECK(set.ChildAfter(key(held_child), std::nullopt) == key(grandchild));
+    BOOST_CHECK(!set.ChildAfter(key(held_child), key(grandchild)));
+    BOOST_CHECK(set.HeldParents(*grandchild).front()->tx == held_child);
+    BOOST_CHECK(set.MapMatches({parent}));
+    // A parent leaving for a block leaves its child, without the link.
+    set.OnMempoolRemove(*parent);
+    BOOST_CHECK(set.FindNode(key(held_child))->parents.empty());
+    BOOST_CHECK(set.MapMatches({}));
+    // Coming back in a reorg under its child, it's linked again.
+    set.OnMempoolAdd(parent, 1001);
+    BOOST_CHECK(set.FindNode(key(held_child))->parents == std::vector{key(parent)});
+    BOOST_CHECK(set.MapMatches({parent}));
+    BOOST_CHECK_EQUAL(set.PoolSize(), 3U);
+}
+
+BOOST_AUTO_TEST_CASE(a_child_of_variants_links_to_one) {
+    // §1.5 item 11, variants: the mempool part's, else the earliest held.
+    const auto mempool_variant{Native({COutPoint{TxIdOf(1), 0}}, 1)};
+    const auto held_early{Native({COutPoint{TxIdOf(1), 0}}, 2)};
+    const auto held_late{Native({COutPoint{TxIdOf(1), 0}}, 3)};
+    BOOST_REQUIRE(mempool_variant->GetId() == held_early->GetId());
+    BOOST_REQUIRE(mempool_variant->GetHash() != held_early->GetHash());
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const auto child{Body({COutPoint{held_early->GetId(), 0}})};
+    {
+        SnowstormHolding set{Small(16)};
+        Add(set, held_early, SATOSHI);
+        Add(set, held_late, SATOSHI);
+        set.OnMempoolAdd(mempool_variant, 1000);
+        BOOST_CHECK(set.ParentLinksFor(*child) == std::vector{key(mempool_variant)});
+        BOOST_CHECK(set.HeldParents(*child).empty());
+        BOOST_CHECK_EQUAL(set.Variants(child->vin[0].prevout.GetTxId())->size(), 3U);
+    }
+    {
+        SnowstormHolding set{Small(16)};
+        Add(set, held_early, SATOSHI);
+        Add(set, held_late, SATOSHI);
+        BOOST_CHECK(set.ParentLinksFor(*child) == std::vector{key(held_early)});
+        Add(set, child, SATOSHI);
+        // Its link stays with the variant it took, and the other has no child.
+        BOOST_CHECK(set.ChildrenOf(key(held_early)) == std::vector{key(child)});
+        BOOST_CHECK(set.ChildrenOf(key(held_late)).empty());
+        BOOST_CHECK(set.WithDescendants(key(held_late)) == std::vector{key(held_late)});
+        BOOST_CHECK(set.MapMatches({}));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {
