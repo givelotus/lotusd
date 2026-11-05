@@ -345,6 +345,8 @@ struct AdmissionWork {
     uint64_t fetch_id{0};
     CTransactionRef tx;
     NodeId donor{-1};
+    //! The tip its fetch token was issued for
+    BlockHash tip;
 };
 
 struct ParkedHeader {
@@ -486,7 +488,7 @@ private:
      * Take a body whose only ordinary refusal is a mempool conflict, or whose
      * parent is held, into the holding set if the rules allow it (§1.5 item 11).
      */
-    AdmissionVerdict TryHold(NodeId donor, const CTransactionRef &tx,
+    AdmissionVerdict TryHold(NodeId donor, const CTransactionRef &tx, const BlockHash &token_tip,
                              std::vector<ss::OutPointKey> &listed, bool &from_size,
                              BudgetLimit &budget, bool &no_conflict, bool &more)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
@@ -1668,7 +1670,7 @@ void SnowstormHost::EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) {
     {
         LOCK(m_admission_mutex);
         if (m_admission_queue.size() < std::max<size_t>(MIN_ADMISSION_QUEUE, 2 * m_max_set)) {
-            m_admission_queue.push_back(AdmissionWork{fetch_id, fetch.tx, fetch.peer});
+            m_admission_queue.push_back(AdmissionWork{fetch_id, fetch.tx, fetch.peer, m_tip});
             m_diag.admission_queue_high_water = std::max<uint64_t>(
                 m_diag.admission_queue_high_water, m_admission_queue.size());
             queued = true;
@@ -2581,6 +2583,7 @@ void SnowstormHost::ClearHoldingForTip() {
     for (const auto &body : m_holding->ClearForTip()) {
         m_journal->OnHeldRemoved(body.tx, body.entry_id, MemPoolRemovalReason::REORG);
     }
+    m_hold_progress.store(0);
 }
 
 std::optional<SnowstormInterface::HeldForTemplate>
@@ -2624,6 +2627,7 @@ std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) 
 }
 
 AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
+                                        const BlockHash &token_tip,
                                         std::vector<ss::OutPointKey> &listed,
                                         bool &from_size, BudgetLimit &budget,
                                         bool &no_conflict, bool &more) {
@@ -2635,6 +2639,14 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     LOCK(m_mempool.cs);
     SnowstormHolding &holding{*m_holding};
     const auto key{SnowstormHolding::KeyOf(*tx)};
+    // Commit, and every step, is for the tip its token was issued for. After a
+    // tip change the progress goes, and the owner answers the token as at any
+    // tip change, ignoring this.
+    if (m_chainman.ActiveTip()->GetBlockHash() != token_tip) {
+        holding.EndProgress(key);
+        budget.scope = HoldScope::NODE;
+        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
+    }
     if (holding.Find(key)) return AdmissionVerdict::HELD;
     // The core takes no body over its limit, so neither does the set.
     if (tx->vin.size() > m_max_body_inputs) return AdmissionVerdict::REFUSED_RESOURCE;
@@ -2676,7 +2688,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     } release_walks{holding};
     // One step of the ancestry's work, paid for before it runs, then the locks
     // are released. Progress is kept between steps and across a wait.
-    auto &progress{holding.ProgressFor(tx, m_chainman.ActiveTip()->GetBlockHash())};
+    auto &progress{holding.ProgressFor(tx, uint256{token_tip})};
     if (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
         bool node_short{false};
         int64_t room_at{0};
@@ -2723,10 +2735,8 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         if (const auto *node{holding.FindNode(parent)}) validation.ancestors.push_back(node->tx);
     }
 
-    if (holding.DonorAtLimit(donor)) {
-        budget.room = HoldRoom::DONOR_COUNT;
-        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
-    }
+    // A freeze can come between steps: the commit rechecks it.
+    if (SpendsFrozenInput(*tx)) return AdmissionVerdict::REFUSED_FROZEN_CONFLICT;
     bool node_short{false};
     int sig_checks{0};
     validation.sig_checks_out = &sig_checks;
@@ -2786,6 +2796,11 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         if (shared.empty()) return AdmissionVerdict::REFUSED_RESOURCE;
         listed = to_keys(shared);
         return AdmissionVerdict::REFUSED_HOLD_LIMIT;
+    }
+    // The holding limits apply only after validation (§1.5 item 11, order).
+    if (holding.DonorAtLimit(donor)) {
+        budget.room = HoldRoom::DONOR_COUNT;
+        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
     }
     const auto plan{holding.PlanRoom(
         tx->GetTotalSize(), fee, holding.HeldAncestors(*tx),
@@ -2886,8 +2901,8 @@ void SnowstormHost::AdmissionThread() {
             while (more && !m_stop.load()) {
                 LOCK(cs_main);
                 bool no_conflict{false};
-                verdict = TryHold(work.donor, work.tx, listed, from_size, budget, no_conflict,
-                                  more);
+                verdict = TryHold(work.donor, work.tx, work.tip, listed, from_size, budget,
+                                  no_conflict, more);
                 // The conflict left in between. One more ordinary attempt
                 // decides, and its refusal is reported as it is, so the
                 // donor isn't charged for the race. A further conflict

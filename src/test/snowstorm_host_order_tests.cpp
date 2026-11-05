@@ -753,6 +753,55 @@ BOOST_AUTO_TEST_CASE(a_wait_past_its_deadline_is_hold_budget_and_keeps_its_progr
     BOOST_CHECK_LE(Diag(info, "hold_step_units"), 50);
 }
 
+/** A held candidate over a mempool chain of `length`, its loser admitted. */
+CTransactionRef LongCandidate(OrderSetup &setup, int length) {
+    auto top{admission_test::SignedSpend(setup.wallet, {setup.wallet.outputs[setup.next_output++]},
+                                         1, true, 2)};
+    setup.AdmitDirectly(top);
+    for (int n{0}; n < length; ++n) {
+        top = admission_test::SignedChild(setup.wallet, top, 0, true, 2);
+        setup.AdmitDirectly(top);
+    }
+    setup.AdmitDirectly(admission_test::SignedChild(setup.wallet, top, 0, true, 2));
+    return admission_test::SignedChild(setup.wallet, top, 0, true, 4);
+}
+
+BOOST_AUTO_TEST_CASE(a_freeze_between_steps_is_a_frozen_conflict_at_commit) {
+    // §1.5 item 11, commit: a freeze can come between steps.
+    args.ForceSetArg("-snowstormholdbudgetrate", "80");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "60000");
+    StartHost();
+    const auto winner{LongCandidate(*this, 30)};
+    CMutableTransaction rival_tx{*winner};
+    rival_tx.nLockTime = 1;
+    Fetch(PEER_A, ShortIdOf(winner), 1);
+    SendBody(PEER_A, 1, winner);
+    BOOST_REQUIRE(MempoolReaches([&] { return Diag(Info(), "hold_budget_waits") >= 1; }));
+    Freeze({MakeTransactionRef(std::move(rival_tx))});
+    BOOST_REQUIRE(OutcomeArrives(1));
+    const auto outcome{state->Outcomes(1).at(0)};
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::frozen_conflict);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_tip_between_steps_drops_the_progress) {
+    // §1.5 item 11, commit: progress is for its token's tip.
+    args.ForceSetArg("-snowstormholdbudgetrate", "80");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "60000");
+    StartHost();
+    const auto winner{LongCandidate(*this, 30)};
+    Fetch(PEER_A, ShortIdOf(winner), 1);
+    SendBody(PEER_A, 1, winner);
+    BOOST_REQUIRE(MempoolReaches([&] { return Diag(Info(), "hold_budget_waits") >= 1; }));
+    CreateAndProcessBlock({}, wallet.script_pub_key);
+    BOOST_REQUIRE(OutcomeArrives(1));
+    Settle();
+    BOOST_CHECK(state->Outcomes(1).at(0).status != ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(Diag(Info(), "hold_progress"), 0);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+}
+
 BOOST_AUTO_TEST_CASE(space_event_waits_for_a_deadline_refusals_parent) {
     // A child refused at its waiting deadline has room when a parent it waited
     // for becomes tracked.
