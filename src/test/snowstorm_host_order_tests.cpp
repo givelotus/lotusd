@@ -2,7 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <lotus_v2/signing.h>
 #include <lotus_v2/snowstorm_root.h>
+#include <lotus_v2/transaction.h>
+#include <primitives/block.h>
+#include <primitives/v2_outputs.h>
 #include <net/snowstorm_net.h>
 #include <node/snapshot.h>
 #include <node/snowstorm.h>
@@ -54,6 +58,63 @@ template <typename T> constexpr size_t Index() {
  * Records every call and returns only what the test scripted. It can stall the
  * owner inside a call, which freezes the owner at a chosen point in its loop.
  */
+/**
+ * Two variants of one version 7 spend of a wallet output through the legacy
+ * bridge, each paying `outputs` OP_TRUE outputs: one TxId, so the same inputs
+ * and outputs, and two hashes, from two signature modes.
+ */
+std::pair<CTransactionRef, CTransactionRef>
+BridgeVariants(const admission_test::Wallet &wallet, const admission_test::SpendableOutput &spent,
+               uint32_t outputs = 1) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn in(spent.outpoint, CScript(), CTxIn::SEQUENCE_FINAL);
+    in.nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    const CPubKey pub{wallet.key.GetPubKey()};
+    witness.arguments = {std::vector<uint8_t>(64, 0), std::vector<uint8_t>(pub.begin(), pub.end())};
+    in.vWitnesses = {witness};
+    mtx.vin.push_back(in);
+    const Amount each{(spent.amount - 20000 * SATOSHI) / int64_t(outputs)};
+    for (uint32_t n{0}; n < outputs; ++n) mtx.vout.push_back(OpTrueOutput(each));
+    const CTxOut coin{spent.amount, wallet.script_pub_key};
+    const auto signed_in{[&](uint8_t mode) {
+        CMutableTransaction copy{mtx};
+        const lotus::v2::Transaction v2tx{CTransaction(copy).ToV2Transaction()};
+        lotus::v2::Hash message{};
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(lotus::v2::SigningMessage(v2tx, lotus::v2::DefaultTxProfile,
+                                                        GetActiveV2ChainId(), {coin.ToV2Output()},
+                                                        0, 0, mode, std::nullopt, message, error),
+                              error);
+        std::array<uint8_t, 32> secret{};
+        std::copy(wallet.key.begin(), wallet.key.end(), secret.begin());
+        std::vector<uint8_t> sig;
+        BOOST_REQUIRE_MESSAGE(
+            lotus::v2::SignBip340Message(secret, message, mode, {}, sig, error), error);
+        copy.vin[0].vWitnesses[0].arguments[0] = sig;
+        return MakeTransactionRef(std::move(copy));
+    }};
+    return {signed_in(0), signed_in(1)};
+}
+
+/** A version 7 spend of OP_TRUE output `n` of `parent`, to `outputs` OP_TRUE outputs. */
+CTransactionRef OpTrueChild(const CTransactionRef &parent, uint32_t n, uint32_t outputs = 1,
+                            uint32_t salt = 0) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn in(COutPoint(parent->GetId(), n), CScript(), CTxIn::SEQUENCE_FINAL);
+    in.nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {V2_OP_TRUE};
+    in.vWitnesses = {witness};
+    mtx.vin.push_back(in);
+    const Amount each{(parent->vout[n].nValue - (20000 + int64_t(salt)) * SATOSHI) /
+                      int64_t(outputs)};
+    for (uint32_t i{0}; i < outputs; ++i) mtx.vout.push_back(OpTrueOutput(each));
+    return MakeTransactionRef(std::move(mtx));
+}
+
 struct FakeState {
     std::mutex mutex;
     std::condition_variable cv;
@@ -1524,6 +1585,40 @@ BOOST_AUTO_TEST_CASE(a_held_loser_of_a_frozen_batch_is_evicted_first) {
     LOCK(m_node.mempool->cs);
     BOOST_CHECK(!host->FindHeld(*loser));
     for (const auto &tx : cheap) BOOST_CHECK(host->FindHeld(*tx));
+}
+
+BOOST_AUTO_TEST_CASE(a_mempool_variant_is_replaced_in_place_with_its_children) {
+    // §1.5 item 12, variants: a child linked to the loser only by its TxId is
+    // valid under the winner, so it stays. The mempool replaces the entry with
+    // the variant where it stood in the topological order, keeping its links.
+    const auto [loser, winner]{BridgeVariants(wallet, wallet.outputs[next_output++], 2)};
+    BOOST_REQUIRE(loser->GetId() == winner->GetId());
+    BOOST_REQUIRE(loser->GetHash() != winner->GetHash());
+    AdmitDirectly(loser);
+    const auto child{OpTrueChild(loser, 0)};
+    AdmitDirectly(child);
+    const auto grandchild{OpTrueChild(child, 0)};
+    AdmitDirectly(grandchild);
+    const auto other{OpTrueChild(loser, 1)};
+    AdmitDirectly(other);
+    LOCK2(cs_main, m_node.mempool->cs);
+    const uint64_t id{(**m_node.mempool->GetIter(loser->GetId()))->GetEntryId()};
+    const auto replaced{m_node.mempool->ReplaceVariant(
+        winner, 1, GetTime(), m_node.chainman->ActiveHeight())};
+    BOOST_REQUIRE(replaced);
+    BOOST_CHECK((**replaced)->GetTx().GetHash() == winner->GetHash());
+    BOOST_CHECK_EQUAL((**replaced)->GetEntryId(), id);
+    BOOST_CHECK_EQUAL((**replaced)->GetMemPoolChildrenConst().size(), 2U);
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 4U);
+    for (const auto &tx : {child, grandchild, other}) {
+        BOOST_CHECK(m_node.mempool->exists(tx->GetId()));
+    }
+    // The mempool's own check: links both ways, topological ids, spends.
+    m_node.mempool->check(m_node.chainman->ActiveChainstate().CoinsTip(),
+                          m_node.chainman->ActiveHeight() + 1);
+    // The same body again, or a TxId not here, is nothing to replace.
+    BOOST_CHECK(!m_node.mempool->ReplaceVariant(winner, 1, GetTime(),
+                                                m_node.chainman->ActiveHeight()));
 }
 
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
