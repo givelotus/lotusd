@@ -155,8 +155,11 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     ArgsManager args;
     std::shared_ptr<FakeState> state{std::make_shared<FakeState>()};
     std::unique_ptr<node::SnowstormInterface> host;
-    //! Run by the admission worker between ordinary admission and holding.
+    //! Run by the admission worker before each holding step, with no lock held.
     std::function<void()> before_hold;
+    //! Run by the admission worker just before a held body's last check, with
+    //! cs_main and the mempool lock held.
+    std::function<void()> at_commit;
     ss::TipChanged tip;
     static constexpr NodeId PEER_A{10};
     static constexpr NodeId PEER_B{11};
@@ -185,8 +188,9 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             [this](ss::Config) -> std::unique_ptr<node::SnowstormCore> {
                 return std::make_unique<FakeCore>(state);
             },
-            [this] {
-                if (before_hold) before_hold();
+            [this](node::SnowstormHoldPoint point) {
+                if (point == node::SnowstormHoldPoint::STEP && before_hold) before_hold();
+                if (point == node::SnowstormHoldPoint::COMMIT && at_commit) at_commit();
             });
         host->Start();
         BOOST_REQUIRE(state->WaitFor([&] {
@@ -901,6 +905,52 @@ BOOST_AUTO_TEST_CASE(a_full_set_keeps_the_progress_of_a_body_it_refuses) {
     BOOST_CHECK(refused.refusal == ss::RefusalReason::hold_limit);
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 16);
     BOOST_CHECK_EQUAL(Diag(Info(), "hold_progress"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_freeze_during_a_step_is_a_frozen_conflict_at_commit) {
+    // §1.5 item 11, commit: the owner can record a freeze while a step runs,
+    // and the last check before insertion sees it.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 10)};
+    CMutableTransaction rival_tx{*candidate.winner};
+    rival_tx.nLockTime = 1;
+    const auto rival{MakeTransactionRef(std::move(rival_tx))};
+    int steps{0};
+    before_hold = [&] { ++steps; };
+    bool frozen{false};
+    at_commit = [&] {
+        if (frozen) return;
+        frozen = true;
+        Freeze({rival});
+    };
+    const auto outcome{FetchAndOutcome(PEER_A, 1, candidate.winner)};
+    BOOST_CHECK(frozen);
+    BOOST_CHECK_GE(steps, 4);
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::frozen_conflict);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_tip_between_steps_drops_the_progress) {
+    // §1.5 item 11, commit: progress is for its token's tip, and a step after
+    // a tip change ends it.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 10)};
+    int calls{0};
+    before_hold = [&] {
+        if (++calls == 3) CreateAndProcessBlock({}, wallet.script_pub_key);
+    };
+    Fetch(PEER_A, ShortIdOf(candidate.winner), 1);
+    SendBody(PEER_A, 1, candidate.winner);
+    BOOST_REQUIRE(OutcomeArrives(1));
+    Settle();
+    BOOST_CHECK_GE(calls, 3);
+    BOOST_CHECK(state->Outcomes(1).at(0).status != ss::BodyStatus::held);
+    BOOST_CHECK(MempoolReaches([&] { return Diag(Info(), "hold_progress") == 0; }));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+    BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return !host->FindHeld(*candidate.winner)));
 }
 
 BOOST_AUTO_TEST_CASE(space_event_waits_for_a_deadline_refusals_parent) {

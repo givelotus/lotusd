@@ -33,19 +33,27 @@ public:
 using SnowstormCoreFactory =
     std::function<std::unique_ptr<SnowstormCore>(snowstorm::v2::Config)>;
 
+/** Where the admission worker calls the hold hook. */
+enum class SnowstormHoldPoint {
+    //! With no lock held, after ordinary admission refused a body and before
+    //! each step of trying the holding set, the first included.
+    STEP,
+    //! With cs_main and the mempool lock held, after the body validated and
+    //! its room was planned, just before the last check and its insertion.
+    COMMIT,
+};
 /**
- * Called by the admission worker with no lock held, after ordinary admission
- * refused a body and before each step of trying the holding set, so the first
- * call comes before the first step. Only tests set it: a change between steps
- * can't be forced otherwise.
+ * Called by the admission worker at each SnowstormHoldPoint. Only tests set
+ * it: a change between steps, or one that needs no consensus lock, such as a
+ * freeze, during a step, can't be forced otherwise.
  */
-using SnowstormBeforeHold = std::function<void()>;
+using SnowstormHoldHook = std::function<void(SnowstormHoldPoint)>;
 
 /** MakeSnowstormHost, with a core chosen by the caller. */
 std::unique_ptr<SnowstormInterface>
 MakeSnowstormHostWithCore(const ArgsManager &args, SnowstormDependencies deps,
                           const SnowstormCoreFactory &factory,
-                          SnowstormBeforeHold before_hold = {});
+                          SnowstormHoldHook hold_hook = {});
 
 } // namespace node
 
