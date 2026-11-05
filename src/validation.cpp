@@ -1449,6 +1449,8 @@ private:
     CTxMemPool &m_pool;
     CCoinsViewCache m_view;
     CCoinsViewMemPool m_viewmempool;
+    //! Chain coins plus a held body's ancestors, while validating for holding
+    CCoinsView *m_hold_view{nullptr};
     CCoinsView m_dummy;
 
     Chainstate &m_active_chainstate;
@@ -1615,7 +1617,11 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         }
     }
 
-    m_view.SetBackend(m_viewmempool);
+    if (args.m_hold) {
+        m_view.SetBackend(*Assert(m_hold_view));
+    } else {
+        m_view.SetBackend(m_viewmempool);
+    }
 
     // Do all inputs exist?
     for (const CTxIn &txin : tx.vin) {
@@ -1938,7 +1944,9 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // No individual transactions are allowed below the mempool min feerate
     // except from disconnected blocks and transactions in a package. Package
     // transactions will be checked using package feerate later.
-    if (!bypass_limits && !args.m_package_feerates &&
+    // A held body's floor is the static one above, so that congestion of the
+    // mempool can't refuse it.
+    if (!bypass_limits && !args.m_package_feerates && !args.m_hold &&
         !CheckFeeRate(nSize, ws.m_vsize, ws.m_modified_fees, state)) {
         return false;
     }
@@ -2192,6 +2200,31 @@ bool MemPoolAccept::SubmitPackage(
     return all_submitted;
 }
 
+namespace {
+/** The chain's coins plus the outputs of a held body's ancestors in the pool. */
+class HoldCoinsView final : public CCoinsViewBacked {
+    std::unordered_map<COutPoint, Coin, SaltedOutpointHasher> m_added;
+
+public:
+    explicit HoldCoinsView(CCoinsView *chain) : CCoinsViewBacked(chain) {}
+    void Add(const CTransaction &tx) {
+        for (uint32_t n = 0; n < tx.vout.size(); ++n) {
+            m_added.emplace(COutPoint(tx.GetId(), n),
+                            Coin(tx.vout[n], MEMPOOL_HEIGHT, false));
+        }
+    }
+    std::optional<Coin> GetCoin(const COutPoint &outpoint) const override {
+        if (auto it{m_added.find(outpoint)}; it != m_added.end()) {
+            return it->second;
+        }
+        return base->GetCoin(outpoint);
+    }
+    bool HaveCoin(const COutPoint &outpoint) const override {
+        return m_added.count(outpoint) || base->HaveCoin(outpoint);
+    }
+};
+} // namespace
+
 MempoolAcceptResult
 MemPoolAccept::ValidateForHolding(const CTransactionRef &ptx, ATMPArgs &args,
                                   const HoldValidationArgs &hold) {
@@ -2201,9 +2234,11 @@ MemPoolAccept::ValidateForHolding(const CTransactionRef &ptx, ATMPArgs &args,
     Workspace ws(ptx,
                  GetNextBlockScriptFlags(tip, m_active_chainstate.m_chainman));
     const std::vector<TxId> single_txid{ptx->GetId()};
-    for (const CTransactionRef &parent : hold.held_parents) {
-        m_viewmempool.PackageAddTransaction(parent);
+    HoldCoinsView hold_view{&m_active_chainstate.CoinsTip()};
+    for (const CTransactionRef &ancestor : hold.ancestors) {
+        hold_view.Add(*ancestor);
     }
+    m_hold_view = &hold_view;
     args.m_hold = &hold;
     if (!PreChecks(args, ws) || !ConsensusScriptChecks(args, ws)) {
         return MempoolAcceptResult::Failure(ws.m_state);
