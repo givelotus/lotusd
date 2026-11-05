@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include <lotus_v2/address.h>
 #include <primitives/v2_outputs.h>
 
 using node::BlockAssembler;
@@ -242,11 +243,23 @@ static CTxOut CoinbaseDestination(const std::string &address,
         }
         return CTxOut(Amount::zero(), GetScriptForDestination(destination));
     }
-    // No native address format exists yet, and a legacy address only
-    // describes a legacy script.
-    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                       "Native coinbase requires a native address; legacy "
-                       "address payouts are unsupported");
+    std::string error;
+    const auto native = lotus::v2::DecodeAddress(address, error);
+    const auto network = params.GetChainTypeString() == "main"
+                             ? lotus::v2::AddressNetwork::MAINNET
+                         : params.GetChainTypeString() == "regtest"
+                             ? lotus::v2::AddressNetwork::REGTEST
+                             : lotus::v2::AddressNetwork::TESTNET;
+    if (!native || native->network != network) {
+        throw JSONRPCError(
+            RPC_INVALID_ADDRESS_OR_KEY,
+            "Native coinbase requires a native address for this network; "
+            "legacy address payouts are unsupported");
+    }
+    lotus::v2::Output output;
+    output.branches = {native->BranchRoot()};
+    output.paths = {{0}};
+    return CTxOut::FromV2Output(output);
 }
 
 static UniValue generateBlocks(ChainstateManager &chainman,
