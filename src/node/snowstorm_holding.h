@@ -160,7 +160,8 @@ public:
      */
     size_t Usage() const {
         return m_usage + m_node_bytes.load() + memusage::DynamicUsage(m_walk_sets) +
-               memusage::DynamicUsage(m_progress) + m_progress_heap;
+               memusage::DynamicUsage(m_progress) + m_progress_heap +
+               memusage::DynamicUsage(m_substituted) + memusage::DynamicUsage(m_substitutes);
     }
     //! Of that, the nodes of ancestry and walk sets, wherever they're shared.
     size_t SetNodeUsage() const { return m_node_bytes.load(); }
@@ -385,6 +386,20 @@ public:
     std::vector<Key> HeldDescendantsOf(const Key &key) const;
     /** Empty the set for a new tip, returning the bodies, parents last. */
     std::vector<Body> ClearForTip();
+
+    /**
+     * A voted-out mempool body was replaced in place by its frozen variant,
+     * which has its TxId, and so its outputs and its children. Ancestry and
+     * walk sets built before still list the loser. Rather than rewrite them
+     * under one hold, the loser stands for its winner when they're read, until
+     * the next tip clears every set. Each entry is charged to Usage.
+     */
+    void Substitute(const Key &loser, const Key &winner);
+    //! The body a key stands for: its winner if it was replaced, else itself.
+    Key Canon(const Key &key) const;
+    //! Whether a set lists this key, or a loser it replaced.
+    bool InSet(const Ancestry &set, const Key &key) const;
+    size_t Substitutions() const { return m_substituted.size(); }
     /** The bodies, parents before children. */
     std::vector<const Body *> Ordered() const;
 
@@ -495,6 +510,10 @@ private:
     std::map<NodeId, size_t> m_per_donor;
     size_t m_bytes{0};
     size_t m_usage{0};
+
+    //! Loser to winner, and each winner's losers: see Substitute.
+    std::map<Key, Key> m_substituted;
+    std::set<std::pair<Key, Key>> m_substitutes;
 
     //! The one-shot count: every body seen on an outpoint this tip.
     std::unordered_map<COutPoint, std::vector<TxHash>, SaltedOutpointHasher> m_seen;
