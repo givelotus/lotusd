@@ -483,6 +483,8 @@ private:
     //! The journal's hooks, on whichever thread holds the mempool lock.
     void EndHeldBeforeAdmission(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     void ClearHoldingForTip() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    void OnMempoolBodyLeft(const CTransactionRef &tx, MemPoolRemovalReason why)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     /**
      * Take a body whose only ordinary refusal is a mempool conflict, or whose
      * parent is held, into the holding set if the rules allow it (§1.5 item 11).
@@ -579,6 +581,12 @@ private:
     std::atomic<uint64_t> m_admission_count{0};
     //! Ordinary admission tried again, after a conflict left before holding.
     std::atomic<uint64_t> m_admission_retries{0};
+    //! Held bodies removed with a mempool ancestor that left, not for a block
+    std::atomic<uint64_t> m_held_with_mempool_ancestor{0};
+    //! Trimmed winners not held again, as their rebuilt ancestry conflicts
+    std::atomic<uint64_t> m_winners_lost_conflict{0};
+    //! Trimmed winners not held again, as a parent went with them
+    std::atomic<uint64_t> m_winners_lost_parent{0};
     Mutex m_jobs_mutex;
     std::condition_variable m_jobs_cv;
     std::deque<Job> m_jobs GUARDED_BY(m_jobs_mutex);
@@ -595,6 +603,14 @@ private:
 
     // Holding set: beside the mempool and under its lock (§1.5 item 11).
     std::optional<SnowstormHolding> m_holding GUARDED_BY(m_mempool.cs);
+    //! A frozen winner the drop step is moving into the mempool. Trimmed there,
+    //! it is held again, so its leaving doesn't take its held descendants: they
+    //! are kept here, and go only if it can't be held again.
+    struct MovingIn {
+        SnowstormHolding::Key key;
+        std::vector<SnowstormHolding::Key> held_descendants;
+    };
+    std::optional<MovingIn> m_moving_in GUARDED_BY(m_mempool.cs);
 
     // What the admission thread and the miner need of the owner's frozen state,
     // and which bodies the core offers for eviction. A strict leaf: the owner
@@ -895,8 +911,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
          [this](const CTransactionRef &tx, uint64_t entry_id) NO_THREAD_SAFETY_ANALYSIS {
              m_holding->OnMempoolAdd(tx, entry_id);
          },
-         [this](const CTransactionRef &tx) NO_THREAD_SAFETY_ANALYSIS {
-             m_holding->OnMempoolRemove(*tx);
+         [this](const CTransactionRef &tx, MemPoolRemovalReason why) NO_THREAD_SAFETY_ANALYSIS {
+             OnMempoolBodyLeft(tx, why);
          },
          [this]() NO_THREAD_SAFETY_ANALYSIS { m_holding->OnMempoolClear(); }});
     {
@@ -2542,6 +2558,32 @@ void SnowstormHost::EndHeldBeforeAdmission(const CTransactionRef &tx) {
     if (body) m_journal->OnHeldRemoved(body->tx, body->entry_id, MemPoolRemovalReason::MANUAL);
 }
 
+void SnowstormHost::OnMempoolBodyLeft(const CTransactionRef &tx, MemPoolRemovalReason why) {
+    AssertLockHeld(m_mempool.cs);
+    // A mempool body that leaves other than for a block takes its held
+    // descendants: their inputs no longer resolve, and their ancestry sets
+    // would keep a member gone from the map, whose conflicts no lookup could
+    // find (§1.5 item 11, each member that left is redone). For a block, the
+    // tip that follows clears the holding set.
+    std::vector<SnowstormHolding::Key> held;
+    if (why != MemPoolRemovalReason::BLOCK) {
+        const auto key{SnowstormHolding::KeyOf(*tx)};
+        held = m_holding->HeldDescendantsOf(key);
+        // A winner trimmed as it moves in is held again by the drop step.
+        if (m_moving_in && m_moving_in->key == key) {
+            m_moving_in->held_descendants = std::move(held);
+            held.clear();
+        }
+    }
+    m_holding->OnMempoolRemove(*tx);
+    for (auto it{held.rbegin()}; it != held.rend(); ++it) {
+        if (const auto body{m_holding->Remove(*it)}) {
+            ++m_held_with_mempool_ancestor;
+            m_journal->OnHeldRemoved(body->tx, body->entry_id, why);
+        }
+    }
+}
+
 void SnowstormHost::ClearHoldingForTip() {
     AssertLockHeld(m_mempool.cs);
     for (const auto &body : m_holding->ClearForTip()) {
@@ -2607,51 +2649,23 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
-    // What it can't coexist with: the mempool part's spenders of its inputs and
-    // those of its held ancestors, found in the conflict map, and the other body
-    // of its TxId. Their count is bounded by its depth and its inputs, not by
-    // what the mempool holds.
+    // What it can't coexist with: the other spenders of its inputs in the pool,
+    // found in the conflict map, and another body of its TxId.
     std::set<TxId> conflicts;
-    const auto collect{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        for (const CTxIn &in : body.vin) {
-            if (in.nFlags == 3) continue;
-            if (const auto spender{holding.MempoolSpenderOf(in.prevout)}) {
-                conflicts.insert(spender->txid);
-            }
+    for (const CTxIn &in : tx->vin) {
+        if (in.nFlags == 3) continue;
+        if (const auto *spenders{holding.SpendersOf(in.prevout)}) {
+            for (const auto &spender : *spenders) conflicts.insert(spender.key.txid);
         }
-        if (const auto variant{m_mempool.get(body.GetId())};
-            variant && variant->GetHash() != body.GetHash()) {
-            conflicts.insert(body.GetId());
-        }
-    }};
-    collect(*tx);
-    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-        collect(*holding.Find(ancestor)->tx);
+    }
+    if (const auto *variants{holding.Variants(tx->GetId())}; variants && !variants->empty()) {
+        conflicts.insert(tx->GetId());
     }
     for (const TxId &conflict : conflicts) {
         if (m_mempool.isAvalancheFinalizedPreConsensus(conflict)) {
             return AdmissionVerdict::REFUSED_CONTEXT;
         }
     }
-    // Validation sees neither held ancestor's spends, so a body spending a coin
-    // one of them spends, or a child of two that conflict, would pass it. Such a
-    // body is invalid in every state, and no honest node has it.
-    {
-        std::set<COutPoint> spent;
-        const auto spends_again{[&](const CTransaction &body) {
-            for (const CTxIn &in : body.vin) {
-                if (in.nFlags != 3 && !spent.insert(in.prevout).second) return true;
-            }
-            return false;
-        }};
-        if (spends_again(*tx)) return AdmissionVerdict::REFUSED_CONTEXT;
-        for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-            if (spends_again(*holding.Find(ancestor)->tx)) {
-                return AdmissionVerdict::REFUSED_CONTEXT;
-            }
-        }
-    }
-    HoldValidationArgs validation;
     if (conflicts.empty() && holding.HeldParents(*tx).empty()) {
         // Nothing in the way any more: the conflict left after ordinary admission
         // refused the body. It isn't for this path, and ordinary admission decides.
@@ -2659,45 +2673,29 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
-    // The body's mempool ancestry: validation resolves inputs from it, and none
-    // of it may be what this body would replace. Most bodies have no mempool
-    // parent and never walk, and a long chain can't make this one work without
-    // limit.
-    std::vector<TxId> walk;
-    std::set<TxId> seen;
-    const auto walk_from{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        const auto *node{holding.FindNode(SnowstormHolding::KeyOf(body))};
-        for (const auto &parent : node ? node->parents : holding.ParentLinksFor(body)) {
-            if (!holding.Find(parent)) walk.push_back(parent.txid);
-        }
-    }};
-    walk_from(*tx);
-    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-        walk_from(*holding.Find(ancestor)->tx);
-    }
-    while (!walk.empty()) {
-        const TxId next{walk.back()};
-        walk.pop_back();
-        if (!seen.insert(next).second) continue;
-        if (conflicts.count(next)) return AdmissionVerdict::REFUSED_CONTEXT;
+    // Its ancestry, held and mempool, must be conflict-free: no outpoint spent by
+    // two members, which covers a body displacing one of its own ancestors and a
+    // coin spent twice within its ancestry. Walk sets built here stay only while a
+    // held body uses them.
+    struct ReleaseWalks {
+        SnowstormHolding &holding;
+        ~ReleaseWalks() { holding.ReleaseUnusedWalkSets(); }
+    } release_walks{holding};
+    SnowstormHolding::AncestryResult ancestry{holding.BuildAncestry(*tx, HOLD_ANCESTOR_WALK)};
+    using AncestryStatus = SnowstormHolding::AncestryResult::Status;
+    if (ancestry.status == AncestryStatus::CONFLICT) return AdmissionVerdict::REFUSED_CONTEXT;
+    if (ancestry.status == AncestryStatus::WALK_LIMIT) {
         // The walk depends on the body and this node's mempool, so every donor
         // would meet the same bound: it's the node's limit. What gives it room is
         // still open in the contract, so for now nothing does until the tip.
-        if (seen.size() > HOLD_ANCESTOR_WALK) {
-            budget.scope = HoldScope::NODE;
-            return AdmissionVerdict::REFUSED_HOLD_BUDGET;
-        }
-        const auto entry{m_mempool.GetIter(next)};
-        if (!entry) continue;
-        validation.ancestors.push_back((**entry)->GetSharedTx());
-        for (const auto &parent : (**entry)->GetMemPoolParentsConst()) {
-            walk.push_back(parent.get()->GetTx().GetId());
-        }
+        budget.scope = HoldScope::NODE;
+        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
     }
-    // Validation sees the chain and this ancestry, held and mempool, and
+    // Validation sees the chain and the outputs of its parents in the pool, and
     // nothing else of the pool.
-    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-        validation.ancestors.push_back(holding.Find(ancestor)->tx);
+    HoldValidationArgs validation;
+    for (const auto &parent : ancestry.parents) {
+        if (const auto *node{holding.FindNode(parent)}) validation.ancestors.push_back(node->tx);
     }
 
     if (holding.DonorAtLimit(donor)) {
@@ -2780,6 +2778,9 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     body.sig_checks = sig_checks;
     body.first_donor = donor;
     body.depth = holding.DepthOf(*tx);
+    body.parents = std::move(ancestry.parents);
+    body.ancestry = std::move(ancestry.set);
+    body.walk_parents = std::move(ancestry.walk_parents);
     const uint64_t entry_id{body.entry_id};
     holding.Insert(std::move(body));
     m_journal->OnTxHeld(tx, entry_id, donor);
@@ -2970,7 +2971,14 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         if (!held) continue;
         // Entering the mempool ends the held incarnation first, by the journal's
         // hook. If it doesn't enter, it stays held, and mining takes it from there.
+        {
+            LOCK(m_mempool.cs);
+            m_moving_in = MovingIn{key, {}};
+        }
         const MempoolAcceptResult result{m_chainman.ProcessTransaction(winner)};
+        LOCK(m_mempool.cs);
+        const MovingIn moving{std::move(*m_moving_in)};
+        m_moving_in.reset();
         if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
             ++m_winners_moved;
             job.relay.push_back(winner->GetId());
@@ -2979,16 +2987,56 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         // A full mempool can trim it straight after adding it, with the held copy
         // already ended. A frozen body has to stay in some pool, and its old slot
         // is free: this thread holds cs_main, which admission needs to take it.
-        LOCK(m_mempool.cs);
+        // Held again, it takes back its held children, which stayed.
         if (m_holding->Find(key) || m_mempool.exists(winner->GetId())) {
             ++m_winners_stay_held;
             continue;
         }
         held->entry_id = m_mempool.AllocateEntryId();
         held->depth = m_holding->DepthOf(*winner);
+        // Its parents may have moved in meanwhile: link and build it afresh.
+        held->parents.reset();
+        held->ancestry.reset();
+        held->walk_parents.clear();
         const uint64_t entry_id{held->entry_id};
         const NodeId first_donor{held->first_donor};
-        m_holding->Insert(std::move(*held));
+        // A frozen body is then in no pool. The journal has had its removal;
+        // its held descendants go now, as for any mempool body that leaves.
+        const auto lose{[&](std::atomic<uint64_t> &counter, const char *why)
+                            EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+            ++counter;
+            LogPrintf("snowstorm: frozen winner %s trimmed as it moved in, and %s: it is in "
+                      "no pool\n",
+                      winner->GetId().ToString(), why);
+            for (auto it{moving.held_descendants.rbegin()}; it != moving.held_descendants.rend();
+                 ++it) {
+                if (const auto body{m_holding->Remove(*it)}) {
+                    ++m_held_with_mempool_ancestor;
+                    m_journal->OnHeldRemoved(body->tx, body->entry_id,
+                                             MemPoolRemovalReason::SIZELIMIT);
+                }
+            }
+        }};
+        // The trim may have taken a mempool parent with it. Held without one,
+        // it could never be mined: each input must still be in the pool or
+        // the chain.
+        const CCoinsViewCache &chain_coins{m_chainman.ActiveChainstate().CoinsTip()};
+        const bool resolves{std::all_of(winner->vin.begin(), winner->vin.end(),
+                                        [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(
+                                            m_mempool.cs, cs_main) {
+                                            return in.nFlags == 3 ||
+                                                   m_holding->Variants(in.prevout.GetTxId()) ||
+                                                   chain_coins.HaveCoin(in.prevout);
+                                        })};
+        if (!resolves) {
+            lose(m_winners_lost_parent, "a parent went with it");
+            continue;
+        }
+        // Its ancestry is built again, and it isn't held if that conflicts.
+        if (!m_holding->Insert(std::move(*held))) {
+            lose(m_winners_lost_conflict, "its rebuilt ancestry conflicts");
+            continue;
+        }
         m_journal->OnTxHeld(winner, entry_id, first_donor);
         ++m_winners_trimmed;
     }
@@ -3420,6 +3468,9 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
     diag.pushKV("admission_retries", m_admission_retries.load());
+    diag.pushKV("held_with_mempool_ancestor", m_held_with_mempool_ancestor.load());
+    diag.pushKV("winners_lost_conflict", m_winners_lost_conflict.load());
+    diag.pushKV("winners_lost_parent", m_winners_lost_parent.load());
     diag.pushKV("map_errors", m_map_errors.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
     diag.pushKV("admission_lock_us", m_admission_lock_us.load());

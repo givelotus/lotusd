@@ -99,7 +99,8 @@ public:
         std::function<void()> before_tip_mark;
         //! The mempool part gained, lost or dropped bodies, for the conflict map.
         std::function<void(const CTransactionRef &tx, uint64_t entry_id)> after_mempool_add;
-        std::function<void(const CTransactionRef &tx)> after_mempool_remove;
+        std::function<void(const CTransactionRef &tx, MemPoolRemovalReason why)>
+            after_mempool_remove;
         std::function<void()> after_mempool_clear;
     };
     /** Install before the journal is given to the mempool, and keep for its life. */
