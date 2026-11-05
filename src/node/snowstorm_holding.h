@@ -168,6 +168,10 @@ public:
      * its journal hooks, under the same lock.
      */
     const std::vector<Spender> *SpendersOf(const COutPoint &outpoint) const;
+    //! The mempool part's spender of an outpoint. The part is conflict-free.
+    std::optional<Key> MempoolSpenderOf(const COutPoint &outpoint) const;
+    //! Whether any body in the pool but `self` spends this outpoint.
+    bool SpentByOther(const COutPoint &outpoint, const Key &self) const;
     //! Outpoints with at least one spender.
     size_t MapSize() const { return m_map.size(); }
     void OnMempoolAdd(const CTransaction &tx);
