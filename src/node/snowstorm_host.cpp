@@ -316,8 +316,15 @@ struct JobDropLoser {
     BlockHash tip;
     //! The frozen bodies resident only in holding
     std::vector<CTransactionRef> winners;
-    //! The walk down the conflicts' descendants, resumed at each step
-    std::vector<TxId> walk;
+    //! A mempool body on the way down, and the last of its children visited
+    struct Frame {
+        SnowstormHolding::Key key;
+        uint64_t incarnation;
+        std::optional<SnowstormHolding::Key> last_child;
+    };
+    //! The walk down the conflicts' descendants through the pool's child
+    //! links, resumed at each step
+    std::vector<Frame> walk;
     //! Winners already through the move into the mempool
     size_t moved{0};
     //! Moved in this step, for ordinary relay once the locks are free
@@ -3801,10 +3808,16 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
     }
     {
         LOCK(m_mempool.cs);
-        // Leaves first: descend to an entry with no child, remove it, and come back
-        // up. The walk carries over, so a step's work doesn't depend on the cone's size.
+        // Leaves first: descend through the pool's child links, one child at a
+        // time, to an entry with no child left, remove it, and come back up. The
+        // walk carries over, so a step's work doesn't depend on the cone's size,
+        // and each body is revalidated by its incarnation when it's on top.
         size_t removed{0};
         size_t visits{0};
+        const auto push{[&](const SnowstormHolding::Key &key) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+            const auto node{m_holding->FindInPool(key)};
+            if (node && !node->held) job.walk.push_back({key, node->incarnation, std::nullopt});
+        }};
         while (removed < LOSER_STEP_LIMIT && visits < LOSER_STEP_VISITS) {
             if (job.walk.empty()) {
                 for (const CTransactionRef &winner : job.winners) {
@@ -3812,30 +3825,52 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
                     for (const CTxIn &in : winner->vin) {
                         if (in.nFlags == 3) continue;
                         if (const auto spender{m_holding->MempoolSpenderOf(in.prevout)}) {
-                            job.walk.push_back(spender->txid);
+                            push(*spender);
                         }
                     }
                     // A variant's children go too, though the winner's outputs are the
                     // same: the mempool can't keep an entry without its parent meanwhile.
                     if (const auto variant{m_mempool.get(winner->GetId())};
                         variant && variant->GetHash() != winner->GetHash()) {
-                        job.walk.push_back(winner->GetId());
+                        push(SnowstormHolding::KeyOf(*variant));
                     }
                 }
                 if (job.walk.empty()) break;
             }
             ++visits;
-            const auto entry{m_mempool.GetIter(job.walk.back())};
-            if (!entry) {
+            auto &frame{job.walk.back()};
+            const auto node{m_holding->FindInPool(frame.key)};
+            if (!node || node->held || node->incarnation != frame.incarnation) {
                 job.walk.pop_back();
                 continue;
             }
-            const auto &children{(**entry)->GetMemPoolChildrenConst()};
-            if (!children.empty()) {
-                job.walk.push_back(children.begin()->get()->GetTx().GetId());
+            // The next child in the mempool part. A held child goes with this
+            // body by the removal hook, as any held descendant does.
+            auto child{m_holding->ChildAfter(frame.key, frame.last_child)};
+            while (child) {
+                const auto child_node{m_holding->FindInPool(*child)};
+                if (child_node && !child_node->held) break;
+                frame.last_child = child;
+                child = m_holding->ChildAfter(frame.key, frame.last_child);
+                ++visits;
+            }
+            if (child) {
+                frame.last_child = child;
+                push(*child);
                 continue;
             }
-            const TxId txid{job.walk.back()};
+            const auto entry{m_mempool.GetIter(frame.key.txid)};
+            if (!entry || (**entry)->GetTx().GetHash() != frame.key.hash) {
+                job.walk.pop_back();
+                continue;
+            }
+            // A child that arrived behind the visit, before the last one
+            // visited in key order, goes first.
+            if (const auto &children{(**entry)->GetMemPoolChildrenConst()}; !children.empty()) {
+                push(SnowstormHolding::KeyOf(children.begin()->get()->GetTx()));
+                continue;
+            }
+            const TxId txid{frame.key.txid};
             job.walk.pop_back();
             ReturnRoom(SnowstormHolding::KeyOf((**entry)->GetTx()));
             m_mempool.RemoveStaged({*entry}, MemPoolRemovalReason::CONFLICT);
