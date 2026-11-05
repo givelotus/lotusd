@@ -721,6 +721,89 @@ BOOST_AUTO_TEST_CASE(sets_walk_sets_and_progress_count_in_holdings_room) {
     BOOST_CHECK_EQUAL(set.Usage(), 0U);
 }
 
+BOOST_AUTO_TEST_CASE(kept_progress_goes_only_to_more_charged_work_least_first) {
+    // §1.5 item 11: kept progress is evictable only by more charged work. An
+    // evictor's credit must exceed the progress's tokens, each eviction spends
+    // them, and the least charged goes first.
+    SnowstormHolding set{Small(16), pool};
+    const uint256 tip{uint256::ONE};
+    std::vector<SnowstormHolding::Key> keys;
+    for (uint8_t n{0}; n < 3; ++n) {
+        const auto tx{Body({COutPoint{TxIdOf(10 + n), 0}})};
+        set.ProgressFor(tx, tip).tokens = 10 * (n + 1);
+        keys.push_back(SnowstormHolding::KeyOf(*tx));
+    }
+    const SnowstormHolding::Key self{SnowstormHolding::KeyOf(*Body({COutPoint{TxIdOf(20), 0}}))};
+    const auto plan{[&](uint64_t credit, size_t need) {
+        SnowstormHolding::ProgressCredit made{credit, self, {}, 0};
+        set.PlanProgressEvictions(made, need);
+        return made;
+    }};
+    const size_t all{std::numeric_limits<size_t>::max()};
+    // 25 buys the 10, and what's left of it isn't more than 20.
+    auto made{plan(25, all)};
+    BOOST_CHECK(made.evict == std::vector<SnowstormHolding::Key>{keys[0]});
+    BOOST_CHECK_EQUAL(made.spent, 10U);
+    BOOST_CHECK_EQUAL(made.credit, 15U);
+    made = plan(31, all);
+    BOOST_CHECK((made.evict == std::vector<SnowstormHolding::Key>{keys[0], keys[1]}));
+    BOOST_CHECK_EQUAL(made.spent, 30U);
+    // Equal credit buys nothing: the most charged walk is never evicted.
+    BOOST_CHECK(plan(10, all).evict.empty());
+    // No more than the room needs.
+    BOOST_CHECK_EQUAL(plan(1000, 1).evict.size(), 1U);
+    // Never the evictor's own.
+    made = SnowstormHolding::ProgressCredit{1000, keys[0], {}, 0};
+    set.PlanProgressEvictions(made, all);
+    BOOST_CHECK((made.evict == std::vector<SnowstormHolding::Key>{keys[1], keys[2]}));
+}
+
+BOOST_AUTO_TEST_CASE(room_goes_from_named_then_progress_then_by_fee_rate) {
+    // §1.5 item 11: making room goes in this order: bodies named by
+    // HeldEvictable, then kept progress so evictable, then held bodies below
+    // the evictor's fee rate.
+    SnowstormHolding set{Small(16), pool};
+    const uint256 tip{uint256::ONE};
+    const auto cheap{Body({COutPoint{TxIdOf(1), 0}}, 1)};
+    Add(set, cheap, 1 * SATOSHI);
+    const auto waiting{Body({COutPoint{TxIdOf(2), 0}}, 2)};
+    set.ProgressFor(waiting, tip).tokens = 5;
+    const auto arrival{Body({COutPoint{TxIdOf(3), 0}}, 3)};
+    const size_t usage{SnowstormHolding::UsageOf(*arrival)};
+    // One byte short.
+    const size_t limit{set.Usage() + usage - 1};
+    // Without credit, the cheap body goes.
+    auto plan{set.PlanRoom(arrival->GetTotalSize(), 1000 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED,
+                           limit, usage)};
+    BOOST_REQUIRE(plan);
+    BOOST_CHECK_EQUAL(plan->size(), 1U);
+    // With more credit than the waiting progress has tokens, its progress goes
+    // instead, and the cheap body stays.
+    SnowstormHolding::ProgressCredit credit{6, SnowstormHolding::KeyOf(*arrival), {}, 0};
+    plan = set.PlanRoom(arrival->GetTotalSize(), 1000 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED, limit,
+                        usage, &credit);
+    BOOST_REQUIRE(plan);
+    BOOST_CHECK(plan->empty());
+    BOOST_CHECK(credit.evict == std::vector<SnowstormHolding::Key>{SnowstormHolding::KeyOf(*waiting)});
+    // Too little credit: the cheap body again.
+    credit = SnowstormHolding::ProgressCredit{5, SnowstormHolding::KeyOf(*arrival), {}, 0};
+    plan = set.PlanRoom(arrival->GetTotalSize(), 1000 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED, limit,
+                        usage, &credit);
+    BOOST_REQUIRE(plan);
+    BOOST_CHECK_EQUAL(plan->size(), 1U);
+    BOOST_CHECK(credit.evict.empty());
+    // A named body goes before the progress.
+    const auto name_cheap{[&](const SnowstormHolding::Key &key, uint64_t) {
+        return key == SnowstormHolding::KeyOf(*cheap);
+    }};
+    credit = SnowstormHolding::ProgressCredit{6, SnowstormHolding::KeyOf(*arrival), {}, 0};
+    plan = set.PlanRoom(arrival->GetTotalSize(), 1000 * SATOSHI, {}, NOT_FROZEN, name_cheap, limit,
+                        usage, &credit);
+    BOOST_REQUIRE(plan);
+    BOOST_CHECK_EQUAL(plan->size(), 1U);
+    BOOST_CHECK(credit.evict.empty());
+}
+
 BOOST_AUTO_TEST_CASE(a_walk_set_of_a_returned_body_is_its_own) {
     // A live body that leaves for a block and comes back is a new
     // incarnation: its new walk set isn't freed by the old one's users.
