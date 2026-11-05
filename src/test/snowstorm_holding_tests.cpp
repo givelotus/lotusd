@@ -46,7 +46,6 @@ void Add(SnowstormHolding &set, const CTransactionRef &tx, Amount fee, NodeId do
 
 const auto NOT_FROZEN{[](const SnowstormHolding::Key &) { return false; }};
 const auto NOT_NAMED{[](const SnowstormHolding::Key &, uint64_t) { return false; }};
-const auto NO_SPENDER{[](const COutPoint &) -> std::optional<TxHash> { return std::nullopt; }};
 
 SnowstormHolding::Limits Small(size_t bodies) {
     SnowstormHolding::Limits limits;
@@ -71,31 +70,29 @@ BOOST_AUTO_TEST_CASE(outpoint_limit_frees_a_place_and_lists_only_the_full_outpoi
     SnowstormHolding set{Small(16)};
     const COutPoint full{TxIdOf(1), 0};
     const COutPoint open{TxIdOf(2), 0};
-    const TxHash mempool_body{uint256::ONE};
-    const auto spender{[&](const COutPoint &outpoint) -> std::optional<TxHash> {
-        if (outpoint == full) return mempool_body;
-        return std::nullopt;
-    }};
+    const auto mempool_body{Body({full}, 1)};
+    set.OnMempoolAdd(*mempool_body);
     const auto second{Body({full}, 2)};
     const auto third{Body({full}, 3)};
-    BOOST_CHECK(set.OutpointsAtLimit(*second, spender).empty());
+    BOOST_CHECK(set.OutpointsAtLimit(*second).empty());
     Add(set, second, 100 * SATOSHI);
-    BOOST_CHECK(set.OutpointsAtLimit(*third, spender).empty());
+    BOOST_CHECK(set.OutpointsAtLimit(*third).empty());
     Add(set, third, 100 * SATOSHI);
 
     const auto fourth{Body({open, full}, 4)};
-    const auto over{set.OutpointsAtLimit(*fourth, spender)};
+    const auto over{set.OutpointsAtLimit(*fourth)};
     BOOST_REQUIRE_EQUAL(over.size(), 1U);
     BOOST_CHECK(over[0] == full);
     // A body already in the pool takes no other place.
-    BOOST_CHECK(set.OutpointsAtLimit(*second, spender).empty());
+    BOOST_CHECK(set.OutpointsAtLimit(*second).empty());
     // A held spender leaving frees a place, and the fourth fits.
     BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*second)));
-    BOOST_CHECK(set.OutpointsAtLimit(*fourth, spender).empty());
+    BOOST_CHECK(set.OutpointsAtLimit(*fourth).empty());
     Add(set, fourth, 100 * SATOSHI);
-    BOOST_CHECK_EQUAL(set.OutpointsAtLimit(*Body({full}, 5), spender).size(), 1U);
+    BOOST_CHECK_EQUAL(set.OutpointsAtLimit(*Body({full}, 5)).size(), 1U);
     // So does the mempool's body leaving.
-    BOOST_CHECK(set.OutpointsAtLimit(*Body({full}, 5), NO_SPENDER).empty());
+    set.OnMempoolRemove(*mempool_body);
+    BOOST_CHECK(set.OutpointsAtLimit(*Body({full}, 5)).empty());
 }
 
 BOOST_AUTO_TEST_CASE(a_full_set_displaces_named_then_cheaper_never_frozen) {
@@ -152,6 +149,26 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
         return k == SnowstormHolding::KeyOf(*child);
     }};
     BOOST_CHECK(!set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, keep, NOT_NAMED));
+}
+
+BOOST_AUTO_TEST_CASE(an_outpoints_entry_lives_while_a_body_spends_it) {
+    // §1.5 item 11: an entry lives exactly as long as some body in the pool,
+    // held or in the mempool part, spends its outpoint, with no persistence
+    // to the tip.
+    SnowstormHolding set{Small(16)};
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto held{Body(inputs)};
+    const auto mempool_body{Body({inputs[0]}, 1)};
+    Add(set, held, 100 * SATOSHI);
+    set.OnMempoolAdd(*mempool_body);
+    BOOST_CHECK_EQUAL(set.MapSize(), 64U);
+    // The held body leaves: only the outpoint the mempool's body spends stays.
+    BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*held)));
+    BOOST_CHECK_EQUAL(set.MapSize(), 1U);
+    set.OnMempoolRemove(*mempool_body);
+    BOOST_CHECK_EQUAL(set.MapSize(), 0U);
+    BOOST_CHECK(set.OutpointsAtLimit(*Body({inputs[0]}, 2)).empty());
 }
 
 BOOST_AUTO_TEST_CASE(size_limit_counts_bytes_too) {
@@ -272,6 +289,37 @@ BOOST_AUTO_TEST_CASE(a_charge_over_a_bucket_is_capped_at_a_full_bucket) {
     BOOST_CHECK_EQUAL(room_at, 1000000);
     BOOST_CHECK(!set.ChargeScripts(1, low, 100, 11, floor, 999000));
     BOOST_CHECK(set.ChargeScripts(1, low, 100, 11, floor, 1000010));
+}
+
+BOOST_AUTO_TEST_CASE(the_map_lists_every_spender_in_both_parts) {
+    // §1.5 item 11: one lookup finds every body in the pool spending an outpoint.
+    SnowstormHolding set{Small(16)};
+    const COutPoint shared{TxIdOf(1), 0};
+    const auto in_mempool{Body({shared})};
+    const auto held_a{Body({shared, COutPoint{TxIdOf(2), 0}})};
+    const auto held_b{Body({shared, COutPoint{TxIdOf(3), 0}})};
+    set.OnMempoolAdd(*in_mempool);
+    Add(set, held_a, SATOSHI);
+    Add(set, held_b, SATOSHI);
+    const auto *spenders{set.SpendersOf(shared)};
+    BOOST_REQUIRE(spenders);
+    BOOST_CHECK_EQUAL(spenders->size(), 3U);
+    BOOST_CHECK(set.MapMatches({in_mempool}));
+    BOOST_CHECK(!set.MapMatches({}));
+    // Leaving either part takes its entries out, and an empty entry goes.
+    set.Remove(SnowstormHolding::KeyOf(*held_b));
+    BOOST_CHECK(!set.SpendersOf(COutPoint{TxIdOf(3), 0}));
+    BOOST_CHECK_EQUAL(set.SpendersOf(shared)->size(), 2U);
+    set.OnMempoolRemove(*in_mempool);
+    BOOST_CHECK_EQUAL(set.SpendersOf(shared)->size(), 1U);
+    BOOST_CHECK(set.SpendersOf(shared)->front().held);
+    BOOST_CHECK(set.MapMatches({}));
+    // A clear of the mempool keeps the held entries, and a tip drops them.
+    set.OnMempoolAdd(*in_mempool);
+    set.OnMempoolClear();
+    BOOST_CHECK(set.MapMatches({}));
+    set.ClearForTip();
+    BOOST_CHECK_EQUAL(set.MapSize(), 0U);
 }
 
 BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {
