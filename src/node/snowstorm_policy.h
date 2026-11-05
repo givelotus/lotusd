@@ -35,6 +35,9 @@ enum class AdmissionVerdict {
     REFUSED_HOLD_LIMIT,
     //! Not validated, or over a transient limit. Another try may do.
     REFUSED_HOLD_BUDGET,
+    //! Its ancestry steps wait for a script bucket to refill, with progress
+    //! kept. Never reported: the host waits, then answers hold_budget.
+    WAIT_FOR_BUDGET,
 };
 
 /**
