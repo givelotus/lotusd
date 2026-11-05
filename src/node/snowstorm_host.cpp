@@ -2564,51 +2564,23 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
-    // What it can't coexist with: the mempool part's spenders of its inputs and
-    // those of its held ancestors, found in the conflict map, and the other body
-    // of its TxId. Their count is bounded by its depth and its inputs, not by
-    // what the mempool holds.
+    // What it can't coexist with: the other spenders of its inputs in the pool,
+    // found in the conflict map, and another body of its TxId.
     std::set<TxId> conflicts;
-    const auto collect{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        for (const CTxIn &in : body.vin) {
-            if (in.nFlags == 3) continue;
-            if (const auto spender{holding.MempoolSpenderOf(in.prevout)}) {
-                conflicts.insert(spender->txid);
-            }
+    for (const CTxIn &in : tx->vin) {
+        if (in.nFlags == 3) continue;
+        if (const auto *spenders{holding.SpendersOf(in.prevout)}) {
+            for (const auto &spender : *spenders) conflicts.insert(spender.key.txid);
         }
-        if (const auto variant{m_mempool.get(body.GetId())};
-            variant && variant->GetHash() != body.GetHash()) {
-            conflicts.insert(body.GetId());
-        }
-    }};
-    collect(*tx);
-    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-        collect(*holding.Find(ancestor)->tx);
+    }
+    if (const auto *variants{holding.Variants(tx->GetId())}; variants && !variants->empty()) {
+        conflicts.insert(tx->GetId());
     }
     for (const TxId &conflict : conflicts) {
         if (m_mempool.isAvalancheFinalizedPreConsensus(conflict)) {
             return AdmissionVerdict::REFUSED_CONTEXT;
         }
     }
-    // Validation sees neither held ancestor's spends, so a body spending a coin
-    // one of them spends, or a child of two that conflict, would pass it. Such a
-    // body is invalid in every state, and no honest node has it.
-    {
-        std::set<COutPoint> spent;
-        const auto spends_again{[&](const CTransaction &body) {
-            for (const CTxIn &in : body.vin) {
-                if (in.nFlags != 3 && !spent.insert(in.prevout).second) return true;
-            }
-            return false;
-        }};
-        if (spends_again(*tx)) return AdmissionVerdict::REFUSED_CONTEXT;
-        for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-            if (spends_again(*holding.Find(ancestor)->tx)) {
-                return AdmissionVerdict::REFUSED_CONTEXT;
-            }
-        }
-    }
-    HoldValidationArgs validation;
     if (conflicts.empty() && holding.HeldParents(*tx).empty()) {
         // Nothing in the way any more: the conflict left after ordinary admission
         // refused the body. It isn't for this path, and ordinary admission decides.
@@ -2616,45 +2588,29 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
-    // The body's mempool ancestry: validation resolves inputs from it, and none
-    // of it may be what this body would replace. Most bodies have no mempool
-    // parent and never walk, and a long chain can't make this one work without
-    // limit.
-    std::vector<TxId> walk;
-    std::set<TxId> seen;
-    const auto walk_from{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        const auto *node{holding.FindNode(SnowstormHolding::KeyOf(body))};
-        for (const auto &parent : node ? node->parents : holding.ParentLinksFor(body)) {
-            if (!holding.Find(parent)) walk.push_back(parent.txid);
-        }
-    }};
-    walk_from(*tx);
-    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-        walk_from(*holding.Find(ancestor)->tx);
-    }
-    while (!walk.empty()) {
-        const TxId next{walk.back()};
-        walk.pop_back();
-        if (!seen.insert(next).second) continue;
-        if (conflicts.count(next)) return AdmissionVerdict::REFUSED_CONTEXT;
+    // Its ancestry, held and mempool, must be conflict-free: no outpoint spent by
+    // two members, which covers a body displacing one of its own ancestors and a
+    // coin spent twice within its ancestry. Walk sets built here stay only while a
+    // held body uses them.
+    struct ReleaseWalks {
+        SnowstormHolding &holding;
+        ~ReleaseWalks() { holding.ReleaseUnusedWalkSets(); }
+    } release_walks{holding};
+    SnowstormHolding::AncestryResult ancestry{holding.BuildAncestry(*tx, HOLD_ANCESTOR_WALK)};
+    using AncestryStatus = SnowstormHolding::AncestryResult::Status;
+    if (ancestry.status == AncestryStatus::CONFLICT) return AdmissionVerdict::REFUSED_CONTEXT;
+    if (ancestry.status == AncestryStatus::WALK_LIMIT) {
         // The walk depends on the body and this node's mempool, so every donor
         // would meet the same bound: it's the node's limit. What gives it room is
         // still open in the contract, so for now nothing does until the tip.
-        if (seen.size() > HOLD_ANCESTOR_WALK) {
-            budget.scope = HoldScope::NODE;
-            return AdmissionVerdict::REFUSED_HOLD_BUDGET;
-        }
-        const auto entry{m_mempool.GetIter(next)};
-        if (!entry) continue;
-        validation.ancestors.push_back((**entry)->GetSharedTx());
-        for (const auto &parent : (**entry)->GetMemPoolParentsConst()) {
-            walk.push_back(parent.get()->GetTx().GetId());
-        }
+        budget.scope = HoldScope::NODE;
+        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
     }
-    // Validation sees the chain and this ancestry, held and mempool, and
+    // Validation sees the chain and the outputs of its parents in the pool, and
     // nothing else of the pool.
-    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
-        validation.ancestors.push_back(holding.Find(ancestor)->tx);
+    HoldValidationArgs validation;
+    for (const auto &parent : ancestry.parents) {
+        if (const auto *node{holding.FindNode(parent)}) validation.ancestors.push_back(node->tx);
     }
 
     if (holding.DonorAtLimit(donor)) {
@@ -2754,6 +2710,9 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     body.sig_checks = sig_checks;
     body.first_donor = donor;
     body.depth = holding.DepthOf(*tx);
+    body.parents = std::move(ancestry.parents);
+    body.ancestry = std::move(ancestry.set);
+    body.walk_parents = std::move(ancestry.walk_parents);
     const uint64_t entry_id{body.entry_id};
     holding.Insert(std::move(body));
     m_journal->OnTxHeld(tx, entry_id, donor);
@@ -2960,6 +2919,10 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         }
         held->entry_id = m_mempool.AllocateEntryId();
         held->depth = m_holding->DepthOf(*winner);
+        // Its parents may have moved in meanwhile: link and build it afresh.
+        held->parents.reset();
+        held->ancestry.reset();
+        held->walk_parents.clear();
         const uint64_t entry_id{held->entry_id};
         const NodeId first_donor{held->first_donor};
         m_holding->Insert(std::move(*held));
