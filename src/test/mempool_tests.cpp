@@ -708,6 +708,95 @@ BOOST_AUTO_TEST_CASE(MempoolSizeLimitTest) {
     // ... with a 1/4 halflife when mempool is < 1/4 its target size
 }
 
+namespace {
+/** A part sharing the budget that sets the limit and keeps what it names. */
+struct KeepingRoom : MempoolSharedRoom {
+    size_t limit{0};
+    std::set<TxId> kept;
+    size_t MempoolLimit(size_t, size_t) override { return limit; }
+    size_t MempoolLimitNow(size_t) const override { return limit; }
+    std::function<bool(const TxId &)> TrimKeep() override {
+        return [this](const TxId &txid) { return kept.count(txid) != 0; };
+    }
+};
+
+CMutableTransaction SpendOf(const COutPoint &prevout, int salt) {
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vin[0].prevout = prevout;
+    tx.vin[0].scriptSig = CScript() << salt;
+    tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = CScript() << OP_1;
+    tx.vout[0].nValue = 10 * COIN;
+    return tx;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(a_shared_room_keeps_what_it_names_from_trim_and_expiry) {
+    CTxMemPool &pool = *Assert(m_node.mempool);
+    LOCK2(cs_main, pool.cs);
+    CCoinsViewCache &coins{m_node.chainman->ActiveChainstate().CoinsTip()};
+    KeepingRoom room;
+    pool.SetSharedRoom(&room);
+    TestMemPoolEntryHelper entry;
+    const int64_t now{GetTime()};
+    // The kept parent has the lowest fee rate; its child is kept with it.
+    const auto kept_parent{SpendOf(COutPoint{}, 1)};
+    const auto kept_child{SpendOf(COutPoint{kept_parent.GetId(), 0}, 2)};
+    const auto other{SpendOf(COutPoint{}, 3)};
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).Time(now).FromTx(kept_parent));
+    pool.addUnchecked(entry.Fee(90000 * SATOSHI).Time(now).FromTx(kept_child));
+    pool.addUnchecked(entry.Fee(50000 * SATOSHI).Time(now).FromTx(other));
+    room.kept = {kept_parent.GetId(), kept_child.GetId()};
+    room.limit = 1;
+    pool.LimitSize(coins);
+    BOOST_CHECK(pool.exists(kept_parent.GetId()));
+    BOOST_CHECK(pool.exists(kept_child.GetId()));
+    BOOST_CHECK(!pool.exists(other.GetId()));
+    // Expiry spares them too, and takes the rest.
+    pool.addUnchecked(entry.Fee(50000 * SATOSHI).Time(now).FromTx(other));
+    room.limit = std::numeric_limits<size_t>::max();
+    SetMockTime(now + count_seconds(pool.m_opts.expiry) + 1);
+    pool.LimitSize(coins);
+    BOOST_CHECK(pool.exists(kept_parent.GetId()));
+    BOOST_CHECK(pool.exists(kept_child.GetId()));
+    BOOST_CHECK(!pool.exists(other.GetId()));
+    SetMockTime(0);
+    pool.SetSharedRoom(nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(the_min_fee_decays_by_the_shared_limit) {
+    // The rolling minimum fee decays faster the emptier the mempool is
+    // against its limit; with a part sharing the budget, that's the limit it
+    // sets, not the configured size.
+    CTxMemPool &pool = *Assert(m_node.mempool);
+    KeepingRoom room;
+    const auto low{SpendOf(COutPoint{}, 4)};
+    const auto high{SpendOf(COutPoint{}, 5)};
+    {
+        LOCK2(cs_main, pool.cs);
+        TestMemPoolEntryHelper entry;
+        pool.addUnchecked(entry.Fee(1000 * SATOSHI).Time(GetTime()).FromTx(low));
+        pool.addUnchecked(entry.Fee(90000 * SATOSHI).Time(GetTime()).FromTx(high));
+        pool.TrimToSize(pool.DynamicMemoryUsage() - 1);
+        BOOST_REQUIRE(!pool.exists(low.GetId()));
+        // As full as its shared limit: the slowest decay.
+        room.limit = pool.DynamicMemoryUsage();
+        pool.SetSharedRoom(&room);
+    }
+    SetMockTime(1000);
+    const Amount start{pool.GetMinFee(1).GetFeePerK()};
+    BOOST_REQUIRE(start > Amount::zero());
+    std::vector<CTransactionRef> none;
+    DisconnectedBlockTransactions disconnected;
+    WITH_LOCK(pool.cs, disconnected.removeForBlock(none, pool));
+    SetMockTime(1000 + CTxMemPool::ROLLING_FEE_HALFLIFE / 4);
+    // A quarter of a full halflife: well above half.
+    BOOST_CHECK_GT(pool.GetMinFee().GetFeePerK(), start / 2 + 2 * SATOSHI);
+    SetMockTime(0);
+    WITH_LOCK(pool.cs, pool.SetSharedRoom(nullptr));
+}
+
 // expectedSize can be smaller than correctlyOrderedIds.size(), since we
 // might be testing intermediary states. Just avoiding some slice operations,
 void CheckDisconnectPoolOrder(DisconnectedBlockTransactions &disconnectPool,
