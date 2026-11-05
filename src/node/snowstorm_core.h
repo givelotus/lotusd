@@ -34,10 +34,10 @@ using SnowstormCoreFactory =
     std::function<std::unique_ptr<SnowstormCore>(snowstorm::v2::Config)>;
 
 /**
- * Called by the admission worker with cs_main held and the mempool lock free,
- * after ordinary admission refused a body and before the holding set is tried.
- * Only tests set it: a change to the mempool in that gap can't be forced
- * otherwise.
+ * Called by the admission worker with no lock held, after ordinary admission
+ * refused a body and before each step of trying the holding set, so the first
+ * call comes before the first step. Only tests set it: a change between steps
+ * can't be forced otherwise.
  */
 using SnowstormBeforeHold = std::function<void()>;
 
