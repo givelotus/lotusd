@@ -368,7 +368,8 @@ public:
      * descendants, never a frozen one. As much as it can, if not all.
      */
     std::vector<Key> PlanShrink(size_t target, const std::function<bool(const Key &)> &is_frozen,
-                                const std::function<bool(const Key &, uint64_t)> &evictable) const;
+                                const std::function<bool(const Key &, uint64_t)> &evictable,
+                                bool by_fee_rate = true) const;
 
     /**
      * Hold a body. Without a built ancestry, it's built here, and a body whose
