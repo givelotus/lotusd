@@ -560,9 +560,48 @@ BOOST_AUTO_TEST_CASE(a_held_chain_nests_its_ancestry_sets) {
     BOOST_CHECK(set.Consistent());
 }
 
-BOOST_AUTO_TEST_CASE(a_walk_set_is_built_once_for_held_siblings) {
+/** Run a body's progress to the end in steps of `units`, returning the largest step. */
+size_t StepToEnd(SnowstormHolding &set, SnowstormHolding::Progress &progress, size_t units,
+                 size_t walk_limit = std::numeric_limits<size_t>::max()) {
+    size_t largest{0};
+    while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
+        largest = std::max(largest, set.Advance(progress, units, walk_limit));
+    }
+    return largest;
+}
+
+/** Hold a body with the ancestry its finished progress built, then end the progress. */
+void HoldFrom(SnowstormHolding &set, SnowstormHolding::Progress &progress) {
+    BOOST_REQUIRE(set.Revalidate(progress));
+    auto result{set.ResultOf(progress)};
+    BOOST_REQUIRE(result.status == SnowstormHolding::AncestryResult::Status::OK);
+    SnowstormHolding::Body body;
+    body.first_donor = 1;
+    body.ancestry = std::move(result.set);
+    body.walk_refs = std::move(result.walk_refs);
+    const auto key{SnowstormHolding::KeyOf(*progress.tx)};
+    BOOST_REQUIRE(set.Insert(progress.tx, SATOSHI, 0, std::move(body), std::move(result.parents)));
+    set.EndProgress(key);
+}
+
+std::vector<SnowstormHolding::Key> Members(const SnowstormHolding::Ancestry &set) {
+    std::vector<SnowstormHolding::Key> members;
+    set.ForEach(0, set.size(), [&](const SnowstormHolding::Key &k) { members.push_back(k); });
+    return members;
+}
+
+//! A live body's walk set, by its key and its incarnation now.
+SnowstormHolding::WalkRef WalkOf(const CTxMemPool &pool, const CTransactionRef &tx)
+    EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+    return {SnowstormHolding::KeyOf(*tx), (**pool.GetIter(tx->GetId()))->GetEntryId()};
+}
+
+BOOST_AUTO_TEST_CASE(a_walk_set_lives_while_a_progress_or_a_body_uses_it) {
+    // §1.5 item 11, walk sets: one goes only with the last body that uses it,
+    // and progress over several steps keeps it meanwhile.
     LOCK2(::cs_main, pool.cs);
     SnowstormHolding set{Small(16), pool};
+    const uint256 tip{uint256::ONE};
     // A live chain of 20 under one live parent.
     auto top{Body({COutPoint{TxIdOf(1), 0}})};
     Live(pool, top);
@@ -572,27 +611,149 @@ BOOST_AUTO_TEST_CASE(a_walk_set_is_built_once_for_held_siblings) {
         Live(pool, top);
         live.push_back(top);
     }
+    const SnowstormHolding::WalkRef walk{WalkOf(pool, top)};
     const auto first{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
-    const auto built{set.BuildAncestry(*first, NO_WALK_LIMIT)};
-    BOOST_CHECK(built.status == Status::OK);
-    BOOST_CHECK_EQUAL(built.walked, 20U);
-    BOOST_CHECK_EQUAL(built.set->size(), 21U);
-    Add(set, first, SATOSHI);
-    BOOST_CHECK_EQUAL(set.WalkSetCount(), 1U);
-    // A sibling walks nothing: the set is shared while a held body uses it.
+    auto &progress{set.ProgressFor(first, tip)};
+    // The walk ends in an early step, and later steps still find the set.
+    while (progress.stage == SnowstormHolding::Progress::Stage::SOURCES) {
+        set.Advance(progress, 4, NO_WALK_LIMIT);
+    }
+    BOOST_CHECK_EQUAL(progress.walked, 20U);
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(walk), 1U);
+    StepToEnd(set, progress, 4);
+    BOOST_CHECK(set.Consistent());
+    HoldFrom(set, progress);
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(walk), 1U);
+    BOOST_CHECK(set.Consistent());
+    // A sibling walks nothing.
     const auto second{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(3), 0}})};
-    const auto again{set.BuildAncestry(*second, NO_WALK_LIMIT)};
-    BOOST_CHECK_EQUAL(again.walked, 0U);
-    // It conflicts with its sibling directly, which makes it a holding
-    // candidate, not an ancestry conflict.
-    BOOST_CHECK(again.status == Status::OK);
-    // The limit stops a walk that would pass it.
-    BOOST_CHECK(set.BuildAncestry(*Body({COutPoint{live[5]->GetId(), 0}}, 9), 3).status ==
-                Status::WALK_LIMIT);
-    set.ReleaseUnusedWalkSets();
+    auto &sibling{set.ProgressFor(second, tip)};
+    StepToEnd(set, sibling, 4);
+    BOOST_CHECK_EQUAL(sibling.walked, 0U);
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(walk), 2U);
+    BOOST_CHECK(set.Consistent());
+    // A progress that ends without a body gives its reference back.
+    set.EndProgress(SnowstormHolding::KeyOf(*second));
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(walk), 1U);
+    // A walk that passes its limit holds nothing once ended.
+    const auto limited{Body({COutPoint{live[5]->GetId(), 0}}, 9)};
+    auto &stopped{set.ProgressFor(limited, tip)};
+    StepToEnd(set, stopped, 2, 3);
+    BOOST_CHECK(set.ResultOf(stopped).status == Status::WALK_LIMIT);
+    set.EndProgress(SnowstormHolding::KeyOf(*limited));
     BOOST_CHECK_EQUAL(set.WalkSetCount(), 1U);
     set.Remove(SnowstormHolding::KeyOf(*first));
     BOOST_CHECK_EQUAL(set.WalkSetCount(), 0U);
+    BOOST_CHECK(set.Consistent());
+}
+
+BOOST_AUTO_TEST_CASE(a_walk_set_of_a_returned_body_is_its_own) {
+    // A live body that leaves for a block and comes back is a new
+    // incarnation: its new walk set isn't freed by the old one's users.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const uint256 tip{uint256::ONE};
+    const auto m{Body({COutPoint{TxIdOf(1), 0}})};
+    Live(pool, m);
+    const SnowstormHolding::WalkRef old_set{WalkOf(pool, m)};
+    const auto a{Body({COutPoint{m->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
+    auto &for_a{set.ProgressFor(a, tip)};
+    StepToEnd(set, for_a, 4);
+    HoldFrom(set, for_a);
+    // Leaves, keeping its held child, as for a block, and comes back.
+    pool.removeRecursive(*m, MemPoolRemovalReason::BLOCK);
+    Live(pool, m);
+    const SnowstormHolding::WalkRef new_set{WalkOf(pool, m)};
+    BOOST_REQUIRE(!(old_set == new_set));
+    const auto b{Body({COutPoint{m->GetId(), 0}, COutPoint{TxIdOf(3), 0}})};
+    auto &for_b{set.ProgressFor(b, tip)};
+    StepToEnd(set, for_b, 4);
+    BOOST_CHECK_EQUAL(for_b.walked, 1U);
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(old_set), 1U);
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(new_set), 1U);
+    set.Remove(SnowstormHolding::KeyOf(*a));
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(old_set), 0U);
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(new_set), 1U);
+    HoldFrom(set, for_b);
+    BOOST_CHECK_EQUAL(set.WalkSetUsers(new_set), 1U);
+    BOOST_CHECK(set.Consistent());
+}
+
+BOOST_AUTO_TEST_CASE(a_walk_copies_a_known_walk_set_within_its_units) {
+    // §1.5 item 11, steps: a known walk set met in a walk is copied a member a
+    // unit, within the step, and its members count toward the walk limit.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const uint256 tip{uint256::ONE};
+    auto top{Body({COutPoint{TxIdOf(1), 0}})};
+    Live(pool, top);
+    std::vector<CTransactionRef> live{top};
+    for (uint64_t n{1}; n < 40; ++n) {
+        top = Body({COutPoint{top->GetId(), 0}});
+        Live(pool, top);
+        live.push_back(top);
+    }
+    // A held body under the 21st keeps that body's walk set of 21.
+    const auto low{Body({COutPoint{live[20]->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
+    auto &for_low{set.ProgressFor(low, tip)};
+    StepToEnd(set, for_low, 1000);
+    HoldFrom(set, for_low);
+    // A body under the 40th walks 19 and copies 21, four units a step at most.
+    const auto high{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(3), 0}})};
+    auto &for_high{set.ProgressFor(high, tip)};
+    while (for_high.stage == SnowstormHolding::Progress::Stage::SOURCES) {
+        BOOST_CHECK_LE(set.Advance(for_high, 4, NO_WALK_LIMIT), 4U);
+        BOOST_CHECK(set.Consistent());
+    }
+    StepToEnd(set, for_high, 4);
+    BOOST_CHECK(set.ResultOf(for_high).status == Status::OK);
+    BOOST_CHECK_EQUAL(for_high.walked, 40U);
+    BOOST_CHECK_EQUAL(set.ResultOf(for_high).set->size(), 41U);
+    set.EndProgress(SnowstormHolding::KeyOf(*high));
+    // With a limit of 30, the copied members pass it.
+    const auto limited{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(4), 0}})};
+    auto &for_limited{set.ProgressFor(limited, tip)};
+    StepToEnd(set, for_limited, 4, 30);
+    BOOST_CHECK(set.ResultOf(for_limited).status == Status::WALK_LIMIT);
+    set.EndProgress(SnowstormHolding::KeyOf(*limited));
+    BOOST_CHECK_EQUAL(set.WalkSetCount(), 1U);
+    BOOST_CHECK(set.Consistent());
+}
+
+BOOST_AUTO_TEST_CASE(choosing_variants_keeps_within_its_units) {
+    // §1.5 item 11, steps: each test of a variant against a source is a unit.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(32), pool};
+    const uint256 tip{uint256::ONE};
+    std::vector<COutPoint> inputs;
+    for (uint8_t n{1}; n <= 8; ++n) {
+        const auto held{Native({COutPoint{TxIdOf(n), 0}}, 1, 0, 2)};
+        const auto live{Native({COutPoint{TxIdOf(n), 0}}, 2, 0, 2)};
+        Add(set, held, SATOSHI);
+        Live(pool, live);
+        inputs.emplace_back(held->GetId(), 0);
+    }
+    const auto child{Body(inputs)};
+    auto &progress{set.ProgressFor(child, tip)};
+    while (progress.stage == SnowstormHolding::Progress::Stage::SOURCES) {
+        set.Advance(progress, 2, NO_WALK_LIMIT);
+    }
+    BOOST_REQUIRE(progress.stage == SnowstormHolding::Progress::Stage::VARIANTS);
+    size_t calls{0};
+    while (progress.stage == SnowstormHolding::Progress::Stage::VARIANTS) {
+        BOOST_CHECK_LE(set.Advance(progress, 2, NO_WALK_LIMIT), 2U);
+        ++calls;
+    }
+    // Eight parents, a variant each, tested against eight sources.
+    BOOST_CHECK_GE(calls, 16U);
+    StepToEnd(set, progress, 2);
+    BOOST_CHECK(set.Revalidate(progress));
+    const auto stepped{set.ResultOf(progress)};
+    const auto whole{set.BuildAncestry(*child, NO_WALK_LIMIT)};
+    BOOST_CHECK(stepped.status == whole.status);
+    BOOST_CHECK(stepped.parents == whole.parents);
+    set.EndProgress(SnowstormHolding::KeyOf(*child));
+    BOOST_CHECK(set.Consistent());
 }
 
 BOOST_AUTO_TEST_CASE(an_ancestry_that_spends_one_coin_twice_is_a_conflict) {
@@ -669,6 +830,53 @@ BOOST_AUTO_TEST_CASE(a_variant_in_the_ancestry_is_the_one_linked) {
     std::sort(linked.begin(), linked.end());
     BOOST_CHECK(set.FindInPool(key(child))->parents == linked);
     BOOST_CHECK(set.Consistent());
+}
+
+BOOST_AUTO_TEST_CASE(progress_in_small_steps_reaches_the_same_ancestry) {
+    // §1.5 item 11, steps and progress: one unit at a time, kept between calls.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    auto top{Body({COutPoint{TxIdOf(1), 0}})};
+    Live(pool, top);
+    for (uint64_t n{1}; n < 12; ++n) {
+        top = Body({COutPoint{top->GetId(), 0}});
+        Live(pool, top);
+    }
+    const auto held{Body({COutPoint{TxIdOf(2), 0}})};
+    Add(set, held, SATOSHI);
+    const auto body{Body({COutPoint{top->GetId(), 0}, COutPoint{held->GetId(), 0}})};
+    const auto whole{set.BuildAncestry(*body, NO_WALK_LIMIT)};
+    const uint256 tip{uint256::ONE};
+    auto &progress{set.ProgressFor(body, tip)};
+    size_t steps{0};
+    while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
+        BOOST_REQUIRE_LE(set.Advance(progress, 1, NO_WALK_LIMIT), 3U);
+        ++steps;
+    }
+    BOOST_CHECK_GT(steps, 12U);
+    BOOST_CHECK(set.Revalidate(progress));
+    const auto stepped{set.ResultOf(progress)};
+    BOOST_CHECK(stepped.status == Status::OK);
+    BOOST_CHECK(Members(*stepped.set) == Members(*whole.set));
+    BOOST_CHECK(stepped.parents == whole.parents);
+    // The same body on the same tip keeps it; another tip starts afresh.
+    BOOST_CHECK(&set.ProgressFor(body, tip) == &progress);
+    BOOST_CHECK(progress.stage == SnowstormHolding::Progress::Stage::DONE);
+    // A held parent that left and came back is a new incarnation: read again.
+    set.Remove(key(held));
+    Add(set, held, SATOSHI);
+    BOOST_CHECK(!set.Revalidate(progress));
+    BOOST_CHECK(progress.stage == SnowstormHolding::Progress::Stage::SOURCES);
+    while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
+        set.Advance(progress, 4, NO_WALK_LIMIT);
+    }
+    BOOST_CHECK(set.Revalidate(progress));
+    BOOST_CHECK(Members(*set.ResultOf(progress).set) == Members(*whole.set));
+    BOOST_CHECK(&set.ProgressFor(body, uint256::ZERO) == &progress);
+    BOOST_CHECK(progress.stage == SnowstormHolding::Progress::Stage::SOURCES);
+    set.EndProgress(key(body));
+    BOOST_CHECK_EQUAL(set.ProgressCount(), 0U);
 }
 
 BOOST_AUTO_TEST_CASE(held_descendants_come_parents_first_across_branches) {

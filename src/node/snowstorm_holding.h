@@ -60,6 +60,20 @@ public:
      * Persistent, so a child's set shares its parent's nodes.
      */
     using Ancestry = PersistentSet<Key, KeyLess, KeyPriority>;
+    /**
+     * A live body's walk set, by its key and incarnation: a body that leaves
+     * and comes back has a new incarnation, and so a new set.
+     */
+    struct WalkRef {
+        Key key;
+        uint64_t incarnation{0};
+        bool operator==(const WalkRef &o) const {
+            return key == o.key && incarnation == o.incarnation;
+        }
+        bool operator<(const WalkRef &o) const {
+            return key == o.key ? incarnation < o.incarnation : key < o.key;
+        }
+    };
 
     struct Limits {
         //! H: bodies held at once
@@ -97,8 +111,8 @@ public:
         int depth{0};
         //! Itself and its ancestors in the pool. Empty if never built.
         std::optional<Ancestry> ancestry;
-        //! Live parents whose walk sets its ancestry used
-        std::vector<Key> walk_parents;
+        //! The walk sets its ancestry used, each holding a reference for it
+        std::vector<WalkRef> walk_refs;
     };
 
     /** What BuildAncestry found for a body not yet in the pool. */
@@ -115,7 +129,9 @@ public:
         Status status{Status::OK};
         std::optional<Ancestry> set;
         std::vector<Key> parents;
-        std::vector<Key> walk_parents;
+        //! The walk sets the set used. A body inserted with them takes its own
+        //! references.
+        std::vector<WalkRef> walk_refs;
         //! Work done: live bodies walked, members merged, spenders tested
         size_t walked{0}, merged{0}, looked_up{0};
     };
@@ -139,21 +155,87 @@ public:
     std::set<Key> HeldAncestors(const CTransaction &tx) const;
 
     /**
-     * Build the ancestry of a body not in the pool and check it's conflict-free
-     * (§1.5 item 11, ancestry consistency). Its set comes from its held parents'
-     * sets, merged only when neither contains the other parent, and from a walk
-     * set per live parent, built here once with at most `walk_limit` bodies
-     * walked and kept for its siblings. Then every spender of an input of the
-     * body, or of a member newly added to the set, is tested for membership.
+     * Building a body's ancestry in bounded steps (§1.5 item 11, steps, progress
+     * and commit), kept between them, keyed by the body's (ID, hash).
+     *
+     * Its set comes from its held parents' sets, merged only when neither
+     * contains the other parent, and from a walk set per live parent, walked
+     * once and kept for its siblings. Then every spender of an input of the
+     * body, or of a member newly added to the set, is tested for membership
+     * (ancestry consistency). Each source is a snapshot, so a step reads nothing
+     * that changed under it except through Revalidate.
+     */
+    struct Progress {
+        enum class Stage { SOURCES, VARIANTS, MERGE, LOOKUP, DONE };
+        CTransactionRef tx;
+        uint256 tip;
+        Stage stage{Stage::SOURCES};
+        //! Its parents in the pool, their incarnations and whether held, as
+        //! each source was read
+        std::vector<Key> parents;
+        std::vector<uint64_t> incarnations;
+        std::vector<bool> held;
+        //! Each parent's ancestry: a held parent's set or a live parent's
+        //! walk set. Unset until read.
+        std::vector<std::optional<Ancestry>> sources;
+        //! The next parent, source or added member, by stage
+        size_t next{0};
+        //! A walk under way for parents[next]
+        std::optional<Ancestry> walk;
+        std::vector<Key> walk_stack;
+        //! A known walk set being copied into the walk, and how far
+        std::optional<WalkRef> copying;
+        size_t copy_at{0};
+        //! The walk sets its sources came from: one reference each, released
+        //! when the progress ends or the source is read again
+        std::vector<WalkRef> walk_refs;
+        //! Choosing variants: the variant of parents[next], and the source
+        //! tested against it
+        size_t variant_at{0}, source_at{0};
+        bool replaced{false};
+        bool variants_done{false};
+        size_t base{0};
+        //! Members of sources[next] read so far, merging
+        size_t merge_at{0};
+        std::optional<Ancestry> set;
+        std::vector<Key> added;
+        AncestryResult::Status status{AncestryResult::Status::OK};
+        size_t walked{0}, merged{0}, looked_up{0};
+        //! Step tokens charged for it since it last started from nothing,
+        //! not counting its input charge
+        uint64_t tokens{0};
+    };
+    //! The kept progress of this body on this tip, started afresh if none.
+    Progress &ProgressFor(const CTransactionRef &tx, const uint256 &tip);
+    Progress *FindProgress(const Key &key);
+    //! End a body's progress, releasing the walk sets it uses.
+    void EndProgress(const Key &key);
+    size_t ProgressCount() const { return m_progress.size(); }
+    /**
+     * Run at most about `units` of work: a body walked, a member merged or a
+     * spender looked up is one. Returns the units used.
+     */
+    size_t Advance(Progress &progress, size_t units, size_t walk_limit);
+    /**
+     * Whether every parent is still in the pool, with the incarnation and part
+     * it had, and no new one has come. If not, the changed sources are read
+     * again and the merge and lookups redone, by the next steps.
+     */
+    bool Revalidate(Progress &progress);
+    //! The result of finished progress.
+    AncestryResult ResultOf(const Progress &progress) const;
+    /**
+     * Build an ancestry at once, as Advance with no step limit would. The
+     * result holds no reference: a walk set it built goes at once unless
+     * something else uses it.
      */
     AncestryResult BuildAncestry(const CTransaction &tx, size_t walk_limit);
-    //! Free the walk sets no held body uses.
-    void ReleaseUnusedWalkSets();
+    //! Walk sets kept: each goes with the last progress or body using it.
     size_t WalkSetCount() const { return m_walk_sets.size(); }
+    //! The references to a walk set, 0 if there is none.
+    size_t WalkSetUsers(const WalkRef &ref) const;
     //! A held body's ancestry, if built.
     const Ancestry *AncestryOf(const Key &key) const;
-    //! A live body left: its walk set goes with it. Held bodies keep their sets.
-    void OnMempoolRemove(const Key &key);
 
     bool DonorAtLimit(NodeId donor) const;
 
@@ -171,6 +253,17 @@ public:
     bool ChargeScripts(NodeId donor, Amount fee, size_t size, size_t inputs,
                        int64_t floor_sat_per_kb, int64_t now_us,
                        bool *node_short = nullptr, int64_t *room_at_us = nullptr);
+    /**
+     * Charge a step of ancestry work before it runs: at most `wanted` units,
+     * and what both buckets can pay. Returns the units charged, 0 if a bucket
+     * is dry, with node_short and room_at_us as for ChargeScripts, room_at_us
+     * being when both hold `wanted`.
+     */
+    size_t ChargeSteps(NodeId donor, size_t wanted, int64_t now_us,
+                       bool *node_short = nullptr, int64_t *room_at_us = nullptr);
+    //! Give back what a step charged and didn't use, or, negative, charge
+    //! what it used beyond its charge.
+    void AdjustSteps(NodeId donor, int64_t units);
 
     /**
      * The outpoints of `tx` at the outpoint limit, ascending: those with that
@@ -288,15 +381,23 @@ private:
     //! A body's position by fee rate, lowest first.
     std::set<RateKey> m_by_rate;
     KeyPriority m_priority;
-    //! A live body's live ancestry, itself included, while held bodies use it.
-    //! It can't change while the body lives within a tip.
+    //! A live body's live ancestry, itself included, while a progress or a
+    //! held body uses it. It can't change while that incarnation lives within a
+    //! tip: an ancestor leaves only with it, or for a block.
     struct WalkSet {
         Ancestry set;
         size_t users{0};
     };
-    std::map<Key, WalkSet> m_walk_sets;
-    //! The walk set of a live body, walking at most `limit` new bodies.
-    const WalkSet *WalkSetOf(const Key &key, size_t limit, size_t &walked);
+    std::map<WalkRef, WalkSet> m_walk_sets;
+    //! Run a progress to the end, holding its references.
+    Progress BuildProgress(const CTransaction &tx, size_t walk_limit);
+    //! A walk set for this live body as it is now, if one is kept.
+    WalkSet *CurrentWalkSet(const Key &key, WalkRef *ref = nullptr);
+    void AcquireWalkSet(const WalkRef &ref);
+    void ReleaseWalkSet(const WalkRef &ref);
+    //! Release every reference a progress holds.
+    void ReleaseProgress(Progress &progress);
+    std::map<Key, Progress> m_progress;
     std::map<NodeId, size_t> m_per_donor;
     size_t m_bytes{0};
 

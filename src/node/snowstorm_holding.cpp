@@ -284,6 +284,42 @@ bool SnowstormHolding::ChargeScripts(NodeId donor, Amount fee, size_t size,
     return true;
 }
 
+size_t SnowstormHolding::ChargeSteps(NodeId donor, size_t wanted, int64_t now_us,
+                                     bool *node_short, int64_t *room_at_us) {
+    const uint64_t donor_rate{m_limits.budget_rate / m_limits.donor_rate_divisor};
+    // A step is never larger than a bucket.
+    wanted = std::min<size_t>(wanted, size_t(donor_rate));
+    const double node_tokens{Refill(m_node_bucket, m_limits.budget_rate, now_us)};
+    if (m_donor_buckets.size() >= MAX_DONOR_BUCKETS && !m_donor_buckets.count(donor)) {
+        m_donor_buckets.clear();
+    }
+    Bucket &donor_bucket{m_donor_buckets[donor]};
+    const double donor_tokens{Refill(donor_bucket, donor_rate, now_us)};
+    const size_t units{size_t(std::max(0.0, std::min(node_tokens, donor_tokens)))};
+    if (units == 0) {
+        if (node_short) *node_short = node_tokens < 1;
+        if (room_at_us) {
+            *room_at_us =
+                std::max(RoomAt(node_tokens, double(wanted), m_limits.budget_rate, now_us),
+                         RoomAt(donor_tokens, double(wanted), donor_rate, now_us));
+        }
+        return 0;
+    }
+    const size_t charged{std::min(units, wanted)};
+    m_node_bucket.tokens -= double(charged);
+    donor_bucket.tokens -= double(charged);
+    return charged;
+}
+
+void SnowstormHolding::AdjustSteps(NodeId donor, int64_t units) {
+    const uint64_t donor_rate{m_limits.budget_rate / m_limits.donor_rate_divisor};
+    m_node_bucket.tokens = std::min(double(m_limits.budget_rate), m_node_bucket.tokens + double(units));
+    if (auto it{m_donor_buckets.find(donor)}; it != m_donor_buckets.end()) {
+        it->second.tokens = std::min(double(donor_rate), it->second.tokens + double(units));
+    }
+}
+
+
 std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(const CTransaction &tx) const {
     // The same body again, held or live, takes no other place.
     const Key self{KeyOf(tx)};
@@ -344,137 +380,448 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     return plan;
 }
 
-const SnowstormHolding::WalkSet *SnowstormHolding::WalkSetOf(const Key &key, size_t limit,
-                                                              size_t &walked) {
-    if (auto it{m_walk_sets.find(key)}; it != m_walk_sets.end()) return &it->second;
-    Ancestry set{m_priority};
-    std::vector<Key> stack{key};
-    while (!stack.empty()) {
-        const Key next{stack.back()};
-        stack.pop_back();
-        if (!set.insert(next)) continue;
-        if (++walked > limit) return nullptr;
-        const auto node{FindInPool(next)};
-        if (!node) continue;
-        for (const Key &parent : node->parents) {
-            if (set.contains(parent)) continue;
-            // A parent's walk set already holds its whole ancestry.
-            if (auto cached{m_walk_sets.find(parent)}; cached != m_walk_sets.end()) {
-                cached->second.set.ForEach(0, cached->second.set.size(),
-                                           [&](const Key &member) { set.insert(member); });
-                continue;
+SnowstormHolding::Progress &SnowstormHolding::ProgressFor(const CTransactionRef &tx,
+                                                          const uint256 &tip) {
+    auto [it, fresh]{m_progress.try_emplace(KeyOf(*tx))};
+    if (fresh || it->second.tip != tip) {
+        ReleaseProgress(it->second);
+        it->second = Progress{};
+        it->second.tx = tx;
+        it->second.tip = tip;
+    }
+    return it->second;
+}
+
+SnowstormHolding::Progress *SnowstormHolding::FindProgress(const Key &key) {
+    auto it{m_progress.find(key)};
+    return it == m_progress.end() ? nullptr : &it->second;
+}
+
+void SnowstormHolding::EndProgress(const Key &key) {
+    auto it{m_progress.find(key)};
+    if (it == m_progress.end()) return;
+    ReleaseProgress(it->second);
+    m_progress.erase(it);
+}
+
+SnowstormHolding::WalkSet *SnowstormHolding::CurrentWalkSet(const Key &key, WalkRef *ref) {
+    const auto node{FindInPool(key)};
+    if (!node || node->held) return nullptr;
+    const WalkRef current{key, node->incarnation};
+    auto it{m_walk_sets.find(current)};
+    if (it == m_walk_sets.end()) return nullptr;
+    if (ref) *ref = current;
+    return &it->second;
+}
+
+void SnowstormHolding::AcquireWalkSet(const WalkRef &ref) {
+    if (auto it{m_walk_sets.find(ref)}; it != m_walk_sets.end()) ++it->second.users;
+}
+
+void SnowstormHolding::ReleaseWalkSet(const WalkRef &ref) {
+    auto it{m_walk_sets.find(ref)};
+    if (it != m_walk_sets.end() && --it->second.users == 0) m_walk_sets.erase(it);
+}
+
+void SnowstormHolding::ReleaseProgress(Progress &p) {
+    for (const WalkRef &ref : p.walk_refs) ReleaseWalkSet(ref);
+    p.walk_refs.clear();
+    if (p.copying) ReleaseWalkSet(*p.copying);
+    p.copying.reset();
+    p.copy_at = 0;
+}
+
+size_t SnowstormHolding::WalkSetUsers(const WalkRef &ref) const {
+    auto it{m_walk_sets.find(ref)};
+    return it == m_walk_sets.end() ? 0 : it->second.users;
+}
+
+size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
+    using Stage = Progress::Stage;
+    using Status = AncestryResult::Status;
+    const Key self{KeyOf(*p.tx)};
+    size_t used{0};
+    const auto finish{[&](Status status) {
+        p.status = status;
+        p.stage = Stage::DONE;
+    }};
+    // Start from the largest source, and merge another only when it doesn't nest.
+    const auto start_merge{[&] {
+        p.stage = Stage::MERGE;
+        p.base = 0;
+        for (size_t i{0}; i < p.sources.size(); ++i) {
+            if (p.sources[i]->size() > p.sources[p.base]->size()) p.base = i;
+        }
+        p.set.emplace(m_priority);
+        if (!p.sources.empty()) p.set = *p.sources[p.base];
+        p.added.clear();
+        p.next = 0;
+        p.merge_at = 0;
+    }};
+    // Moving on from a finished stage costs nothing, so a step that used its
+    // units still finishes what's done.
+    const auto stage_finished{[&] {
+        switch (p.stage) {
+            case Stage::SOURCES: return !p.parents.empty() && p.next >= p.parents.size();
+            case Stage::VARIANTS: return p.next >= p.parents.size();
+            case Stage::MERGE:
+            case Stage::LOOKUP: return p.next >= (p.stage == Stage::MERGE ? p.sources.size()
+                                                                          : p.added.size());
+            default: return false;
+        }
+    }};
+    while (p.stage != Stage::DONE && (used < units || stage_finished())) {
+        switch (p.stage) {
+            case Stage::SOURCES: {
+                if (p.parents.empty() && p.sources.empty()) {
+                    p.parents = ParentLinksFor(*p.tx);
+                    p.sources.resize(p.parents.size());
+                    p.incarnations.resize(p.parents.size());
+                    p.held.resize(p.parents.size());
+                }
+                if (p.next >= p.parents.size()) {
+                    if (p.variants_done) {
+                        start_merge();
+                    } else {
+                        p.stage = Stage::VARIANTS;
+                        p.next = 0;
+                        p.variant_at = 0;
+                        p.source_at = 0;
+                        p.replaced = false;
+                    }
+                    break;
+                }
+                if (p.sources[p.next]) {
+                    ++p.next;
+                    break;
+                }
+                const Key parent{p.parents[p.next]};
+                const auto node{FindInPool(parent)};
+                // Reading a source is a unit; a walk counts its bodies instead.
+                if (!p.walk) ++used;
+                if (!node) {
+                    // Gone since the links were read: Revalidate redoes them.
+                    Ancestry alone{m_priority};
+                    alone.insert(parent);
+                    p.sources[p.next] = std::move(alone);
+                    ++p.next;
+                    break;
+                }
+                p.incarnations[p.next] = node->incarnation;
+                p.held[p.next] = node->held;
+                if (node->held) {
+                    const Body *body{Find(parent)};
+                    Ancestry own{m_priority};
+                    if (body && body->ancestry) {
+                        own = *body->ancestry;
+                    } else {
+                        own.insert(parent);
+                    }
+                    p.sources[p.next] = std::move(own);
+                    ++p.next;
+                    break;
+                }
+                WalkRef ref;
+                if (const WalkSet *cached{CurrentWalkSet(parent, &ref)}) {
+                    AcquireWalkSet(ref);
+                    p.walk_refs.push_back(ref);
+                    p.sources[p.next] = cached->set;
+                    ++p.next;
+                    break;
+                }
+                // A walk of the live parent's ancestry: a unit for each body
+                // taken from the stack, and for each member copied from a known
+                // walk set, which holds its body's whole ancestry.
+                if (!p.walk) {
+                    p.walk.emplace(m_priority);
+                    p.walk_stack = {parent};
+                }
+                while (used < units && (p.copying || !p.walk_stack.empty())) {
+                    if (p.copying) {
+                        // Our reference keeps it.
+                        const Ancestry &known{m_walk_sets.at(*p.copying).set};
+                        const size_t read{known.ForEach(p.copy_at, units - used,
+                                                        [&](const Key &member) {
+                                                            p.walk->insert(member);
+                                                        })};
+                        p.copy_at += read;
+                        used += read;
+                        p.walked += read;
+                        if (p.walked > walk_limit) {
+                            finish(Status::WALK_LIMIT);
+                            return used;
+                        }
+                        if (p.copy_at >= known.size()) {
+                            ReleaseWalkSet(*p.copying);
+                            p.copying.reset();
+                            p.copy_at = 0;
+                        }
+                        continue;
+                    }
+                    const Key next{p.walk_stack.back()};
+                    p.walk_stack.pop_back();
+                    ++used;
+                    if (p.walk->contains(next)) continue;
+                    WalkRef known;
+                    if (CurrentWalkSet(next, &known)) {
+                        AcquireWalkSet(known);
+                        p.copying = known;
+                        p.copy_at = 0;
+                        continue;
+                    }
+                    p.walk->insert(next);
+                    if (++p.walked > walk_limit) {
+                        finish(Status::WALK_LIMIT);
+                        return used;
+                    }
+                    const auto walked{FindInPool(next)};
+                    if (!walked) continue;
+                    for (const Key &up : walked->parents) {
+                        if (!p.walk->contains(up)) p.walk_stack.push_back(up);
+                    }
+                }
+                if (!p.copying && p.walk_stack.empty()) {
+                    // Kept for its siblings, under the incarnation the walk began
+                    // with. One that changed since is read again after
+                    // Revalidate, and its walk is kept for none.
+                    const WalkRef walked_ref{parent, p.incarnations[p.next]};
+                    const auto now{FindInPool(parent)};
+                    if (now && !now->held && now->incarnation == walked_ref.incarnation) {
+                        auto it{m_walk_sets.find(walked_ref)};
+                        if (it == m_walk_sets.end()) {
+                            it = m_walk_sets.emplace(walked_ref, WalkSet{*p.walk, 0}).first;
+                        }
+                        ++it->second.users;
+                        p.walk_refs.push_back(walked_ref);
+                    }
+                    p.sources[p.next] = std::move(*p.walk);
+                    p.walk.reset();
+                    ++p.next;
+                }
+                break;
             }
-            stack.push_back(parent);
+            case Stage::VARIANTS: {
+                // An input naming a TxId with several bodies in the pool links to
+                // the one already in its ancestry through another input, if any.
+                // One test of a variant against a source is a unit.
+                while (used < units && p.next < p.parents.size()) {
+                    const auto variants{Variants(p.parents[p.next].txid)};
+                    if (!variants || variants->size() < 2 || p.variant_at >= variants->size()) {
+                        ++used;
+                        ++p.next;
+                        p.variant_at = 0;
+                        p.source_at = 0;
+                        continue;
+                    }
+                    const Key candidate{KeyOf(*(*variants)[p.variant_at].tx)};
+                    if (candidate == p.parents[p.next] || p.source_at >= p.sources.size()) {
+                        ++used;
+                        ++p.variant_at;
+                        p.source_at = 0;
+                        continue;
+                    }
+                    const size_t j{p.source_at++};
+                    ++used;
+                    if (j == p.next || !p.sources[j] || !p.sources[j]->contains(candidate)) {
+                        continue;
+                    }
+                    // The old parent's walk set is no longer its source.
+                    const Key old{p.parents[p.next]};
+                    for (auto ref{p.walk_refs.begin()}; ref != p.walk_refs.end(); ++ref) {
+                        if (ref->key == old) {
+                            ReleaseWalkSet(*ref);
+                            p.walk_refs.erase(ref);
+                            break;
+                        }
+                    }
+                    p.parents[p.next] = candidate;
+                    p.sources[p.next].reset();
+                    p.replaced = true;
+                    ++p.next;
+                    p.variant_at = 0;
+                    p.source_at = 0;
+                }
+                if (p.next >= p.parents.size()) {
+                    p.variants_done = true;
+                    if (p.replaced) {
+                        p.stage = Stage::SOURCES;
+                        p.next = 0;
+                    } else {
+                        start_merge();
+                    }
+                }
+                break;
+            }
+            case Stage::MERGE: {
+                if (p.next >= p.sources.size()) {
+                    p.set->insert(self);
+                    p.added.push_back(self);
+                    p.stage = Stage::LOOKUP;
+                    p.next = 0;
+                    break;
+                }
+                if (p.next == p.base || (p.merge_at == 0 && p.set->contains(p.parents[p.next]))) {
+                    ++used;
+                    ++p.next;
+                    break;
+                }
+                const Ancestry &source{*p.sources[p.next]};
+                const size_t read{source.ForEach(p.merge_at, units - used, [&](const Key &member) {
+                    if (p.set->insert(member)) p.added.push_back(member);
+                })};
+                p.merge_at += read;
+                p.merged += read;
+                used += read;
+                if (p.merge_at >= source.size()) {
+                    ++p.next;
+                    p.merge_at = 0;
+                }
+                break;
+            }
+            case Stage::LOOKUP: {
+                if (p.next >= p.added.size()) {
+                    finish(Status::OK);
+                    break;
+                }
+                // Exact: two members that conflict were both in one source,
+                // checked when its body entered, or one of them is new here and
+                // its lookup finds the other.
+                const Key member{p.added[p.next++]};
+                ++used;
+                std::optional<PoolBody> node;
+                if (!(member == self)) node = FindInPool(member);
+                const CTransaction *body{member == self ? p.tx.get()
+                                                         : node ? node->tx.get() : nullptr};
+                if (!body) break;
+                for (const CTxIn &in : body->vin) {
+                    if (!SpendsAnOutput(in)) continue;
+                    const auto spenders{SpendersOf(in.prevout)};
+                    if (!spenders) continue;
+                    for (const Spender &spender : *spenders) {
+                        ++used;
+                        ++p.looked_up;
+                        if (!(spender.key == member) && p.set->contains(spender.key)) {
+                            finish(Status::CONFLICT);
+                            return used;
+                        }
+                    }
+                }
+                break;
+            }
+            case Stage::DONE:
+                break;
         }
     }
-    return &m_walk_sets.emplace(key, WalkSet{std::move(set), 0}).first->second;
+    return used;
+}
+
+bool SnowstormHolding::Revalidate(Progress &p) {
+    const std::vector<Key> fresh{ParentLinksFor(*p.tx)};
+    bool same{fresh.size() == p.parents.size()};
+    for (const Key &link : fresh) {
+        const bool listed{std::any_of(p.parents.begin(), p.parents.end(),
+                                      [&](const Key &k) { return k.txid == link.txid; })};
+        if (!listed) same = false;
+    }
+    std::vector<bool> keep(p.parents.size(), true);
+    for (size_t i{0}; i < p.parents.size(); ++i) {
+        const auto node{FindInPool(p.parents[i])};
+        if (!node || node->incarnation != p.incarnations[i] || node->held != p.held[i] ||
+            (node->held && !Find(p.parents[i]))) {
+            keep[i] = false;
+            same = false;
+        }
+    }
+    if (same) return true;
+    // Read again what changed, keep the other sources, and redo the merge and
+    // the lookups.
+    std::vector<Key> parents;
+    std::vector<std::optional<Ancestry>> sources;
+    std::vector<uint64_t> incarnations;
+    std::vector<bool> held;
+    for (const Key &link : fresh) {
+        std::optional<Ancestry> source;
+        uint64_t incarnation{0};
+        bool was_held{false};
+        for (size_t i{0}; i < p.parents.size(); ++i) {
+            if (keep[i] && p.parents[i].txid == link.txid) {
+                parents.push_back(p.parents[i]);
+                source = p.sources[i];
+                incarnation = p.incarnations[i];
+                was_held = p.held[i];
+            }
+        }
+        if (parents.size() < sources.size() + 1) parents.push_back(link);
+        sources.push_back(std::move(source));
+        incarnations.push_back(incarnation);
+        held.push_back(was_held);
+    }
+    p.parents = std::move(parents);
+    p.sources = std::move(sources);
+    p.incarnations = std::move(incarnations);
+    p.held = std::move(held);
+    // A source no longer kept gives up its walk set.
+    std::vector<WalkRef> refs;
+    for (const WalkRef &ref : p.walk_refs) {
+        bool kept{false};
+        for (size_t i{0}; i < p.parents.size(); ++i) {
+            kept = kept || (p.parents[i] == ref.key && p.incarnations[i] == ref.incarnation &&
+                            p.sources[i] && !p.held[i]);
+        }
+        if (kept) {
+            refs.push_back(ref);
+        } else {
+            ReleaseWalkSet(ref);
+        }
+    }
+    p.walk_refs = std::move(refs);
+    if (p.copying) ReleaseWalkSet(*p.copying);
+    p.copying.reset();
+    p.copy_at = 0;
+    p.stage = Progress::Stage::SOURCES;
+    p.next = 0;
+    p.walk.reset();
+    p.walk_stack.clear();
+    p.variant_at = 0;
+    p.source_at = 0;
+    p.replaced = false;
+    p.variants_done = false;
+    p.set.reset();
+    p.added.clear();
+    p.merge_at = 0;
+    p.status = AncestryResult::Status::OK;
+    return false;
+}
+
+SnowstormHolding::AncestryResult SnowstormHolding::ResultOf(const Progress &p) const {
+    AncestryResult result;
+    result.status = p.status;
+    if (p.status == AncestryResult::Status::OK) result.set = p.set;
+    result.parents = p.parents;
+    result.walk_refs = p.walk_refs;
+    result.walked = p.walked;
+    result.merged = p.merged;
+    result.looked_up = p.looked_up;
+    return result;
+}
+
+SnowstormHolding::Progress SnowstormHolding::BuildProgress(const CTransaction &tx,
+                                                           size_t walk_limit) {
+    Progress progress;
+    // Not owned: the caller's transaction outlives the progress.
+    progress.tx = CTransactionRef(CTransactionRef{}, &tx);
+    while (progress.stage != Progress::Stage::DONE) {
+        Advance(progress, std::numeric_limits<size_t>::max(), walk_limit);
+    }
+    return progress;
 }
 
 SnowstormHolding::AncestryResult SnowstormHolding::BuildAncestry(const CTransaction &tx,
                                                                  size_t walk_limit) {
-    using Status = AncestryResult::Status;
-    AncestryResult result;
-    const Key self{KeyOf(tx)};
-    result.parents = ParentLinksFor(tx);
-    // Each parent's own ancestry: a held parent's set, or a live parent's walk
-    // set.
-    const auto source_of{[&](const Key &parent) -> const Ancestry * {
-        if (const Body *body{Find(parent)}) {
-            return body->ancestry ? &*body->ancestry : nullptr;
-        }
-        const size_t remaining{walk_limit > result.walked ? walk_limit - result.walked : 0};
-        const WalkSet *walk{WalkSetOf(parent, remaining, result.walked)};
-        return walk ? &walk->set : nullptr;
-    }};
-    std::vector<const Ancestry *> sources;
-    for (const Key &parent : result.parents) {
-        const Ancestry *source{source_of(parent)};
-        if (!source && !Find(parent)) {
-            result.status = Status::WALK_LIMIT;
-            return result;
-        }
-        sources.push_back(source);
-    }
-    // Variants: an input naming a TxId with several bodies in the pool links to
-    // the one already in its ancestry through another input, if any.
-    for (size_t i{0}; i < result.parents.size(); ++i) {
-        const auto variants{Variants(result.parents[i].txid)};
-        if (!variants || variants->size() < 2) continue;
-        for (const PoolBody &variant : *variants) {
-            const Key candidate{KeyOf(*variant.tx)};
-            if (candidate == result.parents[i]) continue;
-            const bool in_another{[&] {
-                for (size_t j{0}; j < sources.size(); ++j) {
-                    if (j != i && sources[j] && sources[j]->contains(candidate)) return true;
-                }
-                return false;
-            }()};
-            if (!in_another) continue;
-            result.parents[i] = candidate;
-            sources[i] = source_of(candidate);
-            if (!sources[i] && !variant.held) {
-                result.status = Status::WALK_LIMIT;
-                return result;
-            }
-            break;
-        }
-    }
-    for (const Key &parent : result.parents) {
-        if (!Find(parent)) result.walk_parents.push_back(parent);
-    }
-    // Start from the largest, and merge another only when it doesn't nest.
-    size_t base{0};
-    for (size_t i{0}; i < sources.size(); ++i) {
-        if (sources[i] && sources[base] && sources[i]->size() > sources[base]->size()) base = i;
-    }
-    Ancestry set{m_priority};
-    if (!sources.empty() && sources[base]) set = *sources[base];
-    std::vector<Key> added;
-    for (size_t i{0}; i < sources.size(); ++i) {
-        if (i == base) continue;
-        if (set.contains(result.parents[i])) continue;
-        if (!sources[i]) {
-            if (set.insert(result.parents[i])) added.push_back(result.parents[i]);
-            continue;
-        }
-        sources[i]->ForEach(0, sources[i]->size(), [&](const Key &member) {
-            ++result.merged;
-            if (set.insert(member)) added.push_back(member);
-        });
-    }
-    if (!sources.empty() && !sources[base] && set.insert(result.parents[base])) {
-        added.push_back(result.parents[base]);
-    }
-    set.insert(self);
-    added.push_back(self);
-    // Exact: two members that conflict were both in one source, checked when
-    // its body entered, or one of them is new here and its lookup finds the other.
-    for (const Key &member : added) {
-        std::optional<PoolBody> node;
-        if (!(member == self)) node = FindInPool(member);
-        const CTransaction *body{member == self ? &tx : node ? node->tx.get() : nullptr};
-        if (!body) continue;
-        for (const CTxIn &in : body->vin) {
-            if (!SpendsAnOutput(in)) continue;
-            const auto spenders{SpendersOf(in.prevout)};
-            if (!spenders) continue;
-            for (const Spender &spender : *spenders) {
-                ++result.looked_up;
-                if (!(spender.key == member) && set.contains(spender.key)) {
-                    result.status = Status::CONFLICT;
-                    return result;
-                }
-            }
-        }
-    }
-    result.set = std::move(set);
+    Progress progress{BuildProgress(tx, walk_limit)};
+    AncestryResult result{ResultOf(progress)};
+    ReleaseProgress(progress);
     return result;
-}
-
-void SnowstormHolding::ReleaseUnusedWalkSets() {
-    for (auto it{m_walk_sets.begin()}; it != m_walk_sets.end();) {
-        it = it->second.users == 0 ? m_walk_sets.erase(it) : std::next(it);
-    }
 }
 
 const SnowstormHolding::Ancestry *SnowstormHolding::AncestryOf(const Key &key) const {
@@ -482,29 +829,42 @@ const SnowstormHolding::Ancestry *SnowstormHolding::AncestryOf(const Key &key) c
     return body && body->ancestry ? &*body->ancestry : nullptr;
 }
 
-void SnowstormHolding::OnMempoolRemove(const Key &key) {
-    m_walk_sets.erase(key);
-}
 
 const SnowstormHolding::Body *SnowstormHolding::Insert(CTransactionRef tx, Amount fee,
                                                        int sig_checks, Body body,
                                                        std::optional<std::vector<Key>> parents) {
     const Key key{KeyOf(*tx)};
     if (m_bodies.count(key)) return nullptr;
+    // Built here, the progress's references last until the body has its own.
+    std::optional<Progress> built;
     if (!body.ancestry) {
-        AncestryResult built{BuildAncestry(*tx, std::numeric_limits<size_t>::max())};
-        if (built.status != AncestryResult::Status::OK) return nullptr;
-        body.ancestry = std::move(built.set);
-        parents = std::move(built.parents);
-        body.walk_parents = std::move(built.walk_parents);
+        built = BuildProgress(*tx, std::numeric_limits<size_t>::max());
+        AncestryResult result{ResultOf(*built)};
+        if (result.status != AncestryResult::Status::OK) {
+            ReleaseProgress(*built);
+            return nullptr;
+        }
+        body.ancestry = std::move(result.set);
+        parents = std::move(result.parents);
+        body.walk_refs = std::move(result.walk_refs);
     }
     std::vector<PoolKey> links{parents ? std::move(*parents) : ParentLinksFor(*tx)};
     const size_t size{tx->GetTotalSize()};
     body.entry = Hold(std::move(tx), fee, sig_checks, std::move(links));
-    if (!body.entry) return nullptr;
-    for (const Key &parent : body.walk_parents) {
-        if (auto walk{m_walk_sets.find(parent)}; walk != m_walk_sets.end()) ++walk->second.users;
+    if (!body.entry) {
+        if (built) ReleaseProgress(*built);
+        return nullptr;
     }
+    // A reference to each walk set still kept; one gone isn't listed.
+    body.walk_refs.erase(std::remove_if(body.walk_refs.begin(), body.walk_refs.end(),
+                                        [&](const WalkRef &ref) {
+                                            auto walk{m_walk_sets.find(ref)};
+                                            if (walk == m_walk_sets.end()) return true;
+                                            ++walk->second.users;
+                                            return false;
+                                        }),
+                         body.walk_refs.end());
+    if (built) ReleaseProgress(*built);
     m_bytes += size;
     ++m_per_donor[body.first_donor];
     m_by_rate.insert(RateKey{RateOf(fee, size), key});
@@ -516,10 +876,7 @@ std::optional<HeldEntry> SnowstormHolding::Remove(const Key &key) {
     if (it == m_bodies.end()) return std::nullopt;
     const Body body{it->second};
     m_bodies.erase(it);
-    for (const Key &parent : body.walk_parents) {
-        auto walk{m_walk_sets.find(parent)};
-        if (walk != m_walk_sets.end() && --walk->second.users == 0) m_walk_sets.erase(walk);
-    }
+    for (const WalkRef &ref : body.walk_refs) ReleaseWalkSet(ref);
     const size_t size{body.entry->tx->GetTotalSize()};
     m_bytes -= size;
     if (auto donor{m_per_donor.find(body.first_donor)};
@@ -557,6 +914,7 @@ std::vector<HeldEntry> SnowstormHolding::ClearForTip() {
     }
     m_bodies.clear();
     m_walk_sets.clear();
+    m_progress.clear();
     m_by_rate.clear();
     m_per_donor.clear();
     m_bytes = 0;
@@ -604,7 +962,22 @@ bool SnowstormHolding::Consistent() const {
         bytes += entry->tx->GetTotalSize();
         ++per_donor[it->second.first_donor];
     }
-    return bytes == m_bytes && per_donor == m_per_donor;
+    if (bytes != m_bytes || per_donor != m_per_donor) return false;
+    // Each walk set has exactly the references held by bodies and progress.
+    std::map<WalkRef, size_t> users;
+    for (const auto &[key, body] : m_bodies) {
+        for (const WalkRef &ref : body.walk_refs) ++users[ref];
+    }
+    for (const auto &[key, progress] : m_progress) {
+        for (const WalkRef &ref : progress.walk_refs) ++users[ref];
+        if (progress.copying) ++users[*progress.copying];
+    }
+    if (users.size() != m_walk_sets.size()) return false;
+    for (const auto &[ref, walk] : m_walk_sets) {
+        auto it{users.find(ref)};
+        if (it == users.end() || it->second != walk.users) return false;
+    }
+    return true;
 }
 
 } // namespace node
