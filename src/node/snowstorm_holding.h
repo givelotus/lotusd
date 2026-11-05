@@ -98,7 +98,7 @@ public:
         return m_spenders.count(outpoint) != 0;
     }
 
-    //! Held bodies whose outputs `tx` spends.
+    //! Held bodies whose outputs `tx` spends, through its parent links.
     std::vector<const Body *> HeldParents(const CTransaction &tx) const;
     //! Held ancestors above a body with these inputs: 0 if it has no held parent.
     int DepthOf(const CTransaction &tx) const;
@@ -155,6 +155,31 @@ public:
     std::vector<const Body *> Ordered() const;
 
     /**
+     * A body in the pool, in the mempool part or held, with its incarnation (its
+     * entry id) and its parents in the pool.
+     */
+    struct Node {
+        CTransactionRef tx;
+        bool held{false};
+        uint64_t incarnation{0};
+        std::vector<Key> parents;
+    };
+    const Node *FindNode(const Key &key) const;
+    //! Every body in the pool with this TxId: variants, at most a few.
+    const std::vector<Node> *Variants(const TxId &txid) const;
+    /**
+     * The parents a body with these inputs links to. For an input naming a TxId
+     * with several bodies in the pool, the mempool part's, else the earliest
+     * held: a child of a variant pair never has both as parents.
+     */
+    std::vector<Key> ParentLinksFor(const CTransaction &tx) const;
+    //! A body's children in the pool, through the links, in key order.
+    std::vector<Key> ChildrenOf(const Key &parent) const;
+    //! The first child of `parent` after `after`, or the first if none is given.
+    std::optional<Key> ChildAfter(const Key &parent, const std::optional<Key> &after) const;
+    size_t PoolSize() const { return m_pool_size; }
+
+    /**
      * The conflict map (§1.5 item 11): every body in the pool, the mempool part
      * and holding, that spends this outpoint. Two bodies conflict exactly when
      * they share an entry. The mempool part is told of through these calls, by
@@ -167,11 +192,14 @@ public:
     bool SpentByOther(const COutPoint &outpoint, const Key &self) const;
     //! Outpoints with at least one spender.
     size_t MapSize() const { return m_map.size(); }
-    void OnMempoolAdd(const CTransaction &tx);
+    void OnMempoolAdd(const CTransactionRef &tx, uint64_t entry_id);
     void OnMempoolRemove(const CTransaction &tx);
     //! The mempool part was emptied without a removal for each body.
     void OnMempoolClear();
-    /** Whether the map holds exactly these mempool bodies and the held ones. */
+    /**
+     * Whether the map and the pool hold exactly these mempool bodies and the
+     * held ones, and every link joins two bodies in the pool both ways.
+     */
     bool MapMatches(const std::vector<CTransactionRef> &mempool) const;
 
 private:
@@ -185,13 +213,21 @@ private:
     static int64_t RateOf(Amount fee, size_t size);
     void MapAdd(const CTransaction &tx, bool held);
     void MapRemove(const CTransaction &tx, bool held);
+    Node *FindNodeMut(const Key &key);
+    //! Enter a body in the pool and the map, linking it to its parents and to
+    //! any child already there.
+    void AddNode(const CTransactionRef &tx, bool held, uint64_t incarnation);
+    void RemoveNode(const Key &key);
 
     const Limits m_limits;
     std::map<Key, Body> m_bodies;
     //! A body's position by fee rate, lowest first.
     std::set<RateKey> m_by_rate;
-    //! Every held body spending an output of this TxId
-    std::multimap<TxId, Key> m_children;
+    //! The pool: every body in the mempool part and every held one, by TxId.
+    std::unordered_map<TxId, std::vector<Node>, SaltedTxIdHasher> m_pool;
+    size_t m_pool_size{0};
+    //! (parent, child) for every link in the pool
+    std::set<std::pair<Key, Key>> m_links;
     std::unordered_map<COutPoint, uint32_t, SaltedOutpointHasher> m_spenders;
     std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
     std::map<NodeId, size_t> m_per_donor;
