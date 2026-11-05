@@ -220,10 +220,36 @@ public:
         //! Step tokens charged for it since it last started from nothing,
         //! not counting its input charge
         uint64_t tokens{0};
+        //! Of `tokens`, what its evictions of others' progress have spent
+        uint64_t spent{0};
         //! Kept between steps, and the heap it was last counted at
         bool kept{false};
         size_t heap{0};
     };
+    //! Tokens a body's current progress may still spend evicting others'.
+    static uint64_t CreditOf(const Progress &progress) {
+        return progress.tokens > progress.spent ? progress.tokens - progress.spent : 0;
+    }
+    /**
+     * The eviction credit a body brings to making room, and what it evicts of
+     * kept progress with it (§1.5 item 11, kept progress is evictable only by
+     * more charged work).
+     */
+    struct ProgressCredit {
+        uint64_t credit{0};
+        //! Its own progress, never evicted for it
+        Key self;
+        //! Out: progress to end, least charged first, and the credit it spends
+        std::vector<Key> evict;
+        uint64_t spent{0};
+    };
+    /**
+     * Kept progress `credit` may evict to free about `need` bytes: least
+     * charged first, each only while the credit left exceeds its tokens, each
+     * spending its tokens. Fills `credit.evict` and `credit.spent`, and returns
+     * the bytes it frees, not counting set nodes other sets may share.
+     */
+    size_t PlanProgressEvictions(ProgressCredit &credit, size_t need) const;
     //! The kept progress of this body on this tip, started afresh if none.
     Progress &ProgressFor(const CTransactionRef &tx, const uint256 &tip);
     Progress *FindProgress(const Key &key);
@@ -301,6 +327,10 @@ public:
      * @param evictable  The core named this body at this incarnation
      * @param limit_usage  Holding's memory limit for this decision
      * @param usage      The new body's memory, `size` (its fee rate's size) if unset
+     * @param credit     If given, kept progress it may evict goes after the
+     *                   named bodies and before any by fee rate
+     * @param by_fee_rate  Whether bodies below its fee rate may go: not for a
+     *                   step, whose fee isn't validated yet
      * @return the keys to evict, in removal order, or nothing if it can't fit
      */
     std::optional<std::vector<Key>>
@@ -308,7 +338,8 @@ public:
              const std::function<bool(const Key &)> &is_frozen,
              const std::function<bool(const Key &, uint64_t)> &evictable,
              size_t limit_usage = std::numeric_limits<size_t>::max(),
-             std::optional<size_t> usage = std::nullopt) const;
+             std::optional<size_t> usage = std::nullopt, ProgressCredit *credit = nullptr,
+             bool by_fee_rate = true) const;
     /**
      * What to evict to bring holding's memory down to `target`: bodies the
      * core named first, then the lowest fee rate, each with its held
