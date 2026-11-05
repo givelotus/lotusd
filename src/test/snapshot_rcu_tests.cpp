@@ -9,6 +9,7 @@
 #include <core_io.h>
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
+#include <lotus_v2/address.h>
 #include <minerfund.h>
 #include <node/miner.h>
 #include <node/snapshot.h>
@@ -550,16 +551,17 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     // coinbasetxhex / v2target / chainid + submitsealedblock directly.
     CKey address_key;
     address_key.MakeNewKey(true);
-    const std::string miner_addr =
-        EncodeDestination(PKHash(address_key.GetPubKey()), config);
+    const auto address_pubkey = address_key.GetPubKey();
+    const std::string miner_addr = lotus::v2::EncodeKeyHashAddress(
+        lotus::v2::AddressNetwork::REGTEST,
+        lotus::v2::NativeKeyHash(
+            std::span<const uint8_t, 32>(address_pubkey.data() + 1, 32)));
     JSONRPCRequest gbt2_req;
     gbt2_req.context = &m_node;
     gbt2_req.strMethod = "getblocktemplate";
     UniValue gbt2_param(UniValue::VOBJ);
     gbt2_param.pushKV("mode", "compact_template");
     gbt2_param.pushKV("mineraddress", miner_addr);
-    // A legacy address can only receive a legacy coinbase.
-    gbt2_param.pushKV("coinbase_version", 2);
     gbt2_req.params = UniValue(UniValue::VARR);
     gbt2_req.params.push_back(std::move(gbt2_param));
     const UniValue tmpl_v2 = tableRPC.execute(config, gbt2_req);
