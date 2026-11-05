@@ -452,11 +452,13 @@ size_t SnowstormHolding::PlanProgressEvictions(ProgressCredit &credit, size_t ne
 
 std::vector<SnowstormHolding::Key>
 SnowstormHolding::PlanShrink(size_t target, const std::function<bool(const Key &)> &is_frozen,
-                             const std::function<bool(const Key &, uint64_t)> &evictable) const {
+                             const std::function<bool(const Key &, uint64_t)> &evictable,
+                             bool by_fee_rate) const {
     std::vector<Key> plan;
     std::set<Key> planned;
     size_t usage{Usage()};
     for (const bool named : {true, false}) {
+        if (!named && !by_fee_rate) break;
         for (const auto &[rate, key] : m_by_rate) {
             if (usage <= target) return plan;
             if (planned.count(key)) continue;
