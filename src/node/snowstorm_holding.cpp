@@ -332,6 +332,25 @@ SnowstormHolding::SpendersOf(const COutPoint &outpoint) const {
     return it == m_map.end() ? nullptr : &it->second;
 }
 
+std::optional<SnowstormHolding::Key>
+SnowstormHolding::MempoolSpenderOf(const COutPoint &outpoint) const {
+    if (const auto *spenders{SpendersOf(outpoint)}) {
+        for (const Spender &spender : *spenders) {
+            if (!spender.held) return spender.key;
+        }
+    }
+    return std::nullopt;
+}
+
+bool SnowstormHolding::SpentByOther(const COutPoint &outpoint, const Key &self) const {
+    if (const auto *spenders{SpendersOf(outpoint)}) {
+        for (const Spender &spender : *spenders) {
+            if (!(spender.key == self)) return true;
+        }
+    }
+    return false;
+}
+
 void SnowstormHolding::OnMempoolAdd(const CTransaction &tx) {
     MapAdd(tx, /*held=*/false);
 }
