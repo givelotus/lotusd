@@ -150,13 +150,65 @@ public:
     std::set<Key> HeldAncestors(const CTransaction &tx) const;
 
     /**
-     * Build the ancestry of a body not in the pool and check it's conflict-free
-     * (§1.5 item 11, ancestry consistency). Its set comes from its held parents'
-     * sets, merged only when neither contains the other parent, and from a walk
-     * set per mempool parent, built here once with at most `walk_limit` bodies
-     * walked and kept for its siblings. Then every spender of an input of the
-     * body, or of a member newly added to the set, is tested for membership.
+     * Building a body's ancestry in bounded steps (§1.5 item 11, steps, progress
+     * and commit), kept between them, keyed by the body's (ID, hash).
+     *
+     * Its set comes from its held parents' sets, merged only when neither
+     * contains the other parent, and from a walk set per mempool parent, walked
+     * once and kept for its siblings. Then every spender of an input of the
+     * body, or of a member newly added to the set, is tested for membership
+     * (ancestry consistency). Each source is a snapshot, so a step reads nothing
+     * that changed under it except through Revalidate.
      */
+    struct Progress {
+        enum class Stage { SOURCES, VARIANTS, MERGE, LOOKUP, DONE };
+        CTransactionRef tx;
+        uint256 tip;
+        Stage stage{Stage::SOURCES};
+        //! Its parents in the pool, their incarnations and whether held, as
+        //! each source was read
+        std::vector<Key> parents;
+        std::vector<uint64_t> incarnations;
+        std::vector<bool> held;
+        //! Each parent's ancestry: a held parent's set or a mempool parent's
+        //! walk set. Unset until read.
+        std::vector<std::optional<Ancestry>> sources;
+        //! The next parent, source or added member, by stage
+        size_t next{0};
+        //! A walk under way for parents[next]
+        std::optional<Ancestry> walk;
+        std::vector<Key> walk_stack;
+        bool variants_done{false};
+        size_t base{0};
+        //! Members of sources[next] read so far, merging
+        size_t merge_at{0};
+        std::optional<Ancestry> set;
+        std::vector<Key> added;
+        AncestryResult::Status status{AncestryResult::Status::OK};
+        size_t walked{0}, merged{0}, looked_up{0};
+        //! Step tokens charged for it since it last started from nothing,
+        //! not counting its input charge
+        uint64_t tokens{0};
+    };
+    //! The kept progress of this body on this tip, started afresh if none.
+    Progress &ProgressFor(const CTransactionRef &tx, const uint256 &tip);
+    Progress *FindProgress(const Key &key);
+    void EndProgress(const Key &key);
+    size_t ProgressCount() const { return m_progress.size(); }
+    /**
+     * Run at most about `units` of work: a body walked, a member merged or a
+     * spender looked up is one. Returns the units used.
+     */
+    size_t Advance(Progress &progress, size_t units, size_t walk_limit);
+    /**
+     * Whether every parent is still in the pool, with the incarnation and part
+     * it had, and no new one has come. If not, the changed sources are read
+     * again and the merge and lookups redone, by the next steps.
+     */
+    bool Revalidate(Progress &progress);
+    //! The result of finished progress.
+    AncestryResult ResultOf(const Progress &progress) const;
+    //! Build an ancestry at once, as Advance with no step limit would.
     AncestryResult BuildAncestry(const CTransaction &tx, size_t walk_limit);
     //! Free the walk sets no held body uses.
     void ReleaseUnusedWalkSets();
@@ -180,6 +232,17 @@ public:
     bool ChargeScripts(NodeId donor, Amount fee, size_t size, size_t inputs,
                        int64_t floor_sat_per_kb, int64_t now_us,
                        bool *node_short = nullptr, int64_t *room_at_us = nullptr);
+    /**
+     * Charge a step of ancestry work before it runs: at most `wanted` units,
+     * and what both buckets can pay. Returns the units charged, 0 if a bucket
+     * is dry, with node_short and room_at_us as for ChargeScripts, room_at_us
+     * being when both hold `wanted`.
+     */
+    size_t ChargeSteps(NodeId donor, size_t wanted, int64_t now_us,
+                       bool *node_short = nullptr, int64_t *room_at_us = nullptr);
+    //! Give back what a step charged and didn't use, or, negative, charge
+    //! what it used beyond its charge.
+    void AdjustSteps(NodeId donor, int64_t units);
 
     /**
      * The outpoints of `tx` at the one-shot limit, ascending. `mempool_spender`
@@ -305,8 +368,7 @@ private:
         size_t users{0};
     };
     std::map<Key, WalkSet> m_walk_sets;
-    //! The walk set of a mempool body, walking at most `limit` new bodies.
-    const WalkSet *WalkSetOf(const Key &key, size_t limit, size_t &walked);
+    std::map<Key, Progress> m_progress;
     std::unordered_map<COutPoint, uint32_t, SaltedOutpointHasher> m_spenders;
     std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
     std::map<NodeId, size_t> m_per_donor;

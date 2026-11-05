@@ -652,15 +652,20 @@ BOOST_AUTO_TEST_CASE(space_event_waits_for_room_at_the_refusing_limit) {
 }
 
 BOOST_AUTO_TEST_CASE(space_event_waits_for_a_bucket_to_refill_to_the_charge) {
-    // A donor's bucket holds a second's worth, here 1 input at the relay floor.
-    args.ForceSetArg("-snowstormholdbudgetrate", "8");
+    // A donor's bucket holds a second's worth, here 2 units. A body's ancestry
+    // steps, its lookups of itself and its inputs' spenders, take the bucket,
+    // and its 2 inputs at the relay floor then need a full one: refused at once.
+    args.ForceSetArg("-snowstormholdbudgetrate", "16");
     args.ForceSetArg("-snowstormholdperdonor", "64");
     args.ForceSetArg("-snowstormmaxset", "4096");
     StartHost();
     uint64_t id{1};
     std::optional<uint64_t> refused;
     for (int i{0}; i < 24 && !refused; ++i, ++id) {
-        const auto [loser, body]{Conflict()};
+        const auto contested{wallet.outputs[next_output++]};
+        const auto other{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {contested}, 2, true, 2));
+        const auto body{admission_test::SignedSpend(wallet, {contested, other}, 2, true, 4)};
         const auto outcome{FetchAndOutcome(PEER_A, id, body)};
         if (outcome.status == ss::BodyStatus::refused) {
             BOOST_REQUIRE(outcome.refusal == ss::RefusalReason::hold_budget);
@@ -682,6 +687,70 @@ BOOST_AUTO_TEST_CASE(space_event_waits_for_a_bucket_to_refill_to_the_charge) {
     const auto times{SpaceEventTimes(*state)};
     BOOST_CHECK_GE(times[0], room_at);
     BOOST_CHECK_LE(times[0] - room_at, 1500000);
+}
+
+int64_t Diag(UniValue info, const std::string &name) {
+    return info["diag"][name].getInt<int64_t>();
+}
+
+BOOST_AUTO_TEST_CASE(a_long_ancestry_runs_in_paid_steps_and_waits_for_its_bucket) {
+    // §1.5 item 11, steps: a donor's bucket of 10 units pays for ten bodies
+    // walked a step, and the body waits for it to refill with its progress kept.
+    args.ForceSetArg("-snowstormholdbudgetrate", "80");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "60000");
+    StartHost();
+    auto top{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 1, true, 2)};
+    AdmitDirectly(top);
+    for (int n{0}; n < 30; ++n) {
+        top = admission_test::SignedChild(wallet, top, 0, true, 2);
+        AdmitDirectly(top);
+    }
+    const auto loser{admission_test::SignedChild(wallet, top, 0, true, 2)};
+    const auto winner{admission_test::SignedChild(wallet, top, 0, true, 4)};
+    AdmitDirectly(loser);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    const UniValue info{Info()};
+    // 32 walked and a few lookups: four steps or more, and at least two waits.
+    BOOST_CHECK_GE(Diag(info, "hold_steps"), 4);
+    BOOST_CHECK_GE(Diag(info, "hold_budget_waits"), 2);
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_wait_past_its_deadline_is_hold_budget_and_keeps_its_progress) {
+    // §1.5 item 11, steps: the deadline's hold_budget doesn't end the progress,
+    // and a refetch resumes from it.
+    args.ForceSetArg("-snowstormholdbudgetrate", "80");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "100");
+    StartHost();
+    auto top{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 1, true, 2)};
+    AdmitDirectly(top);
+    for (int n{0}; n < 30; ++n) {
+        top = admission_test::SignedChild(wallet, top, 0, true, 2);
+        AdmitDirectly(top);
+    }
+    const auto loser{admission_test::SignedChild(wallet, top, 0, true, 2)};
+    const auto winner{admission_test::SignedChild(wallet, top, 0, true, 4)};
+    AdmitDirectly(loser);
+    const auto first{FetchAndOutcome(PEER_A, 1, winner)};
+    BOOST_CHECK(first.status == ss::BodyStatus::refused);
+    BOOST_CHECK(first.refusal == ss::RefusalReason::hold_budget);
+    UniValue info{Info()};
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 1);
+    const int64_t steps{Diag(info, "hold_steps")};
+    BOOST_CHECK_GE(steps, 1);
+    // Each refetch carries it on from where it stopped, until it's held.
+    uint64_t id{2};
+    ss::BodyOutcome outcome{first};
+    for (; id < 400 && outcome.status != ss::BodyStatus::held; ++id) {
+        UninterruptibleSleep(std::chrono::milliseconds{50});
+        outcome = FetchAndOutcome(PEER_A, id, winner);
+    }
+    BOOST_CHECK(outcome.status == ss::BodyStatus::held);
+    info = Info();
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 0);
+    // About 34 units of work, done once over many refetches, not again for each.
+    BOOST_CHECK_GT(id, 4U);
+    BOOST_CHECK_LE(Diag(info, "hold_step_units"), 50);
 }
 
 BOOST_AUTO_TEST_CASE(space_event_waits_for_a_deadline_refusals_parent) {

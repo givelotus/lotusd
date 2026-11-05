@@ -173,6 +173,8 @@ struct Fetch {
     CTransactionRef tx;
     bool final_attempt{false};
     int retries{0};
+    //! Waiting for a script bucket to refill: when to try again
+    snowstorm::Time wake_at{0};
 };
 
 struct PeerState {
@@ -322,6 +324,10 @@ constexpr std::chrono::milliseconds LOSER_STEP_PAUSE{1};
 constexpr size_t LOSER_STEP_VISITS{4 * LOSER_STEP_LIMIT};
 //! Most mempool ancestors looked at to clear one body for holding.
 constexpr size_t HOLD_ANCESTOR_WALK{1024};
+//! Most units of ancestry work in one step, under one hold of the locks: a
+//! body walked, a member merged or a spender looked up is one. No larger than a
+//! donor's bucket, so every step can be paid for.
+constexpr size_t HOLD_STEP_UNITS{256};
 //! How often the stalled relay looks, and what one look may do. A pass holds the
 //! mempool lock, and a backlog takes more passes rather than a longer one.
 constexpr size_t MAX_PENDING_DISPUTED{1024};
@@ -482,7 +488,7 @@ private:
      */
     AdmissionVerdict TryHold(NodeId donor, const CTransactionRef &tx,
                              std::vector<ss::OutPointKey> &listed, bool &from_size,
-                             BudgetLimit &budget, bool &no_conflict)
+                             BudgetLimit &budget, bool &no_conflict, bool &more)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     //! The outpoints `tx` spends that a held or mempool body also spends.
     std::vector<COutPoint> SharedWithTracked(const CTransaction &tx) const
@@ -505,7 +511,12 @@ private:
     void CompleteStale(const std::vector<uint64_t> &ids) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void WakeChildrenOf(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
-    void ForgetParentWaits(uint64_t fetch_id, const Fetch &fetch);
+    void ForgetParentWaits(uint64_t fetch_id, Fetch &fetch);
+    //! Wait for a script bucket with progress kept, or answer at the deadline.
+    void WaitForBudget(uint64_t fetch_id, Fetch &fetch, const BudgetLimit &budget)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void WakeBudgetWaits(snowstorm::Time now)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void CheckDeadlines(snowstorm::Time answered_by) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void SendFrame(NodeId peer, std::string_view type, std::vector<uint8_t> bytes);
     bool TryPush(NodeId peer, CSerializedNetMsg &msg);
@@ -572,6 +583,12 @@ private:
     std::atomic<uint64_t> m_admission_count{0};
     //! Ordinary admission tried again, after a conflict left before holding.
     std::atomic<uint64_t> m_admission_retries{0};
+    //! Ancestry steps run, and bodies sent to wait for a bucket with progress kept
+    std::atomic<uint64_t> m_hold_steps{0};
+    std::atomic<uint64_t> m_hold_budget_waits{0};
+    std::atomic<uint64_t> m_hold_step_units{0};
+    //! Bodies with kept progress, as of the last admission
+    std::atomic<uint64_t> m_hold_progress{0};
     Mutex m_jobs_mutex;
     std::condition_variable m_jobs_cv;
     std::deque<Job> m_jobs GUARDED_BY(m_jobs_mutex);
@@ -687,6 +704,8 @@ private:
     std::map<uint64_t, Fetch> m_fetches;
     std::set<std::pair<snowstorm::Time, uint64_t>> m_fetch_deadlines;
     std::map<snowstorm::TxId, std::set<uint64_t>> m_waiting_by_parent;
+    //! Fetches waiting for a script bucket, by when to try again
+    std::multimap<snowstorm::Time, uint64_t> m_budget_wakes;
     size_t m_waiting_count{0};
     std::map<NodeId, size_t> m_waiting_by_donor;
     std::vector<ss::BodyOutcome> m_owed_outcomes;
@@ -1189,6 +1208,7 @@ void SnowstormHost::OwnerThread() {
             }
             if (m_repair_due) wake = std::min(wake, m_last_repair + 1000000);
             wake = std::min(wake, m_room_wanted.bucket_at);
+            if (!m_budget_wakes.empty()) wake = std::min(wake, m_budget_wakes.begin()->first);
             if (m_hold_space_due) {
                 wake = std::min(wake, m_last_hold_space + HOLD_SPACE_INTERVAL_US);
             }
@@ -1249,6 +1269,7 @@ void SnowstormHost::OwnerThread() {
         }
         m_owner_phase.store(3);
         CheckDeadlines(drained_at);
+        WakeBudgetWaits(ClockNow());
         m_owner_phase.store(4);
         const snowstorm::Time now{ClockNow()};
         // A bucket refills with time: it has room once it holds the refused charge.
@@ -1611,6 +1632,7 @@ void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
             if (hold_limit_from_size) m_hold_limit_outstanding = true;
             break;
         case AdmissionVerdict::REFUSED_HOLD_BUDGET:
+        case AdmissionVerdict::WAIT_FOR_BUDGET:
             ++m_counters.hold_budgets;
             if (budget.scope == HoldScope::NODE) ++m_counters.hold_budgets_node;
             outcome.hold_scope = budget.scope == HoldScope::NODE ? ss::HoldScope::node
@@ -1753,7 +1775,8 @@ void SnowstormHost::ServeQueued(NodeId id, PeerState &peer) {
     }
 }
 
-void SnowstormHost::ForgetParentWaits(uint64_t fetch_id, const Fetch &fetch) {
+void SnowstormHost::ForgetParentWaits(uint64_t fetch_id, Fetch &fetch) {
+    fetch.wake_at = 0;
     Assume(m_waiting_count > 0);
     --m_waiting_count;
     if (m_room_wanted.waiting) m_hold_space_due = true;
@@ -1779,6 +1802,10 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
         return;
     }
     Fetch &fetch{it->second};
+    if (ev.verdict == AdmissionVerdict::WAIT_FOR_BUDGET) {
+        WaitForBudget(ev.fetch_id, fetch, ev.budget);
+        return;
+    }
     if (ev.verdict != AdmissionVerdict::WAIT_FOR_PARENT) {
         CompleteVerdict(ev.fetch_id, fetch, ev.verdict,
                         std::move(ev.conflict_outpoints), ev.hold_limit_from_size,
@@ -1864,6 +1891,55 @@ void SnowstormHost::Handle(EvAdmissionDone &ev) {
     ++m_waiting_by_donor[fetch.peer];
     for (const CTxIn &in : fetch.tx->vin) {
         m_waiting_by_parent[Bytes32(in.prevout.GetTxId())].insert(ev.fetch_id);
+    }
+}
+
+void SnowstormHost::WaitForBudget(uint64_t fetch_id, Fetch &fetch, const BudgetLimit &budget) {
+    // §1.5 item 11, steps: a body whose next step a bucket can't pay waits with
+    // its progress kept, taking a waiting place as any wait does, and tries
+    // again when the bucket has refilled. At its deadline it's answered
+    // hold_budget, and the progress stays for a refetch.
+    if (fetch.final_attempt) {
+        CompleteVerdict(fetch_id, fetch, AdmissionVerdict::REFUSED_HOLD_BUDGET, {}, false, budget);
+        return;
+    }
+    if (m_waiting_share > 0 &&
+        (!m_waiting_share_pressure || m_waiting_count * 2 >= m_waiting_cap)) {
+        const auto donor{m_waiting_by_donor.find(fetch.peer)};
+        if (donor != m_waiting_by_donor.end() &&
+            donor->second >= std::max<size_t>(1, m_waiting_cap / m_waiting_share)) {
+            ++m_counters.wait_refused_share;
+            CompleteVerdict(fetch_id, fetch, AdmissionVerdict::REFUSED_HOLD_BUDGET, {}, false,
+                            BudgetLimit{HoldScope::DONOR, HoldRoom::WAITING});
+            return;
+        }
+    }
+    if (m_waiting_count >= m_waiting_cap) {
+        ++m_counters.wait_refused_cap;
+        CompleteVerdict(fetch_id, fetch, AdmissionVerdict::REFUSED_HOLD_BUDGET, {}, false,
+                        BudgetLimit{HoldScope::NODE, HoldRoom::WAITING});
+        return;
+    }
+    ++m_hold_budget_waits;
+    fetch.state = FetchState::WAITING_FOR_PARENT;
+    fetch.wake_at = std::max<snowstorm::Time>(budget.room_at, ClockNow());
+    ++m_waiting_count;
+    ++m_waiting_by_donor[fetch.peer];
+    m_budget_wakes.emplace(fetch.wake_at, fetch_id);
+}
+
+void SnowstormHost::WakeBudgetWaits(snowstorm::Time now) {
+    while (!m_budget_wakes.empty() && m_budget_wakes.begin()->first <= now) {
+        const auto [at, id]{*m_budget_wakes.begin()};
+        m_budget_wakes.erase(m_budget_wakes.begin());
+        auto fetch{m_fetches.find(id)};
+        if (fetch == m_fetches.end() || fetch->second.state != FetchState::WAITING_FOR_PARENT ||
+            fetch->second.wake_at != at) {
+            continue;
+        }
+        ForgetParentWaits(id, fetch->second);
+        fetch->second.state = FetchState::VALIDATING;
+        EnqueueAdmission(id, fetch->second);
     }
 }
 
@@ -2140,6 +2216,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_hold_limit_outstanding = false;
     m_room_wanted = {};
     m_hold_space_due = false;
+    m_budget_wakes.clear();
     SetFrozenView(tip, height, nullptr);
     {
         StdLockGuard lock(m_pending_mutex);
@@ -2549,9 +2626,10 @@ std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) 
 AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
                                         std::vector<ss::OutPointKey> &listed,
                                         bool &from_size, BudgetLimit &budget,
-                                        bool &no_conflict) {
+                                        bool &no_conflict, bool &more) {
     budget = BudgetLimit{};
     no_conflict = false;
+    more = false;
     budget.donor = donor;
     AssertLockHeld(cs_main);
     LOCK(m_mempool.cs);
@@ -2596,10 +2674,42 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         SnowstormHolding &holding;
         ~ReleaseWalks() { holding.ReleaseUnusedWalkSets(); }
     } release_walks{holding};
-    SnowstormHolding::AncestryResult ancestry{holding.BuildAncestry(*tx, HOLD_ANCESTOR_WALK)};
+    // One step of the ancestry's work, paid for before it runs, then the locks
+    // are released. Progress is kept between steps and across a wait.
+    auto &progress{holding.ProgressFor(tx, m_chainman.ActiveTip()->GetBlockHash())};
+    if (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
+        bool node_short{false};
+        int64_t room_at{0};
+        const size_t charged{
+            holding.ChargeSteps(donor, HOLD_STEP_UNITS, ClockNow(), &node_short, &room_at)};
+        if (charged == 0) {
+            budget.scope = node_short ? HoldScope::NODE : HoldScope::DONOR;
+            budget.room = HoldRoom::BUCKET;
+            budget.room_at = room_at;
+            return AdmissionVerdict::WAIT_FOR_BUDGET;
+        }
+        const size_t used{holding.Advance(progress, charged, HOLD_ANCESTOR_WALK)};
+        // A last lookup can run past the step: it's charged all the same.
+        holding.AdjustSteps(donor, int64_t(charged) - int64_t(used));
+        progress.tokens += used;
+        ++m_hold_steps;
+        m_hold_step_units += used;
+        if (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
+            more = true;
+            return AdmissionVerdict::HOLD_CANDIDATE;
+        }
+    }
+    // What the steps read may have changed while the locks were released.
+    if (!holding.Revalidate(progress)) {
+        more = true;
+        return AdmissionVerdict::HOLD_CANDIDATE;
+    }
+    SnowstormHolding::AncestryResult ancestry{holding.ResultOf(progress)};
     using AncestryStatus = SnowstormHolding::AncestryResult::Status;
     if (ancestry.status == AncestryStatus::CONFLICT) return AdmissionVerdict::REFUSED_CONTEXT;
     if (ancestry.status == AncestryStatus::WALK_LIMIT) {
+        // Another try walks the mempool as it is then.
+        holding.EndProgress(key);
         // The walk depends on the body and this node's mempool, so every donor
         // would meet the same bound: it's the node's limit. What gives it room is
         // still open in the contract, so for now nothing does until the tip.
@@ -2735,6 +2845,7 @@ void SnowstormHost::AdmissionThread() {
         std::vector<ss::OutPointKey> listed;
         bool from_size{false};
         BudgetLimit budget;
+        bool hold{false};
         const auto started{std::chrono::steady_clock::now()};
         {
             LOCK(cs_main);
@@ -2762,43 +2873,56 @@ void SnowstormHost::AdmissionThread() {
                     verdict = snowstorm_policy::ClassifyFailure(
                         result.m_state.GetResult(),
                         result.m_state.GetRejectReason(), same_body);
-                    if (verdict == AdmissionVerdict::HOLD_CANDIDATE ||
-                        (verdict == AdmissionVerdict::WAIT_FOR_PARENT && held_parent)) {
-                        if (m_before_hold) m_before_hold();
-                        bool no_conflict{false};
-                        verdict = TryHold(work.donor, work.tx, listed, from_size, budget,
-                                          no_conflict);
-                        // The conflict left in between. One more ordinary attempt
-                        // decides, and its refusal is reported as it is, so the
-                        // donor isn't charged for the race. A further conflict
-                        // gets the context refusal, so this can't repeat.
-                        if (no_conflict) {
-                            ++m_admission_retries;
-                            const MempoolAcceptResult retry{
-                                m_chainman.ProcessTransaction(work.tx)};
-                            if (retry.m_result_type !=
-                                MempoolAcceptResult::ResultType::INVALID) {
-                                verdict = AdmissionVerdict::ADMITTED;
-                            } else {
-                                bool now_same{false};
-                                {
-                                    LOCK(m_mempool.cs);
-                                    auto it{m_mempool.mapTx.find(work.tx->GetId())};
-                                    now_same = it != m_mempool.mapTx.end() &&
-                                               (*it)->GetTx().GetHash() ==
-                                                   work.tx->GetHash();
-                                }
-                                verdict = snowstorm_policy::ClassifyFailure(
-                                    retry.m_state.GetResult(),
-                                    retry.m_state.GetRejectReason(), now_same);
-                                if (verdict == AdmissionVerdict::HOLD_CANDIDATE) {
-                                    verdict = AdmissionVerdict::REFUSED_CONTEXT;
-                                }
-                            }
+                    hold = verdict == AdmissionVerdict::HOLD_CANDIDATE ||
+                           (verdict == AdmissionVerdict::WAIT_FOR_PARENT && held_parent);
+                }
+            }
+        }
+        if (hold) {
+            if (m_before_hold) m_before_hold();
+            // Each step takes the locks afresh, so a long ancestry never holds
+            // them back to back (§1.5 item 11, steps).
+            bool more{true};
+            while (more && !m_stop.load()) {
+                LOCK(cs_main);
+                bool no_conflict{false};
+                verdict = TryHold(work.donor, work.tx, listed, from_size, budget, no_conflict,
+                                  more);
+                // The conflict left in between. One more ordinary attempt
+                // decides, and its refusal is reported as it is, so the
+                // donor isn't charged for the race. A further conflict
+                // gets the context refusal, so this can't repeat.
+                if (no_conflict) {
+                    ++m_admission_retries;
+                    const MempoolAcceptResult retry{m_chainman.ProcessTransaction(work.tx)};
+                    if (retry.m_result_type != MempoolAcceptResult::ResultType::INVALID) {
+                        verdict = AdmissionVerdict::ADMITTED;
+                    } else {
+                        bool now_same{false};
+                        {
+                            LOCK(m_mempool.cs);
+                            auto it{m_mempool.mapTx.find(work.tx->GetId())};
+                            now_same = it != m_mempool.mapTx.end() &&
+                                       (*it)->GetTx().GetHash() == work.tx->GetHash();
+                        }
+                        verdict = snowstorm_policy::ClassifyFailure(
+                            retry.m_state.GetResult(), retry.m_state.GetRejectReason(),
+                            now_same);
+                        if (verdict == AdmissionVerdict::HOLD_CANDIDATE) {
+                            verdict = AdmissionVerdict::REFUSED_CONTEXT;
                         }
                     }
                 }
             }
+            // Progress is kept until the tip, the body's admission or a refusal
+            // that lasts until the tip. A transient answer keeps it.
+            LOCK(m_mempool.cs);
+            if (verdict != AdmissionVerdict::REFUSED_HOLD_BUDGET &&
+                verdict != AdmissionVerdict::WAIT_FOR_BUDGET &&
+                verdict != AdmissionVerdict::WAIT_FOR_PARENT) {
+                m_holding->EndProgress(SnowstormHolding::KeyOf(*work.tx));
+            }
+            m_hold_progress.store(m_holding->ProgressCount());
         }
         m_admission_busy_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                             std::chrono::steady_clock::now() - started)
@@ -3357,6 +3481,10 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
     diag.pushKV("admission_retries", m_admission_retries.load());
+    diag.pushKV("hold_steps", m_hold_steps.load());
+    diag.pushKV("hold_budget_waits", m_hold_budget_waits.load());
+    diag.pushKV("hold_step_units", m_hold_step_units.load());
+    diag.pushKV("hold_progress", m_hold_progress.load());
     diag.pushKV("map_errors", m_map_errors.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
     diag.pushKV("admission_lock_us", m_admission_lock_us.load());
