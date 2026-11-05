@@ -2498,6 +2498,35 @@ BOOST_AUTO_TEST_CASE(frozen_winner_drops_loser_and_descendants_then_moves_in) {
                                              m_node.chainman->ActiveHeight() + 1));
 }
 
+BOOST_AUTO_TEST_CASE(the_drop_walks_the_pools_links_past_held_children) {
+    // §1.5 item 12: the drop finds the cone through the pool's child links,
+    // one child at a time, leaves first, in bounded steps. A held child of a
+    // cone member isn't walked: it goes with its mempool parent.
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 150, true, 300000)};
+    const auto winner{admission_test::SignedSpend(wallet, {output}, 2, true, 4)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> cone{loser};
+    for (uint32_t i{0}; i < 150; ++i) {
+        cone.push_back(admission_test::SignedChild(wallet, loser, i, true));
+        AdmitDirectly(cone.back());
+    }
+    const auto mempool_grandchild{admission_test::SignedChild(wallet, cone[5], 0, true, 2)};
+    AdmitDirectly(mempool_grandchild);
+    cone.push_back(mempool_grandchild);
+    const auto held_grandchild{admission_test::SignedChild(wallet, cone[5], 0, true, 4)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, held_grandchild).status == ss::BodyStatus::held);
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, winner).status == ss::BodyStatus::held);
+    Freeze({winner});
+    BOOST_REQUIRE(MempoolReaches([&] { return InMempool(winner); }));
+    for (const auto &tx : cone) BOOST_CHECK(!InMempool(tx));
+    BOOST_CHECK(!WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*held_grandchild).has_value()));
+    BOOST_CHECK_EQUAL(HostCounter("losers_removed"), int64_t(cone.size()));
+    BOOST_CHECK_LE(HostCounter("loser_step_most"), 64);
+    BOOST_CHECK_GE(HostCounter("loser_steps"), 3);
+}
+
 BOOST_AUTO_TEST_CASE(body_conflicting_with_a_frozen_body_is_refused) {
     StartHost();
     const auto output{wallet.outputs[next_output++]};
