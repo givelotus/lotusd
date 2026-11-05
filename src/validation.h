@@ -513,8 +513,11 @@ inline constexpr const char *HOLD_BUDGET_REJECT_REASON{"hold-budget"};
 
 /** What validating a body for the Snowstorm holding set needs from its caller. */
 struct HoldValidationArgs {
-    //! Bodies outside the mempool whose outputs this one may spend
-    std::vector<CTransactionRef> held_parents;
+    /**
+     * The body's ancestors in the pool, held and in the mempool part. Its
+     * inputs resolve to chain coins or to their outputs, and to nothing else.
+     */
+    std::vector<CTransactionRef> ancestors;
     //! Asked before any script runs, with the fee and size. False stops there.
     std::function<bool(Amount fee, size_t size)> charge_scripts;
     //! Filled in on success, as the mining code needs it
@@ -522,10 +525,12 @@ struct HoldValidationArgs {
 };
 
 /**
- * Validate a transaction for consensus and policy against the current state,
- * including the mempool minimum fee, without adding it anywhere and ignoring
- * what it conflicts with in the mempool. The caller must have checked that no
- * input descends from one of those conflicts, as that view doesn't hide them.
+ * Validate a transaction for consensus and policy against the chain's coins
+ * plus its ancestors' outputs, without adding it anywhere. The rest of the
+ * mempool isn't seen, so what it conflicts with there doesn't matter, and its
+ * fee floor is the static minimum relay fee, not the mempool's current
+ * minimum. The caller must have checked that its ancestry is conflict-free,
+ * as chain coins an ancestor spends still resolve.
  */
 MempoolAcceptResult ValidateForHolding(Chainstate &active_chainstate,
                                        const CTransactionRef &tx,

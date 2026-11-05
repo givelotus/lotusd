@@ -450,6 +450,31 @@ BOOST_AUTO_TEST_CASE(conflicting_body_is_held_beside_the_mempool) {
         [&] { return uint64_t(FetchCounter("served")) == served + 1; }));
 }
 
+BOOST_AUTO_TEST_CASE(a_held_body_pays_only_the_static_relay_floor) {
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 200000)};
+    const auto winner{admission_test::SignedSpend(wallet, {output}, 2, true, 4)};
+    AdmitDirectly(loser);
+    // Congest the mempool: trimming a body that pays more than the winner
+    // raises its minimum fee above the winner's rate.
+    const auto filler{admission_test::SignedSpend(
+        wallet, {wallet.outputs[next_output++]}, 2, true, 100000)};
+    AdmitDirectly(filler);
+    {
+        // One byte under the usage: the lowest-paying body goes, the filler.
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->TrimToSize(m_node.mempool->DynamicMemoryUsage() - 1);
+    }
+    BOOST_REQUIRE(!InMempool(filler));
+    BOOST_REQUIRE(InMempool(loser));
+    const Amount winner_fee{output.amount - winner->GetValueOut()};
+    BOOST_REQUIRE_GT(m_node.mempool->GetMinFee().GetFee(winner->GetTotalSize()), winner_fee);
+    // Holding's floor is the minimum relay fee, so the winner is still held.
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(bad_signature_cannot_enter_or_set_a_mark) {
     StartHost();
     const auto [loser, good]{Conflict()};
