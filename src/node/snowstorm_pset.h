@@ -5,12 +5,41 @@
 #ifndef BITCOIN_NODE_SNOWSTORM_PSET_H
 #define BITCOIN_NODE_SNOWSTORM_PSET_H
 
+#include <memusage.h>
+
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 namespace node {
+
+/**
+ * Allocates as std::allocator does, adding what each allocation costs the
+ * heap to a counter, if given, and taking it off again when freed.
+ */
+template <typename T> struct CountingAllocator {
+    using value_type = T;
+    std::atomic<size_t> *bytes{nullptr};
+
+    explicit CountingAllocator(std::atomic<size_t> *counter) : bytes(counter) {}
+    template <typename U>
+    CountingAllocator(const CountingAllocator<U> &other) : bytes(other.bytes) {}
+
+    T *allocate(size_t n) {
+        T *p{std::allocator<T>{}.allocate(n)};
+        if (bytes) *bytes += memusage::MallocUsage(n * sizeof(T));
+        return p;
+    }
+    void deallocate(T *p, size_t n) {
+        if (bytes) *bytes -= memusage::MallocUsage(n * sizeof(T));
+        std::allocator<T>{}.deallocate(p, n);
+    }
+    template <typename U> bool operator==(const CountingAllocator<U> &o) const {
+        return bytes == o.bytes;
+    }
+};
 
 /**
  * A persistent ordered set: inserting returns a new set and leaves the old one
@@ -20,6 +49,9 @@ namespace node {
  *
  * A treap: each key has a priority from `Priority`, which the caller salts,
  * so that nobody choosing keys can unbalance it. `Less` orders keys.
+ *
+ * Given a counter, every set made from this one counts its nodes' memory
+ * there, however many sets share them, until the last of them frees it.
  */
 template <typename K, typename Less, typename Priority>
 class PersistentSet {
@@ -32,13 +64,14 @@ class PersistentSet {
     using Ptr = std::shared_ptr<const Node>;
 
     static size_t SizeOf(const Ptr &n) { return n ? n->size : 0; }
-    static Ptr Make(const K &key, uint64_t priority, Ptr left, Ptr right) {
+    Ptr Make(const K &key, uint64_t priority, Ptr left, Ptr right) const {
         const size_t size{1 + SizeOf(left) + SizeOf(right)};
-        return std::make_shared<const Node>(
+        return std::allocate_shared<const Node>(
+            CountingAllocator<Node>{m_count},
             Node{key, priority, std::move(left), std::move(right), size});
     }
     //! Split into keys below `key` and keys above it; `key` itself is absent.
-    static void Split(const Ptr &n, const K &key, Ptr &below, Ptr &above) {
+    void Split(const Ptr &n, const K &key, Ptr &below, Ptr &above) const {
         if (!n) {
             below = above = nullptr;
             return;
@@ -53,7 +86,7 @@ class PersistentSet {
             above = Make(n->key, n->priority, std::move(left_above), n->right);
         }
     }
-    static Ptr Insert(const Ptr &n, const K &key, uint64_t priority) {
+    Ptr Insert(const Ptr &n, const K &key, uint64_t priority) const {
         if (!n || priority > n->priority) {
             Ptr below, above;
             Split(n, key, below, above);
@@ -67,9 +100,11 @@ class PersistentSet {
 
     Ptr m_root;
     Priority m_priority;
+    std::atomic<size_t> *m_count{nullptr};
 
 public:
-    explicit PersistentSet(Priority priority = {}) : m_priority(std::move(priority)) {}
+    explicit PersistentSet(Priority priority = {}, std::atomic<size_t> *count = nullptr)
+        : m_priority(std::move(priority)), m_count(count) {}
 
     size_t size() const { return SizeOf(m_root); }
     bool empty() const { return !m_root; }

@@ -676,6 +676,51 @@ BOOST_AUTO_TEST_CASE(a_walk_set_lives_while_a_progress_or_a_body_uses_it) {
     BOOST_CHECK(set.Consistent());
 }
 
+BOOST_AUTO_TEST_CASE(sets_walk_sets_and_progress_count_in_holdings_room) {
+    // §1.5 item 11, steps, progress and commit: set nodes and walk sets count
+    // against holding's room, and so does kept progress, until each ends.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const uint256 tip{uint256::ONE};
+    auto top{Body({COutPoint{TxIdOf(1), 0}})};
+    Live(pool, top);
+    for (uint64_t n{1}; n < 200; ++n) {
+        top = Body({COutPoint{top->GetId(), 0}});
+        Live(pool, top);
+    }
+    BOOST_CHECK_EQUAL(set.Usage(), 0U);
+    const auto first{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
+    auto &progress{set.ProgressFor(first, tip)};
+    while (progress.stage == SnowstormHolding::Progress::Stage::SOURCES) {
+        set.Advance(progress, 16, NO_WALK_LIMIT);
+    }
+    // A walk of 200 bodies is at least 200 set nodes, and the progress keeps it.
+    const size_t walking{set.Usage()};
+    BOOST_CHECK_GT(walking, 0U);
+    BOOST_CHECK_GE(set.SetNodeUsage(), 200 * sizeof(SnowstormHolding::Key));
+    BOOST_CHECK_GT(set.ProgressUsage(), 0U);
+    BOOST_CHECK_GT(walking, set.SetNodeUsage() + set.ProgressUsage());
+    StepToEnd(set, progress, 16);
+    HoldFrom(set, progress);
+    // The body holds its set and the walk set; the progress has ended.
+    BOOST_CHECK_EQUAL(set.ProgressUsage(), 0U);
+    BOOST_CHECK_GE(set.Usage(), pool.HeldUsage() + set.SetNodeUsage());
+    // A second body over the same walk set adds little more than itself.
+    const size_t one{set.Usage()};
+    const auto second{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(3), 0}})};
+    auto &sibling{set.ProgressFor(second, tip)};
+    StepToEnd(set, sibling, 16);
+    HoldFrom(set, sibling);
+    BOOST_CHECK_LT(set.Usage() - one, (one - SnowstormHolding::UsageOf(*first)) / 2 +
+                                          SnowstormHolding::UsageOf(*second));
+    // When the last user goes, everything goes with it.
+    set.Remove(SnowstormHolding::KeyOf(*second));
+    set.Remove(SnowstormHolding::KeyOf(*first));
+    BOOST_CHECK_EQUAL(set.WalkSetCount(), 0U);
+    BOOST_CHECK_EQUAL(set.SetNodeUsage(), 0U);
+    BOOST_CHECK_EQUAL(set.Usage(), 0U);
+}
+
 BOOST_AUTO_TEST_CASE(a_walk_set_of_a_returned_body_is_its_own) {
     // A live body that leaves for a block and comes back is a new
     // incarnation: its new walk set isn't freed by the old one's users.
