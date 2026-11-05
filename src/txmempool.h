@@ -47,6 +47,7 @@ static inline size_t IncrementalDynamicUsage(
 } // namespace memusage
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -268,6 +269,28 @@ std::string RemovalReasonToString(const MemPoolRemovalReason &r) noexcept;
  * pool on reorg, and simply add them one by one, along with tx's from
  * disconnected blocks, when the reorg is complete.
  */
+/**
+ * Another part of the node's transaction pool sharing the mempool's memory
+ * budget (Snowstorm's holding set). Called under the mempool lock.
+ */
+class MempoolSharedRoom {
+public:
+    virtual ~MempoolSharedRoom() = default;
+    /**
+     * The mempool's size limit now, given its memory use. The other part may
+     * first give back what it borrowed of the mempool's own share.
+     */
+    virtual size_t MempoolLimit(size_t max_size, size_t usage) = 0;
+    //! The same limit, giving nothing back.
+    virtual size_t MempoolLimitNow(size_t max_size) const = 0;
+    /**
+     * What trimming and expiry must spare now, for one pass. A kept
+     * transaction's ancestors must be kept too, since removing one takes its
+     * descendants.
+     */
+    virtual std::function<bool(const TxId &)> TrimKeep() = 0;
+};
+
 class CTxMemPool {
 private:
     //! Used by getblocktemplate to trigger CreateNewBlock() invocation
@@ -559,8 +582,15 @@ public:
      * The minimum fee to get into the mempool, which may itself not be enough
      * for larger-sized transactions.
      */
-    CFeeRate GetMinFee() const { return GetMinFee(m_opts.max_size_bytes); }
-    CFeeRate GetMinFee(size_t sizelimit) const;
+    CFeeRate GetMinFee() const { return GetMinFee(std::nullopt); }
+
+private:
+    MempoolSharedRoom *m_shared_room GUARDED_BY(cs){nullptr};
+
+public:
+    //! The rolling minimum fee against `sizelimit`, or by default against the
+    //! size limit now, after what a part sharing the budget uses.
+    CFeeRate GetMinFee(std::optional<size_t> sizelimit) const;
 
     /**
      * Remove transactions from the mempool until its dynamic size is <=
@@ -569,14 +599,24 @@ public:
      * this mempool.
      */
     void TrimToSize(size_t sizelimit,
-                    std::vector<COutPoint> *pvNoSpendsRemaining = nullptr)
+                    std::vector<COutPoint> *pvNoSpendsRemaining = nullptr,
+                    const std::function<bool(const TxId &)> &keep = {})
         EXCLUSIVE_LOCKS_REQUIRED(cs);
+
+    //! Share the memory budget with another part, or stop with nullptr.
+    void SetSharedRoom(MempoolSharedRoom *room) {
+        LOCK(cs);
+        m_shared_room = room;
+    }
+    //! The mempool's own size limit, after what another part uses.
+    size_t SizeLimitNow() const EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /**
      * Expire all transaction (and their dependencies) in the mempool older than
      * time. Return the number of removed transactions.
      */
-    int Expire(std::chrono::seconds time) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    int Expire(std::chrono::seconds time, const std::function<bool(const TxId &)> &keep = {})
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /**
      * Reduce the size of the mempool by expiring and then trimming the mempool.
