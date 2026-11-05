@@ -11,6 +11,7 @@
 #include <core_io.h>
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
+#include <lotus_v2/address.h>
 #include <minerfund.h>
 #include <node/snapshot.h>
 #include <pow/pow.h>
@@ -287,9 +288,13 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_mineraddress_and_submitsealedblock) {
 
     CKey minerKey;
     minerKey.MakeNewKey(true);
-    const PKHash minerDest(minerKey.GetPubKey());
-    const std::string minerAddr = EncodeDestination(minerDest, config);
-    const CScript expectedMinerSpk = GetScriptForDestination(minerDest);
+    const auto minerPubKey = minerKey.GetPubKey();
+    const auto minerHash = lotus::v2::NativeKeyHash(
+        std::span<const uint8_t, 32>(minerPubKey.data() + 1, 32));
+    const std::string minerAddr = lotus::v2::EncodeKeyHashAddress(
+        lotus::v2::AddressNetwork::REGTEST, minerHash);
+    const auto minerProgram = lotus::v2::KeyHashProgram(minerHash);
+    const CScript expectedMinerSpk(minerProgram.begin(), minerProgram.end());
 
     {
         LOCK(::cs_main);
@@ -310,8 +315,6 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_mineraddress_and_submitsealedblock) {
             UniValue tmpl_req(UniValue::VOBJ);
             tmpl_req.pushKV("mode", "compact_template");
             tmpl_req.pushKV("mineraddress", minerAddr);
-            // A legacy address can only receive a legacy coinbase.
-            tmpl_req.pushKV("coinbase_version", 2);
             req.params = UniValue(UniValue::VARR);
             req.params.push_back(std::move(tmpl_req));
             try {
@@ -338,7 +341,7 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_mineraddress_and_submitsealedblock) {
     CMutableTransaction decoded_cb;
     BOOST_REQUIRE(DecodeHexTx(decoded_cb, cb_hex));
     BOOST_REQUIRE(!decoded_cb.vout.empty());
-    BOOST_CHECK(decoded_cb.vout[0].IsLegacy());
+    BOOST_CHECK(!decoded_cb.vout[0].IsLegacy());
     BOOST_CHECK(CoinbaseOutputPaysScript(decoded_cb.vout[0], expectedMinerSpk));
 
     CBlockHeader header;
