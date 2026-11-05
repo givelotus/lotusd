@@ -16,6 +16,7 @@
 #include <snowstorm/short_id.h>
 
 #include <test/util/admission.h>
+#include <test/util/mining.h>
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
@@ -1495,6 +1496,29 @@ BOOST_AUTO_TEST_CASE(a_miner_avoids_the_loser_until_the_drop_is_done) {
     BOOST_CHECK(host->FindHeld(*winner).has_value());
     BOOST_CHECK(host->IsHeldTxId(winner->GetId()));
     BOOST_CHECK(m_node.mempool->exists(loser->GetId()));
+}
+
+BOOST_AUTO_TEST_CASE(a_held_loser_of_a_frozen_mempool_body_is_never_mined) {
+    // A batch frozen wholly in the mempool posts no drop job, so a held rival
+    // of one of its bodies stays held until the tip. A template, from the
+    // overlay or the mempool, never takes it.
+    StartHost();
+    node::SetSnowstorm(host.get());
+    struct Unset {
+        ~Unset() { node::SetSnowstorm(nullptr); }
+    } unset;
+    const auto [winner, held_loser]{Conflict()};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, held_loser).status == ss::BodyStatus::held);
+    Freeze({winner});
+    BOOST_CHECK(!host->RestrictsOrdinarySelection(tip_hash()));
+    BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*held_loser).has_value()));
+    const auto block{PrepareBlock(GetConfig(), m_node, wallet.script_pub_key)};
+    bool has_winner{false};
+    for (const auto &tx : block->vtx) {
+        BOOST_CHECK(tx->GetId() != held_loser->GetId());
+        has_winner = has_winner || tx->GetHash() == winner->GetHash();
+    }
+    BOOST_CHECK(has_winner);
 }
 
 BOOST_AUTO_TEST_CASE(admitted_before_outcome) {
