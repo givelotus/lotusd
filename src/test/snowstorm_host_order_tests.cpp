@@ -2,7 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <lotus_v2/signing.h>
 #include <lotus_v2/snowstorm_root.h>
+#include <lotus_v2/transaction.h>
+#include <primitives/v2_outputs.h>
 #include <net/snowstorm_net.h>
 #include <node/snapshot.h>
 #include <node/snowstorm.h>
@@ -56,6 +59,63 @@ template <typename T> constexpr size_t Index() {
  * Records every call and returns only what the test scripted. It can stall the
  * owner inside a call, which freezes the owner at a chosen point in its loop.
  */
+/**
+ * Two variants of one version 7 spend of a wallet output through the legacy
+ * bridge, each paying `outputs` OP_TRUE outputs: one TxId, so the same inputs
+ * and outputs, and two hashes, from two signature modes.
+ */
+std::pair<CTransactionRef, CTransactionRef>
+BridgeVariants(const admission_test::Wallet &wallet, const admission_test::SpendableOutput &spent,
+               uint32_t outputs = 1) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn in(spent.outpoint, CScript(), CTxIn::SEQUENCE_FINAL);
+    in.nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    const CPubKey pub{wallet.key.GetPubKey()};
+    witness.arguments = {std::vector<uint8_t>(64, 0), std::vector<uint8_t>(pub.begin(), pub.end())};
+    in.vWitnesses = {witness};
+    mtx.vin.push_back(in);
+    const Amount each{(spent.amount - 20000 * SATOSHI) / int64_t(outputs)};
+    for (uint32_t n{0}; n < outputs; ++n) mtx.vout.push_back(OpTrueOutput(each));
+    const CTxOut coin{spent.amount, wallet.script_pub_key};
+    const auto signed_in{[&](uint8_t mode) {
+        CMutableTransaction copy{mtx};
+        const lotus::v2::Transaction v2tx{CTransaction(copy).ToV2Transaction()};
+        lotus::v2::Hash message{};
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(lotus::v2::SigningMessage(v2tx, lotus::v2::DefaultTxProfile,
+                                                        GetActiveV2ChainId(), {coin.ToV2Output()},
+                                                        0, 0, mode, std::nullopt, message, error),
+                              error);
+        std::array<uint8_t, 32> secret{};
+        std::copy(wallet.key.begin(), wallet.key.end(), secret.begin());
+        std::vector<uint8_t> sig;
+        BOOST_REQUIRE_MESSAGE(
+            lotus::v2::SignBip340Message(secret, message, mode, {}, sig, error), error);
+        copy.vin[0].vWitnesses[0].arguments[0] = sig;
+        return MakeTransactionRef(std::move(copy));
+    }};
+    return {signed_in(0), signed_in(1)};
+}
+
+/** A version 7 spend of OP_TRUE output `n` of `parent`, to `outputs` OP_TRUE outputs. */
+CTransactionRef OpTrueChild(const CTransactionRef &parent, uint32_t n, uint32_t outputs = 1,
+                            uint32_t salt = 0) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn in(COutPoint(parent->GetId(), n), CScript(), CTxIn::SEQUENCE_FINAL);
+    in.nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {V2_OP_TRUE};
+    in.vWitnesses = {witness};
+    mtx.vin.push_back(in);
+    const Amount each{(parent->vout[n].nValue - (20000 + int64_t(salt)) * SATOSHI) /
+                      int64_t(outputs)};
+    for (uint32_t i{0}; i < outputs; ++i) mtx.vout.push_back(OpTrueOutput(each));
+    return MakeTransactionRef(std::move(mtx));
+}
+
 struct FakeState {
     std::mutex mutex;
     std::condition_variable cv;
@@ -2300,6 +2360,41 @@ BOOST_AUTO_TEST_CASE(a_held_loser_of_a_frozen_batch_is_evicted_first) {
     LOCK(m_node.mempool->cs);
     BOOST_CHECK(!host->FindHeld(*loser));
     for (const auto &tx : cheap) BOOST_CHECK(host->FindHeld(*tx));
+}
+
+BOOST_AUTO_TEST_CASE(a_voted_out_variant_isnt_exempt_for_its_frozen_held_child) {
+    // A held child is linked to its parent TxId's variant in the mempool. With
+    // the other variant frozen, that one is a loser: a trim takes it, and the
+    // frozen child stays held.
+    StartHost();
+    const auto [loser, winner]{BridgeVariants(wallet, wallet.outputs[next_output++], 2)};
+    AdmitDirectly(loser);
+    AdmitDirectly(OpTrueChild(loser, 0));
+    // A rival of the mempool child at a fee rate below the minimum the trim
+    // below leaves, so it can't move in when frozen.
+    const auto held_child{[&] {
+        CMutableTransaction mtx{*OpTrueChild(loser, 0)};
+        mtx.vout[0] = OpTrueOutput(loser->vout[0].nValue - 300 * SATOSHI);
+        return MakeTransactionRef(std::move(mtx));
+    }()};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, held_child).status == ss::BodyStatus::held);
+    const auto cheapest{
+        admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 3, true, 0)};
+    AdmitDirectly(cheapest);
+    for (int i{0}; i < 10; ++i) AdmitDirectly(NewTx(40));
+    {
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->TrimToSize(m_node.mempool->DynamicMemoryUsage() - 1);
+    }
+    BOOST_REQUIRE(!InMempool(cheapest));
+    BOOST_REQUIRE(InMempool(loser));
+    Freeze({winner, held_child});
+    BOOST_REQUIRE(MempoolReaches([&] { return HostCounter("winners_stay_held") >= 1; }));
+    BOOST_REQUIRE(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*held_child).has_value()));
+    LimitMempoolTo(1);
+    Settle();
+    BOOST_CHECK(!InMempool(loser));
+    BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*held_child).has_value()));
 }
 
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
