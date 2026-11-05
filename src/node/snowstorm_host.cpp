@@ -701,6 +701,8 @@ private:
     //! a tip, steps run, records returned, and the room now moved
     //! Named mempool bodies evicted for held bodies, and their cones' bytes
     std::atomic<uint64_t> m_named_mempool_evicted{0};
+    //! Kept progress evicted by more charged work
+    std::atomic<uint64_t> m_progress_evicted{0};
     std::atomic<uint64_t> m_named_mempool_evicted_bytes{0};
     std::atomic<uint64_t> m_room_visits{0};
     std::atomic<uint64_t> m_room_visits_lost{0};
@@ -3397,6 +3399,8 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         EvictNamedMempool(usage, limit_now, ancestry.set ? &*ancestry.set : nullptr);
     }
     const size_t holding_limit{limit_now()};
+    // Kept progress goes only to more charged work: this body's own steps.
+    SnowstormHolding::ProgressCredit credit{SnowstormHolding::CreditOf(progress), key, {}, 0};
     const auto plan{holding.PlanRoom(
         tx->GetTotalSize(), fee, holding.HeldAncestors(*tx),
         [&](const SnowstormHolding::Key &candidate) {
@@ -3405,7 +3409,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         },
         [&](const SnowstormHolding::Key &candidate, uint64_t incarnation)
             NO_THREAD_SAFETY_ANALYSIS { return EvictableFirst(candidate, incarnation); },
-        Less(holding_limit, m_room_present), usage)};
+        Less(holding_limit, m_room_present), usage, &credit)};
     if (!plan) {
         const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
         // A body sharing nothing could not set a mark, and is no candidate.
@@ -3434,6 +3438,11 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         for (const auto &key_out : *plan) {
             if (auto removed{holding.Remove(key_out)}) evicted.push_back(std::move(*removed));
         }
+        for (const auto &other : credit.evict) {
+            holding.EndProgress(other);
+            ++m_progress_evicted;
+        }
+        progress.spent += credit.spent;
         held = holding.Insert(tx, fee, sig_checks, std::move(body), std::move(ancestry.parents));
     }
     const uint64_t entry_id{held->entry->entry_id};
@@ -4306,6 +4315,7 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("held_reclaimed", m_held_reclaimed.load());
     diag.pushKV("mempool_reclaimed_bytes", m_mempool_reclaimed_bytes.load());
     diag.pushKV("named_mempool_evicted", m_named_mempool_evicted.load());
+    diag.pushKV("progress_evicted", m_progress_evicted.load());
     diag.pushKV("named_mempool_evicted_bytes", m_named_mempool_evicted_bytes.load());
     diag.pushKV("room_visits", m_room_visits.load());
     diag.pushKV("room_visits_lost", m_room_visits_lost.load());
