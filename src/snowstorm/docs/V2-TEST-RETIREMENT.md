@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.21 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.22 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -571,3 +571,15 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | Commit during a relink | A held body's commit while the drop is still removing a large loser cone completes without waiting for any drop step, and gives the same result as after the swap |
 | W3, progress eviction attack | An honest winner at a high fee rate needs several chunks; an attacker streams floor-fee held cone children into a full holding room. The winner's progress is never evicted, it's charged once, and it completes. The attacker's children evict only floor-fee bodies or are refused |
 | V5, progress eviction (replaces v5.20's row) | Holding's room is full and progress is kept: a new held body with a higher fee rate than the progress's body evicts the progress before an equal-rate held body; a lower-rate one doesn't evict it |
+
+## Changes for contract v5.22
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| W3, progress eviction attack (replaces v5.21's row) | Holding's room is full, and an honest winner w needs several chunks. The attacker streams held cone children bidding above w. A child charged fewer tokens than w's progress doesn't evict that progress; one charged more does. Assert that each eviction of w's progress costs the attacker more charged tokens than w's recharge, and that w completes once the attacker's buckets can't pay for further evictions. Don't assert "never evicted" |
+| V5, progress eviction (replaces v5.21's row) | A new held body with a higher fee rate but fewer charged tokens than kept progress evicts held bodies below its rate, not that progress |
+| X2, eviction mid-relink | A FINAL-out loser variant with mempool and held children is evicted under room pressure after the relink entry is registered and before its swaps: the loser alone goes, and its children stay as the winner's. The same holds for expiry |
+| X4, naming over a large cone | The core names a mempool body with a floor-fee cone of M/2 descendants. No step under the lock visits more than the step bound; the body's own room moves at once and the rest moves step by step, each step a room event; a body already moved by another naming isn't counted twice |
+| X3, per-body return | Two named bodies on different outpoints of one conflict: each one's moved room returns when its own drop removes it, including one already evicted by an arrival. With the drop job lost, it returns at the next `Frozen` or the tip |

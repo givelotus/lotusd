@@ -771,3 +771,12 @@ Written at the coordinator's direction, adopting the fixes in "Delta review of c
 - **W2.** The pending-set wait coupled commits to the drop worker. It either deadlocks under the lock or needs a resume path keyed to drop progress, and it left unreached sets stale and unmarked. It's replaced by one atomic substitution entry. That's exact because variants share TxId, inputs and outputs, so sets differ only in that key.
 - **W3.** Progress first in eviction let a floor-fee held stream recharge an honest high-fee walk forever. Ordering progress by its body's fee rate stops that.
 - **W4.** Per-conflict accounting is stated. A lost drop job returns its room at that conflict's next `Frozen` or the tip.
+
+## Contract v5.22: progress protected by charged work, traversal through the entry, per-body room
+
+Written at the coordinator's direction, from "Delta review of contract v5.21". All provisional except the owner's decisions.
+
+- **X1.** v5.21's worked attack used a floor-fee attacker, but a held loser bids above the winner for free. **Chosen: charged tokens.** Progress is evicted only by a body or chunk that has already been charged more tokens. **Rejected: a per-donor protected share,** because identities are cheap and an attacker's donors would protect its own progress just as well. A paid fee would protect too, but held fees aren't paid. **Residual:** attrition. Each eviction costs the attacker more spent budget than the honest recharge, so a sustained attacker can still stop a walk that needs more than its share of the node rate between evictions, within the fill and braid already stated in §13.
+- **X2.** Child-link traversals read through the substitution, so evicting a FINAL-out loser variant mid-relink keeps its relinked children.
+- **X3.** Moved room is kept per named body and returned at that body's drop or the tip. The lost-job wording now matches item 12's "the next `Frozen`".
+- **X4.** **Chosen: steps.** Kept descendant sizes would cost an ancestor walk on every mempool admission and eviction, with no depth limit.
