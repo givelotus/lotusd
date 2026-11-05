@@ -701,15 +701,20 @@ BOOST_AUTO_TEST_CASE(space_event_waits_for_room_at_the_refusing_limit) {
 }
 
 BOOST_AUTO_TEST_CASE(space_event_waits_for_a_bucket_to_refill_to_the_charge) {
-    // A donor's bucket holds a second's worth, here 1 input at the relay floor.
-    args.ForceSetArg("-snowstormholdbudgetrate", "8");
+    // A donor's bucket holds a second's worth, here 2 units. A body's ancestry
+    // steps, its lookups of itself and its inputs' spenders, take the bucket,
+    // and its 2 inputs at the relay floor then need a full one: refused at once.
+    args.ForceSetArg("-snowstormholdbudgetrate", "16");
     args.ForceSetArg("-snowstormholdperdonor", "64");
     args.ForceSetArg("-snowstormmaxset", "4096");
     StartHost();
     uint64_t id{1};
     std::optional<uint64_t> refused;
     for (int i{0}; i < 24 && !refused; ++i, ++id) {
-        const auto [loser, body]{Conflict()};
+        const auto contested{wallet.outputs[next_output++]};
+        const auto other{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {contested}, 2, true, 2));
+        const auto body{admission_test::SignedSpend(wallet, {contested, other}, 2, true, 4)};
         const auto outcome{FetchAndOutcome(PEER_A, id, body)};
         if (outcome.status == ss::BodyStatus::refused) {
             BOOST_REQUIRE(outcome.refusal == ss::RefusalReason::hold_budget);
@@ -731,6 +736,171 @@ BOOST_AUTO_TEST_CASE(space_event_waits_for_a_bucket_to_refill_to_the_charge) {
     const auto times{SpaceEventTimes(*state)};
     BOOST_CHECK_GE(times[0], room_at);
     BOOST_CHECK_LE(times[0] - room_at, 1500000);
+}
+
+int64_t Diag(UniValue info, const std::string &name) {
+    return info["diag"][name].getInt<int64_t>();
+}
+
+BOOST_AUTO_TEST_CASE(a_long_ancestry_runs_in_paid_steps_and_waits_for_its_bucket) {
+    // §1.5 item 11, steps: a donor's bucket of 10 units pays for ten bodies
+    // walked a step, and the body waits for it to refill with its progress kept.
+    args.ForceSetArg("-snowstormholdbudgetrate", "80");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "60000");
+    StartHost();
+    auto top{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 1, true, 2)};
+    AdmitDirectly(top);
+    for (int n{0}; n < 30; ++n) {
+        top = admission_test::SignedChild(wallet, top, 0, true, 2);
+        AdmitDirectly(top);
+    }
+    const auto loser{admission_test::SignedChild(wallet, top, 0, true, 2)};
+    const auto winner{admission_test::SignedChild(wallet, top, 0, true, 4)};
+    AdmitDirectly(loser);
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    const UniValue info{Info()};
+    // 32 walked and a few lookups: four steps or more, and at least two waits.
+    BOOST_CHECK_GE(Diag(info, "hold_steps"), 4);
+    BOOST_CHECK_GE(Diag(info, "hold_budget_waits"), 2);
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_wait_past_its_deadline_is_hold_budget_and_keeps_its_progress) {
+    // §1.5 item 11, steps: the deadline's hold_budget doesn't end the progress,
+    // and a refetch resumes from it.
+    args.ForceSetArg("-snowstormholdbudgetrate", "80");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "100");
+    StartHost();
+    auto top{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 1, true, 2)};
+    AdmitDirectly(top);
+    for (int n{0}; n < 30; ++n) {
+        top = admission_test::SignedChild(wallet, top, 0, true, 2);
+        AdmitDirectly(top);
+    }
+    const auto loser{admission_test::SignedChild(wallet, top, 0, true, 2)};
+    const auto winner{admission_test::SignedChild(wallet, top, 0, true, 4)};
+    AdmitDirectly(loser);
+    const auto first{FetchAndOutcome(PEER_A, 1, winner)};
+    BOOST_CHECK(first.status == ss::BodyStatus::refused);
+    BOOST_CHECK(first.refusal == ss::RefusalReason::hold_budget);
+    UniValue info{Info()};
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 1);
+    const int64_t steps{Diag(info, "hold_steps")};
+    BOOST_CHECK_GE(steps, 1);
+    // Each refetch carries it on from where it stopped, until it's held.
+    uint64_t id{2};
+    ss::BodyOutcome outcome{first};
+    for (; id < 400 && outcome.status != ss::BodyStatus::held; ++id) {
+        UninterruptibleSleep(std::chrono::milliseconds{50});
+        outcome = FetchAndOutcome(PEER_A, id, winner);
+    }
+    BOOST_CHECK(outcome.status == ss::BodyStatus::held);
+    info = Info();
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 0);
+    // About 34 units of work, done once over many refetches, not again for each.
+    BOOST_CHECK_GT(id, 4U);
+    BOOST_CHECK_LE(Diag(info, "hold_step_units"), 50);
+}
+
+/** A mempool chain under a fresh output, and two spends of its top output. */
+struct LongCandidate {
+    CTransactionRef root, loser, winner;
+};
+/** The chain of `length` and the loser admitted; the winner a holding candidate. */
+LongCandidate MakeLongCandidate(OrderSetup &setup, int length) {
+    LongCandidate made;
+    made.root = admission_test::SignedSpend(
+        setup.wallet, {setup.wallet.outputs[setup.next_output++]}, 1, true, 2);
+    setup.AdmitDirectly(made.root);
+    auto top{made.root};
+    for (int n{0}; n < length; ++n) {
+        top = admission_test::SignedChild(setup.wallet, top, 0, true, 2);
+        setup.AdmitDirectly(top);
+    }
+    made.loser = admission_test::SignedChild(setup.wallet, top, 0, true, 2);
+    setup.AdmitDirectly(made.loser);
+    made.winner = admission_test::SignedChild(setup.wallet, top, 0, true, 4);
+    return made;
+}
+
+BOOST_AUTO_TEST_CASE(a_walk_set_is_kept_while_its_held_body_uses_it) {
+    // §1.5 item 11, walk sets: steps of four units end the walk well before the
+    // commit, and the set stays for the held body, then for nothing else.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 10)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, candidate.winner).status == ss::BodyStatus::held);
+    const UniValue info{Info()};
+    BOOST_CHECK_GE(Diag(info, "hold_steps"), 4);
+    BOOST_CHECK_EQUAL(Diag(info, "hold_budget_waits"), 0);
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 0);
+    BOOST_CHECK_EQUAL(Diag(info, "hold_walk_sets"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_body_entering_the_mempool_between_steps_is_not_also_held) {
+    // §1.5 item 11, commit: a body the mempool took between steps was admitted,
+    // and one key is never in both parts of the pool.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 10)};
+    int calls{0};
+    bool entered{false};
+    before_hold = [&] {
+        if (++calls != 3) return;
+        LOCK(cs_main);
+        {
+            LOCK(m_node.mempool->cs);
+            m_node.mempool->removeRecursive(*candidate.loser, MemPoolRemovalReason::MANUAL);
+        }
+        entered = m_node.chainman->ProcessTransaction(candidate.winner).m_result_type ==
+                  MempoolAcceptResult::ResultType::VALID;
+    };
+    const auto outcome{FetchAndOutcome(PEER_A, 1, candidate.winner)};
+    BOOST_REQUIRE(entered);
+    BOOST_CHECK(outcome.status == ss::BodyStatus::admitted);
+    BOOST_CHECK(InMempool(candidate.winner));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_parent_gone_at_commit_is_not_held) {
+    // §1.5 item 11, commit: its chain leaves between steps, so the parent the
+    // steps read is gone, and with it the conflict.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "200");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 10)};
+    int calls{0};
+    before_hold = [&] {
+        if (++calls != 3) return;
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*candidate.root, MemPoolRemovalReason::MANUAL);
+    };
+    const auto outcome{FetchAndOutcome(PEER_A, 1, candidate.winner)};
+    BOOST_CHECK_GE(calls, 3);
+    BOOST_CHECK(outcome.status != ss::BodyStatus::held);
+    BOOST_CHECK(!InMempool(candidate.winner));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_full_set_keeps_the_progress_of_a_body_it_refuses) {
+    // §1.5 item 11, progress: a refusal for room isn't for the tip, since an
+    // eviction or a drop can make room, so the progress stays.
+    args.ForceSetArg("-snowstormmaxset", "64");
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    StartHost();
+    // H is 16, each held body bidding more than the candidate will.
+    for (uint32_t i{0}; i < 16; ++i) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto rich{admission_test::SignedSpend(wallet, {output}, 2, true, 1000 + 2 * i)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + i, rich).status == ss::BodyStatus::held);
+    }
+    const auto candidate{MakeLongCandidate(*this, 10)};
+    const auto refused{FetchAndOutcome(PEER_A, 100, candidate.winner)};
+    BOOST_CHECK(refused.refusal == ss::RefusalReason::hold_limit);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 16);
+    BOOST_CHECK_EQUAL(Diag(Info(), "hold_progress"), 1);
 }
 
 BOOST_AUTO_TEST_CASE(space_event_waits_for_a_deadline_refusals_parent) {
@@ -875,6 +1045,39 @@ BOOST_AUTO_TEST_CASE(a_mempool_ancestor_leaving_takes_its_held_descendants) {
         m_node.mempool->removeRecursive(*m, MemPoolRemovalReason::SIZELIMIT);
     }
     // P goes with M.
+    BOOST_CHECK(MempoolReaches([&] { return HostCounter("held_size") == 1; }));
+    const auto c{admission_test::SignedSpend(
+        wallet,
+        {admission_test::SpendableOutput{COutPoint(p->GetId(), 0), p->vout[0].nValue},
+         admission_test::SpendableOutput{COutPoint(x->GetId(), 0), x->vout[0].nValue}},
+        2, true, 8)};
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 3, c).status != ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_deeper_mempool_ancestor_leaving_takes_its_held_descendants) {
+    // As above, with M a grandparent: P's mempool parent M2 leaves with M, and
+    // P with M2.
+    StartHost();
+    const auto coin{wallet.outputs[next_output++]};
+    const auto m{admission_test::SignedSpend(wallet, {coin}, 2, true, 2)};
+    AdmitDirectly(m);
+    const auto m2{admission_test::SignedChild(wallet, m, 0, true, 2)};
+    AdmitDirectly(m2);
+    const auto x{admission_test::SignedSpend(wallet, {coin}, 2, true, 4)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, x).status == ss::BodyStatus::held);
+    const auto other{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {other}, 2, true, 2));
+    const auto p{admission_test::SignedSpend(
+        wallet,
+        {admission_test::SpendableOutput{COutPoint(m2->GetId(), 0), m2->vout[0].nValue}, other},
+        2, true, 6)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, p).status == ss::BodyStatus::held);
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 2);
+    {
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*m, MemPoolRemovalReason::SIZELIMIT);
+    }
     BOOST_CHECK(MempoolReaches([&] { return HostCounter("held_size") == 1; }));
     const auto c{admission_test::SignedSpend(
         wallet,
