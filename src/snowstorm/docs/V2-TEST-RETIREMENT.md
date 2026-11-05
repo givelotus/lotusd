@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.23 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.24 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -598,3 +598,12 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | Y4, body gone before visit | A descendant evicted by an arrival before the visit reaches it is skipped, and its room stays with the mempool part |
 | Y4, double naming | A descendant of two named bodies is moved once and returns at the later of their drops |
 | Y5, progress ending | A body waiting on holding's room after losing to larger progress is sent `HoldSpaceAvailable` when that progress completes |
+
+## Changes for contract v5.24
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| Z1, input charge | Honest walk X has progress below honest walk M's, but X's progress plus its input charge exceeds M's progress. X's chunk doesn't evict M's progress, since the input charge isn't credit. M completes, then X |
+| Z1, forfeit | A body whose progress was evicted has zero credit afterwards and can't evict its evictor's progress on its next chunk. Two walks contending for full room don't alternate, and both complete |

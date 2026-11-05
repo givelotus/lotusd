@@ -790,3 +790,11 @@ Written at the coordinator's direction, from "Delta review of contract v5.22". A
 - **Y3.** "Every named body is dropped" is removed. Three cases return only at the tip, bounded.
 - **Y4.** The visit is discarded at the tip and revalidates each popped incarnation, with a moved flag per incarnation. An arrival evicting a descendant before the visit reaches it leaks that room to the mempool part, bounded and accepted. A double-named descendant returns at the later drop.
 - **Y5.** Progress ending is a room event. The substitution entry is removed only after the map's child links are swapped too.
+
+## Contract v5.24: credit from current progress; items 11 and 12 frozen for implementation
+
+Written at the coordinator's direction, from "Delta review of contract v5.23". All provisional except the owner's decisions.
+
+- **Z1.** Credit that outlived its progress, and credit that included the input charge, let two honest walks evict each other's restarts in turn, a livelock. Credit now counts only tokens charged for the current progress since its last restart, excluding inputs, less what evictions spent, and being evicted forfeits it. An evictor's credit is at most its own progress, so the largest walk is never evicted, evictions go only from larger to smaller progress, and by induction every honest walk completes. Attacker attrition is unchanged.
+- **Z2.** Each eviction costs the attacker "at least", not "more than", the honest recharge.
+- **Freeze.** On the reviewer's recommendation, items 11 and 12 of §1.5 are marked frozen for implementation. Any later change needs a reviewed contract revision. Their values remain provisional, and the owner's decisions are unchanged.
