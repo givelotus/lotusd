@@ -7,6 +7,7 @@
 #include <node/snapshot.h>
 #include <node/snowstorm.h>
 #include <node/snowstorm_core.h>
+#include <core_memusage.h>
 #include <sync.h>
 #include <txmempool.h>
 #include <univalue.h>
@@ -1202,6 +1203,66 @@ BOOST_AUTO_TEST_CASE(winner_trimmed_on_move_in_keeps_its_held_children) {
     BOOST_CHECK(in_a_pool(frozen_child));
     BOOST_CHECK(in_a_pool(honest_child));
     BOOST_CHECK_EQUAL(Info()["diag"]["held_with_mempool_ancestor"].getInt<int64_t>(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(held_bodies_give_back_room_the_mempool_part_lent) {
+    // §1.5 item 11, borrowing: holding used more than its 1/8 while the
+    // mempool part was idle. When the mempool part needs its own share back,
+    // held bodies leave, lowest fee rate first, and the mempool keeps its own.
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    // Wide held bodies, so holding's share is easy to pass.
+    std::vector<CTransactionRef> held;
+    for (uint32_t i{0}; i < 24; ++i) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto winner{
+            admission_test::SignedSpend(wallet, {output}, 250, true, 500000 + 1000 * i)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + i, winner).status == ss::BodyStatus::held);
+        held.push_back(winner);
+    }
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 24);
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    // The pool exactly full: the mempool part well within its 7/8, holding
+    // over its 1/8, so holding is borrowing.
+    const int64_t mempool_usage{
+        int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()))};
+    int64_t held_usage{0};
+    for (const auto &tx : held) held_usage += int64_t(RecursiveDynamicUsage(*tx));
+    limit = mempool_usage + held_usage;
+    BOOST_REQUIRE_LT(mempool_usage, limit * 7 / 8);
+    BOOST_REQUIRE_GT(held_usage, limit / 8);
+    const auto arrival{NewTx()};
+    AdmitDirectly(arrival);
+    limit = before;
+    BOOST_CHECK(InMempool(arrival));
+    BOOST_CHECK(MempoolReaches([&] { return HostCounter("held_size") < 24; }));
+    BOOST_CHECK_GE(Info()["diag"]["held_reclaimed"].getInt<int64_t>(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_held_body_takes_back_room_the_mempool_part_borrowed) {
+    // §1.5 item 11, borrowing: the mempool part uses more than its 7/8, and a
+    // held body takes holding's share back from its lowest fee rate, never
+    // from the held body's own ancestry.
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    std::vector<CTransactionRef> cheap;
+    for (int i{0}; i < 10; ++i) {
+        cheap.push_back(NewTx());
+        AdmitDirectly(cheap.back());
+    }
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage())) +
+            100;
+    const auto outcome{FetchAndOutcome(PEER_A, 1, winner)};
+    limit = before;
+    BOOST_CHECK(outcome.status == ss::BodyStatus::held);
+    size_t gone{0};
+    for (const auto &tx : cheap) gone += !InMempool(tx);
+    BOOST_CHECK_GT(gone, 0U);
+    BOOST_CHECK_GT(Info()["diag"]["mempool_reclaimed_bytes"].getInt<int64_t>(), 0);
 }
 
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
