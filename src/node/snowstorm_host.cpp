@@ -517,13 +517,24 @@ private:
     void ClearHoldingForTip() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     void OnMempoolBodyLeft(const CTransactionRef &tx, MemPoolRemovalReason why)
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! The TxIds of other bodies in the pool `tx` can't coexist with: other
+    //! spenders of its inputs, from the map, and other variants of its TxId.
+    std::set<TxId> PoolConflictsOf(const CTransaction &tx) const
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! How a fetched body enters (§1.5 item 11, entry): ordinarily with no
+    //! conflict in the pool and no held parent, else as a holding candidate.
+    enum class Entry { ORDINARY, HOLDING, IN_MEMPOOL, HELD };
+    Entry EntryFor(const CTransaction &tx) const EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! Ordinary admission, its refusal classified.
+    AdmissionVerdict AdmitOrdinarily(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /**
-     * Take a body whose only ordinary refusal is a mempool conflict, or whose
-     * parent is held, into the holding set if the rules allow it (§1.5 item 11).
+     * One step of deciding a holding candidate, or its commit (§1.5 item 11).
+     * `convert` is set, with nothing done, when the body has no conflict left
+     * and no held parent: it is then an ordinary admission.
      */
     AdmissionVerdict TryHold(NodeId donor, const CTransactionRef &tx, const BlockHash &token_tip,
                              std::vector<ss::OutPointKey> &listed, bool &from_size,
-                             BudgetLimit &budget, bool &no_conflict, bool &more)
+                             BudgetLimit &budget, bool &convert, bool &more)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     //! The outpoints `tx` spends that a held or mempool body also spends.
     std::vector<COutPoint> SharedWithTracked(const CTransaction &tx) const
@@ -617,8 +628,8 @@ private:
     std::atomic<uint64_t> m_admission_busy_us{0};
     std::atomic<uint64_t> m_admission_lock_us{0};
     std::atomic<uint64_t> m_admission_count{0};
-    //! Ordinary admission tried again, after a conflict left before holding.
-    std::atomic<uint64_t> m_admission_retries{0};
+    //! Holding candidates whose conflict left, admitted ordinarily instead
+    std::atomic<uint64_t> m_hold_conversions{0};
     //! Held bodies removed with a live ancestor that left, not for a block
     std::atomic<uint64_t> m_held_with_mempool_ancestor{0};
     //! Trimmed winners not held again, as their rebuilt ancestry conflicts
@@ -2739,13 +2750,59 @@ std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) 
     return shared;
 }
 
+std::set<TxId> SnowstormHost::PoolConflictsOf(const CTransaction &tx) const {
+    AssertLockHeld(m_mempool.cs);
+    const auto self{SnowstormHolding::KeyOf(tx)};
+    std::set<TxId> conflicts;
+    for (const CTxIn &in : tx.vin) {
+        if (in.nFlags == 3) continue;
+        if (const auto spenders{m_holding->SpendersOf(in.prevout)}) {
+            for (const auto &spender : *spenders) {
+                if (!(spender.key == self)) conflicts.insert(spender.key.txid);
+            }
+        }
+    }
+    if (const auto variants{m_holding->Variants(tx.GetId())}) {
+        for (const auto &variant : *variants) {
+            if (variant.tx->GetHash() != tx.GetHash()) conflicts.insert(tx.GetId());
+        }
+    }
+    return conflicts;
+}
+
+SnowstormHost::Entry SnowstormHost::EntryFor(const CTransaction &tx) const {
+    AssertLockHeld(m_mempool.cs);
+    const auto node{m_holding->FindInPool(SnowstormHolding::KeyOf(tx))};
+    if (node && !node->held) return Entry::IN_MEMPOOL;
+    const bool candidate{!PoolConflictsOf(tx).empty() || !m_holding->HeldParents(tx).empty()};
+    if (candidate) return node ? Entry::HELD : Entry::HOLDING;
+    // A held body whose conflict has left moves to the live pool this way.
+    return Entry::ORDINARY;
+}
+
+AdmissionVerdict SnowstormHost::AdmitOrdinarily(const CTransactionRef &tx) {
+    AssertLockHeld(cs_main);
+    const MempoolAcceptResult result{m_chainman.ProcessTransaction(tx)};
+    if (result.m_result_type != MempoolAcceptResult::ResultType::INVALID) {
+        return AdmissionVerdict::ADMITTED;
+    }
+    bool same_body{false};
+    {
+        LOCK(m_mempool.cs);
+        auto it{m_mempool.mapTx.find(tx->GetId())};
+        same_body = it != m_mempool.mapTx.end() && (*it)->GetTx().GetHash() == tx->GetHash();
+    }
+    return snowstorm_policy::ClassifyFailure(result.m_state.GetResult(),
+                                             result.m_state.GetRejectReason(), same_body);
+}
+
 AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
                                         const BlockHash &token_tip,
                                         std::vector<ss::OutPointKey> &listed,
                                         bool &from_size, BudgetLimit &budget,
-                                        bool &no_conflict, bool &more) {
+                                        bool &convert, bool &more) {
     budget = BudgetLimit{};
-    no_conflict = false;
+    convert = false;
     more = false;
     budget.donor = donor;
     AssertLockHeld(cs_main);
@@ -2771,25 +2828,16 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
-    // What it can't coexist with: the other spenders of its inputs in the pool,
-    // found in the conflict map, and another body of its TxId.
-    std::set<TxId> conflicts;
-    for (const CTxIn &in : tx->vin) {
-        if (in.nFlags == 3) continue;
-        if (const auto spenders{holding.SpendersOf(in.prevout)}) {
-            for (const auto &spender : *spenders) conflicts.insert(spender.key.txid);
-        }
-    }
-    if (holding.Variants(tx->GetId())) conflicts.insert(tx->GetId());
+    const std::set<TxId> conflicts{PoolConflictsOf(*tx)};
     for (const TxId &conflict : conflicts) {
         if (m_mempool.isAvalancheFinalizedPreConsensus(conflict)) {
             return AdmissionVerdict::REFUSED_CONTEXT;
         }
     }
     if (conflicts.empty() && holding.HeldParents(*tx).empty()) {
-        // Nothing in the way any more: the conflict left after ordinary admission
-        // refused the body. It isn't for this path, and ordinary admission decides.
-        no_conflict = true;
+        // Nothing in the way any more: the conflict left between steps, so it is
+        // an ordinary admission after all, at the mempool's own floor.
+        convert = true;
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
@@ -2979,24 +3027,20 @@ void SnowstormHost::AdmissionThread() {
             } else if (SpendsFrozenInput(*work.tx)) {
                 verdict = AdmissionVerdict::REFUSED_FROZEN_CONFLICT;
             } else {
-                const MempoolAcceptResult result{m_chainman.ProcessTransaction(work.tx)};
-                if (result.m_result_type != MempoolAcceptResult::ResultType::INVALID) {
-                    verdict = AdmissionVerdict::ADMITTED;
-                } else {
-                    bool same_body{false};
-                    bool held_parent{false};
-                    {
-                        LOCK(m_mempool.cs);
-                        auto it{m_mempool.mapTx.find(work.tx->GetId())};
-                        same_body = it != m_mempool.mapTx.end() &&
-                                    (*it)->GetTx().GetHash() == work.tx->GetHash();
-                        held_parent = !m_holding->HeldParents(*work.tx).empty();
-                    }
-                    verdict = snowstorm_policy::ClassifyFailure(
-                        result.m_state.GetResult(),
-                        result.m_state.GetRejectReason(), same_body);
-                    hold = verdict == AdmissionVerdict::HOLD_CANDIDATE ||
-                           (verdict == AdmissionVerdict::WAIT_FOR_PARENT && held_parent);
+                // One decision (§1.5 item 11, entry): the map says whether the
+                // body is a holding candidate, and nothing is refused first.
+                const Entry entry{WITH_LOCK(m_mempool.cs, return EntryFor(*work.tx))};
+                switch (entry) {
+                    case Entry::IN_MEMPOOL: verdict = AdmissionVerdict::ADMITTED; break;
+                    case Entry::HELD: verdict = AdmissionVerdict::HELD; break;
+                    case Entry::HOLDING: hold = true; break;
+                    case Entry::ORDINARY:
+                        verdict = AdmitOrdinarily(work.tx);
+                        // A conflict that entered between the lookup and the
+                        // admission, by a path not taking cs_main, makes it a
+                        // holding candidate after all.
+                        hold = verdict == AdmissionVerdict::HOLD_CANDIDATE;
+                        break;
                 }
             }
         }
@@ -3009,32 +3053,19 @@ void SnowstormHost::AdmissionThread() {
                 std::this_thread::yield();
                 if (m_hold_hook) m_hold_hook(SnowstormHoldPoint::STEP);
                 LOCK(cs_main);
-                bool no_conflict{false};
+                bool convert{false};
                 verdict = TryHold(work.donor, work.tx, work.tip, listed, from_size, budget,
-                                  no_conflict, more);
-                // The conflict left in between. One more ordinary attempt
-                // decides, and its refusal is reported as it is, so the
-                // donor isn't charged for the race. A further conflict
-                // gets the context refusal, so this can't repeat.
-                if (no_conflict) {
-                    ++m_admission_retries;
-                    const MempoolAcceptResult retry{m_chainman.ProcessTransaction(work.tx)};
-                    if (retry.m_result_type != MempoolAcceptResult::ResultType::INVALID) {
-                        verdict = AdmissionVerdict::ADMITTED;
-                    } else {
-                        bool now_same{false};
-                        {
-                            LOCK(m_mempool.cs);
-                            auto it{m_mempool.mapTx.find(work.tx->GetId())};
-                            now_same = it != m_mempool.mapTx.end() &&
-                                       (*it)->GetTx().GetHash() == work.tx->GetHash();
-                        }
-                        verdict = snowstorm_policy::ClassifyFailure(
-                            retry.m_state.GetResult(), retry.m_state.GetRejectReason(),
-                            now_same);
-                        if (verdict == AdmissionVerdict::HOLD_CANDIDATE) {
-                            verdict = AdmissionVerdict::REFUSED_CONTEXT;
-                        }
+                                  convert, more);
+                // The conflict left between steps: the commit makes it an
+                // ordinary admission, under this same hold, reported as any
+                // ordinary admission's result. A conflict back by then, by a
+                // path not taking cs_main, gets the context refusal, so this
+                // can't repeat.
+                if (convert) {
+                    ++m_hold_conversions;
+                    verdict = AdmitOrdinarily(work.tx);
+                    if (verdict == AdmissionVerdict::HOLD_CANDIDATE) {
+                        verdict = AdmissionVerdict::REFUSED_CONTEXT;
                     }
                 }
             }
@@ -3656,7 +3687,7 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("slowest_frame_kind", m_diag.slowest_frame_kind);
     diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
-    diag.pushKV("admission_retries", m_admission_retries.load());
+    diag.pushKV("hold_conversions", m_hold_conversions.load());
     diag.pushKV("held_with_mempool_ancestor", m_held_with_mempool_ancestor.load());
     diag.pushKV("winners_lost_conflict", m_winners_lost_conflict.load());
     diag.pushKV("winners_lost_parent", m_winners_lost_parent.load());
