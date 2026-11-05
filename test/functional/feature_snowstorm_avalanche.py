@@ -6,12 +6,13 @@
 
 With -snowstorm=1, Avalanche's pre-consensus defaults off, and asking for it is a
 startup error, since the two could finalize different sides of one double spend.
-Avalanche itself stays on, for block voting and staking. A double spend still
+The finalizetransaction RPC is refused too. Avalanche itself stays on, for block
+voting and staking. A double spend still
 freezes through Snowstorm with Avalanche running.
 """
 from feature_snowstorm_conflict import SNOWSTORM, SnowstormConflictTest
 from test_framework.test_node import ErrorMatch
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet import MiniWallet
 
 
@@ -58,6 +59,11 @@ class SnowstormAvalancheTest(SnowstormConflictTest):
             assert families[winner][0] in node.getrawmempool()
             # No transaction was finalized by Avalanche.
             assert_equal(node.getinfo()["avalanche_preconsensus"], False)
+
+        self.log.info("Nothing may Avalanche-finalize a mempool transaction")
+        assert_raises_rpc_error(
+            -1, "finalizetransaction can't be used with -snowstorm",
+            self.nodes[0].finalizetransaction, families[winner][0])
 
         self.log.info("The next block carries the winner, with Avalanche still on")
         block = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
