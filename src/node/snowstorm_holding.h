@@ -154,10 +154,20 @@ public:
     size_t Bytes() const { return m_bytes; }
     /**
      * Holding's memory, measured as the mempool measures its own, so the two
-     * parts share one budget: a body's transaction and its entry, with its
-     * entries in the map.
+     * parts share one budget: each body's transaction and entry, with its
+     * entries in the map, the nodes of every ancestry set, walk sets and kept
+     * progress.
      */
-    size_t Usage() const { return m_usage; }
+    size_t Usage() const {
+        return m_usage + m_node_bytes.load() + memusage::DynamicUsage(m_walk_sets) +
+               memusage::DynamicUsage(m_progress) + m_progress_heap;
+    }
+    //! Of that, the nodes of ancestry and walk sets, wherever they're shared.
+    size_t SetNodeUsage() const { return m_node_bytes.load(); }
+    //! Of that, kept progress, besides the set nodes it shares.
+    size_t ProgressUsage() const {
+        return memusage::DynamicUsage(m_progress) + m_progress_heap;
+    }
     static size_t UsageOf(const CTransaction &tx);
     /**
      * The mempool part's bodies' share of holding's structures: each one's
@@ -232,6 +242,9 @@ public:
         //! Step tokens charged for it since it last started from nothing,
         //! not counting its input charge
         uint64_t tokens{0};
+        //! Kept between steps, and the heap it was last counted at
+        bool kept{false};
+        size_t heap{0};
     };
     //! The kept progress of this body on this tip, started afresh if none.
     Progress &ProgressFor(const CTransactionRef &tx, const uint256 &tip);
@@ -409,6 +422,9 @@ private:
     void RemoveNode(const Key &key);
 
     const Limits m_limits;
+    //! Every set node made by this holding, counted while any set has it.
+    //! First, so it outlives them.
+    std::atomic<size_t> m_node_bytes{0};
     std::map<Key, Body> m_bodies;
     //! A body's position by fee rate, lowest first.
     std::set<RateKey> m_by_rate;
@@ -435,6 +451,12 @@ private:
     //! Release every reference a progress holds.
     void ReleaseProgress(Progress &progress);
     std::map<Key, Progress> m_progress;
+    //! The vectors of kept progress
+    size_t m_progress_heap{0};
+    //! Count a kept progress's vectors again after it changed.
+    void Recount(Progress &progress);
+    size_t AdvanceUncounted(Progress &progress, size_t units, size_t walk_limit);
+    bool RevalidateUncounted(Progress &progress);
     std::unordered_map<COutPoint, uint32_t, SaltedOutpointHasher> m_spenders;
     std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
     std::map<NodeId, size_t> m_per_donor;
