@@ -2180,7 +2180,8 @@ void SetupServerArgs(NodeContext &node) {
                    ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchepreconsensus",
-        strprintf("Enable the avalanche preconsensus feature (default: %u)",
+        strprintf("Enable the avalanche preconsensus feature (default: %u, "
+                  "or 0 with -snowstorm, which can't be used with it)",
                   DEFAULT_AVALANCHE_PRECONSENSUS),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg("-avalanchepreconsensusmining",
@@ -2405,6 +2406,9 @@ void InitParameterInteraction(ArgsManager &args) {
     // Snowstorm overlays and isn't built while the host runs.
     if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM)) {
         args.SoftSetBoolArg("-miningpool", false);
+        // Snowstorm votes on the mempool's transactions in place of Avalanche's
+        // pre-consensus. Avalanche's block voting and staking stay.
+        args.SoftSetBoolArg("-avalanchepreconsensus", false);
     }
 
     // The wallet UI is served by the RPC server.
@@ -2666,6 +2670,14 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         return InitError(Untranslated(
             "-miningpool can't be used with -snowstorm: the pool doesn't "
             "build from frozen overlays"));
+    }
+    if (args.GetBoolArg("-snowstorm", node::DEFAULT_SNOWSTORM) &&
+        args.GetBoolArg("-avalanchepreconsensus", DEFAULT_AVALANCHE_PRECONSENSUS)) {
+        return InitError(Untranslated(
+            "-avalanchepreconsensus can't be used with -snowstorm: Snowstorm "
+            "replaces Avalanche's voting on mempool transactions, and the two "
+            "would finalize conflicting sides. Avalanche's block voting and "
+            "staking are unaffected."));
     }
 
     if (args.IsArgSet("-ecash")) {
