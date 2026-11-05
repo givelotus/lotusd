@@ -69,6 +69,15 @@ public:
     /** The limits for a node tracking at most `max_set` bodies. */
     static Limits LimitsFor(uint64_t max_set);
 
+    //! A body in the pool spending an outpoint, in the mempool part or held.
+    struct Spender {
+        Key key;
+        bool held{false};
+        bool operator==(const Spender &o) const {
+            return key == o.key && held == o.held;
+        }
+    };
+
     struct Body {
         CTransactionRef tx;
         uint64_t entry_id{0};
@@ -121,15 +130,11 @@ public:
                        bool *node_short = nullptr, int64_t *room_at_us = nullptr);
 
     /**
-     * The outpoints of `tx` at the outpoint limit, ascending: those with that
-     * many other bodies in the pool already, held or, as `mempool_spender`
-     * names it, in the mempool. A body that leaves the pool frees its place
-     * at once.
+     * The outpoints of `tx` at the outpoint limit, ascending: those the map
+     * already has that many other bodies on, held or in the mempool part. A
+     * body that leaves the pool frees its place at once.
      */
-    std::vector<COutPoint>
-    OutpointsAtLimit(const CTransaction &tx,
-                     const std::function<std::optional<TxHash>(const COutPoint &)>
-                         &mempool_spender) const;
+    std::vector<COutPoint> OutpointsAtLimit(const CTransaction &tx) const;
 
     /**
      * What to evict so that a new body of this size and fee rate fits: the lowest
@@ -156,6 +161,22 @@ public:
     /** The bodies, parents before children. */
     std::vector<const Body *> Ordered() const;
 
+    /**
+     * The conflict map (§1.5 item 11): every body in the pool, the mempool part
+     * and holding, that spends this outpoint. Two bodies conflict exactly when
+     * they share an entry. The mempool part is told of through these calls, by
+     * its journal hooks, under the same lock.
+     */
+    const std::vector<Spender> *SpendersOf(const COutPoint &outpoint) const;
+    //! Outpoints with at least one spender.
+    size_t MapSize() const { return m_map.size(); }
+    void OnMempoolAdd(const CTransaction &tx);
+    void OnMempoolRemove(const CTransaction &tx);
+    //! The mempool part was emptied without a removal for each body.
+    void OnMempoolClear();
+    /** Whether the map holds exactly these mempool bodies and the held ones. */
+    bool MapMatches(const std::vector<CTransactionRef> &mempool) const;
+
 private:
     struct RateKey {
         int64_t rate;
@@ -165,6 +186,8 @@ private:
         }
     };
     static int64_t RateOf(Amount fee, size_t size);
+    void MapAdd(const CTransaction &tx, bool held);
+    void MapRemove(const CTransaction &tx, bool held);
 
     const Limits m_limits;
     CTxMemPool *const m_mempool;
@@ -179,6 +202,7 @@ private:
     //! Every held body spending an output of this TxId
     std::multimap<TxId, Key> m_children;
     std::unordered_map<COutPoint, uint32_t, SaltedOutpointHasher> m_spenders;
+    std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
     std::map<NodeId, size_t> m_per_donor;
     size_t m_bytes{0};
 
