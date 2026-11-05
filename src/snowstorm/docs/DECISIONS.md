@@ -780,3 +780,13 @@ Written at the coordinator's direction, from "Delta review of contract v5.21". A
 - **X2.** Child-link traversals read through the substitution, so evicting a FINAL-out loser variant mid-relink keeps its relinked children.
 - **X3.** Moved room is kept per named body and returned at that body's drop or the tip. The lost-job wording now matches item 12's "the next `Frozen`".
 - **X4.** **Chosen: steps.** Kept descendant sizes would cost an ancestor walk on every mempool admission and eviction, with no depth limit.
+
+## Contract v5.23: eviction credit, non-evicting returns, visit details
+
+Written at the coordinator's direction, from "Delta review of contract v5.22". All provisional except the owner's decisions. The review judged items 11 and 12 stable enough to implement, and these are rule details.
+
+- **Y1.** Cumulative tokens let one heavily charged attacker body evict progress on every later chunk at chunk cost. Charged tokens are now a credit, and each eviction spends the evicted progress's tokens from it, so every eviction costs new budget greater than the honest recharge. The residual is attrition at the attacker's share of the node rate, and the shared node bucket is part of that cost. Honest walks still all complete: the largest is never evicted by a smaller one.
+- **Y2.** A return lowers holding's room for new bodies and evicts nothing, so held winners that haven't moved yet aren't evicted.
+- **Y3.** "Every named body is dropped" is removed. Three cases return only at the tip, bounded.
+- **Y4.** The visit is discarded at the tip and revalidates each popped incarnation, with a moved flag per incarnation. An arrival evicting a descendant before the visit reaches it leaks that room to the mempool part, bounded and accepted. A double-named descendant returns at the later drop.
+- **Y5.** Progress ending is a room event. The substitution entry is removed only after the map's child links are swapped too.

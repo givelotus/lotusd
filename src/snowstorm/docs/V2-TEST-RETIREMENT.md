@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.22 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.23 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -583,3 +583,18 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | X2, eviction mid-relink | A FINAL-out loser variant with mempool and held children is evicted under room pressure after the relink entry is registered and before its swaps: the loser alone goes, and its children stay as the winner's. The same holds for expiry |
 | X4, naming over a large cone | The core names a mempool body with a floor-fee cone of M/2 descendants. No step under the lock visits more than the step bound; the body's own room moves at once and the rest moves step by step, each step a room event; a body already moved by another naming isn't counted twice |
 | X3, per-body return | Two named bodies on different outpoints of one conflict: each one's moved room returns when its own drop removes it, including one already evicted by an arrival. With the drop job lost, it returns at the next `Frozen` or the tip |
+
+## Changes for contract v5.23
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| Y1, one long attacker walk | One attacker held body A, under its own losing side, has been charged far more than an honest walk w. A's later chunks need room. Each eviction of w's progress spends credit from A equal to w's tokens; once A's unspent credit is below w's tokens, A's chunks can't evict w, and w completes. Assert that A's total evictions are bounded by its charged tokens over w's |
+| Y1, honest against honest | Two honest walks of different sizes contend for full room: the larger is never evicted by the smaller, and both complete |
+| Y2, return during a drop | A named loser's room returns while the winner chain it served is still held and holding is over its room: no held body is evicted, new held bodies see the lower room, and the mempool part regains room as the winners move |
+| Y3, tip-only return | A named body whose conflict never freezes at this node keeps its moved room until the tip, and returns it there |
+| Y4, tip change mid-visit | A tip change during a descendant visit discards it; no step runs after the tip |
+| Y4, body gone before visit | A descendant evicted by an arrival before the visit reaches it is skipped, and its room stays with the mempool part |
+| Y4, double naming | A descendant of two named bodies is moved once and returns at the later of their drops |
+| Y5, progress ending | A body waiting on holding's room after losing to larger progress is sent `HoldSpaceAvailable` when that progress completes |
