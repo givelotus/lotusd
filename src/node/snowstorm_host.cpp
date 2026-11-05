@@ -916,8 +916,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
              EndHeldBeforeAdmission(tx);
          },
          [this]() NO_THREAD_SAFETY_ANALYSIS { ClearHoldingForTip(); },
-         [this](const CTransactionRef &tx) NO_THREAD_SAFETY_ANALYSIS {
-             m_holding->OnMempoolAdd(*tx);
+         [this](const CTransactionRef &tx, uint64_t entry_id) NO_THREAD_SAFETY_ANALYSIS {
+             m_holding->OnMempoolAdd(tx, entry_id);
          },
          [this](const CTransactionRef &tx) NO_THREAD_SAFETY_ANALYSIS {
              m_holding->OnMempoolRemove(*tx);
@@ -926,7 +926,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
     // The map starts from what the mempool holds, with no change between.
     LOCK(m_mempool.cs);
     for (const auto &entry : m_mempool.mapTx) {
-        m_holding->OnMempoolAdd(entry->GetTx());
+        m_holding->OnMempoolAdd(entry->GetSharedTx(), entry->GetEntryId());
     }
     m_policy.Bind(this);
 }
@@ -2689,9 +2689,9 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     std::vector<TxId> walk;
     std::set<TxId> seen;
     const auto walk_from{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        for (const CTxIn &in : body.vin) {
-            if (in.nFlags == 3 || holding.FindByTxId(in.prevout.GetTxId())) continue;
-            if (m_mempool.exists(in.prevout.GetTxId())) walk.push_back(in.prevout.GetTxId());
+        const auto *node{holding.FindNode(SnowstormHolding::KeyOf(body))};
+        for (const auto &parent : node ? node->parents : holding.ParentLinksFor(body)) {
+            if (!holding.Find(parent)) walk.push_back(parent.txid);
         }
     }};
     walk_from(*tx);
