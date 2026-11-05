@@ -8,6 +8,7 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <utility>
 
 namespace node {
 
@@ -19,6 +20,10 @@ bool SpendsAnOutput(const CTxIn &in) {
 //! Most donors the buckets remember. A new donor past this starts a new table:
 //! it can only be given a full bucket, and the node-wide one still applies.
 constexpr size_t MAX_DONOR_BUCKETS{1024};
+//! Below every key, to start a range of links.
+SnowstormHolding::Key LowestKey() {
+    return SnowstormHolding::Key{TxId{uint256{}}, TxHash{uint256{}}};
+}
 } // namespace
 
 SnowstormHolding::Limits SnowstormHolding::LimitsFor(uint64_t max_set) {
@@ -44,15 +49,69 @@ const SnowstormHolding::Body *SnowstormHolding::FindByTxId(const TxId &txid) con
     return it != m_bodies.end() && it->first.txid == txid ? &it->second : nullptr;
 }
 
-std::vector<const SnowstormHolding::Body *>
-SnowstormHolding::HeldParents(const CTransaction &tx) const {
-    std::vector<const Body *> parents;
+const std::vector<SnowstormHolding::Node> *SnowstormHolding::Variants(const TxId &txid) const {
+    auto it{m_pool.find(txid)};
+    return it == m_pool.end() ? nullptr : &it->second;
+}
+
+const SnowstormHolding::Node *SnowstormHolding::FindNode(const Key &key) const {
+    if (const auto *variants{Variants(key.txid)}) {
+        for (const Node &node : *variants) {
+            if (node.tx->GetHash() == key.hash) return &node;
+        }
+    }
+    return nullptr;
+}
+
+SnowstormHolding::Node *SnowstormHolding::FindNodeMut(const Key &key) {
+    return const_cast<Node *>(std::as_const(*this).FindNode(key));
+}
+
+std::vector<SnowstormHolding::Key>
+SnowstormHolding::ParentLinksFor(const CTransaction &tx) const {
+    std::vector<Key> parents;
     for (const CTxIn &in : tx.vin) {
         if (!SpendsAnOutput(in)) continue;
-        const Body *parent{FindByTxId(in.prevout.GetTxId())};
-        if (parent && std::find(parents.begin(), parents.end(), parent) == parents.end()) {
-            parents.push_back(parent);
+        const auto *variants{Variants(in.prevout.GetTxId())};
+        if (!variants) continue;
+        const Node *chosen{nullptr};
+        for (const Node &node : *variants) {
+            if (!node.held) {
+                chosen = &node;
+                break;
+            }
+            if (!chosen || node.incarnation < chosen->incarnation) chosen = &node;
         }
+        const Key key{KeyOf(*chosen->tx)};
+        if (std::find(parents.begin(), parents.end(), key) == parents.end()) {
+            parents.push_back(key);
+        }
+    }
+    return parents;
+}
+
+std::vector<SnowstormHolding::Key> SnowstormHolding::ChildrenOf(const Key &parent) const {
+    std::vector<Key> children;
+    for (auto it{m_links.lower_bound(std::make_pair(parent, LowestKey()))};
+         it != m_links.end() && it->first == parent; ++it) {
+        children.push_back(it->second);
+    }
+    return children;
+}
+
+std::optional<SnowstormHolding::Key>
+SnowstormHolding::ChildAfter(const Key &parent, const std::optional<Key> &after) const {
+    auto it{after ? m_links.upper_bound(std::make_pair(parent, *after)) : m_links.lower_bound(std::make_pair(parent, LowestKey()))};
+    if (it == m_links.end() || !(it->first == parent)) return std::nullopt;
+    return it->second;
+}
+
+std::vector<const SnowstormHolding::Body *>
+SnowstormHolding::HeldParents(const CTransaction &tx) const {
+    const Node *node{FindNode(KeyOf(tx))};
+    std::vector<const Body *> parents;
+    for (const Key &parent : node ? node->parents : ParentLinksFor(tx)) {
+        if (const Body *body{Find(parent)}) parents.push_back(body);
     }
     return parents;
 }
@@ -198,17 +257,63 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     return plan;
 }
 
+void SnowstormHolding::AddNode(const CTransactionRef &tx, bool held, uint64_t incarnation) {
+    const Key key{KeyOf(*tx)};
+    if (FindNode(key)) return;
+    Node node{tx, held, incarnation, ParentLinksFor(*tx)};
+    for (const Key &parent : node.parents) m_links.emplace(parent, key);
+    // A child can be in the pool before this body: a block's transactions come
+    // back in a reorg under children already in the mempool. It links here
+    // unless it already links to another variant of this TxId.
+    for (uint32_t n{0}; n < tx->vout.size(); ++n) {
+        const auto *spenders{SpendersOf(COutPoint{tx->GetId(), n})};
+        if (!spenders) continue;
+        for (const Spender &spender : *spenders) {
+            Node *child{FindNodeMut(spender.key)};
+            if (!child) continue;
+            const bool linked{std::any_of(child->parents.begin(), child->parents.end(),
+                                          [&](const Key &p) { return p.txid == key.txid; })};
+            if (linked) continue;
+            child->parents.push_back(key);
+            m_links.emplace(key, spender.key);
+        }
+    }
+    m_pool[key.txid].push_back(std::move(node));
+    ++m_pool_size;
+    MapAdd(*tx, held);
+}
+
+void SnowstormHolding::RemoveNode(const Key &key) {
+    auto variants{m_pool.find(key.txid)};
+    if (variants == m_pool.end()) return;
+    auto node{std::find_if(variants->second.begin(), variants->second.end(),
+                           [&](const Node &n) { return n.tx->GetHash() == key.hash; })};
+    if (node == variants->second.end()) return;
+    for (const Key &parent : node->parents) m_links.erase({parent, key});
+    // Its children stay, with this link gone: a parent leaves for a block, say.
+    for (auto it{m_links.lower_bound(std::make_pair(key, LowestKey()))}; it != m_links.end() && it->first == key;) {
+        if (Node *child{FindNodeMut(it->second)}) {
+            child->parents.erase(std::remove(child->parents.begin(), child->parents.end(), key),
+                                 child->parents.end());
+        }
+        it = m_links.erase(it);
+    }
+    MapRemove(*node->tx, node->held);
+    variants->second.erase(node);
+    if (variants->second.empty()) m_pool.erase(variants);
+    --m_pool_size;
+}
+
 void SnowstormHolding::Insert(Body body) {
     const Key key{KeyOf(*body.tx)};
     const CTransaction &tx{*body.tx};
-    MapAdd(tx, /*held=*/true);
+    AddNode(body.tx, /*held=*/true, body.entry_id);
     m_bytes += tx.GetTotalSize();
     ++m_per_donor[body.first_donor];
     m_by_rate.insert(RateKey{RateOf(body.fee, tx.GetTotalSize()), key});
     for (const CTxIn &in : tx.vin) {
         if (!SpendsAnOutput(in)) continue;
         ++m_spenders[in.prevout];
-        m_children.emplace(in.prevout.GetTxId(), key);
     }
     m_bodies.emplace(key, std::move(body));
 }
@@ -219,7 +324,7 @@ std::optional<SnowstormHolding::Body> SnowstormHolding::Remove(const Key &key) {
     Body body{std::move(it->second)};
     m_bodies.erase(it);
     const CTransaction &tx{*body.tx};
-    MapRemove(tx, /*held=*/true);
+    RemoveNode(key);
     m_bytes -= tx.GetTotalSize();
     if (auto donor{m_per_donor.find(body.first_donor)};
         donor != m_per_donor.end() && --donor->second == 0) {
@@ -232,50 +337,42 @@ std::optional<SnowstormHolding::Body> SnowstormHolding::Remove(const Key &key) {
             spender != m_spenders.end() && --spender->second == 0) {
             m_spenders.erase(spender);
         }
-        const auto range{m_children.equal_range(in.prevout.GetTxId())};
-        for (auto child{range.first}; child != range.second; ++child) {
-            if (child->second == key) {
-                m_children.erase(child);
-                break;
-            }
-        }
     }
     return body;
 }
 
 std::vector<SnowstormHolding::Key>
 SnowstormHolding::WithDescendants(const Key &key) const {
-    // The cone below the body, then ordered so each comes after its parents
-    // in it: a walk by levels can reach a body down a short branch before a
-    // parent down a longer one. Callers remove in reverse, children first,
-    // so a removal never leaves a body without its parent.
+    // The held cone below the body, then ordered so each comes after its
+    // parents in it: a walk by levels can reach a body down a short branch
+    // before a parent down a longer one. Callers remove in reverse, children
+    // first, so a removal never leaves a body without its parent.
     std::vector<Key> cone{key};
     std::set<Key> seen{key};
-    const auto children{[&](const Key &parent) {
-        std::vector<Key> found;
-        const auto range{m_children.equal_range(parent.txid)};
-        for (auto child{range.first}; child != range.second; ++child) {
-            found.push_back(child->second);
+    const auto held_children{[&](const Key &parent) {
+        std::vector<Key> children;
+        for (const Key &child : ChildrenOf(parent)) {
+            if (m_bodies.count(child)) children.push_back(child);
         }
-        return found;
+        return children;
     }};
     for (size_t next{0}; next < cone.size(); ++next) {
-        for (const Key &child : children(cone[next])) {
+        for (const Key &child : held_children(cone[next])) {
             if (seen.insert(child).second) cone.push_back(child);
         }
     }
     std::map<Key, size_t> waiting;
     for (const Key &member : cone) {
-        for (const Key &child : children(member)) ++waiting[child];
+        for (const Key &child : held_children(member)) ++waiting[child];
     }
     std::vector<Key> ordered{key};
     ordered.reserve(cone.size());
     for (size_t next{0}; next < ordered.size(); ++next) {
-        for (const Key &child : children(ordered[next])) {
+        for (const Key &child : held_children(ordered[next])) {
             if (--waiting[child] == 0) ordered.push_back(child);
         }
     }
-    // Spends have no cycles, so this is a backstop: nothing is left out.
+    // Links have no cycles, so this is a backstop: nothing is left out.
     if (ordered.size() < cone.size()) {
         for (const Key &member : cone) {
             if (waiting[member] != 0) ordered.push_back(member);
@@ -290,11 +387,10 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     bodies.reserve(ordered.size());
     for (auto it{ordered.rbegin()}; it != ordered.rend(); ++it) {
         bodies.push_back(**it);
-        MapRemove(*(*it)->tx, /*held=*/true);
+        RemoveNode(KeyOf(*(*it)->tx));
     }
     m_bodies.clear();
     m_by_rate.clear();
-    m_children.clear();
     m_spenders.clear();
     m_per_donor.clear();
     m_bytes = 0;
@@ -351,22 +447,23 @@ bool SnowstormHolding::SpentByOther(const COutPoint &outpoint, const Key &self) 
     return false;
 }
 
-void SnowstormHolding::OnMempoolAdd(const CTransaction &tx) {
-    MapAdd(tx, /*held=*/false);
+void SnowstormHolding::OnMempoolAdd(const CTransactionRef &tx, uint64_t entry_id) {
+    AddNode(tx, /*held=*/false, entry_id);
 }
 
 void SnowstormHolding::OnMempoolRemove(const CTransaction &tx) {
-    MapRemove(tx, /*held=*/false);
+    const Node *node{FindNode(KeyOf(tx))};
+    if (node && !node->held) RemoveNode(KeyOf(tx));
 }
 
 void SnowstormHolding::OnMempoolClear() {
-    for (auto it{m_map.begin()}; it != m_map.end();) {
-        auto &spenders{it->second};
-        spenders.erase(std::remove_if(spenders.begin(), spenders.end(),
-                                      [](const Spender &s) { return !s.held; }),
-                       spenders.end());
-        it = spenders.empty() ? m_map.erase(it) : std::next(it);
+    std::vector<Key> mempool_part;
+    for (const auto &[txid, variants] : m_pool) {
+        for (const Node &node : variants) {
+            if (!node.held) mempool_part.push_back(KeyOf(*node.tx));
+        }
     }
+    for (const Key &key : mempool_part) RemoveNode(key);
 }
 
 bool SnowstormHolding::MapMatches(const std::vector<CTransactionRef> &mempool) const {
@@ -383,6 +480,44 @@ bool SnowstormHolding::MapMatches(const std::vector<CTransactionRef> &mempool) c
     }};
     for (const auto &tx : mempool) add(*tx, false);
     for (const auto &[key, body] : m_bodies) add(*body.tx, true);
+    // The pool holds exactly those bodies.
+    if (m_pool_size != mempool.size() + m_bodies.size()) return false;
+    for (const auto &tx : mempool) {
+        const Node *node{FindNode(KeyOf(*tx))};
+        if (!node || node->held) return false;
+    }
+    for (const auto &[key, body] : m_bodies) {
+        const Node *node{FindNode(key)};
+        if (!node || !node->held || node->incarnation != body.entry_id) return false;
+    }
+    // Each link joins two bodies in the pool, both ways, through an input, and a
+    // body has one parent per TxId it spends from.
+    size_t links{0};
+    for (const auto &[txid, variants] : m_pool) {
+        for (const Node &node : variants) {
+            const Key key{KeyOf(*node.tx)};
+            std::set<TxId> parent_ids;
+            for (const Key &parent : node.parents) {
+                ++links;
+                if (!FindNode(parent) || !m_links.count({parent, key})) return false;
+                if (!parent_ids.insert(parent.txid).second) return false;
+                const bool spends{std::any_of(node.tx->vin.begin(), node.tx->vin.end(),
+                                              [&](const CTxIn &in) {
+                                                  return SpendsAnOutput(in) &&
+                                                         in.prevout.GetTxId() == parent.txid;
+                                              })};
+                if (!spends) return false;
+            }
+            // A body in the pool with a TxId it spends from is linked to one.
+            for (const CTxIn &in : node.tx->vin) {
+                if (SpendsAnOutput(in) && Variants(in.prevout.GetTxId()) &&
+                    !parent_ids.count(in.prevout.GetTxId())) {
+                    return false;
+                }
+            }
+        }
+    }
+    if (links != m_links.size()) return false;
     if (expected.size() != m_map.size()) return false;
     for (const auto &[outpoint, spenders] : expected) {
         auto it{m_map.find(outpoint)};

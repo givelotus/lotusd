@@ -32,7 +32,7 @@ void SnowstormJournal::Append(Kind kind, const CTransactionRef &tx,
 
 void SnowstormJournal::OnTxAdded(const CTransactionRef &tx, uint64_t entry_id) {
     if (m_hooks.before_mempool_add) m_hooks.before_mempool_add(tx);
-    if (m_hooks.after_mempool_add) m_hooks.after_mempool_add(tx);
+    if (m_hooks.after_mempool_add) m_hooks.after_mempool_add(tx, entry_id);
     Append(Kind::ADD, tx, entry_id, MemPoolRemovalReason::MANUAL);
 }
 
