@@ -621,7 +621,27 @@ BOOST_AUTO_TEST_CASE(a_conflict_gone_before_holding_means_ordinary_admission) {
     BOOST_CHECK(outcome.status == ss::BodyStatus::admitted);
     BOOST_CHECK(InMempool(body));
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 0);
-    BOOST_CHECK_EQUAL(Info()["diag"]["admission_retries"].getInt<int64_t>(), 1);
+    BOOST_CHECK_EQUAL(Info()["diag"]["hold_conversions"].getInt<int64_t>(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_conflict_held_only_is_still_a_holding_candidate) {
+    // §1.5 item 11, entry: the map decides, with no ordinary attempt first. A
+    // body whose only conflict is a held body is a holding candidate, though
+    // the mempool part alone would take it.
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    AdmitDirectly(loser);
+    const auto held{admission_test::SignedSpend(wallet, {output}, 2, true, 4)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, held).status == ss::BodyStatus::held);
+    {
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*loser, MemPoolRemovalReason::MANUAL);
+    }
+    const auto third{admission_test::SignedSpend(wallet, {output}, 2, true, 6)};
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 2, third).status == ss::BodyStatus::held);
+    BOOST_CHECK(!InMempool(third));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 2);
 }
 
 BOOST_AUTO_TEST_CASE(over_the_donor_limit_is_budget_and_another_donor_delivers) {
