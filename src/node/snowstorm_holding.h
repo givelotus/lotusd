@@ -6,6 +6,8 @@
 #define BITCOIN_NODE_SNOWSTORM_HOLDING_H
 
 #include <consensus/amount.h>
+#include <crypto/siphash.h>
+#include <node/snowstorm_pset.h>
 #include <nodeid.h>
 #include <primitives/transaction.h>
 #include <primitives/txid.h>
@@ -47,6 +49,21 @@ public:
     static Key KeyOf(const CTransaction &tx) {
         return Key{tx.GetId(), tx.GetHash()};
     }
+    struct KeyLess {
+        bool operator()(const Key &a, const Key &b) const { return a < b; }
+    };
+    //! A treap priority no key's author can choose: salted per node.
+    struct KeyPriority {
+        uint64_t k0{0}, k1{0};
+        uint64_t operator()(const Key &key) const {
+            return SipHashUint256(k0, k1, uint256{key.hash});
+        }
+    };
+    /**
+     * A body's ancestry: itself and every ancestor in the pool, held and in the
+     * mempool part. Persistent, so a child's set shares its parent's nodes.
+     */
+    using Ancestry = PersistentSet<Key, KeyLess, KeyPriority>;
 
     struct Limits {
         //! H: bodies held at once
@@ -84,6 +101,32 @@ public:
         int sig_checks{0};
         NodeId first_donor{-1};
         int depth{0};
+        //! Its parents in the pool, as BuildAncestry chose them. Unset, the
+        //! links are chosen on insertion.
+        std::optional<std::vector<Key>> parents;
+        //! Itself and its ancestors in the pool. Empty if never built.
+        std::optional<Ancestry> ancestry;
+        //! Mempool parents whose walk sets its ancestry used
+        std::vector<Key> walk_parents;
+    };
+
+    /** What BuildAncestry found for a body not yet in the pool. */
+    struct AncestryResult {
+        enum class Status {
+            //! Conflict-free: `set` is its ancestry.
+            OK,
+            //! Two members of its ancestry spend one outpoint, or it would
+            //! displace one of its ancestors: no state can hold it.
+            CONFLICT,
+            //! A walk of a mempool parent's ancestry passed the limit.
+            WALK_LIMIT,
+        };
+        Status status{Status::OK};
+        std::optional<Ancestry> set;
+        std::vector<Key> parents;
+        std::vector<Key> walk_parents;
+        //! Work done: mempool bodies walked, members merged, spenders tested
+        size_t walked{0}, merged{0}, looked_up{0};
     };
 
     explicit SnowstormHolding(Limits limits);
@@ -105,6 +148,21 @@ public:
     int DepthOf(const CTransaction &tx) const;
     //! Keys of `tx`'s held ancestors.
     std::set<Key> HeldAncestors(const CTransaction &tx) const;
+
+    /**
+     * Build the ancestry of a body not in the pool and check it's conflict-free
+     * (§1.5 item 11, ancestry consistency). Its set comes from its held parents'
+     * sets, merged only when neither contains the other parent, and from a walk
+     * set per mempool parent, built here once with at most `walk_limit` bodies
+     * walked and kept for its siblings. Then every spender of an input of the
+     * body, or of a member newly added to the set, is tested for membership.
+     */
+    AncestryResult BuildAncestry(const CTransaction &tx, size_t walk_limit);
+    //! Free the walk sets no held body uses.
+    void ReleaseUnusedWalkSets();
+    size_t WalkSetCount() const { return m_walk_sets.size(); }
+    //! A held body's ancestry, if built.
+    const Ancestry *AncestryOf(const Key &key) const;
 
     bool DonorAtLimit(NodeId donor) const;
 
@@ -154,11 +212,17 @@ public:
              const std::function<bool(const Key &)> &is_frozen,
              const std::function<bool(const Key &, uint64_t)> &evictable) const;
 
-    void Insert(Body body);
+    /**
+     * Hold a body. Without a built ancestry, it's built here, and a body whose
+     * ancestry conflicts isn't held: returns false.
+     */
+    bool Insert(Body body);
     //! Remove one body, leaving any child in place: see WithDescendants.
     std::optional<Body> Remove(const Key &key);
     //! A body's held descendants, children after parents, itself first.
     std::vector<Key> WithDescendants(const Key &key) const;
+    //! The held descendants of a body in the pool, held or not, parents first.
+    std::vector<Key> HeldDescendantsOf(const Key &key) const;
     /** Empty the set for a new tip, returning the bodies, parents last. */
     std::vector<Body> ClearForTip();
     /** The bodies, parents before children. */
@@ -226,7 +290,8 @@ private:
     Node *FindNodeMut(const Key &key);
     //! Enter a body in the pool and the map, linking it to its parents and to
     //! any child already there.
-    void AddNode(const CTransactionRef &tx, bool held, uint64_t incarnation);
+    void AddNode(const CTransactionRef &tx, bool held, uint64_t incarnation,
+                 std::optional<std::vector<Key>> parents = std::nullopt);
     void RemoveNode(const Key &key);
 
     const Limits m_limits;
@@ -238,6 +303,16 @@ private:
     size_t m_pool_size{0};
     //! (parent, child) for every link in the pool
     std::set<std::pair<Key, Key>> m_links;
+    KeyPriority m_priority;
+    //! A mempool body's mempool ancestry, itself included, while held bodies
+    //! use it. It can't change while the body lives within a tip.
+    struct WalkSet {
+        Ancestry set;
+        size_t users{0};
+    };
+    std::map<Key, WalkSet> m_walk_sets;
+    //! The walk set of a mempool body, walking at most `limit` new bodies.
+    const WalkSet *WalkSetOf(const Key &key, size_t limit, size_t &walked);
     std::unordered_map<COutPoint, uint32_t, SaltedOutpointHasher> m_spenders;
     std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
     std::map<NodeId, size_t> m_per_donor;
