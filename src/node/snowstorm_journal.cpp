@@ -32,6 +32,7 @@ void SnowstormJournal::Append(Kind kind, const CTransactionRef &tx,
 
 void SnowstormJournal::OnTxAdded(const CTransactionRef &tx, uint64_t entry_id) {
     if (m_hooks.before_mempool_add) m_hooks.before_mempool_add(tx);
+    if (m_hooks.after_mempool_add) m_hooks.after_mempool_add(tx);
     Append(Kind::ADD, tx, entry_id, MemPoolRemovalReason::MANUAL);
 }
 
@@ -42,10 +43,17 @@ void SnowstormJournal::OnTxHeld(const CTransactionRef &tx, uint64_t entry_id,
 
 void SnowstormJournal::OnTxRemoved(const CTransactionRef &tx, uint64_t entry_id,
                                    MemPoolRemovalReason why) {
+    if (m_hooks.after_mempool_remove) m_hooks.after_mempool_remove(tx);
+    Append(Kind::REMOVE, tx, entry_id, why);
+}
+
+void SnowstormJournal::OnHeldRemoved(const CTransactionRef &tx, uint64_t entry_id,
+                                     MemPoolRemovalReason why) {
     Append(Kind::REMOVE, tx, entry_id, why);
 }
 
 void SnowstormJournal::OnCleared() {
+    if (m_hooks.after_mempool_clear) m_hooks.after_mempool_clear();
     Append(Kind::CLEAR, nullptr, 0, MemPoolRemovalReason::MANUAL);
 }
 

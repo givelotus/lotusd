@@ -226,6 +226,7 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
 void SnowstormHolding::Insert(Body body) {
     const Key key{KeyOf(*body.tx)};
     const CTransaction &tx{*body.tx};
+    MapAdd(tx, /*held=*/true);
     m_bytes += tx.GetTotalSize();
     ++m_per_donor[body.first_donor];
     m_by_rate.insert(RateKey{RateOf(body.fee, tx.GetTotalSize()), key});
@@ -243,6 +244,7 @@ std::optional<SnowstormHolding::Body> SnowstormHolding::Remove(const Key &key) {
     Body body{std::move(it->second)};
     m_bodies.erase(it);
     const CTransaction &tx{*body.tx};
+    MapRemove(tx, /*held=*/true);
     m_bytes -= tx.GetTotalSize();
     if (auto donor{m_per_donor.find(body.first_donor)};
         donor != m_per_donor.end() && --donor->second == 0) {
@@ -285,6 +287,7 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     bodies.reserve(ordered.size());
     for (auto it{ordered.rbegin()}; it != ordered.rend(); ++it) {
         bodies.push_back(**it);
+        MapRemove(*(*it)->tx, /*held=*/true);
     }
     m_bodies.clear();
     m_by_rate.clear();
@@ -294,6 +297,82 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     m_bytes = 0;
     m_seen.clear();
     return bodies;
+}
+
+void SnowstormHolding::MapAdd(const CTransaction &tx, bool held) {
+    const Spender spender{KeyOf(tx), held};
+    for (const CTxIn &in : tx.vin) {
+        if (!SpendsAnOutput(in)) continue;
+        std::vector<Spender> &spenders{m_map[in.prevout]};
+        // A body spending one outpoint twice is invalid, and is listed once.
+        if (std::find(spenders.begin(), spenders.end(), spender) == spenders.end()) {
+            spenders.push_back(spender);
+        }
+    }
+}
+
+void SnowstormHolding::MapRemove(const CTransaction &tx, bool held) {
+    const Spender spender{KeyOf(tx), held};
+    for (const CTxIn &in : tx.vin) {
+        if (!SpendsAnOutput(in)) continue;
+        auto it{m_map.find(in.prevout)};
+        if (it == m_map.end()) continue;
+        auto &spenders{it->second};
+        spenders.erase(std::remove(spenders.begin(), spenders.end(), spender),
+                       spenders.end());
+        if (spenders.empty()) m_map.erase(it);
+    }
+}
+
+const std::vector<SnowstormHolding::Spender> *
+SnowstormHolding::SpendersOf(const COutPoint &outpoint) const {
+    auto it{m_map.find(outpoint)};
+    return it == m_map.end() ? nullptr : &it->second;
+}
+
+void SnowstormHolding::OnMempoolAdd(const CTransaction &tx) {
+    MapAdd(tx, /*held=*/false);
+}
+
+void SnowstormHolding::OnMempoolRemove(const CTransaction &tx) {
+    MapRemove(tx, /*held=*/false);
+}
+
+void SnowstormHolding::OnMempoolClear() {
+    for (auto it{m_map.begin()}; it != m_map.end();) {
+        auto &spenders{it->second};
+        spenders.erase(std::remove_if(spenders.begin(), spenders.end(),
+                                      [](const Spender &s) { return !s.held; }),
+                       spenders.end());
+        it = spenders.empty() ? m_map.erase(it) : std::next(it);
+    }
+}
+
+bool SnowstormHolding::MapMatches(const std::vector<CTransactionRef> &mempool) const {
+    std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> expected;
+    const auto add{[&](const CTransaction &tx, bool held) {
+        const Spender spender{KeyOf(tx), held};
+        for (const CTxIn &in : tx.vin) {
+            if (!SpendsAnOutput(in)) continue;
+            auto &spenders{expected[in.prevout]};
+            if (std::find(spenders.begin(), spenders.end(), spender) == spenders.end()) {
+                spenders.push_back(spender);
+            }
+        }
+    }};
+    for (const auto &tx : mempool) add(*tx, false);
+    for (const auto &[key, body] : m_bodies) add(*body.tx, true);
+    if (expected.size() != m_map.size()) return false;
+    for (const auto &[outpoint, spenders] : expected) {
+        auto it{m_map.find(outpoint)};
+        if (it == m_map.end() || it->second.size() != spenders.size()) return false;
+        for (const auto &spender : spenders) {
+            if (std::find(it->second.begin(), it->second.end(), spender) == it->second.end()) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 std::vector<const SnowstormHolding::Body *> SnowstormHolding::Ordered() const {
