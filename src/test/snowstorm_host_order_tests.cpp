@@ -877,6 +877,142 @@ LongCandidate MakeLongCandidate(OrderSetup &setup, int length) {
     return made;
 }
 
+BOOST_AUTO_TEST_CASE(a_step_that_overfills_holding_waits_then_is_hold_budget_node) {
+    // §1.5 item 11, when they don't fit: a walk set, set nodes or a chunk's
+    // progress that overfills holding's room makes room as a held body does,
+    // and with none to make the body waits, keeping its progress, and at its
+    // deadline is answered hold_budget with node scope.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "1000");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 40)};
+    // A pool so small that holding's room is a few hundred bytes, far less
+    // than a walk of 40 bodies.
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = 2000;
+    const auto outcome{FetchAndOutcome(PEER_A, 1, candidate.winner)};
+    limit = before;
+    BOOST_CHECK(outcome.status == ss::BodyStatus::refused);
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK(outcome.hold_scope == ss::HoldScope::node);
+    UniValue info{Info()};
+    BOOST_CHECK_EQUAL(Diag(info, "hold_progress"), 1);
+    // It waited for holding's room, not a bucket, and with no room event
+    // never tried again before its deadline.
+    BOOST_CHECK_GE(Diag(info, "hold_space_waits"), 1);
+    BOOST_CHECK_EQUAL(Diag(info, "hold_space_wakes"), 0);
+    // It stopped well short of the walk.
+    BOOST_CHECK_LT(Diag(info, "hold_step_units"), 40);
+}
+
+BOOST_AUTO_TEST_CASE(a_body_waiting_for_holdings_room_wakes_when_the_mempool_frees_some) {
+    // §1.5 item 11: a fall in the mempool part's use is a room event, and a
+    // body waiting for holding's room tries again at once.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "20000");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 40)};
+    std::vector<CTransactionRef> fill;
+    for (int i{0}; i < 10; ++i) {
+        fill.push_back(admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 250,
+                                                   true, 300000 + i));
+        AdmitDirectly(fill.back());
+    }
+    const auto mempool_usage{[&] {
+        return int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()));
+    }};
+    // Holding past its 1/8, so a step's growth has no room of its own.
+    int64_t held_usage{0};
+    uint32_t held{0};
+    while (held_usage < mempool_usage() / 7 + 20000) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto body{
+            admission_test::SignedSpend(wallet, {output}, 250, true, 500000 + 1000 * held)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + held, body).status == ss::BodyStatus::held);
+        held_usage += int64_t(RecursiveDynamicUsage(*body));
+        ++held;
+    }
+    // A pool the size of what both parts use.
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = mempool_usage() + held_usage;
+    Fetch(PEER_A, ShortIdOf(candidate.winner), 1000);
+    SendBody(PEER_A, 1000, candidate.winner);
+    const bool waited{MempoolReaches([&] { return RoomDiag("hold_space_waits") >= 1; })};
+    const auto waited_at{std::chrono::steady_clock::now()};
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        for (const auto &tx : fill) {
+            m_node.mempool->removeRecursive(*tx, MemPoolRemovalReason::SIZELIMIT);
+        }
+    }
+    const bool woke{MempoolReaches([&] { return RoomDiag("hold_space_wakes") >= 1; })};
+    const auto woke_after{std::chrono::steady_clock::now() - waited_at};
+    limit = before;
+    BOOST_REQUIRE(waited);
+    BOOST_CHECK(woke);
+    // Well before the 20 s deadline.
+    BOOST_CHECK(woke_after < std::chrono::seconds{10});
+}
+
+BOOST_AUTO_TEST_CASE(a_body_refused_for_holdings_room_hears_when_the_mempool_frees_some) {
+    // A body answered hold_budget with node scope for holding's room hears of
+    // room when the mempool part's use falls, as one waiting here wakes.
+    args.ForceSetArg("-snowstormholdstepunits", "4");
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    args.ForceSetArg("-snowstormfetchtimeoutms", "1500");
+    StartHost();
+    const auto candidate{MakeLongCandidate(*this, 40)};
+    std::vector<CTransactionRef> fill;
+    for (int i{0}; i < 10; ++i) {
+        fill.push_back(admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 250,
+                                                   true, 400000 + i));
+        AdmitDirectly(fill.back());
+    }
+    const auto mempool_usage{[&] {
+        return int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()));
+    }};
+    int64_t held_usage{0};
+    uint32_t held{0};
+    while (held_usage < mempool_usage() / 7 + 20000) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto body{
+            admission_test::SignedSpend(wallet, {output}, 250, true, 600000 + 1000 * held)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + held, body).status == ss::BodyStatus::held);
+        held_usage += int64_t(RecursiveDynamicUsage(*body));
+        ++held;
+    }
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = mempool_usage() + held_usage;
+    const auto outcome{FetchAndOutcome(PEER_A, 1000, candidate.winner)};
+    BOOST_CHECK(outcome.refusal == ss::RefusalReason::hold_budget);
+    BOOST_CHECK(outcome.hold_scope == ss::HoldScope::node);
+    // Nothing else frees room meanwhile.
+    std::this_thread::sleep_for(std::chrono::milliseconds{2500});
+    Settle();
+    const size_t events_before{SpaceEventTimes(*state).size()};
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        for (const auto &tx : fill) {
+            m_node.mempool->removeRecursive(*tx, MemPoolRemovalReason::SIZELIMIT);
+        }
+    }
+    const bool heard{state->WaitFor([&] {
+        size_t events{0};
+        for (const auto &event : state->events) {
+            if (std::holds_alternative<ss::HoldSpaceAvailable>(event)) ++events;
+        }
+        return events > events_before;
+    })};
+    limit = before;
+    BOOST_CHECK(heard);
+}
+
 BOOST_AUTO_TEST_CASE(a_walk_set_is_kept_while_its_held_body_uses_it) {
     // §1.5 item 11, walk sets: steps of four units end the walk well before the
     // commit, and the set stays for the held body, then for nothing else.
