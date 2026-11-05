@@ -2652,19 +2652,17 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         }
     }
     HoldValidationArgs validation;
-    for (const auto *parent : holding.HeldParents(*tx)) {
-        validation.held_parents.push_back(parent->tx);
-    }
-    if (conflicts.empty() && validation.held_parents.empty()) {
+    if (conflicts.empty() && holding.HeldParents(*tx).empty()) {
         // Nothing in the way any more: the conflict left after ordinary admission
         // refused the body. It isn't for this path, and ordinary admission decides.
         no_conflict = true;
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
-    // Validation sees the mempool whole, so it can't tell that an input comes
-    // from what this body would replace. Most bodies have no mempool parent and
-    // never walk, and a long chain can't make this one work without limit.
+    // The body's mempool ancestry: validation resolves inputs from it, and none
+    // of it may be what this body would replace. Most bodies have no mempool
+    // parent and never walk, and a long chain can't make this one work without
+    // limit.
     std::vector<TxId> walk;
     std::set<TxId> seen;
     const auto walk_from{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
@@ -2691,9 +2689,15 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         }
         const auto entry{m_mempool.GetIter(next)};
         if (!entry) continue;
+        validation.ancestors.push_back((**entry)->GetSharedTx());
         for (const auto &parent : (**entry)->GetMemPoolParentsConst()) {
             walk.push_back(parent.get()->GetTx().GetId());
         }
+    }
+    // Validation sees the chain and this ancestry, held and mempool, and
+    // nothing else of the pool.
+    for (const auto &ancestor : holding.HeldAncestors(*tx)) {
+        validation.ancestors.push_back(holding.Find(ancestor)->tx);
     }
 
     if (holding.DonorAtLimit(donor)) {
