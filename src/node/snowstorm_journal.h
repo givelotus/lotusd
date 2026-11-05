@@ -98,7 +98,7 @@ public:
         //! The tip changed: the section's settlement mark is about to be written.
         std::function<void()> before_tip_mark;
         //! The mempool part gained, lost or dropped bodies, for the conflict map.
-        std::function<void(const CTransactionRef &tx)> after_mempool_add;
+        std::function<void(const CTransactionRef &tx, uint64_t entry_id)> after_mempool_add;
         std::function<void(const CTransactionRef &tx)> after_mempool_remove;
         std::function<void()> after_mempool_clear;
     };
