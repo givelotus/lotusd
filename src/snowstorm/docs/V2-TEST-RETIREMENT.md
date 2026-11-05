@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.17 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.18 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -507,7 +507,23 @@ Where this section differs from an earlier one, this section wins. v5.15's and v
 | Daemon, chain | A double spend with a held chain of 1,100 descendants is held whole, with no depth or walk refusal, and the losing node freezes before the block |
 | Daemon, ancestry | Refused `context`: a body spending a coin its own ancestor spends; a body whose parents conflict with each other; a body that would displace its own ancestor. Accepted: the same shapes on separate branches |
 | Daemon, cost | Admitting a body with one held parent at depth 1,000 takes no more work than at depth 1, within a constant |
-| Daemon, memory | With the pool full, a held body with a higher fee rate evicts a mempool body and its descendants. A conflicting body that can't evict is `hold_limit` with its outpoints. A child sharing none is `hold_budget` `node`, and gets an event when a body leaves |
 | Daemon, one-shot | A fourth variant of one outpoint in a tip is `hold_limit`, even after the first three were evicted |
 | Daemon, entry | A body with no conflict and mempool parents is an ordinary admission, with no hold path and no race |
 | R1 attack | The chain-of-5 run should freeze before the block. Add the full-pool variant as an owed run, expected to stall until a block unless the eviction proposal is adopted |
+
+## Changes for contract v5.18
+
+Where this section differs from an earlier one, this section wins. v5.17's "Daemon, memory" row described a held body evicting a mempool body, which is now forbidden, and is removed. Don't pin the 1/8 shares, step sizes or n.
+
+| Group | Change |
+|---|---|
+| Daemon, holding's room | With holding's room full, a held body with a higher fee rate evicts the lowest held body, never a mempool body. A conflicting body that can't evict is `hold_limit` with its outpoints; a child sharing none is `hold_budget` `node`, with an event when a held body leaves |
+| Daemon, congestion | With the mempool part full of honest bodies above the winner's fee rate and its minimum fee above the winner's, a double spend's winner is still held at the losing node, and that node freezes before the block |
+| Daemon, FINAL-out eviction | A FINAL-out mempool body is evicted first when room is needed, with its descendants, including ones that aren't FINAL-out |
+| Daemon, ladder DAG | A mempool ladder of 10,000 bodies, each spending the two before it, with a held child at the end: the child is admitted with work linear in the ladder, and a merge of nested parents is skipped |
+| Daemon, variant-pair child | With variants V1 in the mempool part and V2 held, a child spending V:0 is accepted, linked to V1. When V2 wins, the child is relinked and stays |
+| Daemon, child added mid-drop | During a drop of a large loser cone, a child admitted to a loser between steps is removed by the same job |
+| Daemon, missing parent | A holding candidate with an input from an absent parent waits on item 5's path, with `hold_budget` at its deadline |
+| Daemon, untracked entry | With M reached, a body conflicting only with an untracked mempool entry is a holding candidate, not an ordinary admission |
+| Daemon, Avalanche | With `-snowstorm=1`, Avalanche pre-consensus doesn't run; block-level Avalanche does |
+| Daemon, charging | A merge or walk step isn't run until its bucket can pay for it, and none is capped |
