@@ -291,7 +291,7 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     std::vector<Key> plan;
     std::set<Key> planned;
     size_t bodies{m_bodies.size()};
-    size_t bytes{m_usage};
+    size_t bytes{Usage()};
     const auto fits{[&] {
         return bodies < m_limits.max_bodies && bytes + need <= limit;
     }};
@@ -329,7 +329,7 @@ SnowstormHolding::PlanShrink(size_t target, const std::function<bool(const Key &
                              const std::function<bool(const Key &, uint64_t)> &evictable) const {
     std::vector<Key> plan;
     std::set<Key> planned;
-    size_t usage{m_usage};
+    size_t usage{Usage()};
     for (const bool named : {true, false}) {
         for (const auto &[rate, key] : m_by_rate) {
             if (usage <= target) return plan;
@@ -405,11 +405,23 @@ SnowstormHolding::Progress &SnowstormHolding::ProgressFor(const CTransactionRef 
     auto [it, fresh]{m_progress.try_emplace(KeyOf(*tx))};
     if (fresh || it->second.tip != tip) {
         ReleaseProgress(it->second);
+        m_progress_heap -= it->second.heap;
         it->second = Progress{};
         it->second.tx = tx;
         it->second.tip = tip;
+        it->second.kept = true;
     }
     return it->second;
+}
+
+void SnowstormHolding::Recount(Progress &p) {
+    if (!p.kept) return;
+    const size_t heap{memusage::DynamicUsage(p.parents) + memusage::DynamicUsage(p.incarnations) +
+                      memusage::MallocUsage((p.held.capacity() + 7) / 8) +
+                      memusage::DynamicUsage(p.sources) + memusage::DynamicUsage(p.walk_stack) +
+                      memusage::DynamicUsage(p.walk_refs) + memusage::DynamicUsage(p.added)};
+    m_progress_heap = m_progress_heap - p.heap + heap;
+    p.heap = heap;
 }
 
 SnowstormHolding::Progress *SnowstormHolding::FindProgress(const Key &key) {
@@ -421,6 +433,7 @@ void SnowstormHolding::EndProgress(const Key &key) {
     auto it{m_progress.find(key)};
     if (it == m_progress.end()) return;
     ReleaseProgress(it->second);
+    m_progress_heap -= it->second.heap;
     m_progress.erase(it);
 }
 
@@ -457,6 +470,12 @@ size_t SnowstormHolding::WalkSetUsers(const WalkRef &ref) const {
 }
 
 size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
+    const size_t used{AdvanceUncounted(p, units, walk_limit)};
+    Recount(p);
+    return used;
+}
+
+size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units, size_t walk_limit) {
     using Stage = Progress::Stage;
     using Status = AncestryResult::Status;
     const Key self{KeyOf(*p.tx)};
@@ -472,7 +491,7 @@ size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
         for (size_t i{0}; i < p.sources.size(); ++i) {
             if (p.sources[i]->size() > p.sources[p.base]->size()) p.base = i;
         }
-        p.set.emplace(m_priority);
+        p.set.emplace(m_priority, &m_node_bytes);
         if (!p.sources.empty()) p.set = *p.sources[p.base];
         p.added.clear();
         p.next = 0;
@@ -521,7 +540,7 @@ size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
                 if (!p.walk) ++used;
                 if (!node) {
                     // Gone since the links were read: Revalidate redoes them.
-                    Ancestry alone{m_priority};
+                    Ancestry alone{m_priority, &m_node_bytes};
                     alone.insert(parent);
                     p.sources[p.next] = std::move(alone);
                     ++p.next;
@@ -531,7 +550,7 @@ size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
                 p.held[p.next] = node->held;
                 if (node->held) {
                     const Body *body{Find(parent)};
-                    Ancestry own{m_priority};
+                    Ancestry own{m_priority, &m_node_bytes};
                     if (body && body->ancestry) {
                         own = *body->ancestry;
                     } else {
@@ -553,7 +572,7 @@ size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
                 // taken from the stack, and for each member copied from a known
                 // walk set, which holds its body's whole ancestry.
                 if (!p.walk) {
-                    p.walk.emplace(m_priority);
+                    p.walk.emplace(m_priority, &m_node_bytes);
                     p.walk_stack = {parent};
                 }
                 while (used < units && (p.copying || !p.walk_stack.empty())) {
@@ -735,6 +754,12 @@ size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
 }
 
 bool SnowstormHolding::Revalidate(Progress &p) {
+    const bool valid{RevalidateUncounted(p)};
+    Recount(p);
+    return valid;
+}
+
+bool SnowstormHolding::RevalidateUncounted(Progress &p) {
     const std::vector<Key> fresh{ParentLinksFor(*p.tx)};
     bool same{fresh.size() == p.parents.size()};
     for (const Key &link : fresh) {
@@ -1005,6 +1030,7 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     m_bodies.clear();
     m_walk_sets.clear();
     m_progress.clear();
+    m_progress_heap = 0;
     m_by_rate.clear();
     m_spenders.clear();
     m_per_donor.clear();
