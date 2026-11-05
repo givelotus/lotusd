@@ -1221,7 +1221,7 @@ size_t CTxMemPool::DynamicMemoryUsage() const {
 bool CTxMemPool::CanFitRawTxBatch(
     const std::vector<const CTxMemPoolEntry *> &entries) const {
     AssertLockHeld(cs);
-    const size_t memory_limit = static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes));
+    const size_t memory_limit = SizeLimitNow();
     size_t usage = DynamicMemoryUsageLocked();
     const size_t entry_overhead = memusage::MallocUsage(sizeof(CTxMemPoolEntry));
     const size_t initial_usage = usage;
@@ -1395,9 +1395,12 @@ void CTxMemPool::LimitSize(CCoinsViewCache &coins_cache) {
     const auto &by_time = mapTx.get<entry_time>();
     const bool has_expired{!by_time.empty() &&
                            (*by_time.begin())->GetTime() < expire_before};
-    if (!has_expired &&
-        DynamicMemoryUsageLocked() <=
-            static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes))) {
+    const size_t max_size{static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes))};
+    // A part sharing the budget may give back room it borrowed first.
+    const size_t limit{m_shared_room
+                           ? m_shared_room->MempoolLimit(max_size, DynamicMemoryUsageLocked())
+                           : max_size};
+    if (!has_expired && DynamicMemoryUsageLocked() <= limit) {
         return;
     }
     ScopedSnapshotDefer snapshot_defer(*this);
@@ -1408,7 +1411,7 @@ void CTxMemPool::LimitSize(CCoinsViewCache &coins_cache) {
     }
 
     std::vector<COutPoint> vNoSpendsRemaining;
-    TrimToSize(m_opts.max_size_bytes, &vNoSpendsRemaining);
+    TrimToSize(limit, &vNoSpendsRemaining);
     for (const COutPoint &removed : vNoSpendsRemaining) {
         coins_cache.Uncache(removed);
     }
@@ -1477,8 +1480,15 @@ void CTxMemPool::trackPackageRemoved(const CFeeRate &rate) {
     }
 }
 
+size_t CTxMemPool::SizeLimitNow() const {
+    AssertLockHeld(cs);
+    const size_t max_size{static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes))};
+    return m_shared_room ? m_shared_room->MempoolLimitNow(max_size) : max_size;
+}
+
 void CTxMemPool::TrimToSize(size_t sizelimit,
-                            std::vector<COutPoint> *pvNoSpendsRemaining) {
+                            std::vector<COutPoint> *pvNoSpendsRemaining,
+                            const std::function<bool(const TxId &)> &keep) {
     AssertLockHeld(cs);
     if (mapTx.empty() || DynamicMemoryUsageLocked() <= sizelimit) {
         return;
@@ -1493,8 +1503,10 @@ void CTxMemPool::TrimToSize(size_t sizelimit,
         // Lowest fee first
         auto rit = by_modified_feerate.rbegin();
 
-        // We don't evict finalized transactions, even if they have lower fee
-        while (isAvalancheFinalizedPreConsensus((*rit)->GetTx().GetId())) {
+        // We don't evict finalized transactions, even if they have lower fee,
+        // nor any the caller keeps
+        while (isAvalancheFinalizedPreConsensus((*rit)->GetTx().GetId()) ||
+               (keep && keep((*rit)->GetTx().GetId()))) {
             ++finalizedTxsSkipped;
             ++rit;
             if (rit == by_modified_feerate.rend()) {

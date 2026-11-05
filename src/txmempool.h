@@ -47,6 +47,7 @@ static inline size_t IncrementalDynamicUsage(
 } // namespace memusage
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -268,6 +269,22 @@ std::string RemovalReasonToString(const MemPoolRemovalReason &r) noexcept;
  * pool on reorg, and simply add them one by one, along with tx's from
  * disconnected blocks, when the reorg is complete.
  */
+/**
+ * Another part of the node's transaction pool sharing the mempool's memory
+ * budget (Snowstorm's holding set). Called under the mempool lock.
+ */
+class MempoolSharedRoom {
+public:
+    virtual ~MempoolSharedRoom() = default;
+    /**
+     * The mempool's size limit now, given its memory use. The other part may
+     * first give back what it borrowed of the mempool's own share.
+     */
+    virtual size_t MempoolLimit(size_t max_size, size_t usage) = 0;
+    //! The same limit, giving nothing back.
+    virtual size_t MempoolLimitNow(size_t max_size) const = 0;
+};
+
 class CTxMemPool {
 private:
     //! Used by getblocktemplate to trigger CreateNewBlock() invocation
@@ -560,6 +577,11 @@ public:
      * for larger-sized transactions.
      */
     CFeeRate GetMinFee() const { return GetMinFee(m_opts.max_size_bytes); }
+
+private:
+    MempoolSharedRoom *m_shared_room GUARDED_BY(cs){nullptr};
+
+public:
     CFeeRate GetMinFee(size_t sizelimit) const;
 
     /**
@@ -569,8 +591,17 @@ public:
      * this mempool.
      */
     void TrimToSize(size_t sizelimit,
-                    std::vector<COutPoint> *pvNoSpendsRemaining = nullptr)
+                    std::vector<COutPoint> *pvNoSpendsRemaining = nullptr,
+                    const std::function<bool(const TxId &)> &keep = {})
         EXCLUSIVE_LOCKS_REQUIRED(cs);
+
+    //! Share the memory budget with another part, or stop with nullptr.
+    void SetSharedRoom(MempoolSharedRoom *room) {
+        LOCK(cs);
+        m_shared_room = room;
+    }
+    //! The mempool's own size limit, after what another part uses.
+    size_t SizeLimitNow() const EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /**
      * Expire all transaction (and their dependencies) in the mempool older than
