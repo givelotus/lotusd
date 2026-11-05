@@ -762,3 +762,12 @@ Written at the coordinator's direction, from "Delta review of contract v5.19". K
 - **V4.** Relinks swap in mempool walk sets too. Pending sets make commits wait for the swap.
 - **V5.** Kept progress is evictable, first and ahead of every held body, so charged chunks never keep out a held body. Sets in use go with their last user.
 - **V6.** §13: a held body evicts undecided mempool bodies only when they borrow holding's room.
+
+## Contract v5.21: room moves at naming, substitution relinks, fee-ordered progress
+
+Written at the coordinator's direction, adopting the fixes in "Delta review of contract v5.20". All provisional except the owner's decisions.
+
+- **W1.** v5.20 moved room only when a held body evicted a FINAL-out body. At a congested node, ordinary arrivals evicted the cone first and kept its room, so the long chain still stalled. Room now moves when the core names the body, and the naming is a room event. A congested node whose losing cone covers the chain's excess over holding's room now freezes before the block. The residual in §13 is unchanged: a chain longer than holding's room, free room and the FINAL-out bodies together.
+- **W2.** The pending-set wait coupled commits to the drop worker. It either deadlocks under the lock or needs a resume path keyed to drop progress, and it left unreached sets stale and unmarked. It's replaced by one atomic substitution entry. That's exact because variants share TxId, inputs and outputs, so sets differ only in that key.
+- **W3.** Progress first in eviction let a floor-fee held stream recharge an honest high-fee walk forever. Ordering progress by its body's fee rate stops that.
+- **W4.** Per-conflict accounting is stated. A lost drop job returns its room at that conflict's next `Frozen` or the tip.

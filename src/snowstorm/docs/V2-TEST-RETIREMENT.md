@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.20 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.21 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -558,3 +558,16 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | V3, progress after the deadline | x answered `hold_budget` at the waiting deadline; a refetch before the tip completes x without recharging its finished chunks |
 | V4, relinked mempool child | A mempool child of a losing mempool variant has a walk set used by a held body. After the relink the set names the winner, and a commit during the relink waits for the swap |
 | V5, progress eviction | Holding's room is full and progress is kept: a new held body evicts the progress, not a held body |
+
+## Changes for contract v5.21
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| U2, long chain, congested (replaces v5.20's row) | At a congested losing node, the winner chain fills holding's room and its tail is refused `hold_budget` `node`. The losing cone is named `HeldEvictable`, then ordinary arrivals evict that cone before any held body tries. `HoldSpaceAvailable` is sent at the naming, the arrivals don't gain the cone's room, the tail is refetched into it, and the node freezes before the block when the cone covers the chain's excess |
+| W4, return of moved room | After the conflict's drop, the moved room is back in the mempool part. With the drop job lost to a full queue, it returns at that conflict's next `Frozen` or at the tip |
+| V4, relinked mempool child (replaces v5.20's row) | A commit during a relink doesn't wait. It reads the unswapped walk set through the substitution entry and decides as it would on the swapped set |
+| Commit during a relink | A held body's commit while the drop is still removing a large loser cone completes without waiting for any drop step, and gives the same result as after the swap |
+| W3, progress eviction attack | An honest winner at a high fee rate needs several chunks; an attacker streams floor-fee held cone children into a full holding room. The winner's progress is never evicted, it's charged once, and it completes. The attacker's children evict only floor-fee bodies or are refused |
+| V5, progress eviction (replaces v5.20's row) | Holding's room is full and progress is kept: a new held body with a higher fee rate than the progress's body evicts the progress before an equal-rate held body; a lower-rate one doesn't evict it |
