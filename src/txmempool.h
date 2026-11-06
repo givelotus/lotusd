@@ -755,6 +755,8 @@ public:
 
     size_t DynamicMemoryUsage() const;
     size_t DynamicMemoryUsageLocked() const EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! The entries' own use and their links', without the indexes' overhead.
+    size_t InnerUsage() const EXCLUSIVE_LOCKS_REQUIRED(cs) { return cachedInnerUsage; }
     /** Check the entire staged batch before publishing any mutation. Unlike
      * ordinary single admission, an atomic batch does not evict existing txs. */
     bool CanFitRawTxBatch(const std::vector<const CTxMemPoolEntry *> &entries) const
