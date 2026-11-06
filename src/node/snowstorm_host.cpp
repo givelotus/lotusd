@@ -595,6 +595,15 @@ private:
     //! Measure how far the mempool part's exempt bodies pass its own share,
     //! given its use: room holding lends it until the tip.
     void UpdateExemptOver(size_t max_size, size_t usage) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! Evicted ahead of anything else: named by the core at this incarnation,
+    //! or a held loser of a frozen batch.
+    bool EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation) const
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! Evict named mempool bodies, with their descendants, until a body of
+    //! `usage` fits holding's `limit`, or none is left.
+    void EvictNamedMempool(size_t usage, const std::function<size_t()> &limit,
+                           const SnowstormHolding::Ancestry *protect)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs, cs_main);
     void ForwardAdmission(ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     std::vector<ss::AdmittedEntry> BuildLiveSet();
     void ResetTip(const BlockHash &tip, int height) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
@@ -690,6 +699,9 @@ private:
     std::atomic<uint64_t> m_mempool_reclaimed_bytes{0};
     //! Live bodies named: visits queued, lost to a full queue, discarded at
     //! a tip, steps run, records returned, and the room now moved
+    //! Named mempool bodies evicted for held bodies, and their cones' bytes
+    std::atomic<uint64_t> m_named_mempool_evicted{0};
+    std::atomic<uint64_t> m_named_mempool_evicted_bytes{0};
     std::atomic<uint64_t> m_room_visits{0};
     std::atomic<uint64_t> m_room_visits_lost{0};
     std::atomic<uint64_t> m_room_visits_stale{0};
@@ -2962,6 +2974,42 @@ size_t HoldingShare(size_t max_size) { return max_size / 8; }
 size_t Less(size_t a, size_t b) { return a > b ? a - b : 0; }
 } // namespace
 
+bool SnowstormHost::EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation) const {
+    AssertLockHeld(m_mempool.cs);
+    const auto *body{m_holding->Find(key)};
+    StdLockGuard frozen_lock(m_frozen_mutex);
+    if (auto named{m_hold_evictable.find(key)};
+        named != m_hold_evictable.end() && named->second == incarnation) {
+        return true;
+    }
+    // A held loser of a frozen batch: it can never be mined or move in.
+    return body && SpendsFrozenInputLocked(*body->entry->tx);
+}
+
+void SnowstormHost::EvictNamedMempool(size_t usage, const std::function<size_t()> &limit,
+                                      const SnowstormHolding::Ancestry *protect) {
+    AssertLockHeld(m_mempool.cs);
+    std::vector<SnowstormHolding::Key> named;
+    named.reserve(m_room_records.size());
+    for (const auto &[key, _] : m_room_records) named.push_back(key);
+    std::optional<std::set<SnowstormHolding::Key>> exempt;
+    for (const auto &key : named) {
+        if (HoldingUsage() + usage <= limit() || m_room_present == 0) break;
+        if (protect && protect->contains(key)) continue;
+        const auto entry{m_mempool.GetIter(key.txid)};
+        if (!entry || (**entry)->GetTx().GetHash() != key.hash) continue;
+        // A frozen descendant, held or in the mempool part, stays, and so its
+        // ancestors do.
+        if (!exempt) exempt = ExemptKeys();
+        if (exempt->count(key)) continue;
+        const size_t before{m_mempool.DynamicMemoryUsage()};
+        const CTransactionRef tx{(**entry)->GetSharedTx()};
+        m_mempool.removeRecursive(*tx, MemPoolRemovalReason::SIZELIMIT);
+        ++m_named_mempool_evicted;
+        m_named_mempool_evicted_bytes += Less(before, m_mempool.DynamicMemoryUsage());
+    }
+}
+
 size_t SnowstormHost::HoldingRoom(size_t max_size) const {
     AssertLockHeld(m_mempool.cs);
     return Less(std::min(max_size, HoldingShare(max_size) + m_room_moved), m_exempt_over);
@@ -3118,11 +3166,8 @@ size_t SnowstormHost::SizeLimit(size_t max_size, size_t usage) NO_THREAD_SAFETY_
                 StdLockGuard frozen_lock(m_frozen_mutex);
                 return m_frozen_keys.count(candidate) != 0;
             },
-            [&](const SnowstormHolding::Key &candidate, uint64_t incarnation) {
-                StdLockGuard frozen_lock(m_frozen_mutex);
-                auto named{m_hold_evictable.find(candidate)};
-                return named != m_hold_evictable.end() && named->second == incarnation;
-            })};
+            [&](const SnowstormHolding::Key &candidate, uint64_t incarnation)
+                NO_THREAD_SAFETY_ANALYSIS { return EvictableFirst(candidate, incarnation); })};
         for (const auto &key : plan) {
             if (const auto body{m_holding->Remove(key)}) {
                 ++m_held_reclaimed;
@@ -3336,26 +3381,30 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // live pool leaves room unused. Room the live pool borrowed of holding's
     // share is taken back below, from its lowest fee rate.
     const size_t max_size{size_t(std::max<int64_t>(0, m_mempool.m_opts.max_size_bytes))};
-    const size_t mempool_usage{m_mempool.DynamicMemoryUsage()};
     // Its memory once held, at most.
     const size_t usage{SnowstormHolding::UsageOf(*tx)};
     // Room moved to holding by namings counts as holding's, and the moved
-    // bodies the mempool part still keeps use it.
-    UpdateExemptOver(max_size, mempool_usage);
+    // bodies the live pool still keeps use it.
+    UpdateExemptOver(max_size, m_mempool.DynamicMemoryUsage());
     SettleGrace(max_size);
-    const size_t holding_limit{std::max(HoldingRoom(max_size),
-                                        Less(max_size, Less(mempool_usage, m_room_present)))};
+    const auto limit_now{[&]() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+        return std::max(HoldingRoom(max_size),
+                        Less(max_size, Less(m_mempool.DynamicMemoryUsage(), m_room_present)));
+    }};
+    // Mempool bodies the core voted out go first, with their descendants: their
+    // room is already holding's. Never one of this body's own ancestors.
+    if (HoldingUsage() + usage > limit_now()) {
+        EvictNamedMempool(usage, limit_now, ancestry.set ? &*ancestry.set : nullptr);
+    }
+    const size_t holding_limit{limit_now()};
     const auto plan{holding.PlanRoom(
         tx->GetTotalSize(), fee, holding.HeldAncestors(*tx),
         [&](const SnowstormHolding::Key &candidate) {
             StdLockGuard frozen_lock(m_frozen_mutex);
             return m_frozen_keys.count(candidate) != 0;
         },
-        [&](const SnowstormHolding::Key &candidate, uint64_t incarnation) {
-            StdLockGuard frozen_lock(m_frozen_mutex);
-            auto named{m_hold_evictable.find(candidate)};
-            return named != m_hold_evictable.end() && named->second == incarnation;
-        },
+        [&](const SnowstormHolding::Key &candidate, uint64_t incarnation)
+            NO_THREAD_SAFETY_ANALYSIS { return EvictableFirst(candidate, incarnation); },
         Less(holding_limit, m_room_present), usage)};
     if (!plan) {
         const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
@@ -4256,6 +4305,8 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("hold_conversions", m_hold_conversions.load());
     diag.pushKV("held_reclaimed", m_held_reclaimed.load());
     diag.pushKV("mempool_reclaimed_bytes", m_mempool_reclaimed_bytes.load());
+    diag.pushKV("named_mempool_evicted", m_named_mempool_evicted.load());
+    diag.pushKV("named_mempool_evicted_bytes", m_named_mempool_evicted_bytes.load());
     diag.pushKV("room_visits", m_room_visits.load());
     diag.pushKV("room_visits_lost", m_room_visits_lost.load());
     diag.pushKV("room_visits_stale", m_room_visits_stale.load());
