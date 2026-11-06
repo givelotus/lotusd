@@ -5,6 +5,8 @@
 #include <node/snowstorm_holding.h>
 
 #include <lotus_v2/transaction.h>
+#include <core_memusage.h>
+#include <memusage.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
 #include <random.h>
@@ -99,8 +101,8 @@ BOOST_FIXTURE_TEST_SUITE(snowstorm_holding_tests, HoldingSetup)
 BOOST_AUTO_TEST_CASE(limits_follow_the_set_size) {
     BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_bodies, 16U);
     BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_per_donor, 4U);
-    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_bodies, 16384U);
-    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_per_donor, 1024U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_bodies, 131072U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_per_donor, 16384U);
 }
 
 BOOST_AUTO_TEST_CASE(outpoint_limit_frees_a_place_and_lists_only_the_full_outpoint) {
@@ -356,6 +358,33 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
         return k == SnowstormHolding::KeyOf(*child);
     }};
     BOOST_CHECK(!set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, keep, NOT_NAMED));
+}
+
+BOOST_AUTO_TEST_CASE(holdings_usage_is_the_held_sets_and_its_own) {
+    // §1.5 item 11: holding is measured as the mempool measures itself: the
+    // held set's usage, with its outpoint entries and links, and what this
+    // class keeps for each body. A live body's is the live pool's.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto wide{Body(inputs)};
+    const auto narrow{Body({inputs[0]}, 1)};
+    BOOST_CHECK_GE(SnowstormHolding::UsageOf(*wide), CTxMemPool::HeldUsageOf(*wide, 64));
+    BOOST_CHECK_GT(SnowstormHolding::UsageOf(*wide), SnowstormHolding::UsageOf(*narrow));
+    BOOST_CHECK_EQUAL(set.Usage(), 0U);
+    Add(set, wide, 100 * SATOSHI);
+    const size_t held{set.Usage()};
+    BOOST_CHECK_GT(held, pool.HeldUsage());
+    BOOST_CHECK_LE(held, SnowstormHolding::UsageOf(*wide));
+    // A live body costs holding nothing.
+    const size_t live{pool.DynamicMemoryUsage()};
+    Live(pool, narrow);
+    BOOST_CHECK_EQUAL(set.Usage(), held);
+    BOOST_CHECK_GT(pool.DynamicMemoryUsage(), live);
+    // Evicted, a body takes its usage with it.
+    BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*wide)));
+    BOOST_CHECK_EQUAL(set.Usage(), 0U);
 }
 
 BOOST_AUTO_TEST_CASE(size_limit_counts_bytes_too) {

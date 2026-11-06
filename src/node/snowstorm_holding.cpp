@@ -4,6 +4,8 @@
 
 #include <node/snowstorm_holding.h>
 
+#include <core_memusage.h>
+#include <memusage.h>
 #include <random.h>
 
 #include <algorithm>
@@ -25,8 +27,9 @@ constexpr size_t MAX_DONOR_BUCKETS{1024};
 
 SnowstormHolding::Limits SnowstormHolding::LimitsFor(uint64_t max_set) {
     Limits limits;
-    limits.max_bodies = std::max<uint64_t>(16, max_set / 64);
-    limits.max_per_donor = std::max<size_t>(4, limits.max_bodies / 16);
+    // Holding's own room is 1/8 of M, and a first donor's share 1/8 of that.
+    limits.max_bodies = std::max<uint64_t>(16, max_set / 8);
+    limits.max_per_donor = std::max<size_t>(4, limits.max_bodies / 8);
     return limits;
 }
 
@@ -52,6 +55,11 @@ std::span<const PoolKey> SnowstormHolding::HeldSpenders(const COutPoint &outpoin
     NO_THREAD_SAFETY_ANALYSIS {
     AssertLockHeld(m_mempool.cs);
     return m_mempool.HeldSpendersOf(outpoint);
+}
+
+size_t SnowstormHolding::HeldUsage() const NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.HeldUsage();
 }
 
 std::optional<CTxMemPool::txiter> SnowstormHolding::LiveByTxId(const TxId &txid) const
@@ -339,17 +347,42 @@ std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(const CTransaction &tx
     return listed;
 }
 
+namespace {
+//! This class's own share of a held body's memory: its node in the map.
+const size_t BODY_USAGE{
+    memusage::MallocUsage(sizeof(std::pair<const PoolKey, SnowstormHolding::Body>) +
+                          3 * sizeof(void *))};
+} // namespace
+
+size_t SnowstormHolding::UsageOf(const CTransaction &tx) {
+    // At most one parent link per spending input.
+    const size_t inputs{size_t(
+        std::count_if(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) { return SpendsAnOutput(in); }))};
+    return CTxMemPool::HeldUsageOf(tx, inputs) + BODY_USAGE;
+}
+
+size_t SnowstormHolding::UsageOfHeld(const Body &body) const {
+    return CTxMemPool::HeldUsageOf(*body.entry->tx, body.entry->parents.size()) + BODY_USAGE;
+}
+
+size_t SnowstormHolding::Usage() const {
+    return HeldUsage() + m_bodies.size() * BODY_USAGE;
+}
+
 std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     size_t size, Amount fee, const std::set<Key> &protect,
     const std::function<bool(const Key &)> &is_frozen,
-    const std::function<bool(const Key &, uint64_t)> &evictable) const {
-    if (size > m_limits.max_bytes) return std::nullopt;
+    const std::function<bool(const Key &, uint64_t)> &evictable, size_t limit_usage,
+    std::optional<size_t> usage) const {
+    const size_t limit{std::min(limit_usage, m_limits.max_bytes)};
+    const size_t need{usage.value_or(size)};
+    if (need > limit) return std::nullopt;
     std::vector<Key> plan;
     std::set<Key> planned;
     size_t bodies{m_bodies.size()};
-    size_t bytes{m_bytes};
+    size_t bytes{Usage()};
     const auto fits{[&] {
-        return bodies < m_limits.max_bodies && bytes + size <= m_limits.max_bytes;
+        return bodies < m_limits.max_bodies && bytes + need <= limit;
     }};
     const auto add{[&](const Key &candidate) {
         const std::vector<Key> cone{WithDescendants(candidate)};
@@ -361,7 +394,7 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
             if (planned.insert(*it).second) {
                 plan.push_back(*it);
                 --bodies;
-                bytes -= m_bodies.at(*it).entry->tx->GetTotalSize();
+                bytes -= UsageOfHeld(m_bodies.at(*it));
             }
         }
         return true;
@@ -377,6 +410,30 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
         }
     }
     if (!fits()) return std::nullopt;
+    return plan;
+}
+
+std::vector<SnowstormHolding::Key>
+SnowstormHolding::PlanShrink(size_t target, const std::function<bool(const Key &)> &is_frozen,
+                             const std::function<bool(const Key &, uint64_t)> &evictable) const {
+    std::vector<Key> plan;
+    std::set<Key> planned;
+    size_t usage{Usage()};
+    for (const bool named : {true, false}) {
+        for (const auto &[rate, key] : m_by_rate) {
+            if (usage <= target) return plan;
+            if (planned.count(key)) continue;
+            if (named && !evictable(key, m_bodies.at(key).entry->entry_id)) continue;
+            const std::vector<Key> cone{WithDescendants(key)};
+            if (std::any_of(cone.begin(), cone.end(), is_frozen)) continue;
+            for (auto it{cone.rbegin()}; it != cone.rend(); ++it) {
+                if (planned.insert(*it).second) {
+                    plan.push_back(*it);
+                    usage -= UsageOfHeld(m_bodies.at(*it));
+                }
+            }
+        }
+    }
     return plan;
 }
 
