@@ -828,6 +828,95 @@ BOOST_AUTO_TEST_CASE(a_variant_in_the_ancestry_is_the_one_linked) {
     BOOST_CHECK(set.MapMatches({mempool_variant}));
 }
 
+BOOST_AUTO_TEST_CASE(a_replaced_loser_stands_for_its_winner_in_old_sets) {
+    // A mempool body replaced in place by its frozen variant keeps its
+    // children; sets built before still list the loser, and read it as the
+    // winner until the tip.
+    SnowstormHolding set{Small(16)};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const COutPoint coin{TxIdOf(1), 0};
+    const auto loser{Native({coin}, 1, 0, 2)};
+    const auto winner{Native({coin}, 2, 0, 2)};
+    BOOST_REQUIRE(loser->GetId() == winner->GetId());
+    set.OnMempoolAdd(loser, 1000);
+    const auto held_child{Body({COutPoint{loser->GetId(), 0}})};
+    Add(set, held_child, SATOSHI);
+    // Built before the replacement, held after it.
+    const auto late{Body({COutPoint{loser->GetId(), 1}}, 4)};
+    const auto built{set.BuildAncestry(*late, NO_WALK_LIMIT)};
+    BOOST_REQUIRE(built.status == Status::OK);
+    BOOST_REQUIRE(built.parents == std::vector<SnowstormHolding::Key>{key(loser)});
+    // The replacement, as the mempool reports it.
+    set.OnMempoolRemove(*loser);
+    set.OnMempoolAdd(winner, 1000);
+    const size_t before{set.Usage()};
+    set.Substitute(key(loser), 1000, key(winner), 1000);
+    BOOST_CHECK_EQUAL(set.Substitutions(), 1U);
+    BOOST_CHECK_GT(set.Usage(), before);
+    BOOST_CHECK(set.Canon(key(loser)) == key(winner));
+    BOOST_CHECK(set.Canon(key(held_child)) == key(held_child));
+    const auto *old{set.AncestryOf(key(held_child))};
+    BOOST_REQUIRE(old);
+    BOOST_CHECK(old->contains(key(loser)) && !old->contains(key(winner)));
+    BOOST_CHECK(set.InSet(*old, key(winner)));
+    BOOST_CHECK(set.FindNode(key(held_child))->parents ==
+                std::vector<SnowstormHolding::Key>{key(winner)});
+    // A held rival of the winner, and a body of both: the old set brings the
+    // loser, which conflicts as its winner would, both ways round.
+    // Its held parent makes its set as large as the old one, so that set is
+    // the base when it comes first, and the loser is looked up instead.
+    const auto rival_parent{Body({COutPoint{TxIdOf(9), 0}})};
+    Add(set, rival_parent, SATOSHI);
+    const auto rival{Body({coin, COutPoint{rival_parent->GetId(), 0}}, 7)};
+    Add(set, rival, SATOSHI);
+    BOOST_REQUIRE(set.Find(key(rival)));
+    const auto both{Body({COutPoint{held_child->GetId(), 0}, COutPoint{rival->GetId(), 0}})};
+    BOOST_CHECK(set.BuildAncestry(*both, NO_WALK_LIMIT).status == Status::CONFLICT);
+    const auto both_late{Body({COutPoint{rival->GetId(), 0}, COutPoint{held_child->GetId(), 0}}, 5)};
+    BOOST_CHECK(set.BuildAncestry(*both_late, NO_WALK_LIMIT).status == Status::CONFLICT);
+    // A body whose parents were read before links to the winner.
+    SnowstormHolding::Body body;
+    body.tx = late;
+    body.entry_id = 77;
+    body.fee = SATOSHI;
+    body.parents = built.parents;
+    body.ancestry = built.set;
+    BOOST_REQUIRE(set.Insert(std::move(body)));
+    BOOST_CHECK(set.FindNode(key(late))->parents == std::vector<SnowstormHolding::Key>{key(winner)});
+    BOOST_CHECK(set.MapMatches({winner}));
+    // The tip clears every set, and so the substitutions.
+    set.ClearForTip();
+    BOOST_CHECK_EQUAL(set.Substitutions(), 0U);
+    BOOST_CHECK(set.Canon(key(loser)) == key(loser));
+}
+
+BOOST_AUTO_TEST_CASE(a_progress_over_a_replaced_loser_commits_without_a_redo) {
+    // Substitution alone never redoes kept work: a parent recorded as the
+    // loser is current while its winner is at the incarnation it had then.
+    SnowstormHolding set{Small(16)};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const COutPoint coin{TxIdOf(1), 0};
+    const auto loser{Native({coin}, 1, 0, 2)};
+    const auto winner{Native({coin}, 2, 0, 2)};
+    set.OnMempoolAdd(loser, 1000);
+    const auto child{Body({COutPoint{loser->GetId(), 0}})};
+    auto &progress{set.ProgressFor(child, uint256::ONE)};
+    while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
+        set.Advance(progress, 1000, NO_WALK_LIMIT);
+    }
+    BOOST_REQUIRE(progress.parents == std::vector<SnowstormHolding::Key>{key(loser)});
+    set.OnMempoolRemove(*loser);
+    set.OnMempoolAdd(winner, 1000);
+    set.Substitute(key(loser), 1000, key(winner), 1000);
+    BOOST_CHECK(set.Revalidate(progress));
+    BOOST_CHECK(progress.stage == SnowstormHolding::Progress::Stage::DONE);
+    // The winner leaving and coming back is a change, as for any parent.
+    set.OnMempoolRemove(*winner);
+    set.OnMempoolAdd(winner, 1001);
+    BOOST_CHECK(!set.Revalidate(progress));
+    set.EndProgress(key(child));
+}
+
 BOOST_AUTO_TEST_CASE(progress_in_small_steps_reaches_the_same_ancestry) {
     // §1.5 item 11, steps and progress: one unit at a time, kept between calls.
     SnowstormHolding set{Small(16)};

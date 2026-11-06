@@ -3017,7 +3017,7 @@ void SnowstormHost::EvictNamedMempool(size_t usage, const std::function<size_t()
     std::optional<std::set<SnowstormHolding::Key>> exempt;
     for (const auto &key : named) {
         if (HoldingUsage() + usage <= limit() || m_room_present == 0) break;
-        if (protect && protect->contains(key)) continue;
+        if (protect && m_holding->InSet(*protect, key)) continue;
         const auto entry{m_mempool.GetIter(key.txid)};
         if (!entry || (**entry)->GetTx().GetHash() != key.hash) continue;
         // A frozen descendant, held or in the mempool part, stays, and so its
@@ -3338,7 +3338,10 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // nothing else of the pool.
     HoldValidationArgs validation;
     for (const auto &parent : ancestry.parents) {
-        if (const auto *node{holding.FindNode(parent)}) validation.ancestors.push_back(node->tx);
+        // A loser read before it was replaced is validated against as its winner.
+        if (const auto *node{holding.FindNode(holding.Canon(parent))}) {
+            validation.ancestors.push_back(node->tx);
+        }
     }
 
     bool node_short{false};
@@ -3488,7 +3491,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         m_mempool.TrimToSize(mempool_limit, nullptr, [&](const TxId &txid) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
             const auto entry{m_mempool.GetIter(txid)};
             return (own && entry &&
-                    own->contains(SnowstormHolding::KeyOf((**entry)->GetTx()))) ||
+                    holding.InSet(*own, SnowstormHolding::KeyOf((**entry)->GetTx()))) ||
                    exempt(txid);
         });
         m_mempool_reclaimed_bytes += Less(before, m_mempool.DynamicMemoryUsage());
