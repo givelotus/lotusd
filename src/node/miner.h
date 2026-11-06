@@ -178,11 +178,12 @@ private:
     /**
      * Fill the template from the newest usable frozen Snowstorm overlay. A
      * member that left the mempool, changed body, or would need a parent outside
-     * the set makes that overlay unusable, and an older one is tried.
+     * the set, or an input that spends neither a member nor a coin of the
+     * chain, makes that overlay unusable, and an older one is tried.
      * @return whether an overlay was used; otherwise nothing has changed.
      */
     bool addFrozenOverlay(const CTxMemPool &mempool, const BlockHash &tip)
-        EXCLUSIVE_LOCKS_REQUIRED(mempool.cs);
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, mempool.cs);
     //! This template holds a frozen overlay.
     bool m_used_frozen_overlay{false};
     //! That overlay failed block validation: select ordinarily instead.
