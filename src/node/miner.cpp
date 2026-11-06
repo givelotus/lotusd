@@ -250,11 +250,13 @@ bool BlockAssembler::addFrozenOverlay(const CTxMemPool &mempool,
             if (!usable) {
                 break;
             }
+            // Each input spends a member or a coin of the chain. One that
+            // spends neither, a parent in a pool outside the overlay or one
+            // gone from every pool, leaves this overlay out rather than
+            // making every template fail its validity check.
             for (const CTxIn &in : entry.tx->vin) {
-                if (in.nFlags != 3 &&
-                    (mempool.mapTx.find(in.prevout.GetTxId()) != mempool.mapTx.end() ||
-                     snowstorm->IsHeldTxId(in.prevout.GetTxId())) &&
-                    !members.count(in.prevout.GetTxId())) {
+                if (in.nFlags != 3 && !members.count(in.prevout.GetTxId()) &&
+                    !m_chainstate.CoinsTip().HaveCoin(in.prevout)) {
                     usable = false;
                     break;
                 }
