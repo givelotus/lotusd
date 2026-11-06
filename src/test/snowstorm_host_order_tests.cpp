@@ -2397,6 +2397,95 @@ BOOST_AUTO_TEST_CASE(a_voted_out_variant_isnt_exempt_for_its_frozen_held_child) 
     BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*held_child).has_value()));
 }
 
+BOOST_AUTO_TEST_CASE(a_frozen_variant_keeps_the_losers_children) {
+    // §1.5 item 12, variants: the winner of a vote over two variants of one
+    // TxId replaces the loser in the mempool where it stood. The loser's
+    // children spend the winner's outputs as they spent its own, so they stay,
+    // in the mempool and held, and the held one isn't dropped with the loser
+    // (N2's exemption).
+    StartHost();
+    const auto [loser, winner]{BridgeVariants(wallet, wallet.outputs[next_output++], 2)};
+    BOOST_REQUIRE(loser->GetId() == winner->GetId());
+    AdmitDirectly(loser);
+    const auto mempool_child{OpTrueChild(loser, 0)};
+    AdmitDirectly(mempool_child);
+    const auto other_child{OpTrueChild(loser, 1)};
+    AdmitDirectly(other_child);
+    // A rival of the mempool child, held under the loser.
+    const auto held_child{OpTrueChild(loser, 0, 1, 7)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, held_child).status == ss::BodyStatus::held);
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, winner).status == ss::BodyStatus::held);
+    Freeze({winner});
+    BOOST_REQUIRE(MempoolReaches([&] {
+        LOCK(m_node.mempool->cs);
+        const auto entry{m_node.mempool->get(winner->GetId())};
+        return entry && entry->GetHash() == winner->GetHash();
+    }));
+    Settle();
+    BOOST_CHECK(InMempool(mempool_child));
+    BOOST_CHECK(InMempool(other_child));
+    BOOST_CHECK_EQUAL(RoomDiag("variants_relinked"), 1);
+    BOOST_CHECK_EQUAL(RoomDiag("variant_held_kept"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("losers_removed"), 0);
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        BOOST_CHECK(host->FindHeld(*held_child));
+        BOOST_CHECK(!host->FindHeld(*winner));
+        // The held child is linked to the winner now.
+        const auto *held_entry{
+            m_node.mempool->FindHeld(node::SnowstormHolding::KeyOf(*held_child))};
+        BOOST_REQUIRE(held_entry);
+        BOOST_CHECK(held_entry->parents ==
+                    std::vector<PoolKey>{node::SnowstormHolding::KeyOf(*winner)});
+        m_node.mempool->check(m_node.chainman->ActiveChainstate().CoinsTip(),
+                              m_node.chainman->ActiveHeight() + 1);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_replaced_losers_moved_room_stays_in_use_by_its_winner) {
+    // The loser's room moved with its parent's naming. The winner takes the
+    // loser's entry id, so the record by TxId and entry id is the winner's,
+    // and stays in use while it is there.
+    StartHost();
+    const auto parent{NewTx()};
+    AdmitDirectly(parent);
+    const auto [loser, winner]{BridgeVariants(
+        wallet, admission_test::SpendableOutput{COutPoint(parent->GetId(), 0), parent->vout[0].nValue},
+        2)};
+    AdmitDirectly(loser);
+    const int64_t cone_usage{EntryUsage({parent, loser})};
+    Name(parent);
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    BOOST_REQUIRE_EQUAL(RoomDiag("room_moved_present_bytes"), cone_usage);
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    Freeze({winner});
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("variants_relinked") == 1; }));
+    Settle();
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), cone_usage);
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_present_bytes"), cone_usage);
+}
+
+BOOST_AUTO_TEST_CASE(a_variant_swap_keeps_the_mempool_to_its_limit) {
+    // The winner can be larger than the loser, so the swap limits the mempool
+    // as an addition does: the frozen winner stays, and the rest goes by fee.
+    StartHost();
+    const auto [loser, winner]{BridgeVariants(wallet, wallet.outputs[next_output++], 2)};
+    AdmitDirectly(loser);
+    const auto child{OpTrueChild(loser, 0)};
+    AdmitDirectly(child);
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, winner).status == ss::BodyStatus::held);
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = 1;
+    Freeze({winner});
+    const bool swapped{MempoolReaches([&] { return RoomDiag("variants_relinked") == 1; })};
+    Settle();
+    limit = before;
+    BOOST_REQUIRE(swapped);
+    BOOST_CHECK(InMempool(winner));
+    BOOST_CHECK(!InMempool(child));
+}
+
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
     args.ForceSetArg("-snowstormstalledrelaysecs", "30");
     StartHost();
