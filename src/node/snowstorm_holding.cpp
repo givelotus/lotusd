@@ -4,6 +4,8 @@
 
 #include <node/snowstorm_holding.h>
 
+#include <core_memusage.h>
+#include <memusage.h>
 #include <random.h>
 
 #include <algorithm>
@@ -30,8 +32,9 @@ SnowstormHolding::Key LowestKey() {
 
 SnowstormHolding::Limits SnowstormHolding::LimitsFor(uint64_t max_set) {
     Limits limits;
-    limits.max_bodies = std::max<uint64_t>(16, max_set / 64);
-    limits.max_per_donor = std::max<size_t>(4, limits.max_bodies / 16);
+    // Holding's own room is 1/8 of M, and a first donor's share 1/8 of that.
+    limits.max_bodies = std::max<uint64_t>(16, max_set / 8);
+    limits.max_per_donor = std::max<size_t>(4, limits.max_bodies / 8);
     return limits;
 }
 
@@ -258,17 +261,39 @@ std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(const CTransaction &tx
     return listed;
 }
 
+size_t SnowstormHolding::UsageOf(const CTransaction &tx) {
+    // Each spending input is charged a whole map entry, its node, a bucket and
+    // a list with room for the outpoint limit: an upper bound, since the
+    // bodies on one outpoint share its entry, and freed with the body.
+    const size_t entry{memusage::MallocUsage(sizeof(memusage::unordered_node<
+                                             std::pair<const COutPoint, std::vector<Spender>>>)) +
+                       sizeof(void *) + memusage::MallocUsage(4 * sizeof(Spender))};
+    const size_t inputs{size_t(
+        std::count_if(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) { return SpendsAnOutput(in); }))};
+    return RecursiveDynamicUsage(tx) + memusage::MallocUsage(sizeof(Body)) +
+           memusage::MallocUsage(sizeof(Node)) + inputs * entry;
+}
+
+size_t SnowstormHolding::MempoolUsageOf(const CTransaction &tx) {
+    // Its transaction and entry are the mempool's own; its node and entries
+    // are holding's, charged as for a held body.
+    return UsageOf(tx) - RecursiveDynamicUsage(tx) - memusage::MallocUsage(sizeof(Body));
+}
+
 std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     size_t size, Amount fee, const std::set<Key> &protect,
     const std::function<bool(const Key &)> &is_frozen,
-    const std::function<bool(const Key &, uint64_t)> &evictable) const {
-    if (size > m_limits.max_bytes) return std::nullopt;
+    const std::function<bool(const Key &, uint64_t)> &evictable, size_t limit_usage,
+    std::optional<size_t> usage) const {
+    const size_t limit{std::min(limit_usage, m_limits.max_bytes)};
+    const size_t need{usage.value_or(size)};
+    if (need > limit) return std::nullopt;
     std::vector<Key> plan;
     std::set<Key> planned;
     size_t bodies{m_bodies.size()};
-    size_t bytes{m_bytes};
+    size_t bytes{m_usage};
     const auto fits{[&] {
-        return bodies < m_limits.max_bodies && bytes + size <= m_limits.max_bytes;
+        return bodies < m_limits.max_bodies && bytes + need <= limit;
     }};
     const auto add{[&](const Key &candidate) {
         const std::vector<Key> cone{WithDescendants(candidate)};
@@ -280,7 +305,7 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
             if (planned.insert(*it).second) {
                 plan.push_back(*it);
                 --bodies;
-                bytes -= m_bodies.at(*it).tx->GetTotalSize();
+                bytes -= UsageOf(*m_bodies.at(*it).tx);
             }
         }
         return true;
@@ -299,10 +324,35 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     return plan;
 }
 
+std::vector<SnowstormHolding::Key>
+SnowstormHolding::PlanShrink(size_t target, const std::function<bool(const Key &)> &is_frozen,
+                             const std::function<bool(const Key &, uint64_t)> &evictable) const {
+    std::vector<Key> plan;
+    std::set<Key> planned;
+    size_t usage{m_usage};
+    for (const bool named : {true, false}) {
+        for (const auto &[rate, key] : m_by_rate) {
+            if (usage <= target) return plan;
+            if (planned.count(key)) continue;
+            if (named && !evictable(key, m_bodies.at(key).entry_id)) continue;
+            const std::vector<Key> cone{WithDescendants(key)};
+            if (std::any_of(cone.begin(), cone.end(), is_frozen)) continue;
+            for (auto it{cone.rbegin()}; it != cone.rend(); ++it) {
+                if (planned.insert(*it).second) {
+                    plan.push_back(*it);
+                    usage -= UsageOf(*m_bodies.at(*it).tx);
+                }
+            }
+        }
+    }
+    return plan;
+}
+
 void SnowstormHolding::AddNode(const CTransactionRef &tx, bool held, uint64_t incarnation,
                                std::optional<std::vector<Key>> parents) {
     const Key key{KeyOf(*tx)};
     if (FindNode(key)) return;
+    if (!held) m_mempool_usage += MempoolUsageOf(*tx);
     Node node{tx, held, incarnation, parents ? std::move(*parents) : ParentLinksFor(*tx)};
     for (const Key &parent : node.parents) m_links.emplace(parent, key);
     // A child can be in the pool before this body: a block's transactions come
@@ -341,6 +391,7 @@ void SnowstormHolding::RemoveNode(const Key &key) {
         }
         it = m_links.erase(it);
     }
+    if (!node->held) m_mempool_usage -= std::min(m_mempool_usage, MempoolUsageOf(*node->tx));
     MapRemove(*node->tx, node->held);
     // A walk set of it stays while used: no lookup finds it, since a body that
     // comes back has a new incarnation.
@@ -825,6 +876,7 @@ bool SnowstormHolding::Insert(Body body) {
     if (built) ReleaseProgress(*built);
     AddNode(body.tx, /*held=*/true, body.entry_id, body.parents);
     m_bytes += tx.GetTotalSize();
+    m_usage += UsageOf(tx);
     ++m_per_donor[body.first_donor];
     m_by_rate.insert(RateKey{RateOf(body.fee, tx.GetTotalSize()), key});
     for (const CTxIn &in : tx.vin) {
@@ -844,6 +896,7 @@ std::optional<SnowstormHolding::Body> SnowstormHolding::Remove(const Key &key) {
     const CTransaction &tx{*body.tx};
     RemoveNode(key);
     m_bytes -= tx.GetTotalSize();
+    m_usage -= UsageOf(tx);
     if (auto donor{m_per_donor.find(body.first_donor)};
         donor != m_per_donor.end() && --donor->second == 0) {
         m_per_donor.erase(donor);
@@ -956,6 +1009,7 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     m_spenders.clear();
     m_per_donor.clear();
     m_bytes = 0;
+    m_usage = 0;
     return bodies;
 }
 
