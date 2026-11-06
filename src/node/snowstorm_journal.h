@@ -100,6 +100,8 @@ public:
         //! A live body left the mempool.
         std::function<void(const CTransactionRef &tx, MemPoolRemovalReason why)>
             after_mempool_remove;
+        //! The live pool was emptied without a removal for each body.
+        std::function<void()> after_mempool_clear;
     };
     /** Install before the host binds to the mempool's policy, and keep for its life. */
     void SetHoldHooks(HoldHooks hooks) { m_hooks = std::move(hooks); }
