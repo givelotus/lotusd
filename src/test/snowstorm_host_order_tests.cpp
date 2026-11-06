@@ -1825,6 +1825,133 @@ BOOST_AUTO_TEST_CASE(room_a_naming_moved_stays_holdings_once_its_bodies_leave) {
     BOOST_CHECK_EQUAL(HostCounter("held_size"), held);
 }
 
+BOOST_AUTO_TEST_CASE(a_held_body_evicts_a_voted_out_mempool_body_first) {
+    // §1.5 item 11: when holding's room is full, a new held body evicts first
+    // the bodies named by HeldEvictable, in the mempool part too, each with its
+    // descendants, whatever their fee rate.
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    const auto loser_output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {loser_output}, 250, true, 300000)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> cone{loser};
+    for (uint32_t i{0}; i < 4; ++i) {
+        const auto funding{wallet.outputs[next_output++]};
+        cone.push_back(admission_test::SignedSpend(
+            wallet, {{COutPoint(loser->GetId(), i), loser->vout[i].nValue}, funding}, 250, true,
+            300000 + 1000 * (i + 1)));
+        AdmitDirectly(cone.back());
+    }
+    const int64_t cone_usage{EntryUsage(cone)};
+    const auto mempool_usage{[&] {
+        return int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()));
+    }};
+    // Holding past its 1/8 of a pool the size of what both parts use.
+    int64_t held_usage{0};
+    uint32_t held{0};
+    while (held_usage < mempool_usage() / 7 + 20000) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto body{
+            admission_test::SignedSpend(wallet, {output}, 250, true, 500000 + 1000 * held)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + held, body).status == ss::BodyStatus::held);
+        held_usage += int64_t(RecursiveDynamicUsage(*body));
+        ++held;
+    }
+    Name(loser);
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    // A cheap holding candidate: it can evict no held body by fee rate.
+    const auto [first, rival]{Conflict()};
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = mempool_usage() + held_usage;
+    const auto outcome{FetchAndOutcome(PEER_A, 1000, rival)};
+    limit = before;
+    BOOST_CHECK(outcome.status == ss::BodyStatus::held);
+    for (const auto &tx : cone) BOOST_CHECK(!InMempool(tx));
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), held + 1);
+    BOOST_CHECK_GE(RoomDiag("named_mempool_evicted"), 1);
+}
+
+BOOST_AUTO_TEST_CASE(a_voted_out_mempool_body_over_a_frozen_one_stays) {
+    // A named mempool body with a frozen descendant in the mempool part
+    // is that body's ancestor, and stays with it.
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    const auto loser_output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {loser_output}, 250, true, 300000)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> cone{loser};
+    for (uint32_t i{0}; i < 4; ++i) {
+        const auto funding{wallet.outputs[next_output++]};
+        cone.push_back(admission_test::SignedSpend(
+            wallet, {{COutPoint(loser->GetId(), i), loser->vout[i].nValue}, funding}, 250, true,
+            300000 + 1000 * (i + 1)));
+        AdmitDirectly(cone.back());
+    }
+    const int64_t cone_usage{EntryUsage(cone)};
+    const auto mempool_usage{[&] {
+        return int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()));
+    }};
+    // Holding past its 1/8 of a pool the size of what both parts use.
+    int64_t held_usage{0};
+    uint32_t held{0};
+    while (held_usage < mempool_usage() / 7 + 20000) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto body{
+            admission_test::SignedSpend(wallet, {output}, 250, true, 500000 + 1000 * held)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + held, body).status == ss::BodyStatus::held);
+        held_usage += int64_t(RecursiveDynamicUsage(*body));
+        ++held;
+    }
+    Name(loser);
+    Freeze({cone[1]});
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    // A cheap holding candidate: it can evict no held body by fee rate.
+    const auto [first, rival]{Conflict()};
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = mempool_usage() + held_usage;
+    const auto outcome{FetchAndOutcome(PEER_A, 1000, rival)};
+    limit = before;
+    BOOST_CHECK(outcome.status != ss::BodyStatus::invalid);
+    BOOST_CHECK(InMempool(loser));
+    BOOST_CHECK(InMempool(cone[1]));
+    BOOST_CHECK_EQUAL(RoomDiag("named_mempool_evicted"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_held_loser_of_a_frozen_batch_is_evicted_first) {
+    // Contract §1.5 item 11 with open item (a): a held body whose rival froze
+    // in the mempool can never be mined or move in, so it goes before any
+    // body by fee rate, however high its own.
+    args.ForceSetArg("-snowstormmaxset", "64");
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto frozen{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    AdmitDirectly(frozen);
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 900000)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, loser).status == ss::BodyStatus::held);
+    std::vector<CTransactionRef> cheap;
+    for (uint32_t i{0}; i < 15; ++i) {
+        const auto [first, second]{Conflict()};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2 + i, second).status == ss::BodyStatus::held);
+        cheap.push_back(second);
+    }
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 16);
+    Freeze({frozen});
+    const auto arrival_output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 2));
+    const auto arrival{admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 100000)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 100, arrival).status == ss::BodyStatus::held);
+    // The one eviction is the loser's.
+    BOOST_CHECK_EQUAL(HostCounter("hold_evictions"), 1);
+    LOCK(m_node.mempool->cs);
+    BOOST_CHECK(!host->FindHeld(*loser));
+    for (const auto &tx : cheap) BOOST_CHECK(host->FindHeld(*tx));
+}
+
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
     args.ForceSetArg("-snowstormstalledrelaysecs", "30");
     StartHost();
