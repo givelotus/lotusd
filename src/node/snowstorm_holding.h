@@ -160,7 +160,8 @@ public:
      */
     size_t Usage() const {
         return m_usage + m_node_bytes.load() + memusage::DynamicUsage(m_walk_sets) +
-               memusage::DynamicUsage(m_progress) + m_progress_heap;
+               memusage::DynamicUsage(m_progress) + m_progress_heap +
+               memusage::DynamicUsage(m_substituted) + memusage::DynamicUsage(m_substitutes);
     }
     //! Of that, the nodes of ancestry and walk sets, wherever they're shared.
     size_t SetNodeUsage() const { return m_node_bytes.load(); }
@@ -385,6 +386,27 @@ public:
     std::vector<Key> HeldDescendantsOf(const Key &key) const;
     /** Empty the set for a new tip, returning the bodies, parents last. */
     std::vector<Body> ClearForTip();
+
+    /**
+     * A voted-out mempool body was replaced in place by its frozen variant,
+     * which has its TxId, and so its outputs and its children. Ancestry and
+     * walk sets built before still list the loser. Rather than rewrite them
+     * under one hold, the loser stands for its winner when they're read, until
+     * the next tip clears every set. Each entry is charged to Usage. A set can
+     * then list both the loser and its winner, which is harmless: they read as
+     * one body.
+     *
+     * The incarnations are the loser's when replaced and the winner's then. A
+     * progress that recorded the loser at that incarnation is still current
+     * while the winner is at its own: substitution alone never redoes work.
+     */
+    void Substitute(const Key &loser, uint64_t loser_incarnation, const Key &winner,
+                    uint64_t winner_incarnation);
+    //! The body a key stands for: its winner if it was replaced, else itself.
+    Key Canon(const Key &key) const;
+    //! Whether a set lists this key, or a loser it replaced.
+    bool InSet(const Ancestry &set, const Key &key) const;
+    size_t Substitutions() const { return m_substituted.size(); }
     /** The bodies, parents before children. */
     std::vector<const Body *> Ordered() const;
 
@@ -404,7 +426,8 @@ public:
     /**
      * The parents a body with these inputs links to. For an input naming a TxId
      * with several bodies in the pool, the mempool part's, else the earliest
-     * held: a child of a variant pair never has both as parents.
+     * held: a child of a variant pair never has both as parents, though its
+     * ancestry set may list a replaced loser beside its winner (Substitute).
      */
     std::vector<Key> ParentLinksFor(const CTransaction &tx) const;
     //! A body's children in the pool, through the links, in key order.
@@ -495,6 +518,18 @@ private:
     std::map<NodeId, size_t> m_per_donor;
     size_t m_bytes{0};
     size_t m_usage{0};
+
+    //! Loser to winner, and each winner's losers: see Substitute.
+    struct Substitution {
+        Key winner;
+        uint64_t loser_incarnation{0};
+        uint64_t winner_incarnation{0};
+    };
+    std::map<Key, Substitution> m_substituted;
+    //! Whether a parent recorded at this key, incarnation and held state is
+    //! still the body it was, directly or through a substitution.
+    bool StillCurrent(const Key &key, uint64_t incarnation, bool held) const;
+    std::set<std::pair<Key, Key>> m_substitutes;
 
     //! The one-shot count: every body seen on an outpoint this tip.
     std::unordered_map<COutPoint, std::vector<TxHash>, SaltedOutpointHasher> m_seen;
