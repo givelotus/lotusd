@@ -703,7 +703,7 @@ size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units, size_t walk
                     }
                     const size_t j{p.source_at++};
                     ++used;
-                    if (j == p.next || !p.sources[j] || !p.sources[j]->contains(candidate)) {
+                    if (j == p.next || !p.sources[j] || !InSet(*p.sources[j], candidate)) {
                         continue;
                     }
                     // The old parent's walk set is no longer its source.
@@ -769,7 +769,8 @@ size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units, size_t walk
                 // its lookup finds the other.
                 const Key member{p.added[p.next++]};
                 ++used;
-                const Node *node{member == self ? nullptr : FindNode(member)};
+                // A replaced loser is looked up as its winner.
+                const Node *node{member == self ? nullptr : FindNode(Canon(member))};
                 const CTransaction *body{member == self ? p.tx.get()
                                                          : node ? node->tx.get() : nullptr};
                 if (!body) break;
@@ -780,7 +781,8 @@ size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units, size_t walk
                     for (const Spender &spender : *spenders) {
                         ++used;
                         ++p.looked_up;
-                        if (!(spender.key == member) && p.set->contains(spender.key)) {
+                        if (!(Canon(spender.key) == Canon(member)) &&
+                            InSet(*p.set, spender.key)) {
                             finish(Status::CONFLICT);
                             return used;
                         }
@@ -811,9 +813,7 @@ bool SnowstormHolding::RevalidateUncounted(Progress &p) {
     }
     std::vector<bool> keep(p.parents.size(), true);
     for (size_t i{0}; i < p.parents.size(); ++i) {
-        const Node *node{FindNode(p.parents[i])};
-        if (!node || node->incarnation != p.incarnations[i] || node->held != p.held[i] ||
-            (node->held && !Find(p.parents[i]))) {
+        if (!StillCurrent(p.parents[i], p.incarnations[i], p.held[i])) {
             keep[i] = false;
             same = false;
         }
@@ -941,6 +941,17 @@ bool SnowstormHolding::Insert(Body body) {
                                         }),
                          body.walk_refs.end());
     if (built) ReleaseProgress(*built);
+    // Parents read before a replacement link to its winner.
+    if (body.parents) {
+        std::vector<Key> parents;
+        for (const Key &parent : *body.parents) {
+            const Key canon{Canon(parent)};
+            if (std::find(parents.begin(), parents.end(), canon) == parents.end()) {
+                parents.push_back(canon);
+            }
+        }
+        body.parents = std::move(parents);
+    }
     AddNode(body.tx, /*held=*/true, body.entry_id, body.parents);
     m_bytes += tx.GetTotalSize();
     m_usage += UsageOf(tx);
@@ -1079,7 +1090,60 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     m_bytes = 0;
     m_usage = 0;
     m_seen.clear();
+    m_substituted.clear();
+    m_substitutes.clear();
     return bodies;
+}
+
+void SnowstormHolding::Substitute(const Key &loser, uint64_t loser_incarnation,
+                                  const Key &winner, uint64_t winner_incarnation) {
+    if (loser == winner || m_substituted.count(loser)) return;
+    m_substituted[loser] = Substitution{winner, loser_incarnation, winner_incarnation};
+    m_substitutes.emplace(winner, loser);
+    // A loser that had replaced another passes its own losers on, each keeping
+    // the incarnation it was recorded at.
+    std::vector<Key> moved;
+    for (auto it{m_substitutes.lower_bound({loser, LowestKey()})};
+         it != m_substitutes.end() && it->first == loser;) {
+        moved.push_back(it->second);
+        it = m_substitutes.erase(it);
+    }
+    for (const Key &key : moved) {
+        auto &entry{m_substituted.at(key)};
+        entry.winner = winner;
+        entry.winner_incarnation = winner_incarnation;
+        m_substitutes.emplace(winner, key);
+    }
+}
+
+SnowstormHolding::Key SnowstormHolding::Canon(const Key &key) const {
+    auto it{m_substituted.find(key)};
+    return it == m_substituted.end() ? key : it->second.winner;
+}
+
+bool SnowstormHolding::StillCurrent(const Key &key, uint64_t incarnation, bool held) const {
+    if (const Node *node{FindNode(key)}) {
+        return node->incarnation == incarnation && node->held == held &&
+               (!node->held || Find(key));
+    }
+    // Replaced in place: current while the winner is as it was then, and the
+    // loser was recorded as it was replaced.
+    auto it{m_substituted.find(key)};
+    if (it == m_substituted.end() || held || it->second.loser_incarnation != incarnation) {
+        return false;
+    }
+    const Node *winner{FindNode(it->second.winner)};
+    return winner && !winner->held && winner->incarnation == it->second.winner_incarnation;
+}
+
+bool SnowstormHolding::InSet(const Ancestry &set, const Key &key) const {
+    const Key canon{Canon(key)};
+    if (set.contains(canon)) return true;
+    for (auto it{m_substitutes.lower_bound({canon, LowestKey()})};
+         it != m_substitutes.end() && it->first == canon; ++it) {
+        if (set.contains(it->second)) return true;
+    }
+    return false;
 }
 
 void SnowstormHolding::MapAdd(const CTransaction &tx, bool held) {
