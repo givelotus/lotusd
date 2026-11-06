@@ -1397,6 +1397,26 @@ BOOST_AUTO_TEST_CASE(a_frozen_held_body_stays_when_its_mempool_parent_leaves) {
     BOOST_CHECK_EQUAL(RoomDiag("held_with_mempool_ancestor"), 0);
 }
 
+BOOST_AUTO_TEST_CASE(a_frozen_body_whose_parent_is_in_no_pool_is_left_out_of_templates) {
+    // An input the overlay can't resolve, neither a member nor a coin of the
+    // chain, leaves that overlay out; it doesn't break every template.
+    StartHost();
+    const auto [parent, held]{FrozenHeldOverCheapestParent()};
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*parent, MemPoolRemovalReason::SIZELIMIT);
+    }
+    Settle();
+    BOOST_REQUIRE(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*held).has_value()));
+    std::shared_ptr<CBlock> block;
+    BOOST_CHECK_NO_THROW(block = PrepareBlock(GetConfig(), m_node, wallet.script_pub_key));
+    if (block) {
+        for (const auto &tx : block->vtx) BOOST_CHECK(tx->GetId() != held->GetId());
+    }
+    // Left out before the template is built, not after it fails validation.
+    BOOST_CHECK_EQUAL(Info()["template"]["invalid"].getInt<int64_t>(), 0);
+}
+
 BOOST_AUTO_TEST_CASE(held_bodies_give_back_room_the_mempool_part_lent) {
     // §1.5 item 11, borrowing: holding used more than its 1/8 while the
     // mempool part was idle. When the mempool part needs its own share back,
