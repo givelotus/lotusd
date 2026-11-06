@@ -1,6 +1,6 @@
 # Snowstorm contract freeze procedure
 
-This procedure defines how the contract, now at v5.25, becomes frozen. The file keeps its V2 name so
+This procedure defines how the contract, now at v5.26, becomes frozen. The file keeps its V2 name so
 links stay stable. It follows the two earlier
 corrections, `bc1107c390` and `e09f8e8f08`:
 
@@ -15,9 +15,9 @@ Contracts v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2, v5.3, v5.3.1
 
 ## Current state
 
-Stage A is complete for v5.25: specification span, headers, retirement map and this
-procedure. The v5.25 span has SHA256
-`d50367bb0d7e9e452023068128302b823ffce9bcb9e7dbce909c285d203c5530`. No manifest for it exists, and none must exist until step 5. Stage B
+Stage A is complete for v5.26: specification span, headers, retirement map and this
+procedure. The v5.26 span has SHA256
+`8822efcb3490f701eb24a30af839818b3fc6c4058b5deaa783bd92d65680d164`. No manifest for it exists, and none must exist until step 5. Stage B
 must not start before the owner has reviewed the provisional decisions (step 1).
 
 `check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` fail at this point by

@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.25 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.26 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -619,3 +619,16 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | D1, entries kept to the tip | With no cleanup swaps, a set built before a relink merged with one built after holds both keys: no false conflict, and the result matches the swapped case. Entries end at the tip |
 | D2, mempool fall wakes a space wait | A space wait for holding's room is woken, with no poll, when a mempool removal makes borrowable room reach its need. No event is sent on a timer |
 | D3, chunk excluded | A body's first chunk, before it runs, has zero credit and evicts no progress |
+
+## Changes for contract v5.26
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| D4, over the limit (replaces v5.25's row) | Frozen winners move from holding into a full mempool part. Non-exempt bodies are still trimmed first. Only once none remain does the part exceed its limit, by at most holding's current room until the tip. Holding doesn't reclaim that room before the tip, and arrivals that find only exempt bodies are refused as at a full mempool |
+| Held ancestor of a frozen body | A frozen held winner's held, non-frozen parent has the lowest fee rate in a full holding room: no held arrival evicts it, and no reclaim of borrowed room evicts it, before the tip |
+| Exact-hash exemption | A loser variant read through its substitution entry as a frozen winner isn't exempt, and is evicted first under room pressure |
+| Incarnation under substitution | With entries kept to the tip, a commit whose parent link names the loser key passes the recheck against the winner and isn't redone |
+| Mempool fall wakes a refusal | A new body refused `hold_budget` `node` for full holding room is sent `HoldSpaceAvailable` when a mempool removal makes borrowable room reach its size, within the once-per-second wire cap. A space wait is woken locally at once |
+| Parked chunk | A chunk charged and then parked in a space wait runs on wake without a second charge |

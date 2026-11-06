@@ -803,7 +803,17 @@ Written at the coordinator's direction, from "Delta review of contract v5.23". A
 
 Written at the coordinator's direction, from the independent review of the daemon's conflict-map steps 5 to 7b. Items 11 and 12 stay frozen apart from these.
 
-- **D4, the owner's decision.** Until the tip, frozen bodies and every mempool ancestor of a frozen held body are exempt from mempool trimming and expiry, and the mempool may exceed its limit by that amount. Without this, trimming a frozen winner's parent left the winner in no pool, or with a dangling input, and broke templates until the tip. **The bound** is what the vote froze within one tip. The exempt bodies are already in the pool, and the mempool part exceeds its own limit only by frozen winners moving in, at most holding's room. **Provisional reading:** the text extends the exemption to the mempool ancestors of any frozen body, because evicting an ancestor takes its descendants.
+- **D4, the owner's decision.** Until the tip, frozen bodies and every mempool ancestor of a frozen held body are exempt from mempool trimming and expiry, and the mempool may exceed its limit by that amount. Without this, trimming a frozen winner's parent left the winner in no pool, or with a dangling input, and broke templates until the tip. **The bound** is what the vote froze within one tip. The exempt bodies are already in the pool, and the mempool part exceeds its own limit only by frozen winners moving in, at most holding's room. The text extends the exemption to the mempool ancestors of any frozen body, which this implies, because evicting an ancestor takes its descendants.
 - **D1.** Cleanup swaps are optional, and the daemon keeps its entries until the tip, bounded by replacements per tip and charged to holding's room. With entries kept, a set can hold both keys, and lookups canonicalize them.
 - **D2.** A fall in the mempool part's own use counts as a room event for a space wait, checked at the removal, so the daemon's 100 ms poll is replaced by events.
 - **D3.** Credit excludes the chunk about to run, as the daemon does. This is the conservative choice, and the induction is unchanged, since credit is still at most current progress.
+
+## Contract v5.26: the confirmation review of v5.25
+
+Written at the coordinator's direction. Items 11 and 12 stay frozen apart from these points.
+
+- **The held-ancestor exemption follows from rules in force, and doesn't widen the owner's decision.** Item 11 already says holding never evicts a frozen body, and evicting a held parent takes its frozen child. Together with the owner's D4 decision, that makes every ancestor of a frozen body exempt, held or in the mempool part, on every eviction path. Reclaiming borrowed room counts as trimming. The test is by exact (ID, hash).
+- **The bound, in the reviewer's preferred reading.** The overflow is borrowed room that holding can't reclaim until the tip. It exists only while nothing non-exempt is left to trim, and it's at most holding's current room, including room moved from FINAL-out bodies. So the pool never exceeds its memory.
+- **D1.** Incarnation checks under an entry compare the winner, so substitution alone never triggers a redo. Lookups compare canonical keys.
+- **D2.** The mempool-fall event also wakes full-room `hold_limit` and `hold_budget` `node` refusals. The once-per-second cap is on the wire event only.
+- **D3.** A parked chunk keeps its charge.
