@@ -573,6 +573,10 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     /** One hold of the locks for a drop (§1.5 item 12). Returns whether it's done. */
     bool RunDropStep(JobDropLoser &job);
+    //! Move a frozen winner in by replacing its mempool variant in place,
+    //! keeping the variant's children. False if there's no such variant.
+    bool ReplaceVariantLocked(const CTransactionRef &winner, const SnowstormHolding::Body &held)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(m_mempool.cs);
     /** One hold of the locks for a named body's room. Returns whether it's done. */
     bool RunMoveRoomStep(JobMoveRoom &job);
     //! The room a named body's naming moved returns to the mempool part.
@@ -735,6 +739,10 @@ private:
     std::atomic<uint64_t> m_winners_lost_conflict{0};
     //! Trimmed winners not held again, as a parent went with them
     std::atomic<uint64_t> m_winners_lost_parent{0};
+    //! Frozen winners that replaced a mempool variant in place, and the held
+    //! descendants that stayed with it
+    std::atomic<uint64_t> m_variants_relinked{0};
+    std::atomic<uint64_t> m_variant_held_kept{0};
     //! Ancestry steps run, and bodies sent to wait for a bucket with progress kept
     std::atomic<uint64_t> m_hold_steps{0};
     std::atomic<uint64_t> m_hold_budget_waits{0};
@@ -767,6 +775,10 @@ private:
         std::vector<SnowstormHolding::Key> held_descendants;
     };
     std::optional<MovingIn> m_moving_in GUARDED_BY(m_mempool.cs);
+    //! A voted-out mempool body being replaced in place by its frozen variant.
+    //! Its children spend the variant's outputs, the same as its own, so its
+    //! leaving doesn't take its held descendants.
+    std::optional<SnowstormHolding::Key> m_relinking GUARDED_BY(m_mempool.cs);
 
     // Room moved to holding by HeldEvictable namings of mempool bodies (§1.5
     // item 11, holding's room). Each mempool incarnation moves at most once;
@@ -2956,8 +2968,11 @@ void SnowstormHost::OnMempoolBodyLeft(const CTransactionRef &tx, MemPoolRemovalR
     // find (§1.5 item 11, each member that left is redone). For a block, the
     // tip that follows clears the holding set.
     std::vector<SnowstormHolding::Key> held;
-    if (why != MemPoolRemovalReason::BLOCK) {
-        const auto key{SnowstormHolding::KeyOf(*tx)};
+    const auto key{SnowstormHolding::KeyOf(*tx)};
+    if (m_relinking && *m_relinking == key) {
+        // Replaced by its variant: the descendants are relinked to it.
+        m_variant_held_kept += m_holding->HeldDescendantsOf(key).size();
+    } else if (why != MemPoolRemovalReason::BLOCK) {
         held = m_holding->HeldDescendantsOf(key);
         // A winner trimmed as it moves in is held again by the drop step.
         if (m_moving_in && m_moving_in->key == key) {
@@ -3784,9 +3799,20 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         // and each body is revalidated by its incarnation when it's on top.
         size_t removed{0};
         size_t visits{0};
+        // A mempool variant of a winner isn't a conflict to remove: it is
+        // replaced in place as the winner moves in, and its children stay.
+        const auto is_variant{[&](const SnowstormHolding::Key &key) {
+            return std::any_of(job.winners.begin(), job.winners.end(),
+                               [&](const CTransactionRef &winner) {
+                                   return winner->GetId() == key.txid &&
+                                          winner->GetHash() != key.hash;
+                               });
+        }};
         const auto push{[&](const SnowstormHolding::Key &key) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
             const auto *node{m_holding->FindNode(key)};
-            if (node && !node->held) job.walk.push_back({key, node->incarnation, std::nullopt});
+            if (node && !node->held && !is_variant(key)) {
+                job.walk.push_back({key, node->incarnation, std::nullopt});
+            }
         }};
         while (removed < LOSER_STEP_LIMIT && visits < LOSER_STEP_VISITS) {
             if (job.walk.empty()) {
@@ -3797,12 +3823,6 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
                         if (const auto spender{m_holding->MempoolSpenderOf(in.prevout)}) {
                             push(*spender);
                         }
-                    }
-                    // A variant's children go too, though the winner's outputs are the
-                    // same: the mempool can't keep an entry without its parent meanwhile.
-                    if (const auto variant{m_mempool.get(winner->GetId())};
-                        variant && variant->GetHash() != winner->GetHash()) {
-                        push(SnowstormHolding::KeyOf(*variant));
                     }
                 }
                 if (job.walk.empty()) break;
@@ -3893,6 +3913,10 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             if (const auto *body{m_holding->Find(key)}) held = *body;
         }
         if (!held) continue;
+        if (ReplaceVariantLocked(winner, *held)) {
+            job.relay.push_back(winner->GetId());
+            continue;
+        }
         // Entering the mempool ends the held incarnation first, by the journal's
         // hook. If it doesn't enter, it stays held, and mining takes it from there.
         {
@@ -3969,6 +3993,47 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         ++m_winners_trimmed;
     }
     return job.moved >= job.winners.size();
+}
+
+bool SnowstormHost::ReplaceVariantLocked(const CTransactionRef &winner,
+                                         const SnowstormHolding::Body &held) {
+    AssertLockHeld(cs_main);
+    LOCK(m_mempool.cs);
+    const auto variant{m_mempool.get(winner->GetId())};
+    if (!variant || variant->GetHash() == winner->GetHash()) return false;
+    // It has the loser's TxId, so its inputs, outputs and fee, and was checked
+    // against this tip's chain and the loser's parents when it was held. The
+    // fee floor is the loser's, which the mempool already took. Its children
+    // spend its outputs as they spent the loser's: in the mempool they are
+    // linked to it again, and in holding the loser stands for it in sets built
+    // before (SnowstormHolding::Substitute).
+    const auto loser{SnowstormHolding::KeyOf(*variant)};
+    const uint64_t loser_incarnation{(**m_mempool.GetIter(winner->GetId()))->GetEntryId()};
+    // Subscribers such as Chronik index the addition by the coins it spends,
+    // which are the loser's, read while it is still here.
+    std::shared_ptr<const std::vector<Coin>> spent_coins;
+    if (m_mempool.m_opts.signals && m_mempool.m_opts.signals->HasSpentCoinsSubscribers()) {
+        CCoinsViewMemPool pool_view{&m_chainman.ActiveChainstate().CoinsTip(), m_mempool};
+        CCoinsViewCache view{&pool_view};
+        if (auto coins{GetSpentCoins(winner, view)}) {
+            spent_coins = std::make_shared<const std::vector<Coin>>(std::move(*coins));
+        }
+    }
+    ReturnRoom(loser);
+    m_relinking = loser;
+    const auto replaced{m_mempool.ReplaceVariant(winner, held.sig_checks,
+                                                 m_chainman.ActiveHeight(),
+                                                 std::move(spent_coins))};
+    m_relinking.reset();
+    if (!replaced) return false;
+    m_holding->Substitute(loser, loser_incarnation, SnowstormHolding::KeyOf(*winner),
+                          (**replaced)->GetEntryId());
+    ++m_variants_relinked;
+    ++m_winners_moved;
+    // The winner can be larger than the loser: the mempool keeps to its limit
+    // as after any addition, sparing what's frozen.
+    m_mempool.LimitSize(m_chainman.ActiveChainstate().CoinsTip());
+    return true;
 }
 
 bool SnowstormHost::RunMoveRoomStep(JobMoveRoom &job) {
@@ -4546,6 +4611,8 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("mempool_reclaimed_bytes", m_mempool_reclaimed_bytes.load());
     diag.pushKV("named_mempool_evicted", m_named_mempool_evicted.load());
     diag.pushKV("drop_unmapped", m_drop_unmapped.load());
+    diag.pushKV("variants_relinked", m_variants_relinked.load());
+    diag.pushKV("variant_held_kept", m_variant_held_kept.load());
     diag.pushKV("progress_evicted", m_progress_evicted.load());
     diag.pushKV("named_mempool_evicted_bytes", m_named_mempool_evicted_bytes.load());
     diag.pushKV("room_visits", m_room_visits.load());
