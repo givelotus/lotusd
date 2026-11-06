@@ -41,9 +41,12 @@ enum class SnowstormHoldPoint {
     //! With cs_main and the mempool lock held, after the body validated and
     //! its room was planned, just before the last check and its insertion.
     COMMIT,
+    //! With no lock held, on the jobs thread, between two steps of moving a
+    //! named body's room.
+    ROOM_STEP,
 };
 /**
- * Called by the admission worker at each SnowstormHoldPoint. Only tests set
+ * Called by the worker at each SnowstormHoldPoint. Only tests set
  * it: a change between steps, or one that needs no consensus lock, such as a
  * freeze, during a step, can't be forced otherwise.
  */
