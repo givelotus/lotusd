@@ -154,6 +154,8 @@ struct OrderSetup : public TestChain100Setup {
     //! Run by the admission worker just before a held body's last check, with
     //! cs_main and the mempool lock held.
     std::function<void()> at_commit;
+    //! Run once between two steps of moving a named body's room.
+    std::function<void()> between_room_steps;
     ss::TipChanged tip;
     static constexpr NodeId PEER_A{10};
     static constexpr NodeId PEER_B{11};
@@ -183,6 +185,9 @@ struct OrderSetup : public TestChain100Setup {
             [this](node::SnowstormHoldPoint point) {
                 if (point == node::SnowstormHoldPoint::STEP && before_hold) before_hold();
                 if (point == node::SnowstormHoldPoint::COMMIT && at_commit) at_commit();
+                if (point == node::SnowstormHoldPoint::ROOM_STEP && between_room_steps) {
+                    between_room_steps();
+                }
             });
         host->Start();
         BOOST_REQUIRE(state->WaitFor([&] {
@@ -210,8 +215,9 @@ struct OrderSetup : public TestChain100Setup {
     void AdmitDirectly(const CTransactionRef &tx) {
         const auto result{
             WITH_LOCK(cs_main, return m_node.chainman->ProcessTransaction(tx))};
-        BOOST_REQUIRE(result.m_result_type !=
-                      MempoolAcceptResult::ResultType::INVALID);
+        BOOST_REQUIRE_MESSAGE(result.m_result_type !=
+                                  MempoolAcceptResult::ResultType::INVALID,
+                              result.m_state.ToString());
     }
 
     bool InMempool(const CTransactionRef &tx) {
@@ -270,6 +276,35 @@ struct OrderSetup : public TestChain100Setup {
     int64_t FetchCounter(const std::string &name) {
         return Info()["fetches"][name].getInt<int64_t>();
     }
+    //! A diagnostic, or zero where this build has none by that name.
+    int64_t RoomDiag(const std::string &name) {
+        const UniValue info{Info()};
+        const UniValue &value{info["diag"][name]};
+        return value.isNull() ? 0 : value.getInt<int64_t>();
+    }
+    /** Have the core name this body FINAL-out, and wait until it has. */
+    void Name(const CTransactionRef &tx) {
+        const uint64_t incarnation{WITH_LOCK(
+            m_node.mempool->cs,
+            return (**m_node.mempool->GetIter(tx->GetId()))->GetEntryId())};
+        Settle();
+        {
+            std::lock_guard lock{state->mutex};
+            state->script.push_back(ss::HeldEvictable{
+                ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())}, incarnation});
+        }
+        SendCore(PEER_A);
+        Settle();
+    }
+    //! The mempool's own count of these bodies' memory.
+    int64_t EntryUsage(const std::vector<CTransactionRef> &txs) {
+        LOCK(m_node.mempool->cs);
+        int64_t usage{0};
+        for (const auto &tx : txs) {
+            usage += int64_t((**m_node.mempool->GetIter(tx->GetId()))->DynamicMemoryUsage());
+        }
+        return usage;
+    }
     int64_t HostCounter(const std::string &name) {
         return Info()["host"][name].getInt<int64_t>();
     }
@@ -311,12 +346,6 @@ struct OrderSetup : public TestChain100Setup {
     std::optional<size_t> OutcomePosition(uint64_t fetch_id) {
         return state->Position<ss::BodyOutcome>(
             [&](const ss::BodyOutcome &o) { return o.fetch_id == fetch_id; });
-    }
-
-    int64_t RoomDiag(const std::string &name) {
-        const UniValue info{Info()};
-        const UniValue &value{info["diag"][name]};
-        return value.isNull() ? 0 : value.getInt<int64_t>();
     }
 
     /**
@@ -1340,6 +1369,29 @@ BOOST_AUTO_TEST_CASE(a_frozen_held_body_stays_when_its_mempool_parent_leaves) {
     BOOST_CHECK_EQUAL(RoomDiag("held_with_mempool_ancestor"), 0);
 }
 
+BOOST_AUTO_TEST_CASE(exempt_bodies_past_the_mempools_share_take_holdings_room) {
+    // Room the mempool part's exempt bodies use past its own share is lent
+    // by holding until the tip: holding's room for new bodies is that much
+    // less, and it doesn't refill what its winners leave.
+    StartHost();
+    std::vector<CTransactionRef> frozen;
+    for (int i{0}; i < 10; ++i) {
+        frozen.push_back(NewTx(0));
+        AdmitDirectly(frozen.back());
+    }
+    Freeze(frozen);
+    const auto [first, rival]{Conflict()};
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()) / 2;
+    const auto outcome{FetchAndOutcome(PEER_A, 1, rival)};
+    const int64_t over{RoomDiag("room_exempt_over_bytes")};
+    limit = before;
+    BOOST_CHECK(outcome.status != ss::BodyStatus::held);
+    BOOST_CHECK_GT(over, 0);
+    for (const auto &tx : frozen) BOOST_CHECK(InMempool(tx));
+}
+
 BOOST_AUTO_TEST_CASE(a_frozen_body_whose_parent_is_in_no_pool_is_left_out_of_templates) {
     // An input the overlay can't resolve, neither a member nor a coin of the
     // chain, leaves that overlay out; it doesn't break every template.
@@ -1422,6 +1474,166 @@ BOOST_AUTO_TEST_CASE(a_held_body_takes_back_room_the_mempool_part_borrowed) {
     for (const auto &tx : cheap) gone += !InMempool(tx);
     BOOST_CHECK_GT(gone, 0U);
     BOOST_CHECK_GT(Info()["diag"]["mempool_reclaimed_bytes"].getInt<int64_t>(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(naming_a_mempool_body_moves_its_cone_room_in_steps) {
+    // §1.5 item 11, holding's room: a mempool body named HeldEvictable moves
+    // its room to holding, and its descendants' follow in steps, each body
+    // once, however many of its parents the visit reaches it through.
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    std::vector<CTransactionRef> cone{loser};
+    CTransactionRef tail{loser};
+    for (int i{0}; i < 300; ++i) {
+        tail = admission_test::SignedChild(wallet, tail, 0, true);
+        AdmitDirectly(tail);
+        cone.push_back(tail);
+    }
+    const auto other{admission_test::SignedSpend(
+        wallet, {{COutPoint(loser->GetId(), 1), loser->vout[1].nValue}}, 2, true)};
+    AdmitDirectly(other);
+    cone.push_back(other);
+    const auto side{admission_test::SignedChild(wallet, other, 0, true)};
+    AdmitDirectly(side);
+    cone.push_back(side);
+    // Reached through two parents.
+    const auto joint{admission_test::SignedSpend(
+        wallet,
+        {{COutPoint(side->GetId(), 0), side->vout[0].nValue},
+         {COutPoint(other->GetId(), 1), other->vout[1].nValue}},
+        2, true)};
+    AdmitDirectly(joint);
+    cone.push_back(joint);
+    const auto bystander{NewTx()};
+    AdmitDirectly(bystander);
+    const int64_t cone_usage{EntryUsage(cone)};
+
+    Name(loser);
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), cone_usage);
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_present_bytes"), cone_usage);
+    // More than one hold of the locks.
+    BOOST_CHECK_GE(RoomDiag("room_steps"), 2);
+    // Named again, as by a second conflict: nothing moves twice.
+    const int64_t steps{RoomDiag("room_steps")};
+    Name(loser);
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_steps") > steps; }));
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), cone_usage);
+
+    // The drop removes the loser, and its room returns to the mempool part.
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    Freeze({winner});
+    BOOST_REQUIRE(MempoolReaches([&] { return InMempool(winner); }));
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == 0; }));
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_present_bytes"), 0);
+    BOOST_CHECK_EQUAL(RoomDiag("room_grace_bytes"), 0);
+    BOOST_CHECK_GE(RoomDiag("room_returns"), 1);
+    BOOST_CHECK(InMempool(bystander));
+}
+
+BOOST_AUTO_TEST_CASE(a_wide_cone_moves_every_childs_room_though_children_leave_between_steps) {
+    // The visit resumes after the child it last took, by key, so a child
+    // leaving between steps doesn't shift the next out of the visit.
+    StartHost();
+    const auto loser{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 250,
+                                                 true, 300000)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> cone{loser};
+    for (uint32_t i{0}; i < 250; ++i) {
+        cone.push_back(admission_test::SignedChild(wallet, loser, i, true, 2));
+        AdmitDirectly(cone.back());
+    }
+    const int64_t cone_usage{EntryUsage(cone)};
+    bool once{false};
+    between_room_steps = [&] {
+        if (once) return;
+        once = true;
+        // The first child in the mempool's order, visited already.
+        LOCK2(cs_main, m_node.mempool->cs);
+        const auto entry{m_node.mempool->GetIter(loser->GetId())};
+        const auto &children{(**entry)->GetMemPoolChildrenConst()};
+        const CTransactionRef first{children.begin()->get()->GetSharedTx()};
+        m_node.mempool->removeRecursive(*first, MemPoolRemovalReason::SIZELIMIT);
+    };
+    Name(loser);
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") >= cone_usage; }));
+    between_room_steps = {};
+    BOOST_CHECK(once);
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), cone_usage);
+}
+
+BOOST_AUTO_TEST_CASE(a_tip_returns_room_a_naming_moved) {
+    // §1.5 item 11: every record ends by the tip.
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    const auto child{admission_test::SignedChild(wallet, loser, 0, true)};
+    AdmitDirectly(child);
+    const int64_t cone_usage{EntryUsage({loser, child})};
+    Name(loser);
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    CreateAndProcessBlock({}, GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == 0; }));
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_present_bytes"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(room_a_naming_moved_stays_holdings_once_its_bodies_leave) {
+    // §1.5 item 11: room moved to holding is a transfer, not a loan. Once the
+    // named bodies have left, holding keeps that room against the mempool
+    // part's reclaim, which without it would evict a held body.
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    // A wide loser with wide children, so the moved room is large.
+    const auto loser_output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {loser_output}, 250, true, 300000)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> cone{loser};
+    for (uint32_t i{0}; i < 4; ++i) {
+        const auto funding{wallet.outputs[next_output++]};
+        cone.push_back(admission_test::SignedSpend(
+            wallet, {{COutPoint(loser->GetId(), i), loser->vout[i].nValue}, funding}, 250, true,
+            300000 + 1000 * (i + 1)));
+        AdmitDirectly(cone.back());
+    }
+    const int64_t cone_usage{EntryUsage(cone)};
+    const auto mempool_usage{[&] {
+        return int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()));
+    }};
+    // Holding past its 1/8 of a pool the size of what both parts will then
+    // use, by less than the room the naming moves.
+    const int64_t rest{mempool_usage() - cone_usage};
+    int64_t held_usage{0};
+    uint32_t held{0};
+    while (held_usage < rest / 7 + cone_usage / 3) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto body{
+            admission_test::SignedSpend(wallet, {output}, 250, true, 500000 + 1000 * held)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + held, body).status == ss::BodyStatus::held);
+        held_usage += int64_t(RecursiveDynamicUsage(*body));
+        ++held;
+    }
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), held);
+
+    Name(loser);
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    // The named bodies leave by another way than a drop.
+    {
+        LOCK2(cs_main, m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*loser, MemPoolRemovalReason::EXPIRY);
+    }
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_present_bytes"), 0);
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), cone_usage);
+
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = mempool_usage() + held_usage;
+    BOOST_REQUIRE_GT(held_usage, limit / 8);
+    BOOST_REQUIRE_LT(held_usage, limit / 8 + cone_usage * 3 / 4);
+    const auto arrival{NewTx()};
+    WITH_LOCK(cs_main, m_node.chainman->ProcessTransaction(arrival));
+    limit = before;
+    BOOST_CHECK_EQUAL(Info()["diag"]["held_reclaimed"].getInt<int64_t>(), 0);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), held);
 }
 
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
