@@ -52,6 +52,7 @@ void SnowstormJournal::OnHeldRemoved(const CTransactionRef &tx, uint64_t entry_i
 }
 
 void SnowstormJournal::OnCleared() {
+    if (m_hooks.after_mempool_clear) m_hooks.after_mempool_clear();
     Append(Kind::CLEAR, nullptr, 0, MemPoolRemovalReason::MANUAL);
 }
 
