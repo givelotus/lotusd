@@ -18,10 +18,16 @@ clears everything.
 import threading
 import time
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.messages import NODE_NETWORK, NODE_TXRELAY_SHORTIDS
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, get_rpc_proxy
+from test_framework.util import (
+    assert_equal,
+    assert_greater_than,
+    assert_greater_than_or_equal,
+    get_rpc_proxy,
+)
 from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 from test_framework.wallet import MiniWallet
 
@@ -590,11 +596,32 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.restart_mesh(["-maxmempool=5", "-parallelmempool=1",
                            "-parallelmempoolthreads=4", "-acceptnonstdtxn=1"])
         self.wallet.rescan_utxos()
+        refused = 0
         for i in range(60):
             # Confirmed coins only, because an evicted parent would strand a child.
-            self.wallet.send_self_transfer(from_node=node0, target_size=100000,
-                                           fee_rate=self.rate(300000 + i * 3000),
-                                           confirmed_only=True)
+            try:
+                self.wallet.send_self_transfer(from_node=node0, target_size=100000,
+                                               fee_rate=self.rate(300000 + i * 3000),
+                                               confirmed_only=True)
+            except JSONRPCException as e:
+                # Frozen bodies are spared by the trim until the tip, so once
+                # they fill the pool an arrival can find no room.
+                assert "mempool full" in e.error["message"], e.error
+                refused += 1
+                # Each arrival pays more than every resident and spends only
+                # confirmed coins, so it is refused only when every resident
+                # is frozen: none has an ancestor to be exempt through.
+                pool = node0.getmempoolinfo()
+                info = self.info(node0)
+                assert_greater_than_or_equal(info["frozen"]["overlay_size"], pool["size"])
+                # Nothing is held here, so the mempool part has the whole
+                # pool's memory, and exempt bodies never exceed it.
+                assert_equal(info["host"]["held_size"], 0)
+                assert_greater_than_or_equal(pool["maxmempool"], pool["usage"])
+        self.log.info("arrivals refused for a pool of frozen bodies: %d", refused)
+        assert_greater_than(refused, 0)
+        pool = node0.getmempoolinfo()
+        assert_greater_than_or_equal(pool["maxmempool"], pool["usage"])
         time.sleep(5)
         self.log_state("eviction")
         host = self.info(node0)["host"]
@@ -604,7 +631,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.assert_shadow_is_mempool(self.mesh())
         self.assert_tokens_settled()
 
-        self.log.info("Frozen members were evicted, so the set can't make a block")
+        self.log.info("Frozen members stay in the pool, and a block follows")
         before = self.info(node0)["template"]
         block = self.generate(node0, 1, sync_fun=self.no_op)[0]
         after = self.info(node0)["template"]

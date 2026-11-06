@@ -397,6 +397,16 @@ public:
     ~SnowstormHost() override;
 
     void Start() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
+    // Holding's room in the pool's memory (§1.5 item 11): 1/8 of the budget
+    // its own, 7/8 the live pool's, and each may borrow what the other isn't
+    // using. Called under the mempool lock.
+    size_t SizeLimit(size_t max_size, size_t usage) override;
+    size_t SizeLimitNow(size_t max_size) const override;
+    size_t HeldRecordUsage() const override;
+    // Frozen bodies, and every ancestor in the pool of one, are spared by every
+    // eviction until the tip (§1.5 item 11), the mempool's trimming and expiry
+    // included: a frozen body has to stay in some pool.
+    std::function<bool(const TxId &)> TrimKeep() override;
     void Stop() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
     bool ReconcilesExclusively() const override {
         return m_exclusive && m_enough_peers.load(std::memory_order_relaxed);
@@ -454,6 +464,11 @@ private:
               bool droppable = false) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void WakeForJournal() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     snowstorm::Time ClockNow() const;
+    //! Frozen bodies and all their ancestors in the pool, by exact key.
+    std::set<SnowstormHolding::Key> ExemptKeys() const EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! Of these held bodies, the frozen ones and their held ancestors.
+    std::set<SnowstormHolding::Key> FrozenHeldKept(const std::vector<SnowstormHolding::Key> &held)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     std::shared_ptr<const SnowstormFrozenView> LoadView() const {
         return std::atomic_load(&m_view);
     }
@@ -630,8 +645,15 @@ private:
     std::atomic<uint64_t> m_admission_count{0};
     //! Holding candidates whose conflict left, admitted ordinarily instead
     std::atomic<uint64_t> m_hold_conversions{0};
+    //! Held bodies evicted to give back room borrowed from the live pool,
+    //! and live bodies evicted to give back room borrowed from holding
+    std::atomic<uint64_t> m_held_reclaimed{0};
+    std::atomic<uint64_t> m_mempool_reclaimed_bytes{0};
     //! Held bodies removed with a live ancestor that left, not for a block
     std::atomic<uint64_t> m_held_with_mempool_ancestor{0};
+    //! Frozen held bodies, and their held ancestors, kept when a mempool
+    //! ancestor left other than for a block
+    std::atomic<uint64_t> m_frozen_held_kept{0};
     //! Trimmed winners not held again, as their rebuilt ancestry conflicts
     std::atomic<uint64_t> m_winners_lost_conflict{0};
     //! Trimmed winners not held again, as a parent went with them
@@ -2690,12 +2712,44 @@ void SnowstormHost::OnMempoolBodyLeft(const CTransactionRef &tx, MemPoolRemovalR
             held.clear();
         }
     }
+    const std::set<SnowstormHolding::Key> kept{FrozenHeldKept(held)};
     for (auto it{held.rbegin()}; it != held.rend(); ++it) {
+        if (kept.count(*it)) continue;
         if (const auto body{m_holding->Remove(*it)}) {
             ++m_held_with_mempool_ancestor;
             m_journal->OnHeldRemoved(body->tx, body->entry_id, why);
         }
     }
+}
+
+std::set<SnowstormHolding::Key>
+SnowstormHost::FrozenHeldKept(const std::vector<SnowstormHolding::Key> &held) {
+    AssertLockHeld(m_mempool.cs);
+    // A frozen held body stays, and so do its held ancestors: it has to stay
+    // in some pool until the tip. Trimming and expiry spare its mempool
+    // ancestors, so this is only a backstop. Up the links from each, so the
+    // order of `held` doesn't matter.
+    std::set<SnowstormHolding::Key> kept;
+    if (held.empty()) return kept;
+    std::vector<SnowstormHolding::Key> work;
+    {
+        StdLockGuard frozen_lock(m_frozen_mutex);
+        for (const auto &key : held) {
+            if (m_frozen_keys.count(key)) work.push_back(key);
+        }
+    }
+    while (!work.empty()) {
+        const SnowstormHolding::Key key{work.back()};
+        work.pop_back();
+        if (!kept.insert(key).second) continue;
+        if (const auto node{m_holding->FindInPool(key)}) {
+            for (const auto &parent : node->parents) {
+                if (!kept.count(parent) && m_holding->Find(parent)) work.push_back(parent);
+            }
+        }
+    }
+    m_frozen_held_kept += kept.size();
+    return kept;
 }
 
 void SnowstormHost::ClearHoldingForTip() {
@@ -2748,6 +2802,97 @@ std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) 
         if (m_holding->SpentByOther(in.prevout, self)) shared.push_back(in.prevout);
     }
     return shared;
+}
+
+namespace {
+//! Holding's own share of the pool's memory, and the live pool's
+size_t HoldingShare(size_t max_size) { return max_size / 8; }
+size_t Less(size_t a, size_t b) { return a > b ? a - b : 0; }
+} // namespace
+
+std::set<SnowstormHolding::Key> SnowstormHost::ExemptKeys() const {
+    AssertLockHeld(m_mempool.cs);
+    std::vector<SnowstormHolding::Key> work;
+    {
+        StdLockGuard frozen_lock(m_frozen_mutex);
+        work.assign(m_frozen_keys.begin(), m_frozen_keys.end());
+    }
+    // A held frozen child is linked to its parent TxId's variant in the pool,
+    // which may be a loser: a variant of a frozen body that isn't that body
+    // isn't exempt for the child's sake. The child, held, doesn't go with it.
+    // In the mempool the child does, so there the link keeps its parent.
+    std::set<TxId> frozen_txids;
+    for (const auto &key : work) frozen_txids.insert(key.txid);
+    const std::set<SnowstormHolding::Key> frozen(work.begin(), work.end());
+    // Up the pool's links from each: exact keys, so a loser a winner
+    // replaced isn't exempt for its winner's sake. At most the pool's size.
+    std::set<SnowstormHolding::Key> exempt;
+    while (!work.empty()) {
+        const SnowstormHolding::Key key{work.back()};
+        work.pop_back();
+        if (!exempt.insert(key).second) continue;
+        if (const auto node{m_holding->FindInPool(key)}) {
+            for (const auto &parent : node->parents) {
+                if (exempt.count(parent)) continue;
+                if (node->held && frozen_txids.count(parent.txid) && !frozen.count(parent)) {
+                    continue;
+                }
+                work.push_back(parent);
+            }
+        }
+    }
+    return exempt;
+}
+
+std::function<bool(const TxId &)> SnowstormHost::TrimKeep() NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    // Built on the first question, once a pass, and only if one is asked.
+    auto exempt{std::make_shared<std::optional<std::set<SnowstormHolding::Key>>>()};
+    return [this, exempt](const TxId &txid) NO_THREAD_SAFETY_ANALYSIS {
+        if (!*exempt) *exempt = ExemptKeys();
+        const auto entry{m_mempool.GetIter(txid)};
+        return entry && (*exempt)->count(SnowstormHolding::KeyOf((**entry)->GetTx())) != 0;
+    };
+}
+
+size_t SnowstormHost::SizeLimitNow(size_t max_size) const NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    const size_t own{max_size - HoldingShare(max_size)};
+    return std::max(own, Less(max_size, m_holding->Usage()));
+}
+
+size_t SnowstormHost::HeldRecordUsage() const NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    // Holding's usage less the held set's, which the mempool reports itself.
+    return Less(m_holding->Usage(), m_mempool.HeldUsage());
+}
+
+size_t SnowstormHost::SizeLimit(size_t max_size, size_t usage) NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    // Holding gives back what it borrowed of the live pool's share, never
+    // its own share and never a frozen body: bodies the core named first, then
+    // the lowest fee rate, each with its held descendants.
+    const size_t holding_limit{std::max(HoldingShare(max_size), Less(max_size, usage))};
+    if (m_holding->Usage() > holding_limit) {
+        const auto plan{m_holding->PlanShrink(
+            holding_limit,
+            [&](const SnowstormHolding::Key &candidate) {
+                StdLockGuard frozen_lock(m_frozen_mutex);
+                return m_frozen_keys.count(candidate) != 0;
+            },
+            [&](const SnowstormHolding::Key &candidate, uint64_t incarnation) {
+                StdLockGuard frozen_lock(m_frozen_mutex);
+                auto named{m_hold_evictable.find(candidate)};
+                return named != m_hold_evictable.end() && named->second == incarnation;
+            })};
+        for (const auto &key : plan) {
+            if (const auto body{m_holding->Remove(key)}) {
+                ++m_held_reclaimed;
+                m_journal->OnHeldRemoved(body->tx, body->entry_id, MemPoolRemovalReason::SIZELIMIT);
+            }
+        }
+    }
+    return SizeLimitNow(max_size);
 }
 
 std::set<TxId> SnowstormHost::PoolConflictsOf(const CTransaction &tx) const {
@@ -2949,6 +3094,14 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         budget.room = HoldRoom::DONOR_COUNT;
         return AdmissionVerdict::REFUSED_HOLD_BUDGET;
     }
+    // Holding's memory limit for this body: its own share, or more while the
+    // live pool leaves room unused. Room the live pool borrowed of holding's
+    // share is taken back below, from its lowest fee rate.
+    const size_t max_size{size_t(std::max<int64_t>(0, m_mempool.m_opts.max_size_bytes))};
+    const size_t mempool_usage{m_mempool.DynamicMemoryUsage()};
+    // Its memory once held, at most.
+    const size_t usage{SnowstormHolding::UsageOf(*tx)};
+    const size_t holding_limit{std::max(HoldingShare(max_size), Less(max_size, mempool_usage))};
     const auto plan{holding.PlanRoom(
         tx->GetTotalSize(), fee, holding.HeldAncestors(*tx),
         [&](const SnowstormHolding::Key &candidate) {
@@ -2959,7 +3112,8 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
             StdLockGuard frozen_lock(m_frozen_mutex);
             auto named{m_hold_evictable.find(candidate)};
             return named != m_hold_evictable.end() && named->second == incarnation;
-        })};
+        },
+        holding_limit, usage)};
     if (!plan) {
         const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
         // A body sharing nothing could not set a mark, and is no candidate.
@@ -2996,6 +3150,23 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         m_journal->OnHeldRemoved(removed.tx, removed.entry_id, MemPoolRemovalReason::SIZELIMIT);
     }
     m_journal->OnTxHeld(tx, entry_id, donor);
+    // Room the live pool borrowed of holding's share comes back from its
+    // lowest fee rate, down to its own share at most, never from the body's
+    // own ancestry. The pool was over its budget only under this hold.
+    const size_t mempool_limit{SizeLimitNow(max_size)};
+    if (m_mempool.DynamicMemoryUsage() > mempool_limit) {
+        const auto *own{holding.AncestryOf(key)};
+        const size_t before{m_mempool.DynamicMemoryUsage()};
+        const auto exempt{TrimKeep()};
+        m_mempool.TrimToSize(mempool_limit, nullptr,
+                             [&](const TxId &txid) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
+            const auto entry{m_mempool.GetIter(txid)};
+            return (own && entry &&
+                    own->contains(SnowstormHolding::KeyOf((**entry)->GetTx()))) ||
+                   exempt(txid);
+        });
+        m_mempool_reclaimed_bytes += Less(before, m_mempool.DynamicMemoryUsage());
+    }
     return AdmissionVerdict::HELD;
 }
 
@@ -3223,8 +3394,11 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             LogPrintf("snowstorm: frozen winner %s trimmed as it moved in, and %s: it is in "
                       "no pool\n",
                       winner->GetId().ToString(), why);
+            // A frozen one stays, with its held ancestors, as in any removal.
+            const auto kept{FrozenHeldKept(moving.held_descendants)};
             for (auto it{moving.held_descendants.rbegin()}; it != moving.held_descendants.rend();
                  ++it) {
+                if (kept.count(*it)) continue;
                 if (const auto body{m_holding->Remove(*it)}) {
                     ++m_held_with_mempool_ancestor;
                     m_journal->OnHeldRemoved(body->tx, body->entry_id,
@@ -3688,6 +3862,9 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
     diag.pushKV("hold_conversions", m_hold_conversions.load());
+    diag.pushKV("held_reclaimed", m_held_reclaimed.load());
+    diag.pushKV("mempool_reclaimed_bytes", m_mempool_reclaimed_bytes.load());
+    diag.pushKV("frozen_held_kept", m_frozen_held_kept.load());
     diag.pushKV("held_with_mempool_ancestor", m_held_with_mempool_ancestor.load());
     diag.pushKV("winners_lost_conflict", m_winners_lost_conflict.load());
     diag.pushKV("winners_lost_parent", m_winners_lost_parent.load());
