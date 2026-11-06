@@ -798,3 +798,12 @@ Written at the coordinator's direction, from "Delta review of contract v5.23". A
 - **Z1.** Credit that outlived its progress, and credit that included the input charge, let two honest walks evict each other's restarts in turn, a livelock. Credit now counts only tokens charged for the current progress since its last restart, excluding inputs, less what evictions spent, and being evicted forfeits it. An evictor's credit is at most its own progress, so the largest walk is never evicted, evictions go only from larger to smaller progress, and by induction every honest walk completes. Attacker attrition is unchanged.
 - **Z2.** Each eviction costs the attacker "at least", not "more than", the honest recharge.
 - **Freeze.** On the reviewer's recommendation, items 11 and 12 of §1.5 are marked frozen for implementation. Any later change needs a reviewed contract revision. Their values remain provisional, and the owner's decisions are unchanged.
+
+## Contract v5.25: the frozen exemption, and three daemon-review points
+
+Written at the coordinator's direction, from the independent review of the daemon's conflict-map steps 5 to 7b. Items 11 and 12 stay frozen apart from these.
+
+- **D4, the owner's decision.** Until the tip, frozen bodies and every mempool ancestor of a frozen held body are exempt from mempool trimming and expiry, and the mempool may exceed its limit by that amount. Without this, trimming a frozen winner's parent left the winner in no pool, or with a dangling input, and broke templates until the tip. **The bound** is what the vote froze within one tip. The exempt bodies are already in the pool, and the mempool part exceeds its own limit only by frozen winners moving in, at most holding's room. **Provisional reading:** the text extends the exemption to the mempool ancestors of any frozen body, because evicting an ancestor takes its descendants.
+- **D1.** Cleanup swaps are optional, and the daemon keeps its entries until the tip, bounded by replacements per tip and charged to holding's room. With entries kept, a set can hold both keys, and lookups canonicalize them.
+- **D2.** A fall in the mempool part's own use counts as a room event for a space wait, checked at the removal, so the daemon's 100 ms poll is replaced by events.
+- **D3.** Credit excludes the chunk about to run, as the daemon does. This is the conservative choice, and the induction is unchanged, since credit is still at most current progress.

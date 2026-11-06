@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.24 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.25 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -607,3 +607,15 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 |---|---|
 | Z1, input charge | Honest walk X has progress below honest walk M's, but X's progress plus its input charge exceeds M's progress. X's chunk doesn't evict M's progress, since the input charge isn't credit. M completes, then X |
 | Z1, forfeit | A body whose progress was evicted has zero credit afterwards and can't evict its evictor's progress on its next chunk. Two walks contending for full room don't alternate, and both complete |
+
+## Changes for contract v5.25
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| D4, trimming a frozen winner's parent | A frozen held winner's mempool parent is the lowest fee rate in a full mempool. Ordinary arrivals don't trim it, and expiry doesn't take it before the tip. The winner stays templatable. After the tip, ordinary trimming applies |
+| D4, over the limit | Frozen winners move from holding into a full mempool part: it exceeds its limit by at most holding's room until the tip, and arrivals that find only exempt bodies are refused as at a full mempool |
+| D1, entries kept to the tip | With no cleanup swaps, a set built before a relink merged with one built after holds both keys: no false conflict, and the result matches the swapped case. Entries end at the tip |
+| D2, mempool fall wakes a space wait | A space wait for holding's room is woken, with no poll, when a mempool removal makes borrowable room reach its need. No event is sent on a timer |
+| D3, chunk excluded | A body's first chunk, before it runs, has zero credit and evicts no progress |
