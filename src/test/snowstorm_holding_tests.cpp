@@ -88,8 +88,8 @@ BOOST_AUTO_TEST_SUITE(snowstorm_holding_tests)
 BOOST_AUTO_TEST_CASE(limits_follow_the_set_size) {
     BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_bodies, 16U);
     BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_per_donor, 4U);
-    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_bodies, 16384U);
-    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_per_donor, 1024U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_bodies, 131072U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_per_donor, 16384U);
 }
 
 BOOST_AUTO_TEST_CASE(one_shot_count_never_frees_and_lists_only_the_full_outpoint) {
