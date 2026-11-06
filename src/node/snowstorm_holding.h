@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -82,9 +83,11 @@ public:
     };
 
     struct Limits {
-        //! H: bodies held at once
+        //! Holding's room in entries: 1/8 of M
         size_t max_bodies{16};
-        size_t max_bytes{32 * 1024 * 1024};
+        //! A cap on holding's memory, on top of the room the host gives each
+        //! decision. Unbounded but in tests.
+        size_t max_bytes{std::numeric_limits<size_t>::max()};
         //! Bodies held at once for one first donor
         size_t max_per_donor{4};
         //! The outpoint limit: bodies in the pool at once per spent outpoint,
@@ -156,6 +159,21 @@ public:
     const Limits &limits() const { return m_limits; }
     size_t Size() const { return m_bodies.size(); }
     size_t Bytes() const { return m_bytes; }
+    /**
+     * Holding's memory, measured as the mempool measures its own, so the two
+     * parts share one budget: a body's transaction and its entry, with its
+     * entries in the map.
+     */
+    size_t Usage() const { return m_usage; }
+    static size_t UsageOf(const CTransaction &tx);
+    /**
+     * The mempool part's bodies' share of holding's structures: each one's
+     * node in the pool and its entries in the map. It counts in the mempool
+     * part's usage, not holding's, since an entry is charged with the usage
+     * of the body that spends it (§1.5 item 11).
+     */
+    size_t MempoolPartUsage() const { return m_mempool_usage; }
+    static size_t MempoolUsageOf(const CTransaction &tx);
     const Body *Find(const Key &key) const;
     //! Any held body with this TxId. Variants have the same outputs.
     const Body *FindByTxId(const TxId &txid) const;
@@ -297,12 +315,23 @@ public:
      * @param protect    Never evicted, such as the new body's own ancestors
      * @param is_frozen  A frozen body stays
      * @param evictable  The core named this body at this incarnation
+     * @param limit_usage  Holding's memory limit for this decision
+     * @param usage      The new body's memory, `size` (its fee rate's size) if unset
      * @return the keys to evict, in removal order, or nothing if it can't fit
      */
     std::optional<std::vector<Key>>
     PlanRoom(size_t size, Amount fee, const std::set<Key> &protect,
              const std::function<bool(const Key &)> &is_frozen,
-             const std::function<bool(const Key &, uint64_t)> &evictable) const;
+             const std::function<bool(const Key &, uint64_t)> &evictable,
+             size_t limit_usage = std::numeric_limits<size_t>::max(),
+             std::optional<size_t> usage = std::nullopt) const;
+    /**
+     * What to evict to bring holding's memory down to `target`: bodies the
+     * core named first, then the lowest fee rate, each with its held
+     * descendants, never a frozen one. As much as it can, if not all.
+     */
+    std::vector<Key> PlanShrink(size_t target, const std::function<bool(const Key &)> &is_frozen,
+                                const std::function<bool(const Key &, uint64_t)> &evictable) const;
 
     /**
      * Hold a body. Without a built ancestry, it's built here, and a body whose
@@ -423,6 +452,9 @@ private:
     std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
     std::map<NodeId, size_t> m_per_donor;
     size_t m_bytes{0};
+    size_t m_usage{0};
+    //! What MempoolPartUsage counts
+    size_t m_mempool_usage{0};
 
     struct Bucket {
         double tokens{0};
