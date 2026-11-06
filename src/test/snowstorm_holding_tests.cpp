@@ -5,6 +5,8 @@
 #include <node/snowstorm_holding.h>
 
 #include <lotus_v2/transaction.h>
+#include <core_memusage.h>
+#include <memusage.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
 #include <script/script.h>
@@ -87,8 +89,8 @@ BOOST_AUTO_TEST_SUITE(snowstorm_holding_tests)
 BOOST_AUTO_TEST_CASE(limits_follow_the_set_size) {
     BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_bodies, 16U);
     BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(64).max_per_donor, 4U);
-    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_bodies, 16384U);
-    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_per_donor, 1024U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_bodies, 131072U);
+    BOOST_CHECK_EQUAL(SnowstormHolding::LimitsFor(1 << 20).max_per_donor, 16384U);
 }
 
 BOOST_AUTO_TEST_CASE(outpoint_limit_frees_a_place_and_lists_only_the_full_outpoint) {
@@ -178,11 +180,31 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
     BOOST_CHECK(!set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, keep, NOT_NAMED));
 }
 
+BOOST_AUTO_TEST_CASE(a_plan_counts_a_bodys_entries_in_the_map) {
+    // §1.5 item 11: an outpoint's entry in the map is charged with the usage
+    // of the body spending it, so a plan fits the entries as well as the body.
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto wide{Body(inputs)};
+    const auto narrow{Body({inputs[0]}, 1)};
+    const size_t entry{memusage::MallocUsage(sizeof(memusage::unordered_node<
+                                             std::pair<const COutPoint, std::vector<TxHash>>>))};
+    BOOST_CHECK_GE(SnowstormHolding::UsageOf(*wide),
+                   RecursiveDynamicUsage(*wide) + 64 * entry);
+    BOOST_CHECK_GE(SnowstormHolding::UsageOf(*wide) - SnowstormHolding::UsageOf(*narrow),
+                   63 * entry);
+    SnowstormHolding set{Small(16)};
+    const size_t empty{set.Usage()};
+    Add(set, wide, 100 * SATOSHI);
+    BOOST_CHECK_GE(set.Usage() - empty, SnowstormHolding::UsageOf(*wide));
+}
+
 BOOST_AUTO_TEST_CASE(an_outpoints_entry_lives_while_a_body_spends_it) {
     // §1.5 item 11: an entry lives exactly as long as some body in the pool,
     // held or in the mempool part, spends its outpoint, with no persistence
     // to the tip.
     SnowstormHolding set{Small(16)};
+    const size_t empty{set.Usage()};
     std::vector<COutPoint> inputs;
     for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
     const auto held{Body(inputs)};
@@ -193,9 +215,41 @@ BOOST_AUTO_TEST_CASE(an_outpoints_entry_lives_while_a_body_spends_it) {
     // The held body leaves: only the outpoint the mempool's body spends stays.
     BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*held)));
     BOOST_CHECK_EQUAL(set.MapSize(), 1U);
+    BOOST_CHECK_EQUAL(set.Usage(), empty);
     set.OnMempoolRemove(*mempool_body);
     BOOST_CHECK_EQUAL(set.MapSize(), 0U);
     BOOST_CHECK(set.OutpointsAtLimit(*Body({inputs[0]}, 2)).empty());
+}
+
+BOOST_AUTO_TEST_CASE(a_mempool_part_bodys_entries_count_in_its_usage) {
+    // §1.5 item 11: an entry is charged with the usage of the body spending
+    // it, so a mempool-part body's entries in the map, and its node in the
+    // pool, count in the mempool part's usage rather than holding's.
+    SnowstormHolding set{Small(16)};
+    const size_t empty{set.Usage()};
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto wide{Body(inputs)};
+    const auto narrow{Body({COutPoint{TxIdOf(2), 0}}, 1)};
+    const size_t entry{memusage::MallocUsage(sizeof(memusage::unordered_node<
+                                             std::pair<const COutPoint, std::vector<TxHash>>>))};
+    BOOST_CHECK_GE(SnowstormHolding::MempoolUsageOf(*wide), 64 * entry);
+    BOOST_CHECK_EQUAL(set.MempoolPartUsage(), 0U);
+    set.OnMempoolAdd(wide, 1);
+    set.OnMempoolAdd(narrow, 2);
+    const size_t both{SnowstormHolding::MempoolUsageOf(*wide) +
+                      SnowstormHolding::MempoolUsageOf(*narrow)};
+    BOOST_CHECK_EQUAL(set.MempoolPartUsage(), both);
+    BOOST_CHECK_EQUAL(set.Usage(), empty);
+    // The same body again adds nothing, and a held body is holding's.
+    set.OnMempoolAdd(wide, 1);
+    Add(set, Body({COutPoint{TxIdOf(3), 0}}, 3), 100 * SATOSHI);
+    BOOST_CHECK_EQUAL(set.MempoolPartUsage(), both);
+    // A body leaving takes its charge with it.
+    set.OnMempoolRemove(*wide);
+    BOOST_CHECK_EQUAL(set.MempoolPartUsage(), SnowstormHolding::MempoolUsageOf(*narrow));
+    set.OnMempoolClear();
+    BOOST_CHECK_EQUAL(set.MempoolPartUsage(), 0U);
 }
 
 BOOST_AUTO_TEST_CASE(size_limit_counts_bytes_too) {
