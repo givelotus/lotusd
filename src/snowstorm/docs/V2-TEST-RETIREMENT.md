@@ -651,3 +651,6 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | v5.26 Low: incarnation at registration | A loser-keyed link is checked against the winner's incarnation recorded at registration. A later change of the winner is detected |
 | Parked chunk evicted | A chunk parked in a space wait whose progress is evicted is lost, and its charge isn't refunded |
 | Q1, if the owner changes the rule (no change now) | These would be affected: `T18_return_step_is_unconditional_with_recovery_epoch_zero`, `T27_veto_exit_by_idle_cut`, `T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it`, `T19_frame_votes_before_the_cut_are_discarded_by_it`, `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference`, and the oracles `cut_model` and `vote_model` |
+| R4, variant not exempt | A frozen child linked to its parent TxId's mempool loser variant: that variant isn't exempt, and is evicted first under room pressure; the frozen winner of that ID stays |
+| R3, smallest need first | Two space waits and a refused body with different needs: a mempool removal wakes only those whose need fits the room, smallest first |
+| R5, rolling minimum fee | With exempt frozen bodies filling the pool, an arrival is trimmed and the rolling minimum fee rate rises to the exempt bodies' rate |
