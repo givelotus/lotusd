@@ -29,9 +29,9 @@ enum class BodyBinding : std::uint8_t { matched, unbound };
  * hold_budget and frozen_conflict have their own rows and charge no donor; the rest are handled
  * alike. hold_budget is a transient limit and sets no mark. */
 enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict, hold_budget };
-/** §7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a waiting share or
- * a waiting deadline, backed off per (donor, ID). node: the node-wide bucket or a full waiting set,
- * backed off per ID. */
+/** §§1.5 item 11, 7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a
+ * waiting share or a waiting deadline, backed off per (donor, ID). node: the node-wide bucket, a full
+ * waiting set, or full holding room for a body sharing no outpoint in the pool, backed off per ID. */
 enum class HoldScope : std::uint8_t { donor, node };
 
 /** §§5.2,11.1: the host admitted this exact incarnation. */
