@@ -817,3 +817,19 @@ Written at the coordinator's direction. Items 11 and 12 stay frozen apart from t
 - **D1.** Incarnation checks under an entry compare the winner, so substitution alone never triggers a redo. Lookups compare canonical keys.
 - **D2.** The mempool-fall event also wakes full-room `hold_limit` and `hold_budget` `node` refusals. The once-per-second cap is on the wire event only.
 - **D3.** A parked chunk keeps its charge.
+
+## Contract v5.27: the paper and simulator reconciliation
+
+Written at the coordinator's direction, from the independent analyst's `docs/plans/snowstorm-node/paper-reconciliation.md`. Every change is classed as agreement semantics, wire, implementation bug fix, or tunable operating profile. None is agreement semantics or wire.
+
+| ID | Decision | Contract | Tests | Reason |
+|---|---|---|---|---|
+| D20 | **New, provisional.** Reply sizing separates a decoder calibration `S_q(d)` of this core's own peeler, which carries an identity and digest, from the policy, which picks a floor and `q`. The default `fallback_floor_cells` is **128**: the owner's decision (Q2), as a provisional profile value until the core-peeler calibration and daemon burst and pause runs exist. `q` is a stated profile value, 0.90. The paper's 128/q90 is its own operating profile and isn't imported | §6.8, §10 | T26_*, a new table-hash test | The paper's principle carries over, but its numbers come from another implementation and protocol. Porting-ledger rows 17 and 18 rejected 16- and 64-cell floors on evidence from before the decoder correction, and no recorded decision addressed 128 under the corrected decoder |
+
+- **Q2 (owner).** The floor is 128, and `q` stays a stated profile value. The built-in model's "at or above the ledger's q99" claim is false at d=32 and d=64. The contract never repeated it, and now says it mustn't be claimed. The claim itself is in a code comment in the core's `sizing.cpp`, which is listed for the math lane.
+- **Q3 (owner).** The published v0.1 is `snowstorm.pdf`, SHA256 `2ee3f3cd42a8d796cde99d160fadf798d9a04d5c5febd71c19e6e6c33c71ce87`, identical to the IPFS-published file. Later builds carry modifications. It's cited by that hash, and the paper isn't edited.
+- **Q4 (owner).** The recovery-study simulator source `6949206e…` was overwritten and no copy exists. This is recorded as a provenance caveat, and no number from that study is imported.
+- **Q1 is open.** It asks whether FINAL-out and FINAL-in-waiting decisions survive an idle cut. D10, §5.4's return step and §8.4 are unchanged, and nothing written here assumes either answer.
+- **GF(2^64).** The core never had the simulator's two defects. Fixed known-answer vectors are named as a required independent oracle. The scratch draft isn't adopted without independent review.
+- **v5.26 Low items.** The holding floors exclude exempt bodies until the tip. A drop may remove a frozen descendant of a later loser, and item 9's fallback then applies. The winner's incarnation is recorded at registration. A parked chunk's charge is lost if its progress is evicted.
+- **Flagged only.** The stale "implemented & verified" and "Production Protocol" banners on the older miniblock documents. `lotus-snowstorm-spec` is preserved.

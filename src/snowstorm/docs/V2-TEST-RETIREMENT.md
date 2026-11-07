@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.26 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.27 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -632,3 +632,22 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | Incarnation under substitution | With entries kept to the tip, a commit whose parent link names the loser key passes the recheck against the winner and isn't redone |
 | Mempool fall wakes a refusal | A new body refused `hold_budget` `node` for full holding room is sent `HoldSpaceAvailable` when a mempool removal makes borrowable room reach its size, within the once-per-second wire cap. A space wait is woken locally at once |
 | Parked chunk | A chunk charged and then parked in a space wait runs on wake without a second charge |
+
+## Changes for contract v5.27
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n. The fallback floor and `q` are profile values: tests take them from `Config` and don't hard-code 128.
+
+| Group | Change |
+|---|---|
+| GF(2^64) known-answer vectors (new, independent oracle) | Fixed vectors: trace-0 inputs with their minimum roots, trace-1 inputs rejected, single-bit inputs including bits 58 and 63, pair cells at counts -2, 0 and +2 with their items, and negative opposite-sign cells that must be undecodable. Each must agree across two independent implementations before adoption, in `kept/field_tests.cpp` and `kept/cell_tests.cpp` or a vectors header. The scratch draft is not adopted |
+| Historical fallback REPLY, poller side (new) | A poller receives a fallback REPLY from a historical-state responder whose epoch number differs from its own, and decodes it against the captured scope, set and dense-prefix indices, with the votes applied as §6.6 says |
+| Empty cell (new) | A host-supplied policy's view of an all-empty lent residual, or an `empty` occupancy result, never sends below `max(fallback_floor_cells, lower bounds)` |
+| Fallback floor (T26_* affected) | With the default `Config`, a responder's fallback is at least 128 cells, capped by room. Expectations that assumed 16 take the floor from `Config` |
+| Calibration table (new) | The embedded table's digest matches its hash test, `SizingModel::digest()` returns it, and a table whose identity doesn't name the running decoder and schedule is refused |
+| `Stats` fields (new; `check_map_coverage`) | The oldest open body's admitting-event time and the backlog size; the unfinished epoch's start, elapsed time and rounds; per-batch epoch duration; decode outcome counters for full, partial and none, and rescue completions; the sizing digest, all zero for the built-in |
+| Censored reporting (harness) | Unfinished epochs and still-open bodies are reported beside completed latencies |
+| v5.26 Low: holding floors | With frozen overflow, the owning part's shortfall lasts until the tip and is no more than the exempt room |
+| v5.26 Low: drop and frozen descendant | A later freeze of a rival of a frozen body's ancestor: the drop may remove the frozen body, and the overlay then fails ordinary validation and falls back |
+| v5.26 Low: incarnation at registration | A loser-keyed link is checked against the winner's incarnation recorded at registration. A later change of the winner is detected |
+| Parked chunk evicted | A chunk parked in a space wait whose progress is evicted is lost, and its charge isn't refunded |
+| Q1, if the owner changes the rule (no change now) | These would be affected: `T18_return_step_is_unconditional_with_recovery_epoch_zero`, `T27_veto_exit_by_idle_cut`, `T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it`, `T19_frame_votes_before_the_cut_are_discarded_by_it`, `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference`, and the oracles `cut_model` and `vote_model` |
