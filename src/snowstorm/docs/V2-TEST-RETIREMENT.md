@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.13 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.27 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -457,3 +457,201 @@ Where this section differs from an earlier one, this section wins. Don't pin the
 | Daemon, item 13 | A reconnecting peer is rescanned once per connection. Add a case that repeated reconnects are bounded by the host's limit |
 | Daemon, item 14 | The owner thread doesn't write frames. Keep the starvation cell as a regression run, not a pinned test |
 | Owed runs | The K=37 stall at loads without starvation, with per-item dumps of more nodes. An attacker against the scoped backoff and the share. The stall cut, if the owner wants it tried |
+
+## Changes for contract v5.14
+
+Where this section differs from an earlier one, this section wins. Don't pin `stall_cut_after`, `hold_backoff_limit`, the 1,024 walk or any K=37 rate.
+
+| Group | Change |
+|---|---|
+| Row 2 join, donors | T27's case: after the join no disclosure registers a donor. Raising `max_final_in_retries` so the failed retry isn't the last is the right reading of §7.5, which ends the record after the last retry fails. Add: a §6.12 repair that finds the record's expected hash ends the record by admission |
+| Daemon, other host limits | A body over the ancestor walk is refused `hold_budget`, `node`. A full outpoint table is `node` |
+| Proposed rules | No tests for scoped clearing or the stall cut until adopted |
+| Owed runs | More K=37 sequence A under CPU starvation on `hold_scope`, for a rate. The slow-call log if a long core call recurs |
+
+## Changes for contract v5.15
+
+Where this section differs from an earlier one, this section wins. v5.14's oracle row repeated v5.13's map and is removed. Don't pin the 1,024 walk, the depth of 3, the table size or any refill rate.
+
+| Group | Change |
+|---|---|
+| Daemon, space-event conformance | With a `hold_budget` outstanding and its limit still full, no `HoldSpaceAvailable` is sent however long it waits. When the limit has room, one is sent within a second. For a donor bucket: refused, then sent once the bucket has refilled to the refused charge, and not before. The current daemon fails this |
+| Daemon, walk refetch | A body refused by the ancestor walk (`hold_budget`, `node`) is refetched after a dropping job removes enough of its ancestors, through a space event, without a block |
+| Daemon, depth | A body over depth 3 under a held parent is refused `hold_budget`, `node`, not a lasting refusal. When a held ancestor leaves holding, a space event comes and the body is refetched and held |
+| Daemon, outpoint table | With the table full, a body is refused `hold_limit` with the outpoints it shares with tracked bodies, and those outpoints are marked at the core |
+| Daemon, inputs and self-displacement | Over `max_inputs_per_body`: `resource`, a refusal mark, no refetch until the tip. A body whose ancestors include what it would displace: `context`, the same |
+| Proposed rules | Still no tests for scoped clearing or the stall cut |
+| Owed runs | K=37 sequence A, CPU-starved and unloaded, on a host whose space events follow item 11 |
+
+## Changes for contract v5.16
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| Daemon, outpoint table | A bad-signature body refused for a full table marks nothing: validation runs first |
+| Daemon, bucket cap | A body whose charge exceeds the donor bucket is refused `hold_budget` while the bucket isn't full, gets an event when it is, and is then held |
+| Daemon, outstanding | One event answers all refusals outstanding when it's sent. With no new refusal, a limit gaining room later sends nothing more |
+| Daemon, waiting deadline | **Changed from v5.15:** the deadline's event comes when the waited-for parent becomes tracked, not when the set has room. Update the conformance row to match |
+| Daemon, no conflict any more | The race answer is ordinary admission's result, with no refusal mark |
+| Daemon, coin spent twice in held ancestry | `context`, a refusal mark, no refetch until the tip |
+| R1 attack | A regression run of the double spend with a chain of 5 at 38 nodes. It is expected to stop freezing until the block under the current rules. If proposal (a) or (b) is adopted, it should freeze before the block |
+
+## Changes for contract v5.17
+
+Where this section differs from an earlier one, this section wins. v5.15's and v5.16's daemon rows for depth, the walk and the outpoint table are **retired**. Don't pin the memory share, the bucket size or n.
+
+| Group | Change |
+|---|---|
+| Daemon, map | Two held bodies on both sides of one outpoint and the mempool spender are all found by one lookup. A freeze removes every other spender and its descendants, held or in the mempool part |
+| Daemon, chain | A double spend with a held chain of 1,100 descendants is held whole, with no depth or walk refusal, and the losing node freezes before the block |
+| Daemon, ancestry | Refused `context`: a body spending a coin its own ancestor spends; a body whose parents conflict with each other; a body that would displace its own ancestor. Accepted: the same shapes on separate branches |
+| Daemon, cost | Admitting a body with one held parent at depth 1,000 takes no more work than at depth 1, within a constant |
+| Daemon, one-shot | A fourth variant of one outpoint in a tip is `hold_limit`, even after the first three were evicted |
+| Daemon, entry | A body with no conflict and mempool parents is an ordinary admission, with no hold path and no race |
+| R1 attack | The chain-of-5 run should freeze before the block. Add the full-pool variant as an owed run, expected to stall until a block unless the eviction proposal is adopted |
+
+## Changes for contract v5.18
+
+Where this section differs from an earlier one, this section wins. v5.17's "Daemon, memory" row described a held body evicting a mempool body, which is now forbidden, and is removed. Don't pin the 1/8 shares, step sizes or n.
+
+| Group | Change |
+|---|---|
+| Daemon, holding's room | With holding's room full, a held body with a higher fee rate evicts the lowest held body, never a mempool body. A conflicting body that can't evict is `hold_limit` with its outpoints; a child sharing none is `hold_budget` `node`, with an event when a held body leaves |
+| Daemon, congestion | With the mempool part full of honest bodies above the winner's fee rate and its minimum fee above the winner's, a double spend's winner is still held at the losing node, and that node freezes before the block |
+| Daemon, FINAL-out eviction | A FINAL-out mempool body is evicted first when room is needed, with its descendants, including ones that aren't FINAL-out |
+| Daemon, ladder DAG | A mempool ladder of 10,000 bodies, each spending the two before it, with a held child at the end: the child is admitted with work linear in the ladder, and a merge of nested parents is skipped |
+| Daemon, variant-pair child | With variants V1 in the mempool part and V2 held, a child spending V:0 is accepted, linked to V1. When V2 wins, the child is relinked and stays |
+| Daemon, child added mid-drop | During a drop of a large loser cone, a child admitted to a loser between steps is removed by the same job |
+| Daemon, missing parent | A holding candidate with an input from an absent parent waits on item 5's path, with `hold_budget` at its deadline |
+| Daemon, untracked entry | With M reached, a body conflicting only with an untracked mempool entry is a holding candidate, not an ordinary admission |
+| Daemon, Avalanche | With `-snowstorm=1`, Avalanche pre-consensus doesn't run; block-level Avalanche does |
+| Daemon, charging | A merge or walk step isn't run until its bucket can pay for it, and none is capped |
+
+## Changes for contract v5.19
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| U1, walk | Held h and mempool c spend one outpoint; x spends `h:0` and `c:0`: x is refused `context` |
+| U1, merge | The same pair split across two held parents' sets whose union isn't nested: the child is refused `context` |
+| U2, long chain | At a losing node, a winner chain longer than holding's room is held whole once the losing side's cone goes FINAL-out and its room is taken, and the node freezes before the block. At a congested node with a one-body losing side, a chain longer than holding's room plus that body stalls until the block, as §13 states |
+| Eviction mid-walk | A mempool ancestor evicted between chunks: the commit finds it, redoes the affected work from kept progress, and doesn't charge completed chunks again |
+| Dry bucket | A body whose walk outruns the donor's bucket waits with progress kept, finishes on refill, and at the waiting deadline is answered `hold_budget` and resumes on refetch |
+| U5, relink | After a variant relink, a descendant double-spending the variants' shared input is refused `context` |
+| Sibling cache | Two held children of one deep mempool parent: the second pays no walk, only its lookups |
+| Borrowing | With holding idle, the mempool part uses holding's room; a held body then evicts only borrowed mempool bodies, lowest fee rate first, until the mempool part is back to 7/8. With the mempool idle, holding uses its room and gives it back on demand |
+| Avalanche | `-snowstorm=1` with pre-consensus requested is refused or forced off at startup |
+
+## Changes for contract v5.20
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| Eviction mid-walk (replaces v5.19's row) | A mempool ancestor evicted between chunks takes its descendants, x's parent among them: the commit finds a missing parent and x goes to item 5's waiting path. It isn't refused, and its kept progress is reused, not recharged, when the parent returns |
+| U2, long chain, congested | As v5.19's row, with ordinary arrivals following the losing cone's FINAL-out: the transferred room isn't reclaimed, and the held chain stays until the freeze |
+| V2, honest descendant | At a losing node, C1' is in the mempool part and C1 held. A held x descending from a mempool child of C1', and conflicting elsewhere, is accepted under either lookup method |
+| V3, frozen batch between chunks | A freeze retains a batch that x conflicts with while x's walk is in progress: the commit refuses x `frozen_conflict` |
+| V3, one-shot fill between chunks | Other variants reach the one-shot count of 3 on x's outpoint mid-walk: the commit refuses x as the one-shot limit says |
+| V3, progress after the deadline | x answered `hold_budget` at the waiting deadline; a refetch before the tip completes x without recharging its finished chunks |
+| V4, relinked mempool child | A mempool child of a losing mempool variant has a walk set used by a held body. After the relink the set names the winner, and a commit during the relink waits for the swap |
+| V5, progress eviction | Holding's room is full and progress is kept: a new held body evicts the progress, not a held body |
+
+## Changes for contract v5.21
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| U2, long chain, congested (replaces v5.20's row) | At a congested losing node, the winner chain fills holding's room and its tail is refused `hold_budget` `node`. The losing cone is named `HeldEvictable`, then ordinary arrivals evict that cone before any held body tries. `HoldSpaceAvailable` is sent at the naming, the arrivals don't gain the cone's room, the tail is refetched into it, and the node freezes before the block when the cone covers the chain's excess |
+| W4, return of moved room | After the conflict's drop, the moved room is back in the mempool part. With the drop job lost to a full queue, it returns at that conflict's next `Frozen` or at the tip |
+| V4, relinked mempool child (replaces v5.20's row) | A commit during a relink doesn't wait. It reads the unswapped walk set through the substitution entry and decides as it would on the swapped set |
+| Commit during a relink | A held body's commit while the drop is still removing a large loser cone completes without waiting for any drop step, and gives the same result as after the swap |
+| W3, progress eviction attack | An honest winner at a high fee rate needs several chunks; an attacker streams floor-fee held cone children into a full holding room. The winner's progress is never evicted, it's charged once, and it completes. The attacker's children evict only floor-fee bodies or are refused |
+| V5, progress eviction (replaces v5.20's row) | Holding's room is full and progress is kept: a new held body with a higher fee rate than the progress's body evicts the progress before an equal-rate held body; a lower-rate one doesn't evict it |
+
+## Changes for contract v5.22
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| W3, progress eviction attack (replaces v5.21's row) | Holding's room is full, and an honest winner w needs several chunks. The attacker streams held cone children bidding above w. A child charged fewer tokens than w's progress doesn't evict that progress; one charged more does. Assert that each eviction of w's progress costs the attacker more charged tokens than w's recharge, and that w completes once the attacker's buckets can't pay for further evictions. Don't assert "never evicted" |
+| V5, progress eviction (replaces v5.21's row) | A new held body with a higher fee rate but fewer charged tokens than kept progress evicts held bodies below its rate, not that progress |
+| X2, eviction mid-relink | A FINAL-out loser variant with mempool and held children is evicted under room pressure after the relink entry is registered and before its swaps: the loser alone goes, and its children stay as the winner's. The same holds for expiry |
+| X4, naming over a large cone | The core names a mempool body with a floor-fee cone of M/2 descendants. No step under the lock visits more than the step bound; the body's own room moves at once and the rest moves step by step, each step a room event; a body already moved by another naming isn't counted twice |
+| X3, per-body return | Two named bodies on different outpoints of one conflict: each one's moved room returns when its own drop removes it, including one already evicted by an arrival. With the drop job lost, it returns at the next `Frozen` or the tip |
+
+## Changes for contract v5.23
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| Y1, one long attacker walk | One attacker held body A, under its own losing side, has been charged far more than an honest walk w. A's later chunks need room. Each eviction of w's progress spends credit from A equal to w's tokens; once A's unspent credit is below w's tokens, A's chunks can't evict w, and w completes. Assert that A's total evictions are bounded by its charged tokens over w's |
+| Y1, honest against honest | Two honest walks of different sizes contend for full room: the larger is never evicted by the smaller, and both complete |
+| Y2, return during a drop | A named loser's room returns while the winner chain it served is still held and holding is over its room: no held body is evicted, new held bodies see the lower room, and the mempool part regains room as the winners move |
+| Y3, tip-only return | A named body whose conflict never freezes at this node keeps its moved room until the tip, and returns it there |
+| Y4, tip change mid-visit | A tip change during a descendant visit discards it; no step runs after the tip |
+| Y4, body gone before visit | A descendant evicted by an arrival before the visit reaches it is skipped, and its room stays with the mempool part |
+| Y4, double naming | A descendant of two named bodies is moved once and returns at the later of their drops |
+| Y5, progress ending | A body waiting on holding's room after losing to larger progress is sent `HoldSpaceAvailable` when that progress completes |
+
+## Changes for contract v5.24
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| Z1, input charge | Honest walk X has progress below honest walk M's, but X's progress plus its input charge exceeds M's progress. X's chunk doesn't evict M's progress, since the input charge isn't credit. M completes, then X |
+| Z1, forfeit | A body whose progress was evicted has zero credit afterwards and can't evict its evictor's progress on its next chunk. Two walks contending for full room don't alternate, and both complete |
+
+## Changes for contract v5.25
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| D4, trimming a frozen winner's parent | A frozen held winner's mempool parent is the lowest fee rate in a full mempool. Ordinary arrivals don't trim it, and expiry doesn't take it before the tip. The winner stays templatable. After the tip, ordinary trimming applies |
+| D4, over the limit | Frozen winners move from holding into a full mempool part: it exceeds its limit by at most holding's room until the tip, and arrivals that find only exempt bodies are refused as at a full mempool |
+| D1, entries kept to the tip | With no cleanup swaps, a set built before a relink merged with one built after holds both keys: no false conflict, and the result matches the swapped case. Entries end at the tip |
+| D2, mempool fall wakes a space wait | A space wait for holding's room is woken, with no poll, when a mempool removal makes borrowable room reach its need. No event is sent on a timer |
+| D3, chunk excluded | A body's first chunk, before it runs, has zero credit and evicts no progress |
+
+## Changes for contract v5.26
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n.
+
+| Group | Change |
+|---|---|
+| D4, over the limit (replaces v5.25's row) | Frozen winners move from holding into a full mempool part. Non-exempt bodies are still trimmed first. Only once none remain does the part exceed its limit, by at most holding's current room until the tip. Holding doesn't reclaim that room before the tip, and arrivals that find only exempt bodies are refused as at a full mempool |
+| Held ancestor of a frozen body | A frozen held winner's held, non-frozen parent has the lowest fee rate in a full holding room: no held arrival evicts it, and no reclaim of borrowed room evicts it, before the tip |
+| Exact-hash exemption | A loser variant read through its substitution entry as a frozen winner isn't exempt, and is evicted first under room pressure |
+| Incarnation under substitution | With entries kept to the tip, a commit whose parent link names the loser key passes the recheck against the winner and isn't redone |
+| Mempool fall wakes a refusal | A new body refused `hold_budget` `node` for full holding room is sent `HoldSpaceAvailable` when a mempool removal makes borrowable room reach its size, within the once-per-second wire cap. A space wait is woken locally at once |
+| Parked chunk | A chunk charged and then parked in a space wait runs on wake without a second charge |
+
+## Changes for contract v5.27
+
+Where this section differs from an earlier one, this section wins. Don't pin chunk sizes, the 1/8, or n. The fallback floor and `q` are profile values: tests take them from `Config` and don't hard-code 128.
+
+| Group | Change |
+|---|---|
+| GF(2^64) known-answer vectors (new, independent oracle) | Fixed vectors: trace-0 inputs with their minimum roots, trace-1 inputs rejected, single-bit inputs including bits 58 and 63, pair cells at counts -2, 0 and +2 with their items, and negative opposite-sign cells that must be undecodable. Each must agree across two independent implementations before adoption, in `kept/field_tests.cpp` and `kept/cell_tests.cpp` or a vectors header. The scratch draft is not adopted |
+| Historical fallback REPLY, poller side (new) | A poller receives a fallback REPLY from a historical-state responder whose epoch number differs from its own, and decodes it against the captured scope, set and dense-prefix indices, with the votes applied as §6.6 says |
+| Empty cell (new) | A host-supplied policy's view of an all-empty lent residual, or an `empty` occupancy result, never sends below `max(fallback_floor_cells, lower bounds)` |
+| Fallback floor (T26_* affected) | With the default `Config`, a responder's fallback is at least 128 cells, capped by room. Expectations that assumed 16 take the floor from `Config` |
+| Calibration table (new) | The embedded table's digest matches its hash test, `SizingModel::digest()` returns it, and a table whose identity doesn't name the running decoder and schedule is refused |
+| `Stats` fields (new; `check_map_coverage`) | The oldest open body's admitting-event time and the backlog size; the unfinished epoch's start, elapsed time and rounds; per-batch epoch duration; decode outcome counters for full, partial and none, and rescue completions; the sizing digest, all zero for the built-in |
+| Censored reporting (harness) | Unfinished epochs and still-open bodies are reported beside completed latencies |
+| v5.26 Low: holding floors | With frozen overflow, the owning part's shortfall lasts until the tip and is no more than the exempt room |
+| v5.26 Low: drop and frozen descendant | A later freeze of a rival of a frozen body's ancestor: the drop may remove the frozen body, and the overlay then fails ordinary validation and falls back |
+| v5.26 Low: incarnation at registration | A loser-keyed link is checked against the winner's incarnation recorded at registration. A later change of the winner is detected |
+| Parked chunk evicted | A chunk parked in a space wait whose progress is evicted is lost, and its charge isn't refunded |
+| Q1, if the owner changes the rule (no change now) | These would be affected: `T18_return_step_is_unconditional_with_recovery_epoch_zero`, `T27_veto_exit_by_idle_cut`, `T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it`, `T19_frame_votes_before_the_cut_are_discarded_by_it`, `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference`, and the oracles `cut_model` and `vote_model` |
+| R4, variant not exempt | A frozen child linked to its parent TxId's mempool loser variant: that variant isn't exempt, and is evicted first under room pressure; the frozen winner of that ID stays. With the drop job not yet started, or lost to a full queue, trimming or expiring the variant takes it alone, and the frozen child survives |
+| R3, smallest need first | Two space waits and a refused body with different needs: a mempool removal wakes only those whose need fits the room, smallest first |
+| R5, rolling minimum fee | With exempt frozen bodies filling the pool, an arrival is trimmed and the rolling minimum fee rate rises by the ordinary rule from the trimmed arrival's rate plus the increment, not to the exempt bodies' rate |
+| Entry registration | Before the drop worker's first step, a trim of a frozen ID's loser variant takes it alone through the frozen view; after registration, through the entry. A rebuilt job registers no entry twice. A full holding room doesn't refuse registration |
