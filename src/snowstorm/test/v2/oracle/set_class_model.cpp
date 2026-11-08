@@ -648,7 +648,19 @@ bool Model::veto() const {
 }
 // §6.11 "Yielding to the network", from the v5.29 and v5.30 text. It changes because the owner
 // changed the rule (H1, then the symmetric yield), not to match an implementation.
-u64 Model::yield_cap(u64 id) const {
+namespace {
+std::vector<Body> live_final_in(const YieldState &state) {
+    std::vector<Body> out;
+    for (const auto &[key, t] : state.bodies) {
+        if (t.cls != Class::active) continue;
+        const auto item = state.items.find(t.body.id);
+        if (item != state.items.end() && item->second.finality == Final::in) out.push_back(t.body);
+    }
+    return out;
+}
+} // namespace
+u64 yield_cap(const YieldState &state, u64 id) {
+    const auto &bodies_ = state.bodies;
     // §8.2: an item in a conflict set has the larger cap.
     for (const auto &[key, t] : bodies_) {
         if (t.body.id != id || t.cls == Class::frozen) continue;
@@ -658,23 +670,28 @@ u64 Model::yield_cap(u64 id) const {
     }
     return vote::COUNTER_CAP;
 }
-IdSet Model::yield_eligible() const {
-    IdSet out(markers_.begin(), markers_.end());
+IdSet yield_eligible(const YieldState &state) {
+    const auto &bodies_ = state.bodies;
+    IdSet out(state.markers.begin(), state.markers.end());
     for (const auto &[key, t] : bodies_) {
         if (t.cls == Class::retired) out.insert(t.body.id);
     }
     // v5.30: an in-rival, an ID whose tracked body directly conflicts with a live FINAL-in body.
-    for (const auto &final_in : live_final_in()) {
+    for (const auto &final_in : live_final_in(state)) {
         for (const auto &[key, t] : bodies_) {
             if (t.cls != Class::frozen && t.body.id != final_in.id && directly_conflict(t.body, final_in)) out.insert(t.body.id);
         }
     }
     return out;
 }
-YieldPlan Model::plan_yield(const IdSet &supported) const {
+YieldPlan plan_yield(const YieldState &state, const IdSet &supported) {
+    const auto &bodies_ = state.bodies;
+    const auto &items_ = state.items;
+    const auto &final_out_items_ = state.final_out_items;
+    const auto &yield_directions_ = state.directions;
     using vote::yield::Direction;
     YieldPlan plan;
-    const auto eligible = yield_eligible();
+    const auto eligible = yield_eligible(state);
     for (const auto id : supported) {
         if (eligible.contains(id)) plan.candidates.insert(id);
     }
@@ -744,23 +761,23 @@ YieldPlan Model::plan_yield(const IdSet &supported) const {
             if (t.cls == Class::retired) context.retired.insert(key);
             continue;
         }
-        Item state;
-        if (const auto it = items_.find(id); it != items_.end()) state = it->second;
-        else if (const auto f = final_out_items_.find(id); f != final_out_items_.end()) state = f->second;
-        const u64 cap = yield_cap(id);
+        Item item_state;
+        if (const auto it = items_.find(id); it != items_.end()) item_state = it->second;
+        else if (const auto f = final_out_items_.find(id); f != final_out_items_.end()) item_state = f->second;
+        const u64 cap = yield_cap(state, id);
         if (is_candidate || is_follower) {
-            if (!(is_candidate && state.finality == Final::in)) { // S2: a FINAL-in candidate stays as it is.
-                state.finality = Final::none;
-                state.stored_in = true;
-                state.count_in = state.count_out + cap;
+            if (!(is_candidate && item_state.finality == Final::in)) { // S2: a FINAL-in candidate stays as it is.
+                item_state.finality = Final::none;
+                item_state.stored_in = true;
+                item_state.count_in = item_state.count_out + cap;
             }
         } else if (is_rival && allows(id, Direction::out)) {
-            state.finality = Final::none;
-            state.stored_in = false;
-            state.count_out = state.count_in + cap;
+            item_state.finality = Final::none;
+            item_state.stored_in = false;
+            item_state.count_out = item_state.count_in + cap;
             plan.rivals.insert(key);
         }
-        active.push_back({t.body, state.stored_in, state.finality, state.count_in, state.count_out, contested(key)});
+        active.push_back({t.body, item_state.stored_in, item_state.finality, item_state.count_in, item_state.count_out, state.contested && state.contested(key)});
     }
     plan.yield_working = constraint::evaluate(active, prefix, outside, 16, context).working;
     for (const auto &key : plan.yield_working) {
@@ -777,6 +794,19 @@ YieldPlan Model::plan_yield(const IdSet &supported) const {
     }
     return plan;
 }
+YieldState Model::yield_state() const {
+    YieldState state;
+    state.bodies = bodies_;
+    state.items = items_;
+    state.final_out_items = final_out_items_;
+    state.markers = markers_;
+    state.directions = yield_directions_;
+    state.contested = [this](const Key &key) { return contested(key); };
+    return state;
+}
+u64 Model::yield_cap(u64 id) const { return set_class::yield_cap(yield_state(), id); }
+IdSet Model::yield_eligible() const { return set_class::yield_eligible(yield_state()); }
+YieldPlan Model::plan_yield(const IdSet &supported) const { return set_class::plan_yield(yield_state(), supported); }
 void Model::apply_yield(const YieldPlan &plan) {
     using vote::yield::Direction;
     const auto take_in = [&](u64 id) {

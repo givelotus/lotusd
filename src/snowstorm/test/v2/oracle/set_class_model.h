@@ -87,6 +87,22 @@ struct YieldPlan {
     std::set<Key> yield_working;   ///< W_y.
     std::set<Key> rivals;          ///< Direct rivals of ready candidates' bodies, taken OUT.
 };
+/** §6.11: what a yield plan reads. A Model gives its own; a harness builds one from an observed
+ * state, with `contested` unset where no mark can apply. */
+struct YieldState {
+    std::map<Key, Tracked> bodies;
+    std::map<u64, Item> items;
+    std::map<u64, Item> final_out_items;  ///< FINAL-out items of retired IDs and markers, where `items` lacks them.
+    IdSet markers;
+    std::map<u64, vote::yield::Direction> directions;  ///< S1: earlier yields of this tip.
+    std::function<bool(const Key &)> contested;
+};
+/** §8.2: an item in a conflict set has the larger cap. */
+u64 yield_cap(const YieldState &state, u64 id);
+/** §6.11: FINAL-out here this epoch (retired or a marker), or an in-rival of a live FINAL-in body (v5.30). */
+IdSet yield_eligible(const YieldState &state);
+/** §6.11: candidates, followers, rivals and W_y for `supported`. */
+YieldPlan plan_yield(const YieldState &state, const IdSet &supported);
 class Model;
 /** The one replaceable idle seam. */
 enum class IdleEvent : u8 {
@@ -197,6 +213,7 @@ public:
      * rivals' FINAL-in, applies the counter rules and activates candidates' and followers' bodies. */
     void apply_yield(const YieldPlan &plan);
     const std::map<u64, vote::yield::Direction> &yield_directions() const { return yield_directions_; }
+    YieldState yield_state() const;
     u64 final_out_markers_refused() const { return final_out_markers_refused_; }
     bool dependency_closed() const;
     bool veto() const;
