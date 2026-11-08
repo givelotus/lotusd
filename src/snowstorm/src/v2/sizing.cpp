@@ -3,10 +3,10 @@
 //
 // PROVISIONAL built-in sizing (§6.8). The policy picks an operating point on a calibration: it
 // estimates d_hat, which only ever respects lower bounds, and asks the model for S_q(d_hat); the
-// node sends min(room, max(fallback_floor_cells, that)). The model is the calibration, by default
-// the embedded table of sizing_calibration.h at the configured q. The uncalibrated model below is
-// what a node uses when no table matches its decoder. Nothing here can change a root, what a
-// decoded reply votes or a REPLY_MATCH.
+// node sends min(room, max(fallback_floor_cells, that)). With no model in Config, the model is the
+// uncalibrated profile below, with a zero digest and no q (Q38). A host selects the embedded
+// calibration of sizing_calibration.h with calibrated_sizing_model(q). Nothing here can change a
+// root, what a decoded reply votes or a REPLY_MATCH.
 #include "sizing_builtin.h"
 #include <snowstorm/v2/evidence.h>
 #include "../difference_floor.h"
@@ -30,7 +30,9 @@ public:
         return scaled > UINT64_MAX ? UINT64_MAX : static_cast<std::uint64_t>(scaled);
     }
     Rational decode_probability(std::uint64_t d, std::uint64_t prefix) const noexcept override {
-        return prefix >= required_symbols(d) ? Rational{99, 100} : Rational{0, 1};
+        // floor(13d/16)+8 is below the embedded calibration's q99 at 53 grid points (d=17..166, by
+        // up to 3 cells) and at or above its q90 everywhere, so q90 is the most it can claim.
+        return prefix >= required_symbols(d) ? Rational{9, 10} : Rational{0, 1};
     }
     std::array<Byte, 32> digest() const noexcept override { return {}; }
 };
