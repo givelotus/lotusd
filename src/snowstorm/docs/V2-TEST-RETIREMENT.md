@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.27 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.28 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -655,3 +655,31 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | R3, smallest need first | Two space waits and a refused body with different needs: a mempool removal wakes only those whose need fits the room, smallest first |
 | R5, rolling minimum fee | With exempt frozen bodies filling the pool, an arrival is trimmed and the rolling minimum fee rate rises by the ordinary rule from the trimmed arrival's rate plus the increment, not to the exempt bodies' rate |
 | Entry registration | Before the drop worker's first step, a trim of a frozen ID's loser variant takes it alone through the frozen view; after registration, through the entry. A rebuilt job registers no entry twice. A full holding room doesn't refuse registration |
+
+## Changes for contract v5.28
+
+Where this section differs from an earlier one, this section wins. **The oracles `cut_model` and `vote_model` change because the owner changed the rule (Q1),** not to match an implementation. Their v5.27 behaviour is preserved in the v5.27 archive.
+
+| Group | Change |
+|---|---|
+| `T18_return_step_is_unconditional_with_recovery_epoch_zero` | Replaced: an idle cut keeps active and retired bodies and their item state, and live records keep their `recovery_epoch` and item state. Only the root run clears |
+| `T27_veto_exit_by_idle_cut` | Replaced: an idle cut doesn't end a FINAL-in waiting veto. The veto ends at admission, retries, `final_in_wait_limit` or the tip |
+| `T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it` | Revised: the pair's bodies keep their tallies across the idle cut, and the tip clears them |
+| `T19_frame_votes_before_the_cut_are_discarded_by_it` | Replaced: votes before an idle cut are kept in the item's counters |
+| `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference` | Revised: with kept active bodies, the reference after the cut still contains them |
+| Selection skips FINAL-out (new) | A body in `U` whose ID is FINAL-out this epoch isn't selected at an idle cut. After rollover or the tip it is |
+| Kept active conflict (new) | A body in `U` conflicting with a kept active body activates stored OUT, and both are voted |
+| Stranding bound (new) | With no other traffic, a FINAL-out body waits until the tip. An active stored-OUT body polled at `idle_poll_interval` moves IN when votes carry it. For a node that disagrees with a freeze, see H1 |
+| Claim reservation (Q40) | `T12_fifty_heights_twenty_nodes_allocated_byte_soak` keeps its strict-half check at M=256 with the 128-cell floor. A peel whose claims outgrow the initial reservation grows to the limit, and its result, committed claims and order match a peel with the full limit reserved |
+| Default model (Q38) | With no model configured, the digest is zero. With `calibrated_sizing_model(q)` passed, the digest is the table's |
+| Host policy floor | A host-supplied policy returning less than the floor is raised to the floor. The lower bounds aren't enforced on it |
+| Censored split | Open and active not-yet-frozen bodies are reported separately |
+| R4 mempool child | A loser variant with a frozen mempool child isn't trimmed or expired until the drop relinks the child. Afterwards it goes first |
+| `epoch_elapsed` | Elapsed time equals the last applied input's time minus the epoch's start, with no wall clock |
+| Decode counters | A malformed, over-size or unsolicited reply changes no decode-outcome counter |
+| H1, disagreeing node | `W` empty, a body this node retired as FINAL-out and peers froze: an idle cut keeps it retired, and the node freezes nothing more until the tip unless `a` peers share its root. A row for the owner's weighing, not a fix |
+| M3, kept record admitted | A current-epoch record kept across an idle cut: admitting its body while `W` is empty activates it with the record's counters and stored preference |
+| M4, Pending FINAL-out marker | A Pending item reaches FINAL-out. A later body under that ID enters `U` and isn't selected at an idle cut before rollover or the tip |
+| M5, relatch across an idle cut | A kept run, K lowered by a disconnect and raised at the next idle cut: the raise clears the nonterminal run and keeps the counters |
+| M6, every path | A loser variant linked to a frozen mempool child isn't evicted by `HeldEvictable`-first eviction or reclaim of borrowed room until the drop relinks the child |
+| N1, marker caps | One donor discloses IDs that are voted out until its live-record limit binds: further markers from it aren't kept, `final_out_markers_refused` counts them, and honest claims and tracking are unaffected. At the table's cap `P` the same holds node-wide. A marker gets no votes and isn't in `Ref` or a capture |
