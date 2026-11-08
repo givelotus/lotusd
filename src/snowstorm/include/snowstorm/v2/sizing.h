@@ -75,8 +75,13 @@ struct RoundSizingSummary {
 };
 /** §6.8: configurable defaults. Validated at construction. */
 struct SizingConfig {
-    /** §6.8: smallest fallback a responder sends, capped by the message limit. */
-    std::uint64_t fallback_floor_cells{16};
+    /** §6.8: smallest fallback a responder sends, capped by the message limit. 128 is the owner's
+     * provisional profile value (v5.27), until calibration and daemon burst and pause runs exist. */
+    std::uint64_t fallback_floor_cells{128};
+    /** §6.8: the policy's quantile q of a calibrated model: one of 1/2, 3/4, 9/10, 19/20 and 99/100.
+     * Provisional profile value. S_q at an estimated difference isn't an end-to-end decode
+     * probability. The built-in uncalibrated model has no q. */
+    Rational fallback_quantile{9, 10};
     /** §6.8: smallest ordinary prefix request. */
     std::uint64_t poll_floor_cells{1};
     /** §6.8: samples per bank; never above the peer limit of §12. */

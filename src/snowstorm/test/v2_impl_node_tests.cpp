@@ -23,6 +23,7 @@
 #include "../src/v2/siphash.h"
 #include "../src/peeler_engine.h"
 #include "../src/v2/reference_check.h"
+#include "../src/v2/sizing_calibration.h"
 #include "v2_impl_heap.h"
 namespace snowstorm::v2 {
 namespace {
@@ -405,6 +406,8 @@ BOOST_AUTO_TEST_CASE(parked_extension_blocks_nothing) {
     // Enough for the poll's upfront charge and a short answer, not for this extension's work.
     config.responder_budget.peer_burst_units = 26000;
     config.responder_budget.peer_units_per_second = 1;
+    // The budget above was sized for a 16-cell fallback floor, and this case isn't about the floor.
+    config.sizing.fallback_floor_cells = 16;
     SnowstormNode node(config);
     node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
     node.apply(PeerConnected{2, {WIRE_VERSION, 100, true}}, 0);
@@ -2519,7 +2522,9 @@ BOOST_AUTO_TEST_CASE(cumulative_rounds_keep_their_own_sizing_bank) {
     const auto sized = polls_in(second).front();
     BOOST_REQUIRE(sized.mode == PollMode::cumulative);
     BOOST_CHECK_GT(sized.n, cold.n);
-    BOOST_CHECK_EQUAL(sized.n, 40U);  // The built-in model: 40 * 13 / 16 + 8.
+    // The default model: the embedded calibration's S_q(40) at q=0.9.
+    BOOST_CHECK_EQUAL(sized.n, detail::make_calibrated_sizing_model(detail::CalibrationTable::builtin(), 2)->required_symbols(40));
+    BOOST_CHECK_EQUAL(sized.n, 36U);
     BOOST_CHECK_EQUAL(policy->closes, closes);
     // With W empty, a real reply to the probe leaves catch-up at the end of this round.
     node.apply(removal(anchor, 1, 2), now);
@@ -4825,5 +4830,21 @@ BOOST_AUTO_TEST_CASE(measure_first_peel_cost, *boost::unit_test::disabled()) {
         if (index + 1 < rounds) round = open_round(node, now);
     }
 }
+BOOST_AUTO_TEST_CASE(the_sizing_quantile_is_one_the_calibration_measured) {
+    // §6.8: q picks a column of the calibration; there's no interpolation between them.
+    auto config = base_config(1);
+    BOOST_CHECK_EQUAL(config.sizing.fallback_floor_cells, 128u);
+    BOOST_CHECK_EQUAL(config.sizing.fallback_quantile.num, 9u);
+    BOOST_CHECK_EQUAL(config.sizing.fallback_quantile.den, 10u);
+    for (const auto q : {Rational{1, 2}, Rational{3, 4}, Rational{9, 10}, Rational{19, 20}, Rational{99, 100}, Rational{90, 100}}) {
+        config.sizing.fallback_quantile = q;
+        BOOST_CHECK_NO_THROW(SnowstormNode{config});
+    }
+    for (const auto q : {Rational{8, 10}, Rational{1, 1}, Rational{0, 1}, Rational{9, 0}}) {
+        config.sizing.fallback_quantile = q;
+        BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
