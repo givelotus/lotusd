@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <primitives/v2_outputs.h>
 #include <config.h>
 #include <consensus/amount.h>
 #include <consensus/merkle.h>
@@ -309,6 +310,8 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_mineraddress_and_submitsealedblock) {
             UniValue tmpl_req(UniValue::VOBJ);
             tmpl_req.pushKV("mode", "compact_template");
             tmpl_req.pushKV("mineraddress", minerAddr);
+            // A legacy address can only receive a legacy coinbase.
+            tmpl_req.pushKV("coinbase_version", 2);
             req.params = UniValue(UniValue::VARR);
             req.params.push_back(std::move(tmpl_req));
             try {
@@ -335,8 +338,8 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_mineraddress_and_submitsealedblock) {
     CMutableTransaction decoded_cb;
     BOOST_REQUIRE(DecodeHexTx(decoded_cb, cb_hex));
     BOOST_REQUIRE(!decoded_cb.vout.empty());
-    BOOST_CHECK(decoded_cb.vout[0].ToV2Output() ==
-        CTxOut(decoded_cb.vout[0].nValue, expectedMinerSpk).ToV2Output());
+    BOOST_CHECK(decoded_cb.vout[0].IsLegacy());
+    BOOST_CHECK(CoinbaseOutputPaysScript(decoded_cb.vout[0], expectedMinerSpk));
 
     CBlockHeader header;
     BOOST_REQUIRE(DecodeHexBlockHeader(header, header_hex));
@@ -432,7 +435,6 @@ BOOST_AUTO_TEST_CASE(snapshot_template_rejects_unchecked_invalid_native_script) 
         m_coinbase_txns[0]->vout[0].nValue - 2000 * SATOSHI, false_program);
     CMutableTransaction bad;
     bad.nVersion = 7;
-    bad.fHasV2Lock = true;
     bad.nV2Lock = 0;
     CTxIn input(COutPoint(parent.GetId(), 0));
     input.nFlags = 1;
