@@ -337,12 +337,16 @@ BOOST_AUTO_TEST_CASE(T26_no_repeated_cell_index_and_policy_lengths_are_clamped) 
     }
 }
 // Mutation: sending the policy's number unclamped exceeds B, and ignoring the floor starves a decode the floor would allow.
+// v5.27: the expectations take the floor from Config instead of assuming 16.
 BOOST_AUTO_TEST_CASE(T26_bounded_fallback_with_floor) {
     const auto c = make_body(726007);
     struct Row {
         std::uint64_t policy, expected;
     };
-    for (const auto row : {Row{1, 16}, Row{16, 16}, Row{17, 17}, Row{500, 500}, Row{std::numeric_limits<std::uint64_t>::max(), ROOM_AT_128}}) {
+    // v5.27: the floor is a profile value, so it comes from Config and isn't written here.
+    const auto floor = Config{}.sizing.fallback_floor_cells;
+    for (const auto row : {Row{1, floor}, Row{floor, floor}, Row{floor + 1, floor + 1}, Row{500, std::max<std::uint64_t>(floor, 500)},
+                           Row{std::numeric_limits<std::uint64_t>::max(), ROOM_AT_128}}) {
         auto spy = std::make_shared<SpyPolicy>();
         spy->fallback = row.policy;
         Scripted s(0x7271, 1, 128, {c}, with_policy(spy));
@@ -532,4 +536,19 @@ BOOST_AUTO_TEST_CASE(T26_bounded_banks_stop_growing) {
         BOOST_CHECK_LE(spy->samples.size(), MIN_PEERS * (round + 1));
     }
 }
+// v5.27 §6.8 profile table, and the retirement map's "Fallback floor" row: with the default Config a responder's fallback
+// is at least 128 cells, capped by room. Mutation: keeping v5.26's floor of 16 sends fewer cells than 128 here.
+BOOST_AUTO_TEST_CASE(T26_default_fallback_floor_is_the_profile_value) {
+    BOOST_CHECK_EQUAL(Config{}.sizing.fallback_floor_cells, 128U);
+    const auto c = make_body(726018);
+    Scripted s(0x727a, 1, 128, {c});
+    const auto id = s.host.id_of(s.node, c);
+    s.host.inject(s.node, s.peers[0], ow::encode(undecodable_poll(s.host.stats(s.node), {id}, 1)));
+    const auto reply = reply_from(s.host, s.node, s.peers[0]);
+    const auto *fallback = std::get_if<ow::Reply>(&reply);
+    BOOST_REQUIRE(fallback != nullptr);
+    BOOST_CHECK_GE(fallback->cells.size(), std::min<std::uint64_t>(128, ROOM_AT_128));
+    BOOST_CHECK_LE(fallback->cells.size(), ROOM_AT_128);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
