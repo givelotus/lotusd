@@ -249,6 +249,8 @@ public:
     Actions apply(NodeId, const Event &);
     /** The actions of the most recent apply on this node. */
     const Actions &last_actions(NodeId) const;
+    /** The Time of the latest call the host made to a node. A sans-IO core's notion of now. */
+    Time last_call_time(NodeId) const;
 
     void cut_request(NodeId);
     void body_rule(NodeId, PeerId, ShortId, BodyRule);
