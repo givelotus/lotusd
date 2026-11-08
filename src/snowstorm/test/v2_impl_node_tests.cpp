@@ -939,7 +939,7 @@ BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     admitted.body_tx_hash = stranger->tx_hash();
     node.apply(admitted, ++now);
     BOOST_REQUIRE(state() == RecordState::awaiting_admission);
-    // W empties, and the idle cut's return step leaves the record dormant.
+    // W empties. The idle cut's return step keeps the record and its FINAL-in item (v5.28).
     node.apply(removal(common, 1, 2), ++now);
     BOOST_REQUIRE(node.stats().idle);
     const auto before = node.stats().counters.cuts_performed;
@@ -950,10 +950,17 @@ BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     }
     BOOST_REQUIRE_GT(node.stats().counters.cuts_performed, before);
     BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
+    BOOST_REQUIRE(state() == RecordState::awaiting_admission);
+    BOOST_REQUIRE(final_in());
     const auto expired_before = node.stats().counters.awaiting_admission_expired;
-    node.apply(TimerFired{}, now + base_config(5).awaiting_admission_limit + 1);
+    const auto expiry = node.apply(TimerFired{}, now + base_config(5).awaiting_admission_limit + 1);
     BOOST_CHECK(node.stats().records.empty());
-    BOOST_CHECK_EQUAL(node.stats().counters.awaiting_admission_expired, expired_before + 1);
+    // The item was still FINAL-in, so the expiry is an abandoned wait, not a plain expiry.
+    BOOST_CHECK_EQUAL(node.stats().counters.awaiting_admission_expired, expired_before);
+    BOOST_CHECK(std::any_of(expiry.begin(), expiry.end(), [](const auto &action) {
+        const auto *anomaly = std::get_if<ProtocolAnomaly>(&action);
+        return anomaly != nullptr && anomaly->kind == Anomaly::final_in_wait_abandoned;
+    }));
 }
 /** §3.1: a parent requirement is met by TxId, so a second tracked variant doesn't hold the child. */
 BOOST_AUTO_TEST_CASE(parent_requirement_is_met_by_txid) {
@@ -1327,7 +1334,7 @@ BOOST_AUTO_TEST_CASE(wire_additions_of_contract_v5) {
     BOOST_CHECK(parse(frame(poll)).error == ParseError::invalid_field);
 }
 /** §8.5: 30 rounds on the clock mark a set contested. Its members leave W and cuts, the mark
- * survives an idle cut's return step, and it clears at tip reset. */
+ * and the members' active class survive an idle cut, and the mark clears at tip reset. */
 BOOST_AUTO_TEST_CASE(conflict_set_becomes_contested_at_the_bound) {
     auto node = connected_node(8, 30);
     const TxHandle left = std::make_shared<Body>(1, std::vector<OutPointKey>{{make_id(50, 3), 0}});
@@ -1357,12 +1364,14 @@ BOOST_AUTO_TEST_CASE(conflict_set_becomes_contested_at_the_bound) {
     BOOST_CHECK(!body_of(stats, left).effective_in);
     BOOST_CHECK(!body_of(stats, right).effective_in);
     // §8.5: both are contested and neither is blocked, so their items go on gaining evidence.
-    // The idle cut returns them to U and doesn't select them, and the marks outlast it.
+    // From v5.28 the idle cut keeps them active with their items, and the marks outlast it.
     now += 100000000;
     node.apply(EpochCutRequest{}, now);
     stats = node.stats();
-    BOOST_CHECK(body_of(stats, left).body_class == BodyClass::open);
-    BOOST_CHECK(body_of(stats, right).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, left).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, right).body_class == BodyClass::active);
+    BOOST_CHECK(!body_of(stats, left).effective_in);
+    BOOST_CHECK(!body_of(stats, right).effective_in);
     BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
     // A tip reset clears the marks and clocks, and both sides are selected again.
     node.apply(tip_event({{left, 1}, {right, 2}}, 2), now);
@@ -2704,9 +2713,10 @@ OpenRound next_round_when_due(SnowstormNode &node, Time &now, Time limit) {
     return round;
 }
 } // namespace
-/** §5.4: a repeated identical automatic idle cut opens its next round no sooner than one idle poll
- * interval after the previous start, and only that round. */
-BOOST_AUTO_TEST_CASE(repeated_idle_cut_paces_its_next_round) {
+/** §5.4 (v5.28): an idle cut keeps a voted-down body active with its tally and doesn't select it
+ * again. With W empty its rounds come at the idle interval, and once FINAL-out it stays retired
+ * until the tip. A new arrival is then selected and polled at once. */
+BOOST_AUTO_TEST_CASE(an_idle_cut_keeps_a_voted_down_body) {
     auto config = base_config(5);
     config.idle_poll_interval = 500000;
     config.repeat_cut_hold = 0;
@@ -2717,34 +2727,46 @@ BOOST_AUTO_TEST_CASE(repeated_idle_cut_paces_its_next_round) {
     Time now = 1000;
     constexpr Time LIMIT = 2000000;
     const auto start_of = [&] { return node.stats().round.start; };
-    // Tip cut, then a first automatic cut: nothing to compare with, so no pacing.
     auto round = next_round_when_due(node, now, LIMIT);
     refuse_round(node, now, round);
+    auto stats = node.stats();
+    BOOST_REQUIRE(stats.idle);
+    BOOST_CHECK(body_of(stats, body).body_class == BodyClass::active);
+    const auto out_after_one = item_of(stats, id_of(body)).count_out;
+    BOOST_CHECK_GT(out_after_one, 0U);
+    const auto cuts = stats.counters.cuts_performed;
     auto previous = start_of();
     round = next_round_when_due(node, now, LIMIT);
-    BOOST_CHECK_LT(start_of() - previous, 500000);
-    // The next automatic cut selects the same body: paced.
-    refuse_round(node, now, round);
-    previous = start_of();
-    round = next_round_when_due(node, now, LIMIT);
+    stats = node.stats();
+    // W emptied, so a cut ran; it selected nothing and kept the body's class and counters.
+    BOOST_CHECK_GT(stats.counters.cuts_performed, cuts);
+    BOOST_CHECK(body_of(stats, body).body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(body)).count_out, out_after_one);
     BOOST_CHECK_GE(start_of() - previous, 500000);
-    // A round that keeps the body is followed by an ordinary one, not another paced one.
-    const auto keep = sorted_ids({body});
-    for (const auto &[peer, poll] : round.polls) node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, keep))}, now);
-    BOOST_REQUIRE(!node.stats().round.open);
-    previous = start_of();
-    round = next_round_when_due(node, now, LIMIT);
-    BOOST_CHECK_LT(start_of() - previous, 500000);
-    // Vote it out twice more, to reach a paced state, and then a changed U ends it.
-    refuse_round(node, now, round);
-    round = next_round_when_due(node, now, LIMIT);
-    refuse_round(node, now, round);
-    previous = start_of();
+    // Refusals go on adding to the same tally until the item is FINAL-out and the body retired.
+    for (int i = 0; i < 100 && body_of(node.stats(), body).body_class == BodyClass::active; ++i) {
+        refuse_round(node, now, round);
+        if (body_of(node.stats(), body).body_class != BodyClass::active) break;
+        round = next_round_when_due(node, now, LIMIT);
+    }
+    stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, body).body_class == BodyClass::retired);
+    BOOST_CHECK(item_of(stats, id_of(body)).finality == Finality::final_out);
+    // Later idle rounds and cuts leave it retired: it isn't selected again before the tip.
+    for (int i = 0; i < 5; ++i) {
+        round = next_round_when_due(node, now, LIMIT);
+        refuse_round(node, now, round);
+    }
+    BOOST_CHECK(body_of(node.stats(), body).body_class == BodyClass::retired);
+    BOOST_CHECK(item_of(node.stats(), id_of(body)).finality == Finality::final_out);
+    const auto admitted_at = now;
     node.apply(TxAdmitted{{arrival, 2}, 2}, now);
     round = next_round_when_due(node, now, LIMIT);
-    BOOST_CHECK_LT(start_of() - previous, 500000);
+    BOOST_CHECK(body_of(node.stats(), arrival).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(node.stats(), body).body_class == BodyClass::retired);
+    BOOST_CHECK_LT(start_of() - admitted_at, 500000);
 }
-/** §5.4: a tip reset forgets the previous cut, so the same set isn't taken for a repeat. */
+/** §5.4: a tip reset ends the kept evidence, so a voted-down body is selected again and polled at once. */
 BOOST_AUTO_TEST_CASE(tip_reset_ends_cut_pacing) {
     auto config = base_config(5);
     config.idle_poll_interval = 500000;
@@ -2999,112 +3021,108 @@ BOOST_AUTO_TEST_CASE(plurality_floor_comes_from_config) {
     BOOST_CHECK_GT(plurality_rounds(1, 12, 11), 0U);
     BOOST_CHECK_EQUAL(plurality_rounds(0, 12, 11), 0U);
 }
-namespace {
-/** A peer's poll disclosing one ID this node doesn't have. */
-Poll disclosing_poll(SnowstormNode &node, ShortId id, PollId poll_id) {
-    auto poll = prefix_poll(node.stats(), 1, 8);
-    poll.header.poll_id = poll_id;
-    poll.cells[0] = Cell{};
-    ScheduleIterator it(id, poll.cells.size() - 1);
-    while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
-    return poll;
-}
-SnowstormNode hold_node(Time hold) {
-    auto config = base_config(5);
-    config.idle_poll_interval = 500000;
-    config.repeat_cut_hold = hold;
-    SnowstormNode node(config);
-    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
-    return node;
-}
-/** Refuses the body until the next round is paced, and returns how long that took. */
-Time refuse_until_paced(SnowstormNode &node, Time &now, OpenRound &round, Time limit) {
-    const auto start = now;
-    while (now - start < limit) {
-        refuse_round(node, now, round);
-        // A round can open at once, and the hold needs time to pass.
-        now += 20000;
-        const auto previous = node.stats().round.start;
-        round = next_round_when_due(node, now, 2000000);
-        if (node.stats().round.start - previous >= 500000) return now - start;
-    }
-    BOOST_FAIL("never paced");
-    return 0;
-}
-} // namespace
-/** §5.4: repeats aren't paced until the first cut of the run is `repeat_cut_hold` old. */
-BOOST_AUTO_TEST_CASE(repeated_cuts_are_paced_after_the_hold) {
-    constexpr Time HOLD = 3000000;
-    auto node = hold_node(HOLD);
-    const auto body = tx(1), arrival = tx(2);
-    node.apply(tip_event({{body, 1}}), 0);
-    Time now = 1000;
-    auto round = next_round_when_due(node, now, 2000000);
-    const auto paced_after = refuse_until_paced(node, now, round, 3 * HOLD);
-    BOOST_CHECK_GE(paced_after, HOLD - 500000);
-    BOOST_CHECK_LE(paced_after, HOLD + 1000000);
-    // A changed U ends pacing and restarts the hold: the same wait again.
-    refuse_round(node, now, round);
-    node.apply(TxAdmitted{{arrival, 2}, 2}, now);
-    round = next_round_when_due(node, now, 2000000);
-    const auto again = refuse_until_paced(node, now, round, 3 * HOLD);
-    BOOST_CHECK_GE(again, HOLD - 500000);
-}
-/** §5.4: a change to U restarts the hold even when the next cut gives the same root as the last. */
-BOOST_AUTO_TEST_CASE(a_changed_u_restarts_the_hold_for_the_same_root) {
-    constexpr Time HOLD = 3000000;
-    auto node = hold_node(HOLD);
-    node.apply(tip_event({{tx(1), 1}}), 0);
-    Time now = 1000;
-    auto round = next_round_when_due(node, now, 2000000);
-    (void)refuse_until_paced(node, now, round, 3 * HOLD);
-    refuse_round(node, now, round);
-    const auto arrival = tx(2);
-    node.apply(TxAdmitted{{arrival, 2}, 2}, now);
-    node.apply(removal(arrival, 2, 3), now);
-    round = next_round_when_due(node, now, 2000000);
-    BOOST_CHECK_GE(refuse_until_paced(node, now, round, 3 * HOLD), HOLD - 500000);
-}
-/** §5.4: the default hold is 4 s, zero paces from the first repeat, and a negative one is refused. */
+/** §5.4: the default hold is 4 s, zero is accepted, and a negative one is refused. Under v5.28 a
+ * repeat selects nothing new, so it is an empty cut and ends pacing; the hold has no other effect. */
 BOOST_AUTO_TEST_CASE(repeat_cut_hold_values) {
     BOOST_CHECK_EQUAL(Config{}.repeat_cut_hold, 4000000);
-    auto node = hold_node(0);
-    node.apply(tip_event({{tx(1), 1}}), 0);
-    Time now = 1000;
-    auto round = next_round_when_due(node, now, 2000000);
-    BOOST_CHECK_LE(refuse_until_paced(node, now, round, 3000000), 1200000);
     auto config = base_config(5);
+    config.repeat_cut_hold = 0;
+    BOOST_CHECK_NO_THROW(SnowstormNode{config});
     config.repeat_cut_hold = -1;
     BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
 }
-/** §5.4: a requested cut neither counts as a repeat nor ends pacing, and nor does a disclosure while
- * idle: both leave the run of repeats and its hold where they were. */
-BOOST_AUTO_TEST_CASE(requested_cut_and_disclosure_leave_the_hold) {
-    constexpr Time HOLD = 2000000;
-    auto node = hold_node(HOLD);
-    node.apply(tip_event({{tx(1), 1}}), 0);
+namespace {
+/** A node with `peers` peers whose one tip body was voted down in a round, so W is empty and the
+ * body is kept active, stored OUT, with a nonterminal OUT run. */
+struct KeptOut {
+    SnowstormNode node;
+    TxHandle body;
+    Time now = 1000;
+    OpenRound round;
+    KeptOut(PeerId peers, TxHandle kept) : node(connected_node(peers)), body(std::move(kept)) {
+        node.apply(tip_event({{body, 1}}), 0);
+        round = next_round_when_due(node, now, 2000000);
+        refuse_round(node, now, round);
+        const auto stats = node.stats();
+        BOOST_REQUIRE(stats.idle);
+        BOOST_REQUIRE(body_of(stats, body).body_class == BodyClass::active);
+        BOOST_REQUIRE(item_of(stats, id_of(body)).preference == Preference::out);
+        BOOST_REQUIRE(item_of(stats, id_of(body)).finality == Finality::none);
+        BOOST_REQUIRE_GT(item_of(stats, id_of(body)).run_length, 0U);
+    }
+    void cut() {
+        const auto cuts = node.stats().counters.cuts_performed;
+        for (int i = 0; i < 8 && node.stats().counters.cuts_performed == cuts; ++i) node.apply(TimerFired{}, now += 1000);
+        BOOST_REQUIRE_GT(node.stats().counters.cuts_performed, cuts);
+    }
+};
+} // namespace
+/** §5.4 condition 1 (v5.28): an arrival conflicting only with a kept active body isn't selected. It
+ * becomes active, stored OUT with zero counters, so both sides are voted on. The kept body is a child
+ * of a kept parent stored OUT, so it doesn't contribute to W and the node stays idle for the cut. */
+BOOST_AUTO_TEST_CASE(a_rival_of_a_kept_active_body_is_activated_out) {
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto parent = tx(5);
+    const TxHandle kept = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}, shared});
+    auto node = connected_node(8);
+    node.apply(tip_event({{parent, 1}, {kept, 2}}), 0);
     Time now = 1000;
     auto round = next_round_when_due(node, now, 2000000);
-    (void)refuse_until_paced(node, now, round, 3 * HOLD);
-    // Past the hold. A disclosure between rounds: W is empty, so the node is idle.
     refuse_round(node, now, round);
+    auto stats = node.stats();
+    BOOST_REQUIRE(stats.idle);
+    BOOST_REQUIRE(body_of(stats, kept).body_class == BodyClass::active);
+    BOOST_REQUIRE(item_of(stats, id_of(kept)).preference == Preference::out);
+    const auto tally = item_of(stats, id_of(kept)).count_out;
+    const auto rival = spender(2, shared);
+    node.apply(TxAdmitted{{rival, 3}, 2}, now);
     BOOST_REQUIRE(node.stats().idle);
-    const auto before = node.stats().counters.idle_disclosures;
-    node.apply(WireMessage{1, frame(disclosing_poll(node, 0x1234567, 77))}, now);
-    BOOST_CHECK_EQUAL(node.stats().counters.idle_disclosures, before + 1);
-    auto previous = node.stats().round.start;
-    round = next_round_when_due(node, now, 2000000);
-    BOOST_CHECK_GE(node.stats().round.start - previous, 500000);
-    // A requested cut between rounds: the next automatic cut still repeats the same root, past the hold.
-    refuse_round(node, now, round);
     const auto cuts = node.stats().counters.cuts_performed;
-    node.apply(EpochCutRequest{}, now);
-    BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, cuts + 1);
-    round = next_round_when_due(node, now, 2000000);
-    refuse_round(node, now, round);
-    previous = node.stats().round.start;
-    round = next_round_when_due(node, now, 2000000);
-    BOOST_CHECK_GE(node.stats().round.start - previous, 500000);
+    for (int i = 0; i < 8 && node.stats().counters.cuts_performed == cuts; ++i) node.apply(TimerFired{}, now += 1000);
+    stats = node.stats();
+    BOOST_REQUIRE_GT(stats.counters.cuts_performed, cuts);
+    BOOST_CHECK(body_of(stats, rival).body_class == BodyClass::active);
+    BOOST_CHECK(item_of(stats, id_of(rival)).preference == Preference::out);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(rival)).count_in + item_of(stats, id_of(rival)).count_out, 0U);
+    BOOST_CHECK(body_of(stats, kept).body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(kept)).count_out, tally);
+}
+/** §5.4 condition 2 (v5.28): a kept active parent, stored OUT, is neither in O nor selected, so its
+ * child waits in U. */
+BOOST_AUTO_TEST_CASE(a_kept_active_parent_leaves_its_child_in_u) {
+    KeptOut f(8, tx(1));
+    const TxHandle child = std::make_shared<Body>(3, std::vector<OutPointKey>{OutPointKey{f.body->txid(), 0}});
+    f.node.apply(TxAdmitted{{child, 2}, 2}, f.now);
+    f.cut();
+    const auto stats = f.node.stats();
+    BOOST_CHECK(body_of(stats, child).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, f.body).body_class == BodyClass::active);
+}
+/** §8.1 (v5.28): a K raised at an idle cut clears the kept nonterminal runs at the next round, never
+ * the counters. With K unchanged the run goes on. */
+BOOST_AUTO_TEST_CASE(a_k_raise_at_an_idle_cut_clears_kept_runs_only) {
+    const auto refuse_again = [](KeptOut &f) {
+        f.round = next_round_when_due(f.node, f.now, 2000000);
+        refuse_round(f.node, f.now, f.round);
+    };
+    KeptOut same(8, tx(1));
+    const auto kept = item_of(same.node.stats(), id_of(same.body));
+    refuse_again(same);
+    BOOST_CHECK_EQUAL(same.node.stats().latched_k, 8U);
+    BOOST_CHECK_EQUAL(item_of(same.node.stats(), id_of(same.body)).run_length, kept.run_length + 1);
+    KeptOut raised(7, tx(1));
+    const auto before = item_of(raised.node.stats(), id_of(raised.body));
+    BOOST_REQUIRE_EQUAL(raised.node.stats().latched_k, 7U);
+    raised.node.apply(PeerConnected{8, {WIRE_VERSION, 100, true}}, raised.now);
+    refuse_again(raised);
+    const auto stats = raised.node.stats();
+    BOOST_CHECK_EQUAL(stats.latched_k, 8U);
+    const auto after = item_of(stats, id_of(raised.body));
+    // The run restarted with this round's votes, and the counters kept the earlier ones.
+    BOOST_CHECK_EQUAL(after.run_length, 1U);
+    BOOST_CHECK_GT(after.count_out, before.count_out);
+    BOOST_CHECK_EQUAL(after.count_in, before.count_in);
+    BOOST_CHECK(after.preference == Preference::out);
 }
 namespace {
 /** A tip with a parent and an anchor, and a child this node has only as Pending, with its parent
@@ -4290,10 +4308,10 @@ BOOST_AUTO_TEST_CASE(hold_scope_is_required_with_hold_budget_and_illegal_otherwi
         }
     }
 }
-/** §5.4: `min_cut_interval` delays only a cut that returns no body. A parent fetched after its child
- * leaves both active and out of W, so when the anchor goes the cut runs at the next timer however long
- * the interval. With nothing to return, a first selection still waits for it. */
-BOOST_AUTO_TEST_CASE(a_cut_that_returns_a_body_ignores_the_interval) {
+/** §5.4 (v5.28): `min_cut_interval` delays every automatic idle cut. A parent fetched after its child
+ * leaves both active and out of W. When the anchor goes, the due cut waits for the interval, and when it
+ * runs it keeps both active rather than returning them. A first selection waits for it too. */
+BOOST_AUTO_TEST_CASE(min_cut_interval_delays_every_idle_cut) {
     constexpr Time INTERVAL = 1000000000;
     auto config = base_config(5);
     config.min_cut_interval = INTERVAL;
@@ -4304,6 +4322,7 @@ BOOST_AUTO_TEST_CASE(a_cut_that_returns_a_body_ignores_the_interval) {
     node.apply(tip_event({{anchor, 1}, {child, 2}}), 0);
     Time now = 1000000;
     node.apply(EpochCutRequest{}, now);
+    const auto requested_at = now;
     auto ids = node.stats().advertised_ids;
     ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(parent)), id_of(parent));
     FetchId fetch{};
@@ -4328,11 +4347,14 @@ BOOST_AUTO_TEST_CASE(a_cut_that_returns_a_body_ignores_the_interval) {
     BOOST_REQUIRE(body_of(stats, parent).body_class == BodyClass::active);
     const auto cuts = stats.counters.cuts_performed;
     node.apply(TimerFired{}, ++now);
+    BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, cuts);
+    now = requested_at + INTERVAL;
+    node.apply(TimerFired{}, now);
     stats = node.stats();
     BOOST_CHECK_EQUAL(stats.counters.cuts_performed, cuts + 1);
-    BOOST_CHECK(body_of(stats, parent).effective_in);
-    BOOST_CHECK(body_of(stats, child).effective_in);
-    // Nothing active or retired is left once both go, so the next body waits for the interval.
+    BOOST_CHECK(body_of(stats, parent).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, child).body_class == BodyClass::active);
+    // Once both go, the next body waits for the interval from this cut.
     const auto cut_at = now;
     node.apply(removal(child, 2, 7), ++now);
     node.apply(removal(parent, 5, 8), ++now);

@@ -2,7 +2,8 @@
 // Distributed under the MIT software license, see COPYING.
 //
 // The idle rules marked [SIM] in §§5.4 and 7.1, kept together because the simulation lane may
-// change them: what an idle disclosure does, and the return step of a performed cut.
+// change them: what an idle disclosure does, and the return step of a performed cut, which from
+// v5.28 keeps the evidence (Q1).
 #include "node_impl.h"
 #include "node_vote_rules.h"
 namespace snowstorm::v2 {
@@ -60,42 +61,10 @@ void SnowstormNode::Impl::clear_cut_window() noexcept {
     round_window_cut_ = false;
     round_window_cut_empty_ = false;
 }
-/** §5.4 [D10]: every performed cut first returns active and retired bodies to U and discards
- * item state. Records go dormant. W is empty here, so no root run is lost. */
+/** §5.4 (v5.28, Q1): the evidence is kept. Every active and retired body keeps its class and item
+ * state, and every live record its recovery_epoch, item state and final_in_waiting state, until the
+ * freeze or the tip. Only the root run clears, and with W empty there's none to lose. */
 void SnowstormNode::Impl::return_step() {
-    invalidate_reference();
-    clear_repairs();
-    for (auto it = records_.begin(); it != records_.end();) {
-        const auto id = it->first;
-        const bool waiting = it->second.state == RecordState::final_in_waiting;
-        ++it;
-        if (waiting) end_record(id, false);
-    }
-    // Retained replies stay invariant under the net Ref change of §6.7.
-    std::vector<ShortId> reference;
-    if (!round_.retained.empty()) collect_reference(reference);
-    for (auto &[id, record] : records_) {
-        // A record that retried and now awaits admission keeps that state's own limit (§7.5).
-        if (record.waited && record.state != RecordState::awaiting_admission) clear_deadline(id, record);
-        record.waited = false;
-        record.recovery_epoch = 0;
-    }
-    walk_stale_ = true;
-    for (auto &body : bodies_) {
-        if (body.cls == BodyClass::active) { --active_bodies_; }
-        else if (body.cls == BodyClass::retired) { --retired_bodies_; }
-        else continue;
-        body.cls = BodyClass::open;
-        body.in_w = false;
-        body.blocked_conflict = false;
-        body.blocked_dependency = false;
-        ++open_bodies_;
-    }
-    w_bodies_ = 0;
-    candidate_ids_ = 0;
-    items_.clear();
-    clear_sketch();
     clear_root_run();
-    for (const auto id : reference) ref_delta(id, Sign::negative);
 }
 } // namespace snowstorm::v2

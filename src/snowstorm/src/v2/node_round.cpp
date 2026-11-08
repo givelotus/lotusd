@@ -51,6 +51,9 @@ void SnowstormNode::Impl::open_round() {
     bool lowered = false;
     if (k == 0) {
         k = std::min(d, config_.sample_size);
+        // §8.1 (v5.28): after an idle cut, items kept their runs at the old K. A different K clears
+        // their nonterminal runs, never the counters.
+        lowered = kept_runs_k_ != 0 && k != kept_runs_k_;
     } else if (rules::lowers_k(d, k)) {
         k = d;
         lowered = true;
@@ -88,6 +91,7 @@ void SnowstormNode::Impl::open_round() {
         return;
     }
     latched_k_ = k;
+    kept_runs_k_ = 0;
     if (lowered) clear_nonterminal_runs();
     rng_state_ = rng;
 

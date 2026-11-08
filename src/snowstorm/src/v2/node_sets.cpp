@@ -224,8 +224,9 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     if (rejected_.count(id) != 0) ++counters_.rejected_id_admissions;
     local_rejected_.erase(id);  // §7.3: independent admission lifts the local mark.
     const bool targeted = record_it != records_.end() && record_it->second.recovery_epoch == epoch_;
-    if (targeted && hash_matches && !is_idle()) {
-        // §7.4 row 1: the live target receives this body.
+    if (targeted && hash_matches) {
+        // §7.4 row 1: the live target receives this body, with W empty or not (v5.28): a record kept
+        // across an idle cut still targets the current epoch.
         if (conflicts_frozen(inputs, nullptr)) {
             const auto item = items_.find(id);
             if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id, key);
@@ -879,6 +880,9 @@ void SnowstormNode::Impl::perform_cut() {
     std::uint64_t selected{}, deferred{};
     select_open_bodies(selected, deferred);
     ++counters_.cuts_performed;
+    // §8.1 (v5.28): items keep their runs across an idle cut, so the next round's relatch compares
+    // with the K they ran at.
+    if (latched_k_ != 0) kept_runs_k_ = latched_k_;
     last_cut_ = now_;
     epoch_started_ = now_;
     epoch_rounds_ = 0;
@@ -888,8 +892,14 @@ void SnowstormNode::Impl::perform_cut() {
     last_cut_selected_ = selected;
     out_.emplace_back(CutReport{epoch_, true, selected, deferred});
 }
+/** §§5.4,8.4: this epoch voted the ID out: a FINAL-out item, kept across idle cuts. */
+bool SnowstormNode::Impl::voted_out(ShortId id) const {
+    const auto item = items_.find(id);
+    return item != items_.end() && item->second.finality == Finality::final_out;
+}
 /** §5.4: Kahn's order over open bodies with ties by ascending incarnation. A body whose parent
- * is deferred is never released, which has the same result as visiting it to defer it. */
+ * is deferred is never released, which has the same result as visiting it to defer it. A kept
+ * active parent is neither frozen nor selected, so its child waits in U (v5.28). */
 void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint64_t &deferred) {
     // Ties use the body's key, so a host that repeats an incarnation can't make order depend on addresses.
     const auto later = [](BodyPtr a, BodyPtr b) {
@@ -921,12 +931,15 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
         const auto body = ready.top();
         ready.pop();
         if (body->contested) continue;  // §5.4 condition 3.
+        if (voted_out(body->id)) continue;  // §5.4 condition 4 (v5.28).
         if (conflicts_frozen(body->tx->spent_inputs(), body)) continue;
+        // §5.4 condition 1: a selected body, or an active body kept from before the cut (v5.28). Bodies
+        // chosen here become active only after the visit, so `active` means kept.
         bool blocked = false;
         for (const auto &input : body->tx->spent_inputs()) {
             const auto range = spent_.equal_range(input);
             for (auto it = range.first; it != range.second && !blocked; ++it) {
-                blocked = it->second != body && it->second->kept;
+                blocked = it->second != body && (it->second->kept || it->second->cls == BodyClass::active);
             }
             if (blocked) break;
         }
@@ -1015,6 +1028,7 @@ void SnowstormNode::Impl::freeze() {
     w_bodies_ = 0;
     candidate_ids_ = 0;
     items_.clear();
+    kept_runs_k_ = 0;
     clear_sketch();
     clear_root_run();
     prefix_view_ = working_view_;
