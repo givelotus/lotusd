@@ -138,7 +138,8 @@ void Transcript::action(std::uint64_t node, Time time, const Action &action) {
                 b.push_back(a.performed ? 1 : 0);
                 u64(b, a.selected);
                 u64(b, a.deferred);
-            } else if constexpr (std::is_same_v<T, HeldEvictable>) {
+            } else if constexpr (std::is_same_v<T, HeldEvictable> || std::is_same_v<T, HeldEvictableWithdrawn>) {
+                // The variant index above tells a withdrawal from a naming.
                 append(b, a.key.txid);
                 append(b, a.key.tx_hash);
                 u64(b, a.incarnation);
