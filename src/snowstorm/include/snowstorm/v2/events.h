@@ -177,8 +177,14 @@ struct HeldEvictable {
     TxKey key;
     Incarnation incarnation{};
 };
+/** §§1.3,6.11 (v5.29): a body this core named HeldEvictable has yielded to the network, so the host
+ * treats it as un-named and returns its moved room as at a drop or the tip (§1.5 item 11). */
+struct HeldEvictableWithdrawn {
+    TxKey key;
+    Incarnation incarnation{};
+};
 /** §1.3: every core effect, in deterministic order. */
-using Action = std::variant<Send, FetchBody, Frozen, PeerMisbehaved, ProtocolAnomaly, CutReport, ScheduleTimer, HeldEvictable>;
+using Action = std::variant<Send, FetchBody, Frozen, PeerMisbehaved, ProtocolAnomaly, CutReport, ScheduleTimer, HeldEvictable, HeldEvictableWithdrawn>;
 using Actions = std::vector<Action>;
 } // namespace snowstorm::v2
 /** @} */
