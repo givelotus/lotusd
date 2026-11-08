@@ -771,9 +771,11 @@ public:
                 require(transcript.bytes().size() <= options.max_retained_transcript_bytes,
                         "the retained transcript reached max_retained_transcript_bytes");
             }
+            position_ = static_cast<std::size_t>(&action - actions.data());
             std::visit([&](const auto &value) { dispatch(n, value); }, action);
         }
     }
+    std::size_t position_{};
     void dispatch(NodeId n, const ScheduleTimer &t) {
         node(n).ledger.timers.push_back(t.at);
         const auto generation_time = checked_later(std::max(t.at, now()), 0);
@@ -790,6 +792,13 @@ public:
         node(n).ledger.cut_at.push_back(now());
     }
     void dispatch(NodeId n, const HeldEvictable &e) { node(n).ledger.evictable.push_back(e); }
+    /** §§1.3,6.11 v5.29: the host treats a withdrawn body as un-named. A template, so it compiles only where the
+     * Action variant holds the type. */
+    template <class W>
+        requires std::is_same_v<W, HeldEvictableWithdrawn>
+    void dispatch(NodeId n, const W &w) {
+        node(n).ledger.withdrawn.push_back({w.key, w.incarnation, now(), position_});
+    }
 
     // --- Wire transport, as in the v1 host. -----------------------------------------------
     void deliver(NodeId n, PeerId p, Bytes bytes, std::optional<DeliveryObservation> supplied = {}) {
