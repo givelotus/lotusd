@@ -1228,17 +1228,20 @@ LatencyReport Host::latency_report(NodeId n) const {
             if (admitted != owner.admitted_at.end()) report.completed.push_back(owner.ledger.frozen_at[i] - admitted->second);
         }
     }
-    for (const auto &[key, live] : owner.live) {
-        if (frozen.contains(key)) continue;
-        const auto admitted = owner.admitted_at.find(key);
-        report.open_ages.push_back(admitted == owner.admitted_at.end() ? 0 : now() - admitted->second);
+    const auto stats = owner.core->stats();
+    for (const auto &body : stats.bodies) {
+        if (!body.live || frozen.contains(body.key)) continue;
+        if (body.body_class != BodyClass::open && body.body_class != BodyClass::active) continue;
+        const auto admitted = owner.admitted_at.find(body.key);
+        const auto age = admitted == owner.admitted_at.end() ? 0 : now() - admitted->second;
+        (body.body_class == BodyClass::open ? report.open_ages : report.active_ages).push_back(age);
     }
     std::optional<Time> last_cut;
     for (std::size_t i = 0; i < owner.ledger.cuts.size(); ++i) {
         if (owner.ledger.cuts[i].performed) last_cut = owner.ledger.cut_at[i];
     }
     const bool frozen_since = last_cut && !owner.ledger.frozen_at.empty() && owner.ledger.frozen_at.back() >= *last_cut &&
-                              owner.ledger.frozen.back().epoch == owner.core->stats().epoch;
+                              owner.ledger.frozen.back().epoch == stats.epoch;
     if (last_cut && !frozen_since) report.unfinished_epoch_elapsed = now() - *last_cut;
     return report;
 }
