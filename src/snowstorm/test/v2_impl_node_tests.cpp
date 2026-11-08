@@ -4577,11 +4577,13 @@ BOOST_AUTO_TEST_CASE(stats_report_backlog_epoch_sizing_and_decode_outcomes) {
     auto s = node.stats();
     // The built-in model has no table.
     BOOST_CHECK((s.sizing_digest == std::array<Byte, 32>{}));
+    BOOST_CHECK(!s.epoch_has_started);
     BOOST_CHECK_EQUAL(s.epoch_started, 0);
     BOOST_CHECK_EQUAL(s.open_backlog, 0U);
     BOOST_CHECK(!s.oldest_open_admitted);
     node.apply(tip_event({{tx(1), 1}}), 1000);
     s = node.stats();
+    BOOST_CHECK(s.epoch_has_started);
     BOOST_CHECK_EQUAL(s.epoch_started, 1000);
     BOOST_CHECK_EQUAL(s.epoch_elapsed, 0);
     BOOST_CHECK_EQUAL(s.epoch_rounds, 0U);
