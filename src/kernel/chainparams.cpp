@@ -5,6 +5,8 @@
 
 #include <kernel/chainparams.h>
 
+#include <primitives/v2_outputs.h>
+
 #include <chainparamsconstants.h>
 #include <chainparamsseeds.h>
 #include <consensus/amount.h>
@@ -27,29 +29,21 @@ static CBlock CreateGenesisBlock(const char *pszTimestamp,
                                  uint64_t nTime, uint64_t nNonce,
                                  uint32_t nBits, uint32_t nVersion,
                                  const Amount genesisReward) {
-    CMutableTransaction txNew;
-    txNew.nVersion = 7;
-    txNew.vin.resize(1);
-    txNew.vout.resize(1);
-    txNew.vin[0].nFlags = 2;
-    txNew.vin[0].scriptSig =
+    // A V2 coinbase. Its coinbase data is the classic genesis scriptSig and
+    // its output is the V0-leaf V2 output over the classic genesis script.
+    const CScript coinbaseScriptSig =
         CScript() << 486604799 << CScriptNum(4)
                   << std::vector<uint8_t>((const uint8_t *)pszTimestamp,
                                           (const uint8_t *)pszTimestamp +
                                               strlen(pszTimestamp));
+    CMutableTransaction txNew;
+    txNew.nVersion = 7;
+    txNew.vin.resize(1);
+    txNew.vin[0].nFlags = 2;
     txNew.vin[0].fHasCoinbaseData = true;
-    txNew.vin[0].vCoinbaseData.assign(txNew.vin[0].scriptSig.begin(),
-                                      txNew.vin[0].scriptSig.end());
-    // Genesis intentionally commits this fixed opaque root; it is not a
-    // spendable legacy-script-to-native payment conversion. Preserve its
-    // exact existing output wire bytes and chain identity explicitly.
-    lotus::v2::Output genesis_output;
-    genesis_output.value = static_cast<uint64_t>(genesisReward / SATOSHI);
-    genesis_output.branches = {lotus::v2::BranchLeaf(
-        std::span<const uint8_t>(genesisOutputScript.data(),
-                                 genesisOutputScript.size()))};
-    genesis_output.paths = {{0}};
-    txNew.vout[0] = CTxOut::FromV2Output(genesis_output);
+    txNew.vin[0].vCoinbaseData.assign(coinbaseScriptSig.begin(),
+                                      coinbaseScriptSig.end());
+    txNew.vout.push_back(V0LeafOutput(genesisReward, genesisOutputScript));
 
     CBlock genesis;
     genesis.SetBlockTime(nTime);

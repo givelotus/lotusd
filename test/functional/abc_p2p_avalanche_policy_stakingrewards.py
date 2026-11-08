@@ -43,6 +43,8 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-avalanchestakingrewards=1",
+            # Staking rewards only: the treasury vote has its own tests.
+            "-avalanchetreasury=0",
             # Policy-parked blocks must stay parked until the explicit vote.
             "-automaticunparking=0",
         ],

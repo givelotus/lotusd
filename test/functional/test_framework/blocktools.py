@@ -19,8 +19,6 @@ from .messages import (
     CTxOut,
     FromHex,
     ToHex,
-    _lotus_v2_encode_output,
-    _lotus_v2_to_output,
 )
 from .script import (
     OP_1,
@@ -99,19 +97,12 @@ def create_block(
         block.nHeight = cb._height
     elif "height" in tmpl:
         block.nHeight = int(tmpl["height"])
-    if block.nHeight:
-        commit_coinbase_context(cb, block.hashPrevBlock, block.nHeight)
     if txlist:
         block.vtx.extend(txlist)
         make_conform_to_ctor(block)
     block.hashMerkleRoot = block.calc_merkle_root()
     block.update_size()
     return block
-
-
-# The V2 numeric literal 1: the anyone-can-spend leaf script of native
-# outputs. (0x51, the legacy OP_TRUE, is not true in the V2 VM.)
-V2_OP_TRUE = bytes([0x4E])
 
 
 def make_conform_to_ctor(block: CBlock):
@@ -136,9 +127,8 @@ def create_coinbase(
 ) -> CTransaction:
     """Create a coinbase transaction, assuming no miner fees.
 
-    If pubkey is passed in, the coinbase output commits to a P2PK script;
-    otherwise to the anyone-can-spend V2_OP_TRUE. Coinbase outputs are
-    native, so the script is committed as a V0 leaf (see make_native)."""
+    If pubkey is passed in, the coinbase output will be a P2PK output;
+    otherwise an anyone-can-spend output."""
     coinbase = CTransaction()
     coinbase._height = height
     coinbase.vin.append(
@@ -156,72 +146,13 @@ def create_coinbase(
     elif script_pubkey is not None:
         coinbaseoutput.scriptPubKey = script_pubkey
     else:
-        coinbaseoutput.scriptPubKey = V2_OP_TRUE
+        coinbaseoutput.scriptPubKey = CScript([OP_TRUE])
     coinbase.vout = [coinbaseoutput]
 
     # Make sure the coinbase is at least 100 bytes
     pad_tx(coinbase)
-    make_native(coinbase)
 
     return coinbase
-
-
-def commit_coinbase_context(coinbase: CTransaction, hashprev: int, height: int):
-    """Commit a V2 coinbase to the block it is in.
-
-    The input of a version 7 coinbase spends the outpoint (parent block hash,
-    height). create_coinbase does not know the parent, so it leaves the
-    outpoint null; this fills it in. A coinbase that already names an
-    outpoint, such as one a test made invalid on purpose, is left alone."""
-    txin = coinbase.vin[0]
-    if (
-        coinbase.nVersion == 7
-        and getattr(txin, "nFlags", 0) == 2
-        and txin.prevout.txid == 0
-    ):
-        txin.prevout = COutPoint(hashprev, height)
-
-
-def make_native(tx: CTransaction) -> CTransaction:
-    """Give tx the version 7 form the node accepts for native outputs.
-
-    Every output becomes the native V2 output committing to its script as a
-    V0 leaf (an OP_RETURN script becomes a burn). A coinbase keeps the wrapped
-    grammar with its scriptSig as coinbase data. Any other transaction becomes
-    a pure version 7 transaction whose inputs spend V0 leaves, revealing the
-    input's scriptSig as the leaf script (V2_OP_TRUE when the scriptSig is
-    empty). Output scripts are V2 leaf scripts: the legacy OP_TRUE is not
-    true in the V2 VM, so anyone-can-spend outputs use V2_OP_TRUE. The node
-    rejects legacy scriptPubKeys in version 7 transactions."""
-    tx.nVersion = 7
-    is_coinbase = len(tx.vin) == 1 and tx.vin[0].prevout.txid == 0
-    for out in tx.vout:
-        flags, value, token, branches, paths = _lotus_v2_to_output(out)
-        if is_coinbase:
-            # The wrapped grammar carries the native wire form in the
-            # scriptPubKey; its value field is ignored (the output value is
-            # nValue), so it is written as zero.
-            out.scriptPubKey = _lotus_v2_encode_output(
-                (flags, 0, token, branches, paths)
-            )
-        else:
-            out.nFlags, out.tokenId = flags, token
-            out.vBranches, out.vPaths = branches, paths
-            out.scriptPubKey = _lotus_v2_encode_output(
-                (flags, value, token, branches, paths)
-            )
-    if is_coinbase:
-        txin = tx.vin[0]
-        txin.nFlags = 2
-        txin.fHasCoinbaseData = len(txin.scriptSig) > 0
-        txin.vCoinbaseData = bytes(txin.scriptSig)
-    else:
-        for txin in tx.vin:
-            txin.nFlags, txin.nPathIndex = 1, 0
-            txin.fHasCoinbaseData, txin.vCoinbaseData = False, b""
-            leaf_script = bytes(txin.scriptSig) or V2_OP_TRUE
-            txin.vWitnesses = [(leaf_script, [], [])]
-    return tx
 
 
 def create_tx_with_script(
