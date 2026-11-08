@@ -193,8 +193,11 @@ struct NodeLedger {
  * reported with their ages so far, and never dropped. */
 struct LatencyReport {
     std::vector<Time> completed;
-    /** Live bodies in no batch yet: age at the report. Censored. */
+    /** Censored ages at the report, by the node's class: open bodies, which are §10's "still-open bodies", and active
+     * ones, selected and not yet frozen. */
     std::vector<Time> open_ages;
+    std::vector<Time> active_ages;
+    std::size_t unfinished_bodies() const { return open_ages.size() + active_ages.size(); }
     /** Time since the last performed cut, while no Frozen has followed it. Censored. */
     std::optional<Time> unfinished_epoch_elapsed;
 };
