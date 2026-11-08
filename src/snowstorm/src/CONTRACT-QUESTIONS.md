@@ -397,3 +397,17 @@ Before v5.28 the return step also invalidated the reference cache, ended §6.12 
 **Repeat-cut pacing is reachable only in principle.** Under kept evidence an idle cut that repeats the previous working root selects nothing new. Every eligible body is always selected, so a cut selecting nothing is an empty cut, and §5.4's "What ends it" ends pacing at an empty automatic cut. The core keeps the rule as written; the white-box tests that drove pacing through re-selection were retired, and `repeat_cut_hold` is only validated. If the owner meant pacing to apply to empty repeats, that's a contract change.
 
 **Most conservative choice, taken: none needed.** No question for the owner; recorded so a reviewer can check the reading.
+
+## Q42. What "lists it as a committed positive" means for an ID in `A_cap` (§6.11)
+
+A candidate or follower is supported when at least `a` decoded `mode=2` replies of an ordinary catch-up round "list it as a committed positive". A retired or marker ID, or a body in `U`, is outside `A_cap`, so a reply that has it shows it as a committed positive: in a REPLY_DIFF's `missing`, or decoded positive in a fallback REPLY. An active in-rival or an active follower is in `A_cap`, so no reply can show it as a positive, and taken literally it could never be supported, although §6.11 makes both supportable.
+
+**Most conservative choice, taken: a decoded reply supports an ID it asserts.** For an ID outside `A_cap` that is exactly a committed positive. For an ID in `A_cap` it's the reply's assertion: in a DIFF's asserted set, or present and not excluded in a fully decoded REPLY. A partly decoded REPLY supports only its committed positives. A retained reply that a rescue later finishes isn't counted, since it wasn't decoded when the round's support was read. A MATCH asserts the node's own working set, which never holds a candidate, so it supports nothing.
+
+## Q43. A retired body the host removes (§§6.11, 8.4)
+
+§6.11 names "a retired body the host removed" as a candidate with no tracked body, so the FINAL-out item has to outlast its last body, while §8.4 says removal ends an item's lifetime. **Choice taken:** when the last retired body of a FINAL-out item is removed, the ID keeps a FINAL-out marker with the item's counters, charged to no donor and within the marker cap of `P`, at whose cap it's refused and counted as any marker. A later body under the ID then stays in `U` (condition 4), and a yield can fetch it.
+
+## Q44. What a trial round does besides scoring (§§6.11, 6.12, 6.9)
+
+A trial's polled root isn't the working root, so its matches never score the root run, and a trial without success would otherwise start a §6.12 repair against the root votes of a round that polled another root. **Choice taken:** a trial starts no repair, and its yield success counts as root success for §6.9's next duration, with its match count as the round's matches. The probe of a trial carries the working root, since §6.11 says the probe is unchanged.

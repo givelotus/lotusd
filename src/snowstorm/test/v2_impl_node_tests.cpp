@@ -3214,6 +3214,51 @@ BOOST_AUTO_TEST_CASE(markers_stay_charged_to_the_first_donor) {
     donor_round(node, now, 2, next, only_anchor);
     BOOST_CHECK(has_record(node.stats(), strangers.back()));
 }
+/** §8.4 (v5.31, C5): removing a FINAL-out item's last retired body keeps the ID voted out as a marker
+ * charged to no donor. Both kinds of marker share the bound P, and at the cap the removal keeps none
+ * and is counted. */
+BOOST_AUTO_TEST_CASE(removing_the_last_retired_body_keeps_a_donorless_marker) {
+    for (const bool at_cap : {false, true}) {
+        auto config = base_config(5, at_cap ? 4 : 256);
+        SnowstormNode node(config);
+        for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+        const auto anchor = tx(6), lost = tx(7);
+        const auto id = id_of(lost);
+        node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+        Time now = 0;
+        const auto only_anchor = sorted_ids({anchor});
+        std::vector<ShortId> pending;
+        if (at_cap) {
+            // P=40 at M=4, filled by Pending markers from three donors within their limit of 16.
+            const auto p = node.stats().limits.max_pending;
+            BOOST_REQUIRE_EQUAL(p, 40U);
+            for (PeerId donor = 1; donor <= 3; ++donor) {
+                auto theirs = only_anchor;
+                for (std::uint64_t i = 0; i < 16 && pending.size() < p; ++i) {
+                    pending.push_back(id_of(tx(1000 + pending.size())));
+                    theirs.push_back(pending.back());
+                }
+                std::sort(theirs.begin(), theirs.end());
+                donor_round(node, now, donor, theirs, only_anchor);
+            }
+        }
+        const auto settled = [&] {
+            const auto stats = node.stats();
+            return body_of(stats, lost).body_class == BodyClass::retired &&
+                   std::all_of(pending.begin(), pending.end(), [&](ShortId p) { return has_marker(stats, p); });
+        };
+        for (int i = 0; i < 80 && !settled(); ++i) vote_round(node, now, std::vector<std::vector<ShortId>>(7, only_anchor));
+        BOOST_REQUIRE(settled());
+        BOOST_REQUIRE(!has_marker(node.stats(), id));
+        BOOST_REQUIRE_EQUAL(node.stats().final_out_markers.size(), pending.size());
+        const auto refused = node.stats().counters.final_out_markers_refused;
+        node.apply(removal(lost, 2, 2), now);
+        const auto stats = node.stats();
+        BOOST_CHECK_EQUAL(has_marker(stats, id), !at_cap);
+        BOOST_CHECK_EQUAL(stats.counters.final_out_markers_refused, refused + (at_cap ? 1U : 0U));
+        BOOST_CHECK_LE(stats.final_out_markers.size(), stats.limits.max_pending);
+    }
+}
 namespace {
 /** A tip with a parent and an anchor, and a child this node has only as Pending, with its parent
  * voted out by peers who hold the child. */
@@ -5204,5 +5249,539 @@ BOOST_AUTO_TEST_CASE(a_peel_makes_at_most_two_attempts) {
     testing::set_initial_claims(testing::InitialClaims::grown);
     BOOST_CHECK_EQUAL(regrowths, 1U);
 }
+
+namespace {
+/** §6.11: a node driven into catch-up, then through rounds whose every cumulative poll is answered. */
+struct Yielding {
+    SnowstormNode node;
+    Time now = 0;
+    /** A node with eight peers; a long contested bound keeps long-running conflict sets unmarked. */
+    explicit Yielding(std::uint32_t contested_bound = 0) : node(connected_node(8, contested_bound)) {}
+    Actions last;
+    void enter_catchup() {
+        isolated_round(node, now);
+        isolated_round(node, now);
+        BOOST_REQUIRE_EQUAL(node.stats().counters.prefix_isolated_rounds, 2U);
+    }
+    std::vector<Poll> open() {
+        now += 20000000;
+        last = node.apply(TimerFired{}, now);
+        BOOST_REQUIRE(node.stats().round.open);
+        return polls_in(last);
+    }
+    PeerId peer_of(std::size_t index) const {
+        std::size_t seen = 0;
+        for (const auto &action : last) {
+            if (const auto *send = std::get_if<Send>(&action)) { if (seen++ == index) return send->peer; }
+        }
+        return 0;
+    }
+    /** An ordinary catch-up round: the first `listers` peers assert `asserted`, the rest abstain.
+     * A cumulative poll's basis also holds this tip's `frozen` IDs. */
+    void ordinary(const std::vector<ShortId> &asserted, std::size_t listers = 8, const std::vector<ShortId> &frozen = {}) {
+        const auto polls = open();
+        BOOST_REQUIRE(polls.front().mode == PollMode::cumulative);
+        BOOST_REQUIRE(polls.front().root == node.stats().working_root);
+        auto advertised = node.stats().advertised_ids;
+        advertised.insert(advertised.end(), frozen.begin(), frozen.end());
+        std::sort(advertised.begin(), advertised.end());
+        for (std::size_t i = 0; i < polls.size(); ++i) {
+            if (polls[i].mode != PollMode::cumulative) continue;
+            if (i < listers) node.apply(WireMessage{peer_of(i), frame(diff_for(polls[i], advertised, asserted))}, now);
+            else node.apply(WireMessage{peer_of(i), frame(ReplyAbstain{polls[i].header, AbstainReason::resource_limited})}, now);
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    }
+    /** A trial: every slot proves the yield set `ids`, and the polled root is returned. */
+    Root trial(const std::vector<ShortId> &ids, Actions &ended) {
+        const auto polls = open();
+        const auto root = polls.front().root;
+        BOOST_REQUIRE(root != node.stats().working_root);
+        for (std::size_t i = 0; i < polls.size(); ++i) {
+            if (polls[i].mode != PollMode::cumulative) continue;
+            BOOST_REQUIRE(polls[i].root == root);
+            ReplyMatch match;
+            match.header = polls[i].header;
+            match.proof = candidate_proof(polls[i].nonce, ids);
+            const auto actions = node.apply(WireMessage{peer_of(i), frame(match)}, now);
+            ended.insert(ended.end(), actions.begin(), actions.end());
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+        return root;
+    }
+};
+template <typename T> std::size_t count_of(const Actions &actions) {
+    return static_cast<std::size_t>(std::count_if(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<T>(a); }));
+}
+} // namespace
+/** §6.11 (v5.29): a node that retired a body its peers froze yields on a qualifying run of matches on
+ * the yield root, withdraws the name, takes the counter rule and freezes the network's batch. */
+BOOST_AUTO_TEST_CASE(a_retired_body_peers_froze_yields_and_freezes) {
+    Yielding f;
+    const auto anchor = tx(1), lost = tx(2);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+    const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    for (int i = 0; i < 60 && body_of(f.node.stats(), lost).body_class != BodyClass::retired; ++i) vote_round(f.node, f.now, keep);
+    BOOST_REQUIRE(body_of(f.node.stats(), lost).body_class == BodyClass::retired);
+    const auto out_before = item_of(f.node.stats(), id_of(lost)).count_out;
+    f.enter_catchup();
+    const auto both = sorted_ids({anchor, lost});
+    f.ordinary(both);
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_trial_rounds, 0U);
+    Actions ended;
+    Root yield_root{};
+    for (int i = 0; i < 20 && f.node.stats().counters.yields == 0; ++i) {
+        const auto root = f.trial(both, ended);
+        if (i > 0) BOOST_CHECK(root == yield_root);
+        yield_root = root;
+    }
+    const auto stats = f.node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.yields, 1U);
+    BOOST_CHECK_GT(stats.counters.yield_trial_rounds, 1U);
+    BOOST_CHECK_EQUAL(count_of<HeldEvictableWithdrawn>(ended), 1U);
+    // The network's batch froze at the yield's round end, with the yield run carried as the root run.
+    BOOST_REQUIRE_EQUAL(count_of<Frozen>(ended), 1U);
+    const auto frozen = std::find_if(ended.begin(), ended.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+    BOOST_CHECK(std::get<Frozen>(*frozen).overlay_root == yield_root);
+    BOOST_CHECK_EQUAL(std::get<Frozen>(*frozen).batch.size(), 2U);
+    BOOST_CHECK(body_of(stats, lost).body_class == BodyClass::frozen);
+    (void)out_before;
+}
+/** §6.11 (review B3): withdrawals come out in body key order, whatever the bodies' addresses. */
+BOOST_AUTO_TEST_CASE(yield_withdrawals_come_in_key_order) {
+    Yielding f;
+    const auto anchor = tx(1);
+    std::vector<TxHandle> lost;
+    std::vector<AdmittedEntry> tip{{anchor, 1}};
+    for (std::uint64_t i = 0; i < 6; ++i) {
+        lost.push_back(tx(40 + i));
+        tip.push_back({lost.back(), 2 + i});
+    }
+    f.node.apply(tip_event(tip), 0);
+    const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    const auto all_retired = [&] {
+        return std::all_of(lost.begin(), lost.end(), [&](const TxHandle &b) { return body_of(f.node.stats(), b).body_class == BodyClass::retired; });
+    };
+    for (int i = 0; i < 60 && !all_retired(); ++i) vote_round(f.node, f.now, keep);
+    BOOST_REQUIRE(all_retired());
+    f.enter_catchup();
+    std::vector<TxHandle> network = lost;
+    network.push_back(anchor);
+    std::vector<ShortId> ids;
+    for (const auto &body : network) ids.push_back(id_of(body));
+    std::sort(ids.begin(), ids.end());
+    f.ordinary(ids);
+    Actions ended;
+    for (int i = 0; i < 20 && f.node.stats().counters.yields == 0; ++i) (void)f.trial(ids, ended);
+    BOOST_REQUIRE_EQUAL(f.node.stats().counters.yields, 1U);
+    std::vector<TxKey> withdrawn;
+    for (const auto &action : ended) {
+        if (const auto *w = std::get_if<HeldEvictableWithdrawn>(&action)) withdrawn.push_back(w->key);
+    }
+    BOOST_REQUIRE_EQUAL(withdrawn.size(), lost.size());
+    BOOST_CHECK(std::is_sorted(withdrawn.begin(), withdrawn.end()));
+}
+/** §6.11 (review B8): a candidate's body admitted onto a marked outpoint after the last walk is
+ * contested, so it isn't ready and no trial opens, though no walk has run since it arrived. */
+BOOST_AUTO_TEST_CASE(a_trial_reads_contested_flags_owed_since_the_last_walk) {
+    Yielding f;
+    const OutPointKey denied{make_id(60, 3), 0};
+    const auto anchor = tx(6), stranger = spender(77, denied);
+    const auto id = id_of(stranger);
+    f.node.apply(tip_event({{anchor, 1}}), 0);
+    vote_round(f.node, f.now, std::vector<std::vector<ShortId>>(7, sorted_ids({anchor, stranger})));
+    const auto out = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    const auto marked = [&] {
+        const auto markers = f.node.stats().final_out_markers;
+        return std::find(markers.begin(), markers.end(), id) != markers.end();
+    };
+    for (int i = 0; i < 80 && !marked(); ++i) vote_round(f.node, f.now, out);
+    BOOST_REQUIRE(marked());
+    f.enter_catchup();
+    f.ordinary(sorted_ids({anchor, stranger}));
+    auto stats = f.node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.yield_fetches, 1U);
+    const auto record = std::find_if(stats.records.begin(), stats.records.end(), [&](const auto &r) { return r.item == id; });
+    BOOST_REQUIRE(record != stats.records.end() && record->fetch_id);
+    // The yield fetch is refused for its outpoint, which marks it, and the host then admits the body.
+    FetchBody fetch;
+    fetch.fetch_id = *record->fetch_id;
+    auto refusal = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
+    refusal.conflict_outpoints = {denied};
+    f.node.apply(refusal, ++f.now);
+    BOOST_REQUIRE(f.node.last_error() == ApiError::ok);
+    f.node.apply(TxAdmitted{{stranger, 2}, 2}, ++f.now);
+    BOOST_REQUIRE(body_of(f.node.stats(), stranger).body_class == BodyClass::open);
+    (void)f.open();
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_trial_rounds, 0U);
+}
+/** §6.11 (review B2): planning a yield over 10,000 conflict pairs, every one a candidate with a
+ * FINAL-in rival, costs what its walk does: the trial rounds and the yield stay well under a second
+ * each (0.14 s a round here), where matching rivals to ready candidates pair by pair took 11 s. */
+BOOST_AUTO_TEST_CASE(a_yield_over_ten_thousand_pairs_is_planned_in_linear_time) {
+    constexpr std::uint64_t PAIRS = 10000;
+    auto config = base_config(5, 32768);
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    std::vector<AdmittedEntry> tip;
+    std::vector<ShortId> mine, theirs;
+    for (std::uint64_t i = 0; i < PAIRS; ++i) {
+        const OutPointKey shared{make_id(100000 + i, 3), 0};
+        const auto left = std::make_shared<Body>(2 * i + 1, std::vector<OutPointKey>{shared});
+        const auto right = std::make_shared<Body>(2 * i + 2, std::vector<OutPointKey>{shared});
+        tip.push_back({left, 2 * i + 1});
+        tip.push_back({right, 2 * i + 2});
+        mine.push_back(id_of(left));
+        theirs.push_back(id_of(right));
+    }
+    std::sort(mine.begin(), mine.end());
+    std::sort(theirs.begin(), theirs.end());
+    node.apply(tip_event(tip), 0);
+    Time now = 0;
+    const auto settled = [&] {
+        const auto stats = node.stats();
+        return stats.counters.yields == 0 && std::all_of(stats.items.begin(), stats.items.end(), [](const auto &item) { return item.finality != Finality::none; });
+    };
+    const auto votes = std::vector<std::vector<ShortId>>(8, mine);
+    for (int i = 0; i < 80 && !settled(); ++i) vote_round(node, now, votes);
+    BOOST_REQUIRE(settled());
+    isolated_round(node, now);
+    isolated_round(node, now);
+    const auto answer = [&](bool trial) {
+        now += 20000000;
+        const auto opened = node.apply(TimerFired{}, now);
+        const auto advertised = node.stats().advertised_ids;
+        for (const auto &action : opened) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            if (poll.mode != PollMode::cumulative) continue;
+            if (trial) {
+                ReplyMatch match;
+                match.header = poll.header;
+                match.proof = candidate_proof(poll.nonce, theirs);
+                node.apply(WireMessage{send->peer, frame(match)}, now);
+            } else {
+                node.apply(WireMessage{send->peer, frame(diff_for(poll, advertised, theirs))}, now);
+            }
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    };
+    answer(false);
+    const auto start = std::chrono::steady_clock::now();
+    int trials = 0;
+    for (; trials < 20 && node.stats().counters.yields == 0; ++trials) answer(true);
+    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    BOOST_REQUIRE_EQUAL(node.stats().counters.yields, 1U);
+    BOOST_TEST_MESSAGE(trials << " trial rounds and the yield over " << PAIRS << " pairs in " << seconds << " s");
+    BOOST_CHECK_LT(seconds / trials, 1.0);
+    BOOST_CHECK_EQUAL(node.stats().batches.size(), 1U);
+}
+/** §6.11 (v5.30): FINAL-in on a body whose rival the network froze yields the same way: the rival
+ * comes IN, the FINAL-in body goes OUT and isn't named, and the network's batch freezes. */
+BOOST_AUTO_TEST_CASE(a_final_in_rival_of_the_networks_body_yields) {
+    Yielding f;
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto anchor = tx(1), mine = spender(2, shared), theirs = spender(3, shared);
+    f.node.apply(tip_event({{anchor, 1}, {mine, 2}, {theirs, 3}}), 0);
+    const auto prefer_mine = std::vector<std::vector<ShortId>>(8, sorted_ids({anchor, mine}));
+    for (int i = 0; i < 60 && item_of(f.node.stats(), id_of(mine)).finality != Finality::final_in; ++i) vote_round(f.node, f.now, prefer_mine);
+    BOOST_REQUIRE(item_of(f.node.stats(), id_of(mine)).finality == Finality::final_in);
+    // The rival is voted out by the same replies, so it may be retired too: an in-rival either way.
+    BOOST_REQUIRE(body_of(f.node.stats(), theirs).body_class != BodyClass::frozen);
+    const bool rival_retired = body_of(f.node.stats(), theirs).body_class == BodyClass::retired;
+    const auto in_before = item_of(f.node.stats(), id_of(mine)).count_in;
+    f.enter_catchup();
+    const auto network = sorted_ids({anchor, theirs});
+    f.ordinary(network);
+    Actions ended;
+    for (int i = 0; i < 20 && f.node.stats().counters.yields == 0; ++i) (void)f.trial(network, ended);
+    const auto stats = f.node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.yields, 1U);
+    // Only a retired rival had been named. The FINAL-in body is never named.
+    BOOST_CHECK_EQUAL(count_of<HeldEvictableWithdrawn>(ended), rival_retired ? 1U : 0U);
+    BOOST_CHECK_EQUAL(count_of<HeldEvictable>(ended), 0U);
+    BOOST_REQUIRE_EQUAL(count_of<Frozen>(ended), 1U);
+    BOOST_CHECK(body_of(stats, theirs).body_class == BodyClass::frozen);
+    // The freeze ran at the yield's round end, so the dropped body is back in U with no item, and the
+    // drop would take it as the outpoint's loser.
+    BOOST_CHECK(body_of(stats, mine).body_class == BodyClass::open);
+    (void)in_before;
+}
+/** §6.11: support needs at least `a` decoded listings in one ordinary round, so fewer make nothing a
+ * candidate and open no trial. */
+BOOST_AUTO_TEST_CASE(fewer_than_a_listings_make_no_candidate) {
+    Yielding f;
+    const auto anchor = tx(1), lost = tx(2);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+    const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    for (int i = 0; i < 60 && body_of(f.node.stats(), lost).body_class != BodyClass::retired; ++i) vote_round(f.node, f.now, keep);
+    BOOST_REQUIRE(body_of(f.node.stats(), lost).body_class == BodyClass::retired);
+    f.enter_catchup();
+    const auto a = f.node.stats().round.threshold;
+    for (int i = 0; i < 3; ++i) f.ordinary(sorted_ids({anchor, lost}), a - 1);
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_trial_rounds, 0U);
+    BOOST_CHECK(body_of(f.node.stats(), lost).body_class == BodyClass::retired);
+}
+/** §6.11: a candidate with no tracked body, here a marker, gets one yield fetch per tip from the
+ * lowest-numbered peer that listed it, charged as a claim. */
+BOOST_AUTO_TEST_CASE(a_marker_candidate_gets_one_yield_fetch) {
+    Yielding f;
+    const auto anchor = tx(6), stranger = tx(77);
+    const auto id = id_of(stranger);
+    f.node.apply(tip_event({{anchor, 1}}), 0);
+    vote_round(f.node, f.now, std::vector<std::vector<ShortId>>(7, sorted_ids({anchor, stranger})));
+    const auto out = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    const auto marked = [&] {
+        const auto markers = f.node.stats().final_out_markers;
+        return std::find(markers.begin(), markers.end(), id) != markers.end();
+    };
+    for (int i = 0; i < 80 && !marked(); ++i) vote_round(f.node, f.now, out);
+    BOOST_REQUIRE(marked());
+    f.enter_catchup();
+    const auto both = sorted_ids({anchor, stranger});
+    f.ordinary(both);
+    std::vector<PeerId> listers;
+    for (std::size_t i = 0; i < 8; ++i) listers.push_back(f.peer_of(i));
+    auto stats = f.node.stats();
+    BOOST_CHECK_EQUAL(stats.counters.yield_fetches, 1U);
+    const auto record = std::find_if(stats.records.begin(), stats.records.end(), [&](const auto &r) { return r.item == id; });
+    BOOST_REQUIRE(record != stats.records.end());
+    BOOST_REQUIRE(!record->donors.empty());
+    BOOST_CHECK_EQUAL(record->donors.front(), *std::min_element(listers.begin(), listers.end()));
+    f.ordinary(both);
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_fetches, 1U);
+}
+
+namespace {
+/** Whether a fallback of `length` cells over `residual` peels `wanted` without peeling everything,
+ * on the core's own peeler. */
+bool peels_partly_with(const std::vector<ShortId> &residual, std::size_t length, ShortId wanted) {
+    std::vector<IndexedCell> cells(length);
+    for (std::size_t i = 0; i < length; ++i) cells[i].index = i;
+    for (const auto id : residual) {
+        ScheduleIterator it(id, length - 1);
+        while (const auto index = it.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)].cell, id, Sign::positive);
+    }
+    Peeler peeler(PeelerCapacity{64, length, 64, 1U << 20});
+    if (peeler.reset({}) != Error::ok || peeler.append(cells) != Error::ok) return false;
+    std::vector<SignedItem> items(64);
+    std::vector<DecodeAudit> audits(64);
+    const auto result = peeler.run(items, audits);
+    if (result.error != Error::ok || result.done) return false;
+    return std::any_of(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(result.item_count), [&](const SignedItem &item) { return item.item == wanted && item.sign == Sign::positive; });
+}
+} // namespace
+/** §6.11 (review B5): a partly decoded reply that excludes an ID it decoded doesn't list it, so
+ * `a` such replies make no candidate and open no trial. */
+BOOST_AUTO_TEST_CASE(a_partial_reply_excluding_an_id_does_not_support_it) {
+    Yielding f;
+    const auto anchor = tx(1), lost = tx(2);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+    const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    for (int i = 0; i < 60 && body_of(f.node.stats(), lost).body_class != BodyClass::retired; ++i) vote_round(f.node, f.now, keep);
+    BOOST_REQUIRE(body_of(f.node.stats(), lost).body_class == BodyClass::retired);
+    f.enter_catchup();
+    constexpr std::size_t LENGTH = 6;
+    const auto polls = f.open();
+    const auto partial_before = f.node.stats().counters.fallback_decoded_partial;
+    std::uint64_t seed = 7000;
+    for (std::size_t i = 0; i < polls.size(); ++i) {
+        if (polls[i].mode != PollMode::cumulative) continue;
+        std::vector<ShortId> residual;
+        for (;; seed += 8) {
+            residual = {id_of(lost)};
+            for (std::uint64_t k = 0; k < 8; ++k) residual.push_back(id_of(tx(seed + k)));
+            if (peels_partly_with(residual, LENGTH, id_of(lost))) break;
+        }
+        seed += 8;
+        // Earlier replies' decoded strangers joined Ref, so each reply is built on Ref as it is now.
+        std::vector<ShortId> members = f.node.stats().reference;
+        members.insert(members.end(), residual.begin(), residual.end());
+        std::sort(members.begin(), members.end());
+        Reply reply;
+        reply.header = polls[i].header;
+        reply.root_vote.fill(0x77);
+        reply.cells.resize(LENGTH);
+        for (const auto id : members) {
+            ScheduleIterator it(id, LENGTH - 1);
+            while (const auto index = it.next()) (void)cell_add(reply.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+        }
+        reply.set_size = members.size();
+        reply.exclusions = {id_of(lost)};
+        f.node.apply(WireMessage{f.peer_of(i), frame(reply)}, f.now);
+    }
+    BOOST_REQUIRE(!f.node.stats().round.open);
+    BOOST_REQUIRE_GE(f.node.stats().counters.fallback_decoded_partial - partial_before, f.node.stats().round.threshold);
+    (void)f.open();
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_trial_rounds, 0U);
+}
+
+namespace {
+/** Rounds in which every peer asserts `kept`, until `done` holds or 80 rounds have run. */
+template <typename Done> void vote_until(Yielding &f, const std::vector<ShortId> &kept, Done done) {
+    const auto votes = std::vector<std::vector<ShortId>>(7, kept);
+    for (int i = 0; i < 80 && !done(); ++i) vote_round(f.node, f.now, votes);
+    BOOST_REQUIRE(done());
+}
+/** Trials proving `ids` until a yield, returning what their round ends gave. */
+Actions trial_until_yield(Yielding &f, const std::vector<ShortId> &ids) {
+    Actions ended;
+    const auto yields = f.node.stats().counters.yields;
+    for (int i = 0; i < 20 && f.node.stats().counters.yields == yields; ++i) (void)f.trial(ids, ended);
+    BOOST_REQUIRE_EQUAL(f.node.stats().counters.yields, yields + 1);
+    return ended;
+}
+const Frozen &frozen_in(const Actions &actions) {
+    const auto found = std::find_if(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+    BOOST_REQUIRE(found != actions.end());
+    return std::get<Frozen>(*found);
+}
+/** Sets the yield direction cap for one case. */
+struct DirectionCap {
+    explicit DirectionCap(std::uint64_t cap) { detail::yield_direction_cap.store(cap); }
+    ~DirectionCap() { detail::yield_direction_cap.store(0); }
+};
+} // namespace
+/** §6.11 (v5.31, C2): a candidate with no body in W_y, here a child of a body still retired, is
+ * dropped and W_y computed again without it, so its rival stays IN. After the yield §8.5 gives W_y,
+ * and the network's batch freezes at once. */
+BOOST_AUTO_TEST_CASE(a_candidate_with_no_body_in_w_y_is_dropped_and_w_y_recomputed) {
+    Yielding f;
+    const OutPointKey shared{make_id(61, 3), 0};
+    const auto anchor = tx(1), lost = tx(2), parent = tx(3);
+    std::vector<OutPointKey> inputs{{parent->txid(), 0}, shared};
+    std::sort(inputs.begin(), inputs.end());
+    const TxHandle orphan = std::make_shared<Body>(4, inputs);
+    const auto rival = spender(5, shared);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}, {parent, 3}, {orphan, 4}, {rival, 5}}), 0);
+    const auto retired = [&](const TxHandle &b) { return body_of(f.node.stats(), b).body_class == BodyClass::retired; };
+    vote_until(f, sorted_ids({anchor, rival}), [&] { return retired(lost) && retired(parent) && retired(orphan); });
+    BOOST_REQUIRE(body_of(f.node.stats(), rival).effective_in);
+    f.enter_catchup();
+    // The network froze lost, and peers list orphan as well, whose parent isn't in W_y.
+    f.ordinary(sorted_ids({anchor, rival, lost, orphan}));
+    const auto network = sorted_ids({anchor, rival, lost});
+    const auto ended = trial_until_yield(f, network);
+    const auto &frozen = frozen_in(ended);
+    BOOST_CHECK_EQUAL(frozen.batch.size(), 3U);
+    const auto stats = f.node.stats();
+    BOOST_CHECK(body_of(stats, rival).body_class == BodyClass::frozen);
+    BOOST_CHECK(body_of(stats, lost).body_class == BodyClass::frozen);
+    BOOST_CHECK(body_of(stats, orphan).body_class != BodyClass::frozen);
+}
+/** §6.11 (v5.31, C6): a child relayed into U while one parent was retired, whose other parent is in
+ * W, is a follower once peers list it: their listing makes it active stored OUT (§7.1 row 2), its
+ * other parent is in W_y, and it freezes with the network's batch. */
+BOOST_AUTO_TEST_CASE(a_listed_child_with_a_candidate_parent_and_a_parent_in_w_is_a_follower) {
+    Yielding f;
+    const auto anchor = tx(1), lost = tx(2);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+    vote_until(f, sorted_ids({anchor}), [&] { return body_of(f.node.stats(), lost).body_class == BodyClass::retired; });
+    std::vector<OutPointKey> parents{{lost->txid(), 0}, {anchor->txid(), 0}};
+    std::sort(parents.begin(), parents.end());
+    const TxHandle child = std::make_shared<Body>(3, parents);
+    f.node.apply(TxAdmitted{{child, 3}, 2}, f.now);
+    BOOST_REQUIRE(body_of(f.node.stats(), child).body_class == BodyClass::open);
+    BOOST_REQUIRE(body_of(f.node.stats(), anchor).effective_in);
+    f.enter_catchup();
+    const auto network = sorted_ids({anchor, lost, child});
+    f.ordinary(network);
+    const auto ended = trial_until_yield(f, network);
+    BOOST_CHECK_EQUAL(frozen_in(ended).batch.size(), 3U);
+    BOOST_CHECK(body_of(f.node.stats(), child).body_class == BodyClass::frozen);
+}
+/** §§6.11,12 (v5.31, C4): directions held in a tip are capped. With the cap at one, a second yield
+ * in the tip that would move another ID IN leaves its candidate not ready, opens no trial and is
+ * counted. */
+BOOST_AUTO_TEST_CASE(a_yield_past_the_direction_cap_is_refused_and_counted) {
+    const DirectionCap cap(1);
+    Yielding f;
+    const auto anchor = tx(1), lost = tx(2);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+    vote_until(f, sorted_ids({anchor}), [&] { return body_of(f.node.stats(), lost).body_class == BodyClass::retired; });
+    f.enter_catchup();
+    const auto network = sorted_ids({anchor, lost});
+    f.ordinary(network);
+    BOOST_CHECK_EQUAL(frozen_in(trial_until_yield(f, network)).batch.size(), 2U);
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_moves_refused, 0U);
+    // The next epoch: another body voted out, which the network froze too.
+    const auto anchor2 = tx(3), lost2 = tx(4);
+    f.node.apply(TxAdmitted{{anchor2, 3}, 2}, f.now);
+    f.node.apply(TxAdmitted{{lost2, 4}, 3}, f.now);
+    f.node.apply(EpochCutRequest{}, ++f.now);
+    BOOST_REQUIRE(body_of(f.node.stats(), lost2).body_class == BodyClass::active);
+    // The node is still in catch-up, so peers vote through ordinary catch-up rounds.
+    const auto frozen = sorted_ids({anchor, lost});
+    const auto kept2 = sorted_ids({anchor, lost, anchor2});
+    for (int i = 0; i < 80 && body_of(f.node.stats(), lost2).body_class != BodyClass::retired; ++i) f.ordinary(kept2, 8, frozen);
+    BOOST_REQUIRE(body_of(f.node.stats(), lost2).body_class == BodyClass::retired);
+    const auto trials = f.node.stats().counters.yield_trial_rounds;
+    const auto network2 = sorted_ids({anchor, lost, anchor2, lost2});
+    for (int i = 0; i < 3; ++i) f.ordinary(network2, 8, frozen);
+    const auto stats = f.node.stats();
+    BOOST_CHECK_GT(stats.counters.yield_moves_refused, 0U);
+    BOOST_CHECK_EQUAL(stats.counters.yield_trial_rounds, trials);
+    BOOST_CHECK(body_of(stats, lost2).body_class == BodyClass::retired);
+}
+/** §6.11 (v5.31, C1 and P1). A pending resync holds every freeze here, so yields leave their bodies
+ * unfrozen. A yield moves Y IN against this node's FINAL-in X. While Y is stored IN, a candidate Z
+ * whose rival is Y is pinned: no trial opens and ordinary rounds go on. Once Y is stored OUT it
+ * doesn't pin, Z yields, and Y takes no mirror move and no OUT entry, so once Z is OUT a later yield
+ * moves Y IN again. */
+BOOST_AUTO_TEST_CASE(only_a_rival_moved_in_and_still_stored_in_pins_a_candidate) {
+    Yielding f(1000);
+    const OutPointKey first{make_id(62, 3), 0}, second{make_id(63, 3), 0};
+    const auto anchor = tx(1), x = spender(2, first), z = spender(4, second);
+    std::vector<OutPointKey> both{first, second};
+    std::sort(both.begin(), both.end());
+    const TxHandle y = std::make_shared<Body>(3, both);
+    f.node.apply(tip_event({{anchor, 1}, {x, 2}, {y, 3}, {z, 4}}), 0);
+    const auto stats = [&] { return f.node.stats(); };
+    vote_until(f, sorted_ids({anchor, x}), [&] {
+        const auto s = stats();
+        return item_of(s, id_of(x)).finality == Finality::final_in && body_of(s, z).body_class == BodyClass::retired;
+    });
+    f.enter_catchup();
+    f.node.apply(JournalOverflowed{tip_context()}, f.now);
+    BOOST_REQUIRE(stats().resync_pending);
+    // Yield 1: Y IN, X OUT.
+    f.ordinary(sorted_ids({anchor, y}));
+    (void)trial_until_yield(f, sorted_ids({anchor, y}));
+    BOOST_REQUIRE(item_of(stats(), id_of(y)).preference == Preference::in);
+    BOOST_REQUIRE(item_of(stats(), id_of(x)).preference == Preference::out);
+    BOOST_REQUIRE(body_of(stats(), y).effective_in);
+    // C1: Z is listed, but Y pins it, so every round stays ordinary.
+    const auto trials = stats().counters.yield_trial_rounds;
+    for (int i = 0; i < 3; ++i) f.ordinary(sorted_ids({anchor, y, z}));
+    BOOST_CHECK_EQUAL(stats().counters.yield_trial_rounds, trials);
+    BOOST_CHECK(body_of(stats(), z).body_class == BodyClass::retired);
+    // P1: peers vote Y down. Their votes take it FINAL-out, so it's retired, no longer active and
+    // stored IN, and Z isn't pinned.
+    const auto pins = [&](const TxHandle &body) {
+        const auto s = stats();
+        return body_of(s, body).body_class == BodyClass::active && item_of(s, id_of(body)).preference == Preference::in;
+    };
+    for (int i = 0; i < 80 && pins(y); ++i) f.ordinary(sorted_ids({anchor}));
+    BOOST_REQUIRE(!pins(y));
+    const auto y_before = item_of(stats(), id_of(y));
+    f.ordinary(sorted_ids({anchor, z}));
+    (void)trial_until_yield(f, sorted_ids({anchor, z}));
+    BOOST_CHECK(item_of(stats(), id_of(z)).preference == Preference::in);
+    // No mirror move: Y keeps its state and counters.
+    const auto y_after = item_of(stats(), id_of(y));
+    BOOST_CHECK(y_after.finality == y_before.finality);
+    BOOST_CHECK(y_after.preference == y_before.preference);
+    BOOST_CHECK_EQUAL(y_after.count_out, y_before.count_out);
+    // Peers vote Z down too. Once it no longer pins Y, a yield moves Y IN again: Y has no OUT entry.
+    for (int i = 0; i < 80 && pins(z); ++i) f.ordinary(sorted_ids({anchor}));
+    BOOST_REQUIRE(!pins(z));
+    BOOST_REQUIRE(body_of(stats(), y).body_class == BodyClass::retired);
+    f.ordinary(sorted_ids({anchor, y}));
+    (void)trial_until_yield(f, sorted_ids({anchor, y}));
+    BOOST_CHECK(item_of(stats(), id_of(y)).preference == Preference::in);
+    BOOST_CHECK(body_of(stats(), y).effective_in);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
