@@ -180,10 +180,23 @@ struct NodeLedger {
     std::vector<ProtocolAnomaly> anomalies;
     std::vector<HeldEvictable> evictable;
     std::vector<CutReport> cuts;
+    /** Host time of each entry of `frozen` and `cuts`, in the same order. */
+    std::vector<Time> frozen_at;
+    std::vector<Time> cut_at;
     std::vector<Time> timers;
     std::uint64_t sends{};
     std::vector<ApiError> errors;
     void clear();
+};
+/** §10: latencies from the host's own times, with censored data beside the completed ones. A body's latency runs from
+ * the TxAdmitted the host delivered to the Frozen that carried it. Still-open bodies and the unfinished epoch are
+ * reported with their ages so far, and never dropped. */
+struct LatencyReport {
+    std::vector<Time> completed;
+    /** Live bodies in no batch yet: age at the report. Censored. */
+    std::vector<Time> open_ages;
+    /** Time since the last performed cut, while no Frozen has followed it. Censored. */
+    std::optional<Time> unfinished_epoch_elapsed;
 };
 /** Deterministic event host. All truth checks are outside the actual node. */
 class Host {
@@ -245,6 +258,8 @@ public:
     void run_for(Time duration, std::uint64_t max_events = 1000000);
     bool run_until(const std::function<bool(const Host &)> &, Time deadline, std::uint64_t max_events = 1000000);
     Time now() const;
+    /** §10: completed latencies and censored ones for one node, from the host's own records. */
+    LatencyReport latency_report(NodeId) const;
     std::size_t size() const;
     Stats stats(NodeId) const;
     ApiError last_error(NodeId) const;
