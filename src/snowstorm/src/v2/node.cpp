@@ -280,9 +280,17 @@ Stats SnowstormNode::Impl::stats() const {
     s.root_run_score = root_run_score_;
     s.latched_k = latched_k_ != 0 || round_.slots.empty() ? latched_k_ : round_.k;
     s.run_table_digest = table_->digest();
+    s.sizing_digest = sizing_model_->digest();
+    s.epoch_started = epoch_started_;
+    s.epoch_elapsed = epoch_started_ ? now_ - *epoch_started_ : 0;
+    s.epoch_rounds = epoch_rounds_;
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));
     for (const auto &body : bodies_) {
         s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency});
+        if (body.cls == BodyClass::open && body.live) {
+            ++s.open_backlog;
+            if (!s.oldest_open_admitted || body.admitted < *s.oldest_open_admitted) s.oldest_open_admitted = body.admitted;
+        }
     }
     collect_advertised(s.advertised_ids);
     collect_exclusions(s.exclusions);
@@ -319,7 +327,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.local_rejected.assign(local_rejected_.begin(), local_rejected_.end());
     std::uint64_t batch_id_bytes{};
     for (const auto &batch : batches_) {
-        s.batches.push_back({batch.epoch, batch.overlay_root, batch.prefix_root, batch.size});
+        s.batches.push_back({batch.epoch, batch.overlay_root, batch.prefix_root, batch.size, batch.cut, batch.frozen, batch.frozen - batch.cut});
         batch_id_bytes += vector_bytes(batch.ids);
     }
     s.round.open = round_.open;

@@ -259,6 +259,10 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         return;
     }
     const auto decoded = std::span<const SignedItem>(peel_items_.data(), peeled.item_count);
+    // §10: how the first peel ended. An over-limit peel committed nothing, so it decoded none.
+    if (peeled.done) ++counters_.fallback_decoded_full;
+    else if (decoded.empty()) ++counters_.fallback_decoded_none;
+    else ++counters_.fallback_decoded_partial;
     std::vector<ShortId> plus, minus;
     for (const auto &item : decoded) (item.sign == Sign::positive ? plus : minus).push_back(item.item);
     std::sort(plus.begin(), plus.end());
@@ -376,7 +380,10 @@ void SnowstormNode::Impl::run_rescue() {
     }
     commit_decodes(peeled, donor, false);
     const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
-    if (peeled.done) drop_retained(slot);
+    if (peeled.done) {
+        drop_retained(slot);
+        ++counters_.rescue_completions;
+    }
     discover_positives(committed, donor);
 }
 } // namespace snowstorm::v2
