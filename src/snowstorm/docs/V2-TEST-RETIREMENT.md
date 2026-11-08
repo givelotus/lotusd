@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.28 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.30 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -683,3 +683,50 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | M5, relatch across an idle cut | A kept run, K lowered by a disconnect and raised at the next idle cut: the raise clears the nonterminal run and keeps the counters |
 | M6, every path | A loser variant linked to a frozen mempool child isn't evicted by `HeldEvictable`-first eviction or reclaim of borrowed room until the drop relinks the child |
 | N1, marker caps | One donor discloses IDs that are voted out until its live-record limit binds: further markers from it aren't kept, `final_out_markers_refused` counts them, and honest claims and tracking are unaffected. At the table's cap `P` the same holds node-wide. A marker gets no votes and isn't in `Ref` or a capture |
+
+## Changes for contract v5.29
+
+Where this section differs from an earlier one, this section wins. **The oracles `vote_model`, `set_class_model` and `capture_model` change because the owner changed the rule (H1),** not to match an implementation. Their v5.28 behaviour is preserved in the v5.28 archive. `cut_model` and `wire_model` are unchanged.
+
+| Group | Change |
+|---|---|
+| `T27_a_node_that_retired_a_child_peers_froze_waits_for_its_own_root` | Replaced: the node yields `B0` on a qualifying trial run and freezes `{B,B0}` at that round end |
+| `T19_row1_retired_and_frozen_ids_have_no_effect` | Revised: outside catch-up unchanged; in catch-up a retired or marker ID becomes a yield candidate and nothing else changes |
+| `T43_final_out_works_in_catchup_as_elsewhere` | Revised: FINAL-out holds in catch-up until a yield |
+| One claim yields nothing (new) | A single listing, a single yield match, or a trial run that doesn't qualify leaves FINAL-out and the marker in place |
+| Trial pacing (new) | With a live root run no trial opens; after a failed trial the next round captures the working root |
+| Yield state (new) | After a yield: stored IN, `count_out` kept, `count_in = count_out + cap`, run cleared, nonfinal; a second FINAL-out in the tip isn't a candidate again |
+| Marker yield (new) | A marker ID gets one yield fetch per tip from the discloser, charged as a claim; its body is named `HeldEvictable` on admission and yields with the marker's counters |
+| Withdrawal (new) | A yielded body named `HeldEvictable` gets `HeldEvictableWithdrawn{key,incarnation}`, in the round end's action order |
+| Contested and conflict (new) | A contested candidate, or one losing its conflict set under §8.5, isn't ready and keeps FINAL-out |
+| FINAL-in veto (new) | A yield with a Pending FINAL-in item doesn't freeze; the carried root run saturates until the veto ends |
+| Carried run (new) | When §8.5 gives `W_y`, the yield run becomes the root run and step 6 freezes; otherwise the run clears and the yield stands |
+| Marker slots (new) | A donor's markers keep its live-record slots within `max(16, floor(P/8))` until the freeze, the tip or a yield |
+| Daemon host (new) | On withdrawal, the per-named-body record's room returns to the mempool part as at a drop |
+| Poisoned listing (new, review Y1) | One responder listing another FINAL-out ID makes it no candidate; a yield still follows the `a`-supported set |
+| Two batches (new, review Y1) | A node behind by two peer batches with both in `W_y` matches the later overlay and freezes their union |
+| Held rival (new, review Y2) | A node holding the rival IN yields the candidate; the rival takes stored OUT with `count_out = count_in + cap` |
+| FINAL-in rival (new) | A candidate whose rival is FINAL-in here isn't ready |
+| `U` body and followers (new, review Y3) | A marker's fetched body in `U` activates on the yield; a supported stored-OUT child of a candidate is taken IN with it |
+| Candidate recompute (new, review Y4) | A candidate not supported in the next ordinary round is no longer one |
+| `U` child (new, review Z1) | A relayed child in `U` of a retired candidate, which peers froze with it, is taken into `W_y` and activated at the yield |
+| Undecoded round (new, review Z3) | A round with fewer than `a` decoded replies has no candidates and opens no trial |
+
+## Changes for contract v5.30
+
+Where this section differs from an earlier one, this section wins. The oracles `vote_model`, `set_class_model` and `capture_model` change because the owner changed the rule. Their v5.29 behaviour is preserved in the v5.29 archive.
+
+| Group | Change |
+|---|---|
+| FINAL-in rival (v5.29 row) | Replaced: a node FINAL-in on `X` yields to a network that froze rival `Y` on a qualifying yield run, and freezes `Y` |
+| `X` state (new) | After the yield: nonfinal, stored OUT, `count_in` kept, `count_out = count_in + cap`, run cleared |
+| `Y` state (new) | Stored IN, `count_out` kept, `count_in = count_out + cap`; FINAL-out dropped if it had one |
+| In-rival support (new) | `Y` listed by fewer than `a` decoded replies isn't a candidate, and `X` keeps FINAL-in |
+| Not a rival (new) | A body conflicting with a FINAL-in body that isn't a candidate's direct rival stays out of `W_y` |
+| Drop takes `X` (new) | `X` isn't named; after `Y` freezes, the drop takes `X` and its descendants |
+| Pending FINAL-in veto (new) | A Pending FINAL-in item isn't dropped, and its veto holds the carried run until §7.5's exits |
+| Marks (new) | Dropping `X`'s FINAL-in doesn't re-set the marks it lifted |
+| No reversal (new, review S1) | A yield never moves `Y` OUT or `X` IN after a yield moved them the other way in the tip |
+| Late Pending rival (new, review S1) | `Y` yields IN, a Pending FINAL-in `X'` vetoes, `X'`'s body arrives and takes `W`; a second qualifying run drops `X'`'s FINAL-in and moves `Y` IN again |
+| FINAL-in candidate (new, review S2) | A candidate FINAL-in here keeps its FINAL-in when its FINAL-in rival is dropped |
+| Reversal blocks readiness (new, re-check) | A candidate whose rival an earlier yield moved IN isn't ready, and the rival stays IN |
