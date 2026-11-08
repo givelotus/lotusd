@@ -600,6 +600,7 @@ private:
     std::vector<ResidualTerm> sizing_terms_;
     std::uint64_t peel_count_{};
     std::uint64_t peel_limit_{};
+    bool peel_limit_hit_{};
 
     Counters counters_;
 };

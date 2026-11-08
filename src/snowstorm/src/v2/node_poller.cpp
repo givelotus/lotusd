@@ -31,35 +31,59 @@ void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, rules::ItemVot
 }
 PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit) {
     PeelResult result;
-    const auto current = peeler_.storage();
-    PeelerCapacity needed;
-    needed.max_symbols = std::max<std::size_t>(current.max_symbols, residual.size());
-    needed.max_claims = std::max<std::size_t>(current.max_claims, static_cast<std::size_t>(std::min<std::uint64_t>(claim_limit, 4 * residual.size() + 16)));
-    // A positive claim joins the engine's working reference until the attempt ends.
-    needed.max_reference_items = std::max<std::size_t>(current.max_reference_items, reference.size() + needed.max_claims);
-    needed.max_symbol_index = limits_.max_symbol_index;
-    try {
-        peeler_.reserve_storage(needed);
-        peel_items_.resize(needed.max_claims);
-        peel_audits_.resize(needed.max_claims);
-    } catch (const std::bad_alloc &) {
-        result.error = Error::capacity;
-        return result;
+    // §12 (v5.28, Q40): reserve about two claims per cell plus 16, honest decodes giving about 1.37
+    // items a cell, and grow on demand up to the limit. The whole limit is within §12's bounds, so
+    // growth never stops a peel for a budget. The engine can't allocate during a run, so a run that
+    // fills a reservation below the limit is discarded and the peel runs again from the start with
+    // the whole limit (v5.31, C3): at most two attempts, so a hostile poll can't force more. A peel
+    // is deterministic in its inputs and the reservation only bounds storage, so the rerun gives
+    // what a full reservation would: the same result, claims and order.
+    const auto limit = static_cast<std::size_t>(std::min<std::uint64_t>(claim_limit, SIZE_MAX / 4));
+    const auto mode = detail::claim_reservation_mode.load(std::memory_order_relaxed);
+    std::size_t wanted = mode == 1 ? limit : mode == 2 ? 1 : std::min<std::size_t>(limit, 2 * residual.size() + 16);
+    for (;;) {
+        const auto current = peeler_.storage();
+        PeelerCapacity needed;
+        needed.max_symbols = std::max<std::size_t>(current.max_symbols, residual.size());
+        needed.max_claims = std::max<std::size_t>(current.max_claims, wanted);
+        // A positive claim joins the engine's working reference until the attempt ends.
+        needed.max_reference_items = std::max<std::size_t>(current.max_reference_items, reference.size() + needed.max_claims);
+        needed.max_symbol_index = limits_.max_symbol_index;
+        try {
+            peeler_.reserve_storage(needed);
+            peel_items_.resize(needed.max_claims);
+            peel_audits_.resize(needed.max_claims);
+        } catch (const std::bad_alloc &) {
+            result = {};
+            result.error = Error::capacity;
+            return result;
+        }
+        result = {};
+        result.error = peeler_.reset(reference);
+        if (result.error == Error::ok) result.error = peeler_.append_residual(residual);
+        if (result.error != Error::ok) return result;
+        peel_count_ = 0;
+        peel_limit_ = claim_limit;
+        peel_limit_hit_ = false;
+        DecodePolicy policy;
+        policy.context = this;
+        policy.accept = [](void *context, const DecodeResult &decoded) noexcept -> Error {
+            auto &self = *static_cast<Impl *>(context);
+            if (decoded.size > self.peel_limit_ - self.peel_count_) {
+                self.peel_limit_hit_ = true;
+                return Error::capacity;
+            }
+            self.peel_count_ += decoded.size;
+            return Error::ok;
+        };
+        result = peeler_.run(peel_items_, peel_audits_, policy);
+        const auto reserved = peeler_.storage().max_claims;
+        // The engine checks its storage before the policy, so a capacity stop with the limit unhit and
+        // storage below the limit was the reservation's, not the peel's.
+        if (result.error != Error::capacity || peel_limit_hit_ || reserved >= limit) break;
+        detail::claim_reservation_regrowths.fetch_add(1, std::memory_order_relaxed);
+        wanted = limit;
     }
-    result.error = peeler_.reset(reference);
-    if (result.error == Error::ok) result.error = peeler_.append_residual(residual);
-    if (result.error != Error::ok) return result;
-    peel_count_ = 0;
-    peel_limit_ = claim_limit;
-    DecodePolicy policy;
-    policy.context = this;
-    policy.accept = [](void *context, const DecodeResult &decoded) noexcept -> Error {
-        auto &self = *static_cast<Impl *>(context);
-        if (decoded.size > self.peel_limit_ - self.peel_count_) return Error::capacity;
-        self.peel_count_ += decoded.size;
-        return Error::ok;
-    };
-    result = peeler_.run(peel_items_, peel_audits_, policy);
     // §12: a peel over its claim limit commits nothing. A partial list would let a peer pick which
     // claims this node acts on, and the retained residual can still resolve when Ref changes.
     if (result.error == Error::capacity) {
