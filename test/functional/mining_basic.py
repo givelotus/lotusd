@@ -10,7 +10,12 @@
 import copy
 from decimal import Decimal
 
-from test_framework.blocktools import TIME_GENESIS_BLOCK, create_coinbase, make_native
+from test_framework.blocktools import (
+    TIME_GENESIS_BLOCK,
+    commit_coinbase_context,
+    create_coinbase,
+    make_native,
+)
 from test_framework.messages import BLOCK_HEADER_SIZE, CBlock, CBlockHeader
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
@@ -101,6 +106,7 @@ class MiningTest(BitcoinTestFramework):
         block.nBits = int(tmpl["bits"], 16)
         block.nNonce = 0
         block.nHeight = next_height
+        commit_coinbase_context(coinbase_tx, block.hashPrevBlock, next_height)
         block.vtx = [coinbase_tx]
         block.update_size()
 

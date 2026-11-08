@@ -336,8 +336,14 @@ TestChain100Setup::CreateBlock(const std::vector<CMutableTransaction> &txns,
                                const CScript &scriptPubKey,
                                Chainstate &chainstate) {
     const Config &config = GetConfig();
-    CBlock block = BlockAssembler{config, chainstate, nullptr}
-                       .CreateNewBlock(NativeCoinbaseScript(scriptPubKey))
+    BlockAssembler::Options options;
+    options.coinbase_version = m_coinbase_version;
+    // A V2 coinbase pays native outputs; a legacy coinbase pays the script.
+    CBlock block = BlockAssembler{node::BlockFitter(config), chainstate,
+                                  nullptr, options}
+                       .CreateNewBlock(m_coinbase_version == 7
+                                           ? NativeCoinbaseScript(scriptPubKey)
+                                           : scriptPubKey)
                        ->block;
 
     Assert(block.vtx.size() == 1);
