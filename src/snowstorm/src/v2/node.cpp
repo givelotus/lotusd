@@ -39,15 +39,9 @@ Config validated(Config config) {
     if (!config.run_table) config.run_table = std::make_shared<const RunTable>(default_run_table());
     if (config.run_table->max_k() < config.sample_size || !same_rational(config.run_table->beta(), config.beta_max) ||
         !same_rational(config.run_table->epsilon(), config.epsilon)) bad("run table does not cover this configuration");
-    // §6.8: the embedded calibration at the policy's q, used only if its identity names this
-    // decoder. Otherwise the uncalibrated model, whose digest is zero.
-    if (!config.sizing_model) {
-        if (auto table = detail::CalibrationTable::builtin()) {
-            config.sizing_model = detail::make_calibrated_sizing_model(std::move(table), detail::calibration_column(config.sizing.fallback_quantile));
-        } else {
-            config.sizing_model = detail::make_builtin_sizing_model();
-        }
-    }
+    // §6.8: the built-in model is the uncalibrated profile, with a zero digest and no q. A host
+    // selects the calibration with calibrated_sizing_model(config.sizing.fallback_quantile).
+    if (!config.sizing_model) config.sizing_model = detail::make_builtin_sizing_model();
     if (!config.sizing_policy) config.sizing_policy = detail::make_builtin_sizing_policy(config.sizing_model, config.sizing);
     return config;
 }
@@ -282,7 +276,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.latched_k = latched_k_ != 0 || round_.slots.empty() ? latched_k_ : round_.k;
     s.run_table_digest = table_->digest();
     s.sizing_digest = sizing_model_->digest();
-    s.epoch_started = epoch_started_;
+    s.epoch_started = epoch_started_.value_or(0);
     s.epoch_elapsed = epoch_started_ ? now_ - *epoch_started_ : 0;
     s.epoch_rounds = epoch_rounds_;
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));

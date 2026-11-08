@@ -280,7 +280,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
     const auto decoded = std::span<const SignedItem>(peel_items_.data(), peeled.item_count);
     // §10: how the first peel ended. An over-limit peel committed nothing, so it decoded none.
     if (peeled.done) ++counters_.fallback_decoded_full;
-    else if (decoded.empty()) ++counters_.fallback_decoded_none;
+    else if (decoded.empty()) ++counters_.fallback_undecoded;
     else ++counters_.fallback_decoded_partial;
     std::vector<ShortId> plus, minus;
     for (const auto &item : decoded) (item.sign == Sign::positive ? plus : minus).push_back(item.item);

@@ -2523,9 +2523,7 @@ BOOST_AUTO_TEST_CASE(cumulative_rounds_keep_their_own_sizing_bank) {
     const auto sized = polls_in(second).front();
     BOOST_REQUIRE(sized.mode == PollMode::cumulative);
     BOOST_CHECK_GT(sized.n, cold.n);
-    // The default model: the embedded calibration's S_q(40) at q=0.9.
-    BOOST_CHECK_EQUAL(sized.n, detail::make_calibrated_sizing_model(detail::CalibrationTable::builtin(), 2)->required_symbols(40));
-    BOOST_CHECK_EQUAL(sized.n, 36U);
+    BOOST_CHECK_EQUAL(sized.n, 40U);  // The built-in model: 40 * 13 / 16 + 8.
     BOOST_CHECK_EQUAL(policy->closes, closes);
     // With W empty, a real reply to the probe leaves catch-up at the end of this round.
     node.apply(removal(anchor, 1, 2), now);
@@ -4854,14 +4852,14 @@ BOOST_AUTO_TEST_CASE(stats_report_backlog_epoch_sizing_and_decode_outcomes) {
     const auto table = detail::CalibrationTable::builtin();
     BOOST_REQUIRE(table);
     auto s = node.stats();
-    BOOST_CHECK(s.sizing_digest == table->digest());
-    BOOST_CHECK(!s.epoch_started);
+    // The built-in model has no table.
+    BOOST_CHECK((s.sizing_digest == std::array<Byte, 32>{}));
+    BOOST_CHECK_EQUAL(s.epoch_started, 0);
     BOOST_CHECK_EQUAL(s.open_backlog, 0U);
     BOOST_CHECK(!s.oldest_open_admitted);
     node.apply(tip_event({{tx(1), 1}}), 1000);
     s = node.stats();
-    BOOST_REQUIRE(s.epoch_started);
-    BOOST_CHECK_EQUAL(*s.epoch_started, 1000);
+    BOOST_CHECK_EQUAL(s.epoch_started, 1000);
     BOOST_CHECK_EQUAL(s.epoch_elapsed, 0);
     BOOST_CHECK_EQUAL(s.epoch_rounds, 0U);
     // The tip's cut selected tx(1), so nothing is open.
@@ -4873,7 +4871,7 @@ BOOST_AUTO_TEST_CASE(stats_report_backlog_epoch_sizing_and_decode_outcomes) {
     BOOST_CHECK_EQUAL(s.open_backlog, 2U);
     BOOST_REQUIRE(s.oldest_open_admitted);
     BOOST_CHECK_EQUAL(*s.oldest_open_admitted, 3000);
-    BOOST_CHECK_EQUAL(*s.epoch_started, 1000);
+    BOOST_CHECK_EQUAL(s.epoch_started, 1000);
     BOOST_CHECK_EQUAL(s.epoch_elapsed, 3000);
     // One round: a fallback that decodes fully, one too short to, and abstentions.
     const Time now = 20000000;
@@ -4908,15 +4906,18 @@ BOOST_AUTO_TEST_CASE(stats_report_backlog_epoch_sizing_and_decode_outcomes) {
     BOOST_REQUIRE_GE(sent, 2U);
     const auto &counters = node.stats().counters;
     BOOST_CHECK_EQUAL(counters.fallback_decoded_full, 1U);
-    BOOST_CHECK_EQUAL(counters.fallback_decoded_partial + counters.fallback_decoded_none, 1U);
+    BOOST_CHECK_EQUAL(counters.fallback_decoded_partial + counters.fallback_undecoded, 1U);
     BOOST_CHECK_EQUAL(node.stats().epoch_elapsed, now - 1000);
 }
-/** §10 (v5.27): a model with no table reports an all-zero sizing digest. */
-BOOST_AUTO_TEST_CASE(stats_report_a_zero_sizing_digest_for_a_model_with_no_table) {
+/** §§6.8,10 (v5.27): a host selects the calibration at its q, and Stats reports the table's digest. */
+BOOST_AUTO_TEST_CASE(stats_report_the_calibration_digest_when_the_host_selects_it) {
     auto config = base_config(1);
-    config.sizing_model = detail::make_builtin_sizing_model();
+    BOOST_CHECK(!calibrated_sizing_model({8, 10}));
+    config.sizing_model = calibrated_sizing_model(config.sizing.fallback_quantile);
+    BOOST_REQUIRE(config.sizing_model);
+    BOOST_CHECK_EQUAL(config.sizing_model->required_symbols(40), 36U);
     SnowstormNode node(config);
-    BOOST_CHECK((node.stats().sizing_digest == std::array<Byte, 32>{}));
+    BOOST_CHECK(node.stats().sizing_digest == detail::CalibrationTable::builtin()->digest());
 }
 /** §10 (v5.27): a batch carries its epoch's cut and freeze times, and the next epoch starts at the
  * freeze's own cut. */
@@ -4931,8 +4932,7 @@ BOOST_AUTO_TEST_CASE(stats_report_each_batch_epoch_duration) {
     BOOST_CHECK_EQUAL(batch.cut_time, 0);
     BOOST_CHECK_GT(batch.freeze_time, batch.cut_time);
     BOOST_CHECK_EQUAL(batch.duration, batch.freeze_time - batch.cut_time);
-    BOOST_REQUIRE(s.epoch_started);
-    BOOST_CHECK_EQUAL(*s.epoch_started, batch.freeze_time);
+    BOOST_CHECK_EQUAL(s.epoch_started, batch.freeze_time);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
