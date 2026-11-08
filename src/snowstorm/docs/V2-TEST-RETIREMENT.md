@@ -670,8 +670,10 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | Selection skips FINAL-out (new) | A body in `U` whose ID is FINAL-out this epoch isn't selected at an idle cut. After rollover or the tip it is |
 | Kept active conflict (new) | A body in `U` conflicting with a kept active body activates stored OUT, and both are voted |
 | Stranding bound (new) | With no other traffic, a FINAL-out body waits until the tip. An active stored-OUT body polled at `idle_poll_interval` moves IN when votes carry it |
-| Floor clamp (new, Q40) | At M=256 the effective floor is 127, and the fallback reservation is strictly under half of `2M+P`. From M=257 the configured floor applies |
+| Claim reservation (Q40) | `T12_fifty_heights_twenty_nodes_allocated_byte_soak` keeps its strict-half check at M=256 with the 128-cell floor. A peel whose claims outgrow the initial reservation grows to the limit, and its result, committed claims and order match a peel with the full limit reserved |
 | Default model (Q38) | With no model configured, the digest is zero. With `calibrated_sizing_model(q)` passed, the digest is the table's |
 | Host policy floor | A host-supplied policy returning less than the floor is raised to the floor. The lower bounds aren't enforced on it |
 | Censored split | Open and active not-yet-frozen bodies are reported separately |
 | R4 mempool child | A loser variant with a frozen mempool child isn't trimmed or expired until the drop relinks the child. Afterwards it goes first |
+| `epoch_elapsed` | Elapsed time equals the last applied input's time minus the epoch's start, with no wall clock |
+| Decode counters | A malformed, over-size or unsolicited reply changes no decode-outcome counter |
