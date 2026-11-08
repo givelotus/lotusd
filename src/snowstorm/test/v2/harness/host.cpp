@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 #include "host.h"
+#include "stats_v527.h"
 #include <cstdio>
 #include <cstdlib>
 #include "../oracle/capture_model.h"
@@ -459,6 +460,12 @@ public:
         }
         for (const auto &item : after.items) {
             if (item.finality == Finality::final_out) final_out_ids.insert(item.item);
+        }
+        // §8.4 v5.28: a FINAL-out marker's ID fails condition 4 too. A rollover or tip ends markers.
+        if (!reset) {
+            for (const auto *s : {&before, &after}) {
+                if (const auto markers = v527::final_out_markers(*s)) final_out_ids.insert(markers->begin(), markers->end());
+            }
         }
         std::vector<o::Body> open, prefix, retired, kept_active;
         std::set<TxKey> active;
