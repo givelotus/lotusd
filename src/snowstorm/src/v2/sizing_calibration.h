@@ -70,20 +70,23 @@ std::size_t calibration_column(Rational q) noexcept;
 /** An immutable, validated table. */
 class CalibrationTable {
 public:
-    /** Null unless the identity matches the running decoder, the grid is strictly ascending from 1,
-     * every row is nondecreasing across quantiles and every column is nondecreasing in d. */
+    /** Null unless the identity matches the running decoder, the grid is strictly ascending from 1
+     * and every row is positive and nondecreasing across quantiles. A column may dip by sampling
+     * noise; lookups use its running maximum over the grid, so S_q is nondecreasing in d. */
     static std::shared_ptr<const CalibrationTable> make(const CalibrationIdentity &identity, std::span<const CalibrationRow> rows);
     /** The table embedded in the core, or null if it doesn't match the running decoder. */
     static std::shared_ptr<const CalibrationTable> builtin();
     const CalibrationIdentity &identity() const noexcept { return identity_; }
     std::span<const CalibrationRow> rows() const noexcept { return rows_; }
     const std::array<Byte, 32> &digest() const noexcept { return digest_; }
-    /** S_q(d) for column `column`: the row at the smallest grid point at or above d, and above the
-     * grid S_q(top)*d/top rounded up. 1 for d=0. */
+    /** S_q(d) for column `column`: the column's running maximum at the smallest grid point at or
+     * above d, and above the grid that value at the top times d/top, rounded up. 1 for d=0. */
     std::uint64_t symbols(std::size_t column, std::uint64_t difference) const noexcept;
 private:
     CalibrationIdentity identity_{};
     std::vector<CalibrationRow> rows_;
+    /** rows_ with each column replaced by its running maximum. Not part of the digest. */
+    std::vector<CalibrationRow> envelope_;
     std::array<Byte, 32> digest_{};
 };
 /** §6.8: the calibration seen at one quantile. Its digest is the table's, since q is policy. */
