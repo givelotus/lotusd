@@ -865,3 +865,33 @@ Written at the coordinator's direction.
     - reservation growth is pre-admitted;
     - the 17 to 166 range is cited to the implementation review.
 - **N1, from the re-check.** FINAL-out markers have their own bound, `P`, and stay charged to the first donor's live-record limit, so disclosing fake IDs that are voted out can't fill item records. At either cap no marker is kept and the refusal is counted: a later body may then be re-voted, which costs only the old behaviour, never refused tracking.
+
+## Contract v5.29: H1 decided, defer to the network
+
+Written at the coordinator's direction.
+
+- **H1, the owner's decision. Agreement semantics.** The question: a node whose own evidence crossed "out" on a transaction that the network froze in keeps that verdict until the tip under v5.28, so it can't freeze further epochs. The owner's answer: "Defer to the network. Keep the evidence, but when the node learns through catch-up that peers froze an epoch containing the transaction, it drops its own 'out' verdict on it and follows the network."
+  - **Learning** is a qualifying run of verified REPLY_MATCH replies on the yield root, the root that includes the retired ID, at budget `epsilon` with the root table: the evidence a freeze needs. A single listing or match never counts. The wire can't tell a retained overlay match from a working-root match, so the node follows peers holding that root, and then freezes it.
+  - **Dropped:** the item's FINAL-out, or a Pending FINAL-out marker. **Kept:** `count_out`. `count_in` is raised to `count_out` plus the cap and the stored preference becomes IN, so the evidence stays and the network's verdict leads. Once per ID per tip, so no ping-pong.
+  - **Interactions.** `HeldEvictableWithdrawn` un-names a body, and its room returns as at a drop. Marks are untouched and a contested body doesn't yield. FINAL-in waiting vetoes as before. The drop is unchanged.
+  - **Cost.** False listings buy at most every other catch-up round, only while the working root has no live run, plus one fetch per ID per tip from the lister's own quota.
+  - **Word choice.** "Yield", not "defer", because §5.4 already uses deferral for cuts.
+- **Donor marker slots.** The reviewer's optional clause is added: a donor's markers keep its slots within `max(16, floor(P/8))`.
+- **No wire change.** Trial polls use the existing `root` field, and the responder already matches retained overlay roots.
+- **After the confirmation review (Y1–Y4).** A candidate must be listed by at least `a` slots in one ordinary round, and candidates are recomputed each round, so one hostile listing can't poison every trial and nothing accumulates. `W_y` takes a candidate's direct rivals OUT, since losing a conflict is the main way to FINAL-out, with a mirror counter rule. It also takes a candidate's body in `U` and its supported stored-OUT descendants IN. A FINAL-in rival isn't overridden, because the owner's answer concerns 'out' verdicts. That case is open for the owner.
+- **Re-check (Z1–Z3).** A supported body in `U` whose in-tip parents are candidates or followers is a follower too. The text also states that honest listings include peers' working members, so a match needs `W_y` to equal some peer's root exactly, and that a round with fewer than `a` decoded replies has no candidates.
+
+## Contract v5.30: yielding is symmetric
+
+Written at the coordinator's direction.
+
+- **The owner's decision. Agreement semantics.** The open question was whether a node's FINAL-in on `X` should also yield when the network froze its rival `Y`. The owner answered "Yes, symmetric." Both verdicts yield to the same evidence: a qualifying yield run with at least `a` matches each round, at the same tip and epoch.
+  - **`X`:** FINAL-in dropped; stored OUT, `count_in` kept, `count_out = count_in + cap`, run cleared, nonfinal.
+  - **`Y`:** a candidate as an in-rival; stored IN, `count_out` kept, `count_in = count_out + cap`; any FINAL-out dropped.
+  - **Holding and the drop.** `X` isn't named `HeldEvictable`. Once `Y` freezes, the drop takes `X` and its descendants as the outpoint's loser, so no naming or new action is needed.
+  - **Pending FINAL-in.** It has no body, so it is nobody's rival. Its veto holds until §7.5's exits.
+  - **Marks.** Dropping a FINAL-in doesn't re-set the marks it lifted.
+  - **Once per ID per tip,** in any role.
+  - **Cost.** The same as a false freeze. The bar is `a` per round, not FINAL-in's `g`, which the owner's "same evidence" implies.
+- **Z1–Z3** from v5.29's re-check are carried unchanged, and this version's confirmation review covers them.
+- **After the confirmation review (S1–S3).** Once per ID per tip could stall: `Y` moved IN, then a Pending FINAL-in `X'` whose body arrived took `W` from it, and nothing could follow the network again. It is replaced by no reversal within a tip, so the same direction may repeat on a new qualifying run. A FINAL-in candidate keeps its FINAL-in. `X`'s descendants in `U` stay unselected.
