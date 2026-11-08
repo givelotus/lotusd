@@ -5,6 +5,7 @@
 #include <boost/test/unit_test.hpp>
 #include "../src/v2/sizing_builtin.h"
 #include "../src/v2/sizing_calibration.h"
+#include "../src/v2/sizing_trial.h"
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -54,6 +55,27 @@ BOOST_AUTO_TEST_CASE(embedded_table_matches_the_running_decoder_and_its_pinned_d
     BOOST_CHECK_EQUAL(table->rows().size(), 107u);
     // The claim limit the generator ran with never binds on the grid.
     BOOST_CHECK_GE(table->identity().claim_limit, table->rows().back().difference);
+}
+
+/** The identity names the peeler by a hand-set revision. This ties it to the code: the generator's
+ * own trials, run on the peeler built here with the pinned seed and trial count, must give the
+ * embedded rows exactly for d up to 16. A decode change without a new revision and table fails. */
+BOOST_AUTO_TEST_CASE(the_running_peeler_regenerates_the_embedded_small_rows_exactly) {
+    const auto table = CalibrationTable::builtin();
+    BOOST_REQUIRE(table);
+    BOOST_REQUIRE_EQUAL(table->identity().trials, calibration::TRIALS);
+    BOOST_REQUIRE_EQUAL(table->identity().seed, calibration::SEED);
+    BOOST_REQUIRE_EQUAL(table->identity().claim_limit, calibration::calibration_limits().max_outbound_claims);
+    for (std::uint64_t d = 1; d <= 16; ++d) {
+        const auto &embedded = table->rows()[static_cast<std::size_t>(d - 1)];
+        BOOST_REQUIRE_EQUAL(embedded.difference, d);
+        const auto measured = calibration::measure_row(d);
+        for (std::size_t c = 0; c < CALIBRATION_COLUMNS; ++c) {
+            BOOST_CHECK_MESSAGE(measured.row.symbols[c] == embedded.symbols[c],
+                                "d=" << d << " q=" << CALIBRATION_QUANTILES[c] << ": measured " << measured.row.symbols[c]
+                                     << ", embedded " << embedded.symbols[c]);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(a_table_is_used_only_on_an_exact_identity) {
