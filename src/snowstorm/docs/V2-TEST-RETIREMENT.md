@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.30 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.31 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -730,3 +730,26 @@ Where this section differs from an earlier one, this section wins. The oracles `
 | Late Pending rival (new, review S1) | `Y` yields IN, a Pending FINAL-in `X'` vetoes, `X'`'s body arrives and takes `W`; a second qualifying run drops `X'`'s FINAL-in and moves `Y` IN again |
 | FINAL-in candidate (new, review S2) | A candidate FINAL-in here keeps its FINAL-in when its FINAL-in rival is dropped |
 | Reversal blocks readiness (new, re-check) | A candidate whose rival an earlier yield moved IN isn't ready, and the rival stays IN |
+
+## Changes for contract v5.31
+
+Where this section differs from an earlier one, this section wins.
+
+**Harness limit, recorded by the test lane.** For trial polls, the harness accepts a `mode=2` root other than the working root only when no root run is live, and it doesn't recompute `W_y`. That is consistent with §6.11, where it's a necessary condition. It doesn't check that a trial needs catch-up and a ready candidate, or that after a failed trial the next round captures the working root. **These rows can't run until the harness recomputes `W_y`:** candidate recompute, poisoned listing, undecoded round, the `W_y` change that clears the yield run, late Pending rival, reversal blocking readiness, and C1, C2 and C6 below. If the same limit applies to the harness as a responder, it is stricter than §6.11, where a responder matches any retained overlay root whatever its own run.
+
+| Group | Change |
+|---|---|
+| The three repeat-cut pacing cases | Retired: their premise can't arise under kept evidence, and the rule is removed |
+| Idle polling bound (new) | With kept active bodies and `W` empty, rounds open no sooner than `idle_poll_interval`; a FINAL-out body isn't polled |
+| C1 pinning (new) | A candidate whose rival a yield moved IN and is now stored IN is pinned and isn't in `W_y`; a rival stored OUT doesn't pin; with no ready candidate no trial opens and ordinary rounds continue |
+| C2 fixpoint (new) | A candidate with no body in `W_y` is dropped and `W_y` recomputed; after the yield `W` equals `W_y` |
+| C3 peel attempts (new) | A hostile catch-up or historical poll causes at most two attempts per peel |
+| C4 direction cap (new) | At 2(M+P) entries a yield needing a new entry isn't made; `yield_moves_refused` counts it |
+| C5 removal marker (new) | Removing a FINAL-out item's last retired body keeps a donorless marker; at the `P` cap it is refused and counted |
+| C6 follower parents (new) | A `U` body with one candidate parent and one parent in `W` is a follower |
+| C7 epoch stats (new) | An idle cut leaves `epoch_started` and `epoch_rounds` unchanged; a freeze, rollover or tip restarts them at the next cut |
+| C8 transient bounds (new) | `yield_watch`, `yield_support`, `yield_lister` stay within M+P and are released at round end |
+| B2 `plan_yield` cost (new) | `plan_yield` at M+P candidates finishes within `O((M+P) log(M+P))` per pass |
+| B3 withdrawal order (new) | `HeldEvictableWithdrawn` actions come in ascending key order |
+| B5 excluded IDs (new) | A partial reply whose exclusions name an ID doesn't count toward its support |
+| B8 trial conflict fields (new) | `open_trial` reads conflict-set state current at the trial's opening |
