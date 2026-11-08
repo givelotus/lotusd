@@ -145,6 +145,12 @@ struct TestChain100Setup : public TestingSetup {
     CBlock CreateBlock(const std::vector<CMutableTransaction> &txns,
                        const CScript &scriptPubKey, Chainstate &chainstate);
 
+    /**
+     * Version of the coinbases CreateBlock builds: a V2 coinbase (7) by
+     * default; a test of legacy coinbases sets 1 or 2.
+     */
+    uint32_t m_coinbase_version{7};
+
     //! Mine a series of new blocks on the active chain.
     void mineBlocks(int num_blocks);
 
