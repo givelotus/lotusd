@@ -110,8 +110,13 @@ public:
         return {0, 1};
     }
     std::array<Byte, 32> digest() const noexcept override { return table_->digest(); }
+    std::size_t column() const noexcept { return column_; }
 };
 } // namespace
+std::size_t calibrated_column(const SizingModel &model) noexcept {
+    const auto *calibrated = dynamic_cast<const CalibratedSizingModel *>(&model);
+    return calibrated ? calibrated->column() : CALIBRATION_COLUMNS;
+}
 std::shared_ptr<const SizingModel> make_calibrated_sizing_model(std::shared_ptr<const CalibrationTable> table, std::size_t column) {
     if (!table || column >= CALIBRATION_COLUMNS) return nullptr;
     return std::make_shared<const CalibratedSizingModel>(std::move(table), column);

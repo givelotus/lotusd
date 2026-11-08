@@ -42,6 +42,13 @@ Config validated(Config config) {
     // §6.8: the built-in model is the uncalibrated profile, with a zero digest and no q. A host
     // selects the calibration with calibrated_sizing_model(config.sizing.fallback_quantile).
     if (!config.sizing_model) config.sizing_model = detail::make_builtin_sizing_model();
+    // §6.8: a calibration read at another q than the policy's is a contradictory Config. Only the
+    // core's own calibrated model carries a q; a host's model can't be checked, and the uncalibrated
+    // one has none.
+    if (const auto column = detail::calibrated_column(*config.sizing_model);
+        column != detail::CALIBRATION_COLUMNS && column != detail::calibration_column(config.sizing.fallback_quantile)) {
+        bad("sizing_model is a calibration at another quantile than fallback_quantile");
+    }
     if (!config.sizing_policy) config.sizing_policy = detail::make_builtin_sizing_policy(config.sizing_model, config.sizing);
     return config;
 }
