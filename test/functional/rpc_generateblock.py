@@ -128,8 +128,10 @@ class GenerateBlockTest(BitcoinTestFramework):
         )
 
         self.log.info("Fail to generate block with invalid address/descriptor")
+        # Neither a descriptor nor an address: the legacy coinbase that regtest
+        # mines by default reports the address it could not decode.
         assert_raises_rpc_error(
-            -5, "Invalid address or descriptor", self.generateblock, node, "1234", []
+            -5, "Invalid legacy address", self.generateblock, node, "1234", []
         )
 
         self.log.info("Fail to generate block with a ranged descriptor")

@@ -47,7 +47,6 @@ from .util import (
     tor_port,
     wait_until_helper_internal,
 )
-from .wallet_util import native_checksig_script
 
 BITCOIND_PROC_WAIT_TIMEOUT = 60
 
@@ -529,17 +528,14 @@ class TestNode:
 
     def generate(self, nblocks, maxtries=1000000, **kwargs):
         self.log.debug(
-            "TestNode.generate() dispatches `generate` call to `generate_native`"
+            "TestNode.generate() dispatches `generate` call to `generatetoaddress`"
         )
-        return self.generate_native(nblocks, maxtries=maxtries, **kwargs)
-
-    def generate_native(self, nblocks, script=None, **kwargs):
-        """Mine nblocks to a native output: `script` (a 45-byte native output
-        encoding), by default a native CHECKSIG over this node's
-        deterministic key."""
-        if script is None:
-            script = native_checksig_script(self.get_deterministic_priv_key().key)
-        return self.generatetodescriptor(nblocks, f"raw({script.hex()})", **kwargs)
+        return self.generatetoaddress(
+            nblocks=nblocks,
+            address=self.get_deterministic_priv_key().address,
+            maxtries=maxtries,
+            **kwargs,
+        )
 
     def generateblock(self, *args, invalid_call, **kwargs):
         assert not invalid_call
