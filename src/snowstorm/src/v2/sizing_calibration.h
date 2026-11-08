@@ -45,7 +45,10 @@ struct CalibrationIdentity {
     std::uint32_t cell_bytes{};
     std::uint32_t schedule_law{};
     std::uint32_t peeler_revision{};
-    /** The reply-peel claim limit the generator ran with. */
+    /** The reply-peel claim limit the generator ran with. It isn't compared with the running node's
+     * 2M+P: that is usually smaller, and it doesn't change S_q(d) for any d within it, since an honest
+     * peel of d items claims d. A difference above the running limit fails that node's peel whatever
+     * is sent, so the table only matters for d within running capacity. */
     std::uint64_t claim_limit{};
     std::uint32_t sign_law{};
     std::uint64_t trials{};
