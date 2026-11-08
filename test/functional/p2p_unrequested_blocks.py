@@ -56,7 +56,6 @@ from test_framework.blocktools import (
     create_block,
     create_coinbase,
     create_tx_with_script,
-    make_native,
 )
 from test_framework.messages import (
     MSG_BLOCK,
@@ -285,8 +284,8 @@ class AcceptBlockTest(BitcoinTestFramework):
         )
         block_290f.solve()
         # block_291 spends a coinbase below maturity!
-        tx_to_add = make_native(
-            create_tx_with_script(block_290f.vtx[0], 0, amount=1)
+        tx_to_add = create_tx_with_script(
+            block_290f.vtx[0], 0, script_sig=b"42", amount=1
         )
         block_291 = create_block(
             block_290f.hash_int,

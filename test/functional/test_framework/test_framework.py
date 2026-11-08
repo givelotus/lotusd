@@ -44,7 +44,6 @@ from .util import (
     uint256_hex,
     wait_until_helper_internal,
 )
-from .wallet_util import native_checksig_script, native_v0_leaf_script
 
 
 class TestStatus(Enum):
@@ -1107,21 +1106,6 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         sync_fun() if sync_fun else self.sync_all()
         return blocks
 
-    def generate_native(
-        self, generator, nblocks, script=None, *, sync_fun=None, **kwargs
-    ):
-        """Mine nblocks whose coinbases pay a native output.
-
-        `script` is a native output's 45-byte scriptPubKey encoding (see
-        wallet_util.native_v0_leaf_script); by default a native CHECKSIG over
-        the generator's deterministic key. Coinbases can't pay legacy
-        addresses, so tests mine with this instead of generatetoaddress."""
-        blocks = generator.generate_native(
-            nblocks, script, invalid_call=False, **kwargs
-        )
-        sync_fun() if sync_fun else self.sync_all()
-        return blocks
-
     def generateblock(self, generator, *args, sync_fun=None, **kwargs):
         blocks = generator.generateblock(*args, invalid_call=False, **kwargs)
         sync_fun() if sync_fun else self.sync_all()
@@ -1373,18 +1357,15 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             # old tip age).
             # This is needed so that we are out of IBD when the test starts,
             # see the tip age check in IsInitialBlockDownload().
-            # Coinbases are native V2 outputs: a native CHECKSIG over each of
-            # the first three node keys, then the MiniWallet's OP_TRUE branch.
-            gen_descriptors = [
-                f"raw({native_checksig_script(k.key).hex()})"
-                for k in TestNode.PRIV_KEYS[:3]
-            ] + [f"raw({native_v0_leaf_script(bytes([0x4E])).hex()})"]
-            assert_equal(len(gen_descriptors), 4)
+            gen_addresses = [k.address for k in TestNode.PRIV_KEYS][:3] + [
+                ADDRESS_ECREG_P2SH_OP_TRUE
+            ]
+            assert_equal(len(gen_addresses), 4)
             for i in range(8):
-                self.generatetodescriptor(
+                self.generatetoaddress(
                     cache_node,
-                    25 if i != 7 else 24,
-                    gen_descriptors[i % len(gen_descriptors)],
+                    nblocks=25 if i != 7 else 24,
+                    address=gen_addresses[i % len(gen_addresses)],
                 )
 
             assert_equal(cache_node.getblockchaininfo()["blocks"], 199)

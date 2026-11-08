@@ -10,15 +10,16 @@
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
 #include <minerfund.h>
+#include <node/miner.h>
 #include <node/snapshot.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
+#include <primitives/v2_outputs.h>
 #include <rpc/blockchain.h>
 #include <rpc/server.h>
 #include <script/standard.h>
 #include <streams.h>
 #include <test/util/native_snapshot_setup.h>
-#include <test/util/mining.h>
 #include <test/util/setup_common.h>
 #include <txmempool.h>
 #include <univalue.h>
@@ -45,7 +46,9 @@ struct NativeSnapshotRcuSetup : NativeSnapshotChainSetup {
         auto block = node::BlockAssembler(
                          config, m_node.chainman->ActiveChainstate(),
                          m_node.mempool.get())
-                         .CreateNewBlock(NativeCoinbaseScript(CScript(program.begin(), program.end())))->block;
+                         .CreateNewBlock(V0LeafOutput(
+                             Amount::zero(),
+                             CScript(program.begin(), program.end())))->block;
         while (!CheckProofOfWork(block.GetHash(), block.nBits,
                                  config.GetChainParams().GetConsensus())) {
             ++block.nNonce;
@@ -483,37 +486,22 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
 
     const Consensus::Params &consensusParams =
         config.GetChainParams().GetConsensus();
-    CMutableTransaction coinbaseTx;
-    coinbaseTx.vin.resize(1);
-    coinbaseTx.vin[0].prevout =
-        COutPoint(TxId(cached_tmpl->prev_block_hash),
-                  static_cast<uint32_t>(cached_tmpl->next_height));
-    coinbaseTx.vin[0].nFlags = 2;
-    coinbaseTx.vout.resize(1);
-    coinbaseTx.vout[0].scriptPubKey = CScript() << OP_TRUE;
-    coinbaseTx.vout[0].nValue = cached_tmpl->block_reward;
-    coinbaseTx.vin[0].scriptSig =
-        CScript() << cached_tmpl->next_height << OP_0;
-    coinbaseTx.vin[0].fHasCoinbaseData = true;
-    coinbaseTx.vin[0].vCoinbaseData.assign(coinbaseTx.vin[0].scriptSig.begin(),
-                                           coinbaseTx.vin[0].scriptSig.end());
+    CMutableTransaction coinbaseTx = node::CreateCoinbaseShell(
+        node::DEFAULT_COINBASE_VERSION, cached_tmpl->prev_block_hash,
+        cached_tmpl->next_height);
+    std::vector<CTxOut> coinbase_outputs{
+        OpTrueOutput(cached_tmpl->block_reward)};
     const auto minerFundWhitelist = GetMinerFundWhitelist(consensusParams);
     if (!minerFundWhitelist.empty()) {
         const Amount minerFundAmount = GetMinerFundAmount(
             consensusParams, cached_tmpl->block_reward, nullptr);
-        coinbaseTx.vout[0].nValue -= minerFundAmount;
-        coinbaseTx.vout.emplace_back(
+        coinbase_outputs[0].nValue -= minerFundAmount;
+        coinbase_outputs.emplace_back(
             minerFundAmount,
             GetScriptForDestination(*minerFundWhitelist.begin()));
     }
-    uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
-    if (coinbaseSize < MIN_TX_SIZE) {
-        coinbaseTx.vin[0].scriptSig
-            << std::vector<uint8_t>(MIN_TX_SIZE - coinbaseSize - 1);
-        coinbaseTx.vin[0].vCoinbaseData.assign(
-            coinbaseTx.vin[0].scriptSig.begin(),
-            coinbaseTx.vin[0].scriptSig.end());
-    }
+    node::SetCoinbaseOutputs(coinbaseTx, coinbase_outputs);
+    node::PadCoinbaseToMinSize(coinbaseTx);
 
     CBlockHeader header;
     header.nHeaderVersion =
@@ -570,6 +558,8 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     UniValue gbt2_param(UniValue::VOBJ);
     gbt2_param.pushKV("mode", "compact_template");
     gbt2_param.pushKV("mineraddress", miner_addr);
+    // A legacy address can only receive a legacy coinbase.
+    gbt2_param.pushKV("coinbase_version", 2);
     gbt2_req.params = UniValue(UniValue::VARR);
     gbt2_req.params.push_back(std::move(gbt2_param));
     const UniValue tmpl_v2 = tableRPC.execute(config, gbt2_req);
@@ -673,7 +663,6 @@ BOOST_AUTO_TEST_CASE(testrawtxbatch_and_submitrawtxbatch_all_or_nothing) {
     auto make_v7_tx = [&](const COutPoint &prevout, Amount out_val) {
         CMutableTransaction mtx;
         mtx.nVersion = 7;
-        mtx.fHasV2Lock = true;
         mtx.nV2Lock = 0;
         mtx.nLockTime = 0;
         CTxIn txin(prevout, CScript(), CTxIn::SEQUENCE_FINAL);
