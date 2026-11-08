@@ -2784,6 +2784,13 @@ BOOST_AUTO_TEST_CASE(relay_epoch_responses_use_authoritative_requests) {
     auto peerman = PeerManager::make(
         *connman, *m_node.addrman, nullptr, chainman, *m_node.mempool,
         nullptr, peer_opts);
+    // Deletes the test nodes before peerman is destroyed, also when a
+    // check throws: the CConnman destructor would otherwise finalize them
+    // through a destroyed PeerManager.
+    struct ClearNodesOnExit {
+        ConnmanTestMsg &connman;
+        ~ClearNodesOnExit() { connman.ClearTestNodes(); }
+    } clear_nodes_on_exit{*connman};
     CConnman::Options opts;
     opts.m_msgproc = {peerman.get()};
     opts.nSendBufferMaxSize = 16 * 1024 * 1024;
