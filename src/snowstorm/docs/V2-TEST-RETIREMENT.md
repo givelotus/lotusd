@@ -669,7 +669,7 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference` | Revised: with kept active bodies, the reference after the cut still contains them |
 | Selection skips FINAL-out (new) | A body in `U` whose ID is FINAL-out this epoch isn't selected at an idle cut. After rollover or the tip it is |
 | Kept active conflict (new) | A body in `U` conflicting with a kept active body activates stored OUT, and both are voted |
-| Stranding bound (new) | With no other traffic, a FINAL-out body waits until the tip. An active stored-OUT body polled at `idle_poll_interval` moves IN when votes carry it |
+| Stranding bound (new) | With no other traffic, a FINAL-out body waits until the tip. An active stored-OUT body polled at `idle_poll_interval` moves IN when votes carry it. For a node that disagrees with a freeze, see H1 |
 | Claim reservation (Q40) | `T12_fifty_heights_twenty_nodes_allocated_byte_soak` keeps its strict-half check at M=256 with the 128-cell floor. A peel whose claims outgrow the initial reservation grows to the limit, and its result, committed claims and order match a peel with the full limit reserved |
 | Default model (Q38) | With no model configured, the digest is zero. With `calibrated_sizing_model(q)` passed, the digest is the table's |
 | Host policy floor | A host-supplied policy returning less than the floor is raised to the floor. The lower bounds aren't enforced on it |
@@ -677,3 +677,8 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | R4 mempool child | A loser variant with a frozen mempool child isn't trimmed or expired until the drop relinks the child. Afterwards it goes first |
 | `epoch_elapsed` | Elapsed time equals the last applied input's time minus the epoch's start, with no wall clock |
 | Decode counters | A malformed, over-size or unsolicited reply changes no decode-outcome counter |
+| H1, disagreeing node | `W` empty, a body this node retired as FINAL-out and peers froze: an idle cut keeps it retired, and the node freezes nothing more until the tip unless `a` peers share its root. A row for the owner's weighing, not a fix |
+| M3, kept record admitted | A current-epoch record kept across an idle cut: admitting its body while `W` is empty activates it with the record's counters and stored preference |
+| M4, Pending FINAL-out marker | A Pending item reaches FINAL-out. A later body under that ID enters `U` and isn't selected at an idle cut before rollover or the tip |
+| M5, relatch across an idle cut | A kept run, K lowered by a disconnect and raised at the next idle cut: the raise clears the nonterminal run and keeps the counters |
+| M6, every path | A loser variant linked to a frozen mempool child isn't evicted by `HeldEvictable`-first eviction or reclaim of borrowed room until the drop relinks the child |

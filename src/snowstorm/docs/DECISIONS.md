@@ -851,3 +851,16 @@ Written at the coordinator's direction.
 - **Clarifications.** The core enforces only the floor on a host policy. The censored report splits open and active bodies.
 - **R4 gap.** The text blesses the daemon's exemption of a loser variant through a frozen mempool child's link until the drop relinks it, and rejects an in-place swap at eviction time. The mempool's own trimming follows its own links, and a swap there would add relinking under the trim's lock. The exemption costs only the variant's room until the drop or the tip.
 - **From the independent review of the core's v5.27 implementation.** §10's elapsed time runs to the last input, since the core is sans-IO. Decode counters count only replies that reach the peel. The oldest admission may be found by a scan. The built-in model claims q90 at most, and the contract claims no more.
+- **The confirmation review of v5.28.**
+  - **H1 goes to the owner.** A node whose local FINAL-out disagrees with peers that froze the body used to recover at an idle cut. Under kept evidence it can't, and it freezes nothing more until the tip unless `a` peers share its root. The owner's answer may not have weighed this.
+  - **M2.** The forced-empty-cut attack on contested lifts is gone.
+  - **M3.** A kept current-epoch record carries its tally to an admitted body, through row 1 whether `W` is empty or not.
+  - **M4.** A Pending FINAL-out keeps a per-ID marker until the freeze or the tip, so "voted out stays out" holds for it too.
+  - **M5.** The K relatch at an idle cut now clears kept runs. The flap path is stated and bounded, idle node only.
+  - **M6.** The loser-variant exemption covers every eviction path.
+  - **L7 to L11 are wording:**
+    - the stall-cut proposal names v5.27's return step;
+    - pacing is close to moot;
+    - a kept active parent leaves its child in `U`;
+    - reservation growth is pre-admitted;
+    - the 17 to 166 range is cited to the implementation review.
