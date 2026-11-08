@@ -79,6 +79,7 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/catchup_tests.cpp
     acceptance/retry_rate_tests.cpp
     acceptance/stats_tests.cpp
+    acceptance/kept_evidence_tests.cpp
 )
 add_library(snowstorm-v2-acceptance-objects OBJECT EXCLUDE_FROM_ALL ${SNOWSTORM_V2_ACCEPTANCE_SOURCES})
 target_compile_features(snowstorm-v2-acceptance-objects PRIVATE cxx_std_20)
