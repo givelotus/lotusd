@@ -4644,6 +4644,18 @@ BOOST_AUTO_TEST_CASE(stats_report_the_calibration_digest_when_the_host_selects_i
     SnowstormNode node(config);
     BOOST_CHECK(node.stats().sizing_digest == detail::CalibrationTable::builtin()->digest());
 }
+/** §6.8: a calibration read at another q than fallback_quantile is refused; a model the core didn't
+ * make carries no q it can see, and isn't checked. */
+BOOST_AUTO_TEST_CASE(a_calibration_at_another_quantile_than_the_policy_s_is_refused) {
+    auto config = base_config(1);
+    config.sizing_model = calibrated_sizing_model({1, 2});
+    BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
+    config.sizing.fallback_quantile = {1, 2};
+    BOOST_CHECK_NO_THROW(SnowstormNode{config});
+    config.sizing_model = detail::make_builtin_sizing_model();
+    config.sizing.fallback_quantile = {99, 100};
+    BOOST_CHECK_NO_THROW(SnowstormNode{config});
+}
 /** §10 (v5.27): a batch carries its epoch's cut and freeze times, and the next epoch starts at the
  * freeze's own cut. */
 BOOST_AUTO_TEST_CASE(stats_report_each_batch_epoch_duration) {

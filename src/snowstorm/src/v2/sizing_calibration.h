@@ -94,4 +94,7 @@ private:
 };
 /** §6.8: the calibration seen at one quantile. Its digest is the table's, since q is policy. */
 std::shared_ptr<const SizingModel> make_calibrated_sizing_model(std::shared_ptr<const CalibrationTable> table, std::size_t column);
+/** The column a model made by make_calibrated_sizing_model reads, or CALIBRATION_COLUMNS for any other
+ * model: a host's own model has no q the core can see. */
+std::size_t calibrated_column(const SizingModel &model) noexcept;
 } // namespace snowstorm::v2::detail
