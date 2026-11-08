@@ -46,6 +46,7 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/kept/fixture.cpp
     acceptance/kept/field_tests.cpp
     acceptance/kept/cell_tests.cpp
+    acceptance/kept/gf64_vector_tests.cpp
     acceptance/kept/schedule_tests.cpp
     acceptance/kept/sketch_tests.cpp
     acceptance/kept/peeler_tests.cpp
