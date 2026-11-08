@@ -859,8 +859,8 @@ BOOST_AUTO_TEST_CASE(T24_parent_closure_duty_at_the_host_fixture) {
 // --- T31. ----------------------------------------------------------------------------------
 
 BOOST_AUTO_TEST_CASE(T31_final_out_on_pending_ends_item_and_record) {
-    // Mutation: retiring a body that does not exist, or keeping the record, blocks later recovery of
-    // this ID; applying a late outcome would then find a live state it should not.
+    // Mutation: retiring a body that does not exist, or keeping the record, fails the record and Ref checks;
+    // applying a late outcome would find a live state it should not; no marker (v5.28) refetches on the later claim.
     for (const bool later_body : {true, false}) {
         BOOST_TEST_CONTEXT("later body " << later_body) {
             Rig r(0x7433310001ULL + later_body);
@@ -883,14 +883,11 @@ BOOST_AUTO_TEST_CASE(T31_final_out_on_pending_ends_item_and_record) {
                 r.host.admit(r.node, x);
                 BOOST_CHECK(has_class(r.st(), x, BodyClass::open));
             } else {
-                // A later claim starts afresh under row 8.
+                // §8.4 v5.28: the item stays as a FINAL-out marker, so a later claim is one for a retired ID (§7.1 row
+                // 1): no record and no fetch. Before v5.28 it started afresh under row 8.
                 const auto again = actions_of<FetchBody>(r.say(r.peer(1), with(r, {r.c, x})));
-                BOOST_REQUIRE_EQUAL(again.size(), 1U);
-                BOOST_CHECK_GT(again.front().fetch_id, fetch.fetch_id);
-                const auto stats = r.st();
-                const auto *item = find_item(stats, fetch.short_id);
-                BOOST_REQUIRE(item != nullptr);
-                BOOST_CHECK_EQUAL(item->count_in + item->count_out, 0U);
+                BOOST_CHECK(again.empty());
+                BOOST_CHECK(find_record(r.st(), fetch.short_id) == nullptr);
             }
         }
     }
