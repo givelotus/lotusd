@@ -27,6 +27,7 @@ add_library(snowstorm STATIC
     src/v2/evidence.cpp
     src/v2/run_table.cpp
     src/v2/sizing.cpp
+    src/v2/sizing_calibration.cpp
     src/v2/node.cpp
     src/v2/node_sets.cpp
     src/v2/node_idle.cpp
@@ -76,6 +77,12 @@ target_link_libraries(snowstorm-math-bench PRIVATE snowstorm)
 add_executable(snowstorm-gen-run-table EXCLUDE_FROM_ALL src/v2/gen_run_table.cpp)
 target_compile_features(snowstorm-gen-run-table PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-gen-run-table PRIVATE snowstorm)
+
+# Measures the built-in sizing calibration (§6.8) on the core's own peeler; not part of any
+# build by default. Reproduce steps are at the top of the source.
+add_executable(snowstorm-gen-sizing-table EXCLUDE_FROM_ALL src/v2/gen_sizing_table.cpp)
+target_compile_features(snowstorm-gen-sizing-table PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-gen-sizing-table PRIVATE snowstorm)
 
 # White-box tests of the contract v4.1 node, outside the acceptance registration.
 add_executable(snowstorm-impl-tests
