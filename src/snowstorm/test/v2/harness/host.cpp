@@ -131,6 +131,7 @@ public:
         std::vector<Root> overlay_roots;
         NodeLedger ledger;
         Actions last_actions;
+        Time last_call_at{};
         bool relaxed{};
         // §8.5 evaluated once per distinct input. Each call still compares its output to the result.
         mutable std::vector<EvaluationInput> evaluation_input;
@@ -711,6 +712,7 @@ public:
         }
         auto actions = call_inner(n, name, event);
         node(n).last_actions = actions;
+        node(n).last_call_at = now();
         for (const auto &action : actions) {
             if (options.retain_transcript) {
                 transcript.action(n, now(), action);
@@ -1344,6 +1346,7 @@ Actions Host::apply(NodeId n, const Event &event) {
     return impl_->node(n).last_actions;
 }
 const Actions &Host::last_actions(NodeId n) const { return impl_->node(n).last_actions; }
+Time Host::last_call_time(NodeId n) const { return impl_->node(n).last_call_at; }
 void Host::cut_request(NodeId n) {
     impl_->ensure_mutable();
     impl_->call(n, "cut_request", EpochCutRequest{});
