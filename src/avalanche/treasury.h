@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 class CBlock;
@@ -127,6 +128,8 @@ enum TreasuryContenderStatus : uint8_t {
     TREASURY_UNKNOWN = 0,
     TREASURY_ACCEPTED = (1 << 0),
     TREASURY_IN_WINNER_SET = (1 << 1),
+    /** Picked by our own stake tally rather than by polling. */
+    TREASURY_LOCAL_WINNER = (1 << 2),
 };
 
 struct TreasuryContenderEntry {
@@ -135,6 +138,8 @@ struct TreasuryContenderEntry {
     std::vector<CTxOut> outputs;
     TreasuryContenderId contenderId{};
     uint8_t status{TreasuryContenderStatus::TREASURY_UNKNOWN};
+    /** Eligible stake (sum of proof scores) that voted for this slate. */
+    uint64_t score{0};
 
     TreasuryContenderEntry() = default;
     TreasuryContenderEntry(const BlockHash &_prevblockhash, int _blockheight,
@@ -159,6 +164,9 @@ struct TreasuryContenderEntry {
     }
     bool isInWinnerSet() const {
         return status & TreasuryContenderStatus::TREASURY_IN_WINNER_SET;
+    }
+    bool isLocalWinner() const {
+        return status & TreasuryContenderStatus::TREASURY_LOCAL_WINNER;
     }
     Amount GetTotalValue() const {
         Amount total = Amount::zero();
@@ -225,6 +233,8 @@ class TreasuryContenderCache {
 
     ManualWinnersSet manualWinners;
     std::deque<BlockHash> m_blockOrder;
+    /** Blocks for which the stake tally has picked a local winner. */
+    std::unordered_set<BlockHash, SaltedUint256Hasher> m_talliedBlocks;
     std::vector<std::pair<CScript, uint32_t>> defaultTreasuryOutputs;
     Amount m_defaultTreasuryReward{Amount::zero()};
 
@@ -322,6 +332,24 @@ public:
     size_t getPollableContenders(
         const BlockHash &prevblockhash, size_t maxPollable,
         std::vector<TreasuryContenderId> &pollableContenders) const;
+
+    /**
+     * Record the treasury vote for the block after prevblockhash: one
+     * contender per distinct slate with the eligible stake behind it. The
+     * slate with the most stake, ties broken by the lowest contender id, is
+     * the local winner. Returns false, and picks no winner, when no eligible
+     * stake voted. pollableContenders gets the contenders to poll.
+     */
+    bool setTally(
+        const BlockHash &prevblockhash, int blockheight,
+        const std::vector<std::pair<std::vector<CTxOut>, uint64_t>> &slates,
+        size_t maxPollable,
+        std::vector<TreasuryContenderId> &pollableContenders);
+
+    /** Whether setTally picked a local winner for this block. */
+    bool hasTally(const BlockHash &prevblockhash) const {
+        return m_talliedBlocks.count(prevblockhash) > 0;
+    }
 
     bool getWinner(const BlockHash &prevblockhash,
                    std::vector<CTxOut> &outputs) const;
