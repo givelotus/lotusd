@@ -864,3 +864,4 @@ Written at the coordinator's direction.
     - a kept active parent leaves its child in `U`;
     - reservation growth is pre-admitted;
     - the 17 to 166 range is cited to the implementation review.
+- **N1, from the re-check.** FINAL-out markers have their own bound, `P`, and stay charged to the first donor's live-record limit, so disclosing fake IDs that are voted out can't fill item records. At either cap no marker is kept and the refusal is counted: a later body may then be re-voted, which costs only the old behaviour, never refused tracking.

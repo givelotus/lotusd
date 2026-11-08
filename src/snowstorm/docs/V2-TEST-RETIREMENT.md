@@ -682,3 +682,4 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | M4, Pending FINAL-out marker | A Pending item reaches FINAL-out. A later body under that ID enters `U` and isn't selected at an idle cut before rollover or the tip |
 | M5, relatch across an idle cut | A kept run, K lowered by a disconnect and raised at the next idle cut: the raise clears the nonterminal run and keeps the counters |
 | M6, every path | A loser variant linked to a frozen mempool child isn't evicted by `HeldEvictable`-first eviction or reclaim of borrowed room until the drop relinks the child |
+| N1, marker caps | One donor discloses IDs that are voted out until its live-record limit binds: further markers from it aren't kept, `final_out_markers_refused` counts them, and honest claims and tracking are unaffected. At the table's cap `P` the same holds node-wide. A marker gets no votes and isn't in `Ref` or a capture |
