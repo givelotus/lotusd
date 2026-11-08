@@ -358,8 +358,8 @@ BOOST_AUTO_TEST_CASE(T17_if_ab_froze_first_it_is_not_rewritten) {
 
 // [D9,D10] Every clause below is under simulation, so its bound is provisional until that lane reports.
 
-// Mutation: a node stranding retired or active-OUT bodies while idle fails the last loop; a selection
-// that consults disclosures fails the truth check; a cut that advances without host admission fails it.
+// Mutation: a selection that consults disclosures fails the truth check; a cut that advances without host
+// admission fails it; a tip that keeps retired bodies fails the last loop.
 BOOST_AUTO_TEST_CASE(T29_arrival_spread_over_many_rounds_with_staggered_cuts, SNOWSTORM_SIM) {
     const std::size_t nodes = 8;
     const std::size_t bodies = 40;
@@ -400,18 +400,13 @@ BOOST_AUTO_TEST_CASE(T29_arrival_spread_over_many_rounds_with_staggered_cuts, SN
         }
     }
     BOOST_CHECK_EQUAL(frozen_nodes, nodes);
-    // No stranding: a retired body in an idle epoch goes back at the next due cut, at the next timer
-    // since v5.12, and never more than one min_cut_interval away. A node keeping one through 20 samples across 100 ms has stranded it.
-    std::set<NodeId> stranded;
-    for (NodeId n = 0; n < nodes; ++n) stranded.insert(n);
-    for (int sample = 0; sample < 20 && !stranded.empty(); ++sample) {
-        for (auto it = stranded.begin(); it != stranded.end();) {
-            const auto s = host.stats(*it);
-            it = !s.idle || keys_with(s, BodyClass::retired).empty() ? stranded.erase(it) : std::next(it);
-        }
-        host.run_for(5000);
+    // §5.4 v5.28's stranding bound: a retired body in an idle epoch stays retired until the freeze or
+    // the tip (the owner's decision on Q1), so at most one tip interval. Before v5.28 the next due cut
+    // returned it. The tip ends it at every node.
+    for (NodeId n = 0; n < nodes; ++n) {
+        host.change_tip(n, tip_with({}, 1));
+        BOOST_CHECK(keys_with(host.stats(n), BodyClass::retired).empty());
     }
-    BOOST_CHECK(stranded.empty());
 }
 
 // Mutation: a recipient classifying the disclosed ID OUT while idle (the old rule) never reaches W, and
@@ -477,64 +472,100 @@ BOOST_AUTO_TEST_CASE(T29_disclosing_peer_changes_timing_never_content, SNOWSTORM
     BOOST_CHECK(quiet == key_set({b}));
 }
 
-// v5.12 §5.4: a cut whose return step returns a body runs at the next TimerFired whatever min_cut_interval is, so the interval
-// never spaces re-votes. Mutation: without the return step, a body voted OUT stays active-OUT or retired, the node sits idle and
-// fails the loop's reselection. Holding a returning cut to the interval gives one cut in the 400 ms, and fails the count.
-BOOST_AUTO_TEST_CASE(T29_return_step_removes_stranding_and_reselects_without_waiting_the_interval, SNOWSTORM_SIM) {
-    const Time interval = 1000000;
-    const auto c = make_body(0x2930001);
-    Host host(0x7432ULL);
-    auto config = default_config(64);
-    config.min_cut_interval = interval;
-    config.idle_poll_interval = 1000; // §5.4's pacing is provisional, and this case doesn't test it.
-    host.add_node(std::move(config), tip_with({c}));
-    // Peers refuse c by holding nothing: seven NO votes end W at each round.
-    auto peers = honest_peers(host, 0, {}, {});
-    std::vector<Time> cut_times;
-    host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
-        for (const auto &action : actions) {
-            if (const auto *report = std::get_if<CutReport>(&action); report && report->performed) {
-                BOOST_CHECK_EQUAL(report->selected, 1U);
-                cut_times.push_back(time);
-            }
-        }
-    });
-    host.run_for(400000);
-    BOOST_CHECK_GE(cut_times.size(), 3U);
-    const auto s = host.stats(0);
-    BOOST_CHECK(keys_with(s, BodyClass::retired).empty());
-    BOOST_CHECK_EQUAL(s.epoch, 1U);
-    BOOST_CHECK(host.ledger(0).frozen.empty());
-}
+namespace {
+/** One node at tip {c} whose seven peers hold nothing, run until their NO votes take c to FINAL-out. */
+struct VotedOut {
+    TxHandle c;
+    Host host;
+    Peers peers;
+    explicit VotedOut(std::uint64_t seed, Time interval = 0) : c(make_body(seed)), host(seed) {
+        auto config = default_config(64);
+        config.min_cut_interval = interval;
+        config.idle_poll_interval = 1000; // §5.4's pacing is provisional, and these cases don't test it.
+        host.add_node(std::move(config), tip_with({c}));
+        peers = honest_peers(host, 0, {}, {});
+        BOOST_REQUIRE(host.run_until([&](const Host &h) { return keys_with(h.stats(0), BodyClass::retired).contains(key_of(c)); }, 10000000));
+    }
+    ShortId id() const { return host.id_of(0, c); }
+};
+} // namespace
 
-// v5.12 §5.4, the re-vote at a nonzero interval: a body voted out while idle is back and selected at the next TimerFired, with
-// min_cut_interval at 1 s. Mutation: a returning cut that waits for the interval lets a timer go by with the body out, and fails it.
-BOOST_AUTO_TEST_CASE(T18_a_body_voted_out_while_idle_is_reselected_at_the_next_timer) {
-    const auto c = make_body(0x1890001);
-    Host host(0x7418c9ULL);
-    auto config = default_config(64);
-    config.min_cut_interval = 1000000;
-    config.idle_poll_interval = 1000;
-    host.add_node(std::move(config), tip_with({c}));
-    auto peers = honest_peers(host, 0, {}, {});
-    const auto key = key_of(c);
-    std::size_t reselected = 0, missed = 0;
-    host.observe([&](const Observation &o) {
-        if (o.call != "timer") return;
-        const auto *before = find_body(o.before, key);
-        // W is empty and the return step would return c.
-        if (!o.before.idle || before == nullptr || (before->body_class != BodyClass::active && before->body_class != BodyClass::retired)) return;
+// §5.4 v5.28 Selection condition 4 and the Return step (the owner's decision on Q1): a body whose ID is
+// FINAL-out this epoch stays retired through idle cuts and isn't voted again, until the freeze, whose
+// rollover cut selects it. Mutation: a return step that returns retired bodies, or a selection without
+// condition 4, reselects c at the idle cuts that d's admissions make due; a rollover that keeps it
+// retired fails the freeze's class.
+BOOST_AUTO_TEST_CASE(T18_a_final_out_body_is_not_reselected_at_an_idle_cut_until_the_freeze, SNOWSTORM_SIM) {
+    VotedOut v(0x1890001);
+    const auto key = key_of(v.c);
+    std::size_t idle_cuts = 0, reselected = 0;
+    bool at_freeze_selected = false, froze = false;
+    v.host.observe([&](const Observation &o) {
         const bool performed = std::any_of(o.actions.begin(), o.actions.end(), [](const Action &action) {
             const auto *report = std::get_if<CutReport>(&action);
             return report != nullptr && report->performed;
         });
+        const bool frozen = std::any_of(o.actions.begin(), o.actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
         const auto *after = find_body(o.after, key);
-        if (performed && after != nullptr && after->effective_in) ++reselected;
-        else ++missed;
+        if (frozen && !froze) {
+            froze = true;
+            at_freeze_selected = after != nullptr && after->body_class == BodyClass::active;
+            return;
+        }
+        if (froze || !performed) return;
+        ++idle_cuts;
+        if (after == nullptr || after->body_class != BodyClass::retired) ++reselected;
     });
-    host.run_for(400000);
-    BOOST_CHECK_GE(reselected, 2U);
-    BOOST_CHECK_EQUAL(missed, 0U);
+    // Two unrelated bodies the peers lack make idle cuts due; each is voted out in turn.
+    for (const auto seed : {0x1890011ULL, 0x1890012ULL}) {
+        v.host.admit(0, make_body(seed));
+        v.host.run_for(2000000);
+    }
+    BOOST_CHECK_GE(idle_cuts, 2U);
+    BOOST_CHECK_EQUAL(reselected, 0U);
+    auto s = v.host.stats(0);
+    BOOST_CHECK(keys_with(s, BodyClass::retired).contains(key));
+    BOOST_CHECK(!holds(s.advertised_ids, v.id()));
+    BOOST_CHECK_EQUAL(s.epoch, 1U);
+    // The peers now hold e, which freezes: the rollover ends c's item, and the rollover's cut selects c again.
+    const auto e = make_body(0x1890013);
+    set_claim(v.host, 0, *v.peers.claim, {e}, {e});
+    v.host.admit(0, e);
+    require_frozen(v.host, 0, 1);
+    BOOST_CHECK(froze);
+    BOOST_CHECK(at_freeze_selected);
+}
+
+// §5.4 v5.28's stranding bound: with no other traffic a FINAL-out body waits until the freeze or the tip,
+// so at most one tip interval, and the tip ends the wait: c is selected and voted again. min_cut_interval
+// now delays every automatic idle cut, so a 1 s interval changes nothing here.
+// Mutation: a node that returns c at an idle cut fails the long wait; a tip that keeps it retired fails
+// the end.
+BOOST_AUTO_TEST_CASE(T29_stranding_bound_a_final_out_body_waits_until_the_tip, SNOWSTORM_SIM) {
+    VotedOut v(0x2930001, 1000000);
+    const auto key = key_of(v.c);
+    std::size_t returned = 0;
+    v.host.observe([&](const Observation &o) {
+        const auto *after = find_body(o.after, key);
+        if (after == nullptr || after->body_class != BodyClass::retired) ++returned;
+    });
+    v.host.run_for(20000000);
+    BOOST_CHECK_EQUAL(returned, 0U);
+    auto s = v.host.stats(0);
+    BOOST_CHECK(s.idle);
+    BOOST_CHECK(v.host.ledger(0).frozen.empty());
+    BOOST_CHECK(keys_with(s, BodyClass::retired).contains(key));
+    v.host.observe({});
+    // The tip, with c surviving, ends the item lifetime, and its cut selects c with fresh counters.
+    v.host.change_tip(0, tip_with({v.c}, 1));
+    s = v.host.stats(0);
+    const auto *body = find_body(s, key);
+    BOOST_REQUIRE(body != nullptr);
+    BOOST_CHECK(body->body_class == BodyClass::active);
+    const auto *item = find_item(s, v.host.id_of(0, v.c));
+    BOOST_REQUIRE(item != nullptr);
+    BOOST_CHECK(item->finality == Finality::none);
+    BOOST_CHECK_EQUAL(item->count_in + item->count_out, 0U);
 }
 
 // Mutation: selecting state by epoch number, not prefix root, draws abstentions here and fails the
