@@ -138,6 +138,8 @@ public:
         mutable std::vector<EvaluationInput> evaluation_input;
         mutable std::uint64_t evaluation_generation{};
         bool marks_possible{};
+        /** §6.11: the yield root of the trial round whose polls were sent last, if the last round was a trial. */
+        std::optional<Root> trial_root;
         mutable std::optional<o::constraint::Result> evaluation;
     };
     struct BodyJob {
@@ -511,7 +513,15 @@ public:
             require(f.batch[i].tx && f.batch[i].tx->txid() == f.batch[i].key.txid && f.batch[i].tx->tx_hash() == f.batch[i].key.tx_hash, "Frozen handle differs");
         }
         require(!batch.empty(), "an empty batch was emitted");
-        require(batch == working_of(before), "a batch differs from W before the freezing call");
+        if (owner.trial_root) {
+            // §6.11: a yield at a trial's round end puts W_y in W and carries the yield run, so step 6 freezes exactly
+            // the root the trial polled and the peers matched.
+            auto all = keys_of_class(before, BodyClass::frozen);
+            all.insert(batch.begin(), batch.end());
+            require(oracle_root(all) == *owner.trial_root || batch == working_of(before), "a batch differs from W before the freezing call and from the trial's yield root");
+        } else {
+            require(batch == working_of(before), "a batch differs from W before the freezing call");
+        }
         require(!before.resync_pending, "froze while a resync was pending");
         auto overlay = keys_of_class(before, BodyClass::frozen);
         overlay.insert(batch.begin(), batch.end());
@@ -545,7 +555,12 @@ public:
             require(poll->set_size == a_cap.size(), "POLL set_size differs from |A|");
             auto root_set = keys_of_class(after, BodyClass::frozen);
             for (const auto &key : working_of(after)) root_set.insert(key);
-            require(poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
+            // §6.11 v5.29: a trial round's mode=2 polls carry the yield root instead. Recomputing W_y needs the latest
+            // ordinary round's listings, so the harness only checks that a trial is possible (catch-up, no live root
+            // run) and leaves the yield root itself to the cases, which state it by hand.
+            const bool trial = poll->mode == 2 && poll->root != oracle_root(root_set) && before.root_run_length == 0;
+            require(trial || poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
+            if (poll->mode == 2) owner.trial_root = trial ? std::optional<Root>(poll->root) : std::nullopt;
             std::vector<std::uint64_t> indices;
             if (poll->mode != 1) {
                 for (std::uint64_t i = 0; i < poll->cells.size(); ++i) indices.push_back(i);
