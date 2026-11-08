@@ -99,6 +99,8 @@ def create_block(
         block.nHeight = cb._height
     elif "height" in tmpl:
         block.nHeight = int(tmpl["height"])
+    if block.nHeight:
+        commit_coinbase_context(cb, block.hashPrevBlock, block.nHeight)
     if txlist:
         block.vtx.extend(txlist)
         make_conform_to_ctor(block)
@@ -162,6 +164,22 @@ def create_coinbase(
     make_native(coinbase)
 
     return coinbase
+
+
+def commit_coinbase_context(coinbase: CTransaction, hashprev: int, height: int):
+    """Commit a V2 coinbase to the block it is in.
+
+    The input of a version 7 coinbase spends the outpoint (parent block hash,
+    height). create_coinbase does not know the parent, so it leaves the
+    outpoint null; this fills it in. A coinbase that already names an
+    outpoint, such as one a test made invalid on purpose, is left alone."""
+    txin = coinbase.vin[0]
+    if (
+        coinbase.nVersion == 7
+        and getattr(txin, "nFlags", 0) == 2
+        and txin.prevout.txid == 0
+    ):
+        txin.prevout = COutPoint(hashprev, height)
 
 
 def make_native(tx: CTransaction) -> CTransaction:
