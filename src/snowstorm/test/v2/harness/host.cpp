@@ -8,6 +8,8 @@
 #include "../oracle/common.h"
 #include "../oracle/constraint_model.h"
 #include "../oracle/cut_model.h"
+#include "../oracle/set_class_model.h"
+#include "../oracle/vote_model.h"
 #include <algorithm>
 #include <deque>
 #include <limits>
@@ -140,6 +142,36 @@ public:
         bool marks_possible{};
         /** §6.11: the yield root of the trial round whose polls were sent last, if the last round was a trial. */
         std::optional<Root> trial_root;
+        /** §6.11 (v5.29, v5.30): the harness's own reading of catch-up rounds, to recompute W_y each round. */
+        struct YieldWatch {
+            bool round_open{}, catchup{}, trial{};
+            Time round_start{};
+            std::uint32_t threshold{};
+            std::set<PollId> polls;
+            /** One entry per decoded mode=2 reply of an ordinary round: its committed positives. */
+            std::vector<std::set<std::uint64_t>> listings;
+            std::set<PollId> counted;
+            /** A reply this round that the harness couldn't read, so the round's support is unknown. */
+            bool listings_unknown{};
+            /** Verified yield matches of a trial round, and whether a match couldn't be verified. */
+            unsigned matches{};
+            bool matches_unknown{};
+            /** The plan and expected proof of the open trial round; empty when not recomputed. */
+            std::optional<o::set_class::YieldPlan> plan;
+            std::vector<std::uint64_t> proof_ids;
+            /** The last trial round's plan, for the yield that follows it. */
+            std::optional<o::set_class::YieldPlan> last_trial_plan;
+            /** What the rounds so far leave: nullopt where unknown. */
+            std::optional<bool> previous_failed_trial{false};
+            std::optional<std::set<std::uint64_t>> supported{std::set<std::uint64_t>{}};
+            /** S1: earlier yields of this tip. */
+            std::map<std::uint64_t, o::vote::yield::Direction> directions;
+            bool directions_unknown{};
+            std::uint64_t yields{};
+            /** The root a mode=2 POLL of the open round must carry; empty where the harness can't say. */
+            std::optional<Root> expected_root;
+        };
+        YieldWatch yield;
         mutable std::optional<o::constraint::Result> evaluation;
     };
     struct BodyJob {
@@ -256,6 +288,247 @@ public:
             if (b.body_class == BodyClass::active && b.effective_in) out.insert(b.key);
         }
         return out;
+    }
+    /** §6.11: the oracle's yield inputs, read from an observed state. Marks aren't reported, so a
+     * caller asks only where none can apply. */
+    o::set_class::YieldState yield_state_of(const Node &owner, const Stats &s) const {
+        namespace sc = o::set_class;
+        sc::YieldState state;
+        for (const auto &b : s.bodies) {
+            sc::Tracked t;
+            t.body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
+            t.cls = b.body_class == BodyClass::open ? sc::Class::open
+                    : b.body_class == BodyClass::active ? sc::Class::active
+                    : b.body_class == BodyClass::retired ? sc::Class::retired
+                                                        : sc::Class::frozen;
+            t.live = b.live;
+            state.bodies[t.body.key] = t;
+        }
+        for (const auto &item : s.items) {
+            sc::Item i;
+            i.stored_in = item.preference == Preference::in;
+            i.count_in = item.count_in;
+            i.count_out = item.count_out;
+            i.finality = item.finality == Finality::final_in ? o::constraint::Final::in
+                         : item.finality == Finality::final_out ? o::constraint::Final::out
+                                                                : o::constraint::Final::none;
+            state.items[item.item] = i;
+        }
+        if (const auto markers = v527::final_out_markers(s)) state.markers.insert(markers->begin(), markers->end());
+        state.directions = owner.yield.directions;
+        return state;
+    }
+    /** §6.11: a mode=2 reply to a poll of the open round. A REPLY_DIFF is decoded when its lists, basis check
+     * and exclusions are consistent with the poll's capture, and lists `missing`; a fallback REPLY when an
+     * independent peel against the capture's reference completes, and lists its positives. A reply that
+     * excludes an ID doesn't list it as a positive it holds IN (the core review's reading, before v5.31). A
+     * partly decoded reply lists nothing. */
+    std::optional<std::set<std::uint64_t>> decoded_listing(const PollRecord &record, const oracle_wire::Message &message, bool &unreadable) const {
+        std::set<std::uint64_t> a_cap(record.a_cap.begin(), record.a_cap.end());
+        if (std::holds_alternative<oracle_wire::Match>(message)) return std::set<std::uint64_t>{};
+        if (const auto *diff = std::get_if<oracle_wire::Diff>(&message)) {
+            if (!o::capture::diff_lists_consistent(a_cap, diff->wanted, diff->missing, diff->set_size)) return std::nullopt;
+            std::set<std::uint64_t> raw = a_cap;
+            for (const auto id : diff->wanted) raw.erase(id);
+            raw.insert(diff->missing.begin(), diff->missing.end());
+            const std::vector<std::uint64_t> ids(raw.begin(), raw.end());
+            if (diff->basis_check != o::basis_check(record.poll.nonce, ids)) return std::nullopt;
+            const auto excluded = o::capture::decode_exclusions(diff->encoding, diff->exclusion_count, diff->payload, o::capture::basis(a_cap, diff->wanted, diff->missing));
+            if (!excluded) return std::nullopt;
+            std::set<std::uint64_t> listed(diff->missing.begin(), diff->missing.end());
+            for (const auto id : *excluded) listed.erase(id);
+            return listed;
+        }
+        if (const auto *reply = std::get_if<oracle_wire::Reply>(&message)) {
+            std::set<std::uint64_t> ref = a_cap;
+            ref.insert(record.pending.begin(), record.pending.end());
+            std::vector<std::uint64_t> indices;
+            for (std::uint64_t i = 0; i < reply->cells.size(); ++i) indices.push_back(i);
+            const auto peeled = o::capture::peel(reply->cells, indices, ref);
+            if (peeled.complete) {
+                auto listed = peeled.complete->positive;
+                for (const auto id : reply->exclusions) listed.erase(id);
+                return listed;
+            }
+            unreadable = true;
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+    /** §6.11 (v5.29, v5.30): follows catch-up rounds, recomputing W_y from the latest ordinary round's decoded
+     * listings with set_class_model's plan, so the root a round's mode=2 polls must carry is known before
+     * they're checked. Runs after the call, before its Sends are checked. */
+    void watch_rounds(NodeId n, const Event &event, const Stats &after, const Actions &actions) {
+        auto &owner = node(n);
+        auto &w = owner.yield;
+        if (std::holds_alternative<TipChanged>(event)) {
+            w = Node::YieldWatch{};
+        }
+        const bool same_round = after.round.open && w.round_open && after.round.start == w.round_start;
+        // A reply to a poll of the open round.
+        if (const auto *message = std::get_if<WireMessage>(&event); message && w.round_open) {
+            const auto parsed = oracle_wire::parse(message->bytes);
+            const auto *record = find_poll(owner, message->peer, message->bytes);
+            if (parsed.verdict == oracle_wire::Verdict::ok && record && record->poll.mode == 2 && w.polls.contains(record->poll.header.poll_id) &&
+                !w.counted.contains(record->poll.header.poll_id) && !std::holds_alternative<oracle_wire::Abstain>(*parsed.message) &&
+                !std::holds_alternative<oracle_wire::Poll>(*parsed.message)) {
+                const auto poll_id = record->poll.header.poll_id;
+                std::optional<SlotObservation> slot;
+                if (same_round) {
+                    for (const auto &entry : after.round.slots) {
+                        if (entry.poll_id == poll_id) slot = entry;
+                    }
+                }
+                const bool node_voted = slot && slot->state == SlotState::voted;
+                if (w.trial) {
+                    if (const auto *match = std::get_if<oracle_wire::Match>(&*parsed.message)) {
+                        if (w.plan) {
+                            const bool verified = match->proof == o::candidate_proof(record->poll.nonce, w.proof_ids);
+                            if (slot) require(slot->root_match == verified, "a trial's yield match differs from the proof over IDs(O ∪ W_y)");
+                            if (verified) ++w.matches;
+                        } else if (slot) {
+                            if (slot->root_match) ++w.matches;
+                        } else {
+                            w.matches_unknown = true;
+                        }
+                        w.counted.insert(poll_id);
+                    }
+                } else if (w.catchup) {
+                    bool unreadable = false;
+                    const auto listing = decoded_listing(*record, *parsed.message, unreadable);
+                    if (listing && (!slot || node_voted)) {
+                        w.listings.push_back(*listing);
+                        w.counted.insert(poll_id);
+                    } else if (!listing && (unreadable ? (!slot || node_voted) : node_voted)) {
+                        w.listings_unknown = true;
+                    }
+                }
+            }
+        }
+        // A yield at a trial's round end: its directions, for S1.
+        if (const auto counters = v527::yield_counters(after); counters && counters->yields != w.yields) {
+            if (w.last_trial_plan && counters->yields == w.yields + 1) {
+                for (const auto id : w.last_trial_plan->ready) w.directions[id] = o::vote::yield::Direction::in;
+                for (const auto id : w.last_trial_plan->followers) w.directions[id] = o::vote::yield::Direction::in;
+                for (const auto &key : w.last_trial_plan->rivals) {
+                    for (const auto &b : after.bodies) {
+                        if (to_oracle(b.key) == key) w.directions[b.item] = o::vote::yield::Direction::out;
+                    }
+                }
+            } else {
+                w.directions_unknown = true;
+            }
+            w.yields = counters->yields;
+        }
+        if (same_round || (!after.round.open && !w.round_open)) return;
+        // The open round ended: what it leaves.
+        if (w.round_open) {
+            if (w.trial) {
+                w.previous_failed_trial = w.matches_unknown ? std::nullopt : std::optional<bool>(w.matches < w.threshold);
+                w.last_trial_plan = w.plan;
+            } else if (w.catchup) {
+                w.previous_failed_trial = false;
+                if (w.listings_unknown) {
+                    w.supported = std::nullopt;
+                } else {
+                    std::map<std::uint64_t, std::uint32_t> listed;
+                    for (const auto &listing : w.listings) {
+                        for (const auto id : listing) ++listed[id];
+                    }
+                    std::set<std::uint64_t> supported;
+                    for (const auto &[id, count] : listed) {
+                        if (count >= w.threshold) supported.insert(id);
+                    }
+                    w.supported = std::move(supported);
+                }
+            } else {
+                w.previous_failed_trial = false;
+                w.supported = std::set<std::uint64_t>{};
+            }
+        }
+        w.round_open = false;
+        w.trial = false;
+        w.plan.reset();
+        w.expected_root.reset();
+        owner.trial_root.reset();
+        if (!after.round.open) return;
+        // A round opened in this call.
+        w.round_open = true;
+        w.round_start = after.round.start;
+        w.threshold = after.round.threshold;
+        w.polls.clear();
+        w.counted.clear();
+        w.listings.clear();
+        w.listings_unknown = false;
+        w.matches = 0;
+        w.matches_unknown = false;
+        for (const auto &slot : after.round.slots) w.polls.insert(slot.poll_id);
+        w.catchup = std::any_of(actions.begin(), actions.end(), [](const Action &action) {
+            const auto *send = std::get_if<Send>(&action);
+            if (!send) return false;
+            const auto parsed = oracle_wire::parse(send->bytes);
+            const auto *poll = parsed.verdict == oracle_wire::Verdict::ok ? std::get_if<oracle_wire::Poll>(&*parsed.message) : nullptr;
+            return poll && poll->mode == 2;
+        });
+        if (!w.catchup) return;
+        auto root_set = keys_of_class(after, BodyClass::frozen);
+        const auto prefix = root_set;
+        for (const auto &key : working_of(after)) root_set.insert(key);
+        const Root working = oracle_root(root_set);
+        // §6.11: a trial needs catch-up, no live root run, a yield root other than the working root, and a
+        // previous round that wasn't a trial without success.
+        const bool may_trial = after.root_run_length == 0 && w.previous_failed_trial == std::optional<bool>(false);
+        // §8.5's adoption of a bucket's other body isn't modelled here, as in the set audit.
+        std::map<ShortId, unsigned> bucket_sizes;
+        for (const auto &b : after.bodies) {
+            if (b.body_class == BodyClass::active) ++bucket_sizes[b.item];
+        }
+        const bool buckets = std::any_of(bucket_sizes.begin(), bucket_sizes.end(), [](const auto &entry) { return entry.second > 1; });
+        if (w.supported && w.supported->empty()) {
+            // No candidates: W_y is W, and no trial is due.
+            w.expected_root = working;
+        } else if (w.supported && !owner.marks_possible && !owner.relaxed && !buckets && after.counters.contested_sets == 0 && !w.directions_unknown &&
+                   w.previous_failed_trial) {
+            const auto plan = o::set_class::plan_yield(yield_state_of(owner, after), *w.supported);
+            std::set<TxKey> yield_set;
+            for (const auto &key : prefix) yield_set.insert(key);
+            for (const auto &key : plan.yield_working) yield_set.insert({key.txid, key.hash});
+            const Root yield_root = oracle_root(yield_set);
+            w.trial = may_trial && yield_root != working;
+            w.expected_root = w.trial ? yield_root : working;
+            if (w.trial) {
+                std::set<std::uint64_t> prefix_ids, yield_ids;
+                for (const auto &b : after.bodies) {
+                    if (b.body_class == BodyClass::frozen) prefix_ids.insert(b.item);
+                    if (plan.yield_working.contains(to_oracle(b.key))) yield_ids.insert(b.item);
+                }
+                w.proof_ids = o::capture::trial_proof_ids(prefix_ids, yield_ids);
+                w.plan = plan;
+            }
+        } else {
+            // Unknown support: the poll check only requires a trial to be possible.
+            bool other = false;
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (!send) continue;
+                const auto parsed = oracle_wire::parse(send->bytes);
+                const auto *poll = parsed.verdict == oracle_wire::Verdict::ok ? std::get_if<oracle_wire::Poll>(&*parsed.message) : nullptr;
+                if (poll && poll->mode == 2 && poll->root != working) other = true;
+            }
+            w.trial = other;
+            if (other) require(after.root_run_length == 0 && w.previous_failed_trial != std::optional<bool>(true), "a trial round with a live root run, or right after a trial without success");
+            if (!other) w.expected_root = working;
+        }
+        if (std::getenv("SNOWSTORM_TEST_REPORT_YIELD")) std::fprintf(stderr, "YIELD_ROUND %s trial=%d\n", w.expected_root ? "recomputed" : "unknown", static_cast<int>(w.trial));
+        if (w.trial) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (!send) continue;
+                const auto parsed = oracle_wire::parse(send->bytes);
+                const auto *poll = parsed.verdict == oracle_wire::Verdict::ok ? std::get_if<oracle_wire::Poll>(&*parsed.message) : nullptr;
+                if (poll && poll->mode == 2) owner.trial_root = poll->root;
+            }
+        }
     }
     std::vector<o::Body> frozen_bodies(const Node &owner, const Stats &s) const {
         std::vector<o::Body> out;
@@ -555,12 +828,19 @@ public:
             require(poll->set_size == a_cap.size(), "POLL set_size differs from |A|");
             auto root_set = keys_of_class(after, BodyClass::frozen);
             for (const auto &key : working_of(after)) root_set.insert(key);
-            // §6.11 v5.29: a trial round's mode=2 polls carry the yield root instead. Recomputing W_y needs the latest
-            // ordinary round's listings, so the harness only checks that a trial is possible (catch-up, no live root
-            // run) and leaves the yield root itself to the cases, which state it by hand.
-            const bool trial = poll->mode == 2 && poll->root != oracle_root(root_set) && before.root_run_length == 0;
-            require(trial || poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
-            if (poll->mode == 2) owner.trial_root = trial ? std::optional<Root>(poll->root) : std::nullopt;
+            // §6.11 v5.29: a trial round's mode=2 polls carry the yield root rho(O ∪ W_y), which watch_rounds
+            // recomputed for this round from the latest ordinary round's listings. Where it couldn't, it checked that
+            // a trial was possible.
+            if (poll->mode == 2 && owner.yield.round_open) {
+                if (owner.yield.expected_root) {
+                    require(poll->root == *owner.yield.expected_root, owner.yield.trial ? "a trial POLL's root differs from rho(O ∪ W_y) recomputed by set_class_model"
+                                                                                         : "POLL root differs from the working root where no trial is due");
+                } else {
+                    require(owner.yield.trial || poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
+                }
+            } else {
+                require(poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
+            }
             std::vector<std::uint64_t> indices;
             if (poll->mode != 1) {
                 for (std::uint64_t i = 0; i < poll->cells.size(); ++i) indices.push_back(i);
@@ -695,6 +975,7 @@ public:
             }
             check(n, after);
             check_decodes(n, after);
+            watch_rounds(n, event, after, actions);
             require(actions.size() <= after.limits.max_actions, "too many actions in one call");
             for (const auto &action : actions) {
                 if (const auto *send = std::get_if<Send>(&action)) {
@@ -798,6 +1079,7 @@ public:
     }
     void dispatch(NodeId n, const Frozen &f) {
         node(n).ledger.frozen.push_back(f);
+        node(n).ledger.frozen_position.push_back(position_);
         node(n).ledger.frozen_at.push_back(now());
     }
     void dispatch(NodeId n, const PeerMisbehaved &m) { node(n).ledger.reports.push_back(m); }

@@ -16,6 +16,7 @@
 //   Stats::sizing_digest            SizingModel::digest(), all zero with no table
 //   Counters::final_out_markers_refused   v5.28 §8.4: FINAL-out markers not kept at either cap
 //   Stats::final_out_markers        v5.28 §8.4: IDs held as FINAL-out markers
+//   Counters::yield_trial_rounds, yields, yield_fetches   v5.29 §§6.11,10
 #pragma once
 #include <snowstorm/v2/stats.h>
 #include <array>
@@ -76,5 +77,19 @@ template <class S> std::optional<std::uint64_t> final_out_markers_refused(const 
 template <class S> std::optional<std::vector<ShortId>> final_out_markers(const S &s) {
     if constexpr (requires { s.final_out_markers; }) return std::vector<ShortId>(s.final_out_markers.begin(), s.final_out_markers.end());
     else return std::nullopt;
+}
+struct YieldCounters {
+    std::uint64_t trial_rounds{}, yields{}, fetches{};
+};
+template <class S> std::optional<YieldCounters> yield_counters(const S &s) {
+    if constexpr (requires {
+                      s.counters.yield_trial_rounds;
+                      s.counters.yields;
+                      s.counters.yield_fetches;
+                  }) {
+        return YieldCounters{s.counters.yield_trial_rounds, s.counters.yields, s.counters.yield_fetches};
+    } else {
+        return std::nullopt;
+    }
 }
 } // namespace snowstorm::v2::test::v527
