@@ -2320,6 +2320,29 @@ void yield_cases() {
         n.apply_yield(back);
         CHECK(n.items().at(yv.id).finality == s::Final::in && !n.items().at(x.id).stored_in);
     }
+    // S1, a candidate whose rival an earlier yield moved IN isn't ready: Z, a third spender of the
+    // outpoint and retired here, would need Y moved OUT, so it isn't taken and W_y keeps Y.
+    {
+        const auto x = body(241, {confirmed(241)}, 1), yv = body(242, {confirmed(241)}, 2), z = body(243, {confirmed(241)}, 3);
+        s::Model n({});
+        n.tip(std::vector<o::Body>{x, yv, z});
+        n.final_in(x.id);
+        n.final_out(z.id);
+        CHECK(*n.class_of(z.key) == s::Class::retired);
+        const auto first = n.plan_yield({yv.id});
+        CHECK(first.ready == s::IdSet{yv.id});
+        n.apply_yield(first);
+        CHECK(n.yield_directions().at(yv.id) == o::vote::yield::Direction::in);
+        const auto plan = n.plan_yield({z.id});
+        CHECK(plan.candidates == s::IdSet{z.id} && plan.ready.empty() && plan.rivals.empty());
+        CHECK(plan.yield_working == n.working() && plan.yield_working.contains(yv.key));
+        // Without the earlier yield the same listing makes Z ready, with Y and X taken OUT.
+        s::Model fresh({});
+        fresh.tip(std::vector<o::Body>{x, yv, z});
+        fresh.final_in(x.id);
+        fresh.final_out(z.id);
+        CHECK(fresh.plan_yield({z.id}).ready == s::IdSet{z.id});
+    }
     // S2: a candidate already FINAL-in keeps its FINAL-in and counters when its FINAL-in rival drops.
     {
         const auto x = body(221, {confirmed(221)}, 1), yv = body(222, {confirmed(221)}, 2);

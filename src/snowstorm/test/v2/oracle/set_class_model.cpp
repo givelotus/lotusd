@@ -705,6 +705,20 @@ YieldPlan plan_yield(const YieldState &state, const IdSet &supported) {
         if (allows(id, Direction::in)) taken.insert(id);
     }
     const auto under = [&](const IdSet &ids, const Tracked &t) { return ids.contains(t.body.id) && t.cls != Class::frozen; };
+    // S1 (v5.30): a candidate whose unfrozen direct rival an earlier yield moved IN would need that
+    // rival moved OUT, against its direction. It isn't ready: the rival stays IN in W_y, and the
+    // candidate isn't taken.
+    for (auto it = taken.begin(); it != taken.end();) {
+        bool blocked = false;
+        for (const auto &[key, t] : bodies_) {
+            if (!under(IdSet{*it}, t)) continue;
+            for (const auto &[rk, r] : bodies_) {
+                if (rk == key || r.cls == Class::frozen || taken.contains(r.body.id) || !directly_conflict(t.body, r.body)) continue;
+                if (!allows(r.body.id, Direction::out)) blocked = true;
+            }
+        }
+        it = blocked ? taken.erase(it) : std::next(it);
+    }
     // Followers: supported active stored-OUT nonfinal items spending a candidate's or follower's
     // body, and supported bodies in U whose unfrozen in-tip parents are all candidates or followers.
     bool grew = true;
