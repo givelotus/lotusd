@@ -20,13 +20,6 @@ namespace node {
 struct NodeContext;
 } // namespace node
 
-/**
- * Coinbase outputs are native. Tests name a coinbase by its script, so a
- * script that is not already a native output is paid to the native output
- * whose single V0 leaf is that script.
- */
-CScript NativeCoinbaseScript(const CScript &script);
-
 /** Returns the generated coin */
 CTxIn MineBlock(const Config &config, const node::NodeContext &,
                 const CScript &coinbase_scriptPubKey);
