@@ -289,7 +289,6 @@ private:
     void misbehaved(PeerId peer, Misbehavior reason) { out_.emplace_back(PeerMisbehaved{peer, reason}); }
     void anomaly(Anomaly kind, ShortId item, std::optional<TxKey> key = std::nullopt) { out_.emplace_back(ProtocolAnomaly{kind, item, key}); }
     bool idle_cut_ready() const noexcept;
-    Time idle_cut_interval() const noexcept;
     bool cut_rate_allows() const noexcept;
     void open_set_changed();
     void perform_automatic_cut();
@@ -466,6 +465,7 @@ private:
     void end_round(Time logical_end);
     void score_items();
     void apply_final_out(ShortId id);
+    bool voted_out(ShortId id) const;
     void evaluate_freeze();
     void clear_nonterminal_runs();
     void release_round();
@@ -490,6 +490,8 @@ private:
     /** §10: the cut that started the working epoch, none before this tip's first cut, and the
      * rounds opened since. */
     std::optional<Time> epoch_started_;
+    /** §8.1 (v5.28): the K that kept item runs were made at, until the first round after an idle cut. */
+    std::uint32_t kept_runs_k_{};
     std::uint64_t epoch_rounds_{};
     ApiError error_{ApiError::ok};
     CallObservation last_call_;
