@@ -89,6 +89,7 @@ add_executable(snowstorm-impl-tests
     test/v2_impl_main.cpp
     test/v2_impl_wire_tests.cpp
     test/v2_impl_node_tests.cpp
+    test/v2_impl_sizing_tests.cpp
     test/v2_impl_heap.cpp
 )
 target_compile_features(snowstorm-impl-tests PRIVATE cxx_std_20)
