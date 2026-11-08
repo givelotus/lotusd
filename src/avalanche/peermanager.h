@@ -579,6 +579,22 @@ public:
         const CBlockIndex *pprev,
         std::vector<std::pair<ProofId, CScript>> &winners);
 
+    /**
+     * One proof's treasury vote for the block after pprev. `eligible` is set
+     * when the proof may vote: it is finalized and was registered at least
+     * as long before the previous block as a staking reward winner must be.
+     */
+    struct TreasuryVote {
+        std::vector<TreasuryPayout> payouts;
+        uint32_t score;
+        bool eligible;
+    };
+    /**
+     * Get the treasury vote of every proof bound to a peer, for the block
+     * after pprev.
+     */
+    std::vector<TreasuryVote> getTreasuryVotes(const CBlockIndex *pprev) const;
+
     bool dumpPeersToFile(const fs::path &dumpPath) const;
     bool loadPeersFromFile(
         const fs::path &dumpPath,
