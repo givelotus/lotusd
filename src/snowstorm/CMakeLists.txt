@@ -37,6 +37,7 @@ add_library(snowstorm STATIC
     src/v2/node_poller.cpp
     src/v2/node_round.cpp
     src/v2/node_journal.cpp
+    src/v2/testing.cpp
 )
 target_compile_features(snowstorm PUBLIC cxx_std_20)
 target_include_directories(snowstorm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
