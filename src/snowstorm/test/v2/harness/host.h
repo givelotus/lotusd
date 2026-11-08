@@ -172,6 +172,14 @@ struct HostOptions {
      * Everything else, including the calls made, is the same. */
     ObservationMode observation_mode{ObservationMode::full_every_call};
 };
+/** §§1.3,6.11 (v5.29): a HeldEvictableWithdrawn the core returned, with when and where in its call. */
+struct Withdrawal {
+    TxKey key;
+    Incarnation incarnation{};
+    Time at{};
+    /** Position of the action in its call's actions, for the round end's action order. */
+    std::size_t position{};
+};
 /** What a node actually returned, kept per node for assertions. Reset by a tip only on request. */
 struct NodeLedger {
     std::vector<FetchBody> fetches;
@@ -179,6 +187,8 @@ struct NodeLedger {
     std::vector<PeerMisbehaved> reports;
     std::vector<ProtocolAnomaly> anomalies;
     std::vector<HeldEvictable> evictable;
+    /** v5.29: withdrawals of HeldEvictable, in order. The host treats the body as un-named from then on. */
+    std::vector<Withdrawal> withdrawn;
     std::vector<CutReport> cuts;
     /** Host time of each entry of `frozen` and `cuts`, in the same order. */
     std::vector<Time> frozen_at;
