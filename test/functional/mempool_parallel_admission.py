@@ -163,11 +163,9 @@ class ParallelAdmissionTest(BitcoinTestFramework):
         self.log.info("An invalid signature disconnects its sender on both nodes")
         bad = self.spend()
         bad_tx = bad["tx"]
-        # The native input carries its signature as the leaf's witness argument.
-        leaf_script, siblings, args = bad_tx.vin[0].vWitnesses[0]
-        signature = bytearray(args[0])
-        signature[10] ^= 0x01
-        bad_tx.vin[0].vWitnesses = [(leaf_script, siblings, [bytes(signature)])]
+        script_sig = bytearray(bad_tx.vin[0].scriptSig)
+        script_sig[10] ^= 0x01
+        bad_tx.vin[0].scriptSig = bytes(script_sig)
         for node in (node0, node1):
             peer = node.add_p2p_connection(P2PInterface())
             with node.assert_debug_log(["mandatory-script-verify-flag-failed"]):
