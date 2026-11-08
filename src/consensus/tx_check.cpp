@@ -66,9 +66,8 @@ bool CheckCoinbase(const CTransaction &tx, TxValidationState &state) {
         return false;
     }
 
-    if (tx.vin[0].nFlags == 2) {
-        if (tx.vin[0].vCoinbaseData.size() > 8192 ||
-            tx.vin[0].scriptSig.size() > 8192) {
+    if (tx.nVersion == 7) {
+        if (tx.vin[0].vCoinbaseData.size() > 8192) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-cb-length");
         }

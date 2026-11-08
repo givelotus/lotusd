@@ -12,7 +12,6 @@ mining RPCs take a coinbase_version argument that overrides it.
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_raises_rpc_error
-from test_framework.wallet_util import native_checksig_script
 
 
 class MiningCoinbaseVersionTest(BitcoinTestFramework):
@@ -28,24 +27,23 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        # Every version pays a native output: legacy outputs come with legacy
-        # transactions.
-        script = native_checksig_script(node.get_deterministic_priv_key().key)
-        descriptor = f"raw({script.hex()})"
+        address = node.get_deterministic_priv_key().address
+        descriptor = f"addr({address})"
 
-        self.log.info("The framework default is a V2 coinbase")
-        [h] = self.generatetodescriptor(node, 1, descriptor)
-        assert_equal(self.coinbase_of(h)["version"], 7)
+        self.log.info("The framework default is a legacy version 2 coinbase")
+        [h] = self.generatetoaddress(node, 1, address)
+        cb = self.coinbase_of(h)
+        assert_equal(cb["version"], 2)
 
         self.log.info("coinbase_version selects the coinbase form")
         for version in (1, 2, 7):
+            [h] = self.generatetoaddress(node, 1, address, coinbase_version=version)
+            assert_equal(self.coinbase_of(h)["version"], version)
             [h] = self.generatetodescriptor(
                 node, 1, descriptor, coinbase_version=version
             )
             assert_equal(self.coinbase_of(h)["version"], version)
-            h = self.generateblock(node, descriptor, [], coinbase_version=version)[
-                "hash"
-            ]
+            h = self.generateblock(node, address, [], coinbase_version=version)["hash"]
             assert_equal(self.coinbase_of(h)["version"], version)
             tmpl = node.getblocktemplate({"coinbase_version": version})
             assert_equal(
@@ -58,8 +56,8 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
             assert_raises_rpc_error(
                 -8,
                 "coinbase_version must be 1, 2 or 7",
-                lambda: node.generatetodescriptor(
-                    1, descriptor, coinbase_version=version, invalid_call=False
+                lambda: node.generatetoaddress(
+                    1, address, coinbase_version=version, invalid_call=False
                 ),
             )
             assert_raises_rpc_error(
@@ -70,12 +68,12 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
             )
 
         self.log.info("-coinbaseversion sets the default")
-        self.restart_node(0, ["-coinbaseversion=2"])
+        self.restart_node(0, ["-coinbaseversion=7"])
         self.connect_nodes(0, 1)
-        [h] = self.generatetodescriptor(node, 1, descriptor)
-        assert_equal(self.coinbase_of(h)["version"], 2)
+        [h] = self.generatetoaddress(node, 1, address)
+        assert_equal(self.coinbase_of(h)["version"], 7)
         tmpl = node.getblocktemplate()
-        assert_equal(node.decoderawtransaction(tmpl["coinbasetxhex"])["version"], 2)
+        assert_equal(node.decoderawtransaction(tmpl["coinbasetxhex"])["version"], 7)
 
         self.log.info("-coinbaseversion accepts only 1, 2 or 7")
         self.stop_node(0)
