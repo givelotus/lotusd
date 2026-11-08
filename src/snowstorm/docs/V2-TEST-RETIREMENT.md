@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.28 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.29 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -683,3 +683,23 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | M5, relatch across an idle cut | A kept run, K lowered by a disconnect and raised at the next idle cut: the raise clears the nonterminal run and keeps the counters |
 | M6, every path | A loser variant linked to a frozen mempool child isn't evicted by `HeldEvictable`-first eviction or reclaim of borrowed room until the drop relinks the child |
 | N1, marker caps | One donor discloses IDs that are voted out until its live-record limit binds: further markers from it aren't kept, `final_out_markers_refused` counts them, and honest claims and tracking are unaffected. At the table's cap `P` the same holds node-wide. A marker gets no votes and isn't in `Ref` or a capture |
+
+## Changes for contract v5.29
+
+Where this section differs from an earlier one, this section wins. **The oracles `vote_model`, `set_class_model` and `capture_model` change because the owner changed the rule (H1),** not to match an implementation. Their v5.28 behaviour is preserved in the v5.28 archive. `cut_model` and `wire_model` are unchanged.
+
+| Group | Change |
+|---|---|
+| `T27_a_node_that_retired_a_child_peers_froze_waits_for_its_own_root` | Replaced: the node yields `B0` on a qualifying trial run and freezes `{B,B0}` at that round end |
+| `T19_row1_retired_and_frozen_ids_have_no_effect` | Revised: outside catch-up unchanged; in catch-up a retired or marker ID becomes a yield candidate and nothing else changes |
+| `T43_final_out_works_in_catchup_as_elsewhere` | Revised: FINAL-out holds in catch-up until a yield |
+| One claim yields nothing (new) | A single listing, a single yield match, or a trial run that doesn't qualify leaves FINAL-out and the marker in place |
+| Trial pacing (new) | With a live root run no trial opens; after a failed trial the next round captures the working root |
+| Yield state (new) | After a yield: stored IN, `count_out` kept, `count_in = count_out + cap`, run cleared, nonfinal; a second FINAL-out in the tip isn't a candidate again |
+| Marker yield (new) | A marker ID gets one yield fetch per tip from the discloser, charged as a claim; its body is named `HeldEvictable` on admission and yields with the marker's counters |
+| Withdrawal (new) | A yielded body named `HeldEvictable` gets `HeldEvictableWithdrawn{key,incarnation}`, in the round end's action order |
+| Contested and conflict (new) | A contested candidate, or one losing its conflict set under §8.5, isn't ready and keeps FINAL-out |
+| FINAL-in veto (new) | A yield with a Pending FINAL-in item doesn't freeze; the carried root run saturates until the veto ends |
+| Carried run (new) | When §8.5 gives `W_y`, the yield run becomes the root run and step 6 freezes; otherwise the run clears and the yield stands |
+| Marker slots (new) | A donor's markers keep its live-record slots within `max(16, floor(P/8))` until the freeze, the tip or a yield |
+| Daemon host (new) | On withdrawal, the per-named-body record's room returns to the mempool part as at a drop |
