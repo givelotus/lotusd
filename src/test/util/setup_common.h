@@ -146,13 +146,22 @@ struct TestChain100Setup : public TestingSetup {
                        const CScript &scriptPubKey, Chainstate &chainstate);
 
     /**
-     * Version of the coinbases CreateBlock builds: a V2 coinbase (7) by
-     * default; a test of legacy coinbases sets 1 or 2.
+     * Version of the coinbases CreateBlock builds. Legacy (2) by default, so
+     * that the inherited tests can spend them with legacy transactions; a V2
+     * test sets 7 before mining the blocks it spends.
      */
-    uint32_t m_coinbase_version{7};
+    uint32_t m_coinbase_version{2};
 
     //! Mine a series of new blocks on the active chain.
     void mineBlocks(int num_blocks);
+
+    /**
+     * Mine a block whose V2 (version 7) coinbase pays exactly the given V2
+     * outputs, then COINBASE_MATURITY blocks so that they can be spent.
+     * A legacy transaction cannot create V2 outputs, so this is how a test
+     * gets V2 coins. The outputs may pay less than the block reward.
+     */
+    CTransactionRef MineV2Coinbase(const std::vector<CTxOut> &outputs);
 
     /**
      * Create a transaction and submit to the mempool.

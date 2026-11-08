@@ -1233,6 +1233,34 @@ bool PeerManager::selectStakingRewardWinner(
     return true;
 }
 
+std::vector<PeerManager::TreasuryVote>
+PeerManager::getTreasuryVotes(const CBlockIndex *pprev) const {
+    std::vector<TreasuryVote> votes;
+    if (!pprev) {
+        return votes;
+    }
+
+    // The same reference time and registration delay as a compliant staking
+    // reward winner in selectStakingRewardWinner.
+    const auto registrationDelay =
+        std::chrono::duration_cast<std::chrono::seconds>(
+            4 * Peer::DANGLING_TIMEOUT);
+    const int64_t refTime = std::min(pprev->GetBlockTime(), GetTime());
+    const int64_t targetRegistrationTime = refTime - registrationDelay.count();
+
+    votes.reserve(peers.size());
+    for (const Peer &peer : peers) {
+        if (!peer.proof) {
+            continue;
+        }
+        votes.push_back(
+            {peer.proof->getTreasuryPayouts(), peer.getScore(),
+             peer.hasFinalized &&
+                 peer.registration_time.count() < targetRegistrationTime});
+    }
+    return votes;
+}
+
 bool PeerManager::setFlaky(const ProofId &proofid) {
     return manualFlakyProofids.insert(proofid).second;
 }
