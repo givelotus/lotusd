@@ -52,4 +52,12 @@ struct PeelOutcome {
     bool contradiction{};
 };
 PeelOutcome peel(std::span<const wire::Cell> cells, std::span<const u64> indices, const IdSet &ref);
+/** §6.11 v5.29 (the owner's decision on H1; it changes because the owner changed the rule): a
+ * trial round's capture. Every mode=2 poll carries the yield root rho(O_{k-1} ∪ W_y), with cells
+ * and set_size unchanged, and the expected proof is over IDs(O_{k-1} ∪ W_y), ascending and
+ * distinct. An ordinary round's expected proof is over IDs(O_{k-1} ∪ W). */
+std::vector<u64> trial_proof_ids(const IdSet &prefix_ids, const IdSet &yield_working_ids);
+/** §6.11: candidates come only from decoded mode=2 replies: a reply that didn't decode lists
+ * nothing, so with fewer than `a` decoded no ID can be supported. */
+inline bool round_can_support(u32 decoded_replies, u32 a) { return decoded_replies >= a; }
 } // namespace snowstorm_v2_oracle::capture
