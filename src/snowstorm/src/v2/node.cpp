@@ -96,6 +96,7 @@ SnowstormNode::Impl::Impl(Config config)
       local_rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       hold_backoff_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       budget_backoff_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_LOCAL_REJECTED])),
+      final_out_markers_(detail::TrackedAlloc<std::pair<const ShortId, PeerId>>(resources_[detail::R_FINAL_OUT_MARKERS])),
       marks_(detail::TrackedAlloc<std::pair<const OutPointKey, detail::OutpointMark>>(resources_[detail::R_MARKS])),
       unavailable_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_UNAVAILABLE])),
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),
@@ -280,6 +281,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.sizing_digest = sizing_model_->digest();
     s.epoch_started = epoch_started_.value_or(0);
     s.epoch_has_started = epoch_started_.has_value();
+    for (const auto &[id, donor] : final_out_markers_) s.final_out_markers.push_back(id);
     s.epoch_elapsed = epoch_started_ ? now_ - *epoch_started_ : 0;
     s.epoch_rounds = epoch_rounds_;
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));
@@ -386,6 +388,7 @@ Stats SnowstormNode::Impl::stats() const {
     node_based("peers", detail::R_PEERS, l.max_peers);
     node_based("peer_timing", detail::R_PEER_TIMING, l.max_peers);
     node_based("outpoint_marks", detail::R_MARKS, l.max_indexed_inputs);
+    node_based("final_out_markers", detail::R_FINAL_OUT_MARKERS, l.max_pending);
     {
         std::uint64_t repair_bytes = vector_bytes(repairs_) + vector_bytes(repair_fetches_) + vector_bytes(repair_failed_);
         for (const auto &session : repairs_) repair_bytes += vector_bytes(session.ranges);

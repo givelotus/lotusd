@@ -179,6 +179,9 @@ struct Counters {
     std::uint64_t fallback_undecoded{};
     /** §§6.7,10: retained replies a rescue peel finished decoding. */
     std::uint64_t rescue_completions{};
+    /** §§8.4,10 (v5.28): Pending items voted out with no marker kept, at the table's cap of P or at
+     * their first donor's live-record limit. */
+    std::uint64_t final_out_markers_refused{};
 };
 /** §10: complete read-only observation. */
 struct Stats {
@@ -223,6 +226,9 @@ struct Stats {
     std::vector<ShortId> probation;
     std::vector<ShortId> rejected;
     std::vector<ShortId> local_rejected;
+    /** §8.4 (v5.28): IDs whose Pending item was voted out this epoch, ascending. Each is charged to its
+     * first donor, and none is in P, Ref or a capture. */
+    std::vector<ShortId> final_out_markers;
     std::vector<BatchObservation> batches;
     RoundObservation round;
     std::vector<PeerObservation> peers;

@@ -256,7 +256,7 @@ struct RoundMemory {
 };
 enum Resource : std::size_t {
     R_BODIES, R_BY_ID, R_SPENT, R_ITEMS, R_RECORDS, R_HASHES, R_TOKENS, R_DEADLINES,
-    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_MARKS, R_COUNT
+    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_MARKS, R_FINAL_OUT_MARKERS, R_COUNT
 };
 } // namespace detail
 
@@ -465,6 +465,8 @@ private:
     void end_round(Time logical_end);
     void score_items();
     void apply_final_out(ShortId id);
+    void keep_final_out_marker(ShortId id, PeerId donor);
+    void clear_final_out_markers();
     bool voted_out(ShortId id) const;
     void evaluate_freeze();
     void clear_nonterminal_runs();
@@ -550,6 +552,8 @@ private:
     detail::TSet<ShortId> probation_, rejected_, local_rejected_;
     detail::TSet<ShortId> hold_backoff_;  // §7.3: per ID: hold_limit, and hold_budget in node scope. Stored within the locally rejected limit.
     detail::TSet<std::pair<PeerId, ShortId>> budget_backoff_;  // §7.3: hold_budget in donor scope, per (donor, ID). The same.
+    /** §8.4 (v5.28): FINAL-out markers, ID to the first donor charged, or 0. At most P; outside P, Ref and captures. */
+    detail::TMap<ShortId, PeerId> final_out_markers_;
     std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
     std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
     detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.

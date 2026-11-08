@@ -335,12 +335,33 @@ void SnowstormNode::Impl::score_items() {
         }
     }
 }
-/** §8.4. A Pending item ends with its record; an item with bodies retires them. */
+/** §8.4 (v5.28): a Pending item voted out leaves a marker for its ID until the freeze or the tip, at
+ * most P of them, each charged to the record's first donor against its live-record limit. At either
+ * cap no marker is kept, the item ends as before, and that is counted. */
+void SnowstormNode::Impl::keep_final_out_marker(ShortId id, PeerId donor) {
+    const auto peer = peers_.find(donor);
+    if (final_out_markers_.size() >= limits_.max_pending || (peer != peers_.end() && peer->second.claims >= limits_.max_donor_claims)) {
+        ++counters_.final_out_markers_refused;
+        return;
+    }
+    final_out_markers_.emplace(id, peer != peers_.end() ? donor : 0);
+    if (peer != peers_.end()) ++peer->second.claims;
+}
+void SnowstormNode::Impl::clear_final_out_markers() {
+    for (const auto &[id, donor] : final_out_markers_) {
+        if (const auto peer = peers_.find(donor); peer != peers_.end() && peer->second.claims > 0) --peer->second.claims;
+    }
+    final_out_markers_.clear();
+}
+/** §8.4. A Pending item ends with its record, leaving a marker; an item with bodies retires them. */
 void SnowstormNode::Impl::apply_final_out(ShortId id) {
     auto &item = items_.find(id)->second;
     item.finality = Finality::final_out;
     if (item.active_bodies == 0) {
+        const auto record = records_.find(id);
+        const PeerId donor = record != records_.end() ? record->second.first_donor : 0;
         end_record(id, true);
+        keep_final_out_marker(id, donor);
         return;
     }
     std::vector<BodyPtr> moved;

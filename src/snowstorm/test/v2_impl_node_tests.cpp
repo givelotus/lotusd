@@ -3125,6 +3125,95 @@ BOOST_AUTO_TEST_CASE(a_k_raise_at_an_idle_cut_clears_kept_runs_only) {
     BOOST_CHECK(after.preference == Preference::out);
 }
 namespace {
+bool has_marker(const Stats &stats, ShortId id) {
+    return std::find(stats.final_out_markers.begin(), stats.final_out_markers.end(), id) != stats.final_out_markers.end();
+}
+bool has_record(const Stats &stats, ShortId id) {
+    return std::any_of(stats.records.begin(), stats.records.end(), [&](const auto &record) { return record.item == id; });
+}
+/** One round in which `donor` asserts `theirs` and every other peer asserts `others`. */
+void donor_round(SnowstormNode &node, Time &now, PeerId donor, const std::vector<ShortId> &theirs, const std::vector<ShortId> &others) {
+    const auto round = open_round(node, now);
+    for (const auto &[peer, poll] : round.polls) node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, peer == donor ? theirs : others))}, now);
+    BOOST_REQUIRE(!node.stats().round.open);
+}
+} // namespace
+/** §8.4 (v5.28): FINAL-out on a Pending item ends its record and keeps a marker for the ID. A later
+ * claim is ignored as for a retired ID, an idle cut keeps the marker, a later body under the ID stays
+ * in U (§5.4 condition 4), and the tip clears it. */
+BOOST_AUTO_TEST_CASE(a_pending_final_out_keeps_a_marker_until_the_tip) {
+    auto node = connected_node(8);
+    const auto anchor = tx(6), stranger = tx(77);
+    const auto id = id_of(stranger);
+    node.apply(tip_event({{anchor, 1}}), 0);
+    Time now = 0;
+    // Peers' roots never match (diff_for), so nothing freezes here.
+    vote_round(node, now, std::vector<std::vector<ShortId>>(7, sorted_ids({anchor, stranger})));
+    BOOST_REQUIRE(has_record(node.stats(), id));
+    const auto out = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    for (int i = 0; i < 80 && !has_marker(node.stats(), id); ++i) vote_round(node, now, out);
+    auto stats = node.stats();
+    BOOST_REQUIRE(has_marker(stats, id));
+    BOOST_CHECK(!has_record(stats, id));
+    BOOST_CHECK_EQUAL(stats.counters.final_out_markers_refused, 0U);
+    // A later claim makes no record and no fetch.
+    vote_round(node, now, std::vector<std::vector<ShortId>>(7, sorted_ids({anchor, stranger})));
+    BOOST_CHECK(!has_record(node.stats(), id));
+    BOOST_CHECK(has_marker(node.stats(), id));
+    // The body arrives, and W empties: the idle cut skips it and keeps the marker.
+    node.apply(TxAdmitted{{stranger, 2}, 2}, now);
+    node.apply(removal(anchor, 1, 3), now);
+    BOOST_REQUIRE(node.stats().idle);
+    const auto cuts = node.stats().counters.cuts_performed;
+    for (int i = 0; i < 4; ++i) node.apply(TimerFired{}, now += 1000000);
+    stats = node.stats();
+    BOOST_CHECK_GT(stats.counters.cuts_performed, cuts);
+    BOOST_CHECK(body_of(stats, stranger).body_class == BodyClass::open);
+    BOOST_CHECK(has_marker(stats, id));
+    // The tip ends the marker, and the body is selected again.
+    node.apply(tip_event({{stranger, 2}}, 4), now);
+    stats = node.stats();
+    BOOST_CHECK(stats.final_out_markers.empty());
+    BOOST_CHECK(body_of(stats, stranger).body_class == BodyClass::active);
+}
+/** §8.4 (v5.28): a marker stays charged to its record's first donor, so a donor whose disclosures
+ * were voted out can't open more records past its limit. Another donor still can. */
+BOOST_AUTO_TEST_CASE(markers_stay_charged_to_the_first_donor) {
+    auto node = connected_node(8);
+    const auto anchor = tx(6);
+    node.apply(tip_event({{anchor, 1}}), 0);
+    // §12 at M=256: max(16, floor(P/8)) with P=2M+32.
+    const std::uint64_t limit = std::max<std::uint64_t>(16, (2 * 256 + 32) / 8);
+    std::vector<ShortId> strangers;
+    for (std::uint64_t i = 0; i <= limit; ++i) strangers.push_back(id_of(tx(1000 + i)));
+    const auto charged = std::vector<ShortId>(strangers.begin(), strangers.end() - 1);
+    Time now = 0;
+    const PeerId donor = 1;
+    auto theirs = charged;
+    theirs.push_back(id_of(anchor));
+    std::sort(theirs.begin(), theirs.end());
+    const auto only_anchor = sorted_ids({anchor});
+    donor_round(node, now, donor, theirs, only_anchor);
+    BOOST_REQUIRE_EQUAL(node.stats().records.size(), charged.size());
+    const auto all_marked = [&] {
+        const auto stats = node.stats();
+        return std::all_of(charged.begin(), charged.end(), [&](ShortId id) { return has_marker(stats, id); });
+    };
+    for (int i = 0; i < 80 && !all_marked(); ++i) vote_round(node, now, std::vector<std::vector<ShortId>>(7, only_anchor));
+    BOOST_REQUIRE(all_marked());
+    BOOST_REQUIRE(node.stats().records.empty());
+    // The donor's claims are all held by markers: its next disclosure is refused.
+    auto next = only_anchor;
+    next.push_back(strangers.back());
+    std::sort(next.begin(), next.end());
+    const auto refusals = node.stats().counters.donor_quota_refusals;
+    donor_round(node, now, donor, next, only_anchor);
+    BOOST_CHECK_GT(node.stats().counters.donor_quota_refusals, refusals);
+    BOOST_CHECK(!has_record(node.stats(), strangers.back()));
+    donor_round(node, now, 2, next, only_anchor);
+    BOOST_CHECK(has_record(node.stats(), strangers.back()));
+}
+namespace {
 /** A tip with a parent and an anchor, and a child this node has only as Pending, with its parent
  * voted out by peers who hold the child. */
 struct PendingChild {
