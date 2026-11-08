@@ -117,6 +117,7 @@ public:
         bool has_tip{};
         std::map<TxKey, LiveBody> live;
         std::map<TxKey, TxHandle> known;   // Every handle seen in this generation, frozen or not.
+        std::map<TxKey, Time> admitted_at; // When the host last delivered each body's TxAdmitted.
         std::map<PeerId, Endpoint> peers;
         std::uint64_t generation{};
         std::uint64_t max_set_size{};
@@ -720,6 +721,10 @@ public:
             event);
     }
     void call(NodeId n, const std::string &name, const Event &event) {
+        if (const auto *admitted = std::get_if<TxAdmitted>(&event)) node(n).admitted_at[key_of(admitted->entry.tx)] = now();
+        if (const auto *tip = std::get_if<TipChanged>(&event)) {
+            for (const auto &entry : tip->surviving) node(n).admitted_at.try_emplace(key_of(entry.tx), now());
+        }
         auto actions = call_inner(n, name, event);
         node(n).last_actions = actions;
         for (const auto &action : actions) {
@@ -736,10 +741,16 @@ public:
         const auto generation_time = checked_later(std::max(t.at, now()), 0);
         scheduler.enqueue(generation_time, [this, n] { call(n, "timer", TimerFired{}); }, Scheduler::Order::timer);
     }
-    void dispatch(NodeId n, const Frozen &f) { node(n).ledger.frozen.push_back(f); }
+    void dispatch(NodeId n, const Frozen &f) {
+        node(n).ledger.frozen.push_back(f);
+        node(n).ledger.frozen_at.push_back(now());
+    }
     void dispatch(NodeId n, const PeerMisbehaved &m) { node(n).ledger.reports.push_back(m); }
     void dispatch(NodeId n, const ProtocolAnomaly &a) { node(n).ledger.anomalies.push_back(a); }
-    void dispatch(NodeId n, const CutReport &r) { node(n).ledger.cuts.push_back(r); }
+    void dispatch(NodeId n, const CutReport &r) {
+        node(n).ledger.cuts.push_back(r);
+        node(n).ledger.cut_at.push_back(now());
+    }
     void dispatch(NodeId n, const HeldEvictable &e) { node(n).ledger.evictable.push_back(e); }
 
     // --- Wire transport, as in the v1 host. -----------------------------------------------
@@ -1214,6 +1225,31 @@ Incarnation Host::admit(NodeId n, TxHandle body) {
     owner.live[key] = {body, incarnation, true};
     impl_->call(n, "admit", TxAdmitted{AdmittedEntry{body, incarnation}, ++owner.seq});
     return incarnation;
+}
+LatencyReport Host::latency_report(NodeId n) const {
+    const auto &owner = impl_->node(n);
+    LatencyReport report;
+    std::set<TxKey> frozen;
+    for (std::size_t i = 0; i < owner.ledger.frozen.size(); ++i) {
+        for (const auto &entry : owner.ledger.frozen[i].batch) {
+            frozen.insert(entry.key);
+            const auto admitted = owner.admitted_at.find(entry.key);
+            if (admitted != owner.admitted_at.end()) report.completed.push_back(owner.ledger.frozen_at[i] - admitted->second);
+        }
+    }
+    for (const auto &[key, live] : owner.live) {
+        if (frozen.contains(key)) continue;
+        const auto admitted = owner.admitted_at.find(key);
+        report.open_ages.push_back(admitted == owner.admitted_at.end() ? 0 : now() - admitted->second);
+    }
+    std::optional<Time> last_cut;
+    for (std::size_t i = 0; i < owner.ledger.cuts.size(); ++i) {
+        if (owner.ledger.cuts[i].performed) last_cut = owner.ledger.cut_at[i];
+    }
+    const bool frozen_since = last_cut && !owner.ledger.frozen_at.empty() && owner.ledger.frozen_at.back() >= *last_cut &&
+                              owner.ledger.frozen.back().epoch == owner.core->stats().epoch;
+    if (last_cut && !frozen_since) report.unfinished_epoch_elapsed = now() - *last_cut;
+    return report;
 }
 void Host::remove(NodeId n, const TxKey &key, RemovalReason reason) {
     impl_->ensure_mutable();
