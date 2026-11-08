@@ -118,6 +118,16 @@ if(TARGET snowstorm)
         LABELS "snowstorm;contract" FIXTURES_REQUIRED snowstorm_v2_runner TIMEOUT 300 RUN_SERIAL TRUE)
 endif()
 
+# The GF(2^64) known-answer vectors: both independent generators must agree byte for byte, and the committed header
+# must be generator A's rendering. Needs python3 and a C compiler, and no node.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME snowstorm_v2_gf64_vectors_agree
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/vectors/check_gf64_vectors.sh" "${CMAKE_CURRENT_BINARY_DIR}/gf64-vectors"
+            "${CMAKE_C_COMPILER}")
+    set_tests_properties(snowstorm_v2_gf64_vectors_agree PROPERTIES LABELS "snowstorm;contract" TIMEOUT 300)
+endif()
+
 # Guards that need no node. Run with `cmake -P`, or through the custom target.
 add_custom_target(snowstorm-v2-guards
     COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_oracle_boundary.cmake"
