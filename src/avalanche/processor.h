@@ -572,6 +572,16 @@ public:
         const BlockHash &prevBlockHash, int blockHeight, Amount blockSubsidy,
         TreasuryContenderId *outContenderId = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury, !cs_finalizedItems);
+    /**
+     * Tally the treasury votes in the proofs for the block after pprev, the
+     * way computeStakingReward picks staking reward winners: one contender
+     * per distinct slate, weighted by the eligible stake behind it. The
+     * slate with the most stake is the local winner, and the leading
+     * contenders are polled. Returns whether a local winner is known.
+     */
+    bool computeTreasuryWinner(const CBlockIndex *pprev)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_peerManager, !cs_stakingRewards,
+                                 !cs_finalizedItems, !cs_treasury);
     void cleanupTreasuryContenders(const int minHeight)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury);
     void cleanupTreasuryContenders(const BlockHash &keepBlockHash)
