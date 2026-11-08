@@ -93,6 +93,7 @@ void SnowstormNode::Impl::open_round() {
 
     auto &round = round_;
     round.open = true;
+    ++epoch_rounds_;
     round.population = d;
     round.sampled_all = n == d;
     round.k = k;

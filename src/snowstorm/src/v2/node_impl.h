@@ -63,6 +63,8 @@ struct BodyRec {
     mutable bool in_w{};
     mutable bool blocked_conflict{};
     mutable bool blocked_dependency{};
+    /** §10: the admitting event's time: its TxAdmitted, the resync or the tip that tracked it. */
+    mutable Time admitted{};
     mutable bool kept{};           // Working flag of the §8.5 computation.
     mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
     // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
@@ -235,6 +237,9 @@ struct BatchRecord {
     Root overlay_root{};
     Root prefix_root{};
     std::uint64_t size{};
+    /** §10: the time of the cut that selected the batch, and of its freeze. */
+    Time cut{};
+    Time frozen{};
     std::vector<ShortId> ids;
 };
 /** What the ended round leaves for the next duration and open time (§6.9). */
@@ -482,6 +487,10 @@ private:
     // One-call state.
     Actions out_;
     Time now_{};
+    /** §10: the cut that started the working epoch, none before this tip's first cut, and the
+     * rounds opened since. */
+    std::optional<Time> epoch_started_;
+    std::uint64_t epoch_rounds_{};
     ApiError error_{ApiError::ok};
     CallObservation last_call_;
     std::uint64_t call_sequence_{};

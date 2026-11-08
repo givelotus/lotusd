@@ -23,6 +23,7 @@
 #include "../src/v2/siphash.h"
 #include "../src/peeler_engine.h"
 #include "../src/v2/reference_check.h"
+#include "../src/v2/sizing_builtin.h"
 #include "../src/v2/sizing_calibration.h"
 #include "v2_impl_heap.h"
 namespace snowstorm::v2 {
@@ -4844,6 +4845,94 @@ BOOST_AUTO_TEST_CASE(the_sizing_quantile_is_one_the_calibration_measured) {
         config.sizing.fallback_quantile = q;
         BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
     }
+}
+
+/** §10 (v5.27): open backlog and its oldest admission, the working epoch, the sizing digest and
+ * fallback decode outcomes. */
+BOOST_AUTO_TEST_CASE(stats_report_backlog_epoch_sizing_and_decode_outcomes) {
+    auto node = connected_node(8);
+    const auto table = detail::CalibrationTable::builtin();
+    BOOST_REQUIRE(table);
+    auto s = node.stats();
+    BOOST_CHECK(s.sizing_digest == table->digest());
+    BOOST_CHECK(!s.epoch_started);
+    BOOST_CHECK_EQUAL(s.open_backlog, 0U);
+    BOOST_CHECK(!s.oldest_open_admitted);
+    node.apply(tip_event({{tx(1), 1}}), 1000);
+    s = node.stats();
+    BOOST_REQUIRE(s.epoch_started);
+    BOOST_CHECK_EQUAL(*s.epoch_started, 1000);
+    BOOST_CHECK_EQUAL(s.epoch_elapsed, 0);
+    BOOST_CHECK_EQUAL(s.epoch_rounds, 0U);
+    // The tip's cut selected tx(1), so nothing is open.
+    BOOST_CHECK_EQUAL(s.open_backlog, 0U);
+    BOOST_CHECK(!s.oldest_open_admitted);
+    node.apply(TxAdmitted{{tx(2), 2}, 2}, 3000);
+    node.apply(TxAdmitted{{tx(3), 3}, 3}, 4000);
+    s = node.stats();
+    BOOST_CHECK_EQUAL(s.open_backlog, 2U);
+    BOOST_REQUIRE(s.oldest_open_admitted);
+    BOOST_CHECK_EQUAL(*s.oldest_open_admitted, 3000);
+    BOOST_CHECK_EQUAL(*s.epoch_started, 1000);
+    BOOST_CHECK_EQUAL(s.epoch_elapsed, 3000);
+    // One round: a fallback that decodes fully, one too short to, and abstentions.
+    const Time now = 20000000;
+    const auto opened = node.apply(TimerFired{}, now);
+    BOOST_CHECK_EQUAL(node.stats().epoch_rounds, 1U);
+    const auto reference = node.stats().reference;
+    const auto reply_with = [&](const Poll &poll, std::uint64_t strangers, std::size_t length) {
+        std::vector<ShortId> members = reference;
+        for (std::uint64_t i = 0; i < strangers; ++i) members.push_back(id_of(tx(5000 + i)));
+        std::sort(members.begin(), members.end());
+        Reply reply;
+        reply.header = poll.header;
+        reply.root_vote.fill(0x77);
+        reply.cells.resize(length);
+        for (const auto id : members) {
+            ScheduleIterator it(id, length - 1);
+            while (const auto index = it.next()) (void)cell_add(reply.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+        }
+        reply.set_size = members.size();
+        return frame(reply);
+    };
+    std::size_t sent{};
+    for (const auto &action : opened) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        if (sent == 0) node.apply(WireMessage{send->peer, reply_with(poll, 2, 64)}, now);
+        else if (sent == 1) node.apply(WireMessage{send->peer, reply_with(poll, 60, 4)}, now);
+        else node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        ++sent;
+    }
+    BOOST_REQUIRE_GE(sent, 2U);
+    const auto &counters = node.stats().counters;
+    BOOST_CHECK_EQUAL(counters.fallback_decoded_full, 1U);
+    BOOST_CHECK_EQUAL(counters.fallback_decoded_partial + counters.fallback_decoded_none, 1U);
+    BOOST_CHECK_EQUAL(node.stats().epoch_elapsed, now - 1000);
+}
+/** §10 (v5.27): a model with no table reports an all-zero sizing digest. */
+BOOST_AUTO_TEST_CASE(stats_report_a_zero_sizing_digest_for_a_model_with_no_table) {
+    auto config = base_config(1);
+    config.sizing_model = detail::make_builtin_sizing_model();
+    SnowstormNode node(config);
+    BOOST_CHECK((node.stats().sizing_digest == std::array<Byte, 32>{}));
+}
+/** §10 (v5.27): a batch carries its epoch's cut and freeze times, and the next epoch starts at the
+ * freeze's own cut. */
+BOOST_AUTO_TEST_CASE(stats_report_each_batch_epoch_duration) {
+    Net net(9);
+    const auto a = tx(1), b = tx(2);
+    for (std::size_t i = 0; i < 9; ++i) net.tip(i, {a, b});
+    BOOST_REQUIRE(net.run(60000000, [&] { return !net.frozen[0].empty(); }));
+    const auto s = net.nodes[0].stats();
+    BOOST_REQUIRE_EQUAL(s.batches.size(), 1U);
+    const auto &batch = s.batches[0];
+    BOOST_CHECK_EQUAL(batch.cut_time, 0);
+    BOOST_CHECK_GT(batch.freeze_time, batch.cut_time);
+    BOOST_CHECK_EQUAL(batch.duration, batch.freeze_time - batch.cut_time);
+    BOOST_REQUIRE(s.epoch_started);
+    BOOST_CHECK_EQUAL(*s.epoch_started, batch.freeze_time);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

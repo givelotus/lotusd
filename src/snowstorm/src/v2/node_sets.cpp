@@ -26,6 +26,7 @@ SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntr
     const auto inputs = entry.tx->spent_inputs();
     for (const auto &input : inputs) spent_.emplace(input, body);
     indexed_inputs_ += inputs.size();
+    body->admitted = now_;
     ++open_bodies_;
     // Closure reads a new parent for its active children, and a shared or marked outpoint moves the sets.
     if (!spends_alone(body) || has_active_child(body)) walk_stale_ = true;
@@ -879,6 +880,8 @@ void SnowstormNode::Impl::perform_cut() {
     select_open_bodies(selected, deferred);
     ++counters_.cuts_performed;
     last_cut_ = now_;
+    epoch_started_ = now_;
+    epoch_rounds_ = 0;
     cut_due_ = false;
     due_from_open_set_ = false;
     latched_k_ = 0;
@@ -976,6 +979,8 @@ void SnowstormNode::Impl::freeze() {
         if (body.in_w) frozen.batch.push_back({body.key(), body.incarnation, body.tx});
     }
     batch.size = frozen.batch.size();
+    batch.cut = epoch_started_.value_or(now_);
+    batch.frozen = now_;
     batches_.push_back(std::move(batch));
     walk_stale_ = true;
     {
