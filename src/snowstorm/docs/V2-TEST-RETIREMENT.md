@@ -709,3 +709,5 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | FINAL-in rival (new) | A candidate whose rival is FINAL-in here isn't ready |
 | `U` body and followers (new, review Y3) | A marker's fetched body in `U` activates on the yield; a supported stored-OUT child of a candidate is taken IN with it |
 | Candidate recompute (new, review Y4) | A candidate not supported in the next ordinary round is no longer one |
+| `U` child (new, review Z1) | A relayed child in `U` of a retired candidate, which peers froze with it, is taken into `W_y` and activated at the yield |
+| Undecoded round (new, review Z3) | A round with fewer than `a` decoded replies has no candidates and opens no trial |
