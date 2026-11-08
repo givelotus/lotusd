@@ -241,11 +241,12 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_the_sizing_digest) {
 }
 
 // §10, "A harness reports unfinished epochs and still-open bodies as censored data beside completed latencies, and
-// never drops them." The harness's report, from its own times: c's admission-to-freeze latency is completed; x,
-// admitted later and still open, and the unfinished epoch 2 are censored with their ages. Mutation: a report that
-// keeps only completed latencies has no censored entries.
+// never drops them." The harness's report, from its own times: c's admission-to-freeze latency is completed. After
+// the freeze, x is admitted and selected, so it's active; y, admitted while x is in W, stays open. They're reported
+// apart, open being §10's "still-open bodies", with their total, and the unfinished epoch 2 with its age. Mutation:
+// a report that keeps only completed latencies, or folds the classes together, fails the censored entries.
 BOOST_AUTO_TEST_CASE(T55_harness_reports_censored_latencies_beside_completed_ones) {
-    const auto c = make_body(55061), x = make_body(55062);
+    const auto c = make_body(55061), x = make_body(55062), y = make_body(55063);
     Scripted s(55061, K32, 128, {}, sample_32, long_first_round());
     Driver d(s.host, s.node);
     s.host.run_for(1000);
@@ -259,14 +260,28 @@ BOOST_AUTO_TEST_CASE(T55_harness_reports_censored_latencies_beside_completed_one
     BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), 1U);
     const auto frozen_at = s.host.ledger(s.node).frozen_at.at(0);
     s.host.run_for(1000);
-    const auto admitted = s.host.now();
+    const auto x_admitted = s.host.now();
     s.host.admit(s.node, x);
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) {
+        const auto st = h.stats(s.node);
+        const auto *body = find_body(st, key_of(x));
+        return body != nullptr && body->body_class == BodyClass::active;
+    }, s.host.now() + 10000000));
+    s.host.run_for(1000);
+    const auto y_admitted = s.host.now();
+    s.host.admit(s.node, y);
     s.host.run_for(5000);
+    const auto stats = s.host.stats(s.node);
+    BOOST_REQUIRE(find_body(stats, key_of(x))->body_class == BodyClass::active);
+    BOOST_REQUIRE(find_body(stats, key_of(y))->body_class == BodyClass::open);
     const auto report = s.host.latency_report(s.node);
     BOOST_REQUIRE_EQUAL(report.completed.size(), 1U);
     BOOST_CHECK_EQUAL(report.completed[0], frozen_at - c_admitted);
     BOOST_REQUIRE_EQUAL(report.open_ages.size(), 1U);
-    BOOST_CHECK_EQUAL(report.open_ages[0], s.host.now() - admitted);
+    BOOST_CHECK_EQUAL(report.open_ages[0], s.host.now() - y_admitted);
+    BOOST_REQUIRE_EQUAL(report.active_ages.size(), 1U);
+    BOOST_CHECK_EQUAL(report.active_ages[0], s.host.now() - x_admitted);
+    BOOST_CHECK_EQUAL(report.unfinished_bodies(), 2U);
     BOOST_REQUIRE(report.unfinished_epoch_elapsed.has_value());
     const auto cut = last_cut(s.host, s.node);
     BOOST_REQUIRE(cut.has_value());
