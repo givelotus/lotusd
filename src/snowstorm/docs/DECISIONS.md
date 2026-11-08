@@ -878,3 +878,4 @@ Written at the coordinator's direction.
   - **Word choice.** "Yield", not "defer", because §5.4 already uses deferral for cuts.
 - **Donor marker slots.** The reviewer's optional clause is added: a donor's markers keep its slots within `max(16, floor(P/8))`.
 - **No wire change.** Trial polls use the existing `root` field, and the responder already matches retained overlay roots.
+- **After the confirmation review (Y1–Y4).** A candidate must be listed by at least `a` slots in one ordinary round, and candidates are recomputed each round, so one hostile listing can't poison every trial and nothing accumulates. `W_y` takes a candidate's direct rivals OUT, since losing a conflict is the main way to FINAL-out, with a mirror counter rule. It also takes a candidate's body in `U` and its supported stored-OUT descendants IN. A FINAL-in rival isn't overridden, because the owner's answer concerns 'out' verdicts. That case is open for the owner.

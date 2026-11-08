@@ -703,3 +703,9 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | Carried run (new) | When §8.5 gives `W_y`, the yield run becomes the root run and step 6 freezes; otherwise the run clears and the yield stands |
 | Marker slots (new) | A donor's markers keep its live-record slots within `max(16, floor(P/8))` until the freeze, the tip or a yield |
 | Daemon host (new) | On withdrawal, the per-named-body record's room returns to the mempool part as at a drop |
+| Poisoned listing (new, review Y1) | One responder listing another FINAL-out ID makes it no candidate; a yield still follows the `a`-supported set |
+| Two batches (new, review Y1) | A node behind by two peer batches with both in `W_y` matches the later overlay and freezes their union |
+| Held rival (new, review Y2) | A node holding the rival IN yields the candidate; the rival takes stored OUT with `count_out = count_in + cap` |
+| FINAL-in rival (new) | A candidate whose rival is FINAL-in here isn't ready |
+| `U` body and followers (new, review Y3) | A marker's fetched body in `U` activates on the yield; a supported stored-OUT child of a candidate is taken IN with it |
+| Candidate recompute (new, review Y4) | A candidate not supported in the next ordinary round is no longer one |
