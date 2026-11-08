@@ -247,6 +247,7 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     std::set_difference(basis.begin(), basis.end(), excluded.begin(), excluded.end(), std::back_inserter(asserted));
     slot.state = SlotState::voted;
     vote_all(slot, asserted);
+    note_yield_support(slot.peer, asserted);
     ++round_.sizing.match_or_diff_replies;
     const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
     round_sizing().record(DecodedObservation{difference, difference});
@@ -327,6 +328,11 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
                 vote(record, slot, rules::asserted_vote(yes));
                 if (yes && record.candidate) ++agreeing;
             }
+            if (!round_.yield_watch.empty() && !round_.trial) {
+                std::vector<ShortId> listed;
+                for (const auto id : round_.yield_watch) if (present(id) && !in(reply.exclusions, id)) listed.push_back(id);
+                note_yield_support(donor, listed);
+            }
             const auto asserted = static_cast<unsigned __int128>(reply.set_size) - reply.exclusions.size();
             if (agreeing == round_.candidates.size() && asserted == round_.candidates.size()) {
                 ++counters_.same_ids_different_root;
@@ -338,6 +344,8 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         }
     } else {
         slot.state = SlotState::voted;
+        // §6.11: a partly decoded reply lists its committed positives.
+        note_yield_support(donor, plus);
         // §6.6: with nothing decoded the reply is undecoded, and all items abstain.
         if (!decoded.empty()) for (auto &record : round_.capture) {
             vote(record, slot, rules::partial_vote(in(reply.exclusions, record.id), in(minus, record.id), in(plus, record.id)));

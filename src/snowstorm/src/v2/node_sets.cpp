@@ -264,6 +264,11 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     const auto body = insert_body(entry, id);
     open_set_changed();
     if (hash_matches) {
+        // §6.11: a yield fetch's body holds room only as a voted-out body does, so it's named at once.
+        if (record_it->second.yield_fetch) {
+            out_.emplace_back(HeldEvictable{body->key(), body->incarnation});
+            body->named_evictable = true;
+        }
         // A dormant record, or a target while idle whose item state is discarded [D9].
         if (!targeted || is_idle()) end_record(id, true);
     }
@@ -292,7 +297,12 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
         erase_body(body);
         const auto item = items_.find(id);
         if (item != items_.end() && --item->second.retired_bodies == 0 && item->second.active_bodies == 0 &&
-            !item->second.pending) items_.erase(item);
+            !item->second.pending) {
+            // §§6.11,8.4 (Q43): the ID stays voted out without a body, as a marker charged to no one, so a
+            // later body under it isn't selected and a yield can still fetch it.
+            if (item->second.finality == Finality::final_out) keep_final_out_marker(id, std::nullopt, item->second);
+            items_.erase(item);
+        }
         if (related) recompute_candidate();
         return;
     }
@@ -1032,6 +1042,7 @@ void SnowstormNode::Impl::freeze() {
     items_.clear();
     clear_final_out_markers();
     kept_runs_k_ = 0;
+    clear_yield_epoch();  // §6.11: candidates are of this epoch.
     clear_sketch();
     clear_root_run();
     prefix_view_ = working_view_;

@@ -137,6 +137,10 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     items_.clear();
     clear_final_out_markers();
     kept_runs_k_ = 0;
+    // §6.11: directions and yield fetches are per tip.
+    clear_yield_epoch();
+    yield_moved_.clear();
+    yield_fetched_.clear();
     records_.clear();
     hashes_.clear();
     tokens_.clear();

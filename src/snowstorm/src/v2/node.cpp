@@ -96,7 +96,9 @@ SnowstormNode::Impl::Impl(Config config)
       local_rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       hold_backoff_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       budget_backoff_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_LOCAL_REJECTED])),
-      final_out_markers_(detail::TrackedAlloc<std::pair<const ShortId, PeerId>>(resources_[detail::R_FINAL_OUT_MARKERS])),
+      final_out_markers_(detail::TrackedAlloc<std::pair<const ShortId, detail::FinalOutMarker>>(resources_[detail::R_FINAL_OUT_MARKERS])),
+      yield_moved_(detail::TrackedAlloc<std::pair<const ShortId, bool>>(resources_[detail::R_YIELD])),
+      yield_fetched_(detail::TrackedAlloc<ShortId>(resources_[detail::R_YIELD])),
       marks_(detail::TrackedAlloc<std::pair<const OutPointKey, detail::OutpointMark>>(resources_[detail::R_MARKS])),
       unavailable_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_UNAVAILABLE])),
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),
@@ -389,12 +391,15 @@ Stats SnowstormNode::Impl::stats() const {
     node_based("peer_timing", detail::R_PEER_TIMING, l.max_peers);
     node_based("outpoint_marks", detail::R_MARKS, l.max_indexed_inputs);
     node_based("final_out_markers", detail::R_FINAL_OUT_MARKERS, l.max_pending);
+    // §12: per tip, one direction and one yield fetch per ID, each within M+P.
+    node_based("yield_state", detail::R_YIELD, 2 * (l.max_set_size + l.max_pending));
     {
         std::uint64_t repair_bytes = vector_bytes(repairs_) + vector_bytes(repair_fetches_) + vector_bytes(repair_failed_);
         for (const auto &session : repairs_) repair_bytes += vector_bytes(session.ranges);
         variable("repair", repair_bytes);
     }
     bounded_vector("donors", donor_records, donor_capacity, sizeof(PeerId), l.max_donor_records);
+    bounded_vector("yield_candidates", yield_supported_.size(), yield_supported_.capacity() + yield_candidates_.capacity(), sizeof(ShortId), 2 * (l.max_set_size + l.max_pending));
     bounded_vector("batches", batches_.size(), batches_.capacity(), sizeof(detail::BatchRecord), l.max_batches);
     variable("batch_ids", batch_id_bytes);
     bounded_vector("capture", round_.capture.size(), round_.capture.capacity(), sizeof(detail::CaptureRecord), l.max_capture_records);
