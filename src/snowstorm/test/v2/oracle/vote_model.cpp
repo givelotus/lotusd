@@ -136,12 +136,25 @@ void RootRun::clear() {
     length = 0;
     score = 0;
 }
-void Latch::reset() { k = 0; }
+void Latch::reset() {
+    k = 0;
+    relatch = false;
+}
+void Latch::idle_cut() { relatch = true; }
 bool Latch::at_round_start(u32 d) {
     if (d < 7) return false; // §8.1: D<7 opens no round, so nothing latches.
     if (k == 0) {
         k = std::min(d, sample_size);
+        relatch = false;
         return false;
+    }
+    if (relatch) {
+        // §8.1, v5.28: the kept runs were counted under the old K, so any change clears them.
+        relatch = false;
+        const u32 next = std::min(d, sample_size);
+        const bool changed = next != k;
+        k = next;
+        return changed;
     }
     if (d >= k) return false;
     k = d;
