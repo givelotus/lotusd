@@ -3,6 +3,7 @@
 // White-box behaviour of the contract v5 node, driven only through apply and real frames.
 #include <boost/test/unit_test.hpp>
 #include <snowstorm/short_id.h>
+#include <snowstorm/v2/testing.h>
 #include <snowstorm/v2/node.h>
 #include <algorithm>
 #include <array>
@@ -5156,18 +5157,18 @@ std::string reservation_transcript(std::uint64_t seed) {
  * reserved up front gives, byte for byte: the same actions, committed decodes, order and votes. */
 BOOST_AUTO_TEST_CASE(a_growing_claim_reservation_changes_nothing_a_peel_gives) {
     for (std::uint64_t seed = 1; seed <= 6; ++seed) {
-        detail::claim_reservation_mode = 1;
+        testing::set_initial_claims(testing::InitialClaims::full_limit);
         reservation_decodes = 0;
         const auto full = reservation_transcript(seed);
         BOOST_CHECK_GT(reservation_decodes, 100U);
         BOOST_TEST_MESSAGE("seed " << seed << ": " << reservation_decodes << " committed decodes");
-        detail::claim_reservation_mode = 0;
+        testing::set_initial_claims(testing::InitialClaims::grown);
         const auto grown = reservation_transcript(seed);
-        const auto before = detail::claim_reservation_regrowths.load();
-        detail::claim_reservation_mode = 2;
+        const auto before = testing::claim_regrowths();
+        testing::set_initial_claims(testing::InitialClaims::one);
         const auto smallest = reservation_transcript(seed);
-        const auto regrowths = detail::claim_reservation_regrowths.load() - before;
-        detail::claim_reservation_mode = 0;
+        const auto regrowths = testing::claim_regrowths() - before;
+        testing::set_initial_claims(testing::InitialClaims::grown);
         BOOST_CHECK(full == grown);
         BOOST_CHECK(full == smallest);
         // Starting at one claim, the honest peels here have to grow.
