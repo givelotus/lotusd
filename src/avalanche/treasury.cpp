@@ -4,6 +4,8 @@
 
 #include <avalanche/treasury.h>
 
+#include <primitives/v2_outputs.h>
+
 #include <avalanche/processor.h>
 #include <blockindex.h>
 #include <cashaddrenc.h>
@@ -325,6 +327,7 @@ void TreasuryContenderCache::eraseTrackedBlock(const BlockHash &blockhash) {
     m_blockOrder.erase(
         std::remove(m_blockOrder.begin(), m_blockOrder.end(), blockhash),
         m_blockOrder.end());
+    m_talliedBlocks.erase(blockhash);
 }
 
 void TreasuryContenderCache::trackBlockInOrder(const BlockHash &prevblockhash,
@@ -392,6 +395,8 @@ void TreasuryContenderCache::cleanup(const BlockHash &keepBlockHash) {
         std::remove_if(m_blockOrder.begin(), m_blockOrder.end(),
                        [&](const BlockHash &h) { return h != keepBlockHash; }),
         m_blockOrder.end());
+    std::erase_if(m_talliedBlocks,
+                  [&](const BlockHash &h) { return h != keepBlockHash; });
 }
 
 TreasuryContenderId TreasuryContenderCache::registerDefaultTreasuryContender(
@@ -617,11 +622,15 @@ size_t TreasuryContenderCache::getPollableContenders(
         ranked.push_back(&(*it));
     }
 
+    // Accepted contenders first, then by stake, like stake contenders.
     std::sort(ranked.begin(), ranked.end(),
               [](const TreasuryContenderEntry *lhs,
                  const TreasuryContenderEntry *rhs) {
                   if (lhs->isAccepted() != rhs->isAccepted()) {
                       return lhs->isAccepted();
+                  }
+                  if (lhs->score != rhs->score) {
+                      return lhs->score > rhs->score;
                   }
                   return lhs->getTreasuryContenderId() <
                          rhs->getTreasuryContenderId();
@@ -634,6 +643,63 @@ size_t TreasuryContenderCache::getPollableContenders(
         pollableContenders.push_back(ranked[i]->getTreasuryContenderId());
     }
     return pollableContenders.size();
+}
+
+bool TreasuryContenderCache::setTally(
+    const BlockHash &prevblockhash, int blockheight,
+    const std::vector<std::pair<std::vector<CTxOut>, uint64_t>> &slates,
+    size_t maxPollable, std::vector<TreasuryContenderId> &pollableContenders) {
+    pollableContenders.clear();
+    if (prevblockhash.IsNull()) {
+        return false;
+    }
+    trackBlockInOrder(prevblockhash, MAX_TRACKED_TREASURY_BLOCKS);
+
+    auto &view = contenders.get<by_treasurycontenderid>();
+    for (const auto &[outputs, score] : slates) {
+        if (!IsValidTreasuryOutputs(outputs)) {
+            continue;
+        }
+        auto it = view.find(TreasuryContenderId(prevblockhash, outputs));
+        if (it == view.end()) {
+            it = view.emplace(prevblockhash, blockheight, outputs).first;
+        }
+        view.modify(it, [&](TreasuryContenderEntry &entry) {
+            entry.blockheight = blockheight;
+            entry.score = score;
+        });
+    }
+
+    // The slate with the most stake wins; the lowest id breaks a tie.
+    const TreasuryContenderEntry *winner = nullptr;
+    auto &blockView = contenders.get<by_treasury_prevblockhash>();
+    auto [begin, end] = blockView.equal_range(prevblockhash);
+    for (auto it = begin; it != end; ++it) {
+        if (it->score == 0) {
+            continue;
+        }
+        if (!winner || it->score > winner->score ||
+            (it->score == winner->score &&
+             it->getTreasuryContenderId() < winner->getTreasuryContenderId())) {
+            winner = &(*it);
+        }
+    }
+    if (!winner) {
+        return false;
+    }
+
+    // Like a local staking reward winner, the local treasury winner is in the
+    // winner set before polling confirms it.
+    view.modify(view.find(winner->getTreasuryContenderId()),
+                [](TreasuryContenderEntry &entry) {
+                    entry.status |=
+                        TreasuryContenderStatus::TREASURY_ACCEPTED |
+                        TreasuryContenderStatus::TREASURY_IN_WINNER_SET |
+                        TreasuryContenderStatus::TREASURY_LOCAL_WINNER;
+                });
+    m_talliedBlocks.insert(prevblockhash);
+    getPollableContenders(prevblockhash, maxPollable, pollableContenders);
+    return true;
 }
 
 bool TreasuryContenderCache::getWinner(const BlockHash &prevblockhash,
@@ -666,8 +732,16 @@ bool TreasuryContenderCache::getWinner(const BlockHash &prevblockhash,
                       if (lhs->isInWinnerSet() != rhs->isInWinnerSet()) {
                           return lhs->isInWinnerSet();
                       }
+                      // A winner finalized by polling is preferred over our
+                      // own tally's pick.
+                      if (lhs->isLocalWinner() != rhs->isLocalWinner()) {
+                          return rhs->isLocalWinner();
+                      }
                       if (lhs->isAccepted() != rhs->isAccepted()) {
                           return lhs->isAccepted();
+                      }
+                      if (lhs->score != rhs->score) {
+                          return lhs->score > rhs->score;
                       }
                       return lhs->getTreasuryContenderId() <
                              rhs->getTreasuryContenderId();
@@ -739,7 +813,7 @@ bool TreasuryPolicy::operator()(BlockPolicyValidationState &state) {
                 continue;
             }
             const CTxOut &candidate = m_block.vtx[0]->vout[i];
-            if (candidate.scriptPubKey == expected.scriptPubKey) {
+            if (CoinbaseOutputPaysScript(candidate, expected.scriptPubKey)) {
                 if (expected.nValue <= Amount::zero() ||
                     candidate.nValue >= expected.nValue) {
                     used[i] = true;
