@@ -4672,5 +4672,121 @@ BOOST_AUTO_TEST_CASE(stats_report_each_batch_epoch_duration) {
     BOOST_CHECK_EQUAL(s.epoch_started, batch.freeze_time);
 }
 
+namespace {
+std::uint64_t reservation_decodes{};
+/** Replies and polls whose peels range from a full decode to a stuck one, with every action and every
+ * committed decode audit written out as bytes, for comparison across claim reservation modes. */
+std::string reservation_transcript(std::uint64_t seed) {
+    std::mt19937_64 random(seed);
+    auto config = base_config(seed, 1024);
+    config.responder_budget.peer_burst_units = UINT64_MAX / 4;
+    config.responder_budget.peer_units_per_second = UINT64_MAX / 4;
+    config.responder_budget.node_burst_units = UINT64_MAX / 4;
+    config.responder_budget.node_units_per_second = UINT64_MAX / 4;
+    SnowstormNode node(config);
+    std::string out;
+    const auto put = [&](std::uint64_t value) { out.append(reinterpret_cast<const char *>(&value), sizeof(value)); };
+    const auto note = [&](const Actions &actions) {
+        for (const auto &action : actions) {
+            put(action.index());
+            if (const auto *send = std::get_if<Send>(&action)) {
+                put(send->peer);
+                out.append(send->bytes.begin(), send->bytes.end());
+            } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
+                put(fetch->short_id);
+                put(fetch->fetch_id);
+            }
+        }
+        for (const auto &d : node.stats().last_call.decodes) {
+            ++reservation_decodes;
+            put(d.peer);
+            put(d.inbound);
+            put(d.decode.index);
+            put(static_cast<std::uint64_t>(d.decode.decoded.kind));
+            for (std::size_t j = 0; j < d.decode.decoded.size; ++j) {
+                put(d.decode.decoded.items[j].item);
+                put(static_cast<std::uint64_t>(d.decode.decoded.items[j].sign));
+            }
+            put(d.decode.pass);
+        }
+        const auto s = node.stats();
+        for (const auto byte : s.working_root) put(byte);
+        put(s.counters.fallback_decoded_full);
+        put(s.counters.fallback_decoded_partial);
+        put(s.counters.fallback_undecoded);
+        put(s.counters.peel_contradictions);
+    };
+    for (PeerId peer = 1; peer <= 8; ++peer) note(node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0));
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 1; i <= 30; ++i) entries.push_back({tx(i), i});
+    note(node.apply(tip_event(entries), 1));
+    std::uint64_t stranger = 100000;
+    const auto encode = [&](std::vector<ShortId> members, std::size_t length, std::vector<Cell> &cells) {
+        std::sort(members.begin(), members.end());
+        members.erase(std::unique(members.begin(), members.end()), members.end());
+        cells.assign(length, Cell{});
+        for (const auto id : members) {
+            ScheduleIterator it(id, length - 1);
+            while (const auto index = it.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+        }
+        return members.size();
+    };
+    Time now = 1;
+    for (int round = 0; round < 12; ++round) {
+        now += 20000000;
+        const auto opened = node.apply(TimerFired{}, now);
+        note(opened);
+        const auto reference = node.stats().reference;
+        for (const auto &action : opened) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            std::vector<ShortId> members = reference;
+            const auto extra = random() % 120;
+            for (std::uint64_t j = 0; j < extra; ++j) members.push_back(id_of(tx(stranger++)));
+            if (!members.empty() && random() % 3 == 0) members.erase(members.begin());
+            Reply reply;
+            reply.header = poll.header;
+            reply.root_vote.fill(0x77);
+            reply.set_size = encode(members, 1 + random() % 160, reply.cells);
+            note(node.apply(WireMessage{send->peer, frame(reply)}, now));
+        }
+        // An inbound poll with its own difference against what this node advertises.
+        const auto stats = node.stats();
+        std::vector<ShortId> members = stats.advertised_ids;
+        const auto extra = random() % 120;
+        for (std::uint64_t j = 0; j < extra; ++j) members.push_back(id_of(tx(stranger++)));
+        auto poll = prefix_poll(stats, 0, 1);
+        poll.set_size = encode(members, 1 + random() % 160, poll.cells);
+        poll.n = poll.cells.size();
+        note(node.apply(WireMessage{1 + random() % 8, frame(poll)}, now));
+    }
+    return out;
+}
+} // namespace
+/** §12 (v5.28, Q40): a peel whose claim reservation starts small and grows gives what the whole limit
+ * reserved up front gives, byte for byte: the same actions, committed decodes, order and votes. */
+BOOST_AUTO_TEST_CASE(a_growing_claim_reservation_changes_nothing_a_peel_gives) {
+    for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+        detail::claim_reservation_mode = 1;
+        reservation_decodes = 0;
+        const auto full = reservation_transcript(seed);
+        BOOST_CHECK_GT(reservation_decodes, 100U);
+        BOOST_TEST_MESSAGE("seed " << seed << ": " << reservation_decodes << " committed decodes");
+        detail::claim_reservation_mode = 0;
+        const auto grown = reservation_transcript(seed);
+        const auto before = detail::claim_reservation_regrowths.load();
+        detail::claim_reservation_mode = 2;
+        const auto smallest = reservation_transcript(seed);
+        const auto regrowths = detail::claim_reservation_regrowths.load() - before;
+        detail::claim_reservation_mode = 0;
+        BOOST_CHECK(full == grown);
+        BOOST_CHECK(full == smallest);
+        // Starting at one claim, the honest peels here have to grow.
+        BOOST_CHECK_GT(regrowths, 0U);
+        BOOST_CHECK_GT(full.size(), 1000U);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
