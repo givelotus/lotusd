@@ -135,6 +135,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     by_id_.clear();
     spent_.clear();
     items_.clear();
+    clear_final_out_markers();
     kept_runs_k_ = 0;
     records_.clear();
     hashes_.clear();

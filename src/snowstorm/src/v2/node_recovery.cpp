@@ -96,7 +96,8 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
     const bool idle = is_idle();
     auto record = records_.find(id);
     // Row 1.
-    if (in_ref(id) || has_body_class(id, BodyClass::retired) || has_body_class(id, BodyClass::frozen)) {
+    // §8.4 (v5.28): a FINAL-out marker's ID is treated as retired.
+    if (in_ref(id) || has_body_class(id, BodyClass::retired) || has_body_class(id, BodyClass::frozen) || final_out_markers_.count(id) != 0) {
         if (record != records_.end() && !over_quota(donor)) register_donor(id, record->second, donor);
         return;
     }

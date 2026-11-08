@@ -892,8 +892,10 @@ void SnowstormNode::Impl::perform_cut() {
     last_cut_selected_ = selected;
     out_.emplace_back(CutReport{epoch_, true, selected, deferred});
 }
-/** §§5.4,8.4: this epoch voted the ID out: a FINAL-out item, kept across idle cuts. */
+/** §§5.4,8.4: this epoch voted the ID out: a FINAL-out item, kept across idle cuts, or a FINAL-out
+ * marker left by a Pending item. */
 bool SnowstormNode::Impl::voted_out(ShortId id) const {
+    if (final_out_markers_.count(id) != 0) return true;
     const auto item = items_.find(id);
     return item != items_.end() && item->second.finality == Finality::final_out;
 }
@@ -1028,6 +1030,7 @@ void SnowstormNode::Impl::freeze() {
     w_bodies_ = 0;
     candidate_ids_ = 0;
     items_.clear();
+    clear_final_out_markers();
     kept_runs_k_ = 0;
     clear_sketch();
     clear_root_run();
