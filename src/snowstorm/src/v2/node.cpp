@@ -276,6 +276,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.run_table_digest = table_->digest();
     s.sizing_digest = sizing_model_->digest();
     s.epoch_started = epoch_started_.value_or(0);
+    s.epoch_has_started = epoch_started_.has_value();
     s.epoch_elapsed = epoch_started_ ? now_ - *epoch_started_ : 0;
     s.epoch_rounds = epoch_rounds_;
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));

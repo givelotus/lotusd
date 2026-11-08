@@ -206,8 +206,9 @@ struct Stats {
     std::uint64_t open_backlog{};
     std::optional<Time> oldest_open_admitted;
     /** §10: the working epoch: the time of the cut that started it; the time from then to the
-     * latest apply call; and rounds opened since. All zero before this tip's first cut. A host
-     * reports an unfinished epoch as censored. */
+     * latest apply call; and rounds opened since. `epoch_has_started` is false, and the three are
+     * zero, before this tip's first cut. A host reports an unfinished epoch as censored. */
+    bool epoch_has_started{};
     Time epoch_started{};
     Time epoch_elapsed{};
     std::uint64_t epoch_rounds{};
