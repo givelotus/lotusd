@@ -894,3 +894,4 @@ Written at the coordinator's direction.
   - **Once per ID per tip,** in any role.
   - **Cost.** The same as a false freeze. The bar is `a` per round, not FINAL-in's `g`, which the owner's "same evidence" implies.
 - **Z1–Z3** from v5.29's re-check are carried unchanged, and this version's confirmation review covers them.
+- **After the confirmation review (S1–S3).** Once per ID per tip could stall: `Y` moved IN, then a Pending FINAL-in `X'` whose body arrived took `W` from it, and nothing could follow the network again. It is replaced by no reversal within a tip, so the same direction may repeat on a new qualifying run. A FINAL-in candidate keeps its FINAL-in. `X`'s descendants in `U` stay unselected.
