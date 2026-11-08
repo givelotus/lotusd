@@ -2225,6 +2225,146 @@ void test_conflict_sets_match_the_all_pairs_reference() {
                 static_cast<unsigned long long>(reordered), static_cast<unsigned long long>(with_bound_bit),
                 static_cast<unsigned long long>(with_drops));
 }
+// §6.11 v5.29/v5.30 "Yielding to the network": the oracles' yield rules, by hand.
+void yield_cases() {
+    namespace y = o::vote::yield;
+    namespace s = o::set_class;
+    // Candidates: at least a decoded listings, eligible only, recomputed from one round's listings.
+    const std::set<u64> eligible{7, 8};
+    std::vector<std::set<u64>> listings(4, std::set<u64>{7});
+    CHECK(y::candidates(listings, 5, eligible).empty());         // Fewer than a listings.
+    listings.push_back({7, 9});
+    CHECK(y::candidates(listings, 5, eligible) == std::set<u64>{7}); // 9 isn't eligible.
+    std::vector<std::set<u64>> poisoned{{7, 8}, {7}, {7}, {7}, {7}};
+    CHECK(y::candidates(poisoned, 5, eligible) == std::set<u64>{7}); // One lister of 8 adds nothing.
+    CHECK(y::candidates({}, 5, eligible).empty());               // Nothing decoded: no candidates.
+    CHECK(!o::capture::round_can_support(4, 5) && o::capture::round_can_support(5, 5));
+    // Trials.
+    CHECK(y::trial_round(true, false, true, false));
+    CHECK(!y::trial_round(false, false, true, false)); // Not in catch-up.
+    CHECK(!y::trial_round(true, true, true, false));   // A live root run.
+    CHECK(!y::trial_round(true, false, false, false)); // Yield root is the working root.
+    CHECK(!y::trial_round(true, false, true, true));   // After a failed trial, an ordinary round.
+    // Counter rules.
+    o::vote::ItemState item;
+    item.count_in = 1;
+    item.count_out = 6;
+    item.final_side = o::vote::Side::out;
+    item.run_side = o::vote::Side::out;
+    item.run_length = 3;
+    y::take_in(item, o::vote::COUNTER_CAP);
+    CHECK(item.stored_in && item.count_out == 6 && item.count_in == 8 && item.run_length == 0 && item.final_side == o::vote::Side::none);
+    o::vote::ItemState rival;
+    rival.stored_in = true;
+    rival.count_in = 9;
+    rival.count_out = 2;
+    rival.final_side = o::vote::Side::in;
+    y::take_out(rival, o::vote::CONFLICT_COUNTER_CAP);
+    CHECK(!rival.stored_in && rival.count_in == 9 && rival.count_out == 17 && rival.final_side == o::vote::Side::none);
+    o::vote::ItemState held_in;
+    held_in.final_side = o::vote::Side::in;
+    held_in.stored_in = true;
+    held_in.count_in = 4;
+    y::take_in(held_in, 2, true);
+    CHECK(held_in.final_side == o::vote::Side::in && held_in.count_in == 4); // S2.
+    y::Directions directions;
+    directions.record(7, y::Direction::in);
+    CHECK(directions.allows(7, y::Direction::in) && !directions.allows(7, y::Direction::out) && directions.allows(8, y::Direction::out));
+    directions.tip();
+    CHECK(directions.allows(7, y::Direction::out));
+    // Trial capture: the proof is over IDs(O ∪ W_y).
+    CHECK(o::capture::trial_proof_ids({3, 1}, {2, 3}) == std::vector<u64>({1, 2, 3}));
+    // The retired child peers froze: W={B}, B0 retired; B0 supported is ready, W_y={B,B0}.
+    {
+        const auto b = body(201, {confirmed(201)});
+        const auto b0 = body(202, {output_of(b), confirmed(202)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{b, b0});
+        n.item(b0.id)->count_out = 4;
+        n.item(b0.id)->stored_in = false;
+        n.final_out(b0.id);
+        CHECK(*n.class_of(b0.key) == s::Class::retired && n.yield_eligible().contains(b0.id));
+        CHECK(n.plan_yield({}).candidates.empty());
+        const auto plan = n.plan_yield({b0.id});
+        CHECK(plan.ready == s::IdSet{b0.id} && plan.yield_working == std::set<o::Key>({b.key, b0.key}) && plan.rivals.empty());
+        n.apply_yield(plan);
+        CHECK(*n.class_of(b0.key) == s::Class::active);
+        const auto &it = n.items().at(b0.id);
+        CHECK(it.stored_in && it.count_out == 4 && it.count_in == 4 + o::vote::COUNTER_CAP && it.finality == s::Final::none);
+        CHECK(n.working() == std::set<o::Key>({b.key, b0.key}));
+        // A second FINAL-out in the tip: eligible again, and a new qualifying run may move it IN again.
+        n.final_out(b0.id);
+        CHECK(n.yield_eligible().contains(b0.id) && n.plan_yield({b0.id}).ready.contains(b0.id));
+    }
+    // v5.30: FINAL-in on X, peers froze its rival Y. Y is an in-rival; the yield drops X's FINAL-in
+    // by the mirror rule. No reversal: once Y is moved IN and X OUT, X can't be moved IN by a yield.
+    {
+        const auto x = body(211, {confirmed(211)}, 1), yv = body(212, {confirmed(211)}, 2);
+        s::Model n({});
+        n.tip(std::vector<o::Body>{x, yv});
+        n.final_in(x.id);
+        n.item(x.id)->count_in = 6;
+        CHECK(n.yield_eligible() == s::IdSet{yv.id});
+        const auto plan = n.plan_yield({yv.id, x.id});
+        CHECK(plan.candidates == s::IdSet{yv.id} && plan.ready == s::IdSet{yv.id});
+        CHECK(plan.rivals == std::set<o::Key>{x.key});
+        n.apply_yield(plan);
+        const auto &xi = n.items().at(x.id);
+        CHECK(!xi.stored_in && xi.finality == s::Final::none && xi.count_in == 6 && xi.count_out == 6 + o::vote::CONFLICT_COUNTER_CAP);
+        CHECK(n.items().at(yv.id).stored_in && n.working() == std::set<o::Key>{yv.key});
+        // Y later reaches FINAL-in: X is then an in-rival, but a yield can't move X IN or Y OUT.
+        n.final_in(yv.id);
+        CHECK(n.yield_eligible().contains(x.id));
+        const auto back = n.plan_yield({x.id});
+        CHECK(back.candidates == s::IdSet{x.id} && back.ready.empty() && back.rivals.empty());
+        n.apply_yield(back);
+        CHECK(n.items().at(yv.id).finality == s::Final::in && !n.items().at(x.id).stored_in);
+    }
+    // S2: a candidate already FINAL-in keeps its FINAL-in and counters when its FINAL-in rival drops.
+    {
+        const auto x = body(221, {confirmed(221)}, 1), yv = body(222, {confirmed(221)}, 2);
+        s::Model n({});
+        n.tip(std::vector<o::Body>{x, yv});
+        n.final_in(x.id);
+        n.final_in(yv.id);
+        n.item(yv.id)->count_in = 5;
+        const auto plan = n.plan_yield({yv.id});
+        CHECK(plan.candidates == s::IdSet{yv.id});
+        n.apply_yield(plan);
+        CHECK(n.items().at(yv.id).finality == s::Final::in && n.items().at(yv.id).count_in == 5);
+        if (plan.ready.contains(yv.id)) CHECK(n.items().at(x.id).finality == s::Final::none && !n.items().at(x.id).stored_in);
+    }
+    // A marker's ID: no tracked body, so not ready; with its delivered body in U, ready, and the
+    // marker's counters restored.
+    {
+        const auto c = body(231, {confirmed(231)}), m = body(232, {confirmed(232)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{c});
+        n.discover(m.id, 7);
+        n.item(m.id)->count_out = 3;
+        n.final_out(m.id);
+        CHECK(n.final_out_markers().contains(m.id) && n.yield_eligible().contains(m.id));
+        CHECK(n.plan_yield({m.id}).ready.empty());
+        n.admit(m);
+        const auto plan = n.plan_yield({m.id});
+        CHECK(plan.ready == s::IdSet{m.id});
+        n.apply_yield(plan);
+        CHECK(!n.final_out_markers().contains(m.id) && *n.class_of(m.key) == s::Class::active);
+        CHECK(n.items().at(m.id).count_out == 3 && n.items().at(m.id).count_in == 3 + o::vote::COUNTER_CAP);
+    }
+    // A contested candidate isn't ready.
+    {
+        const auto b = body(241, {confirmed(241)}), b0 = body(242, {confirmed(242)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{b, b0});
+        CHECK(n.discover(b0.id + 100, 7).row == s::Row::eight);
+        n.final_out(b0.id);
+        const std::vector<o::Outpoint> shared{b0.inputs.front()};
+        n.outcome(b0.id + 100, 7, s::Outcome::refused_hold_limit, o::Hash32{}, shared);
+        if (n.marks().marked(b0.inputs.front())) CHECK(n.plan_yield({b0.id}).ready.empty());
+    }
+}
+
 int main() {
     primitives();
     exclusion_shape_cases();
@@ -2237,6 +2377,7 @@ int main() {
     capture_cases();
     vote_cases();
     set_class_cases();
+    yield_cases();
     journal_cases();
     test_conflict_sets_match_the_all_pairs_reference();
     std::printf("%llu checks, %llu failures\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(failures));

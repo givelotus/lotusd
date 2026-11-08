@@ -8,6 +8,7 @@
 #pragma once
 #include "constraint_model.h"
 #include "cut_model.h"
+#include "vote_model.h"
 #include <functional>
 #include <map>
 #include <optional>
@@ -78,6 +79,14 @@ struct FreezeEffect {
     CutEffect cut;
 };
 
+/** §6.11 (v5.29, v5.30): one yield's plan, from the latest ordinary catch-up round's support. */
+struct YieldPlan {
+    IdSet candidates;              ///< Supported and eligible.
+    IdSet ready;                   ///< Candidates with a body in W_y.
+    IdSet followers;               ///< Supported descendants taken IN.
+    std::set<Key> yield_working;   ///< W_y.
+    std::set<Key> rivals;          ///< Direct rivals of ready candidates' bodies, taken OUT.
+};
 class Model;
 /** The one replaceable idle seam. */
 enum class IdleEvent : u8 {
@@ -178,6 +187,16 @@ public:
     u64 idle_disclosures() const { return idle_disclosures_; }
     /** §8.4 v5.28: IDs held as FINAL-out markers, and markers refused at the cap. */
     const IdSet &final_out_markers() const { return markers_; }
+    /** §6.11: IDs that can be candidates: FINAL-out here this epoch (retired or a marker), or an
+     * in-rival of a live FINAL-in body (v5.30). */
+    IdSet yield_eligible() const;
+    /** §6.11: candidates, followers, rivals and W_y for `supported`, the IDs at least `a` decoded
+     * replies of the latest ordinary catch-up round listed. Nothing changes. */
+    YieldPlan plan_yield(const IdSet &supported) const;
+    /** §6.11: the yield at a qualifying run's round end: drops FINAL-out, markers and FINAL-in
+     * rivals' FINAL-in, applies the counter rules and activates candidates' and followers' bodies. */
+    void apply_yield(const YieldPlan &plan);
+    const std::map<u64, vote::yield::Direction> &yield_directions() const { return yield_directions_; }
     u64 final_out_markers_refused() const { return final_out_markers_refused_; }
     bool dependency_closed() const;
     bool veto() const;
@@ -217,6 +236,9 @@ private:
     bool suspended_{};
     u64 idle_disclosures_{};
     IdSet markers_;
+    std::map<u64, Item> final_out_items_;  ///< Kept FINAL-out items of retired IDs and markers.
+    std::map<u64, vote::yield::Direction> yield_directions_;
+    u64 yield_cap(u64 id) const;
     u64 final_out_markers_refused_{};
 };
 } // namespace snowstorm_v2_oracle::set_class
