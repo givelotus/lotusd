@@ -87,7 +87,8 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_backlog_size_and_oldest_open_admission) {
 }
 
 // §10 "Unfinished epoch": the working epoch's start, which is its cut, its elapsed time, and its rounds so far, one
-// more per round. Mutation: a start reset at each round, or rounds counted per tip, fails the start or the count.
+// more per round. The core reads no clock (§1.4), so elapsed time runs to the latest event it received, not to the
+// harness clock. Mutation: a start reset at each round, or rounds counted per tip, fails the start or the count.
 BOOST_AUTO_TEST_CASE(T55_stats_report_the_unfinished_epoch) {
     const auto c = make_body(55011);
     Scripted s(55011, K32, 128, {c}, sample_32, long_first_round());
@@ -101,7 +102,7 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_the_unfinished_epoch) {
     const auto rounds = v527::epoch_rounds(stats);
     BOOST_REQUIRE_MESSAGE(started && elapsed && rounds, "v5.27 §10: Stats doesn't report the unfinished epoch");
     BOOST_CHECK_EQUAL(*started, *cut);
-    BOOST_CHECK_EQUAL(*elapsed, s.host.now() - *cut);
+    BOOST_CHECK_EQUAL(*elapsed, s.host.last_call_time(s.node) - *cut);
     BOOST_CHECK_GE(*rounds, 1U);
     for (unsigned round = 0; round < 3; ++round) {
         d.end_round();
@@ -110,7 +111,7 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_the_unfinished_epoch) {
     stats = s.host.stats(s.node);
     BOOST_CHECK_EQUAL(stats.epoch, 1U);
     BOOST_CHECK_EQUAL(*v527::epoch_started(stats), *cut);
-    BOOST_CHECK_EQUAL(*v527::epoch_elapsed(stats), s.host.now() - *cut);
+    BOOST_CHECK_EQUAL(*v527::epoch_elapsed(stats), s.host.last_call_time(s.node) - *cut);
     BOOST_CHECK_EQUAL(*v527::epoch_rounds(stats), *rounds + 3);
 }
 
