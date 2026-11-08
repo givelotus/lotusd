@@ -183,3 +183,9 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
   - `T29_arrival_spread_over_many_rounds_with_staggered_cuts` ended with a "no stranding" loop. It now checks that a tip leaves no node with a retired body.
   - The harness's §5.4 cut check now treats bodies active both before and after an idle cut as kept, and treats retired bodies as parents with FINAL-out IDs.
 - **Q40 through the public interface.** The v1 `Peeler` reserves `max_claims` up front, and the v2 reply peel isn't public, so no case here can start a peel from a smaller reservation. A case needs a hook that runs one reply peel twice, once from `2*cells+16` claims and once with the full limit, so it can compare the result, the committed claims and their order. A test-only `initial_claims` capacity field on the v2 peel would be enough.
+- **Repeat-cut pacing under kept evidence.** Three cases fail on the v5.28 node, and I haven't changed them:
+  - `T18_a_repeated_idle_cut_is_paced_only_once_the_hold_has_passed`
+  - `T18_discovery_while_idle_and_a_requested_cut_leave_pacing_alone`
+  - `T18_a_u_change_and_a_tip_restart_the_hold_and_later_rounds_are_not_paced`
+
+  Each got its unpaced rounds from a refused body that every idle cut selected again. From v5.28 that body stays active stored OUT and is polled no faster than `idle_poll_interval`. §5.4 calls the rule "close to moot" for that reason. So paced and unpaced rounds while `W` is empty can't be told apart, and I can't find a scenario that shows the rule. Should these three be retired, or rewritten to assert only that idle rounds stay at the idle rate? Either needs a map row.
