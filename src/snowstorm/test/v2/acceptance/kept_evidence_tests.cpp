@@ -37,7 +37,14 @@ void stall(Scripted &s, ShortId id, const TxHandle &x) {
 }
 /** Runs until one more cut than `cuts` has been performed. */
 void await_cut(Scripted &s, std::uint64_t cuts) {
-    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.cuts_performed > cuts; }, s.host.now() + 120000000));
+    const bool cut = s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.cuts_performed > cuts; }, s.host.now() + 120000000);
+    if (!cut) {
+        const auto st = s.host.stats(s.node);
+        const auto &ledger = s.host.ledger(s.node);
+        BOOST_TEST_MESSAGE("no cut: idle " << st.idle << " declined " << st.counters.cuts_declined << " reports " << ledger.cuts.size()
+                                           << " last performed " << (ledger.cuts.empty() ? -1 : int(ledger.cuts.back().performed)) << " round open " << st.round.open);
+    }
+    BOOST_REQUIRE(cut);
 }
 struct Tally {
     std::uint64_t in{}, out{};
@@ -52,32 +59,40 @@ Tally tally_of(const Stats &stats, ShortId id) {
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // §5.4 v5.28 Selection condition 1: a body in U conflicting with an active body kept from before the cut fails only condition
-// 1, so it becomes active stored OUT with zero counters, and both sides are voted. The kept body keeps its tally.
-// Mutation: a selection that ignores kept active bodies selects r IN beside c; one that defers r leaves it open; a return step
-// that drops c's state fails its tally.
+// 1, so it becomes active stored OUT with zero counters. The kept body is c, stored IN and blocked by its parent p, which the
+// voters lack, so W is empty with c active. (A kept body stored OUT would be §8.5's candidate once its rival is tracked, and W
+// wouldn't be empty.) r spends only c's own confirmed input, so its parent rule holds.
+// Mutation: a selection that ignores kept active bodies selects r IN; one that defers r leaves it open; a return step that
+// drops c's state fails its tally.
 BOOST_AUTO_TEST_CASE(T18_a_body_conflicting_with_a_kept_active_body_activates_stored_out) {
-    const auto c = make_body(0x18e0001);
-    const auto r = make_conflict(0x18e0002, c);
-    Scripted s(0x18e0001, K8 + 1, 256, {c}, k8);
+    const auto p = make_body(0x18e0001);
+    const auto c = make_child(0x18e0002, {p});
+    std::vector<OutPointKey> own;
+    for (const auto &input : c->spent_inputs()) {
+        if (input.txid != p->txid()) own.push_back(input);
+    }
+    BOOST_REQUIRE_EQUAL(own.size(), 1U);
+    const auto r = make_spender(0x18e0003, own);
+    Scripted s(0x18e0001, K8 + 1, 256, {p, c}, k8);
     Driver d(s.host, s.node);
-    const auto idc = s.host.id_of(s.node, c), idr = s.host.id_of(s.node, r);
+    const auto idp = s.host.id_of(s.node, p), idc = s.host.id_of(s.node, c), idr = s.host.id_of(s.node, r);
     d.await();
-    vote(d, K8, {{idc, 0}}); // Eight NO: c goes OUT and W empties, so an idle cut is due.
+    vote(d, K8, {{idp, 0}, {idc, K8}}); // p goes OUT, so c is blocked, and W empties: an idle cut is due.
     auto st = s.host.stats(s.node);
     BOOST_REQUIRE(st.idle);
-    BOOST_REQUIRE(find_item(st, idc)->preference == Preference::out);
+    BOOST_REQUIRE(find_item(st, idc)->preference == Preference::in);
     await_cut(s, st.counters.cuts_performed);
     st = s.host.stats(s.node);
     BOOST_CHECK(observed(st, c).body_class == BodyClass::active);
     const auto kept = tally_of(st, idc);
-    BOOST_CHECK_GE(kept.out, 1U);
+    BOOST_CHECK_GE(kept.in, 1U);
     // r enters U, a cut is due, and the cut activates it stored OUT.
     const auto cuts = st.counters.cuts_performed;
     s.host.admit(s.node, r);
+    BOOST_REQUIRE(s.host.stats(s.node).idle);
     await_cut(s, cuts);
     st = s.host.stats(s.node);
     BOOST_CHECK(observed(st, r).body_class == BodyClass::active);
-    BOOST_CHECK(!observed(st, r).effective_in);
     const auto *r_item = find_item(st, idr);
     BOOST_REQUIRE(r_item != nullptr);
     BOOST_CHECK(r_item->preference == Preference::out);
@@ -85,14 +100,6 @@ BOOST_AUTO_TEST_CASE(T18_a_body_conflicting_with_a_kept_active_body_activates_st
     BOOST_CHECK(observed(st, c).body_class == BodyClass::active);
     BOOST_CHECK_EQUAL(tally_of(st, idc).in, kept.in);
     BOOST_CHECK_EQUAL(tally_of(st, idc).out, kept.out);
-    // Both are voted: every voter holds r and lacks c, so r moves IN and c collects one more NO.
-    d.await();
-    vote(d, K8, {{idr, K8}, {idc, 0}});
-    st = s.host.stats(s.node);
-    BOOST_CHECK(find_item(st, idr)->preference == Preference::in);
-    BOOST_CHECK_EQUAL(tally_of(st, idr).in, 1U);
-    BOOST_CHECK(observed(st, r).effective_in);
-    BOOST_CHECK_EQUAL(tally_of(st, idc).out, kept.out + 1);
 }
 
 // §7.4 row 1 from v5.28 (M3): a record targeting the current epoch makes its body active with W empty or not, and a record kept

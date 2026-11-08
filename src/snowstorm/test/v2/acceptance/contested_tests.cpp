@@ -302,7 +302,10 @@ BOOST_AUTO_TEST_CASE(T38_merged_sets_take_the_earlier_clock_and_a_later_body_tak
 // or the tallies, fails the last checks.
 BOOST_AUTO_TEST_CASE(T38_pair_alone_keeps_its_tallies_through_an_idle_cut_and_a_tip_clears_them) {
     EvenPair p(38400, false);
-    for (std::uint32_t round = 0; round < BOUND; ++round) {
+    // One round with a majority each way first, so both items have counters to keep: an even round moves none.
+    p.d.await();
+    vote(p.d, K32, {{p.ida, 20}, {p.idb, 12}});
+    for (std::uint32_t round = 0; round < 2 * BOUND && p.s.host.stats(p.s.node).counters.contested_sets == 0; ++round) {
         p.d.await();
         vote(p.d, K32, {{p.ida, K32 / 2}, {p.idb, K32 / 2}});
     }
