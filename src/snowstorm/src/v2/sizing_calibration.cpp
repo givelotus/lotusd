@@ -69,24 +69,27 @@ std::shared_ptr<const CalibrationTable> CalibrationTable::make(const Calibration
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto &row = rows[i];
         if (row.symbols.front() == 0 || !std::is_sorted(row.symbols.begin(), row.symbols.end())) return nullptr;
-        if (i == 0) continue;
-        const auto &previous = rows[i - 1];
-        if (row.difference <= previous.difference) return nullptr;
-        for (std::size_t c = 0; c < CALIBRATION_COLUMNS; ++c) if (row.symbols[c] < previous.symbols[c]) return nullptr;
+        if (i != 0 && row.difference <= rows[i - 1].difference) return nullptr;
     }
     auto table = std::shared_ptr<CalibrationTable>(new CalibrationTable());
     table->identity_ = identity;
     table->rows_.assign(rows.begin(), rows.end());
+    table->envelope_ = table->rows_;
+    for (std::size_t i = 1; i < table->envelope_.size(); ++i) {
+        for (std::size_t c = 0; c < CALIBRATION_COLUMNS; ++c) {
+            table->envelope_[i].symbols[c] = std::max(table->envelope_[i].symbols[c], table->envelope_[i - 1].symbols[c]);
+        }
+    }
     table->digest_ = calibration_digest(identity, rows);
     return table;
 }
 std::uint64_t CalibrationTable::symbols(std::size_t column, std::uint64_t difference) const noexcept {
-    if (difference == 0 || column >= CALIBRATION_COLUMNS || rows_.empty()) return 1;
-    const auto found = std::lower_bound(rows_.begin(), rows_.end(), difference,
+    if (difference == 0 || column >= CALIBRATION_COLUMNS || envelope_.empty()) return 1;
+    const auto found = std::lower_bound(envelope_.begin(), envelope_.end(), difference,
                                         [](const CalibrationRow &row, std::uint64_t d) { return row.difference < d; });
-    if (found != rows_.end()) return found->symbols[column];
+    if (found != envelope_.end()) return found->symbols[column];
     // Above the grid, scale the top row by d, rounding up.
-    const auto &top = rows_.back();
+    const auto &top = envelope_.back();
     const auto scaled = (static_cast<unsigned __int128>(top.symbols[column]) * difference + top.difference - 1) / top.difference;
     return scaled > UINT64_MAX ? UINT64_MAX : static_cast<std::uint64_t>(scaled);
 }
