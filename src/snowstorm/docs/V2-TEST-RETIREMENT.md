@@ -744,7 +744,9 @@ Where this section differs from an earlier one, this section wins.
 | C1 pinning (new) | A candidate whose rival a yield moved IN and is now stored IN is pinned and isn't in `W_y`; a rival stored OUT doesn't pin; with no ready candidate no trial opens and ordinary rounds continue |
 | C2 fixpoint (new) | A candidate with no body in `W_y` is dropped and `W_y` recomputed; after the yield `W` equals `W_y` |
 | C3 peel attempts (new) | A hostile catch-up or historical poll causes at most two attempts per peel |
-| C4 direction cap (new) | At 2(M+P) entries a yield needing a new entry isn't made; `yield_moves_refused` counts it |
+| C4 direction cap (new) | Each ID holds one direction; at M+P IDs in a direction a yield needing a new entry isn't made; `yield_moves_refused` counts it |
+| P1 rival moved IN, now OUT (new) | It gets no mirror move and no OUT entry, and a later yield can still move it IN |
+| C7 empty first cut (new) | An empty performed cut after a freeze starts the epoch's stats |
 | C5 removal marker (new) | Removing a FINAL-out item's last retired body keeps a donorless marker; at the `P` cap it is refused and counted |
 | C6 follower parents (new) | A `U` body with one candidate parent and one parent in `W` is a follower |
 | C7 epoch stats (new) | An idle cut leaves `epoch_started` and `epoch_rounds` unchanged; a freeze, rollover or tip restarts them at the next cut |
