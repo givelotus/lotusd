@@ -1947,6 +1947,73 @@ TreasuryContenderId Processor::registerDefaultTreasuryContender(
     return cid;
 }
 
+bool Processor::computeTreasuryWinner(const CBlockIndex *pprev) {
+    if (!pprev || !IsTreasuryActivated(chainman.GetConsensus(), pprev)) {
+        return false;
+    }
+
+    // As for staking rewards, a winner picked without a quorum would be
+    // rejected, and the contenders could not be cleaned up yet.
+    if (!isQuorumEstablished()) {
+        return false;
+    }
+
+    const BlockHash prevBlockHash = pprev->GetBlockHash();
+    if (WITH_LOCK(cs_treasury,
+                  return m_treasuryContenderCache.hasTally(prevBlockHash))) {
+        return true;
+    }
+
+    const auto votes = WITH_LOCK(
+        cs_peerManager, return peerManager->getTreasuryVotes(pprev));
+
+    const Consensus::Params &params = chainman.GetConsensus();
+    const Amount treasuryReward = GetTreasuryRewardsAmount(
+        GetBlockSubsidy(pprev->nHeight + 1, params));
+
+    // Sum the eligible stake behind each distinct slate. Two votes are for
+    // the same slate when they pay the same outputs.
+    std::map<TreasuryContenderId, std::pair<std::vector<CTxOut>, uint64_t>>
+        tally;
+    for (const auto &vote : votes) {
+        std::vector<std::pair<CScript, uint32_t>> slate;
+        if (vote.payouts.empty()) {
+            slate = params.defaultTreasuryOutputs;
+        } else {
+            slate.reserve(vote.payouts.size());
+            for (const TreasuryPayout &payout : vote.payouts) {
+                slate.emplace_back(payout.scriptPubKey, payout.weight);
+            }
+        }
+        std::vector<CTxOut> outputs =
+            ComputeProportionalTreasuryOutputs(slate, treasuryReward);
+        if (outputs.empty()) {
+            continue;
+        }
+        auto &entry = tally[TreasuryContenderId(prevBlockHash, outputs)];
+        entry.first = std::move(outputs);
+        if (vote.eligible) {
+            entry.second += vote.score;
+        }
+    }
+
+    std::vector<std::pair<std::vector<CTxOut>, uint64_t>> slates;
+    slates.reserve(tally.size());
+    for (auto &[cid, entry] : tally) {
+        slates.push_back(std::move(entry));
+    }
+
+    std::vector<TreasuryContenderId> pollableContenders;
+    const bool tallied = WITH_LOCK(
+        cs_treasury, return m_treasuryContenderCache.setTally(
+                         prevBlockHash, pprev->nHeight, slates,
+                         AVALANCHE_CONTENDER_MAX_POLLABLE, pollableContenders));
+    for (const TreasuryContenderId &cid : pollableContenders) {
+        addToReconcile(cid);
+    }
+    return tallied;
+}
+
 void Processor::cleanupTreasuryContenders(const int minHeight) {
     LOCK(cs_treasury);
     m_treasuryContenderCache.cleanup(minHeight);
@@ -2084,6 +2151,9 @@ void Processor::updatedBlockTip() {
     }
     if (activeTip && isStakingPreconsensusActivated(activeTip)) {
         promoteAndPollStakeContenders(activeTip);
+    }
+    if (activeTip) {
+        computeTreasuryWinner(activeTip);
     }
     if (activeTip && IsTreasuryActivated(chainman.GetConsensus(), activeTip) &&
         (gArgs.IsArgSet("-avalanchetreasuryaddress") ||
