@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.29 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.30 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -711,3 +711,19 @@ Where this section differs from an earlier one, this section wins. **The oracles
 | Candidate recompute (new, review Y4) | A candidate not supported in the next ordinary round is no longer one |
 | `U` child (new, review Z1) | A relayed child in `U` of a retired candidate, which peers froze with it, is taken into `W_y` and activated at the yield |
 | Undecoded round (new, review Z3) | A round with fewer than `a` decoded replies has no candidates and opens no trial |
+
+## Changes for contract v5.30
+
+Where this section differs from an earlier one, this section wins. The oracles `vote_model`, `set_class_model` and `capture_model` change because the owner changed the rule. Their v5.29 behaviour is preserved in the v5.29 archive.
+
+| Group | Change |
+|---|---|
+| FINAL-in rival (v5.29 row) | Replaced: a node FINAL-in on `X` yields to a network that froze rival `Y` on a qualifying yield run, and freezes `Y` |
+| `X` state (new) | After the yield: nonfinal, stored OUT, `count_in` kept, `count_out = count_in + cap`, run cleared |
+| `Y` state (new) | Stored IN, `count_out` kept, `count_in = count_out + cap`; FINAL-out dropped if it had one |
+| In-rival support (new) | `Y` listed by fewer than `a` decoded replies isn't a candidate, and `X` keeps FINAL-in |
+| Not a rival (new) | A body conflicting with a FINAL-in body that isn't a candidate's direct rival stays out of `W_y` |
+| Drop takes `X` (new) | `X` isn't named; after `Y` freezes, the drop takes `X` and its descendants |
+| Pending FINAL-in veto (new) | A Pending FINAL-in item isn't dropped, and its veto holds the carried run until §7.5's exits |
+| Marks (new) | Dropping `X`'s FINAL-in doesn't re-set the marks it lifted |
+| Once per tip (new) | `X` reaching FINAL-in again in the tip keeps it and isn't moved again |

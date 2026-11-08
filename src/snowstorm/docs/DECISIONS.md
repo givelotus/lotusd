@@ -880,3 +880,17 @@ Written at the coordinator's direction.
 - **No wire change.** Trial polls use the existing `root` field, and the responder already matches retained overlay roots.
 - **After the confirmation review (Y1–Y4).** A candidate must be listed by at least `a` slots in one ordinary round, and candidates are recomputed each round, so one hostile listing can't poison every trial and nothing accumulates. `W_y` takes a candidate's direct rivals OUT, since losing a conflict is the main way to FINAL-out, with a mirror counter rule. It also takes a candidate's body in `U` and its supported stored-OUT descendants IN. A FINAL-in rival isn't overridden, because the owner's answer concerns 'out' verdicts. That case is open for the owner.
 - **Re-check (Z1–Z3).** A supported body in `U` whose in-tip parents are candidates or followers is a follower too. The text also states that honest listings include peers' working members, so a match needs `W_y` to equal some peer's root exactly, and that a round with fewer than `a` decoded replies has no candidates.
+
+## Contract v5.30: yielding is symmetric
+
+Written at the coordinator's direction.
+
+- **The owner's decision. Agreement semantics.** The open question was whether a node's FINAL-in on `X` should also yield when the network froze its rival `Y`. The owner answered "Yes, symmetric." Both verdicts yield to the same evidence: a qualifying yield run with at least `a` matches each round, at the same tip and epoch.
+  - **`X`:** FINAL-in dropped; stored OUT, `count_in` kept, `count_out = count_in + cap`, run cleared, nonfinal.
+  - **`Y`:** a candidate as an in-rival; stored IN, `count_out` kept, `count_in = count_out + cap`; any FINAL-out dropped.
+  - **Holding and the drop.** `X` isn't named `HeldEvictable`. Once `Y` freezes, the drop takes `X` and its descendants as the outpoint's loser, so no naming or new action is needed.
+  - **Pending FINAL-in.** It has no body, so it is nobody's rival. Its veto holds until §7.5's exits.
+  - **Marks.** Dropping a FINAL-in doesn't re-set the marks it lifted.
+  - **Once per ID per tip,** in any role.
+  - **Cost.** The same as a false freeze. The bar is `a` per round, not FINAL-in's `g`, which the owner's "same evidence" implies.
+- **Z1–Z3** from v5.29's re-check are carried unchanged, and this version's confirmation review covers them.
