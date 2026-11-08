@@ -729,3 +729,4 @@ Where this section differs from an earlier one, this section wins. The oracles `
 | No reversal (new, review S1) | A yield never moves `Y` OUT or `X` IN after a yield moved them the other way in the tip |
 | Late Pending rival (new, review S1) | `Y` yields IN, a Pending FINAL-in `X'` vetoes, `X'`'s body arrives and takes `W`; a second qualifying run drops `X'`'s FINAL-in and moves `Y` IN again |
 | FINAL-in candidate (new, review S2) | A candidate FINAL-in here keeps its FINAL-in when its FINAL-in rival is dropped |
+| Reversal blocks readiness (new, re-check) | A candidate whose rival an earlier yield moved IN isn't ready, and the rival stays IN |
