@@ -836,3 +836,32 @@ Written at the coordinator's direction, from the independent analyst's `docs/pla
 - **From the re-review of the daemon's 7b fixes, in v5.27.** R4: a parent that's a variant of a frozen body isn't exempt through a frozen child, because the frozen winner covers that ID and losers go first. R3: waking follows the existing smallest-need condition, now clarified: a waiter's need is its step's overrun, a refused body's need is its own size, and only those that fit are woken, smallest first. R5: an exempt frozen fill trims arrivals and raises the rolling minimum fee rate, which can outlast the tip.
 - **The confirmation review of v5.27, in v5.27.** The substitution entry for a frozen body with a variant in the pool is now registered at `Frozen`, not when the relink starts. That closes a window in which trimming a non-exempt loser variant followed raw child links and took a frozen child. The Changes bullet now admits the required core and header changes. §10's backlog age is a per-body field counted in §12, or the host computes it. The reconciliation report is cited by its hash, `5f191e1dc060df90fe3f9ddd24cfe2f1e38f0c4a9f4516cd4dae3e76858b548e`, because it is untracked. The class labels and the R5 referent are corrected.
 - **The re-check of v5.27.** The owner thread takes no lock, so the drop worker registers the entries in its first steps, stepped and idempotent. Until an entry exists, eviction paths read a frozen ID's variant's children through the frozen view, which closes the window without a lock on the owner thread. An entry's charge never refuses or evicts.
+
+## Contract v5.28: Q1 decided, keep the evidence
+
+Written at the coordinator's direction.
+
+- **Q1, the owner's decision. Agreement semantics.** The owner was asked "At an idle cut, what should happen to the evidence each transaction has gathered so far?" and answered: "Keep the evidence. Tallies carry over until the epoch freezes or a new block arrives; a transaction already voted out stays out instead of being re-voted." The owner's model is that there's no final state, only a threshold of evidence, and FINAL names the crossing.
+  - **D10 is revised.** The return step keeps all item state, and selection skips FINAL-out IDs.
+  - **The v2 stranding returns, bounded.** Only FINAL-out bodies and FINAL-in waiting items strand, for at most one tip interval. Active stored-OUT bodies stay votable.
+  - **Oracles.** `cut_model` and `vote_model` change because the rule they model changes, not to fit an implementation. Their old behaviour is the v5.27 rule, preserved in the v5.27 archive.
+  - **Affected tests:** `T18_return_step_is_unconditional_with_recovery_epoch_zero`, `T27_veto_exit_by_idle_cut`, `T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it`, `T19_frame_votes_before_the_cut_are_discarded_by_it`, and `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference`.
+- **Q40. Implementation bug fix.** The core's 4n+16 claim reservation is the arbitrary term. Honest decodes give about 1.37 items per cell, so it over-reserves by roughly 3x. A peel now reserves about 2n+16 and grows on demand up to the claim limit, and growth never changes which replies decode. §12 has no half-capacity bound and no reservation. The test's strict half is an implementation check that catches near-cap resources under honest load, so it stays. **The floor clamp drafted first is withdrawn,** because the independent review of the core's v5.27 implementation preferred the reservation fix and the floor is left at 128.
+- **Q38.** The built-in uncalibrated model stays the default. A calibrated table comes through `Config`, and the text already allowed this. It now says so.
+- **Clarifications.** The core enforces only the floor on a host policy. The censored report splits open and active bodies.
+- **R4 gap.** The text blesses the daemon's exemption of a loser variant through a frozen mempool child's link until the drop relinks it, and rejects an in-place swap at eviction time. The mempool's own trimming follows its own links, and a swap there would add relinking under the trim's lock. The exemption costs only the variant's room until the drop or the tip.
+- **From the independent review of the core's v5.27 implementation.** §10's elapsed time runs to the last input, since the core is sans-IO. Decode counters count only replies that reach the peel. The oldest admission may be found by a scan. The built-in model claims q90 at most, and the contract claims no more.
+- **The confirmation review of v5.28.**
+  - **H1 goes to the owner.** A node whose local FINAL-out disagrees with peers that froze the body used to recover at an idle cut. Under kept evidence it can't, and it freezes nothing more until the tip unless `a` peers share its root. The owner's answer may not have weighed this.
+  - **M2.** The forced-empty-cut attack on contested lifts is gone.
+  - **M3.** A kept current-epoch record carries its tally to an admitted body, through row 1 whether `W` is empty or not.
+  - **M4.** A Pending FINAL-out keeps a per-ID marker until the freeze or the tip, so "voted out stays out" holds for it too.
+  - **M5.** The K relatch at an idle cut now clears kept runs. The flap path is stated and bounded, idle node only.
+  - **M6.** The loser-variant exemption covers every eviction path.
+  - **L7 to L11 are wording:**
+    - the stall-cut proposal names v5.27's return step;
+    - pacing is close to moot;
+    - a kept active parent leaves its child in `U`;
+    - reservation growth is pre-admitted;
+    - the 17 to 166 range is cited to the implementation review.
+- **N1, from the re-check.** FINAL-out markers have their own bound, `P`, and stay charged to the first donor's live-record limit, so disclosing fake IDs that are voted out can't fill item records. At either cap no marker is kept and the refusal is counted: a later body may then be re-voted, which costs only the old behaviour, never refused tracking.
