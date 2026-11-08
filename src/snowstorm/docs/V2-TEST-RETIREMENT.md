@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.27 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.28 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -655,3 +655,23 @@ Where this section differs from an earlier one, this section wins. Don't pin chu
 | R3, smallest need first | Two space waits and a refused body with different needs: a mempool removal wakes only those whose need fits the room, smallest first |
 | R5, rolling minimum fee | With exempt frozen bodies filling the pool, an arrival is trimmed and the rolling minimum fee rate rises by the ordinary rule from the trimmed arrival's rate plus the increment, not to the exempt bodies' rate |
 | Entry registration | Before the drop worker's first step, a trim of a frozen ID's loser variant takes it alone through the frozen view; after registration, through the entry. A rebuilt job registers no entry twice. A full holding room doesn't refuse registration |
+
+## Changes for contract v5.28
+
+Where this section differs from an earlier one, this section wins. **The oracles `cut_model` and `vote_model` change because the owner changed the rule (Q1),** not to match an implementation. Their v5.27 behaviour is preserved in the v5.27 archive.
+
+| Group | Change |
+|---|---|
+| `T18_return_step_is_unconditional_with_recovery_epoch_zero` | Replaced: an idle cut keeps active and retired bodies and their item state, and live records keep their `recovery_epoch` and item state. Only the root run clears |
+| `T27_veto_exit_by_idle_cut` | Replaced: an idle cut doesn't end a FINAL-in waiting veto. The veto ends at admission, retries, `final_in_wait_limit` or the tip |
+| `T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it` | Revised: the pair's bodies keep their tallies across the idle cut, and the tip clears them |
+| `T19_frame_votes_before_the_cut_are_discarded_by_it` | Replaced: votes before an idle cut are kept in the item's counters |
+| `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference` | Revised: with kept active bodies, the reference after the cut still contains them |
+| Selection skips FINAL-out (new) | A body in `U` whose ID is FINAL-out this epoch isn't selected at an idle cut. After rollover or the tip it is |
+| Kept active conflict (new) | A body in `U` conflicting with a kept active body activates stored OUT, and both are voted |
+| Stranding bound (new) | With no other traffic, a FINAL-out body waits until the tip. An active stored-OUT body polled at `idle_poll_interval` moves IN when votes carry it |
+| Floor clamp (new, Q40) | At M=256 the effective floor is 127, and the fallback reservation is strictly under half of `2M+P`. From M=257 the configured floor applies |
+| Default model (Q38) | With no model configured, the digest is zero. With `calibrated_sizing_model(q)` passed, the digest is the table's |
+| Host policy floor | A host-supplied policy returning less than the floor is raised to the floor. The lower bounds aren't enforced on it |
+| Censored split | Open and active not-yet-frozen bodies are reported separately |
+| R4 mempool child | A loser variant with a frozen mempool child isn't trimmed or expired until the drop relinks the child. Afterwards it goes first |
