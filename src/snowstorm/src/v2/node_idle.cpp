@@ -62,7 +62,16 @@ void SnowstormNode::Impl::clear_cut_window() noexcept {
 }
 /** §5.4 [D10]: every performed cut first returns active and retired bodies to U and discards
  * item state. Records go dormant. W is empty here, so no root run is lost. */
+/** §§5.4,5.5 (v5.32): every named body whose item a cut or rollover discards is withdrawn, in U,
+ * active or retired, so the host returns its moved room as at a drop. The tracked table is in key
+ * order, so the withdrawals are too. A body staying in W keeps its item, and none is named. */
+void SnowstormNode::Impl::withdraw_discarded_names() {
+    for (const auto &body : bodies_) {
+        if (body.cls != BodyClass::frozen && !body.in_w) withdraw_evictable(&body);
+    }
+}
 void SnowstormNode::Impl::return_step() {
+    withdraw_discarded_names();
     invalidate_reference();
     clear_repairs();
     for (auto it = records_.begin(); it != records_.end();) {
@@ -96,6 +105,9 @@ void SnowstormNode::Impl::return_step() {
     items_.clear();
     clear_sketch();
     clear_root_run();
+    // §6.11 (v5.32): candidates were of the discarded items, and directions last until a performed cut.
+    clear_yield_epoch();
+    yield_moved_.clear();
     for (const auto id : reference) ref_delta(id, Sign::negative);
 }
 } // namespace snowstorm::v2
