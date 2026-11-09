@@ -1002,6 +1002,9 @@ void SnowstormNode::Impl::freeze() {
     make_records_dormant();
     clear_repairs();
     catchup_frozen_ = true;
+    // §5.5 step 2: the bodies returning to U lose their items, and with them any name. A drop that
+    // later takes one as a loser finds its record already ended.
+    withdraw_discarded_names();
     for (const auto &body : bodies_) {
         if (body.in_w) {
             body.cls = BodyClass::frozen;
