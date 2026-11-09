@@ -196,3 +196,11 @@ This is the case the porting ledger's "802 vs 126 bytes" describes. If it should
 - **T52 under kept evidence: a mesh-wide all-OUT state lasts until the tip.** T52 passes on 16c6d70147 and 72c4c2e403, and on the node lane's commits through f8aea13f42. It fails from 9db9a5e00d, the v5.28 kept-evidence change, and still fails on 19b35d56ca and 8939f4bd41, at nodes=12 on trials 1 to 3. In the state dump, every node holds the contested body FINAL-out, so no node lists it. Idle cuts no longer reselect it (§5.4 condition 4). The state lasts until the tip, which is §8.4's stated stranding bound, and the case's bound is shorter. The case isn't loosened. Whether the contract accepts a mesh-wide stranding until the tip, or wants a way out of it, is for the owner.
 - **N1 marker caps.** The two cases run at M=8, so `P=48` and a first donor's limit is 16. The per-donor refusal is read through `donor_quota_refusals`, which §12 counts "without a report".
 - **The V2-TEST-RETIREMENT rows.** `docs/` is frozen to this lane, so the retirement rows for the pacing cases and the rows for v5.31's C3, C4, C7, C8, B2 and B8 come from the contract author. Of those, C5 and the B3 key order have cases here. C3's two peel attempts, C4's direction cap, C7's epoch stats and C8's transient bounds have no case yet.
+
+## From contract v5.32
+
+v5.32 supersedes the v5.28 to v5.31 entries above wherever they touch the return step, markers, condition 4, pacing or C7.
+
+- **Restored and removed.** The v5.27 return-step cases and the three pacing cases are restored from their v5.27 text. Removed: `kept_evidence_tests.cpp` as a whole (the kept active conflict, the kept record, the Pending marker, the kept-run relatch and both N1 marker-cap cases), the idle polling bound, the marker yield-fetch case and the C5 removal-marker case.
+- **Oracles.** `cut_model` and `vote_model`'s latch are back to their v5.27 rule. `set_class_model` restores the return step and §7.4 item 1 for `W` nonempty, and drops markers. `capture_model` never held marker state.
+- **L7's drop no-op** is host behaviour. The core-side row checks one withdrawal at the freeze and none at a later cut.
