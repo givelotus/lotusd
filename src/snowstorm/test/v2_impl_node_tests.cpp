@@ -3202,6 +3202,51 @@ BOOST_AUTO_TEST_CASE(markers_stay_charged_to_the_first_donor) {
     donor_round(node, now, 2, next, only_anchor);
     BOOST_CHECK(has_record(node.stats(), strangers.back()));
 }
+/** §8.4 (v5.31, C5): removing a FINAL-out item's last retired body keeps the ID voted out as a marker
+ * charged to no donor. Both kinds of marker share the bound P, and at the cap the removal keeps none
+ * and is counted. */
+BOOST_AUTO_TEST_CASE(removing_the_last_retired_body_keeps_a_donorless_marker) {
+    for (const bool at_cap : {false, true}) {
+        auto config = base_config(5, at_cap ? 4 : 256);
+        SnowstormNode node(config);
+        for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+        const auto anchor = tx(6), lost = tx(7);
+        const auto id = id_of(lost);
+        node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+        Time now = 0;
+        const auto only_anchor = sorted_ids({anchor});
+        std::vector<ShortId> pending;
+        if (at_cap) {
+            // P=40 at M=4, filled by Pending markers from three donors within their limit of 16.
+            const auto p = node.stats().limits.max_pending;
+            BOOST_REQUIRE_EQUAL(p, 40U);
+            for (PeerId donor = 1; donor <= 3; ++donor) {
+                auto theirs = only_anchor;
+                for (std::uint64_t i = 0; i < 16 && pending.size() < p; ++i) {
+                    pending.push_back(id_of(tx(1000 + pending.size())));
+                    theirs.push_back(pending.back());
+                }
+                std::sort(theirs.begin(), theirs.end());
+                donor_round(node, now, donor, theirs, only_anchor);
+            }
+        }
+        const auto settled = [&] {
+            const auto stats = node.stats();
+            return body_of(stats, lost).body_class == BodyClass::retired &&
+                   std::all_of(pending.begin(), pending.end(), [&](ShortId p) { return has_marker(stats, p); });
+        };
+        for (int i = 0; i < 80 && !settled(); ++i) vote_round(node, now, std::vector<std::vector<ShortId>>(7, only_anchor));
+        BOOST_REQUIRE(settled());
+        BOOST_REQUIRE(!has_marker(node.stats(), id));
+        BOOST_REQUIRE_EQUAL(node.stats().final_out_markers.size(), pending.size());
+        const auto refused = node.stats().counters.final_out_markers_refused;
+        node.apply(removal(lost, 2, 2), now);
+        const auto stats = node.stats();
+        BOOST_CHECK_EQUAL(has_marker(stats, id), !at_cap);
+        BOOST_CHECK_EQUAL(stats.counters.final_out_markers_refused, refused + (at_cap ? 1U : 0U));
+        BOOST_CHECK_LE(stats.final_out_markers.size(), stats.limits.max_pending);
+    }
+}
 namespace {
 /** A tip with a parent and an anchor, and a child this node has only as Pending, with its parent
  * voted out by peers who hold the child. */
