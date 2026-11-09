@@ -170,6 +170,8 @@ public:
             std::uint64_t yields{};
             /** The root a mode=2 POLL of the open round must carry; empty where the harness can't say. */
             std::optional<Root> expected_root;
+            /** What the expectation came from, for a failure message. */
+            std::string basis;
         };
         YieldWatch yield;
         mutable std::optional<o::constraint::Result> evaluation;
@@ -318,11 +320,13 @@ public:
         state.directions = owner.yield.directions;
         return state;
     }
-    /** §6.11: a mode=2 reply to a poll of the open round. A REPLY_DIFF is decoded when its lists, basis check
-     * and exclusions are consistent with the poll's capture, and lists `missing`; a fallback REPLY when an
-     * independent peel against the capture's reference completes, and lists its positives. A reply that
-     * excludes an ID doesn't list it as a positive it holds IN (the core review's reading, before v5.31). A
-     * partly decoded reply lists nothing. */
+    /** §6.11: a mode=2 reply to a poll of the open round, and the IDs it lists as committed positives: the
+     * responder's decoded set, less the IDs its exclusion list names (v5.31, B5). A REPLY_DIFF is decoded when
+     * its lists, basis check and exclusions agree with the poll's capture, and its set is (A_cap \ wanted) ∪
+     * missing. A fallback REPLY is decoded when an independent peel against the capture's reference completes,
+     * and its set is the reference less the peel's negatives, with its positives. A partly decoded reply lists
+     * nothing. An ID the poller already holds counts when the responder's set holds it: an active in-rival is
+     * never a peel positive, and §6.11 names active in-rivals as candidates. */
     std::optional<std::set<std::uint64_t>> decoded_listing(const PollRecord &record, const oracle_wire::Message &message, bool &unreadable) const {
         std::set<std::uint64_t> a_cap(record.a_cap.begin(), record.a_cap.end());
         if (std::holds_alternative<oracle_wire::Match>(message)) return std::set<std::uint64_t>{};
@@ -335,9 +339,8 @@ public:
             if (diff->basis_check != o::basis_check(record.poll.nonce, ids)) return std::nullopt;
             const auto excluded = o::capture::decode_exclusions(diff->encoding, diff->exclusion_count, diff->payload, o::capture::basis(a_cap, diff->wanted, diff->missing));
             if (!excluded) return std::nullopt;
-            std::set<std::uint64_t> listed(diff->missing.begin(), diff->missing.end());
-            for (const auto id : *excluded) listed.erase(id);
-            return listed;
+            for (const auto id : *excluded) raw.erase(id);
+            return raw;
         }
         if (const auto *reply = std::get_if<oracle_wire::Reply>(&message)) {
             std::set<std::uint64_t> ref = a_cap;
@@ -346,7 +349,9 @@ public:
             for (std::uint64_t i = 0; i < reply->cells.size(); ++i) indices.push_back(i);
             const auto peeled = o::capture::peel(reply->cells, indices, ref);
             if (peeled.complete) {
-                auto listed = peeled.complete->positive;
+                auto listed = ref;
+                for (const auto id : peeled.complete->negative) listed.erase(id);
+                listed.insert(peeled.complete->positive.begin(), peeled.complete->positive.end());
                 for (const auto id : reply->exclusions) listed.erase(id);
                 return listed;
             }
@@ -450,6 +455,7 @@ public:
         w.trial = false;
         w.plan.reset();
         w.expected_root.reset();
+        w.basis.clear();
         owner.trial_root.reset();
         if (!after.round.open) return;
         // A round opened in this call.
@@ -487,6 +493,7 @@ public:
         if (w.supported && w.supported->empty()) {
             // No candidates: W_y is W, and no trial is due.
             w.expected_root = working;
+            w.basis = "nothing supported in the latest ordinary round";
         } else if (w.supported && !owner.marks_possible && !owner.relaxed && !buckets && after.counters.contested_sets == 0 && !w.directions_unknown &&
                    w.previous_failed_trial) {
             const auto plan = o::set_class::plan_yield(yield_state_of(owner, after), *w.supported);
@@ -496,6 +503,10 @@ public:
             const Root yield_root = oracle_root(yield_set);
             // v5.31 (C1): a trial also needs a ready candidate.
             w.trial = may_trial && !plan.ready.empty() && yield_root != working;
+            w.basis = "supported " + std::to_string(w.supported->size()) + " candidates " + std::to_string(plan.candidates.size()) + " ready " +
+                      std::to_string(plan.ready.size()) + " followers " + std::to_string(plan.followers.size()) + " rivals " + std::to_string(plan.rivals.size()) +
+                      " W_y " + std::to_string(plan.yield_working.size()) + (yield_root == working ? " (the working root)" : "") + " live run " +
+                      std::to_string(after.root_run_length) + " after failed trial " + std::to_string(!may_trial);
             w.expected_root = w.trial ? yield_root : working;
             if (w.trial) {
                 std::set<std::uint64_t> prefix_ids, yield_ids;
@@ -834,8 +845,9 @@ public:
             // a trial was possible.
             if (poll->mode == 2 && owner.yield.round_open) {
                 if (owner.yield.expected_root) {
-                    require(poll->root == *owner.yield.expected_root, owner.yield.trial ? "a trial POLL's root differs from rho(O ∪ W_y) recomputed by set_class_model"
-                                                                                         : "POLL root differs from the working root where no trial is due");
+                    require(poll->root == *owner.yield.expected_root, std::string(owner.yield.trial ? "a trial POLL's root differs from rho(O ∪ W_y) recomputed by set_class_model"
+                                                                                                     : "POLL root differs from the working root where no trial is due") +
+                                                                          ": " + owner.yield.basis);
                 } else {
                     require(owner.yield.trial || poll->root == oracle_root(root_set), "POLL root differs from an independent recomputation of the working root");
                 }
