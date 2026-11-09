@@ -1375,6 +1375,33 @@ BOOST_AUTO_TEST_CASE(T27_h1_a_node_final_out_on_a_body_peers_froze_recovers_with
     BOOST_CHECK_EQUAL(yield_counters(r).yields, 1U);
 }
 
+// §5.3 and §6.11 v5.33 (retired removal): removing the last body of a retired item ends the item, so its ID is no longer
+// FINAL-out here and isn't a candidate. B is voted out while C holds W, and the host removes B. Every slot of the next
+// ordinary catch-up rounds lists C and B: no trial opens and the polls carry the working root rho({C}). B is then an
+// untracked ID, so the listing is an ordinary disclosure (§7.1 row 8), whose fetch is allowed; no yield fetch exists.
+// Mutation: a node that keeps B's FINAL-out item past the removal trials rho({C,B}).
+BOOST_AUTO_TEST_CASE(T27_a_removed_retired_body_leaves_no_candidate) {
+    const auto c = make_body(28560), b = make_body(28561);
+    Rig r(28560, K8, K8, {c, b});
+    const auto idc = r.s.host.id_of(r.s.node, c), idb = r.s.host.id_of(r.s.node, b);
+    for (unsigned round = 0; round < 24 && !retired(r.s.host.stats(r.s.node), b); ++round) {
+        r.d.await();
+        vote(r.d, K8, {{idc, K8}, {idb, 0}});
+    }
+    BOOST_REQUIRE(retired(r.s.host.stats(r.s.node), b));
+    r.s.host.remove(r.s.node, key_of(b));
+    BOOST_REQUIRE(!r.s.host.stats(r.s.node).idle);
+    r.enter();
+    const auto working = oracle_root({key_of(c)});
+    for (unsigned round = 0; round < 3; ++round) {
+        r.d.await(120000000, 0);
+        BOOST_REQUIRE(r.in_catchup_round());
+        BOOST_CHECK(polls_carry(r, working));
+        answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idc, idb}));
+    }
+    BOOST_CHECK_EQUAL(yield_counters(r).trial_rounds, 0U);
+}
+
 // §6.11 "More than one batch": peers' roots are cumulative, so a node whose divergence spans two of their batches, {B,B0}
 // and then {B1}, matches their later overlay when W_y holds both batches' members, and freezes them as one batch with the
 // same root (§1.6).
