@@ -348,8 +348,16 @@ struct JobMoveRoom {
     std::vector<Frame> stack;
     bool started{false};
 };
+/**
+ * Return a withdrawn naming's room (§1.5 item 11). Queued behind the naming's
+ * move, so it ends whatever that move recorded, and ahead of any later naming.
+ */
+struct JobReturnRoom {
+    BlockHash tip;
+    SnowstormHolding::Key named;
+};
 using Job = std::variant<JobCapture, JobReceipt, JobRelay, JobDropLoser, JobStalledRelay,
-                         JobMoveRoom>;
+                         JobMoveRoom, JobReturnRoom>;
 
 //! Most mempool entries removed under one hold of the locks.
 constexpr size_t LOSER_STEP_LIMIT{64};
@@ -532,6 +540,8 @@ private:
     //! Whether a parent of `tx` in the shadow isn't known to the core.
     bool ShadowParentUntracked(const CTransaction &tx) const;
     void HandleHeldEvictable(const ss::HeldEvictable &action) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    void HandleHeldEvictableWithdrawn(const ss::HeldEvictableWithdrawn &action)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! The journal's hooks, on whichever thread holds the mempool lock.
     void EndHeldBeforeAdmission(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     void ClearHoldingForTip() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
@@ -567,6 +577,7 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(m_mempool.cs);
     /** One hold of the locks for a named body's room. Returns whether it's done. */
     bool RunMoveRoomStep(JobMoveRoom &job);
+    void RunReturnRoom(const JobReturnRoom &job);
     //! The room a named body's naming moved returns to the mempool part.
     void ReturnRoom(const SnowstormHolding::Key &named) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     //! The named bodies a drop for this winner removes as losers, present or not.
@@ -713,6 +724,11 @@ private:
     std::atomic<uint64_t> m_room_visits_stale{0};
     std::atomic<uint64_t> m_room_steps{0};
     std::atomic<uint64_t> m_room_returns{0};
+    //! Namings withdrawn, and of the mempool ones, returns lost to a full
+    //! queue (the room stays moved until a drop or the tip) or a tip
+    std::atomic<uint64_t> m_room_withdrawals{0};
+    std::atomic<uint64_t> m_room_withdrawals_lost{0};
+    std::atomic<uint64_t> m_room_withdrawals_stale{0};
     std::atomic<uint64_t> m_room_moved_view{0};
     std::atomic<uint64_t> m_room_present_view{0};
     std::atomic<uint64_t> m_room_grace_view{0};
@@ -1652,6 +1668,8 @@ void SnowstormHost::Execute(ss::Actions &actions) {
                     Register(a, requests);
                 } else if constexpr (std::is_same_v<T, ss::HeldEvictable>) {
                     HandleHeldEvictable(a);
+                } else if constexpr (std::is_same_v<T, ss::HeldEvictableWithdrawn>) {
+                    HandleHeldEvictableWithdrawn(a);
                 } else if constexpr (std::is_same_v<T, ss::Frozen>) {
                     HandleFrozen(a);
                 } else if constexpr (std::is_same_v<T, ss::PeerMisbehaved>) {
@@ -2782,6 +2800,25 @@ void SnowstormHost::HandleHeldEvictable(const ss::HeldEvictable &action) {
     EvictableRoom();
     StdLockGuard frozen_lock(m_frozen_mutex);
     m_hold_evictable[SnowstormHolding::KeyOf(*it->second.tx)] = action.incarnation;
+}
+
+void SnowstormHost::HandleHeldEvictableWithdrawn(const ss::HeldEvictableWithdrawn &action) {
+    // A body the host no longer tracks, or another incarnation, was never
+    // named by this, and a drop has already ended what it had.
+    const auto it{m_shadow.find(action.key)};
+    if (it == m_shadow.end() || it->second.entry_id != action.incarnation) return;
+    ++m_room_withdrawals;
+    const auto key{SnowstormHolding::KeyOf(*it->second.tx)};
+    if (!it->second.held) {
+        // Ended as a drop would end it, so the drop's own end finds nothing.
+        if (!PushJob(JobReturnRoom{m_tip, key})) ++m_room_withdrawals_lost;
+        return;
+    }
+    StdLockGuard frozen_lock(m_frozen_mutex);
+    if (auto named{m_hold_evictable.find(key)};
+        named != m_hold_evictable.end() && named->second == action.incarnation) {
+        m_hold_evictable.erase(named);
+    }
 }
 
 void SnowstormHost::HandleMisbehavior(const ss::PeerMisbehaved &action) {
@@ -4085,6 +4122,18 @@ bool SnowstormHost::RunMoveRoomStep(JobMoveRoom &job) {
     return job.stack.empty();
 }
 
+void SnowstormHost::RunReturnRoom(const JobReturnRoom &job) {
+    LOCK(cs_main);
+    const CBlockIndex *tip{m_chainman.ActiveTip()};
+    // The tip returned every record; one there now is a later naming's.
+    if (!tip || tip->GetBlockHash() != job.tip) {
+        ++m_room_withdrawals_stale;
+        return;
+    }
+    LOCK(m_mempool.cs);
+    ReturnRoom(job.named);
+}
+
 void SnowstormHost::ReturnRoom(const SnowstormHolding::Key &named) {
     AssertLockHeld(m_mempool.cs);
     const auto record{m_room_records.find(named)};
@@ -4173,6 +4222,8 @@ void SnowstormHost::JobThread() {
                 UninterruptibleSleep(LOSER_STEP_PAUSE);
                 if (!PushJob(std::move(*move))) ++m_room_visits_lost;
             }
+        } else if (const auto *ret{std::get_if<JobReturnRoom>(&job)}) {
+            RunReturnRoom(*ret);
         } else {
             RunReceipt(std::get<JobReceipt>(job));
         }
@@ -4577,6 +4628,9 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("room_visits_stale", m_room_visits_stale.load());
     diag.pushKV("room_steps", m_room_steps.load());
     diag.pushKV("room_returns", m_room_returns.load());
+    diag.pushKV("room_withdrawals", m_room_withdrawals.load());
+    diag.pushKV("room_withdrawals_lost", m_room_withdrawals_lost.load());
+    diag.pushKV("room_withdrawals_stale", m_room_withdrawals_stale.load());
     diag.pushKV("room_moved_bytes", m_room_moved_view.load());
     diag.pushKV("room_moved_present_bytes", m_room_present_view.load());
     diag.pushKV("room_grace_bytes", m_room_grace_view.load());
