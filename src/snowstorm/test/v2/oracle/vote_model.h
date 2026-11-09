@@ -89,16 +89,10 @@ struct RootRun {
 struct Latch {
     u32 sample_size{};
     u32 k{};               ///< 0 until latched.
-    bool relatch{};        ///< A performed idle cut is waiting for the next round's start.
-    /** Tip, rollover: K is unset and set at the next round's start. No run exists, so setting
-     * it there clears nothing. */
+    /** Tip, rollover, performed idle cut: K is unset and set at the next round's start. */
     void reset();
-    /** §8.1 from v5.28 (the owner's decision on Q1): a performed idle cut keeps item runs, and K
-     * is set again, to min(D,sample_size), at the next round's start. */
-    void idle_cut();
-    /** §8.1: at a round start, set K if unset or after an idle cut, else K=min(K,D). True if that
-     * changed a latched K: a lowering anywhere, or a change at the first round after an idle cut
-     * (§5.4 Return step), which clears nonterminal runs and keeps the counters. */
+    /** §8.1: at a round start, set K if unset, else K=min(K,D). True if that lowered K, which
+     * clears nonterminal runs and keeps the counters. */
     bool at_round_start(u32 d);
     /** §8.1: peers to sample: always K, with no unsampled places. */
     u32 sampled() const { return k; }

@@ -84,7 +84,8 @@ enum class IdleEvent : u8 {
     discovery_open_body,      ///< Row 2 while W is empty.
     discovery_dormant,        ///< Row 5 while W is empty.
     discovery_new,            ///< Row 8 while W is empty.
-    return_step,              ///< §5.4: before selection on every performed cut. From v5.28 it keeps everything.
+    admission_current_target, ///< §7.4 item 2: a record targeting this epoch, W empty.
+    return_step,              ///< §5.4: before selection on every performed cut (v5.32, restored from v5.27).
 };
 struct IdleArgs {
     u64 id{};
@@ -105,7 +106,6 @@ public:
         u32 contested_bound{30}; ///< §8.5's default from K=26 up. This model has no K, so a caller at lower K sets it.
         u64 contested_min_time{2000000}; ///< §8.5's default. Zero turns it off.
         u64 max_mark_records{UINT64_MAX}; ///< §12: max_indexed_inputs.
-        u64 max_final_out_markers{UINT64_MAX}; ///< §12: P.
     };
     explicit Model(Config config, IdleBehaviour idle = default_idle_behaviour);
 
@@ -138,8 +138,7 @@ public:
 
     // Evidence, supplied by vote_model or a test script.
     Item *item(u64 id);
-    /** §8.4: FINAL-out: bodies retire, or a Pending item's record ends and its item stays as a
-     * FINAL-out marker (v5.28). */
+    /** §8.4: FINAL-out: bodies retire, or a Pending item and record end. */
     void final_out(u64 id);
     void final_in(u64 id);
     /** §7.5: at round end: a retry if one is due, else nullopt. */
@@ -176,9 +175,6 @@ public:
     void set_suspended(bool value) { suspended_ = value; }
     const std::map<u64, Item> &items() const { return items_; }
     u64 idle_disclosures() const { return idle_disclosures_; }
-    /** §8.4 v5.28: IDs held as FINAL-out markers, and markers refused at the cap. */
-    const IdSet &final_out_markers() const { return markers_; }
-    u64 final_out_markers_refused() const { return final_out_markers_refused_; }
     bool dependency_closed() const;
     bool veto() const;
 
@@ -216,7 +212,5 @@ private:
     bool resync_pending_{};
     bool suspended_{};
     u64 idle_disclosures_{};
-    IdSet markers_;
-    u64 final_out_markers_refused_{};
 };
 } // namespace snowstorm_v2_oracle::set_class
