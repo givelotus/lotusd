@@ -564,7 +564,10 @@ void SnowstormNode::Impl::apply_hold_limit_marks(std::span<const OutPointKey> ou
         mark->denial = true;
         marked = true;
     }
-    if (marked) ++counters_.contested_sets;
+    if (marked) {
+        ++counters_.contested_sets;
+        walk_stale_ = true;  // A spender's contested flag is owed to the next walk.
+    }
 }
 /** §8.5: at round end, an effectively IN bucket follows a substituted root that `a` replies report. */
 void SnowstormNode::Impl::update_bucket_adoption() {
@@ -1015,6 +1018,8 @@ void SnowstormNode::Impl::freeze() {
     w_bodies_ = 0;
     candidate_ids_ = 0;
     items_.clear();
+    clear_yield_epoch();  // §6.11: candidates are of this epoch.
+    yield_moved_.clear();  // v5.32: directions last until the next performed cut.
     clear_sketch();
     clear_root_run();
     prefix_view_ = working_view_;

@@ -96,6 +96,9 @@ void SnowstormNode::Impl::return_step() {
     items_.clear();
     clear_sketch();
     clear_root_run();
+    // §6.11 (v5.32): candidates were of the discarded items, and directions last until a performed cut.
+    clear_yield_epoch();
+    yield_moved_.clear();
     for (const auto id : reference) ref_delta(id, Sign::negative);
 }
 } // namespace snowstorm::v2
