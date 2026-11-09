@@ -14,7 +14,7 @@
 //   BatchObservation::duration      a batch's time from its epoch's cut to its freeze
 //   Counters::fallback_decoded_full, fallback_decoded_partial, fallback_undecoded, rescue_completions
 //   Stats::sizing_digest            SizingModel::digest(), all zero with no table
-//   Counters::yield_trial_rounds, yields, yield_fetches   v5.29 §§6.11,10
+//   Counters::yield_trial_rounds, yields   v5.29 §§6.11,10 (v5.33 removes yield_fetches)
 #pragma once
 #include <snowstorm/v2/stats.h>
 #include <array>
@@ -68,15 +68,14 @@ template <class S> std::optional<std::array<Byte, 32>> sizing_digest(const S &s)
     else return std::nullopt;
 }
 struct YieldCounters {
-    std::uint64_t trial_rounds{}, yields{}, fetches{};
+    std::uint64_t trial_rounds{}, yields{};
 };
 template <class S> std::optional<YieldCounters> yield_counters(const S &s) {
     if constexpr (requires {
                       s.counters.yield_trial_rounds;
                       s.counters.yields;
-                      s.counters.yield_fetches;
                   }) {
-        return YieldCounters{s.counters.yield_trial_rounds, s.counters.yields, s.counters.yield_fetches};
+        return YieldCounters{s.counters.yield_trial_rounds, s.counters.yields};
     } else {
         return std::nullopt;
     }
