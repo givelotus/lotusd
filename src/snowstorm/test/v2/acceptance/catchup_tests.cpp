@@ -1467,10 +1467,11 @@ BOOST_AUTO_TEST_CASE(T27_a_yield_held_by_a_pending_veto_carries_its_run_as_the_r
     }
 }
 
-// §6.11 "No reversal within a tip" (S1) and "Pinned" (v5.31, C1). X is FINAL-in here, and Y and Z, its rivals, are retired;
+// §6.11 "No reversal between cuts" (S1, scoped in v5.32) and "Pinned" (v5.31, C1). X is FINAL-in here, and Y and Z, its rivals, are retired;
 // peers froze Y. A Pending FINAL-in item P holds every freeze. The first yield moves Y IN and X OUT. Once Y is FINAL-in,
 // every slot lists X and Z too: X, an in-rival now, can't be moved IN against the first yield, and Z is pinned by Y, which a
-// yield moved IN and which is stored IN. No candidate is ready, so no trial opens, and ordinary rounds go on.
+// yield moved IN and which is stored IN. No candidate is ready, so no trial opens, and ordinary rounds go on. v5.32 releases
+// the direction record at every performed cut; W is never empty here, so no cut runs, which the case checks.
 // Mutation: a yield that reverses X, or a node that trials a pinned Z, opens a trial; one that ignores the veto freezes.
 BOOST_AUTO_TEST_CASE(T27_no_yield_reverses_an_earlier_one_and_a_pinned_candidate_opens_no_trial) {
     const auto x = make_body(28800);
@@ -1499,6 +1500,7 @@ BOOST_AUTO_TEST_CASE(T27_no_yield_reverses_an_earlier_one_and_a_pinned_candidate
     follow(r, yield_root, IdSet{idy}, std::vector<IdSet>(K8, IdSet{idy}), [&] { return yield_counters(r).yields != 0; });
     BOOST_REQUIRE_EQUAL(yield_counters(r).yields, 1U);
     BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+    const auto cuts = r.s.host.stats(r.s.node).counters.cuts_performed;
     // Matches on the working root, now {Y}, take Y to FINAL-in.
     for (unsigned round = 0; round < 24 && find_item(r.s.host.stats(r.s.node), idy)->finality != Finality::final_in; ++round) {
         r.d.await(120000000, 0);
@@ -1521,12 +1523,14 @@ BOOST_AUTO_TEST_CASE(T27_no_yield_reverses_an_earlier_one_and_a_pinned_candidate
     BOOST_CHECK(find_item(st, idx)->preference == Preference::out);
     BOOST_CHECK(retired(st, z));
     BOOST_CHECK_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+    BOOST_CHECK_EQUAL(st.counters.cuts_performed, cuts); // Still between the same cuts.
 }
 
-// §6.11 "No reversal within a tip": "a body moved IN whose later FINAL-in rival, such as a Pending FINAL-in item whose body
+// §6.11 "No reversal between cuts" (v5.32): "a body moved IN whose later FINAL-in rival, such as a Pending FINAL-in item whose body
 // arrived, takes W from it can be followed again". B0, retired here, yields while P, its Pending FINAL-in rival, vetoes the
 // freeze. P's body then arrives and takes W from B0. Every slot lists B0 again, an in-rival of P now: a second qualifying
-// run on rho({B,B0}) yields again, drops P's FINAL-in, and freezes {B,B0}.
+// run on rho({B,B0}) yields again, drops P's FINAL-in, and freezes {B,B0}. Both yields fall between the same cuts, which
+// the case checks, so the first one's direction record still stands at the second.
 // Mutation: treating a second yield the same way as a reversal never trials again; reusing the first run freezes early.
 BOOST_AUTO_TEST_CASE(T27_a_late_pending_final_in_rival_needs_a_second_qualifying_run) {
     const auto b = make_body(28850);
@@ -1553,6 +1557,7 @@ BOOST_AUTO_TEST_CASE(T27_a_late_pending_final_in_rival_needs_a_second_qualifying
     BOOST_REQUIRE_EQUAL(yield_counters(r).yields, 1U);
     BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
     BOOST_CHECK(final_in_pending(r.s.host.stats(r.s.node), idp)); // A Pending item is no one's rival.
+    const auto cuts = r.s.host.stats(r.s.node).counters.cuts_performed;
     // P's body arrives at its next retry, FINAL-in, and takes W from B0.
     BodyRule deliver;
     deliver.body = p;
@@ -1568,6 +1573,7 @@ BOOST_AUTO_TEST_CASE(T27_a_late_pending_final_in_rival_needs_a_second_qualifying
     }
     BOOST_REQUIRE(p_in_w());
     BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+    BOOST_CHECK_EQUAL(r.s.host.stats(r.s.node).counters.cuts_performed, cuts);
     r.d.await(120000000, 0);
     answer_ordinary(r, std::vector<IdSet>(K8, held));
     r.d.await(120000000, 0);
