@@ -88,10 +88,9 @@ public:
         size_t max_bytes{std::numeric_limits<size_t>::max()};
         //! Bodies held at once for one first donor
         size_t max_per_donor{4};
-        //! Bodies ever seen per spent outpoint on one tip, the mempool's included
+        //! The outpoint limit: bodies in the pool at once per spent outpoint,
+        //! the mempool's included
         size_t max_per_outpoint{3};
-        //! Outpoints the one-shot count remembers on one tip
-        size_t max_outpoints{1 << 18};
         //! Script budget, in units a full-rate input costs one of per second
         uint64_t budget_rate{8000};
         //! A donor's share of the rate, as a divisor
@@ -150,8 +149,9 @@ public:
     size_t Bytes() const { return m_bytes; }
     /**
      * Holding's memory, measured as the mempool measures its own, so the two
-     * parts share one budget: each body's transaction and entry, the nodes of
-     * every ancestry set, walk sets and kept progress.
+     * parts share one budget: each body's transaction and entry, with its
+     * entries in the map, the nodes of every ancestry set, walk sets and kept
+     * progress.
      */
     size_t Usage() const {
         return m_usage + m_node_bytes.load() + memusage::DynamicUsage(m_walk_sets) +
@@ -321,20 +321,11 @@ public:
     void AdjustSteps(NodeId donor, int64_t units);
 
     /**
-     * The outpoints of `tx` at the one-shot limit, ascending. `mempool_spender`
-     * names the mempool's body on an outpoint, which counts as one of those seen.
-     * A body already counted on an outpoint isn't over the limit there.
+     * The outpoints of `tx` at the outpoint limit, ascending: those the map
+     * already has that many other bodies on, held or in the mempool part. A
+     * body that leaves the pool frees its place at once.
      */
-    std::vector<COutPoint>
-    OutpointsAtLimit(const CTransaction &tx,
-                     const std::function<std::optional<TxHash>(const COutPoint &)>
-                         &mempool_spender) const;
-    /** Whether the count has room for what `tx` would add to it. */
-    bool OutpointCountHasRoom(const CTransaction &tx) const;
-    /** Count `tx` and the mempool's bodies on its outpoints. */
-    void CountOutpoints(const CTransaction &tx,
-                        const std::function<std::optional<TxHash>(const COutPoint &)>
-                            &mempool_spender);
+    std::vector<COutPoint> OutpointsAtLimit(const CTransaction &tx) const;
 
     /**
      * What to evict so that a new body of this size and fee rate fits: the lowest
@@ -544,9 +535,6 @@ private:
     mutable uint64_t m_plan_visits{0};
     mutable uint64_t m_ancestor_visits{0};
     uint64_t m_insert_walked{0};
-
-    //! The one-shot count: every body seen on an outpoint this tip.
-    std::unordered_map<COutPoint, std::vector<TxHash>, SaltedOutpointHasher> m_seen;
 
     struct Bucket {
         double tokens{0};

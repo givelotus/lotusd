@@ -237,51 +237,34 @@ void SnowstormHolding::AdjustSteps(NodeId donor, int64_t units) {
     }
 }
 
-std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(
-    const CTransaction &tx,
-    const std::function<std::optional<TxHash>(const COutPoint &)> &mempool_spender) const {
+std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(const CTransaction &tx) const {
     std::vector<COutPoint> listed;
     for (const CTxIn &in : tx.vin) {
         if (!SpendsAnOutput(in)) continue;
-        std::vector<TxHash> seen;
-        if (auto it{m_seen.find(in.prevout)}; it != m_seen.end()) seen = it->second;
-        if (const auto spender{mempool_spender(in.prevout)};
-            spender && std::find(seen.begin(), seen.end(), *spender) == seen.end()) {
-            seen.push_back(*spender);
-        }
-        if (std::find(seen.begin(), seen.end(), tx.GetHash()) == seen.end() &&
-            seen.size() >= m_limits.max_per_outpoint) {
-            listed.push_back(in.prevout);
-        }
+        const auto *spenders{SpendersOf(in.prevout)};
+        if (!spenders) continue;
+        // The same body again, held or in the mempool part, takes no other place.
+        const size_t others{size_t(std::count_if(
+            spenders->begin(), spenders->end(),
+            [&](const Spender &spender) { return spender.key.hash != tx.GetHash(); }))};
+        if (others >= m_limits.max_per_outpoint) listed.push_back(in.prevout);
     }
     std::sort(listed.begin(), listed.end());
     listed.erase(std::unique(listed.begin(), listed.end()), listed.end());
     return listed;
 }
 
-bool SnowstormHolding::OutpointCountHasRoom(const CTransaction &tx) const {
-    return m_seen.size() + tx.vin.size() <= m_limits.max_outpoints;
-}
-
-void SnowstormHolding::CountOutpoints(
-    const CTransaction &tx,
-    const std::function<std::optional<TxHash>(const COutPoint &)> &mempool_spender) {
-    for (const CTxIn &in : tx.vin) {
-        if (!SpendsAnOutput(in)) continue;
-        std::vector<TxHash> &seen{m_seen[in.prevout]};
-        if (const auto spender{mempool_spender(in.prevout)};
-            spender && std::find(seen.begin(), seen.end(), *spender) == seen.end()) {
-            seen.push_back(*spender);
-        }
-        if (std::find(seen.begin(), seen.end(), tx.GetHash()) == seen.end()) {
-            seen.push_back(tx.GetHash());
-        }
-    }
-}
-
 size_t SnowstormHolding::UsageOf(const CTransaction &tx) {
+    // Each spending input is charged a whole map entry, its node, a bucket and
+    // a list with room for the outpoint limit: an upper bound, since the
+    // bodies on one outpoint share its entry, and freed with the body.
+    const size_t entry{memusage::MallocUsage(sizeof(memusage::unordered_node<
+                                             std::pair<const COutPoint, std::vector<Spender>>>)) +
+                       sizeof(void *) + memusage::MallocUsage(4 * sizeof(Spender))};
+    const size_t inputs{size_t(
+        std::count_if(tx.vin.begin(), tx.vin.end(), [](const CTxIn &in) { return SpendsAnOutput(in); }))};
     return RecursiveDynamicUsage(tx) + memusage::MallocUsage(sizeof(Body)) +
-           memusage::MallocUsage(sizeof(Node));
+           memusage::MallocUsage(sizeof(Node)) + inputs * entry;
 }
 
 std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
@@ -1132,7 +1115,6 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     m_per_donor.clear();
     m_bytes = 0;
     m_usage = 0;
-    m_seen.clear();
     m_substituted.clear();
     m_substitutes.clear();
     return bodies;

@@ -47,6 +47,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <unordered_set>
 #include <variant>
 
 namespace node {
@@ -258,7 +259,7 @@ struct EvAdmissionDone {
     AdmissionVerdict verdict;
     //! On REFUSED_HOLD_LIMIT: the outpoints the core may mark.
     std::vector<ss::OutPointKey> conflict_outpoints;
-    //! On REFUSED_HOLD_LIMIT: a slot could free, unlike the one-shot count.
+    //! On REFUSED_HOLD_LIMIT: for holding's room, not the outpoint limit.
     bool hold_limit_from_size{false};
     //! On REFUSED_HOLD_BUDGET: whose limit it met, and what gives it room.
     BudgetLimit budget;
@@ -382,6 +383,8 @@ constexpr size_t STALLED_PASS_BODIES{1000};
 constexpr size_t STALLED_PASS_VISITS{20000};
 //! At most one HoldSpaceAvailable per this many microseconds.
 constexpr int64_t HOLD_SPACE_INTERVAL_US{1000000};
+//! Outpoints kept for outpoint-limit refusals until a space event answers them.
+constexpr size_t MAX_OUTPOINTS_WANTED{4096};
 //! Most donors whose held count a space event waits on by name.
 constexpr size_t MAX_ROOM_DONORS{1024};
 //! Most parents of refused children a space event waits on by TxId.
@@ -537,6 +540,10 @@ private:
                       NodeId *donor = nullptr);
     //! A held body left holding: room for the limits that wait on that.
     void OnHeldLeft(NodeId donor);
+    //! Record an outpoint-limit refusal's listed outpoints, and note a body
+    //! leaving the pool that spends one.
+    void WantOutpoints(const std::vector<ss::OutPointKey> &listed);
+    void OnSpenderLeft(const CTransaction &tx);
     //! Remember what gives an outstanding hold_budget refusal room.
     void WantRoom(const BudgetLimit &limit);
     bool ShadowHasTxId(const snowstorm::TxId &txid) const;
@@ -914,6 +921,11 @@ private:
     uint64_t m_shadow_held{0};
     //! A refusal for a full set is waiting for a slot to free.
     bool m_hold_limit_outstanding{false};
+    //! Outpoints listed by outstanding refusals for the outpoint limit: one of
+    //! their spenders leaving the pool frees a place (§1.5 item 11). Past
+    //! MAX_OUTPOINTS_WANTED, any spender leaving counts.
+    std::unordered_set<COutPoint, SaltedOutpointHasher> m_outpoints_wanted;
+    bool m_outpoints_wanted_any{false};
     //! Outstanding hold_budget refusals, by what gives each room (§1.5 item 11).
     //! A space event clears every backoff at the core, so it clears these too.
     struct RoomWanted {
@@ -1155,8 +1167,6 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
         SnowstormHolding::Limits limits{SnowstormHolding::LimitsFor(m_max_set)};
         limits.max_per_donor = size_t(std::max<int64_t>(
             1, args.GetIntArg("-snowstormholdperdonor", int64_t(limits.max_per_donor))));
-        limits.max_outpoints = size_t(std::max<int64_t>(
-            1, args.GetIntArg("-snowstormholdoutpoints", int64_t(limits.max_outpoints))));
         limits.budget_rate = uint64_t(std::max<int64_t>(
             int64_t(limits.donor_rate_divisor),
             args.GetIntArg("-snowstormholdbudgetrate", int64_t(limits.budget_rate))));
@@ -1572,6 +1582,8 @@ void SnowstormHost::OwnerThread() {
             now >= m_last_hold_space + HOLD_SPACE_INTERVAL_US) {
             m_hold_space_due = false;
             m_hold_limit_outstanding = false;
+            m_outpoints_wanted.clear();
+            m_outpoints_wanted_any = false;
             m_room_wanted = {};
             m_refused_need.store(NO_NEED);
             m_last_hold_space = now;
@@ -1934,10 +1946,13 @@ void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
             outcome.status = ss::BodyStatus::refused;
             outcome.refusal = ss::RefusalReason::hold_limit;
             outcome.conflict_outpoints = std::move(conflict_outpoints);
-            // A full set can free a slot. The one-shot count can't, this tip.
+            // A full set frees room; the outpoint limit frees a place when a
+            // spender of a listed outpoint leaves the pool.
             if (hold_limit_from_size) {
                 m_hold_limit_outstanding = true;
                 m_refused_need.store(std::min(m_refused_need.load(), std::max<size_t>(1, budget.need)));
+            } else {
+                WantOutpoints(outcome.conflict_outpoints);
             }
             break;
         case AdmissionVerdict::REFUSED_HOLD_BUDGET:
@@ -2439,6 +2454,7 @@ bool SnowstormHost::ShadowRemove(const CTransactionRef &tx, uint64_t entry_id,
     }
     *forwarded = it->second.forwarded;
     *held = it->second.held;
+    OnSpenderLeft(*tx);
     if (donor) *donor = it->second.first_donor;
     if (it->second.held) --m_shadow_held;
     if (!it->second.forwarded) --m_shadow_untracked;
@@ -2451,6 +2467,29 @@ bool SnowstormHost::ShadowRemove(const CTransactionRef &tx, uint64_t entry_id,
     }
     m_shadow.erase(it);
     return true;
+}
+
+void SnowstormHost::WantOutpoints(const std::vector<ss::OutPointKey> &listed) {
+    if (m_outpoints_wanted_any) return;
+    for (const auto &key : listed) {
+        if (m_outpoints_wanted.size() >= MAX_OUTPOINTS_WANTED) {
+            // Past the bound, any spender leaving the pool counts.
+            m_outpoints_wanted.clear();
+            m_outpoints_wanted_any = true;
+            return;
+        }
+        m_outpoints_wanted.insert(COutPoint{TxId{ToUint256(key.txid)}, key.index});
+    }
+}
+
+void SnowstormHost::OnSpenderLeft(const CTransaction &tx) {
+    if (m_hold_space_due || (!m_outpoints_wanted_any && m_outpoints_wanted.empty())) return;
+    for (const CTxIn &in : tx.vin) {
+        if (m_outpoints_wanted_any || m_outpoints_wanted.count(in.prevout)) {
+            m_hold_space_due = true;
+            return;
+        }
+    }
 }
 
 void SnowstormHost::OnHeldLeft(NodeId donor) {
@@ -2574,6 +2613,8 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     m_stalled_rescan.store(true);
     m_loser_job_lost.store(false);
     m_hold_limit_outstanding = false;
+    m_outpoints_wanted.clear();
+    m_outpoints_wanted_any = false;
     m_room_wanted = {};
     m_refused_need.store(NO_NEED);
     m_hold_space_due = false;
@@ -3593,12 +3634,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     const Amount fee{result.m_base_fees.value_or(Amount::zero())};
 
     // Only now: a body with a bad signature mustn't be able to mark an outpoint.
-    const auto spender_of{[&](const COutPoint &outpoint)
-                              NO_THREAD_SAFETY_ANALYSIS -> std::optional<TxHash> {
-        const auto spender{m_holding->MempoolSpenderOf(outpoint)};
-        if (!spender) return std::nullopt;
-        return spender->hash;
-    }};
     const auto to_keys{[](const std::vector<COutPoint> &outpoints) {
         std::vector<ss::OutPointKey> keys;
         keys.reserve(outpoints.size());
@@ -3609,19 +3644,9 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
         return keys;
     }};
-    const std::vector<COutPoint> at_limit{holding.OutpointsAtLimit(*tx, spender_of)};
+    const std::vector<COutPoint> at_limit{holding.OutpointsAtLimit(*tx)};
     if (!at_limit.empty()) {
         listed = to_keys(at_limit);
-        return AdmissionVerdict::REFUSED_HOLD_LIMIT;
-    }
-    // A full table of counted outpoints doesn't free within a tip, like the count
-    // itself, so it's the lasting kind, listing what the body shares with tracked
-    // bodies as a full set does. Checked only now, so a body that fails
-    // validation can't mark an outpoint.
-    if (!holding.OutpointCountHasRoom(*tx)) {
-        const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
-        if (shared.empty()) return AdmissionVerdict::REFUSED_RESOURCE;
-        listed = to_keys(shared);
         return AdmissionVerdict::REFUSED_HOLD_LIMIT;
     }
     // The holding limits apply only after validation (§1.5 item 11, order).
@@ -3632,6 +3657,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // Holding's memory limit for this body: its own share, or more while the
     // mempool part leaves room unused. Room the mempool part borrowed of
     // holding's share is taken back below, from its lowest fee rate.
+    // Its own memory, with its entries in the map.
     const size_t usage{SnowstormHolding::UsageOf(*tx)};
     // Room moved to holding by namings counts as holding's, and the moved
     // bodies the mempool part still keeps use it.
@@ -3708,7 +3734,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         body.parents = std::move(ancestry.parents);
         body.ancestry = std::move(ancestry.set);
         body.walk_refs = std::move(ancestry.walk_refs);
-        holding.CountOutpoints(*tx, spender_of);
         holding.Insert(std::move(body));
         break;
     }
