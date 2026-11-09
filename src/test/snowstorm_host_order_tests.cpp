@@ -353,7 +353,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         const UniValue &value{info["diag"][name]};
         return value.isNull() ? 0 : value.getInt<int64_t>();
     }
-    /** Have the core name this body FINAL-out, and wait until it has. */
+    /** Have the core name this body HeldEvictable, and wait until it has. */
     void Name(const CTransactionRef &tx) {
         const uint64_t incarnation{WITH_LOCK(
             m_node.mempool->cs,
@@ -367,7 +367,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         SendCore(PEER_A);
         Settle();
     }
-    /** Have the core name this held body FINAL-out, and wait until it has. */
+    /** Have the core name this held body HeldEvictable, and wait until it has. */
     void NameHeld(const CTransactionRef &tx) {
         Settle();
         uint64_t incarnation{0};
@@ -381,6 +381,35 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             }
             BOOST_REQUIRE(incarnation != 0);
             state->script.push_back(ss::HeldEvictable{
+                ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())}, incarnation});
+        }
+        SendCore(PEER_A);
+        Settle();
+    }
+    //! The incarnation the core knows this body by: its mempool entry's, or
+    //! the one it was admitted to holding with.
+    uint64_t IncarnationOf(const CTransactionRef &tx) {
+        if (const auto mempool{WITH_LOCK(
+                m_node.mempool->cs, const auto entry{m_node.mempool->GetIter(tx->GetId())};
+                return entry ? std::optional{(**entry)->GetEntryId()} : std::nullopt)}) {
+            return *mempool;
+        }
+        uint64_t incarnation{0};
+        std::lock_guard lock{state->mutex};
+        for (const auto &event : state->events) {
+            if (const auto *a{std::get_if<ss::TxAdmitted>(&event)};
+                a && a->entry.tx->tx_hash() == Bytes32(tx->GetHash())) {
+                incarnation = a->entry.incarnation;
+            }
+        }
+        return incarnation;
+    }
+    /** Have the core withdraw a naming of this body, and wait until it has. */
+    void Withdraw(const CTransactionRef &tx, uint64_t incarnation) {
+        Settle();
+        {
+            std::lock_guard lock{state->mutex};
+            state->script.push_back(ss::HeldEvictableWithdrawn{
                 ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())}, incarnation});
         }
         SendCore(PEER_A);
@@ -2096,6 +2125,60 @@ BOOST_AUTO_TEST_CASE(a_wide_cone_moves_every_childs_room_though_children_leave_b
     BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), cone_usage);
 }
 
+BOOST_AUTO_TEST_CASE(many_withdrawals_and_a_freeze_lose_no_job) {
+    // One return job carries every withdrawal of a call, so a freeze with more
+    // named mempool losers than the job queue holds keeps its drop, and each
+    // withdrawn body is out of first place at once.
+    StartHost();
+    const auto fan{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 250,
+                                               true, 300000)};
+    AdmitDirectly(fan);
+    std::vector<CTransactionRef> children;
+    for (uint32_t i{0}; i < 250; ++i) {
+        children.push_back(admission_test::SignedChild(wallet, fan, i, true, 2));
+        AdmitDirectly(children.back());
+    }
+    const auto [loser, winner]{Conflict()};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    // The jobs thread waits inside the fan's visit while the owner queues.
+    std::atomic<bool> entered{false}, release{false};
+    // Released however the case ends, so the jobs thread can stop.
+    struct Release {
+        std::atomic<bool> &release;
+        ~Release() { release = true; }
+    } releasing{release};
+    between_room_steps = [&] {
+        if (entered.exchange(true)) return;
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    };
+    Name(fan);
+    BOOST_REQUIRE(MempoolReaches([&] { return entered.load(); }));
+    {
+        std::lock_guard lock{state->mutex};
+        for (size_t i{0}; i < 70; ++i) {
+            const auto &tx{children[i]};
+            const uint64_t incarnation{WITH_LOCK(
+                m_node.mempool->cs,
+                return (**m_node.mempool->GetIter(tx->GetId()))->GetEntryId())};
+            state->script.push_back(ss::HeldEvictableWithdrawn{
+                ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())}, incarnation});
+        }
+    }
+    SendCore(PEER_A);
+    Settle();
+    Freeze({winner});
+    const int64_t withdrawals{RoomDiag("room_withdrawals")};
+    const int64_t withdrawals_lost{RoomDiag("room_withdrawals_lost")};
+    const int64_t drops_lost{HostCounter("loser_jobs_lost")};
+    release = true;
+    BOOST_CHECK(MempoolReaches([&] { return InMempool(winner); }));
+    between_room_steps = {};
+    BOOST_CHECK_EQUAL(withdrawals, 70);
+    BOOST_CHECK_EQUAL(withdrawals_lost, 0);
+    BOOST_CHECK_EQUAL(drops_lost, 0);
+    BOOST_CHECK(!InMempool(loser));
+}
+
 BOOST_AUTO_TEST_CASE(a_naming_queued_across_a_change_back_to_its_tip_moves_nothing) {
     // A naming is for its tip's records. A tip that changes and comes back
     // has the same hash and new records, so the move is checked by the
@@ -2283,6 +2366,112 @@ BOOST_AUTO_TEST_CASE(a_held_body_evicts_a_voted_out_mempool_body_first) {
     BOOST_CHECK_GE(RoomDiag("named_mempool_evicted"), 1);
 }
 
+BOOST_AUTO_TEST_CASE(a_withdrawn_naming_returns_its_room_and_the_drop_returns_nothing) {
+    // §§1.5 item 11, 6.11: a withdrawal ends the naming's record as a drop
+    // would, so the drop that later takes the body ends nothing more.
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    const auto child{admission_test::SignedChild(wallet, loser, 0, true)};
+    AdmitDirectly(child);
+    const int64_t cone_usage{EntryUsage({loser, child})};
+    Name(loser);
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    Withdraw(loser, IncarnationOf(loser));
+    BOOST_CHECK(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == 0; }));
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_present_bytes"), 0);
+    BOOST_CHECK_EQUAL(RoomDiag("room_returns"), 1);
+    BOOST_CHECK_EQUAL(RoomDiag("room_withdrawals"), 1);
+    BOOST_CHECK(InMempool(loser));
+    BOOST_CHECK(InMempool(child));
+
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    Freeze({winner});
+    BOOST_REQUIRE(MempoolReaches([&] { return InMempool(winner); }));
+    BOOST_CHECK(!InMempool(loser));
+    BOOST_CHECK_EQUAL(RoomDiag("room_returns"), 1);
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), 0);
+    BOOST_CHECK_EQUAL(RoomDiag("room_grace_bytes"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_withdrawal_of_another_incarnation_is_ignored) {
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    const int64_t usage{EntryUsage({loser})};
+    Name(loser);
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == usage; }));
+    Withdraw(loser, IncarnationOf(loser) + 1);
+    // Anything it queued has run by the time a later naming's visit has.
+    const int64_t steps{RoomDiag("room_steps")};
+    Name(loser);
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("room_steps") > steps; }));
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), usage);
+    BOOST_CHECK_EQUAL(RoomDiag("room_returns"), 0);
+    BOOST_CHECK_EQUAL(RoomDiag("room_withdrawals"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_body_named_again_after_a_withdrawal_moves_its_room_again) {
+    // The return is queued ahead of the second naming's visit, so it takes
+    // only the first naming's record.
+    StartHost();
+    const auto [loser, winner]{Conflict()};
+    const auto child{admission_test::SignedChild(wallet, loser, 0, true)};
+    AdmitDirectly(child);
+    const int64_t cone_usage{EntryUsage({loser, child})};
+    Name(loser);
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    Withdraw(loser, IncarnationOf(loser));
+    Name(loser);
+    BOOST_CHECK(MempoolReaches([&] {
+        return RoomDiag("room_returns") == 1 && RoomDiag("room_moved_bytes") == cone_usage;
+    }));
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_present_bytes"), cone_usage);
+}
+
+BOOST_AUTO_TEST_CASE(a_withdrawn_mempool_body_isnt_evicted_first) {
+    // Without its naming the body is one by fee rate: a cheap holding
+    // candidate can't evict it.
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    const auto loser_output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {loser_output}, 250, true, 300000)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> cone{loser};
+    for (uint32_t i{0}; i < 4; ++i) {
+        const auto funding{wallet.outputs[next_output++]};
+        cone.push_back(admission_test::SignedSpend(
+            wallet, {{COutPoint(loser->GetId(), i), loser->vout[i].nValue}, funding}, 250, true,
+            300000 + 1000 * (i + 1)));
+        AdmitDirectly(cone.back());
+    }
+    const int64_t cone_usage{EntryUsage(cone)};
+    const auto mempool_usage{[&] {
+        return int64_t(WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()));
+    }};
+    int64_t held_usage{0};
+    uint32_t held{0};
+    while (held_usage < mempool_usage() / 7 + 20000) {
+        const auto output{wallet.outputs[next_output++]};
+        AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+        const auto body{
+            admission_test::SignedSpend(wallet, {output}, 250, true, 500000 + 1000 * held)};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1 + held, body).status == ss::BodyStatus::held);
+        held_usage += int64_t(RecursiveDynamicUsage(*body));
+        ++held;
+    }
+    Name(loser);
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == cone_usage; }));
+    Withdraw(loser, IncarnationOf(loser));
+    BOOST_REQUIRE(MempoolReaches([&] { return RoomDiag("room_moved_bytes") == 0; }));
+    const auto [first, rival]{Conflict()};
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = mempool_usage() + held_usage;
+    FetchAndOutcome(PEER_A, 1000, rival);
+    limit = before;
+    for (const auto &tx : cone) BOOST_CHECK(InMempool(tx));
+    BOOST_CHECK_EQUAL(RoomDiag("named_mempool_evicted"), 0);
+}
+
 BOOST_AUTO_TEST_CASE(a_voted_out_mempool_body_over_a_frozen_one_stays) {
     // A named mempool body with a frozen descendant in the mempool part
     // is that body's ancestor, and stays with it.
@@ -2360,6 +2549,79 @@ BOOST_AUTO_TEST_CASE(a_held_loser_of_a_frozen_batch_is_evicted_first) {
     LOCK(m_node.mempool->cs);
     BOOST_CHECK(!host->FindHeld(*loser));
     for (const auto &tx : cheap) BOOST_CHECK(host->FindHeld(*tx));
+}
+
+BOOST_AUTO_TEST_CASE(a_withdrawn_held_body_isnt_evicted_first) {
+    // §6.11: a held body whose naming the core withdrew goes by fee rate
+    // again, so the arrival evicts a cheap body and not it.
+    args.ForceSetArg("-snowstormmaxset", "64");
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+    const auto named{admission_test::SignedSpend(wallet, {output}, 2, true, 900000)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, named).status == ss::BodyStatus::held);
+    std::vector<CTransactionRef> cheap;
+    for (uint32_t i{0}; i < 15; ++i) {
+        const auto [first, second]{Conflict()};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2 + i, second).status == ss::BodyStatus::held);
+        cheap.push_back(second);
+    }
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 16);
+    NameHeld(named);
+    Withdraw(named, IncarnationOf(named));
+    BOOST_CHECK_EQUAL(RoomDiag("room_withdrawals"), 1);
+    const auto arrival_output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 2));
+    const auto arrival{admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 100000)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 100, arrival).status == ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("hold_evictions"), 1);
+    LOCK(m_node.mempool->cs);
+    BOOST_CHECK(host->FindHeld(*named));
+    size_t gone{0};
+    for (const auto &tx : cheap) gone += !host->FindHeld(*tx);
+    BOOST_CHECK_EQUAL(gone, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(a_naming_withdrawn_before_the_commit_saves_its_body) {
+    // §6.11: the owner can withdraw a naming between a plan and its commit,
+    // which plans again by fee rate alone, so the arrival evicts a cheap body.
+    args.ForceSetArg("-snowstormmaxset", "64");
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+    const auto named{admission_test::SignedSpend(wallet, {output}, 2, true, 900000)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, named).status == ss::BodyStatus::held);
+    std::vector<CTransactionRef> cheap;
+    for (uint32_t i{0}; i < 15; ++i) {
+        const auto [first, second]{Conflict()};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2 + i, second).status == ss::BodyStatus::held);
+        cheap.push_back(second);
+    }
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 16);
+    NameHeld(named);
+    const uint64_t incarnation{IncarnationOf(named)};
+    bool withdrawn{false};
+    at_commit = [&] {
+        if (withdrawn) return;
+        withdrawn = true;
+        Withdraw(named, incarnation);
+    };
+    const auto arrival_output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 2));
+    const auto arrival{admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 100000)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 100, arrival).status == ss::BodyStatus::held);
+    at_commit = {};
+    BOOST_CHECK(withdrawn);
+    BOOST_CHECK_EQUAL(RoomDiag("room_withdrawals"), 1);
+    BOOST_CHECK_EQUAL(RoomDiag("plans_redone"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("hold_evictions"), 1);
+    LOCK(m_node.mempool->cs);
+    BOOST_CHECK(host->FindHeld(*named));
+    size_t gone{0};
+    for (const auto &tx : cheap) gone += !host->FindHeld(*tx);
+    BOOST_CHECK_EQUAL(gone, 1U);
 }
 
 BOOST_AUTO_TEST_CASE(a_voted_out_variant_isnt_exempt_for_its_frozen_held_child) {
