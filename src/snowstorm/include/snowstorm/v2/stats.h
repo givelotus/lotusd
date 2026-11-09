@@ -55,6 +55,11 @@ struct BatchObservation {
     Root overlay_root{};
     Root prefix_root{};
     std::uint64_t size{};
+    /** §10: the time of the cut that selected this batch, the time of its freeze, and the
+     * epoch duration between them. */
+    Time cut_time{};
+    Time freeze_time{};
+    Time duration{};
 };
 /** §6.5: resolution of one sampled slot. These only classify slots: K is not affected. */
 enum class SlotState : std::uint8_t { unanswered, voted, terminal };
@@ -166,6 +171,21 @@ struct Counters {
     std::uint64_t repair_polls{};
     std::uint64_t repair_bodies{};
     std::uint64_t repair_aborted{};
+    /** §10: timely fallback REPLYs of a normal or catch-up round, by how their first peel ended:
+     * fully decoded, partly decoded, or with nothing decoded (an over-limit peel commits nothing).
+     * A reply refused before the peel, or whose peel contradicted its cells, isn't counted. */
+    std::uint64_t fallback_decoded_full{};
+    std::uint64_t fallback_decoded_partial{};
+    std::uint64_t fallback_undecoded{};
+    /** §§6.7,10: retained replies a rescue peel finished decoding. */
+    std::uint64_t rescue_completions{};
+    /** §§6.11,10 (v5.29): catch-up rounds that polled the yield root, and the yields that followed a
+     * qualifying run on it. */
+    std::uint64_t yield_trial_rounds{};
+    std::uint64_t yields{};
+    /** §§6.11,12 (v5.31, C4): candidates left not ready because their yield would add a direction past
+     * M+P IDs, counted once for each round that plans a trial. */
+    std::uint64_t yield_moves_refused{};
 };
 /** §10: complete read-only observation. */
 struct Stats {
@@ -186,6 +206,19 @@ struct Stats {
     std::uint32_t latched_k{};
     /** §8.3: identity of the run table in use. */
     std::array<Byte, 32> run_table_digest{};
+    /** §§6.8,10: the SizingModel's digest; all zero for a model with no table. */
+    std::array<Byte, 32> sizing_digest{};
+    /** §10: open bodies, and the admitting event's time of the oldest of them; none when there
+     * are no open bodies. A host reports a still-open body as censored. */
+    std::uint64_t open_backlog{};
+    std::optional<Time> oldest_open_admitted;
+    /** §10: the working epoch: the time of the cut that started it; the time from then to the
+     * latest apply call; and rounds opened since. `epoch_has_started` is false, and the three are
+     * zero, before this tip's first cut. A host reports an unfinished epoch as censored. */
+    bool epoch_has_started{};
+    Time epoch_started{};
+    Time epoch_elapsed{};
+    std::uint64_t epoch_rounds{};
     /** §12: node-wide responder bucket balance. */
     std::uint64_t node_responder_budget{};
     std::vector<BodyObservation> bodies;
