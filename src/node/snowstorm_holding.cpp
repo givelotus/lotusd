@@ -126,14 +126,6 @@ SnowstormHolding::HeldParents(const CTransaction &tx) const {
     return parents;
 }
 
-int SnowstormHolding::DepthOf(const CTransaction &tx) const {
-    int depth{0};
-    for (const Body *parent : HeldParents(tx)) {
-        depth = std::max(depth, parent->depth + 1);
-    }
-    return depth;
-}
-
 std::set<SnowstormHolding::Key>
 SnowstormHolding::HeldAncestors(const CTransaction &tx) const {
     std::set<Key> found;

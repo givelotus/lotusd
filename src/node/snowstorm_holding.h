@@ -90,8 +90,6 @@ public:
         size_t max_per_donor{4};
         //! Bodies ever seen per spent outpoint on one tip, the mempool's included
         size_t max_per_outpoint{3};
-        //! Held ancestors above a held body
-        int max_depth{3};
         //! Outpoints the one-shot count remembers on one tip
         size_t max_outpoints{1 << 18};
         //! Script budget, in units a full-rate input costs one of per second
@@ -117,7 +115,6 @@ public:
         Amount fee{Amount::zero()};
         int sig_checks{0};
         NodeId first_donor{-1};
-        int depth{0};
         //! Its parents in the pool, as BuildAncestry chose them. Unset, the
         //! links are chosen on insertion.
         std::optional<std::vector<Key>> parents;
@@ -180,8 +177,6 @@ public:
 
     //! Held bodies whose outputs `tx` spends, through its parent links.
     std::vector<const Body *> HeldParents(const CTransaction &tx) const;
-    //! Held ancestors above a body with these inputs: 0 if it has no held parent.
-    int DepthOf(const CTransaction &tx) const;
     //! Keys of `tx`'s held ancestors.
     std::set<Key> HeldAncestors(const CTransaction &tx) const;
 

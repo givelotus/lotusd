@@ -67,7 +67,6 @@ void Add(SnowstormHolding &set, const CTransactionRef &tx, Amount fee, NodeId do
     body.entry_id = ++next_id;
     body.fee = fee;
     body.first_donor = donor;
-    body.depth = set.DepthOf(*tx);
     set.Insert(std::move(body));
 }
 
@@ -166,7 +165,6 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
     Add(set, parent, 100 * SATOSHI);
     Add(set, child, 900 * SATOSHI);
     Add(set, grandchild, 900 * SATOSHI);
-    BOOST_CHECK_EQUAL(set.DepthOf(*grandchild), 2);
     BOOST_CHECK_EQUAL(set.HeldAncestors(*grandchild).size(), 2U);
     const auto plan{set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED)};
     BOOST_REQUIRE(plan);

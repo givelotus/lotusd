@@ -3425,9 +3425,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     }
     // The core takes no body over its limit, so neither does the set.
     if (tx->vin.size() > m_max_body_inputs) return AdmissionVerdict::REFUSED_RESOURCE;
-    if (holding.DepthOf(*tx) > holding.limits().max_depth) {
-        return AdmissionVerdict::REFUSED_CONTEXT;
-    }
 
     const std::set<TxId> conflicts{PoolConflictsOf(*tx)};
     for (const TxId &conflict : conflicts) {
@@ -3620,7 +3617,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     body.fee = fee;
     body.sig_checks = sig_checks;
     body.first_donor = donor;
-    body.depth = holding.DepthOf(*tx);
     body.parents = std::move(ancestry.parents);
     body.ancestry = std::move(ancestry.set);
     body.walk_refs = std::move(ancestry.walk_refs);
@@ -3937,7 +3933,6 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             continue;
         }
         held->entry_id = m_mempool.AllocateEntryId();
-        held->depth = m_holding->DepthOf(*winner);
         // Its parents may have moved in meanwhile: link and build it afresh.
         held->parents.reset();
         held->ancestry.reset();
