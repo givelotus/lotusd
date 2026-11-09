@@ -77,6 +77,7 @@ struct BodyRec {
     mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
     mutable bool contributes{};        // Working flag: this body stands for its bucket.
     mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
+    mutable bool named_evictable{};    // §§6.11,8.7: returned as HeldEvictable and not since withdrawn.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
 };
@@ -118,6 +119,7 @@ struct RecoveryRecord {
     RecordState state{RecordState::in_flight};
     bool has_token{};
     bool waited{};  // Has entered final_in_waiting, so the deadline counts from that entry.
+    bool yield_fetch{};  // §6.11: a yield fetch, whose admitted body is named HeldEvictable at once.
     std::vector<PeerId> donors;
 };
 /** §12: a token bucket in micro-units, so slow refill loses nothing to rounding. */
@@ -230,6 +232,14 @@ struct Round {
     std::vector<Slot> slots;
     std::vector<RetainedReply> retained;
     RoundSizingSummary sizing;
+    /** §6.11 (v5.29): a trial polls the yield root, carried in `root`, and `candidates` holds
+     * IDs(O ∪ W_y) for its proof. */
+    bool trial{};
+    /** §6.11: in an ordinary catch-up round, the IDs whose support is counted, ascending, with each
+     * one's count of decoded replies listing it and the lowest-numbered peer that did. */
+    std::vector<ShortId> yield_watch;
+    std::vector<std::uint32_t> yield_support;
+    std::vector<PeerId> yield_lister;
 };
 /** §5.6: one frozen batch. Bodies stay in the tracked table; this holds distinct IDs. */
 struct BatchRecord {
@@ -256,7 +266,7 @@ struct RoundMemory {
 };
 enum Resource : std::size_t {
     R_BODIES, R_BY_ID, R_SPENT, R_ITEMS, R_RECORDS, R_HASHES, R_TOKENS, R_DEADLINES,
-    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_MARKS, R_COUNT
+    R_PROBATION, R_REJECTED, R_LOCAL_REJECTED, R_UNAVAILABLE, R_PREFIX_INDEX, R_PEERS, R_PEER_TIMING, R_MARKS, R_YIELD, R_COUNT
 };
 } // namespace detail
 
@@ -466,6 +476,29 @@ private:
     void end_round(Time logical_end);
     void score_items();
     void apply_final_out(ShortId id);
+    // §6.11 yielding, in node_yield.cpp.
+    struct YieldPlan {
+        Root root{};
+        std::vector<ShortId> ids;        // IDs(O ∪ W_y), ascending: a trial's expected proof.
+        std::vector<ShortId> ready;      // Candidates left by the fixpoint, each with a body in W_y, ascending.
+        std::vector<ShortId> followers;  // Followers with a body in W_y, ascending.
+        std::vector<ShortId> rivals;     // Active direct rivals of ready candidates taken OUT, ascending.
+        std::vector<BodyPtr> activate;   // Retired or open bodies that become active at the yield.
+        std::uint64_t refused{};         // Candidates left not ready by the direction cap (C4).
+    };
+    bool in_rival(ShortId id) const;
+    bool yield_candidate_kind(ShortId id) const;
+    std::uint64_t item_cap(ShortId id) const;
+    void watch_yield_support(detail::Round &round) const;
+    void note_yield_support(PeerId peer, std::span<const ShortId> listed);
+    void settle_yield_candidates();
+    bool plan_yield(YieldPlan &plan);
+    bool open_trial(detail::Round &round);
+    void end_trial(bool changed);
+    void apply_yield(const YieldPlan &plan);
+    void withdraw_evictable(BodyPtr body);
+    void clear_yield_run() noexcept;
+    void clear_yield_epoch() noexcept;
     void evaluate_freeze();
     void clear_nonterminal_runs();
     void release_round();
@@ -548,6 +581,18 @@ private:
     detail::TSet<ShortId> probation_, rejected_, local_rejected_;
     detail::TSet<ShortId> hold_backoff_;  // §7.3: per ID: hold_limit, and hold_budget in node scope. Stored within the locally rejected limit.
     detail::TSet<std::pair<PeerId, ShortId>> budget_backoff_;  // §7.3: hold_budget in donor scope, per (donor, ID). The same.
+    /** §6.11 (v5.29, v5.30): yielding. Candidates and the supported IDs of the latest ordinary
+     * catch-up round, the yield run over consecutive trials and the root it was scored on, whether
+     * the last round was a trial without success, each ID's direction once a yield since the last
+     * performed cut moved it (true IN), at most M+P IDs a direction (C4, v5.32), and per tip each ID
+     * given its one yield fetch. */
+    std::vector<ShortId> yield_candidates_, yield_supported_;
+    std::uint32_t yield_run_length_{};
+    std::uint64_t yield_run_score_{};
+    std::optional<Root> yield_root_;
+    bool trial_failed_{};
+    detail::TMap<ShortId, bool> yield_moved_;
+    detail::TSet<ShortId> yield_fetched_;
     std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
     std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
     detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.

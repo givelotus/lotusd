@@ -263,6 +263,11 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     const auto body = insert_body(entry, id);
     open_set_changed();
     if (hash_matches) {
+        // §6.11: a yield fetch's body holds room only as a voted-out body does, so it's named at once.
+        if (record_it->second.yield_fetch) {
+            out_.emplace_back(HeldEvictable{body->key(), body->incarnation});
+            body->named_evictable = true;
+        }
         // A dormant record, or a target while idle whose item state is discarded [D9].
         if (!targeted || is_idle()) end_record(id, true);
     }
@@ -564,7 +569,10 @@ void SnowstormNode::Impl::apply_hold_limit_marks(std::span<const OutPointKey> ou
         mark->denial = true;
         marked = true;
     }
-    if (marked) ++counters_.contested_sets;
+    if (marked) {
+        ++counters_.contested_sets;
+        walk_stale_ = true;  // A spender's contested flag is owed to the next walk.
+    }
 }
 /** §8.5: at round end, an effectively IN bucket follows a substituted root that `a` replies report. */
 void SnowstormNode::Impl::update_bucket_adoption() {
@@ -1015,6 +1023,8 @@ void SnowstormNode::Impl::freeze() {
     w_bodies_ = 0;
     candidate_ids_ = 0;
     items_.clear();
+    clear_yield_epoch();  // §6.11: candidates are of this epoch.
+    yield_moved_.clear();  // v5.32: directions last until the next performed cut.
     clear_sketch();
     clear_root_run();
     prefix_view_ = working_view_;
