@@ -429,61 +429,28 @@ public:
             ++traffic.decode_checks;
         }
     }
-    /** §5.4: the outcome of any performed cut, against the selection model. `reset` is set when
-     * the call also rolled over or reset the tip, which leave no kept bodies. */
-    void check_cut(NodeId n, const CutReport &report, const Stats &before, const Stats &after, bool reset) const {
+    /** §5.4: the outcome of any performed cut, against the selection model. */
+    void check_cut(NodeId n, const CutReport &report, const Stats &after) const {
         const auto &owner = node(n);
         require(report.epoch == after.epoch, "CutReport epoch differs");
         if (!report.performed) {
             require(report.selected == 0 && report.deferred == 0, "a declined cut selected something");
             return;
         }
-        // §5.4 v5.28 (the owner's decision on Q1): an idle cut keeps every active and retired
-        // body. A body active both before and after an idle cut was kept; the rest of the active
-        // bodies after it are what the cut made active. Retired bodies are parents only, and
-        // their IDs and FINAL-out items' IDs fail condition 4.
-        std::set<TxKey> kept;
-        std::set<std::uint64_t> final_out_ids;
-        if (!reset) {
-            for (const auto &b : before.bodies) {
-                if (b.body_class == BodyClass::active) kept.insert(b.key);
-            }
-            for (const auto &item : before.items) {
-                if (item.finality == Finality::final_out) final_out_ids.insert(item.item);
-            }
-        }
-        for (const auto &item : after.items) {
-            if (item.finality == Finality::final_out) final_out_ids.insert(item.item);
-        }
-        // §8.4 v5.28: a FINAL-out marker's ID fails condition 4 too. A rollover or tip ends markers.
-        if (!reset) {
-            for (const auto *s : {&before, &after}) {
-                if (const auto markers = v527::final_out_markers(*s)) final_out_ids.insert(markers->begin(), markers->end());
-            }
-        }
-        std::vector<o::Body> open, prefix, retired, kept_active;
+        std::vector<o::Body> open, prefix;
         std::set<TxKey> active;
         for (const auto &b : after.bodies) {
             const auto body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
             if (b.body_class == BodyClass::open) open.push_back(body);
             else if (b.body_class == BodyClass::frozen) prefix.push_back(body);
-            else if (b.body_class == BodyClass::active && kept.contains(b.key)) kept_active.push_back(body);
             else if (b.body_class == BodyClass::active) {
                 open.push_back(body);
                 active.insert(b.key);
-            } else {
-                require(!reset, "a retired body survived a rollover or a tip reset");
-                retired.push_back(body);
-                final_out_ids.insert(body.id);
-            }
-        }
-        for (const auto &key : kept) {
-            const auto it = std::find_if(after.bodies.begin(), after.bodies.end(), [&](const auto &b) { return b.key == key; });
-            require(it == after.bodies.end() || it->body_class != BodyClass::open, "an idle cut returned a kept active body to U");
+            } else require(false, "a retired body survived a performed cut's return step");
         }
         // §8.5: contested members are unreported, so a cut after a mark can't be predicted here.
         if (after.counters.contested_sets != 0 || owner.marks_possible) return;
-        const auto expected = o::cut::select(open, prefix, retired, {}, kept_active, final_out_ids);
+        const auto expected = o::cut::select(open, prefix);
         std::set<TxKey> selected;
         for (const auto &key : expected.selected) selected.insert({key.txid, key.hash});
         for (const auto &key : expected.active_out) selected.insert({key.txid, key.hash});
@@ -674,9 +641,7 @@ public:
                     const auto *outcome = std::get_if<BodyOutcome>(&event);
                     check_fetch(n, *fetch, *before, after, outcome ? std::optional<FetchId>{outcome->fetch_id} : std::nullopt);
                 } else if (const auto *cut = std::get_if<CutReport>(&action)) {
-                    const bool reset = std::holds_alternative<TipChanged>(event) ||
-                                       std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
-                    check_cut(n, *cut, *before, after, reset);
+                    check_cut(n, *cut, after);
                 } else if (const auto *timer_at = std::get_if<ScheduleTimer>(&action)) {
                     require(timer_at->at >= time, "a timer scheduled in the past");
                 }

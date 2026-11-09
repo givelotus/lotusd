@@ -26,10 +26,27 @@ void default_idle_behaviour(Model &model, IdleEvent event, const IdleArgs &args)
         model.note_due(true);
         return;
     }
+    case IdleEvent::admission_current_target:
+        model.mutable_records().erase(args.id);
+        model.mutable_items().erase(args.id);
+        return;
     case IdleEvent::return_step:
-        // §5.4 from v5.28, the owner's decision on Q1: every active and retired body keeps its
-        // class and item state, and every live record keeps its recovery_epoch, item state and
-        // final_in_waiting state. Only the root run clears, which this model doesn't hold.
+        // §5.4 v5.32, restored from v5.27 by the owner's rule (Q1 corrected): every active and
+        // retired body returns to U and all item state is discarded, FINAL-out included. Live
+        // records become dormant, and final_in_waiting records end with their items.
+        for (auto &[key, tracked] : model.mutable_bodies()) {
+            if (tracked.cls == Class::active || tracked.cls == Class::retired) tracked.cls = Class::open;
+        }
+        model.mutable_items().clear();
+        for (auto it = model.mutable_records().begin(); it != model.mutable_records().end();) {
+            if (it->second.state == RecordState::final_wait) {
+                it = model.mutable_records().erase(it);
+                continue;
+            }
+            it->second.recovery_epoch = 0;
+            it->second.item.reset();
+            ++it;
+        }
         return;
     }
 }
@@ -50,8 +67,6 @@ bool Model::id_in_prefix(u64 id) const {
     return std::any_of(bodies_.begin(), bodies_.end(), [&](const auto &e) { return e.second.cls == Class::frozen && e.second.body.id == id; });
 }
 bool Model::id_retired(u64 id) const {
-    // §8.4 v5.28: a later claim for a FINAL-out marker's ID is one for a retired ID.
-    if (markers_.contains(id)) return true;
     return std::any_of(bodies_.begin(), bodies_.end(), [&](const auto &e) { return e.second.cls == Class::retired && e.second.body.id == id; });
 }
 constraint::Result Model::evaluate() const {
@@ -206,9 +221,8 @@ AdmitEffect Model::admit_body(const Body &body) {
     const auto record = records_.find(body.id);
     const bool hash_matches = record != records_.end() && (!record->second.expected || *record->second.expected == body.key.hash);
     const bool current = record != records_.end() && record->second.recovery_epoch == epoch_;
-    // §7.4 row 1, v5.28: with W empty or not. A record kept across an idle cut still targets the
-    // current epoch, so its tally carries to the body.
-    if (current && hash_matches) {
+    // §7.4 item 1, W nonempty (v5.32, restored from v5.27).
+    if (current && hash_matches && !idle()) {
         bool conflict = false;
         for (const auto &[key, t] : bodies_) {
             conflict = conflict || (t.cls == Class::frozen && directly_conflict(body, t.body));
@@ -229,7 +243,12 @@ AdmitEffect Model::admit_body(const Body &body) {
         effect.activated = true;
         return effect;
     }
-    if (record != records_.end() && hash_matches && !current) {
+    if (current && hash_matches) {
+        // §7.4 item 2: a record targeting the current epoch while W is empty is consumed, and its
+        // item state is discarded.
+        idle_(*this, IdleEvent::admission_current_target, {body.id, 0, nullptr});
+        effect.record_consumed = true;
+    } else if (record != records_.end() && hash_matches && !current) {
         records_.erase(record);
         effect.record_consumed = true;
     }
@@ -264,15 +283,7 @@ bool Model::remove(const Key &key, u64 incarnation) {
     }
     case Class::retired:
         bodies_.erase(it);
-        if (!id_retired(id)) {
-            // §8.4 v5.31 (C5): a FINAL-out item losing its last retired body keeps its FINAL-out as a
-            // marker charged to no donor, sharing the P marker bound and its refusal count.
-            if (!markers_.contains(id) && markers_.size() < config_.max_final_out_markers) {
-                markers_.insert(id);
-            } else if (!markers_.contains(id)) {
-                ++final_out_markers_refused_;
-            }
-        }
+        // §8.4 v5.32: removal ends the lifetime. No marker is kept.
         break;
     case Class::frozen:
         t.live = false;
@@ -507,22 +518,17 @@ CutEffect Model::cut() {
     if (!idle() || resync_pending_) return effect;
     idle_(*this, IdleEvent::return_step, {});
     effect.performed = true;
-    std::vector<Body> open, prefix, retired_bodies, kept_active;
-    std::set<u64> final_out_ids(markers_.begin(), markers_.end());
+    std::vector<Body> open, prefix, other;
     for (const auto &[key, t] : bodies_) {
         if (t.cls == Class::open) open.push_back(t.body);
         else if (t.cls == Class::frozen) prefix.push_back(t.body);
-        else if (t.cls == Class::active) kept_active.push_back(t.body);
-        else if (t.cls == Class::retired) {
-            retired_bodies.push_back(t.body);
-            final_out_ids.insert(t.body.id);
-        }
+        else other.push_back(t.body); // Only if a test's return step keeps a body out of U.
     }
     std::set<Key> contested_open;
     for (const auto &body : open) {
         if (contested(body.key)) contested_open.insert(body.key);
     }
-    const auto selection = cut::select(open, prefix, retired_bodies, contested_open, kept_active, final_out_ids);
+    const auto selection = cut::select(open, prefix, other, contested_open);
     effect.selected = selection.selected.size();
     effect.active_out = selection.active_out.size();
     effect.deferred = selection.deferred.size();
@@ -551,7 +557,6 @@ FreezeEffect Model::freeze() {
     }
     for (auto &[id, record] : records_) record.item.reset();
     items_.clear();
-    markers_.clear(); // §8.4: a marker lasts until the freeze or the tip.
     // §5.5 item 4: contested marks and clocks stay.
     batches_.push_back(effect.batch);
     ++epoch_;
@@ -569,7 +574,6 @@ void Model::tip(std::span<const Body> surviving) {
     local_rejected_.clear();
     hold_backoff_.clear();
     donor_backoff_.clear();
-    markers_.clear();
     marks_.reset();
     unavailable_.clear();
     batches_.clear();
@@ -590,11 +594,8 @@ Item *Model::item(u64 id) {
 void Model::final_out(u64 id) {
     const auto r = records_.find(id);
     if (r != records_.end() && !advertised().contains(id)) {
-        // §8.4 v5.28: the record ends, and the item stays as a FINAL-out marker until the freeze
-        // or the tip, at most P of them. At the cap no marker is kept, which is counted.
+        // §8.4 v5.32: FINAL-out on a Pending item ends the item and its record.
         records_.erase(r);
-        if (markers_.size() < config_.max_final_out_markers) markers_.insert(id);
-        else ++final_out_markers_refused_;
         return;
     }
     for (auto &[key, t] : bodies_) {
