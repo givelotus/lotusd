@@ -1,10 +1,12 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 //
-// PROVISIONAL built-in sizing (§6.8). The policy is an open question: these numbers are
-// conservative local starting points chosen from the daemon-decoder quantiles recorded in
-// the porting ledger. They are not a shipped table and carry no measurement of the network
-// as a whole. Nothing here can change a root, what a decoded reply votes or a REPLY_MATCH.
+// PROVISIONAL built-in sizing (§6.8). The policy picks an operating point on a calibration: it
+// estimates d_hat, which only ever respects lower bounds, and asks the model for S_q(d_hat); the
+// node sends min(room, max(fallback_floor_cells, that)). With no model in Config, the model is the
+// uncalibrated profile below, with a zero digest and no q (Q38). A host selects the embedded
+// calibration of sizing_calibration.h with calibrated_sizing_model(q). Nothing here can change a
+// root, what a decoded reply votes or a REPLY_MATCH.
 #include "sizing_builtin.h"
 #include <snowstorm/v2/evidence.h>
 #include "../difference_floor.h"
@@ -17,7 +19,9 @@ SizingPolicy::~SizingPolicy() = default;
 namespace detail {
 namespace {
 /** One cell decodes one or two items, and beyond that the rate is about 13/16 cell per item
- * plus a margin. At or above the ledger's q99 for d from 8 to 4096 on the daemon peeler. */
+ * plus a margin. A provisional profile, not a calibration: its digest is zero and it has no q.
+ * It is not at or above the porting ledger's daemon q99 at every d: it falls short at d=32 (34
+ * against 35) and d=64 (60 against 61). */
 class BuiltinSizingModel final : public SizingModel {
 public:
     std::uint64_t required_symbols(std::uint64_t d) const noexcept override {
@@ -26,7 +30,9 @@ public:
         return scaled > UINT64_MAX ? UINT64_MAX : static_cast<std::uint64_t>(scaled);
     }
     Rational decode_probability(std::uint64_t d, std::uint64_t prefix) const noexcept override {
-        return prefix >= required_symbols(d) ? Rational{99, 100} : Rational{0, 1};
+        // floor(13d/16)+8 is below the embedded calibration's q99 at 53 grid points (d=17..166, by
+        // up to 3 cells) and at or above its q90 everywhere, so q90 is the most it can claim.
+        return prefix >= required_symbols(d) ? Rational{9, 10} : Rational{0, 1};
     }
     std::array<Byte, 32> digest() const noexcept override { return {}; }
 };
@@ -91,6 +97,8 @@ public:
         const auto gap = input.local_set_size > input.remote_set_size ? input.local_set_size - input.remote_set_size
                                                                       : input.remote_set_size - input.local_set_size;
         const auto floor = snowstorm::detail::honest_difference_floor(input.decoded_before_stall, 1, Error::ok);
+        // d_hat: the lower bounds first. An estimate from the residual may only raise it, and an
+        // empty or all-empty residual is never an upper bound (§6.8).
         auto difference = std::max(gap, floor ? floor->at_least : 3);
         if (!input.residual_cells.empty() && input.workspace.size() >= input.residual_cells.size()) {
             const auto estimated = estimate(input, difference);

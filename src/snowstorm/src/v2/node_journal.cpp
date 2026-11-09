@@ -135,6 +135,9 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     by_id_.clear();
     spent_.clear();
     items_.clear();
+    // §6.11: directions end with the tip as at any performed cut.
+    clear_yield_epoch();
+    yield_moved_.clear();
     records_.clear();
     hashes_.clear();
     tokens_.clear();
@@ -169,6 +172,8 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     key_ = event.key;
     ++generation_;
     epoch_ = 1;
+    epoch_started_.reset();
+    epoch_rounds_ = 0;
     last_seq_ = event.seq;
     resync_pending_ = false;
     cut_due_ = false;
