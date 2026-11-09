@@ -115,11 +115,11 @@ BOOST_AUTO_TEST_CASE(T55_stats_report_the_unfinished_epoch) {
     BOOST_CHECK_EQUAL(*v527::epoch_rounds(stats), *rounds + 3);
 }
 
-// §10 "Unfinished epoch" v5.31 (C7): the epoch starts at its first performed cut, and an idle cut doesn't restart it, since
-// the epoch number and its evidence carry over (§5.4). The only body is removed after some rounds, so W empties and the
-// idle cut that follows is performed; the epoch's start stays at the first cut, and its rounds keep counting.
-// Mutation: restarting the epoch's stats at every performed cut moves the start to the idle cut and resets the rounds.
-BOOST_AUTO_TEST_CASE(T55_an_idle_cut_does_not_restart_the_unfinished_epoch) {
+// §10 "Unfinished epoch" v5.32 (v5.31's C7 reverted): the epoch's start time, elapsed time and rounds are measured from
+// the last performed cut, idle or not, since item state restarts there (§5.4). The only body is removed after some rounds,
+// so W empties and the idle cut that follows is performed. The epoch number doesn't advance, but its stats restart there.
+// Mutation: stats measured from the epoch's first cut keep the old start and round count.
+BOOST_AUTO_TEST_CASE(T55_an_idle_cut_restarts_the_unfinished_epoch_stats) {
     const auto c = make_body(55015);
     Scripted s(55015, K32, 128, {c}, sample_32, long_first_round());
     Driver d(s.host, s.node);
@@ -135,17 +135,19 @@ BOOST_AUTO_TEST_CASE(T55_an_idle_cut_does_not_restart_the_unfinished_epoch) {
     const auto rounds = v527::epoch_rounds(stats);
     BOOST_REQUIRE_MESSAGE(rounds && v527::epoch_started(stats), "v5.27 §10: Stats doesn't report the unfinished epoch");
     BOOST_REQUIRE_EQUAL(*v527::epoch_started(stats), *cut);
+    BOOST_REQUIRE_GE(*rounds, 4U);
     const auto cuts = stats.counters.cuts_performed;
     d.end_round();
     s.host.remove(s.node, key_of(c));
     BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.cuts_performed > cuts; }, s.host.now() + 120000000));
-    BOOST_REQUIRE(*last_cut(s.host, s.node) > *cut);
+    const auto idle_cut = last_cut(s.host, s.node);
+    BOOST_REQUIRE(*idle_cut > *cut);
     stats = s.host.stats(s.node);
     BOOST_CHECK(stats.idle);
     BOOST_CHECK_EQUAL(stats.epoch, epoch);
-    BOOST_CHECK_EQUAL(*v527::epoch_started(stats), *cut);
-    BOOST_CHECK_GE(*v527::epoch_rounds(stats), *rounds);
-    BOOST_CHECK_EQUAL(*v527::epoch_elapsed(stats), s.host.last_call_time(s.node) - *cut);
+    BOOST_CHECK_EQUAL(*v527::epoch_started(stats), *idle_cut);
+    BOOST_CHECK_LT(*v527::epoch_rounds(stats), *rounds);
+    BOOST_CHECK_EQUAL(*v527::epoch_elapsed(stats), s.host.last_call_time(s.node) - *idle_cut);
 }
 
 // §10 "Epoch duration": each batch's time from its epoch's cut to its freeze, beside its size. Mutation: a duration
