@@ -1345,30 +1345,32 @@ BOOST_AUTO_TEST_CASE(T27_candidates_are_recomputed_each_ordinary_round_and_never
 }
 
 // H1, the owner's decision, settled by the yield: "when the node learns through catch-up that peers froze an epoch containing
-// the transaction, it drops its own 'out' verdict on it and follows the network." This node voted B itself out, so W is
-// empty, while its peers froze {B}. In catch-up every slot lists B, the trial polls rho({B}), and a qualifying run yields B
-// and freezes it, within the tip.
+// the transaction, it drops its own 'out' verdict on it and follows the network." This node voted B itself out while C holds
+// W, and its peers froze {C,B}. From v5.32 an empty W would let the next cut return B (§5.4), so H1's case is the one between
+// cuts, with W nonempty. In catch-up every slot lists C and B, the trial polls rho({C,B}), and a qualifying run yields B and
+// freezes {C,B}, within the tip.
 // Mutation: a node that keeps B's FINAL-out until the tip freezes nothing.
 BOOST_AUTO_TEST_CASE(T27_h1_a_node_final_out_on_a_body_peers_froze_recovers_within_the_tip) {
-    const auto b = make_body(28550);
-    Rig r(28550, K8, K8, {b});
-    const auto idb = r.s.host.id_of(r.s.node, b);
+    const auto c = make_body(28549), b = make_body(28550);
+    Rig r(28550, K8, K8, {c, b});
+    const auto idc = r.s.host.id_of(r.s.node, c), idb = r.s.host.id_of(r.s.node, b);
     for (unsigned round = 0; round < 24 && !retired(r.s.host.stats(r.s.node), b); ++round) {
         r.d.await();
-        vote(r.d, K8, {{idb, 0}});
+        vote(r.d, K8, {{idc, K8}, {idb, 0}});
     }
     BOOST_REQUIRE(retired(r.s.host.stats(r.s.node), b));
-    BOOST_REQUIRE(r.s.host.stats(r.s.node).idle);
+    BOOST_REQUIRE(!r.s.host.stats(r.s.node).idle);
     r.enter();
     r.d.await(120000000, 0);
     BOOST_REQUIRE(r.in_catchup_round());
-    answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idb}));
+    const IdSet held{idc, idb};
+    answer_ordinary(r, std::vector<IdSet>(K8, held));
     r.d.await(120000000, 0);
-    const auto yield_root = oracle_root({key_of(b)});
+    const auto yield_root = oracle_root(keys({c, b}));
     BOOST_CHECK(polls_carry(r, yield_root));
-    const auto trials = follow(r, yield_root, IdSet{idb}, std::vector<IdSet>(K8, IdSet{idb}), [&] { return frozen_count(r.s.host, r.s.node) != 0; });
+    const auto trials = follow(r, yield_root, held, std::vector<IdSet>(K8, held), [&] { return frozen_count(r.s.host, r.s.node) != 0; });
     BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
-    BOOST_CHECK(last_batch(r) == keys({b}));
+    BOOST_CHECK(last_batch(r) == keys({c, b}));
     BOOST_CHECK_EQUAL(trials, unanimous_rounds_to_qualify());
     BOOST_CHECK_EQUAL(yield_counters(r).yields, 1U);
 }
