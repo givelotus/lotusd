@@ -34,9 +34,10 @@ PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, s
     // §12 (v5.28, Q40): reserve about two claims per cell plus 16, honest decodes giving about 1.37
     // items a cell, and grow on demand up to the limit. The whole limit is within §12's bounds, so
     // growth never stops a peel for a budget. The engine can't allocate during a run, so a run that
-    // fills a reservation below the limit is discarded and the peel runs again from the start with a
-    // larger one. A peel is deterministic in its inputs and the reservation only bounds storage, so
-    // the rerun gives what a full reservation would: the same result, claims and order.
+    // fills a reservation below the limit is discarded and the peel runs again from the start with
+    // the whole limit (v5.31, C3): at most two attempts, so a hostile poll can't force more. A peel
+    // is deterministic in its inputs and the reservation only bounds storage, so the rerun gives
+    // what a full reservation would: the same result, claims and order.
     const auto limit = static_cast<std::size_t>(std::min<std::uint64_t>(claim_limit, SIZE_MAX / 4));
     const auto mode = detail::claim_reservation_mode.load(std::memory_order_relaxed);
     std::size_t wanted = mode == 1 ? limit : mode == 2 ? 1 : std::min<std::size_t>(limit, 2 * residual.size() + 16);
@@ -81,7 +82,7 @@ PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, s
         // storage below the limit was the reservation's, not the peel's.
         if (result.error != Error::capacity || peel_limit_hit_ || reserved >= limit) break;
         detail::claim_reservation_regrowths.fetch_add(1, std::memory_order_relaxed);
-        wanted = std::min<std::size_t>(limit, 2 * reserved + 16);
+        wanted = limit;
     }
     // §12: a peel over its claim limit commits nothing. A partial list would let a peer pick which
     // claims this node acts on, and the retained residual can still resolve when Ref changes.
