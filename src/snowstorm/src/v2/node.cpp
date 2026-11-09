@@ -6,6 +6,7 @@
 // transcript.
 #include "node_impl.h"
 #include "sizing_builtin.h"
+#include "sizing_calibration.h"
 #include "node_vote_rules.h"
 #include <algorithm>
 #include <stdexcept>
@@ -33,11 +34,21 @@ Config validated(Config config) {
     Limits limits;
     if (derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
-        config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024) bad("invalid sizing configuration");
+        config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024 ||
+        detail::calibration_column(config.sizing.fallback_quantile) == detail::CALIBRATION_COLUMNS) bad("invalid sizing configuration");
     if (!config.run_table) config.run_table = std::make_shared<const RunTable>(default_run_table());
     if (config.run_table->max_k() < config.sample_size || !same_rational(config.run_table->beta(), config.beta_max) ||
         !same_rational(config.run_table->epsilon(), config.epsilon)) bad("run table does not cover this configuration");
+    // §6.8: the built-in model is the uncalibrated profile, with a zero digest and no q. A host
+    // selects the calibration with calibrated_sizing_model(config.sizing.fallback_quantile).
     if (!config.sizing_model) config.sizing_model = detail::make_builtin_sizing_model();
+    // §6.8: a calibration read at another q than the policy's is a contradictory Config. Only the
+    // core's own calibrated model carries a q; a host's model can't be checked, and the uncalibrated
+    // one has none.
+    if (const auto column = detail::calibrated_column(*config.sizing_model);
+        column != detail::CALIBRATION_COLUMNS && column != detail::calibration_column(config.sizing.fallback_quantile)) {
+        bad("sizing_model is a calibration at another quantile than fallback_quantile");
+    }
     if (!config.sizing_policy) config.sizing_policy = detail::make_builtin_sizing_policy(config.sizing_model, config.sizing);
     return config;
 }
@@ -85,6 +96,7 @@ SnowstormNode::Impl::Impl(Config config)
       local_rejected_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       hold_backoff_(detail::TrackedAlloc<ShortId>(resources_[detail::R_LOCAL_REJECTED])),
       budget_backoff_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_LOCAL_REJECTED])),
+      yield_moved_(detail::TrackedAlloc<std::pair<const ShortId, bool>>(resources_[detail::R_YIELD])),
       marks_(detail::TrackedAlloc<std::pair<const OutPointKey, detail::OutpointMark>>(resources_[detail::R_MARKS])),
       unavailable_(detail::TrackedAlloc<std::pair<PeerId, ShortId>>(resources_[detail::R_UNAVAILABLE])),
       prefix_index_(detail::TrackedAlloc<std::pair<const Root, EpochNumber>>(resources_[detail::R_PREFIX_INDEX])),
@@ -271,9 +283,18 @@ Stats SnowstormNode::Impl::stats() const {
     s.root_run_score = root_run_score_;
     s.latched_k = latched_k_ != 0 || round_.slots.empty() ? latched_k_ : round_.k;
     s.run_table_digest = table_->digest();
+    s.sizing_digest = sizing_model_->digest();
+    s.epoch_started = epoch_started_.value_or(0);
+    s.epoch_has_started = epoch_started_.has_value();
+    s.epoch_elapsed = epoch_started_ ? now_ - *epoch_started_ : 0;
+    s.epoch_rounds = epoch_rounds_;
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));
     for (const auto &body : bodies_) {
         s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency});
+        if (body.cls == BodyClass::open && body.live) {
+            ++s.open_backlog;
+            if (!s.oldest_open_admitted || body.admitted < *s.oldest_open_admitted) s.oldest_open_admitted = body.admitted;
+        }
     }
     collect_advertised(s.advertised_ids);
     collect_exclusions(s.exclusions);
@@ -310,7 +331,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.local_rejected.assign(local_rejected_.begin(), local_rejected_.end());
     std::uint64_t batch_id_bytes{};
     for (const auto &batch : batches_) {
-        s.batches.push_back({batch.epoch, batch.overlay_root, batch.prefix_root, batch.size});
+        s.batches.push_back({batch.epoch, batch.overlay_root, batch.prefix_root, batch.size, batch.cut, batch.frozen, batch.frozen - batch.cut});
         batch_id_bytes += vector_bytes(batch.ids);
     }
     s.round.open = round_.open;
@@ -371,12 +392,15 @@ Stats SnowstormNode::Impl::stats() const {
     node_based("peers", detail::R_PEERS, l.max_peers);
     node_based("peer_timing", detail::R_PEER_TIMING, l.max_peers);
     node_based("outpoint_marks", detail::R_MARKS, l.max_indexed_inputs);
+    // §12: one direction per ID since the last performed cut, at most M+P IDs each way.
+    node_based("yield_state", detail::R_YIELD, 2 * (l.max_set_size + l.max_pending));
     {
         std::uint64_t repair_bytes = vector_bytes(repairs_) + vector_bytes(repair_fetches_) + vector_bytes(repair_failed_);
         for (const auto &session : repairs_) repair_bytes += vector_bytes(session.ranges);
         variable("repair", repair_bytes);
     }
     bounded_vector("donors", donor_records, donor_capacity, sizeof(PeerId), l.max_donor_records);
+    bounded_vector("yield_candidates", yield_supported_.size(), yield_supported_.capacity() + yield_candidates_.capacity(), sizeof(ShortId), 2 * (l.max_set_size + l.max_pending));
     bounded_vector("batches", batches_.size(), batches_.capacity(), sizeof(detail::BatchRecord), l.max_batches);
     variable("batch_ids", batch_id_bytes);
     bounded_vector("capture", round_.capture.size(), round_.capture.capacity(), sizeof(detail::CaptureRecord), l.max_capture_records);
