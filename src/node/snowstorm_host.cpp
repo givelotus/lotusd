@@ -365,8 +365,6 @@ constexpr size_t LOSER_STEP_LIMIT{64};
 constexpr std::chrono::milliseconds LOSER_STEP_PAUSE{1};
 //! Most links followed under one hold: a chain descends before it removes.
 constexpr size_t LOSER_STEP_VISITS{4 * LOSER_STEP_LIMIT};
-//! Most mempool ancestors looked at to clear one body for holding.
-constexpr size_t HOLD_ANCESTOR_WALK{1024};
 //! Most units of ancestry work in one step, under one hold of the locks: a
 //! body walked, a member merged or a spender looked up is one. No larger than a
 //! donor's bucket, so every step can be paid for.
@@ -3474,7 +3472,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
             budget.room_at = room_at;
             return AdmissionVerdict::WAIT_FOR_BUDGET;
         }
-        const size_t used{holding.Advance(progress, charged, HOLD_ANCESTOR_WALK)};
+        const size_t used{holding.Advance(progress, charged)};
         // A last lookup can run past the step: it's charged all the same.
         holding.AdjustSteps(donor, int64_t(charged) - int64_t(used));
         progress.tokens += used;
@@ -3493,15 +3491,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     SnowstormHolding::AncestryResult ancestry{holding.ResultOf(progress)};
     using AncestryStatus = SnowstormHolding::AncestryResult::Status;
     if (ancestry.status == AncestryStatus::CONFLICT) return AdmissionVerdict::REFUSED_CONTEXT;
-    if (ancestry.status == AncestryStatus::WALK_LIMIT) {
-        // Another try walks the mempool as it is then.
-        holding.EndProgress(key);
-        // The walk depends on the body and this node's mempool, so every donor
-        // would meet the same bound: it's the node's limit. What gives it room is
-        // still open in the contract, so for now nothing does until the tip.
-        budget.scope = HoldScope::NODE;
-        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
-    }
     // Validation sees the chain and the outputs of its parents in the pool, and
     // nothing else of the pool.
     HoldValidationArgs validation;

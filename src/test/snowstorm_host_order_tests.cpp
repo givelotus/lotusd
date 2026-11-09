@@ -1523,6 +1523,25 @@ BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 10);
 }
 
+BOOST_AUTO_TEST_CASE(a_held_body_over_a_long_mempool_chain_is_held) {
+    // §1.5 item 11: the walk of a mempool parent's ancestry has no cap and
+    // never refuses. It costs a unit per ancestor, paid from the buckets.
+    args.ForceSetArg("-snowstormholdbudgetrate", "1000000");
+    StartHost();
+    CTransactionRef tail{NewTx()};
+    AdmitDirectly(tail);
+    for (int i{0}; i < 1100; ++i) {
+        tail = admission_test::SignedChild(wallet, tail, 0, true);
+        AdmitDirectly(tail);
+    }
+    const auto output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+    const auto body{admission_test::SignedSpend(
+        wallet, {output, {COutPoint(tail->GetId(), 0), tail->vout[0].nValue}}, 2, true, 500000)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, body).status == ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(child_spending_a_coin_its_held_parent_spends_is_refused) {
     StartHost();
     const auto output{wallet.outputs[next_output++]};

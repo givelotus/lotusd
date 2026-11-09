@@ -441,7 +441,6 @@ BOOST_AUTO_TEST_CASE(a_persistent_set_keeps_old_copies_and_reads_in_steps) {
 }
 
 using Status = SnowstormHolding::AncestryResult::Status;
-constexpr size_t NO_WALK_LIMIT{std::numeric_limits<size_t>::max()};
 
 BOOST_AUTO_TEST_CASE(a_held_chain_nests_its_ancestry_sets) {
     // §1.5 item 11, incremental structure: a chain merges nothing.
@@ -453,7 +452,7 @@ BOOST_AUTO_TEST_CASE(a_held_chain_nests_its_ancestry_sets) {
     Add(set, tip, SATOSHI);
     for (int depth{1}; depth < 6; ++depth) {
         const auto next{Body({COutPoint{tip->GetId(), 0}})};
-        const auto built{set.BuildAncestry(*next, NO_WALK_LIMIT)};
+        const auto built{set.BuildAncestry(*next)};
         BOOST_CHECK(built.status == Status::OK);
         BOOST_CHECK_EQUAL(built.merged, 0U);
         BOOST_CHECK_EQUAL(built.set->size(), size_t(depth) + 2);
@@ -466,11 +465,10 @@ BOOST_AUTO_TEST_CASE(a_held_chain_nests_its_ancestry_sets) {
 }
 
 /** Run a body's progress to the end in steps of `units`, returning the largest step. */
-size_t StepToEnd(SnowstormHolding &set, SnowstormHolding::Progress &progress, size_t units,
-                 size_t walk_limit = std::numeric_limits<size_t>::max()) {
+size_t StepToEnd(SnowstormHolding &set, SnowstormHolding::Progress &progress, size_t units) {
     size_t largest{0};
     while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
-        largest = std::max(largest, set.Advance(progress, units, walk_limit));
+        largest = std::max(largest, set.Advance(progress, units));
     }
     return largest;
 }
@@ -518,7 +516,7 @@ BOOST_AUTO_TEST_CASE(a_walk_set_lives_while_a_progress_or_a_body_uses_it) {
     auto &progress{set.ProgressFor(first, tip)};
     // The walk ends in an early step, and later steps still find the set.
     while (progress.stage == SnowstormHolding::Progress::Stage::SOURCES) {
-        set.Advance(progress, 4, NO_WALK_LIMIT);
+        set.Advance(progress, 4);
     }
     BOOST_CHECK_EQUAL(progress.walked, 20U);
     BOOST_CHECK_EQUAL(set.WalkSetUsers(walk), 1U);
@@ -537,12 +535,6 @@ BOOST_AUTO_TEST_CASE(a_walk_set_lives_while_a_progress_or_a_body_uses_it) {
     // A progress that ends without a body gives its reference back.
     set.EndProgress(SnowstormHolding::KeyOf(*second));
     BOOST_CHECK_EQUAL(set.WalkSetUsers(walk), 1U);
-    // A walk that passes its limit holds nothing once ended.
-    const auto limited{Body({COutPoint{mempool[5]->GetId(), 0}}, 9)};
-    auto &stopped{set.ProgressFor(limited, tip)};
-    StepToEnd(set, stopped, 2, 3);
-    BOOST_CHECK(set.ResultOf(stopped).status == Status::WALK_LIMIT);
-    set.EndProgress(SnowstormHolding::KeyOf(*limited));
     BOOST_CHECK_EQUAL(set.WalkSetCount(), 1U);
     set.Remove(SnowstormHolding::KeyOf(*first));
     BOOST_CHECK_EQUAL(set.WalkSetCount(), 0U);
@@ -564,7 +556,7 @@ BOOST_AUTO_TEST_CASE(sets_walk_sets_and_progress_count_in_holdings_room) {
     const auto first{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
     auto &progress{set.ProgressFor(first, tip)};
     while (progress.stage == SnowstormHolding::Progress::Stage::SOURCES) {
-        set.Advance(progress, 16, NO_WALK_LIMIT);
+        set.Advance(progress, 16);
     }
     // A walk of 200 bodies is at least 200 set nodes, and the progress keeps it.
     const size_t walking{set.Usage()};
@@ -708,7 +700,7 @@ BOOST_AUTO_TEST_CASE(a_walk_set_of_a_returned_body_is_its_own) {
 
 BOOST_AUTO_TEST_CASE(a_walk_copies_a_known_walk_set_within_its_units) {
     // §1.5 item 11, steps: a known walk set met in a walk is copied a member a
-    // unit, within the step, and its members count toward the walk limit.
+    // unit, within the step, and its members count as walked.
     SnowstormHolding set{Small(16)};
     const uint256 tip{uint256::ONE};
     auto top{Body({COutPoint{TxIdOf(1), 0}})};
@@ -728,7 +720,7 @@ BOOST_AUTO_TEST_CASE(a_walk_copies_a_known_walk_set_within_its_units) {
     const auto high{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(3), 0}})};
     auto &for_high{set.ProgressFor(high, tip)};
     while (for_high.stage == SnowstormHolding::Progress::Stage::SOURCES) {
-        BOOST_CHECK_LE(set.Advance(for_high, 4, NO_WALK_LIMIT), 4U);
+        BOOST_CHECK_LE(set.Advance(for_high, 4), 4U);
         BOOST_CHECK(set.MapMatches(mempool));
     }
     StepToEnd(set, for_high, 4);
@@ -736,12 +728,6 @@ BOOST_AUTO_TEST_CASE(a_walk_copies_a_known_walk_set_within_its_units) {
     BOOST_CHECK_EQUAL(for_high.walked, 40U);
     BOOST_CHECK_EQUAL(set.ResultOf(for_high).set->size(), 41U);
     set.EndProgress(SnowstormHolding::KeyOf(*high));
-    // With a limit of 30, the copied members pass it.
-    const auto limited{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(4), 0}})};
-    auto &for_limited{set.ProgressFor(limited, tip)};
-    StepToEnd(set, for_limited, 4, 30);
-    BOOST_CHECK(set.ResultOf(for_limited).status == Status::WALK_LIMIT);
-    set.EndProgress(SnowstormHolding::KeyOf(*limited));
     BOOST_CHECK_EQUAL(set.WalkSetCount(), 1U);
     BOOST_CHECK(set.MapMatches(mempool));
 }
@@ -763,12 +749,12 @@ BOOST_AUTO_TEST_CASE(choosing_variants_keeps_within_its_units) {
     const auto child{Body(inputs)};
     auto &progress{set.ProgressFor(child, tip)};
     while (progress.stage == SnowstormHolding::Progress::Stage::SOURCES) {
-        set.Advance(progress, 2, NO_WALK_LIMIT);
+        set.Advance(progress, 2);
     }
     BOOST_REQUIRE(progress.stage == SnowstormHolding::Progress::Stage::VARIANTS);
     size_t calls{0};
     while (progress.stage == SnowstormHolding::Progress::Stage::VARIANTS) {
-        BOOST_CHECK_LE(set.Advance(progress, 2, NO_WALK_LIMIT), 2U);
+        BOOST_CHECK_LE(set.Advance(progress, 2), 2U);
         ++calls;
     }
     // Eight parents, a variant each, tested against eight sources.
@@ -776,7 +762,7 @@ BOOST_AUTO_TEST_CASE(choosing_variants_keeps_within_its_units) {
     StepToEnd(set, progress, 2);
     BOOST_CHECK(set.Revalidate(progress));
     const auto stepped{set.ResultOf(progress)};
-    const auto whole{set.BuildAncestry(*child, NO_WALK_LIMIT)};
+    const auto whole{set.BuildAncestry(*child)};
     BOOST_CHECK(stepped.status == whole.status);
     BOOST_CHECK(stepped.parents == whole.parents);
     set.EndProgress(SnowstormHolding::KeyOf(*child));
@@ -798,19 +784,19 @@ BOOST_AUTO_TEST_CASE(an_ancestry_that_spends_one_coin_twice_is_a_conflict) {
     // A child of both sides can't exist: the mempool child's set brings the
     // loser, whose lookup finds the winner.
     const auto both{Body({COutPoint{winner->GetId(), 0}, COutPoint{loser_child->GetId(), 0}})};
-    BOOST_CHECK(set.BuildAncestry(*both, NO_WALK_LIMIT).status == Status::CONFLICT);
+    BOOST_CHECK(set.BuildAncestry(*both).status == Status::CONFLICT);
     // A body displacing its own ancestor: it spends the coin and the loser's child.
     const auto displaces{Body({coin, COutPoint{loser_child->GetId(), 0}}, 2)};
-    BOOST_CHECK(set.BuildAncestry(*displaces, NO_WALK_LIMIT).status == Status::CONFLICT);
+    BOOST_CHECK(set.BuildAncestry(*displaces).status == Status::CONFLICT);
     // An honest descendant of the losing side has the loser in its ancestry,
     // but not its held rival: no conflict.
     const auto honest{Body({COutPoint{loser_child->GetId(), 0}, COutPoint{TxIdOf(5), 0}})};
-    BOOST_CHECK(set.BuildAncestry(*honest, NO_WALK_LIMIT).status == Status::OK);
+    BOOST_CHECK(set.BuildAncestry(*honest).status == Status::OK);
     // Two held parents that conflict.
     const auto rival{Body({coin}, 3)};
     Add(set, rival, SATOSHI);
     const auto of_two{Body({COutPoint{winner->GetId(), 0}, COutPoint{rival->GetId(), 0}})};
-    BOOST_CHECK(set.BuildAncestry(*of_two, NO_WALK_LIMIT).status == Status::CONFLICT);
+    BOOST_CHECK(set.BuildAncestry(*of_two).status == Status::CONFLICT);
 }
 
 BOOST_AUTO_TEST_CASE(a_body_whose_rebuilt_ancestry_conflicts_is_not_held) {
@@ -846,7 +832,7 @@ BOOST_AUTO_TEST_CASE(a_variant_in_the_ancestry_is_the_one_linked) {
     // Through its other input it already has the held variant.
     const auto child{Body({COutPoint{held_variant->GetId(), 1}, COutPoint{held_child->GetId(), 0}})};
     BOOST_CHECK(set.ParentLinksFor(*child).front() == key(mempool_variant));
-    const auto built{set.BuildAncestry(*child, NO_WALK_LIMIT)};
+    const auto built{set.BuildAncestry(*child)};
     BOOST_CHECK(built.status == Status::OK);
     BOOST_CHECK(std::count(built.parents.begin(), built.parents.end(), key(held_variant)) == 1);
     BOOST_CHECK(!built.set->contains(key(mempool_variant)));
@@ -870,7 +856,7 @@ BOOST_AUTO_TEST_CASE(a_replaced_loser_stands_for_its_winner_in_old_sets) {
     Add(set, held_child, SATOSHI);
     // Built before the replacement, held after it.
     const auto late{Body({COutPoint{loser->GetId(), 1}}, 4)};
-    const auto built{set.BuildAncestry(*late, NO_WALK_LIMIT)};
+    const auto built{set.BuildAncestry(*late)};
     BOOST_REQUIRE(built.status == Status::OK);
     BOOST_REQUIRE(built.parents == std::vector<SnowstormHolding::Key>{key(loser)});
     // The replacement, as the mempool reports it.
@@ -898,9 +884,9 @@ BOOST_AUTO_TEST_CASE(a_replaced_loser_stands_for_its_winner_in_old_sets) {
     Add(set, rival, SATOSHI);
     BOOST_REQUIRE(set.Find(key(rival)));
     const auto both{Body({COutPoint{held_child->GetId(), 0}, COutPoint{rival->GetId(), 0}})};
-    BOOST_CHECK(set.BuildAncestry(*both, NO_WALK_LIMIT).status == Status::CONFLICT);
+    BOOST_CHECK(set.BuildAncestry(*both).status == Status::CONFLICT);
     const auto both_late{Body({COutPoint{rival->GetId(), 0}, COutPoint{held_child->GetId(), 0}}, 5)};
-    BOOST_CHECK(set.BuildAncestry(*both_late, NO_WALK_LIMIT).status == Status::CONFLICT);
+    BOOST_CHECK(set.BuildAncestry(*both_late).status == Status::CONFLICT);
     // A body whose parents were read before links to the winner.
     SnowstormHolding::Body body;
     body.tx = late;
@@ -929,7 +915,7 @@ BOOST_AUTO_TEST_CASE(a_progress_over_a_replaced_loser_commits_without_a_redo) {
     const auto child{Body({COutPoint{loser->GetId(), 0}})};
     auto &progress{set.ProgressFor(child, uint256::ONE)};
     while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
-        set.Advance(progress, 1000, NO_WALK_LIMIT);
+        set.Advance(progress, 1000);
     }
     BOOST_REQUIRE(progress.parents == std::vector<SnowstormHolding::Key>{key(loser)});
     set.OnMempoolRemove(*loser);
@@ -959,12 +945,12 @@ BOOST_AUTO_TEST_CASE(progress_in_small_steps_reaches_the_same_ancestry) {
     const auto held{Body({COutPoint{TxIdOf(2), 0}})};
     Add(set, held, SATOSHI);
     const auto body{Body({COutPoint{top->GetId(), 0}, COutPoint{held->GetId(), 0}})};
-    const auto whole{set.BuildAncestry(*body, NO_WALK_LIMIT)};
+    const auto whole{set.BuildAncestry(*body)};
     const uint256 tip{uint256::ONE};
     auto &progress{set.ProgressFor(body, tip)};
     size_t steps{0};
     while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
-        BOOST_REQUIRE_LE(set.Advance(progress, 1, NO_WALK_LIMIT), 3U);
+        BOOST_REQUIRE_LE(set.Advance(progress, 1), 3U);
         ++steps;
     }
     BOOST_CHECK_GT(steps, 12U);
@@ -982,7 +968,7 @@ BOOST_AUTO_TEST_CASE(progress_in_small_steps_reaches_the_same_ancestry) {
     BOOST_CHECK(!set.Revalidate(progress));
     BOOST_CHECK(progress.stage == SnowstormHolding::Progress::Stage::SOURCES);
     while (progress.stage != SnowstormHolding::Progress::Stage::DONE) {
-        set.Advance(progress, 4, NO_WALK_LIMIT);
+        set.Advance(progress, 4);
     }
     BOOST_CHECK(set.Revalidate(progress));
     BOOST_CHECK(Members(*set.ResultOf(progress).set) == Members(*whole.set));
