@@ -86,8 +86,6 @@ public:
         //! The outpoint limit: bodies in the pool at once per spent outpoint,
         //! the mempool's included
         size_t max_per_outpoint{3};
-        //! Held ancestors above a held body
-        int max_depth{3};
         //! Script budget, in units a full-rate input costs one of per second
         uint64_t budget_rate{8000};
         //! A donor's share of the rate, as a divisor
@@ -110,7 +108,6 @@ public:
         //! Its entry in the held set, which only this class evicts
         const HeldEntry *entry{nullptr};
         NodeId first_donor{-1};
-        int depth{0};
         //! Itself and its ancestors in the pool. Empty if never built.
         std::optional<Ancestry> ancestry;
         //! The walk sets its ancestry used, each holding a reference for it
@@ -165,10 +162,10 @@ public:
 
     //! Held bodies whose outputs `tx` spends, through its parent links.
     std::vector<const Body *> HeldParents(const CTransaction &tx) const;
-    //! Held ancestors above a body with these inputs: 0 if it has no held parent.
-    int DepthOf(const CTransaction &tx) const;
     //! Keys of `tx`'s held ancestors.
     std::set<Key> HeldAncestors(const CTransaction &tx) const;
+    //! Bodies HeldAncestors has walked, for tests.
+    uint64_t AncestorVisits() const { return m_ancestor_visits; }
 
     /**
      * Building a body's ancestry in bounded steps (§1.5 item 11, steps, progress
@@ -322,7 +319,8 @@ public:
      * fee rate the core named as evictable, then the lowest fee rate of the rest,
      * below its own, with each one's held descendants.
      *
-     * @param protect    Never evicted, such as the new body's own ancestors
+     * @param protect    Never evicted, such as the new body's own ancestors;
+     *                   none if unset
      * @param is_frozen  A frozen body stays
      * @param evictable  The core named this body at this incarnation
      * @param limit_usage  Holding's memory limit for this decision
@@ -334,12 +332,14 @@ public:
      * @return the keys to evict, in removal order, or nothing if it can't fit
      */
     std::optional<std::vector<Key>>
-    PlanRoom(size_t size, Amount fee, const std::set<Key> &protect,
+    PlanRoom(size_t size, Amount fee, const std::function<bool(const Key &)> &protect,
              const std::function<bool(const Key &)> &is_frozen,
              const std::function<bool(const Key &, uint64_t)> &evictable,
              size_t limit_usage = std::numeric_limits<size_t>::max(),
              std::optional<size_t> usage = std::nullopt, ProgressCredit *credit = nullptr,
              bool by_fee_rate = true) const;
+    //! Bodies PlanRoom's cones have visited, for tests.
+    uint64_t PlanVisits() const { return m_plan_visits; }
     /**
      * What to evict to bring holding's memory down to `target`: bodies the
      * core named first, then the lowest fee rate, each with its held
@@ -361,6 +361,16 @@ public:
     std::optional<HeldEntry> Remove(const Key &key);
     //! A body's held descendants, itself first, each after its parents among them.
     std::vector<Key> WithDescendants(const Key &key) const;
+    /**
+     * For PlanRoom: `key`'s held descendants not in `planned`, parents first,
+     * or nothing if one of them is kept or has a child in `blocked`. Then the
+     * bodies the walk passed on its way to that one are added to `blocked`:
+     * each has it below. A planned body's descendants are all planned, so
+     * they aren't walked.
+     */
+    std::optional<std::vector<Key>> PlanCone(const Key &key, const std::set<Key> &planned,
+                                             std::set<Key> &blocked,
+                                             const std::function<bool(const Key &)> &kept) const;
     //! The held descendants of a body in the pool, held or not, parents first.
     std::vector<Key> HeldDescendantsOf(const Key &key) const;
     /** Evict every body for a new tip, returning them, parents last. */
@@ -511,6 +521,9 @@ private:
     //! still the body it was, directly or through a substitution.
     bool StillCurrent(const Key &key, uint64_t incarnation, bool held) const;
     std::set<std::pair<Key, Key>> m_substitutes;
+    //! Work done, for tests
+    mutable uint64_t m_plan_visits{0};
+    mutable uint64_t m_ancestor_visits{0};
 
     struct Bucket {
         double tokens{0};

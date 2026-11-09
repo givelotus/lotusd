@@ -1568,6 +1568,7 @@ BOOST_AUTO_TEST_CASE(space_event_waits_for_a_place_in_the_waiting_set) {
 }
 
 BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {
+    args.ForceSetArg("-snowstormholdperdonor", "100");
     StartHost();
     const auto [loser, parent]{Conflict()};
     BOOST_CHECK(FetchAndOutcome(PEER_A, 1, parent).status == ss::BodyStatus::held);
@@ -1575,15 +1576,17 @@ BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {
     BOOST_CHECK(FetchAndOutcome(PEER_A, 2, child).status == ss::BodyStatus::held);
     BOOST_CHECK(!InMempool(child));
     BOOST_CHECK_LT(*AdmittedPosition(parent), *AdmittedPosition(child));
-    // Depth under a held parent stops at 3.
-    const auto second{admission_test::SignedChild(wallet, child, 0, true)};
-    BOOST_CHECK(FetchAndOutcome(PEER_A, 3, second).status == ss::BodyStatus::held);
-    const auto third{admission_test::SignedChild(wallet, second, 0, true)};
-    BOOST_CHECK(FetchAndOutcome(PEER_B, 4, third).status == ss::BodyStatus::held);
-    const auto fourth{admission_test::SignedChild(wallet, third, 0, true)};
-    const auto too_deep{FetchAndOutcome(PEER_B, 5, fourth)};
-    BOOST_CHECK(too_deep.status == ss::BodyStatus::refused);
-    BOOST_CHECK(too_deep.refusal != ss::RefusalReason::hold_limit);
+    // §1.5 item 11: there is no depth limit under a held parent.
+    CTransactionRef tail{child};
+    for (uint32_t i{0}; i < 8; ++i) {
+        tail = admission_test::SignedChild(wallet, tail, 0, true);
+        BOOST_CHECK(FetchAndOutcome(i % 2 ? PEER_A : PEER_B, 3 + i, tail).status ==
+                    ss::BodyStatus::held);
+    }
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 10);
+    // Each commit protects its held ancestors through the ancestry set it
+    // paid for, with no walk of the held chain under the consensus locks.
+    BOOST_CHECK_EQUAL(RoomDiag("held_ancestor_visits"), 0);
 }
 
 BOOST_AUTO_TEST_CASE(child_spending_a_coin_its_held_parent_spends_is_refused) {

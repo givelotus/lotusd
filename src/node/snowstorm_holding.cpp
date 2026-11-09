@@ -213,14 +213,6 @@ SnowstormHolding::HeldParents(const CTransaction &tx) const {
     return parents;
 }
 
-int SnowstormHolding::DepthOf(const CTransaction &tx) const {
-    int depth{0};
-    for (const Body *parent : HeldParents(tx)) {
-        depth = std::max(depth, parent->depth + 1);
-    }
-    return depth;
-}
-
 std::set<SnowstormHolding::Key>
 SnowstormHolding::HeldAncestors(const CTransaction &tx) const {
     std::set<Key> found;
@@ -228,6 +220,7 @@ SnowstormHolding::HeldAncestors(const CTransaction &tx) const {
     while (!work.empty()) {
         const CTransaction *next{work.front()};
         work.pop_front();
+        ++m_ancestor_visits;
         for (const Body *parent : HeldParents(*next)) {
             if (found.insert(KeyOf(*parent->entry->tx)).second) {
                 work.push_back(parent->entry->tx.get());
@@ -381,7 +374,7 @@ size_t SnowstormHolding::Usage() const {
 }
 
 std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
-    size_t size, Amount fee, const std::set<Key> &protect,
+    size_t size, Amount fee, const std::function<bool(const Key &)> &protect,
     const std::function<bool(const Key &)> &is_frozen,
     const std::function<bool(const Key &, uint64_t)> &evictable, size_t limit_usage,
     std::optional<size_t> usage, ProgressCredit *credit, bool by_fee_rate) const {
@@ -395,13 +388,15 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     const auto fits{[&] {
         return bodies < m_limits.max_bodies && bytes + need <= limit;
     }};
+    // A cone that can't go marks what's above the body that stops it, so no
+    // cone is walked again: each body is visited about once a plan.
+    std::set<Key> blocked;
+    const auto kept{[&](const Key &key) { return (protect && protect(key)) || is_frozen(key); }};
     const auto add{[&](const Key &candidate) {
-        const std::vector<Key> cone{WithDescendants(candidate)};
-        for (const Key &key : cone) {
-            if (protect.count(key) || is_frozen(key)) return false;
-        }
+        const auto cone{PlanCone(candidate, planned, blocked, kept)};
+        if (!cone) return false;
         // Children first, so a removal never leaves one without its parent.
-        for (auto it{cone.rbegin()}; it != cone.rend(); ++it) {
+        for (auto it{cone->rbegin()}; it != cone->rend(); ++it) {
             if (planned.insert(*it).second) {
                 plan.push_back(*it);
                 --bodies;
@@ -1038,6 +1033,62 @@ SnowstormHolding::WithDescendants(const Key &key) const {
     std::vector<Key> cone{key};
     for (const Key &descendant : HeldDescendants(key)) cone.push_back(descendant);
     return cone;
+}
+
+std::optional<std::vector<SnowstormHolding::Key>>
+SnowstormHolding::PlanCone(const Key &key, const std::set<Key> &planned, std::set<Key> &blocked,
+                           const std::function<bool(const Key &)> &kept) const {
+    if (blocked.count(key)) return std::nullopt;
+    const auto held_children{[&](const Key &parent) {
+        std::vector<Key> children;
+        for (const Key &child : ChildrenOf(parent)) {
+            if (m_bodies.count(child) && !planned.count(child)) children.push_back(child);
+        }
+        return children;
+    }};
+    // By levels, each body with the one that found it, so the way up from a
+    // body that stops the cone is known.
+    std::vector<Key> cone{key};
+    std::vector<size_t> found_by{std::numeric_limits<size_t>::max()};
+    std::set<Key> seen{key};
+    for (size_t next{0}; next < cone.size(); ++next) {
+        ++m_plan_visits;
+        bool stops{kept(cone[next])};
+        for (const Key &child : stops ? std::vector<Key>{} : held_children(cone[next])) {
+            if (blocked.count(child)) {
+                stops = true;
+                break;
+            }
+            if (seen.insert(child).second) {
+                cone.push_back(child);
+                found_by.push_back(next);
+            }
+        }
+        if (stops) {
+            for (size_t at{next}; at != std::numeric_limits<size_t>::max(); at = found_by[at]) {
+                if (!blocked.insert(cone[at]).second) break;
+            }
+            return std::nullopt;
+        }
+    }
+    // Parents first within the cone, as WithDescendants orders it.
+    std::map<Key, size_t> waiting;
+    for (const Key &member : cone) {
+        for (const Key &child : held_children(member)) ++waiting[child];
+    }
+    std::vector<Key> ordered{key};
+    ordered.reserve(cone.size());
+    for (size_t next{0}; next < ordered.size(); ++next) {
+        for (const Key &child : held_children(ordered[next])) {
+            if (--waiting[child] == 0) ordered.push_back(child);
+        }
+    }
+    if (ordered.size() < cone.size()) {
+        for (const Key &member : cone) {
+            if (waiting[member] != 0) ordered.push_back(member);
+        }
+    }
+    return ordered;
 }
 
 std::vector<SnowstormHolding::Key> SnowstormHolding::HeldDescendantsOf(const Key &key) const {
