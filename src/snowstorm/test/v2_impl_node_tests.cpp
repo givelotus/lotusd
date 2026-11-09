@@ -5269,6 +5269,40 @@ BOOST_AUTO_TEST_CASE(a_retired_body_peers_froze_yields_and_freezes) {
     BOOST_CHECK(body_of(stats, lost).body_class == BodyClass::frozen);
     (void)out_before;
 }
+/** §6.11 (review B3): withdrawals come out in body key order, whatever the bodies' addresses. */
+BOOST_AUTO_TEST_CASE(yield_withdrawals_come_in_key_order) {
+    Yielding f;
+    const auto anchor = tx(1);
+    std::vector<TxHandle> lost;
+    std::vector<AdmittedEntry> tip{{anchor, 1}};
+    for (std::uint64_t i = 0; i < 6; ++i) {
+        lost.push_back(tx(40 + i));
+        tip.push_back({lost.back(), 2 + i});
+    }
+    f.node.apply(tip_event(tip), 0);
+    const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    const auto all_retired = [&] {
+        return std::all_of(lost.begin(), lost.end(), [&](const TxHandle &b) { return body_of(f.node.stats(), b).body_class == BodyClass::retired; });
+    };
+    for (int i = 0; i < 60 && !all_retired(); ++i) vote_round(f.node, f.now, keep);
+    BOOST_REQUIRE(all_retired());
+    f.enter_catchup();
+    std::vector<TxHandle> network = lost;
+    network.push_back(anchor);
+    std::vector<ShortId> ids;
+    for (const auto &body : network) ids.push_back(id_of(body));
+    std::sort(ids.begin(), ids.end());
+    f.ordinary(ids);
+    Actions ended;
+    for (int i = 0; i < 20 && f.node.stats().counters.yields == 0; ++i) (void)f.trial(ids, ended);
+    BOOST_REQUIRE_EQUAL(f.node.stats().counters.yields, 1U);
+    std::vector<TxKey> withdrawn;
+    for (const auto &action : ended) {
+        if (const auto *w = std::get_if<HeldEvictableWithdrawn>(&action)) withdrawn.push_back(w->key);
+    }
+    BOOST_REQUIRE_EQUAL(withdrawn.size(), lost.size());
+    BOOST_CHECK(std::is_sorted(withdrawn.begin(), withdrawn.end()));
+}
 /** §6.11 (v5.30): FINAL-in on a body whose rival the network froze yields the same way: the rival
  * comes IN, the FINAL-in body goes OUT and isn't named, and the network's batch freezes. */
 BOOST_AUTO_TEST_CASE(a_final_in_rival_of_the_networks_body_yields) {

@@ -352,6 +352,8 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
         for (const auto body : activated) {
             if (contains(plan.ready, body->id) || (kept.count(body) != 0 && contains(plan.followers, body->id))) plan.activate.push_back(body);
         }
+        // Actions come out in this order, so it must not depend on addresses (review B3).
+        std::sort(plan.activate.begin(), plan.activate.end(), [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); });
     }
     return true;
 }
