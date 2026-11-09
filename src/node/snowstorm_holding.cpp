@@ -545,13 +545,13 @@ size_t SnowstormHolding::WalkSetUsers(const WalkRef &ref) const {
     return it == m_walk_sets.end() ? 0 : it->second.users;
 }
 
-size_t SnowstormHolding::Advance(Progress &p, size_t units, size_t walk_limit) {
-    const size_t used{AdvanceUncounted(p, units, walk_limit)};
+size_t SnowstormHolding::Advance(Progress &p, size_t units) {
+    const size_t used{AdvanceUncounted(p, units)};
     Recount(p);
     return used;
 }
 
-size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units, size_t walk_limit) {
+size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units) {
     using Stage = Progress::Stage;
     using Status = AncestryResult::Status;
     const Key self{KeyOf(*p.tx)};
@@ -664,10 +664,6 @@ size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units, size_t walk
                         p.copy_at += read;
                         used += read;
                         p.walked += read;
-                        if (p.walked > walk_limit) {
-                            finish(Status::WALK_LIMIT);
-                            return used;
-                        }
                         if (p.copy_at >= known.size()) {
                             ReleaseWalkSet(*p.copying);
                             p.copying.reset();
@@ -689,10 +685,7 @@ size_t SnowstormHolding::AdvanceUncounted(Progress &p, size_t units, size_t walk
                         continue;
                     }
                     p.walk->insert(next);
-                    if (++p.walked > walk_limit) {
-                        finish(Status::WALK_LIMIT);
-                        return used;
-                    }
+                    ++p.walked;
                     const auto walked{FindInPool(next)};
                     if (!walked) continue;
                     for (const Key &up : walked->parents) {
@@ -930,20 +923,18 @@ SnowstormHolding::AncestryResult SnowstormHolding::ResultOf(const Progress &p) c
     return result;
 }
 
-SnowstormHolding::Progress SnowstormHolding::BuildProgress(const CTransaction &tx,
-                                                           size_t walk_limit) {
+SnowstormHolding::Progress SnowstormHolding::BuildProgress(const CTransaction &tx) {
     Progress progress;
     // Not owned: the caller's transaction outlives the progress.
     progress.tx = CTransactionRef(CTransactionRef{}, &tx);
     while (progress.stage != Progress::Stage::DONE) {
-        Advance(progress, std::numeric_limits<size_t>::max(), walk_limit);
+        Advance(progress, std::numeric_limits<size_t>::max());
     }
     return progress;
 }
 
-SnowstormHolding::AncestryResult SnowstormHolding::BuildAncestry(const CTransaction &tx,
-                                                                 size_t walk_limit) {
-    Progress progress{BuildProgress(tx, walk_limit)};
+SnowstormHolding::AncestryResult SnowstormHolding::BuildAncestry(const CTransaction &tx) {
+    Progress progress{BuildProgress(tx)};
     AncestryResult result{ResultOf(progress)};
     ReleaseProgress(progress);
     return result;
@@ -963,7 +954,8 @@ const SnowstormHolding::Body *SnowstormHolding::Insert(CTransactionRef tx, Amoun
     // Built here, the progress's references last until the body has its own.
     std::optional<Progress> built;
     if (!body.ancestry) {
-        built = BuildProgress(*tx, std::numeric_limits<size_t>::max());
+        built = BuildProgress(*tx);
+        m_insert_walked += built->walked;
         AncestryResult result{ResultOf(*built)};
         if (result.status != AncestryResult::Status::OK) {
             ReleaseProgress(*built);

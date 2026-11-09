@@ -371,8 +371,6 @@ constexpr size_t LOSER_STEP_LIMIT{64};
 constexpr std::chrono::milliseconds LOSER_STEP_PAUSE{1};
 //! Most links followed under one hold: a chain descends before it removes.
 constexpr size_t LOSER_STEP_VISITS{4 * LOSER_STEP_LIMIT};
-//! Most mempool ancestors looked at to clear one body for holding.
-constexpr size_t HOLD_ANCESTOR_WALK{1024};
 //! Most units of ancestry work in one step, under one hold of the locks: a
 //! body walked, a member merged or a spender looked up is one. No larger than a
 //! donor's bucket, so every step can be paid for.
@@ -796,6 +794,9 @@ private:
     std::atomic<uint64_t> m_hold_progress{0};
     //! Walk sets kept, as of the last admission
     std::atomic<uint64_t> m_hold_walk_sets{0};
+    //! Mempool ancestors walked by holding's Insert building an ancestry set
+    //! itself, as of the last look
+    std::atomic<uint64_t> m_rehold_walked{0};
     //! Held bodies visited for held ancestors, as of the last admission
     std::atomic<uint64_t> m_held_ancestor_visits{0};
     //! Plans made again without the named bodies, as a withdrawal came between
@@ -3625,7 +3626,7 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
             budget.room_at = room_at;
             return AdmissionVerdict::WAIT_FOR_BUDGET;
         }
-        const size_t used{holding.Advance(progress, charged, HOLD_ANCESTOR_WALK)};
+        const size_t used{holding.Advance(progress, charged)};
         // A last lookup can run past the step: it's charged all the same.
         holding.AdjustSteps(donor, int64_t(charged) - int64_t(used));
         progress.tokens += used;
@@ -3644,15 +3645,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     SnowstormHolding::AncestryResult ancestry{holding.ResultOf(progress)};
     using AncestryStatus = SnowstormHolding::AncestryResult::Status;
     if (ancestry.status == AncestryStatus::CONFLICT) return AdmissionVerdict::REFUSED_CONTEXT;
-    if (ancestry.status == AncestryStatus::WALK_LIMIT) {
-        // Another try walks the mempool as it is then.
-        holding.EndProgress(key);
-        // The walk depends on the body and this node's mempool, so every donor
-        // would meet the same bound: it's the node's limit. What gives it room is
-        // still open in the contract, so for now nothing does until the tip.
-        budget.scope = HoldScope::NODE;
-        return AdmissionVerdict::REFUSED_HOLD_BUDGET;
-    }
     // Validation sees the chain, the body's live parents and its held
     // ancestors, and nothing else of the pool. A held parent's outputs count
     // only with the held bodies it spends from; a live parent's spends are the
@@ -3911,6 +3903,7 @@ void SnowstormHost::AdmissionThread() {
             }
             m_hold_progress.store(m_holding->ProgressCount());
             m_hold_walk_sets.store(m_holding->WalkSetCount());
+            m_rehold_walked.store(m_holding->InsertWalked());
             m_held_ancestor_visits.store(m_holding->AncestorVisits());
         }
         m_admission_busy_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4064,10 +4057,12 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             m_moving_in = MovingIn{key, {}};
         }
         const MempoolAcceptResult result{m_chainman.ProcessTransaction(winner)};
+        if (m_hold_hook) m_hold_hook(SnowstormHoldPoint::MOVE_IN);
         LOCK(m_mempool.cs);
         const MovingIn moving{std::move(*m_moving_in)};
         m_moving_in.reset();
-        if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
+        if (result.m_result_type == MempoolAcceptResult::ResultType::VALID &&
+            m_mempool.exists(winner->GetId())) {
             ++m_winners_moved;
             job.relay.push_back(winner->GetId());
             continue;
@@ -4080,9 +4075,10 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             ++m_winners_stay_held;
             continue;
         }
-        // Its parents may have moved in meanwhile: link and build it afresh.
-        held->ancestry.reset();
-        held->walk_refs.clear();
+        // Its parents may have moved in meanwhile: it links afresh. Its ancestry
+        // set stays: moving in changes no key, an ancestor gone took it with it
+        // (checked below), and a replaced one is its substitute. Building the
+        // set again would be an uncharged walk of the whole chain.
         const NodeId first_donor{held->first_donor};
         // A frozen body is then in no pool. The journal has had its removal;
         // its held descendants go now, as for any live body that leaves.
@@ -4120,7 +4116,7 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             lose(m_winners_lost_parent, "a parent went with it");
             continue;
         }
-        // Its ancestry is built again, and it isn't held if that conflicts.
+        // With its ancestry kept, it is held as it was.
         const auto *again{
             m_holding->Insert(entry->tx, entry->fee, entry->sig_checks, std::move(*held))};
         if (!again) {
@@ -4130,6 +4126,7 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
         const uint64_t entry_id{again->entry->entry_id};
         m_journal->OnTxHeld(winner, entry_id, first_donor);
         ++m_winners_trimmed;
+        m_rehold_walked.store(m_holding->InsertWalked());
     }
     return job.moved >= job.winners.size();
 }
@@ -4807,6 +4804,7 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("hold_step_units", m_hold_step_units.load());
     diag.pushKV("hold_progress", m_hold_progress.load());
     diag.pushKV("hold_walk_sets", m_hold_walk_sets.load());
+    diag.pushKV("rehold_walked", m_rehold_walked.load());
     diag.pushKV("held_ancestor_visits", m_held_ancestor_visits.load());
     diag.pushKV("plans_redone", m_plans_redone.load());
     diag.pushKV("map_errors", m_map_errors.load());
