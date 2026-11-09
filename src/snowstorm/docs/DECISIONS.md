@@ -936,3 +936,12 @@ Written at the coordinator's direction, from the test lane's and node lane's Q42
 - **Narrowed:** the withdrawal at a cut or rollover names retired bodies only. Naming happens only at FINAL-out, and a body leaves retired only by a cut, a yield or removal, so the rule is as broad as anything can reach.
 - **Added:** §5.3's retired row states that removing the last body ends the item.
 - **No behaviour change and no wire change.** The v5.32 M1 entry above is superseded.
+
+## Contract v5.34: the one-shot count's own table, `yield_lister` removed
+
+Written at the coordinator's direction, from the daemon review and the node lane.
+
+- **The gap.** The one-shot count's entries outlive their bodies until the tip and were charged to holding's room, so a held parent with thousands of outputs and donated children spending fresh ones, evicted later by fee, could leave about 200k entries filling the room at 1/8 of 300 MB and shut holding until the tip. **It dates from the conflict map:** v5.17 removed the separate outpoint table, and v5.18 charged the count to holding's room. v5.33 didn't change it.
+- **Options considered.** Freeing an entry once no tracked body spends its outpoint reopens the variant stream the count exists to stop. Accepting the cost would let one spend shut all of holding until the tip, unlike §13's fill, which must be renewed. **Chosen: the count's own bound and a lasting refusal,** the old behaviour. One-shot needs only that no entry is forgotten within a tip, which a refusing bound keeps.
+- **The bound counts held-created entries only,** the coordinator's decision. Mempool-created entries are bounded by the mempool's own admission and trimming, and the mempool must never lock holding out.
+- **`yield_lister`** was read only by the yield fetch removed in v5.33, and leaves §12.

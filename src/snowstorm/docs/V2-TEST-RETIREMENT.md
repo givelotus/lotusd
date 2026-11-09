@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.33 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.34 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -782,3 +782,14 @@ Where this section differs from an earlier one, this section wins. No behaviour 
 | `yield_fetches` | Removed from `YieldCounters` in `harness/stats_v527.h`; cases checking it drop that field |
 | Withdrawal at return | Unchanged: a returned retired body named `HeldEvictable` gets `HeldEvictableWithdrawn`, in key order, at an idle cut and at rollover |
 | Retired removal (new) | Removing the last body of a retired item ends the item: a later ordinary catch-up round listing its ID by `a` replies makes no candidate and starts no fetch |
+
+## Changes for contract v5.34
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| C8 transient bounds | Drops `yield_lister` |
+| Count table outlives evictions (new, daemon) | A held parent with many outputs and donated children spending fresh ones; after the children are evicted by fee, holding still admits a body whose outpoints already have entries, and holding's room is free |
+| Count table bound (new, daemon) | At `max_outpoint_counts` held-created entries, a held body needing a new entry draws `hold_limit` listing outpoints as for full holding room, and no `HoldSpaceAvailable` follows before the tip; a tip clears the table |
+| Mempool entries (new, daemon) | A mempool body creating entries at the bound is admitted, and its entries don't count against it |
