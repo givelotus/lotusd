@@ -769,4 +769,6 @@ Where this section differs from an earlier one, this section wins. **`cut_model`
 | C4 direction cap, P1 rival, no reversal, late Pending rival | Revised: directions are released at every performed cut |
 | C7 epoch stats | Revised: an idle cut restarts `epoch_started` and `epoch_rounds` |
 | FINAL-out re-selected (new) | A former FINAL-out body is selected IN at the next performed cut |
-| Withdrawal at return (new) | A returned body named `HeldEvictable` gets `HeldEvictableWithdrawn`, in key order, at an idle cut and at rollover |
+| Withdrawal at return (new) | Every body named `HeldEvictable` whose item a cut or rollover discards gets `HeldEvictableWithdrawn`, in key order |
+| Yield-fetch body in `U` (new, review M1) | A yield fetch's named body in `U` is withdrawn at the next performed cut before selection takes it IN |
+| Withdrawal then drop (new, review L7) | At rollover a named loser is withdrawn, and the drop's end of its record is a no-op |

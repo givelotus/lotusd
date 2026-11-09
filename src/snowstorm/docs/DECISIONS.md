@@ -925,3 +925,4 @@ Written at the coordinator's direction.
 - **Restored:** repeat-cut pacing and `repeat_cut_hold`, since the re-select loop returns with the return step. C7 is reverted.
 - **Added:** `HeldEvictableWithdrawn` at a return to `U`, which v5.27 lacked.
 - **Kept:** the yield, its symmetry and C1, C2, C6, C8, B3 and B5; v5.27's sizing and metrics; v5.28's Q38, Q40 growth, §10 points, censored split and R4.
+- **After the confirmation review (M1, L1–L7).** The withdrawal covers every named body whose item a cut or rollover discards, including a yield fetch's body in `U`, and a drop's second end of the same record is a no-op. Wording fixes cover the tip-only lead-in, the pinned wait, "between cuts" in place of "per epoch", T52 named in full, and H1's evidence holding only between cuts.
