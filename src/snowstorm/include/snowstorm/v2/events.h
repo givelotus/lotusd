@@ -56,7 +56,7 @@ struct BodyOutcome {
     std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise: for a full H, the outpoints the
-     * refused body shares with bodies the host tracks; for the one-shot count, only those at that
+     * refused body shares with bodies the host tracks; for the outpoint limit, only those at that
      * limit. Ascending, unique, nonempty, at most max_inputs_per_body. The core needn't track
      * those bodies yet, and marks only outpoints with fewer than two tracked spenders. */
     std::vector<OutPointKey> conflict_outpoints;
