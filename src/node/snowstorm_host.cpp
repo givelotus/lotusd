@@ -336,6 +336,8 @@ struct JobStalledRelay {};
  */
 struct JobMoveRoom {
     BlockHash tip;
+    //! The owner's tip generation: the same tip again after a change is stale
+    uint64_t tip_generation;
     SnowstormHolding::Key named;
     uint64_t incarnation;
     //! A body on the way down, and the last of its children visited, by key:
@@ -349,12 +351,15 @@ struct JobMoveRoom {
     bool started{false};
 };
 /**
- * Return a withdrawn naming's room (§1.5 item 11). Queued behind the naming's
- * move, so it ends whatever that move recorded, and ahead of any later naming.
+ * Return withdrawn namings' room (§1.5 item 11), one job for all of a core
+ * call's withdrawals. Queued behind the namings' moves, so it ends whatever
+ * they recorded, and ahead of any later naming.
  */
 struct JobReturnRoom {
     BlockHash tip;
-    SnowstormHolding::Key named;
+    uint64_t tip_generation;
+    //! Each withdrawn body, with the token its withdrawal was recorded under
+    std::vector<std::pair<SnowstormHolding::Key, uint64_t>> named;
 };
 using Job = std::variant<JobCapture, JobReceipt, JobRelay, JobDropLoser, JobStalledRelay,
                          JobMoveRoom, JobReturnRoom>;
@@ -538,8 +543,12 @@ private:
     //! Whether a parent of `tx` in the shadow isn't known to the core.
     bool ShadowParentUntracked(const CTransaction &tx) const;
     void HandleHeldEvictable(const ss::HeldEvictable &action) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    void HandleHeldEvictableWithdrawn(const ss::HeldEvictableWithdrawn &action)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! Withdrawn mempool bodies whose room is still to return, for one job.
+    using Withdrawals = std::vector<std::pair<SnowstormHolding::Key, uint64_t>>;
+    void HandleHeldEvictableWithdrawn(const ss::HeldEvictableWithdrawn &action,
+                                      Withdrawals &pending);
+    //! Queue one return of the room of every body in `pending`.
+    void ReturnWithdrawn(Withdrawals &pending) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! The journal's hooks, on whichever thread holds the mempool lock.
     void EndHeldBeforeAdmission(const CTransactionRef &tx) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     void ClearHoldingForTip() EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
@@ -597,8 +606,9 @@ private:
     void NoteRoom(size_t leaving = 0) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     //! Evicted ahead of anything else: named by the core at this incarnation,
     //! or a held loser of a frozen batch.
-    bool EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation) const
-        EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
+    //! Without `named`, only the second: a withdrawal can't change it.
+    bool EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation,
+                        bool named = true) const EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs);
     //! Make room for a step's growth: named bodies, then kept progress by
     //! this body's credit. Whether holding is within `limit` after.
     bool MakeStepRoom(SnowstormHolding::Progress &progress, const SnowstormHolding::Key &key,
@@ -753,6 +763,13 @@ private:
     std::atomic<uint64_t> m_hold_progress{0};
     //! Walk sets kept, as of the last admission
     std::atomic<uint64_t> m_hold_walk_sets{0};
+    //! Mempool ancestors walked by holding's Insert building an ancestry set
+    //! itself, and held bodies visited for held ancestors, as of the last look
+    std::atomic<uint64_t> m_rehold_walked{0};
+    std::atomic<uint64_t> m_held_ancestor_visits{0};
+    //! Plans made again without the named bodies, as a withdrawal came between
+    //! a plan and its commit
+    std::atomic<uint64_t> m_plans_redone{0};
     Mutex m_jobs_mutex;
     std::condition_variable m_jobs_cv;
     std::deque<Job> m_jobs GUARDED_BY(m_jobs_mutex);
@@ -827,6 +844,12 @@ private:
     //! A frozen body wasn't in the mempool, so a conflict with it may be.
     bool m_frozen_outside_mempool GUARDED_BY(m_frozen_mutex){false};
     std::map<SnowstormHolding::Key, uint64_t> m_hold_evictable GUARDED_BY(m_frozen_mutex);
+    //! Withdrawn mempool bodies whose room is yet to return, each with its
+    //! withdrawal's token: no longer evicted first, from the withdrawal on.
+    std::map<SnowstormHolding::Key, uint64_t> m_withdrawn GUARDED_BY(m_frozen_mutex);
+    uint64_t m_withdrawal_tokens GUARDED_BY(m_frozen_mutex){0};
+    //! Bumped at every withdrawal: a plan made before one is made again.
+    uint64_t m_naming_epoch GUARDED_BY(m_frozen_mutex){0};
 
     // Published.
     std::shared_ptr<const SnowstormFrozenView> m_view;
@@ -1653,6 +1676,7 @@ ss::ApiError SnowstormHost::Apply(const ss::Event &event) {
 
 void SnowstormHost::Execute(ss::Actions &actions) {
     std::map<NodeId, std::vector<snowstorm_net::BodyRequestEntry>> requests;
+    Withdrawals withdrawn;
     for (auto &action : actions) {
         std::visit(
             [&](auto &a) {
@@ -1663,9 +1687,16 @@ void SnowstormHost::Execute(ss::Actions &actions) {
                     // a.displace only comes with Config.evidence_gate, which is off.
                     Register(a, requests);
                 } else if constexpr (std::is_same_v<T, ss::HeldEvictable>) {
+                    // A body named again after its withdrawal: the return goes
+                    // ahead of its move.
+                    if (std::any_of(withdrawn.begin(), withdrawn.end(), [&](const auto &w) {
+                            return ss::TxKey{Bytes32(w.first.txid), Bytes32(w.first.hash)} == a.key;
+                        })) {
+                        ReturnWithdrawn(withdrawn);
+                    }
                     HandleHeldEvictable(a);
                 } else if constexpr (std::is_same_v<T, ss::HeldEvictableWithdrawn>) {
-                    HandleHeldEvictableWithdrawn(a);
+                    HandleHeldEvictableWithdrawn(a, withdrawn);
                 } else if constexpr (std::is_same_v<T, ss::Frozen>) {
                     HandleFrozen(a);
                 } else if constexpr (std::is_same_v<T, ss::PeerMisbehaved>) {
@@ -1686,6 +1717,7 @@ void SnowstormHost::Execute(ss::Actions &actions) {
             },
             action);
     }
+    ReturnWithdrawn(withdrawn);
     for (auto &[peer, entries] : requests) {
         size_t begin{0};
         while (begin < entries.size()) {
@@ -2532,6 +2564,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
         m_frozen_keys.clear();
         m_frozen_outside_mempool = false;
         m_hold_evictable.clear();
+        m_withdrawn.clear();
     }
     // A body the tip unfroze is due again. Age runs from admission, so it may be
     // due at once.
@@ -2785,8 +2818,13 @@ void SnowstormHost::HandleHeldEvictable(const ss::HeldEvictable &action) {
         // A mempool body's room moves to holding, under the mempool lock the
         // owner never takes, so on the job thread; its descendants' in steps.
         ++m_room_visits;
-        if (!PushJob(JobMoveRoom{m_tip, SnowstormHolding::KeyOf(*it->second.tx),
-                                 action.incarnation, {}, false})) {
+        {
+            StdLockGuard frozen_lock(m_frozen_mutex);
+            m_withdrawn.erase(SnowstormHolding::KeyOf(*it->second.tx));
+        }
+        if (!PushJob(JobMoveRoom{m_tip, m_tip_generation.load(),
+                                 SnowstormHolding::KeyOf(*it->second.tx), action.incarnation, {},
+                                 false})) {
             // Its room stays with the mempool part until the tip.
             ++m_room_visits_lost;
         }
@@ -2798,23 +2836,39 @@ void SnowstormHost::HandleHeldEvictable(const ss::HeldEvictable &action) {
     m_hold_evictable[SnowstormHolding::KeyOf(*it->second.tx)] = action.incarnation;
 }
 
-void SnowstormHost::HandleHeldEvictableWithdrawn(const ss::HeldEvictableWithdrawn &action) {
+void SnowstormHost::HandleHeldEvictableWithdrawn(const ss::HeldEvictableWithdrawn &action,
+                                                 Withdrawals &pending) {
     // A body the host no longer tracks, or another incarnation, was never
     // named by this, and a drop has already ended what it had.
     const auto it{m_shadow.find(action.key)};
     if (it == m_shadow.end() || it->second.entry_id != action.incarnation) return;
     ++m_room_withdrawals;
     const auto key{SnowstormHolding::KeyOf(*it->second.tx)};
+    StdLockGuard frozen_lock(m_frozen_mutex);
+    ++m_naming_epoch;
     if (!it->second.held) {
-        // Ended as a drop would end it, so the drop's own end finds nothing.
-        if (!PushJob(JobReturnRoom{m_tip, key})) ++m_room_withdrawals_lost;
+        // Out of first place at once; its record ends on the job thread, as a
+        // drop would end it, so the drop's own end finds nothing.
+        const uint64_t token{++m_withdrawal_tokens};
+        m_withdrawn[key] = token;
+        pending.emplace_back(key, token);
         return;
     }
-    StdLockGuard frozen_lock(m_frozen_mutex);
     if (auto named{m_hold_evictable.find(key)};
         named != m_hold_evictable.end() && named->second == action.incarnation) {
         m_hold_evictable.erase(named);
     }
+}
+
+void SnowstormHost::ReturnWithdrawn(Withdrawals &pending) {
+    if (pending.empty()) return;
+    const size_t count{pending.size()};
+    // A lost job leaves the bodies out of first place, and their room moved
+    // until a drop or the tip.
+    if (!PushJob(JobReturnRoom{m_tip, m_tip_generation.load(), std::move(pending)})) {
+        m_room_withdrawals_lost += count;
+    }
+    pending.clear();
 }
 
 void SnowstormHost::HandleMisbehavior(const ss::PeerMisbehaved &action) {
@@ -3114,12 +3168,13 @@ bool SnowstormHost::MakeStepRoom(SnowstormHolding::Progress &progress,
     return HoldingUsage() <= limit();
 }
 
-bool SnowstormHost::EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation) const {
+bool SnowstormHost::EvictableFirst(const SnowstormHolding::Key &key, uint64_t incarnation,
+                                   bool named_too) const {
     AssertLockHeld(m_mempool.cs);
     const auto *body{m_holding->Find(key)};
     StdLockGuard frozen_lock(m_frozen_mutex);
     if (auto named{m_hold_evictable.find(key)};
-        named != m_hold_evictable.end() && named->second == incarnation) {
+        named_too && named != m_hold_evictable.end() && named->second == incarnation) {
         return true;
     }
     // A held loser of a frozen batch: it can never be mined or move in.
@@ -3136,6 +3191,13 @@ void SnowstormHost::EvictNamedMempool(size_t usage, const std::function<size_t()
     for (const auto &key : named) {
         if (HoldingUsage() + usage <= limit() || m_room_present == 0) break;
         if (protect && m_holding->InSet(*protect, key)) continue;
+        // Withdrawn, with its record still to end: no longer first.
+        if ([&] {
+                StdLockGuard frozen_lock(m_frozen_mutex);
+                return m_withdrawn.count(key) != 0;
+            }()) {
+            continue;
+        }
         const auto entry{m_mempool.GetIter(key.txid)};
         if (!entry || (**entry)->GetTx().GetHash() != key.hash) continue;
         // A frozen descendant, held or in the mempool part, stays, and so its
@@ -3557,7 +3619,8 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // Holding's memory limit for this body: its own share, or more while the
     // mempool part leaves room unused. Room the mempool part borrowed of
     // holding's share is taken back below, from its lowest fee rate.
-    const size_t usage{SnowstormHolding::UsageOf(*tx)};
+    // Its own memory and what its outpoints add to the one-shot counts.
+    const size_t usage{SnowstormHolding::UsageOf(*tx) + holding.CountGrowthOf(*tx, spender_of)};
     // Room moved to holding by namings counts as holding's, and the moved
     // bodies the mempool part still keeps use it.
     SettleGrace(max_size);
@@ -3567,37 +3630,11 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         EvictNamedMempool(usage, limit_now, ancestry.set ? &*ancestry.set : nullptr);
     }
     const size_t holding_limit{limit_now()};
-    // Kept progress goes only to more charged work: this body's own steps.
-    SnowstormHolding::ProgressCredit credit{SnowstormHolding::CreditOf(progress), key, {}, 0};
-    const auto plan{holding.PlanRoom(
-        tx->GetTotalSize(), fee, holding.HeldAncestors(*tx),
-        [&](const SnowstormHolding::Key &candidate) {
-            StdLockGuard frozen_lock(m_frozen_mutex);
-            return m_frozen_keys.count(candidate) != 0;
-        },
-        [&](const SnowstormHolding::Key &candidate, uint64_t incarnation)
-            NO_THREAD_SAFETY_ANALYSIS { return EvictableFirst(candidate, incarnation); },
-        Less(holding_limit, m_room_present), usage, &credit)};
-    if (!plan) {
-        const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
-        // A body sharing nothing could not set a mark, and is no candidate.
-        if (shared.empty()) return AdmissionVerdict::REFUSED_RESOURCE;
-        listed = to_keys(shared);
-        from_size = true;
-        budget.need = usage;
-        return AdmissionVerdict::REFUSED_HOLD_LIMIT;
-    }
-    if (m_hold_hook) m_hold_hook(SnowstormHoldPoint::COMMIT);
-    SnowstormHolding::Body body;
-    body.tx = tx;
-    body.entry_id = m_mempool.AllocateEntryId();
-    body.fee = fee;
-    body.sig_checks = sig_checks;
-    body.first_donor = donor;
-    body.parents = std::move(ancestry.parents);
-    body.ancestry = std::move(ancestry.set);
-    body.walk_refs = std::move(ancestry.walk_refs);
-    const uint64_t entry_id{body.entry_id};
+    // Its own ancestors stay: its ancestry set, already paid for, has them.
+    const auto own{[&](const SnowstormHolding::Key &member) NO_THREAD_SAFETY_ANALYSIS {
+        return holding.InSet(*ancestry.set, member);
+    }};
+    const uint64_t entry_id{m_mempool.AllocateEntryId()};
     // The owner records a freeze under the frozen lock, which needs no
     // consensus lock, so one can come at any time, even between the steps of
     // this one. The last check, the evictions, the count and the insertion are
@@ -3605,9 +3642,43 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // or comes after the body is held, as for any held loser. The journal hears
     // of it all after the lock, still under the mempool lock.
     std::vector<SnowstormHolding::Body> evicted;
-    {
+    // A withdrawal between the plan and the lock may have taken a planned body
+    // out of first place, so the plan is made again without the named ones:
+    // no withdrawal changes that one.
+    for (const bool named : {true, false}) {
+        const uint64_t naming{[&] {
+            StdLockGuard frozen_lock(m_frozen_mutex);
+            return m_naming_epoch;
+        }()};
+        // Kept progress goes only to more charged work: this body's own steps.
+        SnowstormHolding::ProgressCredit credit{SnowstormHolding::CreditOf(progress), key, {}, 0};
+        const auto plan{holding.PlanRoom(
+            tx->GetTotalSize(), fee, own,
+            [&](const SnowstormHolding::Key &candidate) {
+                StdLockGuard frozen_lock(m_frozen_mutex);
+                return m_frozen_keys.count(candidate) != 0;
+            },
+            [&](const SnowstormHolding::Key &candidate, uint64_t incarnation)
+                NO_THREAD_SAFETY_ANALYSIS {
+                return EvictableFirst(candidate, incarnation, named);
+            },
+            Less(holding_limit, m_room_present), usage, &credit)};
+        if (!plan) {
+            const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
+            // A body sharing nothing could not set a mark, and is no candidate.
+            if (shared.empty()) return AdmissionVerdict::REFUSED_RESOURCE;
+            listed = to_keys(shared);
+            from_size = true;
+            budget.need = usage;
+            return AdmissionVerdict::REFUSED_HOLD_LIMIT;
+        }
+        if (m_hold_hook) m_hold_hook(SnowstormHoldPoint::COMMIT);
         StdLockGuard frozen_lock(m_frozen_mutex);
         if (SpendsFrozenInputLocked(*tx)) return AdmissionVerdict::REFUSED_FROZEN_CONFLICT;
+        if (named && m_naming_epoch != naming) {
+            ++m_plans_redone;
+            continue;
+        }
         for (const auto &key_out : *plan) {
             if (auto removed{holding.Remove(key_out)}) evicted.push_back(std::move(*removed));
         }
@@ -3616,8 +3687,18 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
             ++m_progress_evicted;
         }
         progress.spent += credit.spent;
+        SnowstormHolding::Body body;
+        body.tx = tx;
+        body.entry_id = entry_id;
+        body.fee = fee;
+        body.sig_checks = sig_checks;
+        body.first_donor = donor;
+        body.parents = std::move(ancestry.parents);
+        body.ancestry = std::move(ancestry.set);
+        body.walk_refs = std::move(ancestry.walk_refs);
         holding.CountOutpoints(*tx, spender_of);
         holding.Insert(std::move(body));
+        break;
     }
     for (const auto &removed : evicted) {
         ++m_hold_evictions;
@@ -3730,6 +3811,8 @@ void SnowstormHost::AdmissionThread() {
             }
             m_hold_progress.store(m_holding->ProgressCount());
             m_hold_walk_sets.store(m_holding->WalkSetCount());
+            m_rehold_walked.store(m_holding->InsertWalked());
+            m_held_ancestor_visits.store(m_holding->AncestorVisits());
         }
         m_admission_busy_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                             std::chrono::steady_clock::now() - started)
@@ -3893,10 +3976,12 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             m_moving_in = MovingIn{key, {}};
         }
         const MempoolAcceptResult result{m_chainman.ProcessTransaction(winner)};
+        if (m_hold_hook) m_hold_hook(SnowstormHoldPoint::MOVE_IN);
         LOCK(m_mempool.cs);
         const MovingIn moving{std::move(*m_moving_in)};
         m_moving_in.reset();
-        if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
+        if (result.m_result_type == MempoolAcceptResult::ResultType::VALID &&
+            m_mempool.exists(winner->GetId())) {
             ++m_winners_moved;
             job.relay.push_back(winner->GetId());
             continue;
@@ -3910,10 +3995,11 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             continue;
         }
         held->entry_id = m_mempool.AllocateEntryId();
-        // Its parents may have moved in meanwhile: link and build it afresh.
+        // Its parents may have moved in meanwhile: it links afresh. Its ancestry
+        // set stays: moving in changes no key, an ancestor gone took it with it
+        // (checked below), and a replaced one is its substitute. Building the
+        // set again would be an uncharged walk of the whole chain.
         held->parents.reset();
-        held->ancestry.reset();
-        held->walk_refs.clear();
         const uint64_t entry_id{held->entry_id};
         const NodeId first_donor{held->first_donor};
         // A frozen body is then in no pool. The journal has had its removal;
@@ -3952,13 +4038,14 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             lose(m_winners_lost_parent, "a parent went with it");
             continue;
         }
-        // Its ancestry is built again, and it isn't held if that conflicts.
+        // With its ancestry kept, it is held as it was.
         if (!m_holding->Insert(std::move(*held))) {
             lose(m_winners_lost_conflict, "its rebuilt ancestry conflicts");
             continue;
         }
         m_journal->OnTxHeld(winner, entry_id, first_donor);
         ++m_winners_trimmed;
+        m_rehold_walked.store(m_holding->InsertWalked());
     }
     return job.moved >= job.winners.size();
 }
@@ -4007,7 +4094,9 @@ bool SnowstormHost::ReplaceVariantLocked(const CTransactionRef &winner,
 bool SnowstormHost::RunMoveRoomStep(JobMoveRoom &job) {
     LOCK(cs_main);
     const CBlockIndex *tip{m_chainman.ActiveTip()};
-    if (!tip || tip->GetBlockHash() != job.tip) {
+    // The same tip after a change back to it is another tip's naming.
+    if (!tip || tip->GetBlockHash() != job.tip ||
+        job.tip_generation != m_tip_generation.load()) {
         ++m_room_visits_stale;
         return true;
     }
@@ -4098,12 +4187,21 @@ void SnowstormHost::RunReturnRoom(const JobReturnRoom &job) {
     LOCK(cs_main);
     const CBlockIndex *tip{m_chainman.ActiveTip()};
     // The tip returned every record; one there now is a later naming's.
-    if (!tip || tip->GetBlockHash() != job.tip) {
-        ++m_room_withdrawals_stale;
+    if (!tip || tip->GetBlockHash() != job.tip ||
+        job.tip_generation != m_tip_generation.load()) {
+        m_room_withdrawals_stale += job.named.size();
         return;
     }
     LOCK(m_mempool.cs);
-    ReturnRoom(job.named);
+    for (const auto &[key, token] : job.named) {
+        ReturnRoom(key);
+        StdLockGuard frozen_lock(m_frozen_mutex);
+        // Withdrawn again since, or named again: that one's own.
+        if (auto withdrawn{m_withdrawn.find(key)};
+            withdrawn != m_withdrawn.end() && withdrawn->second == token) {
+            m_withdrawn.erase(withdrawn);
+        }
+    }
 }
 
 void SnowstormHost::ReturnRoom(const SnowstormHolding::Key &named) {
@@ -4625,6 +4723,9 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("hold_step_units", m_hold_step_units.load());
     diag.pushKV("hold_progress", m_hold_progress.load());
     diag.pushKV("hold_walk_sets", m_hold_walk_sets.load());
+    diag.pushKV("rehold_walked", m_rehold_walked.load());
+    diag.pushKV("held_ancestor_visits", m_held_ancestor_visits.load());
+    diag.pushKV("plans_redone", m_plans_redone.load());
     diag.pushKV("map_errors", m_map_errors.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
     diag.pushKV("admission_lock_us", m_admission_lock_us.load());

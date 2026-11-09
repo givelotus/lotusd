@@ -152,7 +152,8 @@ BOOST_AUTO_TEST_CASE(a_full_set_displaces_named_then_cheaper_never_frozen) {
     BOOST_REQUIRE(plan);
     BOOST_CHECK((*plan)[0] == key(middle));
     // So does a new body's own ancestor.
-    plan = set.PlanRoom(size, 250 * SATOSHI, {key(cheap)}, NOT_FROZEN, NOT_NAMED);
+    const auto own_cheap{[&](const SnowstormHolding::Key &k) { return k == key(cheap); }};
+    plan = set.PlanRoom(size, 250 * SATOSHI, own_cheap, NOT_FROZEN, NOT_NAMED);
     BOOST_REQUIRE(plan);
     BOOST_CHECK((*plan)[0] == key(middle));
 }
@@ -176,6 +177,54 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
         return k == SnowstormHolding::KeyOf(*child);
     }};
     BOOST_CHECK(!set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, keep, NOT_NAMED));
+}
+
+BOOST_AUTO_TEST_CASE(a_plan_walks_each_held_body_about_once) {
+    // A held chain whose leaf is frozen, cheapest at the top: each body's cone
+    // reaches the leaf, so none can go. Walking each cone afresh would visit
+    // about N*N/2 bodies under the consensus locks.
+    constexpr size_t N{60};
+    SnowstormHolding set{Small(N + 1)};
+    std::vector<CTransactionRef> chain{Body({COutPoint{TxIdOf(1), 0}})};
+    for (size_t n{1}; n < N; ++n) chain.push_back(Body({COutPoint{chain.back()->GetId(), 0}}));
+    for (size_t n{0}; n < N; ++n) Add(set, chain[n], int64_t(100 + n) * SATOSHI);
+    const auto other{Body({COutPoint{TxIdOf(2), 0}})};
+    Add(set, other, 1000 * SATOSHI);
+    const auto leaf{SnowstormHolding::KeyOf(*chain.back())};
+    const auto frozen{[&](const SnowstormHolding::Key &k) { return k == leaf; }};
+    const uint64_t before{set.PlanVisits()};
+    const auto plan{set.PlanRoom(other->GetTotalSize(), 2000 * SATOSHI, {}, frozen, NOT_NAMED)};
+    BOOST_REQUIRE(plan);
+    BOOST_REQUIRE_EQUAL(plan->size(), 1U);
+    BOOST_CHECK((*plan)[0] == SnowstormHolding::KeyOf(*other));
+    BOOST_CHECK_LE(set.PlanVisits() - before, 3 * N);
+}
+
+BOOST_AUTO_TEST_CASE(a_plan_counts_what_a_body_adds_to_the_counts) {
+    // §1.5 item 11: the one-shot counts are holding's room, so a plan fits
+    // what a body's outpoints add to them as well as the body.
+    SnowstormHolding set{Small(16)};
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto first{Body(inputs)};
+    const auto second{Body(inputs, 1)};
+    const auto spender{[&](const COutPoint &) -> std::optional<TxHash> {
+        return first->GetHash();
+    }};
+    for (const CTransactionRef &tx : {first, second}) {
+        const size_t before{set.Usage()};
+        const size_t growth{set.CountGrowthOf(*tx, NO_SPENDER)};
+        set.CountOutpoints(*tx, NO_SPENDER);
+        BOOST_CHECK_GT(growth, 0U);
+        BOOST_CHECK_EQUAL(set.Usage() - before, growth);
+    }
+    // Counted again, a body adds nothing; another spender in the mempool does.
+    BOOST_CHECK_EQUAL(set.CountGrowthOf(*first, NO_SPENDER), 0U);
+    const auto third{Body(inputs, 2)};
+    const size_t before{set.Usage()};
+    const size_t growth{set.CountGrowthOf(*third, spender)};
+    set.CountOutpoints(*third, spender);
+    BOOST_CHECK_EQUAL(set.Usage() - before, growth);
 }
 
 BOOST_AUTO_TEST_CASE(one_shot_counts_are_charged_to_holdings_room) {

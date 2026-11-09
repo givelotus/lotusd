@@ -217,6 +217,9 @@ struct OrderSetup : public TestChain100Setup {
     std::function<void()> at_commit;
     //! Run once between two steps of moving a named body's room.
     std::function<void()> between_room_steps;
+    //! Run by the jobs thread with cs_main held, after a drop offered a winner
+    //! to the mempool.
+    std::function<void()> at_move_in;
     ss::TipChanged tip;
     static constexpr NodeId PEER_A{10};
     static constexpr NodeId PEER_B{11};
@@ -249,6 +252,7 @@ struct OrderSetup : public TestChain100Setup {
                 if (point == node::SnowstormHoldPoint::ROOM_STEP && between_room_steps) {
                     between_room_steps();
                 }
+                if (point == node::SnowstormHoldPoint::MOVE_IN && at_move_in) at_move_in();
             });
         host->Start();
         BOOST_REQUIRE(state->WaitFor([&] {
@@ -1496,6 +1500,9 @@ BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {
                     ss::BodyStatus::held);
     }
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 10);
+    // Each commit protects its held ancestors through the ancestry set it
+    // paid for, with no walk of the held chain under the consensus locks.
+    BOOST_CHECK_EQUAL(RoomDiag("held_ancestor_visits"), 0);
 }
 
 BOOST_AUTO_TEST_CASE(a_held_body_over_a_long_mempool_chain_is_held) {
@@ -1733,6 +1740,39 @@ BOOST_AUTO_TEST_CASE(a_winner_moved_into_a_full_mempool_keeps_its_cheapest_paren
     BOOST_CHECK(InMempool(winner));
     BOOST_CHECK_EQUAL(RoomDiag("winners_lost_parent"), 0);
     BOOST_CHECK_NO_THROW(PrepareBlock(GetConfig(), m_node, wallet.script_pub_key));
+}
+
+BOOST_AUTO_TEST_CASE(a_winner_gone_as_it_moved_in_is_held_again_without_a_walk) {
+    // A frozen winner in no pool after its move-in is held again with the
+    // ancestry it had: building it afresh would be a walk of its whole chain
+    // in one step of the drop, charged to no one.
+    StartHost();
+    const auto parent{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2,
+                                                  true, 1)};
+    AdmitDirectly(parent);
+    AdmitDirectly(admission_test::SignedChild(wallet, parent, 0, true, 30));
+    const auto winner{admission_test::SignedChild(wallet, parent, 0, true, 0)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    // Since frozen bodies are exempt from the trim, only this takes one.
+    bool removed{false};
+    at_move_in = [&] {
+        if (removed) return;
+        removed = true;
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*winner, MemPoolRemovalReason::SIZELIMIT);
+    };
+    Freeze({winner});
+    BOOST_CHECK(MempoolReaches([&] {
+        return HostCounter("winners_moved") + HostCounter("winners_trimmed") +
+                   RoomDiag("winners_lost_parent") + RoomDiag("winners_lost_conflict") >= 1;
+    }));
+    Settle();
+    at_move_in = {};
+    BOOST_CHECK(removed);
+    BOOST_CHECK_EQUAL(HostCounter("winners_trimmed"), 1);
+    BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*winner).has_value()));
+    BOOST_CHECK(InMempool(parent));
+    BOOST_CHECK_EQUAL(RoomDiag("rehold_walked"), 0);
 }
 
 BOOST_AUTO_TEST_CASE(a_frozen_held_bodys_cheapest_mempool_parent_survives_a_trim) {
@@ -2010,6 +2050,121 @@ BOOST_AUTO_TEST_CASE(a_wide_cone_moves_every_childs_room_though_children_leave_b
     between_room_steps = {};
     BOOST_CHECK(once);
     BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), cone_usage);
+}
+
+BOOST_AUTO_TEST_CASE(many_withdrawals_and_a_freeze_lose_no_job) {
+    // One return job carries every withdrawal of a call, so a freeze with more
+    // named mempool losers than the job queue holds keeps its drop, and each
+    // withdrawn body is out of first place at once.
+    StartHost();
+    const auto fan{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 250,
+                                               true, 300000)};
+    AdmitDirectly(fan);
+    std::vector<CTransactionRef> children;
+    for (uint32_t i{0}; i < 250; ++i) {
+        children.push_back(admission_test::SignedChild(wallet, fan, i, true, 2));
+        AdmitDirectly(children.back());
+    }
+    const auto [loser, winner]{Conflict()};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    // The jobs thread waits inside the fan's visit while the owner queues.
+    std::atomic<bool> entered{false}, release{false};
+    // Released however the case ends, so the jobs thread can stop.
+    struct Release {
+        std::atomic<bool> &release;
+        ~Release() { release = true; }
+    } releasing{release};
+    between_room_steps = [&] {
+        if (entered.exchange(true)) return;
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    };
+    Name(fan);
+    BOOST_REQUIRE(MempoolReaches([&] { return entered.load(); }));
+    {
+        std::lock_guard lock{state->mutex};
+        for (size_t i{0}; i < 70; ++i) {
+            const auto &tx{children[i]};
+            const uint64_t incarnation{WITH_LOCK(
+                m_node.mempool->cs,
+                return (**m_node.mempool->GetIter(tx->GetId()))->GetEntryId())};
+            state->script.push_back(ss::HeldEvictableWithdrawn{
+                ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())}, incarnation});
+        }
+    }
+    SendCore(PEER_A);
+    Settle();
+    Freeze({winner});
+    const int64_t withdrawals{RoomDiag("room_withdrawals")};
+    const int64_t withdrawals_lost{RoomDiag("room_withdrawals_lost")};
+    const int64_t drops_lost{HostCounter("loser_jobs_lost")};
+    release = true;
+    BOOST_CHECK(MempoolReaches([&] { return InMempool(winner); }));
+    between_room_steps = {};
+    BOOST_CHECK_EQUAL(withdrawals, 70);
+    BOOST_CHECK_EQUAL(withdrawals_lost, 0);
+    BOOST_CHECK_EQUAL(drops_lost, 0);
+    BOOST_CHECK(!InMempool(loser));
+}
+
+BOOST_AUTO_TEST_CASE(a_naming_queued_across_a_change_back_to_its_tip_moves_nothing) {
+    // A naming is for its tip's records. A tip that changes and comes back
+    // has the same hash and new records, so the move is checked by the
+    // owner's count of tips. A disconnect also puts the whole mempool back
+    // with new incarnations, which the move checks as well: the count is the
+    // check that doesn't depend on that.
+    StartHost();
+    CreateAndProcessBlock({}, GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    const auto fan{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 250,
+                                               true, 300000)};
+    AdmitDirectly(fan);
+    for (uint32_t i{0}; i < 250; ++i) {
+        AdmitDirectly(admission_test::SignedChild(wallet, fan, i, true, 2));
+    }
+    const auto target{NewTx()};
+    AdmitDirectly(target);
+    Settle();
+    std::atomic<bool> entered{false}, release{false};
+    // Released however the case ends, so the jobs thread can stop.
+    struct Release {
+        std::atomic<bool> &release;
+        ~Release() { release = true; }
+    } releasing{release};
+    between_room_steps = [&] {
+        if (entered.exchange(true)) return;
+        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    };
+    Name(fan);
+    BOOST_REQUIRE(MempoolReaches([&] { return entered.load(); }));
+    Name(target);
+    const uint64_t incarnation{IncarnationOf(target)};
+    CBlockIndex *const block{WITH_LOCK(cs_main, return m_node.chainman->ActiveTip())};
+    const auto tips{[&] { return state->Count(Index<ss::TipChanged>()); }};
+    size_t seen{tips()};
+    {
+        BlockValidationState valid;
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(valid, block));
+    }
+    BOOST_REQUIRE(MempoolReaches([&] { return tips() > seen; }));
+    Settle();
+    seen = tips();
+    {
+        WITH_LOCK(cs_main, m_node.chainman->ActiveChainstate().ResetBlockFailureFlags(block));
+        BlockValidationState valid;
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(valid));
+    }
+    BOOST_REQUIRE(MempoolReaches([&] { return tips() > seen; }));
+    Settle();
+    BOOST_REQUIRE(tip_hash() == block->GetBlockHash());
+    BOOST_REQUIRE(InMempool(target));
+    BOOST_CHECK_NE(IncarnationOf(target), incarnation);
+    release = true;
+    BOOST_CHECK(MempoolReaches([&] {
+        return RoomDiag("room_visits_stale") >= 2 || RoomDiag("room_moved_bytes") > 0;
+    }));
+    Settle();
+    between_room_steps = {};
+    BOOST_CHECK_EQUAL(RoomDiag("room_moved_bytes"), 0);
+    BOOST_CHECK_GE(RoomDiag("room_visits_stale"), 2);
 }
 
 BOOST_AUTO_TEST_CASE(a_tip_returns_room_a_naming_moved) {
@@ -2343,6 +2498,47 @@ BOOST_AUTO_TEST_CASE(a_withdrawn_held_body_isnt_evicted_first) {
     AdmitDirectly(admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 2));
     const auto arrival{admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 100000)};
     BOOST_CHECK(FetchAndOutcome(PEER_A, 100, arrival).status == ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("hold_evictions"), 1);
+    LOCK(m_node.mempool->cs);
+    BOOST_CHECK(host->FindHeld(*named));
+    size_t gone{0};
+    for (const auto &tx : cheap) gone += !host->FindHeld(*tx);
+    BOOST_CHECK_EQUAL(gone, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(a_naming_withdrawn_before_the_commit_saves_its_body) {
+    // §6.11: the owner can withdraw a naming between a plan and its commit,
+    // which plans again by fee rate alone, so the arrival evicts a cheap body.
+    args.ForceSetArg("-snowstormmaxset", "64");
+    args.ForceSetArg("-snowstormholdperdonor", "100");
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+    const auto named{admission_test::SignedSpend(wallet, {output}, 2, true, 900000)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, named).status == ss::BodyStatus::held);
+    std::vector<CTransactionRef> cheap;
+    for (uint32_t i{0}; i < 15; ++i) {
+        const auto [first, second]{Conflict()};
+        BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2 + i, second).status == ss::BodyStatus::held);
+        cheap.push_back(second);
+    }
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 16);
+    NameHeld(named);
+    const uint64_t incarnation{IncarnationOf(named)};
+    bool withdrawn{false};
+    at_commit = [&] {
+        if (withdrawn) return;
+        withdrawn = true;
+        Withdraw(named, incarnation);
+    };
+    const auto arrival_output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 2));
+    const auto arrival{admission_test::SignedSpend(wallet, {arrival_output}, 2, true, 100000)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 100, arrival).status == ss::BodyStatus::held);
+    at_commit = {};
+    BOOST_CHECK(withdrawn);
+    BOOST_CHECK_EQUAL(RoomDiag("room_withdrawals"), 1);
+    BOOST_CHECK_EQUAL(RoomDiag("plans_redone"), 1);
     BOOST_CHECK_EQUAL(HostCounter("hold_evictions"), 1);
     LOCK(m_node.mempool->cs);
     BOOST_CHECK(host->FindHeld(*named));
