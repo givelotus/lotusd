@@ -5596,5 +5596,69 @@ BOOST_AUTO_TEST_CASE(only_a_rival_moved_in_and_still_stored_in_pins_a_candidate)
     BOOST_CHECK(body_of(stats(), y).effective_in);
 }
 
+/** §5.4 (v5.32): a cut returns a FINAL-out body to U with no item, withdraws its name, and selects it
+ * IN again for a fresh vote. Here W empties when the host removes the only body still in it. */
+BOOST_AUTO_TEST_CASE(a_cut_withdraws_a_voted_out_body_and_selects_it_again) {
+    auto node = connected_node(8);
+    const auto anchor = tx(6), body = tx(1);
+    node.apply(tip_event({{anchor, 1}, {body, 2}}), 0);
+    Time now = 0;
+    Actions named;
+    for (int i = 0; i < 60 && body_of(node.stats(), body).body_class != BodyClass::retired; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            const auto actions = node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, sorted_ids({anchor})))}, now);
+            named.insert(named.end(), actions.begin(), actions.end());
+        }
+    }
+    BOOST_REQUIRE(body_of(node.stats(), body).body_class == BodyClass::retired);
+    BOOST_REQUIRE_EQUAL(count_of<HeldEvictable>(named), 1U);
+    node.apply(removal(anchor, 1, 2), now);
+    BOOST_REQUIRE(node.stats().idle);
+    const auto cuts = node.stats().counters.cuts_performed;
+    Actions cut;
+    for (int i = 0; i < 4 && node.stats().counters.cuts_performed == cuts; ++i) {
+        const auto actions = node.apply(TimerFired{}, now += 1000000);
+        cut.insert(cut.end(), actions.begin(), actions.end());
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.cuts_performed, cuts + 1);
+    BOOST_REQUIRE_EQUAL(count_of<HeldEvictableWithdrawn>(cut), 1U);
+    const auto withdrawn = std::find_if(cut.begin(), cut.end(), [](const Action &a) { return std::holds_alternative<HeldEvictableWithdrawn>(a); });
+    BOOST_CHECK(std::get<HeldEvictableWithdrawn>(*withdrawn).key == (TxKey{body->txid(), body->tx_hash()}));
+    BOOST_CHECK(body_of(stats, body).body_class == BodyClass::active);
+    const auto &item = item_of(stats, id_of(body));
+    BOOST_CHECK(item.preference == Preference::in);
+    BOOST_CHECK(item.finality == Finality::none);
+    BOOST_CHECK_EQUAL(item.count_out, 0U);
+}
+/** §5.5 (v5.32): at rollover, a retired body the yield didn't take is withdrawn before the batch is
+ * reported, once, and the rollover's cut selects it again. */
+BOOST_AUTO_TEST_CASE(a_rollover_withdraws_each_named_body_it_returns) {
+    Yielding f;
+    const auto anchor = tx(1), lost = tx(2), other = tx(3);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}, {other, 3}}), 0);
+    const auto retired = [&](const TxHandle &b) { return body_of(f.node.stats(), b).body_class == BodyClass::retired; };
+    vote_until(f, sorted_ids({anchor}), [&] { return retired(lost) && retired(other); });
+    f.enter_catchup();
+    const auto network = sorted_ids({anchor, lost});
+    f.ordinary(network);
+    const auto ended = trial_until_yield(f, network);
+    BOOST_REQUIRE_EQUAL(frozen_in(ended).batch.size(), 2U);
+    const TxKey other_key{other->txid(), other->tx_hash()};
+    std::size_t other_withdrawn = 0, frozen_at = ended.size(), withdrawn_at = ended.size();
+    for (std::size_t i = 0; i < ended.size(); ++i) {
+        if (const auto *w = std::get_if<HeldEvictableWithdrawn>(&ended[i]); w != nullptr && w->key == other_key) {
+            ++other_withdrawn;
+            withdrawn_at = i;
+        }
+        if (std::holds_alternative<Frozen>(ended[i])) frozen_at = i;
+    }
+    BOOST_CHECK_EQUAL(count_of<HeldEvictableWithdrawn>(ended), 2U);
+    BOOST_CHECK_EQUAL(other_withdrawn, 1U);
+    BOOST_CHECK_LT(withdrawn_at, frozen_at);
+    BOOST_CHECK(body_of(f.node.stats(), other).body_class == BodyClass::active);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

@@ -495,6 +495,7 @@ private:
     void end_trial(bool changed);
     void apply_yield(const YieldPlan &plan);
     void withdraw_evictable(BodyPtr body);
+    void withdraw_discarded_names();
     void clear_yield_run() noexcept;
     void clear_yield_epoch() noexcept;
     void evaluate_freeze();
