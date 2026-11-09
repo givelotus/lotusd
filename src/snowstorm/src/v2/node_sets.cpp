@@ -269,8 +269,8 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             out_.emplace_back(HeldEvictable{body->key(), body->incarnation});
             body->named_evictable = true;
         }
-        // A dormant record, or a target while idle whose item state is discarded [D9].
-        if (!targeted || is_idle()) end_record(id, true);
+        // Row 1 took every live target, so this record is dormant and is consumed [D9].
+        end_record(id, true);
     }
     // §8.5: conflict sets and parents count every tracked body, so an open one can change W.
     if (touches_active(body)) recompute_candidate();
