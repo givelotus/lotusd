@@ -245,3 +245,161 @@ BOOST_AUTO_TEST_CASE(T30_k_raised_at_an_idle_cut_clears_kept_runs_and_keeps_coun
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+namespace {
+constexpr std::uint64_t M8 = 8;
+constexpr std::uint64_t P8 = 2 * M8 + 32;                          // §12: P=2M+32.
+constexpr std::uint64_t DONOR8 = std::max<std::uint64_t>(16, P8 / 8); // §12: live records charged to one first donor.
+/** Waits for a round that samples `peer`. That slot discloses `ids` with c, and the rest abstain. */
+void disclose_from(Driver &d, PeerId peer, ShortId idc, IdSet ids) {
+    ids.insert(idc);
+    for (unsigned round = 0; round < 32; ++round) {
+        d.await();
+        const auto polls = d.polls();
+        const auto mine = std::find_if(polls.begin(), polls.end(), [peer](const PollRecord &p) { return p.peer == peer; });
+        if (mine == polls.end()) {
+            d.abstain_all();
+            continue;
+        }
+        for (const auto &poll : polls) {
+            if (poll.peer != peer) {
+                d.send(poll, abstain_reply(poll.poll, oracle_wire::RESOURCE_LIMITED));
+                continue;
+            }
+            auto claim = holding(ids);
+            claim.root = other_root(poll.poll.root);
+            d.send(poll, diff_reply(poll, claim));
+        }
+        return;
+    }
+    BOOST_FAIL("the peer was never sampled");
+}
+/** Bodies x_0.. that stay Pending at every peer, with their IDs. */
+struct Stalled {
+    std::vector<TxHandle> bodies;
+    IdSet ids;
+    Stalled(Scripted &s, std::uint64_t seed, std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i) {
+            bodies.push_back(make_body(seed + i));
+            const auto id = s.host.id_of(s.node, bodies.back());
+            stall(s, id, bodies.back());
+            ids.insert(id);
+        }
+    }
+};
+/** Every voter lacks each Pending ID until none of `ids` has a record left. */
+void vote_out(Driver &d, Scripted &s, ShortId idc, const IdSet &ids) {
+    const auto live = [&] {
+        const auto st = s.host.stats(s.node);
+        return std::any_of(ids.begin(), ids.end(), [&](ShortId id) { return find_record(st, id) != nullptr; });
+    };
+    for (unsigned round = 0; round < 64 && live(); ++round) {
+        d.await();
+        vote(d, K8, {{idc, K8}});
+    }
+    BOOST_REQUIRE(!live());
+}
+std::set<ShortId> markers_of(const Stats &st) {
+    const auto markers = v527::final_out_markers(st);
+    BOOST_REQUIRE_MESSAGE(markers.has_value(), "final_out_markers is not reported");
+    return {markers->begin(), markers->end()};
+}
+bool contains_all(const std::set<ShortId> &set, const IdSet &ids) {
+    return std::all_of(ids.begin(), ids.end(), [&](ShortId id) { return set.count(id) != 0; });
+}
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
+
+// §8.4 and §12 v5.29 (the reviewer's clause): a donor whose disclosures were voted out keeps its markers' live-record slots
+// until the tip, within its max(16, floor(P/8)) limit. With M=8 that's 16. A donates 16 Pending IDs, which all end as markers.
+// A's next disclosure is refused by its limit, while B's disclosure of the same ID makes a record. The tip ends the markers and
+// frees A's slots.
+// Mutation: releasing a donor's slot at FINAL-out lets A's disclosure make a record; keeping the charge across the tip refuses
+// A's disclosure after it.
+BOOST_AUTO_TEST_CASE(T18_a_donor_keeps_its_markers_live_record_slots_until_the_tip) {
+    const auto c = make_body(0x18e0301);
+    Scripted s(0x18e0301, K8 + 1, M8, {c}, k8);
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c);
+    const PeerId a = s.peers[0], b = s.peers[1];
+    Stalled xs(s, 0x18e0310, DONOR8);
+    Stalled later(s, 0x18e0340, 2);
+    const auto y = *later.ids.begin(), z = *later.ids.rbegin();
+    disclose_from(d, a, idc, xs.ids);
+    auto st = s.host.stats(s.node);
+    for (const auto id : xs.ids) {
+        const auto *record = find_record(st, id);
+        BOOST_REQUIRE(record != nullptr);
+        BOOST_REQUIRE(!record->donors.empty());
+        BOOST_CHECK_EQUAL(record->donors.front(), a);
+    }
+    vote_out(d, s, idc, xs.ids);
+    st = s.host.stats(s.node);
+    BOOST_REQUIRE(contains_all(markers_of(st), xs.ids));
+    BOOST_CHECK_EQUAL(*v527::final_out_markers_refused(st), 0U);
+    // A is at its limit with markers alone: its disclosure of y is refused, counted, and fetches nothing.
+    const auto refusals = st.counters.donor_quota_refusals;
+    disclose_from(d, a, idc, {y});
+    st = s.host.stats(s.node);
+    BOOST_CHECK(find_record(st, y) == nullptr);
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, y), 0U);
+    BOOST_CHECK_EQUAL(st.counters.donor_quota_refusals, refusals + 1);
+    // B's limit is its own: its disclosure of y makes a record charged to B.
+    disclose_from(d, b, idc, {y});
+    st = s.host.stats(s.node);
+    const auto *record = find_record(st, y);
+    BOOST_REQUIRE(record != nullptr);
+    BOOST_CHECK_EQUAL(record->donors.front(), b);
+    // The tip ends the markers, and A's slots with them.
+    s.host.change_tip(s.node, tip_with({c}, 1));
+    st = s.host.stats(s.node);
+    BOOST_CHECK(markers_of(st).empty());
+    disclose_from(d, a, idc, {z});
+    st = s.host.stats(s.node);
+    record = find_record(st, z);
+    BOOST_REQUIRE(record != nullptr);
+    BOOST_CHECK_EQUAL(record->donors.front(), a);
+}
+
+// §8.4 and §12 v5.28/v5.29: markers share the bound P, 48 with M=8. Three donors fill it with 16 voted-out IDs each. A fourth
+// donor's ID then reaches FINAL-out with no marker kept: final_out_markers_refused counts it, its item ends as before v5.28,
+// and a later claim of it is an ordinary one, which makes a record and fetches.
+// Mutation: a marker past P grows the bound and fails the count; a refused marker kept as a retired ID leaves the later claim
+// without a record.
+BOOST_AUTO_TEST_CASE(T18_at_the_marker_bound_a_final_out_item_ends_without_a_marker) {
+    BOOST_REQUIRE_EQUAL(P8, 3 * DONOR8);
+    const auto c = make_body(0x18e0401);
+    Scripted s(0x18e0401, K8 + 1, M8, {c}, k8);
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c);
+    IdSet all;
+    for (std::size_t donor = 0; donor < 3; ++donor) {
+        Stalled xs(s, 0x18e0410 + 0x20 * donor, DONOR8);
+        disclose_from(d, s.peers[donor], idc, xs.ids);
+        all.insert(xs.ids.begin(), xs.ids.end());
+    }
+    BOOST_REQUIRE_EQUAL(all.size(), P8);
+    vote_out(d, s, idc, all);
+    auto st = s.host.stats(s.node);
+    BOOST_REQUIRE_EQUAL(markers_of(st).size(), P8);
+    BOOST_CHECK_EQUAL(*v527::final_out_markers_refused(st), 0U);
+    Stalled w(s, 0x18e0480, 1);
+    const auto idw = *w.ids.begin();
+    disclose_from(d, s.peers[3], idc, w.ids);
+    BOOST_REQUIRE(find_record(s.host.stats(s.node), idw) != nullptr);
+    vote_out(d, s, idc, w.ids);
+    st = s.host.stats(s.node);
+    BOOST_CHECK_EQUAL(*v527::final_out_markers_refused(st), 1U);
+    BOOST_CHECK_EQUAL(markers_of(st).size(), P8);
+    BOOST_CHECK(markers_of(st).count(idw) == 0);
+    BOOST_CHECK(find_item(st, idw) == nullptr);
+    // A later claim of w is an ordinary claim (§7.1 row 8): a record, and another fetch.
+    const auto fetches = fetches_of(s.host, s.node, idw);
+    disclose_from(d, s.peers[4], idc, w.ids);
+    st = s.host.stats(s.node);
+    BOOST_CHECK(find_record(st, idw) != nullptr);
+    BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idw), fetches + 1);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
