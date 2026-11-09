@@ -18,8 +18,8 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     if (!memory_.has_previous) return 0;
     auto at = memory_.end;
     if (memory_.no_observation) at = std::max(at, saturating_add(memory_.start, memory_.duration));
-    // §5.4: a repeated idle cut paces its next round like an idle one, and only that round.
-    if (is_idle() || pace_next_round_) at = std::max(at, saturating_add(memory_.start, config_.idle_poll_interval));
+    // §§5.4, 6.9: while W is empty, kept active bodies are polled no faster than the idle interval.
+    if (is_idle()) at = std::max(at, saturating_add(memory_.start, config_.idle_poll_interval));
     if (catchup_) {
         // §6.11: a node that can't exit slows to the standing interval.
         const bool standing = !catchup_frozen_ && now_ - catchup_entered_ >= config_.catchup_behind_wait;
@@ -41,7 +41,6 @@ void SnowstormNode::Impl::clear_nonterminal_runs() {
     clear_yield_run();
 }
 void SnowstormNode::Impl::open_round() {
-    pace_next_round_ = false;
     std::vector<PeerId> population;
     for (const auto &[peer, state] : peers_) {
         if (state.compatible && state.pollable) population.push_back(peer);

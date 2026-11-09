@@ -2720,7 +2720,6 @@ OpenRound next_round_when_due(SnowstormNode &node, Time &now, Time limit) {
 BOOST_AUTO_TEST_CASE(an_idle_cut_keeps_a_voted_down_body) {
     auto config = base_config(5);
     config.idle_poll_interval = 500000;
-    config.repeat_cut_hold = 0;
     SnowstormNode node(config);
     for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const auto body = tx(1), arrival = tx(2);
@@ -2768,10 +2767,9 @@ BOOST_AUTO_TEST_CASE(an_idle_cut_keeps_a_voted_down_body) {
     BOOST_CHECK_LT(start_of() - admitted_at, 500000);
 }
 /** §5.4: a tip reset ends the kept evidence, so a voted-down body is selected again and polled at once. */
-BOOST_AUTO_TEST_CASE(tip_reset_ends_cut_pacing) {
+BOOST_AUTO_TEST_CASE(a_tip_reset_ends_the_kept_evidence) {
     auto config = base_config(5);
     config.idle_poll_interval = 500000;
-    config.repeat_cut_hold = 0;
     SnowstormNode node(config);
     for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const auto body = tx(1);
@@ -3021,16 +3019,6 @@ BOOST_AUTO_TEST_CASE(plurality_floor_comes_from_config) {
     BOOST_CHECK_EQUAL(plurality_rounds(1, 12, 10), 0U);
     BOOST_CHECK_GT(plurality_rounds(1, 12, 11), 0U);
     BOOST_CHECK_EQUAL(plurality_rounds(0, 12, 11), 0U);
-}
-/** §5.4: the default hold is 4 s, zero is accepted, and a negative one is refused. Under v5.28 a
- * repeat selects nothing new, so it is an empty cut and ends pacing; the hold has no other effect. */
-BOOST_AUTO_TEST_CASE(repeat_cut_hold_values) {
-    BOOST_CHECK_EQUAL(Config{}.repeat_cut_hold, 4000000);
-    auto config = base_config(5);
-    config.repeat_cut_hold = 0;
-    BOOST_CHECK_NO_THROW(SnowstormNode{config});
-    config.repeat_cut_hold = -1;
-    BOOST_CHECK_THROW(SnowstormNode{config}, std::invalid_argument);
 }
 namespace {
 /** A node with `peers` peers whose one tip body was voted down in a round, so W is empty and the

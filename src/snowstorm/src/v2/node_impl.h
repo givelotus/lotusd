@@ -309,8 +309,6 @@ private:
     void open_set_changed();
     void perform_automatic_cut();
     void clear_cut_window() noexcept;
-    void note_automatic_cut();
-    void end_cut_pacing() noexcept;
 
     // --- node_sets.cpp.
     static bool valid_entry(const AdmittedEntry &entry) noexcept;
@@ -557,9 +555,6 @@ private:
     bool round_window_cut_{};        // §5.4: an automatic idle cut ran since the last round end.
     bool round_window_cut_empty_{};  // That cut selected nothing.
     std::uint64_t last_cut_selected_{};
-    std::optional<Root> repeated_cut_root_;  // §5.4: W's root after the previous automatic idle cut.
-    Time repeated_cut_start_{};              // §5.4: when the first cut of that run of repeats was.
-    bool pace_next_round_{};                 // §5.4: that cut repeated it, after the hold.
     std::optional<Time> last_cut_;
     bool suspended_{};
     bool defer_recompute_{};

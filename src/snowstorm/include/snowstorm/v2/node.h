@@ -57,8 +57,8 @@ struct Config {
     Time min_cut_interval{};
     /** §6.9: smallest spacing of round starts while the epoch is idle. */
     Time idle_poll_interval{1000000};
-    /** §5.4: how long a run of repeated automatic idle cuts lasts before the next round is paced.
-     * Zero paces from the first repeat. Provisional, and not run on the simulator. */
+    /** Removed in v5.31 with repeat-cut pacing (§5.4), and read by nothing. It stays declared only
+     * until the acceptance cases that set it are retired, and is deleted then. */
     Time repeat_cut_hold{4000000};
     /** §7.5: retries before a FINAL-in wait is abandoned. */
     std::uint32_t max_final_in_retries{3};
