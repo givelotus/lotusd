@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.32 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.33 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -770,5 +770,15 @@ Where this section differs from an earlier one, this section wins. **`cut_model`
 | C7 epoch stats | Revised: an idle cut restarts `epoch_started` and `epoch_rounds` |
 | FINAL-out re-selected (new) | A former FINAL-out body is selected IN at the next performed cut |
 | Withdrawal at return (new) | Every body named `HeldEvictable` whose item a cut or rollover discards gets `HeldEvictableWithdrawn`, in key order |
-| Yield-fetch body in `U` (new, review M1) | A yield fetch's named body in `U` is withdrawn at the next performed cut before selection takes it IN |
 | Withdrawal then drop (new, review L7) | At rollover a named loser is withdrawn, and the drop's end of its record is a no-op |
+
+## Changes for contract v5.33
+
+Where this section differs from an earlier one, this section wins. No behaviour changes.
+
+| Group | Change |
+|---|---|
+| Removed rows | v5.32's yield-fetch body in `U` (review M1), deleted from the v5.32 table; any remaining yield-fetch case, which can't arise |
+| `yield_fetches` | Removed from `YieldCounters` in `harness/stats_v527.h`; cases checking it drop that field |
+| Withdrawal at return | Unchanged: a returned retired body named `HeldEvictable` gets `HeldEvictableWithdrawn`, in key order, at an idle cut and at rollover |
+| Retired removal (new) | Removing the last body of a retired item ends the item: a later ordinary catch-up round listing its ID by `a` replies makes no candidate and starts no fetch |
