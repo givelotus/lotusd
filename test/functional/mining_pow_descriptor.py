@@ -15,7 +15,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
     extra_args = [["-avalanche=0"]]
 
     def expected_kind(self):
-        return "ecash"
+        return "lotus-v2"
 
     def expected_currency(self):
         return ("XPI", "1000000", 6)
@@ -30,6 +30,7 @@ class MiningProofOfWorkTest(BitcoinTestFramework):
             "noncebyteorder": "little",
             "hashbyteorder": "little",
             "targetbyteorder": "big",
+            "chainid": "00" * 32,
             "template_rpc": "getrawunsolvedblock",
             "submit_rpc": "submitblock",
         }
