@@ -781,4 +781,4 @@ Where this section differs from an earlier one, this section wins. No behaviour 
 | Removed rows | v5.32's yield-fetch body in `U` (review M1), deleted from the v5.32 table; any remaining yield-fetch case, which can't arise |
 | `yield_fetches` | Removed from `YieldCounters` in `harness/stats_v527.h`; cases checking it drop that field |
 | Withdrawal at return | Unchanged: a returned retired body named `HeldEvictable` gets `HeldEvictableWithdrawn`, in key order, at an idle cut and at rollover |
-| Retired removal (new) | Removing a retired item's last body ends the item: a later ordinary catch-up round listing its ID by `a` replies makes no candidate and starts no fetch |
+| Retired removal (new) | Removing the last body of a retired item ends the item: a later ordinary catch-up round listing its ID by `a` replies makes no candidate and starts no fetch |
