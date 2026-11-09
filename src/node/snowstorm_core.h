@@ -44,6 +44,9 @@ enum class SnowstormHoldPoint {
     //! With no lock held, on the jobs thread, between two steps of moving a
     //! named body's room.
     ROOM_STEP,
+    //! With cs_main held, on the jobs thread, after a drop's winner was offered
+    //! to the mempool and before the drop looks at the result.
+    MOVE_IN,
 };
 /**
  * Called by the worker at each SnowstormHoldPoint. Only tests set

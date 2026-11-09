@@ -225,6 +225,9 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
     std::function<void()> at_commit;
     //! Run once between two steps of moving a named body's room.
     std::function<void()> between_room_steps;
+    //! Run by the jobs thread with cs_main held, after a drop offered a winner
+    //! to the mempool.
+    std::function<void()> at_move_in;
     ss::TipChanged tip;
     static constexpr NodeId PEER_A{10};
     static constexpr NodeId PEER_B{11};
@@ -259,6 +262,7 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
                 if (point == node::SnowstormHoldPoint::ROOM_STEP && between_room_steps) {
                     between_room_steps();
                 }
+                if (point == node::SnowstormHoldPoint::MOVE_IN && at_move_in) at_move_in();
             });
         host->Start();
         BOOST_REQUIRE(state->WaitFor([&] {
@@ -1589,6 +1593,25 @@ BOOST_AUTO_TEST_CASE(child_of_a_held_body_is_held) {
     BOOST_CHECK_EQUAL(RoomDiag("held_ancestor_visits"), 0);
 }
 
+BOOST_AUTO_TEST_CASE(a_held_body_over_a_long_mempool_chain_is_held) {
+    // §1.5 item 11: the walk of a mempool parent's ancestry has no cap and
+    // never refuses. It costs a unit per ancestor, paid from the buckets.
+    args.ForceSetArg("-snowstormholdbudgetrate", "1000000");
+    StartHost();
+    CTransactionRef tail{NewTx()};
+    AdmitDirectly(tail);
+    for (int i{0}; i < 1100; ++i) {
+        tail = admission_test::SignedChild(wallet, tail, 0, true);
+        AdmitDirectly(tail);
+    }
+    const auto output{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {output}, 2, true, 2));
+    const auto body{admission_test::SignedSpend(
+        wallet, {output, {COutPoint(tail->GetId(), 0), tail->vout[0].nValue}}, 2, true, 500000)};
+    BOOST_CHECK(FetchAndOutcome(PEER_A, 1, body).status == ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(child_spending_a_coin_its_held_parent_spends_is_refused) {
     StartHost();
     const auto output{wallet.outputs[next_output++]};
@@ -1832,6 +1855,84 @@ BOOST_AUTO_TEST_CASE(a_winner_moved_into_a_full_mempool_keeps_its_cheapest_paren
     BOOST_CHECK(InMempool(winner));
     BOOST_CHECK_EQUAL(RoomDiag("winners_lost_parent"), 0);
     BOOST_CHECK_NO_THROW(PrepareBlock(GetConfig(), m_node, wallet.script_pub_key));
+}
+
+BOOST_AUTO_TEST_CASE(a_winner_gone_as_it_moved_in_is_held_again_without_a_walk) {
+    // A frozen winner in no pool after its move-in is held again with the
+    // ancestry it had: building it afresh would be a walk of its whole chain
+    // in one step of the drop, charged to no one.
+    StartHost();
+    const auto parent{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2,
+                                                  true, 1)};
+    AdmitDirectly(parent);
+    AdmitDirectly(admission_test::SignedChild(wallet, parent, 0, true, 30));
+    const auto winner{admission_test::SignedChild(wallet, parent, 0, true, 0)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    // Since frozen bodies are exempt from the trim, only this takes one.
+    bool removed{false};
+    at_move_in = [&] {
+        if (removed) return;
+        removed = true;
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*winner, MemPoolRemovalReason::SIZELIMIT);
+    };
+    Freeze({winner});
+    BOOST_CHECK(MempoolReaches([&] {
+        return HostCounter("winners_moved") + HostCounter("winners_trimmed") +
+                   RoomDiag("winners_lost_parent") + RoomDiag("winners_lost_conflict") >= 1;
+    }));
+    Settle();
+    at_move_in = {};
+    BOOST_CHECK(removed);
+    BOOST_CHECK_EQUAL(HostCounter("winners_trimmed"), 1);
+    BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*winner).has_value()));
+    BOOST_CHECK(InMempool(parent));
+    BOOST_CHECK_EQUAL(RoomDiag("rehold_walked"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_winner_gone_as_it_moved_in_takes_back_its_held_child) {
+    // The winner's held child stays while the winner moves in and leaves
+    // again, and is linked to it once it is held again.
+    StartHost();
+    const auto parent{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2,
+                                                  true, 1)};
+    AdmitDirectly(parent);
+    AdmitDirectly(admission_test::SignedChild(wallet, parent, 0, true, 30));
+    const auto winner{admission_test::SignedChild(wallet, parent, 0, true, 0)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    const auto child{admission_test::SignedChild(wallet, winner, 0, true, 0)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, child).status == ss::BodyStatus::held);
+    bool removed{false};
+    at_move_in = [&] {
+        if (removed) return;
+        removed = true;
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*winner, MemPoolRemovalReason::SIZELIMIT);
+    };
+    Freeze({winner});
+    BOOST_CHECK(MempoolReaches([&] {
+        return HostCounter("winners_moved") + HostCounter("winners_trimmed") +
+                   RoomDiag("winners_lost_parent") + RoomDiag("winners_lost_conflict") >= 1;
+    }));
+    Settle();
+    at_move_in = {};
+    BOOST_REQUIRE(removed);
+    BOOST_CHECK_EQUAL(HostCounter("winners_trimmed"), 1);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 2);
+    BOOST_CHECK_EQUAL(Info()["diag"]["map_errors"].getInt<int64_t>(), 0);
+    LOCK2(cs_main, m_node.mempool->cs);
+    BOOST_CHECK(host->FindHeld(*winner));
+    BOOST_CHECK(host->FindHeld(*child));
+    // The links are the pool's: the winner's to its live parent, the child's
+    // to the winner.
+    const auto *held_winner{m_node.mempool->FindHeld(node::SnowstormHolding::KeyOf(*winner))};
+    const auto *held_child{m_node.mempool->FindHeld(node::SnowstormHolding::KeyOf(*child))};
+    BOOST_REQUIRE(held_winner && held_child);
+    BOOST_CHECK(held_winner->parents == std::vector<PoolKey>{node::SnowstormHolding::KeyOf(*parent)});
+    BOOST_CHECK(held_child->parents == std::vector<PoolKey>{node::SnowstormHolding::KeyOf(*winner)});
+    // check() asserts the held set is consistent.
+    m_node.mempool->check(m_node.chainman->ActiveChainstate().CoinsTip(),
+                          m_node.chainman->ActiveHeight() + 1);
 }
 
 BOOST_AUTO_TEST_CASE(a_frozen_held_bodys_cheapest_mempool_parent_survives_a_trim) {
