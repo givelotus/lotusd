@@ -537,36 +537,6 @@ void cut_cases() {
         CHECK(q7.selected.size() == 2 && q7.active_out.size() == 1 && q7.deferred.empty());
         CHECK(std::find(q7.selected.begin(), q7.selected.end(), child_v.key) != q7.selected.end());
         CHECK(d::postconditions_hold(variants, {}, q7));
-        // §5.4 v5.28 condition 1: a conflict with a kept active body gives active stored OUT,
-        // and a conflict with it and the prefix stays deferred.
-        const std::vector<o::Body> kept_left{left};
-        const auto against_kept = d::select(just_right, {}, {}, {}, kept_left);
-        CHECK(against_kept.selected.empty() && against_kept.active_out.size() == 1 && against_kept.deferred.empty());
-        CHECK(d::postconditions_hold(just_right, {}, against_kept, {}, kept_left));
-        const auto both_ways = d::select(just_right, frozen_left, {}, {}, kept_left);
-        CHECK(both_ways.deferred.size() == 1 && both_ways.active_out.empty());
-        CHECK(d::postconditions_hold(just_right, frozen_left, both_ways, {}, kept_left));
-        // A child of a kept active parent waits in U under condition 2.
-        const auto child_left = body(95, {output_of(left)}, 7);
-        const std::vector<o::Body> just_child{child_left};
-        const auto kept_parent = d::select(just_child, {}, {}, {}, kept_left);
-        CHECK(kept_parent.deferred.size() == 1 && kept_parent.selected.empty());
-        CHECK(d::postconditions_hold(just_child, {}, kept_parent, {}, kept_left));
-        // A deferral wrongly given as a selection fails the postconditions.
-        CHECK(!d::postconditions_hold(just_child, {}, d::select(just_child, {}), {}, kept_left));
-        CHECK(!d::postconditions_hold(just_right, {}, d::select(just_right, {}), {}, kept_left));
-        // Condition 4: an ID with a FINAL-out item this epoch is deferred, even when its body
-        // would only fail condition 1, and a rival is then selected.
-        const std::set<u64> out_left{left.id};
-        const auto skipped = d::select(sides, {}, {}, {}, {}, out_left);
-        CHECK(skipped.selected.size() == 1 && skipped.selected[0] == right.key);
-        CHECK(skipped.deferred.size() == 1 && skipped.deferred[0] == left.key && skipped.active_out.empty());
-        CHECK(d::postconditions_hold(sides, {}, skipped, {}, {}, out_left));
-        CHECK(!d::postconditions_hold(sides, {}, both, {}, {}, out_left));
-        const std::set<u64> out_right{right.id};
-        const auto loser_out = d::select(sides, {}, {}, {}, {}, out_right);
-        CHECK(loser_out.selected.size() == 1 && loser_out.active_out.empty() && loser_out.deferred.size() == 1);
-        CHECK(d::postconditions_hold(sides, {}, loser_out, {}, {}, out_right));
     }
     namespace c = o::cut;
     // Chain with child's incarnation below its parent's: topological order wins.
@@ -612,25 +582,6 @@ void cut_cases() {
         std::shuffle(shuffled.begin(), shuffled.end(), rng);
         const auto second = c::select(shuffled, {});
         CHECK(first.selected == second.selected);
-        // v5.28: the first selection's active bodies kept, a later arrival set cut against them,
-        // with some IDs FINAL-out.
-        std::vector<o::Body> kept, later;
-        for (const auto &body_ : open) {
-            if (std::find(first.selected.begin(), first.selected.end(), body_.key) != first.selected.end() && rng() % 2) kept.push_back(body_);
-        }
-        std::set<u64> out_ids;
-        const int m = 1 + static_cast<int>(rng() % 12);
-        for (int i = 0; i < m; ++i) {
-            std::vector<o::Outpoint> inputs{confirmed(static_cast<u32>(rng() % 30))};
-            if (!kept.empty() && rng() % 3 == 0) inputs.push_back(output_of(kept[rng() % kept.size()]));
-            if (i != 0 && rng() % 2) inputs.push_back(output_of(later[rng() % later.size()]));
-            std::sort(inputs.begin(), inputs.end());
-            inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
-            later.push_back(body(static_cast<u64>(100 + i), inputs, static_cast<u64>(100 + i) * 3 + rng() % 3));
-            if (rng() % 5 == 0) out_ids.insert(later.back().id);
-        }
-        const auto third = c::select(later, {}, {}, {}, kept, out_ids);
-        CHECK(c::postconditions_hold(later, {}, third, {}, kept, out_ids));
     }
 }
 
@@ -1407,19 +1358,6 @@ void vote_cases() {
     CHECK(!latch.at_round_start(2) && latch.k == 24);  // D<3 opens no round.
     latch.reset();
     CHECK(!latch.at_round_start(40) && latch.k == 32);
-    // §8.1 v5.28: a performed idle cut keeps runs, and the next round sets K to min(D,sample_size).
-    CHECK(latch.at_round_start(20) && latch.k == 20);
-    latch.idle_cut();
-    CHECK(!latch.at_round_start(2) && latch.k == 20); // D<7 opens no round, so the relatch waits.
-    CHECK(latch.at_round_start(40) && latch.k == 32);  // A raise clears nonterminal kept runs.
-    CHECK(!latch.at_round_start(40) && latch.k == 32); // Only at the first round after the cut.
-    latch.idle_cut();
-    CHECK(!latch.at_round_start(32) && latch.k == 32); // The same K clears nothing.
-    latch.idle_cut();
-    CHECK(latch.at_round_start(25) && latch.k == 25);  // A lowering there clears too.
-    latch.reset();
-    latch.idle_cut();
-    CHECK(!latch.at_round_start(40) && latch.k == 32); // Unset K: no run to clear.
     // §6.11's count: more than K-a.
     CHECK(!v::past_catchup_trigger(14, 37, 23) && v::past_catchup_trigger(15, 37, 23));
     // §6.9: catch-up spacing.
@@ -1537,8 +1475,8 @@ void set_class_cases() {
             idle.admit(d);
             idle.cut();
             CHECK(*idle.class_of(d.key) == s::Class::active);
-            // §8.5 v5.28: the active contested body keeps its class and item across that cut.
-            CHECK(*idle.class_of(a.key) == s::Class::active && idle.items().contains(a.id));
+            // The active contested body lost its state at that cut and is open again.
+            CHECK(*idle.class_of(a.key) == s::Class::open);
             s::Model idle2({.auto_cut = true});
             idle2.tip(std::vector<o::Body>{});
             idle2.admit(d);
@@ -1612,9 +1550,8 @@ void set_class_cases() {
         n.discover(c.id, 77);
         const auto freeze = n.freeze();
         CHECK(freeze.batch.size() == 2 && n.epoch() == 2);
-        // The record targeted epoch 1, so after the rollover it is dormant (§7.2); the return step
-        // no longer rewrites it (v5.28).
-        CHECK(n.pending().empty() && n.records().at(c.id).recovery_epoch != n.epoch());
+        // The auto-cut after the freeze is empty and performed, so its return step sets 0.
+        CHECK(n.pending().empty() && n.records().at(c.id).recovery_epoch == 0);
         const auto admitted = n.admit(c);
         CHECK(admitted.entered_u && admitted.record_consumed);
         CHECK(n.batches().front().size() == 2);
@@ -1695,32 +1632,14 @@ void set_class_cases() {
         n.end_record(c.id);
         CHECK(!n.veto());
     }
-    // FINAL-out on Pending ends the record and keeps a marker (§8.4 v5.28); a later body enters
-    // U and isn't selected, a later claim is one for a retired ID, and the freeze ends it.
+    // FINAL-out on Pending ends item and record; a later body enters U.
     {
         s::Model n({});
         n.tip(std::vector<o::Body>{a});
         n.discover(c.id, 7);
         n.final_out(c.id);
-        CHECK(n.records().empty() && n.final_out_markers().contains(c.id));
-        CHECK(!n.pending().contains(c.id) && !n.reference().contains(c.id));
-        CHECK(n.discover(c.id, 8).row == s::Row::one && n.records().empty());
+        CHECK(n.records().empty());
         CHECK(n.admit(c).entered_u);
-        n.freeze();
-        CHECK(n.final_out_markers().empty());
-        // After the rollover the ID is selectable again.
-        CHECK(*n.class_of(c.key) == s::Class::active);
-    }
-    // At the marker cap no marker is kept, which is counted, and a later body may be voted again.
-    {
-        s::Model n({.max_final_out_markers = 1});
-        n.tip(std::vector<o::Body>{a});
-        n.discover(c.id, 7);
-        n.discover(d.id, 7);
-        n.final_out(c.id);
-        n.final_out(d.id);
-        CHECK(n.final_out_markers().size() == 1 && n.final_out_markers_refused() == 1);
-        CHECK(n.discover(d.id, 8).row == s::Row::eight);
     }
     // Disconnect: an alternate is refetched; no alternate ends a nonfinal record, with no mark.
     {
@@ -1732,56 +1651,26 @@ void set_class_cases() {
         CHECK(refetched.at(c.id) == 8);
         CHECK(n.disconnect(8).empty() && n.records().empty() && n.probation().empty());
     }
-    // Return step, v5.28 (the owner's decision on Q1): an idle cut keeps active-OUT and retired
-    // bodies, their items, and records with their recovery_epoch and item state.
+    // Return step: active-OUT and retired come back, with records dormant, on an idle cut.
     {
         s::Model n({});
         n.tip(std::vector<o::Body>{a, b});
         n.discover(c.id, 7);
-        n.item(c.id)->count_out = 3;
         n.item(a.id)->stored_in = false;
-        n.item(a.id)->count_out = 5;
         n.final_out(b.id);
         CHECK(n.idle() && n.retired().size() == 1);
         const auto cut = n.cut();
-        CHECK(cut.performed && cut.selected == 0 && n.working().empty());
-        CHECK(*n.class_of(a.key) == s::Class::active && n.items().at(a.id).count_out == 5);
-        CHECK(*n.class_of(b.key) == s::Class::retired);
-        CHECK(n.records().at(c.id).recovery_epoch == 1 && n.records().at(c.id).item->count_out == 3);
+        CHECK(cut.performed && cut.selected == 2 && n.working().size() == 2);
+        CHECK(n.records().at(c.id).recovery_epoch == 0 && !n.records().at(c.id).item);
         CHECK(n.epoch() == 1);
-        // §7.4 row 1 with W empty: the kept tally carries to the admitted body.
-        const auto admitted = n.admit(c);
-        CHECK(admitted.activated && n.items().at(c.id).count_out == 3);
-        // A later body under the retired ID enters U and isn't selected (condition 4). The kept
-        // active conflict of condition 1 is in cut_cases: a rival here makes §8.5 take a into W.
-        auto b2 = b;
-        b2.key.hash = fill(0x77);
-        b2.incarnation = 50;
-        n.admit(b2);
-        const auto again = n.cut();
-        CHECK(again.performed && again.selected == 0 && again.deferred == 1);
-        CHECK(*n.class_of(b2.key) == s::Class::open);
-        // Selected, then not idle: declined.
-        n.admit(d);
-        CHECK(n.cut().selected == 1);
+        // Not idle: declined.
         CHECK(!n.cut().performed);
         // Resync pending: declined and stays due.
-        n.item(d.id)->stored_in = false;
-        n.admit(e);
+        n.item(a.id)->stored_in = false;
+        n.item(b.id)->stored_in = false;
+        n.admit(d);
         n.set_resync_pending(true);
         CHECK(!n.cut().performed && n.cut_due());
-    }
-    // A FINAL-in waiting record and its veto survive an idle cut (§7.5 v5.28).
-    {
-        s::Model n({});
-        n.tip(std::vector<o::Body>{a});
-        n.discover(c.id, 7);
-        n.final_in(c.id);
-        CHECK(n.outcome(c.id, 7, s::Outcome::refused_matched, c.key.hash).entered_final_wait);
-        n.item(a.id)->stored_in = false;
-        CHECK(n.idle() && n.veto());
-        CHECK(n.cut().performed);
-        CHECK(n.veto() && n.records().at(c.id).state == s::RecordState::final_wait);
     }
     // The idle seam is replaceable: an alternative that fetches nothing changes those paths only.
     {
@@ -2398,22 +2287,16 @@ void yield_cases() {
         CHECK(blocked.ready.contains(k.id) && !blocked.yield_working.contains(w1.key));
         CHECK(!blocked.followers.contains(g.id));
     }
-    // v5.31 C5: removing a FINAL-out item's last retired body keeps a donorless marker, eligible as
-    // a candidate; at the P cap it is refused and counted.
+    // §8.4 v5.32: removing a FINAL-out item's last retired body ends the lifetime, with no marker,
+    // so the ID can't be a candidate.
     {
         const auto b = body(271, {confirmed(271)}, 1);
         s::Model n({});
         n.tip(std::vector<o::Body>{b});
         n.final_out(b.id);
+        CHECK(n.yield_eligible().contains(b.id));
         CHECK(n.remove(b.key, 1));
-        CHECK(n.final_out_markers().contains(b.id) && n.yield_eligible().contains(b.id));
-        s::Model::Config capped;
-        capped.max_final_out_markers = 0;
-        s::Model m(capped);
-        m.tip(std::vector<o::Body>{b});
-        m.final_out(b.id);
-        CHECK(m.remove(b.key, 1));
-        CHECK(m.final_out_markers().empty() && m.final_out_markers_refused() == 1 && !m.yield_eligible().contains(b.id));
+        CHECK(!n.yield_eligible().contains(b.id) && n.plan_yield({b.id}).candidates.empty());
     }
     // S2: a candidate already FINAL-in keeps its FINAL-in and counters when its FINAL-in rival drops.
     {
@@ -2429,23 +2312,55 @@ void yield_cases() {
         CHECK(n.items().at(yv.id).finality == s::Final::in && n.items().at(yv.id).count_in == 5);
         if (plan.ready.contains(yv.id)) CHECK(n.items().at(x.id).finality == s::Final::none && !n.items().at(x.id).stored_in);
     }
-    // A marker's ID: no tracked body, so not ready; with its delivered body in U, ready, and the
-    // marker's counters restored.
+    // §8.4 v5.32: FINAL-out on a Pending item ends its item and record, so its ID is no candidate.
     {
         const auto c = body(231, {confirmed(231)}), m = body(232, {confirmed(232)});
         s::Model n({});
         n.tip(std::vector<o::Body>{c});
         n.discover(m.id, 7);
-        n.item(m.id)->count_out = 3;
         n.final_out(m.id);
-        CHECK(n.final_out_markers().contains(m.id) && n.yield_eligible().contains(m.id));
-        CHECK(n.plan_yield({m.id}).ready.empty());
+        CHECK(n.records().empty() && !n.yield_eligible().contains(m.id));
         n.admit(m);
-        const auto plan = n.plan_yield({m.id});
-        CHECK(plan.ready == s::IdSet{m.id});
+        CHECK(*n.class_of(m.key) == s::Class::open && n.plan_yield({m.id}).ready.empty());
+    }
+    // §§5.4, 6.11 and 12, v5.32: a performed cut returns a retired body to U and selects it IN, so
+    // it is no candidate, and the direction record is released at every performed cut, at
+    // rollover and at the tip.
+    {
+        const auto x = body(281, {confirmed(281)}, 1), y = body(282, {confirmed(281)}, 2);
+        const auto direction_kept = [](const s::Model &model) { return !model.yield_directions().empty(); };
+        s::Model n({});
+        n.tip(std::vector<o::Body>{x, y});
+        n.item(y.id)->stored_in = false;
+        n.final_out(y.id);
+        CHECK(*n.class_of(y.key) == s::Class::retired && n.yield_eligible().contains(y.id));
+        const auto plan = n.plan_yield({y.id});
+        CHECK(plan.ready == s::IdSet{y.id});
         n.apply_yield(plan);
-        CHECK(!n.final_out_markers().contains(m.id) && *n.class_of(m.key) == s::Class::active);
-        CHECK(n.items().at(m.id).count_out == 3 && n.items().at(m.id).count_in == 3 + o::vote::COUNTER_CAP);
+        CHECK(direction_kept(n) && n.yield_directions().at(x.id) == o::vote::yield::Direction::out);
+        // Both reach FINAL-out, so W empties and an idle cut is performed.
+        n.final_out(x.id);
+        n.final_out(y.id);
+        CHECK(n.idle() && direction_kept(n));
+        const auto cut = n.cut();
+        CHECK(cut.performed && !direction_kept(n));
+        CHECK(n.items().at(x.id).finality == s::Final::none && n.items().at(x.id).count_out == 0);
+        // The fresh selection takes the first by incarnation IN and its rival active OUT.
+        CHECK(cut.selected == 1 && cut.active_out == 1 && n.yield_eligible().empty());
+        // Rollover and the tip release a record too.
+        n.final_out(y.id);
+        n.apply_yield(n.plan_yield({y.id}));
+        CHECK(direction_kept(n));
+        n.freeze();
+        CHECK(!direction_kept(n));
+        s::Model t({});
+        t.tip(std::vector<o::Body>{x, y});
+        t.item(y.id)->stored_in = false;
+        t.final_out(y.id);
+        t.apply_yield(t.plan_yield({y.id}));
+        CHECK(direction_kept(t));
+        t.tip(std::vector<o::Body>{x, y});
+        CHECK(!direction_kept(t));
     }
     // A contested candidate isn't ready.
     {

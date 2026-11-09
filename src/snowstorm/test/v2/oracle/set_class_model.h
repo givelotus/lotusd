@@ -92,14 +92,13 @@ struct YieldPlan {
 struct YieldState {
     std::map<Key, Tracked> bodies;
     std::map<u64, Item> items;
-    std::map<u64, Item> final_out_items;  ///< FINAL-out items of retired IDs and markers, where `items` lacks them.
-    IdSet markers;
-    std::map<u64, vote::yield::Direction> directions;  ///< S1: earlier yields of this tip.
+    std::map<u64, Item> final_out_items;  ///< FINAL-out items of retired IDs, where `items` lacks them.
+    std::map<u64, vote::yield::Direction> directions;  ///< S1: earlier yields since the last performed cut (v5.32).
     std::function<bool(const Key &)> contested;
 };
 /** §8.2: an item in a conflict set has the larger cap. */
 u64 yield_cap(const YieldState &state, u64 id);
-/** §6.11: FINAL-out here this epoch (retired or a marker), or an in-rival of a live FINAL-in body (v5.30). */
+/** §6.11: FINAL-out here and retired, or an in-rival of a live FINAL-in body (v5.30). v5.32 has no markers. */
 IdSet yield_eligible(const YieldState &state);
 /** §6.11: candidates, followers, rivals and W_y for `supported`. */
 YieldPlan plan_yield(const YieldState &state, const IdSet &supported);
@@ -109,7 +108,8 @@ enum class IdleEvent : u8 {
     discovery_open_body,      ///< Row 2 while W is empty.
     discovery_dormant,        ///< Row 5 while W is empty.
     discovery_new,            ///< Row 8 while W is empty.
-    return_step,              ///< §5.4: before selection on every performed cut. From v5.28 it keeps everything.
+    admission_current_target, ///< §7.4 item 2: a record targeting this epoch, W empty.
+    return_step,              ///< §5.4: before selection on every performed cut (v5.32, restored from v5.27).
 };
 struct IdleArgs {
     u64 id{};
@@ -130,7 +130,6 @@ public:
         u32 contested_bound{30}; ///< §8.5's default from K=26 up. This model has no K, so a caller at lower K sets it.
         u64 contested_min_time{2000000}; ///< §8.5's default. Zero turns it off.
         u64 max_mark_records{UINT64_MAX}; ///< §12: max_indexed_inputs.
-        u64 max_final_out_markers{UINT64_MAX}; ///< §12: P.
     };
     explicit Model(Config config, IdleBehaviour idle = default_idle_behaviour);
 
@@ -163,8 +162,7 @@ public:
 
     // Evidence, supplied by vote_model or a test script.
     Item *item(u64 id);
-    /** §8.4: FINAL-out: bodies retire, or a Pending item's record ends and its item stays as a
-     * FINAL-out marker (v5.28). */
+    /** §8.4: FINAL-out: bodies retire, or a Pending item and record end. */
     void final_out(u64 id);
     void final_in(u64 id);
     /** §7.5: at round end: a retry if one is due, else nullopt. */
@@ -201,20 +199,16 @@ public:
     void set_suspended(bool value) { suspended_ = value; }
     const std::map<u64, Item> &items() const { return items_; }
     u64 idle_disclosures() const { return idle_disclosures_; }
-    /** §8.4 v5.28: IDs held as FINAL-out markers, and markers refused at the cap. */
-    const IdSet &final_out_markers() const { return markers_; }
-    /** §6.11: IDs that can be candidates: FINAL-out here this epoch (retired or a marker), or an
-     * in-rival of a live FINAL-in body (v5.30). */
+    /** §6.11: IDs that can be candidates: retired, or an in-rival of a live FINAL-in body (v5.30). */
     IdSet yield_eligible() const;
     /** §6.11: candidates, followers, rivals and W_y for `supported`, the IDs at least `a` decoded
      * replies of the latest ordinary catch-up round listed. Nothing changes. */
     YieldPlan plan_yield(const IdSet &supported) const;
-    /** §6.11: the yield at a qualifying run's round end: drops FINAL-out, markers and FINAL-in
+    /** §6.11: the yield at a qualifying run's round end: drops FINAL-out and FINAL-in
      * rivals' FINAL-in, applies the counter rules and activates candidates' and followers' bodies. */
     void apply_yield(const YieldPlan &plan);
     const std::map<u64, vote::yield::Direction> &yield_directions() const { return yield_directions_; }
     YieldState yield_state() const;
-    u64 final_out_markers_refused() const { return final_out_markers_refused_; }
     bool dependency_closed() const;
     bool veto() const;
 
@@ -252,10 +246,8 @@ private:
     bool resync_pending_{};
     bool suspended_{};
     u64 idle_disclosures_{};
-    IdSet markers_;
-    std::map<u64, Item> final_out_items_;  ///< Kept FINAL-out items of retired IDs and markers.
+    std::map<u64, Item> final_out_items_;  ///< FINAL-out items of retired IDs, until the next performed cut.
     std::map<u64, vote::yield::Direction> yield_directions_;
     u64 yield_cap(u64 id) const;
-    u64 final_out_markers_refused_{};
 };
 } // namespace snowstorm_v2_oracle::set_class
