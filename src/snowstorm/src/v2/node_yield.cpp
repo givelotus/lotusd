@@ -362,6 +362,10 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
 bool SnowstormNode::Impl::open_trial(detail::Round &round) {
     const bool after_failure = trial_failed_;
     trial_failed_ = false;
+    // Review B8: W_y reads the conflict sets, contested flags and set roots that §8.5's walk leaves.
+    // Events since the last walk can leave them stale, so a walk that's owed runs first, at the
+    // refresh point recompute already has, and only then.
+    if (catchup_ && !yield_candidates_.empty() && walk_stale_) recompute_candidate();
     YieldPlan plan;
     if (!catchup_ || root_run_length_ != 0 || after_failure || !plan_yield(plan) || plan.root == working_root()) {
         clear_yield_run();

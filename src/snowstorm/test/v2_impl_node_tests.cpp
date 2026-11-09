@@ -5303,6 +5303,40 @@ BOOST_AUTO_TEST_CASE(yield_withdrawals_come_in_key_order) {
     BOOST_REQUIRE_EQUAL(withdrawn.size(), lost.size());
     BOOST_CHECK(std::is_sorted(withdrawn.begin(), withdrawn.end()));
 }
+/** §6.11 (review B8): a candidate's body admitted onto a marked outpoint after the last walk is
+ * contested, so it isn't ready and no trial opens, though no walk has run since it arrived. */
+BOOST_AUTO_TEST_CASE(a_trial_reads_contested_flags_owed_since_the_last_walk) {
+    Yielding f;
+    const OutPointKey denied{make_id(60, 3), 0};
+    const auto anchor = tx(6), stranger = spender(77, denied);
+    const auto id = id_of(stranger);
+    f.node.apply(tip_event({{anchor, 1}}), 0);
+    vote_round(f.node, f.now, std::vector<std::vector<ShortId>>(7, sorted_ids({anchor, stranger})));
+    const auto out = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    const auto marked = [&] {
+        const auto markers = f.node.stats().final_out_markers;
+        return std::find(markers.begin(), markers.end(), id) != markers.end();
+    };
+    for (int i = 0; i < 80 && !marked(); ++i) vote_round(f.node, f.now, out);
+    BOOST_REQUIRE(marked());
+    f.enter_catchup();
+    f.ordinary(sorted_ids({anchor, stranger}));
+    auto stats = f.node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.yield_fetches, 1U);
+    const auto record = std::find_if(stats.records.begin(), stats.records.end(), [&](const auto &r) { return r.item == id; });
+    BOOST_REQUIRE(record != stats.records.end() && record->fetch_id);
+    // The yield fetch is refused for its outpoint, which marks it, and the host then admits the body.
+    FetchBody fetch;
+    fetch.fetch_id = *record->fetch_id;
+    auto refusal = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
+    refusal.conflict_outpoints = {denied};
+    f.node.apply(refusal, ++f.now);
+    BOOST_REQUIRE(f.node.last_error() == ApiError::ok);
+    f.node.apply(TxAdmitted{{stranger, 2}, 2}, ++f.now);
+    BOOST_REQUIRE(body_of(f.node.stats(), stranger).body_class == BodyClass::open);
+    (void)f.open();
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_trial_rounds, 0U);
+}
 /** §6.11 (v5.30): FINAL-in on a body whose rival the network froze yields the same way: the rival
  * comes IN, the FINAL-in body goes OUT and isn't named, and the network's batch freezes. */
 BOOST_AUTO_TEST_CASE(a_final_in_rival_of_the_networks_body_yields) {

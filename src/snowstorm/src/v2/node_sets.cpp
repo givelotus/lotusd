@@ -575,7 +575,10 @@ void SnowstormNode::Impl::apply_hold_limit_marks(std::span<const OutPointKey> ou
         mark->denial = true;
         marked = true;
     }
-    if (marked) ++counters_.contested_sets;
+    if (marked) {
+        ++counters_.contested_sets;
+        walk_stale_ = true;  // A spender's contested flag is owed to the next walk.
+    }
 }
 /** §8.5: at round end, an effectively IN bucket follows a substituted root that `a` replies report. */
 void SnowstormNode::Impl::update_bucket_adoption() {
