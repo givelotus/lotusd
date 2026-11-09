@@ -5345,5 +5345,69 @@ BOOST_AUTO_TEST_CASE(a_marker_candidate_gets_one_yield_fetch) {
     BOOST_CHECK_EQUAL(f.node.stats().counters.yield_fetches, 1U);
 }
 
+namespace {
+/** Whether a fallback of `length` cells over `residual` peels `wanted` without peeling everything,
+ * on the core's own peeler. */
+bool peels_partly_with(const std::vector<ShortId> &residual, std::size_t length, ShortId wanted) {
+    std::vector<IndexedCell> cells(length);
+    for (std::size_t i = 0; i < length; ++i) cells[i].index = i;
+    for (const auto id : residual) {
+        ScheduleIterator it(id, length - 1);
+        while (const auto index = it.next()) (void)cell_add(cells[static_cast<std::size_t>(*index)].cell, id, Sign::positive);
+    }
+    Peeler peeler(PeelerCapacity{64, length, 64, 1U << 20});
+    if (peeler.reset({}) != Error::ok || peeler.append(cells) != Error::ok) return false;
+    std::vector<SignedItem> items(64);
+    std::vector<DecodeAudit> audits(64);
+    const auto result = peeler.run(items, audits);
+    if (result.error != Error::ok || result.done) return false;
+    return std::any_of(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(result.item_count), [&](const SignedItem &item) { return item.item == wanted && item.sign == Sign::positive; });
+}
+} // namespace
+/** §6.11 (review B5): a partly decoded reply that excludes an ID it decoded doesn't list it, so
+ * `a` such replies make no candidate and open no trial. */
+BOOST_AUTO_TEST_CASE(a_partial_reply_excluding_an_id_does_not_support_it) {
+    Yielding f;
+    const auto anchor = tx(1), lost = tx(2);
+    f.node.apply(tip_event({{anchor, 1}, {lost, 2}}), 0);
+    const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    for (int i = 0; i < 60 && body_of(f.node.stats(), lost).body_class != BodyClass::retired; ++i) vote_round(f.node, f.now, keep);
+    BOOST_REQUIRE(body_of(f.node.stats(), lost).body_class == BodyClass::retired);
+    f.enter_catchup();
+    constexpr std::size_t LENGTH = 6;
+    const auto polls = f.open();
+    const auto partial_before = f.node.stats().counters.fallback_decoded_partial;
+    std::uint64_t seed = 7000;
+    for (std::size_t i = 0; i < polls.size(); ++i) {
+        if (polls[i].mode != PollMode::cumulative) continue;
+        std::vector<ShortId> residual;
+        for (;; seed += 8) {
+            residual = {id_of(lost)};
+            for (std::uint64_t k = 0; k < 8; ++k) residual.push_back(id_of(tx(seed + k)));
+            if (peels_partly_with(residual, LENGTH, id_of(lost))) break;
+        }
+        seed += 8;
+        // Earlier replies' decoded strangers joined Ref, so each reply is built on Ref as it is now.
+        std::vector<ShortId> members = f.node.stats().reference;
+        members.insert(members.end(), residual.begin(), residual.end());
+        std::sort(members.begin(), members.end());
+        Reply reply;
+        reply.header = polls[i].header;
+        reply.root_vote.fill(0x77);
+        reply.cells.resize(LENGTH);
+        for (const auto id : members) {
+            ScheduleIterator it(id, LENGTH - 1);
+            while (const auto index = it.next()) (void)cell_add(reply.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+        }
+        reply.set_size = members.size();
+        reply.exclusions = {id_of(lost)};
+        f.node.apply(WireMessage{f.peer_of(i), frame(reply)}, f.now);
+    }
+    BOOST_REQUIRE(!f.node.stats().round.open);
+    BOOST_REQUIRE_GE(f.node.stats().counters.fallback_decoded_partial - partial_before, f.node.stats().round.threshold);
+    (void)f.open();
+    BOOST_CHECK_EQUAL(f.node.stats().counters.yield_trial_rounds, 0U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

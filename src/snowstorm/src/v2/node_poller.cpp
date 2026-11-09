@@ -344,8 +344,12 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         }
     } else {
         slot.state = SlotState::voted;
-        // §6.11: a partly decoded reply lists its committed positives.
-        note_yield_support(donor, plus);
+        // §6.11: a partly decoded reply lists its committed positives, except those it excludes.
+        if (!round_.yield_watch.empty() && !round_.trial) {
+            std::vector<ShortId> listed;
+            for (const auto id : plus) if (!in(reply.exclusions, id)) listed.push_back(id);
+            note_yield_support(donor, listed);
+        }
         // §6.6: with nothing decoded the reply is undecoded, and all items abstain.
         if (!decoded.empty()) for (auto &record : round_.capture) {
             vote(record, slot, rules::partial_vote(in(reply.exclusions, record.id), in(minus, record.id), in(plus, record.id)));
