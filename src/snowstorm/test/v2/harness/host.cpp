@@ -519,6 +519,9 @@ public:
             }
         } else {
             // Unknown support: the poll check only requires a trial to be possible.
+            w.basis = std::string("not recomputed:") + (!w.supported ? " support unknown" : "") + (owner.marks_possible ? " marks" : "") +
+                      (owner.relaxed ? " relaxed" : "") + (buckets ? " buckets" : "") + (after.counters.contested_sets != 0 ? " contested" : "") +
+                      (w.directions_unknown ? " directions unknown" : "") + (!w.previous_failed_trial ? " previous round unknown" : "");
             bool other = false;
             for (const auto &action : actions) {
                 const auto *send = std::get_if<Send>(&action);
@@ -531,7 +534,7 @@ public:
             if (other) require(after.root_run_length == 0 && w.previous_failed_trial != std::optional<bool>(true), "a trial round with a live root run, or right after a trial without success");
             if (!other) w.expected_root = working;
         }
-        if (std::getenv("SNOWSTORM_TEST_REPORT_YIELD")) std::fprintf(stderr, "YIELD_ROUND %s trial=%d\n", w.expected_root ? "recomputed" : "unknown", static_cast<int>(w.trial));
+        if (std::getenv("SNOWSTORM_TEST_REPORT_YIELD")) std::fprintf(stderr, "YIELD_ROUND %s trial=%d %s\n", w.expected_root ? "recomputed" : "unknown", static_cast<int>(w.trial), w.basis.c_str());
         if (w.trial) {
             for (const auto &action : actions) {
                 const auto *send = std::get_if<Send>(&action);
