@@ -178,6 +178,25 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
     BOOST_CHECK(!set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, keep, NOT_NAMED));
 }
 
+BOOST_AUTO_TEST_CASE(one_shot_counts_are_charged_to_holdings_room) {
+    // §1.5 item 11: the counts persist through the tip after their spenders
+    // leave, and are charged to holding's room, not kept in a table of their
+    // own with a size limit.
+    SnowstormHolding set{Small(16)};
+    const size_t empty{set.Usage()};
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto body{Body(inputs)};
+    set.CountOutpoints(*body, NO_SPENDER);
+    const size_t counted{set.Usage()};
+    BOOST_CHECK_GE(counted, empty + 64 * sizeof(COutPoint));
+    Add(set, body, 100 * SATOSHI);
+    BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*body)));
+    BOOST_CHECK_EQUAL(set.Usage(), counted);
+    set.ClearForTip();
+    BOOST_CHECK_EQUAL(set.Usage(), empty);
+}
+
 BOOST_AUTO_TEST_CASE(size_limit_counts_bytes_too) {
     auto limits{Small(100)};
     const auto big{Body({COutPoint{TxIdOf(1), 0}}, 0, 900)};
