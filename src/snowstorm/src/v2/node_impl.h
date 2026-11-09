@@ -526,8 +526,8 @@ private:
     // One-call state.
     Actions out_;
     Time now_{};
-    /** §10: the cut that started the working epoch, none before this tip's first cut, and the
-     * rounds opened since. */
+    /** §10: the cut that started the working epoch, none from a freeze or tip until the next
+     * performed cut, and the rounds opened since. */
     std::optional<Time> epoch_started_;
     /** §8.1 (v5.28): the K that kept item runs were made at, until the first round after an idle cut. */
     std::uint32_t kept_runs_k_{};
