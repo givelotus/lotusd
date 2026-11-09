@@ -411,3 +411,15 @@ A candidate or follower is supported when at least `a` decoded `mode=2` replies 
 ## Q44. What a trial round does besides scoring (§§6.11, 6.12, 6.9)
 
 A trial's polled root isn't the working root, so its matches never score the root run, and a trial without success would otherwise start a §6.12 repair against the root votes of a round that polled another root. **Choice taken:** a trial starts no repair, and its yield success counts as root success for §6.9's next duration, with its match count as the round's matches. The probe of a trial carries the working root, since §6.11 says the probe is unchanged.
+
+## Q45. Readings taken for contract v5.31 (§§5.4, 6.11, 10, 12)
+
+v5.31 settles Q41's pacing note and Q43: repeat-cut pacing is removed, and the removal marker is in §8.4. These readings remain.
+
+- **`repeat_cut_hold` is still declared.** §5.4 removes it with pacing, and the core no longer reads or validates it. Three acceptance cases in `test/v2/acceptance/cut_tests.cpp` still set it, and those cases are the test lane's to retire, so deleting the field now would stop the acceptance binary building. It goes once they are retired.
+- **When the direction cap counts (C4).** §12 says a yield that would add an entry past M+P per direction leaves that candidate not ready, "counted as `yield_moves_refused`". Readiness is computed whenever a trial is planned, so the core counts each refused candidate once for each round that plans a trial, ready candidates or not. Candidates take entries in ascending ID order, each with the OUT entries its rivals need, and then followers in the order they're found. A follower with no room left isn't taken as one. A candidate already FINAL-in, which keeps its FINAL-in, needs no entry.
+- **Followers in the fixpoint (C2).** §6.11 drops each candidate with no body in `W_y`, "together with its followers". The core also drops a follower whose own body isn't in `W_y`, say one that §8.5's closure removed, and computes again, so its taken IN state doesn't change the conflict step for others. Each pass still drops something, so passes are at most the candidates plus the followers, M+P plus M, rather than M+P.
+- **Followers in `U` (C6).** While `W` is nonempty, a listing of an ID with an open body activates it stored OUT (§7.1 row 2) before the round ends, so a listed child is an active follower by the time a trial is planned. A follower in `U` arises only when a listed ID's body is admitted into `U` after the listing round. Both kinds take the same parent rule.
+- **An epoch with no cut (C7).** A freeze clears the epoch's start, and the next performed cut sets it. With `auto_cut` off, `epoch_has_started` is false from the freeze until the host's cut.
+
+**Most conservative choice, taken: as above.** No question for the owner; recorded so a reviewer can check the readings.
