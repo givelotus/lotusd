@@ -51,7 +51,9 @@ std::uint64_t SnowstormNode::Impl::item_cap(ShortId id) const {
 }
 /** §6.11: an ordinary catch-up round counts, for each ID that could be a candidate or a follower, the
  * decoded replies listing it. That's every FINAL-out item, marker and in-rival, every active item
- * stored OUT and not FINAL, and every ID with a body in U: at most M+P IDs (§12). */
+ * stored OUT and not FINAL, and every ID with a body in U: tracked bodies are at most M and markers at
+ * most P, so the watch list and its two counts hold at most M+P entries, released at round end (§12,
+ * v5.31 C8). */
 void SnowstormNode::Impl::watch_yield_support(detail::Round &round) const {
     auto &watch = round.yield_watch;
     watch.clear();
@@ -107,10 +109,17 @@ void SnowstormNode::Impl::settle_yield_candidates() {
         ++counters_.yield_fetches;
     }
 }
-/** §6.11: W_y, the W that §8.5 gives when each candidate is taken nonfinal and stored IN (a FINAL-in
- * candidate as it is), each follower stored IN and each unfrozen direct rival of a candidate's body
- * nonfinal and stored OUT, over their tracked bodies, a body in U included. Nothing is changed: the
- * rule is worked on taken states, with §8.5's own order, conflict step and closure. */
+/** §6.11: W_y, the W that §8.5 gives when each ready candidate is taken nonfinal and stored IN (a
+ * FINAL-in candidate as it is), each follower stored IN and each unfrozen direct rival of a ready
+ * candidate's body nonfinal and stored OUT, over their tracked bodies, a body in U included. Nothing
+ * is changed: the rule is worked on taken states, with §8.5's own order, conflict step and closure.
+ *
+ * v5.31: a candidate is pinned, and left out, when a rival that W_y would take OUT is active and
+ * stored IN and an earlier yield in this tip moved it IN (C1). A rival a yield moved IN that is now
+ * stored OUT is left as it is (P1). Readiness is a fixpoint (C2): a candidate with no body in W_y is
+ * dropped, with its followers and the rival moves only it needed, and W_y is computed again, so
+ * after a yield §8.5 gives W_y. A candidate whose yield would add a direction past M+P is refused
+ * (C4). Every temporary here holds at most M+P entries and is released at return (C8). */
 bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
     plan = {};
     if (yield_candidates_.empty()) return false;
@@ -119,7 +128,6 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
         Finality finality{Finality::none};
         std::uint64_t count_in{}, count_out{};
     };
-    std::map<ShortId, Taken> taken;
     const auto actual = [&](ShortId id) {
         Taken t;
         if (const auto item = items_.find(id); item != items_.end()) {
@@ -129,87 +137,16 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
         }
         return t;
     };
-    const auto state = [&](ShortId id) {
-        const auto found = taken.find(id);
-        return found != taken.end() ? found->second : actual(id);
-    };
     const auto moved = [&](ShortId id, bool in) {
         const auto found = yield_moved_.find(id);
         return found != yield_moved_.end() && found->second == in;
     };
-    // Candidates a yield would move against an earlier yield's direction can't be moved IN.
+    const auto has_entry = [&](ShortId id) { return yield_moved_.count(id) != 0; };
+    // Candidates a yield would move against an earlier yield's direction can't be moved IN (S1).
     std::vector<ShortId> candidates;
     for (const auto id : yield_candidates_) if (!moved(id, false)) candidates.push_back(id);
-    if (candidates.empty()) return false;
-    std::set<BodyPtr> chosen, activated;  // Candidates' and followers' bodies; those not active now.
-    std::deque<BodyPtr> frontier;
-    for (const auto id : candidates) {
-        const auto range = by_id_.equal_range(id);
-        for (auto it = range.first; it != range.second; ++it) {
-            const auto body = it->second;
-            if (body->cls == BodyClass::frozen) continue;
-            chosen.insert(body);
-            frontier.push_back(body);
-            if (body->cls != BodyClass::active) activated.insert(body);
-        }
-        auto t = actual(id);
-        if (t.finality != Finality::final_in) {
-            t.finality = Finality::none;
-            t.preference = Preference::in;
-            t.count_in = std::max(t.count_in, t.count_out + item_cap(id));
-        }
-        taken[id] = t;
-    }
-    // Followers: supported active items stored OUT and not FINAL spending a chosen body's output, and
-    // supported bodies in U whose unfrozen in-tip parents are all chosen (Z1).
-    std::set<ShortId> followers;
-    const auto parents_chosen = [&](BodyPtr body) {
-        for (const auto &input : body->tx->spent_inputs()) {
-            bool tracked = false, met = false;
-            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !met; ++it) {
-                tracked = true;
-                met = it->cls == BodyClass::frozen || chosen.count(&*it) != 0;
-            }
-            if (tracked && !met) return false;
-        }
-        return true;
-    };
-    while (!frontier.empty()) {
-        const auto parent = frontier.front();
-        frontier.pop_front();
-        const auto txid = parent->tx->txid();
-        for (auto it = spent_.lower_bound(OutPointKey{txid, 0}); it != spent_.end() && it->first.txid == txid; ++it) {
-            const auto child = it->second;
-            if (chosen.count(child) != 0 || child->cls == BodyClass::frozen || child->cls == BodyClass::retired) continue;
-            const auto id = child->id;
-            if (!contains(yield_supported_, id) || moved(id, false) || contains(candidates, id)) continue;
-            if (child->cls == BodyClass::active) {
-                const auto &item = items_.find(id)->second;
-                if (item.finality != Finality::none || item.preference != Preference::out) continue;
-                const auto range = by_id_.equal_range(id);
-                for (auto b = range.first; b != range.second; ++b) {
-                    if (b->second->cls != BodyClass::active || !chosen.insert(b->second).second) continue;
-                    frontier.push_back(b->second);
-                }
-            } else {
-                if (!parents_chosen(child)) continue;
-                chosen.insert(child);
-                activated.insert(child);
-                frontier.push_back(child);
-            }
-            if (followers.insert(id).second) {
-                auto t = actual(id);
-                t.preference = Preference::in;
-                t.count_in = std::max(t.count_in, t.count_out + item_cap(id));
-                taken[id] = t;
-            }
-        }
-    }
-    // Direct rivals of a candidate's body, unfrozen, are taken OUT, a FINAL-in one too (v5.30). One an
-    // earlier yield moved IN stays as it is, and its candidate can't be ready (S1).
-    std::set<ShortId> rivals, pinned_candidates;
-    std::vector<std::pair<ShortId, ShortId>> rival_of;  // (rival, candidate), found on the same walk.
-    for (const auto id : candidates) {
+    // Each unfrozen direct rival of an unfrozen body of `id`, other than a candidate.
+    const auto for_each_rival = [&](ShortId id, auto &&visit) {
         const auto range = by_id_.equal_range(id);
         for (auto it = range.first; it != range.second; ++it) {
             const auto body = it->second;
@@ -219,104 +156,242 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
                 for (auto other = spenders.first; other != spenders.second; ++other) {
                     const auto rival = other->second;
                     if (rival->id == id || rival->cls == BodyClass::frozen || contains(candidates, rival->id)) continue;
-                    if (moved(rival->id, true)) {
-                        pinned_candidates.insert(id);
-                        continue;
-                    }
-                    if (rival->cls != BodyClass::active || followers.count(rival->id) != 0) continue;
-                    rival_of.emplace_back(rival->id, id);
-                    if (!rivals.insert(rival->id).second) continue;
-                    auto t = actual(rival->id);
-                    t.finality = Finality::none;
-                    t.preference = Preference::out;
-                    t.count_out = std::max(t.count_out, t.count_in + item_cap(rival->id));
-                    taken[rival->id] = t;
+                    visit(rival);
                 }
             }
         }
-    }
-    // §8.5 on the taken states.
-    const auto active = [&](BodyPtr body) { return body->cls == BodyClass::active || activated.count(body) != 0; };
-    std::map<BodyPtr, bool> set_retired;
-    for (const auto &body : bodies_) {
-        if (!body.in_conflict_set) continue;
-        auto &retired = set_retired[conflict_root(&body)];
-        retired = retired || (body.cls == BodyClass::retired && activated.count(&body) == 0);
-    }
-    const auto eligible = [&](BodyPtr body) { return !body->contested && !conflicts_frozen(body->tx->spent_inputs(), body); };
-    const auto contributes = [&](BodyPtr body) {
-        BodyPtr chosen_body = nullptr;
-        std::uint32_t count{};
-        const auto range = by_id_.equal_range(body->id);
-        for (auto it = range.first; it != range.second; ++it) if (active(it->second)) ++count;
-        if (count == 1) return true;
-        const auto item = items_.find(body->id);
-        const BodyPtr adopted = item != items_.end() ? item->second.adopted : nullptr;
-        for (auto it = range.first; it != range.second; ++it) {
-            const auto other = it->second;
-            if (!active(other) || !eligible(other)) continue;
-            if (other == adopted) { chosen_body = other; break; }
-            if (chosen_body == nullptr || other->key() < chosen_body->key()) chosen_body = other;
-        }
-        return chosen_body == body;
     };
-    std::vector<BodyPtr> stored_in;
-    for (const auto &body : bodies_) {
-        if (!active(&body) || body.contested || !contributes(&body)) continue;
-        const bool retired = body.in_conflict_set && set_retired[conflict_root(&body)];
-        if (state(body.id).preference == Preference::in || (body.in_conflict_set && !retired)) stored_in.push_back(&body);
+    // C1: pinned candidates stay out of every pass.
+    std::vector<ShortId> pool;
+    for (const auto id : candidates) {
+        bool pinned = false;
+        for_each_rival(id, [&](BodyPtr rival) {
+            pinned = pinned || (moved(rival->id, true) && rival->cls == BodyClass::active &&
+                                items_.find(rival->id)->second.preference == Preference::in);
+        });
+        if (!pinned) pool.push_back(id);
     }
-    std::sort(stored_in.begin(), stored_in.end(), [&](BodyPtr a, BodyPtr b) {
-        const auto ta = state(a->id), tb = state(b->id);
-        const bool fa = ta.finality == Finality::final_in, fb = tb.finality == Finality::final_in;
-        if (fa != fb) return fa;
-        const auto da = static_cast<__int128>(ta.count_in) - ta.count_out;
-        const auto db = static_cast<__int128>(tb.count_in) - tb.count_out;
-        if (da != db) return da > db;
-        return a->key() < b->key();
-    });
-    std::set<BodyPtr> kept;
-    for (const auto body : stored_in) {
-        bool blocked = false;
-        for (const auto &input : body->tx->spent_inputs()) {
-            const auto range = spent_.equal_range(input);
-            for (auto it = range.first; it != range.second && !blocked; ++it) {
+    // C4: the directions this tip's yields already hold.
+    const auto cap_override = detail::yield_direction_cap.load(std::memory_order_relaxed);
+    const std::size_t cap = cap_override != 0 ? cap_override : limits_.max_set_size + limits_.max_pending;
+    std::size_t held_in{}, held_out{};
+    for (const auto &[id, in] : yield_moved_) ++(in ? held_in : held_out);
+    std::vector<ShortId> refused;
+    std::set<ShortId> dropped_followers;
+    std::map<ShortId, Taken> taken;
+    std::set<BodyPtr> chosen, activated, kept;  // Candidates' and followers' bodies; those not active now; W_y.
+    std::set<ShortId> followers, rivals, in_w_y;
+    std::vector<ShortId> ready;
+    const auto state = [&](ShortId id) {
+        const auto found = taken.find(id);
+        return found != taken.end() ? found->second : actual(id);
+    };
+    for (;;) {
+        taken.clear();
+        chosen.clear();
+        activated.clear();
+        kept.clear();
+        followers.clear();
+        rivals.clear();
+        in_w_y.clear();
+        ready.clear();
+        std::size_t reserved_in = held_in, reserved_out = held_out;
+        // Candidates in ascending order, each with the rivals it needs taken OUT. One whose new
+        // directions don't fit is refused for this plan.
+        std::vector<ShortId> needed;
+        for (const auto id : pool) {
+            needed.clear();
+            for_each_rival(id, [&](BodyPtr rival) {
+                // P1: a rival a yield moved IN, now stored OUT, is OUT by its own state.
+                if (rival->cls != BodyClass::active || moved(rival->id, true) || rivals.count(rival->id) != 0) return;
+                if (std::find(needed.begin(), needed.end(), rival->id) == needed.end()) needed.push_back(rival->id);
+            });
+            const auto candidate_state = actual(id);
+            const std::size_t need_in = candidate_state.finality != Finality::final_in && !has_entry(id) ? 1 : 0;
+            const auto need_out = static_cast<std::size_t>(std::count_if(needed.begin(), needed.end(), [&](ShortId r) { return !has_entry(r); }));
+            if (reserved_in + need_in > cap || reserved_out + need_out > cap) {
+                refused.push_back(id);
+                continue;
+            }
+            reserved_in += need_in;
+            reserved_out += need_out;
+            ready.push_back(id);
+            auto t = candidate_state;
+            if (t.finality != Finality::final_in) {
+                t.finality = Finality::none;
+                t.preference = Preference::in;
+                t.count_in = std::max(t.count_in, t.count_out + item_cap(id));
+            }
+            taken[id] = t;
+            for (const auto rival : needed) {
+                rivals.insert(rival);
+                auto r = actual(rival);
+                r.finality = Finality::none;
+                r.preference = Preference::out;
+                r.count_out = std::max(r.count_out, r.count_in + item_cap(rival));
+                taken[rival] = r;
+            }
+        }
+        std::deque<BodyPtr> frontier;
+        for (const auto id : ready) {
+            const auto range = by_id_.equal_range(id);
+            for (auto it = range.first; it != range.second; ++it) {
+                const auto body = it->second;
+                if (body->cls == BodyClass::frozen) continue;
+                chosen.insert(body);
+                frontier.push_back(body);
+                if (body->cls != BodyClass::active) activated.insert(body);
+            }
+        }
+        // Followers (C6, P3): supported active items stored OUT and not FINAL spending a chosen body's
+        // output, and supported bodies in U, whose other in-tip parents are each frozen, chosen, or in W
+        // and not a rival taken OUT. Each newly chosen body's children are looked at again, so a child
+        // is taken once all its parents are settled: topological order within the pass. A W parent
+        // that this pass's W_y doesn't keep fails the closure, and the fixpoint drops that follower.
+        const auto parents_settled = [&](BodyPtr body) {
+            for (const auto &input : body->tx->spent_inputs()) {
+                bool tracked = false, met = false;
+                for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !met; ++it) {
+                    tracked = true;
+                    met = it->cls == BodyClass::frozen || chosen.count(&*it) != 0 || (it->in_w && rivals.count(it->id) == 0);
+                }
+                if (tracked && !met) return false;
+            }
+            return true;
+        };
+        while (!frontier.empty()) {
+            const auto parent = frontier.front();
+            frontier.pop_front();
+            const auto txid = parent->tx->txid();
+            for (auto it = spent_.lower_bound(OutPointKey{txid, 0}); it != spent_.end() && it->first.txid == txid; ++it) {
+                const auto child = it->second;
+                if (chosen.count(child) != 0 || child->cls == BodyClass::frozen || child->cls == BodyClass::retired) continue;
+                const auto id = child->id;
+                if (!contains(yield_supported_, id) || moved(id, false) || contains(candidates, id) || rivals.count(id) != 0 ||
+                    dropped_followers.count(id) != 0) {
+                    continue;
+                }
+                if (child->cls == BodyClass::active) {
+                    const auto &item = items_.find(id)->second;
+                    if (item.finality != Finality::none || item.preference != Preference::out) continue;
+                }
+                if (!parents_settled(child)) continue;
+                const bool fresh = followers.count(id) == 0;
+                if (fresh && !has_entry(id) && reserved_in + 1 > cap) continue;  // C4: no room for its direction.
+                if (child->cls == BodyClass::active) {
+                    const auto range = by_id_.equal_range(id);
+                    for (auto b = range.first; b != range.second; ++b) {
+                        if (b->second->cls != BodyClass::active || !chosen.insert(b->second).second) continue;
+                        frontier.push_back(b->second);
+                    }
+                } else {
+                    chosen.insert(child);
+                    activated.insert(child);
+                    frontier.push_back(child);
+                }
+                if (fresh) {
+                    followers.insert(id);
+                    if (!has_entry(id)) ++reserved_in;
+                    auto t = actual(id);
+                    t.preference = Preference::in;
+                    t.count_in = std::max(t.count_in, t.count_out + item_cap(id));
+                    taken[id] = t;
+                }
+            }
+        }
+        // §8.5 on the taken states.
+        const auto active = [&](BodyPtr body) { return body->cls == BodyClass::active || activated.count(body) != 0; };
+        std::map<BodyPtr, bool> set_retired;
+        for (const auto &body : bodies_) {
+            if (!body.in_conflict_set) continue;
+            auto &retired = set_retired[conflict_root(&body)];
+            retired = retired || (body.cls == BodyClass::retired && activated.count(&body) == 0);
+        }
+        const auto eligible = [&](BodyPtr body) { return !body->contested && !conflicts_frozen(body->tx->spent_inputs(), body); };
+        const auto contributes = [&](BodyPtr body) {
+            BodyPtr chosen_body = nullptr;
+            std::uint32_t count{};
+            const auto range = by_id_.equal_range(body->id);
+            for (auto it = range.first; it != range.second; ++it) if (active(it->second)) ++count;
+            if (count == 1) return true;
+            const auto item = items_.find(body->id);
+            const BodyPtr adopted = item != items_.end() ? item->second.adopted : nullptr;
+            for (auto it = range.first; it != range.second; ++it) {
                 const auto other = it->second;
-                blocked = other != body && (other->cls == BodyClass::frozen || kept.count(other) != 0 ||
-                                            (active(other) && state(other->id).finality == Finality::final_in));
+                if (!active(other) || !eligible(other)) continue;
+                if (other == adopted) { chosen_body = other; break; }
+                if (chosen_body == nullptr || other->key() < chosen_body->key()) chosen_body = other;
             }
-            if (blocked) break;
+            return chosen_body == body;
+        };
+        std::vector<BodyPtr> stored_in;
+        for (const auto &body : bodies_) {
+            if (!active(&body) || body.contested || !contributes(&body)) continue;
+            const bool retired = body.in_conflict_set && set_retired[conflict_root(&body)];
+            if (state(body.id).preference == Preference::in || (body.in_conflict_set && !retired)) stored_in.push_back(&body);
         }
-        if (!blocked) kept.insert(body);
-    }
-    const auto violates = [&](BodyPtr body) {
-        for (const auto &input : body->tx->spent_inputs()) {
-            bool tracked = false, met = false;
-            for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !met; ++it) {
-                tracked = true;
-                met = it->cls == BodyClass::frozen || kept.count(&*it) != 0;
+        std::sort(stored_in.begin(), stored_in.end(), [&](BodyPtr a, BodyPtr b) {
+            const auto ta = state(a->id), tb = state(b->id);
+            const bool fa = ta.finality == Finality::final_in, fb = tb.finality == Finality::final_in;
+            if (fa != fb) return fa;
+            const auto da = static_cast<__int128>(ta.count_in) - ta.count_out;
+            const auto db = static_cast<__int128>(tb.count_in) - tb.count_out;
+            if (da != db) return da > db;
+            return a->key() < b->key();
+        });
+        for (const auto body : stored_in) {
+            bool blocked = false;
+            for (const auto &input : body->tx->spent_inputs()) {
+                const auto range = spent_.equal_range(input);
+                for (auto it = range.first; it != range.second && !blocked; ++it) {
+                    const auto other = it->second;
+                    blocked = other != body && (other->cls == BodyClass::frozen || kept.count(other) != 0 ||
+                                                (active(other) && state(other->id).finality == Finality::final_in));
+                }
+                if (blocked) break;
             }
-            if (tracked && !met) return true;
+            if (!blocked) kept.insert(body);
         }
-        return false;
-    };
-    std::vector<BodyPtr> work(kept.begin(), kept.end());
-    while (!work.empty()) {
-        const auto body = work.back();
-        work.pop_back();
-        if (kept.count(body) == 0 || !violates(body)) continue;
-        kept.erase(body);
-        const auto txid = body->tx->txid();
-        for (auto it = spent_.lower_bound(OutPointKey{txid, 0}); it != spent_.end() && it->first.txid == txid; ++it) {
-            if (kept.count(it->second) != 0) work.push_back(it->second);
+        const auto violates = [&](BodyPtr body) {
+            for (const auto &input : body->tx->spent_inputs()) {
+                bool tracked = false, met = false;
+                for (auto it = bodies_.lower_bound(TxKey{input.txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == input.txid && !met; ++it) {
+                    tracked = true;
+                    met = it->cls == BodyClass::frozen || kept.count(&*it) != 0;
+                }
+                if (tracked && !met) return true;
+            }
+            return false;
+        };
+        std::vector<BodyPtr> work(kept.begin(), kept.end());
+        while (!work.empty()) {
+            const auto body = work.back();
+            work.pop_back();
+            if (kept.count(body) == 0 || !violates(body)) continue;
+            kept.erase(body);
+            const auto txid = body->tx->txid();
+            for (auto it = spent_.lower_bound(OutPointKey{txid, 0}); it != spent_.end() && it->first.txid == txid; ++it) {
+                if (kept.count(it->second) != 0) work.push_back(it->second);
+            }
         }
+        for (const auto body : kept) in_w_y.insert(body->id);
+        // C2: drop each candidate, and each follower, with no body in W_y, and compute again.
+        std::vector<ShortId> next;
+        for (const auto id : ready) if (in_w_y.count(id) != 0) next.push_back(id);
+        bool dropped = next.size() != ready.size();
+        for (const auto id : followers) {
+            if (in_w_y.count(id) != 0) continue;
+            dropped_followers.insert(id);
+            dropped = true;
+        }
+        if (!dropped) break;
+        pool.swap(next);
     }
+    plan.refused = refused.size();
+    if (ready.empty()) return false;
     // The plan: the root, the trial's proof set, and what a yield would change.
     std::vector<TxHandle> inserted, erased;
-    std::vector<ShortId> w_ids;
-    std::set<ShortId> in_w_y;
     for (const auto body : kept) {
-        in_w_y.insert(body->id);
         if (!body->in_w) inserted.push_back(body->tx);
     }
     for (const auto &body : bodies_) {
@@ -331,24 +406,14 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
     std::vector<ShortId> merged;
     std::set_union(plan.ids.begin(), plan.ids.end(), in_w_y.begin(), in_w_y.end(), std::back_inserter(merged));
     plan.ids.swap(merged);
-    for (const auto id : candidates) {
-        if (in_w_y.count(id) != 0 && pinned_candidates.count(id) == 0) plan.ready.push_back(id);
+    plan.ready = std::move(ready);
+    plan.followers.assign(followers.begin(), followers.end());
+    plan.rivals.assign(rivals.begin(), rivals.end());
+    for (const auto body : activated) {
+        if (contains(plan.ready, body->id) || (kept.count(body) != 0 && contains(plan.followers, body->id))) plan.activate.push_back(body);
     }
-    for (const auto id : followers) if (in_w_y.count(id) != 0) plan.followers.push_back(id);
-    if (!plan.ready.empty()) {
-        // Only rivals of ready candidates move: the pairs the rival walk recorded, filtered by `ready`
-        // (review B2), so this costs what that walk did.
-        for (const auto &[rival, candidate] : rival_of) {
-            if (contains(plan.ready, candidate)) plan.rivals.push_back(rival);
-        }
-        std::sort(plan.rivals.begin(), plan.rivals.end());
-        plan.rivals.erase(std::unique(plan.rivals.begin(), plan.rivals.end()), plan.rivals.end());
-        for (const auto body : activated) {
-            if (contains(plan.ready, body->id) || (kept.count(body) != 0 && contains(plan.followers, body->id))) plan.activate.push_back(body);
-        }
-        // Actions come out in this order, so it must not depend on addresses (review B3).
-        std::sort(plan.activate.begin(), plan.activate.end(), [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); });
-    }
+    // Actions come out in this order, so it must not depend on addresses (review B3).
+    std::sort(plan.activate.begin(), plan.activate.end(), [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); });
     return true;
 }
 /** §6.11: in catch-up, with no live root run and a yield root other than the working root, a round
@@ -361,7 +426,11 @@ bool SnowstormNode::Impl::open_trial(detail::Round &round) {
     // refresh point recompute already has, and only then.
     if (catchup_ && !yield_candidates_.empty() && walk_stale_) recompute_candidate();
     YieldPlan plan;
-    if (!catchup_ || root_run_length_ != 0 || after_failure || !plan_yield(plan) || plan.root == working_root()) {
+    const bool planned = catchup_ && root_run_length_ == 0 && !after_failure && plan_yield(plan);
+    // §12 (v5.31, C4): each round that plans a trial counts the candidates the direction cap refused.
+    counters_.yield_moves_refused += plan.refused;
+    // C1: with no ready candidate no trial opens, so pinned candidates can't hold the node in trials.
+    if (!planned || plan.root == working_root()) {
         clear_yield_run();
         return false;
     }
@@ -397,7 +466,7 @@ void SnowstormNode::Impl::end_trial(bool changed) {
     if (!run_qualifies(*table_, round_.k, RunScope::root, yield_run_length_, yield_run_score_)) return;
     YieldPlan plan;
     // The run was scored for this root. If the round's votes moved W_y, it no longer counts.
-    if (!plan_yield(plan) || plan.root != round_.root || plan.ready.empty()) {
+    if (!plan_yield(plan) || plan.root != round_.root) {
         clear_yield_run();
         return;
     }

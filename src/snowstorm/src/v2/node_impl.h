@@ -486,10 +486,11 @@ private:
     struct YieldPlan {
         Root root{};
         std::vector<ShortId> ids;        // IDs(O ∪ W_y), ascending: a trial's expected proof.
-        std::vector<ShortId> ready;      // Candidates with a body in W_y, ascending.
+        std::vector<ShortId> ready;      // Candidates left by the fixpoint, each with a body in W_y, ascending.
         std::vector<ShortId> followers;  // Followers with a body in W_y, ascending.
         std::vector<ShortId> rivals;     // Active direct rivals of ready candidates taken OUT, ascending.
         std::vector<BodyPtr> activate;   // Retired or open bodies that become active at the yield.
+        std::uint64_t refused{};         // Candidates left not ready by the direction cap (C4).
     };
     bool in_rival(ShortId id) const;
     bool yield_candidate_kind(ShortId id) const;
@@ -590,7 +591,7 @@ private:
     /** §6.11 (v5.29, v5.30): yielding. Candidates and the supported IDs of the latest ordinary
      * catch-up round, the yield run over consecutive trials and the root it was scored on, whether
      * the last round was a trial without success, and per tip each ID's direction once a yield moved
-     * it (true IN) and each ID given its one yield fetch. */
+     * it (true IN), at most M+P IDs a direction (C4), and each ID given its one yield fetch. */
     std::vector<ShortId> yield_candidates_, yield_supported_;
     std::uint32_t yield_run_length_{};
     std::uint64_t yield_run_score_{};
