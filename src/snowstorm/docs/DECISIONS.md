@@ -926,3 +926,13 @@ Written at the coordinator's direction.
 - **Added:** `HeldEvictableWithdrawn` at a return to `U`, which v5.27 lacked.
 - **Kept:** the yield, its symmetry and C1, C2, C6, C8, B3 and B5; v5.27's sizing and metrics; v5.28's Q38, Q40 growth, §10 points, censored split and R4.
 - **After the confirmation review (M1, L1–L7).** The withdrawal covers every named body whose item a cut or rollover discards, including a yield fetch's body in `U`, and a drop's second end of the same record is a no-op. Wording fixes cover the tip-only lead-in, the pinned wait, "between cuts" in place of "per epoch", T52 named in full, and H1's evidence holding only between cuts.
+
+## Contract v5.33: unreachable yield-fetch text removed
+
+Written at the coordinator's direction, from the test lane's and node lane's Q42.
+
+- **Reading.** Under v5.32, removal ends an item's lifetime (§8.4), and no marker is kept, so a removed retired body's ID has no FINAL-out item and isn't a yield candidate. An in-rival needs a tracked body by definition. So v5.29's yield fetch "for a retired body the host removed" can't arise, and neither can v5.32's review finding M1, a yield-fetch body in `U` withdrawn at a cut.
+- **Removed:** the yield fetch, its §12 bound and `yield_fetches`; the M1 test row.
+- **Narrowed:** the withdrawal at a cut or rollover names retired bodies only. Naming happens only at FINAL-out, and a body leaves retired only by a cut, a yield or removal, so the rule is as broad as anything can reach.
+- **Added:** §5.3's retired row states that removing the last body ends the item.
+- **No behaviour change and no wire change.** The v5.32 M1 entry above is superseded.
