@@ -187,6 +187,9 @@ struct Counters {
     std::uint64_t yield_trial_rounds{};
     std::uint64_t yields{};
     std::uint64_t yield_fetches{};
+    /** §§6.11,12 (v5.31, C4): candidates left not ready because their yield would add a direction past
+     * M+P IDs, counted once for each round that plans a trial. */
+    std::uint64_t yield_moves_refused{};
 };
 /** §10: complete read-only observation. */
 struct Stats {
