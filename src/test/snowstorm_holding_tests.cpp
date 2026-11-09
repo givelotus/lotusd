@@ -76,7 +76,6 @@ void Live(CTxMemPool &pool, const CTransactionRef &tx)
 void Add(SnowstormHolding &set, const CTransactionRef &tx, Amount fee, NodeId donor = 1) {
     SnowstormHolding::Body body;
     body.first_donor = donor;
-    body.depth = set.DepthOf(*tx);
     BOOST_REQUIRE(set.Insert(tx, fee, 0, body));
 }
 
@@ -146,7 +145,7 @@ BOOST_AUTO_TEST_CASE(a_held_body_is_in_the_mempools_held_set_while_held) {
     Add(set, parent, 100 * SATOSHI);
     Add(set, child, 200 * SATOSHI, 7);
     // The mempool keeps the body, its fee and its link to its held parent;
-    // holding keeps its donor and depth.
+    // holding keeps its donor.
     const HeldEntry *held{pool.FindHeld(SnowstormHolding::KeyOf(*child))};
     BOOST_REQUIRE(held);
     BOOST_CHECK(held->tx == child);
@@ -156,7 +155,6 @@ BOOST_AUTO_TEST_CASE(a_held_body_is_in_the_mempools_held_set_while_held) {
     BOOST_REQUIRE(body);
     BOOST_CHECK(body->entry == held);
     BOOST_CHECK_EQUAL(body->first_donor, 7);
-    BOOST_CHECK_EQUAL(body->depth, 1);
     BOOST_CHECK(set.Spends(COutPoint{parent->GetId(), 0}));
     // Nothing of it reaches the live pool.
     BOOST_CHECK_EQUAL(pool.size(), 0U);
@@ -332,9 +330,31 @@ BOOST_AUTO_TEST_CASE(a_full_set_displaces_named_then_cheaper_never_frozen) {
     BOOST_REQUIRE(plan);
     BOOST_CHECK((*plan)[0] == key(middle));
     // So does a new body's own ancestor.
-    plan = set.PlanRoom(size, 250 * SATOSHI, {key(cheap)}, NOT_FROZEN, NOT_NAMED);
+    const auto own_cheap{[&](const SnowstormHolding::Key &k) { return k == key(cheap); }};
+    plan = set.PlanRoom(size, 250 * SATOSHI, own_cheap, NOT_FROZEN, NOT_NAMED);
     BOOST_REQUIRE(plan);
     BOOST_CHECK((*plan)[0] == key(middle));
+}
+
+BOOST_AUTO_TEST_CASE(a_plan_walks_each_held_body_about_once) {
+    // A held chain whose leaf is frozen, cheapest at the top: each body's cone
+    // reaches the leaf, so none can go. Walking each cone afresh would visit
+    // about N*N/2 bodies under the consensus locks.
+    constexpr size_t N{60};
+    SnowstormHolding set{Small(N + 1), pool};
+    std::vector<CTransactionRef> chain{Body({COutPoint{TxIdOf(1), 0}})};
+    for (size_t n{1}; n < N; ++n) chain.push_back(Body({COutPoint{chain.back()->GetId(), 0}}));
+    for (size_t n{0}; n < N; ++n) Add(set, chain[n], int64_t(100 + n) * SATOSHI);
+    const auto other{Body({COutPoint{TxIdOf(2), 0}})};
+    Add(set, other, 1000 * SATOSHI);
+    const auto leaf{SnowstormHolding::KeyOf(*chain.back())};
+    const auto frozen{[&](const SnowstormHolding::Key &k) { return k == leaf; }};
+    const uint64_t before{set.PlanVisits()};
+    const auto plan{set.PlanRoom(other->GetTotalSize(), 2000 * SATOSHI, {}, frozen, NOT_NAMED)};
+    BOOST_REQUIRE(plan);
+    BOOST_REQUIRE_EQUAL(plan->size(), 1U);
+    BOOST_CHECK((*plan)[0] == SnowstormHolding::KeyOf(*other));
+    BOOST_CHECK_LE(set.PlanVisits() - before, 3 * N);
 }
 
 BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first) {
@@ -346,7 +366,6 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
     Add(set, parent, 100 * SATOSHI);
     Add(set, child, 900 * SATOSHI);
     Add(set, grandchild, 900 * SATOSHI);
-    BOOST_CHECK_EQUAL(set.DepthOf(*grandchild), 2);
     BOOST_CHECK_EQUAL(set.HeldAncestors(*grandchild).size(), 2U);
     const auto plan{set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, NOT_FROZEN, NOT_NAMED)};
     BOOST_REQUIRE(plan);
