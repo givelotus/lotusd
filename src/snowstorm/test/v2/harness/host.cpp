@@ -475,8 +475,8 @@ public:
         const auto prefix = root_set;
         for (const auto &key : working_of(after)) root_set.insert(key);
         const Root working = oracle_root(root_set);
-        // §6.11: a trial needs catch-up, no live root run, a yield root other than the working root, and a
-        // previous round that wasn't a trial without success.
+        // §6.11: a trial needs catch-up, no live root run, a ready candidate (v5.31), a yield root other than the
+        // working root, and a previous round that wasn't a trial without success.
         const bool may_trial = after.root_run_length == 0 && w.previous_failed_trial == std::optional<bool>(false);
         // §8.5's adoption of a bucket's other body isn't modelled here, as in the set audit.
         std::map<ShortId, unsigned> bucket_sizes;
@@ -494,7 +494,8 @@ public:
             for (const auto &key : prefix) yield_set.insert(key);
             for (const auto &key : plan.yield_working) yield_set.insert({key.txid, key.hash});
             const Root yield_root = oracle_root(yield_set);
-            w.trial = may_trial && yield_root != working;
+            // v5.31 (C1): a trial also needs a ready candidate.
+            w.trial = may_trial && !plan.ready.empty() && yield_root != working;
             w.expected_root = w.trial ? yield_root : working;
             if (w.trial) {
                 std::set<std::uint64_t> prefix_ids, yield_ids;
