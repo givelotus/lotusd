@@ -133,8 +133,6 @@ public:
             //! Two members of its ancestry spend one outpoint, or it would
             //! displace one of its ancestors: no state can hold it.
             CONFLICT,
-            //! A walk of a mempool parent's ancestry passed the limit.
-            WALK_LIMIT,
         };
         Status status{Status::OK};
         std::optional<Ancestry> set;
@@ -287,7 +285,7 @@ public:
      * Run at most about `units` of work: a body walked, a member merged or a
      * spender looked up is one. Returns the units used.
      */
-    size_t Advance(Progress &progress, size_t units, size_t walk_limit);
+    size_t Advance(Progress &progress, size_t units);
     /**
      * Whether every parent is still in the pool, with the incarnation and part
      * it had, and no new one has come. If not, the changed sources are read
@@ -301,7 +299,7 @@ public:
      * result holds no reference: a walk set it built goes at once unless
      * something else uses it.
      */
-    AncestryResult BuildAncestry(const CTransaction &tx, size_t walk_limit);
+    AncestryResult BuildAncestry(const CTransaction &tx);
     //! Walk sets kept: each goes with the last progress or body using it.
     size_t WalkSetCount() const { return m_walk_sets.size(); }
     //! The references to a walk set, 0 if there is none.
@@ -370,6 +368,8 @@ public:
              bool by_fee_rate = true) const;
     //! Bodies PlanRoom's cones have visited, for tests.
     uint64_t PlanVisits() const { return m_plan_visits; }
+    //! Mempool ancestors walked by Insert building an ancestry itself, for tests.
+    uint64_t InsertWalked() const { return m_insert_walked; }
     /**
      * What to evict to bring holding's memory down to `target`: bodies the
      * core named first, then the lowest fee rate, each with its held
@@ -521,7 +521,7 @@ private:
     };
     std::map<WalkRef, WalkSet> m_walk_sets;
     //! Run a progress to the end, holding its references.
-    Progress BuildProgress(const CTransaction &tx, size_t walk_limit);
+    Progress BuildProgress(const CTransaction &tx);
     //! A walk set for this mempool body as it is now, if one is kept.
     WalkSet *CurrentWalkSet(const Key &key, WalkRef *ref = nullptr);
     void AcquireWalkSet(const WalkRef &ref);
@@ -533,7 +533,7 @@ private:
     size_t m_progress_heap{0};
     //! Count a kept progress's vectors again after it changed.
     void Recount(Progress &progress);
-    size_t AdvanceUncounted(Progress &progress, size_t units, size_t walk_limit);
+    size_t AdvanceUncounted(Progress &progress, size_t units);
     bool RevalidateUncounted(Progress &progress);
     std::unordered_map<COutPoint, uint32_t, SaltedOutpointHasher> m_spenders;
     std::unordered_map<COutPoint, std::vector<Spender>, SaltedOutpointHasher> m_map;
@@ -557,6 +557,7 @@ private:
     //! Work done, for tests
     mutable uint64_t m_plan_visits{0};
     mutable uint64_t m_ancestor_visits{0};
+    uint64_t m_insert_walked{0};
 
     struct Bucket {
         double tokens{0};
