@@ -895,3 +895,15 @@ Written at the coordinator's direction.
   - **Cost.** The same as a false freeze. The bar is `a` per round, not FINAL-in's `g`, which the owner's "same evidence" implies.
 - **Z1–Z3** from v5.29's re-check are carried unchanged, and this version's confirmation review covers them.
 - **After the confirmation review (S1–S3).** Once per ID per tip could stall: `Y` moved IN, then a Pending FINAL-in `X'` whose body arrived took `W` from it, and nothing could follow the network again. It is replaced by no reversal within a tip, so the same direction may repeat on a new qualifying run. A FINAL-in candidate keeps its FINAL-in. `X`'s descendants in `U` stay unselected.
+
+## Contract v5.31: the v5.28–v5.30 implementation review
+
+Written at the coordinator's direction, from the review of `snowstorm/node-impl-v527` at `8939f4bd41`.
+
+- **Repeat-cut pacing removed.** Under kept evidence a later idle cut can't re-select an earlier cut's bodies, so two automatic idle cuts share a root only when both are empty, which already ended the pacing. The rule couldn't fire, and its three tests had lost their premise. The bound that matters is `idle_poll_interval` for kept bodies. A stall cut, if ever adopted, needs its own pacing.
+- **C1 and C2.** S1's clause, "a pinned rival stays IN in `W_y`", contradicted §8.5, which could still let the candidate win, and the node could run endless trials. Now pinning needs a rival a yield moved IN that is still stored IN, pinned candidates leave `W_y`, readiness is a fixpoint, and a trial needs a ready candidate.
+- **C5.** Removal markers share `P` rather than getting separate accounting. Each one costs an attacker a body voted out and removed here, and refusing one at the cap falls back to pre-v5.28 behaviour, which is safe.
+- **C7.** The epoch stats measure from the epoch's first performed cut, because the epoch number and its evidence carry over an idle cut.
+- **C3, C4 and C8** state bounds that §12 lacked. B2, B3, B5 and B8 are bug fixes, and only B3 and B5 need text.
+- **Harness limit.** The test lane accepts a non-working `mode=2` root only when no root run is live, and doesn't recompute `W_y`. That is consistent with §6.11 as a necessary condition, but some rows can't run until it recomputes.
+- **After the confirmation review (P1–P5).** A rival that a yield moved IN and that is now stored OUT is left as it is, with no mirror rule and no OUT entry, so no reversal or ping-pong follows. The direction cap is one direction per ID. The pacing premise is restated: each body is selected at most once per incarnation, so the earlier wording, that two cuts share a root only when both are empty, was too strong. Followers are computed in topological order. The stale pacing citations in §§8.1 and 13 are marked as v5.27 behaviour. The peel's factor of two is uncharged work inside §12's bound.
