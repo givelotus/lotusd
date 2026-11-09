@@ -259,8 +259,36 @@ std::vector<COutPoint> SnowstormHolding::OutpointsAtLimit(
     return listed;
 }
 
-bool SnowstormHolding::OutpointCountHasRoom(const CTransaction &tx) const {
-    return m_seen.size() + tx.vin.size() <= m_limits.max_outpoints;
+size_t SnowstormHolding::CountGrowthOf(
+    const CTransaction &tx,
+    const std::function<std::optional<TxHash>(const COutPoint &)> &mempool_spender) const {
+    // As SeenUsage measures it: a new entry's node and bucket, and each
+    // list's growth.
+    const size_t entry{memusage::MallocUsage(
+                           sizeof(memusage::unordered_node<
+                                  std::pair<const COutPoint, std::vector<TxHash>>>)) +
+                       sizeof(void *)};
+    size_t growth{0};
+    for (const CTxIn &in : tx.vin) {
+        if (!SpendsAnOutput(in)) continue;
+        std::vector<TxHash> seen;
+        if (auto it{m_seen.find(in.prevout)}; it != m_seen.end()) {
+            seen = it->second;
+            seen.reserve(it->second.capacity());
+        } else {
+            growth += entry;
+        }
+        const size_t before{memusage::DynamicUsage(seen)};
+        if (const auto spender{mempool_spender(in.prevout)};
+            spender && std::find(seen.begin(), seen.end(), *spender) == seen.end()) {
+            seen.push_back(*spender);
+        }
+        if (std::find(seen.begin(), seen.end(), tx.GetHash()) == seen.end()) {
+            seen.push_back(tx.GetHash());
+        }
+        growth += memusage::DynamicUsage(seen) - before;
+    }
+    return growth;
 }
 
 void SnowstormHolding::CountOutpoints(
@@ -269,6 +297,7 @@ void SnowstormHolding::CountOutpoints(
     for (const CTxIn &in : tx.vin) {
         if (!SpendsAnOutput(in)) continue;
         std::vector<TxHash> &seen{m_seen[in.prevout]};
+        m_seen_heap -= memusage::DynamicUsage(seen);
         if (const auto spender{mempool_spender(in.prevout)};
             spender && std::find(seen.begin(), seen.end(), *spender) == seen.end()) {
             seen.push_back(*spender);
@@ -276,6 +305,7 @@ void SnowstormHolding::CountOutpoints(
         if (std::find(seen.begin(), seen.end(), tx.GetHash()) == seen.end()) {
             seen.push_back(tx.GetHash());
         }
+        m_seen_heap += memusage::DynamicUsage(seen);
     }
 }
 
@@ -1132,7 +1162,10 @@ std::vector<SnowstormHolding::Body> SnowstormHolding::ClearForTip() {
     m_per_donor.clear();
     m_bytes = 0;
     m_usage = 0;
+    // Its buckets too, so a new tip starts from an empty table.
     m_seen.clear();
+    m_seen.rehash(0);
+    m_seen_heap = 0;
     m_substituted.clear();
     m_substitutes.clear();
     return bodies;

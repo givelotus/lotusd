@@ -200,6 +200,52 @@ BOOST_AUTO_TEST_CASE(evicting_a_parent_takes_its_held_descendants_children_first
     BOOST_CHECK(!set.PlanRoom(parent->GetTotalSize(), 500 * SATOSHI, {}, keep, NOT_NAMED));
 }
 
+BOOST_AUTO_TEST_CASE(a_plan_counts_what_a_body_adds_to_the_counts) {
+    // §1.5 item 11: the one-shot counts are holding's room, so a plan fits
+    // what a body's outpoints add to them as well as the body.
+    SnowstormHolding set{Small(16)};
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto first{Body(inputs)};
+    const auto second{Body(inputs, 1)};
+    const auto spender{[&](const COutPoint &) -> std::optional<TxHash> {
+        return first->GetHash();
+    }};
+    for (const CTransactionRef &tx : {first, second}) {
+        const size_t before{set.Usage()};
+        const size_t growth{set.CountGrowthOf(*tx, NO_SPENDER)};
+        set.CountOutpoints(*tx, NO_SPENDER);
+        BOOST_CHECK_GT(growth, 0U);
+        BOOST_CHECK_EQUAL(set.Usage() - before, growth);
+    }
+    // Counted again, a body adds nothing; another spender in the mempool does.
+    BOOST_CHECK_EQUAL(set.CountGrowthOf(*first, NO_SPENDER), 0U);
+    const auto third{Body(inputs, 2)};
+    const size_t before{set.Usage()};
+    const size_t growth{set.CountGrowthOf(*third, spender)};
+    set.CountOutpoints(*third, spender);
+    BOOST_CHECK_EQUAL(set.Usage() - before, growth);
+}
+
+BOOST_AUTO_TEST_CASE(one_shot_counts_are_charged_to_holdings_room) {
+    // §1.5 item 11: the counts persist through the tip after their spenders
+    // leave, and are charged to holding's room, not kept in a table of their
+    // own with a size limit.
+    SnowstormHolding set{Small(16)};
+    const size_t empty{set.Usage()};
+    std::vector<COutPoint> inputs;
+    for (uint32_t n{0}; n < 64; ++n) inputs.emplace_back(TxIdOf(1), n);
+    const auto body{Body(inputs)};
+    set.CountOutpoints(*body, NO_SPENDER);
+    const size_t counted{set.Usage()};
+    BOOST_CHECK_GE(counted, empty + 64 * sizeof(COutPoint));
+    Add(set, body, 100 * SATOSHI);
+    BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*body)));
+    BOOST_CHECK_EQUAL(set.Usage(), counted);
+    set.ClearForTip();
+    BOOST_CHECK_EQUAL(set.Usage(), empty);
+}
+
 BOOST_AUTO_TEST_CASE(size_limit_counts_bytes_too) {
     auto limits{Small(100)};
     const auto big{Body({COutPoint{TxIdOf(1), 0}}, 0, 900)};

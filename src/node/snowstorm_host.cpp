@@ -1155,8 +1155,6 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
         SnowstormHolding::Limits limits{SnowstormHolding::LimitsFor(m_max_set)};
         limits.max_per_donor = size_t(std::max<int64_t>(
             1, args.GetIntArg("-snowstormholdperdonor", int64_t(limits.max_per_donor))));
-        limits.max_outpoints = size_t(std::max<int64_t>(
-            1, args.GetIntArg("-snowstormholdoutpoints", int64_t(limits.max_outpoints))));
         limits.budget_rate = uint64_t(std::max<int64_t>(
             int64_t(limits.donor_rate_divisor),
             args.GetIntArg("-snowstormholdbudgetrate", int64_t(limits.budget_rate))));
@@ -3614,16 +3612,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         listed = to_keys(at_limit);
         return AdmissionVerdict::REFUSED_HOLD_LIMIT;
     }
-    // A full table of counted outpoints doesn't free within a tip, like the count
-    // itself, so it's the lasting kind, listing what the body shares with tracked
-    // bodies as a full set does. Checked only now, so a body that fails
-    // validation can't mark an outpoint.
-    if (!holding.OutpointCountHasRoom(*tx)) {
-        const std::vector<COutPoint> shared{SharedWithTracked(*tx)};
-        if (shared.empty()) return AdmissionVerdict::REFUSED_RESOURCE;
-        listed = to_keys(shared);
-        return AdmissionVerdict::REFUSED_HOLD_LIMIT;
-    }
     // The holding limits apply only after validation (§1.5 item 11, order).
     if (holding.DonorAtLimit(donor)) {
         budget.room = HoldRoom::DONOR_COUNT;
@@ -3632,7 +3620,8 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     // Holding's memory limit for this body: its own share, or more while the
     // mempool part leaves room unused. Room the mempool part borrowed of
     // holding's share is taken back below, from its lowest fee rate.
-    const size_t usage{SnowstormHolding::UsageOf(*tx)};
+    // Its own memory and what its outpoints add to the one-shot counts.
+    const size_t usage{SnowstormHolding::UsageOf(*tx) + holding.CountGrowthOf(*tx, spender_of)};
     // Room moved to holding by namings counts as holding's, and the moved
     // bodies the mempool part still keeps use it.
     SettleGrace(max_size);
