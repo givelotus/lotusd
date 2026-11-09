@@ -245,63 +245,197 @@ BOOST_AUTO_TEST_CASE(T18_prefix_conflict_is_deferred_and_frozen_parent_satisfies
     BOOST_CHECK(class_of(s, p) == BodyClass::frozen);
 }
 
-// §5.4 v5.31, "The polling bound for kept bodies": while W is empty, an active body is polled no faster than
-// idle_poll_interval (§6.9), and a FINAL-out body isn't polled at all. This replaces the three repeat-cut pacing cases,
-// retired with the rule in v5.31. Peers hold nothing, so the body goes OUT, stays kept and active while it is voted, and
-// then reaches FINAL-out. No idle cut re-selects it, so no cut follows its leaving W.
-// Mutation: polling a kept body at the busy rate, or an idle cut re-selecting it, fails the spacing or the cut count;
-// polling a retired body fails its absence from the later polls.
-BOOST_AUTO_TEST_CASE(T18_while_w_is_empty_kept_bodies_are_polled_at_the_idle_interval) {
+// §5.4's pacing, whose values are provisional. Mutation: pacing from the first repeat at the default hold costs the
+// early rounds, and never pacing fails the count after the hold.
+BOOST_AUTO_TEST_CASE(T18_a_repeated_idle_cut_is_paced_only_once_the_hold_has_passed) {
     constexpr Time interval = 500000;
-    Host host(0x7418f9ULL);
+    // Distinct send times of polls, each a round start, in the first 3 s and in the last 3 s of 8 s.
+    const auto rounds_of = [&](Time hold) {
+        Host host(0x7418f0ULL + static_cast<std::uint64_t>(hold != 0));
+        auto config = default_config(64);
+        config.min_cut_interval = 1000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        host.add_node(std::move(config), tip_with({make_body(0x18f001)}));
+        // Peers holding nothing: the body goes OUT at each round, and each idle cut selects it again.
+        auto peers = honest_peers(host, 0, {});
+        std::set<Time> early, late;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (!send || !poll_in(*send)) continue;
+                if (time <= 3000000) early.insert(time);
+                if (time >= 5000000) late.insert(time);
+            }
+        });
+        host.run_for(8000000);
+        return std::pair{early.size(), late.size()};
+    };
+    constexpr std::size_t paced = 3000000 / interval + 2;
+    const auto with_hold = rounds_of(4000000);
+    BOOST_CHECK_GT(with_hold.first, 4 * paced);
+    BOOST_CHECK_LE(with_hold.second, paced);
+    const auto no_hold = rounds_of(0);
+    BOOST_CHECK_LE(no_hold.first, paced + 2);
+    BOOST_CHECK_GE(no_hold.first, 2U);
+    BOOST_CHECK_LE(no_hold.second, paced);
+}
+
+// §5.4: "Discovery while idle doesn't end it", and "An EpochCutRequest neither counts as a repeat nor ends it."
+// The hold is 1 s, so ending the pacing would restart it and give a second of rounds at the unpaced rate.
+// Mutation: discovery that ends the pacing, or requests that do, give over 3 s of unpaced rounds, about 20 against
+// the limit of 8 or 11. Pacing a requested cut, or counting it, stops the third arm, which has no automatic cut.
+BOOST_AUTO_TEST_CASE(T18_discovery_while_idle_and_a_requested_cut_leave_pacing_alone) {
+    constexpr Time interval = 500000, hold = 1000000;
+    enum class Poke { none, discovery, request };
+    struct Measured {
+        std::size_t late{};
+        std::uint64_t pokes{};
+    };
+    const auto rounds_of = [&](Poke poke, std::uint64_t seed) {
+        Host host(seed);
+        auto config = default_config(64);
+        config.min_cut_interval = 100000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        host.add_node(std::move(config), tip_with({make_body(0x18f101)}));
+        auto peers = honest_peers(host, 0, {});
+        // One of the seven: a silent eighth would hold every round open to its timer, which leaves no idle moment.
+        const auto discoverer = peers.peers.front();
+        const auto fresh = make_body(0x18f102);
+        const auto fresh_id = host.id_of(0, fresh);
+        BodyRule slow;
+        slow.body = fresh;
+        slow.result_delay = 100000000;
+        host.body_rule(0, discoverer, fresh_id, slow);
+        std::set<Time> late;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send && poll_in(*send) && time >= 5000000 && time < 8000000) late.insert(time);
+            }
+        });
+        host.run_for(5000000);
+        std::uint64_t poll_id = 1;
+        Measured out;
+        const auto cuts_before = host.stats(0).counters.cuts_performed;
+        while (host.now() < 8000000) {
+            // At the next idle moment.
+            const bool reached = host.run_until([](const Host &h) { return h.stats(0).idle; }, std::min<Time>(8000000, host.now() + 1000000));
+            if (!reached) break;
+            if (host.now() >= 8000000) break;
+            const auto disclosures = host.stats(0).counters.idle_disclosures;
+            if (poke == Poke::discovery) {
+                host.inject(0, discoverer, disclosure_poll(host.stats(0), poll_id++, {fresh_id}));
+                out.pokes += host.stats(0).counters.idle_disclosures - disclosures;
+            } else if (poke == Poke::request) {
+                const auto cuts = host.stats(0).counters.cuts_performed;
+                host.cut_request(0);
+                out.pokes += host.stats(0).counters.cuts_performed - cuts;
+            }
+            host.run_for(poke == Poke::request ? 900000 : 400000);
+        }
+        BOOST_CHECK_GT(host.stats(0).counters.cuts_performed, cuts_before);
+        out.late = late.size();
+        return out;
+    };
+    constexpr std::size_t paced = 3000000 / interval + 2;
+    const auto discovery = rounds_of(Poke::discovery, 0x7418f2ULL);
+    BOOST_CHECK_GE(discovery.pokes, 3U);
+    BOOST_CHECK_LE(discovery.late, paced);
+    // A requested cut isn't paced, so each adds up to one round.
+    const auto request = rounds_of(Poke::request, 0x7418f3ULL);
+    BOOST_CHECK_GE(request.pokes, 1U);
+    BOOST_CHECK_LE(request.late, paced + request.pokes);
+
+    // With no automatic cut, a hold of zero and requests alone, nothing is ever paced.
+    Host host(0x7418f4ULL);
+    auto config = default_config(64);
+    config.auto_cut = false;
+    config.idle_poll_interval = 2000000;
+    config.repeat_cut_hold = 0;
+    const auto body = make_body(0x18f103);
+    host.add_node(std::move(config), tip_with({body}));
+    auto peers = honest_peers(host, 0, {});
+    (void)peers;
+    std::set<Time> rounds;
+    host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send && poll_in(*send)) rounds.insert(time);
+        }
+    });
+    for (unsigned i = 0; i < 6; ++i) {
+        BOOST_REQUIRE(host.run_until([](const Host &h) { return h.stats(0).idle; }, host.now() + 5000000));
+        host.cut_request(0);
+        host.run_for(1000);
+    }
+    BOOST_CHECK_LT(host.now(), 4000000);
+    BOOST_CHECK_GE(rounds.size(), 5U);
+}
+
+// §5.4 "What ends it": a change to U, and a tip, each restart the hold. Later rounds before the next cut aren't paced.
+// An empty automatic cut also ends it, but every way back to a body after one goes through U, so that alone can't be seen.
+// Mutation: a U change or a tip that leaves pacing on keeps the rounds at the idle rate, through the hold. Pacing every
+// round before the next cut holds apart the rounds of the epoch that peers then agree on.
+BOOST_AUTO_TEST_CASE(T18_a_u_change_and_a_tip_restart_the_hold_and_later_rounds_are_not_paced) {
+    constexpr Time interval = 500000, hold = 1000000;
+    enum class End { u_change, tip };
+    const auto rounds_after = [&](End end, std::uint64_t seed) {
+        Host host(seed);
+        auto config = default_config(64);
+        config.min_cut_interval = 1000;
+        config.idle_poll_interval = interval;
+        config.repeat_cut_hold = hold;
+        const auto body = make_body(0x18f201);
+        host.add_node(std::move(config), tip_with({body}));
+        auto peers = honest_peers(host, 0, {});
+        (void)peers;
+        std::set<Time> rounds;
+        host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+            for (const auto &action : actions) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send && poll_in(*send)) rounds.insert(time);
+            }
+        });
+        host.run_for(4000000);
+        rounds.clear();
+        const auto from = host.now();
+        if (end == End::u_change) host.admit(0, make_body(0x18f202));
+        else host.change_tip(0, tip_with({body}, 1));
+        host.run_for(hold / 2);
+        return std::count_if(rounds.begin(), rounds.end(), [&](Time t) { return t >= from; });
+    };
+    // Half a hold at the idle rate is at most 2 rounds.
+    BOOST_CHECK_GT(rounds_after(End::u_change, 0x7418f5ULL), 4);
+    BOOST_CHECK_GT(rounds_after(End::tip, 0x7418f6ULL), 4);
+
+    // Pacing on, then peers start agreeing: the first round is paced, and the next isn't.
+    Host host(0x7418f7ULL);
     auto config = default_config(64);
     config.min_cut_interval = 1000;
-    config.idle_poll_interval = interval;
-    const auto body = make_body(0x18f901);
+    config.idle_poll_interval = 2000000;
+    config.repeat_cut_hold = 0;
+    const auto body = make_body(0x18f203);
     host.add_node(std::move(config), tip_with({body}));
-    const auto id = host.id_of(0, body);
     auto peers = honest_peers(host, 0, {});
-    struct Round {
-        Time time{};
-        bool idle{}, retired{}, listed{};
-    };
-    std::vector<Round> rounds;
-    std::uint64_t cuts_after_idle = 0;
-    bool was_idle = false;
-    host.observe([&](const Observation &o) {
-        if (o.node != 0) return;
-        const auto *b = find_body(o.after, key_of(body));
-        const bool retired = b != nullptr && b->body_class == BodyClass::retired;
-        for (const auto &action : o.actions) {
-            if (const auto *cut = std::get_if<CutReport>(&action); cut && cut->performed && was_idle) ++cuts_after_idle;
+    std::vector<Time> rounds;
+    host.observe_actions([&](NodeId, Time time, std::string_view, std::span<const Action> actions) {
+        for (const auto &action : actions) {
             const auto *send = std::get_if<Send>(&action);
-            const auto poll = send ? poll_in(*send) : std::nullopt;
-            if (!poll) continue;
-            if (!rounds.empty() && rounds.back().time == o.time) continue;
-            const auto record = host.poll_record(0, send->peer, poll->header.poll_id);
-            rounds.push_back({o.time, o.before.idle, retired, record && record->a_cap.contains(id)});
+            if (send && poll_in(*send) && (rounds.empty() || rounds.back() != time)) rounds.push_back(time);
         }
-        was_idle = o.after.idle;
     });
-    host.run_for(12000000);
-    std::size_t idle_rounds = 0, retired_rounds = 0;
-    for (std::size_t i = 1; i < rounds.size(); ++i) {
-        if (!rounds[i].idle || !rounds[i - 1].idle) continue;
-        ++idle_rounds;
-        BOOST_CHECK_GE(rounds[i].time - rounds[i - 1].time, interval);
-        if (rounds[i].retired) {
-            ++retired_rounds;
-            BOOST_CHECK(!rounds[i].listed);
-        }
-    }
-    BOOST_CHECK_GE(idle_rounds, 4U);
-    BOOST_CHECK_LE(cuts_after_idle, 1U); // W becoming empty makes one cut due (§5.4 Triggers); nothing re-selects the body.
-    const auto end = host.stats(0);
-    const auto *final_item = find_item(end, id);
-    BOOST_REQUIRE(class_of(end, body) == BodyClass::retired);
-    BOOST_REQUIRE(final_item != nullptr);
-    BOOST_CHECK_EQUAL(static_cast<int>(final_item->finality), static_cast<int>(Finality::final_out));
-    BOOST_TEST_MESSAGE("idle rounds " << idle_rounds << ", after FINAL-out " << retired_rounds);
+    host.run_for(9000000);
+    const auto paced_rounds = rounds.size();
+    BOOST_REQUIRE_GE(paced_rounds, 2U);
+    BOOST_REQUIRE_GE(rounds[paced_rounds - 1] - rounds[paced_rounds - 2], 2000000);
+    peers.claim->raw.insert(host.id_of(0, body));
+    peers.claim->candidates.insert(host.id_of(0, body));
+    peers.claim->root = claim_root(std::vector<TxHandle>{body});
+    BOOST_REQUIRE(host.run_until([](const Host &h) { return !h.ledger(0).frozen.empty(); }, host.now() + 60000000));
+    BOOST_REQUIRE_GE(rounds.size(), paced_rounds + 2);
+    BOOST_CHECK_LT(rounds[rounds.size() - 1] - rounds[rounds.size() - 2], 2000000);
 }
 
 /** Seven silent peers, so D=7, with rounds that stay open until a case ends them. */
@@ -532,14 +666,10 @@ BOOST_AUTO_TEST_CASE(T18_no_assignment_by_admission_itself) {
     BOOST_CHECK(class_of(host.stats(0), body) == BodyClass::active);
 }
 
-// §5.4 v5.28, the owner's decision on Q1: at a performed idle cut every active and retired body
-// keeps its class and item state, every live record keeps its recovery_epoch, item state and
-// final_in_waiting state, the epoch doesn't advance, and only the root run clears.
-// Mutation: returning the retired body to U re-selects it and fails its class and selected count;
-// discarding item state fails its FINAL-out and the waiting record's FINAL-in; advancing the epoch
-// fails the number; making the ordinary record dormant fails its recovery_epoch and Ref; clearing its
-// token or donors fails them; ending the FINAL-in wait fails the waiting record.
-BOOST_AUTO_TEST_CASE(T18_return_step_keeps_classes_item_state_and_records, SNOWSTORM_SIM) {
+// Mutation: leaving retired bodies out of the return step strands them; keeping item counters keeps
+// old evidence; advancing the epoch fails the number; clearing a record's token or donors, or leaving
+// it in Ref, fails the dormant record; keeping a FINAL-in wait fails its ending.
+BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, SNOWSTORM_SIM) {
     const auto c = make_body(0x1880001);
     const auto r = make_body(0x1880002);
     const auto y = make_body(0x1880003);
@@ -614,29 +744,28 @@ BOOST_AUTO_TEST_CASE(T18_return_step_keeps_classes_item_state_and_records, SNOWS
     const auto s = host.stats(0);
     BOOST_REQUIRE(!host.ledger(0).cuts.empty());
     BOOST_CHECK(host.ledger(0).cuts.back().performed);
-    BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 0U);
+    BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 1U);
     BOOST_CHECK_EQUAL(s.epoch, 1U);
     BOOST_CHECK(host.ledger(0).frozen.empty());
-    // The retired body stays retired: it isn't returned to U or voted again.
-    BOOST_CHECK(class_of(s, r) == BodyClass::retired);
-    BOOST_CHECK(!holds(s.advertised_ids, r_id));
-    if (const auto *r_item = find_item(s, r_id)) BOOST_CHECK(r_item->finality == Finality::final_out);
+    // The retired body returned to U and was selected again, IN, with fresh counters.
+    BOOST_CHECK(class_of(s, r) == BodyClass::active);
+    const auto *r_item = find_item(s, r_id);
+    BOOST_REQUIRE(r_item != nullptr);
+    BOOST_CHECK(r_item->preference == Preference::in);
+    BOOST_CHECK(r_item->finality == Finality::none);
+    BOOST_CHECK_EQUAL(r_item->count_in + r_item->count_out, 0U);
     BOOST_CHECK_EQUAL(s.root_run_length, 0U);
-    // The FINAL-in wait and its item are kept.
-    const auto *y_after = find_record(s, y_id);
-    BOOST_REQUIRE(y_after != nullptr);
-    BOOST_CHECK(y_after->state == RecordState::final_in_waiting);
-    BOOST_CHECK_EQUAL(y_after->recovery_epoch, s.epoch);
-    const auto *y_item = find_item(s, y_id);
-    BOOST_REQUIRE(y_item != nullptr);
-    BOOST_CHECK(y_item->finality == Finality::final_in);
-    // The ordinary record still targets this epoch, keeping token, donors, Ref and item.
+    // The FINAL-in wait ended with its item.
+    BOOST_CHECK(find_record(s, y_id) == nullptr);
+    BOOST_CHECK(find_item(s, y_id) == nullptr);
+    // The ordinary record is dormant, keeping token and donors.
     const auto *z_after = find_record(s, z_id);
     BOOST_REQUIRE(z_after != nullptr);
-    BOOST_CHECK_EQUAL(z_after->recovery_epoch, s.epoch);
+    BOOST_CHECK_EQUAL(z_after->recovery_epoch, 0U);
     BOOST_CHECK(z_after->fetch_id == token);
     BOOST_CHECK(z_after->donors == donors);
-    BOOST_CHECK(holds(s.reference, z_id));
+    BOOST_CHECK(!holds(s.reference, z_id));
+    BOOST_CHECK(find_item(s, z_id) == nullptr);
 }
 
 // Mutation: a missing trigger leaves the epoch uncut, and fails the rising count on that path; a
@@ -662,7 +791,7 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
         (void)scripted;
         BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).counters.cuts_performed > cuts; }, 5000000));
         BOOST_CHECK(host.stats(0).epoch == 1);
-        BOOST_CHECK(class_of(host.stats(0), c) == BodyClass::active); // Kept by the return step (§5.4 v5.28).
+        BOOST_CHECK(class_of(host.stats(0), c) == BodyClass::active); // Selected again by the return step.
     }
     {
         // Discovery while idle, rows 2, 5 and 8, on a node idle in epoch 2 with a deferred body in U.
@@ -797,10 +926,9 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
     // two runs have the same transcript.
     BOOST_CHECK(reply_run.cuts == malformed_run.cuts);
     BOOST_CHECK(reply_run.polls == malformed_run.polls);
-    // Whatever ended the round, the cut keeps the body active stored OUT and selects nothing new (§5.4 v5.28, the owner's
-    // decision on Q1). Before v5.28 it was reselected.
-    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts.front()), 0U);
-    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts.front()), 0U);
+    // Whatever ended the round, the body is reselected, and the next round advertises it again.
+    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts.front()), 1U);
+    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts.front()), 1U);
 }
 
 // Mutation: a node that cuts more than once per disclosure, or coalesces disclosures, fails the exact

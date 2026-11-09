@@ -1083,10 +1083,9 @@ BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_freeze_with_auto_cut_off_decodes_agains
     BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idy), 1U);
 }
 
-// §6.7, the same at an idle cut with nothing to select. From v5.28 (§5.4, the owner's decision on Q1) the return step keeps
-// the contested pairs active, so the reference after the cut still holds their 16 IDs, and a reply naming them and y decodes
-// to y alone in 8 cells. Mutation: a return step that empties the reference decodes 17 items in 8 cells and fetches nothing.
-BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_kept_reference) {
+// §6.7, the same at an idle cut with nothing to select: contested pairs leave the return step's reference empty, and no
+// selection touches it. Mutation: no invalidation in the return step decodes against 16 old bodies in 8 cells.
+BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference) {
     constexpr std::uint32_t k = 8;
     std::vector<TxHandle> bodies;
     for (unsigned i = 0; i < 8; ++i) {
@@ -1114,23 +1113,17 @@ BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decode
         vote(d, k, even);
     }
     BOOST_REQUIRE_GE(s.host.stats(s.node).counters.contested_sets, 1U);
-    // Peers now abstain until the idle cut, which selects nothing and keeps the pairs.
-    const auto cuts = s.host.stats(s.node).counters.cuts_performed;
-    for (unsigned round = 0; round < 8 && s.host.stats(s.node).counters.cuts_performed == cuts; ++round) {
+    // Replies naming them would disclose them, so peers now abstain, and the idle cut leaves everything open.
+    for (unsigned round = 0; round < 8 && !s.host.stats(s.node).advertised_ids.empty(); ++round) {
         d.await(120000000, 0);
         d.abstain_all();
     }
-    BOOST_REQUIRE_GT(s.host.stats(s.node).counters.cuts_performed, cuts);
-    const auto after_cut = s.host.stats(s.node);
-    BOOST_REQUIRE(after_cut.idle);
-    for (const auto id : ids) BOOST_CHECK(holds(after_cut.advertised_ids, id));
     const auto y = make_body(0x18f520);
     const auto idy = s.host.id_of(s.node, y);
-    auto named = ids;
-    named.insert(idy);
+    BOOST_REQUIRE(s.host.stats(s.node).advertised_ids.empty());
     d.await(120000000, 0);
     polls = d.polls();
-    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{named, named, other_root(polls[0].poll.root)}, 8));
+    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{{idy}, {idy}, other_root(polls[0].poll.root)}, 8));
     BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idy), 1U);
 }
 

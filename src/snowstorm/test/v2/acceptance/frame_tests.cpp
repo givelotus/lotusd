@@ -145,10 +145,9 @@ struct Negative {
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
-// §7.1, later IDs. From v5.28 the idle cut keeps them active stored OUT with their tallies (§5.4, the owner's decision on Q1),
-// and votes can move them IN; before, the cut brought them back in. Mutation: reading "idle" per ID leaves y open at the
-// frame's end, and the first checks fail. A cut that doesn't come, or that re-selects y, fails the last ones.
-BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_keeps_them) {
+// §7.1, later IDs. Mutation: reading "idle" per ID leaves y open at the frame's end, and the first checks fail. A cut that doesn't
+// come, or doesn't select y, fails the last ones.
+BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_brings_them_back_in) {
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
             Later r(19000 + static_cast<std::uint64_t>(form) * 10000, false, sample_32_at_k8());
@@ -156,15 +155,12 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_ke
             send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, form);
             r.expect_end_of_frame();
             BOOST_CHECK_EQUAL(r.cuts(), cuts); // Only a timer performs it.
-            const auto before = r.s.host.stats(r.s.node);
-            const auto tally = find_item(before, r.idy)->count_in + find_item(before, r.idy)->count_out;
             r.rest_abstain();
             BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return r.cuts() > cuts; }, r.s.host.now() + 30000000));
             const auto after = r.s.host.stats(r.s.node);
             BOOST_CHECK(observed(after, r.y).body_class == BodyClass::active);
-            BOOST_CHECK(find_item(after, r.idy)->preference == Preference::out);
-            BOOST_CHECK_EQUAL(find_item(after, r.idy)->count_in + find_item(after, r.idy)->count_out, tally);
-            BOOST_CHECK(!observed(after, r.y).effective_in);
+            BOOST_CHECK(find_item(after, r.idy)->preference == Preference::in);
+            BOOST_CHECK(observed(after, r.y).effective_in);
         }
     }
 }
@@ -327,10 +323,9 @@ BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) 
     BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idz), 1U);
 }
 
-// §7.1: a row 8 ID in the later-IDs frame gets a targeted record and a FetchBody. From v5.28 the idle cut keeps the record's
-// recovery_epoch (§5.4, the owner's decision on Q1), so it stays targeted; before, the cut made it dormant.
-// Mutation: per-ID "idle" makes it dormant at once. A return step that makes it dormant fails the last check.
-BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_and_stays_targeted_through_the_cut) {
+// §7.1: a row 8 ID in the later-IDs frame gets a targeted record and a FetchBody, and the cut makes the record dormant.
+// Mutation: per-ID "idle" makes it dormant at once. A record kept targeted through the cut fails the last check.
+BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) {
     Later r(19600, false, sample_32_at_k8());
     const auto cuts = r.cuts();
     send_frame(r.d, r.d.polls().front(), {r.idx, r.idy, r.idz}, Form::diff);
@@ -343,9 +338,9 @@ BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_and_stays_targeted_through_t
     r.rest_abstain();
     BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return r.cuts() > cuts; }, r.s.host.now() + 30000000));
     const auto after = r.s.host.stats(r.s.node);
-    const auto *kept = find_record(after, r.idz);
-    BOOST_REQUIRE(kept != nullptr);
-    BOOST_CHECK_EQUAL(kept->recovery_epoch, after.epoch);
+    const auto *dormant = find_record(after, r.idz);
+    BOOST_REQUIRE(dormant != nullptr);
+    BOOST_CHECK_EQUAL(dormant->recovery_epoch, 0U);
     BOOST_CHECK_EQUAL(fetches_of(r.s.host, r.s.node, r.idz), 1U);
 }
 
@@ -430,10 +425,8 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
     BOOST_CHECK(holds(after.exclusions, COLLISION_ID));
 }
 
-// §7.1: with auto_cut off the later IDs stay active stored OUT until a requested cut. From v5.28 that cut keeps them (§5.4,
-// the owner's decision on Q1): y stays active stored OUT with its tally, and only votes can move it IN.
-// Mutation: a cut without a request fails the count; a move to IN without votes, or a cut that re-selects y, fails the class
-// and preference after the request.
+// §7.1: with auto_cut off the later IDs stay active stored OUT until a requested cut. Mutation: a cut without a request, or a
+// move to IN without a cut, fails the wait.
 BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
     Later r(19900, false, [](Config &config) {
         config.sample_size = K8;
@@ -448,54 +441,41 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
     BOOST_CHECK_EQUAL(r.cuts(), cuts);
     BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
     BOOST_CHECK(find_item(st, r.idy)->preference == Preference::out);
-    const auto tally = find_item(st, r.idy)->count_in + find_item(st, r.idy)->count_out;
     r.s.host.cut_request(r.s.node);
     st = r.s.host.stats(r.s.node);
     BOOST_CHECK_EQUAL(r.cuts(), cuts + 1);
-    BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
-    BOOST_REQUIRE(find_item(st, r.idy) != nullptr);
-    BOOST_CHECK(find_item(st, r.idy)->preference == Preference::out);
-    BOOST_CHECK_EQUAL(find_item(st, r.idy)->count_in + find_item(st, r.idy)->count_out, tally);
+    BOOST_CHECK(find_item(st, r.idy)->preference == Preference::in);
+    BOOST_CHECK(observed(st, r.y).effective_in);
 }
 
-// §5.4 v5.28, the owner's decision on Q1: an idle cut keeps every active body and its item state,
-// so votes before the cut stay in the counters, and min_cut_interval now delays every automatic
-// idle cut, since no return step returns a body.
-// Mutation: discarding item state at the cut, or returning y to U, fails the kept counters and its
-// class. A returning cut that ignores the 1 s interval fails the first arm's time.
-BOOST_AUTO_TEST_CASE(T19_frame_votes_before_an_idle_cut_are_kept_by_it) {
+// §5.4: "An item in A with W empty loses its state at the next performed cut". Since v5.12 a cut that returns a body runs at the
+// next TimerFired whatever min_cut_interval is, and the frame's own round can't vote on y, which its polls didn't cover. So with
+// auto_cut on, y can't gain a vote before the cut, and this arm checks that the cut comes first. Votes before a cut need it held
+// back, which auto_cut off does until EpochCutRequest, and that cut discards them. Mutation: keeping the item across the cut keeps
+// the counter. Holding a returning cut to the 1 s interval lets a round open first, and fails the first arm.
+BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
     // The rest of the frame's round abstains: a vote for c there would put it back in W, and no cut would be due.
     const auto rest_without_y = [](Later &r, const std::vector<PollRecord> &polls) {
         for (std::size_t i = 1; i < polls.size(); ++i) r.d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
     };
-    const auto last_cut = [](const Host &host, NodeId node) {
-        const auto &ledger = host.ledger(node);
-        Time at = 0;
-        for (std::size_t i = 0; i < ledger.cuts.size(); ++i) {
-            if (ledger.cuts[i].performed) at = ledger.cut_at[i];
-        }
-        return at;
-    };
-    { // auto_cut on, interval 1 s: the due cut waits for the interval, and keeps y.
+    { // auto_cut on, interval 1 s: the next timer cuts, before any round can vote on y.
         Later r(19950, false, [](Config &config) {
             config.sample_size = K8;
             config.min_cut_interval = 1000000;
         });
         const auto cuts = r.cuts();
-        const auto previous = last_cut(r.s.host, r.s.node);
         const auto polls = r.d.polls();
         send_frame(r.d, polls.front(), {r.idx, r.idy}, Form::diff);
         r.expect_end_of_frame();
         rest_without_y(r, polls);
         BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
-        BOOST_REQUIRE(r.s.host.run_until([&](const Host &) { return r.cuts() > cuts; }, r.s.host.now() + 60000000));
+        BOOST_CHECK_EQUAL(find_item(r.s.host.stats(r.s.node), r.idy)->count_out, 0U);
+        BOOST_REQUIRE(!r.s.host.stats(r.s.node).round.open);
+        BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return r.cuts() > cuts || h.stats(r.s.node).round.open; }, r.s.host.now() + 60000000));
         BOOST_CHECK_EQUAL(r.cuts(), cuts + 1);
-        BOOST_CHECK_GE(last_cut(r.s.host, r.s.node), previous + 1000000);
-        const auto st = r.s.host.stats(r.s.node);
-        BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
-        BOOST_CHECK(find_item(st, r.idy) != nullptr);
+        BOOST_CHECK_LT(r.s.host.now(), polls.front().sent + 1000000);
     }
-    { // auto_cut off: y gains votes in later rounds, and the requested cut keeps them.
+    { // auto_cut off: y gains votes in later rounds, and the requested cut discards them.
         Later r(19960, false, [](Config &config) {
             config.sample_size = K8;
             config.auto_cut = false;
@@ -510,18 +490,14 @@ BOOST_AUTO_TEST_CASE(T19_frame_votes_before_an_idle_cut_are_kept_by_it) {
         vote(r.d, K8, {{r.idy, 0}});
         auto st = r.s.host.stats(r.s.node);
         BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
-        const auto *before = find_item(st, r.idy);
-        BOOST_REQUIRE(before != nullptr);
-        BOOST_REQUIRE_GE(before->count_out, 1U);
-        const auto count_in = before->count_in, count_out = before->count_out;
+        BOOST_REQUIRE_GE(find_item(st, r.idy)->count_out, 1U);
         r.s.host.cut_request(r.s.node);
         BOOST_REQUIRE_EQUAL(r.cuts(), cuts + 1);
         st = r.s.host.stats(r.s.node);
-        BOOST_CHECK(observed(st, r.y).body_class == BodyClass::active);
-        const auto *item = find_item(st, r.idy);
-        BOOST_REQUIRE(item != nullptr);
-        BOOST_CHECK_EQUAL(item->count_in, count_in);
-        BOOST_CHECK_EQUAL(item->count_out, count_out);
+        if (const auto *item = find_item(st, r.idy)) {
+            BOOST_CHECK_EQUAL(item->count_in, 0U);
+            BOOST_CHECK_EQUAL(item->count_out, 0U);
+        }
     }
 }
 
