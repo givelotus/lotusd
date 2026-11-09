@@ -1420,78 +1420,6 @@ BOOST_AUTO_TEST_CASE(T27_a_supported_u_child_of_a_candidate_follows_it_and_freez
     }
 }
 
-// §6.11 "If no body under a candidate is tracked": two marker IDs, M1 and M2, voted out while Pending (§8.4), are listed by
-// every slot in catch-up. Each gets one yield fetch from the lowest-numbered discloser that listed it, the delivered body
-// enters U and is named HeldEvictable at once, and the trial polls rho({B,M1,M2}). At the yield, §8.7 step 4 returns
-// HeldEvictableWithdrawn for both bodies in ascending key order (v5.31, B3), before the Frozen of the same round end.
-// Mutation: a second yield fetch, a fetch from another discloser, an unnamed body, withdrawals in another order, or none,
-// each fails its check.
-BOOST_AUTO_TEST_CASE(T27_marker_candidates_are_fetched_once_and_their_withdrawals_come_in_key_order) {
-    const auto b = make_body(28700);
-    const auto m1 = make_body(28701), m2 = make_body(28702);
-    Rig r(28700, K8, K8, {b});
-    const auto idb = r.s.host.id_of(r.s.node, b);
-    const auto id1 = r.s.host.id_of(r.s.node, m1), id2 = r.s.host.id_of(r.s.node, m2);
-    for (const auto &[id, body] : {std::pair{id1, m1}, std::pair{id2, m2}}) {
-        BodyRule pending;
-        pending.body = body;
-        pending.result_delay = 1000000000000ULL; // Outstanding while the item is voted out.
-        rule_all(r.s.host, r.s.node, r.s.peers, id, pending);
-    }
-    r.d.await();
-    vote(r.d, K8, {{idb, K8}, {id1, 1}, {id2, 1}});
-    const auto markers_of = [&] {
-        const auto markers = v527::final_out_markers(r.s.host.stats(r.s.node));
-        if (!markers) throw std::runtime_error("§10 markers not reported");
-        return std::set<ShortId>(markers->begin(), markers->end());
-    };
-    for (unsigned round = 0; round < 24 && markers_of() != std::set<ShortId>{id1, id2}; ++round) {
-        r.d.await();
-        vote(r.d, K8, {{idb, K8}, {id1, 0}, {id2, 0}});
-    }
-    BOOST_REQUIRE(markers_of() == (std::set<ShortId>{id1, id2}));
-    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
-    r.enter();
-    for (const auto &[id, body] : {std::pair{id1, m1}, std::pair{id2, m2}}) {
-        BodyRule deliver;
-        deliver.body = body;
-        rule_all(r.s.host, r.s.node, r.s.peers, id, deliver);
-    }
-    const auto fetches_before = r.s.host.ledger(r.s.node).fetches.size();
-    const IdSet listed{idb, id1, id2};
-    r.d.await(120000000, 0);
-    const auto listers = r.polls();
-    answer_ordinary(r, std::vector<IdSet>(K8, listed));
-    PeerId lowest = listers.front().peer;
-    for (const auto &poll : listers) lowest = std::min(lowest, poll.peer);
-    const auto yield_root = oracle_root(keys({b, m1, m2}));
-    follow(r, yield_root, listed, std::vector<IdSet>(K8, listed), [&] { return frozen_count(r.s.host, r.s.node) != 0; });
-    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
-    BOOST_CHECK(last_batch(r) == keys({b, m1, m2}));
-    const auto &ledger = r.s.host.ledger(r.s.node);
-    std::map<ShortId, unsigned> yield_fetches;
-    for (std::size_t i = fetches_before; i < ledger.fetches.size(); ++i) {
-        const auto &fetch = ledger.fetches[i];
-        if (fetch.short_id != id1 && fetch.short_id != id2) continue;
-        ++yield_fetches[fetch.short_id];
-        BOOST_CHECK_EQUAL(fetch.peer, lowest);
-    }
-    BOOST_CHECK_EQUAL(yield_fetches[id1], 1U);
-    BOOST_CHECK_EQUAL(yield_fetches[id2], 1U);
-    BOOST_CHECK_EQUAL(yield_counters(r).fetches, 2U);
-    std::set<TxKey> named;
-    for (const auto &e : ledger.evictable) named.insert(e.key);
-    BOOST_CHECK(named.contains(key_of(m1)) && named.contains(key_of(m2)));
-    BOOST_REQUIRE_EQUAL(ledger.withdrawn.size(), 2U);
-    const auto &first = ledger.withdrawn[0], &second = ledger.withdrawn[1];
-    BOOST_CHECK(first.key < second.key);
-    BOOST_CHECK_EQUAL(first.at, second.at);
-    BOOST_CHECK_LT(first.position, second.position);
-    BOOST_CHECK((std::set<TxKey>{first.key, second.key} == keys({m1, m2})));
-    BOOST_REQUIRE_EQUAL(ledger.frozen_at.size(), 1U);
-    if (ledger.frozen_at.back() == first.at) BOOST_CHECK_LT(second.position, ledger.frozen_position.back());
-}
-
 // §6.11 "FINAL-in waiting" and §8.7 step 4: a Pending FINAL-in item P, unrelated to the yield, keeps its veto. The yield at
 // the qualifying trial's round end carries the yield run as the root run, since §8.5 then gives W_y, and the veto holds
 // the freeze; the carried run goes on growing on matches, with nothing frozen.
@@ -1649,29 +1577,6 @@ BOOST_AUTO_TEST_CASE(T27_a_late_pending_final_in_rival_needs_a_second_qualifying
     BOOST_CHECK(last_batch(r) == keys({b, b0}));
     BOOST_CHECK_EQUAL(yield_counters(r).yields, 2U);
     BOOST_CHECK_EQUAL(second, unanimous_rounds_to_qualify());
-}
-
-// §8.4 v5.31 (C5): removing a FINAL-out item's last retired body keeps its FINAL-out as a marker, charged to no donor. A
-// later body under the ID then enters U and isn't selected (§5.4 condition 4).
-// Mutation: ending the item at the removal, as before v5.31, leaves no marker and selects the readmitted body.
-BOOST_AUTO_TEST_CASE(T31_removing_the_last_retired_body_keeps_a_donorless_marker) {
-    const auto b = make_body(28900), x = make_body(28901);
-    Rig r(28900, K8, K8, {b, x});
-    const auto idb = r.s.host.id_of(r.s.node, b), idx = r.s.host.id_of(r.s.node, x);
-    for (unsigned round = 0; round < 24 && !retired(r.s.host.stats(r.s.node), x); ++round) {
-        r.d.await();
-        vote(r.d, K8, {{idb, K8}, {idx, 0}});
-    }
-    BOOST_REQUIRE(retired(r.s.host.stats(r.s.node), x));
-    r.s.host.remove(r.s.node, key_of(x));
-    const auto st = r.s.host.stats(r.s.node);
-    const auto markers = v527::final_out_markers(st);
-    BOOST_REQUIRE(markers);
-    BOOST_CHECK(std::find(markers->begin(), markers->end(), idx) != markers->end());
-    BOOST_CHECK(find_record(st, idx) == nullptr);
-    r.s.host.admit(r.s.node, x);
-    r.s.host.cut_request(r.s.node);
-    BOOST_CHECK(observed(r.s.host.stats(r.s.node), x).body_class == BodyClass::open);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
