@@ -5165,6 +5165,33 @@ BOOST_AUTO_TEST_CASE(a_growing_claim_reservation_changes_nothing_a_peel_gives) {
     }
 }
 
+/** §12 (v5.31, C3): a peel that outgrows its starting reservation grows straight to the limit, so a
+ * poll decoding hundreds of strangers costs two attempts, not one per doubling. */
+BOOST_AUTO_TEST_CASE(a_peel_makes_at_most_two_attempts) {
+    auto node = connected_node(8);
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 1; i <= 30; ++i) entries.push_back({tx(i), i});
+    node.apply(tip_event(entries), 1);
+    const auto stats = node.stats();
+    std::vector<ShortId> members = stats.advertised_ids;
+    for (std::uint64_t j = 0; j < 400; ++j) members.push_back(id_of(tx(100000 + j)));
+    std::sort(members.begin(), members.end());
+    members.erase(std::unique(members.begin(), members.end()), members.end());
+    auto poll = prefix_poll(stats, 0, 1);
+    poll.cells.assign(1200, Cell{});
+    for (const auto id : members) {
+        ScheduleIterator it(id, poll.cells.size() - 1);
+        while (const auto index = it.next()) (void)cell_add(poll.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+    }
+    poll.set_size = members.size();
+    poll.n = poll.cells.size();
+    testing::set_initial_claims(testing::InitialClaims::one);
+    const auto before = testing::claim_regrowths();
+    (void)node.apply(WireMessage{1, frame(poll)}, 2);
+    const auto regrowths = testing::claim_regrowths() - before;
+    testing::set_initial_claims(testing::InitialClaims::grown);
+    BOOST_CHECK_EQUAL(regrowths, 1U);
+}
 namespace {
 /** §6.11: a node driven into catch-up, then through rounds whose every cumulative poll is answered. */
 struct Yielding {
