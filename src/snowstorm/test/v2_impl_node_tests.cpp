@@ -5337,6 +5337,68 @@ BOOST_AUTO_TEST_CASE(a_trial_reads_contested_flags_owed_since_the_last_walk) {
     (void)f.open();
     BOOST_CHECK_EQUAL(f.node.stats().counters.yield_trial_rounds, 0U);
 }
+/** §6.11 (review B2): planning a yield over 10,000 conflict pairs, every one a candidate with a
+ * FINAL-in rival, costs what its walk does: the trial rounds and the yield stay well under a second
+ * each (0.14 s a round here), where matching rivals to ready candidates pair by pair took 11 s. */
+BOOST_AUTO_TEST_CASE(a_yield_over_ten_thousand_pairs_is_planned_in_linear_time) {
+    constexpr std::uint64_t PAIRS = 10000;
+    auto config = base_config(5, 32768);
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    std::vector<AdmittedEntry> tip;
+    std::vector<ShortId> mine, theirs;
+    for (std::uint64_t i = 0; i < PAIRS; ++i) {
+        const OutPointKey shared{make_id(100000 + i, 3), 0};
+        const auto left = std::make_shared<Body>(2 * i + 1, std::vector<OutPointKey>{shared});
+        const auto right = std::make_shared<Body>(2 * i + 2, std::vector<OutPointKey>{shared});
+        tip.push_back({left, 2 * i + 1});
+        tip.push_back({right, 2 * i + 2});
+        mine.push_back(id_of(left));
+        theirs.push_back(id_of(right));
+    }
+    std::sort(mine.begin(), mine.end());
+    std::sort(theirs.begin(), theirs.end());
+    node.apply(tip_event(tip), 0);
+    Time now = 0;
+    const auto settled = [&] {
+        const auto stats = node.stats();
+        return stats.counters.yields == 0 && std::all_of(stats.items.begin(), stats.items.end(), [](const auto &item) { return item.finality != Finality::none; });
+    };
+    const auto votes = std::vector<std::vector<ShortId>>(8, mine);
+    for (int i = 0; i < 80 && !settled(); ++i) vote_round(node, now, votes);
+    BOOST_REQUIRE(settled());
+    isolated_round(node, now);
+    isolated_round(node, now);
+    const auto answer = [&](bool trial) {
+        now += 20000000;
+        const auto opened = node.apply(TimerFired{}, now);
+        const auto advertised = node.stats().advertised_ids;
+        for (const auto &action : opened) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            if (poll.mode != PollMode::cumulative) continue;
+            if (trial) {
+                ReplyMatch match;
+                match.header = poll.header;
+                match.proof = candidate_proof(poll.nonce, theirs);
+                node.apply(WireMessage{send->peer, frame(match)}, now);
+            } else {
+                node.apply(WireMessage{send->peer, frame(diff_for(poll, advertised, theirs))}, now);
+            }
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    };
+    answer(false);
+    const auto start = std::chrono::steady_clock::now();
+    int trials = 0;
+    for (; trials < 20 && node.stats().counters.yields == 0; ++trials) answer(true);
+    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    BOOST_REQUIRE_EQUAL(node.stats().counters.yields, 1U);
+    BOOST_TEST_MESSAGE(trials << " trial rounds and the yield over " << PAIRS << " pairs in " << seconds << " s");
+    BOOST_CHECK_LT(seconds / trials, 1.0);
+    BOOST_CHECK_EQUAL(node.stats().batches.size(), 1U);
+}
 /** §6.11 (v5.30): FINAL-in on a body whose rival the network froze yields the same way: the rival
  * comes IN, the FINAL-in body goes OUT and isn't named, and the network's batch freezes. */
 BOOST_AUTO_TEST_CASE(a_final_in_rival_of_the_networks_body_yields) {

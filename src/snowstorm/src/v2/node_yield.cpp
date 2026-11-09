@@ -208,6 +208,7 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
     // Direct rivals of a candidate's body, unfrozen, are taken OUT, a FINAL-in one too (v5.30). One an
     // earlier yield moved IN stays as it is, and its candidate can't be ready (S1).
     std::set<ShortId> rivals, pinned_candidates;
+    std::vector<std::pair<ShortId, ShortId>> rival_of;  // (rival, candidate), found on the same walk.
     for (const auto id : candidates) {
         const auto range = by_id_.equal_range(id);
         for (auto it = range.first; it != range.second; ++it) {
@@ -223,6 +224,7 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
                         continue;
                     }
                     if (rival->cls != BodyClass::active || followers.count(rival->id) != 0) continue;
+                    rival_of.emplace_back(rival->id, id);
                     if (!rivals.insert(rival->id).second) continue;
                     auto t = actual(rival->id);
                     t.finality = Finality::none;
@@ -334,21 +336,13 @@ bool SnowstormNode::Impl::plan_yield(YieldPlan &plan) {
     }
     for (const auto id : followers) if (in_w_y.count(id) != 0) plan.followers.push_back(id);
     if (!plan.ready.empty()) {
-        // Only rivals of ready candidates move.
-        for (const auto id : rivals) {
-            bool of_ready = false;
-            for (const auto candidate : plan.ready) {
-                const auto range = by_id_.equal_range(candidate);
-                for (auto it = range.first; it != range.second && !of_ready; ++it) {
-                    for (const auto &input : it->second->tx->spent_inputs()) {
-                        const auto spenders = spent_.equal_range(input);
-                        of_ready = of_ready || std::any_of(spenders.first, spenders.second, [&](const auto &entry) { return entry.second->id == id; });
-                    }
-                }
-                if (of_ready) break;
-            }
-            if (of_ready) plan.rivals.push_back(id);
+        // Only rivals of ready candidates move: the pairs the rival walk recorded, filtered by `ready`
+        // (review B2), so this costs what that walk did.
+        for (const auto &[rival, candidate] : rival_of) {
+            if (contains(plan.ready, candidate)) plan.rivals.push_back(rival);
         }
+        std::sort(plan.rivals.begin(), plan.rivals.end());
+        plan.rivals.erase(std::unique(plan.rivals.begin(), plan.rivals.end()), plan.rivals.end());
         for (const auto body : activated) {
             if (contains(plan.ready, body->id) || (kept.count(body) != 0 && contains(plan.followers, body->id))) plan.activate.push_back(body);
         }
