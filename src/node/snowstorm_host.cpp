@@ -775,6 +775,8 @@ private:
     std::atomic<uint64_t> m_hold_progress{0};
     //! Walk sets kept, as of the last admission
     std::atomic<uint64_t> m_hold_walk_sets{0};
+    //! Held bodies visited for held ancestors, as of the last admission
+    std::atomic<uint64_t> m_held_ancestor_visits{0};
     //! Plans made again without the named bodies, as a withdrawal came between
     //! a plan and its commit
     std::atomic<uint64_t> m_plans_redone{0};
@@ -3537,9 +3539,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     }
     // The core takes no body over its limit, so neither does the set.
     if (tx->vin.size() > m_max_body_inputs) return AdmissionVerdict::REFUSED_RESOURCE;
-    if (holding.DepthOf(*tx) > holding.limits().max_depth) {
-        return AdmissionVerdict::REFUSED_CONTEXT;
-    }
 
     const std::set<TxId> conflicts{PoolConflictsOf(*tx)};
     for (const TxId &conflict : conflicts) {
@@ -3690,8 +3689,10 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         EvictNamedMempool(usage, limit_now, ancestry.set ? &*ancestry.set : nullptr);
     }
     const size_t holding_limit{limit_now()};
-    // Its own held ancestors stay.
-    const auto own{holding.HeldAncestors(*tx)};
+    // Its own ancestors stay: its ancestry set, already paid for, has them.
+    const auto own{[&](const SnowstormHolding::Key &member) NO_THREAD_SAFETY_ANALYSIS {
+        return holding.InSet(*ancestry.set, member);
+    }};
     const uint64_t entry_id{m_mempool.AllocateEntryId()};
     // The owner records a freeze under the frozen lock, which needs no
     // consensus lock, so one can come at any time, even between the steps of
@@ -3751,7 +3752,6 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         body.fee = fee;
         body.sig_checks = sig_checks;
         body.first_donor = donor;
-        body.depth = holding.DepthOf(*tx);
         body.parents = std::move(ancestry.parents);
         body.ancestry = std::move(ancestry.set);
         body.walk_refs = std::move(ancestry.walk_refs);
@@ -3869,6 +3869,7 @@ void SnowstormHost::AdmissionThread() {
             }
             m_hold_progress.store(m_holding->ProgressCount());
             m_hold_walk_sets.store(m_holding->WalkSetCount());
+            m_held_ancestor_visits.store(m_holding->AncestorVisits());
         }
         m_admission_busy_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                             std::chrono::steady_clock::now() - started)
@@ -4049,7 +4050,6 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
             continue;
         }
         held->entry_id = m_mempool.AllocateEntryId();
-        held->depth = m_holding->DepthOf(*winner);
         // Its parents may have moved in meanwhile: link and build it afresh.
         held->parents.reset();
         held->ancestry.reset();
@@ -4775,6 +4775,7 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("hold_step_units", m_hold_step_units.load());
     diag.pushKV("hold_progress", m_hold_progress.load());
     diag.pushKV("hold_walk_sets", m_hold_walk_sets.load());
+    diag.pushKV("held_ancestor_visits", m_held_ancestor_visits.load());
     diag.pushKV("plans_redone", m_plans_redone.load());
     diag.pushKV("map_errors", m_map_errors.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
