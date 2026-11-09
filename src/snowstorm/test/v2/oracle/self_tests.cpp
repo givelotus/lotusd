@@ -2240,11 +2240,12 @@ void yield_cases() {
     CHECK(y::candidates({}, 5, eligible).empty());               // Nothing decoded: no candidates.
     CHECK(!o::capture::round_can_support(4, 5) && o::capture::round_can_support(5, 5));
     // Trials.
-    CHECK(y::trial_round(true, false, true, false));
-    CHECK(!y::trial_round(false, false, true, false)); // Not in catch-up.
-    CHECK(!y::trial_round(true, true, true, false));   // A live root run.
-    CHECK(!y::trial_round(true, false, false, false)); // Yield root is the working root.
-    CHECK(!y::trial_round(true, false, true, true));   // After a failed trial, an ordinary round.
+    CHECK(y::trial_round(true, false, true, true, false));
+    CHECK(!y::trial_round(false, false, true, true, false)); // Not in catch-up.
+    CHECK(!y::trial_round(true, true, true, true, false));   // A live root run.
+    CHECK(!y::trial_round(true, false, false, true, false)); // v5.31 C1: no ready candidate.
+    CHECK(!y::trial_round(true, false, true, false, false)); // Yield root is the working root.
+    CHECK(!y::trial_round(true, false, true, true, true));   // After a failed trial, an ordinary round.
     // Counter rules.
     o::vote::ItemState item;
     item.count_in = 1;
@@ -2320,8 +2321,9 @@ void yield_cases() {
         n.apply_yield(back);
         CHECK(n.items().at(yv.id).finality == s::Final::in && !n.items().at(x.id).stored_in);
     }
-    // S1, a candidate whose rival an earlier yield moved IN isn't ready: Z, a third spender of the
-    // outpoint and retired here, would need Y moved OUT, so it isn't taken and W_y keeps Y.
+    // v5.31 C1: Z, a third spender retired here, is pinned while Y, which a yield moved IN, is
+    // stored IN; it isn't ready and W_y keeps Y. P1: with Y stored OUT, Z isn't pinned, and Y is
+    // left as it is, with no mirror rule and no OUT entry.
     {
         const auto x = body(241, {confirmed(241)}, 1), yv = body(242, {confirmed(241)}, 2), z = body(243, {confirmed(241)}, 3);
         s::Model n({});
@@ -2336,12 +2338,82 @@ void yield_cases() {
         const auto plan = n.plan_yield({z.id});
         CHECK(plan.candidates == s::IdSet{z.id} && plan.ready.empty() && plan.rivals.empty());
         CHECK(plan.yield_working == n.working() && plan.yield_working.contains(yv.key));
-        // Without the earlier yield the same listing makes Z ready, with Y and X taken OUT.
-        s::Model fresh({});
-        fresh.tip(std::vector<o::Body>{x, yv, z});
-        fresh.final_in(x.id);
-        fresh.final_out(z.id);
-        CHECK(fresh.plan_yield({z.id}).ready == s::IdSet{z.id});
+        CHECK(!o::vote::yield::trial_round(true, false, !plan.ready.empty(), true, false));
+        n.item(yv.id)->stored_in = false; // Votes since moved Y OUT.
+        n.item(yv.id)->count_out = n.item(yv.id)->count_in + o::vote::CONFLICT_COUNTER_CAP;
+        const auto unpinned = n.plan_yield({z.id});
+        CHECK(unpinned.ready == s::IdSet{z.id} && unpinned.yield_working.contains(z.key));
+        CHECK(!unpinned.rivals.contains(yv.key) && unpinned.rivals.contains(x.key));
+        const auto y_before = n.items().at(yv.id);
+        n.apply_yield(unpinned);
+        CHECK(n.items().at(yv.id).count_out == y_before.count_out && n.yield_directions().at(yv.id) == o::vote::yield::Direction::in);
+    }
+    // v5.31 C2: readiness is a fixpoint. C, a retired child of P, which is stored OUT and not
+    // supported, has no body in W_y and drops, with the move of its rival R it alone needed; D is
+    // ready, and W_y is W with D.
+    {
+        const auto p = body(251, {confirmed(251)});
+        const auto c = body(252, {output_of(p), confirmed(252)});
+        const auto r = body(253, {confirmed(252)});
+        const auto d = body(254, {confirmed(254)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{p, c, r, d});
+        n.final_out(c.id);
+        n.final_out(d.id);
+        n.item(p.id)->stored_in = false;
+        CHECK(*n.class_of(c.key) == s::Class::retired && *n.class_of(d.key) == s::Class::retired);
+        const auto plan = n.plan_yield({c.id, d.id});
+        CHECK(plan.candidates == s::IdSet({c.id, d.id}) && plan.ready == s::IdSet{d.id});
+        auto expected = n.working();
+        expected.insert(d.key);
+        CHECK(plan.rivals.empty() && plan.yield_working == expected);
+        n.apply_yield(plan);
+        CHECK(n.working() == plan.yield_working);
+    }
+    // v5.31 C6: a supported U body G with a candidate parent C and a parent W1 in W is a follower;
+    // one whose other parent is a rival taken OUT isn't.
+    {
+        const auto w1 = body(261, {confirmed(261)});
+        const auto c = body(262, {confirmed(262)});
+        const auto g = body(263, {output_of(c), output_of(w1)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{w1, c});
+        n.final_out(c.id);
+        n.admit(g);
+        CHECK(*n.class_of(g.key) == s::Class::open);
+        const auto plan = n.plan_yield({c.id, g.id});
+        CHECK(plan.ready == s::IdSet{c.id} && plan.followers == s::IdSet{g.id});
+        CHECK(plan.yield_working == std::set<o::Key>({w1.key, c.key, g.key}));
+        const auto k = body(264, {confirmed(261)}, 1); // A retired rival of W1, also supported.
+        s::Model m({});
+        m.tip(std::vector<o::Body>{w1, c, k});
+        m.final_out(c.id);
+        m.item(w1.id)->stored_in = true;
+        m.item(w1.id)->count_in = o::vote::CONFLICT_COUNTER_CAP;
+        m.item(k.id)->stored_in = false;
+        m.final_out(k.id);
+        CHECK(*m.class_of(k.key) == s::Class::retired && m.working().contains(w1.key));
+        m.admit(g);
+        const auto blocked = m.plan_yield({c.id, k.id, g.id});
+        CHECK(blocked.ready.contains(k.id) && !blocked.yield_working.contains(w1.key));
+        CHECK(!blocked.followers.contains(g.id));
+    }
+    // v5.31 C5: removing a FINAL-out item's last retired body keeps a donorless marker, eligible as
+    // a candidate; at the P cap it is refused and counted.
+    {
+        const auto b = body(271, {confirmed(271)}, 1);
+        s::Model n({});
+        n.tip(std::vector<o::Body>{b});
+        n.final_out(b.id);
+        CHECK(n.remove(b.key, 1));
+        CHECK(n.final_out_markers().contains(b.id) && n.yield_eligible().contains(b.id));
+        s::Model::Config capped;
+        capped.max_final_out_markers = 0;
+        s::Model m(capped);
+        m.tip(std::vector<o::Body>{b});
+        m.final_out(b.id);
+        CHECK(m.remove(b.key, 1));
+        CHECK(m.final_out_markers().empty() && m.final_out_markers_refused() == 1 && !m.yield_eligible().contains(b.id));
     }
     // S2: a candidate already FINAL-in keeps its FINAL-in and counters when its FINAL-in rival drops.
     {

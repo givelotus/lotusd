@@ -207,8 +207,8 @@ std::set<u64> candidates(const std::vector<std::set<u64>> &decoded_listings, u32
     }
     return out;
 }
-bool trial_round(bool in_catchup, bool live_root_run, bool yield_root_differs, bool previous_was_failed_trial) {
-    return in_catchup && !live_root_run && yield_root_differs && !previous_was_failed_trial;
+bool trial_round(bool in_catchup, bool live_root_run, bool any_ready, bool yield_root_differs, bool previous_was_failed_trial) {
+    return in_catchup && !live_root_run && any_ready && yield_root_differs && !previous_was_failed_trial;
 }
 void take_in(ItemState &item, u64 cap, bool keep_final_in) {
     if (keep_final_in && item.final_side == Side::in) return;

@@ -264,7 +264,16 @@ bool Model::remove(const Key &key, u64 incarnation) {
     }
     case Class::retired:
         bodies_.erase(it);
-        if (!id_retired(id)) final_out_items_.erase(id); // Removal ends the item lifetime.
+        if (!id_retired(id)) {
+            // §8.4 v5.31 (C5): a FINAL-out item losing its last retired body keeps its FINAL-out as a
+            // marker charged to no donor, sharing the P marker bound and its refusal count.
+            if (!markers_.contains(id) && markers_.size() < config_.max_final_out_markers) {
+                markers_.insert(id);
+            } else if (!markers_.contains(id)) {
+                final_out_items_.erase(id);
+                ++final_out_markers_refused_;
+            }
+        }
         break;
     case Class::frozen:
         t.live = false;
@@ -685,6 +694,8 @@ IdSet yield_eligible(const YieldState &state) {
     return out;
 }
 YieldPlan plan_yield(const YieldState &state, const IdSet &supported) {
+    // §6.11 as of v5.31 (C1 pinning, C2 readiness fixpoint, C6 follower parents, P1, P3). It
+    // changes because the owner's text changed the rule, not to match an implementation.
     const auto &bodies_ = state.bodies;
     const auto &items_ = state.items;
     const auto &final_out_items_ = state.final_out_items;
@@ -695,117 +706,143 @@ YieldPlan plan_yield(const YieldState &state, const IdSet &supported) {
     for (const auto id : supported) {
         if (eligible.contains(id)) plan.candidates.insert(id);
     }
-    const auto allows = [&](u64 id, Direction d) {
+    const auto moved = [&](u64 id) -> std::optional<Direction> {
         const auto it = yield_directions_.find(id);
-        return it == yield_directions_.end() || it->second == d;
+        if (it == yield_directions_.end()) return std::nullopt;
+        return it->second;
     };
-    // A candidate an earlier yield moved OUT can't be moved IN: it isn't taken.
-    IdSet taken;
-    for (const auto id : plan.candidates) {
-        if (allows(id, Direction::in)) taken.insert(id);
-    }
+    const auto item_of = [&](u64 id) {
+        Item out;
+        if (const auto it = items_.find(id); it != items_.end()) out = it->second;
+        else if (const auto f = final_out_items_.find(id); f != final_out_items_.end()) out = f->second;
+        return out;
+    };
     const auto under = [&](const IdSet &ids, const Tracked &t) { return ids.contains(t.body.id) && t.cls != Class::frozen; };
-    // S1 (v5.30): a candidate whose unfrozen direct rival an earlier yield moved IN would need that
-    // rival moved OUT, against its direction. It isn't ready: the rival stays IN in W_y, and the
-    // candidate isn't taken.
-    for (auto it = taken.begin(); it != taken.end();) {
-        bool blocked = false;
+    // S1: a candidate an earlier yield moved OUT can't be moved IN.
+    IdSet ready;
+    for (const auto id : plan.candidates) {
+        if (moved(id) != Direction::out) ready.insert(id);
+    }
+    // C1: pinned, when a direct rival W_y would take OUT is active and stored IN now and an earlier
+    // yield moved it IN. A rival already stored OUT doesn't pin (P1).
+    for (auto it = ready.begin(); it != ready.end();) {
+        bool pinned = false;
         for (const auto &[key, t] : bodies_) {
             if (!under(IdSet{*it}, t)) continue;
             for (const auto &[rk, r] : bodies_) {
-                if (rk == key || r.cls == Class::frozen || taken.contains(r.body.id) || !directly_conflict(t.body, r.body)) continue;
-                if (!allows(r.body.id, Direction::out)) blocked = true;
+                if (rk == key || r.cls == Class::frozen || ready.contains(r.body.id) || !directly_conflict(t.body, r.body)) continue;
+                if (moved(r.body.id) == Direction::in && r.cls == Class::active && item_of(r.body.id).stored_in) pinned = true;
             }
         }
-        it = blocked ? taken.erase(it) : std::next(it);
+        it = pinned ? ready.erase(it) : std::next(it);
     }
-    // Followers: supported active stored-OUT nonfinal items spending a candidate's or follower's
-    // body, and supported bodies in U whose unfrozen in-tip parents are all candidates or followers.
-    bool grew = true;
-    while (grew) {
-        grew = false;
+    struct Pass {
+        IdSet followers;
+        std::set<Key> rivals;
+        std::set<Key> working;
+    };
+    // §8.5 over the taken states: ready candidates and followers IN, their direct rivals OUT by the
+    // mirror rule unless an earlier yield moved them IN (then left as they are: P1).
+    const auto evaluate = [&](const IdSet &taken, const IdSet &followers, std::set<Key> &rivals) {
+        rivals.clear();
+        std::set<Key> rival_keys;
+        for (const auto &[key, t] : bodies_) {
+            if (!under(taken, t)) continue;
+            for (const auto &[rk, r] : bodies_) {
+                if (rk == key || r.cls == Class::frozen || taken.contains(r.body.id) || followers.contains(r.body.id)) continue;
+                if (directly_conflict(t.body, r.body)) rival_keys.insert(rk);
+            }
+        }
+        std::vector<constraint::Active> active;
+        std::vector<Body> prefix, outside;
+        constraint::Context context;
         for (const auto &[key, t] : bodies_) {
             const u64 id = t.body.id;
-            if (!supported.contains(id) || taken.contains(id) || plan.followers.contains(id) || !allows(id, Direction::in)) continue;
-            bool any_parent = false, all_parents = true;
-            for (const auto &[pk, p] : bodies_) {
-                if (pk == key || p.cls == Class::frozen || !spends(t.body, p.body)) continue;
-                const bool lead = taken.contains(p.body.id) || plan.followers.contains(p.body.id);
-                any_parent = any_parent || lead;
-                all_parents = all_parents && lead;
+            if (t.cls == Class::frozen) {
+                prefix.push_back(t.body);
+                continue;
             }
-            bool follows = false;
-            if (t.cls == Class::active) {
-                const auto item = items_.find(id);
-                follows = any_parent && item != items_.end() && !item->second.stored_in && item->second.finality == Final::none;
-            } else if (t.cls == Class::open) {
-                follows = any_parent && all_parents;
+            const bool is_candidate = under(taken, t);
+            const bool is_follower = followers.contains(id);
+            if (t.cls != Class::active && !is_candidate && !is_follower) {
+                outside.push_back(t.body);
+                if (t.cls == Class::retired) context.retired.insert(key);
+                continue;
             }
-            if (follows) {
-                plan.followers.insert(id);
-                grew = true;
-            }
-        }
-    }
-    // Direct rivals of a taken candidate's body, not frozen, taken OUT unless an earlier yield
-    // moved them IN, in which case they stay as they are (and the candidate loses to them).
-    std::set<Key> rival_keys;
-    for (const auto &[key, t] : bodies_) {
-        if (!under(taken, t)) continue;
-        for (const auto &[rk, r] : bodies_) {
-            if (rk == key || r.cls == Class::frozen || taken.contains(r.body.id) || plan.followers.contains(r.body.id)) continue;
-            if (directly_conflict(t.body, r.body)) rival_keys.insert(rk);
-        }
-    }
-    // §8.5 over the taken states.
-    std::vector<constraint::Active> active;
-    std::vector<Body> prefix, outside;
-    constraint::Context context;
-    for (const auto &[key, t] : bodies_) {
-        const u64 id = t.body.id;
-        if (t.cls == Class::frozen) {
-            prefix.push_back(t.body);
-            continue;
-        }
-        const bool is_candidate = under(taken, t);
-        const bool is_follower = plan.followers.contains(id);
-        const bool is_rival = rival_keys.contains(key);
-        if (t.cls != Class::active && !is_candidate && !is_follower) {
-            outside.push_back(t.body);
-            if (t.cls == Class::retired) context.retired.insert(key);
-            continue;
-        }
-        Item item_state;
-        if (const auto it = items_.find(id); it != items_.end()) item_state = it->second;
-        else if (const auto f = final_out_items_.find(id); f != final_out_items_.end()) item_state = f->second;
-        const u64 cap = yield_cap(state, id);
-        if (is_candidate || is_follower) {
-            if (!(is_candidate && item_state.finality == Final::in)) { // S2: a FINAL-in candidate stays as it is.
+            auto item_state = item_of(id);
+            const u64 cap = yield_cap(state, id);
+            if (is_candidate || is_follower) {
+                if (!(is_candidate && item_state.finality == Final::in)) { // S2: a FINAL-in candidate stays as it is.
+                    item_state.finality = Final::none;
+                    item_state.stored_in = true;
+                    item_state.count_in = item_state.count_out + cap;
+                }
+            } else if (rival_keys.contains(key) && moved(id) != Direction::in) {
                 item_state.finality = Final::none;
-                item_state.stored_in = true;
-                item_state.count_in = item_state.count_out + cap;
+                item_state.stored_in = false;
+                item_state.count_out = item_state.count_in + cap;
+                rivals.insert(key);
             }
-        } else if (is_rival && allows(id, Direction::out)) {
-            item_state.finality = Final::none;
-            item_state.stored_in = false;
-            item_state.count_out = item_state.count_in + cap;
-            plan.rivals.insert(key);
+            active.push_back({t.body, item_state.stored_in, item_state.finality, item_state.count_in, item_state.count_out, state.contested && state.contested(key)});
         }
-        active.push_back({t.body, item_state.stored_in, item_state.finality, item_state.count_in, item_state.count_out, state.contested && state.contested(key)});
-    }
-    plan.yield_working = constraint::evaluate(active, prefix, outside, 16, context).working;
-    for (const auto &key : plan.yield_working) {
-        const u64 id = bodies_.at(key).body.id;
-        if (taken.contains(id)) plan.ready.insert(id);
-    }
-    // Only a ready candidate's rivals move.
-    for (auto it = plan.rivals.begin(); it != plan.rivals.end();) {
-        bool of_ready = false;
-        for (const auto &[key, t] : bodies_) {
-            if (plan.ready.contains(t.body.id) && t.cls != Class::frozen && directly_conflict(t.body, bodies_.at(*it).body)) of_ready = true;
+        return constraint::evaluate(active, prefix, outside, 16, context).working;
+    };
+    // One pass over a ready set: followers in topological order, each parent settled against the
+    // pass's W_y, iterated until the followers stop changing.
+    const auto pass = [&](const IdSet &taken) {
+        Pass out;
+        out.working = evaluate(taken, out.followers, out.rivals);
+        for (std::size_t round = 0; round <= bodies_.size(); ++round) {
+            IdSet followers;
+            bool grew = true;
+            while (grew) {
+                grew = false;
+                for (const auto &[key, t] : bodies_) {
+                    const u64 id = t.body.id;
+                    if (t.cls == Class::frozen || !supported.contains(id) || taken.contains(id) || followers.contains(id) || moved(id) == Direction::out) continue;
+                    bool lead = false, parents_in = true;
+                    for (const auto &[pk, p] : bodies_) {
+                        if (pk == key || p.cls == Class::frozen || !spends(t.body, p.body)) continue;
+                        const bool is_lead = under(taken, p) || followers.contains(p.body.id);
+                        lead = lead || is_lead;
+                        parents_in = parents_in && out.working.contains(pk);
+                    }
+                    bool follows = false;
+                    if (t.cls == Class::active) {
+                        const auto item = items_.find(id);
+                        follows = lead && parents_in && item != items_.end() && !item->second.stored_in && item->second.finality == Final::none;
+                    } else if (t.cls == Class::open) {
+                        follows = lead && parents_in;
+                    }
+                    if (follows) {
+                        followers.insert(id);
+                        grew = true;
+                    }
+                }
+            }
+            if (followers == out.followers) break;
+            out.followers = std::move(followers);
+            out.working = evaluate(taken, out.followers, out.rivals);
         }
-        it = of_ready ? std::next(it) : plan.rivals.erase(it);
+        return out;
+    };
+    // C2: drop each ready candidate with no body in W_y, and compute again, until none drops.
+    Pass last = pass(ready);
+    for (;;) {
+        IdSet dropped;
+        for (const auto id : ready) {
+            bool in = false;
+            for (const auto &key : last.working) in = in || bodies_.at(key).body.id == id;
+            if (!in) dropped.insert(id);
+        }
+        if (dropped.empty()) break;
+        for (const auto id : dropped) ready.erase(id);
+        last = pass(ready);
     }
+    plan.ready = ready;
+    plan.followers = last.followers;
+    plan.rivals = last.rivals;
+    plan.yield_working = last.working;
     return plan;
 }
 YieldState Model::yield_state() const {

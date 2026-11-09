@@ -125,12 +125,14 @@ namespace yield {
 enum class Direction : u8 { in, out };
 /** Candidates: the IDs of `eligible` (FINAL-out here this epoch, retired or a marker, or an in-rival)
  * that at least `a` of the latest ordinary catch-up round's decoded mode=2 replies list as a
- * committed positive. One entry of `decoded_listings` per decoded reply; nothing accumulates. */
+ * committed positive. One entry of `decoded_listings` per decoded reply, without the IDs its exclusion
+ * list names (v5.31, B5); nothing accumulates. */
 std::set<u64> candidates(const std::vector<std::set<u64>> &decoded_listings, u32 a, const std::set<u64> &eligible);
-/** A trial round: in catch-up, no live root run, the yield root differs from the working root, and
- * the previous round wasn't a trial without success (which makes the next round capture the
- * working root, so trials are at most every other round while the working root draws none). */
-bool trial_round(bool in_catchup, bool live_root_run, bool yield_root_differs, bool previous_was_failed_trial);
+/** A trial round: in catch-up, no live root run, at least one ready candidate (v5.31, C1), the yield
+ * root differs from the working root, and the previous round wasn't a trial without success (which
+ * makes the next round capture the working root, so trials are at most every other round while the
+ * working root draws none). */
+bool trial_round(bool in_catchup, bool live_root_run, bool any_ready, bool yield_root_differs, bool previous_was_failed_trial);
 /** The counter rule for a ready candidate or a follower: stored IN, count_out kept, count_in =
  * count_out + cap, run cleared, nonfinal. A candidate already FINAL-in keeps its state (S2):
  * `keep_final_in`. */
