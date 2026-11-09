@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.33 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.35 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -782,3 +782,27 @@ Where this section differs from an earlier one, this section wins. No behaviour 
 | `yield_fetches` | Removed from `YieldCounters` in `harness/stats_v527.h`; cases checking it drop that field |
 | Withdrawal at return | Unchanged: a returned retired body named `HeldEvictable` gets `HeldEvictableWithdrawn`, in key order, at an idle cut and at rollover |
 | Retired removal (new) | Removing the last body of a retired item ends the item: a later ordinary catch-up round listing its ID by `a` replies makes no candidate and starts no fetch |
+
+## Changes for contract v5.34
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| C8 transient bounds | Drops `yield_lister` |
+| Count table outlives evictions (new, daemon) | A held parent with many outputs and donated children spending fresh ones; after the children are evicted by fee, holding still admits a body whose outpoints already have entries, and holding's room is free |
+| Count table bound (new, daemon) | At `max_outpoint_counts` held-created entries, a held body needing a new entry draws `hold_limit` listing the outpoints it shares with tracked bodies, or `hold_budget` `node` sharing none, charging no donor; the host sends no space event for it before the tip, and a space event for another refusal yields one refetch refused again; a tip clears the table |
+| Mempool entries (new, daemon) | A mempool body creating entries at the bound is admitted; its entries count in the mempool part's use until the tip, not against the bound, and stay after the body is trimmed; with entries alone filling the mempool part, a body needing a new entry is refused as when full and one whose outpoints have entries is admitted |
+| Entry attribution (new, daemon) | An outpoint first counted by a mempool body keeps a mempool-created entry when a held body later spends it, and the reverse |
+
+## Changes for contract v5.35
+
+Where this section differs from an earlier one, this section wins. The v5.34 C8 change (`yield_lister` dropped) stands.
+
+| Group | Change |
+|---|---|
+| Removed rows | Every v5.34 count-table row: count table outlives evictions, count table bound, mempool entries, entry attribution |
+| `one_shot_count_never_frees_and_lists_only_the_full_outpoint` (daemon, `snowstorm_holding_tests.cpp`) | Revised: a fourth spender while three are in the pool draws `hold_limit` listing only the full outpoint; once one leaves, a fourth is admitted |
+| The one-shot charge comment in `snowstorm_holding_tests.cpp` ("the one-shot counts are holding's room") | Revised: map entries are charged with their spenders' usage |
+| Outpoint-limit room event (new, daemon) | A `hold_limit` for the outpoint limit gets `HoldSpaceAvailable` when a spender of a listed outpoint leaves the pool |
+| Entry lifetime (new, daemon) | An outpoint's map entry is gone once no body in the pool spends it, in either part |
