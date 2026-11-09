@@ -32,6 +32,8 @@ inline std::atomic<std::uint64_t> alone_updates{0};
 inline std::atomic<int> claim_reservation_mode{0};
 /** Peels rerun after a reservation grew. */
 inline std::atomic<std::uint64_t> claim_reservation_regrowths{0};
+/** §12 (v5.31, C4): a smaller cap on each yield direction than M+P, so a test can reach it. 0 is M+P. */
+inline std::atomic<std::uint64_t> yield_direction_cap{0};
 /** Full walks of the conflict sets, which is what a frame's cost has to bound. */
 inline std::atomic<std::uint64_t> conflict_refreshes{0};
 inline void note_reference_check(bool equal) noexcept {

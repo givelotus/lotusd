@@ -38,6 +38,7 @@ void SnowstormNode::Impl::clear_nonterminal_runs() {
         item.run_score = 0;
     }
     clear_root_run();
+    clear_yield_run();
 }
 void SnowstormNode::Impl::open_round() {
     pace_next_round_ = false;
@@ -125,6 +126,13 @@ void SnowstormNode::Impl::open_round() {
     }
     round.cumulative = catchup_;
     if (catchup_) add_frozen_to_capture(round);
+    // §6.11: a catch-up round is a trial on the yield root, or an ordinary one that counts support.
+    round.trial = false;
+    round.yield_watch.clear();
+    round.yield_support.clear();
+    round.yield_lister.clear();
+    if (!catchup_) clear_yield_run();
+    else if (!open_trial(round)) watch_yield_support(round);
     round.set_size = round.advertised.size();
 
     // §6.8: the policy's shape, clamped by the caller's rule. No return to probing in an epoch.
@@ -237,7 +245,8 @@ void SnowstormNode::Impl::send_probe(PeerId peer) {
         poll.nonce[i] = static_cast<Byte>(first >> (8 * i));
         poll.nonce[8 + i] = static_cast<Byte>(second >> (8 * i));
     }
-    poll.root = round_.root;
+    // §6.11: a trial's probe is unchanged, over the ordinary state and its root.
+    poll.root = round_.trial ? working_root() : round_.root;
     poll.set_size = advertised.size();
     poll.mode = PollMode::probe;
     const std::vector<SymbolIndex> index{0};
@@ -258,6 +267,7 @@ void SnowstormNode::Impl::update_catchup(Time logical_end) {
         if (round_.probe_answered && (catchup_frozen_ || is_idle())) {
             catchup_ = false;
             clear_catchup_sizing();
+            clear_yield_epoch();
         }
         isolated_rounds_ = 0;
         behind_since_.reset();
@@ -348,6 +358,7 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
     for (const auto body : moved) {
         set_in_w(body, false, changed);
         evictable_.push_back(HeldEvictable{body->key(), body->incarnation});
+        body->named_evictable = true;
     }
     with_ref(id, [&] {
         for (const auto body : moved) {
@@ -409,7 +420,12 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
             clear_root_run();
         }
     }
-    if (!success) start_repair();
+    // §6.11: a trial scores its yield matches on the yield run, and may yield here. An ordinary
+    // catch-up round settles the candidates the next trial uses.
+    const bool trial_success = round_.trial && !changed && round_.matches >= round_.threshold;
+    if (round_.trial) end_trial(changed);
+    else if (round_.cumulative) settle_yield_candidates();
+    if (!success && !round_.trial) start_repair();
     // 5. Sizing and timing.
     std::uint32_t unanswered{};
     bool observed = false;
@@ -428,8 +444,8 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     memory_.end = logical_end;
     memory_.no_observation = !observed;
     memory_.duration_valid = true;
-    memory_.root_success = success;
-    memory_.matches = y;
+    memory_.root_success = success || trial_success;
+    memory_.matches = round_.trial ? round_.matches : y;
     memory_.unanswered = unanswered;
     if (round_.prefix_mismatches > round_.k - round_.threshold) ++counters_.prefix_isolated_rounds;
     // §7.5: waiting records retry at each round end.
@@ -440,6 +456,10 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     std::vector<detail::CaptureRecord>{}.swap(round_.capture);
     std::vector<ShortId>{}.swap(round_.advertised);
     std::vector<ShortId>{}.swap(round_.candidates);
+    std::vector<ShortId>{}.swap(round_.yield_watch);
+    std::vector<std::uint32_t>{}.swap(round_.yield_support);
+    std::vector<PeerId>{}.swap(round_.yield_lister);
+    round_.trial = false;
 }
 void SnowstormNode::Impl::evaluate_freeze() {
     if (is_idle() || resync_pending_ || final_in_pending()) return;
