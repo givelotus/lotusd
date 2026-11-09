@@ -5049,6 +5049,39 @@ BOOST_AUTO_TEST_CASE(stats_report_each_batch_epoch_duration) {
     BOOST_CHECK_EQUAL(s.epoch_started, batch.freeze_time);
 }
 
+/** §10 (v5.31, C7): an empty performed cut starts the epoch, and a later cut while idle doesn't
+ * restart it: the epoch's start and its rounds carry over. */
+BOOST_AUTO_TEST_CASE(an_idle_cut_does_not_restart_the_epoch) {
+    auto node = connected_node(8);
+    node.apply(tip_event({}), 1000);
+    auto s = node.stats();
+    BOOST_REQUIRE(s.idle);
+    BOOST_CHECK(s.epoch_has_started);
+    BOOST_CHECK_EQUAL(s.epoch_started, 1000);
+    node.apply(TimerFired{}, 20000000);
+    const auto rounds = node.stats().epoch_rounds;
+    node.apply(TxAdmitted{{tx(1), 1}, 1}, 20000001);
+    node.apply(EpochCutRequest{}, 20000002);
+    s = node.stats();
+    BOOST_REQUIRE_EQUAL(s.counters.cuts_performed, 2U);
+    BOOST_CHECK_EQUAL(s.epoch_started, 1000);
+    BOOST_CHECK_GE(rounds, 1U);
+    BOOST_CHECK_EQUAL(s.epoch_rounds, rounds);
+}
+/** §10 (v5.31, C7): after a freeze the epoch starts at the next performed cut, here the freeze's own
+ * empty cut. */
+BOOST_AUTO_TEST_CASE(an_empty_cut_after_a_freeze_starts_the_epoch) {
+    Net net(9);
+    const auto a = tx(1), b = tx(2);
+    for (std::size_t i = 0; i < 9; ++i) net.tip(i, {a, b});
+    BOOST_REQUIRE(net.run(60000000, [&] { return !net.frozen[0].empty(); }));
+    const auto s = net.nodes[0].stats();
+    BOOST_REQUIRE_EQUAL(s.batches.size(), 1U);
+    BOOST_CHECK(s.idle);
+    BOOST_CHECK(s.epoch_has_started);
+    BOOST_CHECK_EQUAL(s.epoch_started, s.batches[0].freeze_time);
+    BOOST_CHECK_EQUAL(s.epoch_rounds, 0U);
+}
 namespace {
 std::uint64_t reservation_decodes{};
 /** Replies and polls whose peels range from a full decode to a stuck one, with every action and every

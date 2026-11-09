@@ -897,8 +897,12 @@ void SnowstormNode::Impl::perform_cut() {
     // with the K they ran at.
     if (latched_k_ != 0) kept_runs_k_ = latched_k_;
     last_cut_ = now_;
-    epoch_started_ = now_;
-    epoch_rounds_ = 0;
+    // §10 (v5.31, C7): the epoch starts at its first performed cut after a freeze, rollover or tip,
+    // empty or not. An idle cut carries the epoch and its evidence, so it doesn't restart it.
+    if (!epoch_started_) {
+        epoch_started_ = now_;
+        epoch_rounds_ = 0;
+    }
     cut_due_ = false;
     due_from_open_set_ = false;
     latched_k_ = 0;
@@ -1010,6 +1014,8 @@ void SnowstormNode::Impl::freeze() {
     batch.cut = epoch_started_.value_or(now_);
     batch.frozen = now_;
     batches_.push_back(std::move(batch));
+    epoch_started_.reset();  // §10: the next epoch starts at its first performed cut.
+    epoch_rounds_ = 0;
     walk_stale_ = true;
     {
         std::vector<ShortId> frozen_ids;
