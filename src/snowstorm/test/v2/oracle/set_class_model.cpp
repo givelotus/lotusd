@@ -264,6 +264,15 @@ bool Model::remove(const Key &key, u64 incarnation) {
     }
     case Class::retired:
         bodies_.erase(it);
+        if (!id_retired(id)) {
+            // §8.4 v5.31 (C5): a FINAL-out item losing its last retired body keeps its FINAL-out as a
+            // marker charged to no donor, sharing the P marker bound and its refusal count.
+            if (!markers_.contains(id) && markers_.size() < config_.max_final_out_markers) {
+                markers_.insert(id);
+            } else if (!markers_.contains(id)) {
+                ++final_out_markers_refused_;
+            }
+        }
         break;
     case Class::frozen:
         t.live = false;
