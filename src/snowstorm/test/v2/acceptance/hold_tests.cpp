@@ -8,6 +8,8 @@
 #include "fixture_v2.h"
 #include "round_driver.h"
 #include "vote_script.h"
+#include <algorithm>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -451,6 +453,113 @@ BOOST_AUTO_TEST_CASE(T39_held_evictable_is_returned_on_final_out_only) {
     BOOST_REQUIRE_EQUAL(evictable.size(), 1U);
     BOOST_CHECK(evictable.front().key == key_of(x));
     BOOST_CHECK_EQUAL(evictable.front().incarnation, *incarnation);
+}
+
+namespace {
+/** K32 rounds where every voter holds `in` and lacks the rest, until each of `out` is retired. */
+void vote_out_until_retired(Scripted &s, Driver &d, const std::map<ShortId, std::uint32_t> &in, const std::vector<TxHandle> &out) {
+    const auto all_retired = [&] {
+        const auto st = s.host.stats(s.node);
+        return std::all_of(out.begin(), out.end(), [&](const TxHandle &b) { return observed(st, b).body_class == BodyClass::retired; });
+    };
+    for (unsigned round = 0; round < 16 && !all_retired(); ++round) {
+        d.await();
+        vote(d, K32, in);
+    }
+    BOOST_REQUIRE(all_retired());
+}
+void await_performed_cut(Scripted &s, std::uint64_t cuts) {
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return h.stats(s.node).counters.cuts_performed > cuts; }, s.host.now() + 120000000));
+}
+std::size_t withdrawals_of(const Host &host, NodeId node, const TxKey &key) {
+    const auto &w = host.ledger(node).withdrawn;
+    return static_cast<std::size_t>(std::count_if(w.begin(), w.end(), [&](const auto &entry) { return entry.key == key; }));
+}
+} // namespace
+
+// §5.4 Return step v5.32 (the owner's rule, Q1 corrected): a performed cut returns a retired body to U with its item state
+// discarded, FINAL-out included, and selection takes it IN. x reaches FINAL-out while c holds W; removing c empties W, and
+// the idle cut that follows selects x IN with zero counters.
+// Mutation: a cut that keeps x retired, keeps its FINAL-out, or skips its ID at selection leaves x out.
+BOOST_AUTO_TEST_CASE(T18_a_former_final_out_body_is_selected_in_at_the_next_performed_cut) {
+    const auto c = make_body(39500), x = make_body(39501);
+    Scripted s(39500, K32 + 1, 512, {c, x}, sample_32, long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
+    vote_out_until_retired(s, d, {{idc, K32}}, {x});
+    const auto cuts = s.host.stats(s.node).counters.cuts_performed;
+    d.end_round();
+    s.host.remove(s.node, key_of(c));
+    await_performed_cut(s, cuts);
+    const auto st = s.host.stats(s.node);
+    BOOST_CHECK(observed(st, x).body_class == BodyClass::active);
+    BOOST_CHECK(observed(st, x).effective_in);
+    const auto *item = find_item(st, idx);
+    BOOST_REQUIRE(item != nullptr);
+    BOOST_CHECK(item->finality == Finality::none);
+    BOOST_CHECK(item->preference == Preference::in);
+    BOOST_CHECK_EQUAL(item->count_in + item->count_out, 0U);
+}
+
+// §5.4 Return step v5.32: every body named HeldEvictable whose item a cut discards gets HeldEvictableWithdrawn{key,
+// incarnation}, in ascending key order. x1 and x2 reach FINAL-out and are named; the idle cut after c's removal returns
+// both, and withdraws each once, at the cut, keys ascending.
+// Mutation: no withdrawal at the return, one in another order, a stale incarnation, or a second one, fails a check.
+BOOST_AUTO_TEST_CASE(T39_a_return_step_withdraws_every_named_body_in_key_order) {
+    const auto c = make_body(39510), x1 = make_body(39511), x2 = make_body(39512);
+    Scripted s(39510, K32 + 1, 512, {c, x1, x2}, sample_32, long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c);
+    vote_out_until_retired(s, d, {{idc, K32}}, {x1, x2});
+    const auto &ledger = s.host.ledger(s.node);
+    std::set<TxKey> named;
+    for (const auto &e : ledger.evictable) named.insert(e.key);
+    BOOST_REQUIRE(named.contains(key_of(x1)) && named.contains(key_of(x2)));
+    BOOST_REQUIRE(ledger.withdrawn.empty());
+    const auto cuts = s.host.stats(s.node).counters.cuts_performed;
+    d.end_round();
+    s.host.remove(s.node, key_of(c));
+    await_performed_cut(s, cuts);
+    const auto &withdrawn = s.host.ledger(s.node).withdrawn;
+    BOOST_REQUIRE_EQUAL(withdrawn.size(), 2U);
+    BOOST_CHECK(withdrawn[0].key < withdrawn[1].key);
+    BOOST_CHECK(std::set<TxKey>({withdrawn[0].key, withdrawn[1].key}) == std::set<TxKey>({key_of(x1), key_of(x2)}));
+    for (const auto &w : withdrawn) {
+        BOOST_CHECK_EQUAL(w.incarnation, *s.host.incarnation_of(s.node, w.key));
+        BOOST_CHECK_EQUAL(w.at, s.host.ledger(s.node).cut_at.back());
+    }
+    BOOST_CHECK(observed(s.host.stats(s.node), x1).body_class == BodyClass::active);
+}
+
+// §5.5 step 2 v5.32 (L7): at rollover a named body whose item the freeze discards is withdrawn, as the loser of a frozen
+// rival is here, once; the later idle cut, which still returns nothing named, withdraws nothing more. l loses to b and is
+// named at FINAL-out; matches on {c,b} freeze them, and l stays in U, conflicting with O.
+// Mutation: no withdrawal at rollover, or a second one at the later cut, fails the count.
+BOOST_AUTO_TEST_CASE(T39_a_rollover_withdraws_a_named_loser_once) {
+    const auto c = make_body(39520), b = make_body(39521);
+    const auto l = make_conflict(39522, b);
+    Scripted s(39520, K32 + 1, 512, {c, b, l}, sample_32, long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idb = s.host.id_of(s.node, b);
+    vote_out_until_retired(s, d, {{idc, K32}, {idb, K32}}, {l});
+    BOOST_REQUIRE(std::any_of(s.host.ledger(s.node).evictable.begin(), s.host.ledger(s.node).evictable.end(),
+                              [&](const HeldEvictable &e) { return e.key == key_of(l); }));
+    for (unsigned round = 0; round < 64 && frozen_count(s.host, s.node) == 0; ++round) {
+        d.await();
+        d.answer_match({idc, idb});
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), 1U);
+    BOOST_CHECK_EQUAL(withdrawals_of(s.host, s.node, key_of(l)), 1U);
+    const auto &ledger = s.host.ledger(s.node);
+    const auto it = std::find_if(ledger.withdrawn.begin(), ledger.withdrawn.end(), [&](const auto &w) { return w.key == key_of(l); });
+    BOOST_REQUIRE(it != ledger.withdrawn.end());
+    BOOST_CHECK_EQUAL(it->at, ledger.frozen_at.back());
+    BOOST_CHECK(observed(s.host.stats(s.node), l).body_class == BodyClass::open);
+    // A later cut finds l in U and unnamed: nothing more.
+    const auto cuts = s.host.stats(s.node).counters.cuts_performed;
+    s.host.cut_request(s.node);
+    BOOST_REQUIRE_GT(s.host.stats(s.node).counters.cuts_performed, cuts);
+    BOOST_CHECK_EQUAL(withdrawals_of(s.host, s.node, key_of(l)), 1U);
 }
 
 // Mutation: a refusal mark or fault report for frozen_conflict fails the donor's checks. Not marking
