@@ -17,7 +17,7 @@ Contracts v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2, v5.3, v5.3.1
 
 Stage A is complete for v5.34: specification span, headers, retirement map and this
 procedure. The v5.34 span has SHA256
-`b9236455f5a8328dcc455042d1c8005723134c74b011461a51578cea12471e8d`. No manifest for it exists, and none must exist until step 5. Stage B
+`0367f80c128b54a33d28493e464ccb929297c99419af85e1bf33bce7fcf75bad`. No manifest for it exists, and none must exist until step 5. Stage B
 must not start before the owner has reviewed the provisional decisions (step 1).
 
 `check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` fail at this point by

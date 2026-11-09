@@ -791,5 +791,6 @@ Where this section differs from an earlier one, this section wins.
 |---|---|
 | C8 transient bounds | Drops `yield_lister` |
 | Count table outlives evictions (new, daemon) | A held parent with many outputs and donated children spending fresh ones; after the children are evicted by fee, holding still admits a body whose outpoints already have entries, and holding's room is free |
-| Count table bound (new, daemon) | At `max_outpoint_counts` held-created entries, a held body needing a new entry draws `hold_limit` listing outpoints as for full holding room, and no `HoldSpaceAvailable` follows before the tip; a tip clears the table |
-| Mempool entries (new, daemon) | A mempool body creating entries at the bound is admitted, and its entries don't count against it |
+| Count table bound (new, daemon) | At `max_outpoint_counts` held-created entries, a held body needing a new entry draws `hold_limit` listing the outpoints it shares with tracked bodies, or `resource` sharing none; the host sends no space event for it before the tip, and a space event for another refusal yields one refetch refused again; a tip clears the table |
+| Mempool entries (new, daemon) | A mempool body creating entries at the bound is admitted; its entries count in the mempool part's use until the tip, not against the bound, and stay after the body is trimmed |
+| Entry attribution (new, daemon) | An outpoint first counted by a mempool body keeps a mempool-created entry when a held body later spends it, and the reverse |
