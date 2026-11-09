@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.31 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.32 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -755,3 +755,18 @@ Where this section differs from an earlier one, this section wins.
 | B3 withdrawal order (new) | `HeldEvictableWithdrawn` actions come in ascending key order |
 | B5 excluded IDs (new) | A partial reply whose exclusions name an ID doesn't count toward its support |
 | B8 trial conflict fields (new) | `open_trial` reads conflict-set state current at the trial's opening |
+
+## Changes for contract v5.32
+
+Where this section differs from an earlier one, this section wins. **`cut_model` and `vote_model` return to their v5.27 rule,** which is preserved in the v5.27 archive.
+
+| Group | Change |
+|---|---|
+| `T18_return_step_is_unconditional_with_recovery_epoch_zero`, `T27_veto_exit_by_idle_cut`, `T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it`, `T19_frame_votes_before_the_cut_are_discarded_by_it`, `T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference` | Restored to v5.27 |
+| The three repeat-cut pacing cases | Restored |
+| `T52_rtt_jump_of_sixteen_times_settles_at_k_equals_d` | Expected to pass, as on v5.27 |
+| Removed rows | v5.28's selection skips FINAL-out, kept active conflict (`T18_a_body_conflicting_with_a_kept_active_body_activates_stored_out`) and stranding bound; v5.31's idle polling bound; every marker row (Pending FINAL-out marker, marker slots, C5 removal marker, marker yield, yield fetch for markers) |
+| C4 direction cap, P1 rival, no reversal, late Pending rival | Revised: directions are released at every performed cut |
+| C7 epoch stats | Revised: an idle cut restarts `epoch_started` and `epoch_rounds` |
+| FINAL-out re-selected (new) | A former FINAL-out body is selected IN at the next performed cut |
+| Withdrawal at return (new) | A returned body named `HeldEvictable` gets `HeldEvictableWithdrawn`, in key order, at an idle cut and at rollover |

@@ -907,3 +907,21 @@ Written at the coordinator's direction, from the review of `snowstorm/node-impl-
 - **C3, C4 and C8** state bounds that §12 lacked. B2, B3, B5 and B8 are bug fixes, and only B3 and B5 need text.
 - **Harness limit.** The test lane accepts a non-working `mode=2` root only when no root run is live, and doesn't recompute `W_y`. That is consistent with §6.11 as a necessary condition, but some rows can't run until it recomputes.
 - **After the confirmation review (P1–P5).** A rival that a yield moved IN and that is now stored OUT is left as it is, with no mirror rule and no OUT entry, so no reversal or ping-pong follows. The direction cap is one direction per ID. The pacing premise is restated: each body is selected at most once per incarnation, so the earlier wording, that two cuts share a root only when both are empty, was too strong. Followers are computed in topological order. The stale pacing citations in §§8.1 and 13 are marked as v5.27 behaviour. The peel's factor of two is uncharged work inside §12's bound.
+
+## Contract v5.32: Q1 corrected, every epoch start sweeps in what is held
+
+Written at the coordinator's direction.
+
+- **The v5.28 Q1 entry is superseded.** The question was misunderstood. The owner's words: "Everything that wasn't in the last epoch, that we have, without conflicts, gets swept into the next epoch when it starts and you vote for them. I'm not sure about this nonsense where they get kept out."
+- **Reading.** An epoch that agrees on nothing, so that `W` empties, has ended, and its idle cut is the next epoch's start for this rule. So v5.27's return step is restored at every performed cut, with FINAL-out included. The epoch number still advances only at a freeze.
+- **Paper and simulator.** At a freeze they match the contract: `appendices/epochs.tex:13`, and `snowstorm_rateless_stream.cpp:2622-2635`, which clears `final_out_bits` and sets `known_bits = held_bits` at IN. On an epoch that agrees on nothing they are silent and only wait: `confidence.tex:128`, `core.tex:38`, and the simulator's idle cut at `:2688-2712`, which runs only with no active item and skips FINAL-out. By reading they would stall on T52, and v5.27 passed it.
+- **Removed:**
+  - FINAL-out markers, including C5 and the donor slot clause;
+  - selection condition 4;
+  - the kept-record clauses;
+  - the stranding bound, including its false sentence;
+  - the marker parts of the yield.
+- **Scoped:** the yield's no-reversal record and the C4 cap are now per epoch, since item state restarts at every cut.
+- **Restored:** repeat-cut pacing and `repeat_cut_hold`, since the re-select loop returns with the return step. C7 is reverted.
+- **Added:** `HeldEvictableWithdrawn` at a return to `U`, which v5.27 lacked.
+- **Kept:** the yield, its symmetry and C1, C2, C6, C8, B3 and B5; v5.27's sizing and metrics; v5.28's Q38, Q40 growth, §10 points, censored split and R4.
