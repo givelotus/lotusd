@@ -176,7 +176,7 @@ struct Counters {
      * A reply refused before the peel, or whose peel contradicted its cells, isn't counted. */
     std::uint64_t fallback_decoded_full{};
     std::uint64_t fallback_decoded_partial{};
-    std::uint64_t fallback_decoded_none{};
+    std::uint64_t fallback_undecoded{};
     /** §§6.7,10: retained replies a rescue peel finished decoding. */
     std::uint64_t rescue_completions{};
 };
@@ -205,10 +205,10 @@ struct Stats {
      * are no open bodies. A host reports a still-open body as censored. */
     std::uint64_t open_backlog{};
     std::optional<Time> oldest_open_admitted;
-    /** §10: the working epoch: the time of the cut that started it, none before the first cut of
-     * this tip; the time from then to the latest apply call; and rounds opened since. A host
+    /** §10: the working epoch: the time of the cut that started it; the time from then to the
+     * latest apply call; and rounds opened since. All zero before this tip's first cut. A host
      * reports an unfinished epoch as censored. */
-    std::optional<Time> epoch_started;
+    Time epoch_started{};
     Time epoch_elapsed{};
     std::uint64_t epoch_rounds{};
     /** §12: node-wide responder bucket balance. */
