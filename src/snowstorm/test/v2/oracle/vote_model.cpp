@@ -136,25 +136,12 @@ void RootRun::clear() {
     length = 0;
     score = 0;
 }
-void Latch::reset() {
-    k = 0;
-    relatch = false;
-}
-void Latch::idle_cut() { relatch = true; }
+void Latch::reset() { k = 0; }
 bool Latch::at_round_start(u32 d) {
     if (d < 7) return false; // §8.1: D<7 opens no round, so nothing latches.
     if (k == 0) {
         k = std::min(d, sample_size);
-        relatch = false;
         return false;
-    }
-    if (relatch) {
-        // §8.1, v5.28: the kept runs were counted under the old K, so any change clears them.
-        relatch = false;
-        const u32 next = std::min(d, sample_size);
-        const bool changed = next != k;
-        k = next;
-        return changed;
     }
     if (d >= k) return false;
     k = d;
@@ -207,8 +194,8 @@ std::set<u64> candidates(const std::vector<std::set<u64>> &decoded_listings, u32
     }
     return out;
 }
-bool trial_round(bool in_catchup, bool live_root_run, bool yield_root_differs, bool previous_was_failed_trial) {
-    return in_catchup && !live_root_run && yield_root_differs && !previous_was_failed_trial;
+bool trial_round(bool in_catchup, bool live_root_run, bool any_ready, bool yield_root_differs, bool previous_was_failed_trial) {
+    return in_catchup && !live_root_run && any_ready && yield_root_differs && !previous_was_failed_trial;
 }
 void take_in(ItemState &item, u64 cap, bool keep_final_in) {
     if (keep_final_in && item.final_side == Side::in) return;

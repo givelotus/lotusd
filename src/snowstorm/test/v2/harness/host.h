@@ -192,6 +192,8 @@ struct NodeLedger {
     std::vector<CutReport> cuts;
     /** Host time of each entry of `frozen` and `cuts`, in the same order. */
     std::vector<Time> frozen_at;
+    /** Position of each entry of `frozen` in its call's actions, for the round end's action order. */
+    std::vector<std::size_t> frozen_position;
     std::vector<Time> cut_at;
     std::vector<Time> timers;
     std::uint64_t sends{};
