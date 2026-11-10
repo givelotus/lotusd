@@ -360,7 +360,6 @@ bool SnowstormNode::Impl::valid_conflict_outpoints(const BodyOutcome &event) con
 void SnowstormNode::Impl::outcome_frozen_conflict(ShortId id) {
     const auto item = items_.find(id);
     if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id);
-    if (catchup_) anomaly(Anomaly::frozen_conflict_with_network, id);
     end_record(id, true);
     if (local_rejected_.size() + backoff_entries() >= limits_.max_failure_marks) suspended_ = true;
     else local_rejected_.insert(id);

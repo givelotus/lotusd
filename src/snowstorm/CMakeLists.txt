@@ -27,6 +27,7 @@ add_library(snowstorm STATIC
     src/v2/evidence.cpp
     src/v2/run_table.cpp
     src/v2/sizing.cpp
+    src/v2/sizing_calibration.cpp
     src/v2/node.cpp
     src/v2/node_sets.cpp
     src/v2/node_idle.cpp
@@ -36,6 +37,7 @@ add_library(snowstorm STATIC
     src/v2/node_poller.cpp
     src/v2/node_round.cpp
     src/v2/node_journal.cpp
+    src/v2/testing.cpp
 )
 target_compile_features(snowstorm PUBLIC cxx_std_20)
 target_include_directories(snowstorm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -77,16 +79,19 @@ add_executable(snowstorm-gen-run-table EXCLUDE_FROM_ALL src/v2/gen_run_table.cpp
 target_compile_features(snowstorm-gen-run-table PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-gen-run-table PRIVATE snowstorm)
 
+# Measures the built-in sizing calibration (§6.8) on the core's own peeler; not part of any
+# build by default. Reproduce steps are at the top of the source.
+add_executable(snowstorm-gen-sizing-table EXCLUDE_FROM_ALL src/v2/gen_sizing_table.cpp)
+target_compile_features(snowstorm-gen-sizing-table PRIVATE cxx_std_20)
+target_link_libraries(snowstorm-gen-sizing-table PRIVATE snowstorm)
+
 # White-box tests of the contract v4.1 node, outside the acceptance registration.
 add_executable(snowstorm-impl-tests
     test/v2_impl_main.cpp
     test/v2_impl_wire_tests.cpp
     test/v2_impl_node_tests.cpp
-    test/v2_impl_heap.cpp
+    test/v2_impl_sizing_tests.cpp
 )
 target_compile_features(snowstorm-impl-tests PRIVATE cxx_std_20)
 target_link_libraries(snowstorm-impl-tests PRIVATE snowstorm Boost::boost)
-if(NOT USE_JEMALLOC)
-    target_compile_definitions(snowstorm-impl-tests PRIVATE SNOWSTORM_TEST_COUNT_HEAP)
-endif()
 add_test(NAME snowstorm_impl COMMAND snowstorm-impl-tests)
