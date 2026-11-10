@@ -236,6 +236,7 @@ BOOST_AUTO_TEST_CASE(T11_repair_frames_goldens_and_malformed_rows) {
     }
     // Requests: at least 1 and at most 16 ranges, lo<=hi, strictly ascending and disjoint, scope 0.
     parses_alike(request(0, {{1, 1}}), true);
+    parses_alike(request(1, {{1, 1}}), false); // v5.36: v5's cumulative scope is gone.
     parses_alike(request(2, {{1, 1}}), false);
     parses_alike(request(0, {}), false);
     std::vector<std::pair<std::uint64_t, std::uint64_t>> many;
@@ -254,6 +255,60 @@ BOOST_AUTO_TEST_CASE(T11_repair_frames_goldens_and_malformed_rows) {
         const auto bytes = header(kind);
         parses_alike(bytes, false);
         BOOST_CHECK(parse(bytes).error == ParseError::unknown_kind);
+    }
+}
+
+// §6.1 v5.36: "Any other mode, including v5's cumulative mode 2, is malformed", and REPAIR_REQ's scope is "0, the selected
+// state; any other value is malformed". §6.4 step 1: "A malformed poll draws PeerMisbehaved and no reply", and §6.10 lists
+// malformed grammar among the faults, so the request is reported too. Mutation: a parser keeping v5's mode 2 or scope 1
+// accepts a row here, and a node serving either sends a reply and reports nothing.
+BOOST_AUTO_TEST_CASE(T11_a_poll_with_mode_2_and_a_repair_request_with_scope_1_are_malformed) {
+    using namespace literal;
+    const auto a = make_body(11360);
+    Scripted s(11360, MIN_PEERS, 256, {a});
+    const auto stats = s.host.stats(s.node);
+    ow::Poll poll;
+    poll.header = header_of(stats, 9101);
+    poll.nonce.fill(0x36);
+    poll.root = stats.working_root;
+    poll.set_size = 1;
+    poll.mode = 0;
+    poll.n = 1;
+    poll.cells = snowstorm_oracle::encode(std::set<std::uint64_t>{s.host.id_of(s.node, a)}, 0, 1);
+    auto mode_2 = ow::encode(ow::Message{poll});
+    // The mode byte follows the 82-byte header, the nonce, the root and set_size.
+    BOOST_REQUIRE_EQUAL(mode_2.at(138), 0U);
+    BOOST_REQUIRE(parse(mode_2).error == ParseError::ok);
+    mode_2[138] = 2;
+    // The same from a valid probe-mode poll, so neither mode's rules can make mode 2 parse.
+    poll.mode = 1;
+    poll.n = 0;
+    auto probe_2 = ow::encode(ow::Message{poll});
+    BOOST_REQUIRE_EQUAL(probe_2.at(138), 1U);
+    BOOST_REQUIRE(parse(probe_2).error == ParseError::ok);
+    probe_2[138] = 2;
+    ow::RepairReq request;
+    request.header = header_of(stats, 9102);
+    request.nonce.fill(0x37);
+    request.root = stats.working_root;
+    request.scope = 0;
+    request.ranges = {{1, ~std::uint64_t{0}}};
+    auto scope_1 = ow::encode(ow::Message{request});
+    // The scope byte follows the header, the nonce and the root.
+    BOOST_REQUIRE_EQUAL(scope_1.at(130), 0U);
+    BOOST_REQUIRE(parse(scope_1).error == ParseError::ok);
+    scope_1[130] = 1;
+    std::size_t peer = 0;
+    for (const auto *bytes : {&mode_2, &probe_2, &scope_1}) {
+        BOOST_TEST_CONTEXT((bytes == &mode_2 ? "POLL mode 2" : bytes == &probe_2 ? "probe POLL as mode 2" : "REPAIR_REQ scope 1")) {
+            BOOST_CHECK(parse(*bytes).error != ParseError::ok);
+            BOOST_CHECK(ow::parse(*bytes).verdict == ow::Verdict::malformed);
+            const auto target = s.peers[peer++];
+            const auto before = reports_against(s.host, s.node, target);
+            s.host.inject(s.node, target, *bytes);
+            for (const auto &send : sends_in(s.host.last_actions(s.node))) BOOST_CHECK(send.peer != target);
+            BOOST_CHECK_EQUAL(reports_against(s.host, s.node, target), before + 1);
+        }
     }
 }
 
