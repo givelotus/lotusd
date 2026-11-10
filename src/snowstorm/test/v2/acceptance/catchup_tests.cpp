@@ -1694,6 +1694,87 @@ BOOST_AUTO_TEST_CASE(T27_a_pinned_candidate_is_left_out_of_the_yield_root) {
     BOOST_CHECK_EQUAL(st.counters.cuts_performed, cuts);
 }
 
+// §12 "Yield directions between cuts" (v5.31, C4; v5.32): "At most M+P IDs per direction ... At the cap a yield that would
+// add an entry leaves that candidate not ready, counted as yield_moves_refused (§10)." M is 3, so M+P is 41. C holds W
+// and P, a Pending FINAL-in item, vetoes every freeze, so no cut runs and no entry is released. Each cycle lists a new
+// body B_i in every slot, so §7.1 row 8 fetches it and §7.4 item 1 makes it active; rounds without it take it to
+// FINAL-out, and a listing round then trials rho({C,B_i}) and yields it, adding an IN entry. The host removes B_i, ending
+// its item, and W stays {C}. After 41 yields the next B is refused: no trial opens, yield_moves_refused rises, and B
+// stays retired.
+// Mutation: a node with no cap, or one that counts released IDs past their removal differently, trials the last B.
+BOOST_AUTO_TEST_CASE(T27_a_full_in_direction_record_leaves_a_new_candidate_not_ready) {
+    const auto c = make_body(28900);
+    const auto p = make_body(28901);
+    Rig r(28900, K8, K8, {c}, {}, [](Config &config) {
+        long_veto(config);
+        config.max_set_size = 3;
+    });
+    const auto idc = r.s.host.id_of(r.s.node, c), idp = r.s.host.id_of(r.s.node, p);
+    const std::uint64_t cap = r.s.host.stats(r.s.node).limits.max_item_records;
+    BOOST_REQUIRE_EQUAL(cap, 3U + (2U * 3U + 32U));
+    rule_all(r.s.host, r.s.node, r.s.peers, idp, refused_with_hash(p, 3000000));
+    for (unsigned round = 0; round < 40 && !final_in_pending(r.s.host.stats(r.s.node), idp); ++round) {
+        r.d.await();
+        vote(r.d, K8, {{idc, K8}, {idp, K8}});
+    }
+    BOOST_REQUIRE(final_in_pending(r.s.host.stats(r.s.node), idp));
+    const auto cuts = r.s.host.stats(r.s.node).counters.cuts_performed;
+    r.enter();
+    r.d.await(120000000, 0);
+    for (std::uint64_t i = 0; i <= cap; ++i) {
+        BOOST_TEST_CONTEXT("cycle " << i) {
+            const auto b = make_body(28910 + i);
+            const auto idb = r.s.host.id_of(r.s.node, b);
+            BodyRule deliver;
+            deliver.body = b;
+            rule_all(r.s.host, r.s.node, r.s.peers, idb, deliver);
+            const auto active = [&] {
+                const auto st = r.s.host.stats(r.s.node);
+                const auto *found = find_body(st, key_of(b));
+                return found != nullptr && found->body_class == BodyClass::active;
+            };
+            for (unsigned round = 0; round < 8 && !active(); ++round) {
+                answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idc, idb}));
+                r.d.await(120000000, 0);
+            }
+            BOOST_REQUIRE(active());
+            for (unsigned round = 0; round < 40 && !retired(r.s.host.stats(r.s.node), b); ++round) {
+                answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idc}));
+                r.d.await(120000000, 0);
+            }
+            BOOST_REQUIRE(retired(r.s.host.stats(r.s.node), b));
+            const auto before = yield_counters(r);
+            const auto refused = v527::yield_moves_refused(r.s.host.stats(r.s.node));
+            BOOST_REQUIRE(refused.has_value());
+            answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idc, idb}));
+            r.d.await(120000000, 0);
+            const auto root = oracle_root(keys({c, b}));
+            if (i < cap) {
+                BOOST_REQUIRE(polls_carry(r, root));
+                follow(r, root, IdSet{idc, idb}, std::vector<IdSet>(K8, IdSet{idc, idb}), [&] { return yield_counters(r).yields == before.yields + 1; });
+                BOOST_REQUIRE_EQUAL(yield_counters(r).yields, before.yields + 1);
+                BOOST_REQUIRE(active());
+                r.s.host.remove(r.s.node, key_of(b));
+                // The next cycle opens on this round.
+                r.d.await(120000000, 0);
+            } else {
+                BOOST_CHECK(!polls_carry(r, root));
+                BOOST_CHECK(polls_carry(r, oracle_root({key_of(c)})));
+                answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idc, idb}));
+                r.d.await(120000000, 0);
+                BOOST_CHECK(polls_carry(r, oracle_root({key_of(c)})));
+                const auto st = r.s.host.stats(r.s.node);
+                BOOST_CHECK_GT(*v527::yield_moves_refused(st), *refused);
+                BOOST_CHECK_EQUAL(yield_counters(r).trial_rounds, before.trial_rounds);
+                BOOST_CHECK_EQUAL(yield_counters(r).yields, cap);
+                BOOST_CHECK(retired(st, b));
+            }
+            BOOST_REQUIRE_EQUAL(r.s.host.stats(r.s.node).counters.cuts_performed, cuts);
+            BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+        }
+    }
+}
+
 // §6.11 "No reversal between cuts" (v5.32): "a body moved IN whose later FINAL-in rival, such as a Pending FINAL-in item whose body
 // arrived, takes W from it can be followed again". B0, retired here, yields while P, its Pending FINAL-in rival, vetoes the
 // freeze. P's body then arrives and takes W from B0. Every slot lists B0 again, an in-rival of P now: a second qualifying
