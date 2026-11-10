@@ -129,7 +129,10 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         const auto &item = items_.find(id)->second;
         // A FINAL-in member lifts its set's no-record state, which `contested` reads.
         if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
-        if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) recompute_candidate();
+        if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) {
+            if (opened.size() == 1 && can_update_alone(opened.front())) update_alone(opened.front());
+            else recompute_candidate();
+        }
         return;
     }
     // Row 3.
