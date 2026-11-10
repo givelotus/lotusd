@@ -60,9 +60,24 @@ void SnowstormNode::Impl::clear_cut_window() noexcept {
     round_window_cut_ = false;
     round_window_cut_empty_ = false;
 }
+/** §1.3: a body that was named HeldEvictable is withdrawn, once. */
+void SnowstormNode::Impl::withdraw_evictable(BodyPtr body) {
+    if (!body->named_evictable) return;
+    body->named_evictable = false;
+    out_.emplace_back(HeldEvictableWithdrawn{body->key(), body->incarnation});
+}
+/** §§5.4,5.5 (v5.32): every named body whose item a cut or rollover discards is withdrawn, in U,
+ * active or retired, so the host returns its moved room as at a drop. The tracked table is in key
+ * order, so the withdrawals are too. A body staying in W keeps its item, and none is named. */
+void SnowstormNode::Impl::withdraw_discarded_names() {
+    for (const auto &body : bodies_) {
+        if (body.cls != BodyClass::frozen && !body.in_w) withdraw_evictable(&body);
+    }
+}
 /** §5.4 [D10]: every performed cut first returns active and retired bodies to U and discards
  * item state. Records go dormant. W is empty here, so no root run is lost. */
 void SnowstormNode::Impl::return_step() {
+    withdraw_discarded_names();
     invalidate_reference();
     clear_repairs();
     for (auto it = records_.begin(); it != records_.end();) {

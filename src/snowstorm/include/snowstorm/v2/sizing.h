@@ -3,6 +3,7 @@
 #pragma once
 #include <snowstorm/v2/types.h>
 #include <snowstorm/v2/wire.h>
+#include <memory>
 #include <variant>
 /** @defgroup snowstorm_v2_sizing Snowstorm request and fallback sizing policy
  * CONTRACT ONLY. §6.8. Sizing can change bytes, rounds and whether a reply decodes, and so
@@ -75,8 +76,14 @@ struct RoundSizingSummary {
 };
 /** §6.8: configurable defaults. Validated at construction. */
 struct SizingConfig {
-    /** §6.8: smallest fallback a responder sends, capped by the message limit. */
-    std::uint64_t fallback_floor_cells{16};
+    /** §6.8: smallest fallback a responder sends, capped by the message limit. 128 is the owner's
+     * provisional profile value (v5.27), until calibration and daemon burst and pause runs exist. */
+    std::uint64_t fallback_floor_cells{128};
+    /** §6.8: the policy's quantile q of a calibrated model: one of 1/2, 3/4, 9/10, 19/20 and 99/100,
+     * validated at construction. Provisional profile value. S_q at an estimated difference isn't an
+     * end-to-end decode probability. The built-in uncalibrated model has no q: a host that wants the
+     * calibration passes calibrated_sizing_model(fallback_quantile) as the sizing model. */
+    Rational fallback_quantile{9, 10};
     /** §6.8: smallest ordinary prefix request. */
     std::uint64_t poll_floor_cells{1};
     /** §6.8: samples per bank; never above the peer limit of §12. */
@@ -94,6 +101,10 @@ public:
     /** §6.8: 32-byte identity of any table used; all zero if the model has none. */
     virtual std::array<Byte, 32> digest() const noexcept = 0;
 };
+/** §6.8: this core's embedded calibration of its own peeler, read at quantile q, which must be one of
+ * 1/2, 3/4, 9/10, 19/20 and 99/100. Its digest is the table's. Null if q is another value, or if
+ * the table's identity doesn't name this core's decoder, schedule and table version. */
+std::shared_ptr<const SizingModel> calibrated_sizing_model(Rational q);
 /** §6.8: the owner-held sizing state, one per node. Deterministic: its results depend
  * only on its configuration and the calls made to it. State is bounded by two sample
  * banks. Every length it returns is clamped to `cap` by the caller's §6.8 rule. */
