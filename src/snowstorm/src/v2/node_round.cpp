@@ -259,6 +259,8 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
     if (changed) candidate_changed();
 }
 void SnowstormNode::Impl::release_round() {
+    // A tip change and a freeze replace Ref wholesale, after this and without ref_delta.
+    invalidate_reference();
     const auto free_vector = [](auto &v) { std::decay_t<decltype(v)>{}.swap(v); };
     round_.open = false;
     free_vector(round_.capture);

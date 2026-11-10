@@ -47,7 +47,7 @@ PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, s
         return result;
     }
     result.error = peeler_.reset(reference);
-    if (result.error == Error::ok) result.error = peeler_.append(residual);
+    if (result.error == Error::ok) result.error = peeler_.append_residual(residual);
     if (result.error != Error::ok) return result;
     peel_count_ = 0;
     peel_limit_ = claim_limit;
@@ -238,17 +238,15 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
     }
     ++round_.sizing.fallback_replies;
     const auto donor = slot.peer;
-    std::vector<ShortId> reference;
-    collect_reference(reference);
-    std::vector<SymbolIndex> indices(reply.cells.size());
-    std::vector<Cell> encoded(reply.cells.size());
-    for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
-    encode_ids(reference, indices, encoded);
+    const auto &reference = current_reference();
+    // §6.7: Encode(Ref) is kept between replies.
+    ensure_reference_cells(reply.cells.size());
+    const auto mine = std::span<const Cell>(reference_cells_).first(reply.cells.size());
     std::vector<IndexedCell> residual(reply.cells.size());
     bool contradiction = false;
     for (std::size_t i = 0; i < residual.size(); ++i) {
-        residual[i] = {indices[i], reply.cells[i]};
-        if (cell_subtract(residual[i].cell, encoded[i]) != Error::ok) contradiction = true;
+        residual[i] = {i, reply.cells[i]};
+        if (cell_subtract(residual[i].cell, mine[i]) != Error::ok) contradiction = true;
     }
     PeelResult peeled;
     if (!contradiction) {
@@ -309,6 +307,47 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         if (item.sign == Sign::positive) discover(item.item, donor);
     }
 }
+const std::vector<ShortId> &SnowstormNode::Impl::current_reference() {
+    if (!reference_ids_valid_ || detail::reference_cache_disabled.load(std::memory_order_relaxed)) {
+        collect_reference(reference_ids_);
+        reference_ids_valid_ = true;
+    } else if (detail::reference_cache_check.load(std::memory_order_relaxed)) {
+        std::vector<ShortId> full;
+        collect_reference(full);
+        detail::note_reference_check(full == reference_ids_);
+    }
+    return reference_ids_;
+}
+/** Encode(Ref) over [0,length), from nothing only when it has to grow. It doubles then, so raising a
+ * reply's length step by step can't force a fresh encoding each time. */
+void SnowstormNode::Impl::ensure_reference_cells(std::size_t length) {
+    const auto &ids = current_reference();
+    if (detail::reference_cache_disabled.load(std::memory_order_relaxed)) reference_cells_.clear();
+    if (length > reference_cells_.size()) {
+        const auto wanted = std::min<std::uint64_t>(std::max<std::uint64_t>(length, 2 * reference_cells_.size()), std::max<std::uint64_t>(length, limits_.max_cells));
+        std::vector<SymbolIndex> indices(static_cast<std::size_t>(wanted));
+        for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+        reference_cells_.assign(indices.size(), Cell{});
+        encode_ids(ids, indices, reference_cells_);
+    } else if (detail::reference_cache_check.load(std::memory_order_relaxed) && !reference_cells_.empty()) {
+        std::vector<SymbolIndex> indices(reference_cells_.size());
+        for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+        std::vector<Cell> full(indices.size());
+        encode_ids(ids, indices, full);
+        bool equal = true;
+        for (std::size_t i = 0; i < full.size(); ++i) {
+            equal = equal && full[i].count == reference_cells_[i].count && full[i].s1 == reference_cells_[i].s1 &&
+                full[i].s3 == reference_cells_[i].s3 && full[i].s5 == reference_cells_[i].s5;
+        }
+        detail::reference_cell_checks.fetch_add(1, std::memory_order_relaxed);
+        detail::note_reference_check(equal);
+    }
+}
+/** Every Ref change either arrives here through ref_delta or is a bulk event that calls this. */
+void SnowstormNode::Impl::invalidate_reference() noexcept {
+    reference_ids_valid_ = false;
+    reference_cells_.clear();
+}
 /** §6.7: retries have a rate. At the end of an apply at least rescue_interval after the last retry,
  * one peel attempt on the next dirty reply in poll order. Changes it causes wait for a later retry. */
 void SnowstormNode::Impl::run_rescue() {
@@ -328,8 +367,7 @@ void SnowstormNode::Impl::run_rescue() {
     }
     last_rescue_ = now_;
     retained[next].dirty = false;
-    std::vector<ShortId> reference;
-    collect_reference(reference);
+    const auto &reference = current_reference();
     const auto slot = retained[next].slot;
     const auto donor = retained[next].peer;
     round_.rescue_cursor = slot + 1;
