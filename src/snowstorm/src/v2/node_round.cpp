@@ -245,6 +245,7 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
     for (const auto body : moved) {
         set_in_w(body, false, changed);
         evictable_.push_back(HeldEvictable{body->key(), body->incarnation});
+        body->named_evictable = true;
     }
     with_ref(id, [&] {
         for (const auto body : moved) {
