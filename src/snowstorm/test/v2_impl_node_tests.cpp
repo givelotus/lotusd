@@ -3194,6 +3194,38 @@ BOOST_AUTO_TEST_CASE(a_sets_min_time_is_its_earliest_clocks) {
     BOOST_CHECK(!body_of(stats, a).effective_in);
     BOOST_CHECK(!body_of(stats, b).effective_in);
 }
+/** §8.5: a pair that reaches FINAL-in by voting, both admitted all along, reports at that round end.
+ * Abstentions make it contested first, as no other route leaves both members with a run. */
+BOOST_AUTO_TEST_CASE(a_pair_reaching_final_in_by_votes_reports_once) {
+    const auto a = spending(1, {O1}), b = spending(2, {O1, O2}), c = spending(3, {O2});
+    auto config = base_config(5);
+    config.contested_bound = 3;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto anchor = tx(9);
+    node.apply(tip_event({{anchor, 1}, {a, 2}, {b, 3}, {c, 4}}), 0);
+    Time now = 0;
+    for (int round = 0; round < 6; ++round) quiet_round(node, now);
+    const auto wanted = sorted_ids({a, b, anchor});
+    std::size_t reports = 0;
+    for (int round = 0; round < 60; ++round) {
+        const auto open = open_round(node, now);
+        for (const auto &[peer, poll] : open.polls) {
+            for (const auto &action : node.apply(WireMessage{peer, frame(diff_for(poll, open.advertised, wanted))}, now)) {
+                const auto *anomaly = std::get_if<ProtocolAnomaly>(&action);
+                reports += anomaly != nullptr && anomaly->kind == Anomaly::conflict_double_final_in;
+            }
+        }
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(a)).finality == Finality::final_in);
+    BOOST_REQUIRE(item_of(stats, id_of(b)).finality == Finality::final_in);
+    BOOST_CHECK_EQUAL(reports, 1U);
+    BOOST_CHECK(!body_of(stats, a).effective_in);
+    BOOST_CHECK(!body_of(stats, b).effective_in);
+    BOOST_CHECK(!body_of(stats, c).effective_in);
+    BOOST_CHECK(item_of(stats, id_of(c)).finality != Finality::final_in);
+}
 namespace {
 /** The schedule step as first written, with exact integer arithmetic throughout. */
 Error schedule_next_exact(SymbolIndex current, std::uint32_t draw, SymbolIndex max_index, SymbolIndex &next) {
