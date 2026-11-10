@@ -15,9 +15,11 @@ Contracts v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2, v5.3, v5.3.1
 
 ## Current state
 
-Stage A is complete for v5.36: specification span, headers, retirement map and this
-procedure. The v5.36 span has SHA256
-`781879aea9344224989d0f9ae1f17505b9981f804643b9d5c146d4baab72017d`. No manifest for it exists, and none must exist until step 5. Stage B
+Stage A is complete for v5.36 for the specification span, retirement map and this
+procedure. The headers trail the span: `PollMode::cumulative` and REPAIR `scope=1` (`wire.h`), the
+catch-up `Config` entries and the `repair_serve_interval` rename (`node.h`), `catchup_rounds` (`stats.h`)
+and `frozen_conflict_with_network` (`types.h`) are removed by the node lane, per `CONTRACT.md`. The v5.36 span has SHA256
+`0e80d070075b921d9dfbbf390326eb3eadb288883555f527277011c3b635e1ed`. No manifest for it exists, and none must exist until step 5. Stage B
 must not start before the owner has reviewed the provisional decisions (step 1).
 
 `check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` fail at this point by
