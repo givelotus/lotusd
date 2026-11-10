@@ -4,6 +4,7 @@
 // The idle rules marked [SIM] in §§5.4 and 7.1, kept together because the simulation lane may
 // change them: what an idle disclosure does, and the return step of a performed cut.
 #include "node_impl.h"
+#include "node_vote_rules.h"
 namespace snowstorm::v2 {
 /** §5.4 [D9]: a disclosure while idle affects cut timing, never content. */
 void SnowstormNode::Impl::idle_disclosure() {
@@ -16,15 +17,15 @@ void SnowstormNode::Impl::open_set_changed() {
     due_from_open_set_ = true;
 }
 /** §5.4 [D10]: at most one automatic idle cut between round ends, except that a cut which selected
- * nothing doesn't hold back one made due by U changing. The limit is off at D<3, where no round
- * ends. Rollover, tip and requested cuts neither count nor clear the window. */
+ * nothing doesn't hold back one made due by U changing. The limit is off at D<7, where no round
+ * opens. Rollover, tip and requested cuts neither count nor clear the window. */
 bool SnowstormNode::Impl::cut_rate_allows() const noexcept {
     if (!round_window_cut_) return true;
-    if (pollable_peers() < 3) return true;
+    if (pollable_peers() < rules::MIN_K) return true;
     return round_window_cut_empty_ && due_from_open_set_;
 }
 void SnowstormNode::Impl::perform_automatic_cut() {
-    const bool counted = pollable_peers() >= 3;
+    const bool counted = pollable_peers() >= rules::MIN_K;
     perform_cut();
     if (!counted) return;
     round_window_cut_ = true;
