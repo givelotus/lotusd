@@ -4816,5 +4816,89 @@ BOOST_AUTO_TEST_CASE(a_peel_makes_at_most_two_attempts) {
     testing::set_initial_claims(testing::InitialClaims::grown);
     BOOST_CHECK_EQUAL(regrowths, 1U);
 }
+
+namespace {
+template <typename T> std::size_t count_of(const Actions &actions) {
+    return static_cast<std::size_t>(std::count_if(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<T>(a); }));
+}
+} // namespace
+/** §5.4 (v5.32): a cut returns a FINAL-out body to U with no item, withdraws its name, and selects it
+ * IN again for a fresh vote. Here W empties when the host removes the only body still in it. */
+BOOST_AUTO_TEST_CASE(a_cut_withdraws_a_voted_out_body_and_selects_it_again) {
+    auto node = connected_node(8);
+    const auto anchor = tx(6), body = tx(1);
+    node.apply(tip_event({{anchor, 1}, {body, 2}}), 0);
+    Time now = 0;
+    Actions named;
+    for (int i = 0; i < 60 && body_of(node.stats(), body).body_class != BodyClass::retired; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            const auto actions = node.apply(WireMessage{peer, frame(diff_for(poll, round.advertised, sorted_ids({anchor})))}, now);
+            named.insert(named.end(), actions.begin(), actions.end());
+        }
+    }
+    BOOST_REQUIRE(body_of(node.stats(), body).body_class == BodyClass::retired);
+    BOOST_REQUIRE_EQUAL(count_of<HeldEvictable>(named), 1U);
+    node.apply(removal(anchor, 1, 2), now);
+    BOOST_REQUIRE(node.stats().idle);
+    const auto cuts = node.stats().counters.cuts_performed;
+    Actions cut;
+    for (int i = 0; i < 4 && node.stats().counters.cuts_performed == cuts; ++i) {
+        const auto actions = node.apply(TimerFired{}, now += 1000000);
+        cut.insert(cut.end(), actions.begin(), actions.end());
+    }
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.counters.cuts_performed, cuts + 1);
+    BOOST_REQUIRE_EQUAL(count_of<HeldEvictableWithdrawn>(cut), 1U);
+    const auto withdrawn = std::find_if(cut.begin(), cut.end(), [](const Action &a) { return std::holds_alternative<HeldEvictableWithdrawn>(a); });
+    BOOST_CHECK(std::get<HeldEvictableWithdrawn>(*withdrawn).key == (TxKey{body->txid(), body->tx_hash()}));
+    BOOST_CHECK(body_of(stats, body).body_class == BodyClass::active);
+    const auto &item = item_of(stats, id_of(body));
+    BOOST_CHECK(item.preference == Preference::in);
+    BOOST_CHECK(item.finality == Finality::none);
+    BOOST_CHECK_EQUAL(item.count_out, 0U);
+}
+/** §5.5 (v5.32): at rollover, each named body the freeze returns to U is withdrawn before the batch
+ * is reported, once, and the rollover's cut selects it again. */
+BOOST_AUTO_TEST_CASE(a_rollover_withdraws_each_named_body_it_returns) {
+    auto node = connected_node(8);
+    const auto anchor = tx(1), lost = tx(2), other = tx(3);
+    node.apply(tip_event({{anchor, 1}, {lost, 2}, {other, 3}}), 0);
+    Time now = 0;
+    const auto retired = [&](const TxHandle &b) { return body_of(node.stats(), b).body_class == BodyClass::retired; };
+    const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({anchor}));
+    for (int i = 0; i < 80 && !(retired(lost) && retired(other)); ++i) vote_round(node, now, keep);
+    BOOST_REQUIRE(retired(lost) && retired(other));
+    // Every slot matches the working root, IDs(W) = {anchor}, until the batch freezes.
+    Actions ended;
+    const auto frozen = [&] { return std::any_of(ended.begin(), ended.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); }); };
+    for (int i = 0; i < 40 && !frozen(); ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, sorted_ids({anchor}));
+            const auto actions = node.apply(WireMessage{peer, frame(match)}, now);
+            ended.insert(ended.end(), actions.begin(), actions.end());
+        }
+    }
+    BOOST_REQUIRE(frozen());
+    std::size_t frozen_at = ended.size(), last_withdrawal = 0;
+    std::set<TxKey> withdrawn;
+    for (std::size_t i = 0; i < ended.size(); ++i) {
+        if (const auto *w = std::get_if<HeldEvictableWithdrawn>(&ended[i])) {
+            withdrawn.insert(w->key);
+            last_withdrawal = i;
+        }
+        if (std::holds_alternative<Frozen>(ended[i]) && frozen_at == ended.size()) frozen_at = i;
+    }
+    BOOST_CHECK_EQUAL(std::get<Frozen>(ended[frozen_at]).batch.size(), 1U);
+    BOOST_CHECK_EQUAL(count_of<HeldEvictableWithdrawn>(ended), 2U);
+    BOOST_CHECK(withdrawn == (std::set<TxKey>{{lost->txid(), lost->tx_hash()}, {other->txid(), other->tx_hash()}}));
+    BOOST_CHECK_LT(last_withdrawal, frozen_at);
+    BOOST_CHECK(body_of(node.stats(), lost).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(node.stats(), other).body_class == BodyClass::active);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

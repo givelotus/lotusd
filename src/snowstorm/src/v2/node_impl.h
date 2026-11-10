@@ -77,6 +77,7 @@ struct BodyRec {
     mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
     mutable bool contributes{};        // Working flag: this body stands for its bucket.
     mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
+    mutable bool named_evictable{};    // §8.7: returned as HeldEvictable and not since withdrawn.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
 };
@@ -351,6 +352,8 @@ private:
     bool is_idle() const noexcept { return w_bodies_ == 0; }
     void idle_disclosure();
     void return_step();
+    void withdraw_evictable(BodyPtr body);
+    void withdraw_discarded_names();
 
     // --- node_recovery.cpp.
     bool violates_closure(BodyPtr body) const;
