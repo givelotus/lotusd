@@ -39,13 +39,18 @@ constexpr void cap_counters(Majority &now, std::uint64_t cap) noexcept {
     else if (now.count_out > now.count_in + cap) now.count_in = now.count_out - cap;
 }
 /** §8.2 [SIM]: outside a conflict set, reversed hysteresis: the bar to stay IN is above the bar to
- * come in. Inside one, a strict majority of K. Preference follows the larger counter and keeps its
+ * come in. Inside one, a strict majority of K, then the plurality if `y+n>=a`. Preference follows the larger counter and keeps its
  * value on a tie. */
 constexpr Majority update_majority(Majority now, std::uint32_t yes, std::uint32_t no, std::uint32_t k, std::uint32_t a,
                                    VoteThresholds bars, bool in_conflict) noexcept {
     if (in_conflict) {
         if (2 * std::uint64_t{yes} > k) ++now.count_in;
         else if (2 * std::uint64_t{no} > k) ++now.count_out;
+        else if (std::uint64_t{yes} + no >= a) {
+            // §8.2: with no majority of K, enough answers still move on the plurality. A tie moves nothing.
+            if (yes > no) ++now.count_in;
+            else if (no > yes) ++now.count_out;
+        }
         cap_counters(now, CONFLICT_COUNTER_CAP);
     } else {
         if (std::uint64_t{yes} + no < a) return now;

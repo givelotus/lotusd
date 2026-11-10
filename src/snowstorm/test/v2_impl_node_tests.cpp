@@ -1207,6 +1207,19 @@ BOOST_AUTO_TEST_CASE(majority_rules_of_contract_v5) {
     m = update({5, 3, Preference::in}, 30, 0);
     BOOST_CHECK_EQUAL(m.count_in, 6U);
     BOOST_CHECK_EQUAL(m.count_out, 4U);
+    // With no majority of K, the plurality moves a conflict set once enough answered, and a tie doesn't.
+    m = update({0, 0, Preference::out}, 18, 12, true);
+    BOOST_CHECK_EQUAL(m.count_in, 1U);
+    BOOST_CHECK(m.preference == Preference::in);
+    m = update({0, 0, Preference::in}, 12, 18, true);
+    BOOST_CHECK_EQUAL(m.count_out, 1U);
+    BOOST_CHECK(m.preference == Preference::out);
+    m = update({1, 1, Preference::in}, 16, 12, true);  // 28 answers, below a=29.
+    BOOST_CHECK_EQUAL(m.count_in, 1U);
+    BOOST_CHECK_EQUAL(m.count_out, 1U);
+    m = update({1, 1, Preference::in}, 15, 15, true);
+    BOOST_CHECK_EQUAL(m.count_in, 1U);
+    BOOST_CHECK_EQUAL(m.count_out, 1U);
     // Inside a conflict set, K/2 counts whatever the total, and the cap is 8.
     m = update({0, 0, Preference::out}, 19, 0, true);
     BOOST_CHECK_EQUAL(m.count_in, 1U);
@@ -2341,6 +2354,44 @@ BOOST_AUTO_TEST_CASE(retry_rate_limits_peel_attempts) {
     BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 2U);
     (void)answer_abstain(6, now + 125001);
     BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 2U);
+}
+/** §8.2 at K=8, a=6: the fallback's edges, and the same rule on a node with two peers silent. */
+BOOST_AUTO_TEST_CASE(conflict_fallback_at_k_8) {
+    const auto bars = vote_thresholds(8, 6);
+    const auto update = [&](rules::Majority now, std::uint32_t yes, std::uint32_t no) {
+        return rules::update_majority(now, yes, no, 8, 6, bars, true);
+    };
+    BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 4, 2).count_in, 1U);
+    BOOST_CHECK_EQUAL(update({0, 0, Preference::in}, 2, 4).count_out, 1U);
+    const auto tie = update({0, 0, Preference::in}, 3, 3);
+    BOOST_CHECK_EQUAL(tie.count_in + tie.count_out, 0U);
+    const auto few = update({0, 0, Preference::in}, 3, 2);
+    BOOST_CHECK_EQUAL(few.count_in + few.count_out, 0U);
+    BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 5, 0).count_in, 1U);  // A majority needs no quorum.
+
+    auto node = connected_node(8);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto left = spender(1, shared), right = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{left, 1}, {right, 2}, {anchor, 3}}), 0);
+    Time now = 0;
+    const auto for_left = sorted_ids({left, anchor}), for_right = sorted_ids({right, anchor});
+    // Four say left, two say right, two abstain: neither side has `a` or a majority of K.
+    for (int round = 0; round < 8; ++round) {
+        const auto opened = open_round(node, now);
+        for (std::size_t i = 0; i < opened.polls.size(); ++i) {
+            const auto &[peer, poll] = opened.polls[i];
+            if (i < 4) node.apply(WireMessage{peer, frame(diff_for(poll, opened.advertised, for_left))}, now);
+            else if (i < 6) node.apply(WireMessage{peer, frame(diff_for(poll, opened.advertised, for_right))}, now);
+            else node.apply(WireMessage{peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    }
+    const auto stats = node.stats();
+    BOOST_CHECK_GT(item_of(stats, id_of(left)).count_in, 0U);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(left)).count_out, 0U);
+    BOOST_CHECK_GT(item_of(stats, id_of(right)).count_out, 0U);
+    BOOST_CHECK(body_of(stats, left).effective_in);
+    BOOST_CHECK(!body_of(stats, right).effective_in);
 }
 /** §§1.4, 8.1: sample_size starts at 7, and below 7 peers a node opens no round but still answers. */
 BOOST_AUTO_TEST_CASE(floor_of_seven) {
