@@ -116,6 +116,15 @@ std::shared_ptr<const SizingModel> make_calibrated_sizing_model(std::shared_ptr<
     if (!table || column >= CALIBRATION_COLUMNS) return nullptr;
     return std::make_shared<const CalibratedSizingModel>(std::move(table), column);
 }
+} // namespace snowstorm::v2::detail
+namespace snowstorm::v2 {
+std::shared_ptr<const SizingModel> calibrated_sizing_model(Rational q) {
+    const auto column = detail::calibration_column(q);
+    if (column == detail::CALIBRATION_COLUMNS) return nullptr;
+    return detail::make_calibrated_sizing_model(detail::CalibrationTable::builtin(), column);
+}
+} // namespace snowstorm::v2
+namespace snowstorm::v2::detail {
 std::shared_ptr<const CalibrationTable> CalibrationTable::builtin() {
     static constexpr std::uint64_t ROWS[] = {
 #include "sizing_table_rows.inc"
