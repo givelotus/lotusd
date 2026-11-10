@@ -190,11 +190,32 @@ The node keeps its reading in each. The tests are the test lane's to change.
 
 ## Q26. A per-operation budget for first peels isn't in the contract (§12)
 
-§12 says reply peels draw on no budget and first peels are bounded per round, not per second, and the only per-call limit is the claim limit, so the node has no such budget. Adding one would make a reply abstain where the text says it votes, so I didn't build it. §12 does ask for the cost to be measured, and its estimate looks low:
+**Answered, contract v5.6:** no budget, and §12's estimate is marked unverified. The node adds none. A measurement follows, for the owner's decision.
 
-`measure_first_peel_cost`, a disabled case in `test/v2_impl_node_tests.cpp`, at M=65536 with 30000 bodies and a 2.1 MB reply of 74892 cells holding 40000 strangers, in a RelWithDebInfo build on this Mac with other work running: **187 to 229 ms per `apply`, over eight slots, ten or more times §12's 5 to 20 ms.** The figure covers encoding the reference, the peel, committing claims and starting fetches, and it's one run, not a benchmark. Seven such slots would be about 1.4 s of owner thread per round. Whether that needs a budget, a cheaper path or a different limit is a question for the contract.
+`measure_first_peel_cost`, a disabled case in `test/v2_impl_node_tests.cpp`: M=65536, K=8, 30000 active bodies, and one 2.1 MB reply per slot of 74892 cells holding 40000 strangers. The build is `-O3 -DNDEBUG` with the tree's hardening flags, on an Apple M5 Max with 18 cores. Three to four unrelated Python jobs and a simulator were running, with a load average near 7, so most cores were free. Five runs of the plain binary and five of a copy timed inside `handle_fallback`. The timing patch isn't in the tree. Its totals are within a few percent of the plain binary's, and the median round total is 1.69 s (1.61 to 1.74) for eight slots.
+
+Medians in ms, from the timed copy:
+
+| Slot | Claims | Reference encode | Peel | Claim commit | Votes | Fetch start | Total `apply` |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 40000 | 27.7 | 177.7 | 1.5 | 1.2 | 24.6 | 233.2 |
+| 1 | 23612 | 42.3 | 153.9 | 0.5 | 1.3 | 18.9 | 220.7 |
+| 2 | 7224 | 58.4 | 130.2 | 0.2 | 1.0 | 8.1 | 198.8 |
+| 3 to 6 | 0 | 64.6 | 118 to 120 | 0.0 | 0.6 | 0.0 | 184 to 186 |
+| 7, which also ends the round | 0 | 64.3 | 117.6 | 0.0 | 0.6 | 0.0 | 219.4 |
+
+What this shows, for this reply shape only:
+
+- **§12's 5 to 20 ms is low by ten to forty times** at this size.
+- **Most of the cost isn't claims.** A reply that decodes nothing still takes about 185 ms: 65 ms encoding the reference over the reply's cells and 118 ms in the peeler with no claim. The reference here had grown to about 70000 IDs. Which part of the peeler takes that hasn't been split further.
+- **The owner thread can't absorb it at K=37.** Seven hostile slots at this cost are about 1.3 to 1.6 s of work per round against §12's 200 ms round, for 14.7 MB sent. Honest fallback replies this large cost the same.
+
+It says nothing about smaller M or shorter replies, which should cost less, and that hasn't been measured. A budget, a cheaper setup or a limit on reply cells would each be a contract decision.
 
 ## Q27. Where the node still allows K below 7
+
+**Resolved, contract v5.6, and implemented:** `sample_size` starts at 7, `D<7` opens no round, and the table and digest keep their rows from K=3 as non-operating points. The list below is what the question held; only `run_table.cpp`'s rows remain, and `default_contested_bound` and `vote_thresholds` still answer below 7, though no node reaches them there.
+
 
 The owner has decided K is at least 7, and a contract revision will state what happens below that. Until then nothing below is removed or changed, and no time goes into its behaviour there:
 
