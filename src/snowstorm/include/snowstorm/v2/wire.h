@@ -38,7 +38,7 @@ static_assert(WIRE_MAX_CELLS == 74892 && WIRE_MAX_IDS == 262123);
 /** §6.1: exact wire discriminants. */
 enum class Kind : std::uint8_t { poll = 0, reply_match = 1, reply = 2, reply_diff = 3, reply_abstain = 4, repair_req = 5, repair_reply = 6 };
 /** §6.1: POLL cell selection. */
-enum class PollMode : std::uint8_t { prefix = 0, probe = 1, cumulative = 2 };
+enum class PollMode : std::uint8_t { prefix = 0, probe = 1 };
 /** §6.1: why a responder cast no vote. Exact byte values. */
 enum class AbstainReason : std::uint8_t {
     behind_epoch = 0, prefix_mismatch = 1, resource_limited = 2, tip_mismatch = 3,
@@ -104,7 +104,7 @@ struct RepairReq {
     Header header;
     Nonce nonce{};
     Root root{};
-    std::uint8_t scope{};
+    std::uint8_t scope{};  // Only 0 is well formed.
     std::vector<RepairRange> ranges;
 };
 /** §§6.1,6.12: the answer for one range. hashes is nonempty only where lo equals hi. */

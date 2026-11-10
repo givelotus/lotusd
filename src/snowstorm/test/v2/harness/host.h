@@ -172,6 +172,14 @@ struct HostOptions {
      * Everything else, including the calls made, is the same. */
     ObservationMode observation_mode{ObservationMode::full_every_call};
 };
+/** §§1.3,6.11 (v5.29): a HeldEvictableWithdrawn the core returned, with when and where in its call. */
+struct Withdrawal {
+    TxKey key;
+    Incarnation incarnation{};
+    Time at{};
+    /** Position of the action in its call's actions, for the round end's action order. */
+    std::size_t position{};
+};
 /** What a node actually returned, kept per node for assertions. Reset by a tip only on request. */
 struct NodeLedger {
     std::vector<FetchBody> fetches;
@@ -179,11 +187,29 @@ struct NodeLedger {
     std::vector<PeerMisbehaved> reports;
     std::vector<ProtocolAnomaly> anomalies;
     std::vector<HeldEvictable> evictable;
+    /** v5.29: withdrawals of HeldEvictable, in order. The host treats the body as un-named from then on. */
+    std::vector<Withdrawal> withdrawn;
     std::vector<CutReport> cuts;
+    /** Host time of each entry of `frozen` and `cuts`, in the same order. */
+    std::vector<Time> frozen_at;
+    std::vector<Time> cut_at;
     std::vector<Time> timers;
     std::uint64_t sends{};
     std::vector<ApiError> errors;
     void clear();
+};
+/** §10: latencies from the host's own times, with censored data beside the completed ones. A body's latency runs from
+ * the TxAdmitted the host delivered to the Frozen that carried it. Still-open bodies and the unfinished epoch are
+ * reported with their ages so far, and never dropped. */
+struct LatencyReport {
+    std::vector<Time> completed;
+    /** Censored ages at the report, by the node's class: open bodies, which are §10's "still-open bodies", and active
+     * ones, selected and not yet frozen. */
+    std::vector<Time> open_ages;
+    std::vector<Time> active_ages;
+    std::size_t unfinished_bodies() const { return open_ages.size() + active_ages.size(); }
+    /** Time since the last performed cut, while no Frozen has followed it. Censored. */
+    std::optional<Time> unfinished_epoch_elapsed;
 };
 /** Deterministic event host. All truth checks are outside the actual node. */
 class Host {
@@ -233,6 +259,8 @@ public:
     Actions apply(NodeId, const Event &);
     /** The actions of the most recent apply on this node. */
     const Actions &last_actions(NodeId) const;
+    /** The Time of the latest call the host made to a node. A sans-IO core's notion of now. */
+    Time last_call_time(NodeId) const;
 
     void cut_request(NodeId);
     void body_rule(NodeId, PeerId, ShortId, BodyRule);
@@ -245,6 +273,8 @@ public:
     void run_for(Time duration, std::uint64_t max_events = 1000000);
     bool run_until(const std::function<bool(const Host &)> &, Time deadline, std::uint64_t max_events = 1000000);
     Time now() const;
+    /** §10: completed latencies and censored ones for one node, from the host's own records. */
+    LatencyReport latency_report(NodeId) const;
     std::size_t size() const;
     Stats stats(NodeId) const;
     ApiError last_error(NodeId) const;
