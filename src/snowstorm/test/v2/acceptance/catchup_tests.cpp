@@ -1496,6 +1496,88 @@ BOOST_AUTO_TEST_CASE(T27_a_yield_held_by_a_pending_veto_carries_its_run_as_the_r
     }
 }
 
+// §6.11 "Pinned" (v5.31, C1 and P1): a candidate is pinned only when a direct rival W_y would take OUT is now active and
+// stored IN and an earlier yield since the last performed cut moved it IN; "a rival already stored OUT doesn't pin". X is
+// FINAL-in here and Y and Z, its rivals, are retired; C, independent of them, holds W throughout, so no cut runs. P, a
+// Pending FINAL-in item, holds every freeze. The first yield moves Y IN and X OUT. Rounds lacking Y, with every third
+// holding it so its OUT run stays short of FINAL-out, then take Y to stored OUT while it stays active. When every slot lists
+// Z, Y doesn't pin it: the very next round is a trial on rho({C,Z}), and a qualifying run yields Z.
+// Mutation: a node that pins on "an earlier yield moved it IN" alone, ignoring the stored preference, opens no trial there.
+BOOST_AUTO_TEST_CASE(T27_a_rival_moved_in_and_now_stored_out_pins_no_candidate) {
+    const auto c = make_body(28809);
+    const auto x = make_body(28810);
+    const auto y = make_conflict(28811, x);
+    const auto z = make_conflict(28812, x);
+    const auto p = make_body(28813);
+    // The yield drops X's FINAL-in, so §8.5's bound would mark the set before Y goes OUT; a large bound keeps it out of the case.
+    Rig r(28810, K8, K8, {c, x, y, z}, {}, [](Config &config) {
+        long_veto(config);
+        config.contested_bound = 1000;
+    });
+    const auto idc = r.s.host.id_of(r.s.node, c), idx = r.s.host.id_of(r.s.node, x), idy = r.s.host.id_of(r.s.node, y),
+               idz = r.s.host.id_of(r.s.node, z), idp = r.s.host.id_of(r.s.node, p);
+    rule_all(r.s.host, r.s.node, r.s.peers, idp, refused_with_hash(p, 3000000));
+    const auto ready_to_start = [&] {
+        const auto st = r.s.host.stats(r.s.node);
+        const auto *item = find_item(st, idx);
+        return item && item->finality == Finality::final_in && retired(st, y) && retired(st, z) && final_in_pending(st, idp);
+    };
+    for (unsigned round = 0; round < 40 && !ready_to_start(); ++round) {
+        r.d.await();
+        vote(r.d, K8, {{idc, K8}, {idx, K8}, {idy, 0}, {idz, 0}, {idp, K8}});
+    }
+    BOOST_REQUIRE(ready_to_start());
+    const auto cuts = r.s.host.stats(r.s.node).counters.cuts_performed;
+    r.enter();
+    r.d.await(120000000, 0);
+    answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idc, idy}));
+    r.d.await(120000000, 0);
+    follow(r, oracle_root(keys({c, y})), IdSet{idc, idy}, std::vector<IdSet>(K8, IdSet{idc, idy}),
+           [&] { return yield_counters(r).yields != 0; });
+    BOOST_REQUIRE_EQUAL(yield_counters(r).yields, 1U);
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+    const auto y_out = [&] {
+        const auto st = r.s.host.stats(r.s.node);
+        const auto *item = find_item(st, idy);
+        return item != nullptr && item->preference == Preference::out;
+    };
+    for (unsigned round = 0; round < 90 && !y_out(); ++round) {
+        r.d.await(120000000, 0);
+        answer_ordinary(r, std::vector<IdSet>(K8, round % 3 == 2 ? IdSet{idc, idy} : IdSet{idc}));
+    }
+    {
+        const auto st = r.s.host.stats(r.s.node);
+        const auto *item = find_item(st, idy);
+        BOOST_REQUIRE(item != nullptr);
+        BOOST_REQUIRE(item->finality == Finality::none);
+        BOOST_REQUIRE(observed(st, y).body_class == BodyClass::active);
+        BOOST_REQUIRE(item->preference == Preference::out);
+        BOOST_REQUIRE(retired(st, z));
+        BOOST_REQUIRE_EQUAL(st.counters.cuts_performed, cuts);
+    }
+    // Every slot lists Z, and the next round is a trial on rho({C,Z}).
+    r.d.await(120000000, 0);
+    answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idc, idz}));
+    r.d.await(120000000, 0);
+    {
+        // The listing round counted Y OUT once more, and it is still active, stored OUT and nonfinal when W_y is chosen.
+        const auto st = r.s.host.stats(r.s.node);
+        const auto *item = find_item(st, idy);
+        BOOST_REQUIRE(item != nullptr);
+        BOOST_REQUIRE(item->finality == Finality::none);
+        BOOST_REQUIRE(item->preference == Preference::out);
+        BOOST_REQUIRE(observed(st, y).body_class == BodyClass::active);
+    }
+    const auto zroot = oracle_root(keys({c, z}));
+    BOOST_REQUIRE(polls_carry(r, zroot));
+    follow(r, zroot, IdSet{idc, idz}, std::vector<IdSet>(K8, IdSet{idc, idz}), [&] { return yield_counters(r).yields == 2; });
+    BOOST_CHECK_EQUAL(yield_counters(r).yields, 2U);
+    const auto st = r.s.host.stats(r.s.node);
+    BOOST_CHECK(observed(st, z).body_class == BodyClass::active);
+    BOOST_CHECK(observed(st, z).effective_in);
+    BOOST_CHECK_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+}
+
 // §6.11 "No reversal between cuts" (S1, scoped in v5.32) and "Pinned" (v5.31, C1). X is FINAL-in here, and Y and Z, its rivals, are retired;
 // peers froze Y. A Pending FINAL-in item P holds every freeze. The first yield moves Y IN and X OUT. Once Y is FINAL-in,
 // every slot lists X and Z too: X, an in-rival now, can't be moved IN against the first yield, and Z is pinned by Y, which a
