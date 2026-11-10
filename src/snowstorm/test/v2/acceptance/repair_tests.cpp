@@ -535,12 +535,59 @@ BOOST_AUTO_TEST_CASE(T51_responder_answers_the_selected_state_and_the_frozen_bat
     BOOST_CHECK_EQUAL(peer_of(stats, peers[0])->state_bytes, state);
     // The per-connection interval: a second request at once draws no repair reply.
     BOOST_CHECK(!ask(0, 9003, peers[0]).has_value());
-    host.run_for(Config{}.catchup_serve_interval + 1);
+    host.run_for(Config{}.repair_serve_interval + 1);
+    // After the interval the same connection is served again.
+    BOOST_CHECK(ask(0, 9005, peers[0]).has_value());
     // Unchanged on every path: a frozen batch is never rewritten, and serving keeps no record.
     stats = host.stats(0);
     BOOST_REQUIRE_EQUAL(stats.batches.size(), batch_before.size());
     BOOST_CHECK(stats.batches.front().overlay_root == batch_before.front().overlay_root);
     BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK(host.ledger(0).reports.empty());
+}
+
+// §6.12 v5.36: the responder serves "with a per-connection interval of repair_serve_interval, starting value 500 ms, on its
+// own timer" (v5's catchup_serve_interval, renamed). Mutation: a 1 s interval fails the request served at 500 ms; one
+// shared between connections fails the second peer; a refusal that restarts the interval fails the request after it.
+BOOST_AUTO_TEST_CASE(T51_the_repair_responder_interval_is_500ms_per_connection) {
+    BOOST_REQUIRE_EQUAL(Config{}.repair_serve_interval, 500000);
+    const auto a = make_body(51100);
+    Host host(51100);
+    host.add_node(default_config(64, 51100), tip_with({a}));
+    auto claim = std::make_shared<PeerClaim>();
+    claim->raw = {host.id_of(0, a)};
+    claim->candidates = claim->raw;
+    claim->root = oracle_root({key_of(a)});
+    std::vector<PeerId> peers;
+    for (unsigned i = 0; i < MIN_PEERS; ++i) peers.push_back(host.connect_wire(0, honest_peer(claim, 500)));
+    BOOST_REQUIRE(host.run_until([](const Host &h) { return !h.ledger(0).frozen.empty(); }, 60000000));
+    std::uint64_t next_id = 51100;
+    const auto served = [&](PeerId peer) {
+        const auto stats = host.stats(0);
+        ow::RepairReq request;
+        request.header = header_of(stats, ++next_id);
+        request.nonce.fill(static_cast<Byte>(next_id));
+        request.root = stats.working_root;
+        request.scope = 0;
+        request.ranges = {{1, ~std::uint64_t{0}}};
+        host.inject(0, peer, ow::encode(ow::Message{request}));
+        for (const auto &send : sends_in(host.last_actions(0))) {
+            const auto parsed = ow::parse(send.bytes);
+            if (send.peer == peer && parsed.verdict == ow::Verdict::ok && std::holds_alternative<ow::RepairReply>(*parsed.message)) return true;
+        }
+        return false;
+    };
+    const auto interval = Config{}.repair_serve_interval;
+    BOOST_CHECK(served(peers[0]));
+    host.run_for(100000);
+    BOOST_CHECK(!served(peers[0]));
+    BOOST_CHECK(served(peers[1]));
+    host.run_for(interval - 100000 - 1000);
+    BOOST_CHECK(!served(peers[0]));
+    host.run_for(2000);
+    BOOST_CHECK(served(peers[0]));
+    host.run_for(100000);
+    BOOST_CHECK(!served(peers[0]));
     BOOST_CHECK(host.ledger(0).reports.empty());
 }
 
