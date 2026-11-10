@@ -1637,6 +1637,63 @@ BOOST_AUTO_TEST_CASE(T27_no_yield_reverses_an_earlier_one_and_a_pinned_candidate
     BOOST_CHECK_EQUAL(st.counters.cuts_performed, cuts); // Still between the same cuts.
 }
 
+// §6.11 "Pinned" (v5.31, C1): a pinned candidate is not ready, and W_y is §8.5's W with only ready candidates taken IN, so
+// a pinned candidate listed beside a ready one is left out of W_y. As in the case above, X is FINAL-in and Y and Z, its
+// rivals, are retired, and the first yield moves Y IN; P vetoes every freeze. Q, independent of them, is retired too. Right
+// after, with Y active, stored IN and nonfinal, every slot lists Y, Z and Q: Z is pinned by Y and Q is ready, so the next
+// round is a trial on rho({Y,Q}), not on a root holding Z, and a qualifying run yields Q alone.
+// Mutation: a node that takes a pinned candidate into W_y trials another root, or none.
+BOOST_AUTO_TEST_CASE(T27_a_pinned_candidate_is_left_out_of_the_yield_root) {
+    const auto x = make_body(28890);
+    const auto y = make_conflict(28891, x);
+    const auto z = make_conflict(28892, x);
+    const auto q = make_body(28893);
+    const auto p = make_body(28894);
+    Rig r(28890, K8, K8, {x, y, z, q}, {}, long_veto);
+    const auto idx = r.s.host.id_of(r.s.node, x), idy = r.s.host.id_of(r.s.node, y), idz = r.s.host.id_of(r.s.node, z),
+               idq = r.s.host.id_of(r.s.node, q), idp = r.s.host.id_of(r.s.node, p);
+    rule_all(r.s.host, r.s.node, r.s.peers, idp, refused_with_hash(p, 3000000));
+    const auto ready_to_start = [&] {
+        const auto st = r.s.host.stats(r.s.node);
+        const auto *item = find_item(st, idx);
+        return item && item->finality == Finality::final_in && retired(st, y) && retired(st, z) && retired(st, q) && final_in_pending(st, idp);
+    };
+    for (unsigned round = 0; round < 40 && !ready_to_start(); ++round) {
+        r.d.await();
+        vote(r.d, K8, {{idx, K8}, {idy, 0}, {idz, 0}, {idq, 0}, {idp, K8}});
+    }
+    BOOST_REQUIRE(ready_to_start());
+    r.enter();
+    const auto y_root = oracle_root({key_of(y)});
+    r.d.await(120000000, 0);
+    answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idy}));
+    r.d.await(120000000, 0);
+    follow(r, y_root, IdSet{idy}, std::vector<IdSet>(K8, IdSet{idy}), [&] { return yield_counters(r).yields != 0; });
+    BOOST_REQUIRE_EQUAL(yield_counters(r).yields, 1U);
+    const auto cuts = r.s.host.stats(r.s.node).counters.cuts_performed;
+    BOOST_REQUIRE(find_item(r.s.host.stats(r.s.node), idy)->finality == Finality::none);
+    BOOST_REQUIRE(find_item(r.s.host.stats(r.s.node), idy)->preference == Preference::in);
+    BOOST_REQUIRE(retired(r.s.host.stats(r.s.node), z));
+    BOOST_REQUIRE(retired(r.s.host.stats(r.s.node), q));
+    // A round without success clears the root run, and every slot lists Y, Z and Q.
+    r.d.await(120000000, 0);
+    answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idy, idz, idq}));
+    r.d.await(120000000, 0);
+    BOOST_REQUIRE(find_item(r.s.host.stats(r.s.node), idy)->finality == Finality::none);
+    BOOST_REQUIRE(observed(r.s.host.stats(r.s.node), y).body_class == BodyClass::active);
+    const auto yq_root = oracle_root(keys({y, q}));
+    BOOST_REQUIRE(polls_carry(r, yq_root));
+    follow(r, yq_root, IdSet{idy, idq}, std::vector<IdSet>(K8, IdSet{idy, idz, idq}), [&] { return yield_counters(r).yields == 2; });
+    BOOST_CHECK_EQUAL(yield_counters(r).yields, 2U);
+    const auto st = r.s.host.stats(r.s.node);
+    BOOST_CHECK(observed(st, q).body_class == BodyClass::active);
+    BOOST_CHECK(observed(st, q).effective_in);
+    BOOST_CHECK(retired(st, z));
+    BOOST_CHECK(find_item(st, idy)->preference == Preference::in);
+    BOOST_CHECK_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+    BOOST_CHECK_EQUAL(st.counters.cuts_performed, cuts);
+}
+
 // §6.11 "No reversal between cuts" (v5.32): "a body moved IN whose later FINAL-in rival, such as a Pending FINAL-in item whose body
 // arrived, takes W from it can be followed again". B0, retired here, yields while P, its Pending FINAL-in rival, vetoes the
 // freeze. P's body then arrives and takes W from B0. Every slot lists B0 again, an in-rival of P now: a second qualifying
