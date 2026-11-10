@@ -13,6 +13,7 @@ void SnowstormNode::Impl::idle_disclosure() {
 }
 /** §5.4: U changed, so a cut is due, and it may pass an earlier empty cut in this round. */
 void SnowstormNode::Impl::open_set_changed() {
+    end_cut_pacing();
     cut_due_ = true;
     due_from_open_set_ = true;
 }
@@ -27,9 +28,25 @@ bool SnowstormNode::Impl::cut_rate_allows() const noexcept {
 void SnowstormNode::Impl::perform_automatic_cut() {
     const bool counted = pollable_peers() >= rules::MIN_K;
     perform_cut();
+    note_automatic_cut();
     if (!counted) return;
     round_window_cut_ = true;
     round_window_cut_empty_ = last_cut_selected_ == 0;
+}
+/** §5.4: compares what this cut selected with the previous automatic idle cut, by W's root. */
+void SnowstormNode::Impl::note_automatic_cut() {
+    if (last_cut_selected_ == 0) {
+        end_cut_pacing();
+        return;
+    }
+    const auto &root = working_root();
+    pace_next_round_ = repeated_cut_root_ && *repeated_cut_root_ == root;
+    repeated_cut_root_ = root;
+}
+/** §5.4: a changed U, a freeze, a rollover or a tip: a round then opens as usual. */
+void SnowstormNode::Impl::end_cut_pacing() noexcept {
+    pace_next_round_ = false;
+    repeated_cut_root_.reset();
 }
 /** Contract review N1: the window clears at every round end and at tip reset. */
 void SnowstormNode::Impl::clear_cut_window() noexcept {
