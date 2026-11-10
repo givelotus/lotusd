@@ -5660,5 +5660,114 @@ BOOST_AUTO_TEST_CASE(a_rollover_withdraws_each_named_body_it_returns) {
     BOOST_CHECK(body_of(f.node.stats(), other).body_class == BodyClass::active);
 }
 
+namespace {
+/** Experiment probe (exp/no-yield): peers froze `network` and answer as such a network would: a
+ * cumulative poll with a diff asserting `network`, a prefix poll with a prefix mismatch. Prints the
+ * node's state every `every` round attempts. */
+const char *class_name(BodyClass c) {
+    switch (c) { case BodyClass::open: return "U"; case BodyClass::active: return "active"; case BodyClass::retired: return "retired"; case BodyClass::frozen: return "frozen"; }
+    return "?";
+}
+const char *fin_name(Finality f) {
+    switch (f) { case Finality::none: return "-"; case Finality::final_in: return "FINAL-in"; case Finality::final_out: return "FINAL-out"; }
+    return "?";
+}
+void probe_report(const char *tag, int step, const SnowstormNode &node, const std::vector<std::pair<const char *, TxHandle>> &named, std::uint64_t cumulative, std::uint64_t prefix) {
+    const auto st = node.stats();
+    std::cerr << "PROBE " << tag << " step " << step << ": idle=" << st.idle << " cuts=" << st.counters.cuts_performed
+              << " catchup_rounds=" << st.counters.catchup_rounds << " cumulative_polls=" << cumulative << " prefix_polls=" << prefix
+              << " root_run=" << st.root_run_length << " batches=" << st.batches.size() << " trials=" << st.counters.yield_trial_rounds
+              << " W=|" << st.advertised_ids.size() << "| epoch=" << st.epoch;
+    for (const auto &[name, body] : named) {
+        const auto b = std::find_if(st.bodies.begin(), st.bodies.end(), [&](const auto &o) { return o.key == TxKey{body->txid(), body->tx_hash()}; });
+        if (b == st.bodies.end()) { std::cerr << " " << name << "=gone"; continue; }
+        const auto it = std::find_if(st.items.begin(), st.items.end(), [&](const auto &i) { return i.item == b->item; });
+        std::cerr << " " << name << "=" << class_name(b->body_class) << (b->effective_in ? "/IN" : "/out");
+        if (it != st.items.end()) std::cerr << "/" << fin_name(it->finality) << "/" << (it->preference == Preference::in ? "pIN" : "pOUT");
+    }
+    std::cerr << "\n";
+}
+void probe_network(const char *tag, Yielding &f, const std::vector<ShortId> &network, const std::vector<std::pair<const char *, TxHandle>> &named, int steps, int every, bool request_cuts = false) {
+    std::uint64_t cumulative = 0, prefix = 0;
+    probe_report(tag, 0, f.node, named, cumulative, prefix);
+    for (int step = 1; step <= steps; ++step) {
+        f.now += 20000000;
+        if (request_cuts && step % 10 == 0) (void)f.node.apply(EpochCutRequest{}, f.now);
+        const auto actions = f.node.apply(TimerFired{}, f.now);
+        auto advertised = f.node.stats().advertised_ids;
+        for (const auto &action : actions) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            const auto parsed = parse(send->bytes);
+            const auto *poll = parsed.message ? std::get_if<Poll>(&*parsed.message) : nullptr;
+            if (poll == nullptr) continue;
+            if (poll->mode == PollMode::cumulative) {
+                ++cumulative;
+                f.node.apply(WireMessage{send->peer, frame(diff_for(*poll, advertised, network))}, f.now);
+            } else {
+                ++prefix;
+                f.node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll->header, AbstainReason::prefix_mismatch})}, f.now);
+            }
+        }
+        if (step % every == 0 || f.node.stats().batches.size() != 0) {
+            probe_report(tag, step, f.node, named, cumulative, prefix);
+            if (f.node.stats().batches.size() != 0) return;
+        }
+    }
+}
+} // namespace
+/** Experiment probe: the T27 retired-child row (peers froze {B,B0}, this node retired B0). */
+BOOST_AUTO_TEST_CASE(probe_no_yield_retired_child) {
+    for (const bool request_cuts : {false, true}) {
+        Yielding f;
+        const auto b = tx(1);
+        const TxHandle b0 = std::make_shared<Body>(3, std::vector<OutPointKey>{{b->txid(), 0}});
+        f.node.apply(tip_event({{b, 1}, {b0, 2}}), 0);
+        const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({b}));
+        for (int i = 0; i < 60 && body_of(f.node.stats(), b0).body_class != BodyClass::retired; ++i) vote_round(f.node, f.now, keep);
+        BOOST_REQUIRE(body_of(f.node.stats(), b0).body_class == BodyClass::retired);
+        f.enter_catchup();
+        probe_network(request_cuts ? "retired-child+requested-cuts" : "retired-child", f, sorted_ids({b, b0}), {{"B", b}, {"B0", b0}}, 400, 50, request_cuts);
+    }
+}
+/** Experiment probe: the H1 row (C holds W, this node voted B out, peers froze {C,B}). */
+BOOST_AUTO_TEST_CASE(probe_no_yield_h1) {
+    for (const bool request_cuts : {false, true}) {
+        Yielding f;
+        const auto c = tx(1), b = tx(2);
+        f.node.apply(tip_event({{c, 1}, {b, 2}}), 0);
+        const auto keep = std::vector<std::vector<ShortId>>(7, sorted_ids({c}));
+        for (int i = 0; i < 60 && body_of(f.node.stats(), b).body_class != BodyClass::retired; ++i) vote_round(f.node, f.now, keep);
+        BOOST_REQUIRE(body_of(f.node.stats(), b).body_class == BodyClass::retired);
+        f.enter_catchup();
+        probe_network(request_cuts ? "h1+requested-cuts" : "h1", f, sorted_ids({c, b}), {{"C", c}, {"B", b}}, 400, 50, request_cuts);
+    }
+}
+/** Experiment probe: FINAL-in on X while peers froze its rival Y (v5.30 symmetric row). */
+BOOST_AUTO_TEST_CASE(probe_no_yield_final_in_rival) {
+    for (const bool request_cuts : {false, true}) {
+        Yielding f;
+        const OutPointKey shared{make_id(50, 3), 0};
+        const auto anchor = tx(1), x = spender(2, shared), y = spender(3, shared);
+        f.node.apply(tip_event({{anchor, 1}, {x, 2}, {y, 3}}), 0);
+        const auto prefer_x = std::vector<std::vector<ShortId>>(8, sorted_ids({anchor, x}));
+        for (int i = 0; i < 60 && item_of(f.node.stats(), id_of(x)).finality != Finality::final_in; ++i) vote_round(f.node, f.now, prefer_x);
+        BOOST_REQUIRE(item_of(f.node.stats(), id_of(x)).finality == Finality::final_in);
+        f.enter_catchup();
+        probe_network(request_cuts ? "final-in-rival+requested-cuts" : "final-in-rival", f, sorted_ids({anchor, y}), {{"A", anchor}, {"X", x}, {"Y", y}}, 400, 50, request_cuts);
+    }
+}
+/** Experiment probe: the case v5.32 covers without the yield: W empty here, peers froze {B}. */
+BOOST_AUTO_TEST_CASE(probe_no_yield_empty_w) {
+    Yielding f;
+    const auto b = tx(2);
+    f.node.apply(tip_event({{b, 2}}), 0);
+    const auto none = std::vector<std::vector<ShortId>>(8, std::vector<ShortId>{});
+    for (int i = 0; i < 60 && body_of(f.node.stats(), b).body_class != BodyClass::retired; ++i) vote_round(f.node, f.now, none);
+    BOOST_REQUIRE(body_of(f.node.stats(), b).body_class == BodyClass::retired);
+    f.enter_catchup();
+    probe_network("empty-w", f, sorted_ids({b}), {{"B", b}}, 400, 50);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
