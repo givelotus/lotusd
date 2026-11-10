@@ -2,7 +2,9 @@
 
 Each item names the section, the reading used, and why it was the conservative one. None of
 them changed a header or the contract. Contract v4.4 and v4.5 answer Q1 to Q13: the table is in
-`CONTRACT.md`. The node now follows the changed answers for Q7, Q8 and Q10.
+`CONTRACT.md`. The node now follows the changed answers for Q7, Q8 and Q10. Numbers are never
+reused, since the contract cites them: Q25 and Q41 to Q43 were about catch-up and the yield, which
+contract v5.36 removes, so they are gone and their numbers stay unused.
 
 ## Q1. A frame of an unknown kind (§6.5 against `wire.h`)
 
@@ -148,12 +150,10 @@ node requires it to be eligible. One of the two needs a sentence from the contra
 
 ## Q21. Contract v5.1 readings
 
-Contract v5.3 settles two of these. Marks follow its two-spender test and FINAL-out works in catch-up as elsewhere, so that switch is gone. The rest follow the review's "Build, don't pin":
+Contract v5.3 settles one of these: marks follow its two-spender test. The rest follow the review's "Build, don't pin":
 
 - A lifted denial's first running clock restarts, once per outpoint per tip, as v5.3 says. A second lift leaves it, and past the bound the bound bit follows at the next round end.
-- Repair's and catch-up's `catchup_serve_interval` run on separate timers per connection (review N8's question).
 - `rescues_deferred` counts each `apply` that left a dirty reply because of the rate. The text names the counter without defining it.
-- A cumulative poll's cell count is the sizing shape, or at least a quarter of the cumulative set, since §6.11 gives none. A cumulative round now has its own sizing bank, as §6.8 says (Q25).
 - A clock past `max_indexed_inputs` isn't kept (N5).
 
 ## Q22. Below K=8 one silent or lacking peer takes every stored-IN item OUT (§8.2)
@@ -189,13 +189,6 @@ The node keeps its reading in each. The tests are the test lane's to change.
 - **A blocked stored-IN item in `T37_both_sides`.** With `first_lower` false, its own `first_kept` has the lower-key stored-OUT side kept at equal counters, so the first arrival is blocked in round 1, but `check_item` then wants that item to gain an IN run from `ItemState`, which doesn't model blocking.
 - **A disclosure during a round (T27 mixed and large).** The scenario model evaluates blocking before the round's disclosures and applies them after. §7.1 row 2 activates a body when the reply arrives, and §8.5 recomputes at that membership event, so a body activated mid-round can block another before round end. Traced at seed 2723505: disclosed `e888` has the lower key at zero counters, `ea8c` is blocked until round end, and the node gives it no IN run where the model gives one. The audit agrees with the node's W after every call.
 - **A W that empties (T21 silence, both T22 cases).** Each expects an item's counters after a round in which W empties: one body, or 6 replies of 8 under `t_in=7`. §5.4 makes a cut due and the same `TimerFired` performs it, and the return step discards all item state. Traced in all three. These cases need another body that stays in W.
-
-## Q25. A host policy can't hold a cumulative round's bank (§6.8)
-
-**Resolved, contract v5.6:** the node's reading stands. A host `SizingPolicy` holds the normal bank only and can't choose a cumulative length.
-
-
-§6.8 says a cumulative round keeps its own prefix and samples, and `SizingPolicy` holds the sizing state, but `SizingPolicy` has no call that says which bank a sample or a close belongs to. The node therefore gives cumulative rounds a second built-in policy, even when `Config::sizing_policy` is set, so a host policy sees no cumulative sample and doesn't choose a cumulative length. It is cleared on leaving catch-up, on rollover and on a tip change, with its allocation kept, since §12 reserves the two banks once. Keeping the host's policy out is the reading that can't disturb its normal bank. A host wanting to size cumulative rounds would need a new call in `sizing.h`.
 
 ## Q26. A per-operation budget for first peels isn't in the contract (§12)
 
@@ -285,9 +278,7 @@ No contradiction, one reading to record. §8.5 asks for `conflict_double_final_i
 
 ## Q31. What a repair request's charge covers (§12), and what's left of the re-review at `f9d43dac78`
 
-No contradiction. R1 of the re-review was a `mode=2` poll building `IDs(O) ∪ A` before its budget check. The scope 1 repair request built `IDs(O)` the same way, by reading. Both now charge from counts: the node keeps `|IDs(O)|`, which changes only at a freeze and at a tip, and `|A ∩ IDs(O)|`, which changes with `A`.
-
-One cost stays outside the charge. A served repair request walks every body to find the ones it lists (`collect_candidate_bodies`, `node_repair.cpp:60`), and pays only for what it finds. The charge can't name the bodies it doesn't list, and §12 prices a repair by the set it answers over. `catchup_serve_interval` bounds it per connection, so the work is one walk per interval per peer. Fixing it would take an index of `W`, which the contract doesn't ask for, so it stays. For the owner, if the walk shows up in a profile.
+No contradiction. One cost stays outside the charge. A served repair request walks every body to find the ones it lists (`collect_candidate_bodies`, `node_repair.cpp:60`), and pays only for what it finds. The charge can't name the bodies it doesn't list, and §12 prices a repair by the set it answers over. `repair_serve_interval` bounds it per connection, so the work is one walk per interval per peer. Fixing it would take an index of `W`, which the contract doesn't ask for, so it stays. For the owner, if the walk shows up in a profile.
 
 The other open items, as this node has them:
 
@@ -371,3 +362,27 @@ The coordinator's correction to v5.12's backoff, from the review's M2: per (dono
 **Most conservative choice, taken.** `hold_budget` stays per ID, as before v5.12, until v5.13 gives the outcome a way to say which. A per (donor, ID) backoff on a node-wide refusal is the case M2 calls unsafe, and per ID only costs a later donor's fetch until a space event. The per (donor, ID) implementation, with its bound (each donor's entries capped at its mark quota, past which that donor backs off every ID until the backoff clears; all of it within the locally rejected limit; erased when its donor disconnects) and its tests, is kept outside the branch, ready for the field. So v5.12's case that a second donor fetches after a first donor's `hold_budget` fails here, by this choice.
 
 **Resolved by v5.13.** `BodyOutcome::hold_scope` is validated as `conflict_outpoints` is: required with `hold_budget` and illegal on any other outcome, otherwise `host_contract_error` with nothing changed. `donor` backs off per (donor, ID), with the bound above. `node` backs off per ID for every donor. `HoldSpaceAvailable` and the tip clear both. A repair fetch's `hold_budget` still only counts, as before. Tests: `hold_budget_backs_off_per_donor`, `a_donor_s_budget_backoff_is_bounded`, `budget_backoff_leaves_with_its_donor_and_the_tip`, `hold_budget_in_node_scope_backs_off_every_donor` and `hold_scope_is_required_with_hold_budget_and_illegal_otherwise`. Mutants that apply donor scope to node scope, drop the validation, or drop the per-donor entry are each killed.
+
+## Q38. Is the embedded calibration the default sizing model? (§6.8, v5.27)
+
+§6.8 says "the built-in `required_symbols(d) = floor(13d/16) + 8` ... its digest is zero" and "the built-in model has no `q`", and T55's sizing-digest case expects a zero digest from a default `Config`. The v5.27 row for the calibrated model says "policy sends `max(floor, S_q(d_hat))` with q=0.90".
+
+**Read so both hold.** A null `Config::sizing_model` still selects the uncalibrated built-in, digest zero. The calibration is `calibrated_sizing_model(q)` in `sizing.h`, which a host passes as `sizing_model`; it reads the embedded table at q and is null unless q is one of the five measured quantiles and the table's identity names this decoder, schedule and table version. `SizingConfig::fallback_quantile` (default 9/10) is validated at construction so that a host such as `-snowstormfallbackq` has one checked place to carry it. If the owner wants the calibration to be the default, it's a one-line change in `node.cpp`, plus T55's zero-digest arm.
+
+## Q39. `epoch_elapsed` is measured to the latest `apply`, not to the host's clock (§10, v5.27)
+
+§1.2's core reads no clock, and `stats()` takes no time, so "elapsed" can only run to the time of the latest `apply`. `T55_stats_report_the_unfinished_epoch` expects `host.now() - cut`, and the harness has moved its clock 1,000 µs past the node's last call (a poll's delivery to its peers), so both of its elapsed checks fail by exactly that gap: 0 against 1000, and 48000000 against 48001000. Its start and round counts pass. The test isn't this lane's to change. **Most conservative choice, taken:** report elapsed to the latest `apply`, and document it in `stats.h`. A host wanting the elapsed time at its own clock computes `now - epoch_started`, which Stats gives exactly. The test lane can do the same, or the contract can add a time to `stats()`.
+
+## Q40. The 128-cell floor puts a small node's reply-peel reservation at half its claim limit (§§6.8, 12, v5.27)
+
+`T12_fifty_heights_twenty_nodes_allocated_byte_soak` fails after the floor moved from 16 to 128: its observer requires every allocation's live records below half its maximum, and `peel_output` (and `peel_audit`) reports 528 against 1,056. At M=256 the reply-peel claim limit 2M+P is 1,056, and a reply peel reserves `min(claim limit, 4n+16)` claims for an n-cell reply, so a 128-cell fallback reserves exactly 528, half the cap. At 16 cells it reserved 80. Nothing grows without bound: the reservation is per reply, capped by the limit and counted in §12.
+
+**Most conservative choice, taken: no change.** The reservation is also the peel's working claim limit: the engine can't allocate during a run, so a peel needing more claims than reserved commits nothing, as one over the limit does. Shrinking it would change which replies decode, and a peel of hostile cells can claim more than two items per cell, so 2n isn't a safe bound. The floor is the contract's. One of these needs to move: the soak's half-capacity check at M=256 (the test lane), the 4n+16 reservation (the node, with a proved bound), or the floor at small M (the owner's profile).
+
+**Resolved by v5.28.** A peel now reserves 2 claims per received cell plus 16 and grows on demand up to its claim limit. The engine can't allocate during a run, so a run that fills a reservation below the limit (the engine checks its storage before the claim-limit policy, so that case is told apart from the limit) is discarded, the reservation grows to the whole limit, and the peel runs again from the start, so a peel makes at most two attempts (v5.31, C3). `a_growing_claim_reservation_changes_nothing_a_peel_gives` runs six seeds of replies and inbound polls, about 3,000 committed decodes each, with the whole limit reserved, with the default start, and starting at one claim, and requires the actions, committed decode audits, their order and the vote counters byte for byte equal. The case at one claim regrows. T12's soak passes, with the floor at 128.
+
+## Q44. Which names a cut or rollover withdraws (§§5.4, 5.5, v5.32)
+
+Every body named `HeldEvictable` that a cut or rollover returns to `U`, or that sits in `U` at that moment, is withdrawn in key order. At rollover that happens before `Frozen` is reported. A frozen body is never named, so none is withdrawn.
+
+**Most conservative choice, taken: as above.** No question for the owner; recorded so a reviewer can check the reading.
