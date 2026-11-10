@@ -666,10 +666,14 @@ BOOST_AUTO_TEST_CASE(T18_no_assignment_by_admission_itself) {
     BOOST_CHECK(class_of(host.stats(0), body) == BodyClass::active);
 }
 
-// Mutation: leaving retired bodies out of the return step strands them; keeping item counters keeps
-// old evidence; advancing the epoch fails the number; clearing a record's token or donors, or leaving
-// it in Ref, fails the dormant record; keeping a FINAL-in wait fails its ending.
-BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, SNOWSTORM_SIM) {
+// §5.4 v5.28, the owner's decision on Q1: at a performed idle cut every active and retired body
+// keeps its class and item state, every live record keeps its recovery_epoch, item state and
+// final_in_waiting state, the epoch doesn't advance, and only the root run clears.
+// Mutation: returning the retired body to U re-selects it and fails its class and selected count;
+// discarding item state fails its FINAL-out and the waiting record's FINAL-in; advancing the epoch
+// fails the number; making the ordinary record dormant fails its recovery_epoch and Ref; clearing its
+// token or donors fails them; ending the FINAL-in wait fails the waiting record.
+BOOST_AUTO_TEST_CASE(T18_return_step_keeps_classes_item_state_and_records, SNOWSTORM_SIM) {
     const auto c = make_body(0x1880001);
     const auto r = make_body(0x1880002);
     const auto y = make_body(0x1880003);
@@ -744,28 +748,29 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
     const auto s = host.stats(0);
     BOOST_REQUIRE(!host.ledger(0).cuts.empty());
     BOOST_CHECK(host.ledger(0).cuts.back().performed);
-    BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 1U);
+    BOOST_CHECK_EQUAL(host.ledger(0).cuts.back().selected, 0U);
     BOOST_CHECK_EQUAL(s.epoch, 1U);
     BOOST_CHECK(host.ledger(0).frozen.empty());
-    // The retired body returned to U and was selected again, IN, with fresh counters.
-    BOOST_CHECK(class_of(s, r) == BodyClass::active);
-    const auto *r_item = find_item(s, r_id);
-    BOOST_REQUIRE(r_item != nullptr);
-    BOOST_CHECK(r_item->preference == Preference::in);
-    BOOST_CHECK(r_item->finality == Finality::none);
-    BOOST_CHECK_EQUAL(r_item->count_in + r_item->count_out, 0U);
+    // The retired body stays retired: it isn't returned to U or voted again.
+    BOOST_CHECK(class_of(s, r) == BodyClass::retired);
+    BOOST_CHECK(!holds(s.advertised_ids, r_id));
+    if (const auto *r_item = find_item(s, r_id)) BOOST_CHECK(r_item->finality == Finality::final_out);
     BOOST_CHECK_EQUAL(s.root_run_length, 0U);
-    // The FINAL-in wait ended with its item.
-    BOOST_CHECK(find_record(s, y_id) == nullptr);
-    BOOST_CHECK(find_item(s, y_id) == nullptr);
-    // The ordinary record is dormant, keeping token and donors.
+    // The FINAL-in wait and its item are kept.
+    const auto *y_after = find_record(s, y_id);
+    BOOST_REQUIRE(y_after != nullptr);
+    BOOST_CHECK(y_after->state == RecordState::final_in_waiting);
+    BOOST_CHECK_EQUAL(y_after->recovery_epoch, s.epoch);
+    const auto *y_item = find_item(s, y_id);
+    BOOST_REQUIRE(y_item != nullptr);
+    BOOST_CHECK(y_item->finality == Finality::final_in);
+    // The ordinary record still targets this epoch, keeping token, donors, Ref and item.
     const auto *z_after = find_record(s, z_id);
     BOOST_REQUIRE(z_after != nullptr);
-    BOOST_CHECK_EQUAL(z_after->recovery_epoch, 0U);
+    BOOST_CHECK_EQUAL(z_after->recovery_epoch, s.epoch);
     BOOST_CHECK(z_after->fetch_id == token);
     BOOST_CHECK(z_after->donors == donors);
-    BOOST_CHECK(!holds(s.reference, z_id));
-    BOOST_CHECK(find_item(s, z_id) == nullptr);
+    BOOST_CHECK(holds(s.reference, z_id));
 }
 
 // Mutation: a missing trigger leaves the epoch uncut, and fails the rising count on that path; a
@@ -791,7 +796,7 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
         (void)scripted;
         BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).counters.cuts_performed > cuts; }, 5000000));
         BOOST_CHECK(host.stats(0).epoch == 1);
-        BOOST_CHECK(class_of(host.stats(0), c) == BodyClass::active); // Selected again by the return step.
+        BOOST_CHECK(class_of(host.stats(0), c) == BodyClass::active); // Kept by the return step (§5.4 v5.28).
     }
     {
         // Discovery while idle, rows 2, 5 and 8, on a node idle in epoch 2 with a deferred body in U.
@@ -926,9 +931,10 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
     // two runs have the same transcript.
     BOOST_CHECK(reply_run.cuts == malformed_run.cuts);
     BOOST_CHECK(reply_run.polls == malformed_run.polls);
-    // Whatever ended the round, the body is reselected, and the next round advertises it again.
-    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts.front()), 1U);
-    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts.front()), 1U);
+    // Whatever ended the round, the cut keeps the body active stored OUT and selects nothing new (§5.4 v5.28, the owner's
+    // decision on Q1). Before v5.28 it was reselected.
+    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts.front()), 0U);
+    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts.front()), 0U);
 }
 
 // Mutation: a node that cuts more than once per disclosure, or coalesces disclosures, fails the exact

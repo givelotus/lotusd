@@ -50,7 +50,9 @@ enum class OccupancyStatus : std::uint8_t {
     /** Index 0 is empty, so no item differs, but another cell is not. Honest cells
      * cannot do this: some cell was forged or belongs to a different difference. */
     inconsistent,
-    /** Index 0 and every other cell supplied are empty. */
+    /** Index 0 and every other cell supplied are empty: the lent prefix showed no difference.
+     * This is not d=0 and not an upper bound on d (§6.8). A caller never sizes below its lower
+     * bounds or its floor because of it. */
     empty,
     /** No estimate from this sketch; see `reason`. `value` is the lower bound passed in. */
     censored,

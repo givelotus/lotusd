@@ -263,7 +263,7 @@ class Measure(BitcoinTestFramework):
                         {k: i["core"][k] for k in ("items", "exclusions", "records",
                                                    "probation", "local_rejected",
                                                    "root_changes", "cuts_performed",
-                                                   "stale_replies", "catchup_rounds",
+                                                   "stale_replies",
                                                    "prefix_isolated_rounds")}
                         for i in infos]
                     point["received"] = [

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 #include "host.h"
+#include "stats_v527.h"
 #include <cstdio>
 #include <cstdlib>
 #include "../oracle/capture_model.h"
@@ -117,6 +118,7 @@ public:
         bool has_tip{};
         std::map<TxKey, LiveBody> live;
         std::map<TxKey, TxHandle> known;   // Every handle seen in this generation, frozen or not.
+        std::map<TxKey, Time> admitted_at; // When the host last delivered each body's TxAdmitted.
         std::map<PeerId, Endpoint> peers;
         std::uint64_t generation{};
         std::uint64_t max_set_size{};
@@ -130,6 +132,7 @@ public:
         std::vector<Root> overlay_roots;
         NodeLedger ledger;
         Actions last_actions;
+        Time last_call_at{};
         bool relaxed{};
         // §8.5 evaluated once per distinct input. Each call still compares its output to the result.
         mutable std::vector<EvaluationInput> evaluation_input;
@@ -432,28 +435,61 @@ public:
             ++traffic.decode_checks;
         }
     }
-    /** §5.4: the outcome of any performed cut, against the selection model. */
-    void check_cut(NodeId n, const CutReport &report, const Stats &after) const {
+    /** §5.4: the outcome of any performed cut, against the selection model. `reset` is set when
+     * the call also rolled over or reset the tip, which leave no kept bodies. */
+    void check_cut(NodeId n, const CutReport &report, const Stats &before, const Stats &after, bool reset) const {
         const auto &owner = node(n);
         require(report.epoch == after.epoch, "CutReport epoch differs");
         if (!report.performed) {
             require(report.selected == 0 && report.deferred == 0, "a declined cut selected something");
             return;
         }
-        std::vector<o::Body> open, prefix;
+        // §5.4 v5.28 (the owner's decision on Q1): an idle cut keeps every active and retired
+        // body. A body active both before and after an idle cut was kept; the rest of the active
+        // bodies after it are what the cut made active. Retired bodies are parents only, and
+        // their IDs and FINAL-out items' IDs fail condition 4.
+        std::set<TxKey> kept;
+        std::set<std::uint64_t> final_out_ids;
+        if (!reset) {
+            for (const auto &b : before.bodies) {
+                if (b.body_class == BodyClass::active) kept.insert(b.key);
+            }
+            for (const auto &item : before.items) {
+                if (item.finality == Finality::final_out) final_out_ids.insert(item.item);
+            }
+        }
+        for (const auto &item : after.items) {
+            if (item.finality == Finality::final_out) final_out_ids.insert(item.item);
+        }
+        // §8.4 v5.28: a FINAL-out marker's ID fails condition 4 too. A rollover or tip ends markers.
+        if (!reset) {
+            for (const auto *s : {&before, &after}) {
+                if (const auto markers = v527::final_out_markers(*s)) final_out_ids.insert(markers->begin(), markers->end());
+            }
+        }
+        std::vector<o::Body> open, prefix, retired, kept_active;
         std::set<TxKey> active;
         for (const auto &b : after.bodies) {
             const auto body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
             if (b.body_class == BodyClass::open) open.push_back(body);
             else if (b.body_class == BodyClass::frozen) prefix.push_back(body);
+            else if (b.body_class == BodyClass::active && kept.contains(b.key)) kept_active.push_back(body);
             else if (b.body_class == BodyClass::active) {
                 open.push_back(body);
                 active.insert(b.key);
-            } else require(false, "a retired body survived a performed cut's return step");
+            } else {
+                require(!reset, "a retired body survived a rollover or a tip reset");
+                retired.push_back(body);
+                final_out_ids.insert(body.id);
+            }
+        }
+        for (const auto &key : kept) {
+            const auto it = std::find_if(after.bodies.begin(), after.bodies.end(), [&](const auto &b) { return b.key == key; });
+            require(it == after.bodies.end() || it->body_class != BodyClass::open, "an idle cut returned a kept active body to U");
         }
         // §8.5: contested members are unreported, so a cut after a mark can't be predicted here.
         if (after.counters.contested_sets != 0 || owner.marks_possible) return;
-        const auto expected = o::cut::select(open, prefix);
+        const auto expected = o::cut::select(open, prefix, retired, {}, kept_active, final_out_ids);
         std::set<TxKey> selected;
         for (const auto &key : expected.selected) selected.insert({key.txid, key.hash});
         for (const auto &key : expected.active_out) selected.insert({key.txid, key.hash});
@@ -653,7 +689,9 @@ public:
                     const auto *outcome = std::get_if<BodyOutcome>(&event);
                     check_fetch(n, *fetch, *before, after, outcome ? std::optional<FetchId>{outcome->fetch_id} : std::nullopt);
                 } else if (const auto *cut = std::get_if<CutReport>(&action)) {
-                    check_cut(n, *cut, after);
+                    const bool reset = std::holds_alternative<TipChanged>(event) ||
+                                       std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+                    check_cut(n, *cut, *before, after, reset);
                 } else if (const auto *timer_at = std::get_if<ScheduleTimer>(&action)) {
                     require(timer_at->at >= time, "a timer scheduled in the past");
                 }
@@ -720,27 +758,47 @@ public:
             event);
     }
     void call(NodeId n, const std::string &name, const Event &event) {
+        if (const auto *admitted = std::get_if<TxAdmitted>(&event)) node(n).admitted_at[key_of(admitted->entry.tx)] = now();
+        if (const auto *tip = std::get_if<TipChanged>(&event)) {
+            for (const auto &entry : tip->surviving) node(n).admitted_at.try_emplace(key_of(entry.tx), now());
+        }
         auto actions = call_inner(n, name, event);
         node(n).last_actions = actions;
+        node(n).last_call_at = now();
         for (const auto &action : actions) {
             if (options.retain_transcript) {
                 transcript.action(n, now(), action);
                 require(transcript.bytes().size() <= options.max_retained_transcript_bytes,
                         "the retained transcript reached max_retained_transcript_bytes");
             }
+            position_ = static_cast<std::size_t>(&action - actions.data());
             std::visit([&](const auto &value) { dispatch(n, value); }, action);
         }
     }
+    std::size_t position_{};
     void dispatch(NodeId n, const ScheduleTimer &t) {
         node(n).ledger.timers.push_back(t.at);
         const auto generation_time = checked_later(std::max(t.at, now()), 0);
         scheduler.enqueue(generation_time, [this, n] { call(n, "timer", TimerFired{}); }, Scheduler::Order::timer);
     }
-    void dispatch(NodeId n, const Frozen &f) { node(n).ledger.frozen.push_back(f); }
+    void dispatch(NodeId n, const Frozen &f) {
+        node(n).ledger.frozen.push_back(f);
+        node(n).ledger.frozen_at.push_back(now());
+    }
     void dispatch(NodeId n, const PeerMisbehaved &m) { node(n).ledger.reports.push_back(m); }
     void dispatch(NodeId n, const ProtocolAnomaly &a) { node(n).ledger.anomalies.push_back(a); }
-    void dispatch(NodeId n, const CutReport &r) { node(n).ledger.cuts.push_back(r); }
+    void dispatch(NodeId n, const CutReport &r) {
+        node(n).ledger.cuts.push_back(r);
+        node(n).ledger.cut_at.push_back(now());
+    }
     void dispatch(NodeId n, const HeldEvictable &e) { node(n).ledger.evictable.push_back(e); }
+    /** §§1.3,6.11 v5.29: the host treats a withdrawn body as un-named. A template, so it compiles only where the
+     * Action variant holds the type. */
+    template <class W>
+        requires std::is_same_v<W, HeldEvictableWithdrawn>
+    void dispatch(NodeId n, const W &w) {
+        node(n).ledger.withdrawn.push_back({w.key, w.incarnation, now(), position_});
+    }
 
     // --- Wire transport, as in the v1 host. -----------------------------------------------
     void deliver(NodeId n, PeerId p, Bytes bytes, std::optional<DeliveryObservation> supplied = {}) {
@@ -1215,6 +1273,34 @@ Incarnation Host::admit(NodeId n, TxHandle body) {
     impl_->call(n, "admit", TxAdmitted{AdmittedEntry{body, incarnation}, ++owner.seq});
     return incarnation;
 }
+LatencyReport Host::latency_report(NodeId n) const {
+    const auto &owner = impl_->node(n);
+    LatencyReport report;
+    std::set<TxKey> frozen;
+    for (std::size_t i = 0; i < owner.ledger.frozen.size(); ++i) {
+        for (const auto &entry : owner.ledger.frozen[i].batch) {
+            frozen.insert(entry.key);
+            const auto admitted = owner.admitted_at.find(entry.key);
+            if (admitted != owner.admitted_at.end()) report.completed.push_back(owner.ledger.frozen_at[i] - admitted->second);
+        }
+    }
+    const auto stats = owner.core->stats();
+    for (const auto &body : stats.bodies) {
+        if (!body.live || frozen.contains(body.key)) continue;
+        if (body.body_class != BodyClass::open && body.body_class != BodyClass::active) continue;
+        const auto admitted = owner.admitted_at.find(body.key);
+        const auto age = admitted == owner.admitted_at.end() ? 0 : now() - admitted->second;
+        (body.body_class == BodyClass::open ? report.open_ages : report.active_ages).push_back(age);
+    }
+    std::optional<Time> last_cut;
+    for (std::size_t i = 0; i < owner.ledger.cuts.size(); ++i) {
+        if (owner.ledger.cuts[i].performed) last_cut = owner.ledger.cut_at[i];
+    }
+    const bool frozen_since = last_cut && !owner.ledger.frozen_at.empty() && owner.ledger.frozen_at.back() >= *last_cut &&
+                              owner.ledger.frozen.back().epoch == stats.epoch;
+    if (last_cut && !frozen_since) report.unfinished_epoch_elapsed = now() - *last_cut;
+    return report;
+}
 void Host::remove(NodeId n, const TxKey &key, RemovalReason reason) {
     impl_->ensure_mutable();
     auto &owner = impl_->node(n);
@@ -1321,6 +1407,7 @@ Actions Host::apply(NodeId n, const Event &event) {
     return impl_->node(n).last_actions;
 }
 const Actions &Host::last_actions(NodeId n) const { return impl_->node(n).last_actions; }
+Time Host::last_call_time(NodeId n) const { return impl_->node(n).last_call_at; }
 void Host::cut_request(NodeId n) {
     impl_->ensure_mutable();
     impl_->call(n, "cut_request", EpochCutRequest{});

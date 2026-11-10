@@ -29,9 +29,9 @@ enum class BodyBinding : std::uint8_t { matched, unbound };
  * hold_budget and frozen_conflict have their own rows and charge no donor; the rest are handled
  * alike. hold_budget is a transient limit and sets no mark. */
 enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict, hold_budget };
-/** §7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a waiting share or
- * a waiting deadline, backed off per (donor, ID). node: the node-wide bucket or a full waiting set,
- * backed off per ID. */
+/** §§1.5 item 11, 7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a
+ * waiting share or a waiting deadline, backed off per (donor, ID). node: the node-wide bucket, a full
+ * waiting set, or full holding room for a body sharing no outpoint in the pool, backed off per ID. */
 enum class HoldScope : std::uint8_t { donor, node };
 
 /** §§5.2,11.1: the host admitted this exact incarnation. */
@@ -56,7 +56,7 @@ struct BodyOutcome {
     std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise: for a full H, the outpoints the
-     * refused body shares with bodies the host tracks; for the one-shot count, only those at that
+     * refused body shares with bodies the host tracks; for the outpoint limit, only those at that
      * limit. Ascending, unique, nonempty, at most max_inputs_per_body. The core needn't track
      * those bodies yet, and marks only outpoints with fewer than two tracked spenders. */
     std::vector<OutPointKey> conflict_outpoints;
@@ -177,8 +177,14 @@ struct HeldEvictable {
     TxKey key;
     Incarnation incarnation{};
 };
+/** §1.3: a body this core named HeldEvictable is no longer named, so the host returns its moved room
+ * as at a drop. */
+struct HeldEvictableWithdrawn {
+    TxKey key;
+    Incarnation incarnation{};
+};
 /** §1.3: every core effect, in deterministic order. */
-using Action = std::variant<Send, FetchBody, Frozen, PeerMisbehaved, ProtocolAnomaly, CutReport, ScheduleTimer, HeldEvictable>;
+using Action = std::variant<Send, FetchBody, Frozen, PeerMisbehaved, ProtocolAnomaly, CutReport, ScheduleTimer, HeldEvictable, HeldEvictableWithdrawn>;
 using Actions = std::vector<Action>;
 } // namespace snowstorm::v2
 /** @} */

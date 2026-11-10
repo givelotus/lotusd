@@ -4521,7 +4521,6 @@ UniValue SnowstormHost::BuildInfo() const {
     core.pushKV("responder_budget_abstentions", c.responder_budget_abstentions);
     core.pushKV("node_budget_abstentions", c.node_budget_abstentions);
     core.pushKV("awaiting_admission_expired", c.awaiting_admission_expired);
-    core.pushKV("catchup_rounds", c.catchup_rounds);
     core.pushKV("prefix_isolated_rounds", c.prefix_isolated_rounds);
     info.pushKV("core", std::move(core));
 

@@ -20,11 +20,6 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     if (memory_.no_observation) at = std::max(at, saturating_add(memory_.start, memory_.duration));
     // §5.4: a repeated idle cut paces its next round like an idle one, and only that round.
     if (is_idle() || pace_next_round_) at = std::max(at, saturating_add(memory_.start, config_.idle_poll_interval));
-    if (catchup_) {
-        // §6.11: a node that can't exit slows to the standing interval.
-        const bool standing = !catchup_frozen_ && now_ - catchup_entered_ >= config_.catchup_behind_wait;
-        at = std::max(at, saturating_add(memory_.start, standing ? config_.catchup_standing_interval : config_.catchup_poll_interval));
-    }
     return at;
 }
 bool SnowstormNode::Impl::can_open_round() const noexcept {
@@ -93,6 +88,7 @@ void SnowstormNode::Impl::open_round() {
 
     auto &round = round_;
     round.open = true;
+    ++epoch_rounds_;
     round.population = d;
     round.sampled_all = n == d;
     round.k = k;
@@ -105,7 +101,6 @@ void SnowstormNode::Impl::open_round() {
     round.root = working_root();
     round.matches = 0;
     round.prefix_mismatches = 0;
-    round.behind_abstentions = 0;
     round.sizing = {};
     round.retained.clear();
     round.capture.clear();
@@ -122,16 +117,12 @@ void SnowstormNode::Impl::open_round() {
         if (item.active_bodies > 0) round.advertised.push_back(id);
         if (item.w_bodies > 0) round.candidates.push_back(id);
     }
-    round.cumulative = catchup_;
-    if (catchup_) add_frozen_to_capture(round);
     round.set_size = round.advertised.size();
 
     // §6.8: the policy's shape, clamped by the caller's rule. No return to probing in an epoch.
-    // A cumulative round reads its own bank, so a large first gap leaves the normal one alone.
-    auto &shape_slot = round.cumulative ? catchup_shape_ : next_shape_;
-    if (!shape_slot) shape_slot = (round.cumulative ? *catchup_sizing_ : *sizing_policy_).next_poll(RoundSizingSummary{}, round.set_size, limits_.max_cells);
-    auto shape = *shape_slot;
-    if (!round.cumulative && (shape.mode == PollMode::probe || shape.n == 0)) {
+    if (!next_shape_) next_shape_ = sizing_policy_->next_poll(RoundSizingSummary{}, round.set_size, limits_.max_cells);
+    auto shape = *next_shape_;
+    if (shape.mode == PollMode::probe || shape.n == 0) {
         if (prefix_cells_ != 0) shape = {PollMode::prefix, prefix_cells_};
         else shape = {PollMode::probe, 0};
     }
@@ -140,17 +131,7 @@ void SnowstormNode::Impl::open_round() {
     poll.root = round.root;
     poll.set_size = round.set_size;
     poll.mode = shape.mode;
-    if (round.cumulative) {
-        // §6.11: cells over IDs(O) ∪ A, from nothing retained, so this costs one encoding a round.
-        const auto floor = std::min<std::uint64_t>(std::max<std::uint64_t>(config_.sizing.poll_floor_cells, 1), limits_.max_cells);
-        const auto cells = std::clamp<std::uint64_t>(std::max<std::uint64_t>(shape.n, round.set_size / 4), floor, limits_.max_cells);
-        poll.mode = PollMode::cumulative;
-        poll.n = cells;
-        std::vector<SymbolIndex> indices(static_cast<std::size_t>(cells));
-        for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
-        poll.cells.assign(indices.size(), Cell{});
-        encode_ids(round.advertised, indices, poll.cells);
-    } else if (shape.mode == PollMode::prefix) {
+    if (shape.mode == PollMode::prefix) {
         const auto floor = std::min<std::uint64_t>(std::max<std::uint64_t>(config_.sizing.poll_floor_cells, 1), limits_.max_cells);
         const auto cells = std::clamp<std::uint64_t>(shape.n, floor, limits_.max_cells);
         prefix_cells_ = cells;
@@ -192,89 +173,6 @@ void SnowstormNode::Impl::open_round() {
         std::copy(slot.nonce.begin(), slot.nonce.end(), frame.begin() + COMMON_HEADER_BYTES);
         out_.emplace_back(Send{slot.peer, frame});
         round.slots.push_back(slot);
-    }
-    round.probe_poll_id = 0;
-    round.probe_answered = false;
-    if (round.cumulative) {
-        ++counters_.catchup_rounds;
-        send_probe(round.slots.front().peer);
-    }
-}
-/** §6.11: IDs(O) join a catch-up round's capture, advertised and candidate sets. They have no item,
- * so scoring passes over them. */
-void SnowstormNode::Impl::add_frozen_to_capture(detail::Round &round) {
-    std::vector<ShortId> frozen;
-    collect_frozen_ids(frozen);
-    std::vector<ShortId> merged;
-    const auto merge_into = [&](std::vector<ShortId> &set) {
-        merged.clear();
-        merged.reserve(set.size() + frozen.size());
-        std::set_union(set.begin(), set.end(), frozen.begin(), frozen.end(), std::back_inserter(merged));
-        set.swap(merged);
-    };
-    round.capture.reserve(round.capture.size() + frozen.size());
-    for (const auto id : frozen) {
-        if (!std::binary_search(round.advertised.begin(), round.advertised.end(), id)) round.capture.push_back({id, 0, 0, 0, true, true});
-    }
-    merge_into(round.advertised);
-    merge_into(round.candidates);
-}
-void SnowstormNode::Impl::collect_frozen_ids(std::vector<ShortId> &out) const {
-    for (const auto &batch : batches_) out.insert(out.end(), batch.ids.begin(), batch.ids.end());
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
-}
-/** §6.11: mode 1, n 0, m 1 over the ordinary state, in a slot outside K. */
-void SnowstormNode::Impl::send_probe(PeerId peer) {
-    std::vector<ShortId> advertised;
-    collect_advertised(advertised);
-    Poll poll;
-    poll.header = {tip_, epoch_, prefix_root_, next_poll_id_++};
-    const auto first = detail::splitmix64(rng_state_);
-    const auto second = detail::splitmix64(rng_state_);
-    for (std::size_t i = 0; i < 8; ++i) {
-        poll.nonce[i] = static_cast<Byte>(first >> (8 * i));
-        poll.nonce[8 + i] = static_cast<Byte>(second >> (8 * i));
-    }
-    poll.root = round_.root;
-    poll.set_size = advertised.size();
-    poll.mode = PollMode::probe;
-    const std::vector<SymbolIndex> index{0};
-    poll.cells.assign(1, Cell{});
-    encode_ids(advertised, index, poll.cells);
-    round_.probe_peer = peer;
-    round_.probe_poll_id = poll.header.poll_id;
-    send_message(peer, poll);
-}
-/** §6.11, trigger and exit, at round end. Only a round's sampled replies count. */
-void SnowstormNode::Impl::clear_catchup_sizing() noexcept {
-    catchup_sizing_->on_epoch_rollover();
-    catchup_shape_.reset();
-}
-void SnowstormNode::Impl::update_catchup(Time logical_end) {
-    const std::uint32_t allowed = round_.k - round_.threshold;
-    if (catchup_) {
-        if (round_.probe_answered && (catchup_frozen_ || is_idle())) {
-            catchup_ = false;
-            clear_catchup_sizing();
-        }
-        isolated_rounds_ = 0;
-        behind_since_.reset();
-        return;
-    }
-    const bool isolated = round_.prefix_mismatches > allowed;
-    isolated_rounds_ = isolated ? isolated_rounds_ + 1 : 0;
-    if (round_.prefix_mismatches + round_.behind_abstentions > allowed) {
-        if (!behind_since_) behind_since_ = logical_end;
-    } else {
-        behind_since_.reset();
-    }
-    if (isolated_rounds_ >= 2 || (behind_since_ && logical_end - *behind_since_ >= config_.catchup_behind_wait)) {
-        catchup_ = true;
-        catchup_frozen_ = false;
-        catchup_entered_ = logical_end;
-        isolated_rounds_ = 0;
-        behind_since_.reset();
     }
 }
 /** §§8.2-8.4. Terminal outcomes are staged so traversal order cannot pick a winner. */
@@ -347,6 +245,7 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
     for (const auto body : moved) {
         set_in_w(body, false, changed);
         evictable_.push_back(HeldEvictable{body->key(), body->incarnation});
+        body->named_evictable = true;
     }
     with_ref(id, [&] {
         for (const auto body : moved) {
@@ -356,7 +255,7 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
         }
         item.retired_bodies += item.active_bodies;
         item.active_bodies = 0;
-        stop_advertising(id);
+        (void)sketch_.remove(id);
         // A record bound to another body under this ID cannot stay current without an item.
         if (const auto record = records_.find(id); record != records_.end() && record->second.recovery_epoch == epoch_) {
             record->second.recovery_epoch = 0;
@@ -419,8 +318,7 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
         }
         observed = observed || slot.observed;
     }
-    if (round_.cumulative) catchup_shape_ = catchup_sizing_->next_poll(round_.sizing, round_.set_size, limits_.max_cells);
-    else next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);
+    next_shape_ = sizing_policy_->next_poll(round_.sizing, sketch_.size(), limits_.max_cells);
     memory_.has_previous = true;
     memory_.start = round_.start;
     memory_.duration = round_.duration;
@@ -435,7 +333,6 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     retry_waiting_records();
     // 6. Freeze. Steps 7 and 8 are the timer computed when this call finishes.
     evaluate_freeze();
-    update_catchup(logical_end);
     std::vector<detail::CaptureRecord>{}.swap(round_.capture);
     std::vector<ShortId>{}.swap(round_.advertised);
     std::vector<ShortId>{}.swap(round_.candidates);

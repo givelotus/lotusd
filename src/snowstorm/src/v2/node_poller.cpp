@@ -31,35 +31,59 @@ void SnowstormNode::Impl::vote(CaptureRecord &record, Slot &slot, rules::ItemVot
 }
 PeelResult SnowstormNode::Impl::run_peeler(std::span<const ShortId> reference, std::span<const IndexedCell> residual, std::uint64_t claim_limit) {
     PeelResult result;
-    const auto current = peeler_.storage();
-    PeelerCapacity needed;
-    needed.max_symbols = std::max<std::size_t>(current.max_symbols, residual.size());
-    needed.max_claims = std::max<std::size_t>(current.max_claims, static_cast<std::size_t>(std::min<std::uint64_t>(claim_limit, 4 * residual.size() + 16)));
-    // A positive claim joins the engine's working reference until the attempt ends.
-    needed.max_reference_items = std::max<std::size_t>(current.max_reference_items, reference.size() + needed.max_claims);
-    needed.max_symbol_index = limits_.max_symbol_index;
-    try {
-        peeler_.reserve_storage(needed);
-        peel_items_.resize(needed.max_claims);
-        peel_audits_.resize(needed.max_claims);
-    } catch (const std::bad_alloc &) {
-        result.error = Error::capacity;
-        return result;
+    // §12 (v5.28, Q40): reserve about two claims per cell plus 16, honest decodes giving about 1.37
+    // items a cell, and grow on demand up to the limit. The whole limit is within §12's bounds, so
+    // growth never stops a peel for a budget. The engine can't allocate during a run, so a run that
+    // fills a reservation below the limit is discarded and the peel runs again from the start with
+    // the whole limit (v5.31, C3): at most two attempts, so a hostile poll can't force more. A peel
+    // is deterministic in its inputs and the reservation only bounds storage, so the rerun gives
+    // what a full reservation would: the same result, claims and order.
+    const auto limit = static_cast<std::size_t>(std::min<std::uint64_t>(claim_limit, SIZE_MAX / 4));
+    const auto mode = detail::claim_reservation_mode.load(std::memory_order_relaxed);
+    std::size_t wanted = mode == 1 ? limit : mode == 2 ? 1 : std::min<std::size_t>(limit, 2 * residual.size() + 16);
+    for (;;) {
+        const auto current = peeler_.storage();
+        PeelerCapacity needed;
+        needed.max_symbols = std::max<std::size_t>(current.max_symbols, residual.size());
+        needed.max_claims = std::max<std::size_t>(current.max_claims, wanted);
+        // A positive claim joins the engine's working reference until the attempt ends.
+        needed.max_reference_items = std::max<std::size_t>(current.max_reference_items, reference.size() + needed.max_claims);
+        needed.max_symbol_index = limits_.max_symbol_index;
+        try {
+            peeler_.reserve_storage(needed);
+            peel_items_.resize(needed.max_claims);
+            peel_audits_.resize(needed.max_claims);
+        } catch (const std::bad_alloc &) {
+            result = {};
+            result.error = Error::capacity;
+            return result;
+        }
+        result = {};
+        result.error = peeler_.reset(reference);
+        if (result.error == Error::ok) result.error = peeler_.append_residual(residual);
+        if (result.error != Error::ok) return result;
+        peel_count_ = 0;
+        peel_limit_ = claim_limit;
+        peel_limit_hit_ = false;
+        DecodePolicy policy;
+        policy.context = this;
+        policy.accept = [](void *context, const DecodeResult &decoded) noexcept -> Error {
+            auto &self = *static_cast<Impl *>(context);
+            if (decoded.size > self.peel_limit_ - self.peel_count_) {
+                self.peel_limit_hit_ = true;
+                return Error::capacity;
+            }
+            self.peel_count_ += decoded.size;
+            return Error::ok;
+        };
+        result = peeler_.run(peel_items_, peel_audits_, policy);
+        const auto reserved = peeler_.storage().max_claims;
+        // The engine checks its storage before the policy, so a capacity stop with the limit unhit and
+        // storage below the limit was the reservation's, not the peel's.
+        if (result.error != Error::capacity || peel_limit_hit_ || reserved >= limit) break;
+        detail::claim_reservation_regrowths.fetch_add(1, std::memory_order_relaxed);
+        wanted = limit;
     }
-    result.error = peeler_.reset(reference);
-    if (result.error == Error::ok) result.error = peeler_.append_residual(residual);
-    if (result.error != Error::ok) return result;
-    peel_count_ = 0;
-    peel_limit_ = claim_limit;
-    DecodePolicy policy;
-    policy.context = this;
-    policy.accept = [](void *context, const DecodeResult &decoded) noexcept -> Error {
-        auto &self = *static_cast<Impl *>(context);
-        if (decoded.size > self.peel_limit_ - self.peel_count_) return Error::capacity;
-        self.peel_count_ += decoded.size;
-        return Error::ok;
-    };
-    result = peeler_.run(peel_items_, peel_audits_, policy);
     // §12: a peel over its claim limit commits nothing. A partial list would let a peer pick which
     // claims this node acts on, and the retained residual can still resolve when Ref changes.
     if (result.error == Error::capacity) {
@@ -77,12 +101,6 @@ void SnowstormNode::Impl::drop_retained(std::size_t slot) {
 }
 /** §6.5: only a correlated frame is parsed. */
 void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes) {
-    // §6.11: a probe reads only the kind, and for an abstention its reason. It is never parsed.
-    if (round_.open && round_.probe_poll_id != 0 && peer == round_.probe_peer && correlation.poll_id == round_.probe_poll_id) {
-        round_.probe_answered = correlation.kind != Kind::reply_abstain;
-        round_.probe_poll_id = 0;
-        return;
-    }
     std::size_t slot_index = round_.slots.size();
     if (round_.open) {
         for (std::size_t i = 0; i < round_.slots.size(); ++i) {
@@ -131,10 +149,7 @@ void SnowstormNode::Impl::handle_reply(PeerId peer, detail::PeerState &state, co
     if (const auto *abstain = std::get_if<ReplyAbstain>(&*parsed.message)) {
         // An abstention does not measure transfer of a reply (§6.9).
         switch (abstain->reason) {
-        case AbstainReason::behind_epoch:
-            resolve_terminal(slot, TerminalCause::abstain_behind_epoch);
-            ++round_.behind_abstentions;
-            break;
+        case AbstainReason::behind_epoch: resolve_terminal(slot, TerminalCause::abstain_behind_epoch); break;
         case AbstainReason::prefix_mismatch:
             resolve_terminal(slot, TerminalCause::abstain_prefix_mismatch);
             ++round_.prefix_mismatches;
@@ -169,7 +184,7 @@ void SnowstormNode::Impl::handle_match(Slot &slot, const ReplyMatch &reply) {
     ++round_.matches;
     for (auto &record : round_.capture) vote(record, slot, rules::match_vote(record.candidate));
     ++round_.sizing.match_or_diff_replies;
-    round_sizing().record(DecodedObservation{0, 0});
+    sizing_policy_->record(DecodedObservation{0, 0});
 }
 /** §6.6: a captured item votes YES exactly when it is in the asserted candidate set. */
 void SnowstormNode::Impl::vote_all(Slot &slot, std::span<const ShortId> asserted) {
@@ -226,7 +241,7 @@ void SnowstormNode::Impl::handle_diff(Slot &slot, const ReplyDiff &reply) {
     vote_all(slot, asserted);
     ++round_.sizing.match_or_diff_replies;
     const std::uint64_t difference = reply.missing.size() + reply.wanted.size();
-    round_sizing().record(DecodedObservation{difference, difference});
+    sizing_policy_->record(DecodedObservation{difference, difference});
     const auto donor = slot.peer;
     discover_all(std::vector<ShortId>(reply.missing.begin(), reply.missing.end()), donor);
 }
@@ -247,20 +262,10 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
     }
     ++round_.sizing.fallback_replies;
     const auto donor = slot.peer;
-    const auto &reference = poller_reference();
-    // §6.7: Encode(Ref) is kept between replies. A catch-up round's reference isn't Ref, so it encodes.
-    std::vector<Cell> encoded;
-    std::span<const Cell> mine;
-    if (round_.cumulative) {
-        std::vector<SymbolIndex> indices(reply.cells.size());
-        for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = i;
-        encoded.assign(reply.cells.size(), Cell{});
-        encode_ids(reference, indices, encoded);
-        mine = encoded;
-    } else {
-        ensure_reference_cells(reply.cells.size());
-        mine = std::span<const Cell>(reference_cells_).first(reply.cells.size());
-    }
+    const auto &reference = current_reference();
+    // §6.7: Encode(Ref) is kept between replies.
+    ensure_reference_cells(reply.cells.size());
+    const auto mine = std::span<const Cell>(reference_cells_).first(reply.cells.size());
     std::vector<IndexedCell> residual(reply.cells.size());
     bool contradiction = false;
     for (std::size_t i = 0; i < residual.size(); ++i) {
@@ -278,6 +283,10 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
         return;
     }
     const auto decoded = std::span<const SignedItem>(peel_items_.data(), peeled.item_count);
+    // §10: how the first peel ended. An over-limit peel committed nothing, so it decoded none.
+    if (peeled.done) ++counters_.fallback_decoded_full;
+    else if (decoded.empty()) ++counters_.fallback_undecoded;
+    else ++counters_.fallback_decoded_partial;
     std::vector<ShortId> plus, minus;
     for (const auto &item : decoded) (item.sign == Sign::positive ? plus : minus).push_back(item.item);
     std::sort(plus.begin(), plus.end());
@@ -307,7 +316,7 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
             }
             ++round_.sizing.decoded_replies;
             const std::uint64_t count = plus.size() + minus.size();
-            round_sizing().record(DecodedObservation{count, count});
+            sizing_policy_->record(DecodedObservation{count, count});
         }
     } else {
         slot.state = SlotState::voted;
@@ -316,24 +325,13 @@ void SnowstormNode::Impl::handle_fallback(std::size_t slot_index, const Reply &r
             vote(record, slot, rules::partial_vote(in(reply.exclusions, record.id), in(minus, record.id), in(plus, record.id)));
         }
         const auto floor = snowstorm::detail::honest_difference_floor(peeled.item_count, std::max<std::uint64_t>(peeled.stuck, 1), Error::ok);
-        round_sizing().record(CensoredFailure{reply.cells.size(), floor ? floor->at_least : 0});
+        sizing_policy_->record(CensoredFailure{reply.cells.size(), floor ? floor->at_least : 0});
         // The residual stays invariant against Ref from here on, with its own index per cell.
         round_.retained.push_back({slot_index, donor, std::move(residual), false});
     }
     // §6.7: committed positives start fetches. They may mark retained replies dirty.
     const std::vector<SignedItem> committed(decoded.begin(), decoded.end());
     discover_positives(committed, donor);
-}
-/** §6.11: a catch-up round decodes against Ref ∪ IDs(O). */
-const std::vector<ShortId> &SnowstormNode::Impl::poller_reference() {
-    const auto &ref = current_reference();
-    if (!round_.cumulative) return ref;
-    std::vector<ShortId> frozen;
-    collect_frozen_ids(frozen);
-    cumulative_reference_.clear();
-    cumulative_reference_.reserve(ref.size() + frozen.size());
-    std::set_union(ref.begin(), ref.end(), frozen.begin(), frozen.end(), std::back_inserter(cumulative_reference_));
-    return cumulative_reference_;
 }
 const std::vector<ShortId> &SnowstormNode::Impl::current_reference() {
     if (!reference_ids_valid_ || detail::reference_cache_disabled.load(std::memory_order_relaxed)) {
@@ -395,7 +393,7 @@ void SnowstormNode::Impl::run_rescue() {
     }
     last_rescue_ = now_;
     retained[next].dirty = false;
-    const auto &reference = poller_reference();
+    const auto &reference = current_reference();
     const auto slot = retained[next].slot;
     const auto donor = retained[next].peer;
     round_.rescue_cursor = slot + 1;
@@ -406,7 +404,10 @@ void SnowstormNode::Impl::run_rescue() {
     }
     commit_decodes(peeled, donor, false);
     const std::vector<SignedItem> committed(peel_items_.begin(), peel_items_.begin() + static_cast<std::ptrdiff_t>(peeled.item_count));
-    if (peeled.done) drop_retained(slot);
+    if (peeled.done) {
+        drop_retained(slot);
+        ++counters_.rescue_completions;
+    }
     discover_positives(committed, donor);
 }
 } // namespace snowstorm::v2

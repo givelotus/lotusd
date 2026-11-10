@@ -295,50 +295,62 @@ BOOST_AUTO_TEST_CASE(T38_merged_sets_take_the_earlier_clock_and_a_later_body_tak
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, idl), 0U);
 }
 
-// Mutation: losing the mark at an idle cut's return step lets the cut reselect the pair, and W fills.
-// A tip that keeps the mark leaves the pair out afterwards. Row 2's idle column: refusing to activate a
-// contested body leaves it in U, and making a cut due performs one that nothing asked for.
-BOOST_AUTO_TEST_CASE(T38_pair_alone_waits_in_u_through_an_idle_cut_and_a_tip_clears_it) {
+// §5.4 v5.28, the owner's decision on Q1: the idle cut keeps the contested pair active with its
+// tallies, and only the tip clears them. §8.5: the mark outlasts the cut, so neither side is IN.
+// Mutation: a return step that sends the pair to U fails its class; one that discards item state
+// fails the kept counters; losing the mark at the cut lets a side go IN; a tip that keeps the mark,
+// or the tallies, fails the last checks.
+BOOST_AUTO_TEST_CASE(T38_pair_alone_keeps_its_tallies_through_an_idle_cut_and_a_tip_clears_them) {
     EvenPair p(38400, false);
-    for (std::uint32_t round = 0; round < BOUND; ++round) {
+    // One round with a majority each way first, so both items have counters to keep: an even round moves none.
+    p.d.await();
+    vote(p.d, K32, {{p.ida, 20}, {p.idb, 12}});
+    for (std::uint32_t round = 0; round < 2 * BOUND && p.s.host.stats(p.s.node).counters.contested_sets == 0; ++round) {
         p.d.await();
         vote(p.d, K32, {{p.ida, K32 / 2}, {p.idb, K32 / 2}});
     }
     auto after = p.s.host.stats(p.s.node);
     BOOST_REQUIRE_GE(after.counters.contested_sets, 1U);
     BOOST_CHECK(after.working_root == oracle_root({}));
-    // An idle cut is due now. The return step moves the pair to U, and rule 3 keeps it there.
+    struct Tally {
+        std::uint64_t in, out;
+    };
+    const auto tally = [&](const Stats &s, ShortId id) {
+        const auto *item = find_item(s, id);
+        BOOST_REQUIRE(item != nullptr);
+        return Tally{item->count_in, item->count_out};
+    };
+    const auto ta = tally(after, p.ida), tb = tally(after, p.idb);
+    BOOST_REQUIRE_GT(ta.in + ta.out + tb.in + tb.out, 0U);
+    // An idle cut is due now. The return step keeps the pair active, with its tallies.
     const auto cuts = after.counters.cuts_performed;
     BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return h.stats(p.s.node).counters.cuts_performed > cuts; }, p.s.host.now() + 30000000));
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(after.idle);
-    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::open);
-    BOOST_CHECK(observed(after, p.b).body_class == BodyClass::open);
-    // A disclosure while idle activates the contested body, W stays empty, and no cut becomes due.
-    const auto idle_cuts = after.counters.cuts_performed;
-    p.d.await();
-    vote(p.d, K32, {{p.ida, K32}});
-    after = p.s.host.stats(p.s.node);
-    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
-    BOOST_CHECK(observed(after, p.b).body_class == BodyClass::open);
-    BOOST_CHECK(!observed(after, p.a).effective_in);
-    BOOST_CHECK(after.idle);
-    BOOST_CHECK(find_item(after, p.ida)->preference == Preference::out);
-    p.s.host.run_for(10000000);
-    BOOST_CHECK_EQUAL(p.s.host.stats(p.s.node).counters.cuts_performed, idle_cuts);
+    for (const auto &[body, id, kept] : {std::tuple{p.a, p.ida, ta}, std::tuple{p.b, p.idb, tb}}) {
+        BOOST_CHECK(observed(after, body).body_class == BodyClass::active);
+        BOOST_CHECK(!observed(after, body).effective_in);
+        const auto now = tally(after, id);
+        BOOST_CHECK_EQUAL(now.in, kept.in);
+        BOOST_CHECK_EQUAL(now.out, kept.out);
+    }
     // Unrelated traffic is unaffected.
     const auto other = make_body(38410);
     p.s.host.admit(p.s.node, other);
     BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return observed(h.stats(p.s.node), other).body_class == BodyClass::active; }, p.s.host.now() + 30000000));
     after = p.s.host.stats(p.s.node);
-    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::open);
+    BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
     BOOST_CHECK(after.working_root == oracle_root({key_of(other)}));
-    // A tip reset clears it, and the pair is voted on again.
+    // A tip reset clears the mark and the tallies, and the pair is voted on again.
     p.s.host.change_tip(p.s.node, tip_with({p.a, p.b}, 1));
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, p.a).body_class == BodyClass::active);
     BOOST_CHECK(observed(after, p.b).body_class == BodyClass::active);
     BOOST_CHECK(observed(after, p.a).effective_in != observed(after, p.b).effective_in);
+    for (const auto id : {p.s.host.id_of(p.s.node, p.a), p.s.host.id_of(p.s.node, p.b)}) {
+        const auto fresh = tally(after, id);
+        BOOST_CHECK_EQUAL(fresh.in + fresh.out, 0U);
+    }
 }
 
 namespace {

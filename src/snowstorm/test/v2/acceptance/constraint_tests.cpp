@@ -833,8 +833,13 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_consensus_invalid_disposition) {
     BOOST_CHECK_EQUAL(frozen_count(f.s.host, f.s.node), 1U);
 }
 
-BOOST_AUTO_TEST_CASE(T27_veto_exit_by_idle_cut, SNOWSTORM_SIM) {
-    FinalInPending f(27920, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound));
+// §7.5 v5.28, the owner's decision on Q1: an idle cut keeps the waiting record and its item, so the
+// veto survives it. It ends at admission, consensus-invalid, a resync showing the body absent,
+// retries or final_in_wait_limit, or the tip, which the other T27 cases cover.
+// Mutation: a return step that ends waiting records, or discards their item, freezes d below.
+BOOST_AUTO_TEST_CASE(T27_an_idle_cut_does_not_end_the_veto, SNOWSTORM_SIM) {
+    FinalInPending f(27920, fails_after_final(BodyStatus::not_found, BodyBinding::unbound), fails_at_once(BodyStatus::not_found, BodyBinding::unbound),
+                     [](Config &config) { config.max_final_in_retries = 100000; });
     BOOST_REQUIRE(f.s.host.run_until(
         [&](const Host &h) {
             const auto r_stats = h.stats(f.s.node);
@@ -849,19 +854,28 @@ BOOST_AUTO_TEST_CASE(T27_veto_exit_by_idle_cut, SNOWSTORM_SIM) {
     BOOST_CHECK(f.s.host.stats(f.s.node).idle);
     BOOST_REQUIRE(f.s.host.run_until([&](const Host &h) { return h.stats(f.s.node).counters.cuts_performed == cuts + 1; }, f.s.host.now() + 16000000));
     const auto after = f.s.host.stats(f.s.node);
-    // The return step ends a waiting record, since there is no longer a FINAL-in decision.
-    BOOST_CHECK(find_record(after, f.idx) == nullptr);
-    BOOST_CHECK(find_item(after, f.idx) == nullptr);
+    // The return step keeps the waiting record, its recovery_epoch and its FINAL-in item.
+    const auto *record = find_record(after, f.idx);
+    BOOST_REQUIRE(record != nullptr);
+    BOOST_CHECK_EQUAL(record->recovery_epoch, after.epoch);
+    const auto *item = find_item(after, f.idx);
+    BOOST_REQUIRE(item != nullptr);
+    BOOST_CHECK(item->finality == Finality::final_in);
     BOOST_CHECK(body_of(after, d).effective_in);
     const auto idd = f.s.host.id_of(f.s.node, d);
-    // §6.6 keeps a round open across a return step, and its capture holds the old root. A match
-    // over d belongs to the next round, which opens when this one reaches its deadline.
+    // §6.6 keeps a round open across a cut, and its capture holds the old root. A match over d
+    // belongs to the next round, which opens when this one reaches its deadline.
     if (after.round.open) f.s.host.advance_to(std::max(after.round.deadline, f.s.host.now()));
     for (unsigned round = 0; round < 3; ++round) {
         f.d.await();
         f.d.answer_match({idd});
+        BOOST_CHECK_EQUAL(frozen_count(f.s.host, f.s.node), 0U);
     }
-    BOOST_CHECK_EQUAL(frozen_count(f.s.host, f.s.node), 1U);
+    const auto later = f.s.host.stats(f.s.node);
+    BOOST_CHECK_GE(later.root_run_length, 3U);
+    const auto *still = find_item(later, f.idx);
+    BOOST_REQUIRE(still != nullptr);
+    BOOST_CHECK(still->finality == Finality::final_in);
 }
 
 BOOST_AUTO_TEST_CASE(T27_veto_exit_by_resync_showing_the_body_absent) {

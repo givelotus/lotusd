@@ -809,44 +809,6 @@ BOOST_AUTO_TEST_CASE(T27_contested_chain_lands_one_level_every_three_rounds_at_k
     }
 }
 
-// §6.11's row for a retired child, a hand trace in the contract, so this case tests the trace. Mutation: fetching a
-// retired ID or cutting with W nonempty fails the first part. Not freezing on `a` matching peers fails the second.
-BOOST_AUTO_TEST_CASE(T27_a_node_that_retired_a_child_peers_froze_waits_for_its_own_root, SNOWSTORM_DESIGN_PENDING) {
-    const std::uint32_t k = 32;
-    const auto parent = make_body(28000), child = make_child(28001, {parent});
-    Scripted s(28000, k + 1, 512, {parent, child}, sample(k), long_first_round());
-    Driver d(s.host, s.node);
-    const auto idb = s.host.id_of(s.node, parent), id0 = s.host.id_of(s.node, child);
-    // This node alone sees an OUT run on the child.
-    auto after = s.host.stats(s.node);
-    for (unsigned round = 0; round < 8 && observed(after, child).body_class != BodyClass::retired; ++round) {
-        d.await();
-        vote(d, k, {{idb, k}, {id0, 0}});
-        after = s.host.stats(s.node);
-    }
-    BOOST_REQUIRE(observed(after, child).body_class == BodyClass::retired);
-    BOOST_REQUIRE(after.working_root == oracle_root({key_of(parent)}));
-    const auto cuts = after.counters.cuts_performed;
-    const auto fetches = s.host.ledger(s.node).fetches.size();
-    // Peers froze {B,B0}, so they hold both and don't share this node's root. Nothing moves, and no reply can change that.
-    for (unsigned round = 0; round < 12; ++round) {
-        d.await();
-        vote(d, k, {{idb, k}, {id0, k}});
-    }
-    after = s.host.stats(s.node);
-    BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 0U);
-    BOOST_CHECK_EQUAL(after.counters.cuts_performed, cuts);
-    BOOST_CHECK_EQUAL(s.host.ledger(s.node).fetches.size(), fetches);
-    BOOST_CHECK(observed(after, child).body_class == BodyClass::retired);
-    BOOST_CHECK(!after.idle);
-    // "Unless at least `a` peers share its root." All K do here, since a run at exactly `a` takes far longer.
-    for (unsigned round = 0; round < 16 && frozen_count(s.host, s.node) == 0; ++round) {
-        d.await();
-        d.answer_match({idb});
-    }
-    BOOST_CHECK_EQUAL(frozen_count(s.host, s.node), 1U);
-}
-
 // §8.5's three-way exception: A-B on o1, B-C on o2, all marked. Mutation: lifting o2 as well blocks B, and it never
 // runs. Blocking B once A is kept does the same. Emitting per round fails the count, and keeping either fails W.
 // Testing C only against kept bodies, as v5.7 did, lets C into W, where it could freeze beside a live FINAL-in.

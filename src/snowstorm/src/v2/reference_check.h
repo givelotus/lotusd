@@ -26,6 +26,12 @@ inline std::atomic<bool> discover_batch_disabled{false};
 inline std::atomic<bool> alone_update_disabled{false};
 /** Activations that skipped the walk. */
 inline std::atomic<std::uint64_t> alone_updates{0};
+/** §12 (v5.28, Q40): how a peel reserves claims. 0 starts at 2 per cell plus 16 and grows on demand;
+ * 1 reserves the whole claim limit up front; 2 starts at one claim, so honest peels grow too. All
+ * three must give the same result, the same committed claims and the same order. */
+inline std::atomic<int> claim_reservation_mode{0};
+/** Peels rerun after a reservation grew. */
+inline std::atomic<std::uint64_t> claim_reservation_regrowths{0};
 /** Full walks of the conflict sets, which is what a frame's cost has to bound. */
 inline std::atomic<std::uint64_t> conflict_refreshes{0};
 inline void note_reference_check(bool equal) noexcept {

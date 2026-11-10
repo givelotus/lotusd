@@ -414,4 +414,94 @@ BOOST_AUTO_TEST_CASE(T20_frozen_chain_checks) {
     BOOST_CHECK(restarted.overlay_root == oracle_root(keys_of({m})));
 }
 
+// v5.27 retirement map, "Historical fallback REPLY, poller side" (§§6.4, 6.6, 6.7): node B froze epoch 1 and moved to
+// epoch 2. Poller A is still in epoch 1 under the same tip, so A's poll selects B's retained record: B answers from
+// raw IDs(E_1) and root ρ(O_1) with no exclusions, echoing A's header with epoch 1. A decodes that REPLY against its
+// captured scope and set over the dense prefix, and votes as §6.6 says: YES on its captured items in Ŝ, NO on the
+// others, and the IDs only B holds are fetched from B. Mutation: decoding against B's own epoch or prefix, or reading
+// the cells at the probe indices of A's poll, leaves the reply undecoded and casts no vote; treating the absent
+// exclusion list as "exclude everything" votes NO on the shared items.
+BOOST_AUTO_TEST_CASE(T20_a_historical_fallback_reply_decodes_and_votes_at_the_poller) {
+    std::vector<TxHandle> shared, only_b, only_a;
+    for (unsigned i = 0; i < 3; ++i) shared.push_back(make_body(20500 + i));
+    for (unsigned i = 0; i < 6; ++i) only_b.push_back(make_body(20510 + i));
+    for (unsigned i = 0; i < 2; ++i) only_a.push_back(make_body(20520 + i));
+    auto b_bodies = shared;
+    b_bodies.insert(b_bodies.end(), only_b.begin(), only_b.end());
+    auto a_bodies = shared;
+    a_bodies.insert(a_bodies.end(), only_a.begin(), only_a.end());
+    // B, the responder: epoch 1 freezes all of its bodies, and B moves on to epoch 2.
+    Scripted b(20500, K32, 512, b_bodies, sample_32, long_first_round());
+    Driver db(b.host, b.node);
+    freeze_epoch(b, db, ids_of(b.host, b.node, b_bodies));
+    const auto b_view = b.host.stats(b.node);
+    BOOST_REQUIRE_EQUAL(b_view.epoch, 2U);
+    // A, the poller, at epoch 1 under the same default tip, so short IDs agree.
+    Scripted a(20501, K32, 512, a_bodies, sample_32, long_first_round());
+    Driver da(a.host, a.node);
+    BOOST_REQUIRE(a.host.stats(a.node).tip_context == b_view.tip_context);
+    BOOST_REQUIRE(ids_of(a.host, a.node, shared) == ids_of(b.host, b.node, shared));
+    da.await();
+    const auto polls = da.polls();
+    const auto &poll = polls.front();
+    BOOST_REQUIRE_EQUAL(poll.poll.header.epoch, 1U);
+    BOOST_REQUIRE(poll.poll.header.prefix == oracle_root({}));
+    const auto captured = poll.a_cap;
+    BOOST_REQUIRE(captured == ids_of(a.host, a.node, a_bodies));
+    // B serves each of A's polls, from a peer of its own, out of its historical state. One vote is no majority of 32,
+    // so every slot gets B's answer to its own poll.
+    BOOST_REQUIRE_LE(polls.size(), b.peers.size());
+    std::vector<std::vector<std::uint8_t>> answers;
+    for (std::size_t i = 0; i < polls.size(); ++i) {
+        b.host.inject(b.node, b.peers[i], oracle_wire::encode(polls[i].poll));
+        const auto sends = sends_in(b.host.last_actions(b.node));
+        const auto sent = std::find_if(sends.begin(), sends.end(), [&](const Send &send) { return send.peer == b.peers[i]; });
+        BOOST_REQUIRE(sent != sends.end());
+        const auto parsed = oracle_wire::parse(sent->bytes);
+        BOOST_REQUIRE(parsed.verdict == oracle_wire::Verdict::ok);
+        const auto *reply = std::get_if<oracle_wire::Reply>(&*parsed.message);
+        BOOST_REQUIRE_MESSAGE(reply != nullptr, "B must answer with a fallback REPLY: its peel of A's probe can't finish");
+        BOOST_CHECK(reply->header == polls[i].poll.header);
+        BOOST_CHECK_NE(reply->header.epoch, b_view.epoch);
+        BOOST_CHECK(reply->root_vote == oracle_root(keys_of(b_bodies)));
+        BOOST_CHECK_EQUAL(reply->set_size, b_bodies.size());
+        BOOST_CHECK(reply->exclusions.empty());
+        BOOST_REQUIRE(!reply->cells.empty());
+        answers.push_back(sent->bytes);
+    }
+    BOOST_CHECK_EQUAL(b.host.stats(b.node).epoch, b_view.epoch);
+    BOOST_CHECK(b.host.stats(b.node).prefix_root == b_view.prefix_root);
+    // A receives each as its sampled peer's reply.
+    const auto before = a.host.stats(a.node);
+    for (std::size_t i = 0; i < polls.size(); ++i) a.host.inject(a.node, polls[i].peer, answers[i]);
+    const auto after = a.host.stats(a.node);
+    for (const auto &slot : after.round.slots) {
+        BOOST_CHECK(slot.state == SlotState::voted);
+        BOOST_CHECK(slot.cause == TerminalCause::none);
+    }
+    for (const auto &body : only_b) {
+        const auto id = a.host.id_of(a.node, body);
+        BOOST_CHECK_EQUAL(fetches_of(a.host, a.node, id), 1U);
+        const auto &fetches = a.host.ledger(a.node).fetches;
+        const auto it = std::find_if(fetches.begin(), fetches.end(), [&](const FetchBody &f) { return f.short_id == id; });
+        if (it != fetches.end()) BOOST_CHECK_EQUAL(it->peer, poll.peer);
+    }
+    da.end_round();
+    const auto ended = a.host.stats(a.node);
+    const auto delta = [&](ShortId id, bool in) {
+        const auto *was = find_item(before, id);
+        const auto *now = find_item(ended, id);
+        BOOST_REQUIRE(was != nullptr && now != nullptr);
+        return in ? now->count_in - was->count_in : now->count_out - was->count_out;
+    };
+    for (const auto id : ids_of(a.host, a.node, shared)) {
+        BOOST_CHECK_EQUAL(delta(id, true), 1U);
+        BOOST_CHECK_EQUAL(delta(id, false), 0U);
+    }
+    for (const auto id : ids_of(a.host, a.node, only_a)) {
+        BOOST_CHECK_EQUAL(delta(id, true), 0U);
+        BOOST_CHECK_EQUAL(delta(id, false), 1U);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

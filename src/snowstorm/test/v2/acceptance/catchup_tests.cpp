@@ -17,6 +17,7 @@ using snowstorm::Byte;
 using snowstorm::Bytes;
 using snowstorm::PeerId;
 using snowstorm::PollId;
+using snowstorm::Root;
 using snowstorm::ShortId;
 using snowstorm::Time;
 using namespace snowstorm::v2;
@@ -101,6 +102,102 @@ struct Rig {
 };
 std::uint64_t cumulative_polls(const Rig &r) {
     return static_cast<std::uint64_t>(std::count_if(r.sent.begin(), r.sent.end(), [](const Rig::Sent &e) { return e.poll.mode == 2; }));
+}
+
+// §6.11 "Yielding to the network" (v5.29, v5.30), helpers. Expected roots and thresholds come from the text, the
+// independent root oracle and the run table.
+std::set<TxKey> keys(const std::vector<TxHandle> &bodies) {
+    std::set<TxKey> out;
+    for (const auto &body : bodies) out.insert(key_of(body));
+    return out;
+}
+/** One ordinary catch-up round already open: slot i's DIFF claims claims[i], and slots past the list abstain. */
+void answer_ordinary(Rig &r, const std::vector<IdSet> &claims) {
+    const auto polls = r.polls();
+    for (std::size_t i = 0; i < polls.size(); ++i) {
+        if (i >= claims.size()) {
+            r.d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
+            continue;
+        }
+        auto claim = claimed(claims[i]);
+        claim.root = other_root(polls[i].poll.root);
+        r.d.send(polls[i], diff_reply(polls[i], claim));
+    }
+}
+/** True when every mode=2 poll of the open round carries `root`: a trial when `root` is the yield root. */
+bool polls_carry(const Rig &r, const Root &root) {
+    const auto polls = r.polls();
+    if (polls.empty()) return false;
+    for (const auto &poll : polls) {
+        if (poll.poll.mode != 2 || poll.poll.root != root) return false;
+    }
+    return true;
+}
+/** The first `count` slots answer REPLY_MATCH over `ids`, and the rest abstain. */
+void answer_trial(Rig &r, const IdSet &ids, std::size_t count = SIZE_MAX) {
+    const auto polls = r.polls();
+    for (std::size_t i = 0; i < polls.size(); ++i) {
+        if (i < count) r.d.send(polls[i], match_reply(polls[i].poll, ids));
+        else r.d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
+    }
+}
+/** A node at K=8 with tip {b, children...} whose own votes retire every child, then in catch-up. */
+struct RetiredChildren {
+    TxHandle b;
+    std::vector<TxHandle> children;
+    Rig r;
+    ShortId idb{};
+    std::vector<ShortId> ids;
+    RetiredChildren(std::uint64_t seed, std::size_t count)
+        : b(make_body(seed)), children(make_children(seed, b, count)), r(seed, K8, K8, with(b, children)) {
+        idb = r.s.host.id_of(r.s.node, b);
+        for (const auto &child : children) ids.push_back(r.s.host.id_of(r.s.node, child));
+        std::map<ShortId, std::uint32_t> votes{{idb, K8}};
+        for (const auto id : ids) votes[id] = 0;
+        for (unsigned round = 0; round < 24 && !all_retired(); ++round) {
+            r.d.await();
+            vote(r.d, K8, votes);
+        }
+        BOOST_REQUIRE(all_retired());
+        BOOST_REQUIRE(r.s.host.stats(r.s.node).working_root == oracle_root({key_of(b)}));
+        r.enter();
+    }
+    static std::vector<TxHandle> make_children(std::uint64_t seed, const TxHandle &parent, std::size_t count) {
+        std::vector<TxHandle> out;
+        for (std::size_t i = 0; i < count; ++i) out.push_back(make_child(seed + 1 + i, {parent}));
+        return out;
+    }
+    static std::vector<TxHandle> with(const TxHandle &parent, const std::vector<TxHandle> &rest) {
+        std::vector<TxHandle> out{parent};
+        out.insert(out.end(), rest.begin(), rest.end());
+        return out;
+    }
+    bool all_retired() const {
+        const auto st = r.s.host.stats(r.s.node);
+        return std::all_of(children.begin(), children.end(), [&](const TxHandle &c) { return observed(st, c).body_class == BodyClass::retired; });
+    }
+    BodyClass class_of(std::size_t child) const { return observed(r.s.host.stats(r.s.node), children[child]).body_class; }
+    IdSet held(std::size_t children_held) const {
+        IdSet out{idb};
+        for (std::size_t i = 0; i < children_held; ++i) out.insert(ids[i]);
+        return out;
+    }
+    Root yield_root(std::size_t children_held) const {
+        std::vector<TxHandle> bodies{b};
+        for (std::size_t i = 0; i < children_held; ++i) bodies.push_back(children[i]);
+        return oracle_root(keys(bodies));
+    }
+    std::vector<IdSet> everyone(const IdSet &claim) const { return std::vector<IdSet>(K8, claim); }
+};
+/** §8.3's root table at K=8: the length of a unanimous run that first qualifies. */
+unsigned unanimous_rounds_to_qualify() {
+    const auto law = root_law(K8);
+    ov::RootRun run;
+    for (unsigned rounds = 1; rounds <= 64; ++rounds) {
+        run.round(K8, law);
+        if (run.qualifies(law)) return rounds;
+    }
+    return 0;
 }
 } // namespace
 
@@ -927,9 +1024,10 @@ BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_freeze_with_auto_cut_off_decodes_agains
     BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idy), 1U);
 }
 
-// §6.7, the same at an idle cut with nothing to select: contested pairs leave the return step's reference empty, and no
-// selection touches it. Mutation: no invalidation in the return step decodes against 16 old bodies in 8 cells.
-BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference) {
+// §6.7, the same at an idle cut with nothing to select. From v5.28 (§5.4, the owner's decision on Q1) the return step keeps
+// the contested pairs active, so the reference after the cut still holds their 16 IDs, and a reply naming them and y decodes
+// to y alone in 8 cells. Mutation: a return step that empties the reference decodes 17 items in 8 cells and fetches nothing.
+BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_kept_reference) {
     constexpr std::uint32_t k = 8;
     std::vector<TxHandle> bodies;
     for (unsigned i = 0; i < 8; ++i) {
@@ -957,18 +1055,174 @@ BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decode
         vote(d, k, even);
     }
     BOOST_REQUIRE_GE(s.host.stats(s.node).counters.contested_sets, 1U);
-    // Replies naming them would disclose them, so peers now abstain, and the idle cut leaves everything open.
-    for (unsigned round = 0; round < 8 && !s.host.stats(s.node).advertised_ids.empty(); ++round) {
+    // Peers now abstain until the idle cut, which selects nothing and keeps the pairs.
+    const auto cuts = s.host.stats(s.node).counters.cuts_performed;
+    for (unsigned round = 0; round < 8 && s.host.stats(s.node).counters.cuts_performed == cuts; ++round) {
         d.await(120000000, 0);
         d.abstain_all();
     }
+    BOOST_REQUIRE_GT(s.host.stats(s.node).counters.cuts_performed, cuts);
+    const auto after_cut = s.host.stats(s.node);
+    BOOST_REQUIRE(after_cut.idle);
+    for (const auto id : ids) BOOST_CHECK(holds(after_cut.advertised_ids, id));
     const auto y = make_body(0x18f520);
     const auto idy = s.host.id_of(s.node, y);
-    BOOST_REQUIRE(s.host.stats(s.node).advertised_ids.empty());
+    auto named = ids;
+    named.insert(idy);
     d.await(120000000, 0);
     polls = d.polls();
-    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{{idy}, {idy}, other_root(polls[0].poll.root)}, 8));
+    d.send(polls[0], fallback_reply(polls[0].poll, PeerClaim{named, named, other_root(polls[0].poll.root)}, 8));
     BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, idy), 1U);
+}
+
+// §6.11 v5.29 (the owner's decision on H1), replacing T27_a_node_that_retired_a_child_peers_froze_waits_for_its_own_root:
+// the node retired B0, peers froze {B,B0}. In catch-up an ordinary round where every decoded reply lists B0 makes it a
+// candidate, trial rounds poll the yield root rho({B,B0}), and a qualifying run of yield matches yields B0 and freezes
+// {B,B0} at that round end.
+// Mutation: no yield leaves the node frozen at nothing; a trial over the working root never matches; a yield that doesn't
+// carry the run into the root run freezes later or not at all, and fails the round count.
+BOOST_AUTO_TEST_CASE(T27_a_node_that_retired_a_child_peers_froze_yields_it_and_freezes_both) {
+    RetiredChildren n(28000, 1);
+    auto &r = n.r;
+    r.d.await(120000000, 0);
+    BOOST_REQUIRE(r.in_catchup_round());
+    answer_ordinary(r, n.everyone(n.held(1)));
+    unsigned trials = 0;
+    for (unsigned round = 0; round < 32 && frozen_count(r.s.host, r.s.node) == 0; ++round) {
+        r.d.await(120000000, 0);
+        if (polls_carry(r, n.yield_root(1))) {
+            ++trials;
+            answer_trial(r, n.held(1));
+        } else {
+            answer_ordinary(r, n.everyone(n.held(1)));
+        }
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    const auto &frozen = r.s.host.ledger(r.s.node).frozen.back();
+    std::set<TxKey> batch;
+    for (const auto &entry : frozen.batch) batch.insert(entry.key);
+    BOOST_CHECK(batch == keys({n.b, n.children[0]}));
+    const auto needed = unanimous_rounds_to_qualify();
+    BOOST_REQUIRE_GT(needed, 0U);
+    BOOST_CHECK_EQUAL(trials, needed); // Yielded and frozen at the round end where the run qualified.
+}
+
+// §6.11 abuse rows: one claim yields nothing. A single listing makes no candidate, a single yield match makes no yield and
+// the next round captures the working root, and a run that doesn't qualify yields nothing.
+// Mutation: candidates from one listing open a trial; a yield on one match, or on a run below the table, revives B0; trials
+// in consecutive rounds after a failure fail the pacing check.
+BOOST_AUTO_TEST_CASE(T27_one_listing_one_match_or_a_short_run_yields_nothing) {
+    RetiredChildren n(28100, 1);
+    auto &r = n.r;
+    const auto working = oracle_root({key_of(n.b)});
+    // One listing.
+    r.d.await(120000000, 0);
+    std::vector<IdSet> one_lists = n.everyone(n.held(0));
+    one_lists[0] = n.held(1);
+    answer_ordinary(r, one_lists);
+    r.d.await(120000000, 0);
+    BOOST_CHECK(!polls_carry(r, n.yield_root(1)));
+    BOOST_CHECK(polls_carry(r, working));
+    // Every slot lists B0 now, so the next round is a trial; one match there yields nothing.
+    answer_ordinary(r, n.everyone(n.held(1)));
+    r.d.await(120000000, 0);
+    BOOST_REQUIRE(polls_carry(r, n.yield_root(1)));
+    answer_trial(r, n.held(1), 1);
+    BOOST_CHECK(n.class_of(0) == BodyClass::retired);
+    // A trial without success: the next round captures the working root.
+    r.d.await(120000000, 0);
+    BOOST_CHECK(polls_carry(r, working));
+    answer_ordinary(r, n.everyone(n.held(1)));
+    // A run shorter than the table's, then a trial below a.
+    const auto needed = unanimous_rounds_to_qualify();
+    BOOST_REQUIRE_GE(needed, 2U);
+    for (unsigned round = 0; round + 1 < needed; ++round) {
+        r.d.await(120000000, 0);
+        BOOST_REQUIRE(polls_carry(r, n.yield_root(1)));
+        answer_trial(r, n.held(1));
+        BOOST_CHECK(n.class_of(0) == BodyClass::retired);
+    }
+    r.d.await(120000000, 0);
+    BOOST_REQUIRE(polls_carry(r, n.yield_root(1)));
+    answer_trial(r, n.held(1), r.a() - 1);
+    BOOST_CHECK(n.class_of(0) == BodyClass::retired);
+    BOOST_CHECK_EQUAL(frozen_count(r.s.host, r.s.node), 0U);
+}
+
+// §6.11 abuse row, review Y1: a poisoned listing. One responder also lists another FINAL-out ID, Z. Only IDs at least `a`
+// slots list are candidates, so the trial's root leaves Z out, and the yield follows the supported set.
+// Mutation: counting a single lister puts Z in W_y and the trial root, which no responder's match proves.
+BOOST_AUTO_TEST_CASE(T27_a_poisoned_listing_adds_nothing_to_a_trial) {
+    RetiredChildren n(28200, 2); // children[0] is B0, which peers froze; children[1] is Z, which they didn't.
+    auto &r = n.r;
+    r.d.await(120000000, 0);
+    auto lists = n.everyone(n.held(1));
+    lists[0].insert(n.ids[1]);
+    answer_ordinary(r, lists);
+    r.d.await(120000000, 0);
+    BOOST_CHECK(polls_carry(r, n.yield_root(1)));
+    std::vector<TxHandle> with_z{n.b, n.children[0], n.children[1]};
+    BOOST_CHECK(!polls_carry(r, oracle_root(keys(with_z))));
+    for (unsigned round = 0; round < 32 && frozen_count(r.s.host, r.s.node) == 0; ++round) {
+        if (round != 0) r.d.await(120000000, 0);
+        if (polls_carry(r, n.yield_root(1))) answer_trial(r, n.held(1));
+        else answer_ordinary(r, lists);
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    std::set<TxKey> batch;
+    for (const auto &entry : r.s.host.ledger(r.s.node).frozen.back().batch) batch.insert(entry.key);
+    BOOST_CHECK(batch == keys({n.b, n.children[0]}));
+}
+
+// §6.11 abuse row, review Z3: an undecoded round. Support counts only decoded replies, so a round where fewer than `a`
+// decode has no candidates and opens no trial; with `a` decoded, the next round is a trial.
+// Mutation: counting abstentions or undecoded replies toward support opens a trial after the first round.
+BOOST_AUTO_TEST_CASE(T27_a_round_with_fewer_than_a_decoded_replies_opens_no_trial) {
+    RetiredChildren n(28300, 1);
+    auto &r = n.r;
+    r.d.await(120000000, 0);
+    answer_ordinary(r, std::vector<IdSet>(r.a() - 1, n.held(1)));
+    r.d.await(120000000, 0);
+    BOOST_CHECK(!polls_carry(r, n.yield_root(1)));
+    answer_ordinary(r, std::vector<IdSet>(r.a(), n.held(1)));
+    r.d.await(120000000, 0);
+    BOOST_CHECK(polls_carry(r, n.yield_root(1)));
+    BOOST_CHECK(n.class_of(0) == BodyClass::retired);
+}
+
+// §6.11 v5.30, the owner's decision that yielding is symmetric: a node FINAL-in on X whose rival Y the network froze. Y is
+// an in-rival candidate, the trial polls rho({Y}), and a qualifying run drops X's FINAL-in by the mirror rule and freezes Y.
+// Mutation: a node that doesn't treat Y as a candidate never trials; one that keeps X's FINAL-in keeps Y out of W.
+BOOST_AUTO_TEST_CASE(T27_a_node_final_in_on_x_yields_to_a_network_that_froze_its_rival) {
+    const auto x = make_body(28400);
+    const auto y = make_conflict(28401, x);
+    Rig r(28400, K8, K8, {x, y});
+    const auto idx = r.s.host.id_of(r.s.node, x), idy = r.s.host.id_of(r.s.node, y);
+    for (unsigned round = 0; round < 24 && find_item(r.s.host.stats(r.s.node), idx)->finality != Finality::final_in; ++round) {
+        r.d.await();
+        vote(r.d, K8, {{idx, K8}, {idy, 0}});
+    }
+    BOOST_REQUIRE(find_item(r.s.host.stats(r.s.node), idx)->finality == Finality::final_in);
+    r.enter();
+    const auto yield_root = oracle_root({key_of(y)});
+    r.d.await(120000000, 0);
+    answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idy}));
+    bool trialled = false;
+    for (unsigned round = 0; round < 32 && frozen_count(r.s.host, r.s.node) == 0; ++round) {
+        r.d.await(120000000, 0);
+        if (polls_carry(r, yield_root)) {
+            trialled = true;
+            answer_trial(r, IdSet{idy});
+        } else {
+            answer_ordinary(r, std::vector<IdSet>(K8, IdSet{idy}));
+        }
+    }
+    BOOST_CHECK(trialled);
+    BOOST_REQUIRE_EQUAL(frozen_count(r.s.host, r.s.node), 1U);
+    std::set<TxKey> batch;
+    for (const auto &entry : r.s.host.ledger(r.s.node).frozen.back().batch) batch.insert(entry.key);
+    BOOST_CHECK(batch == std::set<TxKey>{key_of(y)});
+    BOOST_CHECK_EQUAL(anomalies_of(r.s.host, r.s.node, Anomaly::conflict_double_final_in), 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

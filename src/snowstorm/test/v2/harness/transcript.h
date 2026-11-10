@@ -2,6 +2,12 @@
 // Distributed under the MIT software license; see COPYING.
 #pragma once
 #include <snowstorm/v2/events.h>
+namespace snowstorm::v2 {
+/** §1.3 v5.29's withdrawal action. Declared here so the harness builds against headers before v5.29, where the Action
+ * variant doesn't hold it and the type stays incomplete and unused, and after, where events.h defines it. */
+struct HeldEvictableWithdrawn;
+} // namespace snowstorm::v2
+#include <snowstorm/v2/events.h>
 #include <string>
 
 namespace snowstorm::v2::test {

@@ -83,11 +83,8 @@ struct Config {
      * whether selective reply delay is in scope. It doesn't resist a fully omniscient delay
      * attacker. */
     std::uint32_t conflict_plurality_floor{};
-    /** §6.11: placeholder values, none measured. */
-    Time catchup_behind_wait{60000000};
-    Time catchup_poll_interval{1000000};
-    Time catchup_serve_interval{500000};
-    Time catchup_standing_interval{10000000};
+    /** §6.12: the shortest gap between two repair requests served on one connection. Not measured. */
+    Time repair_serve_interval{500000};
     /** §6.7: node-wide spacing of retained-reply retries. A placeholder, not measured. */
     Time rescue_interval{125000};
     /** §6.12: placeholder values, none measured. */
@@ -103,7 +100,7 @@ struct Config {
      * selects the built-in for either. */
     SizingConfig sizing;
     std::shared_ptr<const SizingModel> sizing_model;
-    /** §6.8: the normal bank only. A cumulative round uses a built-in policy, even when this is set. */
+    /** §6.8: the sizing state, which null gives to the built-in policy. */
     std::shared_ptr<SizingPolicy> sizing_policy;
 };
 /** §§1.1,1.2: one owner serializes every call. The core performs no IO, reads no clock,

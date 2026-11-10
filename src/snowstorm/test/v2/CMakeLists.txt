@@ -46,6 +46,7 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/kept/fixture.cpp
     acceptance/kept/field_tests.cpp
     acceptance/kept/cell_tests.cpp
+    acceptance/kept/gf64_vector_tests.cpp
     acceptance/kept/schedule_tests.cpp
     acceptance/kept/sketch_tests.cpp
     acceptance/kept/peeler_tests.cpp
@@ -77,6 +78,9 @@ set(SNOWSTORM_V2_ACCEPTANCE_SOURCES
     acceptance/repair_tests.cpp
     acceptance/catchup_tests.cpp
     acceptance/retry_rate_tests.cpp
+    acceptance/stats_tests.cpp
+    acceptance/kept_evidence_tests.cpp
+    acceptance/claim_reservation_tests.cpp
 )
 add_library(snowstorm-v2-acceptance-objects OBJECT EXCLUDE_FROM_ALL ${SNOWSTORM_V2_ACCEPTANCE_SOURCES})
 target_compile_features(snowstorm-v2-acceptance-objects PRIVATE cxx_std_20)
@@ -116,6 +120,16 @@ if(TARGET snowstorm)
         LABELS "snowstorm;contract" FIXTURES_SETUP snowstorm_v2_runner TIMEOUT 3600 RUN_SERIAL TRUE)
     set_tests_properties(snowstorm_v2_determinism_processes PROPERTIES
         LABELS "snowstorm;contract" FIXTURES_REQUIRED snowstorm_v2_runner TIMEOUT 300 RUN_SERIAL TRUE)
+endif()
+
+# The GF(2^64) known-answer vectors: both independent generators must agree byte for byte, and the committed header
+# must be generator A's rendering. Needs python3 and a C compiler, and no node.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME snowstorm_v2_gf64_vectors_agree
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/vectors/check_gf64_vectors.sh" "${CMAKE_CURRENT_BINARY_DIR}/gf64-vectors"
+            "${CMAKE_C_COMPILER}")
+    set_tests_properties(snowstorm_v2_gf64_vectors_agree PROPERTIES LABELS "snowstorm;contract" TIMEOUT 300)
 endif()
 
 # Guards that need no node. Run with `cmake -P`, or through the custom target.

@@ -1,8 +1,8 @@
 # Snowstorm executable contract
 
-## Contract v5.13 status
+## Contract v5.36 status
 
-**Contract v5.13 is a contract only, and its vote, conflict, catch-up and repair rules are a provisional candidate for owner review. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `28a967ae644813e0948b3869110864153ddcb996adc785f7e74b0285637a02a1`. That hash identifies a draft resolving the independent re-review of v3, its v4 verification, the node implementer's questions and the reviews of v4.4, v4.5, the v5 draft, v5, v5.1, v5.2, v5.3, v5.4, v5.5 and the node, with corrections from the math work and a new default `sample_size`, not a frozen revision. The v5.5 text, SHA256 `f3993fc9a74cbe0c43b9a5b3bc610c513b12541b475c1739185576fdd19be63b`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.5-span.md`. The v5.4 text, SHA256 `126f3cdc081df8a6a2b21176e1cb1207c1bf80fb777aa2db0995b01a07bc0cce`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.4-span.md`. The v5.3.1 text, SHA256 `ff499b8808352ba717d53d6d873943098774c8bfc7799ca22df2bdc67be9fee5`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.3.1-span.md`. The v5.3 draft, SHA256 `a53ae4a8a1c2e9cd1583b51628b634e1316fecb2b01f1231cf548dbc564e977b`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.3-span.md`. The v5.2 draft, SHA256 `326e7de9e31a4f1ac60d281334d56270b2023c22e440f80076d9ef6134f44f46`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.2-span.md`. The v5.1 draft, SHA256 `40a7943fd13d52455fe418a4e710053a6ae2cd143d2e3643d48597a8ed5f3bb1`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.1-span.md`. The v5 draft, SHA256 `66ac5626e59ae0dfd1352bcfea8fa0c29f21e705b4b845f215eb31e5298bb651`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5-span.md`. The v4.5 draft, SHA256 `b5547770ad9ad033c85c4de0de28d4674cf48179f090f3e8b7ccc0513ef50723`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.5-span.md`. The v4.4 draft, SHA256 `2d7f493503d38358adb4e3da94b163ba81b65803a54a1cc3359b5d487d31c5e5`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.4-span.md`. The v4.3 draft, SHA256 `91ad2e58cd09bb13ededeabe3cbb877d91b1769d0ac02933fbe3295f6ac11c95`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.3-span.md`. The v4.2 draft, SHA256 `fcf856bb476e3cfeb1014b86615d89ceca5b029b5c4be2933abfe11cb007713c`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.2-span.md`. The v4.1 draft, SHA256 `442fd5031635f07d049dd0cc982c2722e18d227c6dd94ab79dc1728c16a43706`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.1-span.md`. The v4 draft, SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4-span.md`. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
+**Contract v5.36 is a contract only, and its vote, conflict, historical-service and repair rules are a provisional candidate for owner review. Declarations aren't an implementation.** Its specification is the marked section of the parent repository's `docs/lotus-v2/snowstorm.md`, and its declarations are in `include/snowstorm/v2/`, namespace `snowstorm::v2`. The namespace and path keep their names, because they name the post-v1 stage rather than a contract revision. The review-draft span has marker-inclusive SHA256 `0e80d070075b921d9dfbbf390326eb3eadb288883555f527277011c3b635e1ed`. That hash identifies a draft resolving the independent re-review of v3, its v4 verification, the node implementer's questions and the reviews of v4.4, v4.5, the v5 draft, v5, v5.1, v5.2, v5.3, v5.4, v5.5 and the node, with corrections from the math work and a new default `sample_size`, not a frozen revision. The v5.5 text, SHA256 `f3993fc9a74cbe0c43b9a5b3bc610c513b12541b475c1739185576fdd19be63b`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.5-span.md`. The v5.4 text, SHA256 `126f3cdc081df8a6a2b21176e1cb1207c1bf80fb777aa2db0995b01a07bc0cce`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.4-span.md`. The v5.3.1 text, SHA256 `ff499b8808352ba717d53d6d873943098774c8bfc7799ca22df2bdc67be9fee5`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.3.1-span.md`. The v5.3 draft, SHA256 `a53ae4a8a1c2e9cd1583b51628b634e1316fecb2b01f1231cf548dbc564e977b`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.3-span.md`. The v5.2 draft, SHA256 `326e7de9e31a4f1ac60d281334d56270b2023c22e440f80076d9ef6134f44f46`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.2-span.md`. The v5.1 draft, SHA256 `40a7943fd13d52455fe418a4e710053a6ae2cd143d2e3643d48597a8ed5f3bb1`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5.1-span.md`. The v5 draft, SHA256 `66ac5626e59ae0dfd1352bcfea8fa0c29f21e705b4b845f215eb31e5298bb651`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v5-span.md`. The v4.5 draft, SHA256 `b5547770ad9ad033c85c4de0de28d4674cf48179f090f3e8b7ccc0513ef50723`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.5-span.md`. The v4.4 draft, SHA256 `2d7f493503d38358adb4e3da94b163ba81b65803a54a1cc3359b5d487d31c5e5`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.4-span.md`. The v4.3 draft, SHA256 `91ad2e58cd09bb13ededeabe3cbb877d91b1769d0ac02933fbe3295f6ac11c95`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.3-span.md`. The v4.2 draft, SHA256 `fcf856bb476e3cfeb1014b86615d89ceca5b029b5c4be2933abfe11cb007713c`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.2-span.md`. The v4.1 draft, SHA256 `442fd5031635f07d049dd0cc982c2722e18d227c6dd94ab79dc1728c16a43706`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4.1-span.md`. The v4 draft, SHA256 `e1435f34b3dfde29a92bd8e53c9fb0cdeaee1528c33dc79c268165b9fad69b80`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v4-span.md`. The v3 draft, SHA256 `7173ef43815949b3bbb22a65c77b763be5fc61f24238ec3fbd2443c1a5274cd0`, is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v3-span.md`. The v2 draft, SHA256 `ba7c0de346a264dfcbd33a234c7d4f33143ec81a9317c599f60f848ed6f2a930`, was reviewed and never frozen or implemented, and is archived at `docs/plans/snowstorm-node/archive/snowstorm-core-v2-span.md`.
 
 All its decisions are provisional. Rules marked [SIM] rest on a simulation model, not a node, and §13 states the gaps. **The model supports liveness at about 10% hostile peers, not 20%.** **§13 records an open defect: in the model, a valid body some honest nodes refuse stalls unrelated traffic with no attacker, and no rule here fixes it.** [DECISIONS.md](docs/DECISIONS.md) lists what is open. The owner hasn't decided the following provisional defaults, and can reverse any of them: K=37; an unresolved double spend may leave after bounded time and wait for a block; a node takes a double spend's winner through the holding set, and its host drops the loser from the mempool after a freeze, in bounded steps; a real conflict frozen on both sides stays split until the next tip; a flip may override first-seen; `contested_bound` defaults to `max(30, L(K)+18)` with `L` at `y=K-floor(K/5)`, which leaves K=37 at 30; a repeated identical idle cut is paced. K at least 7 is the owner's decision, and §8.2's conflict-rule fallback answers a defect the review found, so neither of those is in this list. **The drop reverses an earlier default**, that a frozen winner doesn't replace the loser, which was the coordinator's recommendation and never the owner's. The simulation goes against that default as a standalone rule (§13).
 
@@ -22,6 +22,359 @@ All its decisions are provisional. Rules marked [SIM] rest on a simulation model
 | Repair | §§6.1, 6.10, 6.12 | `wire.cpp`, `node_responder.cpp`, `node_poller.cpp`, `node_recovery.cpp` | `wire_model` | T11, T23, T47-T51 |
 | Peel work bound | §12 | `peeler_engine.cpp` | Bounds by hand | T12, T23 |
 | Holding set and loser drop | §§1.5, 7.6, 11.3 | Host only | Host cases | T40, T41, daemon boundary cases |
+
+## What contract v5.36 changes for the node and tests
+
+The owner's decision: "query the previous epoch". **Where this section differs from the sections below, this section wins:** every catch-up and yield row below no longer applies.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Catch-up (§6.11) | Agreement semantics | A node behind keeps polling its own epoch, and peers answer from the batch they froze (§6.4 step 3's historical state), as the paper's simulator does. The trigger, `mode=2` poller and responder, probe, exit and standing interval are removed. Delete them in `node_round.cpp`, the catch-up flag, timer, counter and probe slot, and the cumulative sizing bank | Node lane |
+| Yield (§§6.11, 8.4, 8.7, 8.8, 12) | Agreement semantics | Removed in full: candidates, in-rivals, followers, `W_y` and the fixpoint, pinning, the direction record and its cap, trials and the yield run, the counter rules, and `HeldEvictableWithdrawn` at a yield. Delete `node_yield.cpp` and its fields in `node_impl.h`, `node.cpp`, `node_round.cpp` and `node_journal.cpp`. `withdraw_evictable` stays for cuts and rollover | Node lane |
+| Wire (§§6.1, 6.12) | Wire | `PollMode::cumulative` (2) and REPAIR_REQ `scope=1` are malformed; wire version 3 stays, with no negotiation. Remove them from `wire.h` and the codec, with their goldens | Node lane |
+| Config (§§6.9, 6.11, 6.12) | Tunable operating profile | Remove `catchup_behind_wait`, `catchup_poll_interval` and `catchup_standing_interval` from `node.h`; rename `catchup_serve_interval` to `repair_serve_interval`, default 500 ms | Node lane, daemon lane |
+| Stats and anomalies (§§7.3, 10) | Implementation bug fix (observability) | Remove `catchup_rounds`, `yield_trial_rounds`, `yields` and `yield_moves_refused` from `stats.h`, and `frozen_conflict_with_network` from `types.h` | Node lane, daemon lane |
+| Consequences (§§6.11, 13) | Stated, accepted by the owner | A node that froze a different batch, and a FINAL-out reached in an honest timing race, stay apart until the tip | None |
+
+**Tests and oracles** are listed in `docs/V2-TEST-RETIREMENT.md`.
+
+## What contract v5.35 changes for the node and tests
+
+The owner rejected v5.34's count table. **No change to the core's agreement semantics and no wire change.** **Where this section differs from the v5.34 section below, this section wins:** its count table, `max_outpoint_counts`, saturation refusals and attribution rule no longer apply. Its `yield_lister` removal stands.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Outpoint limit (§1.5 item 11) | Owner decision, host policy | v5.18's persistence through the tip is removed: an outpoint's map entry lives exactly as long as some body in the pool spends it, charged with that body's usage. The limit is 3 bodies at once per outpoint, and a leaving spender frees its place | Daemon lane |
+| Room event (§§1.5 item 11, 7.3) | Implementation bug fix (host) | A `hold_limit` for the outpoint limit is answered by `HoldSpaceAvailable` when a spender of a listed outpoint leaves the pool | Daemon lane |
+| Variant stream (§13) | Stated cost | An outpoint's owner can replace evicted variants through a tip, paying relay and a donor-charged fetch each time; the core's contested clock and marks still bound the vote. Churning a spender also sends room events that clear every backoff at the node | None |
+| `events.h` | Header comment | "the one-shot count" becomes "the outpoint limit" | Daemon lane |
+
+**Tests and oracles** are listed in `docs/V2-TEST-RETIREMENT.md`. No core oracle changes.
+
+## What contract v5.34 changes for the node and tests
+
+From the daemon review's one-shot count finding and the node lane's `yield_lister` note. **No change to agreement semantics and no wire change.** The gap dates from the conflict map: v5.17 removed the separate outpoint table and v5.18 charged the count to holding's room.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| One-shot count table (§1.5 item 11, §12) | Implementation bug fix | The count's entries live in their own table, kept until the tip; held-created entries live outside holding's room and the mempool part. Held-created entries are bounded by `max_outpoint_counts`; an entry belongs to the part whose admission first counted its outpoint, fixed until the tip; a held body needing a new held-created entry at the bound draws `hold_limit` listing shared outpoints, or `hold_budget` `node` sharing none, charging no donor, lasting until the tip with no space event for it. Mempool-created entries are charged to the mempool part's own use, in its memory accounting (`DynamicMemoryUsage`) and trim inputs, never to the bound and never refused by it; when they alone fill it, the mempool refuses bodies needing new entries as when full, until the tip | Daemon lane |
+| `max_outpoint_counts` (§12) | Tunable operating profile | Host value, provisional default the entries fitting in 1/16 of the pool's memory budget | Daemon lane |
+| Count-table denial (§13) | Stated cost | A full table denies new outpoints to holding until the tip | None |
+| Mempool fill by entries (§13) | Stated cost, open for the owner | Churned mempool bodies' entries can fill the mempool part until the tip | Owner |
+| `yield_lister` (§12) | Implementation bug fix (dead state) | Removed: the field in `node_impl.h`, its assignment and update in `node_yield.cpp`, its clears in `node_round.cpp` | Node lane |
+
+**Tests and oracles** are listed in `docs/V2-TEST-RETIREMENT.md`. No core oracle changes.
+
+## What contract v5.33 changes for the node and tests
+
+By reading, from a test lane and node lane question on the yield fetch, removed with the yield in v5.36. **No behaviour change and no wire change.** Removing a retired item's last body ends the item (§§5.3, 8.4), and v5.32 keeps no marker, so every yield candidate has a tracked body and v5.29's yield fetch can't arise. **Where this section differs from the sections below, this section wins:** their yield-fetch clauses and `yield_fetches` no longer apply.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Yield fetch (§§6.11, 12) | Implementation bug fix (dead code) | Removed, with its §12 bound. Remove `settle_yield_candidates`'s fetch branch in `node_yield.cpp`, `yield_fetched_` (`node_impl.h`, `node.cpp`, the tip clear in `node_journal.cpp`), `RecoveryRecord::yield_fetch` and its naming at admission in `node_sets.cpp` | Node lane |
+| `yield_fetches` (§10) | Implementation bug fix (observability) | Removed from `stats.h`, and from the test harness's `stats_v527.h` `YieldCounters` | Node lane, test lane |
+| Withdrawal at a cut (§§5.4, 5.5) | Implementation bug fix (no behaviour change) | Names retired bodies only, the only ones that can be named. `withdraw_discarded_names` may keep its wider walk, which finds nothing more | Node lane |
+| §5.3 retired row | Agreement semantics, restated | Removing the last body of a retired item ends the item, so its ID is no yield candidate; this is what §8.4 already said | None |
+
+**Tests and oracles** are listed in `docs/V2-TEST-RETIREMENT.md`. `capture_model` loses the yield fetch. No other oracle changes.
+
+## What contract v5.32 changes for the node and tests
+
+By reading. **No wire change.** The owner corrected Q1: every epoch start sweeps in what the node holds. **Where this section differs from the v5.28 to v5.31 sections below, this section wins:** their markers, condition 4, C5, C7's epoch start and "retired or marker ID" candidates are withdrawn.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Return step (§5.4) | Agreement semantics | Restored from v5.27: every performed cut, idle or at rollover, returns active and retired bodies to `U`, discards item state including FINAL-out, makes live records dormant and ends `final_in_waiting`; selection takes eligible bodies IN. The epoch advances only at a freeze. `node_idle.cpp` returns to `items_.clear()` and retired-to-open | Node lane |
+| Selection (§5.4) | Agreement semantics | Condition 4 and condition 1's kept-active clause removed | Node lane |
+| `HeldEvictableWithdrawn` at a return (§§5.4, 5.5) | Agreement semantics | Every body named `HeldEvictable` whose item a cut or rollover discards, in `U`, active or retired, is withdrawn in key order; a drop's later end of the same record is a no-op | Node lane, daemon lane |
+| FINAL-out markers (§§8.4, 10, 12) | Agreement semantics | Removed, with C5's removal markers, the donor slot clause and `final_out_markers_refused`; Pending FINAL-out ends its item and record as in v5.27 | Node lane |
+| Yield (§6.11, §12) | Agreement semantics | Candidates are retired IDs only; pinning and the direction record are scoped to the last performed cut, and released at every performed cut, rollover and tip | Node lane |
+| §§7.1, 7.4, 7.5, 8.1 | Agreement semantics | v5.27 text restored: records returned by an idle cut are dormant, §7.4 item 1 is for `W` nonempty, an idle cut ends a FINAL-in veto, K relatch clears nothing at an idle cut | Node lane |
+| Repeat-cut pacing (§§5.4, 6.9, 13) | Tunable operating profile | Restored with `repeat_cut_hold` (default 4 s), which the node lane keeps in `node.h` | Node lane |
+| Epoch stats (§10) | Implementation bug fix | v5.31's C7 reverted: measured from the last performed cut | Node lane |
+
+**Tests and oracles** are listed in `docs/V2-TEST-RETIREMENT.md`. `cut_model` and `vote_model` return to the v5.27 rule. `set_class_model` loses markers, `capture_model` loses marker candidates, and `wire_model` is unchanged.
+
+## What contract v5.31 changes for the node and tests
+
+By reading, from the v5.28–v5.30 implementation review on `snowstorm/node-impl-v527` at `8939f4bd41`. **No wire change.**
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Repeat-cut pacing (§§5.4, 6.9, 13) | Tunable operating profile | Removed with `repeat_cut_hold` (`include/snowstorm/v2/node.h`); kept bodies are polled at `idle_poll_interval` while `W` is empty; a stall cut would need its own pacing | Node lane |
+| C1 pinning (§6.11) | Agreement semantics | Pinned only by a rival a yield moved IN that is now stored IN; pinned candidates are out of `W_y`; a trial needs a ready candidate | Node lane |
+| C2 readiness fixpoint (§6.11) | Agreement semantics (liveness) | `W_y` over ready candidates only, iterated until no candidate drops | Node lane |
+| C3 peel reruns (§12) | Implementation bug fix | Grow straight to the limit on the first miss; at most two attempts | Math lane |
+| C4 `yield_moved_` (§12) | Implementation bug fix | At most M+P IDs per direction, one direction per ID; `yield_moves_refused` at the cap; released at the tip. A rival a yield moved IN, now stored OUT, gets no OUT entry (P1) | Node lane |
+| C5 removal markers (§8.4) | Agreement semantics | A FINAL-out item losing its last retired body keeps a donorless marker; shares `P` and `final_out_markers_refused` | Node lane |
+| C6 follower parents (§6.11) | Agreement semantics | Other in-tip parents in `O_{k-1} ∪ W_y` | Node lane |
+| C7 epoch stats (§10) | Implementation bug fix | The epoch starts at its first performed cut; an idle cut doesn't reset `epoch_started` or `epoch_rounds` | Node lane |
+| C8 transient state (§12) | Implementation bug fix | `yield_watch`, `yield_support`, `yield_lister` and `plan_yield` temporaries bounded at M+P | Node lane |
+| B5 excluded IDs (§6.11) | Agreement semantics (clarification) | A reply whose exclusions name an ID doesn't support it | Node lane |
+| B3 withdrawal order (§8.7 step 4) | Implementation bug fix | `HeldEvictableWithdrawn` in ascending key order | Node lane |
+| B2 `plan_yield` quadratic, B8 `open_trial` stale conflict fields | Implementation bug fix | Code only; B2's bound is C8's | Node lane |
+
+**Tests and oracles** are listed in `docs/V2-TEST-RETIREMENT.md`. `capture_model` changes for C1 and C2, `vote_model` doesn't, and `set_class_model` changes for C5. `cut_model` changes for the pacing removal. `wire_model` is unchanged.
+
+## What contract v5.30 changes for the node and tests
+
+By reading. **No wire change, and no new action.** One agreement-semantics change, the owner's decision that yielding is symmetric.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| In-rival candidates (§6.11) | Agreement semantics | A supported ID whose tracked body directly conflicts with a live FINAL-in body here is a candidate; an untracked ID enters through §7.1 first | Node lane |
+| FINAL-in rival in `W_y` (§6.11) | Agreement semantics | A FINAL-in direct rival of a candidate is taken nonfinal stored OUT; a body conflicting with a FINAL-in body that isn't a candidate's rival stays out | Node lane |
+| Yield drops FINAL-in (§§6.11, 8.4, 8.7 step 4) | Agreement semantics | `X`: FINAL-in dropped, stored OUT, `count_in` kept, `count_out = count_in + cap`, run cleared. `Y`: stored IN, `count_out` kept, `count_in = count_out + cap`, FINAL-out dropped if any | Node lane |
+| No reversal within a tip (§6.11, after review S1) | Agreement semantics | A yield never moves an ID against an earlier yield's direction in the tip; the same direction again needs a new qualifying run. A FINAL-in candidate keeps its FINAL-in (S2) | Node lane |
+| Pending FINAL-in (§§6.11, 7.5) | Agreement semantics (clarification) | No body, so no rival; its waiting record keeps its veto until §7.5's exits | Node lane |
+| Holding and drop (§§1.5 item 11, 6.11) | Agreement semantics (clarification) | `X` isn't named; the drop takes it as the outpoint's loser once `Y` freezes | Daemon lane |
+
+**Tests.** The v5.29 row "FINAL-in rival: a candidate whose rival is FINAL-in here isn't ready" is replaced; new groups are in `docs/V2-TEST-RETIREMENT.md`. **Oracles:** `vote_model` (the FINAL-in drop and both counter rules), `set_class_model` (FINAL-in to nonfinal), `capture_model` (`W_y` with FINAL-in rivals OUT). `constraint_model` keeps §8.5's rule and is called with the yield's taken states. `cut_model` and `wire_model` are unchanged.
+
+## What contract v5.29 changes for the node and tests
+
+By reading. **No wire change:** trial polls are ordinary `mode=2` POLLs whose `root` field carries the yield root, and the responder's rule is unchanged. **One agreement-semantics change, the owner's decision on H1,** and one host-interface action.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Yield candidates (§§6.11, 7.1 row 1) | Agreement semantics | In catch-up, a retired or marker ID listed by at least `a` decoded `mode=2` replies of the latest ordinary round is a candidate, recomputed each round. Without a tracked body, one yield fetch per ID per tip from the discloser, charged as a claim; the delivered body enters `U` and is named `HeldEvictable` | Node lane |
+| Trial rounds (§§6.11, 8.6) | Agreement semantics | In catch-up, with no live root run and a yield root other than the working root, a round polls the yield root `ρ(O_{k-1} ∪ W_y)`; a failure clears the yield run and the next round is ordinary | Node lane |
+| Yield (§§6.11, 8.7 step 4) | Agreement semantics | A qualifying yield run (root table, `epsilon`) drops ready candidates' FINAL-out or marker; stored IN, `count_out` kept, `count_in = count_out + cap`; retired bodies to active; the yield run becomes the root run when §8.5 gives `W_y`; once per ID per tip | Node lane |
+| `HeldEvictableWithdrawn{key,incarnation}` (§1.3) | Agreement semantics (host interface) | New action, declared in `events.h` and added to `Action` by the node lane; the host returns the named body's moved room as at a drop | Node lane, daemon lane |
+| Yield set (§6.11, after review) | Agreement semantics | `W_y` takes candidates and supported stored-OUT descendants IN, a candidate's body in `U` and supported `U` children of candidates or followers, and unfrozen direct rivals OUT; rivals take the mirror counter rule; a FINAL-in rival or contested body blocks readiness | Node lane |
+| Marker slots (§8.4) | Agreement semantics (clarification) | A donor's markers keep its live-record slots within `max(16, floor(P/8))` until the freeze, the tip or a yield | Node lane |
+| Stats (§10) | Implementation bug fix (observability) | `yield_trial_rounds`, `yields`, `yield_fetches` in `stats.h` | Node lane |
+| Bounds (§12) | Agreement semantics | Yield candidates at most M+P, one yield run | Node lane |
+
+**Tests.** Replace `T27_a_node_that_retired_a_child_peers_froze_waits_for_its_own_root`. Revise `T19_row1_retired_and_frozen_ids_have_no_effect` (in catch-up a retired ID becomes a candidate) and `T43_final_out_works_in_catchup_as_elsewhere` (until a yield). New groups are listed in `docs/V2-TEST-RETIREMENT.md`. **Oracles:** `vote_model` (the yield's counter rule and once per tip), `set_class_model` (retired to active), `capture_model` (a trial's captured root and expected proof). `cut_model` needs no change: it reads FINAL-out, which a yield clears. `wire_model` is unchanged.
+
+## What contract v5.28 changes for the node and tests
+
+By reading. No wire change. **One agreement-semantics change, the owner's decision on Q1.**
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| Return step (§5.4) | Agreement semantics | An idle cut keeps every active and retired body's class and item state (counters, stored preference, runs, FINAL-out, FINAL-in), every live record's `recovery_epoch`, item state and `final_in_waiting`, until rollover or the tip. Only the root run clears. `node_idle.cpp` stops `items_.clear()` and retired-to-open | Node lane |
+| Selection (§5.4) | Agreement semantics | New condition 4: skip an open body whose ID has a FINAL-out item this epoch. Condition 1 also tests kept active bodies; a body conflicting only with a selected or kept active body activates stored OUT | Node lane |
+| §7.5 veto | Agreement semantics | An idle cut no longer ends a FINAL-in waiting veto; admission, disposition, resync, retries, `final_in_wait_limit` and the tip still do | Node lane |
+| `min_cut_interval` | Agreement semantics (timing) | No return-step exception remains; the interval delays every automatic idle cut (default 0) | Node lane |
+| Pending FINAL-out (§8.4) | Agreement semantics | Keep a per-ID FINAL-out marker until rollover or the tip, in its own table of at most `P`, each charged to its first donor's live-record limit; outside `P`, `Ref` and captures. A later body under it isn't selected and a later claim is treated as for a retired ID. At either cap no marker is kept (the item ends as before) and `final_out_markers_refused` counts it | Node lane |
+| Admission row 1 (§7.4) | Agreement semantics | Row 1 applies whether `W` is empty or not: a kept current-epoch record carries its item state to the admitted body | Node lane |
+| K relatch (§8.1) | Agreement semantics (stated) | A raise at an idle cut clears kept nonterminal runs, never counters; no rule change | Node lane |
+| R4 every path | Implementation bug fix | A loser variant linked to a frozen mempool child is exempt on every eviction path, including `HeldEvictable`-first and reclaim, until relinked | Daemon lane |
+| Disagreeing node (H1) | Before the owner | A node whose FINAL-out disagrees with a freeze can't recover at an idle cut; it freezes nothing more until the tip unless `a` peers share its root | Owner |
+| Claim reservation (Q40) | Implementation bug fix | Reserve about 2 claims per received cell plus 16 and grow on demand up to the claim limit (§12), instead of 4n+16. Invariant: the peel's result, committed claims and order equal those under a full reservation; a peel stops only for its limit. The floor stays 128, unclamped, and T12's strict-half check stays | Node and math lanes |
+| Default model (Q38) | Tunable operating profile | The built-in uncalibrated model, zero digest, stays the default with no model configured; the daemon passes `calibrated_sizing_model(q)` through `Config`. Allowed as written | Math and daemon lanes |
+| Host policy floor | Implementation bug fix (clarification) | The core enforces only the floor on a host-supplied policy; lower bounds clamp the built-in | Math lane |
+| Censored report | Implementation bug fix (clarification) | Split open (`U`) and active not-yet-frozen bodies; "still-open" means open | Node lane, harness |
+| Built-in model claim | Implementation bug fix | It claims q90 at most (short of q99 for d 17 to 166); the contract allows no more | Math lane |
+| `epoch_elapsed` | Implementation bug fix (clarification) | Elapsed time runs to the last input applied, not wall-clock at `stats()` | Node lane |
+| Decode counters | Implementation bug fix (clarification) | Count only replies that reach the peel; earlier refusals count in their discarded input class | Node lane |
+| Oldest admission | Implementation bug fix (clarification) | A scan inside `stats()`'s pass over bodies is allowed; no index required | Node lane |
+| R4 mempool child | Implementation bug fix | A loser variant linked to a frozen mempool child is exempt through that link until the drop relinks the child (the daemon's choice); no in-place swap at eviction | Daemon lane |
+
+## What contract v5.27 changes for the node and tests
+
+By reading. No wire or agreement change. Source: `docs/plans/snowstorm-node/paper-reconciliation.md`. Items 11 and 12 stay frozen; the three v5.26 Low items amend them. **Q1** (FINAL decisions at an idle cut) is open, and nothing here changes §5.4's return step or §8.4.
+
+| Item | Class | Change | Owner |
+|---|---|---|---|
+| `fallback_floor_cells` | Tunable operating profile | Default 16 becomes **128** (owner's decision, provisional); `SizingConfig` in `include/snowstorm/v2/sizing.h` | Math lane |
+| Calibrated `SizingModel` | Tunable operating profile | A generator over the core's own peeler (in-tree, with reproduce steps) producing `S_q(d)` at q 0.50, 0.75, 0.90, 0.95, 0.99; policy sends `max(floor, S_q(d_hat))` with q=0.90; embedded table pinned by a hash test | Math lane |
+| Calibration identity | Implementation bug fix | Table identity names field polynomial, cell format, schedule version, peeler revision and claim limit, grid, trials, quantile convention, seed, generator commit, plus a contents digest; `digest()` returns it; use only on a matching identity; no version inference, no working-directory loading | Math lane |
+| Built-in model claim | Implementation bug fix | The core's built-in model comment claims "at or above the ledger's q99 for d from 8 to 4096"; it is short at d=32 and d=64. Correct the claim (the core's `sizing.cpp` is outside this checkout's editable scope) | Math lane |
+| Empty-cell clause | Implementation bug fix | Document in `occupancy_estimate.h` that an `empty` result isn't an upper bound or `d=0`; no policy lowers a reply below the floor and lower bounds on empty cells | Math lane |
+| `Stats` | Implementation bug fix | Oldest open body's admitting-event time (a per-body admission time and ordered index, counted in §12, or computed by the host), open backlog size; unfinished epoch start, elapsed, rounds; per-batch epoch duration; fallback decode outcome counters (full, partial, none) and rescue completions; sizing digest | Node lane |
+| Daemon | Tunable operating profile (arguments) and implementation bug fix (reporting) | `-snowstormfallbackfloor`, `-snowstormfallbackq`; `getsnowstorminfo` backlog age, epoch durations, decode counters, unfinished epochs reported as censored | Daemon lane |
+| Fixed GF(2^64) and pair vectors | Implementation bug fix (tests) | A required independent oracle; each vector agreed by two independent implementations before adoption. The scratch draft is not adopted | Test lane |
+| Holding floors (v5.26 Low 1) | Implementation bug fix | Borrowing's 7/8 and 1/8 and T1's floor hold except exempt bodies, until the tip | Daemon lane |
+| Drop and a frozen descendant (Low 2) | Implementation bug fix | A drop may remove a frozen body whose ancestor lost a later freeze; item 9's fallback applies | Daemon lane |
+| Substitution incarnation (Low 3) | Implementation bug fix | Record the winner's incarnation in the entry at registration and compare against it (the daemon's choice) | Daemon lane |
+| Parked chunk | Implementation bug fix | A parked chunk's charge is lost if its progress is evicted while it waits | Daemon lane |
+| R4, variant exemption | Implementation bug fix | A parent that's a variant (same ID, other hash) of a frozen body isn't exempt through a frozen child linked to it; losers go first (the daemon's implementation). **The drop worker registers the substitution entries in its first steps**, under the pool's lock, at most `loser_step_limit` frozen members a step, before removing anything; registration is idempotent across a rebuilt job, and an entry's charge never refuses or evicts. **Until an ID's entry exists**, trims, expiry and eviction read a frozen ID's other-hash body's children through the frozen view as the winner's and take that body alone | Daemon lane |
+| R3, waking by need | Implementation bug fix | A space wait's need is its step's overrun, a refused body's its own size; only those whose need fits are woken, smallest first. No rule change: implements the existing condition | Daemon lane |
+| R5, rolling minimum fee | Stated consequence | Exempt frozen fill trims arrivals, and the rolling minimum fee rate rises by the ordinary rule from the trimmed arrivals' rate; it can outlast the tip until it decays | Daemon lane, for operators |
+
+## What contract v5.26 changes for the node and tests
+
+By reading. No core, wire or header change. Items 11 and 12 stay frozen, amended by the confirmation review of v5.25. **Exactly what changes for a host built from v5.25:** these rows replace or add to v5.25's; every other row stands.
+
+| Item | v5.25 | v5.26 |
+|---|---|---|
+| Frozen exemption | Mempool trimming and expiry; mempool ancestors | Every eviction path: trimming, expiry, holding's evictions, and either part's reclaim of borrowed room (which counts as trimming). Every ancestor of a frozen body, held or mempool. Test by exact (ID, hash), never through a substitution entry. Non-exempt bodies are trimmed first |
+| Exemption bound | At most holding's room | The mempool part is over its limit only while nothing non-exempt is left to trim, by at most holding's current room (including room moved from FINAL-out bodies). The overflow is borrowed room holding can't reclaim until the tip, so the pool never exceeds its memory |
+| Incarnation under substitution | Not stated | A parent link or set member naming the loser key is checked against the winner's current incarnation; substitution alone never triggers a commit redo. Lookups exclude own members by canonical key |
+| Mempool-fall room event | Space waits only; "at most once per second" | Also outstanding `hold_limit` and `hold_budget` `node` refusals for full holding room (need = the body's size). The 1/s cap applies only to the wire `HoldSpaceAvailable`; the local wake is immediate |
+| Parked chunk | Not stated | A chunk charged before a space wait parks it keeps its charge, runs on wake without a second charge, and is credited once it has run |
+
+## What contract v5.25 changes for the node and tests
+
+By reading. No core, wire or header change. Items 11 and 12 stay frozen for implementation, amended only by these four points from the independent review of the conflict-map steps 5 to 7b. **Exactly what changes for a host built from v5.24:** these rows replace or add to v5.24's; every other row stands.
+
+| Item | v5.24 | v5.25 |
+|---|---|---|
+| D4, frozen exemption (owner's decision) | Holding's evictions never take a frozen body | Until the tip, frozen bodies, held or in the mempool part, and every mempool ancestor of a frozen body are exempt from mempool size trimming and expiry. The mempool may exceed its limit by that amount, at most holding's room as frozen winners move in. A trim or arrival finding only exempt bodies is refused as at a full mempool |
+| D1, substitution entries | Removed after all swaps of sets and child links, or at the tip | Swaps are optional. A host may keep every entry until the tip and never swap (the daemon's choice). Entries are bounded by variant replacements per tip and charged to holding's room. A set may hold both keys; lookups canonicalize, so no false conflict. If a host does swap, it removes an entry only after the sets and child links are all swapped |
+| D2, space wait | Woken by room events | Woken by room events only, no polling. A fall in the mempool part's own use is a room event when, at a removal, the borrowable room reaches the smallest outstanding space-wait need; at most once a second. Replace the 100 ms poll |
+| D3, eviction credit | "This chunk included" | Excludes the chunk about to run, which is credited once it has run (the daemon's choice), and the input charge |
+
+## What contract v5.24 changes for the node and tests
+
+By reading. No core, wire or header change. **Items 11 and 12 of §1.5 are frozen for implementation at v5.24:** build the conflict map, holding, the drop and the relink against this text, and treat any later change to them as a reviewed contract revision. **Exactly what changes for a host built from v5.23:** this row replaces v5.23's "Progress eviction" row; every other row stands.
+
+| Item | v5.23 | v5.24 |
+|---|---|---|
+| Progress eviction | Credit is all tokens charged for the body, less evictions spent; being evicted spends nothing | Credit is the tokens charged for the body's current progress since its last restart, this chunk included, **input charge excluded**, less what its evictions spent since then. Being evicted forfeits the credit (resets to zero with the progress). Evict progress only when unspent credit exceeds its tokens; subtract them on each eviction; least charged first |
+
+## What contract v5.23 changes for the node and tests
+
+By reading. No core, wire or header change. The review judges items 11 and 12 stable enough to implement; these rows are rule details. **Exactly what changes for a host built from v5.22:** these rows replace or add to v5.22's; every other row stands.
+
+| Item | v5.22 | v5.23 |
+|---|---|---|
+| Progress eviction | Evictor's cumulative charged tokens exceed the progress's | Each body has an eviction credit: tokens charged for it, this chunk included, less what earlier evictions spent. Evict progress only when unspent credit exceeds its tokens; subtract them on each eviction. Being evicted spends nothing; evicted progress restarts at zero; credit ends with the body |
+| Moved-room return | At the named body's drop or the tip | Also tip-only for a named body no drop removes (conflict never frozen here, frozen the other way, lone FINAL-out). A return never evicts held bodies: it lowers holding's room for new bodies only, and the mempool part regains room as held bodies leave or move |
+| Double naming | Skipped if already moved | Moved once (flag per incarnation), recorded under each naming, returned at the later drop or the tip |
+| Descendant visit | Stepwise | Also: discarded at a tip change; each popped body's incarnation revalidated, a gone body skipped; a descendant evicted by an arrival before the visit keeps its room with the mempool part (accepted leak) |
+| Room event | Naming, each visit step | Also kept progress ending (completion, refusal, eviction) and a walk set or set node freed |
+| Substitution entry | Removed after the last swap | Removed only after the sets and the map's child links are all swapped, or at the tip |
+
+## What contract v5.22 changes for the node and tests
+
+By reading. No core, wire or header change. **Exactly what changes for a host built from v5.21:** these rows replace v5.21's rows of the same name; every other row stands.
+
+| Item | v5.21 | v5.22 |
+|---|---|---|
+| Room for sets and progress | Progress ordered with held bodies by fee rate | Each progress records tokens already charged. A held body or chunk evicts progress only if its own body's charged tokens, this chunk included, exceed the progress's; least charged first. Order: `HeldEvictable` bodies, then evictable progress, then non-frozen held bodies below the evictor's fee rate. No per-donor protected share |
+| Room from FINAL-out bodies | Body and mempool descendants move at once | The body's own room moves at the naming; a queued descendant visit moves the rest in drop-style steps (stack, child index, a constant times `loser_step_limit` a step, locks released). Each body moves at most once (a flag). No kept descendant sizes. A lost visit leaves the remaining room with the mempool part until the tip |
+| Room event | Naming of a mempool body | Also each step of a descendant visit that moves room |
+| Moved-room accounting | Per conflict, keyed by contested outpoints | Per named body, keyed by (ID, hash): returned when a drop removes that ID as a loser, present or not, or at the tip. A lost drop job returns it at the next `Frozen`, as item 12 rebuilds, or the tip |
+| Relink | Substitution for tests, lookups, walks, incarnation checks | Also every child-link traversal: eviction, expiry and the drop's cone search. A traversal from the loser finds no children, so evicting the loser mid-relink keeps its relinked children |
+
+## What contract v5.21 changes for the node and tests
+
+By reading. No core, wire or header change. **Exactly what changes for a host built from v5.20:** these rows replace v5.20's rows of the same name; every other row stands.
+
+| Item | v5.20 | v5.21 |
+|---|---|---|
+| Room from FINAL-out bodies | Moves to holding when a held body evicts it | Moves when the core names a mempool body `HeldEvictable`, with its mempool descendants, whoever later evicts it. From then on it counts against holding's room; its eviction by any arrival frees holding's room |
+| Room event | Held body leaves or becomes evictable | Also: a mempool body named `HeldEvictable`. Sends `HoldSpaceAvailable` for outstanding `hold_limit` and `hold_budget` `node` refusals on holding's room |
+| Per-conflict accounting | Not stated | A record per conflict, keyed by its contested outpoints, of room moved. Returned to the mempool part when that conflict's freeze drops its losers, or at the tip. A drop job lost to a full queue returns it at that conflict's next `Frozen` or the tip |
+| Relink | Pending marks, commits wait for the drop's swap | One loser-to-winner substitution entry, registered atomically under the pool's lock when the relink starts. Every membership test, lookup, walk and incarnation check reads sets through it. Swaps are background cleanup; the entry goes when the last swap is done or at the tip. No commit waits on the drop; remove the pending mark and its resume path |
+| Room for sets and progress | Progress evicted ahead of every held body | Progress ordered with non-frozen held bodies by its body's fee rate, after `HeldEvictable` bodies; evicted only by a body or chunk with a higher rate; progress before a held body at an equal rate |
+
+## What contract v5.20 changes for the node and tests
+
+By reading. No core, wire or header change. **Exactly what changes for a host built from v5.19:** these rows add to or replace v5.19's; every other v5.19 row stands as written.
+
+| Item | v5.19 | v5.20 |
+|---|---|---|
+| Room from FINAL-out bodies | "Joins holding's room" | Transferred to holding: the mempool part doesn't reclaim it by eviction. Its 7/8 floor is reduced by that room, and the room returns to the mempool part when that conflict's freeze drops its losers, or at the tip. Bodies in it aren't borrowers |
+| Contested-body lookup | Test contested mempool bodies for membership in the added set | Also test each found body's held rivals (at most 3 per outpoint) for membership in the complete set. Refuse only if a rival is in it |
+| Commit rechecks | Parents, incarnations, lookups, conflict, missing parents | Also: the token's tip (else drop progress and answer as at a tip change), retained frozen batches (`frozen_conflict`), holding's room with evictions, the per-donor share and the one-shot count; a missing parent goes to the waiting path; conversion meets the mempool part's minimum fee and reports as an ordinary admission |
+| Progress lifetime | Until the tip or the body leaves | Until the tip, admission, or a refusal lasting until the tip; survives the deadline's `hold_budget`, so a refetch resumes. The wait takes a waiting place and counts toward the donor's waiting share; its space event is the bucket refill |
+| Relink | Held sets of relinked children and held descendants | Also the walk sets of relinked mempool children and their mempool descendants. Unswapped sets are marked pending; a commit meeting one waits for the swap and then redoes that set's members |
+| Room for sets and progress | Counted against holding's room | If it doesn't fit: evict kept progress first, lowest fee rate first, then as a held body; a set in use goes with its last user; otherwise wait, and at the deadline answer `hold_budget` `node`. Evicted progress is recharged |
+
+## What contract v5.19 changes for the node and tests
+
+By reading. No core, wire or header change. **These rows add to or replace v5.18's daemon list; v5.18's other rows stand.**
+
+| Item | Rule | Change |
+|---|---|---|
+| Lookups | Inputs of the body and every newly added member, after the set is complete, tested against the complete set; or test contested mempool bodies against a mempool-only set, whichever is cheaper | Replace "held members only" |
+| Walk sets | One walk set per mempool parent, shared by held siblings, kept while the parent lives and is used, counted against holding's room | New cache |
+| Steps and progress | Fixed-size chunks charged before each runs; a dry bucket parks the body on the waiting path with progress kept by (ID, hash) until the tip or the body leaves; at the deadline answer `hold_budget` and resume on refetch | New |
+| Commit | One lock hold rechecks parents' presence and incarnations, held parents still held, changed members redone, own lookups and conflict, no missing parent; else redo from progress; a body with no conflict left becomes an ordinary admission | New |
+| Holding's room | A held body may evict mempool bodies named by `HeldEvictable`, and only those, taking their memory | Change |
+| Borrowing | Each part uses the other's unused room; the owner reclaims by evicting borrowers, `HeldEvictable` first, then lowest fee rate | New |
+| Relink | Replace the loser variant with the winner in relinked children's and their held descendants' sets, in the drop's steps | New |
+| Drop | Push children one at a time with a child index per stacked body; remove leaves first | Change |
+| Avalanche | Enforce at startup: with `-snowstorm=1`, pre-consensus is refused or forced off | Change from "turn off" to enforced |
+
+## What contract v5.18 changes for the node and tests
+
+By reading, against node `16c6d70147` and daemon `9f53949426`. No core, wire or header declaration change; the `HoldScope` comment changes. **This list replaces v5.17's daemon list.**
+
+| Item | Rule | Change |
+|---|---|---|
+| The pool and map | One pool and one outpoint→spenders index with parent and child links, covering every mempool entry, tracked or not | Merge holding into one store; index untracked entries too |
+| Variants | A child links one variant: the one in its ancestry, else the mempool part's, else the earliest held. A loser variant's children relink to the winner | Replace `FindByTxId`-based parent resolution |
+| Entry | One decision under the lock. Static minimum relay fee for holding, not the mempool minimum. A missing parent goes to the waiting path | Remove the "nothing in the way" path; use the static floor; route missing parents to waiting |
+| Validation | Chain UTXO plus the body's ancestors' outputs | Coin view from chain and map ancestry, replacing `ValidateForHolding`'s view |
+| Ancestry | Persistent sets for held bodies only. Merge only when parents don't nest. Mempool ancestry by an uncapped visited-set walk. Look up inputs of held members and the body only | Replace `spends_again`, `HeldAncestors` and `HOLD_ANCESTOR_WALK`; remove depth |
+| Charging | Merge and walk work in steps, sized and charged before each step, no step over a bucket, locks released between steps; set nodes count against holding's room | New |
+| Holding's room | 1/8 of the memory budget and of M, reserved. Held evicts only held, `HeldEvictable` first, then by fee rate | Remove `H` count and 32 MiB; reserve the share; never evict mempool bodies for held ones |
+| FINAL-out mempool eviction | **Decided.** A mempool body named by `HeldEvictable` is evicted first, with all descendants | Honour `HeldEvictable` for mempool bodies |
+| Per donor | 1/8 of holding's room | Change from `max(4, H/16)` bodies |
+| Script budget | Inputs charge capped at the bucket; merge and walk steps charged in full | Add step charges and the cap |
+| One-shot count | In the map's entries, charged to holding's room | Move into the map; remove the separate table |
+| Freeze | Winner per outpoint; cone found in steps with a stack revalidated each step; children added mid-drop are found | Incremental traversal |
+| After a freeze | A winner refused by the mempool minimum fee stays held and is mined from its handle | Confirm the existing path |
+| **Avalanche** | **Decided.** Pre-consensus (per-transaction mempool voting) off with Snowstorm; block-level parking and staking-reward voting stay | Turn pre-consensus off when `-snowstorm=1`; remove the finalized-conflict hold path or leave it unreachable |
+| Space events | Per limit, minus depth and walk; full holding room's room is a held body leaving or becoming evictable | Remove the timer, add per-limit events, clear outstanding on send |
+
+## What contract v5.17 changes for the node and tests
+
+By reading, against node `16c6d70147` and daemon `9f53949426`. No core, wire or header declaration change; the `HoldScope` comment changes. **This list replaces v5.16's daemon list.** The map is decided; values are provisional.
+
+| Item | Rule | Daemon now | Change |
+|---|---|---|---|
+| The pool | Mempool and held bodies in one pool under the mempool lock; the mempool part stays conflict-free | `SnowstormHolding` beside the mempool | Merge holding into one store with the mempool's entries |
+| The map | Outpoint to every tracked spender, with parent and child links | Mempool's `mapNextTx` plus holding's own maps | One index across both parts |
+| Entry | Decided once under the lock: ordinary admission or holding candidate | Ordinary refusal, then `TryHold` (a race) | One decision; remove the "nothing in the way" path |
+| Validation | Chain UTXO plus the body's own tracked ancestors' outputs | `ValidateForHolding` against mempool ∪ holding without the conflict cone | A coin view from the chain and the map's ancestry |
+| Ancestry consistency | No outpoint spent twice in the ancestry; persistent ancestry sets, O(inputs × log n) with one tracked parent, merges charged | `spends_again`, `HeldAncestors` three times, the 1,024 walk | Replace all three with the set test; remove `HOLD_ANCESTOR_WALK` |
+| Depth | None | 3 | Remove |
+| Memory | Shared with the mempool's budget and M; eviction by fee rate across both, `HeldEvictable` first; refusal `hold_limit` if conflicting, else `hold_budget` `node` | `H` count and 32 MiB | Remove `H`; evict across the pool; account held bodies in the mempool budget |
+| Per donor | 1/8 of the memory budget per first donor | `max(4, H/16)` bodies | Change to a memory share |
+| Script budget | Charge includes merged ancestry members; capped at the bucket | Inputs over fee multiple, not capped | Add the merge charge and the cap |
+| One-shot count | Kept, in the map's entries, charged to memory | Separate table, `OutpointCountHasRoom` | Move into the map; remove the table's own limit |
+| Freeze | Winner per outpoint; losers and descendants through child links | Drop job over conflicts | Use the map |
+| Space events | Per limit, as v5.16, minus depth and walk; a full pool's room is a body leaving or becoming evictable | One every second (`snowstorm_host.cpp:1166`) | Remove the timer, add per-limit events, clear outstanding on send |
+| Avalanche | Unreachable on a Snowstorm node | `REFUSED_CONTEXT` path | Confirm off, or state the interaction |
+| Proposed: FINAL-out mempool eviction | **Not adopted** | | None |
+
+## What contract v5.16 changes for the node and tests
+
+By reading, against node `16c6d70147` and daemon `9f53949426`. All provisional. No threshold or wire byte changes; the only header change is the `HoldScope` comment. The core is unchanged. **This list replaces v5.15's daemon list.**
+
+| Item | Rule | Daemon now | Change |
+|---|---|---|---|
+| Space events | Only when the refusing limit has room. An event answers every refusal outstanding when sent | One every second while any `hold_budget` is outstanding (`snowstorm_host.cpp:1166`, `b05528d411`); `m_hold_space_due` is set only for `hold_limit` (lines 2080, 2233) | **Remove the timer and add the events it stood in for,** which is new code: a donor's held body leaving holding, a waiting place freeing, a parent becoming tracked for a deadline refusal, a bucket reaching its refused (capped) charge at a time computed from its rate, a dropping job for the walk, a held body leaving for depth. At most once a second. Clear outstanding on send, as line 1170 does |
+| Bucket charge | Capped at the bucket's size | A charge over 1,000 never fits a donor bucket | Cap the charge, and wait for a full bucket |
+| Full outpoint table | `hold_limit` with outpoints shared with tracked bodies, **after validation** | `hold_budget` `node`, checked before `ValidateForHolding` (line 2492) | Move the check after validation, then return `hold_limit` with `conflict_outpoints` |
+| Depth | `hold_budget`, `node`; room when a held body leaves | `REFUSED_CONTEXT` (line 2402) | Return `hold_budget` `node` and send the event. If the owner adopts proposal (a), remove the limit instead |
+| Ancestor walk | `hold_budget`, `node`; room on a dropping job | `node`, no event | Send the event. If the owner adopts proposal (b), replace the walk with the direct-parent check |
+| No conflict any more | Ordinary admission again, no charge | `REFUSED_CONTEXT`, donor charged | Retry ordinary admission and report its result |
+| Coin spent twice in held ancestry, walk conflict, inputs over the bound | `context`, `context`, `resource` | Same | None |
+| Avalanche-finalized conflict | `context`; unreachable on a Snowstorm node | `REFUSED_CONTEXT` | Confirm Avalanche is off with Snowstorm, or state the interaction |
+| Proposals: no freeze-only limit, scoped clearing, stall cut | **Not adopted** | | None |
+
+## What contract v5.15 changes for the node and tests
+
+By reading, against node `16c6d70147` and daemon `9f53949426`. All provisional. No threshold, wire byte or header changes. The core is unchanged. **The daemon must change:**
+
+| Item | Rule | Daemon now | Change |
+|---|---|---|---|
+| §1.5 item 11, space events | Sent only when the refusing limit has room again; a bucket has room once refilled to the refused charge; a clock alone isn't room | `snowstorm_host.cpp:1166` (`b05528d411`) sends one every second while any `hold_budget` is outstanding | Remove the timer. Keep each outstanding refusal's limit, and for a bucket its charge, and send the event when that limit has room, at most once a second |
+| Ancestor walk | `hold_budget`, `node`. Room when a dropping job removes mempool bodies | `node` scope (as ruled); no event on a drop | Send a space event after a dropping job while a walk refusal is outstanding |
+| Depth under a held parent | `hold_budget`, `node`. Room when a held body leaves holding | `REFUSED_CONTEXT` (line 2402) | Return `hold_budget`, `node`, and send a space event when a held body leaves while one is outstanding |
+| Full outpoint table | `hold_limit` with the outpoints shared with tracked bodies | `hold_budget`, `node` (line 2492) | Return `hold_limit` with `conflict_outpoints` as for a full `H` |
+| Inputs over the bound | `resource`, until the tip | `REFUSED_RESOURCE` (line 2401) | None |
+| Conflict found in the walk | `context`, until the tip | `REFUSED_CONTEXT` | None |
+| Scoped clearing, stall cut | **Proposed, not adopted** | | None |
+
+## What contract v5.14 changes for the node and tests
+
+By reading, against node `16c6d70147` and daemon `9f53949426`. All provisional. No threshold, wire byte or header changes.
+
+| Item | Rule | Node code | Tests |
+|---|---|---|---|
+| §7.1 after a row 2 join | No donor can register while a twin keeps `x` advertised. Accepted | None | T27's case already shows it: 0 donors after the join. Add: a repair that finds the expected hash ends the record by admission |
+| §1.5 item 11, other host limits | The ancestor walk and a full outpoint table are `node` scope | None. Host only | Daemon: see the retirement map |
+| §7.3 scoped clearing | **Proposed, not adopted.** Would add `hold_scope` and a donor to `HoldSpaceAvailable` | None until adopted | None until adopted |
+| §13 stall cut | **Proposed, not adopted** | None | None |
 
 ## What contract v5.13 changes for the node and tests
 
@@ -128,7 +481,7 @@ Against `bed2f95f91` on `snowstorm/node-impl`. K=37's `a`, `g`, 24/19, bound, `T
 | Floor, §§1.4, 6.9, 8.1 | `7 <= sample_size`. `D<7` opens no round, responders answer, an open round finishes, marks and clocks stay. The table and digest keep K=3 up | `node.cpp` `validated()`, `limits.cpp:18`, `node_round.cpp:30`, `node_idle.cpp:23,27`. Leave `run_table.cpp`'s domain alone | Any oracle gate on 3. `vote_model.h:46`'s stale comment | See below: 148 of 350 acceptance cases, and `v2_impl_node_tests.cpp`'s 22 uses of `connected_node(3)` |
 | Bound, §8.5 | `max(30, L+18)` with `L` at `y=K-floor(K/5)`. 69, 43, 38, 73, 47, 47, 37, 34, 50, 39 at K=7 to 16, 37, 32, 30, 38, 33, 31, 30, 30, 32 at K=17 to 25, and 30 from K=26. Provisional | `default_contested_bound` in `run_table.cpp`: two constants | `set_class_model.h:104` default | `derived_contested_bound_table` in `v2_impl_node_tests.cpp`, drop K=3 to 6 and take these values |
 | Pacing, §§5.4, 6.9 | A repeated identical automatic idle cut opens its next round no sooner than `previous start + idle_poll_interval`. A changed `U`, a freeze, a rollover or a tip ends it. Provisional, not run | `node_idle.cpp`, `node_round.cpp`: one root and a flag | `cut_model` if it models round opening | T18. **Simulator: rerun variant B's spread cells before relying on it** |
-| Q25, §6.8 | A host `SizingPolicy` holds the normal bank only and can't choose a cumulative length. The node's reading stands | None | None | None |
+| Cumulative sizing bank, §6.8 (removed in v5.36) | A host `SizingPolicy` held the normal bank only and couldn't choose a cumulative length. Moot since cumulative catch-up was removed | None | None | None |
 | Q26, §12 | The estimate is marked unverified. No budget | None. Don't add one. A benchmark would settle it | None | None |
 | §8.5 cases | The T27 three-way case. A relatch past the bound | None expected | `constraint_scenario.h` for the three-way | T27 |
 | Simulator | **§13's cells need a rerun with the fallback.** The simulator's own directory isn't touched here | | | |
