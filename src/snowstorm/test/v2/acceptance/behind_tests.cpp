@@ -3,8 +3,8 @@
 //
 // Contract v5.36 §6.11 "Behind and apart", the owner's decision "query the previous epoch": a node behind its peers
 // keeps polling its own epoch, peers that froze it answer from that batch (§6.4 step 3's historical state), and a
-// node apart from its peers stays so until the tip. T27 holds the retired-child row and the B/B0 race. Every
-// expected root comes from the independent root oracle, never from the core.
+// node apart from its peers stays so until the tip. T27 holds the retired-child row and the B/B0 race, T32 the
+// prefix cases. Every expected root comes from the independent root oracle, never from the core.
 #include "fixture_v2.h"
 #include "peer_script.h"
 #include "round_driver.h"
@@ -51,6 +51,20 @@ void answer_from(Driver &d, const PeerClaim &claim) {
 }
 std::function<void(Config &)> sample(std::uint32_t k) {
     return [k](Config &config) { config.sample_size = k; };
+}
+/** Freezes `node`'s first batch through MIN_PEERS scripted peers holding `bodies`, then disconnects them. */
+void freeze_alone(Host &host, NodeId node, const std::vector<TxHandle> &bodies) {
+    auto claim = std::make_shared<PeerClaim>();
+    claim->raw = ids_of(host, node, bodies);
+    claim->candidates = claim->raw;
+    claim->root = claim_root(bodies);
+    std::vector<PeerId> peers;
+    for (std::size_t i = 0; i < MIN_PEERS; ++i) peers.push_back(host.connect_wire(node, honest_peer(claim, 500)));
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return !h.ledger(node).frozen.empty(); }, host.now() + 60000000));
+    for (const auto peer : peers) host.disconnect_peer(node, peer);
+}
+void connect_to(Host &host, NodeId node, NodeId first, NodeId last) {
+    for (NodeId n = first; n < last; ++n) host.connect(node, n);
 }
 } // namespace
 
@@ -150,6 +164,190 @@ BOOST_AUTO_TEST_CASE(T27_a_node_that_has_not_retired_b0_freezes_b_and_b0_through
             BOOST_CHECK(s.host.ledger(s.node).reports.empty());
         }
     }
+}
+
+// §6.11 v5.36: "The node fetches and votes on the members that historical replies list as usual, freezes when it matches
+// ρ(O_e), and polls its next epoch the same way", and a responder "retains every overlay of the current tip". Eight live
+// nodes froze E_1={A}, E_2={C} and E_3={D}; a ninth with only A, behind all three, freezes each in order from their
+// historical service, which creates no record at a responder and rewrites no batch. Mutation: a responder keeping a
+// shorter window than the tip strands the node at E_2 or E_3; one selecting by the epoch hint answers nothing; a node
+// polling its peers' epoch never matches; a responder that records or fetches fails its unchanged state.
+BOOST_AUTO_TEST_CASE(T32_a_node_three_epochs_behind_freezes_each_in_order_through_historical_service, SNOWSTORM_SIM) {
+    const auto A = make_body(0x32e000), C = make_body(0x32e001), D = make_body(0x32e002);
+    Mesh m(0x32e000, MIN_NODES, 4096, {A});
+    std::vector<NodeId> peers;
+    for (NodeId n = 0; n < MIN_NODES; ++n) peers.push_back(n);
+    const auto frozen_everywhere = [&](std::size_t batches) {
+        return m.host.run_until([&](const Host &h) {
+            for (const auto n : peers) {
+                if (h.stats(n).batches.size() < batches) return false;
+            }
+            return true;
+        }, m.host.now() + 600000000, 200000000);
+    };
+    BOOST_REQUIRE(frozen_everywhere(1));
+    m.admit_at(peers, C);
+    BOOST_REQUIRE(frozen_everywhere(2));
+    m.admit_at(peers, D);
+    BOOST_REQUIRE(frozen_everywhere(3));
+    const auto served = m.host.stats(0);
+    BOOST_REQUIRE_EQUAL(served.batches.size(), 3U);
+    BOOST_REQUIRE(served.batches[0].overlay_root == oracle_root(keys({A})));
+    BOOST_REQUIRE(served.batches[1].overlay_root == oracle_root(keys({A, C})));
+    BOOST_REQUIRE(served.batches[2].overlay_root == oracle_root(keys({A, C, D})));
+    const auto behind = m.host.add_node(default_config(4096, 0x32e0ff), tip_with({A}));
+    connect_to(m.host, behind, 0, MIN_NODES);
+    BOOST_REQUIRE(m.host.run_until([&](const Host &h) { return h.ledger(behind).frozen.size() >= 3; }, m.host.now() + 600000000, 200000000));
+    const auto &frozen = m.host.ledger(behind).frozen;
+    BOOST_REQUIRE_EQUAL(frozen.size(), 3U);
+    const std::vector<std::vector<TxHandle>> batches{{A}, {C}, {D}};
+    for (std::size_t e = 0; e < 3; ++e) {
+        BOOST_TEST_CONTEXT("E_" << e + 1) {
+            BOOST_CHECK_EQUAL(frozen[e].epoch, e + 1);
+            BOOST_CHECK(batch_keys(frozen[e]) == keys(batches[e]));
+            BOOST_CHECK(frozen[e].overlay_root == served.batches[e].overlay_root);
+        }
+    }
+    const auto s = m.host.stats(behind);
+    BOOST_CHECK(s.prefix_root == served.prefix_root);
+    BOOST_CHECK_EQUAL(s.epoch, served.epoch);
+    for (const auto n : peers) {
+        const auto now = m.host.stats(n);
+        BOOST_CHECK(now.records.empty());
+        BOOST_REQUIRE_EQUAL(now.batches.size(), 3U);
+        for (std::size_t e = 0; e < 3; ++e) BOOST_CHECK(now.batches[e].overlay_root == served.batches[e].overlay_root);
+        BOOST_CHECK(m.host.ledger(n).reports.empty());
+    }
+    BOOST_CHECK(m.host.ledger(behind).reports.empty());
+}
+
+// §6.4 step 3 and §6.11 v5.36: "A peer that retains no record of the poll's prefix abstains, and an abstention gives no
+// evidence." The node froze {A} alone. Eight live peers froze {A,C} (epoch 2, no record of ρ(A)), and four never opened a
+// round (epoch 1, below the poll's epoch 2). So the first draw prefix_mismatch and the others behind_epoch, and X, which
+// the node holds alone, gets no vote, no run and no fetch. Mutation: a responder serving its active state, or one taking
+// the reason from the prefix alone, fails the causes; a poller counting an abstention as NO fails X's counters.
+BOOST_AUTO_TEST_CASE(T32_a_responder_without_the_polls_prefix_abstains_and_the_slot_gives_no_evidence, SNOWSTORM_SIM) {
+    const auto A = make_body(0x32f000), C = make_body(0x32f001), X = make_body(0x32f002);
+    constexpr std::size_t ahead = MIN_NODES, idle = 4;
+    Host host(0x32f000ULL);
+    for (std::size_t n = 0; n < ahead + idle; ++n) host.add_node(default_config(4096, 0x32f000 + n), tip_with({A, C}));
+    for (NodeId a = 0; a < ahead; ++a) {
+        for (NodeId b = a + 1; b < ahead; ++b) host.connect(a, b);
+    }
+    BOOST_REQUIRE(host.run_until([&](const Host &h) {
+        for (NodeId n = 0; n < ahead; ++n) {
+            if (h.ledger(n).frozen.empty()) return false;
+        }
+        return true;
+    }, 600000000, 200000000));
+    const auto node = host.add_node(default_config(4096, 0x32f0ff), tip_with({A}));
+    freeze_alone(host, node, {A});
+    BOOST_REQUIRE(host.stats(node).prefix_root == oracle_root(keys({A})));
+    BOOST_REQUIRE_EQUAL(host.stats(node).epoch, 2U);
+    for (NodeId n = 0; n < ahead; ++n) BOOST_REQUIRE_EQUAL(host.stats(n).epoch, 2U);
+    for (NodeId n = ahead; n < ahead + idle; ++n) BOOST_REQUIRE_EQUAL(host.stats(n).epoch, 1U);
+    std::map<PeerId, TerminalCause> expected;
+    for (NodeId n = 0; n < ahead + idle; ++n) {
+        const auto link = host.connect(node, n);
+        expected[link.left_peer] = n < ahead ? TerminalCause::abstain_prefix_mismatch : TerminalCause::abstain_behind_epoch;
+    }
+    const auto fetches = host.ledger(node).fetches.size();
+    host.admit(node, X);
+    const auto idx = host.id_of(node, X);
+    std::set<std::pair<PeerId, snowstorm::PollId>> resolved;
+    host.observe([&](const Observation &o) {
+        if (o.node != node) return;
+        for (const auto &slot : o.after.round.slots) {
+            if (slot.state == SlotState::unanswered) continue;
+            BOOST_CHECK(slot.state == SlotState::terminal);
+            const auto want = expected.find(slot.peer);
+            BOOST_REQUIRE(want != expected.end());
+            BOOST_CHECK(slot.cause == want->second);
+            resolved.insert({slot.peer, slot.poll_id});
+        }
+    });
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return find_item(h.stats(node), idx) != nullptr && resolved.size() >= 8 * expected.size(); },
+                                 host.now() + 120000000, 200000000));
+    const auto s = host.stats(node);
+    const auto *item = find_item(s, idx);
+    BOOST_REQUIRE(item != nullptr);
+    BOOST_CHECK_EQUAL(item->count_in, 0U);
+    BOOST_CHECK_EQUAL(item->count_out, 0U);
+    BOOST_CHECK_EQUAL(item->run_length, 0U);
+    BOOST_CHECK(item->finality == Finality::none);
+    BOOST_CHECK_EQUAL(s.root_run_length, 0U);
+    BOOST_CHECK_EQUAL(host.ledger(node).frozen.size(), 1U);
+    BOOST_CHECK_EQUAL(host.ledger(node).fetches.size(), fetches);
+    BOOST_CHECK(s.records.empty());
+    for (NodeId n = 0; n < ahead + idle; ++n) {
+        BOOST_CHECK(host.stats(n).records.empty());
+        BOOST_CHECK(host.ledger(n).reports.empty());
+    }
+    BOOST_CHECK(host.ledger(node).reports.empty());
+}
+
+// §6.11's subset row and §5.7's last paragraph, v5.36: a node that froze {A,B} while its peers froze {A,B,C} "stays apart
+// until the tip": no peer retains ρ(A,B), so every poll draws prefix_mismatch, it freezes nothing more though D reaches
+// everyone, and it fetches nothing. The tip resets everyone to one live set, and the node freezes with its peers again.
+// Mutation: an exception for an AB prefix, a cumulative mode or a rewritten batch freezes the node before the tip; a tip
+// that keeps the old prefix leaves it apart after it.
+BOOST_AUTO_TEST_CASE(T32_a_node_that_froze_a_subset_stays_apart_until_the_tip_and_recovers_at_the_tip, SNOWSTORM_SIM) {
+    const auto A = make_body(0x32a100), B = make_body(0x32a101), C = make_body(0x32a102), D = make_body(0x32a103);
+    Mesh m(0x32a100, MIN_NODES, 4096, {A, B, C});
+    std::vector<NodeId> peers;
+    for (NodeId n = 0; n < MIN_NODES; ++n) peers.push_back(n);
+    BOOST_REQUIRE(m.host.run_until([&](const Host &h) {
+        for (const auto n : peers) {
+            if (h.ledger(n).frozen.empty()) return false;
+        }
+        return true;
+    }, 600000000, 200000000));
+    BOOST_REQUIRE(m.host.ledger(0).frozen.front().overlay_root == oracle_root(keys({A, B, C})));
+    const auto subset = m.host.add_node(default_config(4096, 0x32a1ff), tip_with({A, B}));
+    freeze_alone(m.host, subset, {A, B});
+    BOOST_REQUIRE(batch_keys(m.host.ledger(subset).frozen.front()) == keys({A, B}));
+    std::set<PeerId> links;
+    for (const auto n : peers) links.insert(m.host.connect(subset, n).left_peer);
+    const auto fetches = m.host.ledger(subset).fetches.size();
+    m.admit_at(peers, D);
+    m.host.admit(subset, D);
+    std::set<std::pair<PeerId, snowstorm::PollId>> abstained;
+    m.host.observe([&](const Observation &o) {
+        if (o.node != subset) return;
+        for (const auto &slot : o.after.round.slots) {
+            if (slot.state == SlotState::unanswered || !links.contains(slot.peer)) continue;
+            BOOST_CHECK(slot.cause == TerminalCause::abstain_prefix_mismatch);
+            abstained.insert({slot.peer, slot.poll_id});
+        }
+    });
+    // The peers freeze D as epoch 2, and the node stays where it is.
+    BOOST_REQUIRE(m.host.run_until([&](const Host &h) {
+        for (const auto n : peers) {
+            if (h.ledger(n).frozen.size() < 2) return false;
+        }
+        return true;
+    }, m.host.now() + 600000000, 200000000));
+    m.host.run_for(60000000, 200000000);
+    BOOST_CHECK_EQUAL(m.host.ledger(subset).frozen.size(), 1U);
+    BOOST_CHECK(m.host.stats(subset).prefix_root == oracle_root(keys({A, B})));
+    BOOST_CHECK_EQUAL(m.host.ledger(subset).fetches.size(), fetches);
+    BOOST_CHECK_GE(abstained.size(), links.size());
+    BOOST_CHECK(m.host.ledger(subset).reports.empty());
+    m.host.observe([](const Observation &) {});
+    // The tip: every node starts from {A,B,C,D}, and the node freezes with its peers.
+    const auto tip = tip_with({A, B, C, D}, 1);
+    for (NodeId n = 0; n < m.host.size(); ++n) m.host.change_tip(n, tip);
+    const auto before = m.host.ledger(subset).frozen.size();
+    BOOST_REQUIRE(m.host.run_until([&](const Host &h) {
+        for (NodeId n = 0; n < h.size(); ++n) {
+            if (h.stats(n).batches.empty()) return false;
+        }
+        return true;
+    }, m.host.now() + 600000000, 200000000));
+    BOOST_CHECK_EQUAL(m.host.ledger(subset).frozen.size(), before + 1);
+    const auto root = oracle_root(keys({A, B, C, D}));
+    BOOST_CHECK(m.host.ledger(subset).frozen.back().overlay_root == root);
+    for (const auto n : peers) BOOST_CHECK(m.host.stats(n).prefix_root == m.host.stats(subset).prefix_root);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
