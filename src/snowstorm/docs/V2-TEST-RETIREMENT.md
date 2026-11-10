@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.35 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.36 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -806,3 +806,19 @@ Where this section differs from an earlier one, this section wins. The v5.34 C8 
 | The one-shot charge comment in `snowstorm_holding_tests.cpp` ("the one-shot counts are holding's room") | Revised: map entries are charged with their spenders' usage |
 | Outpoint-limit room event (new, daemon) | A `hold_limit` for the outpoint limit gets `HoldSpaceAvailable` when a spender of a listed outpoint leaves the pool |
 | Entry lifetime (new, daemon) | An outpoint's map entry is gone once no body in the pool spends it, in either part |
+
+## Changes for contract v5.36
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| Removed: yield | Every T27 yield case (P1, pinning, the C4 direction cap, the fixpoint, followers, in-rivals, no reversal, B3 withdrawal order, B5 exclusion-listed support, C1 trial gating, C3 trial peel, C8 transient bounds); `set_class_model`'s `plan_yield`; the harness yield-root check; `stats_v527.h`'s `YieldCounters` |
+| Removed: cumulative catch-up | The D15 cases that test `mode=2`, the trigger, the probe, the exit or the intervals (T32, T42 to T46 as they do); `capture_model`'s cumulative capture; `wire_model`'s mode 2 and REPAIR scope 1 |
+| Retired child (revised) | `T27` retired-child trace: a node that retired `B0` while peers froze `{B,B0}` stays apart until the tip |
+| B/B0 race (new) | Peers freeze `{B,B0}` as epoch `e` while a lagging node has `W_e={B}` and `B0` reaches it late into `U`; its own-prefix polls draw historical replies listing `B0`, it fetches and activates `B0`, flips it IN and freezes `{B,B0}` at `ρ(O_e)`, never FINAL-out on `B0` |
+| Several epochs behind (new) | A node behind `e`, `e+1`, `e+2` freezes each in order through historical service |
+| No record (new) | A responder without the poll's prefix abstains `prefix_mismatch` or `behind_epoch`, and the slot gives no evidence |
+| Subset apart (new) | A node that froze `AB` while peers froze `ABC` stays apart until the tip and recovers at the tip |
+| Malformed (new) | A POLL with `mode=2` and a REPAIR_REQ with `scope=1` are malformed |
+| `repair_serve_interval` (renamed) | The repair responder's per-connection interval cases use the new name |
