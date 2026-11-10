@@ -129,6 +129,14 @@ void wire_cases() {
         auto hostile = request;
         hostile.scope = 2;
         CHECK(repair_rejected(hostile));
+        // §6.1 v5.36: "REPAIR_REQ scope must be 0, and any other value is malformed", 1 included. The byte
+        // follows the 82-byte header, the 16-byte nonce and the 32-byte root.
+        hostile.scope = 1;
+        CHECK(repair_rejected(hostile));
+        auto scope_one = expected;
+        CHECK(scope_one[130] == 0);
+        scope_one[130] = 1;
+        CHECK(w::parse(scope_one).verdict == w::Verdict::malformed);
         hostile = request;
         hostile.ranges.clear();
         CHECK(repair_rejected(hostile));
@@ -216,6 +224,17 @@ void wire_cases() {
     auto extended = encoded_poll;
     extended.push_back(0);
     CHECK(w::parse(extended).verdict == w::Verdict::malformed);
+    // §6.1 v5.36: "any mode other than 0 or 1 is malformed", mode 2 included. The mode byte follows the 82-byte
+    // header, the nonce, the root and set_size.
+    CHECK(encoded_poll[138] == 0);
+    for (const u8 mode : {u8{2}, u8{3}, u8{255}}) {
+        auto other = encoded_poll;
+        other[138] = mode;
+        CHECK(w::parse(other).verdict == w::Verdict::malformed);
+        w::Poll value = p;
+        value.mode = mode;
+        CHECK(w::parse(w::encode(value)).verdict == w::Verdict::malformed);
+    }
     // Wrong version is its own class.
     auto wrong = abstain;
     wrong[0] = 2;
@@ -266,6 +285,12 @@ void wire_cases() {
     probe.set_size = 3;
     probe.cells = {{3, 0, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 0}};
     CHECK(w::parse(w::encode(probe)).verdict == w::Verdict::ok);
+    { // §6.1 v5.36: the same valid probe frame with mode 2 is malformed, whatever probe or prefix rules it meets.
+        auto as_two = w::encode(probe);
+        CHECK(as_two[138] == 1);
+        as_two[138] = 2;
+        CHECK(w::parse(as_two).verdict == w::Verdict::malformed);
+    }
     probe.n = 1;
     CHECK(w::parse(w::encode(probe)).verdict == w::Verdict::malformed);
     probe.n = 0;
