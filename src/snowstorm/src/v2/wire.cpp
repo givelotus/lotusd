@@ -267,9 +267,9 @@ ParseResult parse_impl(ByteSpan bytes) {
         m.n = r.integer<std::uint64_t>();
         const auto count = r.compact();
         if (r.error == ParseError::ok) {
-            if (mode > static_cast<std::uint8_t>(PollMode::cumulative)) r.fail(ParseError::invalid_field);
+            if (mode > static_cast<std::uint8_t>(PollMode::probe)) r.fail(ParseError::invalid_field);
             m.mode = static_cast<PollMode>(mode);
-            if (m.mode != PollMode::probe && (m.n < 1 || count != m.n)) r.fail(ParseError::invalid_field);
+            if (m.mode == PollMode::prefix && (m.n < 1 || count != m.n)) r.fail(ParseError::invalid_field);
             if (m.mode == PollMode::probe && (m.n != 0 || count < 1 || count > probe_length(m.set_size))) r.fail(ParseError::invalid_field);
         }
         read_cells(r, count, m.set_size, m.cells);
@@ -343,7 +343,7 @@ ParseResult parse_impl(ByteSpan bytes) {
         r.fixed(m.nonce); r.fixed(m.root);
         m.scope = r.integer<std::uint8_t>();
         const auto count = r.compact();
-        if (r.error == ParseError::ok && (m.scope > 1 || count < 1 || count > REPAIR_MAX_RANGES)) r.fail(ParseError::invalid_field);
+        if (r.error == ParseError::ok && (m.scope != 0 || count < 1 || count > REPAIR_MAX_RANGES)) r.fail(ParseError::invalid_field);
         if (r.error == ParseError::ok) m.ranges.reserve(static_cast<std::size_t>(count));
         for (std::uint64_t i = 0; r.error == ParseError::ok && i < count; ++i) {
             RepairRange range;
