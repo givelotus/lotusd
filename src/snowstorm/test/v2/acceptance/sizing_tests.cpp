@@ -337,12 +337,16 @@ BOOST_AUTO_TEST_CASE(T26_no_repeated_cell_index_and_policy_lengths_are_clamped) 
     }
 }
 // Mutation: sending the policy's number unclamped exceeds B, and ignoring the floor starves a decode the floor would allow.
+// v5.27: the expectations take the floor from Config instead of assuming 16.
 BOOST_AUTO_TEST_CASE(T26_bounded_fallback_with_floor) {
     const auto c = make_body(726007);
     struct Row {
         std::uint64_t policy, expected;
     };
-    for (const auto row : {Row{1, 16}, Row{16, 16}, Row{17, 17}, Row{500, 500}, Row{std::numeric_limits<std::uint64_t>::max(), ROOM_AT_128}}) {
+    // v5.27: the floor is a profile value, so it comes from Config and isn't written here.
+    const auto floor = Config{}.sizing.fallback_floor_cells;
+    for (const auto row : {Row{1, floor}, Row{floor, floor}, Row{floor + 1, floor + 1}, Row{500, std::max<std::uint64_t>(floor, 500)},
+                           Row{std::numeric_limits<std::uint64_t>::max(), ROOM_AT_128}}) {
         auto spy = std::make_shared<SpyPolicy>();
         spy->fallback = row.policy;
         Scripted s(0x7271, 1, 128, {c}, with_policy(spy));
@@ -531,5 +535,95 @@ BOOST_AUTO_TEST_CASE(T26_bounded_banks_stop_growing) {
         polls = await_polls(counted, newest(polls));
         BOOST_CHECK_LE(spy->samples.size(), MIN_PEERS * (round + 1));
     }
+}
+// v5.27 §6.8 profile table, and the retirement map's "Fallback floor" row: with the default Config a responder's fallback
+// is at least 128 cells, capped by room. Mutation: keeping v5.26's floor of 16 sends fewer cells than 128 here.
+BOOST_AUTO_TEST_CASE(T26_default_fallback_floor_is_the_profile_value) {
+    BOOST_CHECK_EQUAL(Config{}.sizing.fallback_floor_cells, 128U);
+    const auto c = make_body(726018);
+    Scripted s(0x727a, 1, 128, {c});
+    const auto id = s.host.id_of(s.node, c);
+    s.host.inject(s.node, s.peers[0], ow::encode(undecodable_poll(s.host.stats(s.node), {id}, 1)));
+    const auto reply = reply_from(s.host, s.node, s.peers[0]);
+    const auto *fallback = std::get_if<ow::Reply>(&reply);
+    BOOST_REQUIRE(fallback != nullptr);
+    BOOST_CHECK_GE(fallback->cells.size(), std::min<std::uint64_t>(128, ROOM_AT_128));
+    BOOST_CHECK_LE(fallback->cells.size(), ROOM_AT_128);
+}
+
+namespace {
+/** An eight-cell poll whose residual is empty at every nonzero index, from a peer claiming `set_size` IDs, on a node
+ * holding only `id`. Cell 0 must count set_size (§6.1), and its syndromes equal the node's, so the only lower bound in
+ * the residual is the set-size difference. */
+ow::Poll empty_residual_poll(const Stats &stats, std::uint64_t id, std::uint64_t set_size, PollId poll_id) {
+    ow::Poll poll;
+    poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, poll_id};
+    poll.nonce[0] = static_cast<std::uint8_t>(poll_id);
+    poll.root = other_root(11);
+    poll.set_size = set_size;
+    poll.mode = 0;
+    poll.n = 8;
+    poll.cells = snowstorm_oracle::encode({id}, 0, 8);
+    poll.cells[0].count = static_cast<std::int32_t>(set_size);
+    return poll;
+}
+} // namespace
+
+namespace {
+/** A coding model with a known requirement, so the built-in policy's lower-bound handling can be checked without
+ * pinning the built-in model's provisional formula. */
+class PlusFiveModel final : public SizingModel {
+public:
+    std::uint64_t required_symbols(std::uint64_t difference) const noexcept override { return difference == 0 ? 1 : difference + 5; }
+    Rational decode_probability(std::uint64_t difference, std::uint64_t prefix) const noexcept override {
+        return {prefix >= required_symbols(difference) ? 1U : 0U, 1};
+    }
+    std::array<snowstorm::Byte, 32> digest() const noexcept override { return {}; }
+};
+} // namespace
+
+// v5.27 §6.8, "An empty cell is not an upper bound", with the built-in policy over a known model: a residual empty at
+// every lent nonzero index, from a peer whose set is 299 larger, gets at least max(floor, S(299)) cells, capped by
+// room, since the set-size difference is a lower bound on d that the empty cells can't lower. Mutation: reading the
+// empty cells as d=0 sends the floor, or 2*poll_cells, below S(299).
+BOOST_AUTO_TEST_CASE(T26_an_empty_residual_never_takes_the_builtin_below_the_floor_and_lower_bounds) {
+    const auto c = make_body(726019);
+    const auto model = std::make_shared<PlusFiveModel>();
+    Scripted s(0x727b, 1, 128, {c}, [model](Config &config) { config.sizing_model = model; });
+    const auto id = s.host.id_of(s.node, c);
+    constexpr std::uint64_t remote = 300;
+    s.host.inject(s.node, s.peers[0], ow::encode(empty_residual_poll(s.host.stats(s.node), id, remote, 1)));
+    BOOST_CHECK(s.host.last_error(s.node) == ApiError::ok);
+    const auto reply = reply_from(s.host, s.node, s.peers[0]);
+    const auto *fallback = std::get_if<ow::Reply>(&reply);
+    BOOST_REQUIRE(fallback != nullptr);
+    const auto bound = std::max<std::uint64_t>(Config{}.sizing.fallback_floor_cells, model->required_symbols(remote - 1));
+    BOOST_CHECK_GE(fallback->cells.size(), std::min(bound, ROOM_AT_128));
+    BOOST_CHECK_LE(fallback->cells.size(), ROOM_AT_128);
+    BOOST_CHECK(s.host.ledger(s.node).reports.empty());
+}
+
+// v5.27 retirement map, "Empty cell", for a host-supplied policy: one that reads the all-empty lent residual as no
+// difference and asks for 1 cell is still sent at least the floor from Config, capped by room. The policy saw the
+// residual empty at every nonzero index. The lower bounds bind the policy itself (§6.8): the core can't apply them to
+// a host policy's model, so only the floor is the core's here. Mutation: sending the policy's length unfloored.
+BOOST_AUTO_TEST_CASE(T26_a_host_policy_reading_an_empty_residual_still_gets_the_floor) {
+    const auto c = make_body(726020);
+    auto spy = std::make_shared<SpyPolicy>();
+    spy->fallback = 1;
+    Scripted s(0x727c, 1, 128, {c}, with_policy(spy));
+    const auto id = s.host.id_of(s.node, c);
+    constexpr std::uint64_t remote = 300;
+    s.host.inject(s.node, s.peers[0], ow::encode(empty_residual_poll(s.host.stats(s.node), id, remote, 1)));
+    BOOST_REQUIRE_EQUAL(spy->fallbacks.size(), 1U);
+    const auto &seen = spy->fallbacks[0];
+    BOOST_CHECK_EQUAL(seen.input.nonzero_residuals, 0U);
+    BOOST_CHECK_EQUAL(seen.input.zero_residuals, 7U);
+    BOOST_CHECK_EQUAL(seen.input.remote_set_size, remote);
+    const auto reply = reply_from(s.host, s.node, s.peers[0]);
+    const auto *fallback = std::get_if<ow::Reply>(&reply);
+    BOOST_REQUIRE(fallback != nullptr);
+    BOOST_CHECK_GE(fallback->cells.size(), std::min(Config{}.sizing.fallback_floor_cells, ROOM_AT_128));
+    BOOST_CHECK_LE(fallback->cells.size(), ROOM_AT_128);
 }
 BOOST_AUTO_TEST_SUITE_END()
