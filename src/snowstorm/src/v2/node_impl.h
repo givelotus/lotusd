@@ -16,6 +16,7 @@
 #include <snowstorm/schedule.h>
 #include "../peeler_engine.h"
 #include "../sketch_engine.h"
+#include "reference_check.h"
 #include <map>
 #include <set>
 namespace snowstorm::v2 {
@@ -299,6 +300,9 @@ private:
     bool in_id_a(ShortId id) const;
     void sync_ref(ShortId id, bool before);
     void ref_delta(ShortId id, Sign sign);
+    const std::vector<ShortId> &current_reference();
+    void ensure_reference_cells(std::size_t length);
+    void invalidate_reference() noexcept;
     template <typename F> void with_ref(ShortId id, F &&mutate) {
         const bool before = in_ref(id);
         mutate();
@@ -512,6 +516,11 @@ private:
     detail::Round round_;
     detail::RoundMemory memory_;
     std::optional<PollShape> next_shape_;
+    // §6.7: Ref's IDs and Encode(Ref) over a dense prefix, kept by ref_delta, so that replies of one
+    // round don't each encode the whole reference. Peer-chosen IDs reach these only through Ref.
+    std::vector<ShortId> reference_ids_;
+    bool reference_ids_valid_{};
+    std::vector<Cell> reference_cells_;
     std::uint64_t prefix_cells_{};  // §6.8: once nonzero, this epoch never returns to probing.
     std::optional<Time> scheduled_at_;
 

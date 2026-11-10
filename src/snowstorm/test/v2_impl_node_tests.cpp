@@ -19,6 +19,7 @@
 #include "../src/v2/node_vote_rules.h"
 #include "../src/v2/siphash.h"
 #include "../src/peeler_engine.h"
+#include "../src/v2/reference_check.h"
 namespace snowstorm::v2 {
 namespace {
 TxId make_id(std::uint64_t value, Byte tag) {
@@ -2726,6 +2727,185 @@ BOOST_AUTO_TEST_CASE(activation_beside_an_out_parent_blocks_at_once) {
     const auto stats = node.stats();
     BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::active);
     BOOST_CHECK(body_of(stats, child).blocked_by_dependency);
+}
+namespace {
+/** Random events on one node, with every reply shape that reaches the reference: a digest of all it
+ * sends and asks for, and of where it ends. */
+std::string reference_workload(std::uint64_t seed) {
+    std::mt19937_64 random(seed);
+    auto config = base_config(5, 1024);
+    SnowstormNode node(config);
+    std::string digest;
+    std::uint64_t hash = 14695981039346656037ULL;
+    const auto mix = [&](std::uint64_t value) { hash = (hash ^ value) * 1099511628211ULL; };
+    std::map<ShortId, TxHandle> pool;
+    std::map<FetchId, ShortId> fetches;
+    std::vector<std::pair<TxHandle, Incarnation>> tracked;
+    std::uint64_t next_name = 1;
+    Incarnation next_incarnation = 1;
+    JournalSeq seq = 1;
+    Time now = 1;
+    const auto fresh = [&] {
+        auto body = tx(next_name++);
+        pool[id_of(body)] = body;
+        return body;
+    };
+    const auto note = [&](const Actions &actions) {
+        for (const auto &action : actions) {
+            mix(action.index());
+            if (const auto *send = std::get_if<Send>(&action)) {
+                mix(send->peer);
+                for (const auto byte : send->bytes) mix(byte);
+            } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
+                mix(fetch->short_id);
+                fetches[fetch->fetch_id] = fetch->short_id;
+            }
+        }
+    };
+    const auto admit = [&](const TxHandle &body) {
+        const auto incarnation = next_incarnation++;
+        note(node.apply(TxAdmitted{{body, incarnation}, ++seq}, now));
+        tracked.emplace_back(body, incarnation);
+    };
+    const auto new_tip = [&] {
+        std::vector<AdmittedEntry> entries;
+        tracked.clear();
+        const auto count = random() % 3 == 0 ? 0 : random() % 40;
+        for (std::uint64_t i = 0; i < count; ++i) {
+            auto body = fresh();
+            entries.push_back({body, next_incarnation});
+            tracked.emplace_back(body, next_incarnation++);
+        }
+        fetches.clear();
+        note(node.apply(tip_event(std::move(entries), ++seq), now));
+    };
+    for (PeerId peer = 1; peer <= 8; ++peer) note(node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0));
+    new_tip();
+    for (int step = 0; step < 200; ++step) {
+        now += 1 + static_cast<Time>(random() % 300000);
+        switch (random() % 8) {
+        case 0: admit(fresh()); break;
+        case 1:
+            if (!tracked.empty()) {
+                const auto at = random() % tracked.size();
+                const auto [body, incarnation] = tracked[at];
+                note(node.apply(removal(body, incarnation, ++seq), now));
+                tracked.erase(tracked.begin() + static_cast<std::ptrdiff_t>(at));
+            }
+            break;
+        case 2:
+            if (!fetches.empty()) {
+                // A fetch ends in a failure, or the body arrives.
+                auto it = fetches.begin();
+                std::advance(it, static_cast<std::ptrdiff_t>(random() % fetches.size()));
+                BodyOutcome outcome;
+                outcome.fetch_id = it->first;
+                const auto body = pool.at(it->second);
+                if (random() % 2 == 0) {
+                    outcome.status = BodyStatus::not_found;
+                    outcome.binding = BodyBinding::unbound;
+                    note(node.apply(outcome, now));
+                } else {
+                    outcome.status = BodyStatus::held;
+                    outcome.binding = BodyBinding::matched;
+                    outcome.body_tx_hash = body->tx_hash();
+                    note(node.apply(outcome, now));
+                    admit(body);
+                }
+                fetches.erase(it);
+            }
+            break;
+        case 3: note(node.apply(EpochCutRequest{}, now)); break;
+        case 4:
+            if (random() % 2 == 0) new_tip();
+            break;
+        default: {
+            now += 20000000;
+            const auto opened = node.apply(TimerFired{}, now);
+            note(opened);
+            const auto advertised = node.stats().advertised_ids;
+            std::vector<ShortId> strangers;
+            for (int i = 0; i < 6; ++i) strangers.push_back(id_of(fresh()));
+            std::vector<ShortId> reference = node.stats().reference;
+            for (const auto &action : opened) {
+                const auto *send = std::get_if<Send>(&action);
+                if (send == nullptr) continue;
+                const auto poll = std::get<Poll>(*parse(send->bytes).message);
+                switch (random() % 4) {
+                case 0: note(node.apply(WireMessage{send->peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now)); break;
+                case 1: {
+                    auto asserted = advertised;
+                    asserted.insert(asserted.end(), strangers.begin(), strangers.begin() + static_cast<std::ptrdiff_t>(random() % 3));
+                    std::sort(asserted.begin(), asserted.end());
+                    asserted.erase(std::unique(asserted.begin(), asserted.end()), asserted.end());
+                    if (!asserted.empty() && random() % 3 == 0) asserted.erase(asserted.begin());
+                    note(node.apply(WireMessage{send->peer, frame(diff_for(poll, advertised, asserted))}, now));
+                    break;
+                }
+                default: {
+                    // Fallback cells, of a length that moves about, that may or may not fully decode.
+                    const std::size_t length = 1 + random() % 64;
+                    Reply reply;
+                    reply.header = poll.header;
+                    reply.root_vote.fill(0x77);
+                    reply.cells.resize(length);
+                    std::vector<ShortId> members = reference;
+                    for (std::size_t i = 0; i < random() % strangers.size(); ++i) members.push_back(strangers[i]);
+                    std::sort(members.begin(), members.end());
+                    members.erase(std::unique(members.begin(), members.end()), members.end());
+                    if (!members.empty() && random() % 3 == 0) members.erase(members.begin() + static_cast<std::ptrdiff_t>(random() % members.size()));
+                    for (const auto id : members) {
+                        ScheduleIterator it(id, length - 1);
+                        while (const auto index = it.next()) (void)cell_add(reply.cells[static_cast<std::size_t>(*index)], id, Sign::positive);
+                    }
+                    reply.set_size = members.size();
+                    note(node.apply(WireMessage{send->peer, frame(reply)}, now));
+                    break;
+                }
+                }
+            }
+            break;
+        }
+        }
+    }
+    const auto stats = node.stats();
+    mix(stats.epoch);
+    for (const auto id : stats.reference) mix(id);
+    for (const auto id : stats.advertised_ids) mix(id);
+    for (const auto byte : stats.working_root) mix(byte);
+    mix(stats.counters.peel_contradictions);
+    mix(stats.counters.reconstruction_mismatches);
+    mix(stats.counters.rescues_deferred);
+    mix(stats.counters.cuts_performed);
+    for (const auto &item : stats.items) { mix(item.count_in); mix(item.count_out); mix(item.run_length); mix(item.run_score); }
+    digest = std::to_string(hash) + ":" + std::to_string(stats.reference.size());
+    return digest;
+}
+} // namespace
+/** The cached Encode(Ref) changes nothing: the same events give the same bytes, votes and state with
+ * the cache and with a fresh encoding at every use, and it equals that encoding at every use. */
+BOOST_AUTO_TEST_CASE(cached_reference_matches_a_full_encoding) {
+    std::set<std::string> seen;
+    for (std::uint64_t seed = 1; seed <= 12; ++seed) {
+        detail::reference_cache_disabled = false;
+        detail::reference_cache_check = false;
+        const auto cached = reference_workload(seed);
+        detail::reference_cache_disabled = true;
+        const auto full = reference_workload(seed);
+        detail::reference_cache_disabled = false;
+        BOOST_CHECK_EQUAL(cached, full);
+        seen.insert(cached);
+        detail::reference_cache_check = true;
+        const auto mismatches = detail::reference_mismatches.load();
+        const auto cell_checks = detail::reference_cell_checks.load();
+        const auto checks = detail::reference_checks.load();
+        BOOST_CHECK_EQUAL(reference_workload(seed), cached);
+        BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
+        BOOST_CHECK_GT(detail::reference_checks.load(), checks);
+        BOOST_CHECK_GT(detail::reference_cell_checks.load(), cell_checks + 50);
+        detail::reference_cache_check = false;
+    }
+    BOOST_CHECK_GT(seen.size(), 8U);
 }
 /** A residual-only append changes nothing a run does, on dense and on sparse indices. */
 BOOST_AUTO_TEST_CASE(residual_only_append_matches_a_full_append) {
