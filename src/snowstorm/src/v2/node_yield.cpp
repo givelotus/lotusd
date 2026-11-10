@@ -92,6 +92,7 @@ void SnowstormNode::Impl::settle_yield_candidates() {
         const auto id = round.yield_watch[i];
         yield_supported_.push_back(id);
         if (!yield_candidate_kind(id)) continue;
+        continue; // Experiment: the yield is disabled, so no candidate is kept and no trial opens.
         yield_candidates_.push_back(id);
     }
 }
