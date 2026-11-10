@@ -26,6 +26,7 @@ SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntr
     const auto inputs = entry.tx->spent_inputs();
     for (const auto &input : inputs) spent_.emplace(input, body);
     indexed_inputs_ += inputs.size();
+    body->admitted = now_;
     ++open_bodies_;
     // Closure reads a new parent for its active children, and a shared or marked outpoint moves the sets.
     if (!spends_alone(body) || has_active_child(body)) walk_stale_ = true;
@@ -99,19 +100,10 @@ Item &SnowstormNode::Impl::fresh_item(ShortId id, Preference preference) {
     }
     return it->second;
 }
-/** §5.1: A is the sketch. An ID already in O counts once in the cumulative raw set. */
-void SnowstormNode::Impl::advertise(ShortId id) {
-    (void)sketch_.add(id);
-    if (frozen_id_count_ != 0 && has_body_class(id, BodyClass::frozen)) ++advertised_frozen_;
-}
-void SnowstormNode::Impl::stop_advertising(ShortId id) {
-    (void)sketch_.remove(id);
-    if (frozen_id_count_ != 0 && has_body_class(id, BodyClass::frozen)) --advertised_frozen_;
-}
 void SnowstormNode::Impl::make_active(BodyPtr body, Preference fresh_preference) {
     with_ref(body->id, [&] {
         auto &item = fresh_item(body->id, fresh_preference);
-        if (item.active_bodies++ == 0) advertise(body->id);
+        if (item.active_bodies++ == 0) (void)sketch_.add(body->id);
     });
     body->cls = BodyClass::active;
     --open_bodies_;
@@ -239,7 +231,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
         const bool before = in_ref(id);
         {
             auto &item = fresh_item(id, Preference::out);
-            if (item.active_bodies++ == 0) advertise(id);
+            if (item.active_bodies++ == 0) (void)sketch_.add(id);
             body->cls = BodyClass::active;
             --open_bodies_;
             ++active_bodies_;
@@ -305,7 +297,7 @@ void SnowstormNode::Impl::remove_tracked(BodyPtr body) {
     with_ref(id, [&] {
         const auto item = items_.find(id);
         if (--item->second.active_bodies == 0) {
-            stop_advertising(id);
+            (void)sketch_.remove(id);
             // §5.3: the item's lifetime ends with its last active body.
             const bool pending = item->second.pending;
             items_.erase(item);
@@ -818,7 +810,6 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
 }
 void SnowstormNode::Impl::clear_sketch() {
     sketch_.clear();
-    advertised_frozen_ = 0;
     cached_cells_ = 0;
     sparse_probe_cached_ = false;
 }
@@ -879,6 +870,8 @@ void SnowstormNode::Impl::perform_cut() {
     select_open_bodies(selected, deferred);
     ++counters_.cuts_performed;
     last_cut_ = now_;
+    epoch_started_ = now_;
+    epoch_rounds_ = 0;
     cut_due_ = false;
     due_from_open_set_ = false;
     latched_k_ = 0;
@@ -976,19 +969,18 @@ void SnowstormNode::Impl::freeze() {
         if (body.in_w) frozen.batch.push_back({body.key(), body.incarnation, body.tx});
     }
     batch.size = frozen.batch.size();
+    batch.cut = epoch_started_.value_or(now_);
+    batch.frozen = now_;
     batches_.push_back(std::move(batch));
     walk_stale_ = true;
-    {
-        std::vector<ShortId> frozen_ids;
-        collect_frozen_ids(frozen_ids);
-        frozen_id_count_ = frozen_ids.size();
-    }
     prefix_index_.emplace(prefix_root_, k);
     // Released first, so no ref_delta runs against replies that are about to go.
     release_round();
     make_records_dormant();
     clear_repairs();
-    catchup_frozen_ = true;
+    // §5.5 step 2: the bodies returning to U lose their items, and with them any name. A drop that
+    // later takes one as a loser finds its record already ended.
+    withdraw_discarded_names();
     for (const auto &body : bodies_) {
         if (body.in_w) {
             body.cls = BodyClass::frozen;
@@ -1022,7 +1014,6 @@ void SnowstormNode::Impl::freeze() {
     next_shape_.reset();
     prefix_cells_ = 0;
     sizing_policy_->on_epoch_rollover();
-    clear_catchup_sizing();
     end_cut_pacing();
     if (open_bodies_ != 0) cut_due_ = true;
     out_.emplace_back(std::move(frozen));
