@@ -2210,6 +2210,42 @@ void yield_cases() {
         n.apply_yield(back);
         CHECK(n.items().at(yv.id).finality == s::Final::in && !n.items().at(x.id).stored_in);
     }
+    // §12 (v5.31, C4): at most M+P IDs per direction. With the IN record full, a candidate with no entry is
+    // left not ready and counted refused; one with an IN entry already adds none and stays ready. One short
+    // of the cap, a single new entry fits. A rival that would add an OUT entry past a full OUT record isn't
+    // modelled, as the text doesn't say which candidate it leaves not ready.
+    {
+        const auto b = body(231, {confirmed(231)});
+        const auto b0 = body(232, {confirmed(232)});
+        s::Model n({});
+        n.tip(std::vector<o::Body>{b, b0});
+        n.final_out(b0.id);
+        auto state = n.yield_state();
+        state.direction_cap = 3;
+        for (const u64 id : {9001, 9002, 9003}) state.directions[id] = o::vote::yield::Direction::in;
+        const auto full = s::plan_yield(state, {b0.id});
+        CHECK(full.candidates == s::IdSet{b0.id} && full.ready.empty() && full.refused == s::IdSet{b0.id});
+        CHECK(full.yield_working == n.working() && !full.cap_unmodelled);
+        state.directions.erase(9003);
+        state.directions[b0.id] = o::vote::yield::Direction::in;
+        const auto entered = s::plan_yield(state, {b0.id});
+        CHECK(entered.ready == s::IdSet{b0.id} && entered.refused.empty() && !entered.cap_unmodelled);
+        state.directions.erase(b0.id);
+        const auto room = s::plan_yield(state, {b0.id});
+        CHECK(room.ready == s::IdSet{b0.id} && room.refused.empty() && !room.cap_unmodelled);
+        state.directions.erase(9002);
+        state.direction_cap.reset();
+        CHECK(s::plan_yield(state, {b0.id}).refused.empty());
+        const auto x = body(233, {confirmed(233)}, 1), yv = body(234, {confirmed(233)}, 2);
+        s::Model m({});
+        m.tip(std::vector<o::Body>{x, yv});
+        m.final_in(x.id);
+        auto rivals = m.yield_state();
+        rivals.direction_cap = 1;
+        rivals.directions[9001] = o::vote::yield::Direction::out;
+        const auto past = s::plan_yield(rivals, {yv.id});
+        CHECK(past.ready == s::IdSet{yv.id} && past.rivals == std::set<o::Key>{x.key} && past.cap_unmodelled);
+    }
     // v5.31 C1: Z, a third spender retired here, is pinned while Y, which a yield moved IN, is
     // stored IN; it isn't ready and W_y keeps Y. P1: with Y stored OUT, Z isn't pinned, and Y is
     // left as it is, with no mirror rule and no OUT entry.

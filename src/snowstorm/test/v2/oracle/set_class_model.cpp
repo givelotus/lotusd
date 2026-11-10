@@ -725,6 +725,21 @@ YieldPlan plan_yield(const YieldState &state, const IdSet &supported) {
     for (const auto id : plan.candidates) {
         if (moved(id) != Direction::out) ready.insert(id);
     }
+    // §12 (v5.31, C4): "At most M+P IDs per direction ... At the cap a yield that would add an entry leaves that
+    // candidate not ready, counted as yield_moves_refused." A candidate with no entry would add one IN.
+    const auto entries = [&](Direction d) {
+        return static_cast<u64>(std::count_if(yield_directions_.begin(), yield_directions_.end(), [d](const auto &e) { return e.second == d; }));
+    };
+    if (state.direction_cap && entries(Direction::in) >= *state.direction_cap) {
+        for (auto it = ready.begin(); it != ready.end();) {
+            if (!moved(*it)) {
+                plan.refused.insert(*it);
+                it = ready.erase(it);
+            } else {
+                it = std::next(it);
+            }
+        }
+    }
     // C1: pinned, when a direct rival W_y would take OUT is active and stored IN now and an earlier
     // yield moved it IN. A rival already stored OUT doesn't pin (P1).
     for (auto it = ready.begin(); it != ready.end();) {
@@ -845,6 +860,16 @@ YieldPlan plan_yield(const YieldState &state, const IdSet &supported) {
     plan.followers = last.followers;
     plan.rivals = last.rivals;
     plan.yield_working = last.working;
+    if (state.direction_cap) {
+        u64 new_ready = 0, new_followers = 0, new_out = 0;
+        for (const auto id : plan.ready) new_ready += !moved(id);
+        for (const auto id : plan.followers) new_followers += !moved(id);
+        for (const auto &key : plan.rivals) new_out += !moved(bodies_.at(key).body.id);
+        // At a full IN record the candidates' own entries are refused above; what's left is a record filling part-way,
+        // or entries for followers or rivals at the cap, where the text doesn't say which candidate is left not ready.
+        const u64 cap = *state.direction_cap, in = entries(Direction::in), out = entries(Direction::out);
+        plan.cap_unmodelled = (in < cap ? in + new_ready + new_followers > cap : new_followers != 0) || out + new_out > cap;
+    }
     return plan;
 }
 YieldState Model::yield_state() const {
@@ -853,6 +878,8 @@ YieldState Model::yield_state() const {
     state.items = items_;
     state.final_out_items = final_out_items_;
     state.directions = yield_directions_;
+    // §12: M+P per direction, P=2M+32.
+    if (config_.max_set_size <= (UINT64_MAX - 32) / 3) state.direction_cap = 3 * config_.max_set_size + 32;
     state.contested = [this](const Key &key) { return contested(key); };
     return state;
 }

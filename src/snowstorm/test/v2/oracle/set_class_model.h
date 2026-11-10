@@ -86,6 +86,11 @@ struct YieldPlan {
     IdSet followers;               ///< Supported descendants taken IN.
     std::set<Key> yield_working;   ///< W_y.
     std::set<Key> rivals;          ///< Direct rivals of ready candidates' bodies, taken OUT.
+    /** §12 (v5.31, C4): candidates left not ready because the IN direction was at the cap. */
+    IdSet refused;
+    /** §12: the yield would add an entry past the cap other than a candidate's own at a full IN record, or fill the
+     * record part-way; the text doesn't say which entries go first, so the plan isn't the contract's there. */
+    bool cap_unmodelled{};
 };
 /** §6.11: what a yield plan reads. A Model gives its own; a harness builds one from an observed
  * state, with `contested` unset where no mark can apply. */
@@ -94,6 +99,8 @@ struct YieldState {
     std::map<u64, Item> items;
     std::map<u64, Item> final_out_items;  ///< FINAL-out items of retired IDs, where `items` lacks them.
     std::map<u64, vote::yield::Direction> directions;  ///< S1: earlier yields since the last performed cut (v5.32).
+    /** §12 (v5.31, C4): at most this many IDs per direction, M+P; unset, no cap. */
+    std::optional<u64> direction_cap;
     std::function<bool(const Key &)> contested;
 };
 /** §8.2: an item in a conflict set has the larger cap. */
