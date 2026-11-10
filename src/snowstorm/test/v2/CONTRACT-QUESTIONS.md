@@ -204,3 +204,12 @@ v5.32 supersedes the v5.28 to v5.31 entries above wherever they touch the return
 - **Restored and removed.** The v5.27 return-step cases and the three pacing cases are restored from their v5.27 text. Removed: `kept_evidence_tests.cpp` as a whole (the kept active conflict, the kept record, the Pending marker, the kept-run relatch and both N1 marker-cap cases), the idle polling bound, the marker yield-fetch case and the C5 removal-marker case.
 - **Oracles.** `cut_model` and `vote_model`'s latch are back to their v5.27 rule. `set_class_model` restores the return step and §7.4 item 1 for `W` nonempty, and drops markers. `capture_model` never held marker state.
 - **L7's drop no-op** is host behaviour. The core-side row checks one withdrawal at the freeze and none at a later cut.
+
+## From contract v5.36
+
+v5.36 records the owner's decision "query the previous epoch". It supersedes every entry above that touches catch-up or the yield.
+
+- **Removed, as V2-TEST-RETIREMENT's v5.36 section lists.** The T27 yield cases, the D15 cases that use mode 2 (T32's subset case and T42 to T46), `set_class_model`'s yield plan, `capture_model`'s cumulative capture, `wire_model`'s mode 2 and REPAIR scope 1, the harness yield-root check and `YieldCounters`. Each removal was folded into the commit that wrote it, so no commit on this branch adds them. The three T18 cases that sat beside the catch-up cases never used it, and they now live in `reference_tests.cpp`.
+- **New.** `behind_tests.cpp` holds the revised retired-child trace and the B/B0 race (T27), and the node three epochs behind, the responder without a record and the subset node (T32). `repair_tests.cpp` holds the mode 2 and scope 1 rows and the `repair_serve_interval` case. Each was first shown failing against a scripted wrong behaviour or a broken oracle copy, as its commit says.
+- **Scripted historical state.** In the two T27 cases, scripted peers state §6.4 step 3's historical state by hand: raw and candidates IDs(E_e), root ρ(O_e), and no exclusions. The T32 cases use live responders instead.
+- **"Recovers at the tip."** The subset case reads this as freezing the new tip's common set with its peers. It asserts the frozen root and a shared prefix. It doesn't assert a round count, since the text gives none.
