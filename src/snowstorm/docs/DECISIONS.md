@@ -577,7 +577,7 @@ Applied at the coordinator's direction from the delta review in `docs/plans/snow
 - **The floor (F2).** Per the review's list. Refinement: its "a flap across 7 clears nothing" holds only with K at most `D`. Coming back below K lowers K, which clears runs under the old rule, so §8.1 says so.
 - **The bound (F3).** `y=K-floor(K/5)` and **+18, which costs one round at most and fixes the literal worst case** where the mark wins at step 3. It moves K=22 from 30 to 31, and K=19 stays at 30. **A cost the review counts in rounds only:** with silent peers rounds can double to 16 s under §6.9, so 73 rounds can be many minutes. On the node, a K=8, 2 silent seed took 81 simulated seconds to end. K=7, 8 and 9 stay out with two silent peers. K=8 sits one round from the 42-round run, so a change there is possible and not relied on.
 - **Pacing (F4).** Hand reasoning, not run. **It could disturb variant B's cells** at low arrival rates with spread, by about one interval and possibly more, since a voted-down body repeating until peers fetch it is exactly what it paces. `min_cut_interval`'s failure mechanism doesn't arise by reasoning, since an arrival ends the pacing. Accepting the churn instead stays open.
-- **Q25.** Stated that a host policy can't choose a cumulative length, the node's reading. Adding a bank to the interface was the alternative, and it changes a virtual signature for no known need.
+- **The cumulative sizing bank** (removed in v5.36 with cumulative catch-up). Stated that a host policy couldn't choose a cumulative length, the node's reading. Adding a bank to the interface was the alternative, and it changed a virtual signature for no known need.
 - **Q26.** Marked unverified, no budget.
 
 ## Contract v5.6.1: closure and a child no conflict step kept
@@ -929,7 +929,7 @@ Written at the coordinator's direction.
 
 ## Contract v5.33: unreachable yield-fetch text removed
 
-Written at the coordinator's direction, from the test lane's and node lane's Q42.
+Written at the coordinator's direction, from a test lane and node lane question on the yield fetch, removed with the yield in v5.36.
 
 - **Reading.** Under v5.32, removal ends an item's lifetime (§8.4), and no marker is kept, so a removed retired body's ID has no FINAL-out item and isn't a yield candidate. An in-rival needs a tracked body by definition. So v5.29's yield fetch "for a retired body the host removed" can't arise, and neither can v5.32's review finding M1, a yield-fetch body in `U` withdrawn at a cut.
 - **Removed:** the yield fetch, its §12 bound and `yield_fetches`; the M1 test row.

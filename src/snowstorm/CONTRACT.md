@@ -67,7 +67,7 @@ From the daemon review's one-shot count finding and the node lane's `yield_liste
 
 ## What contract v5.33 changes for the node and tests
 
-By reading, from the test lane's and node lane's Q42. **No behaviour change and no wire change.** Removing a retired item's last body ends the item (§§5.3, 8.4), and v5.32 keeps no marker, so every yield candidate has a tracked body and v5.29's yield fetch can't arise. **Where this section differs from the sections below, this section wins:** their yield-fetch clauses and `yield_fetches` no longer apply.
+By reading, from a test lane and node lane question on the yield fetch, removed with the yield in v5.36. **No behaviour change and no wire change.** Removing a retired item's last body ends the item (§§5.3, 8.4), and v5.32 keeps no marker, so every yield candidate has a tracked body and v5.29's yield fetch can't arise. **Where this section differs from the sections below, this section wins:** their yield-fetch clauses and `yield_fetches` no longer apply.
 
 | Item | Class | Change | Owner |
 |---|---|---|---|
@@ -481,7 +481,7 @@ Against `bed2f95f91` on `snowstorm/node-impl`. K=37's `a`, `g`, 24/19, bound, `T
 | Floor, §§1.4, 6.9, 8.1 | `7 <= sample_size`. `D<7` opens no round, responders answer, an open round finishes, marks and clocks stay. The table and digest keep K=3 up | `node.cpp` `validated()`, `limits.cpp:18`, `node_round.cpp:30`, `node_idle.cpp:23,27`. Leave `run_table.cpp`'s domain alone | Any oracle gate on 3. `vote_model.h:46`'s stale comment | See below: 148 of 350 acceptance cases, and `v2_impl_node_tests.cpp`'s 22 uses of `connected_node(3)` |
 | Bound, §8.5 | `max(30, L+18)` with `L` at `y=K-floor(K/5)`. 69, 43, 38, 73, 47, 47, 37, 34, 50, 39 at K=7 to 16, 37, 32, 30, 38, 33, 31, 30, 30, 32 at K=17 to 25, and 30 from K=26. Provisional | `default_contested_bound` in `run_table.cpp`: two constants | `set_class_model.h:104` default | `derived_contested_bound_table` in `v2_impl_node_tests.cpp`, drop K=3 to 6 and take these values |
 | Pacing, §§5.4, 6.9 | A repeated identical automatic idle cut opens its next round no sooner than `previous start + idle_poll_interval`. A changed `U`, a freeze, a rollover or a tip ends it. Provisional, not run | `node_idle.cpp`, `node_round.cpp`: one root and a flag | `cut_model` if it models round opening | T18. **Simulator: rerun variant B's spread cells before relying on it** |
-| Q25, §6.8 | A host `SizingPolicy` holds the normal bank only and can't choose a cumulative length. The node's reading stands | None | None | None |
+| Cumulative sizing bank, §6.8 (removed in v5.36) | A host `SizingPolicy` held the normal bank only and couldn't choose a cumulative length. Moot since cumulative catch-up was removed | None | None | None |
 | Q26, §12 | The estimate is marked unverified. No budget | None. Don't add one. A benchmark would settle it | None | None |
 | §8.5 cases | The T27 three-way case. A relatch past the bound | None expected | `constraint_scenario.h` for the three-way | T27 |
 | Simulator | **§13's cells need a rerun with the fallback.** The simulator's own directory isn't touched here | | | |
