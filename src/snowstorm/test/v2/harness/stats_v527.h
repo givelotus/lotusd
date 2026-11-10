@@ -15,6 +15,7 @@
 //   Counters::fallback_decoded_full, fallback_decoded_partial, fallback_undecoded, rescue_completions
 //   Stats::sizing_digest            SizingModel::digest(), all zero with no table
 //   Counters::yield_trial_rounds, yields   v5.29 §§6.11,10 (v5.33 removes yield_fetches)
+//   Counters::yield_moves_refused          v5.31 §§6.11,10,12 (C4)
 #pragma once
 #include <snowstorm/v2/stats.h>
 #include <array>
@@ -79,5 +80,9 @@ template <class S> std::optional<YieldCounters> yield_counters(const S &s) {
     } else {
         return std::nullopt;
     }
+}
+template <class S> std::optional<std::uint64_t> yield_moves_refused(const S &s) {
+    if constexpr (requires { s.counters.yield_moves_refused; }) return static_cast<std::uint64_t>(s.counters.yield_moves_refused);
+    else return std::nullopt;
 }
 } // namespace snowstorm::v2::test::v527

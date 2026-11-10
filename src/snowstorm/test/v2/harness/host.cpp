@@ -318,6 +318,7 @@ public:
             state.items[item.item] = i;
         }
         state.directions = owner.yield.directions;
+        state.direction_cap = s.limits.max_item_records; // §12: M+P per direction (v5.31, C4).
         return state;
     }
     /** §6.11: a mode=2 reply to a poll of the open round, and the IDs it lists as committed positives: the
@@ -501,34 +502,38 @@ public:
             // No candidates: W_y is W, and no trial is due.
             w.expected_root = working;
             w.basis = "nothing supported in the latest ordinary round";
-        } else if (w.supported && !owner.marks_possible && !owner.relaxed && !buckets && after.counters.contested_sets == 0 && !w.directions_unknown &&
-                   w.previous_failed_trial) {
-            const auto plan = o::set_class::plan_yield(yield_state_of(owner, after), *w.supported);
+        } else if (const auto plan = w.supported && !owner.marks_possible && !owner.relaxed && !buckets && after.counters.contested_sets == 0 &&
+                                         !w.directions_unknown && w.previous_failed_trial
+                                     ? std::optional(o::set_class::plan_yield(yield_state_of(owner, after), *w.supported))
+                                     : std::nullopt;
+                   plan && !plan->cap_unmodelled) {
             std::set<TxKey> yield_set;
             for (const auto &key : prefix) yield_set.insert(key);
-            for (const auto &key : plan.yield_working) yield_set.insert({key.txid, key.hash});
+            for (const auto &key : plan->yield_working) yield_set.insert({key.txid, key.hash});
             const Root yield_root = oracle_root(yield_set);
             // v5.31 (C1): a trial also needs a ready candidate.
-            w.trial = may_trial && !plan.ready.empty() && yield_root != working;
-            w.basis = "supported " + std::to_string(w.supported->size()) + " candidates " + std::to_string(plan.candidates.size()) + " ready " +
-                      std::to_string(plan.ready.size()) + " followers " + std::to_string(plan.followers.size()) + " rivals " + std::to_string(plan.rivals.size()) +
-                      " W_y " + std::to_string(plan.yield_working.size()) + (yield_root == working ? " (the working root)" : "") + " live run " +
-                      std::to_string(after.root_run_length) + " after failed trial " + std::to_string(!may_trial);
+            w.trial = may_trial && !plan->ready.empty() && yield_root != working;
+            w.basis = "supported " + std::to_string(w.supported->size()) + " candidates " + std::to_string(plan->candidates.size()) + " ready " +
+                      std::to_string(plan->ready.size()) + " followers " + std::to_string(plan->followers.size()) + " rivals " + std::to_string(plan->rivals.size()) +
+                      " W_y " + std::to_string(plan->yield_working.size()) + (yield_root == working ? " (the working root)" : "") + " live run " +
+                      std::to_string(after.root_run_length) + " after failed trial " + std::to_string(!may_trial) +
+                      (plan->refused.empty() ? "" : " refused " + std::to_string(plan->refused.size()));
             w.expected_root = w.trial ? yield_root : working;
             if (w.trial) {
                 std::set<std::uint64_t> prefix_ids, yield_ids;
                 for (const auto &b : after.bodies) {
                     if (b.body_class == BodyClass::frozen) prefix_ids.insert(b.item);
-                    if (plan.yield_working.contains(to_oracle(b.key))) yield_ids.insert(b.item);
+                    if (plan->yield_working.contains(to_oracle(b.key))) yield_ids.insert(b.item);
                 }
                 w.proof_ids = o::capture::trial_proof_ids(prefix_ids, yield_ids);
-                w.plan = plan;
+                w.plan = *plan;
             }
         } else {
             // Unknown support: the poll check only requires a trial to be possible.
             w.basis = std::string("not recomputed:") + (!w.supported ? " support unknown" : "") + (owner.marks_possible ? " marks" : "") +
                       (owner.relaxed ? " relaxed" : "") + (buckets ? " buckets" : "") + (after.counters.contested_sets != 0 ? " contested" : "") +
-                      (w.directions_unknown ? " directions unknown" : "") + (!w.previous_failed_trial ? " previous round unknown" : "");
+                      (w.directions_unknown ? " directions unknown" : "") + (!w.previous_failed_trial ? " previous round unknown" : "") +
+                      (plan && plan->cap_unmodelled ? " direction cap" : "");
             bool other = false;
             for (const auto &action : actions) {
                 const auto *send = std::get_if<Send>(&action);
