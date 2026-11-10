@@ -153,7 +153,7 @@ void SnowstormNode::Impl::handle_repair_request(PeerId peer, detail::PeerState &
         return;
     }
     auto &timing = peer_timing_.find(peer)->second;
-    const auto limited = timing.repair_served.has_value() && now_ - *timing.repair_served < config_.catchup_serve_interval;
+    const auto limited = timing.repair_served.has_value() && now_ - *timing.repair_served < config_.repair_serve_interval;
     if (limited) {
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;

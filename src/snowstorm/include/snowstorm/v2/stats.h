@@ -166,12 +166,11 @@ struct Counters {
     std::uint64_t contested_marks_dropped{};
     std::uint64_t rescues_deferred{};
     std::uint64_t gate_fetches{};
-    std::uint64_t catchup_rounds{};
     std::uint64_t repairs_started{};
     std::uint64_t repair_polls{};
     std::uint64_t repair_bodies{};
     std::uint64_t repair_aborted{};
-    /** §10: timely fallback REPLYs of a normal or catch-up round, by how their first peel ended:
+    /** §10: timely fallback REPLYs of a round, by how their first peel ended:
      * fully decoded, partly decoded, or with nothing decoded (an over-limit peel commits nothing).
      * A reply refused before the peel, or whose peel contradicted its cells, isn't counted. */
     std::uint64_t fallback_decoded_full{};
