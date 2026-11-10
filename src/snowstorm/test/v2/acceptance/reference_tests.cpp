@@ -1,5 +1,8 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
+//
+// T18 with auto_cut off: K relatches at a rollover (§8.1), and a reply after a freeze or a return step that selects
+// nothing decodes against the new reference (§6.7).
 #include "fixture_v2.h"
 #include "peer_script.h"
 #include "round_driver.h"
