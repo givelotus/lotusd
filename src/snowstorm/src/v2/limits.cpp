@@ -5,6 +5,7 @@
 #include <snowstorm/v2/evidence.h>
 #include <snowstorm/v2/wire.h>
 #include "../sketch_engine.h"
+#include "node_vote_rules.h"
 #include <algorithm>
 namespace snowstorm::v2 {
 namespace {
@@ -15,7 +16,7 @@ constexpr std::uint64_t INDEX_CEILING = (std::uint64_t{1} << 39) - 1;
 ApiError derive_limits(std::uint64_t m, std::uint32_t sample_size, std::uint32_t peers,
                        std::uint64_t max_indexed_inputs, std::uint64_t max_inputs_per_body,
                        Limits &out) noexcept {
-    if (m == 0 || m > MAX_M || sample_size < 3 || sample_size > MAX_SAMPLE_SIZE || peers > MAX_D) return ApiError::invalid_argument;
+    if (m == 0 || m > MAX_M || sample_size < rules::MIN_K || sample_size > MAX_SAMPLE_SIZE || peers > MAX_D) return ApiError::invalid_argument;
     Limits l{};
     l.max_set_size = m;
     l.max_peers = peers;
