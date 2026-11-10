@@ -80,6 +80,7 @@ void SnowstormNode::Impl::return_step() {
         record.waited = false;
         record.recovery_epoch = 0;
     }
+    walk_stale_ = true;
     for (auto &body : bodies_) {
         if (body.cls == BodyClass::active) { --active_bodies_; }
         else if (body.cls == BodyClass::retired) { --retired_bodies_; }

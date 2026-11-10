@@ -320,3 +320,22 @@ At the merge, each peel and each `missing` is one call: `handle_diff`, `handle_f
 
 So the worst case is about one recompute per chained body, 10,000 of them at about 1.7 ms on average here, not 1,024 at 2.6 ms. The default budget refused 856 polls in that run, against 6,387 served. The driver sends far faster than a real peer, so this shows what the budget allows, not a rate seen on a network. Each step is short, so the owner stays responsive between frames. An activated child stored OUT with no rival can't change W, so its own flags could be updated without a walk, which would remove most of this. That isn't built, and the check the node would need is the one `recompute_candidate` runs now.
 
+## Q34. An activated child with no rival updates itself (§8.5), and a parent that arrives after its child
+
+**What changed.** A body made active only because it has a tracked parent no longer walks every body. Stored OUT, with no other spender and no mark on its inputs, it is no candidate, so W can't move, and as it isn't kept it unmeets no child. `update_alone_flags` works out what `recompute_candidate` would for that body and its item. This closes part of L4. Anything else still walks, and so does the first activation after a change a walk hasn't seen (`walk_stale_`): a new body that shares an outpoint, carries a mark or has an active child, any removal, a return step, a freeze or a tip.
+
+**How it's checked.** `an_activated_child_alone_matches_the_walk` compares every step of a workload with the walking path: every action, root, body and item, with fans, chains and conflicts whose parents arrive in any order, and frames of one ID and of many. 10,000 seeds, about 44,000 updates, no difference. Under the reference check, a walk runs beside each update and compares every body's flags and clock, every item and every mark. The acceptance suite runs that way too.
+
+Three `walk_stale_` sites survive mutation: removal, the return step and the freeze. A walk or the spends-alone test follows each in the cases tried, so by reading they may be redundant. They stay, as they only cost a walk.
+
+**Cost.** Release, 10,000 bodies, no host:
+
+| Path | Walking | Now |
+|---|---:|---:|
+| Fetched and admitted, parents first | 20.5 s, 10,005 walks | 0.020 s, 6 walks |
+| One ID per poll, for 1 simulated second, 6,387 frames | 10.1 s | 1.9 s |
+
+What's left of the second is the poll's own peel and encoding, which the budget does charge for. A frame of many IDs is unchanged at 0.015 to 0.035 s. L4 stays open for what still walks: a body with a rival, an IN item, or a change above, once per `apply`.
+
+**An older departure, found by this work and left as it is.** A targeted admission recomputes on a rival, an IN item, a twin or a tracked parent, and not on an active child. So a parent arriving after its active child leaves W as it was until the next walk. In a scratch case, a child in W kept `effective_in` and the same root after its parent's admission, and went out at the next round's end. §8.5 says `O ∪ W` is always dependency-closed, and §8.6 says a constraint change clears the run at once. §1.5 item 5 keeps an honest host from sending a child ahead of an in-mempool parent, which narrows it. A parent reaching the mempool later is still a route. Adding `has_active_child` to that test is one line, and it changes behaviour, so it's for a decision. This work matches the code as it stands, and the new body marks the walk stale, so nothing here makes it worse.
+
