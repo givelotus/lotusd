@@ -63,6 +63,8 @@ struct BodyRec {
     mutable bool in_w{};
     mutable bool blocked_conflict{};
     mutable bool blocked_dependency{};
+    /** §10: the admitting event's time: its TxAdmitted, the resync or the tip that tracked it. */
+    mutable Time admitted{};
     mutable bool kept{};           // Working flag of the §8.5 computation.
     mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
     // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
@@ -75,6 +77,7 @@ struct BodyRec {
     mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
     mutable bool contributes{};        // Working flag: this body stands for its bucket.
     mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
+    mutable bool named_evictable{};    // §8.7: returned as HeldEvictable and not since withdrawn.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
 };
@@ -152,7 +155,6 @@ struct PeerTiming {
     Time late_sent{};
     std::optional<Time> repair_started;  // §6.12: limits a poller to one repair per interval.
     std::optional<Time> repair_served;   // §6.12: limits a responder per connection.
-    std::optional<Time> cumulative_served;  // §6.11: the last mode 2 poll served here.
 };
 /** §6.12: one running repair, in a slot outside K. It exists only after the trigger fires. */
 struct RepairSession {
@@ -161,7 +163,6 @@ struct RepairSession {
     Nonce nonce{};
     Header header{};
     Time deadline{};
-    std::uint8_t scope{};
     std::vector<RepairRange> ranges;
 };
 /** §6.12: a repair-bound record for one (ID, hash), kept apart from the ID's rows of §7.1. */
@@ -204,11 +205,6 @@ struct RetainedReply {
 struct Round {
     bool open{};
     bool sampled_all{};  // §8.2: this round sampled every pollable peer.
-    bool cumulative{};   // §6.11: every slot polls in mode 2.
-    bool probe_answered{};  // §6.11: the probe drew anything but an abstention.
-    PeerId probe_peer{};
-    PollId probe_poll_id{};
-    std::uint32_t behind_abstentions{};
     std::size_t rescue_cursor{};  // §6.7: the slot after the last one retried.
     std::uint32_t population{};
     std::uint32_t k{};
@@ -235,6 +231,9 @@ struct BatchRecord {
     Root overlay_root{};
     Root prefix_root{};
     std::uint64_t size{};
+    /** §10: the time of the cut that selected the batch, and of its freeze. */
+    Time cut{};
+    Time frozen{};
     std::vector<ShortId> ids;
 };
 /** What the ended round leaves for the next duration and open time (§6.9). */
@@ -298,9 +297,6 @@ private:
     BodyPtr insert_body(const AdmittedEntry &entry, ShortId id);
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
-    void advertise(ShortId id);
-    void stop_advertising(ShortId id);
-    std::uint64_t cumulative_raw_size() const noexcept { return frozen_id_count_ + sketch_.size() - advertised_frozen_; }
     void report_double_final(BodyPtr body, bool reached);
     void remove_tracked(BodyPtr body);
     detail::Item &fresh_item(ShortId id, Preference preference);
@@ -338,8 +334,6 @@ private:
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
     void recompute_candidate(bool already_changed = false);
-    SizingPolicy &round_sizing() const noexcept { return round_.cumulative ? *catchup_sizing_ : *sizing_policy_; }
-    void clear_catchup_sizing() noexcept;
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
     void clear_root_run();
@@ -358,6 +352,8 @@ private:
     bool is_idle() const noexcept { return w_bodies_ == 0; }
     void idle_disclosure();
     void return_step();
+    void withdraw_evictable(BodyPtr body);
+    void withdraw_discarded_names();
 
     // --- node_recovery.cpp.
     bool violates_closure(BodyPtr body) const;
@@ -400,7 +396,6 @@ private:
     // --- node_responder.cpp.
     void handle_poll(PeerId peer, detail::PeerState &state, ByteSpan bytes);
     bool select_state(const Header &header, const detail::BatchRecord *&history) const;
-    std::size_t retained_overlay_count(const Root &root) const;
     /** End of the one staged extension, or 0 when none is staged. */
     std::uint64_t staged_end() const noexcept {
         const auto range = sketch_.extension_range();
@@ -425,11 +420,6 @@ private:
     void handle_reply(PeerId peer, detail::PeerState &state, const Correlation &correlation, ByteSpan bytes);
     void resolve_terminal(detail::Slot &slot, TerminalCause cause);
     void note_late_record(const detail::Slot &slot);
-    void add_frozen_to_capture(detail::Round &round);
-    void collect_frozen_ids(std::vector<ShortId> &out) const;
-    void send_probe(PeerId peer);
-    void update_catchup(Time logical_end);
-    const std::vector<ShortId> &poller_reference();
     // --- node_repair.cpp: §6.12.
     void start_repair();
     void send_repair_request(detail::RepairSession &session);
@@ -443,7 +433,7 @@ private:
     bool repair_outcome(const BodyOutcome &event);
     bool repair_admission(const AdmittedEntry &entry, ShortId id);
     void repair_summary(const Nonce &nonce, std::span<const BodyPtr> bodies, RepairRange range, RepairRangeReply &out, bool list_hashes) const;
-    void collect_candidate_bodies(const detail::BatchRecord *history, bool cumulative, std::vector<BodyPtr> &out) const;
+    void collect_candidate_bodies(const detail::BatchRecord *history, std::vector<BodyPtr> &out) const;
     void handle_match(detail::Slot &slot, const ReplyMatch &reply);
     void handle_diff(detail::Slot &slot, const ReplyDiff &reply);
     void handle_fallback(std::size_t slot_index, const Reply &reply);
@@ -476,12 +466,15 @@ private:
     std::shared_ptr<const CommitmentFunction> commitment_;
     std::shared_ptr<const SizingModel> sizing_model_;
     std::shared_ptr<SizingPolicy> sizing_policy_;
-    std::shared_ptr<SizingPolicy> catchup_sizing_;  // §6.8: a cumulative round's own prefix and samples.
     std::uint64_t peer_rate_{}, peer_burst_{}, peer_start_{}, poll_base_{}, node_rate_{}, node_burst_{};
 
     // One-call state.
     Actions out_;
     Time now_{};
+    /** §10: the cut that started the working epoch, none before this tip's first cut, and the
+     * rounds opened since. */
+    std::optional<Time> epoch_started_;
+    std::uint64_t epoch_rounds_{};
     ApiError error_{ApiError::ok};
     CallObservation last_call_;
     std::uint64_t call_sequence_{};
@@ -542,16 +535,8 @@ private:
     std::uint64_t rounds_ended_{};        // §8.5: the contested clock's unit.
     std::vector<HeldEvictable> evictable_;  // §8.7: staged at step 2, returned at step 3.
     detail::TMap<OutPointKey, detail::OutpointMark> marks_;  // §8.5, within max_indexed_inputs.
-    // §§6.11, 12: |IDs(O) ∪ A| with no walk, so a poll can be refused before any work.
-    std::uint64_t frozen_id_count_{};    // |IDs(O)|. Changes only at a freeze and a tip.
-    std::uint64_t advertised_frozen_{};  // |A ∩ IDs(O)|.
     std::uint64_t marked_outpoints_{};   // Records with a bit set, so an unmarked node pays nothing.
     std::optional<Time> last_rescue_;    // §6.7.
-    bool catchup_{};                     // §6.11.
-    bool catchup_frozen_{};
-    Time catchup_entered_{};
-    std::uint32_t isolated_rounds_{};
-    std::optional<Time> behind_since_;
     detail::TSet<std::pair<PeerId, ShortId>> unavailable_;
     detail::TMap<Root, EpochNumber> prefix_index_;
     detail::TMap<PeerId, detail::PeerState> peers_;
@@ -571,8 +556,6 @@ private:
     std::vector<ShortId> reference_ids_;
     bool reference_ids_valid_{};
     std::vector<Cell> reference_cells_;
-    std::vector<ShortId> cumulative_reference_;
-    std::optional<PollShape> catchup_shape_;  // §6.8: with catchup_sizing_.
     std::uint64_t prefix_cells_{};  // §6.8: once nonzero, this epoch never returns to probing.
     std::optional<Time> scheduled_at_;
 
@@ -591,6 +574,7 @@ private:
     std::vector<ResidualTerm> sizing_terms_;
     std::uint64_t peel_count_{};
     std::uint64_t peel_limit_{};
+    bool peel_limit_hit_{};
 
     Counters counters_;
 };

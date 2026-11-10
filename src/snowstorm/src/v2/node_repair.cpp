@@ -2,8 +2,7 @@
 // Distributed under the MIT software license, see COPYING.
 //
 // §6.12 collision repair. A normal round spends one comparison here: nothing in this file holds
-// state or bytes until the trigger fires. Scope 1 asks about the cumulative state of §6.11, and a
-// node in catch-up uses it.
+// state or bytes until the trigger fires.
 
 #include "node_impl.h"
 #include "rng.h"
@@ -54,10 +53,10 @@ void split_by_rank(std::span<const ShortId> ids, RepairRange range, std::size_t 
 }
 } // namespace
 
-void SnowstormNode::Impl::collect_candidate_bodies(const detail::BatchRecord *history, bool cumulative, std::vector<BodyPtr> &out) const {
+void SnowstormNode::Impl::collect_candidate_bodies(const detail::BatchRecord *history, std::vector<BodyPtr> &out) const {
     if (history == nullptr) {
         out.reserve(candidate_ids_);
-        for (const auto &[id, body] : by_id_) if (body->in_w || (cumulative && body->cls == BodyClass::frozen)) out.push_back(body);
+        for (const auto &[id, body] : by_id_) if (body->in_w) out.push_back(body);
     } else {
         out.reserve(history->ids.size());
         for (const auto id : history->ids) {
@@ -104,15 +103,8 @@ void SnowstormNode::Impl::start_repair() {
     const auto peer = reporters[static_cast<std::size_t>(detail::bounded(rng_state_, reporters.size()))];
     std::vector<ShortId> ids;
     collect_candidates(ids);
-    if (catchup_) {
-        std::vector<ShortId> frozen, merged;
-        collect_frozen_ids(frozen);
-        std::set_union(ids.begin(), ids.end(), frozen.begin(), frozen.end(), std::back_inserter(merged));
-        ids.swap(merged);
-    }
     detail::RepairSession session;
     session.peer = peer;
-    session.scope = catchup_ ? 1 : 0;
     split_by_rank(ids, {0, UINT64_MAX}, MAX_RANGES, session.ranges);
     if (session.ranges.empty()) return;
     peer_timing_.find(peer)->second.repair_started = now_;
@@ -134,7 +126,6 @@ void SnowstormNode::Impl::send_repair_request(detail::RepairSession &session) {
     request.header = session.header;
     request.nonce = session.nonce;
     request.root = working_root();
-    request.scope = session.scope;
     request.ranges = session.ranges;
     send_message(session.peer, request);
     ++counters_.repair_polls;
@@ -156,21 +147,18 @@ void SnowstormNode::Impl::handle_repair_request(PeerId peer, detail::PeerState &
         send_abstain(peer, header, AbstainReason::tip_mismatch);
         return;
     }
-    const bool cumulative = request.scope == 1;
     const detail::BatchRecord *history = nullptr;
-    if (!cumulative && !select_state(header, history)) {
+    if (!select_state(header, history)) {
         send_abstain(peer, header, header.epoch > epoch_ ? AbstainReason::behind_epoch : AbstainReason::prefix_mismatch);
         return;
     }
     auto &timing = peer_timing_.find(peer)->second;
-    const auto limited = timing.repair_served.has_value() && now_ - *timing.repair_served < config_.catchup_serve_interval;
+    const auto limited = timing.repair_served.has_value() && now_ - *timing.repair_served < config_.repair_serve_interval;
     if (limited) {
         send_abstain(peer, header, AbstainReason::resource_limited);
         return;
     }
-    // §12: before any work, as for a poll.
-    std::uint64_t held = history != nullptr ? history->ids.size() : candidate_ids_;
-    if (cumulative) held += frozen_id_count_;
+    const std::uint64_t held = history != nullptr ? history->ids.size() : candidate_ids_;
     const auto cost = poll_base_ + held + request.ranges.size();
     refill(state);
     if (!can_pay(state, cost)) {
@@ -181,7 +169,7 @@ void SnowstormNode::Impl::handle_repair_request(PeerId peer, detail::PeerState &
     charge(state, cost);
     timing.repair_served = now_;
     std::vector<BodyPtr> bodies;
-    collect_candidate_bodies(history, cumulative, bodies);
+    collect_candidate_bodies(history, bodies);
     RepairReply reply;
     reply.header = header;
     reply.root_vote = history != nullptr ? history->overlay_root : working_root();
@@ -239,9 +227,8 @@ void SnowstormNode::Impl::handle_repair_reply(PeerId peer, ByteSpan bytes) {
         terminal(Misbehavior::inconsistent_reply);
         return;
     }
-    const bool cumulative = session.scope == 1;
     std::vector<BodyPtr> bodies;
-    collect_candidate_bodies(nullptr, cumulative, bodies);
+    collect_candidate_bodies(nullptr, bodies);
     std::vector<ShortId> ids;
     ids.reserve(bodies.size());
     for (const auto body : bodies) ids.push_back(body->id);
