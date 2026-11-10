@@ -884,6 +884,7 @@ void SnowstormNode::Impl::freeze() {
     next_shape_.reset();
     prefix_cells_ = 0;
     sizing_policy_->on_epoch_rollover();
+    end_cut_pacing();
     if (open_bodies_ != 0) cut_due_ = true;
     out_.emplace_back(std::move(frozen));
     if (config_.auto_cut) perform_cut();

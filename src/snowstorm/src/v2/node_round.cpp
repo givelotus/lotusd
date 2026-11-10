@@ -18,7 +18,8 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     if (!memory_.has_previous) return 0;
     auto at = memory_.end;
     if (memory_.no_observation) at = std::max(at, saturating_add(memory_.start, memory_.duration));
-    if (is_idle()) at = std::max(at, saturating_add(memory_.start, config_.idle_poll_interval));
+    // §5.4: a repeated idle cut paces its next round like an idle one, and only that round.
+    if (is_idle() || pace_next_round_) at = std::max(at, saturating_add(memory_.start, config_.idle_poll_interval));
     return at;
 }
 bool SnowstormNode::Impl::can_open_round() const noexcept {
@@ -34,6 +35,7 @@ void SnowstormNode::Impl::clear_nonterminal_runs() {
     clear_root_run();
 }
 void SnowstormNode::Impl::open_round() {
+    pace_next_round_ = false;
     std::vector<PeerId> population;
     for (const auto &[peer, state] : peers_) {
         if (state.compatible && state.pollable) population.push_back(peer);
