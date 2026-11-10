@@ -2,7 +2,9 @@
 
 Each item names the section, the reading used, and why it was the conservative one. None of
 them changed a header or the contract. Contract v4.4 and v4.5 answer Q1 to Q13: the table is in
-`CONTRACT.md`. The node now follows the changed answers for Q7, Q8 and Q10.
+`CONTRACT.md`. The node now follows the changed answers for Q7, Q8 and Q10. Numbers are never
+reused, since the contract cites them: Q25 and Q41 to Q43 were about catch-up and the yield, which
+contract v5.36 removes, so they are gone and their numbers stay unused.
 
 ## Q1. A frame of an unknown kind (§6.5 against `wire.h`)
 
@@ -276,7 +278,7 @@ No contradiction, one reading to record. §8.5 asks for `conflict_double_final_i
 
 ## Q31. What a repair request's charge covers (§12), and what's left of the re-review at `f9d43dac78`
 
-No contradiction. One cost stays outside the charge. A served repair request walks every body to find the ones it lists (`collect_candidate_bodies`, `node_repair.cpp:60`), and pays only for what it finds. The charge can't name the bodies it doesn't list, and §12 prices a repair by the set it answers over. `catchup_serve_interval` bounds it per connection, so the work is one walk per interval per peer. Fixing it would take an index of `W`, which the contract doesn't ask for, so it stays. For the owner, if the walk shows up in a profile.
+No contradiction. One cost stays outside the charge. A served repair request walks every body to find the ones it lists (`collect_candidate_bodies`, `node_repair.cpp:60`), and pays only for what it finds. The charge can't name the bodies it doesn't list, and §12 prices a repair by the set it answers over. `repair_serve_interval` bounds it per connection, so the work is one walk per interval per peer. Fixing it would take an index of `W`, which the contract doesn't ask for, so it stays. For the owner, if the walk shows up in a profile.
 
 The other open items, as this node has them:
 
