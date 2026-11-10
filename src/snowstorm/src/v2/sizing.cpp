@@ -1,10 +1,12 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 //
-// PROVISIONAL built-in sizing (§6.8). The policy is an open question: these numbers are
-// conservative local starting points chosen from the daemon-decoder quantiles recorded in
-// the porting ledger. They are not a shipped table and carry no measurement of the network
-// as a whole. Nothing here can change a root, what a decoded reply votes or a REPLY_MATCH.
+// PROVISIONAL built-in sizing (§6.8). The policy picks an operating point on a calibration: it
+// estimates d_hat, which only ever respects lower bounds, and asks the model for S_q(d_hat); the
+// node sends min(room, max(fallback_floor_cells, that)). The model is the calibration, by default
+// the embedded table of sizing_calibration.h at the configured q. The uncalibrated model below is
+// what a node uses when no table matches its decoder. Nothing here can change a root, what a
+// decoded reply votes or a REPLY_MATCH.
 #include "sizing_builtin.h"
 #include <snowstorm/v2/evidence.h>
 #include "../difference_floor.h"
@@ -17,7 +19,9 @@ SizingPolicy::~SizingPolicy() = default;
 namespace detail {
 namespace {
 /** One cell decodes one or two items, and beyond that the rate is about 13/16 cell per item
- * plus a margin. At or above the ledger's q99 for d from 8 to 4096 on the daemon peeler. */
+ * plus a margin. A provisional profile, not a calibration: its digest is zero and it has no q.
+ * It is not at or above the porting ledger's daemon q99 at every d: it falls short at d=32 (34
+ * against 35) and d=64 (60 against 61). */
 class BuiltinSizingModel final : public SizingModel {
 public:
     std::uint64_t required_symbols(std::uint64_t d) const noexcept override {
@@ -91,6 +95,8 @@ public:
         const auto gap = input.local_set_size > input.remote_set_size ? input.local_set_size - input.remote_set_size
                                                                       : input.remote_set_size - input.local_set_size;
         const auto floor = snowstorm::detail::honest_difference_floor(input.decoded_before_stall, 1, Error::ok);
+        // d_hat: the lower bounds first. An estimate from the residual may only raise it, and an
+        // empty or all-empty residual is never an upper bound (§6.8).
         auto difference = std::max(gap, floor ? floor->at_least : 3);
         if (!input.residual_cells.empty() && input.workspace.size() >= input.residual_cells.size()) {
             const auto estimated = estimate(input, difference);

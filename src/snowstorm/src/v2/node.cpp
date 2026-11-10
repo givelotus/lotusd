@@ -6,6 +6,7 @@
 // transcript.
 #include "node_impl.h"
 #include "sizing_builtin.h"
+#include "sizing_calibration.h"
 #include "node_vote_rules.h"
 #include <algorithm>
 #include <stdexcept>
@@ -33,11 +34,20 @@ Config validated(Config config) {
     Limits limits;
     if (derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
-        config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024) bad("invalid sizing configuration");
+        config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024 ||
+        detail::calibration_column(config.sizing.fallback_quantile) == detail::CALIBRATION_COLUMNS) bad("invalid sizing configuration");
     if (!config.run_table) config.run_table = std::make_shared<const RunTable>(default_run_table());
     if (config.run_table->max_k() < config.sample_size || !same_rational(config.run_table->beta(), config.beta_max) ||
         !same_rational(config.run_table->epsilon(), config.epsilon)) bad("run table does not cover this configuration");
-    if (!config.sizing_model) config.sizing_model = detail::make_builtin_sizing_model();
+    // §6.8: the embedded calibration at the policy's q, used only if its identity names this
+    // decoder. Otherwise the uncalibrated model, whose digest is zero.
+    if (!config.sizing_model) {
+        if (auto table = detail::CalibrationTable::builtin()) {
+            config.sizing_model = detail::make_calibrated_sizing_model(std::move(table), detail::calibration_column(config.sizing.fallback_quantile));
+        } else {
+            config.sizing_model = detail::make_builtin_sizing_model();
+        }
+    }
     if (!config.sizing_policy) config.sizing_policy = detail::make_builtin_sizing_policy(config.sizing_model, config.sizing);
     return config;
 }
