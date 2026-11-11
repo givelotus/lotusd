@@ -1533,8 +1533,20 @@ isminetype CWallet::IsMine(const CTxOut &txout) const {
                                             keys)) {
             return ISMINE_NO;
         }
+        return IsMine(txout.scriptPubKey);
     }
-    return IsMine(GetScriptForOutput(txout));
+    const isminetype mine = IsMine(GetScriptForOutput(txout));
+    // A native multisig coin that the wallet cannot sign alone is
+    // watch-only, as AvailableCoins treats it, unless the wallet has no
+    // private keys at all and funds PSBTs for other signers.
+    if (mine == ISMINE_SPENDABLE &&
+        !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        const auto info = GetNativeSpendInfo(*this, txout);
+        if (info && info->multisig && !NativeWalletCanSign(*this, *info)) {
+            return ISMINE_WATCH_ONLY;
+        }
+    }
+    return mine;
 }
 
 isminetype CWallet::IsMine(const CTxDestination &dest) const {
