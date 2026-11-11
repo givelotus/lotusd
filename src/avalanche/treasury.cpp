@@ -790,7 +790,7 @@ bool IsTreasuryActivated(const Consensus::Params &params,
         return gArgs.GetBoolArg("-avalanchestakingrewards", true);
     }
 
-    return true;
+    return avalanche::DEFAULT_AVALANCHE_TREASURY;
 }
 
 Amount GetTreasuryRewardsAmount(const Amount &coinbaseSubsidy) {

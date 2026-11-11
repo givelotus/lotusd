@@ -16,6 +16,7 @@
 #include <avalanche/avalanche.h>
 #include <avalanche/processor.h>
 #include <avalanche/proof.h> // For AVALANCHE_LEGACY_PROOF_DEFAULT
+#include <avalanche/treasury.h> // For DEFAULT_AVALANCHE_TREASURY
 #include <avalanche/validation.h>
 #include <avalanche/voterecord.h> // For AVALANCHE_VOTE_STALE_*
 #include <banman.h>
@@ -2136,11 +2137,10 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchetreasury",
-        strprintf("Enable the avalanche treasury feature (default: %u, "
-                  "testnet: %u, regtest: %u)",
-                  defaultChainParams->GetConsensus().enableStakingRewards,
-                  testnetChainParams->GetConsensus().enableStakingRewards,
-                  regtestChainParams->GetConsensus().enableStakingRewards),
+        strprintf("Enable the avalanche treasury feature (default: %u on "
+                  "every network, or the -avalanchestakingrewards value when "
+                  "that is set)",
+                  avalanche::DEFAULT_AVALANCHE_TREASURY),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avalanchedefaulttreasury",
