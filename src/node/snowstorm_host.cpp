@@ -2593,11 +2593,10 @@ bool SnowstormHost::SpendsFrozenInput(const CTransaction &tx) const {
 std::vector<COutPoint> SnowstormHost::SharedWithTracked(const CTransaction &tx) const {
     AssertLockHeld(m_mempool.cs);
     std::vector<COutPoint> shared;
+    const auto self{SnowstormHolding::KeyOf(tx)};
     for (const CTxIn &in : tx.vin) {
         if (in.nFlags == 3) continue;
-        if (m_holding->Spends(in.prevout) || m_mempool.GetConflictTx(in.prevout)) {
-            shared.push_back(in.prevout);
-        }
+        if (m_holding->SpentByOther(in.prevout, self)) shared.push_back(in.prevout);
     }
     return shared;
 }
@@ -2620,15 +2619,16 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
         return AdmissionVerdict::REFUSED_CONTEXT;
     }
 
-    // What it can't coexist with: the mempool's spenders of its inputs and those
-    // of its held ancestors, and the other body of its TxId. Their count is
-    // bounded by its depth and its inputs, not by what the mempool holds.
+    // What it can't coexist with: the mempool's spenders of its inputs and
+    // those of its held ancestors, found in the conflict map, and the other
+    // body of its TxId. Their count is bounded by its depth and its inputs,
+    // not by what the mempool holds.
     std::set<TxId> conflicts;
     const auto collect{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
         for (const CTxIn &in : body.vin) {
             if (in.nFlags == 3) continue;
-            if (const auto spender{m_mempool.GetConflictTx(in.prevout)}) {
-                conflicts.insert(spender->GetId());
+            if (const auto spender{holding.MempoolSpenderOf(in.prevout)}) {
+                conflicts.insert(spender->txid);
             }
         }
         if (const auto variant{m_mempool.get(body.GetId())};
@@ -2912,8 +2912,8 @@ bool SnowstormHost::RunDropStep(JobDropLoser &job) {
                     if (!m_holding->Find(SnowstormHolding::KeyOf(*winner))) continue;
                     for (const CTxIn &in : winner->vin) {
                         if (in.nFlags == 3) continue;
-                        if (const auto spender{m_mempool.GetConflictTx(in.prevout)}) {
-                            job.walk.push_back(spender->GetId());
+                        if (const auto spender{m_holding->MempoolSpenderOf(in.prevout)}) {
+                            job.walk.push_back(spender->txid);
                         }
                     }
                     // A variant's children go too, though the winner's outputs are the
