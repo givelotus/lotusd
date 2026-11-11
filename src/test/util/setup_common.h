@@ -283,6 +283,7 @@ struct TestMemPoolEntryHelper {
     Amount nFee;
     int64_t nTime;
     unsigned int nHeight;
+    uint64_t m_sequence{0};
     unsigned int nSigChecks;
     uint64_t entryId = 0;
 
@@ -302,6 +303,10 @@ struct TestMemPoolEntryHelper {
     }
     TestMemPoolEntryHelper &Height(unsigned int _height) {
         nHeight = _height;
+        return *this;
+    }
+    TestMemPoolEntryHelper &Sequence(uint64_t _seq) {
+        m_sequence = _seq;
         return *this;
     }
     TestMemPoolEntryHelper &SigChecks(unsigned int _nSigChecks) {
