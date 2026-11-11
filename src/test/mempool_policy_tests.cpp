@@ -5,6 +5,8 @@
 #include <kernel/mempool_policy.h>
 
 #include <chain.h>
+#include <coins.h>
+#include <kernel/disconnected_transactions.h>
 #include <consensus/validation.h>
 #include <node/miner.h>
 #include <util/time.h>
@@ -18,7 +20,11 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <functional>
+#include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -195,6 +201,166 @@ BOOST_FIXTURE_TEST_CASE(a_connected_block_is_one_tip_section,
                       "end changed " +
                           Short(block.hashPrevBlock) + " " +
                           std::to_string(height - 1));
+}
+
+namespace {
+/** A policy that sets the size limit and keeps what it names. */
+struct KeepingPolicy : MempoolPolicy {
+    size_t limit{std::numeric_limits<size_t>::max()};
+    std::set<TxId> kept;
+    size_t SizeLimit(size_t, size_t) override { return limit; }
+    size_t SizeLimitNow(size_t) const override { return limit; }
+    std::function<bool(const TxId &)> TrimKeep() override {
+        return [this](const TxId &txid) { return kept.count(txid) != 0; };
+    }
+};
+
+CMutableTransaction SpendOf(const COutPoint &prevout, int salt) {
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vin[0].prevout = prevout;
+    tx.vin[0].scriptSig = CScript() << salt;
+    tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = CScript() << OP_1;
+    tx.vout[0].nValue = 10 * COIN;
+    return tx;
+}
+
+CTxMemPool::Options WithPolicy(std::shared_ptr<MempoolPolicy> policy) {
+    CTxMemPool::Options opts;
+    opts.policy = std::move(policy);
+    return opts;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(the_policy_limit_replaces_the_configured_size) {
+    // Configured far too small for two bodies: an ordinary mempool trims them,
+    // and one whose policy sets a larger limit keeps them.
+    CTxMemPool::Options small;
+    small.max_size_bytes = 1;
+    CTxMemPool ordinary{GetConfig(), small};
+    auto policy{std::make_shared<KeepingPolicy>()};
+    policy->limit = std::numeric_limits<size_t>::max();
+    small.policy = policy;
+    CTxMemPool roomy{GetConfig(), small};
+    const auto a{SpendOf(COutPoint{}, 8)};
+    const auto b{SpendOf(COutPoint{}, 9)};
+    LOCK(cs_main);
+    CCoinsViewCache &coins{m_node.chainman->ActiveChainstate().CoinsTip()};
+    for (CTxMemPool *pool : {&ordinary, &roomy}) {
+        LOCK(pool->cs);
+        TestMemPoolEntryHelper entry;
+        pool->addUnchecked(entry.Fee(1000 * SATOSHI).Time(GetTime()).FromTx(a));
+        pool->addUnchecked(entry.Fee(2000 * SATOSHI).Time(GetTime()).FromTx(b));
+        pool->LimitSize(coins);
+    }
+    BOOST_CHECK_EQUAL(WITH_LOCK(ordinary.cs, return ordinary.size()), 0U);
+    BOOST_CHECK_EQUAL(WITH_LOCK(roomy.cs, return roomy.size()), 2U);
+    // And the other way: a policy limit below the configured size trims.
+    policy->limit = 1;
+    {
+        LOCK(roomy.cs);
+        roomy.LimitSize(coins);
+    }
+    BOOST_CHECK_EQUAL(WITH_LOCK(roomy.cs, return roomy.size()), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(the_policy_keeps_what_it_names_from_trim_and_expiry) {
+    auto policy{std::make_shared<KeepingPolicy>()};
+    CTxMemPool pool{GetConfig(), WithPolicy(policy)};
+    LOCK2(cs_main, pool.cs);
+    CCoinsViewCache &coins{m_node.chainman->ActiveChainstate().CoinsTip()};
+    TestMemPoolEntryHelper entry;
+    const int64_t now{GetTime()};
+    // The kept parent has the lowest fee rate; its child is kept with it.
+    const auto kept_parent{SpendOf(COutPoint{}, 1)};
+    const auto kept_child{SpendOf(COutPoint{kept_parent.GetId(), 0}, 2)};
+    const auto other{SpendOf(COutPoint{}, 3)};
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).Time(now).FromTx(kept_parent));
+    pool.addUnchecked(entry.Fee(90000 * SATOSHI).Time(now).FromTx(kept_child));
+    pool.addUnchecked(entry.Fee(50000 * SATOSHI).Time(now).FromTx(other));
+    policy->kept = {kept_parent.GetId(), kept_child.GetId()};
+    policy->limit = 1;
+    pool.LimitSize(coins);
+    BOOST_CHECK(pool.exists(kept_parent.GetId()));
+    BOOST_CHECK(pool.exists(kept_child.GetId()));
+    BOOST_CHECK(!pool.exists(other.GetId()));
+    // Expiry spares them too, and takes the rest.
+    pool.addUnchecked(entry.Fee(50000 * SATOSHI).Time(now).FromTx(other));
+    policy->limit = std::numeric_limits<size_t>::max();
+    SetMockTime(now + count_seconds(pool.m_opts.expiry) + 1);
+    pool.LimitSize(coins);
+    BOOST_CHECK(pool.exists(kept_parent.GetId()));
+    BOOST_CHECK(pool.exists(kept_child.GetId()));
+    BOOST_CHECK(!pool.exists(other.GetId()));
+    SetMockTime(0);
+}
+
+namespace {
+/** Counts the size limit reads it answers. */
+struct CountingPolicy : MempoolPolicy {
+    mutable std::atomic<int> reads{0};
+    size_t SizeLimitNow(size_t max_size) const override {
+        ++reads;
+        return max_size;
+    }
+};
+} // namespace
+
+BOOST_AUTO_TEST_CASE(the_min_fee_never_asks_the_policy) {
+    // GetMinFee() is read without the mempool lock (relay, metrics,
+    // snapshots), and the policy may only be called under it.
+    auto policy{std::make_shared<CountingPolicy>()};
+    CTxMemPool pool{GetConfig(), WithPolicy(policy)};
+    const auto low{SpendOf(COutPoint{}, 6)};
+    const auto high{SpendOf(COutPoint{}, 7)};
+    {
+        LOCK2(cs_main, pool.cs);
+        TestMemPoolEntryHelper entry;
+        pool.addUnchecked(entry.Fee(1000 * SATOSHI).Time(GetTime()).FromTx(low));
+        pool.addUnchecked(entry.Fee(90000 * SATOSHI).Time(GetTime()).FromTx(high));
+        // A trim sets a rolling minimum, so GetMinFee reads the limit.
+        pool.TrimToSize(pool.DynamicMemoryUsage() - 1);
+        std::vector<CTransactionRef> none;
+        DisconnectedBlockTransactions disconnected;
+        disconnected.removeForBlock(none, pool);
+    }
+    SetMockTime(GetTime() + 100);
+    const int before{policy->reads.load()};
+    BOOST_CHECK(pool.GetMinFee().GetFeePerK() > Amount::zero());
+    BOOST_CHECK_EQUAL(policy->reads.load(), before);
+    SetMockTime(0);
+}
+
+BOOST_AUTO_TEST_CASE(the_min_fee_decays_by_the_policy_limit_without_the_lock) {
+    // The rolling minimum fee decays faster the emptier the mempool is
+    // against its limit; with a policy, that's the limit it set when last
+    // read under the lock, not the configured size.
+    auto policy{std::make_shared<KeepingPolicy>()};
+    CTxMemPool pool{GetConfig(), WithPolicy(policy)};
+    const auto low{SpendOf(COutPoint{}, 4)};
+    const auto high{SpendOf(COutPoint{}, 5)};
+    {
+        LOCK2(cs_main, pool.cs);
+        TestMemPoolEntryHelper entry;
+        pool.addUnchecked(entry.Fee(1000 * SATOSHI).Time(GetTime()).FromTx(low));
+        pool.addUnchecked(entry.Fee(90000 * SATOSHI).Time(GetTime()).FromTx(high));
+        pool.TrimToSize(pool.DynamicMemoryUsage() - 1);
+        BOOST_REQUIRE(!pool.exists(low.GetId()));
+        // As full as its policy limit: the slowest decay.
+        policy->limit = pool.DynamicMemoryUsage();
+        BOOST_CHECK_EQUAL(pool.SizeLimitNow(), policy->limit);
+    }
+    SetMockTime(1000);
+    const Amount start{pool.GetMinFee(1).GetFeePerK()};
+    BOOST_REQUIRE(start > Amount::zero());
+    std::vector<CTransactionRef> none;
+    DisconnectedBlockTransactions disconnected;
+    WITH_LOCK(pool.cs, disconnected.removeForBlock(none, pool));
+    SetMockTime(1000 + CTxMemPool::ROLLING_FEE_HALFLIFE / 4);
+    // A quarter of a full halflife: well above half.
+    BOOST_CHECK_GT(pool.GetMinFee().GetFeePerK(), start / 2 + 2 * SATOSHI);
+    SetMockTime(0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
