@@ -6792,7 +6792,13 @@ CoinsCacheSizeState
 Chainstate::GetCoinsCacheSizeState(size_t max_coins_cache_size_bytes,
                                    size_t max_mempool_size_bytes) {
     AssertLockHeld(::cs_main);
-    int64_t nMempoolUsage = m_mempool ? m_mempool->DynamicMemoryUsage() : 0;
+    // The held set shares the mempool's budget, so it takes from the slack
+    // too.
+    int64_t nMempoolUsage{0};
+    if (m_mempool) {
+        LOCK(m_mempool->cs);
+        nMempoolUsage = m_mempool->DynamicMemoryUsageLocked() + m_mempool->HeldUsage();
+    }
     int64_t cacheSize = CoinsTip().DynamicMemoryUsage();
     int64_t nTotalSpace =
         max_coins_cache_size_bytes +
