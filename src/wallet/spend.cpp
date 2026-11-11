@@ -17,6 +17,7 @@
 #include <util/translation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/fees.h>
+#include <wallet/native.h>
 #include <wallet/receive.h>
 #include <wallet/transaction.h>
 #include <wallet/wallet.h>
@@ -42,6 +43,10 @@ int CalculateMaximumSignedInputSize(const CTxOut &txout, const CWallet *wallet,
     txn.vin.push_back(CTxIn(COutPoint()));
     if (!wallet->DummySignInput(txn.vin[0], txout, use_max_sig)) {
         return -1;
+    }
+    if (!txout.IsLegacy()) {
+        const size_t size = NativeInputSize(txn.vin[0]);
+        return size == 0 ? -1 : int(size);
     }
     return GetSerializeSize(txn.vin[0]);
 }
@@ -188,17 +193,34 @@ void AvailableCoins(const CWallet &wallet, std::vector<COutput> &vCoins,
             std::unique_ptr<SigningProvider> provider =
                 wallet.GetSolvingProvider(wtx.tx->vout[i].scriptPubKey);
 
-            // The ordinary CWallet signer/funder currently creates legacy
-            // transactions only. Recognizing a native branch is ownership
-            // metadata, not proof that this signer can spend that policy.
+            // Recognizing a native branch is ownership metadata, not proof
+            // that this signer can spend that policy: a native coin is
+            // solvable only for a policy the native signer reconstructs
+            // (keyhash or xpimulti/1).
+            // A native coin is spendable only when the wallet alone holds
+            // enough keys; a partly held multisig is like a watch-only coin.
             const bool legacy = wtx.tx->vout[i].IsLegacy();
-            bool solvable = legacy && provider &&
-                            IsSolvable(*provider, wtx.tx->vout[i].scriptPubKey);
-            bool spendable =
-                legacy &&
-                (((mine & ISMINE_SPENDABLE) != ISMINE_NO) ||
-                 (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) &&
-                  (coinControl && coinControl->fAllowWatchOnly && solvable)));
+            const auto native_info =
+                legacy ? std::nullopt
+                       : GetNativeSpendInfo(wallet, wtx.tx->vout[i]);
+            bool solvable =
+                legacy ? provider &&
+                             IsSolvable(*provider, wtx.tx->vout[i].scriptPubKey)
+                       : native_info.has_value();
+            // A wallet without private keys (a watch-only descriptor
+            // wallet) funds PSBTs for other signers, as for legacy coins.
+            const bool own_keys =
+                legacy ||
+                wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) ||
+                (native_info && NativeWalletCanSign(wallet, *native_info));
+            const bool allow_watch_only =
+                coinControl && coinControl->fAllowWatchOnly;
+            bool spendable = ((mine & ISMINE_SPENDABLE) != ISMINE_NO &&
+                              (legacy || (solvable && own_keys))) ||
+                             (!legacy && mine != ISMINE_NO && solvable &&
+                              allow_watch_only) ||
+                             (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) &&
+                              (allow_watch_only && solvable));
 
             vCoins.push_back(
                 COutput(wallet, wtx, i, nDepth, spendable, solvable, safeTx,
@@ -651,13 +673,42 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         return util::Error{_("Transaction must have at least one recipient")};
     }
 
+    // A version-7 transaction spends native coins and pays native outputs
+    // only; a legacy transaction can neither spend nor pay native policies.
+    const bool native =
+        coin_control.m_native ||
+        std::any_of(vecSend.begin(), vecSend.end(),
+                    [](const CRecipient &r) { return r.native.has_value(); });
+    if (native) {
+        for (const auto &recipient : vecSend) {
+            if (!recipient.native) {
+                return util::Error{_("A native transaction can only pay "
+                                     "native (xpi) addresses")};
+            }
+        }
+    }
+    const auto with_value = [native](const CTxOut &prototype, Amount value) {
+        if (native) return WithNativeValue(prototype, value);
+        CTxOut out = prototype;
+        out.nValue = value;
+        return out;
+    };
+    const auto output_size = [native](const CTxOut &out) -> size_t {
+        return native ? NativeOutputSize(out) : GetSerializeSize(out);
+    };
+    const auto is_dust = [native, &wallet](const CTxOut &out) {
+        return native ? out.nValue < NativeDustLimit()
+                      : IsDust(out, wallet.chain().relayDustFee());
+    };
+
     CTransactionRef tx;
     {
         CMutableTransaction txNew;
         // The wallet signs legacy coins with legacy signatures, so it builds
         // legacy (version 2) transactions; V2 outputs are spent by the V2
         // wallet.
-        txNew.nVersion = 2;
+        txNew.nVersion = native ? 7 : 2;
+        txNew.nV2Lock = 0;
         std::set<CInputCoin> setCoins;
         LOCK(wallet.cs_wallet);
         // Previously the locktime was set to the current block height, to
@@ -669,6 +720,13 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         txNew.nLockTime = 0;
         std::vector<COutput> vAvailableCoins;
         AvailableCoins(wallet, vAvailableCoins, &coin_control);
+        vAvailableCoins.erase(
+            std::remove_if(vAvailableCoins.begin(), vAvailableCoins.end(),
+                           [native](const COutput &coin) {
+                               return coin.tx->tx->vout[coin.i].IsLegacy() ==
+                                      native;
+                           }),
+            vAvailableCoins.end());
         // Parameters for coin selection, init with dummy
         CoinSelectionParams coin_selection_params;
         coin_selection_params.m_avoid_partial_spends =
@@ -678,11 +736,26 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         // TODO: pass in scriptChange instead of reservedest so
         // change transaction isn't always pay-to-bitcoin-address
         CScript scriptChange;
+        std::optional<CTxOut> native_change;
         bilingual_str error; // possible error str
 
         // coin control: send change to custom address
         if (!std::get_if<CNoDestination>(&coin_control.destChange)) {
-            scriptChange = GetScriptForDestination(coin_control.destChange);
+            const bool native_dest = std::holds_alternative<NativeDestination>(
+                coin_control.destChange);
+            if (native != native_dest) {
+                return util::Error{
+                    native ? _("A native transaction needs a native (xpi) "
+                               "change address")
+                           : _("A legacy transaction cannot pay change to a "
+                               "native address")};
+            }
+            if (native) {
+                native_change = NativeOutputForDestination(
+                    coin_control.destChange, Amount::zero());
+            } else {
+                scriptChange = GetScriptForDestination(coin_control.destChange);
+            }
 
             // no coin control: send change to newly generated address
         } else {
@@ -708,10 +781,25 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
             // vice-versa). An empty change script will abort later, if the
             // change keypool ran out, but change is required.
             CHECK_NONFATAL(IsValidDestination(dest) != scriptChange.empty());
+            if (native && IsValidDestination(dest)) {
+                // Native change pays the same wallet key's keyhash template.
+                if (const auto native_dest =
+                        NativeDestinationForWalletKey(wallet, dest)) {
+                    native_change = NativeOutputForDestination(*native_dest,
+                                                               Amount::zero());
+                } else {
+                    error = _("Native change requires a compressed wallet "
+                              "key");
+                }
+            }
         }
-        CTxOut change_prototype_txout(Amount::zero(), scriptChange);
+        CTxOut change_prototype_txout =
+            native ? native_change.value_or(CTxOut())
+                   : CTxOut(Amount::zero(), scriptChange);
+        const bool have_change_output =
+            native ? native_change.has_value() : !scriptChange.empty();
         coin_selection_params.change_output_size =
-            GetSerializeSize(change_prototype_txout);
+            native && !native_change ? 45 : output_size(change_prototype_txout);
 
         // Get the fee rate to use effective values in coin selection
         CFeeRate nFeeRateNeeded = GetMinimumFeeRate(wallet, coin_control);
@@ -751,34 +839,38 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
             // vouts to the payees
             if (!coin_selection_params.m_subtract_fee_outputs) {
                 // Static size overhead + outputs vsize. 4 nVersion, 4
-                // nLocktime, 1 input count, 1 output count
-                coin_selection_params.tx_noinputs_size = 10;
+                // nLocktime, 1 input count, 1 output count; a native
+                // transaction has a fixed 16-byte prefix.
+                coin_selection_params.tx_noinputs_size = native ? 16 : 10;
             }
             // vouts to the payees
             for (const auto &recipient : vecSend) {
-                CTxOut txout(recipient.nAmount, recipient.scriptPubKey);
+                Amount value = recipient.nAmount;
 
                 if (recipient.fSubtractFeeFromAmount) {
                     assert(nSubtractFeeFromAmount != 0);
                     // Subtract fee equally from each selected recipient.
-                    txout.nValue -= nFeeRet / int(nSubtractFeeFromAmount);
+                    value -= nFeeRet / int(nSubtractFeeFromAmount);
 
                     // First receiver pays the remainder not divisible by output
                     // count.
                     if (fFirst) {
                         fFirst = false;
-                        txout.nValue -= nFeeRet % int(nSubtractFeeFromAmount);
+                        value -= nFeeRet % int(nSubtractFeeFromAmount);
                     }
                 }
+                CTxOut txout = native
+                                   ? WithNativeValue(*recipient.native, value)
+                                   : CTxOut(value, recipient.scriptPubKey);
 
                 // Include the fee cost for outputs. Note this is only used for
                 // BnB right now
                 if (!coin_selection_params.m_subtract_fee_outputs) {
                     coin_selection_params.tx_noinputs_size +=
-                        ::GetSerializeSize(txout);
+                        output_size(txout);
                 }
 
-                if (IsDust(txout, wallet.chain().relayDustFee())) {
+                if (is_dust(txout)) {
                     if (recipient.fSubtractFeeFromAmount &&
                         nFeeRet > Amount::zero()) {
                         if (txout.nValue < Amount::zero()) {
@@ -808,8 +900,9 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                 // If the wallet doesn't know how to sign change output, assume
                 // p2pkh as lower-bound to allow BnB to do it's thing
                 if (change_spend_size == -1) {
+                    // A native keyhash spend is 179 bytes.
                     coin_selection_params.change_spend_size =
-                        DUMMY_P2PKH_INPUT_SIZE;
+                        native ? 179 : DUMMY_P2PKH_INPUT_SIZE;
                 } else {
                     coin_selection_params.change_spend_size =
                         size_t(change_spend_size);
@@ -827,20 +920,36 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                         return util::Error{_("Insufficient funds")};
                     }
                 }
+                for (const auto &coin : setCoins) {
+                    if (coin.txout.IsLegacy() == native) {
+                        return util::Error{
+                            _("A transaction cannot mix native and legacy "
+                              "coins")};
+                    }
+                }
             } else {
                 bnb_used = false;
             }
 
             const Amount nChange = nValueIn - nValueToSelect;
-            if (nChange > Amount::zero()) {
+            if (nChange > Amount::zero() && native && !have_change_output) {
+                // No native change policy: only dust may go to fees.
+                if (nChange >= NativeDustLimit() && !bnb_used) {
+                    return util::Error{
+                        error.empty() ? _("Transaction needs a change "
+                                          "address, but we can't generate it.")
+                                      : error};
+                }
+                nChangePosInOut = -1;
+                nFeeRet += nChange;
+            } else if (nChange > Amount::zero()) {
                 // Fill a vout to ourself.
-                CTxOut newTxOut(nChange, scriptChange);
+                CTxOut newTxOut = with_value(change_prototype_txout, nChange);
 
                 // Never create dust outputs; if we would, just add the dust to
                 // the fee.
                 // The nChange when BnB is used is always going to go to fees.
-                if (IsDust(newTxOut, wallet.chain().relayDustFee()) ||
-                    bnb_used) {
+                if (is_dust(newTxOut) || bnb_used) {
                     nChangePosInOut = -1;
                     nFeeRet += nChange;
                 } else {
@@ -863,18 +972,45 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
 
             // Dummy fill vin for maximum size estimation
             //
-            for (const auto &coin : setCoins) {
-                txNew.vin.push_back(CTxIn(coin.outpoint, CScript()));
+            int nBytes = -1;
+            if (native) {
+                // Mode-0 native signatures are exactly 64 bytes, so the
+                // dummy-signed wire size is the signed size.
+                bool templated = true;
+                for (const auto &coin : setCoins) {
+                    CTxIn in(coin.outpoint, CScript(), CTxIn::SEQUENCE_FINAL);
+                    const auto info = GetNativeSpendInfo(wallet, coin.txout);
+                    std::string native_error;
+                    if (!info ||
+                        !MakeNativeInput(*info, coin_control.m_native_signers,
+                                         true, in, native_error)) {
+                        if (!native_error.empty()) {
+                            return util::Error{Untranslated(native_error)};
+                        }
+                        templated = false;
+                        break;
+                    }
+                    txNew.vin.push_back(std::move(in));
+                }
+                if (templated) nBytes = GetSerializeSize(txNew);
+            } else {
+                for (const auto &coin : setCoins) {
+                    txNew.vin.push_back(CTxIn(coin.outpoint, CScript()));
+                }
+                CTransaction txNewConst(txNew);
+                nBytes = CalculateMaximumSignedTxSize(
+                    txNewConst, &wallet, coin_control.fAllowWatchOnly);
             }
-
-            CTransaction txNewConst(txNew);
-            int nBytes = CalculateMaximumSignedTxSize(
-                txNewConst, &wallet, coin_control.fAllowWatchOnly);
             if (nBytes < 0) {
                 return util::Error{_("Signing transaction failed")};
             }
 
-            Amount nFeeNeeded = GetMinimumFee(wallet, nBytes, coin_control);
+            const auto minimum_fee = [&](unsigned int bytes) {
+                const Amount fee = GetMinimumFee(wallet, bytes, coin_control);
+                // C14b: a native transaction pays at least one atom per byte.
+                return native ? std::max(fee, NativeMinimumFee(bytes)) : fee;
+            };
+            Amount nFeeNeeded = minimum_fee(nBytes);
 
             if (nFeeRet >= nFeeNeeded) {
                 // Reduce fee to only the needed amount if possible. This
@@ -893,10 +1029,13 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                     // compact size
                     unsigned int tx_size_with_change =
                         nBytes + coin_selection_params.change_output_size + 2;
-                    Amount fee_needed_with_change = GetMinimumFee(
-                        wallet, tx_size_with_change, coin_control);
-                    Amount minimum_value_for_change = GetDustThreshold(
-                        change_prototype_txout, wallet.chain().relayDustFee());
+                    Amount fee_needed_with_change =
+                        minimum_fee(tx_size_with_change);
+                    Amount minimum_value_for_change =
+                        native
+                            ? NativeDustLimit()
+                            : GetDustThreshold(change_prototype_txout,
+                                               wallet.chain().relayDustFee());
                     if (nFeeRet >=
                         fee_needed_with_change + minimum_value_for_change) {
                         pick_new_inputs = false;
@@ -911,7 +1050,9 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                     Amount extraFeePaid = nFeeRet - nFeeNeeded;
                     std::vector<CTxOut>::iterator change_position =
                         txNew.vout.begin() + nChangePosInOut;
-                    change_position->nValue += extraFeePaid;
+                    *change_position =
+                        with_value(*change_position,
+                                   change_position->nValue + extraFeePaid);
                     nFeeRet -= extraFeePaid;
                 }
 
@@ -934,8 +1075,12 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
                 // Only reduce change if remaining amount is still a large
                 // enough output.
                 if (change_position->nValue >=
-                    MIN_FINAL_CHANGE + additionalFeeNeeded) {
-                    change_position->nValue -= additionalFeeNeeded;
+                        MIN_FINAL_CHANGE + additionalFeeNeeded &&
+                    (!native || change_position->nValue - additionalFeeNeeded >=
+                                    NativeDustLimit())) {
+                    *change_position =
+                        with_value(*change_position, change_position->nValue -
+                                                         additionalFeeNeeded);
                     nFeeRet += additionalFeeNeeded;
                     // Done, able to increase fee from change.
                     break;
@@ -955,7 +1100,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         }
 
         // Give up if change keypool ran out and change is required
-        if (scriptChange.empty() && nChangePosInOut != -1) {
+        if (!have_change_output && nChangePosInOut != -1) {
             return util::Error{error};
         }
 
@@ -969,9 +1114,23 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         // Note how the sequence number is set to non-maxint so that
         // the nLockTime set above actually works.
         for (const auto &coin : selected_coins) {
-            txNew.vin.push_back(
-                CTxIn(coin.outpoint, CScript(),
-                      std::numeric_limits<uint32_t>::max() - 1));
+            if (!native) {
+                txNew.vin.push_back(
+                    CTxIn(coin.outpoint, CScript(),
+                          std::numeric_limits<uint32_t>::max() - 1));
+                continue;
+            }
+            // Native sequences other than final would select relative locks.
+            CTxIn in(coin.outpoint, CScript(), CTxIn::SEQUENCE_FINAL);
+            const auto info = GetNativeSpendInfo(wallet, coin.txout);
+            std::string native_error;
+            if (!info || !MakeNativeInput(*info, coin_control.m_native_signers,
+                                          false, in, native_error)) {
+                return util::Error{Untranslated(
+                    native_error.empty() ? "Cannot spend a selected native coin"
+                                         : native_error)};
+            }
+            txNew.vin.push_back(std::move(in));
         }
 
         if (sign && !wallet.SignTransaction(txNew)) {
@@ -1048,9 +1207,12 @@ bool FundTransaction(CWallet &wallet, CMutableTransaction &tx, Amount &nFeeRet,
         const CTxOut &txOut = tx.vout[idx];
         CRecipient recipient = {txOut.scriptPubKey, txOut.nValue,
                                 setSubtractFeeFromOutputs.count(idx) == 1};
+        if (!txOut.IsLegacy()) recipient.native = txOut;
         vecSend.push_back(recipient);
     }
 
+    const bool native = tx.nVersion == 7;
+    if (native) coinControl.m_native = true;
     coinControl.fAllowOtherInputs = true;
 
     for (const CTxIn &txin : tx.vin) {
@@ -1080,13 +1242,47 @@ bool FundTransaction(CWallet &wallet, CMutableTransaction &tx, Amount &nFeeRet,
     // Copy output sizes from new transaction; they may have had the fee
     // subtracted from them.
     for (size_t idx = 0; idx < tx.vout.size(); idx++) {
-        tx.vout[idx].nValue = tx_new->vout[idx].nValue;
+        if (native) {
+            // A native output's projection encodes its value: copy it whole.
+            tx.vout[idx] = tx_new->vout[idx];
+        } else {
+            tx.vout[idx].nValue = tx_new->vout[idx].nValue;
+        }
     }
 
     // Add new txins (keeping original txin scriptSig/order)
     for (const CTxIn &txin : tx_new->vin) {
         if (!coinControl.IsSelected(txin.prevout)) {
             tx.vin.push_back(txin);
+        } else if (native) {
+            // A preset native input without a program (a createrawtransaction
+            // placeholder) takes the wallet's template; its sequence stays.
+            for (CTxIn &original : tx.vin) {
+                if (original.prevout != txin.prevout) continue;
+                const bool placeholder =
+                    original.vWitnesses.empty() ||
+                    (original.vWitnesses.size() == 1 &&
+                     original.vWitnesses[0].script.empty() &&
+                     original.vWitnesses[0].siblings.empty());
+                if (placeholder) {
+                    const uint32_t sequence = original.nSequence;
+                    original = txin;
+                    original.nSequence = sequence;
+                } else if (original.vWitnesses.size() != 1 ||
+                           txin.vWitnesses.size() != 1 ||
+                           original.vWitnesses[0].script !=
+                               txin.vWitnesses[0].script ||
+                           original.vWitnesses[0].siblings !=
+                               txin.vWitnesses[0].siblings) {
+                    // The fee was estimated for the template's program and
+                    // proof; a preset input keeps its own, which can be
+                    // larger and then pay less than the fee floor.
+                    error = _("A preset native input's leaf differs from the "
+                              "one the fee was estimated for; name its "
+                              "signers with native_signers");
+                    return false;
+                }
+            }
         }
         if (lockUnspents) {
             wallet.LockCoin(txin.prevout);
