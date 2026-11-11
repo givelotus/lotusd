@@ -31,16 +31,45 @@ SnowstormHolding::Limits SnowstormHolding::LimitsFor(uint64_t max_set) {
 SnowstormHolding::SnowstormHolding(Limits limits, CTxMemPool &mempool)
     : m_mempool(mempool), m_limits(limits) {}
 
+const HeldEntry *SnowstormHolding::HeldOf(const Key &key) const NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.FindHeld(key);
+}
+
+std::vector<const HeldEntry *> SnowstormHolding::HeldVariants(const TxId &txid) const
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.FindHeldByTxId(txid);
+}
+
 std::span<const PoolKey> SnowstormHolding::HeldSpenders(const COutPoint &outpoint) const
     NO_THREAD_SAFETY_ANALYSIS {
     AssertLockHeld(m_mempool.cs);
     return m_mempool.HeldSpendersOf(outpoint);
 }
 
+std::optional<CTxMemPool::txiter> SnowstormHolding::LiveByTxId(const TxId &txid) const
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.GetIter(txid);
+}
+
+std::optional<CTxMemPool::txiter> SnowstormHolding::Live(const Key &key) const {
+    const auto it{LiveByTxId(key.txid)};
+    if (!it || (**it)->GetTx().GetHash() != key.hash) return std::nullopt;
+    return it;
+}
+
 CTransactionRef SnowstormHolding::LiveSpender(const COutPoint &outpoint) const
     NO_THREAD_SAFETY_ANALYSIS {
     AssertLockHeld(m_mempool.cs);
     return m_mempool.GetConflictTx(outpoint);
+}
+
+std::vector<PoolKey> SnowstormHolding::HeldChildren(const Key &parent) const
+    NO_THREAD_SAFETY_ANALYSIS {
+    AssertLockHeld(m_mempool.cs);
+    return m_mempool.HeldChildrenOf(parent);
 }
 
 std::vector<PoolKey> SnowstormHolding::HeldDescendants(const Key &key) const
@@ -85,15 +114,83 @@ bool SnowstormHolding::Spends(const COutPoint &outpoint) const {
     return !HeldSpenders(outpoint).empty();
 }
 
-std::vector<const SnowstormHolding::Body *>
-SnowstormHolding::HeldParents(const CTransaction &tx) const {
-    std::vector<const Body *> parents;
+namespace {
+SnowstormHolding::PoolBody LiveBody(const CTxMemPoolEntry &entry) {
+    SnowstormHolding::PoolBody body{entry.GetSharedTx(), /*held=*/false, entry.GetEntryId(), {}};
+    for (const auto &parent : entry.GetMemPoolParentsConst()) {
+        body.parents.push_back(PoolKey::Of(parent.get()->GetTx()));
+    }
+    return body;
+}
+SnowstormHolding::PoolBody HeldBody(const HeldEntry &entry) {
+    return {entry.tx, /*held=*/true, entry.entry_id, entry.parents};
+}
+} // namespace
+
+std::optional<SnowstormHolding::PoolBody> SnowstormHolding::FindInPool(const Key &key) const {
+    if (const auto live{Live(key)}) return LiveBody(***live);
+    if (const HeldEntry *held{HeldOf(key)}) return HeldBody(*held);
+    return std::nullopt;
+}
+
+std::optional<std::vector<SnowstormHolding::PoolBody>>
+SnowstormHolding::Variants(const TxId &txid) const {
+    std::vector<PoolBody> variants;
+    if (const auto live{LiveByTxId(txid)}) variants.push_back(LiveBody(***live));
+    for (const HeldEntry *held : HeldVariants(txid)) variants.push_back(HeldBody(*held));
+    if (variants.empty()) return std::nullopt;
+    return variants;
+}
+
+std::vector<SnowstormHolding::Key>
+SnowstormHolding::ParentLinksFor(const CTransaction &tx) const {
+    std::vector<Key> parents;
     for (const CTxIn &in : tx.vin) {
         if (!SpendsAnOutput(in)) continue;
-        const Body *parent{FindByTxId(in.prevout.GetTxId())};
-        if (parent && std::find(parents.begin(), parents.end(), parent) == parents.end()) {
-            parents.push_back(parent);
+        const auto variants{Variants(in.prevout.GetTxId())};
+        if (!variants) continue;
+        const PoolBody *chosen{nullptr};
+        for (const PoolBody &node : *variants) {
+            if (!node.held) {
+                chosen = &node;
+                break;
+            }
+            if (!chosen || node.incarnation < chosen->incarnation) chosen = &node;
         }
+        const Key key{KeyOf(*chosen->tx)};
+        if (std::find(parents.begin(), parents.end(), key) == parents.end()) {
+            parents.push_back(key);
+        }
+    }
+    return parents;
+}
+
+std::vector<SnowstormHolding::Key> SnowstormHolding::ChildrenOf(const Key &parent) const {
+    std::vector<Key> children{HeldChildren(parent)};
+    if (const auto live{Live(parent)}) {
+        for (const auto &child : (**live)->GetMemPoolChildrenConst()) {
+            children.push_back(PoolKey::Of(child.get()->GetTx()));
+        }
+    }
+    std::sort(children.begin(), children.end());
+    children.erase(std::unique(children.begin(), children.end()), children.end());
+    return children;
+}
+
+std::optional<SnowstormHolding::Key>
+SnowstormHolding::ChildAfter(const Key &parent, const std::optional<Key> &after) const {
+    for (const Key &child : ChildrenOf(parent)) {
+        if (!after || *after < child) return child;
+    }
+    return std::nullopt;
+}
+
+std::vector<const SnowstormHolding::Body *>
+SnowstormHolding::HeldParents(const CTransaction &tx) const {
+    const auto node{FindInPool(KeyOf(tx))};
+    std::vector<const Body *> parents;
+    for (const Key &parent : node ? node->parents : ParentLinksFor(tx)) {
+        if (const Body *body{Find(parent)}) parents.push_back(body);
     }
     return parents;
 }
@@ -245,8 +342,7 @@ const SnowstormHolding::Body *SnowstormHolding::Insert(CTransactionRef tx, Amoun
                                                        int sig_checks, Body body) {
     const Key key{KeyOf(*tx)};
     if (m_bodies.count(key)) return nullptr;
-    std::vector<PoolKey> parents;
-    for (const Body *parent : HeldParents(*tx)) parents.push_back(KeyOf(*parent->entry->tx));
+    std::vector<PoolKey> parents{ParentLinksFor(*tx)};
     const size_t size{tx->GetTotalSize()};
     body.entry = Hold(std::move(tx), fee, sig_checks, std::move(parents));
     if (!body.entry) return nullptr;
