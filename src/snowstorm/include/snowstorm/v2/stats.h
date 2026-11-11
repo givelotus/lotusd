@@ -189,6 +189,8 @@ struct Stats {
     Root prefix_root{};
     Root working_root{};
     bool idle{true};
+    /** §8.1: whether Snowstorm is on for this tip: D>=37 at its TipChanged. False before a tip. */
+    bool snowstorm_on{};
     bool resync_pending{};
     bool suspended_unadmitted{};
     JournalSeq last_journal_seq{};
