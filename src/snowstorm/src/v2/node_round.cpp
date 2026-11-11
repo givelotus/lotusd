@@ -90,7 +90,6 @@ void SnowstormNode::Impl::open_round() {
     round.open = true;
     ++epoch_rounds_;
     round.population = d;
-    round.sampled_all = n == d;
     round.k = k;
     round.threshold = threshold;
     round.start = now_;
@@ -182,8 +181,6 @@ void SnowstormNode::Impl::score_items() {
     const auto top = table_->max_run_length(k, RunScope::item_side);
     const auto bars = vote_thresholds(k, a);
     const auto floor = rules::plurality_floor(config_.conflict_plurality_floor, k, a);
-    // §8.2 [D19]: drawn at every full-sample round, whether or not an item uses it.
-    const bool coin_zero = round_.sampled_all && detail::bounded(rng_state_, 2) == 0;
     std::vector<std::pair<ShortId, detail::RunSide>> staged;
     for (const auto &record : round_.capture) {
         const auto found = items_.find(record.id);
@@ -191,12 +188,10 @@ void SnowstormNode::Impl::score_items() {
         auto &item = found->second;
         if (item.finality != Finality::none) continue;
         if (record.yes != 0 || record.no != 0) last_call_.round_votes_applied.push_back(record.id);
-        if (!rules::coin_skips_update(coin_zero, record.yes, record.no, a)) {
-            const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k, a, bars, item.in_conflict, floor);
-            item.count_in = majority.count_in;
-            item.count_out = majority.count_out;
-            item.preference = majority.preference;
-        }
+        const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k, a, bars, item.in_conflict, floor);
+        item.count_in = majority.count_in;
+        item.count_out = majority.count_out;
+        item.preference = majority.preference;
         const auto [side, support] = rules::round_side(record.yes, record.no, a, bars.final_in_gate, item.blocked);
         if (side == detail::RunSide::none) {
             item.run_side = side;

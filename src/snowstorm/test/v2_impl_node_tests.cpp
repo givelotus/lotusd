@@ -1242,11 +1242,6 @@ BOOST_AUTO_TEST_CASE(majority_rules_of_contract_v5) {
     m = update({10, 2, Preference::in}, 30, 0, true);
     BOOST_CHECK_EQUAL(m.count_in, 11U);
     BOOST_CHECK_EQUAL(m.count_out, 3U);
-    // The coin skips only where neither side reached `a`.
-    BOOST_CHECK(rules::coin_skips_update(true, 18, 18, 29));
-    BOOST_CHECK(!rules::coin_skips_update(false, 18, 18, 29));
-    BOOST_CHECK(!rules::coin_skips_update(true, 29, 8, 29));
-    BOOST_CHECK(!rules::coin_skips_update(true, 8, 29, 29));
     // The IN side of a run starts at the gate g, and a round between `a` and g clears the run.
     BOOST_CHECK(rules::round_side(31, 0, 29, 31, false).side == detail::RunSide::in);
     BOOST_CHECK(rules::round_side(31, 0, 29, 31, true).side == detail::RunSide::none);
@@ -2781,13 +2776,13 @@ BOOST_AUTO_TEST_CASE(plurality_floor_values) {
 }
 namespace {
 /** Three rounds of `yes` for the left member and `no` for the right, the rest abstaining: left's
- * count_in, at 38 peers so that no coin applies. */
+ * count_in. Every round samples all 37 peers, and each moves the counters. */
 std::uint64_t plurality_rounds(std::uint32_t configured, std::size_t yes, std::size_t no) {
     auto config = base_config(5);
     config.sample_size = 37;
     config.conflict_plurality_floor = configured;
     SnowstormNode node(config);
-    for (PeerId peer = 1; peer <= 38; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    for (PeerId peer = 1; peer <= 37; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     const OutPointKey shared{make_id(50, 3), 0};
     const auto left = spender(1, shared), right = spender(2, shared), anchor = tx(3);
     node.apply(tip_event({{left, 1}, {right, 2}, {anchor, 3}}), 0);
@@ -2802,10 +2797,10 @@ std::uint64_t plurality_rounds(std::uint32_t configured, std::size_t yes, std::s
 /** §8.2: the Config value reaches the rule at a round end. */
 BOOST_AUTO_TEST_CASE(plurality_floor_comes_from_config) {
     BOOST_CHECK_EQUAL(plurality_rounds(0, 15, 14), 0U);
-    BOOST_CHECK_GT(plurality_rounds(0, 16, 14), 0U);
+    BOOST_CHECK_EQUAL(plurality_rounds(0, 16, 14), 3U);
     BOOST_CHECK_EQUAL(plurality_rounds(38, 16, 14), 0U);
     BOOST_CHECK_EQUAL(plurality_rounds(1, 12, 10), 0U);
-    BOOST_CHECK_GT(plurality_rounds(1, 12, 11), 0U);
+    BOOST_CHECK_EQUAL(plurality_rounds(1, 12, 11), 3U);
     BOOST_CHECK_EQUAL(plurality_rounds(0, 12, 11), 0U);
 }
 namespace {
