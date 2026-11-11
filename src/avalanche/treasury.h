@@ -35,6 +35,12 @@ namespace avalanche {
 class Processor;
 
 /**
+ * Whether -avalanchetreasury is on when neither it nor -avalanchestakingrewards
+ * is set. The treasury has no per-network consensus switch.
+ */
+static constexpr bool DEFAULT_AVALANCHE_TREASURY = true;
+
+/**
  * Percentage of the block subsidy allocated to the treasury.
  */
 static constexpr int TREASURY_REWARD_RATIO = 25;
