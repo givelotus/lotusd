@@ -137,6 +137,27 @@ BOOST_AUTO_TEST_CASE(a_held_body_is_in_the_mempools_held_set_while_held) {
     BOOST_CHECK_EQUAL(set.Size(), 1U);
 }
 
+BOOST_AUTO_TEST_CASE(holding_agrees_with_the_held_set_until_changed_behind_it) {
+    // What -snowstormcheckmap compares.
+    LOCK(pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    BOOST_CHECK(set.Consistent());
+    const auto parent{Body({COutPoint{TxIdOf(1), 0}})};
+    const auto child{Body({COutPoint{parent->GetId(), 0}})};
+    Add(set, parent, 100 * SATOSHI);
+    Add(set, child, 200 * SATOSHI, 7);
+    BOOST_CHECK(set.Consistent());
+    BOOST_CHECK(set.Remove(SnowstormHolding::KeyOf(*child)));
+    BOOST_CHECK(set.Consistent());
+    Add(set, child, 200 * SATOSHI, 7);
+    set.ClearForTip();
+    BOOST_CHECK(set.Consistent());
+    // A body the held set lost other than through holding is found.
+    Add(set, parent, 100 * SATOSHI);
+    BOOST_CHECK(pool.EvictHeld(SnowstormHolding::KeyOf(*parent)));
+    BOOST_CHECK(!set.Consistent());
+}
+
 BOOST_AUTO_TEST_CASE(a_full_set_displaces_named_then_cheaper_never_frozen) {
     LOCK(pool.cs);
     SnowstormHolding set{Small(3), pool};

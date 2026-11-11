@@ -165,10 +165,13 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         g_mempool_policy_for_test.reset();
         admission_test::FundWallet(*this, wallet, 64);
         BOOST_REQUIRE(!m_node.chainman->IsInitialBlockDownload());
+        // Every case also checks holding against the held set.
+        args.ForceSetArg("-snowstormcheckmap", "1");
     }
     ~OrderSetup() {
         if (host) {
             state->Open();
+            BOOST_CHECK_EQUAL(Info()["diag"]["map_errors"].getInt<int64_t>(), 0);
             host->Stop();
         }
     }

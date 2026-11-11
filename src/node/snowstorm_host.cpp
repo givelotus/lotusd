@@ -777,6 +777,11 @@ private:
     void TraceRound();
     void TraceRoundLook();
     const bool m_trace;
+    //! -snowstormcheckmap: compare holding with the mempool's held set after
+    //! each change a worker makes, counting mismatches. For tests.
+    const bool m_check_map;
+    std::atomic<uint64_t> m_map_errors{0};
+    void CheckMapIfAsked() EXCLUSIVE_LOCKS_REQUIRED(!m_mempool.cs);
     std::chrono::steady_clock::time_point m_trace_next_look{};
     snowstorm::Time m_traced_round{-1};
     std::string m_traced_line;
@@ -883,7 +888,8 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_waiting_charge_donor(args.GetBoolArg("-snowstormwaitchargedonor", false)),
       m_optimistic_send(args.GetBoolArg("-snowstormoptimisticsend", false)),
       m_commitment(lotus::v2::MakeSnowstormCommitment()),
-      m_trace(args.GetBoolArg("-snowstormtrace", false)) {
+      m_trace(args.GetBoolArg("-snowstormtrace", false)),
+      m_check_map(args.GetBoolArg("-snowstormcheckmap", false)) {
     ss::Config config{MakeConfig(args, m_commitment)};
     ss::Limits limits;
     if (ss::derive_limits(config.max_set_size, config.sample_size, 1024,
@@ -2876,8 +2882,15 @@ void SnowstormHost::AdmissionThread() {
         if (verdict == AdmissionVerdict::ADMITTED && !ReconcilesExclusively()) {
             m_peerman.RelayTransaction(work.tx->GetId());
         }
+        CheckMapIfAsked();
         Push(EvAdmissionDone{work.fetch_id, verdict, std::move(listed), from_size, budget});
     }
+}
+
+void SnowstormHost::CheckMapIfAsked() {
+    if (!m_check_map) return;
+    LOCK(m_mempool.cs);
+    if (!m_holding->Consistent()) ++m_map_errors;
 }
 
 bool SnowstormHost::RunDropStep(JobDropLoser &job) {
@@ -3013,6 +3026,7 @@ void SnowstormHost::JobThread() {
             m_stalled_pass_queued.store(false);
         } else if (auto *drop{std::get_if<JobDropLoser>(&job)}) {
             const bool done{RunDropStep(*drop)};
+            CheckMapIfAsked();
             // Ordinary relay takes peer locks, so it waits until both are free.
             if (!ReconcilesExclusively()) {
                 for (const TxId &txid : drop->relay) m_peerman.RelayTransaction(txid);
@@ -3418,6 +3432,7 @@ UniValue SnowstormHost::BuildInfo() const {
     diag.pushKV("slowest_frame_bytes", m_diag.slowest_frame_bytes);
     diag.pushKV("admission_count", m_admission_count.load());
     diag.pushKV("admission_retries", m_admission_retries.load());
+    diag.pushKV("map_errors", m_map_errors.load());
     diag.pushKV("admission_busy_us", m_admission_busy_us.load());
     diag.pushKV("admission_lock_us", m_admission_lock_us.load());
     diag.pushKV("admission_queue_high_water", m_diag.admission_queue_high_water);

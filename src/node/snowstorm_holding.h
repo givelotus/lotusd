@@ -140,6 +140,11 @@ public:
     std::vector<HeldEntry> ClearForTip();
     /** The held bodies, parents before children. */
     std::vector<const HeldEntry *> Ordered() const;
+    /**
+     * Whether this class and the held set agree: the same bodies, each with
+     * its entry, and the counts kept from them. For -snowstormcheckmap.
+     */
+    bool Consistent() const;
 
 private:
     struct RateKey {
