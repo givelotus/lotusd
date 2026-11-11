@@ -303,6 +303,27 @@ std::vector<const HeldEntry *> SnowstormHolding::Ordered() const {
     return HeldOrdered();
 }
 
+std::optional<std::vector<SnowstormHolding::Spender>>
+SnowstormHolding::SpendersOf(const COutPoint &outpoint) const {
+    std::vector<Spender> spenders;
+    if (const auto live{LiveSpender(outpoint)}) spenders.push_back({KeyOf(*live), false});
+    for (const PoolKey &held : HeldSpenders(outpoint)) spenders.push_back({held, true});
+    if (spenders.empty()) return std::nullopt;
+    return spenders;
+}
+
+std::optional<SnowstormHolding::Key>
+SnowstormHolding::MempoolSpenderOf(const COutPoint &outpoint) const {
+    if (const auto live{LiveSpender(outpoint)}) return KeyOf(*live);
+    return std::nullopt;
+}
+
+bool SnowstormHolding::SpentByOther(const COutPoint &outpoint, const Key &self) const {
+    if (const auto live{LiveSpender(outpoint)}; live && !(KeyOf(*live) == self)) return true;
+    const auto held{HeldSpenders(outpoint)};
+    return std::any_of(held.begin(), held.end(), [&](const PoolKey &key) { return !(key == self); });
+}
+
 bool SnowstormHolding::Consistent() const {
     // The same bodies as the held set, each pointing at its entry.
     const std::vector<const HeldEntry *> held{HeldOrdered()};
