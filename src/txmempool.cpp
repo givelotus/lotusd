@@ -124,9 +124,10 @@ CTxMemPool::CTxMemPool(const Config &config, Options opts)
       m_orphanage(std::make_unique<TxOrphanage>()),
       m_conflicting(std::make_unique<TxConflicting>()),
       m_opts{std::move(opts)} {
-    // lock free clear
-    _clear();
+    static OrdinaryPolicy ordinary;
+    m_policy = m_opts.policy ? m_opts.policy.get() : &ordinary;
     LOCK(cs);
+    _clear();
     node::PublishMempoolSnapshot(*this);
 }
 
@@ -209,6 +210,7 @@ CTxMemPool::txiter CTxMemPool::addUnchecked(
             m_utxo_fast_filter.AddUnspent(tx->GetId().begin(), i);
         }
     }
+    m_policy->OnTxAdded(tx, entry->GetEntryId());
     m_pending_overlay_adds.emplace_back(tx, entry->GetFee() / SATOSHI,
                                        entry->GetSigChecks());
     m_overlay_warm.store(false, std::memory_order_relaxed);
@@ -226,6 +228,9 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason) {
     // We increment mempool sequence value no matter removal reason
     // even if not directly reported below.
     uint64_t mempool_sequence = GetAndIncrementSequence();
+
+    AssertLockHeld(cs);
+    m_policy->OnTxRemoved((*it)->GetSharedTx(), (*it)->GetEntryId(), reason);
 
     const CTransaction &tx = (*it)->GetTx();
     const TxId &txid = tx.GetId();
@@ -432,6 +437,7 @@ void CTxMemPool::removeForFinalizedBlock(
 
 void CTxMemPool::_clear() {
     AssertLockHeld(cs);
+    m_policy->OnCleared();
     {
         StdLockGuard guard(m_unbroadcast_log_mutex);
         m_unbroadcast_log.clear();
