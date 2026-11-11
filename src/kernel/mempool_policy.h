@@ -67,6 +67,12 @@ public:
      * takes its descendants.
      */
     virtual std::function<bool(const TxId &)> TrimKeep() { return {}; }
+    /**
+     * Memory the policy keeps for its held bodies beyond the held set's own
+     * (CTxMemPool::HeldUsage), under the mempool lock. The coins cache counts
+     * it with them against the slack the mempool leaves.
+     */
+    virtual size_t HeldRecordUsage() const { return 0; }
 };
 
 /** Ordinary mempool tracking: no call changes anything. */
