@@ -266,3 +266,46 @@ CScript GetScriptForMultisig(int nRequired, const std::vector<CPubKey> &keys) {
 bool IsValidDestination(const CTxDestination &dest) {
     return dest.index() != 0;
 }
+
+namespace {
+const std::vector<uint8_t> NATIVE_MULTISIG_LOOKUP_TAG{'x', 'p', 'i', 'm', 'u',
+                                                      'l', 't', 'i', '/', '1'};
+} // namespace
+
+CScript GetNativeMultisigLookupScript(uint8_t threshold,
+                                      const std::vector<NativeXOnlyKey> &keys) {
+    CScript script;
+    script << OP_RETURN << NATIVE_MULTISIG_LOOKUP_TAG
+           << std::vector<uint8_t>{threshold};
+    for (const auto &key : keys) {
+        script << std::vector<uint8_t>(key.begin(), key.end());
+    }
+    return script;
+}
+
+bool ParseNativeMultisigLookupScript(const CScript &script, uint8_t &threshold,
+                                     std::vector<NativeXOnlyKey> &keys) {
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    std::vector<uint8_t> data;
+    if (!script.GetOp(pc, opcode) || opcode != OP_RETURN) return false;
+    if (!script.GetOp(pc, opcode, data) || data != NATIVE_MULTISIG_LOOKUP_TAG)
+        return false;
+    if (!script.GetOp(pc, opcode, data) || data.size() != 1) return false;
+    const uint8_t parsed_threshold = data[0];
+    std::vector<NativeXOnlyKey> parsed;
+    while (pc != script.end()) {
+        if (!script.GetOp(pc, opcode, data) || data.size() != 32) return false;
+        NativeXOnlyKey key;
+        std::copy(data.begin(), data.end(), key.begin());
+        if (!parsed.empty() && !(parsed.back() < key)) return false;
+        parsed.push_back(key);
+    }
+    if (parsed.empty() || parsed_threshold < 1 ||
+        parsed_threshold > parsed.size() ||
+        GetNativeMultisigLookupScript(parsed_threshold, parsed) != script)
+        return false;
+    threshold = parsed_threshold;
+    keys = std::move(parsed);
+    return true;
+}
