@@ -713,6 +713,13 @@ public:
 
     CTransactionRef get(const TxId &txid) const;
     TxMempoolInfo info(const TxId &txid) const;
+
+    /**
+     * Returns info for a transaction if its entry_sequence < last_sequence
+     */
+    TxMempoolInfo info_for_relay(const TxId &txid,
+                                 uint64_t last_sequence) const;
+
     std::vector<TxMempoolInfo> infoAll() const;
 
     /** Copied relay facts for one current admission, without body ownership. */

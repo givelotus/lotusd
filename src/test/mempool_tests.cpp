@@ -1844,6 +1844,9 @@ BOOST_AUTO_TEST_CASE(lock_free_tx_tree_lookups) {
     const auto rcu_entry = pool.getEntry(txid);
     BOOST_REQUIRE(rcu_entry != nullptr);
     BOOST_CHECK(rcu_entry->GetTx().GetId() == txid);
+    const uint64_t sequence = rcu_entry->GetSequence();
+    BOOST_CHECK(pool.info_for_relay(txid, sequence + 1).tx != nullptr);
+    BOOST_CHECK(pool.info_for_relay(txid, sequence).tx == nullptr);
 
     // None of these may wait for a thread that holds the pool lock.
     {
@@ -1852,6 +1855,7 @@ BOOST_AUTO_TEST_CASE(lock_free_tx_tree_lookups) {
             return pool.exists(txid) && pool.get(txid) != nullptr &&
                    pool.info(txid).tx != nullptr &&
                    pool.getEntry(txid) != nullptr &&
+                   pool.info_for_relay(txid, UINT64_MAX).tx != nullptr &&
                    pool.isSpent(mtx.vin[0].prevout);
         });
         BOOST_REQUIRE(reader.wait_for(std::chrono::seconds{30}) ==
@@ -1867,6 +1871,7 @@ BOOST_AUTO_TEST_CASE(lock_free_tx_tree_lookups) {
     BOOST_CHECK(pool.get(txid) == nullptr);
     BOOST_CHECK(pool.info(txid).tx == nullptr);
     BOOST_CHECK(pool.getEntry(txid) == nullptr);
+    BOOST_CHECK(pool.info_for_relay(txid, UINT64_MAX).tx == nullptr);
 }
 
 BOOST_FIXTURE_TEST_CASE(unbroadcast_flag_count_and_log_stay_coherent,
