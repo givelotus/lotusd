@@ -66,8 +66,7 @@ struct Config {
     /** §7.7: optional evidence gate. An owner decision, off by default: not shown safe. */
     bool evidence_gate{false};
     /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. Zero
-     * selects `default_contested_bound` for the K of each round end, 30 at K=37 on the built-in
-     * table. A provisional default, for the owner to review. A longer bound makes §8.2's
+     * selects DEFAULT_CONTESTED_BOUND, 30. A provisional default, for the owner to review. A longer bound makes §8.2's
      * sequential attack cheaper, so don't raise it casually. */
     std::uint32_t contested_bound{};
     /** §8.5: smallest time from a set's clock starting to its bound firing, a floor under the
