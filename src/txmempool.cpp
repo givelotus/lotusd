@@ -1088,6 +1088,19 @@ TxMempoolInfo CTxMemPool::info(const TxId &txid) const {
     return result;
 }
 
+TxMempoolInfo CTxMemPool::info_for_relay(const TxId &txid,
+                                         uint64_t last_sequence) const {
+    // Like info(), without the pool lock: an entry's sequence is set when
+    // the entry is made and never changes.
+    TxMempoolInfo result;
+    m_tx_tree.withLeaf(txid, [&](const CTxMemPoolEntry &entry) {
+        if (entry.GetSequence() < last_sequence) {
+            result = GetInfo(entry);
+        }
+    });
+    return result;
+}
+
 CFeeRate CTxMemPool::estimateFee() const {
     LOCK(cs);
 
