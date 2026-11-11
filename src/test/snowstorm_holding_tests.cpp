@@ -4,8 +4,11 @@
 
 #include <node/snowstorm_holding.h>
 
+#include <lotus_v2/transaction.h>
 #include <primitives/transaction.h>
+#include <primitives/v2_outputs.h>
 #include <random.h>
+#include <script/script.h>
 #include <txmempool.h>
 #include <validation.h>
 
@@ -34,6 +37,27 @@ CTransactionRef Body(std::vector<COutPoint> inputs, uint32_t salt = 0, size_t pa
     for (const auto &in : inputs) mtx.vin.emplace_back(in);
     const std::vector<uint8_t> script(pad, 0x51);
     mtx.vout.emplace_back(SATOSHI, CScript(script.begin(), script.end()));
+    return MakeTransactionRef(std::move(mtx));
+}
+
+/**
+ * A native body: its TxId leaves out the witness, so another `witness` gives a
+ * variant, with the same TxId, inputs and outputs and another hash.
+ */
+CTransactionRef Native(std::vector<COutPoint> inputs, uint8_t witness, uint32_t salt = 0) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    mtx.nLockTime = salt;
+    for (const auto &in : inputs) {
+        CTxIn txin{in};
+        txin.nFlags = 1;
+        lotus::v2::BranchWitness branch;
+        branch.script = {V2_OP_TRUE};
+        branch.arguments = {{witness}};
+        txin.vWitnesses = {branch};
+        mtx.vin.push_back(std::move(txin));
+    }
+    mtx.vout.push_back(OpTrueOutput(SATOSHI));
     return MakeTransactionRef(std::move(mtx));
 }
 
@@ -193,6 +217,77 @@ BOOST_AUTO_TEST_CASE(spenders_come_from_both_parts_of_the_pool) {
     BOOST_CHECK_EQUAL(set.SpendersOf(shared)->size(), 1U);
     set.ClearForTip();
     BOOST_CHECK(!set.SpendersOf(shared));
+}
+
+BOOST_AUTO_TEST_CASE(links_join_parents_and_children_in_both_parts) {
+    // §1.5 item 11: for each body in the pool, its parents and children there.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const auto parent{Body({COutPoint{TxIdOf(1), 0}})};
+    const auto held_child{Body({COutPoint{parent->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
+    const auto grandchild{Body({COutPoint{held_child->GetId(), 0}})};
+    pool.addUnchecked(TestMemPoolEntryHelper{}.FromTx(parent));
+    Add(set, held_child, SATOSHI);
+    Add(set, grandchild, SATOSHI);
+    BOOST_CHECK(!set.FindInPool(key(parent))->held);
+    BOOST_CHECK(set.FindInPool(key(held_child))->parents == std::vector{key(parent)});
+    BOOST_CHECK(set.ChildrenOf(key(parent)) == std::vector{key(held_child)});
+    BOOST_CHECK(set.ChildAfter(key(held_child), std::nullopt) == key(grandchild));
+    BOOST_CHECK(!set.ChildAfter(key(held_child), key(grandchild)));
+    BOOST_CHECK(set.HeldParents(*grandchild).front()->entry->tx == held_child);
+    BOOST_CHECK(set.HeldParents(*held_child).empty());
+    // A live child is listed beside the held one.
+    const auto live_child{Body({COutPoint{parent->GetId(), 0}}, 1)};
+    pool.addUnchecked(TestMemPoolEntryHelper{}.FromTx(live_child));
+    auto children{std::vector{key(held_child), key(live_child)}};
+    std::sort(children.begin(), children.end());
+    BOOST_CHECK(set.ChildrenOf(key(parent)) == children);
+    BOOST_CHECK(set.FindInPool(key(live_child))->parents == std::vector{key(parent)});
+    // The parent leaving leaves the held child with its link: what follows is
+    // the host's to decide.
+    pool.removeRecursive(*parent, MemPoolRemovalReason::MANUAL);
+    BOOST_CHECK(!set.FindInPool(key(parent)));
+    BOOST_CHECK(!set.FindInPool(key(live_child)));
+    BOOST_CHECK(set.FindInPool(key(held_child))->parents == std::vector{key(parent)});
+    BOOST_CHECK(set.ChildrenOf(key(parent)) == std::vector{key(held_child)});
+}
+
+BOOST_AUTO_TEST_CASE(a_child_of_variants_links_to_one) {
+    // §1.5 item 11, variants: the live one, else the earliest held.
+    const auto live_variant{Native({COutPoint{TxIdOf(1), 0}}, 1)};
+    const auto held_early{Native({COutPoint{TxIdOf(1), 0}}, 2)};
+    const auto held_late{Native({COutPoint{TxIdOf(1), 0}}, 3)};
+    BOOST_REQUIRE(live_variant->GetId() == held_early->GetId());
+    BOOST_REQUIRE(live_variant->GetHash() != held_early->GetHash());
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const auto child{Body({COutPoint{held_early->GetId(), 0}})};
+    LOCK2(::cs_main, pool.cs);
+    {
+        SnowstormHolding set{Small(16), pool};
+        Add(set, held_early, SATOSHI);
+        Add(set, held_late, SATOSHI);
+        pool.addUnchecked(TestMemPoolEntryHelper{}.FromTx(live_variant));
+        BOOST_CHECK(set.ParentLinksFor(*child) == std::vector{key(live_variant)});
+        BOOST_CHECK(set.HeldParents(*child).empty());
+        const auto variants{set.Variants(child->vin[0].prevout.GetTxId())};
+        BOOST_REQUIRE_EQUAL(variants->size(), 3U);
+        BOOST_CHECK(!variants->front().held);
+        pool.removeRecursive(*live_variant, MemPoolRemovalReason::MANUAL);
+        set.ClearForTip();
+    }
+    {
+        SnowstormHolding set{Small(16), pool};
+        Add(set, held_early, SATOSHI);
+        Add(set, held_late, SATOSHI);
+        BOOST_CHECK(set.ParentLinksFor(*child) == std::vector{key(held_early)});
+        Add(set, child, SATOSHI);
+        // Its link stays with the variant it took, and the other has no child.
+        BOOST_CHECK(set.ChildrenOf(key(held_early)) == std::vector{key(child)});
+        BOOST_CHECK(set.ChildrenOf(key(held_late)).empty());
+        BOOST_CHECK(set.WithDescendants(key(held_late)) == std::vector{key(held_late)});
+        BOOST_CHECK(set.Consistent());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(a_full_set_displaces_named_then_cheaper_never_frozen) {
