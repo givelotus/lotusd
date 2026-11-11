@@ -1360,6 +1360,13 @@ public:
         const bool m_test_accept;
         const unsigned int m_heightOverride;
         /**
+         * The entry sequence used when m_bypass_limits is set. Bitcoin ABC
+         * re-adds the whole mempool after a reorg, so the transactions that
+         * were already in it keep their sequence; transactions from
+         * disconnected blocks use 0.
+         */
+        uint64_t m_entry_sequence_override{0};
+        /**
          * When true, the mempool will not be trimmed when any transactions are
          * submitted in Finalize(). Instead, limits should be enforced at the
          * end to ensure the package is not partially submitted.
@@ -2185,11 +2192,17 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     TxValidationState &state = ws.m_state;
     const unsigned int nSize = tx.GetTotalSize();
 
+    // Set entry_sequence to 0 when bypass_limits is used; this allows txs from
+    // a block reorg to be marked earlier than any child txs that were already
+    // in the mempool. Transactions that were in the mempool before the reorg
+    // keep their sequence (m_entry_sequence_override).
+    const uint64_t entry_sequence =
+        bypass_limits ? args.m_entry_sequence_override : m_pool.GetSequence();
+
     ws.m_entry = std::make_unique<CTxMemPoolEntry>(
         ptx, ws.m_base_fees, nAcceptTime,
         heightOverride ? heightOverride : m_active_chainstate.m_chain.Height(),
-        m_pool.GetSequence(), ws.m_sig_checks_standard,
-        ws.m_lock_points.value());
+        entry_sequence, ws.m_sig_checks_standard, ws.m_lock_points.value());
 
     ws.m_vsize = ws.m_entry->GetTxVirtualSize();
 
@@ -3575,7 +3588,8 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
                    int64_t accept_time, bool bypass_limits, bool test_accept,
                    unsigned int heightOverride,
                    const MempoolAdmissionLimits &limits,
-                   const PrecomputedAdmissionChecks *precomputed) {
+                   const PrecomputedAdmissionChecks *precomputed,
+                   uint64_t entrySequenceOverride) {
     AssertLockHeld(::cs_main);
     g_mempool_admission_attempts.fetch_add(1, std::memory_order_relaxed);
     assert(active_chainstate.GetMempool() != nullptr);
@@ -3586,6 +3600,7 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
         active_chainstate.m_chainman.GetConfig(), accept_time, bypass_limits,
         coins_to_uncache, test_accept, heightOverride);
     args.m_limits = limits;
+    args.m_entry_sequence_override = entrySequenceOverride;
     MempoolAcceptResult result = MemPoolAccept(pool, active_chainstate)
                                      .AcceptSingleTransaction(tx, args, precomputed);
     if (!test_accept) {
