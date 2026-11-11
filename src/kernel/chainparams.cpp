@@ -210,8 +210,8 @@ public:
         // The staking rewards are enabled by default on mainnet.
         consensus.enableStakingRewards = true;
 
-        // Built-in default node-developer treasury payout slate on mainnet.
-        consensus.enableDefaultTreasury = true;
+        // The built-in treasury slate. A staker's empty treasury vote is
+        // for it.
         consensus.defaultTreasuryOutputs =
             CreateDefaultDeveloperTreasuryOutputs();
 
@@ -320,8 +320,8 @@ public:
         // The staking rewards are disabled by default on testnet.
         consensus.enableStakingRewards = false;
 
-        // Built-in default node-developer treasury payout slate on testnet.
-        consensus.enableDefaultTreasury = false;
+        // The built-in treasury slate. A staker's empty treasury vote is
+        // for it.
         consensus.defaultTreasuryOutputs =
             CreateDefaultDeveloperTreasuryOutputs();
 
@@ -424,10 +424,8 @@ public:
         // The staking rewards are disabled by default on regtest.
         consensus.enableStakingRewards = false;
 
-        // Built-in default node-developer treasury payout slate on regtest
-        // (auto-synthesis disabled by default for regtest backward compatibility
-        // unless opted in via -avalanchedefaulttreasury=1 or -avalanchetreasuryaddress).
-        consensus.enableDefaultTreasury = false;
+        // The built-in treasury slate. A staker's empty treasury vote is
+        // for it.
         consensus.defaultTreasuryOutputs =
             CreateDefaultDeveloperTreasuryOutputs();
 

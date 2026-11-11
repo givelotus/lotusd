@@ -64,7 +64,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_id_and_inv, BasicTestingSetup) {
     BOOST_CHECK_EQUAL(inv.type, uint32_t(0x20000005));
     BOOST_CHECK(inv.IsMsgTreasuryContender());
     BOOST_CHECK_EQUAL(inv.GetKind(), uint32_t(MSG_AVA_TREASURY_CONTENDER));
-    BOOST_CHECK_EQUAL(inv.GetMessageType(), NetMsgType::AVATREASURY);
+    BOOST_CHECK_EQUAL(inv.GetMessageType(), "treasurycontender");
 }
 
 BOOST_FIXTURE_TEST_CASE(treasury_contender_cache_operations, BasicTestingSetup) {
@@ -77,10 +77,10 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_cache_operations, BasicTestingSetup) 
     const std::vector<CTxOut> outputs1{CTxOut(25 * COIN, script1)};
     const std::vector<CTxOut> outputs2{CTxOut(25 * COIN, script2)};
 
-    const TreasuryContenderId id1 =
-        cache.add(prevHash1, outputs1, 25 * COIN);
-    const TreasuryContenderId id2 =
-        cache.add(prevHash1, outputs2, 25 * COIN);
+    BOOST_CHECK(cache.add(prevHash1, 1, outputs1));
+    BOOST_CHECK(cache.add(prevHash1, 1, outputs2));
+    const TreasuryContenderId id1(prevHash1, outputs1);
+    const TreasuryContenderId id2(prevHash1, outputs2);
 
     // Contenders are pending until the block's tally is known
     BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), -2);
@@ -118,7 +118,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_cache_operations, BasicTestingSetup) 
     BOOST_CHECK(winner[0].scriptPubKey == script2);
 
     // Cleanup removes entries other than keepBlockHash
-    cache.add(prevHash2, outputs1, 25 * COIN);
+    BOOST_CHECK(cache.add(prevHash2, 2, outputs1));
     cache.cleanup(prevHash2);
     BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), -1);
     BOOST_CHECK(!cache.hasTally(prevHash1));
@@ -147,13 +147,14 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
     const std::vector<CTxOut> expectedTreasuryOutputs{
         CTxOut(treasuryReward, treasuryScript)};
 
-    const TreasuryContenderId contenderId =
-        m_node.avalanche->addTreasuryContender(
-            chaintip->GetBlockHash(), expectedTreasuryOutputs, treasuryReward);
-    BOOST_CHECK(m_node.avalanche->acceptTreasuryContender(contenderId));
-    // Pending: there is no tally for the block yet
-    BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(contenderId),
-                      -2);
+    // A manual winner for the block after the tip
+    BOOST_CHECK(m_node.avalanche->setTreasuryRewardWinner(
+        chaintip, expectedTreasuryOutputs));
+    std::vector<CTxOut> winner;
+    BOOST_CHECK(
+        m_node.avalanche->getTreasuryRewardWinner(chaintip->GetBlockHash(),
+                                                  winner));
+    BOOST_CHECK(winner == expectedTreasuryOutputs);
 
     // Establish quorum so TreasuryPolicy and voting are active
     auto proof = buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE);
@@ -165,10 +166,6 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
         }
     });
     BOOST_CHECK(m_node.avalanche->isQuorumEstablished());
-
-    // Contender is already reconciled upon addTreasuryContender; finalize it
-    BOOST_CHECK(m_node.avalanche->isPolled(contenderId));
-    BOOST_CHECK(m_node.avalanche->finalizeTreasuryContender(contenderId));
 
     const BlockHash dummyBlockHash(uint256S("01"));
     CBlockIndex blockIdx;
@@ -238,7 +235,9 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
         const BlockHash unfinalizedHash(uint256S("02"));
         CBlockIndex prevNoWinner;
         prevNoWinner.phashBlock = &unfinalizedHash;
-        prevNoWinner.nHeight = chaintip->nHeight;
+        // Manual winners are unique per height, as for staking rewards, and
+        // the tip has one.
+        prevNoWinner.nHeight = chaintip->nHeight - 1;
         CBlockIndex childNoWinner;
         childNoWinner.phashBlock = &dummyBlockHash;
         childNoWinner.nHeight = chaintip->nHeight + 1;
@@ -252,11 +251,8 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
         const std::vector<CTxOut> twoSameScriptOutputs{
             CTxOut(SATOSHI, treasuryScript),
             CTxOut(SATOSHI, treasuryScript)};
-        const TreasuryContenderId twoCid =
-            m_node.avalanche->addTreasuryContender(unfinalizedHash,
-                                                   twoSameScriptOutputs,
-                                                   2 * SATOSHI);
-        BOOST_CHECK(m_node.avalanche->finalizeTreasuryContender(twoCid));
+        BOOST_CHECK(m_node.avalanche->setTreasuryRewardWinner(
+            &prevNoWinner, twoSameScriptOutputs));
         CBlock blockTwoSmall;
         CMutableTransaction cbTwo;
         cbTwo.vin.resize(1);
@@ -288,44 +284,35 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
     const CScript validScript = CScript() << OP_1;
 
     // 1. Reject empty outputs
-    BOOST_CHECK(cache.add(prevHash, {}, 10 * COIN).IsNull());
     BOOST_CHECK(!cache.add(prevHash, 1, {}));
 
     // 2. Reject > MAX_TREASURY_OUTPUTS (65 outputs)
     std::vector<CTxOut> tooManyOutputs(MAX_TREASURY_OUTPUTS + 1,
                                        CTxOut(1 * COIN, validScript));
-    BOOST_CHECK(
-        cache.add(prevHash, tooManyOutputs, 65 * COIN).IsNull());
     BOOST_CHECK(!cache.add(prevHash, 1, tooManyOutputs));
 
     // 3. Reject zero or negative output amounts
-    BOOST_CHECK(
-        cache.add(prevHash, {CTxOut(Amount::zero(), validScript)}, Amount::zero())
-            .IsNull());
-    BOOST_CHECK(
-        cache.add(prevHash, {CTxOut(-1 * SATOSHI, validScript)}, 10 * COIN)
-            .IsNull());
+    BOOST_CHECK(!cache.add(prevHash, 1, {CTxOut(Amount::zero(), validScript)}));
+    BOOST_CHECK(!cache.add(prevHash, 1, {CTxOut(-1 * SATOSHI, validScript)}));
 
     // 4. Reject empty or oversized scriptPubKey
-    BOOST_CHECK(
-        cache.add(prevHash, {CTxOut(10 * COIN, CScript())}, 10 * COIN).IsNull());
+    BOOST_CHECK(!cache.add(prevHash, 1, {CTxOut(10 * COIN, CScript())}));
     const std::vector<uint8_t> rawOversized(MAX_SCRIPT_SIZE + 1, 0x6a);
     const CScript oversizedScript(rawOversized.begin(), rawOversized.end());
-    BOOST_CHECK(
-        cache.add(prevHash, {CTxOut(10 * COIN, oversizedScript)}, 10 * COIN)
-            .IsNull());
+    BOOST_CHECK(!cache.add(prevHash, 1, {CTxOut(10 * COIN, oversizedScript)}));
 
     // 5. Reject mismatched sum(out.nValue) != totalReward
     BOOST_CHECK(
-        cache.add(prevHash, {CTxOut(10 * COIN, validScript)}, 11 * COIN)
-            .IsNull());
+        !IsValidTreasuryOutputs({CTxOut(10 * COIN, validScript)}, 11 * COIN));
+    BOOST_CHECK(
+        IsValidTreasuryOutputs({CTxOut(10 * COIN, validScript)}, 10 * COIN));
 
     // 6. Accept valid MAX_TREASURY_OUTPUTS (64 outputs) with matching totalReward
     std::vector<CTxOut> maxValidOutputs(MAX_TREASURY_OUTPUTS,
                                         CTxOut(1 * COIN, validScript));
-    const TreasuryContenderId validMaxId =
-        cache.add(prevHash, maxValidOutputs, 64 * COIN);
-    BOOST_CHECK(!validMaxId.IsNull());
+    BOOST_CHECK(IsValidTreasuryOutputs(maxValidOutputs, 64 * COIN));
+    BOOST_CHECK(cache.add(prevHash, 1, maxValidOutputs));
+    const TreasuryContenderId validMaxId(prevHash, maxValidOutputs);
     BOOST_CHECK_EQUAL(cache.getVoteStatus(validMaxId), -2);
 
     // 7. Enforce bounded cache eviction at MAX_TRACKED_TREASURY_BLOCKS (128)
@@ -336,10 +323,9 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
         h.begin()[0] = static_cast<uint8_t>((i + 1) & 0xFF);
         h.begin()[1] = static_cast<uint8_t>(((i + 1) >> 8) & 0xFF);
         const BlockHash bh(h);
-        const TreasuryContenderId cid =
-            boundedCache.add(bh, {CTxOut(5 * COIN, validScript)}, 5 * COIN);
-        BOOST_REQUIRE(!cid.IsNull());
-        addedIds.push_back(cid);
+        const std::vector<CTxOut> outs{CTxOut(5 * COIN, validScript)};
+        BOOST_REQUIRE(boundedCache.add(bh, int(i + 1), outs));
+        addedIds.emplace_back(bh, outs);
     }
 
     BOOST_CHECK_EQUAL(boundedCache.getTrackedBlockCount(),
@@ -353,21 +339,19 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
         BOOST_CHECK_EQUAL(boundedCache.getVoteStatus(addedIds[i]), -2);
     }
 
-    // 8. Exercise CBlockIndex overloads, outContenderId overload, setWinner,
+    // 8. Exercise CBlockIndex overloads, setWinner,
     // reject, getContender, getOutputs, getPollableContenders, cleanup(height),
     // and cleanupBounded.
     boundedCache.cleanupBounded(64);
     BOOST_CHECK_EQUAL(boundedCache.getTrackedBlockCount(), 64U);
 
-    TreasuryContenderId outCid;
-    BOOST_CHECK(!cache.add(BlockHash(), maxValidOutputs, &outCid));
-    BOOST_CHECK(outCid.IsNull());
+    BOOST_CHECK(!cache.add(BlockHash(), 1, maxValidOutputs));
 
     const BlockHash bh2(uint256S("22"));
     const std::vector<CTxOut> outsA{CTxOut(5 * COIN, CScript() << OP_2)};
     const std::vector<CTxOut> outsB{CTxOut(5 * COIN, CScript() << OP_3)};
-    BOOST_CHECK(cache.add(bh2, outsA, &outCid));
-    BOOST_CHECK(!outCid.IsNull());
+    BOOST_CHECK(cache.add(bh2, 50, outsA));
+    const TreasuryContenderId outCid(bh2, outsA);
 
     std::vector<CTxOut> fetchedOuts;
     BOOST_CHECK(cache.getOutputs(outCid, fetchedOuts));

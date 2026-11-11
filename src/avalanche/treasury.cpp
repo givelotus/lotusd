@@ -92,18 +92,6 @@ CTxDestination TryDecodeAnyDestination(const std::string &addrStr) {
     return CNoDestination{};
 }
 
-bool IsDefaultTreasuryExplicitlyDisabled() {
-    if (gArgs.IsArgSet("-avalanchedefaulttreasury") &&
-        !gArgs.GetBoolArg("-avalanchedefaulttreasury", true)) {
-        return true;
-    }
-    if (gArgs.IsArgSet("-avalancheusedefaulttreasury") &&
-        !gArgs.GetBoolArg("-avalancheusedefaulttreasury", true)) {
-        return true;
-    }
-    return false;
-}
-
 } // namespace
 
 bool IsValidTreasuryOutputs(const std::vector<CTxOut> &outputs,
@@ -234,44 +222,6 @@ bool ParseTreasuryAddressEntry(const std::string &entry, CScript &scriptOut,
     return false;
 }
 
-bool ParseTreasuryAddressArgs(
-    const std::vector<std::string> &rawArgs,
-    std::vector<std::pair<CScript, uint32_t>> &templateOut) {
-    templateOut.clear();
-    for (const std::string &rawArg : rawArgs) {
-        for (const std::string &tokenRaw : util::SplitString(rawArg, ',')) {
-            const std::string token = util::TrimString(tokenRaw);
-            if (token.empty()) {
-                continue;
-            }
-            CScript script;
-            uint32_t weight = 0;
-            if (!ParseTreasuryAddressEntry(token, script, weight)) {
-                templateOut.clear();
-                return false;
-            }
-            templateOut.emplace_back(std::move(script), weight);
-        }
-    }
-    if (templateOut.empty() || templateOut.size() > MAX_TREASURY_OUTPUTS) {
-        templateOut.clear();
-        return false;
-    }
-    return true;
-}
-
-std::vector<std::pair<CScript, uint32_t>>
-GetDefaultTreasuryTemplate(const Consensus::Params &params) {
-    if (gArgs.IsArgSet("-avalanchetreasuryaddress")) {
-        const auto rawArgs = gArgs.GetArgs("-avalanchetreasuryaddress");
-        std::vector<std::pair<CScript, uint32_t>> parsed;
-        if (!rawArgs.empty() && ParseTreasuryAddressArgs(rawArgs, parsed)) {
-            return parsed;
-        }
-    }
-    return params.defaultTreasuryOutputs;
-}
-
 TreasuryContenderId
 TreasuryContenderId::ComputeId(const BlockHash &prevblockhash,
                                const std::vector<CTxOut> &outputs) {
@@ -338,17 +288,13 @@ void TreasuryContenderCache::cleanup(const int requestedMinHeight) {
     auto &mwHeightView = manualWinners.get<by_treasury_blockheight>();
     for (auto it = mwHeightView.begin();
          it != mwHeightView.lower_bound(requestedMinHeight); ++it) {
-        if (it->blockheight > 0) {
-            hashesToErase.insert(it->prevblockhash);
-        }
+        hashesToErase.insert(it->prevblockhash);
     }
 
     auto &cHeightView = contenders.get<by_treasury_blockheight>();
     for (auto it = cHeightView.begin();
          it != cHeightView.lower_bound(requestedMinHeight); ++it) {
-        if (it->blockheight > 0) {
-            hashesToErase.insert(it->prevblockhash);
-        }
+        hashesToErase.insert(it->prevblockhash);
     }
 
     for (const auto &blockhash : hashesToErase) {
@@ -380,66 +326,6 @@ void TreasuryContenderCache::cleanup(const BlockHash &keepBlockHash) {
                   [&](const BlockHash &h) { return h != keepBlockHash; });
 }
 
-TreasuryContenderId TreasuryContenderCache::registerDefaultTreasuryContender(
-    const CBlockIndex *pindexPrev, Amount blockSubsidy,
-    TreasuryContenderId *outContenderId) {
-    if (!pindexPrev) {
-        if (outContenderId) {
-            *outContenderId = TreasuryContenderId();
-        }
-        return TreasuryContenderId();
-    }
-    return registerDefaultTreasuryContender(pindexPrev->GetBlockHash(),
-                                            pindexPrev->nHeight, blockSubsidy,
-                                            outContenderId);
-}
-
-TreasuryContenderId TreasuryContenderCache::registerDefaultTreasuryContender(
-    const BlockHash &prevblockhash, int blockheight, Amount blockSubsidy,
-    TreasuryContenderId *outContenderId) {
-    if (prevblockhash.IsNull() || IsDefaultTreasuryExplicitlyDisabled()) {
-        if (outContenderId) {
-            *outContenderId = TreasuryContenderId();
-        }
-        return TreasuryContenderId();
-    }
-
-    std::vector<std::pair<CScript, uint32_t>> templateEntries;
-    if (gArgs.IsArgSet("-avalanchetreasuryaddress")) {
-        const auto rawArgs = gArgs.GetArgs("-avalanchetreasuryaddress");
-        if (!ParseTreasuryAddressArgs(rawArgs, templateEntries)) {
-            if (outContenderId) {
-                *outContenderId = TreasuryContenderId();
-            }
-            return TreasuryContenderId();
-        }
-    } else if (!defaultTreasuryOutputs.empty()) {
-        templateEntries = defaultTreasuryOutputs;
-    } else {
-        templateEntries = Params().GetConsensus().defaultTreasuryOutputs;
-    }
-
-    const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
-    const std::vector<CTxOut> outputs =
-        ComputeProportionalTreasuryOutputs(templateEntries, treasuryReward);
-    if (outputs.empty()) {
-        if (outContenderId) {
-            *outContenderId = TreasuryContenderId();
-        }
-        return TreasuryContenderId();
-    }
-
-    m_defaultTreasuryReward = treasuryReward;
-    const TreasuryContenderId cid(prevblockhash, outputs);
-    add(prevblockhash, blockheight, outputs,
-        TreasuryContenderStatus::TREASURY_ACCEPTED);
-    accept(cid);
-    if (outContenderId) {
-        *outContenderId = cid;
-    }
-    return cid;
-}
-
 bool TreasuryContenderCache::add(const CBlockIndex *pindex,
                                  const std::vector<CTxOut> &outputs,
                                  uint8_t status) {
@@ -460,35 +346,6 @@ bool TreasuryContenderCache::add(const BlockHash &prevblockhash,
     return contenders
         .emplace(prevblockhash, blockheight, outputs, status)
         .second;
-}
-
-TreasuryContenderId TreasuryContenderCache::add(
-    const BlockHash &prevblockhash, const std::vector<CTxOut> &outputs,
-    Amount totalReward) {
-    if (prevblockhash.IsNull() ||
-        !IsValidTreasuryOutputs(outputs, totalReward)) {
-        return TreasuryContenderId();
-    }
-    TreasuryContenderId cid(prevblockhash, outputs);
-    add(prevblockhash, 0, outputs, TreasuryContenderStatus::TREASURY_UNKNOWN);
-    return cid;
-}
-
-bool TreasuryContenderCache::add(const BlockHash &prevblockhash,
-                                 const std::vector<CTxOut> &outputs,
-                                 TreasuryContenderId *outContenderId) {
-    if (prevblockhash.IsNull() || !IsValidTreasuryOutputs(outputs)) {
-        if (outContenderId) {
-            *outContenderId = TreasuryContenderId();
-        }
-        return false;
-    }
-    TreasuryContenderId cid(prevblockhash, outputs);
-    if (outContenderId) {
-        *outContenderId = cid;
-    }
-    return add(prevblockhash, 0, outputs,
-               TreasuryContenderStatus::TREASURY_UNKNOWN);
 }
 
 bool TreasuryContenderCache::setWinner(const CBlockIndex *pindex,
