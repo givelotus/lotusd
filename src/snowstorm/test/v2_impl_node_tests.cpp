@@ -90,6 +90,16 @@ TipChanged tip_event(std::vector<AdmittedEntry> surviving, JournalSeq seq = 1) {
     tip.surviving = std::move(surviving);
     return tip;
 }
+/** §8.1: delivers `tip` with 37 more pollable peers connected, so Snowstorm is on for the tip,
+ * then drops them. With fewer peers the node then opens no round, and a case drives only what it
+ * names. */
+Actions on_tip(SnowstormNode &node, TipChanged tip, Time now) {
+    constexpr PeerId first = 1000;
+    for (PeerId peer = first; peer < first + PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, now);
+    auto actions = node.apply(tip, now);
+    for (PeerId peer = first; peer < first + PEERS; ++peer) node.apply(PeerDisconnected{peer}, now);
+    return actions;
+}
 /** A small deterministic network with one latency, and a host that fetches from a shared pool. */
 struct Net {
     struct Pending {
@@ -357,7 +367,7 @@ BOOST_AUTO_TEST_CASE(frozen_batch_is_not_rewritten) {
 BOOST_AUTO_TEST_CASE(range_beyond_limit_is_refused) {
     SnowstormNode node(base_config(5, 1));
     node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
-    node.apply(tip_event({{tx(1), 1}}), 0);
+    on_tip(node, tip_event({{tx(1), 1}}), 0);
     const auto stats = node.stats();
     const auto limit = stats.limits.max_cells;
     auto poll = prefix_poll(stats, 1, static_cast<std::size_t>(limit) + 1);
@@ -370,7 +380,7 @@ BOOST_AUTO_TEST_CASE(range_beyond_limit_is_refused) {
 BOOST_AUTO_TEST_CASE(huge_set_size_abstains) {
     SnowstormNode node(base_config(5));
     node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
-    node.apply(tip_event({}), 0);
+    on_tip(node, tip_event({}), 0);
     const auto actions = node.apply(WireMessage{1, frame(prefix_poll(node.stats(), 2147483647, 1))}, 1);
     BOOST_CHECK(abstain_reason(actions) == AbstainReason::resource_limited);
     BOOST_CHECK(std::none_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<PeerMisbehaved>(a); }));
@@ -380,7 +390,7 @@ BOOST_AUTO_TEST_CASE(probe_cells_are_cached_within_the_limit) {
     const std::uint64_t m = 131072;
     SnowstormNode node(base_config(5, m));
     node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
-    node.apply(tip_event({{tx(1), 1}, {tx(2), 2}, {tx(3), 3}}), 0);
+    on_tip(node, tip_event({{tx(1), 1}, {tx(2), 2}, {tx(3), 3}}), 0);
     const auto stats = node.stats();
     BOOST_REQUIRE_EQUAL(stats.limits.max_cells, 74892U);
     BOOST_CHECK_EQUAL(stats.limits.max_cached_cells, 74893U);
@@ -423,7 +433,7 @@ BOOST_AUTO_TEST_CASE(parked_extension_blocks_nothing) {
     node.apply(PeerConnected{2, {WIRE_VERSION, 100, true}}, 0);
     std::vector<AdmittedEntry> entries;
     for (std::uint64_t i = 1; i <= 200; ++i) entries.push_back({tx(i), i});
-    node.apply(tip_event(entries), 0);
+    on_tip(node, tip_event(entries), 0);
     const auto stats = node.stats();
     // Cost covers the poll's own charge and little of the 200-item, 900-cell extension.
     const auto bytes = frame(prefix_poll(stats, 200, 900));
@@ -454,7 +464,7 @@ BOOST_AUTO_TEST_CASE(extension_resumes_after_refill) {
     node.apply(PeerConnected{1, {WIRE_VERSION, 100, true}}, 0);
     std::vector<AdmittedEntry> entries;
     for (std::uint64_t i = 1; i <= 200; ++i) entries.push_back({tx(i), i});
-    node.apply(tip_event(entries), 0);
+    on_tip(node, tip_event(entries), 0);
     const auto stats = node.stats();
     const auto bytes = frame(prefix_poll(stats, 200, 900));
     Time now = 1;
@@ -518,7 +528,7 @@ BOOST_AUTO_TEST_CASE(terminal_slots_keep_k) {
 /** §5.2: ordinary admission reaches only U, with nothing else moving. */
 BOOST_AUTO_TEST_CASE(ordinary_admission_touches_only_open_set) {
     SnowstormNode node(base_config(5));
-    node.apply(tip_event({{tx(1), 1}}), 0);
+    on_tip(node, tip_event({{tx(1), 1}}), 0);
     const auto before = node.stats();
     BOOST_REQUIRE(!before.idle);
     const auto actions = node.apply(TxAdmitted{{tx(2), 2}, 2}, 1);
@@ -547,7 +557,7 @@ BOOST_AUTO_TEST_CASE(cut_selection_and_dependency_closure) {
     auto conflict = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(50, 3), 0}});
     auto child = std::make_shared<Body>(3, std::vector<OutPointKey>{{parent->txid(), 0}});
     auto late_child = std::make_shared<Body>(4, std::vector<OutPointKey>{{conflict->txid(), 0}});
-    const auto actions = node.apply(tip_event({{child, 1}, {parent, 2}, {conflict, 3}, {late_child, 4}}), 0);
+    const auto actions = on_tip(node, tip_event({{child, 1}, {parent, 2}, {conflict, 3}, {late_child, 4}}), 0);
     const auto *report = std::get_if<CutReport>(&actions[0]);
     BOOST_REQUIRE(report != nullptr);
     BOOST_CHECK(report->performed);
@@ -573,7 +583,7 @@ BOOST_AUTO_TEST_CASE(idle_cut_returns_bodies) {
     auto config = base_config(5);
     config.min_cut_interval = 1000;
     SnowstormNode node(config);
-    node.apply(tip_event({}), 0);
+    on_tip(node, tip_event({}), 0);
     BOOST_CHECK(node.stats().idle);
     const auto scheduled = node.apply(TxAdmitted{{tx(1), 1}, 2}, 1);
     BOOST_CHECK(node.stats().idle);
@@ -589,7 +599,7 @@ BOOST_AUTO_TEST_CASE(tip_reset_and_resync) {
     SnowstormNode node(base_config(5));
     BOOST_CHECK(node.apply(TxAdmitted{{tx(1), 1}, 1}, 0).empty());
     BOOST_CHECK(node.last_error() == ApiError::no_tip);
-    node.apply(tip_event({{tx(1), 1}, {tx(2), 2}}), 1);
+    on_tip(node, tip_event({{tx(1), 1}, {tx(2), 2}}), 1);
     node.apply(JournalOverflowed{tip_context()}, 2);
     BOOST_CHECK(node.stats().resync_pending);
     auto actions = node.apply(EpochCutRequest{}, 3);
@@ -970,7 +980,7 @@ BOOST_AUTO_TEST_CASE(parent_requirement_is_met_by_txid) {
     const TxHandle kept = std::make_shared<Body>(1, input, 0);
     const TxHandle variant = std::make_shared<Body>(1, input, 1);
     const TxHandle child = std::make_shared<Body>(3, std::vector<OutPointKey>{{kept->txid(), 0}});
-    const auto actions = node.apply(tip_event({{child, 3}, {kept, 1}, {variant, 2}}), 0);
+    const auto actions = on_tip(node, tip_event({{child, 3}, {kept, 1}, {variant, 2}}), 0);
     const auto reports = cut_reports(actions);
     BOOST_REQUIRE_EQUAL(reports.size(), 1U);
     BOOST_CHECK_EQUAL(reports[0].selected, 2U);
@@ -1004,7 +1014,7 @@ BOOST_AUTO_TEST_CASE(selection_tie_uses_the_key) {
     const auto lower = a->txid() < b->txid() ? a : b;
     for (const auto &order : {std::vector<AdmittedEntry>{{a, 5}, {b, 5}}, std::vector<AdmittedEntry>{{b, 5}, {a, 5}}}) {
         SnowstormNode node(base_config(5));
-        node.apply(tip_event(order), 0);
+        on_tip(node, tip_event(order), 0);
         BOOST_CHECK(body_of(node.stats(), lower).effective_in);
     }
 }
@@ -1092,10 +1102,10 @@ BOOST_AUTO_TEST_CASE(cut_window_resets_and_uncounted_cuts) {
     node.apply(TxAdmitted{{c, 3}, 6}, 8);
     BOOST_CHECK_EQUAL(cut_reports(node.apply(TimerFired{}, 9)).size(), 1U);
 }
-/** §5.4: with D<3 no round ends, so the limit doesn't apply, and those cuts leave no count behind. */
-BOOST_AUTO_TEST_CASE(cuts_below_three_peers_do_not_count) {
-    auto node = connected_node(6);
-    node.apply(tip_event({}), 0);
+/** §5.4: with D<37 no round ends, so the limit doesn't apply, and those cuts leave no count behind. */
+BOOST_AUTO_TEST_CASE(cuts_below_k_do_not_count) {
+    auto node = connected_node(PEERS - 1);
+    on_tip(node, tip_event({}), 0);
     const auto a = tx(1), b = tx(2), c = tx(3);
     node.apply(TxAdmitted{{a, 1}, 2}, 1);
     BOOST_CHECK_EQUAL(cut_reports(node.apply(TimerFired{}, 2)).size(), 1U);
@@ -1104,7 +1114,7 @@ BOOST_AUTO_TEST_CASE(cuts_below_three_peers_do_not_count) {
     BOOST_CHECK_EQUAL(cut_reports(node.apply(TimerFired{}, 4)).size(), 1U);
     node.apply(removal(b, 2, 5), 5);
     node.apply(TxAdmitted{{c, 3}, 6}, 5);
-    node.apply(PeerConnected{3, {WIRE_VERSION, 100, true}}, 5);
+    node.apply(PeerConnected{PEERS, {WIRE_VERSION, 100, true}}, 5);
     BOOST_CHECK_EQUAL(cut_reports(node.apply(TimerFired{}, 6)).size(), 1U);
 }
 /** One peel's claims against a model, with IDs that share long prefixes. */
@@ -2350,18 +2360,22 @@ BOOST_AUTO_TEST_CASE(conflict_fallback_edges) {
     BOOST_CHECK_EQUAL(few.count_in + few.count_out, 0U);
     BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 19, 0).count_in, 1U);  // A majority needs no quorum.
 }
-/** §8.1: below 37 pollable peers a node opens no round but still answers. */
+/** §8.1: a drop below 37 within a tip that's on opens no round, and the node still answers. Back
+ * at 37 the round is scheduled with no other event. */
 BOOST_AUTO_TEST_CASE(no_round_below_k) {
     Limits limits;
     BOOST_CHECK(derive_limits(256, 8, 1024, 64, limits) == ApiError::ok);
     BOOST_CHECK_EQUAL(limits.max_retained_cells, SAMPLE_SIZE * limits.max_cells);
 
-    auto node = connected_node(PEERS - 1);
+    auto node = connected_node(PEERS);
     const auto known = tx(1);
     node.apply(tip_event({{known, 1}}), 0);
+    BOOST_REQUIRE(node.stats().snowstorm_on);
+    node.apply(PeerDisconnected{PEERS}, 0);
     const auto idle = node.apply(TimerFired{}, 1000000);
     BOOST_CHECK(polls_in(idle).empty());
     BOOST_CHECK(!node.stats().round.open);
+    BOOST_CHECK(node.stats().snowstorm_on);
     // A responder: an inbound poll draws a reply and its stranger a fetch.
     const auto stranger = tx(2);
     const auto fetch = fetch_stranger(node, known, stranger, 2, 1000001);
@@ -2372,6 +2386,68 @@ BOOST_AUTO_TEST_CASE(no_round_below_k) {
     const auto opened = node.apply(TimerFired{}, 2000000);
     BOOST_CHECK_EQUAL(polls_in(opened).size(), PEERS);
     BOOST_CHECK_EQUAL(node.stats().round.k, PEERS);
+}
+/** §8.1: a node starts off, and a tip that starts below 37 pollable peers stays off: no round, no
+ * cut and no freeze, a poll that passes the structure and tip checks draws
+ * REPLY_ABSTAIN(resource_limited), a repair request gets no reply, and admissions still reach U. The next tip with 37 turns it on, and a tip that starts below 37 again turns it off. */
+BOOST_AUTO_TEST_CASE(snowstorm_is_off_for_a_tip_below_k) {
+    SnowstormNode node(base_config(5));
+    BOOST_CHECK(!node.stats().snowstorm_on);
+    for (PeerId peer = 1; peer < PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto known = tx(1), later = tx(2);
+    node.apply(tip_event({{known, 1}}, 2), 0);
+    auto stats = node.stats();
+    BOOST_CHECK(!stats.snowstorm_on);
+    BOOST_CHECK_EQUAL(stats.counters.cuts_performed, 0U);
+    BOOST_CHECK(open_ids(stats) == std::vector<ShortId>{id_of(known)});
+    BOOST_CHECK(polls_in(node.apply(TimerFired{}, 1000000)).empty());
+    node.apply(TxAdmitted{{later, 2}, 3}, 1000001);
+    BOOST_CHECK(open_ids(node.stats()) == sorted_ids({known, later}));
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{2, frame(prefix_poll(node.stats(), 2, 4))}, 1000002)) == AbstainReason::resource_limited);
+    // Structure and tip come first: another tip_context still draws tip_mismatch.
+    auto elsewhere = prefix_poll(node.stats(), 2, 4);
+    elsewhere.header.tip_context.fill(8);
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{2, frame(elsewhere)}, 1000002)) == AbstainReason::tip_mismatch);
+    // A repair request on this tip gets no reply, and one for another tip draws tip_mismatch.
+    RepairReq request;
+    request.header = {node.stats().tip_context, node.stats().epoch, node.stats().prefix_root, 5};
+    request.nonce.fill(9);
+    request.root.fill(0x55);
+    request.ranges = {{0, UINT64_MAX}};
+    const auto repaired = node.apply(WireMessage{3, frame(request)}, 1000002);
+    BOOST_CHECK(std::none_of(repaired.begin(), repaired.end(), [](const Action &a) { return std::holds_alternative<Send>(a) || std::holds_alternative<PeerMisbehaved>(a); }));
+    request.header.tip_context.fill(8);
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{3, frame(request)}, 1000002)) == AbstainReason::tip_mismatch);
+    // A requested cut isn't performed, changes nothing and sets no error.
+    {
+        const auto before = node.stats();
+        const auto reports = cut_reports(node.apply(EpochCutRequest{}, 1000003));
+        BOOST_CHECK(node.last_error() == ApiError::ok);
+        BOOST_REQUIRE_EQUAL(reports.size(), 1U);
+        BOOST_CHECK(!reports[0].performed);
+        BOOST_CHECK_EQUAL(reports[0].selected, 0U);
+        const auto after = node.stats();
+        BOOST_CHECK_EQUAL(after.counters.cuts_performed, 0U);
+        BOOST_CHECK_EQUAL(after.counters.cuts_declined, before.counters.cuts_declined);
+        BOOST_CHECK(open_ids(after) == open_ids(before));
+    }
+    // Reaching 37 within the tip changes nothing: the tip stays off.
+    const auto connected = node.apply(PeerConnected{PEERS, {WIRE_VERSION, 100, true}}, 1000004);
+    BOOST_CHECK(std::none_of(connected.begin(), connected.end(), [](const Action &action) { return std::holds_alternative<ScheduleTimer>(action); }));
+    BOOST_CHECK(polls_in(node.apply(TimerFired{}, 3000000)).empty());
+    BOOST_CHECK(!node.stats().snowstorm_on);
+    BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, 0U);
+    // The next tip starts with 37: on, the tip's cut runs, and a round opens.
+    node.apply(tip_event({{known, 3}, {later, 4}}, 5), 3000001);
+    stats = node.stats();
+    BOOST_CHECK(stats.snowstorm_on);
+    BOOST_CHECK_EQUAL(stats.counters.cuts_performed, 1U);
+    BOOST_CHECK_EQUAL(polls_in(node.apply(TimerFired{}, 4000000)).size(), PEERS);
+    // Below 37 at the next tip: off again.
+    node.apply(PeerDisconnected{PEERS}, 4000001);
+    node.apply(tip_event({{known, 5}}, 6), 4000002);
+    BOOST_CHECK(!node.stats().snowstorm_on);
+    BOOST_CHECK(abstain_reason(node.apply(WireMessage{2, frame(prefix_poll(node.stats(), 1, 4))}, 4000003)) == AbstainReason::resource_limited);
 }
 /** §8.1: a drop below 37 finishes the open round and opens no more. Marks, clocks and K stay. */
 BOOST_AUTO_TEST_CASE(open_round_and_marks_across_a_drop_below_k) {
@@ -3880,6 +3956,7 @@ BOOST_AUTO_TEST_CASE(budget_backoff_leaves_with_its_donor_and_the_tip) {
     node.apply(PeerDisconnected{2}, ++now);
     BOOST_CHECK_EQUAL(stored(), 1U);
     BOOST_CHECK(!disclose(3, body));
+    node.apply(PeerConnected{PEERS + 1, {WIRE_VERSION, 100, true}}, ++now);  // Back at 37, so the next tip is on.
     node.apply(tip_event({{tx(1), 1}}, 2), ++now);
     BOOST_CHECK_EQUAL(stored(), 0U);
     BOOST_CHECK(disclose(3, body));

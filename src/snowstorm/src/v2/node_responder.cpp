@@ -252,6 +252,11 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
         send_abstain(peer, header, AbstainReason::tip_mismatch);
         return;
     }
+    // §8.1: a tip that's off answers every other poll so, and is no fixed voter at its peers.
+    if (!on_) {
+        send_abstain(peer, header, AbstainReason::resource_limited);
+        return;
+    }
     // Step 3.
     const detail::BatchRecord *history = nullptr;
     if (!select_state(header, history)) {
