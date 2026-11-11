@@ -40,12 +40,52 @@ class P2PLeakTxTest(BitcoinTestFramework):
         self.gen_node = self.nodes[0]
         self.miniwallet = MiniWallet(self.gen_node)
 
+        self.test_last_inv_sequence()
+
         now = int(time.time())
         self.nodes[0].setmocktime(now)
 
         self.test_tx_in_block()
         self.test_notfound_on_avalanche_invalidated_tx()
         self.test_notfound_on_unannounced_tx()
+
+    def test_last_inv_sequence(self):
+        self.log.info(
+            "Check getpeerinfo last_inv_sequence and inv_to_send around an inv"
+        )
+        # The peer must keep the normal trickle, so run this without the noban
+        # permission that the other subtests use.
+        self.restart_node(0, extra_args=self.extra_args[0])
+        inbound_peer = self.gen_node.add_p2p_connection(P2PNode())
+        inbound_peer.sync_with_ping()
+
+        inbound_peer.last_message.pop("inv", None)
+
+        self.gen_node.setmocktime(int(time.time()))  # pause time based activities
+        txid = self.miniwallet.send_self_transfer(from_node=self.gen_node)["txid"]
+        rawmp = self.gen_node.getrawmempool(False, True)
+        pi = self.gen_node.getpeerinfo()[0]
+        assert_equal(rawmp["mempool_sequence"], 2)  # our tx cause mempool activity
+        assert_equal(pi["last_inv_sequence"], 1)  # that is after the last inv
+        assert_equal(pi["inv_to_send"], 1)  # and our tx has been queued
+        self.gen_node.setmocktime(0)
+
+        inbound_peer.wait_until(
+            lambda: (
+                "inv" in inbound_peer.last_message
+                and inbound_peer.last_message.get("inv").inv[0].hash == int(txid, 16)
+            )
+        )
+
+        rawmp = self.gen_node.getrawmempool(False, True)
+        pi = self.gen_node.getpeerinfo()[0]
+        assert_equal(rawmp["mempool_sequence"], 2)  # no mempool update
+        assert_equal(pi["last_inv_sequence"], 2)  # announced the current mempool
+        assert_equal(pi["inv_to_send"], 0)  # nothing left in the queue
+
+        # Back to the noban permission for the other subtests
+        self.generate(self.gen_node, 1)
+        self.restart_node(0)
 
     def test_tx_in_block(self):
         self.log.info(
