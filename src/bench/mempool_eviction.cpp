@@ -13,10 +13,11 @@ static void AddTx(const CTransactionRef &tx, const Amount &nFee,
                   CTxMemPool &pool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs) {
     int64_t nTime = 0;
     unsigned int nHeight = 1;
+    uint64_t sequence = 0;
     unsigned int nSigChecks = 1;
     LockPoints lp;
-    pool.addUnchecked(
-        CTxMemPoolEntryRef::make(tx, nFee, nTime, nHeight, nSigChecks, lp));
+    pool.addUnchecked(CTxMemPoolEntryRef::make(tx, nFee, nTime, nHeight,
+                                               sequence, nSigChecks, lp));
 }
 
 // Right now this is only testing eviction performance in an extremely small
