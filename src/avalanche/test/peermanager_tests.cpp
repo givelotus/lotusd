@@ -2320,6 +2320,81 @@ BOOST_FIXTURE_TEST_CASE(proof_expiry, NoCoolDownFixture) {
     BOOST_CHECK(pm.isBoundToPeer(conflictingProof->getId()));
 }
 
+BOOST_AUTO_TEST_CASE(treasury_votes) {
+    ChainstateManager &chainman = *Assert(m_node.chainman);
+    avalanche::PeerManager pm(PROOF_DUST_THRESHOLD, chainman);
+    Chainstate &active_chainstate = chainman.ActiveChainstate();
+
+    BOOST_CHECK(pm.getTreasuryVotes(nullptr).empty());
+
+    auto buildVoteProof = [&](Amount amount,
+                              std::vector<TreasuryPayout> payouts) {
+        const CKey key = CKey::MakeCompressedKey();
+        const COutPoint utxo = createUtxo(active_chainstate, key, amount);
+        ProofBuilder pb(1, 0, CKey::MakeCompressedKey(),
+                        UNSPENDABLE_ECREG_PAYOUT_SCRIPT, std::move(payouts));
+        BOOST_CHECK(pb.addUTXO(utxo, amount, 100, false, key));
+        return pb.build();
+    };
+
+    auto now = GetTime<std::chrono::seconds>();
+    SetMockTime(now);
+    CBlockIndex prevBlock;
+    BlockHash prevHash{uint256::ONE};
+    prevBlock.phashBlock = &prevHash;
+    prevBlock.nTime = now.count();
+    BOOST_CHECK(pm.getTreasuryVotes(&prevBlock).empty());
+
+    const CScript voteScript =
+        GetScriptForDestination(PKHash(CKey::MakeCompressedKey().GetPubKey()));
+    const std::vector<TreasuryPayout> payouts{{voteScript, 3}};
+    const ProofRef finalizedVote =
+        buildVoteProof(2 * PROOF_DUST_THRESHOLD, payouts);
+    const ProofRef unfinalizedVote = buildVoteProof(PROOF_DUST_THRESHOLD, {});
+
+    const PeerId finalizedPeer =
+        TestPeerManager::registerAndGetPeerId(pm, finalizedVote);
+    BOOST_CHECK_NE(finalizedPeer, NO_PEER);
+    BOOST_CHECK(pm.setFinalized(finalizedPeer));
+    BOOST_CHECK_NE(TestPeerManager::registerAndGetPeerId(pm, unfinalizedVote),
+                   NO_PEER);
+
+    using TreasuryVote = avalanche::PeerManager::TreasuryVote;
+    auto findVote = [](const std::vector<TreasuryVote> &votes,
+                       const std::vector<TreasuryPayout> &p) {
+        const auto it =
+            std::find_if(votes.begin(), votes.end(),
+                         [&](const auto &vote) { return vote.payouts == p; });
+        BOOST_REQUIRE(it != votes.end());
+        return *it;
+    };
+
+    // Every bound proof votes, with its score. None is eligible yet: they
+    // were registered too recently.
+    auto votes = pm.getTreasuryVotes(&prevBlock);
+    BOOST_CHECK_EQUAL(votes.size(), 2U);
+    BOOST_CHECK_EQUAL(findVote(votes, payouts).score,
+                      finalizedVote->getScore());
+    BOOST_CHECK_EQUAL(findVote(votes, {}).score, unfinalizedVote->getScore());
+    BOOST_CHECK(!findVote(votes, payouts).eligible);
+    BOOST_CHECK(!findVote(votes, {}).eligible);
+
+    // Long enough after registration, only the finalized proof may vote, as
+    // for staking rewards.
+    const auto later = now + 4 * avalanche::Peer::DANGLING_TIMEOUT + 1s;
+    SetMockTime(later);
+    prevBlock.nTime = later.count();
+    votes = pm.getTreasuryVotes(&prevBlock);
+    BOOST_CHECK(findVote(votes, payouts).eligible);
+    BOOST_CHECK(!findVote(votes, {}).eligible);
+
+    // The reference is the previous block's time when it is earlier than now.
+    prevBlock.nTime = now.count();
+    BOOST_CHECK(!findVote(pm.getTreasuryVotes(&prevBlock), payouts).eligible);
+
+    SetMockTime(0);
+}
+
 BOOST_AUTO_TEST_CASE(select_staking_reward_winner) {
     ChainstateManager &chainman = *Assert(m_node.chainman);
     avalanche::PeerManager pm(PROOF_DUST_THRESHOLD, chainman);
