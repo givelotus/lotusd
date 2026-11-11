@@ -40,6 +40,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/fees.h>
+#include <wallet/native.h>
 
 #include <variant>
 
@@ -1523,6 +1524,16 @@ Amount CWallet::GetDebit(const CTxIn &txin, const isminefilter &filter) const {
 
 isminetype CWallet::IsMine(const CTxOut &txout) const {
     AssertLockHeld(cs_wallet);
+    // The native m-of-n lookup script names a native policy inside the
+    // wallet only; a legacy output carrying those bytes owns nothing.
+    if (txout.IsLegacy()) {
+        uint8_t threshold;
+        std::vector<NativeXOnlyKey> keys;
+        if (ParseNativeMultisigLookupScript(txout.scriptPubKey, threshold,
+                                            keys)) {
+            return ISMINE_NO;
+        }
+    }
     return IsMine(GetScriptForOutput(txout));
 }
 
@@ -1658,6 +1669,13 @@ bool CWallet::AddWalletFlags(uint64_t flags) {
 // or a max-sized low-S signature (e.g. 72 bytes) if use_max_sig is true
 bool CWallet::DummySignInput(CTxIn &tx_in, const CTxOut &txout,
                              bool use_max_sig) const {
+    if (!txout.IsLegacy()) {
+        // Native mode-0 signatures are exactly 64 bytes, so this is exact.
+        LOCK(cs_wallet);
+        const auto info = GetNativeSpendInfo(*this, txout);
+        std::string error;
+        return info && MakeNativeInput(*info, std::nullopt, true, tx_in, error);
+    }
     // Fill in dummy signatures for fee calculation.
     const CScript &scriptPubKey = txout.scriptPubKey;
     SignatureData sigdata;
@@ -2138,6 +2156,12 @@ bool CWallet::SignTransaction(CMutableTransaction &tx,
                               const std::map<COutPoint, Coin> &coins,
                               SigHashType sighash,
                               std::map<int, std::string> &input_errors) const {
+    // A version-7 transaction is signed only by the native signer: legacy
+    // script signing never touches native witnesses.
+    if (tx.nVersion == 7) {
+        LOCK(cs_wallet);
+        return SignNativeTransaction(*this, tx, coins, sighash, input_errors);
+    }
     // Try to sign with all ScriptPubKeyMans
     for (ScriptPubKeyMan *spk_man : GetAllScriptPubKeyMans()) {
         // spk_man->SignTransaction will return true if the transaction is
