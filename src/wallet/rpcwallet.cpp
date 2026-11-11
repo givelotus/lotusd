@@ -32,6 +32,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/load.h>
+#include <wallet/native.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/native_psbt.h>
 #include <wallet/rpc/util.h>
@@ -275,12 +276,9 @@ void ParseRecipients(const UniValue &address_amounts,
         }
         destinations.insert(dest);
 
-        if (std::holds_alternative<NativeDestination>(dest)) {
-            throw JSONRPCError(RPC_WALLET_ERROR,
-                               "Ordinary wallet native funding is unavailable; "
-                               "use the native signing interface");
-        }
-        CScript script_pub_key = GetScriptForDestination(dest);
+        const bool native = std::holds_alternative<NativeDestination>(dest);
+        CScript script_pub_key =
+            native ? CScript() : GetScriptForDestination(dest);
         Amount amount = AmountFromValue(address_amounts[i++]);
 
         bool subtract_fee = false;
@@ -292,6 +290,9 @@ void ParseRecipients(const UniValue &address_amounts,
         }
 
         CRecipient recipient = {script_pub_key, amount, subtract_fee};
+        if (native) {
+            recipient.native = NativeOutputForDestination(dest, Amount::zero());
+        }
         recipients.push_back(recipient);
     }
 }
@@ -3955,6 +3956,13 @@ RPCHelpMan getaddressinfo() {
                 {RPCResult::Type::BOOL, "spendable", true,
                  "Whether the ordinary wallet can fund and sign this native "
                  "policy."},
+                {RPCResult::Type::NUM, "threshold", true,
+                 "Native multisig (xpimulti/1): required signatures."},
+                {RPCResult::Type::ARR,
+                 "xonly_keys",
+                 true,
+                 "Native multisig (xpimulti/1): ascending x-only keys.",
+                 {{RPCResult::Type::STR_HEX, "", "x-only public key"}}},
                 {RPCResult::Type::BOOL, "iswatchonly",
                  "If the address is watchonly."},
                 {RPCResult::Type::BOOL, "solvable",
@@ -4059,7 +4067,15 @@ RPCHelpMan getaddressinfo() {
                 CPubKey pubkey;
                 CTxDestination owner;
                 bool known_policy = false;
-                if (ExtractDestination(owner_script, owner)) {
+                std::optional<NativeSpendInfo> spend_info;
+                bool can_sign = false;
+                // cs_wallet is held for the whole call.
+                spend_info = GetNativeSpendInfo(*pwallet, txout);
+                can_sign =
+                    spend_info && NativeWalletCanSign(*pwallet, *spend_info);
+                if (spend_info && spend_info->multisig) {
+                    known_policy = true;
+                } else if (ExtractDestination(owner_script, owner)) {
                     if (const auto *id = std::get_if<PKHash>(&owner)) {
                         const auto provider =
                             pwallet->GetSolvingProvider(owner_script);
@@ -4082,11 +4098,23 @@ RPCHelpMan getaddressinfo() {
                            known_policy && (bool(mine & ISMINE_WATCH_ONLY) ||
                                             (bool(mine) && public_only)));
                 ret.pushKV("known_policy", known_policy);
-                ret.pushKV("spendable", false);
-                ret.pushKV("solvable", false);
+                // solvable: the native signer reconstructs this policy;
+                // spendable: this wallet alone also holds enough keys.
+                ret.pushKV("spendable", known_policy &&
+                                            spend_info.has_value() &&
+                                            can_sign && !public_only);
+                ret.pushKV("solvable", known_policy && spend_info.has_value());
                 ret.pushKV("ischange", false);
                 ret.pushKV("isscript", native->type == 0);
-                if (known_policy) {
+                if (known_policy && spend_info && spend_info->multisig) {
+                    ret.pushKV("threshold",
+                               int(spend_info->multisig->threshold));
+                    UniValue keys(UniValue::VARR);
+                    for (const auto &key : spend_info->multisig->keys) {
+                        keys.push_back(HexStr(key));
+                    }
+                    ret.pushKV("xonly_keys", std::move(keys));
+                } else if (known_policy) {
                     ret.pushKV("pubkey", HexStr(pubkey));
                     ret.pushKV("iscompressed", true);
                 }
