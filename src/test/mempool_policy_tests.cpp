@@ -10,6 +10,7 @@
 #include <lotus_v2/transaction.h>
 #include <primitives/v2_outputs.h>
 #include <consensus/validation.h>
+#include <node/miner.h>
 #include <util/time.h>
 #include <script/standard.h>
 #include <txmempool.h>
@@ -513,6 +514,115 @@ BOOST_AUTO_TEST_CASE(a_held_variant_shares_a_live_entrys_txid) {
     BOOST_REQUIRE_EQUAL(variants.size(), 2U);
     BOOST_CHECK(pool.HeldSpendersOf(COutPoint{TxId{uint256::ONE}, 0}).size() == 2U);
     BOOST_CHECK(pool.HeldOrdered().front()->tx == held);
+}
+
+namespace {
+/** A policy that gives a scripted overlay and avoids scripted transactions. */
+struct TemplatePolicy : MempoolPolicy {
+    std::shared_ptr<const TemplateLayer> overlay;
+    bool restricts{false};
+    std::set<TxId> avoided;
+    std::vector<TemplateOutcome> outcomes;
+    std::shared_ptr<const TemplateLayer>
+    TemplateOverlay(const BlockHash &) const override {
+        return overlay;
+    }
+    void CountTemplate(TemplateOutcome outcome) override {
+        outcomes.push_back(outcome);
+    }
+    bool RestrictsOrdinarySelection(const BlockHash &) const override {
+        return restricts;
+    }
+    bool AvoidsInputsOf(const CTransaction &tx) const override {
+        return avoided.count(tx.GetId()) != 0;
+    }
+};
+
+struct WithTemplatePolicy {
+    std::shared_ptr<TemplatePolicy> policy{std::make_shared<TemplatePolicy>()};
+    WithTemplatePolicy() { g_mempool_policy_for_test = policy; }
+};
+
+struct TemplateChainSetup : WithTemplatePolicy, TestChain100Setup {
+    TemplateChainSetup() {
+        g_mempool_policy_for_test.reset();
+        mineBlocks(5);
+    }
+    CScript Script() const {
+        return GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    }
+    CTransactionRef Spend(size_t coinbase, Amount fee, bool submit) {
+        const auto &tx{m_coinbase_txns[coinbase]};
+        return MakeTransactionRef(CreateValidMempoolTransaction(
+            tx, 0, 1, coinbaseKey, Script(), tx->vout[0].nValue - fee, submit));
+    }
+    std::set<TxId> Mined() {
+        const auto block{node::BlockAssembler(GetConfig(),
+                                              m_node.chainman->ActiveChainstate(),
+                                              m_node.mempool.get())
+                             .CreateNewBlock(OpTrueOutput(Amount::zero()))};
+        BOOST_REQUIRE(block);
+        std::set<TxId> mined;
+        for (size_t i{1}; i < block->block.vtx.size(); ++i) {
+            mined.insert(block->block.vtx[i]->GetId());
+        }
+        return mined;
+    }
+};
+
+std::shared_ptr<const TemplateLayer>
+Layer(std::vector<CTransactionRef> batch) {
+    auto layer{std::make_shared<TemplateLayer>()};
+    layer->cumulative_size = batch.size();
+    layer->batch = std::move(batch);
+    return layer;
+}
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(a_template_takes_the_policy_overlay_from_the_held_set,
+                        TemplateChainSetup) {
+    const auto live{Spend(0, 10000 * SATOSHI, /*submit=*/true)};
+    const auto rival{Spend(0, 20000 * SATOSHI, /*submit=*/false)};
+    const auto other{Spend(1, 10000 * SATOSHI, /*submit=*/true)};
+    {
+        LOCK(m_node.mempool->cs);
+        BOOST_REQUIRE(m_node.mempool->Hold(rival, 20000 * SATOSHI, 1, {}));
+    }
+    // No overlay: ordinary selection, and the policy is told.
+    BOOST_CHECK(Mined() == (std::set<TxId>{live->GetId(), other->GetId()}));
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::NO_OVERLAY});
+
+    // The overlay fills the template, its held member included.
+    policy->outcomes.clear();
+    policy->overlay = Layer({rival});
+    BOOST_CHECK(Mined() == std::set<TxId>{rival->GetId()});
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::USED});
+
+    // A member in neither part makes it unusable, and selection is ordinary.
+    policy->outcomes.clear();
+    policy->overlay = Layer({Spend(2, 10000 * SATOSHI, /*submit=*/false)});
+    BOOST_CHECK(Mined() == (std::set<TxId>{live->GetId(), other->GetId()}));
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::UNUSABLE});
+
+    // Ordinary selection leaves out what the policy avoids.
+    policy->overlay.reset();
+    policy->restricts = true;
+    policy->avoided = {live->GetId()};
+    BOOST_CHECK(Mined() == std::set<TxId>{other->GetId()});
+    // Without the restriction it isn't asked.
+    policy->restricts = false;
+    BOOST_CHECK(Mined() == (std::set<TxId>{live->GetId(), other->GetId()}));
+}
+
+BOOST_AUTO_TEST_CASE(a_long_layer_chain_is_freed_without_recursion) {
+    std::shared_ptr<const TemplateLayer> head;
+    for (int i{0}; i < 200000; ++i) {
+        auto layer{std::make_shared<TemplateLayer>()};
+        layer->prev = std::move(head);
+        head = std::move(layer);
+    }
+    head.reset();
+    BOOST_CHECK(!head);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
