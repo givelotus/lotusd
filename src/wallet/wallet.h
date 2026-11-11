@@ -236,6 +236,10 @@ struct CRecipient {
     CScript scriptPubKey;
     Amount nAmount;
     bool fSubtractFeeFromAmount;
+    //! A native output policy (its value is replaced by nAmount). Set for
+    //! every recipient of a native (version 7) transaction; scriptPubKey is
+    //! then unused.
+    std::optional<CTxOut> native{};
 };
 
 struct CoinSelectionParams {
