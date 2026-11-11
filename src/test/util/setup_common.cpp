@@ -483,7 +483,8 @@ TestChain100Setup::PopulateMempool(FastRandomContext &det_rand,
             m_node.mempool->addUnchecked(CTxMemPoolEntryRef::make(
                 ptx,
                 /*fee=*/(total_in - int64_t(num_outputs) * amount_per_output),
-                /*time=*/0, /*entry_height=*/1, /*sigchecks=*/4, lp));
+                /*time=*/0, /*entry_height=*/1, /*entry_sequence=*/0,
+                /*sigchecks=*/4, lp));
         }
         --num_transactions;
     }
@@ -529,7 +530,8 @@ TestMemPoolEntryHelper::FromTx(const CMutableTransaction &tx) const {
 
 CTxMemPoolEntryRef
 TestMemPoolEntryHelper::FromTx(const CTransactionRef &tx) const {
-    CTxMemPoolEntry ret(tx, nFee, nTime, nHeight, nSigChecks, LockPoints());
+    CTxMemPoolEntry ret(tx, nFee, nTime, nHeight, m_sequence, nSigChecks,
+                        LockPoints());
     ret.SetEntryId(entryId);
     return CTxMemPoolEntryRef::make(std::move(ret));
 }
