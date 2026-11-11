@@ -73,6 +73,12 @@ struct BasicTestingSetup {
 };
 
 CTxMemPool::Options MemPoolOptionsForTest(const node::NodeContext &node);
+/**
+ * The policy MemPoolOptionsForTest gives the mempools it configures, so that a
+ * fixture can set it before its base setup constructs the node's mempool.
+ * Null by default, which chooses OrdinaryPolicy.
+ */
+extern std::shared_ptr<MempoolPolicy> g_mempool_policy_for_test;
 
 /**
  * Testing setup that performs all steps up until right before
