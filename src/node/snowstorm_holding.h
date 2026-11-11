@@ -90,7 +90,7 @@ public:
     //! Whether a held body spends this outpoint now.
     bool Spends(const COutPoint &outpoint) const;
 
-    //! Held bodies whose outputs `tx` spends.
+    //! Held bodies whose outputs `tx` spends, through its parent links.
     std::vector<const Body *> HeldParents(const CTransaction &tx) const;
     //! Held ancestors above a body with these inputs: 0 if it has no held parent.
     int DepthOf(const CTransaction &tx) const;
@@ -137,7 +137,7 @@ public:
              const std::function<bool(const Key &, uint64_t)> &evictable) const;
 
     /**
-     * Hold a body in the mempool's held set, linked to its held parents.
+     * Hold a body in the mempool's held set, linked to its parents in the pool.
      * Returns it, or nullptr if it is held already.
      */
     const Body *Insert(CTransactionRef tx, Amount fee, int sig_checks, Body body);
@@ -149,6 +149,30 @@ public:
     std::vector<HeldEntry> ClearForTip();
     /** The held bodies, parents before children. */
     std::vector<const HeldEntry *> Ordered() const;
+    /**
+     * A body in the pool, live or held, with its incarnation (its entry id) and
+     * its parents in the pool, as the mempool links them.
+     */
+    struct PoolBody {
+        CTransactionRef tx;
+        bool held{false};
+        uint64_t incarnation{0};
+        std::vector<Key> parents;
+    };
+    std::optional<PoolBody> FindInPool(const Key &key) const;
+    //! Every body in the pool with this TxId, live first: variants, at most a few.
+    std::optional<std::vector<PoolBody>> Variants(const TxId &txid) const;
+    /**
+     * The parents a body with these inputs links to. For an input naming a TxId
+     * with several bodies in the pool, the live one, else the earliest held: a
+     * child of a variant pair never has both as parents.
+     */
+    std::vector<Key> ParentLinksFor(const CTransaction &tx) const;
+    //! A body's children in the pool, live and held, in key order.
+    std::vector<Key> ChildrenOf(const Key &parent) const;
+    //! The first child of `parent` after `after`, or the first if none is given.
+    std::optional<Key> ChildAfter(const Key &parent, const std::optional<Key> &after) const;
+
     /**
      * The conflict map (§1.5 item 11): every body in the pool, live and held,
      * that spends this outpoint, from the mempool's two spender indexes. Two
@@ -181,10 +205,17 @@ private:
      * accessors below assert it as they run.
      */
     CTxMemPool &m_mempool;
+    const HeldEntry *HeldOf(const Key &key) const;
+    std::vector<const HeldEntry *> HeldVariants(const TxId &txid) const;
     std::span<const PoolKey> HeldSpenders(const COutPoint &outpoint) const;
+    std::vector<PoolKey> HeldChildren(const Key &parent) const;
     CTransactionRef LiveSpender(const COutPoint &outpoint) const;
     std::vector<PoolKey> HeldDescendants(const Key &key) const;
     std::vector<const HeldEntry *> HeldOrdered() const;
+    //! The live entry with this key, if any.
+    std::optional<CTxMemPool::txiter> Live(const Key &key) const;
+    //! The live entry with this TxId, if any.
+    std::optional<CTxMemPool::txiter> LiveByTxId(const TxId &txid) const;
     const HeldEntry *Hold(CTransactionRef tx, Amount fee, int sig_checks,
                           std::vector<PoolKey> parents);
     std::optional<HeldEntry> Evict(const Key &key);
