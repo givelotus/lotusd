@@ -706,6 +706,13 @@ public:
          */
         const bool m_package_feerates;
         MempoolAdmissionLimits m_limits{};
+        /**
+         * Set when validating a body outside the mempool: only the chain and
+         * the body's given ancestors are seen, so its conflicts with the
+         * mempool are the caller's concern, and it may have to pay for its
+         * scripts first.
+         */
+        const OutsideMempoolArgs *m_outside{nullptr};
 
         /** Parameters for single transaction mempool validation. */
         static ATMPArgs SingleAccept(const Config &config, int64_t accept_time,
@@ -809,6 +816,15 @@ public:
     };
 
     // Single transaction acceptance
+    /**
+     * Validate a body against the chain's coins and its given ancestors'
+     * outputs, adding it nowhere.
+     */
+    MempoolAcceptResult ValidateOutsideMempool(const CTransactionRef &ptx,
+                                               ATMPArgs &args,
+                                               const OutsideMempoolArgs &outside)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
     MempoolAcceptResult AcceptSingleTransaction(
         const CTransactionRef &ptx, ATMPArgs &args,
         const PrecomputedAdmissionChecks *precomputed = nullptr)
@@ -1031,6 +1047,8 @@ private:
     CTxMemPool &m_pool;
     CCoinsViewCache m_view;
     CCoinsViewMemPool m_viewmempool;
+    //! Chain coins plus a body's given ancestors, while validating outside
+    CCoinsView *m_outside_view{nullptr};
     CCoinsView m_dummy;
 
     Chainstate &m_active_chainstate;
@@ -1088,13 +1106,15 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     }
 
     // Is it already in the memory pool?
-    if (!m_pool.mapTx.empty() && m_pool.mapTx.count(txid) != 0) {
+    if (!args.m_outside && !m_pool.mapTx.empty() &&
+        m_pool.mapTx.count(txid) != 0) {
         return state.Invalid(TxValidationResult::TX_DUPLICATE,
                              "txn-already-in-mempool");
     }
 
     // Check for conflicts with in-memory transactions
-    if (!m_pool.mapNextTx.empty()) {
+    // A body validated outside the mempool may conflict with it.
+    if (!args.m_outside && !m_pool.mapNextTx.empty()) {
         for (const CTxIn &txin : tx.vin) {
             if (const auto ptxConflicting = m_pool.GetConflictTx(txin.prevout)) {
                 if (m_pool.isAvalancheFinalizedPreConsensus(
@@ -1336,7 +1356,11 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
         return true;
     }
 
-    m_view.SetBackend(m_viewmempool);
+    if (args.m_outside) {
+        m_view.SetBackend(*Assert(m_outside_view));
+    } else {
+        m_view.SetBackend(m_viewmempool);
+    }
 
     // Do all inputs exist?
     for (const CTxIn &txin : tx.vin) {
@@ -1419,6 +1443,12 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws,
     m_pool.ApplyDelta(txid, ws.m_modified_fees);
     ws.m_lock_points = lock_points;
 
+    if (args.m_outside && args.m_outside->charge_scripts &&
+        !args.m_outside->charge_scripts(ws.m_modified_fees, tx.GetTotalSize())) {
+        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
+                             SCRIPT_CHARGE_REJECT_REASON);
+    }
+
     // Validate input scripts against standard script flags.
     const uint32_t scriptVerifyFlags =
         ws.m_next_block_script_verify_flags | STANDARD_SCRIPT_VERIFY_FLAGS;
@@ -1472,7 +1502,9 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     // No individual transactions are allowed below the mempool min feerate
     // except from disconnected blocks and transactions in a package. Package
     // transactions will be checked using package feerate later.
-    if (!bypass_limits && !args.m_package_feerates &&
+    // A body validated outside the mempool has the static floor above, so
+    // that congestion of the mempool can't refuse it.
+    if (!bypass_limits && !args.m_package_feerates && !args.m_outside &&
         !CheckFeeRate(nSize, ws.m_vsize, ws.m_modified_fees, state)) {
         return false;
     }
@@ -1499,7 +1531,18 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs &args, Workspace &ws) {
     // invalid blocks (using TestBlockValidity), however allowing such
     // transactions into the mempool can be exploited as a DoS attack.
     int nSigChecksConsensus;
-    if (!CheckInputsFromMempoolAndCache(
+    if (args.m_outside) {
+        // A given ancestor's outputs need be neither in the mempool nor in the
+        // UTXO set, which is what the next call's assertions check.
+        if (!CheckInputScripts(tx, state, m_view,
+                               ws.m_next_block_script_verify_flags,
+                               /*sigCacheStore=*/true,
+                               /*scriptCacheStore=*/true,
+                               tx.GetPrecomputedData(), GetValidationCache(),
+                               nSigChecksConsensus)) {
+            return false;
+        }
+    } else if (!CheckInputsFromMempoolAndCache(
             tx, state, m_view, m_pool, ws.m_next_block_script_verify_flags,
             tx.GetPrecomputedData(), GetValidationCache(), nSigChecksConsensus,
             m_active_chainstate.CoinsTip(), ws.m_precomputed)) {
@@ -1659,6 +1702,98 @@ bool MemPoolAccept::SubmitPackage(
                                                      effective_feerate_txids));
     }
     return all_submitted;
+}
+
+namespace {
+/**
+ * The chain's coins plus the outputs of a body's given ancestors. An ancestor
+ * counts only while it is unconfirmed and every coin it spends is still there:
+ * a coin of the chain, an output of another ancestor that counts, or an output
+ * of a live mempool entry, which the mempool keeps consistent with the chain.
+ * A stale list, naming an ancestor since confirmed or double spent, then can't
+ * make a coin the chain has spent look unspent.
+ */
+class AncestorCoinsView final : public CCoinsViewBacked {
+    std::unordered_map<COutPoint, Coin, SaltedOutpointHasher> m_added;
+
+    bool Confirmed(const CTransaction &tx) const {
+        for (uint32_t n = 0; n < tx.vout.size(); ++n) {
+            if (base->HaveCoin(COutPoint(tx.GetId(), n))) return true;
+        }
+        return false;
+    }
+
+public:
+    explicit AncestorCoinsView(CCoinsView *chain) : CCoinsViewBacked(chain) {}
+    void Add(const std::vector<CTransactionRef> &ancestors,
+             const CTxMemPool &pool) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+        std::vector<const CTransaction *> pending;
+        for (const CTransactionRef &ancestor : ancestors) {
+            if (!Confirmed(*ancestor)) pending.push_back(ancestor.get());
+        }
+        const auto resolves{[&](const COutPoint &prevout)
+                                EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+            if (m_added.count(prevout) || base->HaveCoin(prevout)) return true;
+            const CTransactionRef live{pool.get(prevout.GetTxId())};
+            return live && prevout.GetN() < live->vout.size();
+        }};
+        // In any order the caller gives: each pass adds what resolves now.
+        for (bool progress{true}; progress;) {
+            progress = false;
+            for (auto it{pending.begin()}; it != pending.end();) {
+                const CTransaction &tx{**it};
+                if (std::all_of(tx.vin.begin(), tx.vin.end(),
+                                [&](const CTxIn &in) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+                                    return resolves(in.prevout);
+                                })) {
+                    for (uint32_t n = 0; n < tx.vout.size(); ++n) {
+                        m_added.emplace(COutPoint(tx.GetId(), n),
+                                        Coin(tx.vout[n], MEMPOOL_HEIGHT, false));
+                    }
+                    it = pending.erase(it);
+                    progress = true;
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+    std::optional<Coin> GetCoin(const COutPoint &outpoint) const override {
+        if (auto it{m_added.find(outpoint)}; it != m_added.end()) {
+            return it->second;
+        }
+        return base->GetCoin(outpoint);
+    }
+    bool HaveCoin(const COutPoint &outpoint) const override {
+        return m_added.count(outpoint) || base->HaveCoin(outpoint);
+    }
+};
+} // namespace
+
+MempoolAcceptResult
+MemPoolAccept::ValidateOutsideMempool(const CTransactionRef &ptx,
+                                      ATMPArgs &args,
+                                      const OutsideMempoolArgs &outside) {
+    AssertLockHeld(cs_main);
+    LOCK(m_pool.cs);
+    const CBlockIndex *tip = m_active_chainstate.m_chain.Tip();
+    Workspace ws(ptx,
+                 GetNextBlockScriptFlags(tip, m_active_chainstate.m_chainman));
+    const std::vector<TxId> single_txid{ptx->GetId()};
+    AncestorCoinsView ancestor_view{&m_active_chainstate.CoinsTip()};
+    ancestor_view.Add(outside.ancestors, m_pool);
+    m_outside_view = &ancestor_view;
+    args.m_outside = &outside;
+    if (!PreChecks(args, ws) || !ConsensusScriptChecks(args, ws)) {
+        return MempoolAcceptResult::Failure(ws.m_state);
+    }
+    if (outside.sig_checks_out) {
+        *outside.sig_checks_out = ws.m_sig_checks_standard;
+    }
+    return MempoolAcceptResult::Success(
+        ws.m_vsize, ws.m_base_fees,
+        CFeeRate(ws.m_modified_fees, static_cast<uint32_t>(ws.m_vsize)),
+        single_txid);
 }
 
 MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(
@@ -2638,6 +2773,26 @@ AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
     // still within its size limits
     BlockValidationState stateDummy;
     active_chainstate.FlushStateToDisk(stateDummy, FlushStateMode::PERIODIC);
+    return result;
+}
+
+MempoolAcceptResult ValidateOutsideMempool(Chainstate &active_chainstate,
+                                           const CTransactionRef &tx,
+                                           const OutsideMempoolArgs &outside) {
+    AssertLockHeld(::cs_main);
+    assert(active_chainstate.GetMempool() != nullptr);
+    CTxMemPool &pool{*active_chainstate.GetMempool()};
+    std::vector<COutPoint> coins_to_uncache;
+    auto args = MemPoolAccept::ATMPArgs::SingleAccept(
+        active_chainstate.m_chainman.GetConfig(), GetTime(),
+        /*bypass_limits=*/false, coins_to_uncache, /*test_accept=*/true,
+        /*heightOverride=*/0);
+    MempoolAcceptResult result = MemPoolAccept(pool, active_chainstate)
+                                     .ValidateOutsideMempool(tx, args, outside);
+    // The body enters no pool, so nothing keeps these coins in use.
+    for (const COutPoint &outpoint : coins_to_uncache) {
+        active_chainstate.CoinsTip().Uncache(outpoint);
+    }
     return result;
 }
 
