@@ -189,6 +189,86 @@ BlockAssembler::CreateNewBlock(const CScript &scriptPubKeyIn) {
     return CreateNewBlock(CTxOut(Amount::zero(), scriptPubKeyIn));
 }
 
+bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
+                                      const BlockHash &tip) {
+    AssertLockHeld(mempool.cs);
+    MempoolPolicy &policy{mempool.Policy()};
+    auto overlay{policy.TemplateOverlay(tip)};
+    if (!overlay) {
+        policy.CountTemplate(TemplateOutcome::NO_OVERLAY);
+        return false;
+    }
+    // A set can hold a child without its parent, or may have lost a member.
+    // Older overlays are prefixes of this one, so a few attempts cover the
+    // usual case of a recent bad batch.
+    static constexpr int MAX_OVERLAYS_TRIED{8};
+    for (int attempt{0}; overlay && attempt < MAX_OVERLAYS_TRIED;
+         overlay = overlay->prev, ++attempt) {
+        std::vector<CBlockTemplateEntry> selected;
+        selected.reserve(overlay->cumulative_size);
+        std::unordered_set<TxId, SaltedTxIdHasher> members;
+        members.reserve(overlay->cumulative_size);
+        auto fitter = blockFitter;
+        bool usable{true};
+        for (auto layer{overlay}; layer && usable; layer = layer->prev) {
+            for (const CTransactionRef &tx : layer->batch) {
+                const auto it = mempool.mapTx.find(tx->GetId());
+                // A member may be resident only in the held set, while the
+                // live pool still has the conflict it is about to drop.
+                if (const HeldEntry *held{mempool.FindHeld(PoolKey::Of(*tx))}) {
+                    if (fitter.isBelowBlockMinFeeRate(CFeeRate(
+                            held->fee, tx->GetTotalSize())) ||
+                        !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks) ||
+                        !CheckTx(*tx)) {
+                        usable = false;
+                        break;
+                    }
+                    fitter.addTx(tx->GetTotalSize(), held->sig_checks, held->fee);
+                    selected.emplace_back(tx, held->fee, held->sig_checks);
+                    members.insert(tx->GetId());
+                    continue;
+                }
+                if (it == mempool.mapTx.end() ||
+                    (*it)->GetTx().GetHash() != tx->GetHash() ||
+                    fitter.isBelowBlockMinFeeRate((*it)->GetModifiedFeeRate()) ||
+                    !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks()) ||
+                    !CheckTx(*tx)) {
+                    usable = false;
+                    break;
+                }
+                fitter.addTx(tx->GetTotalSize(), (*it)->GetSigChecks(),
+                             (*it)->GetFee());
+                selected.emplace_back(tx, (*it)->GetFee(), (*it)->GetSigChecks());
+                members.insert(tx->GetId());
+            }
+        }
+        for (const auto &entry : selected) {
+            if (!usable) {
+                break;
+            }
+            // Each input spends a member or a coin of the chain. One that
+            // spends neither, a parent in a pool outside the overlay or one
+            // gone from every pool, leaves this overlay out rather than
+            // making every template fail its validity check.
+            for (const CTxIn &in : entry.tx->vin) {
+                if (in.nFlags != 3 && !members.count(in.prevout.GetTxId()) &&
+                    !m_chainstate.CoinsTip().HaveCoin(in.prevout)) {
+                    usable = false;
+                    break;
+                }
+            }
+        }
+        if (usable) {
+            blockFitter = fitter;
+            pblocktemplate->entries.insert(pblocktemplate->entries.end(),
+                                           selected.begin(), selected.end());
+            return true;
+        }
+    }
+    policy.CountTemplate(TemplateOutcome::UNUSABLE);
+    return false;
+}
+
 std::unique_ptr<CBlockTemplate>
 BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     if ((coinbase_version == 7) == payout.IsLegacy()) {
@@ -258,6 +338,11 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         const auto &spec_overlay = overlay_mgr.GetSpeculativeOverlay();
         const auto &frozen_epochs = overlay_mgr.GetFrozenEpochs();
 
+        m_used_policy_overlay =
+            !shouldAddFinalizedTxs && !has_finalized_batch &&
+            !m_skip_policy_overlay &&
+            addPolicyOverlay(*m_mempool, pindexPrev->GetBlockHash());
+
         auto try_use_overlay_layer =
             [&](const lotus::v2::MempoolOverlayLayer &layer)
                 EXCLUSIVE_LOCKS_REQUIRED(m_mempool->cs) -> bool {
@@ -319,7 +404,12 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             }
         }
 
-        if (!use_speculative_overlay && !shouldAddFinalizedTxs) {
+        // These precomputed sets can hold a loser the drop hasn't reached.
+        const bool avoid_policy_inputs{
+            m_mempool->Policy().RestrictsOrdinarySelection(
+                pindexPrev->GetBlockHash())};
+        if (!use_speculative_overlay && !shouldAddFinalizedTxs &&
+            !m_used_policy_overlay && !avoid_policy_inputs) {
             for (auto it = frozen_epochs.rbegin(); it != frozen_epochs.rend();
                  ++it) {
                 if (try_use_overlay_layer(*it)) {
@@ -329,16 +419,17 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
         }
 
         if (!use_speculative_overlay && !shouldAddFinalizedTxs &&
+            !m_used_policy_overlay && !avoid_policy_inputs &&
             spec_overlay.GetTxCount() > 0 &&
             spec_overlay.GetTxCount() == m_mempool->size()) {
             try_use_overlay_layer(spec_overlay);
         }
 
-        if (!use_speculative_overlay) {
+        if (!use_speculative_overlay && !m_used_policy_overlay) {
             if (shouldAddFinalizedTxs) {
                 addFinalizedTxs(*m_mempool);
             } else {
-                addTxs(*m_mempool);
+                addTxs(*m_mempool, avoid_policy_inputs);
             }
         }
     }
@@ -469,8 +560,23 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
             BlockValidationOptions(validity_max_block_size)
                 .withCheckPoW(false)
                 .withCheckMerkleRoot(false))) {
+        if (m_used_policy_overlay) {
+            // The overlay never decides validity. Mine without it.
+            m_mempool->Policy().CountTemplate(TemplateOutcome::INVALID);
+            m_used_policy_overlay = false;
+            // For this template only: the next may use an overlay again.
+            m_skip_policy_overlay = true;
+            struct Reset {
+                bool &skip;
+                ~Reset() { skip = false; }
+            } reset{m_skip_policy_overlay};
+            return CreateNewBlock(payout);
+        }
         throw std::runtime_error(strprintf("%s: TestBlockValidity failed: %s",
                                            __func__, state.ToString()));
+    }
+    if (m_used_policy_overlay) {
+        m_mempool->Policy().CountTemplate(TemplateOutcome::USED);
     }
     const auto time_2{SteadyClock::now()};
     if (auto *metrics{GetNodeMetrics()}) {
@@ -516,7 +622,8 @@ bool BlockAssembler::CheckTx(const CTransaction &tx) const {
  * the partial ordering of transactions is maintained.  That is to say
  * children come after parents, despite having a potentially larger fee.
  */
-void BlockAssembler::addTxs(const CTxMemPool &mempool) {
+void BlockAssembler::addTxs(const CTxMemPool &mempool, bool avoid_policy_inputs) {
+    const MempoolPolicy *policy{avoid_policy_inputs ? &mempool.Policy() : nullptr};
     // mapped_value is the number of mempool parents that are still needed for
     // the entry. We decrement this count each time we add a parent of the entry
     // to the block.
@@ -570,6 +677,13 @@ void BlockAssembler::addTxs(const CTxMemPool &mempool) {
         // Get a new or old transaction in mapTx to evaluate.
         bool isFromBacklog = false;
         const CTxMemPoolEntryRef &entry = nextEntry(isFromBacklog);
+
+        // An input the policy avoids, such as one a decided rival spends. Its
+        // children then never lose their last missing parent, so they stay out
+        // as well.
+        if (policy && policy->AvoidsInputsOf(entry->GetTx())) {
+            continue;
+        }
 
         if (blockFitter.isBelowBlockMinFeeRate(entry->GetModifiedFeeRate())) {
             // Since the txs are sorted by fee, bail early if there is none that
