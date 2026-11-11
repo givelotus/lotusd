@@ -2179,18 +2179,8 @@ void abstain_rest(SnowstormNode &node, const OpenRound &round, std::size_t first
     }
 }
 } // namespace
-/** §8.5: the bound derived from K, pinned on the built-in table, and nothing outside the table. */
-BOOST_AUTO_TEST_CASE(derived_contested_bound_table) {
-    const auto &table = default_run_table();
-    const std::array<std::uint32_t, 19> pinned{69, 43, 38, 73, 47, 47, 37, 34, 50, 39, 37, 32, 30, 38, 33, 31, 30, 30, 32};
-    for (std::uint32_t k = 7; k <= 25; ++k) BOOST_CHECK_EQUAL(default_contested_bound(table, k), pinned[k - 7]);
-    for (std::uint32_t k = 26; k <= 64; ++k) BOOST_CHECK_EQUAL(default_contested_bound(table, k), 30U);
-    BOOST_CHECK_EQUAL(default_contested_bound(table, 2), 0U);
-    BOOST_CHECK_EQUAL(default_contested_bound(table, table.max_k() + 1), 0U);
-    BOOST_CHECK_EQUAL(default_contested_bound(RunTable{}, 8), 0U);
-}
-/** §8.5: zero reads the derived bound at the round's K, and a nonzero bound is the bound. */
-BOOST_AUTO_TEST_CASE(contested_bound_zero_is_derived) {
+/** §8.5: zero selects 30, and a nonzero bound is the bound. */
+BOOST_AUTO_TEST_CASE(contested_bound_zero_is_thirty) {
     const auto rounds_to_mark = [](std::uint32_t configured, std::uint32_t limit) {
         auto node = connected_node(PEERS, configured);
         const OutPointKey shared{make_id(50, 3), 0};
@@ -2202,7 +2192,8 @@ BOOST_AUTO_TEST_CASE(contested_bound_zero_is_derived) {
         }
         return std::uint32_t{0};
     };
-    BOOST_CHECK_EQUAL(rounds_to_mark(0, 60), 30U);  // K=37 on the built-in table.
+    BOOST_CHECK_EQUAL(rounds_to_mark(0, 60), DEFAULT_CONTESTED_BOUND);
+    BOOST_CHECK_EQUAL(DEFAULT_CONTESTED_BOUND, 30U);
     BOOST_CHECK_EQUAL(rounds_to_mark(50, 60), 50U);
     BOOST_CHECK_EQUAL(rounds_to_mark(5, 60), 5U);
 }
