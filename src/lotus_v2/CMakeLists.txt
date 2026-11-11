@@ -199,8 +199,11 @@ target_link_libraries(lotus_v2_validation PUBLIC
     lotus_v2_block_template lotus_v2_sparse_state lotus_v2_incremental_utxo lotus_v2_mdbx Boost::headers secp256k1 leveldb OpenSSL::Crypto crypto)
 
 # Wallet interchange only: no transaction or block consensus changes.
-add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp)
+add_library(lotus_v2_psbt STATIC psbt.cpp psbt_signing.cpp multisig.cpp)
 target_link_libraries(lotus_v2_psbt PUBLIC lotus_v2_validation)
+add_executable(test_lotus_v2_multisig test_multisig.cpp)
+target_link_libraries(test_lotus_v2_multisig PRIVATE lotus_v2_psbt)
+add_test(NAME lotus_v2_multisig COMMAND test_lotus_v2_multisig)
 add_executable(test_lotus_v2_psbt test_psbt.cpp)
 target_link_libraries(test_lotus_v2_psbt PRIVATE lotus_v2_psbt)
 add_test(NAME lotus_v2_psbt COMMAND test_lotus_v2_psbt)
