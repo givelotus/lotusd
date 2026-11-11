@@ -73,8 +73,6 @@ static constexpr unsigned int INVENTORY_BROADCAST_MAX_PER_MB =
     INVENTORY_BROADCAST_PER_SECOND * 5;
 static constexpr unsigned int INVENTORY_BROADCAST_MAX =
     5000 * INVENTORY_BROADCAST_PER_SECOND;
-/** The number of most recently announced transactions a peer can request. */
-static constexpr unsigned int INVENTORY_MAX_RECENT_RELAY = 350000;
 
 
 /**
