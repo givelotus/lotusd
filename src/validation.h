@@ -474,6 +474,40 @@ ProcessRawTxBatch(
     const std::vector<PrecomputedBatchTxData> *precomputed_batch = nullptr)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+//! Reject reason when charge_scripts below refuses.
+inline constexpr const char *SCRIPT_CHARGE_REJECT_REASON{"script-charge-refused"};
+
+/** What validating a body outside the mempool needs from its caller. */
+struct OutsideMempoolArgs {
+    /**
+     * The body's unconfirmed ancestors, wherever the caller keeps them, in
+     * any order. Its inputs resolve to chain coins or to their outputs, and
+     * to nothing else. An ancestor counts only while none of its outputs is a
+     * chain coin and each coin it spends is a chain coin, another counted
+     * ancestor's output or a live mempool entry's output, so a list gone
+     * stale can't revive a coin the chain has spent. An ancestor spending
+     * only inputs that name no coin can't be checked that way.
+     */
+    std::vector<CTransactionRef> ancestors;
+    //! Asked before any script runs, with the fee and size. False stops there.
+    std::function<bool(Amount fee, size_t size)> charge_scripts;
+    //! Filled in on success, as the mining code needs it
+    int *sig_checks_out{nullptr};
+};
+
+/**
+ * Validate a transaction for consensus and policy against the chain's coins
+ * plus its ancestors' outputs, without adding it anywhere. The rest of the
+ * mempool isn't seen, so what it conflicts with there doesn't matter, and its
+ * fee floor is the static minimum relay fee, not the mempool's current
+ * minimum. The caller must have checked that its ancestry is conflict-free,
+ * as chain coins an ancestor spends still resolve.
+ */
+MempoolAcceptResult ValidateOutsideMempool(Chainstate &active_chainstate,
+                                           const CTransactionRef &tx,
+                                           const OutsideMempoolArgs &outside)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
 /** Options for AcceptToMemoryPoolStaged. */
 struct StagedAdmissionOptions {
     /**
