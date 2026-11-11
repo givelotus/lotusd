@@ -302,6 +302,25 @@ public:
         return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
     }
     /**
+     * BIP340-sign a 32-byte native transaction digest with the private key
+     * whose x-only public key is `xonly`, without exporting the key. `mode`
+     * is the native signing mode (0 appends nothing; 1 and 2 append the mode
+     * byte). The signature is verified before it is returned.
+     */
+    virtual SigningResult
+    SignNativeDigest(const std::array<uint8_t, 32> &xonly,
+                     const lotus::v2::Hash32 &digest, uint8_t mode,
+                     std::vector<uint8_t> &signature) const {
+        return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
+    }
+    /**
+     * Whether this key store holds the private key of the x-only key `xonly`
+     * (a locked encrypted store answers for the keys it would unlock).
+     */
+    virtual bool HaveNativeKey(const std::array<uint8_t, 32> &xonly) const {
+        return false;
+    }
+    /**
      * Adds script and derivation path information to a PSBT, and optionally
      * signs it.
      */
@@ -526,6 +545,11 @@ public:
     SigningResult SignKeyHashMessage(const std::string &message,
                                      const lotus::v2::Hash32 &key_hash,
                                      std::string &signature) const override;
+    SigningResult
+    SignNativeDigest(const std::array<uint8_t, 32> &xonly,
+                     const lotus::v2::Hash32 &digest, uint8_t mode,
+                     std::vector<uint8_t> &signature) const override;
+    bool HaveNativeKey(const std::array<uint8_t, 32> &xonly) const override;
     std::optional<common::PSBTError>
     FillPSBT(PartiallySignedTransaction &psbt,
              SigHashType sighash_type = SigHashType().withForkId(),
@@ -808,6 +832,11 @@ public:
     SigningResult SignKeyHashMessage(const std::string &message,
                                      const lotus::v2::Hash32 &key_hash,
                                      std::string &signature) const override;
+    SigningResult
+    SignNativeDigest(const std::array<uint8_t, 32> &xonly,
+                     const lotus::v2::Hash32 &digest, uint8_t mode,
+                     std::vector<uint8_t> &signature) const override;
+    bool HaveNativeKey(const std::array<uint8_t, 32> &xonly) const override;
     std::optional<common::PSBTError>
     FillPSBT(PartiallySignedTransaction &psbt,
              SigHashType sighash_type = SigHashType().withForkId(),
