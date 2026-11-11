@@ -42,6 +42,12 @@ void SnowstormJournal::OnTxHeld(const CTransactionRef &tx, uint64_t entry_id,
 
 void SnowstormJournal::OnTxRemoved(const CTransactionRef &tx, uint64_t entry_id,
                                    MemPoolRemovalReason why) {
+    if (m_hooks.after_mempool_remove) m_hooks.after_mempool_remove(tx, why);
+    Append(Kind::REMOVE, tx, entry_id, why);
+}
+
+void SnowstormJournal::OnHeldRemoved(const CTransactionRef &tx, uint64_t entry_id,
+                                     MemPoolRemovalReason why) {
     Append(Kind::REMOVE, tx, entry_id, why);
 }
 
