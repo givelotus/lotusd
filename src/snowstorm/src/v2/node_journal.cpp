@@ -183,7 +183,6 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     for (auto &[peer, timing] : peer_timing_) timing.late_poll_id = 0;
     last_cut_.reset();
     suspended_ = false;
-    latched_k_ = 0;
     prefix_view_ = commitment_->empty();
     working_view_ = prefix_view_;
     prefix_root_ = prefix_view_->root();

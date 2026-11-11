@@ -34,14 +34,11 @@ struct Config {
     Rational epsilon{1, 1000000000};
     /** §12: M, in [1, floor((2^21-256)/8)]. */
     std::uint64_t max_set_size{};
-    /** §§1.4,8.1: upper limit on K, in [7,MAX_SAMPLE_SIZE]. K is latched at min(D,sample_size);
-     * D<7 opens no round, and the node keeps answering polls and relaying. */
-    std::uint32_t sample_size{37};
     /** §6.9: multiplier on the threshold order statistic. */
     std::uint32_t deadline_factor{4};
     /** §6.9: cap on any round duration. A configurable starting value, not a measurement. */
     Time max_round_duration{16000000};
-    /** §8.3: covers 3..sample_size for this beta_max and epsilon. Null selects
+    /** §8.3: covers K=37 for this beta_max and epsilon. Null selects
      * default_run_table(). The constructor never runs the generator. */
     std::shared_ptr<const RunTable> run_table;
     /** §1.6: the host's commitment. Required. */
