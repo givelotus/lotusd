@@ -28,6 +28,10 @@
 #include <string>
 #include <vector>
 
+#ifndef WIN32
+#include <pthread.h>
+#endif
+
 namespace {
 
 /** Records every call, in order, as text. */
@@ -536,5 +540,262 @@ BOOST_AUTO_TEST_CASE(a_parent_held_again_still_comes_before_its_child) {
     BOOST_CHECK(ordered == (std::vector<CTransactionRef>{parent, child, unrelated}));
     CheckWithCoins(pool, {COutPoint{TxId{uint256::ONE}, 0}});
 }
+
+namespace {
+/** A policy that gives a scripted overlay and avoids scripted transactions. */
+struct TemplatePolicy : MempoolPolicy {
+    std::shared_ptr<const TemplateLayer> overlay;
+    bool restricts{false};
+    std::set<TxId> avoided;
+    std::vector<TemplateOutcome> outcomes;
+    std::shared_ptr<const TemplateLayer>
+    TemplateOverlay(const BlockHash &) const override {
+        return overlay;
+    }
+    void CountTemplate(TemplateOutcome outcome) override {
+        outcomes.push_back(outcome);
+    }
+    bool RestrictsOrdinarySelection(const BlockHash &) const override {
+        return restricts;
+    }
+    bool AvoidsInputsOf(const CTransaction &tx) const override {
+        return avoided.count(tx.GetId()) != 0;
+    }
+};
+
+struct WithTemplatePolicy {
+    std::shared_ptr<TemplatePolicy> policy{std::make_shared<TemplatePolicy>()};
+    WithTemplatePolicy() { g_mempool_policy_for_test = policy; }
+};
+
+struct TemplateChainSetup : WithTemplatePolicy, TestChain100Setup {
+    TemplateChainSetup() {
+        g_mempool_policy_for_test.reset();
+        mineBlocks(5);
+    }
+    CScript Script() const {
+        return GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    }
+    CTransactionRef Spend(size_t coinbase, Amount fee, bool submit) {
+        const auto &tx{m_coinbase_txns[coinbase]};
+        return MakeTransactionRef(CreateValidMempoolTransaction(
+            tx, 0, 1, coinbaseKey, Script(), tx->vout[0].nValue - fee, submit));
+    }
+    std::set<TxId> Mined() {
+        const auto block{node::BlockAssembler(GetConfig(),
+                                              m_node.chainman->ActiveChainstate(),
+                                              m_node.mempool.get())
+                             .CreateNewBlock(CScript() << OP_TRUE)};
+        BOOST_REQUIRE(block);
+        std::set<TxId> mined;
+        for (size_t i{1}; i < block->block.vtx.size(); ++i) {
+            mined.insert(block->block.vtx[i]->GetId());
+        }
+        return mined;
+    }
+};
+
+std::shared_ptr<const TemplateLayer>
+Layer(std::vector<CTransactionRef> batch) {
+    auto layer{std::make_shared<TemplateLayer>()};
+    layer->cumulative_size = batch.size();
+    layer->batch = std::move(batch);
+    return layer;
+}
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(a_template_takes_the_policy_overlay_from_the_held_set,
+                        TemplateChainSetup) {
+    const auto live{Spend(0, 10000 * SATOSHI, /*submit=*/true)};
+    const auto rival{Spend(0, 20000 * SATOSHI, /*submit=*/false)};
+    const auto other{Spend(1, 10000 * SATOSHI, /*submit=*/true)};
+    {
+        LOCK(m_node.mempool->cs);
+        BOOST_REQUIRE(m_node.mempool->Hold(rival, 20000 * SATOSHI, 1, {}));
+    }
+    // No overlay: ordinary selection, and the policy is told.
+    BOOST_CHECK(Mined() == (std::set<TxId>{live->GetId(), other->GetId()}));
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::NO_OVERLAY});
+
+    // The overlay fills the template, its held member included.
+    policy->outcomes.clear();
+    policy->overlay = Layer({rival});
+    BOOST_CHECK(Mined() == std::set<TxId>{rival->GetId()});
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::USED});
+
+    // A member in neither part makes it unusable, and selection is ordinary.
+    policy->outcomes.clear();
+    policy->overlay = Layer({Spend(2, 10000 * SATOSHI, /*submit=*/false)});
+    BOOST_CHECK(Mined() == (std::set<TxId>{live->GetId(), other->GetId()}));
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::UNUSABLE});
+
+    // Ordinary selection leaves out what the policy avoids.
+    policy->overlay.reset();
+    policy->restricts = true;
+    policy->avoided = {live->GetId()};
+    BOOST_CHECK(Mined() == std::set<TxId>{other->GetId()});
+    // Without the restriction it isn't asked.
+    policy->restricts = false;
+    BOOST_CHECK(Mined() == (std::set<TxId>{live->GetId(), other->GetId()}));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_overlay_failing_validation_is_left_out_of_that_template_only,
+                        TemplateChainSetup) {
+    const auto live{Spend(0, 10000 * SATOSHI, /*submit=*/true)};
+    // A held rival whose signature is broken: usable as far as the miner
+    // checks, and refused by block validation.
+    CMutableTransaction broken{*Spend(0, 20000 * SATOSHI, /*submit=*/false)};
+    // Inside the signature's r value: still well formed, no longer valid.
+    broken.vin[0].scriptSig[10] ^= 1;
+    const auto bad{MakeTransactionRef(broken)};
+    const auto good{Spend(1, 20000 * SATOSHI, /*submit=*/false)};
+    {
+        LOCK(m_node.mempool->cs);
+        BOOST_REQUIRE(m_node.mempool->Hold(bad, 20000 * SATOSHI, 1, {}));
+        BOOST_REQUIRE(m_node.mempool->Hold(good, 20000 * SATOSHI, 1, {}));
+    }
+    node::BlockAssembler assembler{GetConfig(), m_node.chainman->ActiveChainstate(),
+                                   m_node.mempool.get()};
+    const auto mined{[&] {
+        const auto block{assembler.CreateNewBlock(CScript() << OP_TRUE)};
+        BOOST_REQUIRE(block);
+        std::set<TxId> txids;
+        for (size_t i{1}; i < block->block.vtx.size(); ++i) {
+            txids.insert(block->block.vtx[i]->GetId());
+        }
+        return txids;
+    }};
+    policy->overlay = Layer({bad});
+    BOOST_CHECK(mined() == std::set<TxId>{live->GetId()});
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::INVALID});
+    // The same assembler's next template may use an overlay again.
+    policy->outcomes.clear();
+    policy->overlay = Layer({good});
+    BOOST_CHECK(mined() == std::set<TxId>{good->GetId()});
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::USED});
+}
+
+BOOST_FIXTURE_TEST_CASE(an_unusable_layer_falls_back_to_the_one_before_it,
+                        TemplateChainSetup) {
+    const auto first{Spend(0, 20000 * SATOSHI, /*submit=*/true)};
+    const auto other{Spend(1, 10000 * SATOSHI, /*submit=*/true)};
+    // The newest batch has a member in neither part of the pool.
+    auto head{std::make_shared<TemplateLayer>()};
+    head->prev = Layer({first});
+    head->batch = {Spend(2, 10000 * SATOSHI, /*submit=*/false)};
+    head->cumulative_size = 2;
+    policy->overlay = head;
+    BOOST_CHECK(Mined() == std::set<TxId>{first->GetId()});
+    // Only the older layer: ordinary selection would have taken `other` too.
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::USED});
+}
+
+BOOST_FIXTURE_TEST_CASE(a_member_whose_parent_is_in_no_pool_leaves_the_overlay_out,
+                        TemplateChainSetup) {
+    const auto live{Spend(0, 10000 * SATOSHI, /*submit=*/true)};
+    // Held, spending a parent that is neither a member, in a pool, nor mined.
+    const auto parent{Spend(1, 10000 * SATOSHI, /*submit=*/false)};
+    const auto orphan{MakeTransactionRef(CreateValidMempoolTransaction(
+        parent, 0, 1, coinbaseKey, Script(), parent->vout[0].nValue - 10000 * SATOSHI,
+        /*submit=*/false))};
+    {
+        LOCK(m_node.mempool->cs);
+        BOOST_REQUIRE(m_node.mempool->Hold(orphan, 10000 * SATOSHI, 1, {}));
+    }
+    policy->overlay = Layer({orphan});
+    BOOST_CHECK(Mined() == std::set<TxId>{live->GetId()});
+    // Left out before the template is built, not after it fails validation.
+    BOOST_CHECK(policy->outcomes == std::vector{TemplateOutcome::UNUSABLE});
+}
+
+#ifndef WIN32
+namespace {
+//! Longer than any pool bound, and each layer may hold a single transaction.
+constexpr size_t LONG_CHAIN{1 << 18};
+//! Far below any platform's default, so a recursive free can't go unnoticed.
+constexpr size_t SMALL_STACK{64 * 1024};
+
+using LayerRef = std::shared_ptr<const TemplateLayer>;
+
+//! Each layer records its place, counted from the oldest, as its size.
+LayerRef MakeChain(size_t length, LayerRef head = nullptr) {
+    for (size_t i{0}; i < length; ++i) {
+        auto layer{std::make_shared<TemplateLayer>()};
+        layer->prev = std::move(head);
+        layer->cumulative_size = i + 1;
+        head = std::move(layer);
+    }
+    return head;
+}
+
+//! A crash here is the failure this tests for: it can't be reported any other way.
+template <typename Fn> void RunOnSmallStack(Fn fn) {
+    pthread_attr_t attr;
+    BOOST_REQUIRE_EQUAL(pthread_attr_init(&attr), 0);
+    BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attr, SMALL_STACK), 0);
+    pthread_t thread;
+    const auto entry{[](void *arg) -> void * {
+        (*static_cast<Fn *>(arg))();
+        return nullptr;
+    }};
+    BOOST_REQUIRE_EQUAL(pthread_create(&thread, &attr, entry, &fn), 0);
+    BOOST_REQUIRE_EQUAL(pthread_join(thread, nullptr), 0);
+    pthread_attr_destroy(&attr);
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(a_long_layer_chain_frees_on_a_small_stack) {
+    LayerRef head{MakeChain(LONG_CHAIN)};
+    const std::weak_ptr<const TemplateLayer> first{head};
+    LayerRef oldest{head};
+    while (oldest->prev) oldest = oldest->prev;
+    const std::weak_ptr<const TemplateLayer> last{oldest};
+    oldest.reset();
+    RunOnSmallStack([&head] { head.reset(); });
+    BOOST_CHECK(first.expired());
+    BOOST_CHECK(last.expired());
+}
+
+BOOST_AUTO_TEST_CASE(a_reader_holding_the_last_reference_frees_on_a_small_stack) {
+    // The policy dropped its head, and what a reader kept is what remains.
+    LayerRef reader{MakeChain(LONG_CHAIN)};
+    const std::weak_ptr<const TemplateLayer> head{reader};
+    size_t walked{0};
+    RunOnSmallStack([&] {
+        for (const TemplateLayer *layer{reader.get()}; layer; layer = layer->prev.get()) {
+            ++walked;
+        }
+        reader.reset();
+    });
+    BOOST_CHECK_EQUAL(walked, LONG_CHAIN);
+    BOOST_CHECK(head.expired());
+}
+
+BOOST_AUTO_TEST_CASE(a_walker_holding_the_last_reference_frees_behind_itself) {
+    LayerRef layer{MakeChain(LONG_CHAIN)};
+    size_t walked{0};
+    RunOnSmallStack([&] {
+        while (layer) {
+            ++walked;
+            layer = LayerRef{layer->prev};
+        }
+    });
+    BOOST_CHECK_EQUAL(walked, LONG_CHAIN);
+}
+
+BOOST_AUTO_TEST_CASE(freeing_a_chain_leaves_the_layers_another_holder_keeps) {
+    const size_t kept_length{LONG_CHAIN / 2};
+    LayerRef kept{MakeChain(kept_length)};
+    LayerRef head{MakeChain(LONG_CHAIN - kept_length, kept)};
+    const std::weak_ptr<const TemplateLayer> gone{head};
+    RunOnSmallStack([&head] { head.reset(); });
+    BOOST_CHECK(gone.expired());
+    size_t remaining{0};
+    for (const TemplateLayer *layer{kept.get()}; layer; layer = layer->prev.get()) ++remaining;
+    BOOST_CHECK_EQUAL(remaining, kept_length);
+    BOOST_CHECK_EQUAL(kept->cumulative_size, kept_length);
+    RunOnSmallStack([&kept] { kept.reset(); });
+}
+#endif // WIN32
 
 BOOST_AUTO_TEST_SUITE_END()
