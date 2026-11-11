@@ -3,6 +3,7 @@
 #include "psbt_signing.h"
 
 #include "address.h"
+#include "multisig.h"
 
 #include <support/cleanse.h>
 
@@ -184,6 +185,19 @@ namespace {
             witness.arguments[1] == request.public_key &&
             witness.script == KeyHashProgram(NativeKeyHash(pubkey)))
             return true;
+        // Native m-of-n wallet policy leaf: the request key must be one of
+        // the leaf's signers, at that signer's argument position, and every
+        // argument of the leaf is a signature slot.
+        if (const auto signers = ParseMultisigLeafScript(witness.script)) {
+            const size_t threshold = signers->size();
+            for (size_t position = 0; position < threshold; ++position) {
+                if (std::ranges::equal((*signers)[position],
+                                       request.public_key) &&
+                    witness.arguments.size() == threshold &&
+                    slot.argument == MultisigArgumentIndex(threshold, position))
+                    return true;
+            }
+        }
         return Fail(
             error, "native PSBT signing request has an unsupported key policy");
     }
@@ -255,6 +269,28 @@ bool SignNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                     const NativePsbtKeyLookup &keys,
                     const std::array<uint8_t, 32> &aux_randomness,
                     size_t &signed_slots, std::string &error) {
+    NativePsbtSigner signer;
+    if (keys) {
+        signer = [&keys, &aux_randomness](std::span<const uint8_t> xonly,
+                                          const Hash &message, uint8_t mode,
+                                          PsbtBytes &signature) {
+            std::array<uint8_t, 32> secret{};
+            struct Cleanse {
+                std::array<uint8_t, 32> &secret;
+                ~Cleanse() { memory_cleanse(secret.data(), secret.size()); }
+            } cleanse{secret};
+            std::string ignored;
+            return keys(xonly, secret) &&
+                   SignBip340Message(secret, message, mode, aux_randomness,
+                                     signature, ignored);
+        };
+    }
+    return SignNativePsbt(psbt, context, signer, signed_slots, error);
+}
+
+bool SignNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
+                    const NativePsbtSigner &signer, size_t &signed_slots,
+                    std::string &error) {
     signed_slots = 0;
     Prepared prepared;
     if (!Authenticate(psbt, context, prepared, error) ||
@@ -273,19 +309,15 @@ bool SignNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                     return false;
                 continue;
             }
-            std::array<uint8_t, 32> secret{};
-            struct Cleanse {
-                std::array<uint8_t, 32> &secret;
-                ~Cleanse() { memory_cleanse(secret.data(), secret.size()); }
-            } cleanse{secret};
-            if (!keys || !keys(request.public_key, secret)) continue;
             Hash message;
-            PsbtBytes signature;
             if (!SigningMessage(prepared.signing, i, slot.witness, request.mode,
-                                std::nullopt, message, error) ||
-                !SignBip340Message(secret, message, request.mode,
-                                   aux_randomness, signature, error) ||
-                !VerifyPartial(prepared, i, slot, request, signature, error))
+                                std::nullopt, message, error))
+                return false;
+            PsbtBytes signature;
+            if (!signer ||
+                !signer(request.public_key, message, request.mode, signature))
+                continue;
+            if (!VerifyPartial(prepared, i, slot, request, signature, error))
                 return false;
             signed_psbt.inputs[i][NativePsbtKey(4, EncodePsbtSlot(slot))] =
                 std::move(signature);
