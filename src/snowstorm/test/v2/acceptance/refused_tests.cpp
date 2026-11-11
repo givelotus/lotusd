@@ -288,6 +288,71 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_id_refetches_from_a_donor_with_no_backoff_and
     if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(!holds(*ids, r.idx));
 }
 
+// v5.38 §7.3, "Refetch failure": a refused ID's refetch ending in not_found "applies the usual donor charge and
+// unavailable mark but no probation", "tries the next usable donor at the next round end, and with none returns the
+// record to refused; never final_in_waiting, item unchanged". After a donor-scope hold_budget from the first donor,
+// every other donor answers not_found.
+// Mutation: applying the general not_found row marks probation, or enters final_in_waiting once the item is FINAL-in.
+// Retrying at once on the failure fails the per-round count. Resetting the item fails its counters, and dropping the ID from N
+// takes it out of A.
+BOOST_AUTO_TEST_CASE(T39_a_refused_ids_failed_refetch_returns_it_to_refused_with_no_probation) {
+    Refuser r(0x39d100, RefusalReason::hold_budget);
+    auto &s = r.s;
+    r.d.await();
+    r.d.answer_diff(claimed({r.idc}));
+    r.peers_hold_both();
+    r.await_refusal();
+    r.expect_refused();
+    const auto first_donor = s.host.ledger(s.node).fetches.back().peer;
+    BodyRule missing;
+    missing.status = BodyStatus::not_found;
+    missing.binding = BodyBinding::unbound;
+    missing.result_delay = 100;
+    for (const auto peer : s.peers) {
+        if (peer != first_donor) s.host.body_rule(s.node, peer, r.idx, missing);
+    }
+    const auto count_reports = [&] {
+        const auto &reports = s.host.ledger(s.node).reports;
+        return static_cast<std::size_t>(std::count_if(reports.begin(), reports.end(), [](const PeerMisbehaved &m) { return m.reason == Misbehavior::body_not_found; }));
+    };
+    std::set<PeerId> asked;
+    std::size_t failures = 0;
+    for (unsigned round = 0; round < s.peers.size() + 4; ++round) {
+        const auto fetched = fetches_of(s.host, s.node, r.idx);
+        r.peers_hold_both();
+        const auto now = fetches_of(s.host, s.node, r.idx);
+        BOOST_CHECK_LE(now, fetched + 1);
+        if (now == fetched) continue;
+        const auto peer = s.host.ledger(s.node).fetches.back().peer;
+        BOOST_CHECK(peer != first_donor);
+        BOOST_CHECK(asked.insert(peer).second);
+        const auto item = *find_item(s.host.stats(s.node), r.idx);
+        r.await_refusal();
+        ++failures;
+        // The failure retries nothing before the next round end.
+        BOOST_CHECK_EQUAL(fetches_of(s.host, s.node, r.idx), now);
+        const auto st = s.host.stats(s.node);
+        const auto *record = find_record(st, r.idx);
+        BOOST_REQUIRE(record != nullptr);
+        BOOST_CHECK(record->state != RecordState::final_in_waiting);
+        BOOST_CHECK(v537::is_refused(*record).value_or(true));
+        BOOST_CHECK(!holds(st.probation, r.idx));
+        BOOST_CHECK(holds(st.advertised_ids, r.idx));
+        if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(holds(*ids, r.idx));
+        const auto *after = find_item(st, r.idx);
+        BOOST_REQUIRE(after != nullptr);
+        BOOST_CHECK_EQUAL(after->count_in, item.count_in);
+        BOOST_CHECK_EQUAL(after->count_out, item.count_out);
+        BOOST_CHECK_EQUAL(after->run_length, item.run_length);
+        BOOST_CHECK(after->finality == item.finality);
+    }
+    // Every other donor was asked once, charged and marked; then no usable donor is left, and the record is refused.
+    BOOST_CHECK_EQUAL(asked.size(), s.peers.size() - 1);
+    BOOST_CHECK_EQUAL(count_reports(), failures);
+    r.expect_refused();
+    BOOST_CHECK(!holds(s.host.stats(s.node).probation, r.idx));
+}
+
 // §7.3: "A dormant record, or one created while idle, has no item, and ends on those rows as before v5.37, with the same
 // marks and backoffs." A node with an empty W discloses nothing of its own, so its record for x is created idle.
 // Mutation: making an idle record `refused` keeps it and puts x in A.
@@ -349,6 +414,7 @@ BOOST_AUTO_TEST_CASE(T39_refused_ids_count_toward_m_and_an_admission_past_it_is_
                                    s.host.now() + WAIT));
     st = s.host.stats(s.node);
     BOOST_CHECK(!holds(st.advertised_ids, idz));
+    BOOST_CHECK_EQUAL(st.counters.over_capacity_admissions, over + 1); // v5.38: no counter for the refusal past M.
     BOOST_CHECK(holds(st.advertised_ids, idx));
     // x's own body replaces its count.
     s.host.admit(s.node, x);

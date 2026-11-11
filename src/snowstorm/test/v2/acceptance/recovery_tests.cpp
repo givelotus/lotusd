@@ -999,6 +999,7 @@ BOOST_AUTO_TEST_CASE(T31_retries_are_bounded_and_the_last_failure_abandons) {
     // Mutation: an unbounded retry loop keeps the veto and the fetch traffic for the whole tip.
     // §7.5 (v5.37): only a lost fetch enters final_in_waiting, and a refusal makes a refused ID instead, so each retry
     // fails with not_found here. A not_found donor is unavailable, so a late claim supplies the next one (§7.5).
+    // No matched outcome gave the record a hash, so the retries' expected hash isn't checked (§7.3).
     Rig r(0x743331000bULL);
     const auto x = make_body(0x8307);
     auto fetch = final_in_pending(r, x);
@@ -1021,7 +1022,6 @@ BOOST_AUTO_TEST_CASE(T31_retries_are_bounded_and_the_last_failure_abandons) {
         r.next_round();
         BOOST_REQUIRE_EQUAL(fetches_of(r.host, r.node, fetch.short_id), first_count + i + 1);
         fetch = r.host.ledger(r.node).fetches.back();
-        BOOST_CHECK(fetch.expected_tx_hash == x->tx_hash());
         BOOST_CHECK(find_record(r.st(), fetch.short_id)->state == RecordState::in_flight);
     }
     r.not_found(fetch);

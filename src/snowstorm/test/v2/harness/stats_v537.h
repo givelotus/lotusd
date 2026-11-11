@@ -1,15 +1,14 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 //
-// Contract v5.37 §10's new reports, read through one adapter, as stats_v527.h does for v5.27. The contract names what
-// is reported, not the members, and stats.h doesn't have them yet, so each accessor detects a member under the name
-// below and returns nullopt while it's missing. A case then fails with "not reported" instead of failing to compile.
-// When the node lane adds them under other names, only this file changes.
+// Contract v5.37 §10's new reports, read through one adapter, as stats_v527.h does for v5.27. v5.38 fixes the names
+// below. stats.h doesn't have them yet, so each accessor detects a member under its name and returns nullopt while
+// it's missing. A case then fails with "not reported" instead of failing to compile.
 //
 //   RecordState::refused         a `refused` record (§7.3)
 //   Stats::snowstorm_on          whether Snowstorm is on for the tip (§8.1)
-//   Stats::refused_ids           the refused IDs N (§5.1)
-//   Stats::frozen_absent_members keys frozen with no body (§5.5)
+//   Stats::refused_ids           the refused IDs N, so its size is |N| (§5.1)
+//   Stats::frozen_absent_members the absent members not yet admitted, this tip (§5.5)
 #pragma once
 #include <snowstorm/v2/stats.h>
 #include <optional>

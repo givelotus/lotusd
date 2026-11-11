@@ -542,19 +542,29 @@ public:
         auto &owner = node(n);
         const auto parsed = oracle_wire::parse(send.bytes);
         require(parsed.verdict == oracle_wire::Verdict::ok, "node emitted a frame the independent parser rejects");
-        // §6.12: REPAIR_REQ and REPAIR_REPLY sit outside the round and its vote. Their rules are in T47-T51.
-        if (std::holds_alternative<oracle_wire::RepairReq>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReply>(*parsed.message)) return;
-        // §8.1 (v5.37): a node that's off for its tip sends no poll and answers every poll REPLY_ABSTAIN(resource_limited).
-        // §6.4 step 2 comes first, and §11.4 says a poll before the first tip draws tip_mismatch, so that reason is
-        // accepted for a poll with no current tip or another tip context (CONTRACT-QUESTIONS.md).
+        // §8.1 (v5.37, clarified by v5.38): a node that's off for its tip sends no poll. §6.4 steps 1 and 2 come first, so
+        // a poll while the node has no tip, or one with another tip_context, draws REPLY_ABSTAIN(tip_mismatch), and only
+        // then does an off node answer REPLY_ABSTAIN(resource_limited). A REPAIR_REQ runs the same two steps and then
+        // gets no reply. The abstention echoes the request's header, so its tip is the request's.
         if (!owner.snowstorm_on) {
+            require(!std::holds_alternative<oracle_wire::RepairReply>(*parsed.message), "a node off for its tip sent REPAIR_REPLY (v5.38 §8.1)");
+            if (std::holds_alternative<oracle_wire::RepairReq>(*parsed.message)) return;
             const auto *abstain = std::get_if<oracle_wire::Abstain>(&*parsed.message);
-            const bool tip_step = abstain != nullptr && abstain->reason == oracle_wire::TIP_MISMATCH &&
-                                  (!owner.has_tip || abstain->header.tip != owner.tip.context);
-            require(abstain != nullptr && (abstain->reason == oracle_wire::RESOURCE_LIMITED || tip_step),
-                    "a node off for its tip sent something other than REPLY_ABSTAIN(resource_limited) (§8.1)");
+            require(abstain != nullptr, "a node off for its tip sent something other than REPLY_ABSTAIN (§8.1)");
+            const bool other_tip = !owner.has_tip || abstain->header.tip != owner.tip.context;
+            const bool to_repair = inbound_poll != nullptr && inbound_poll->message && std::holds_alternative<oracle_wire::RepairReq>(*inbound_poll->message);
+            if (to_repair) {
+                require(other_tip && abstain->reason == oracle_wire::TIP_MISMATCH,
+                        "a node off for its tip answered a REPAIR_REQ for its tip (v5.38 §8.1: no reply)");
+            } else if (other_tip) {
+                require(abstain->reason == oracle_wire::TIP_MISMATCH, "an off node's poll with no tip or another tip didn't draw tip_mismatch (v5.38 §§6.4, 8.1)");
+            } else {
+                require(abstain->reason == oracle_wire::RESOURCE_LIMITED, "an off node didn't answer a poll for its tip REPLY_ABSTAIN(resource_limited) (§8.1)");
+            }
             return;
         }
+        // §6.12: REPAIR_REQ and REPAIR_REPLY sit outside the round and its vote. Their rules are in T47-T51.
+        if (std::holds_alternative<oracle_wire::RepairReq>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReply>(*parsed.message)) return;
         if (const auto *poll = std::get_if<oracle_wire::Poll>(&*parsed.message)) {
             require(poll->header.tip == owner.tip.context, "POLL for a stale tip");
             require(poll->header.epoch == after.epoch, "POLL epoch differs");
