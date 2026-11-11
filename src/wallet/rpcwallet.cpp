@@ -3304,6 +3304,7 @@ void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
                     {"lockUnspents", UniValueType(UniValue::VBOOL)},
                     {"lock_unspents", UniValueType(UniValue::VBOOL)},
                     {"locktime", UniValueType(UniValue::VNUM)},
+                    {"native_signers", UniValueType(UniValue::VARR)},
                     // will be checked below
                     {"feeRate", UniValueType()},
                     {"fee_rate", UniValueType()},
@@ -3361,6 +3362,27 @@ void FundTransaction(CWallet *const pwallet, CMutableTransaction &tx,
             if (options.exists("include_unsafe")) {
                 coinControl.m_include_unsafe_inputs =
                     options["include_unsafe"].get_bool();
+            }
+
+            if (options.exists("native_signers")) {
+                // The x-only keys expected to sign native multisig inputs;
+                // the signer set is part of the transaction (its leaf).
+                std::vector<lotus::v2::XOnlyKey> signers;
+                for (const UniValue &key :
+                     options["native_signers"].get_array().getValues()) {
+                    const std::vector<uint8_t> bytes =
+                        ParseHexV(key, "native_signers");
+                    lotus::v2::XOnlyKey xonly{};
+                    if (bytes.size() != xonly.size() ||
+                        !lotus::v2::IsValidXOnlyKey(bytes)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                           "native_signers entries must be "
+                                           "32-byte x-only public keys");
+                    }
+                    std::copy(bytes.begin(), bytes.end(), xonly.begin());
+                    signers.push_back(xonly);
+                }
+                coinControl.m_native_signers = std::move(signers);
             }
 
             if (options.exists("feeRate") || options.exists("fee_rate")) {
@@ -3485,6 +3507,14 @@ static RPCHelpMan fundrawtransaction() {
                   "'pubkeys' or 'desc' field."},
                  {"lockUnspents", RPCArg::Type::BOOL, RPCArg::Default{false},
                   "Lock selected unspent outputs"},
+                 {"native_signers",
+                  RPCArg::Type::ARR,
+                  RPCArg::DefaultHint{"the first threshold policy keys"},
+                  "Native multisig inputs: the x-only keys that will sign",
+                  {
+                      {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+                       "32-byte x-only public key"},
+                  }},
                  {"feeRate", RPCArg::Type::AMOUNT,
                   RPCArg::DefaultHint{
                       "not set: makes wallet determine the fee"},
@@ -4413,6 +4443,14 @@ static RPCHelpMan send() {
                   "Raw locktime. Non-0 value also locktime-activates inputs"},
                  {"lock_unspents", RPCArg::Type::BOOL, RPCArg::Default{false},
                   "Lock selected unspent outputs"},
+                 {"native_signers",
+                  RPCArg::Type::ARR,
+                  RPCArg::DefaultHint{"the first threshold policy keys"},
+                  "Native multisig inputs: the x-only keys that will sign",
+                  {
+                      {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+                       "32-byte x-only public key"},
+                  }},
                  {"psbt", RPCArg::Type::BOOL, RPCArg::DefaultHint{"automatic"},
                   "Always return a PSBT, implies add_to_wallet=false."},
                  {
@@ -4863,6 +4901,14 @@ static RPCHelpMan walletcreatefundedpsbt() {
                   "Also select inputs which are watch only"},
                  {"lockUnspents", RPCArg::Type::BOOL, RPCArg::Default{false},
                   "Lock selected unspent outputs"},
+                 {"native_signers",
+                  RPCArg::Type::ARR,
+                  RPCArg::DefaultHint{"the first threshold policy keys"},
+                  "Native multisig inputs: the x-only keys that will sign",
+                  {
+                      {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+                       "32-byte x-only public key"},
+                  }},
                  {"feeRate", RPCArg::Type::AMOUNT,
                   RPCArg::DefaultHint{
                       "not set: makes wallet determine the fee"},
