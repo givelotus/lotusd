@@ -11,6 +11,7 @@
 #include <uint256.h>
 #include <util/hash_type.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <variant>
@@ -154,5 +155,20 @@ CScript GetScriptForRawPubKey(const CPubKey &pubkey);
 
 /** Generate a multisig script. */
 CScript GetScriptForMultisig(int nRequired, const std::vector<CPubKey> &keys);
+
+/**
+ * Wallet-internal ownership key for a native m-of-n policy (xpimulti/1):
+ * OP_RETURN <"xpimulti/1"> <threshold:1> <xonly_1> ... <xonly_n>, keys in
+ * ascending byte order. It names the policy inside wallet key stores and
+ * descriptor expansions only. It is never a transaction output or VM
+ * program, and a legacy output carrying these bytes is never treated as
+ * owning the native policy.
+ */
+using NativeXOnlyKey = std::array<uint8_t, 32>;
+CScript GetNativeMultisigLookupScript(uint8_t threshold,
+                                      const std::vector<NativeXOnlyKey> &keys);
+/** Strict inverse of GetNativeMultisigLookupScript (canonical bytes only). */
+bool ParseNativeMultisigLookupScript(const CScript &script, uint8_t &threshold,
+                                     std::vector<NativeXOnlyKey> &keys);
 
 #endif // BITCOIN_SCRIPT_STANDARD_H
