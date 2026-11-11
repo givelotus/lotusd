@@ -88,14 +88,15 @@ BOOST_AUTO_TEST_CASE(huge_set_size_parses) {
 }
 BOOST_AUTO_TEST_CASE(limits_values) {
     Limits limits;
-    BOOST_REQUIRE(derive_limits(1, 32, 1024, 0, 0, limits) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(1, 1024, 0, 0, limits) == ApiError::ok);
     BOOST_CHECK_EQUAL(limits.max_pending, 34U);
     BOOST_CHECK_EQUAL(limits.max_failure_marks, 136U);
     BOOST_CHECK_EQUAL(limits.max_donor_failure_marks, 16U);
     BOOST_CHECK_EQUAL(limits.max_symbol_index, 4160U);
     BOOST_CHECK_EQUAL(limits.max_cells, 4161U);
-    BOOST_CHECK(derive_limits(0, 32, 1024, 0, 0, limits) == ApiError::invalid_argument);
-    BOOST_CHECK(derive_limits((MAX_MESSAGE_BYTES - 256) / 8 + 1, 32, 1024, 0, 0, limits) == ApiError::invalid_argument);
+    BOOST_CHECK_EQUAL(limits.max_retained_cells, 37U * 4161U);  // K=37 retained replies.
+    BOOST_CHECK(derive_limits(0, 1024, 0, 0, limits) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits((MAX_MESSAGE_BYTES - 256) / 8 + 1, 1024, 0, 0, limits) == ApiError::invalid_argument);
 }
 /** §8.3's check values, on the shipped table. The second generator is the test lane's. */
 BOOST_AUTO_TEST_CASE(builtin_table_check_values) {
