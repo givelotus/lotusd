@@ -20,6 +20,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
     assert_greater_than,
+    assert_greater_than_or_equal,
     assert_raises_rpc_error,
     p2p_port,
 )
@@ -155,6 +156,12 @@ class NetTest(BitcoinTestFramework):
         # none for each other.
         assert_equal(peer_info[0][0]["minfeefilter"], Decimal("0.00"))
         assert_equal(peer_info[1][0]["minfeefilter"], Decimal("0.00"))
+        # The mempool sequence of the last transaction announcement: a
+        # transaction that entered the mempool before it may be requested.
+        for node in range(2):
+            assert_greater_than_or_equal(peer_info[node][0]["last_inv_sequence"], 1)
+            # Nothing is waiting to be announced
+            assert_equal(peer_info[node][0]["inv_to_send"], 0)
         # A filter a peer does send is reported: 500 atoms per kilobyte,
         # which is 5 XEC.
         filter_peer = self.nodes[0].add_p2p_connection(P2PInterface())
