@@ -2678,9 +2678,9 @@ AdmissionVerdict SnowstormHost::TryHold(NodeId donor, const CTransactionRef &tx,
     std::vector<TxId> walk;
     std::set<TxId> seen;
     const auto walk_from{[&](const CTransaction &body) EXCLUSIVE_LOCKS_REQUIRED(m_mempool.cs) {
-        for (const CTxIn &in : body.vin) {
-            if (in.nFlags == 3 || holding.FindByTxId(in.prevout.GetTxId())) continue;
-            if (m_mempool.exists(in.prevout.GetTxId())) walk.push_back(in.prevout.GetTxId());
+        const auto node{holding.FindInPool(SnowstormHolding::KeyOf(body))};
+        for (const auto &parent : node ? node->parents : holding.ParentLinksFor(body)) {
+            if (!holding.Find(parent)) walk.push_back(parent.txid);
         }
     }};
     walk_from(*tx);
