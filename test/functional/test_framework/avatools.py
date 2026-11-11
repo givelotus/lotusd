@@ -22,6 +22,7 @@ from .messages import (
     AvalancheVoteError,
     CInv,
     CTransaction,
+    CTxOut,
     FromHex,
     TCPAvalancheResponse,
     ToHex,
@@ -455,6 +456,26 @@ def get_ava_p2p_interface(
     wait_until_helper_internal(avapeer_connected, timeout=timeout * node.timeout_factor)
 
     return n
+
+
+# The built-in treasury slate (CreateDefaultDeveloperTreasuryOutputs), which a
+# proof with an empty treasury vote votes for.
+DEFAULT_TREASURY_SLATE = [
+    ("76a9147a4f1b2c3d4e5f60718293a4b5c6d7e8f901234588ac", 7000),
+    ("76a914c3d4e5f60718293a4b5c6d7e8f90123456789abc88ac", 3000),
+]
+
+
+def treasury_outputs(slate, reward: int) -> List[CTxOut]:
+    """Split reward satoshis over a slate of (script hex, weight) pairs, the
+    remainder to the first output (ComputeProportionalTreasuryOutputs)."""
+    total_weight = sum(weight for _, weight in slate)
+    values = [reward * weight // total_weight for _, weight in slate]
+    values[0] += reward - sum(values)
+    return [
+        CTxOut(nValue=value, scriptPubKey=bytes.fromhex(script))
+        for (script, _), value in zip(slate, values)
+    ]
 
 
 def gen_proof(

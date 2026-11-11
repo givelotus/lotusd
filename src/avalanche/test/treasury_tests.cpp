@@ -82,23 +82,34 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_cache_operations, BasicTestingSetup) 
     const TreasuryContenderId id2 =
         cache.add(prevHash1, outputs2, 25 * COIN);
 
-    // Newly added contender starts rejected/not accepted locally (status 1)
-    BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), 1);
-    BOOST_CHECK_EQUAL(cache.getVoteStatus(id2), 1);
+    // Contenders are pending until the block's tally is known
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), -2);
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(id2), -2);
     BOOST_CHECK_EQUAL(cache.getVoteStatus(TreasuryContenderId(uint256S("ff"))),
                       -1);
 
     std::vector<CTxOut> winner;
     BOOST_CHECK(!cache.getWinner(prevHash1, winner));
 
-    // Accept id1 -> vote status becomes 0, best accepted returns outputs1
+    // Accepting is not enough to be a winner
     BOOST_CHECK(cache.accept(id1));
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), -2);
+    BOOST_CHECK(!cache.getWinner(prevHash1, winner));
+
+    // The tally makes id1, with the most stake, the local winner
+    std::vector<TreasuryContenderId> pollable;
+    BOOST_CHECK(cache.setTally(prevHash1, 1, {{outputs1, 10}, {outputs2, 5}},
+                               12, pollable));
+    BOOST_CHECK(cache.hasTally(prevHash1));
+    BOOST_CHECK_EQUAL(pollable.size(), 2U);
     BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), 0);
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(id2), 1);
     BOOST_CHECK(cache.getWinner(prevHash1, winner));
     BOOST_REQUIRE_EQUAL(winner.size(), 1U);
     BOOST_CHECK(winner[0].scriptPubKey == script1);
 
-    // Finalize id2 -> overrides accepted contender as finalized winner
+    // Finalize id2 -> a winner finalized by polling is preferred over the
+    // local winner
     BOOST_CHECK(cache.finalize(id2));
     BOOST_CHECK_EQUAL(cache.getVoteStatus(id2), 0);
     winner.clear();
@@ -110,6 +121,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_cache_operations, BasicTestingSetup) 
     cache.add(prevHash2, outputs1, 25 * COIN);
     cache.cleanup(prevHash2);
     BOOST_CHECK_EQUAL(cache.getVoteStatus(id1), -1);
+    BOOST_CHECK(!cache.hasTally(prevHash1));
     BOOST_CHECK(cache.getWinner(prevHash1, winner) == false);
 }
 
@@ -139,8 +151,9 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
         m_node.avalanche->addTreasuryContender(
             chaintip->GetBlockHash(), expectedTreasuryOutputs, treasuryReward);
     BOOST_CHECK(m_node.avalanche->acceptTreasuryContender(contenderId));
+    // Pending: there is no tally for the block yet
     BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(contenderId),
-                      0);
+                      -2);
 
     // Establish quorum so TreasuryPolicy and voting are active
     auto proof = buildRandomProof(active_chainstate, MIN_VALID_PROOF_SCORE);
@@ -313,7 +326,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
     const TreasuryContenderId validMaxId =
         cache.add(prevHash, maxValidOutputs, 64 * COIN);
     BOOST_CHECK(!validMaxId.IsNull());
-    BOOST_CHECK_EQUAL(cache.getVoteStatus(validMaxId), 1);
+    BOOST_CHECK_EQUAL(cache.getVoteStatus(validMaxId), -2);
 
     // 7. Enforce bounded cache eviction at MAX_TRACKED_TREASURY_BLOCKS (128)
     TreasuryContenderCache boundedCache;
@@ -337,7 +350,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
     }
     // Newest 128 block contenders must remain tracked
     for (size_t i = 16; i < addedIds.size(); ++i) {
-        BOOST_CHECK_EQUAL(boundedCache.getVoteStatus(addedIds[i]), 1);
+        BOOST_CHECK_EQUAL(boundedCache.getVoteStatus(addedIds[i]), -2);
     }
 
     // 8. Exercise CBlockIndex overloads, outContenderId overload, setWinner,
@@ -362,9 +375,9 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
     BOOST_CHECK(!cache.getOutputs(TreasuryContenderId(uint256S("99")), fetchedOuts));
 
     BOOST_CHECK(cache.accept(outCid));
-    BOOST_CHECK_EQUAL(cache.getVoteStatus(outCid), 0);
+    BOOST_CHECK(cache.getContender(outCid)->isAccepted());
     BOOST_CHECK(cache.reject(outCid));
-    BOOST_CHECK_EQUAL(cache.getVoteStatus(outCid), 1);
+    BOOST_CHECK(!cache.getContender(outCid)->isAccepted());
     BOOST_CHECK(!cache.reject(TreasuryContenderId(uint256S("99"))));
 
     CBlockIndex idx2;
@@ -412,7 +425,8 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
         bh4, 110, outsB,
         avalanche::TreasuryContenderStatus::TREASURY_ACCEPTED));
     BOOST_CHECK_EQUAL(cache.getPollableContenders(bh4, 10, pollable), 2U);
-    BOOST_CHECK(cache.getWinner(bh4, winnerOuts));
+    // Accepted contenders are not winners until finalized
+    BOOST_CHECK(!cache.getWinner(bh4, winnerOuts));
     // Both in winner set, one rejected -> accepted contender wins tie-breaker
     BOOST_CHECK(cache.finalize(TreasuryContenderId(bh4, outsA)));
     BOOST_CHECK(cache.finalize(TreasuryContenderId(bh4, outsB)));
@@ -427,7 +441,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_contender_validation_and_bounded_eviction,
     BOOST_CHECK(cache.getWinner(bh5, winnerOuts));
 }
 
-BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
+BOOST_FIXTURE_TEST_CASE(treasury_proportional_outputs,
                         AvalancheTestChain100Setup) {
     const Consensus::Params &consensusParams = Params().GetConsensus();
     CBlockIndex *chaintip =
@@ -492,136 +506,6 @@ BOOST_FIXTURE_TEST_CASE(default_treasury_proportional_outputs_and_cli_override,
         BOOST_CHECK(ComputeProportionalTreasuryOutputs({{CScript(), 100}},
                                                        treasuryReward)
                         .empty());
-    }
-
-    // 2. Built-in default developer treasury slate in chainparams seeds a
-    // local TreasuryContenderEntry as TREASURY_ACCEPTED.
-    {
-        BOOST_REQUIRE(!consensusParams.defaultTreasuryOutputs.empty());
-        const auto expectedDefaultOutputs = ComputeProportionalTreasuryOutputs(
-            consensusParams.defaultTreasuryOutputs, treasuryReward);
-        BOOST_REQUIRE(!expectedDefaultOutputs.empty());
-
-        TreasuryContenderCache cache;
-        const BlockHash tipHash = chaintip->GetBlockHash();
-
-        // When -avalancheusedefaulttreasury=1 is active, getWinner synthesizes
-        // the proportional default outputs even before a contender is seeded.
-        gArgs.ForceSetArg("-avalancheusedefaulttreasury", "1");
-        std::vector<CTxOut> synthesizedWinner;
-        BOOST_CHECK(cache.getWinner(tipHash, synthesizedWinner));
-        BOOST_CHECK(synthesizedWinner == expectedDefaultOutputs);
-        gArgs.ClearForcedArg("-avalancheusedefaulttreasury");
-
-        // Seeding via registerDefaultTreasuryContender on Processor registers
-        // the contender as TREASURY_ACCEPTED (vote status 0) and polls it.
-        TreasuryContenderId seededId;
-        const TreasuryContenderId retId =
-            m_node.avalanche->registerDefaultTreasuryContender(
-                chaintip, blockSubsidy, &seededId);
-        BOOST_CHECK(!retId.IsNull());
-        BOOST_CHECK_EQUAL(retId, seededId);
-        BOOST_CHECK_EQUAL(
-            retId, TreasuryContenderId(tipHash, expectedDefaultOutputs));
-        BOOST_CHECK_EQUAL(m_node.avalanche->getTreasuryContenderStatus(retId),
-                          0);
-        BOOST_CHECK(m_node.avalanche->isPolled(retId));
-
-        std::vector<CTxOut> winnerOutputs;
-        BOOST_CHECK(
-            m_node.avalanche->getTreasuryRewardWinner(tipHash, winnerOutputs));
-        BOOST_CHECK(winnerOutputs == expectedDefaultOutputs);
-    }
-
-    // 3. Overriding built-in default with -avalanchetreasuryaddress (single
-    // address and multi-output weighted split, both CashAddr and hex script).
-    {
-        // Single CashAddr override (default weight 100)
-        const std::string cashAddr1 =
-            "ecash:prfhcnyqnl5cgrnmlfmms675w93ld7mvvqd0y8lz07";
-        gArgs.ForceSetArg("-avalanchetreasuryaddress", cashAddr1);
-
-        const auto singleTemplate = GetDefaultTreasuryTemplate(consensusParams);
-        BOOST_REQUIRE_EQUAL(singleTemplate.size(), 1U);
-        BOOST_CHECK_EQUAL(singleTemplate[0].second,
-                          DEFAULT_TREASURY_OUTPUT_WEIGHT);
-
-        const BlockHash overrideBlockHash1(uint256S("a1"));
-        const TreasuryContenderId singleCid =
-            m_node.avalanche->registerDefaultTreasuryContender(
-                overrideBlockHash1, chaintip->nHeight + 1, blockSubsidy);
-        BOOST_CHECK(!singleCid.IsNull());
-        BOOST_CHECK_EQUAL(
-            m_node.avalanche->getTreasuryContenderStatus(singleCid), 0);
-
-        std::vector<CTxOut> singleWinner;
-        BOOST_CHECK(m_node.avalanche->getTreasuryRewardWinner(
-            overrideBlockHash1, singleWinner));
-        BOOST_REQUIRE_EQUAL(singleWinner.size(), 1U);
-        BOOST_CHECK_EQUAL(singleWinner[0].nValue, treasuryReward);
-        BOOST_CHECK(singleWinner[0].scriptPubKey == singleTemplate[0].first);
-
-        // Multi-output weighted split via comma-separated CashAddr + hex script
-        const std::string hexScriptB = HexStr(scriptB);
-        const std::string hexScriptC = HexStr(scriptC);
-        gArgs.ForceSetArg("-avalanchetreasuryaddress",
-                          cashAddr1 + ":50," + hexScriptB + ":30," +
-                              hexScriptC + ":20");
-
-        const BlockHash overrideBlockHash2(uint256S("a2"));
-        const TreasuryContenderId multiCid =
-            m_node.avalanche->registerDefaultTreasuryContender(
-                overrideBlockHash2, chaintip->nHeight + 2, blockSubsidy);
-        BOOST_CHECK(!multiCid.IsNull());
-
-        std::vector<CTxOut> multiWinner;
-        BOOST_CHECK(m_node.avalanche->getTreasuryRewardWinner(
-            overrideBlockHash2, multiWinner));
-        BOOST_REQUIRE_EQUAL(multiWinner.size(), 3U);
-        BOOST_CHECK_EQUAL(multiWinner[0].nValue, (50 * treasuryReward) / 100);
-        BOOST_CHECK_EQUAL(multiWinner[1].nValue, (30 * treasuryReward) / 100);
-        BOOST_CHECK_EQUAL(multiWinner[2].nValue, (20 * treasuryReward) / 100);
-        BOOST_CHECK(multiWinner[0].scriptPubKey == singleTemplate[0].first);
-        BOOST_CHECK(multiWinner[1].scriptPubKey == scriptB);
-        BOOST_CHECK(multiWinner[2].scriptPubKey == scriptC);
-
-        gArgs.ClearForcedArg("-avalanchetreasuryaddress");
-    }
-
-    // 4. Avalanche contender voting / finalize overrides the local default
-    // contender when the network votes for a different TreasuryContenderId.
-    {
-        const BlockHash votingBlockHash(uint256S("b1"));
-        const TreasuryContenderId localDefaultCid =
-            m_node.avalanche->registerDefaultTreasuryContender(
-                votingBlockHash, chaintip->nHeight + 3, blockSubsidy);
-        BOOST_REQUIRE(!localDefaultCid.IsNull());
-        BOOST_CHECK_EQUAL(
-            m_node.avalanche->getTreasuryContenderStatus(localDefaultCid), 0);
-
-        // Network proposes an alternative contender (e.g. a governance payout)
-        const std::vector<CTxOut> networkOutputs{
-            CTxOut(treasuryReward, scriptC)};
-        const TreasuryContenderId networkCid =
-            m_node.avalanche->addTreasuryContender(
-                votingBlockHash, networkOutputs, treasuryReward);
-        BOOST_REQUIRE(!networkCid.IsNull());
-        BOOST_CHECK(networkCid != localDefaultCid);
-        BOOST_CHECK_EQUAL(
-            m_node.avalanche->getTreasuryContenderStatus(networkCid), 1);
-
-        // Before finalization, local default contender is the active winner
-        std::vector<CTxOut> activeWinner;
-        BOOST_CHECK(m_node.avalanche->getTreasuryRewardWinner(votingBlockHash,
-                                                              activeWinner));
-        BOOST_CHECK(activeWinner != networkOutputs);
-
-        // Once Avalanche voting finalizes networkCid, it overrides the local
-        // default contender
-        BOOST_CHECK(m_node.avalanche->finalizeTreasuryContender(networkCid));
-        BOOST_CHECK(m_node.avalanche->getTreasuryRewardWinner(votingBlockHash,
-                                                              activeWinner));
-        BOOST_CHECK(activeWinner == networkOutputs);
     }
 }
 
