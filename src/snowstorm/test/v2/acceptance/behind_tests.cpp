@@ -49,9 +49,6 @@ PeerClaim historical(const Host &host, NodeId node, const std::vector<TxHandle> 
 void answer_from(Driver &d, const PeerClaim &claim) {
     for (const auto &poll : d.polls()) d.send(poll, honest_reply(poll, claim));
 }
-std::function<void(Config &)> sample(std::uint32_t k) {
-    return [k](Config &config) { config.sample_size = k; };
-}
 /** Freezes `node`'s first batch through MIN_PEERS scripted peers holding `bodies`, then disconnects them. */
 void freeze_alone(Host &host, NodeId node, const std::vector<TxHandle> &bodies) {
     auto claim = std::make_shared<PeerClaim>();
@@ -75,9 +72,9 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 // Mutation: un-retiring B0 on historical YES, fetching it, cutting, or freezing {B} or {B,B0} before the tip fails
 // the first part. A tip reset that keeps B0's FINAL-out, or doesn't start the new epoch fresh, fails the second.
 BOOST_AUTO_TEST_CASE(T27_a_node_that_retired_a_child_peers_froze_stays_apart_until_the_tip) {
-    const std::uint32_t k = 32;
+    const std::uint32_t k = 37;
     const auto parent = make_body(0x27c000), child = make_child(0x27c001, {parent});
-    Scripted s(0x27c000, k + 1, 512, {parent, child}, sample(k), long_first_round());
+    Scripted s(0x27c000, k + 1, 512, {parent, child}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto idb = s.host.id_of(s.node, parent), id0 = s.host.id_of(s.node, child);
     // This node alone sees an OUT run on the child.
@@ -129,9 +126,9 @@ BOOST_AUTO_TEST_CASE(T27_a_node_that_retired_a_child_peers_froze_stays_apart_unt
 BOOST_AUTO_TEST_CASE(T27_a_node_that_has_not_retired_b0_freezes_b_and_b0_through_historical_replies) {
     for (const bool admitted : {false, true}) {
         BOOST_TEST_CONTEXT((admitted ? "B0 admitted late into U" : "B0 fetched from a historical reply")) {
-            const std::uint32_t k = 8;
+            const std::uint32_t k = 37;
             const auto parent = make_body(0x27d000 + admitted), child = make_child(0x27d100 + admitted, {parent});
-            Scripted s(0x27d000 + admitted, k, 512, {parent}, sample(k));
+            Scripted s(0x27d000 + admitted, k, 512, {parent}, {});
             Driver d(s.host, s.node);
             const auto id0 = s.host.id_of(s.node, child);
             BodyRule late;
@@ -234,6 +231,8 @@ BOOST_AUTO_TEST_CASE(T32_a_responder_without_the_polls_prefix_abstains_and_the_s
     for (NodeId a = 0; a < ahead; ++a) {
         for (NodeId b = a + 1; b < ahead; ++b) host.connect(a, b);
     }
+    // §8.1: the idle nodes are on for the tip too, with silent peers, so they answer from state.
+    for (NodeId n = ahead; n < ahead + idle; ++n) top_up(host, n);
     BOOST_REQUIRE(host.run_until([&](const Host &h) {
         for (NodeId n = 0; n < ahead; ++n) {
             if (h.ledger(n).frozen.empty()) return false;

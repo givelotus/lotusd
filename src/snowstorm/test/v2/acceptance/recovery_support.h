@@ -290,7 +290,7 @@ public:
         }
         wait_next_round();
     }
-    /** Repeats `round` until `done`, within a bound well above a K=7 root run. */
+    /** Repeats `round` until `done`, within a bound well above a K=37 root run. */
     bool rounds_until(const std::function<bool()> &done, const std::function<void()> &round, unsigned bound = 96) {
         for (unsigned i = 0; i < bound && !done(); ++i) round();
         return done();

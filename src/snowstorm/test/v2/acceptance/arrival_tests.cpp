@@ -141,7 +141,10 @@ BOOST_AUTO_TEST_CASE(T17_ordinary_arrival_changes_no_root_cell_vote_capture_or_r
             const NodeId n = 0;
             const auto c_id = host.id_of(n, C);
             const auto ab = std::set<TxKey>{key_of(A), key_of(B)};
-            auto peers = honest_peers(host, n, {A, B}, {A, B});
+            // v5.37: 23 of the 37 match and the rest are silent. That's a root success each round, at e'(23)=17, whose run
+            // doesn't qualify while the case runs (§8.3), so AB doesn't freeze under it as K=37's unanimous run would at three.
+            auto peers = honest_peers(host, n, {A, B}, {A, B}, 23);
+            top_up(host, n);
             BodyRule delayed;
             delayed.body = C;
             delayed.result_delay = 1500;
@@ -152,7 +155,7 @@ BOOST_AUTO_TEST_CASE(T17_ordinary_arrival_changes_no_root_cell_vote_capture_or_r
             model.tip(tip_bodies);
             check_against_model(host.stats(n), model);
 
-            // "Cut selects A,B", then a run on the root of AB, with K=7 unanimous matches.
+            // "Cut selects A,B", then a run on the root of AB.
             BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(n).root_run_length >= 3; }, 1000000));
             {
                 const auto poll = host.last_poll(n, peers.ids[0]);
@@ -273,12 +276,13 @@ BOOST_AUTO_TEST_CASE(T17_worked_case_end_state_on_four_live_nodes) {
             Host host(0x7418a0ULL + static_cast<std::uint64_t>(order));
             host.add_node(default_config(64, 1), tip_with({A, B}));
             for (std::uint64_t i = 2; i <= MIN_NODES; ++i) host.add_node(default_config(64, i), tip_with({A, B, C}));
-            for (NodeId n = 0; n < MIN_NODES; ++n) host.admit(n, D);
             const auto e_id = host.id_of(0, E);
             std::vector<Connection> links;
             for (NodeId a = 0; a < MIN_NODES; ++a) {
                 for (NodeId b = a + 1; b < MIN_NODES; ++b) links.push_back(host.connect(a, b));
             }
+            // After the links: an admission delivers the first tips, and §8.1 decides on/off there.
+            for (NodeId n = 0; n < MIN_NODES; ++n) host.admit(n, D);
             BodyRule delayed;
             delayed.body = C;
             delayed.result_delay = 3000;
@@ -322,7 +326,10 @@ BOOST_AUTO_TEST_CASE(T17_if_ab_froze_first_it_is_not_rewritten) {
     host.add_node(default_config(64), tip_with({A, B}));
     const NodeId n = 0;
     const auto c_id = host.id_of(n, C);
-    auto peers = honest_peers(host, n, {A, B}, {A, B});
+    // v5.37: 30 of the 37 match, so AB's root run qualifies at its seventh round, 7*e'(30)=840>=817, and not at its
+    // sixth, 720<761 (§8.3). A unanimous K=37 run would qualify at three, before the disclosure.
+    auto peers = honest_peers(host, n, {A, B}, {A, B}, 30);
+    top_up(host, n);
     BodyRule slow;
     slow.body = C;
     slow.result_delay = 1000000;
@@ -361,7 +368,7 @@ BOOST_AUTO_TEST_CASE(T17_if_ab_froze_first_it_is_not_rewritten) {
 // Mutation: a node stranding retired or active-OUT bodies while idle fails the last loop; a selection
 // that consults disclosures fails the truth check; a cut that advances without host admission fails it.
 BOOST_AUTO_TEST_CASE(T29_arrival_spread_over_many_rounds_with_staggered_cuts, SNOWSTORM_SIM) {
-    const std::size_t nodes = 8;
+    const std::size_t nodes = MIN_NODES; // v5.37: 38, so each node has §8.1's 37 peers.
     const std::size_t bodies = 40;
     Host host(0x7429ULL, HostOptions{false, false});
     for (NodeId n = 0; n < nodes; ++n) {
@@ -450,6 +457,7 @@ BOOST_AUTO_TEST_CASE(T29_disclosing_peer_changes_timing_never_content, SNOWSTORM
         config.min_cut_interval = 5000;
         host.add_node(std::move(config), tip_with({}));
         const auto peer = host.connect_wire(0, silent_peer());
+        top_up(host, 0); // §8.1: on for the tip.
         host.admit(0, a);
         host.run_for(6000); // The cut at 5000 selects a.
         BOOST_REQUIRE(working_of(host.stats(0)) == key_set({a}));
@@ -545,15 +553,16 @@ BOOST_AUTO_TEST_CASE(T32_identical_overlays_with_different_epochs_reconcile_by_p
     Host host(0x7432a0ULL);
     host.add_node(default_config(64, 1), tip_with({A, B}));
     host.add_node(default_config(64, 2), tip_with({A, B, C}));
-    // Node 0: E_1=AB, E_2=C.
+    // Both nodes' peers connect first, since the first run delivers both tips and §8.1 decides on/off there.
     auto left = honest_peers(host, 0, {A, B}, {A, B});
+    auto right = honest_peers(host, 1, {A, B, C}, {A, B, C});
+    // Node 0: E_1=AB, E_2=C.
     require_frozen(host, 0, 1);
     set_claim(host, 0, *left.claim, {C}, {A, B, C});
     host.admit(0, C);
     require_frozen(host, 0, 2);
     BOOST_CHECK_EQUAL(host.stats(0).epoch, 3U);
     // Node 1: E_1=ABC.
-    auto right = honest_peers(host, 1, {A, B, C}, {A, B, C});
     require_frozen(host, 1, 1);
     BOOST_CHECK_EQUAL(host.stats(1).epoch, 2U);
     BOOST_CHECK(host.stats(0).prefix_root == host.stats(1).prefix_root);

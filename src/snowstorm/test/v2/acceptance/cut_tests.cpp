@@ -116,6 +116,7 @@ BOOST_AUTO_TEST_CASE(T18_selection_matches_model_over_random_dags_and_conflicts)
             auto config = default_config(256, 1 + static_cast<std::uint64_t>(trial));
             config.auto_cut = false;
             host.add_node(std::move(config), tip_with({}));
+            top_up(host, 0); // §8.1: on for the tip, so cuts run.
             for (const auto &body : bodies) host.admit(0, body);
             host.cut_request(0);
             const auto s = host.stats(0);
@@ -151,6 +152,7 @@ BOOST_AUTO_TEST_CASE(T18_completeness_with_no_age_filter_or_count_limit) {
     auto config = default_config(4096);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({}));
+    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     for (std::uint64_t i = 0; i < 3000; ++i) {
         host.admit(0, make_body(0x1810000ULL + i));
         host.run_for(10);
@@ -181,6 +183,7 @@ BOOST_AUTO_TEST_CASE(T18_conflicts_deferred_children_and_parent_chains) {
             auto config = default_config(64);
             config.auto_cut = false;
             host.add_node(std::move(config), tip_with({}));
+            top_up(host, 0); // §8.1: on for the tip, so cuts run.
             // Children first, so topological order is not arrival order.
             host.admit(0, grandchild_q);
             host.admit(0, child_q);
@@ -218,6 +221,7 @@ BOOST_AUTO_TEST_CASE(T18_conflicts_deferred_children_and_parent_chains) {
     auto config = default_config(256);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({}));
+    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) host.admit(0, *it);
     host.cut_request(0);
     const auto reports = reports_in(host.last_actions(0));
@@ -438,8 +442,8 @@ BOOST_AUTO_TEST_CASE(T18_a_u_change_and_a_tip_restart_the_hold_and_later_rounds_
     BOOST_CHECK_LT(rounds[rounds.size() - 1] - rounds[rounds.size() - 2], 2000000);
 }
 
-/** Seven silent peers, so D=7, with rounds that stay open until a case ends them. */
-void seven_silent_peers(Host &host, NodeId node) {
+/** 37 silent peers, so D=37 and the node is on (§8.1), with rounds that stay open until a case ends them. */
+void silent_quorum(Host &host, NodeId node) {
     LinkOptions link;
     link.initial_rtt = 100000;
     for (unsigned i = 0; i < MIN_PEERS; ++i) host.connect_wire(node, silent_peer(), link);
@@ -447,13 +451,13 @@ void seven_silent_peers(Host &host, NodeId node) {
 std::uint64_t cuts_of(const Host &host) { return host.stats(0).counters.cuts_performed; }
 
 // Mutation: no window lets a second cut run at once and fails the count straight after the removal. A
-// window never cleared by a round end leaves the body open. Counting a cut at D<7 stops the second arm,
+// window never cleared by a round end leaves the body open. Counting a cut at D<37 stops the second arm,
 // which has no round end to clear it. A tip reset that leaves the window fails the third.
 BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
-    { // D=7: a real cut, then a removal and a new body. The second cut waits for a round end.
+    { // D=37: a real cut, then a removal and a new body. The second cut waits for a round end.
         Host host(0x7418e0ULL);
         host.add_node(default_config(64), tip_with({}));
-        seven_silent_peers(host, 0);
+        silent_quorum(host, 0);
         const auto x = make_body(0x18e0001), y = make_body(0x18e0002);
         host.run_for(1);
         host.admit(0, x);
@@ -469,9 +473,12 @@ BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
         BOOST_REQUIRE(host.run_until([&](const Host &h) { return class_of(h.stats(0), y) == BodyClass::active; }, host.now() + 120000000));
         BOOST_CHECK_EQUAL(cuts_of(host), before + 2);
     }
-    { // D<7: no round ends here, so these cuts don't count, and each runs at once.
+    { // D<37 within a tip that's on (§§5.4, 8.1): no round ends here, so these cuts don't count, and each runs at once.
         Host host(0x7418e1ULL);
         host.add_node(default_config(64), tip_with({}));
+        const auto quorum = silent_peers(host, 0);
+        host.run_for(1);
+        host.disconnect_peer(0, quorum[0]);
         std::uint64_t seed = 0x18e1000;
         for (unsigned i = 0; i < 4; ++i) {
             const auto body = make_body(++seed);
@@ -488,7 +495,7 @@ BOOST_AUTO_TEST_CASE(T18_cut_window_allows_one_automatic_cut_per_round_end) {
     { // A tip reset clears the count, and its own cut doesn't count.
         Host host(0x7418e2ULL);
         host.add_node(default_config(64), tip_with({}));
-        seven_silent_peers(host, 0);
+        silent_quorum(host, 0);
         const auto x = make_body(0x18e2001), y = make_body(0x18e2002);
         host.run_for(1);
         host.admit(0, x);
@@ -537,6 +544,7 @@ BOOST_AUTO_TEST_CASE(T18_empty_cut_counts_as_performed) {
     auto config = default_config(64);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({}));
+    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     const auto before = host.stats(0);
     host.cut_request(0);
     const auto reports = reports_in(host.last_actions(0));
@@ -560,6 +568,7 @@ BOOST_AUTO_TEST_CASE(T18_nonidle_request_declined_and_arrivals_after_a_cut_stay_
     const auto arrival = make_body(0x1840002);
     Host host(0x7418c5ULL);
     host.add_node(default_config(64), tip_with({a}));
+    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     BOOST_CHECK(class_of(host.stats(0), a) == BodyClass::active);
     host.admit(0, arrival);
     BOOST_CHECK(class_of(host.stats(0), arrival) == BodyClass::open);
@@ -590,6 +599,7 @@ BOOST_AUTO_TEST_CASE(T18_auto_cut_off_only_a_request_cuts) {
     auto config = default_config(64);
     config.auto_cut = false;
     host.add_node(std::move(config), tip_with({survivor}));
+    top_up(host, 0); // §8.1: on for the tip, so a requested cut can run.
     BOOST_CHECK(class_of(host.stats(0), survivor) == BodyClass::open);
     BOOST_CHECK(reports_in(host.last_actions(0)).empty());
     host.admit(0, arrival);
@@ -647,6 +657,7 @@ BOOST_AUTO_TEST_CASE(T18_min_cut_interval_spaces_automatic_cuts_and_not_requests
 BOOST_AUTO_TEST_CASE(T18_no_assignment_by_admission_itself) {
     Host host(0x7418c8ULL);
     host.add_node(default_config(64), tip_with({}));
+    top_up(host, 0); // §8.1: on for the tip, so the due cut runs.
     const auto cuts = host.stats(0).counters.cuts_performed;
     const auto body = make_body(0x1870001);
     host.admit(0, body);
@@ -696,20 +707,20 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
         }));
     }
     const auto donor = scripted.peers[0];
+    // §7.5 (v5.37): a refusal makes a refused ID, not a wait, so every donor's not_found leaves FINAL-in y waiting.
     for (const auto peer : scripted.peers) {
-        BodyRule refusal;
-        refusal.status = BodyStatus::refused;
-        refusal.body_tx_hash = y->tx_hash();
-        refusal.result_delay = 400000;
-        refusal.deliver_admission = false;
-        host.body_rule(0, peer, y_id, refusal);
+        BodyRule lost;
+        lost.status = BodyStatus::not_found;
+        lost.result_delay = 400000;
+        lost.deliver_admission = false;
+        host.body_rule(0, peer, y_id, lost);
     }
     BOOST_REQUIRE(host.run_until([&](const Host &h) {
         const auto s = h.stats(0);
         const auto *record = find_record(s, y_id);
         const auto *body = find_body(s, key_of(r));
         return record != nullptr && record->state == RecordState::final_in_waiting && body != nullptr && body->body_class == BodyClass::retired;
-    }, 5000000));
+    }, 10000000));
     // §7.5 retries a waiting record at each round end, and a retry leaves that state. So the peers
     // fall silent, and the case proceeds from a waiting record inside a round with nothing in
     // flight, whose deadline lies after the cut's timer.
@@ -776,18 +787,19 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
         // U changes.
         Host host(0x7418d0ULL);
         host.add_node(default_config(64), tip_with({}));
+        top_up(host, 0); // §8.1: on for the tip.
         const auto cuts = host.stats(0).counters.cuts_performed;
         host.admit(0, make_body(0x1890001));
         host.run_for(1);
         BOOST_CHECK_EQUAL(host.stats(0).counters.cuts_performed, cuts + 1);
     }
     {
-        // W becomes empty with an active body present: seven NO votes move the only candidate OUT.
+        // W becomes empty with an active body present: 37 NO votes move the only candidate OUT.
         Host host(0x7418d1ULL);
         const auto c = make_body(0x1890002);
         host.add_node(default_config(64), tip_with({c}));
-        const auto cuts = host.stats(0).counters.cuts_performed;
         const auto scripted = honest_peers(host, 0, {});
+        const auto cuts = host.stats(0).counters.cuts_performed;
         (void)scripted;
         BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.stats(0).counters.cuts_performed > cuts; }, 5000000));
         BOOST_CHECK(host.stats(0).epoch == 1);
@@ -842,6 +854,7 @@ BOOST_AUTO_TEST_CASE(T18_each_idle_cut_trigger, SNOWSTORM_SIM) {
 BOOST_AUTO_TEST_CASE(T18_declined_cut_stays_due_and_resync_reschedules_it) {
     Host host(0x7418d4ULL);
     host.add_node(default_config(64), tip_with({}));
+    top_up(host, 0); // §8.1: on for the tip, so cuts run.
     const auto body = make_body(0x18a0001);
     host.admit(0, body); // A cut is due and a timer is scheduled.
     host.overflow_journal(0);
@@ -886,7 +899,7 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
         host.add_node(default_config(64), tip_with({c}));
         auto claim = std::make_shared<PeerClaim>();
         claim->root = filled(0xa7);
-        // Seven peers holding nothing, so K=7 and a=5: six NO replies empty W at the first round's end,
+        // 37 peers holding nothing: 36 NO replies, past a=23, empty W at the first round's end,
         // however the seventh slot resolves.
         std::vector<PeerId> peers;
         for (std::size_t i = 0; i < MIN_PEERS; ++i) {

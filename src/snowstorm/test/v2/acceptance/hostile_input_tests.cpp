@@ -764,6 +764,9 @@ BOOST_AUTO_TEST_CASE(T23_discovery_row_precedence) {
                 return {{diff_reply(*input.poll, claim_on(*input.poll, {}, named)), 1}};
             });
         }
+        // §8.1: on for the tip, with the ten donors in every round's sample. Abstaining fillers keep the rounds short
+        // through the 16 rounds each donor needs (§6.9).
+        top_up_abstaining(host, 0);
         for (std::size_t d = 0; d + 1 < DONORS; ++d) {
             for (unsigned i = 0; i < 16; ++i) {
                 const auto hash = hash_from_seed(0x239000 + 1000 * d + i);

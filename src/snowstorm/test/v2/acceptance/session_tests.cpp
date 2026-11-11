@@ -39,8 +39,7 @@ void accepts(Rational beta, Rational epsilon) {
     auto config = valid_config();
     config.beta_max = beta;
     config.epsilon = epsilon;
-    config.sample_size = 7;
-    config.run_table = table_for(beta, epsilon, 7);
+    config.run_table = table_for(beta, epsilon, 37);
     BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
 }
 BodyOutcome outcome_of(FetchId token, BodyStatus status, BodyBinding binding, std::optional<TxHash> hash) {
@@ -81,16 +80,16 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
         rejects([&](Config &c) { c.awaiting_admission_limit = limit; });
     }
     rejects([](Config &c) { c.commitment = {}; });
-    // A run table must cover 3..sample_size for exactly this beta_max and epsilon. Taken over from
+    // A run table's K range must include 37 for exactly this beta_max and epsilon (§1.4, v5.37). Taken over from
     // the retired T13_explicit_infinities_saturation_and_stable_epsilon.
     rejects([](Config &c) { c.run_table = std::make_shared<const RunTable>(); });
     const Rational default_beta{1, 5}, default_epsilon{1, 1000000000};
-    const auto small = table_for(default_beta, default_epsilon, 8);
-    rejects([&](Config &c) { c.sample_size = 9; c.run_table = small; });
-    const auto other_beta = table_for(Rational{1, 4}, default_epsilon, 7);
-    rejects([&](Config &c) { c.sample_size = 7; c.run_table = other_beta; });
-    const auto other_epsilon = table_for(default_beta, Rational{1, 1000}, 7);
-    rejects([&](Config &c) { c.sample_size = 7; c.run_table = other_epsilon; });
+    const auto small = table_for(default_beta, default_epsilon, 36);
+    rejects([&](Config &c) { c.run_table = small; });
+    const auto other_beta = table_for(Rational{1, 4}, default_epsilon, 37);
+    rejects([&](Config &c) { c.run_table = other_beta; });
+    const auto other_epsilon = table_for(default_beta, Rational{1, 1000}, 37);
+    rejects([&](Config &c) { c.run_table = other_epsilon; });
     // A non-default parameter with a null table selects a table that does not match it.
     rejects([](Config &c) { c.beta_max = Rational{1, 4}; });
     rejects([](Config &c) { c.epsilon = Rational{1, 1000}; });
@@ -800,7 +799,7 @@ BOOST_AUTO_TEST_CASE(T8_same_peer_positive_after_negative_and_removed_readmitted
         },
         host.now() + 1000000));
     const auto first_incarnation = *host.incarnation_of(0, key_of(x));
-    // K=7 freezes quickly, so a journal overflow's veto now holds node 0's epoch still.
+    // K=37 freezes in three unanimous rounds, so a journal overflow's veto now holds node 0's epoch still.
     host.overflow_journal(0);
     // A round whose capture holds this lifetime of x, at the instant it opens.
     BOOST_REQUIRE(host.run_until(
@@ -1006,7 +1005,10 @@ BOOST_AUTO_TEST_CASE(T8_pending_depends_on_current_fetch_or_live_decode_provenan
                 BOOST_CHECK(!holds(stats.advertised_ids, id));
                 BOOST_CHECK(!host.truth(0).contains(id));
             }
-            host.disconnect_peer(0, donor);
+            // §7.4: each disconnect retries a known alternate, and at 38 nodes others may have recovered x and
+            // registered, so every donor goes. The last finds no alternate, and the record ends.
+            const auto donors = find_record(host.stats(0), id)->donors;
+            for (const auto peer : donors) host.disconnect_peer(0, peer);
             const auto stats = host.stats(0);
             BOOST_CHECK(find_record(stats, id) == nullptr);
             BOOST_CHECK(!holds(stats.reference, id));

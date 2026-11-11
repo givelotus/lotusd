@@ -1048,7 +1048,7 @@ void constraint_scenario_cases() {
     }
     // Whole scenarios.
     rt::KEntry table;
-    CHECK(rt::build_k(8, {1, 5}, {1, 1000000000}, table) == rt::Build::ok);
+    CHECK(rt::build_k(37, {1, 5}, {1, 1000000000}, table) == rt::Build::ok);
     o::vote::RunLaw law;
     law.a = table.a;
     law.score = [&](u32 y) { return static_cast<u64>(table.e[y - table.a]); };
@@ -1056,7 +1056,7 @@ void constraint_scenario_cases() {
     law.run_max = table.item.run_max;
     const auto everyone = [](const std::vector<o::Body> &bodies) {
         std::map<u64, u32> support;
-        for (const auto &value : bodies) support[value.id] = 8;
+        for (const auto &value : bodies) support[value.id] = 37;
         return support;
     };
     const auto exhaustive = [&](u32 n, bool deps, std::span<const sc::Target> targets) {
@@ -1071,11 +1071,11 @@ void constraint_scenario_cases() {
             for (u64 index = 0; index < combinations; ++index) {
                 u64 digits = index;
                 for (u32 i = 0; i < n; ++i, digits /= targets.size()) chosen[i] = targets[digits % targets.size()];
-                sc::Scenario model(8, law, bodies);
+                sc::Scenario model(37, law, bodies);
                 bool going = model.round(model.settled(everyone(bodies)));
                 for (u32 round = 0; going && round < sc::TARGET_ROUNDS; ++round) {
                     std::map<u64, u32> support;
-                    support[bodies[0].id] = 8;
+                    support[bodies[0].id] = 37;
                     for (u32 i = 0; i < n; ++i) support[bodies[i + 1].id] = sc::support_for(chosen[i], round);
                     going = model.round(model.settled(std::move(support)));
                     constraint_invariants(model);
@@ -1117,10 +1117,10 @@ void constraint_scenario_cases() {
         const auto bodies = sc::materialize(graph, 5000 + i, 1, 2);
         std::vector<sc::Target> mode(bodies.size());
         for (auto &value : mode) value = sc::ALL_TARGETS[rng.bounded(sc::ALL_TARGETS.size())];
-        sc::Scenario model(8, law, bodies);
+        sc::Scenario model(37, law, bodies);
         bool going = model.round(model.settled(everyone(bodies)));
         for (u32 round = 0; going && round < 24; ++round) {
-            going = model.round(model.settled(sc::random_support(rng, bodies, mode, 8)));
+            going = model.round(model.settled(sc::random_support(rng, bodies, mode, 37)));
             constraint_invariants(model);
         }
         random.add(model.coverage());
