@@ -7,11 +7,14 @@
 #include <chain.h>
 #include <coins.h>
 #include <kernel/disconnected_transactions.h>
+#include <lotus_v2/transaction.h>
+#include <primitives/v2_outputs.h>
 #include <consensus/validation.h>
 #include <util/time.h>
 #include <script/standard.h>
 #include <txmempool.h>
 #include <validation.h>
+#include <validationinterface.h>
 
 #include <test/util/setup_common.h>
 
@@ -359,6 +362,143 @@ BOOST_AUTO_TEST_CASE(the_min_fee_decays_by_the_policy_limit_without_the_lock) {
     // A quarter of a full halflife: well above half.
     BOOST_CHECK_GT(pool.GetMinFee().GetFeePerK(), start / 2 + 2 * SATOSHI);
     SetMockTime(0);
+}
+
+namespace {
+/** A version 7 spend of `prevout`. Its TxId leaves out `argument`. */
+CTransactionRef V7Spend(const COutPoint &prevout, uint8_t argument) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn in(prevout, CScript(), CTxIn::SEQUENCE_FINAL);
+    in.nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {V2_OP_TRUE};
+    witness.arguments = {std::vector<uint8_t>{argument}};
+    in.vWitnesses = {witness};
+    mtx.vin.push_back(in);
+    mtx.vout.push_back(OpTrueOutput(10 * COIN));
+    return MakeTransactionRef(std::move(mtx));
+}
+
+/**
+ * Runs the whole-pool check with these outpoints as the chain's coins: legacy
+ * outputs, or V2 ones for version 7 spends.
+ */
+void CheckWithCoins(const CTxMemPool &pool, const std::vector<COutPoint> &chain,
+                    bool v2 = false) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+    BOOST_REQUIRE_GT(pool.m_opts.check_ratio, 0);
+    CCoinsView empty;
+    CCoinsViewCache coins{&empty};
+    for (const COutPoint &outpoint : chain) {
+        coins.AddCoin(outpoint,
+                      Coin(v2 ? OpTrueOutput(100 * COIN)
+                              : CTxOut(100 * COIN, CScript() << OP_1),
+                           1, false),
+                      false);
+    }
+    pool.check(coins, 200);
+}
+
+CTxMemPool::Options Checked(std::shared_ptr<MempoolPolicy> policy = nullptr) {
+    CTxMemPool::Options opts;
+    opts.policy = std::move(policy);
+    opts.check_ratio = 1;
+    return opts;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(a_variant_replaces_an_entry_in_place_keeping_its_children) {
+    auto policy{std::make_shared<RecordingPolicy>()};
+    CTxMemPool pool{GetConfig(), Checked(policy)};
+    const auto loser{V7Spend(COutPoint{TxId{uint256::ONE}, 0}, 1)};
+    const auto winner{V7Spend(COutPoint{TxId{uint256::ONE}, 0}, 2)};
+    BOOST_REQUIRE(loser->GetId() == winner->GetId());
+    BOOST_REQUIRE(loser->GetHash() != winner->GetHash());
+    const auto child{V7Spend(COutPoint{loser->GetId(), 0}, 3)};
+    const auto unrelated{V7Spend(COutPoint{TxId{uint256::ONE}, 1}, 4)};
+
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.Fee(5000 * SATOSHI).Time(100).FromTx(loser));
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).Time(200).FromTx(child));
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).Time(300).FromTx(unrelated));
+    const uint64_t loser_id{(**pool.GetIter(loser->GetId()))->GetEntryId()};
+    pool.AddUnbroadcastTx(loser->GetId());
+    policy->Take();
+
+    // Nothing to replace: the same body, or a TxId not here.
+    BOOST_CHECK(!pool.ReplaceVariant(loser, 1, 1, nullptr));
+    BOOST_CHECK(!pool.ReplaceVariant(V7Spend(COutPoint{TxId{uint256::ONE}, 2}, 5),
+                                     1, 1, nullptr));
+    BOOST_CHECK(policy->Take().empty());
+
+    const auto replaced{pool.ReplaceVariant(winner, /*sigchecks=*/2,
+                                            /*height=*/1, nullptr)};
+    BOOST_REQUIRE(replaced);
+    const auto &now{**replaced};
+    BOOST_CHECK(now->GetTx().GetHash() == winner->GetHash());
+    // Its place, fee and time are the loser's.
+    BOOST_CHECK_EQUAL(now->GetEntryId(), loser_id);
+    BOOST_CHECK(now->GetFee() == 5000 * SATOSHI);
+    BOOST_CHECK_EQUAL(count_seconds(now->GetTime()), 100);
+    BOOST_CHECK_EQUAL(now->GetSigChecks(), 2);
+    // The child stays, linked to the variant.
+    const auto child_it{pool.GetIter(child->GetId())};
+    BOOST_REQUIRE(child_it);
+    BOOST_CHECK_EQUAL(now->GetMemPoolChildrenConst().size(), 1U);
+    BOOST_REQUIRE_EQUAL((**child_it)->GetMemPoolParentsConst().size(), 1U);
+    BOOST_CHECK((**child_it)->GetMemPoolParentsConst().begin()->get()->GetTx().GetHash() ==
+                winner->GetHash());
+    BOOST_CHECK_EQUAL(pool.size(), 3U);
+    // The policy hears the removal, then the addition under the same id.
+    BOOST_CHECK(policy->Take() ==
+                (std::vector<std::string>{
+                    "remove " + Short(loser->GetId()) + " " +
+                        std::to_string(loser_id) + " conflict",
+                    "add " + Short(winner->GetId()) + " " +
+                        std::to_string(loser_id)}));
+    // It still awaits its first broadcast, as the loser did.
+    BOOST_CHECK(now->IsUnbroadcast());
+    BOOST_CHECK(pool.GetUnbroadcastTxs().count(winner->GetId()));
+    CheckWithCoins(pool, {COutPoint{TxId{uint256::ONE}, 0}, COutPoint{TxId{uint256::ONE}, 1}},
+                   /*v2=*/true);
+}
+
+BOOST_AUTO_TEST_CASE(subscribers_hear_of_a_variant_with_the_coins_it_spends) {
+    // Chronik, among the subscribers, indexes a mempool addition only with
+    // the coins it spends.
+    struct Observer : CValidationInterface {
+        void TransactionAddedToMempool(const CTransactionRef &tx,
+                                       std::shared_ptr<const std::vector<Coin>> coins,
+                                       uint64_t) override {
+            added.emplace_back(tx->GetHash(), std::move(coins));
+        }
+        std::vector<std::pair<TxHash, std::shared_ptr<const std::vector<Coin>>>> added;
+    };
+    CTxMemPool::Options opts;
+    opts.signals = m_node.validation_signals.get();
+    CTxMemPool pool{GetConfig(), opts};
+    const COutPoint coin{TxId{uint256::ONE}, 0};
+    const auto loser{V7Spend(coin, 1)};
+    const auto winner{V7Spend(coin, 2)};
+    {
+        LOCK2(cs_main, pool.cs);
+        pool.addUnchecked(TestMemPoolEntryHelper{}.Fee(5000 * SATOSHI).FromTx(loser));
+    }
+    auto observer{std::make_shared<Observer>()};
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    m_node.validation_signals->RegisterSharedValidationInterface(observer);
+    const auto spent{std::make_shared<const std::vector<Coin>>(
+        std::vector<Coin>{Coin{OpTrueOutput(100 * COIN), 1, false}})};
+    {
+        LOCK2(cs_main, pool.cs);
+        BOOST_REQUIRE(pool.ReplaceVariant(winner, 1, 1, spent));
+    }
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    m_node.validation_signals->UnregisterSharedValidationInterface(observer);
+    BOOST_REQUIRE_EQUAL(observer->added.size(), 1U);
+    BOOST_CHECK(observer->added[0].first == winner->GetHash());
+    BOOST_CHECK(observer->added[0].second == spent);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
