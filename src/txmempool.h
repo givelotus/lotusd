@@ -13,6 +13,7 @@
 #include <kernel/cs_main.h>
 #include <kernel/mempool_entry.h>
 #include <kernel/mempool_options.h>
+#include <kernel/mempool_policy.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <node/blockfitter.h>
 #include <policy/packages.h>
@@ -47,6 +48,7 @@ static inline size_t IncrementalDynamicUsage(
 } // namespace memusage
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -276,6 +278,8 @@ private:
     //! CTxMemPoolEntry::entryId's
     std::atomic<uint64_t> nextEntryId{1};
     std::atomic<uint64_t> m_removal_sequence{0};
+    //! m_opts.policy, or an OrdinaryPolicy. Never null.
+    MempoolPolicy *m_policy{nullptr};
 
     mutable Mutex cs_orphanage;
     /** Storage for orphan information */
@@ -411,6 +415,9 @@ public:
 
     const Options m_opts;
 
+    //! The policy chosen at construction. Call it only under cs.
+    MempoolPolicy &Policy() const { return *m_policy; }
+
     /**
      * Create a new CTxMemPool.
      * Sanity checks will be off by default for performance, because otherwise
@@ -515,8 +522,19 @@ public:
      * The minimum fee to get into the mempool, which may itself not be enough
      * for larger-sized transactions.
      */
-    CFeeRate GetMinFee() const { return GetMinFee(m_opts.max_size_bytes); }
-    CFeeRate GetMinFee(size_t sizelimit) const;
+    CFeeRate GetMinFee() const { return GetMinFee(std::nullopt); }
+
+private:
+    /**
+     * The policy's size limit as last read under cs, so that the minimum fee
+     * can be read without the lock.
+     */
+    mutable std::atomic<size_t> m_size_limit_now{0};
+
+public:
+    //! The rolling minimum fee against `sizelimit`, or by default against the
+    //! policy's size limit as last read.
+    CFeeRate GetMinFee(std::optional<size_t> sizelimit) const;
 
     /**
      * Remove transactions from the mempool until its dynamic size is <=
@@ -525,14 +543,22 @@ public:
      * this mempool.
      */
     void TrimToSize(size_t sizelimit,
-                    std::vector<COutPoint> *pvNoSpendsRemaining = nullptr)
+                    std::vector<COutPoint> *pvNoSpendsRemaining = nullptr,
+                    const std::function<bool(const TxId &)> &keep = {})
         EXCLUSIVE_LOCKS_REQUIRED(cs);
+
+    /**
+     * The mempool's own size limit now, as the policy sets it, giving nothing
+     * back. Also what the minimum fee decays against until the next read.
+     */
+    size_t SizeLimitNow() const EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /**
      * Expire all transaction (and their dependencies) in the mempool older than
      * time. Return the number of removed transactions.
      */
-    int Expire(std::chrono::seconds time) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    int Expire(std::chrono::seconds time, const std::function<bool(const TxId &)> &keep = {})
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /**
      * Reduce the size of the mempool by expiring and then trimming the mempool.
