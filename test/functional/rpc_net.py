@@ -160,6 +160,8 @@ class NetTest(BitcoinTestFramework):
         # transaction that entered the mempool before it may be requested.
         for node in range(2):
             assert_greater_than_or_equal(peer_info[node][0]["last_inv_sequence"], 1)
+            # Nothing is waiting to be announced
+            assert_equal(peer_info[node][0]["inv_to_send"], 0)
         # A filter a peer does send is reported: 500 atoms per kilobyte,
         # which is 5 XEC.
         filter_peer = self.nodes[0].add_p2p_connection(P2PInterface())
