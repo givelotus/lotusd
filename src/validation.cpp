@@ -7943,6 +7943,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState &state,
                             break;
                         }
                         avalanche->computeStakingReward(pindexTest);
+                        avalanche->computeTreasuryWinner(pindexTest);
                         pindexTest = pindexTest->pprev;
                     }
                 }

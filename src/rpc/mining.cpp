@@ -1472,6 +1472,10 @@ static RPCHelpMan getblocktemplate() {
                         // otherwise.
                         node.avalanche->computeStakingReward(g_best_block);
                     }
+                    if (node.avalanche) {
+                        // Same for the treasury winner.
+                        node.avalanche->computeTreasuryWinner(g_best_block);
+                    }
                 }
 
                 if (!IsRPCRunning()) {
