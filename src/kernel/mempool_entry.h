@@ -87,11 +87,11 @@ private:
     const size_t nUsageSize;
     //! Local time when entering the mempool
     const int64_t nTime;
-    //! Chain height when entering the mempool
-    const unsigned int entryHeight;
     //! Sequence number used to determine whether this transaction is too
     //! recent for relay
     const uint64_t entry_sequence;
+    //! Chain height when entering the mempool
+    const unsigned int entryHeight;
     //! Total sigChecks
     const int64_t sigChecks;
     //! Used for determining the priority of the transaction for mining in a
@@ -108,7 +108,7 @@ public:
                     int64_t sigchecks, LockPoints lp)
         : tx{_tx}, nFee{fee}, nTxSize(tx->GetTotalSize()),
           nUsageSize{RecursiveDynamicUsage(tx)}, nTime(time),
-          entryHeight{entry_height}, entry_sequence{entry_sequence},
+          entry_sequence{entry_sequence}, entryHeight{entry_height},
           sigChecks(sigchecks), m_modified_fee{nFee}, lockPoints(lp) {}
 
     CTxMemPoolEntry(const CTxMemPoolEntry &other) = delete;
@@ -117,8 +117,8 @@ public:
           m_parents(std::move(other.m_parents)),
           m_children(std::move(other.m_children)), nFee(other.nFee),
           nTxSize(other.nTxSize), nUsageSize(other.nUsageSize),
-          nTime(other.nTime), entryHeight(other.entryHeight),
-          entry_sequence(other.entry_sequence), sigChecks(other.sigChecks),
+          nTime(other.nTime), entry_sequence(other.entry_sequence),
+          entryHeight(other.entryHeight), sigChecks(other.sigChecks),
           m_modified_fee(other.m_modified_fee),
           lockPoints(std::move(other.lockPoints)),
           refcount(other.refcount.load()) {};
