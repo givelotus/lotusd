@@ -21,4 +21,6 @@ void CCoinControl::SetNull() {
     m_confirm_target.reset();
     m_min_depth = DEFAULT_MIN_DEPTH;
     m_max_depth = DEFAULT_MAX_DEPTH;
+    m_native = false;
+    m_native_signers.reset();
 }
