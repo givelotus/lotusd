@@ -506,8 +506,8 @@ void SnowstormNode::Impl::advance_conflict_clocks(Time logical_end) {
         auto &entry = exempt[conflict_root(&body)];
         entry = entry || final_in || conflicts_frozen(body.tx->spent_inputs(), &body);
     }
-    // §8.5: zero selects the bound derived from this round's K. Off the table nothing can fire.
-    const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : default_contested_bound(*table_, round_.k);
+    // §8.5: zero selects the default bound.
+    const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : DEFAULT_CONTESTED_BOUND;
     const auto due = [&](BodyPtr root) {
         if (bound == 0 || exempt[root] || root->conflict_clock == detail::BodyRec::NO_CLOCK || rounds_ended_ - root->conflict_clock < bound) return false;
         // §8.5: a floor under the rounds, in time. It adds nothing once they've taken longer.
