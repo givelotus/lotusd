@@ -42,11 +42,11 @@ void DisconnectedBlockTransactions::importMempool(CTxMemPool &pool) {
     txInfo.reserve(pool.mapTx.size());
     for (const CTxMemPoolEntryRef &e : pool.mapTx.get<entry_id>()) {
         vtx.push_back(e->GetSharedTx());
-        // save entry time, feeDelta, and height for use in
+        // save entry time, feeDelta, height and sequence for use in
         // updateMempoolForReorg()
         txInfo.try_emplace(e->GetTx().GetId(), e->GetTime(),
                            e->GetModifiedFee() - e->GetFee(), e->GetHeight(),
-                           e->IsUnbroadcast());
+                           e->GetSequence(), e->IsUnbroadcast());
     }
     if (pool.m_opts.signals) {
         for (const CTxMemPoolEntryRef &e :
@@ -212,7 +212,10 @@ void DisconnectedBlockTransactions::updateMempoolForReorg(
                 active_chainstate, tx,
                 /*accept_time=*/ptxInfo ? ptxInfo->time.count() : GetTime(),
                 /*bypass_limits=*/true, /*test_accept=*/false,
-                /*heightOverride=*/ptxInfo ? ptxInfo->height : 0);
+                /*heightOverride=*/ptxInfo ? ptxInfo->height : 0,
+                /*limits=*/{}, /*precomputed=*/nullptr,
+                /*entrySequenceOverride=*/
+                ptxInfo ? ptxInfo->entry_sequence : 0);
             if (result.m_result_type !=
                 MempoolAcceptResult::ResultType::VALID) {
                 LogDebug(
