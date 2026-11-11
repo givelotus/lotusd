@@ -845,6 +845,8 @@ public:
     }
     void MarkPeerKnownTx(NodeId peer_id, const TxId &txid) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
+    std::vector<CTransactionRef> GetRelayableMempoolTxs(NodeId peer_id) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
 
     /** Implement PeerManager */
     void StartScheduledTasks(CScheduler &scheduler) override;
@@ -3274,6 +3276,34 @@ void PeerManagerImpl::MarkPeerKnownTx(NodeId peer_id, const TxId &txid) {
         AddKnownTx(*peer, txid);
     }
     WITH_LOCK(cs_main, m_txrequest.ForgetInvId(txid));
+}
+
+std::vector<CTransactionRef>
+PeerManagerImpl::GetRelayableMempoolTxs(NodeId peer_id) {
+    PeerRef peer = GetPeerRef(peer_id);
+    if (!peer) {
+        return {};
+    }
+    auto tx_relay = peer->GetTxRelay();
+    if (!tx_relay) {
+        return {};
+    }
+    std::vector<CTransactionRef> txs;
+    // Same rule as FindTxForGetData.
+    LOCK2(tx_relay->m_tx_inventory_mutex, m_mempool.cs);
+    txs.reserve(m_mempool.mapTx.size());
+    for (const CTxMemPoolEntryRef &entry : m_mempool.mapTx) {
+        const uint64_t sequence = entry->GetSequence();
+        if (sequence >= tx_relay->m_last_inv_sequence) {
+            continue;
+        }
+        if (sequence != 0 &&
+            tx_relay->m_local_inventory_to_send.count(entry->GetTx().GetId())) {
+            continue;
+        }
+        txs.push_back(entry->GetSharedTx());
+    }
+    return txs;
 }
 
 void PeerManagerImpl::RelayProof(const avalanche::ProofId &proofid) {

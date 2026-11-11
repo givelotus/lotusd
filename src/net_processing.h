@@ -162,6 +162,14 @@ public:
 
     virtual lotus::v2::net::V2PeerProtocolHandler *GetV2ProtocolHandler() = 0;
     virtual void MarkPeerKnownTx(NodeId peer_id, const TxId &txid) = 0;
+    /**
+     * The mempool transactions that peer_id may fetch from us, by the same
+     * rule as getdata: those that entered the mempool before our last inv to
+     * it, minus local transactions still held back from it. Empty if the peer
+     * does not relay transactions.
+     */
+    virtual std::vector<CTransactionRef>
+    GetRelayableMempoolTxs(NodeId peer_id) = 0;
 
     /** Relay transaction to all peers. */
     virtual void RelayTransaction(const TxId &txid) = 0;

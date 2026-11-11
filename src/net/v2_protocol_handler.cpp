@@ -763,7 +763,8 @@ void V2PeerProtocolHandler::SetScopedTransactions(
 }
 
 std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
-    ReconScope scope, const uint256 &context_id) const {
+    ReconScope scope, const uint256 &context_id,
+    std::optional<NodeId> for_peer) const {
     {
         LOCK(m_mutex);
         auto it = m_scoped_txs.find(ScopeKey{scope, context_id});
@@ -772,6 +773,11 @@ std::vector<CTransactionRef> V2PeerProtocolHandler::GetScopedTransactions(
         }
     }
     if (scope == ReconScope::LIVE_MEMPOOL) {
+        if (for_peer) {
+            // Only what this peer could fetch by getdata.
+            return NormalizeCtorTxList(
+                m_peerman.GetRelayableMempoolTxs(*for_peer));
+        }
         std::vector<CTransactionRef> mempool_txs;
         {
             LOCK(m_mempool.cs);
@@ -810,15 +816,16 @@ MerklixSyncSummary V2PeerProtocolHandler::BuildSyncSummary(
     return summary;
 }
 
-MerklixSyncDiffResult V2PeerProtocolHandler::DiffSyncSummary(
-    const MerklixSyncSummary &remote_summary) const {
+MerklixSyncDiffResult
+V2PeerProtocolHandler::DiffSyncSummary(const MerklixSyncSummary &remote_summary,
+                                       std::optional<NodeId> for_peer) const {
     MerklixSyncDiffResult result;
     if (!IsValidReconScope(remote_summary.scope)) {
         return result;
     }
     const ReconScope scope = static_cast<ReconScope>(remote_summary.scope);
     const std::vector<CTransactionRef> local_txs =
-        GetScopedTransactions(scope, remote_summary.context_id);
+        GetScopedTransactions(scope, remote_summary.context_id, for_peer);
 
     const uint256 local_root = ComputeScopedMerklixRoot(local_txs);
     result.root_matched = (local_root == remote_summary.candidate_root);
@@ -893,7 +900,8 @@ MerklixSubBucketSummary V2PeerProtocolHandler::BuildSubBucketSummary(
 
 MerklixSubBucketSummary V2PeerProtocolHandler::BuildSubBucketSummary(
     ReconScope scope, const uint256 &context_id, uint64_t salt_k0,
-    uint64_t salt_k1, uint16_t parent_prefix, uint8_t depth_bits) const {
+    uint64_t salt_k1, uint16_t parent_prefix, uint8_t depth_bits,
+    std::optional<NodeId> for_peer) const {
     if (salt_k0 == 0 && salt_k1 == 0) {
         std::tie(salt_k0, salt_k1) = DeriveReconSipHashKey(scope, context_id, 0);
     }
@@ -917,7 +925,7 @@ MerklixSubBucketSummary V2PeerProtocolHandler::BuildSubBucketSummary(
         static_cast<uint8_t>((masked_prefix >> (parent_bits - 4)) & 0x0f);
 
     const std::vector<CTransactionRef> txs =
-        GetScopedTransactions(scope, context_id);
+        GetScopedTransactions(scope, context_id, for_peer);
     for (const auto &tx : txs) {
         const TxId &txid = tx->GetId();
         if (GetMerklixPrefix(txid, parent_bits) != masked_prefix) {
@@ -944,7 +952,8 @@ MerklixSubBucketSummary V2PeerProtocolHandler::BuildSubBucketSummary(
 }
 
 MerklixSubBucketDiffResult V2PeerProtocolHandler::DiffSubBucketSummary(
-    const MerklixSubBucketSummary &remote_sub) const {
+    const MerklixSubBucketSummary &remote_sub,
+    std::optional<NodeId> for_peer) const {
     MerklixSubBucketDiffResult result;
     const uint8_t depth_bits =
         remote_sub.depth_bits == 0 ? 8 : remote_sub.depth_bits;
@@ -969,7 +978,7 @@ MerklixSubBucketDiffResult V2PeerProtocolHandler::DiffSubBucketSummary(
 
     const ReconScope scope = static_cast<ReconScope>(remote_sub.scope);
     const std::vector<CTransactionRef> local_txs =
-        GetScopedTransactions(scope, remote_sub.context_id);
+        GetScopedTransactions(scope, remote_sub.context_id, for_peer);
 
     uint64_t k0 = remote_sub.salt_k0;
     uint64_t k1 = remote_sub.salt_k1;
@@ -1066,7 +1075,8 @@ MerklixSubBucketDiffResult V2PeerProtocolHandler::DiffSubBucketSummary(
 
 std::vector<CTransactionRef> V2PeerProtocolHandler::ResolveShortIds(
     ReconScope scope, const uint256 &context_id, uint64_t salt_k0,
-    uint64_t salt_k1, const std::vector<uint64_t> &short_ids) const {
+    uint64_t salt_k1, const std::vector<uint64_t> &short_ids,
+    std::optional<NodeId> for_peer) const {
     if (short_ids.empty()) {
         return {};
     }
@@ -1074,7 +1084,7 @@ std::vector<CTransactionRef> V2PeerProtocolHandler::ResolveShortIds(
         std::tie(salt_k0, salt_k1) = DeriveReconSipHashKey(scope, context_id, 0);
     }
     const std::vector<CTransactionRef> local_txs =
-        GetScopedTransactions(scope, context_id);
+        GetScopedTransactions(scope, context_id, for_peer);
     std::unordered_map<uint64_t, CTransactionRef> by_sid;
     by_sid.reserve(local_txs.size());
     for (const auto &tx : local_txs) {
@@ -1234,7 +1244,7 @@ void V2PeerProtocolHandler::HandleMerklixSync(
         ++m_stats.merklixsync_received;
     }
 
-    const MerklixSyncDiffResult diff = DiffSyncSummary(summary);
+    const MerklixSyncDiffResult diff = DiffSyncSummary(summary, pfrom.GetId());
     if (diff.root_matched) {
         return;
     }
@@ -1321,7 +1331,7 @@ void V2PeerProtocolHandler::HandleGetMerklixBuck(
                 : static_cast<uint16_t>((req.parent_prefix << 4) | b);
         MerklixSubBucketSummary sub = BuildSubBucketSummary(
             scope, req.context_id, req.salt_k0, req.salt_k1,
-            child_parent_prefix, child_depth);
+            child_parent_prefix, child_depth, pfrom.GetId());
         m_connman.PushMessage(&pfrom,
                               NetMsg::Make(NetMsgType::MERKLIXBUCK, sub));
     }
@@ -1370,7 +1380,8 @@ void V2PeerProtocolHandler::HandleMerklixBuck(
         ++m_stats.merklixbuck_received;
     }
 
-    const MerklixSubBucketDiffResult diff = DiffSubBucketSummary(sub);
+    const MerklixSubBucketDiffResult diff =
+        DiffSubBucketSummary(sub, pfrom.GetId());
     if (!diff.missing_short_ids.empty()) {
         RecordPendingShortTxRequest(pfrom.GetId(), scope, sub.context_id,
                                     sub.salt_k0, sub.salt_k1,
@@ -1455,8 +1466,9 @@ void V2PeerProtocolHandler::HandleGetShortTx(
         ++m_stats.getshorttx_received;
     }
 
-    std::vector<CTransactionRef> resolved = ResolveShortIds(
-        scope, req.context_id, req.salt_k0, req.salt_k1, req.short_ids);
+    std::vector<CTransactionRef> resolved =
+        ResolveShortIds(scope, req.context_id, req.salt_k0, req.salt_k1,
+                        req.short_ids, pfrom.GetId());
     if (!resolved.empty()) {
         ShortTxResponse resp;
         resp.scope = req.scope;
