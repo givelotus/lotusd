@@ -9,7 +9,9 @@
 #include <primitives/transaction.h>
 #include <script/standard.h>
 
+#include <array>
 #include <optional>
+#include <vector>
 
 const int DEFAULT_MIN_DEPTH = 0;
 const int DEFAULT_MAX_DEPTH = 9999999;
@@ -46,6 +48,11 @@ public:
     int m_min_depth = DEFAULT_MIN_DEPTH;
     //! Maximum chain depth value for coin availability
     int m_max_depth = DEFAULT_MAX_DEPTH;
+    //! Build a native (version 7) transaction even if no recipient forces it
+    bool m_native = false;
+    //! Native multisig inputs use the leaf of these x-only keys (the first
+    //! threshold of them in each policy); unset means the default leaf
+    std::optional<std::vector<std::array<uint8_t, 32>>> m_native_signers;
 
     CCoinControl() { SetNull(); }
 
