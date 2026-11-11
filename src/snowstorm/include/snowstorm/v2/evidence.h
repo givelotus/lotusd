@@ -22,7 +22,7 @@ namespace snowstorm::v2 {
 inline constexpr std::uint32_t SCORE_FRACTION_BITS{4};
 /** §8.3: fractional bits of the integer mass recursion, so Q=2^120. */
 inline constexpr std::uint32_t MASS_FRACTION_BITS{120};
-/** §1.4: the largest supported sample_size. */
+/** §8.3: the largest K the run table generator supports. The core samples SAMPLE_SIZE. */
 inline constexpr std::uint32_t MAX_SAMPLE_SIZE{128};
 /** §8.3: a table with any longer required run is infeasible. */
 inline constexpr std::uint32_t MAX_RUN_LENGTH{4096};
@@ -33,9 +33,10 @@ inline constexpr std::uint64_t NO_RUN_THRESHOLD{UINT64_MAX};
 /** §8.3: min{y : Pr[Binomial(K,(1+beta)/2) >= y] < 1/2}. Requires 3<=K<=MAX_SAMPLE_SIZE and
  * 0<=beta<1/3. Returns invalid_argument otherwise, with `threshold` unchanged. */
 ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &threshold) noexcept;
+/** §8.1: K. Every round samples exactly this many pollable peers. */
+inline constexpr std::uint32_t SAMPLE_SIZE{37};
 /** §§8.2,8.3: provisional v5.37 vote thresholds, derived from K and a. K is 37 (§8.1), giving
- * t_in=a+1=24, t_out=19 and a FINAL-in gate of 31. The k<=8 branch below is v5.36's small-K rule,
- * which v5.37 removes; the node lane removes it with `sample_size`. */
+ * t_in=a+1=24, t_out=19 and a FINAL-in gate of 31. */
 struct VoteThresholds {
     std::uint32_t t_in{};
     std::uint32_t t_out{};
@@ -43,7 +44,7 @@ struct VoteThresholds {
 };
 constexpr VoteThresholds vote_thresholds(std::uint32_t k, std::uint32_t a) noexcept {
     const std::uint32_t five_sixths = (5 * k + 5) / 6;
-    return {k <= 8 ? a : a + 1, k / 2 + 1, a > five_sixths ? a : five_sixths};
+    return {a + 1, k / 2 + 1, a > five_sixths ? a : five_sixths};
 }
 /** §8.2: the plurality floor when `conflict_plurality_floor` is zero. */
 constexpr std::uint32_t default_plurality_floor(std::uint32_t k) noexcept { return k - k / 5; }

@@ -874,7 +874,6 @@ void SnowstormNode::Impl::perform_cut() {
     epoch_rounds_ = 0;
     cut_due_ = false;
     due_from_open_set_ = false;
-    latched_k_ = 0;
     last_cut_selected_ = selected;
     out_.emplace_back(CutReport{epoch_, true, selected, deferred});
 }
@@ -1009,7 +1008,6 @@ void SnowstormNode::Impl::freeze() {
     view_members_.clear();
     working_dirty_ = false;
     epoch_ = k + 1;
-    latched_k_ = 0;
     memory_.duration_valid = false;
     next_shape_.reset();
     prefix_cells_ = 0;

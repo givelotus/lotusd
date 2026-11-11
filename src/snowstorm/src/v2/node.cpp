@@ -24,7 +24,6 @@ Config validated(Config config) {
     const auto bad = [](const char *what) { throw std::invalid_argument(what); };
     if (config.beta_max.den == 0 || static_cast<unsigned __int128>(config.beta_max.num) * 3 >= config.beta_max.den) bad("beta_max must be in [0,1/3)");
     if (config.epsilon.den == 0 || config.epsilon.num == 0 || config.epsilon.num >= config.epsilon.den) bad("epsilon must be in (0,1)");
-    if (config.sample_size < rules::MIN_K || config.sample_size > MAX_SAMPLE_SIZE) bad("sample_size must be in [7,128]");
     if (config.deadline_factor == 0) bad("deadline_factor must be positive");
     if (config.max_round_duration <= 0 || config.final_in_wait_limit <= 0 || config.awaiting_admission_limit <= 0) bad("durations must be positive");
     if (config.min_cut_interval < 0 || config.idle_poll_interval < 0 || config.repeat_cut_hold < 0 || config.contested_min_time < 0) bad("intervals must not be negative");
@@ -32,12 +31,12 @@ Config validated(Config config) {
     // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
     if (config.evidence_gate) bad("evidence_gate isn't built");
     Limits limits;
-    if (derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
+    if (derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
         config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024 ||
         detail::calibration_column(config.sizing.fallback_quantile) == detail::CALIBRATION_COLUMNS) bad("invalid sizing configuration");
     if (!config.run_table) config.run_table = std::make_shared<const RunTable>(default_run_table());
-    if (config.run_table->max_k() < config.sample_size || !same_rational(config.run_table->beta(), config.beta_max) ||
+    if (config.run_table->max_k() < SAMPLE_SIZE || !same_rational(config.run_table->beta(), config.beta_max) ||
         !same_rational(config.run_table->epsilon(), config.epsilon)) bad("run table does not cover this configuration");
     // §6.8: the built-in model is the uncalibrated profile, with a zero digest and no q. A host
     // selects the calibration with calibrated_sizing_model(config.sizing.fallback_quantile).
@@ -54,7 +53,7 @@ Config validated(Config config) {
 }
 Limits limits_of(const Config &config) {
     Limits limits;
-    (void)derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits);
+    (void)derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits);
     return limits;
 }
 PeelerCapacity peeler_limits(const Limits &limits) {
@@ -279,7 +278,6 @@ Stats SnowstormNode::Impl::stats() const {
     s.last_journal_seq = last_seq_;
     s.root_run_length = root_run_length_;
     s.root_run_score = root_run_score_;
-    s.latched_k = latched_k_ != 0 || round_.slots.empty() ? latched_k_ : round_.k;
     s.run_table_digest = table_->digest();
     s.sizing_digest = sizing_model_->digest();
     s.epoch_started = epoch_started_.value_or(0);
