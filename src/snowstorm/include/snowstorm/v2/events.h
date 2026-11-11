@@ -27,7 +27,8 @@ enum class BodyStatus : std::uint8_t { admitted, not_found, invalid, refused, he
 enum class BodyBinding : std::uint8_t { matched, unbound };
 /** §7.3: why a matched valid body was not admitted. None establishes invalidity. hold_limit,
  * hold_budget and frozen_conflict have their own rows and charge no donor; the rest are handled
- * alike. hold_budget is a transient limit and sets no mark. */
+ * alike. hold_budget is a transient limit and sets no mark. From v5.37 every reason but
+ * frozen_conflict makes a live record `refused`, keeping the ID as a refused ID that votes. */
 enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict, hold_budget };
 /** §§1.5 item 11, 7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a
  * waiting share or a waiting deadline, backed off per (donor, ID). node: the node-wide bucket, a full
