@@ -148,11 +148,49 @@ CMutableTransaction ConstructTransaction(const CChainParams &params,
                         name_);
             }
 
-            CScript scriptPubKey = GetScriptForDestination(destination);
             Amount nAmount = AmountFromValue(outputs[name_]);
+            if (const auto *native =
+                    std::get_if<NativeDestination>(&destination)) {
+                lotus::v2::Output policy;
+                policy.value = uint64_t(nAmount / SATOSHI);
+                policy.branches = {NativeDestinationRoot(*native)};
+                policy.paths = {{0}};
+                rawTx.vout.push_back(CTxOut::FromV2Output(std::move(policy)));
+                continue;
+            }
+            CScript scriptPubKey = GetScriptForDestination(destination);
 
             CTxOut out(nAmount, scriptPubKey);
             rawTx.vout.push_back(out);
+        }
+    }
+
+    // Native (version 7) recipients make a native transaction. It takes only
+    // native outputs, has no V2 lock (nLockTime is its legacy view) and every
+    // input is a spend whose witness is left as an empty placeholder for the
+    // wallet to fill (fundrawtransaction, walletcreatefundedpsbt).
+    bool any_native{false}, any_legacy{has_data};
+    for (const CTxDestination &dest : destinations) {
+        (std::holds_alternative<NativeDestination>(dest) ? any_native
+                                                         : any_legacy) = true;
+    }
+    if (any_native) {
+        if (any_legacy) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "Invalid parameter, a transaction cannot mix "
+                               "native and legacy outputs");
+        }
+        if (rawTx.nLockTime != 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "Invalid parameter, native transactions do not "
+                               "take a legacy locktime");
+        }
+        rawTx.nVersion = 7;
+        rawTx.nV2Lock = 0;
+        for (CTxIn &in : rawTx.vin) {
+            in.nFlags = 1;
+            in.nPathIndex = 0;
+            in.vWitnesses = {lotus::v2::BranchWitness{}};
         }
     }
 
