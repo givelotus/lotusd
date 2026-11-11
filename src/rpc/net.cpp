@@ -129,6 +129,8 @@ static RPCHelpMan getpeerinfo() {
                        "the service name if it is recognised"}}},
                     {RPCResult::Type::BOOL, "relaytxes",
                      "Whether peer has asked us to relay transactions to it"},
+                    {RPCResult::Type::NUM, "inv_to_send",
+                     "How many txs we have queued to announce to this peer"},
                     {RPCResult::Type::NUM_TIME, "lastsend",
                      "The " + UNIX_EPOCH_TIME + " of the last send"},
                     {RPCResult::Type::NUM_TIME, "lastrecv",
@@ -306,6 +308,7 @@ static RPCHelpMan getpeerinfo() {
                     }
                     obj.pushKV("inflight", std::move(heights));
                     obj.pushKV("relaytxes", statestats.m_relay_txs);
+                    obj.pushKV("inv_to_send", statestats.m_inv_to_send);
                     obj.pushKV("minfeefilter",
                                statestats.m_fee_filter_received);
                     obj.pushKV("addr_relay_enabled",
