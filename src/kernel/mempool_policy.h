@@ -8,7 +8,9 @@
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 
 enum class MemPoolRemovalReason;
 
@@ -48,6 +50,23 @@ public:
      */
     virtual void EndTipSection(bool changed, const BlockHash &tip,
                                int height) {}
+
+    /**
+     * The mempool's own size limit, given its memory use, when it limits its
+     * size. A policy keeping bodies beside the mempool in the same budget may
+     * first give back room it borrowed of the mempool's share.
+     */
+    virtual size_t SizeLimit(size_t max_size, size_t usage) {
+        return max_size;
+    }
+    //! The same limit, giving nothing back.
+    virtual size_t SizeLimitNow(size_t max_size) const { return max_size; }
+    /**
+     * What trimming and expiry must spare in one pass, or nothing when empty.
+     * A kept transaction's ancestors must be kept too, since removing one
+     * takes its descendants.
+     */
+    virtual std::function<bool(const TxId &)> TrimKeep() { return {}; }
 };
 
 /** Ordinary mempool tracking: no call changes anything. */

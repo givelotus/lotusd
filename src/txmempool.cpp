@@ -127,6 +127,7 @@ CTxMemPool::CTxMemPool(const Config &config, Options opts)
     static OrdinaryPolicy ordinary;
     m_policy = m_opts.policy ? m_opts.policy.get() : &ordinary;
     LOCK(cs);
+    SizeLimitNow();
     _clear();
     node::PublishMempoolSnapshot(*this);
 }
@@ -1155,7 +1156,7 @@ size_t CTxMemPool::DynamicMemoryUsage() const {
 bool CTxMemPool::CanFitRawTxBatch(
     const std::vector<const CTxMemPoolEntry *> &entries) const {
     AssertLockHeld(cs);
-    const size_t memory_limit = static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes));
+    const size_t memory_limit = SizeLimitNow();
     size_t usage = DynamicMemoryUsageLocked();
     const size_t entry_overhead = memusage::MallocUsage(sizeof(CTxMemPoolEntry));
     const size_t initial_usage = usage;
@@ -1285,7 +1286,8 @@ void CTxMemPool::RemoveStaged(const setEntries &stage,
     if (!stage.empty()) node::PublishMempoolSnapshot(*this);
 }
 
-int CTxMemPool::Expire(std::chrono::seconds time) {
+int CTxMemPool::Expire(std::chrono::seconds time,
+                       const std::function<bool(const TxId &)> &keep) {
     AssertLockHeld(cs);
     indexed_transaction_set::index<entry_time>::type::iterator it =
         mapTx.get<entry_time>().begin();
@@ -1296,8 +1298,9 @@ int CTxMemPool::Expire(std::chrono::seconds time) {
     setEntries toremove;
     size_t skippedFinalizedTxs{0};
     while (it != mapTx.get<entry_time>().end() && (*it)->GetTime() < time) {
-        if (isAvalancheFinalizedPreConsensus((*it)->GetTx().GetId())) {
-            // Don't expire finalized transactions
+        if (isAvalancheFinalizedPreConsensus((*it)->GetTx().GetId()) ||
+            (keep && keep((*it)->GetTx().GetId()))) {
+            // Don't expire finalized transactions, nor any the caller keeps
             ++skippedFinalizedTxs;
         } else {
             toremove.insert(mapTx.project<0>(it));
@@ -1327,20 +1330,24 @@ void CTxMemPool::LimitSize(CCoinsViewCache &coins_cache) {
     const auto &by_time = mapTx.get<entry_time>();
     const bool has_expired{!by_time.empty() &&
                            (*by_time.begin())->GetTime() < expire_before};
-    if (!has_expired &&
-        DynamicMemoryUsageLocked() <=
-            static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes))) {
+    const size_t max_size{static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes))};
+    // A part sharing the budget may give back room it borrowed first.
+    const size_t limit{m_policy->SizeLimit(max_size, DynamicMemoryUsageLocked())};
+    m_size_limit_now.store(limit, std::memory_order_relaxed);
+    if (!has_expired && DynamicMemoryUsageLocked() <= limit) {
         return;
     }
     ScopedSnapshotDefer snapshot_defer(*this);
-    int expired = Expire(expire_before);
+    // What the sharing part depends on is spared by both, the same for each.
+    const std::function<bool(const TxId &)> keep{m_policy->TrimKeep()};
+    int expired = Expire(expire_before, keep);
     if (expired != 0) {
         LogDebug(BCLog::MEMPOOL,
                  "Expired %i transactions from the memory pool\n", expired);
     }
 
     std::vector<COutPoint> vNoSpendsRemaining;
-    TrimToSize(m_opts.max_size_bytes, &vNoSpendsRemaining);
+    TrimToSize(limit, &vNoSpendsRemaining, keep);
     for (const COutPoint &removed : vNoSpendsRemaining) {
         coins_cache.Uncache(removed);
     }
@@ -1368,7 +1375,7 @@ void CTxMemPool::UpdateParent(txiter entry, txiter parent, bool add) {
     }
 }
 
-CFeeRate CTxMemPool::GetMinFee(size_t sizelimit) const {
+CFeeRate CTxMemPool::GetMinFee(std::optional<size_t> limit) const {
     const double rate = rollingMinimumFeeRate.load(std::memory_order_relaxed);
     if (!blockSinceLastRollingFeeBump.load(std::memory_order_relaxed) ||
         rate == 0) {
@@ -1382,6 +1389,8 @@ CFeeRate CTxMemPool::GetMinFee(size_t sizelimit) const {
                         SATOSHI);
     }
 
+    const size_t sizelimit{limit ? *limit
+                                 : m_size_limit_now.load(std::memory_order_relaxed)};
     int64_t time = GetTime();
     if (time > lastRollingFeeUpdate + 10) {
         double halflife = ROLLING_FEE_HALFLIFE;
@@ -1409,8 +1418,17 @@ void CTxMemPool::trackPackageRemoved(const CFeeRate &rate) {
     }
 }
 
+size_t CTxMemPool::SizeLimitNow() const {
+    AssertLockHeld(cs);
+    const size_t max_size{static_cast<size_t>(std::max<int64_t>(0, m_opts.max_size_bytes))};
+    const size_t limit{m_policy->SizeLimitNow(max_size)};
+    m_size_limit_now.store(limit, std::memory_order_relaxed);
+    return limit;
+}
+
 void CTxMemPool::TrimToSize(size_t sizelimit,
-                            std::vector<COutPoint> *pvNoSpendsRemaining) {
+                            std::vector<COutPoint> *pvNoSpendsRemaining,
+                            const std::function<bool(const TxId &)> &keep) {
     AssertLockHeld(cs);
     if (mapTx.empty() || DynamicMemoryUsageLocked() <= sizelimit) {
         return;
@@ -1425,8 +1443,10 @@ void CTxMemPool::TrimToSize(size_t sizelimit,
         // Lowest fee first
         auto rit = by_modified_feerate.rbegin();
 
-        // We don't evict finalized transactions, even if they have lower fee
-        while (isAvalancheFinalizedPreConsensus((*rit)->GetTx().GetId())) {
+        // We don't evict finalized transactions, even if they have lower fee,
+        // nor any the caller keeps
+        while (isAvalancheFinalizedPreConsensus((*rit)->GetTx().GetId()) ||
+               (keep && keep((*rit)->GetTx().GetId()))) {
             ++finalizedTxsSkipped;
             ++rit;
             if (rit == by_modified_feerate.rend()) {
