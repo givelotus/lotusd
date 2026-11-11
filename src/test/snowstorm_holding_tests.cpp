@@ -16,6 +16,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -44,7 +47,8 @@ CTransactionRef Body(std::vector<COutPoint> inputs, uint32_t salt = 0, size_t pa
  * A native body: its TxId leaves out the witness, so another `witness` gives a
  * variant, with the same TxId, inputs and outputs and another hash.
  */
-CTransactionRef Native(std::vector<COutPoint> inputs, uint8_t witness, uint32_t salt = 0) {
+CTransactionRef Native(std::vector<COutPoint> inputs, uint8_t witness, uint32_t salt = 0,
+                       size_t outputs = 1) {
     CMutableTransaction mtx;
     mtx.nVersion = 7;
     mtx.nLockTime = salt;
@@ -57,8 +61,14 @@ CTransactionRef Native(std::vector<COutPoint> inputs, uint8_t witness, uint32_t 
         txin.vWitnesses = {branch};
         mtx.vin.push_back(std::move(txin));
     }
-    mtx.vout.push_back(OpTrueOutput(SATOSHI));
+    for (size_t n{0}; n < outputs; ++n) mtx.vout.push_back(OpTrueOutput(SATOSHI));
     return MakeTransactionRef(std::move(mtx));
+}
+
+//! Admit `tx` to the live pool, unchecked.
+void Live(CTxMemPool &pool, const CTransactionRef &tx)
+    EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs) {
+    pool.addUnchecked(TestMemPoolEntryHelper{}.FromTx(tx));
 }
 
 void Add(SnowstormHolding &set, const CTransactionRef &tx, Amount fee, NodeId donor = 1) {
@@ -497,6 +507,190 @@ BOOST_AUTO_TEST_CASE(a_cone_comes_parents_first_across_branches) {
         for (const CTxIn &in : by_id.at(cone[i].txid)->vin) {
             const auto parent{at.find(in.prevout.GetTxId())};
             if (parent != at.end()) BOOST_CHECK_LT(parent->second, i);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_persistent_set_keeps_old_copies_and_reads_in_steps) {
+    struct Less {
+        bool operator()(int a, int b) const { return a < b; }
+    };
+    struct Priority {
+        uint64_t operator()(int k) const { return uint64_t(k) * 0x9e3779b97f4a7c15ULL; }
+    };
+    node::PersistentSet<int, Less, Priority> a;
+    for (int k : {5, 1, 9, 3, 7}) BOOST_CHECK(a.insert(k));
+    BOOST_CHECK(!a.insert(3));
+    auto b{a};
+    BOOST_CHECK(b.SameAs(a));
+    BOOST_CHECK(b.insert(4));
+    BOOST_CHECK(!a.contains(4));
+    BOOST_CHECK(b.contains(4));
+    BOOST_CHECK_EQUAL(a.size(), 5U);
+    BOOST_CHECK_EQUAL(b.size(), 6U);
+    std::vector<int> read;
+    size_t at{0};
+    while (at < b.size()) at += b.ForEach(at, 2, [&](int k) { read.push_back(k); });
+    BOOST_CHECK((read == std::vector<int>{1, 3, 4, 5, 7, 9}));
+}
+
+using Status = SnowstormHolding::AncestryResult::Status;
+constexpr size_t NO_WALK_LIMIT{std::numeric_limits<size_t>::max()};
+
+BOOST_AUTO_TEST_CASE(a_held_chain_nests_its_ancestry_sets) {
+    // §1.5 item 11, incremental structure: a chain merges nothing.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const auto live_parent{Body({COutPoint{TxIdOf(1), 0}})};
+    Live(pool, live_parent);
+    auto tip{Body({COutPoint{live_parent->GetId(), 0}})};
+    Add(set, tip, SATOSHI);
+    for (int depth{1}; depth < 6; ++depth) {
+        const auto next{Body({COutPoint{tip->GetId(), 0}})};
+        const auto built{set.BuildAncestry(*next, NO_WALK_LIMIT)};
+        BOOST_CHECK(built.status == Status::OK);
+        BOOST_CHECK_EQUAL(built.merged, 0U);
+        BOOST_CHECK_EQUAL(built.set->size(), size_t(depth) + 2);
+        BOOST_CHECK(built.set->contains(key(live_parent)));
+        Add(set, next, SATOSHI);
+        tip = next;
+    }
+    BOOST_CHECK(set.AncestryOf(key(tip))->contains(key(live_parent)));
+    BOOST_CHECK(set.Consistent());
+}
+
+BOOST_AUTO_TEST_CASE(a_walk_set_is_built_once_for_held_siblings) {
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    // A live chain of 20 under one live parent.
+    auto top{Body({COutPoint{TxIdOf(1), 0}})};
+    Live(pool, top);
+    std::vector<CTransactionRef> live{top};
+    for (uint64_t n{1}; n < 20; ++n) {
+        top = Body({COutPoint{top->GetId(), 0}});
+        Live(pool, top);
+        live.push_back(top);
+    }
+    const auto first{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(2), 0}})};
+    const auto built{set.BuildAncestry(*first, NO_WALK_LIMIT)};
+    BOOST_CHECK(built.status == Status::OK);
+    BOOST_CHECK_EQUAL(built.walked, 20U);
+    BOOST_CHECK_EQUAL(built.set->size(), 21U);
+    Add(set, first, SATOSHI);
+    BOOST_CHECK_EQUAL(set.WalkSetCount(), 1U);
+    // A sibling walks nothing: the set is shared while a held body uses it.
+    const auto second{Body({COutPoint{top->GetId(), 0}, COutPoint{TxIdOf(3), 0}})};
+    const auto again{set.BuildAncestry(*second, NO_WALK_LIMIT)};
+    BOOST_CHECK_EQUAL(again.walked, 0U);
+    // It conflicts with its sibling directly, which makes it a holding
+    // candidate, not an ancestry conflict.
+    BOOST_CHECK(again.status == Status::OK);
+    // The limit stops a walk that would pass it.
+    BOOST_CHECK(set.BuildAncestry(*Body({COutPoint{live[5]->GetId(), 0}}, 9), 3).status ==
+                Status::WALK_LIMIT);
+    set.ReleaseUnusedWalkSets();
+    BOOST_CHECK_EQUAL(set.WalkSetCount(), 1U);
+    set.Remove(SnowstormHolding::KeyOf(*first));
+    BOOST_CHECK_EQUAL(set.WalkSetCount(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(an_ancestry_that_spends_one_coin_twice_is_a_conflict) {
+    // §1.5 item 11, ancestry consistency.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const COutPoint coin{TxIdOf(1), 0};
+    // The losing side live, with a live child.
+    const auto loser{Body({coin})};
+    const auto loser_child{Body({COutPoint{loser->GetId(), 0}})};
+    Live(pool, loser);
+    Live(pool, loser_child);
+    // The winner, held.
+    const auto winner{Body({coin}, 1)};
+    Add(set, winner, SATOSHI);
+    // A child of both sides can't exist: the live child's set brings the
+    // loser, whose lookup finds the winner.
+    const auto both{Body({COutPoint{winner->GetId(), 0}, COutPoint{loser_child->GetId(), 0}})};
+    BOOST_CHECK(set.BuildAncestry(*both, NO_WALK_LIMIT).status == Status::CONFLICT);
+    // A body displacing its own ancestor: it spends the coin and the loser's child.
+    const auto displaces{Body({coin, COutPoint{loser_child->GetId(), 0}}, 2)};
+    BOOST_CHECK(set.BuildAncestry(*displaces, NO_WALK_LIMIT).status == Status::CONFLICT);
+    // An honest descendant of the losing side has the loser in its ancestry,
+    // but not its held rival: no conflict.
+    const auto honest{Body({COutPoint{loser_child->GetId(), 0}, COutPoint{TxIdOf(5), 0}})};
+    BOOST_CHECK(set.BuildAncestry(*honest, NO_WALK_LIMIT).status == Status::OK);
+    // Two held parents that conflict.
+    const auto rival{Body({coin}, 3)};
+    Add(set, rival, SATOSHI);
+    const auto of_two{Body({COutPoint{winner->GetId(), 0}, COutPoint{rival->GetId(), 0}})};
+    BOOST_CHECK(set.BuildAncestry(*of_two, NO_WALK_LIMIT).status == Status::CONFLICT);
+}
+
+BOOST_AUTO_TEST_CASE(a_body_whose_rebuilt_ancestry_conflicts_is_not_held) {
+    // A body held again without a built ancestry, as a trimmed winner is, gets
+    // it built on insertion; a conflict there means it isn't held.
+    LOCK(pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const COutPoint coin{TxIdOf(1), 0};
+    const auto one{Body({coin}, 1)};
+    const auto two{Body({coin}, 2)};
+    Add(set, one, SATOSHI);
+    Add(set, two, SATOSHI);
+    const auto child{Body({COutPoint{one->GetId(), 0}, COutPoint{two->GetId(), 0}})};
+    BOOST_CHECK(!set.Insert(child, SATOSHI, 0, SnowstormHolding::Body{}));
+    BOOST_CHECK(!set.Find(SnowstormHolding::KeyOf(*child)));
+    BOOST_CHECK(!pool.FindHeld(SnowstormHolding::KeyOf(*child)));
+    BOOST_CHECK(set.Consistent());
+}
+
+BOOST_AUTO_TEST_CASE(a_variant_in_the_ancestry_is_the_one_linked) {
+    // §1.5 item 11, variants: the one already in its ancestry through another
+    // input, so a child never has both.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    const auto held_variant{Native({COutPoint{TxIdOf(1), 0}}, 1, 0, 2)};
+    const auto live_variant{Native({COutPoint{TxIdOf(1), 0}}, 2, 0, 2)};
+    BOOST_REQUIRE(held_variant->GetId() == live_variant->GetId());
+    Add(set, held_variant, SATOSHI);
+    const auto held_child{Body({COutPoint{held_variant->GetId(), 0}})};
+    Add(set, held_child, SATOSHI);
+    Live(pool, live_variant);
+    // Through its other input it already has the held variant.
+    const auto child{Body({COutPoint{held_variant->GetId(), 1}, COutPoint{held_child->GetId(), 0}})};
+    BOOST_CHECK(set.ParentLinksFor(*child).front() == key(live_variant));
+    const auto built{set.BuildAncestry(*child, NO_WALK_LIMIT)};
+    BOOST_CHECK(built.status == Status::OK);
+    BOOST_CHECK(std::count(built.parents.begin(), built.parents.end(), key(held_variant)) == 1);
+    BOOST_CHECK(!built.set->contains(key(live_variant)));
+    BOOST_CHECK(set.Insert(child, SATOSHI, 0, SnowstormHolding::Body{}, built.parents));
+    // The mempool keeps a body's links in key order.
+    auto linked{built.parents};
+    std::sort(linked.begin(), linked.end());
+    BOOST_CHECK(set.FindInPool(key(child))->parents == linked);
+    BOOST_CHECK(set.Consistent());
+}
+
+BOOST_AUTO_TEST_CASE(held_descendants_come_parents_first_across_branches) {
+    // R live; held A and B spend it; A -> X -> Y, and C spends both Y and B.
+    // Whichever branch is walked first, C comes after Y and B.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const auto r{Body({COutPoint{TxIdOf(1), 0}})};
+    Live(pool, r);
+    const auto a{Body({COutPoint{r->GetId(), 0}})};
+    const auto b{Body({COutPoint{r->GetId(), 1}})};
+    const auto x{Body({COutPoint{a->GetId(), 0}})};
+    const auto y{Body({COutPoint{x->GetId(), 0}})};
+    const auto c{Body({COutPoint{y->GetId(), 0}, COutPoint{b->GetId(), 0}})};
+    for (const auto &tx : {a, b, x, y, c}) Add(set, tx, SATOSHI);
+    const auto found{set.HeldDescendantsOf(SnowstormHolding::KeyOf(*r))};
+    BOOST_REQUIRE_EQUAL(found.size(), 5U);
+    std::map<SnowstormHolding::Key, size_t> at;
+    for (size_t i{0}; i < found.size(); ++i) at[found[i]] = i;
+    for (const auto &key : found) {
+        for (const auto &parent : set.FindInPool(key)->parents) {
+            if (at.count(parent)) BOOST_CHECK_LT(at[parent], at[key]);
         }
     }
 }
