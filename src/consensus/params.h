@@ -56,9 +56,6 @@ struct Params {
     /** Enable or disable the staking rewards by default */
     bool enableStakingRewards;
 
-    /** Enable or disable the default node-developer treasury slate by default */
-    bool enableDefaultTreasury{false};
-
     /**
      * Built-in default node-developer treasury destinations and their relative
      * weights (basis points or arbitrary positive weights).

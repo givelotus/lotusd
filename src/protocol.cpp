@@ -61,7 +61,6 @@ const char *GETAVAADDR = "getavaaddr";
 const char *GETAVAPROOFS = "getavaproofs";
 const char *AVAPROOFS = "avaproofs";
 const char *AVAPROOFSREQ = "avaproofsreq";
-const char *AVATREASURY = "avatreasury";
 const char *AVABATCH = "avabatch";
 const char *MINEDHEADER = "minedheader";
 const char *SEALEDHEADER = "sealedheader";
@@ -117,9 +116,9 @@ static const std::string allNetMessageTypes[] = {
     NetMsgType::AVAPOLL,        NetMsgType::AVARESPONSE,
     NetMsgType::AVAPROOF,       NetMsgType::GETAVAADDR,
     NetMsgType::GETAVAPROOFS,   NetMsgType::AVAPROOFS,
-    NetMsgType::AVAPROOFSREQ,   NetMsgType::AVATREASURY,
-    NetMsgType::AVABATCH,       NetMsgType::MINEDHEADER,
-    NetMsgType::SEALEDHEADER,   NetMsgType::SEALEDBLOCK,
+    NetMsgType::AVAPROOFSREQ,   NetMsgType::AVABATCH,
+    NetMsgType::MINEDHEADER,    NetMsgType::SEALEDHEADER,
+    NetMsgType::SEALEDBLOCK,
     NetMsgType::MERKLIXSYNC,    NetMsgType::GETMERKLIXBUCK,
     NetMsgType::MERKLIXBUCK,    NetMsgType::GETSHORTTX,
     NetMsgType::SHORTTX,        NetMsgType::GETUTXOROOTS,
@@ -245,7 +244,9 @@ std::string CInv::GetMessageType() const {
             // contender-specific message, so we hard code the name here.
             return cmd.append("stakecontender");
         case MSG_AVA_TREASURY_CONTENDER:
-            return cmd.append(NetMsgType::AVATREASURY);
+            // Treasury contenders come from the proofs' votes, so there is no
+            // contender-specific message either.
+            return cmd.append("treasurycontender");
         case MSG_AVA_MEMPOOL_BATCH:
             return cmd.append(NetMsgType::AVABATCH);
         default:
@@ -282,7 +283,6 @@ static const std::vector<std::string> g_p2p_v2_message_types{
     NetMsgType::AVAPROOF,    NetMsgType::GETAVAADDR,   NetMsgType::GETAVAPROOFS,
     NetMsgType::AVAPROOFS,   NetMsgType::AVAPROOFSREQ,
     // Consolidated eCash/V2 extensions: ids append to the original 41.
-    NetMsgType::AVATREASURY,
     NetMsgType::AVABATCH,
     NetMsgType::MINEDHEADER,
     NetMsgType::SEALEDHEADER,

@@ -317,11 +317,6 @@ extern const char *GETAVAPROOFS;
 extern const char *AVAPROOFS;
 
 /**
- * Contains an avalanche treasury contender announcement.
- */
-extern const char *AVATREASURY;
-
-/**
  * Contains an avalanche pre-consensus mempool batch announcement.
  */
 extern const char *AVABATCH;

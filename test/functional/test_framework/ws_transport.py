@@ -68,7 +68,6 @@ P2P_V2_MESSAGE_TYPES = [
     "getavaproofs",
     "avaproofs",
     "avaproofsreq",
-    "avatreasury",
     "avabatch",
     "minedheader",
     "sealedheader",
