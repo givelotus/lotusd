@@ -4344,6 +4344,44 @@ RPCHelpMan listlabels() {
     };
 }
 
+// The native half of `send`: sign a funded version-7 transaction with the
+// wallet's keys, then commit it, return it, or return a native PSBT.
+static UniValue SendNative(const JSONRPCRequest &request, CWallet &wallet,
+                           CMutableTransaction mtx, bool psbt_opt_in,
+                           bool add_to_wallet) {
+    EnsureWalletIsUnlocked(&wallet);
+    bool complete = false;
+    if (!psbt_opt_in) {
+        LOCK(wallet.cs_wallet);
+        std::map<COutPoint, Coin> coins;
+        for (const CTxIn &in : mtx.vin) {
+            coins[in.prevout];
+        }
+        wallet.chain().findCoins(coins);
+        std::map<int, std::string> input_errors;
+        CMutableTransaction signed_tx = mtx;
+        complete = wallet.SignTransaction(
+            signed_tx, coins, SigHashType().withForkId(), input_errors);
+        if (complete) mtx = std::move(signed_tx);
+    }
+    UniValue result(UniValue::VOBJ);
+    if (psbt_opt_in || !complete || !add_to_wallet) {
+        result.pushKV("psbt", WalletCreateNativePsbt(request, wallet, mtx,
+                                                     /*sign=*/true));
+    }
+    if (complete) {
+        CTransactionRef tx = MakeTransactionRef(std::move(mtx));
+        result.pushKV("txid", tx->GetId().GetHex());
+        if (add_to_wallet) {
+            wallet.CommitTransaction(tx, {}, {} /* orderForm */);
+        } else {
+            result.pushKV("hex", EncodeHexTx(*tx));
+        }
+    }
+    result.pushKV("complete", complete);
+    return result;
+}
+
 static RPCHelpMan send() {
     return RPCHelpMan{
         "send",
@@ -4555,6 +4593,11 @@ static RPCHelpMan send() {
             bool add_to_wallet = true;
             if (options.exists("add_to_wallet")) {
                 add_to_wallet = options["add_to_wallet"].get_bool();
+            }
+
+            if (rawTx.nVersion == 7) {
+                return SendNative(request, *pwallet, std::move(rawTx),
+                                  psbt_opt_in, add_to_wallet);
             }
 
             // Make a blank psbt
@@ -4975,6 +5018,15 @@ static RPCHelpMan walletcreatefundedpsbt() {
             coin_control.m_add_inputs = rawTx.vin.size() == 0;
             FundTransaction(pwallet, rawTx, fee, change_position,
                             request.params[3], coin_control);
+
+            if (rawTx.nVersion == 7) {
+                UniValue result(UniValue::VOBJ);
+                result.pushKV("psbt",
+                              WalletCreateNativePsbt(request, *pwallet, rawTx));
+                result.pushKV("fee", fee);
+                result.pushKV("changepos", change_position);
+                return result;
+            }
 
             // Make a blank psbt
             PartiallySignedTransaction psbtx(rawTx);
