@@ -11,8 +11,60 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <vector>
 
 enum class MemPoolRemovalReason;
+
+/**
+ * One batch of a policy's template overlay, after the batches before it. An
+ * older layer is a prefix of a newer one. Immutable once given out.
+ */
+struct TemplateLayer {
+    TemplateLayer() = default;
+    TemplateLayer(const TemplateLayer &) = delete;
+    TemplateLayer &operator=(const TemplateLayer &) = delete;
+    /**
+     * Frees the layers only this one kept alive, in a loop. Releasing them by
+     * recursion overflows a thread's stack on a long chain, and a chain can be
+     * as long as the pool: each batch may hold a single transaction.
+     */
+    virtual ~TemplateLayer() {
+        // While this thread unwinds a chain, the layer it is releasing passes
+        // its link back here instead of releasing it.
+        thread_local std::shared_ptr<const TemplateLayer> *t_next{nullptr};
+        if (t_next) {
+            *t_next = std::move(prev);
+            return;
+        }
+        std::shared_ptr<const TemplateLayer> next{std::move(prev)};
+        t_next = &next;
+        while (next) {
+            // Releasing the last reference runs the branch above, which fills
+            // `next` again. Another holder keeps the rest alive and ends this.
+            [[maybe_unused]] const auto released{std::move(next)};
+        }
+        t_next = nullptr;
+    }
+
+    std::shared_ptr<const TemplateLayer> prev;
+    //! This batch only, in block order
+    std::vector<CTransactionRef> batch;
+    //! Bodies in this layer and the ones before it
+    uint64_t cumulative_size{0};
+};
+
+/** What became of a block template the policy could have filled. */
+enum class TemplateOutcome {
+    //! Its overlay filled the template.
+    USED,
+    //! It had none for the tip.
+    NO_OVERLAY,
+    //! No overlay it had was usable.
+    UNUSABLE,
+    //! The overlay's template failed block validation.
+    INVALID,
+};
 
 /**
  * What a mempool asks beyond its own rules. One is chosen when the mempool is
@@ -73,6 +125,28 @@ public:
      * it with them against the slack the mempool leaves.
      */
     virtual size_t HeldRecordUsage() const { return 0; }
+
+    /**
+     * Block templates. The miner fills a template from the newest usable
+     * layer of this overlay instead of selecting ordinarily, taking members
+     * from the live pool or the held set. The template then holds the
+     * overlay and nothing else, so a peer holding the same overlay can
+     * rebuild the block from it. Null, the default, leaves selection
+     * ordinary.
+     */
+    virtual std::shared_ptr<const TemplateLayer>
+    TemplateOverlay(const BlockHash &tip) const {
+        return nullptr;
+    }
+    //! Told what became of each template it could have filled. May be called
+    //! without the mempool lock.
+    virtual void CountTemplate(TemplateOutcome outcome) {}
+    //! Whether ordinary selection on `tip` must ask AvoidsInputsOf.
+    virtual bool RestrictsOrdinarySelection(const BlockHash &tip) const {
+        return false;
+    }
+    //! Whether ordinary selection must leave this transaction out.
+    virtual bool AvoidsInputsOf(const CTransaction &tx) const { return false; }
 };
 
 /** Ordinary mempool tracking: no call changes anything. */
