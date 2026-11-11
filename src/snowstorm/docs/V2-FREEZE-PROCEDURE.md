@@ -19,7 +19,7 @@ Stage A is complete for v5.38 for the specification span, retirement map and thi
 procedure. The headers trail the span: `PollMode::cumulative` and REPAIR `scope=1` (`wire.h`), the
 catch-up `Config` entries and the `repair_serve_interval` rename (`node.h`), `catchup_rounds` (`stats.h`)
 and `frozen_conflict_with_network` (`types.h`) are removed by the node lane, and v5.37's `sample_size` (`node.h`), `latched_k` and the `refused` record state (`stats.h`) and the small-K threshold branch (`evidence.h`) change there too, per `CONTRACT.md`. The v5.38 span has SHA256
-`580a0b428d2e41e6d1c72569b836a6f365c043ca7df4f7ef5f8b8a20bd257c83`. No manifest for it exists, and none must exist until step 5. Stage B
+`a87d265d1e4efe9e1e7ac916fcdec4eeadd67e9040b52a9e47d69786c56c437a`. No manifest for it exists, and none must exist until step 5. Stage B
 must not start before the owner has reviewed the provisional decisions (step 1).
 
 `check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` fail at this point by
