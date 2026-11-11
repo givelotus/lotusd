@@ -3569,10 +3569,24 @@ CTransactionRef PeerManagerImpl::FindTxForGetData(const Peer &peer,
     // If a tx was in the mempool prior to the last INV for this peer, permit
     // the request.
     const auto *tx_relay = Assume(peer.GetTxRelay());
-    auto txinfo = m_mempool.info_for_relay(
-        txid, WITH_LOCK(tx_relay->m_tx_inventory_mutex,
-                        return tx_relay->m_last_inv_sequence));
-    if (txinfo.tx) {
+    uint64_t last_inv_sequence;
+    bool held_back;
+    {
+        LOCK(tx_relay->m_tx_inventory_mutex);
+        last_inv_sequence = tx_relay->m_last_inv_sequence;
+        // A local transaction still waiting for the ordinary trickle was not
+        // announced, even if a fast trickle moved the sequence past it.
+        held_back = tx_relay->m_local_inventory_to_send.count(txid) > 0;
+    }
+    auto txinfo = m_mempool.info_for_relay(txid, last_inv_sequence);
+    if (txinfo.tx && held_back) {
+        // A transaction back from a disconnected block (entry sequence 0) was
+        // public already, so there is no origin left to hide.
+        LOCK(m_mempool.cs);
+        auto tx_iter = m_mempool.GetIter(txid);
+        held_back = tx_iter && (**tx_iter)->GetSequence() != 0;
+    }
+    if (txinfo.tx && !held_back) {
         return std::move(txinfo.tx);
     }
 

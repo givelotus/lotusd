@@ -1701,6 +1701,117 @@ BOOST_AUTO_TEST_CASE(single_tx_local_and_low_bandwidth_keep_normal_trickle) {
     SetMockTime(0);
 }
 
+BOOST_AUTO_TEST_CASE(fast_trickle_does_not_expose_held_back_local_tx) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman =
+        std::make_unique<ConnmanTestMsg>(config, 123, 456, *m_node.addrman);
+    PeerManager::Options peer_opts;
+    peer_opts.deterministic_rng = true;
+    auto peerman =
+        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                          *m_node.mempool, nullptr, peer_opts);
+    CConnman::Options opts;
+    opts.m_msgproc = {peerman.get()};
+    opts.nSendBufferMaxSize = 1024 * 1024;
+    connman->Init(opts);
+    SetMockTime(1'700'000'000);
+    CAddress addr(MakeTestIp(0xa0b0c0a0), NODE_NONE);
+    CNode node(/*id=*/950, nullptr, addr, 0, 0, 0, CAddress(), "",
+               ConnectionType::OUTBOUND_FULL_RELAY, false);
+    connman->Handshake(node, true, NODE_NETWORK, NODE_NETWORK, PROTOCOL_VERSION,
+                       true);
+    // Prime the ordinary clock only; the fast clock of a high-bandwidth peer
+    // then fires on the next call while the frozen ordinary clock does not.
+    BOOST_REQUIRE(peerman->SendMessages(config, &node));
+    WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
+    peerman->GetV2ProtocolHandler()->SetHighBandwidthShortTxPeer(node.GetId(),
+                                                                 true);
+
+    FastRandomContext rng(uint256{77});
+    auto tx_local = MakeNonCoinbaseTx(rng, 0xa1);
+    auto tx_relayed = MakeNonCoinbaseTx(rng, 0xa2);
+    BOOST_REQUIRE(tx_local && tx_relayed);
+    {
+        // Give the entries mempool sequences as validation does.
+        LOCK2(cs_main, m_node.mempool->cs);
+        TestMemPoolEntryHelper entry;
+        m_node.mempool->addUnchecked(
+            entry.Sequence(m_node.mempool->GetSequence()).FromTx(tx_local));
+        m_node.mempool->GetAndIncrementSequence();
+        m_node.mempool->AddUnbroadcastTx(tx_local->GetId());
+        m_node.mempool->addUnchecked(
+            entry.Sequence(m_node.mempool->GetSequence()).FromTx(tx_relayed));
+        m_node.mempool->GetAndIncrementSequence();
+    }
+    peerman->RelayTransaction(tx_local->GetId());
+    peerman->RelayTransaction(tx_relayed->GetId());
+
+    auto sent = [&]() {
+        std::vector<std::pair<std::string, uint256>> out;
+        V1TransportDeserializer deser(config, node.GetId());
+        LOCK(node.cs_vSend);
+        for (const auto &chunk : node.vSendMsg) {
+            Span<const uint8_t> bytes{chunk};
+            while (!bytes.empty()) {
+                BOOST_REQUIRE_GE(deser.Read(config, bytes), 0);
+                if (!deser.Complete()) {
+                    continue;
+                }
+                bool rejected = false;
+                auto msg = deser.GetMessage(0us, rejected);
+                BOOST_REQUIRE(!rejected);
+                if (msg.m_type == NetMsgType::INV ||
+                    msg.m_type == NetMsgType::NOTFOUND) {
+                    std::vector<CInv> invs;
+                    msg.m_recv >> invs;
+                    for (const auto &inv : invs) {
+                        out.emplace_back(msg.m_type, inv.hash);
+                    }
+                } else if (msg.m_type == NetMsgType::TX) {
+                    CMutableTransaction mtx;
+                    msg.m_recv >> mtx;
+                    out.emplace_back(msg.m_type,
+                                     CTransaction(std::move(mtx)).GetId());
+                }
+            }
+        }
+        node.vSendMsg.clear();
+        return out;
+    };
+    auto request = [&](const CTransactionRef &tx) {
+        DataStream ss{};
+        ss << std::vector<CInv>{CInv(MSG_TX, tx->GetId())};
+        std::atomic<bool> interrupt{false};
+        peerman->ProcessMessage(config, node, NetMsgType::GETDATA, ss,
+                                GetTime<std::chrono::microseconds>(),
+                                interrupt);
+        return sent();
+    };
+    using Sent = std::vector<std::pair<std::string, uint256>>;
+
+    // The fast trickle announces only the relayed transaction.
+    BOOST_REQUIRE(peerman->SendMessages(config, &node));
+    BOOST_CHECK(sent() == Sent({{NetMsgType::INV, tx_relayed->GetId()}}));
+
+    // The relayed transaction can be fetched; the held-back local one cannot.
+    BOOST_CHECK(request(tx_relayed) ==
+                Sent({{NetMsgType::TX, tx_relayed->GetId()}}));
+    BOOST_CHECK(request(tx_local) ==
+                Sent({{NetMsgType::NOTFOUND, tx_local->GetId()}}));
+
+    // Once the ordinary trickle has announced it, it can be fetched.
+    SetMockTime(1'700'000'060);
+    BOOST_REQUIRE(peerman->SendMessages(config, &node));
+    BOOST_CHECK(sent() == Sent({{NetMsgType::INV, tx_local->GetId()}}));
+    BOOST_CHECK(request(tx_local) ==
+                Sent({{NetMsgType::TX, tx_local->GetId()}}));
+
+    peerman->FinalizeNode(config, node);
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->clear());
+    SetMockTime(0);
+}
+
 BOOST_AUTO_TEST_CASE(inventory_broadcast_constants) {
     // Verify Stage H1 inventory broadcast constants
     static_assert(INBOUND_INVENTORY_BROADCAST_INTERVAL ==
