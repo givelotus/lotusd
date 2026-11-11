@@ -915,4 +915,54 @@ BOOST_AUTO_TEST_CASE(descriptor_test) {
     CheckUnparsable("", "raw(Ü)#00000000", "Invalid characters in payload");
 }
 
+// xpimulti(k, KEY...): the native m-of-n wallet policy. It expands to the
+// wallet-internal lookup script with sorted x-only keys, at top level only.
+BOOST_AUTO_TEST_CASE(native_multisig_descriptor) {
+    const std::string k1 =
+        "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const std::string k2 =
+        "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const std::string k3 =
+        "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+    FlatSigningProvider keys;
+    std::string error;
+    auto desc =
+        Parse("xpimulti(2," + k3 + "," + k1 + "," + k2 + ")", keys, error);
+    BOOST_REQUIRE_MESSAGE(desc, error);
+    FlatSigningProvider out;
+    std::vector<CScript> scripts;
+    BOOST_REQUIRE(desc->Expand(0, keys, scripts, out));
+    BOOST_REQUIRE_EQUAL(scripts.size(), 1U);
+    std::vector<NativeXOnlyKey> xonly;
+    for (const auto &key : {k1, k2, k3}) {
+        const auto bytes = ParseHex(key);
+        NativeXOnlyKey x;
+        std::copy(bytes.begin() + 1, bytes.end(), x.begin());
+        xonly.push_back(x);
+    }
+    BOOST_CHECK(scripts[0] == GetNativeMultisigLookupScript(2, xonly));
+    uint8_t threshold;
+    std::vector<NativeXOnlyKey> parsed;
+    BOOST_CHECK(ParseNativeMultisigLookupScript(scripts[0], threshold, parsed));
+    BOOST_CHECK_EQUAL(threshold, 2);
+    BOOST_CHECK(parsed == xonly);
+    // The lookup script is never a legacy destination.
+    CTxDestination dest;
+    BOOST_CHECK(!ExtractDestination(scripts[0], dest));
+
+    const std::string uncompressed =
+        "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483a"
+        "da7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
+    BOOST_CHECK(!Parse("xpimulti(1," + uncompressed + ")", keys, error));
+    BOOST_CHECK(!Parse("xpimulti(3," + k1 + "," + k2 + ")", keys, error));
+    BOOST_CHECK(!Parse("xpimulti(0," + k1 + ")", keys, error));
+    BOOST_CHECK(!Parse("sh(xpimulti(1," + k1 + "))", keys, error));
+    // Two keys with one x coordinate are one native key.
+    const std::string k1_odd = "03" + k1.substr(2);
+    desc = Parse("xpimulti(1," + k1 + "," + k1_odd + ")", keys, error);
+    scripts.clear();
+    BOOST_CHECK(!desc || !desc->Expand(0, keys, scripts, out) ||
+                scripts.empty() || scripts[0].empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
