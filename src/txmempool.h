@@ -442,7 +442,30 @@ public:
                         bool has_mempool_parents = true,
                         const std::vector<int32_t> *batch_parent_indices = nullptr,
                         const std::vector<txiter> *batch_iters = nullptr,
-                        std::span<const txiter> known_parent_iters = {})
+                        std::span<const txiter> known_parent_iters = {},
+                        std::optional<uint64_t> reuse_entry_id = std::nullopt)
+        EXCLUSIVE_LOCKS_REQUIRED(cs, cs_main);
+    /**
+     * Replace an entry with a variant of it: a transaction with the same TxId,
+     * so the same inputs and outputs, and another hash. The variant takes the
+     * entry's place in the topological order, by its entry id, and its fee,
+     * which the same inputs and outputs make the same. Its children stay,
+     * linked to it, and it keeps the entry's time, so it expires when the
+     * entry would have, and whether it awaits a first broadcast or was
+     * finalized.
+     *
+     * The body changed, so the policy and subscribers hear of a removal for a
+     * conflict and then an addition, in that order, as of any other change of
+     * body; subscribers with `spent_coins`, the coins its inputs spend, which
+     * are the entry's. Its entry id is the entry's, so a relay cursor past it
+     * doesn't announce it again: peers know its TxId already.
+     *
+     * @return the variant's entry, or nothing if no other variant of its
+     *         TxId is here
+     */
+    std::optional<txiter> ReplaceVariant(const CTransactionRef &variant, int64_t sigchecks,
+                                         unsigned int height,
+                                         std::shared_ptr<const std::vector<Coin>> spent_coins)
         EXCLUSIVE_LOCKS_REQUIRED(cs, cs_main);
     txiter addUnchecked(CTxMemPoolEntryRef entry, bool search_mempool_parents,
                         std::span<const txiter> known_parent_iters)
@@ -715,6 +738,8 @@ public:
 
     size_t DynamicMemoryUsage() const;
     size_t DynamicMemoryUsageLocked() const EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! The entries' own use and their links', without the indexes' overhead.
+    size_t InnerUsage() const EXCLUSIVE_LOCKS_REQUIRED(cs) { return cachedInnerUsage; }
     /** Check the entire staged batch before publishing any mutation. Unlike
      * ordinary single admission, an atomic batch does not evict existing txs. */
     bool CanFitRawTxBatch(const std::vector<const CTxMemPoolEntry *> &entries) const
