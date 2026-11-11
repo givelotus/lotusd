@@ -149,6 +149,8 @@ struct CNodeStateStats {
     std::vector<int> vHeightInFlight;
     bool m_relay_txs;
     Amount m_fee_filter_received;
+    uint64_t m_last_inv_seq{0};
+    uint64_t m_inv_to_send{0};
     uint64_t m_addr_processed = 0;
     uint64_t m_addr_rate_limited = 0;
     bool m_addr_relay_enabled{false};
