@@ -101,7 +101,7 @@ public:
     /**
      * Add transactions from the mempool based on individual tx feerate.
      */
-    void addTxs(const CTxMemPool &mempool) EXCLUSIVE_LOCKS_REQUIRED(mempool.cs);
+    void addTxs(const CTxMemPool &mempool, bool avoid_policy_inputs = false) EXCLUSIVE_LOCKS_REQUIRED(mempool.cs);
 
     /**
      * Add the finalized transactions to the block template
@@ -126,6 +126,19 @@ private:
 
     /// Check the transaction for finality, etc before adding to block
     bool CheckTx(const CTransaction &tx) const;
+    /**
+     * Fill the template from the newest usable overlay the mempool's policy
+     * gives. A member in neither the live pool nor the held set, or with
+     * another body there, or an input that spends neither a member nor a coin
+     * of the chain, makes that overlay unusable, and an older one is tried.
+     * @return whether an overlay was used; otherwise nothing has changed.
+     */
+    bool addPolicyOverlay(const CTxMemPool &mempool, const BlockHash &tip)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, mempool.cs);
+    //! This template holds the policy's overlay.
+    bool m_used_policy_overlay{false};
+    //! That overlay failed block validation: select ordinarily instead.
+    bool m_skip_policy_overlay{false};
 };
 
 int64_t UpdateTime(CBlockHeader *pblock, const CChainParams &chainParams,
