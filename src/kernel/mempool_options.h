@@ -8,7 +8,9 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 
+class MempoolPolicy;
 class ValidationSignals;
 
 /** Default for the optional whole-pool diagnostic on every network. */
@@ -56,6 +58,12 @@ struct MemPoolOptions {
     bool require_standard{true};
 
     ValidationSignals *signals{nullptr};
+
+    /**
+     * What the mempool asks beyond its own rules. Null chooses
+     * OrdinaryPolicy, which changes nothing.
+     */
+    std::shared_ptr<MempoolPolicy> policy;
 };
 } // namespace kernel
 
