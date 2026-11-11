@@ -142,12 +142,15 @@ BasicTestingSetup::~BasicTestingSetup() {
     fs::remove_all(m_path_root);
     gArgs.ClearArgs();
 }
+std::shared_ptr<MempoolPolicy> g_mempool_policy_for_test;
+
 CTxMemPool::Options MemPoolOptionsForTest(const NodeContext &node) {
     CTxMemPool::Options mempool_opts{
         // Tests explicitly check every mutation regardless of the opt-in
         // whole-pool diagnostic default used by production node startup.
         .check_ratio = 1,
         .signals = node.validation_signals.get(),
+        .policy = g_mempool_policy_for_test,
     };
     const auto err{ApplyArgsManOptions(
         *node.args, ::GetConfig().GetChainParams(), mempool_opts)};

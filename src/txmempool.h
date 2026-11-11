@@ -13,6 +13,7 @@
 #include <kernel/cs_main.h>
 #include <kernel/mempool_entry.h>
 #include <kernel/mempool_options.h>
+#include <kernel/mempool_policy.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <node/blockfitter.h>
 #include <policy/packages.h>
@@ -276,6 +277,8 @@ private:
     //! CTxMemPoolEntry::entryId's
     std::atomic<uint64_t> nextEntryId{1};
     std::atomic<uint64_t> m_removal_sequence{0};
+    //! m_opts.policy, or an OrdinaryPolicy. Never null.
+    MempoolPolicy *m_policy{nullptr};
 
     mutable Mutex cs_orphanage;
     /** Storage for orphan information */
@@ -410,6 +413,9 @@ public:
     using Options = kernel::MemPoolOptions;
 
     const Options m_opts;
+
+    //! The policy chosen at construction. Call it only under cs.
+    MempoolPolicy &Policy() const { return *m_policy; }
 
     /**
      * Create a new CTxMemPool.

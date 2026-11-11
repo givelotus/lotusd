@@ -229,6 +229,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		lotus_tagged_hash_tests.cpp
 		mempool_admission_tests.cpp
 		mempool_overlay_tests.cpp
+		mempool_policy_tests.cpp
 		mempool_tests.cpp
 		merkle_tests.cpp
 		metrics_tests.cpp
