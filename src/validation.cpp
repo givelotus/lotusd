@@ -741,7 +741,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws) {
     ws.m_entry = std::make_unique<CTxMemPoolEntry>(
         ptx, ws.m_base_fees, nAcceptTime,
         heightOverride ? heightOverride : m_active_chainstate.m_chain.Height(),
-        ws.m_sig_checks_standard, lock_points.value());
+        m_pool.GetSequence(), ws.m_sig_checks_standard, lock_points.value());
 
     ws.m_vsize = ws.m_entry->GetTxVirtualSize();
 

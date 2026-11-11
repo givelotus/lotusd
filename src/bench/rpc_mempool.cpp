@@ -18,6 +18,7 @@ static void AddTx(const CTransactionRef &tx, const Amount &fee,
     LockPoints lp;
     pool.addUnchecked(CTxMemPoolEntryRef::make(tx, fee, /*time=*/0,
                                                /*height=*/1,
+                                               /*entry_sequence=*/0,
                                                /*_sigChecks=*/1, lp));
 }
 
