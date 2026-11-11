@@ -31,6 +31,12 @@ struct NativePsbtReview {
 // The signer verifies key ownership and supported program placement itself.
 using NativePsbtKeyLookup =
     std::function<bool(std::span<const uint8_t>, std::array<uint8_t, 32> &)>;
+// Signs one 32-byte native digest with the x-only key, if the provider holds
+// it, so private keys stay inside the provider. Returns false when it does
+// not hold the key or cannot sign; the result is verified before it is used.
+using NativePsbtSigner =
+    std::function<bool(std::span<const uint8_t> xonly_key, const Hash &message,
+                       uint8_t mode, PsbtBytes &result)>;
 
 bool UpdateNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                       std::string &error);
@@ -40,6 +46,9 @@ bool SignNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                     const NativePsbtKeyLookup &keys,
                     const std::array<uint8_t, 32> &aux_randomness,
                     size_t &signed_slots, std::string &error);
+bool SignNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
+                    const NativePsbtSigner &signer, size_t &signed_slots,
+                    std::string &error);
 bool FinalizeNativePsbt(NativePsbt &psbt, const NativePsbtContext &context,
                         Transaction &extracted, std::string &error);
 
