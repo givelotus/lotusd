@@ -5504,6 +5504,37 @@ void Chainstate::PruneBlockIndexCandidates() {
     assert(!setBlockIndexCandidates.empty());
 }
 
+namespace {
+/**
+ * Reports a critical section that may change the tip to the mempool's policy,
+ * on every way out of the scope. Destroyed after any re-admission and
+ * post-reorg trim in the scope, and before the mempool lock is released.
+ */
+class MempoolTipSection {
+public:
+    explicit MempoolTipSection(Chainstate &chainstate)
+        NO_THREAD_SAFETY_ANALYSIS : m_chainstate(chainstate),
+                                    m_pool(chainstate.GetMempool()) {
+        if (!m_pool) return;
+        AssertLockHeld(m_pool->cs);
+        m_pool->Policy().BeginTipSection();
+        m_start = chainstate.m_chain.Tip();
+    }
+    ~MempoolTipSection() NO_THREAD_SAFETY_ANALYSIS {
+        if (!m_pool) return;
+        const CBlockIndex *tip{m_chainstate.m_chain.Tip()};
+        m_pool->Policy().EndTipSection(tip != m_start,
+                                       tip ? tip->GetBlockHash() : BlockHash{},
+                                       tip ? tip->nHeight : -1);
+    }
+
+private:
+    Chainstate &m_chainstate;
+    CTxMemPool *m_pool{nullptr};
+    const CBlockIndex *m_start{nullptr};
+};
+} // namespace
+
 /**
  * Try to make some progress towards making pindexMostWork the active block.
  * pblock is either nullptr or a pointer to a CBlock corresponding to
@@ -6089,6 +6120,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState &state,
             // Lock transaction pool for at least as long as it takes for
             // updateMempoolForReorg to be executed if needed
             LOCK(MempoolMutex());
+            MempoolTipSection tip_section{*this};
             const bool was_in_ibd = m_chainman.IsInitialBlockDownload();
             CBlockIndex *starting_tip = m_chain.Tip();
             do {
@@ -6375,6 +6407,8 @@ bool Chainstate::UnwindBlock(BlockValidationState &state, CBlockIndex *pindex,
         // UpdateMempoolForReorg is called after DisconnectTip without unlocking
         // in between
         LOCK(MempoolMutex());
+        // Declared before `deferred`, so that it ends after the re-admissions.
+        MempoolTipSection tip_section{*this};
 
         node::ScopedChainSnapshotDefer snapshot_defer(m_chainman, m_mempool);
 
@@ -9596,6 +9630,16 @@ util::Result<CBlockIndex *> ChainstateManager::ActivateSnapshot(
                    (1000 * 1000));
 
     this->MaybeRebalanceCaches();
+    if (CTxMemPool *pool{m_active_chainstate->m_mempool}) {
+        LOCK(pool->cs);
+        const CBlockIndex *tip{m_active_chainstate->m_chain.Tip()};
+        // The pool now follows another chainstate: one section, begun and
+        // ended here, marks it.
+        pool->Policy().BeginTipSection();
+        pool->Policy().EndTipSection(/*changed=*/true,
+                                     tip ? tip->GetBlockHash() : BlockHash{},
+                                     tip ? tip->nHeight : -1);
+    }
     // The manager identity is unchanged, but RPC readers must observe the
     // newly active snapshot before loadtxoutset returns.
     node::PublishChainTipSnapshot(*this, m_active_chainstate->m_mempool);
@@ -11454,6 +11498,15 @@ bool Chainstate::ActivateVerifiedFastSyncPivot(
     CoinsTip().SetBestBlock(pivot_index->GetBlockHash());
 
     m_chain.SetTip(*pivot_index);
+    if (m_mempool) {
+        LOCK(m_mempool->cs);
+        // The pool was empty, so the tip move is all a policy is told: one
+        // section, begun and ended here, marks it.
+        m_mempool->Policy().BeginTipSection();
+        m_mempool->Policy().EndTipSection(/*changed=*/true,
+                                          pivot_index->GetBlockHash(),
+                                          pivot_index->nHeight);
+    }
     UpdateFastSyncPivotBase(pivot_index);
     m_chainman.RecalculateBestHeader();
 
