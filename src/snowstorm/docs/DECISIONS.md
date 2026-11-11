@@ -975,3 +975,11 @@ Written at the coordinator's direction, from the daemon review and the node lane
 - **Not decided:** nothing further on outbound counts or small networks. The per-peer memory cost at 500 peers is unmeasured.
 - **After its review.** Every performed cut ends refused IDs at the return step, as v5.32's rule discards other item state. An off node performs no cut and answers every poll REPLY_ABSTAIN(`resource_limited`), so it is no fixed voter; the host applies the same `D>=37` rule. The core counts refused IDs and absent members toward M and answers `capacity` past it. Every `RefusalReason` but `frozen_conflict` makes a refused ID. While a member is absent its rival can be mined by ordinary selection, and full holding can keep it absent until the tip.
 - **After its delta review.** REPLY_ABSTAIN(`resource_limited`) doesn't reset the silent-peer count, so an off peer, which abstains to every poll, is replaced and isn't dead weight in on-nodes' samples. §13 states that an idle refuser can't follow the majority until it has a live epoch, and the rollout cost of off peers before replacement.
+
+## Contract v5.38: clarifications of v5.37 for the test lane
+
+- **An off node with a tip, polled under another tip context.** `tip_mismatch` wins. §6.4's steps 1 (structure) and 2 (tip) run first, and an off node answers `resource_limited` in place of step 3 onwards. One order, stated in §6.4 step 2 and §8.1.
+- **A refused ID's refetch that fails.** `not_found` or `invalid`/unbound charges the donor and marks that (peer, ID) unavailable; a disconnect makes no mark. The next usable donor is tried at the next round end, and with none the record returns to `refused`, still voting with no body. It never enters `final_in_waiting`. This follows the paper's simulator, whose voter keeps voting on a missing body while its poller retries other donors (G7, `refuse_body_frac`).
+- **A refusal past M.** The counting is dropped: the record ends, with no counter.
+- **Stats names.** The test lane's names are kept: `RecordState::refused`, `Stats::snowstorm_on`, `Stats::refused_ids` (the size of `N`) and `Stats::frozen_absent_members` (absent members not yet admitted, this tip).
+

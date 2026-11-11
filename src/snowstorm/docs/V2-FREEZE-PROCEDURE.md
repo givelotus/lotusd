@@ -1,6 +1,6 @@
 # Snowstorm contract freeze procedure
 
-This procedure defines how the contract, now at v5.37, becomes frozen. The file keeps its V2 name so
+This procedure defines how the contract, now at v5.38, becomes frozen. The file keeps its V2 name so
 links stay stable. It follows the two earlier
 corrections, `bc1107c390` and `e09f8e8f08`:
 
@@ -15,11 +15,11 @@ Contracts v2, v3, v4, v4.1, v4.2, v4.3, v4.4, v4.5, v5, v5.1, v5.2, v5.3, v5.3.1
 
 ## Current state
 
-Stage A is complete for v5.37 for the specification span, retirement map and this
+Stage A is complete for v5.38 for the specification span, retirement map and this
 procedure. The headers trail the span: `PollMode::cumulative` and REPAIR `scope=1` (`wire.h`), the
 catch-up `Config` entries and the `repair_serve_interval` rename (`node.h`), `catchup_rounds` (`stats.h`)
-and `frozen_conflict_with_network` (`types.h`) are removed by the node lane, and v5.37's `sample_size` (`node.h`), `latched_k` and the `refused` record state (`stats.h`) and the small-K threshold branch (`evidence.h`) change there too, per `CONTRACT.md`. The v5.37 span has SHA256
-`fa983d1f21e1755645da676f232048a1ae7bbe249a9ea94f312467a41b955419`. No manifest for it exists, and none must exist until step 5. Stage B
+and `frozen_conflict_with_network` (`types.h`) are removed by the node lane, and v5.37's `sample_size` (`node.h`), `latched_k` and the `refused` record state (`stats.h`) and the small-K threshold branch (`evidence.h`) change there too, per `CONTRACT.md`. The v5.38 span has SHA256
+`525643a908f14a046b4ad348495a9b071bcb9f60744cb4c83a74857c7e95d7ba`. No manifest for it exists, and none must exist until step 5. Stage B
 must not start before the owner has reviewed the provisional decisions (step 1).
 
 `check_frozen.cmake` and CTest `snowstorm_acceptance_frozen` fail at this point by

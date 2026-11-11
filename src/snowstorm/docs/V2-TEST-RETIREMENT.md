@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.37 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.38 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -837,3 +837,11 @@ Where this section differs from an earlier one, this section wins.
 | Refused IDs (new) | `hold_limit`, `hold_budget` and a policy refusal on a live record each make it `refused` with its item; the ID is in `A`, cells and `set_size`, votes from stored OUT, enters `W` when IN and freezes as a frozen absent member; a dormant or idle record still ends; a FINAL-in refusal enters no `final_in_waiting` and vetoes nothing; refetch from a donor with no backoff; a later `TxAdmitted` is row 1, or frozen for an absent member; FINAL-out ends it; refused IDs outside a frozen batch end; every performed cut, idle included, ends them; at M a refusal ends the record and a `TxAdmitted` draws `capacity`; `context` and `resource` refusals also make a record `refused` |
 | Refused-body stall (new) | The `vr` shape on nodes: a body refused independently by a share of honest nodes, with unrelated traffic, freezes everywhere, and refusers end with the body absent until fetched |
 | Absent member (new, host) | The host fetches and admits an absent member; if the fetch fails it uses the highest usable overlay or ordinary selection; the drop of losers runs after admission; while it is absent, ordinary selection can mine its rival; holding full can refuse it |
+
+## Changes for contract v5.38
+
+| Group | Change |
+|---|---|
+| Off node and tip (clarified) | An off node with a tip answers `tip_mismatch` to a poll under another `tip_context`, and `resource_limited` only to polls that pass §6.4 step 2 |
+| Refused refetch failure (clarified) | A refused ID's refetch ending in `not_found`, `invalid`/unbound or a disconnect with no alternate returns the record to `refused`, with the usual donor marks; it never enters `final_in_waiting`, and the ID keeps voting. T27 row 2 cases that expected `final_in_waiting` for a refused ID change to this |
+| Stats names (fixed) | `RecordState::refused`, `Stats::snowstorm_on`, `Stats::refused_ids`, `Stats::frozen_absent_members` |

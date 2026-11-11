@@ -33,7 +33,7 @@ inline constexpr std::uint64_t NO_RUN_THRESHOLD{UINT64_MAX};
 /** §8.3: min{y : Pr[Binomial(K,(1+beta)/2) >= y] < 1/2}. Requires 3<=K<=MAX_SAMPLE_SIZE and
  * 0<=beta<1/3. Returns invalid_argument otherwise, with `threshold` unchanged. */
 ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &threshold) noexcept;
-/** §§8.2,8.3: provisional v5.37 vote thresholds, derived from K and a. K is 37 (§8.1), giving
+/** §§8.2,8.3: provisional v5.38 vote thresholds, derived from K and a. K is 37 (§8.1), giving
  * t_in=a+1=24, t_out=19 and a FINAL-in gate of 31. The k<=8 branch below is v5.36's small-K rule,
  * which v5.37 removes; the node lane removes it with `sample_size`. */
 struct VoteThresholds {
