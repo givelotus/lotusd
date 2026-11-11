@@ -158,6 +158,43 @@ BOOST_AUTO_TEST_CASE(holding_agrees_with_the_held_set_until_changed_behind_it) {
     BOOST_CHECK(!set.Consistent());
 }
 
+BOOST_AUTO_TEST_CASE(spenders_come_from_both_parts_of_the_pool) {
+    // §1.5 item 11: one lookup finds every body in the pool spending an outpoint.
+    LOCK2(::cs_main, pool.cs);
+    SnowstormHolding set{Small(16), pool};
+    const COutPoint shared{TxIdOf(1), 0};
+    const COutPoint other_a{TxIdOf(2), 0};
+    const auto live{Body({shared})};
+    const auto held_a{Body({shared, other_a})};
+    const auto held_b{Body({shared, other_a, COutPoint{TxIdOf(3), 0}})};
+    const auto key{[](const CTransactionRef &tx) { return SnowstormHolding::KeyOf(*tx); }};
+    pool.addUnchecked(TestMemPoolEntryHelper{}.FromTx(live));
+    Add(set, held_a, SATOSHI);
+    Add(set, held_b, SATOSHI);
+    const auto spenders{set.SpendersOf(shared)};
+    BOOST_REQUIRE(spenders);
+    BOOST_CHECK_EQUAL(spenders->size(), 3U);
+    BOOST_CHECK(spenders->front() == (SnowstormHolding::Spender{key(live), false}));
+    BOOST_CHECK(set.MempoolSpenderOf(shared) == key(live));
+    BOOST_CHECK(!set.MempoolSpenderOf(other_a));
+    BOOST_CHECK(set.SpentByOther(other_a, key(held_a)));
+    BOOST_CHECK(!set.SpentByOther(COutPoint{TxIdOf(3), 0}, key(held_b)));
+    // A body leaving either part is no longer found.
+    set.Remove(key(held_b));
+    BOOST_CHECK(!set.SpendersOf(COutPoint{TxIdOf(3), 0}));
+    BOOST_CHECK_EQUAL(set.SpendersOf(shared)->size(), 2U);
+    pool.removeRecursive(*live, MemPoolRemovalReason::MANUAL);
+    BOOST_REQUIRE_EQUAL(set.SpendersOf(shared)->size(), 1U);
+    BOOST_CHECK(set.SpendersOf(shared)->front().held);
+    BOOST_CHECK(!set.MempoolSpenderOf(shared));
+    // A clear of the mempool leaves the held spenders, and a tip takes them.
+    pool.addUnchecked(TestMemPoolEntryHelper{}.FromTx(live));
+    pool.clear();
+    BOOST_CHECK_EQUAL(set.SpendersOf(shared)->size(), 1U);
+    set.ClearForTip();
+    BOOST_CHECK(!set.SpendersOf(shared));
+}
+
 BOOST_AUTO_TEST_CASE(a_full_set_displaces_named_then_cheaper_never_frozen) {
     LOCK(pool.cs);
     SnowstormHolding set{Small(3), pool};
