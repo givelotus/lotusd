@@ -4,6 +4,7 @@
 
 #include "address.h"
 #include "commitment.h"
+#include "multisig.h"
 
 #include <algorithm>
 #include <iostream>
@@ -259,6 +260,196 @@ void AuthenticationAndFailures() {
     CHECK(!SignNativePsbt(psbt, context, wrong_key, aux, slots, error));
     CHECK(slots == 0);
 }
+
+// Native 2-of-3 wallet policy: each holder signs separately, the documents
+// combine, and finalization runs the real VM over the revealed leaf.
+struct MultisigFixture {
+    // x-only keys of scalars 1, 2 and 3.
+    std::vector<XOnlyKey> keys;
+    MultisigPolicy policy;
+    MultisigSpend spend;
+    Coin coin;
+    NativePsbt psbt;
+    ChainId chain{};
+
+    explicit MultisigFixture(std::vector<uint8_t> signer_scalars = {1, 3}) {
+        const char *hex[] = {
+            "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+            "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"};
+        for (const char *text : hex) {
+            const auto bytes = Hex(text);
+            XOnlyKey key;
+            std::copy(bytes.begin(), bytes.end(), key.begin());
+            keys.push_back(key);
+        }
+        chain.fill(0x42);
+        std::string error;
+        CHECK(MakeMultisigPolicy(2, keys, policy, error));
+        Hash root;
+        CHECK(MultisigRoot(policy, root, error));
+        std::vector<XOnlyKey> signers;
+        for (uint8_t scalar : signer_scalars)
+            signers.push_back(keys[scalar - 1]);
+        CHECK(MultisigSpendFor(policy, signers, spend, error));
+
+        Transaction tx;
+        Input input;
+        input.prev_txid.fill(0x31);
+        input.flags = 1;
+        input.sequence = 0xffffffff;
+        input.path_index = 0;
+        input.witnesses = {{spend.script, spend.siblings, {}}};
+        tx.inputs.push_back(input);
+        Output change;
+        change.value = 90000;
+        change.branches = {root};
+        change.paths = {{0}};
+        tx.outputs.push_back(change);
+        coin.outpoint = {input.prev_txid, 0};
+        coin.output = change;
+        coin.output.value = 100000;
+        coin.creation_height = 1;
+        coin.creation_parent_mtp = 1000;
+        CHECK(CreateNativePsbt(tx, chain, psbt, error));
+        CHECK(EncodeCoin(coin, psbt.inputs[0][NativePsbtKey(1)]));
+        psbt.inputs[0][NativePsbtKey(2, EncodePsbtWitness(0))] =
+            EncodePsbtArguments(PsbtArguments(2));
+        for (size_t position = 0; position < 2; ++position) {
+            PsbtBytes request{0, 0};
+            request.insert(request.end(), spend.signers[position].begin(),
+                           spend.signers[position].end());
+            const uint16_t argument =
+                uint16_t(MultisigArgumentIndex(2, position));
+            psbt.inputs[0][NativePsbtKey(3, EncodePsbtSlot({0, argument}))] =
+                request;
+        }
+    }
+
+    NativePsbtContext Context() {
+        return {chain, Profile(),
+                [this](const Outpoint &outpoint, Coin &found, std::string &) {
+                    if (outpoint != coin.outpoint)
+                        return CoinReadResult::Missing;
+                    found = coin;
+                    return CoinReadResult::Found;
+                },
+                std::nullopt, false};
+    }
+
+    // A holder of exactly one scalar signs through the provider callback;
+    // the private key is never handed to the PSBT code.
+    static NativePsbtSigner Holder(uint8_t scalar,
+                                   std::vector<XOnlyKey> &asked) {
+        return [scalar, &asked](std::span<const uint8_t> xonly,
+                                const Hash &message, uint8_t mode,
+                                PsbtBytes &signature) {
+            XOnlyKey key;
+            std::copy(xonly.begin(), xonly.end(), key.begin());
+            asked.push_back(key);
+            const char *hex[] = {
+                "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81"
+                "798",
+                "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709"
+                "ee5",
+                "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce03"
+                "6f9"};
+            if (!std::ranges::equal(xonly, Hex(hex[scalar - 1]))) return false;
+            std::array<uint8_t, 32> secret{};
+            secret[31] = scalar;
+            std::array<uint8_t, 32> aux{};
+            std::string error;
+            return SignBip340Message(secret, message, mode, aux, signature,
+                                     error);
+        };
+    }
+};
+
+void MultisigSigners() {
+    MultisigFixture fixture;
+    const auto context = fixture.Context();
+    std::string error;
+    size_t slots;
+    std::vector<XOnlyKey> asked;
+    auto first = fixture.psbt;
+    auto second = fixture.psbt;
+    CHECK(SignNativePsbt(first, context, MultisigFixture::Holder(1, asked),
+                         slots, error) &&
+          slots == 1);
+    Transaction extracted;
+    // One of two signatures: not complete.
+    CHECK(!FinalizeNativePsbt(first, context, extracted, error));
+    // A holder whose key is not in the chosen leaf adds nothing.
+    auto other = fixture.psbt;
+    CHECK(SignNativePsbt(other, context, MultisigFixture::Holder(2, asked),
+                         slots, error) &&
+          slots == 0);
+    CHECK(SignNativePsbt(second, context, MultisigFixture::Holder(3, asked),
+                         slots, error) &&
+          slots == 1);
+    CHECK(first.Merge(second, error));
+    CHECK(FinalizeNativePsbt(first, context, extracted, error));
+    CHECK(extracted.inputs[0].witnesses[0].arguments.size() == 2);
+    CHECK(extracted.inputs[0].witnesses[0].arguments[0].size() == 64);
+
+    // Swapping the two signatures fails consensus execution.
+    auto swapped = first;
+    auto &sig0 = swapped.inputs[0][NativePsbtKey(4, EncodePsbtSlot({0, 0}))];
+    auto &sig1 = swapped.inputs[0][NativePsbtKey(4, EncodePsbtSlot({0, 1}))];
+    std::swap(sig0, sig1);
+    CHECK(!FinalizeNativePsbt(swapped, context, extracted, error));
+
+    // A provider that answers with a signature from the wrong key is caught.
+    auto wrong = fixture.psbt;
+    NativePsbtSigner liar = [](std::span<const uint8_t>, const Hash &message,
+                               uint8_t mode, PsbtBytes &signature) {
+        std::array<uint8_t, 32> secret{};
+        secret[31] = 2;
+        std::array<uint8_t, 32> aux{};
+        std::string error;
+        return SignBip340Message(secret, message, mode, aux, signature, error);
+    };
+    CHECK(!SignNativePsbt(wrong, context, liar, slots, error));
+
+    // A request whose slot does not match the signer's leaf position, or
+    // whose key is outside the leaf, is refused before any key is used.
+    auto misplaced = fixture.psbt;
+    auto moved =
+        misplaced.inputs[0].extract(NativePsbtKey(3, EncodePsbtSlot({0, 0})));
+    auto stolen =
+        misplaced.inputs[0].extract(NativePsbtKey(3, EncodePsbtSlot({0, 1})));
+    misplaced.inputs[0][NativePsbtKey(3, EncodePsbtSlot({0, 0}))] =
+        stolen.mapped();
+    misplaced.inputs[0][NativePsbtKey(3, EncodePsbtSlot({0, 1}))] =
+        moved.mapped();
+    asked.clear();
+    CHECK(!SignNativePsbt(misplaced, context, MultisigFixture::Holder(1, asked),
+                          slots, error));
+    CHECK(asked.empty());
+    auto outsider = fixture.psbt;
+    PsbtBytes request{0, 0};
+    request.insert(request.end(), fixture.keys[1].begin(),
+                   fixture.keys[1].end());
+    outsider.inputs[0][NativePsbtKey(3, EncodePsbtSlot({0, 0}))] = request;
+    CHECK(!SignNativePsbt(outsider, context, MultisigFixture::Holder(2, asked),
+                          slots, error));
+    CHECK(asked.empty());
+
+    // A leaf that the coin's root does not commit (here: a valid leaf with
+    // its membership proof removed) is rejected before signing.
+    NativePsbtData data;
+    CHECK(fixture.psbt.Inspect(data, error));
+    auto forged_tx = data.tx_template;
+    forged_tx.inputs[0].witnesses[0].siblings.clear();
+    NativePsbt forged;
+    CHECK(CreateNativePsbt(forged_tx, fixture.chain, forged, error));
+    for (const auto &[key, value] : fixture.psbt.inputs[0])
+        forged.inputs[0][key] = value;
+    asked.clear();
+    CHECK(!SignNativePsbt(forged, context, MultisigFixture::Holder(1, asked),
+                          slots, error));
+    CHECK(asked.empty());
+}
 } // namespace
 
 int main() {
@@ -268,6 +459,7 @@ int main() {
             TwoSigners(mode, true);
         }
         AuthenticationAndFailures();
+        MultisigSigners();
         std::cout << "Lotus V2 authenticated PSBT signing tests passed\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
