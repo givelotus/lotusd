@@ -67,10 +67,6 @@ constexpr Majority update_majority(Majority now, std::uint32_t yes, std::uint32_
     else if (now.count_out > now.count_in) now.preference = Preference::out;
     return now;
 }
-/** §8.2 [D19]: at a full sample, a coin of 0 skips the update of an item with neither side at `a`. */
-constexpr bool coin_skips_update(bool coin_zero, std::uint32_t yes, std::uint32_t no, std::uint32_t a) noexcept {
-    return coin_zero && yes < a && no < a;
-}
 
 struct RoundSide {
     detail::RunSide side{detail::RunSide::none};

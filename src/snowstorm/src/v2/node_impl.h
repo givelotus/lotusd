@@ -204,7 +204,6 @@ struct RetainedReply {
 };
 struct Round {
     bool open{};
-    bool sampled_all{};  // §8.2: this round sampled every pollable peer.
     std::size_t rescue_cursor{};  // §6.7: the slot after the last one retried.
     std::uint32_t population{};
     std::uint32_t k{};
