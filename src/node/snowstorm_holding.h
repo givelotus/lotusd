@@ -62,6 +62,15 @@ public:
     /** The limits for a node tracking at most `max_set` bodies. */
     static Limits LimitsFor(uint64_t max_set);
 
+    //! A body in the pool spending an outpoint, live or held.
+    struct Spender {
+        Key key;
+        bool held{false};
+        bool operator==(const Spender &o) const {
+            return key == o.key && held == o.held;
+        }
+    };
+
     //! What a held body's decisions need beside its entry in the mempool.
     struct Body {
         //! Its entry in the held set, which only this class evicts
@@ -140,6 +149,16 @@ public:
     std::vector<HeldEntry> ClearForTip();
     /** The held bodies, parents before children. */
     std::vector<const HeldEntry *> Ordered() const;
+    /**
+     * The conflict map (§1.5 item 11): every body in the pool, live and held,
+     * that spends this outpoint, from the mempool's two spender indexes. Two
+     * bodies conflict exactly when they share an entry.
+     */
+    std::optional<std::vector<Spender>> SpendersOf(const COutPoint &outpoint) const;
+    //! The live spender of an outpoint. The live pool is conflict-free.
+    std::optional<Key> MempoolSpenderOf(const COutPoint &outpoint) const;
+    //! Whether any body in the pool but `self` spends this outpoint.
+    bool SpentByOther(const COutPoint &outpoint, const Key &self) const;
     /**
      * Whether this class and the held set agree: the same bodies, each with
      * its entry, and the counts kept from them. For -snowstormcheckmap.
