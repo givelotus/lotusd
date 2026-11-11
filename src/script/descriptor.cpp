@@ -863,6 +863,45 @@ public:
     bool IsSingleType() const final { return true; }
 };
 
+/**
+ * A parsed xpimulti(k, P...) descriptor: the native m-of-n wallet policy
+ * (xpimulti/1, src/lotus_v2/multisig.h). It expands to the wallet-internal
+ * native lookup script, not to a legacy output script; the native output is
+ * one branch root over every k-key leaf of the sorted x-only keys.
+ */
+class NativeMultisigDescriptor final : public DescriptorImpl {
+    const int m_threshold;
+
+protected:
+    std::string ToStringExtra() const override {
+        return strprintf("%i", m_threshold);
+    }
+    std::vector<CScript> MakeScripts(const std::vector<CPubKey> &keys,
+                                     const CScript *,
+                                     FlatSigningProvider &out) const override {
+        std::vector<NativeXOnlyKey> xonly;
+        for (const auto &key : keys) {
+            if (!key.IsCompressed()) return {};
+            out.pubkeys.emplace(key.GetID(), key);
+            NativeXOnlyKey x;
+            std::copy(key.begin() + 1, key.begin() + 33, x.begin());
+            xonly.push_back(x);
+        }
+        std::sort(xonly.begin(), xonly.end());
+        if (std::adjacent_find(xonly.begin(), xonly.end()) != xonly.end()) {
+            return {};
+        }
+        return Vector(GetNativeMultisigLookupScript(m_threshold, xonly));
+    }
+
+public:
+    NativeMultisigDescriptor(
+        int threshold, std::vector<std::unique_ptr<PubkeyProvider>> providers)
+        : DescriptorImpl(std::move(providers), {}, "xpimulti"),
+          m_threshold(threshold) {}
+    bool IsSingleType() const final { return true; }
+};
+
 /** A parsed sh(...) descriptor. */
 class SHDescriptor final : public DescriptorImpl {
 protected:
@@ -1119,6 +1158,51 @@ std::unique_ptr<DescriptorImpl> ParseScript(uint32_t key_exp_index,
         }
         return std::make_unique<MultisigDescriptor>(thres, std::move(providers),
                                                     sorted_multi);
+    }
+    if (ctx == ParseScriptContext::TOP && Func("xpimulti", expr)) {
+        auto threshold = Expr(expr);
+        uint32_t thres;
+        std::vector<std::unique_ptr<PubkeyProvider>> providers;
+        if (!ParseUInt32(std::string(threshold.begin(), threshold.end()),
+                         &thres)) {
+            error = strprintf(
+                "Multi threshold '%s' is not valid",
+                std::string(threshold.begin(), threshold.end()).c_str());
+            return nullptr;
+        }
+        while (expr.size()) {
+            if (!Const(",", expr)) {
+                error = strprintf("Multi: expected ',', got '%c'", expr[0]);
+                return nullptr;
+            }
+            auto arg = Expr(expr);
+            auto pk = ParsePubkey(key_exp_index, arg, out, error);
+            if (!pk) {
+                return nullptr;
+            }
+            if (pk->GetSize() != CPubKey::COMPRESSED_SIZE) {
+                error = "xpimulti requires compressed public keys";
+                return nullptr;
+            }
+            providers.emplace_back(std::move(pk));
+            key_exp_index++;
+        }
+        if (providers.empty() || providers.size() > 16) {
+            error = strprintf("Cannot have %u keys in xpimulti; must have "
+                              "between 1 and 16 keys, inclusive",
+                              providers.size());
+            return nullptr;
+        } else if (thres < 1 || thres > providers.size()) {
+            error = strprintf("xpimulti threshold %d must be between 1 and "
+                              "the number of keys (%u)",
+                              thres, providers.size());
+            return nullptr;
+        }
+        return std::make_unique<NativeMultisigDescriptor>(thres,
+                                                          std::move(providers));
+    } else if (ctx != ParseScriptContext::TOP && Func("xpimulti", expr)) {
+        error = "Cannot have xpimulti in non-top level";
+        return nullptr;
     }
     if (ctx == ParseScriptContext::TOP && Func("sh", expr)) {
         auto desc = ParseScript(key_exp_index, expr, ParseScriptContext::P2SH,
