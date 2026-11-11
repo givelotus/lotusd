@@ -363,4 +363,178 @@ BOOST_AUTO_TEST_CASE(the_min_fee_decays_by_the_policy_limit_without_the_lock) {
     SetMockTime(0);
 }
 
+namespace {
+CMutableTransaction SpendingOutpoint(const COutPoint &outpoint, uint32_t locktime) {
+    auto transaction = Spending(outpoint.GetTxId(), outpoint.GetN());
+    transaction.nLockTime = locktime;
+    return transaction;
+}
+
+void CheckWithCoins(const CTxMemPool &pool, const std::vector<COutPoint> &chain) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+    BOOST_REQUIRE_GT(pool.m_opts.check_ratio, 0);
+    CCoinsView empty;
+    CCoinsViewCache coins{&empty};
+    for (const COutPoint &outpoint : chain) {
+        coins.AddCoin(outpoint,
+                      Coin(CTxOut(100 * COIN, CScript() << OP_1), 1, false),
+                      false);
+    }
+    pool.check(coins, 200);
+}
+
+CTxMemPool::Options Checked(std::shared_ptr<MempoolPolicy> policy = nullptr) {
+    CTxMemPool::Options opts;
+    opts.policy = std::move(policy);
+    opts.check_ratio = 1;
+    return opts;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(a_held_body_is_kept_beside_the_live_pool) {
+    auto policy{std::make_shared<RecordingPolicy>()};
+    CTxMemPool pool{GetConfig(), Checked(policy)};
+    const COutPoint coin{TxId{uint256::ONE}, 0};
+    const auto live{MakeTransactionRef(SpendingOutpoint(coin, 1))};
+    const auto rival{MakeTransactionRef(SpendingOutpoint(coin, 2))};
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(live));
+    const uint64_t live_id{(**pool.GetIter(live->GetId()))->GetEntryId()};
+    policy->Take();
+    const size_t live_usage{pool.DynamicMemoryUsage()};
+
+    const HeldEntry *held{pool.Hold(rival, 2000 * SATOSHI, 1, {})};
+    BOOST_REQUIRE(held);
+    BOOST_CHECK(!pool.Hold(rival, 2000 * SATOSHI, 1, {}));
+    // One sequence of ids for both.
+    BOOST_CHECK_GT(held->entry_id, live_id);
+    // The live pool doesn't see it, and the policy isn't told: it held it.
+    BOOST_CHECK_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(!pool.exists(rival->GetId()));
+    BOOST_CHECK(pool.GetConflictTx(coin)->GetId() == live->GetId());
+    BOOST_CHECK_EQUAL(pool.DynamicMemoryUsage(), live_usage);
+    BOOST_CHECK(policy->Take().empty());
+    // The held indexes do.
+    BOOST_CHECK_EQUAL(pool.HeldCount(), 1U);
+    BOOST_CHECK_EQUAL(pool.HeldUsage(), CTxMemPool::HeldUsageOf(*rival, 0));
+    const auto spenders{pool.HeldSpendersOf(coin)};
+    BOOST_REQUIRE_EQUAL(spenders.size(), 1U);
+    BOOST_CHECK(spenders[0] == PoolKey::Of(*rival));
+    BOOST_CHECK(pool.FindHeld(PoolKey::Of(*rival)) == held);
+    BOOST_CHECK(pool.FindHeld(PoolKey::Of(*live)) == nullptr);
+    CheckWithCoins(pool, {coin});
+
+    // A clear leaves it.
+    pool.clear();
+    BOOST_CHECK_EQUAL(pool.HeldCount(), 1U);
+    const auto evicted{pool.EvictHeld(PoolKey::Of(*rival))};
+    BOOST_REQUIRE(evicted);
+    BOOST_CHECK(evicted->tx == rival);
+    BOOST_CHECK(evicted->fee == 2000 * SATOSHI);
+    BOOST_CHECK_EQUAL(pool.HeldCount(), 0U);
+    BOOST_CHECK_EQUAL(pool.HeldUsage(), 0U);
+    BOOST_CHECK(pool.HeldSpendersOf(coin).empty());
+    BOOST_CHECK(!pool.EvictHeld(PoolKey::Of(*rival)));
+    CheckWithCoins(pool, {coin});
+}
+
+BOOST_AUTO_TEST_CASE(a_held_descendant_survives_its_live_parents_removal) {
+    // Storage only: removing a live parent doesn't touch its held child. The
+    // policy is told of the removal, and the link stays for it to act on.
+    auto policy{std::make_shared<RecordingPolicy>()};
+    CTxMemPool pool{GetConfig(), Checked(policy)};
+    const auto parent{MakeTransactionRef(SpendingOutpoint(COutPoint{TxId{uint256::ONE}, 0}, 1))};
+    const auto live_child{MakeTransactionRef(SpendingOutpoint(COutPoint{parent->GetId(), 0}, 2))};
+    const auto held_child{MakeTransactionRef(SpendingOutpoint(COutPoint{parent->GetId(), 0}, 3))};
+    const auto grandchild{MakeTransactionRef(SpendingOutpoint(COutPoint{held_child->GetId(), 0}, 4))};
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(parent));
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(live_child));
+    const uint64_t parent_id{(**pool.GetIter(parent->GetId()))->GetEntryId()};
+    const uint64_t child_id{(**pool.GetIter(live_child->GetId()))->GetEntryId()};
+    BOOST_REQUIRE(pool.Hold(held_child, 1000 * SATOSHI, 1, {PoolKey::Of(*parent)}));
+    BOOST_REQUIRE(pool.Hold(grandchild, 1000 * SATOSHI, 1, {PoolKey::Of(*held_child)}));
+    policy->Take();
+    BOOST_CHECK(pool.HeldDescendantsOf(PoolKey::Of(*parent)) ==
+                (std::vector<PoolKey>{PoolKey::Of(*held_child), PoolKey::Of(*grandchild)}));
+    CheckWithCoins(pool, {COutPoint{TxId{uint256::ONE}, 0}});
+
+    pool.removeRecursive(*parent, MemPoolRemovalReason::CONFLICT);
+    // The live child goes with its parent; the held ones stay.
+    BOOST_CHECK_EQUAL(pool.size(), 0U);
+    BOOST_CHECK_EQUAL(pool.HeldCount(), 2U);
+    BOOST_CHECK(pool.FindHeld(PoolKey::Of(*held_child))->parents ==
+                std::vector<PoolKey>{PoolKey::Of(*parent)});
+    BOOST_CHECK(pool.HeldChildrenOf(PoolKey::Of(*parent)) ==
+                std::vector<PoolKey>{PoolKey::Of(*held_child)});
+    // The policy is told of each live removal, and nothing of the held set.
+    auto calls{policy->Take()};
+    std::sort(calls.begin(), calls.end());
+    std::vector<std::string> expected{
+        "remove " + Short(parent->GetId()) + " " + std::to_string(parent_id) + " conflict",
+        "remove " + Short(live_child->GetId()) + " " + std::to_string(child_id) + " conflict"};
+    std::sort(expected.begin(), expected.end());
+    BOOST_CHECK(calls == expected);
+
+    // Evicting the middle body leaves its child, with its link.
+    BOOST_REQUIRE(pool.EvictHeld(PoolKey::Of(*held_child)));
+    BOOST_CHECK(pool.HeldDescendantsOf(PoolKey::Of(*parent)).empty());
+    BOOST_CHECK(pool.HeldChildrenOf(PoolKey::Of(*held_child)) ==
+                std::vector<PoolKey>{PoolKey::Of(*grandchild)});
+    BOOST_CHECK(pool.HeldSpendersOf(COutPoint{parent->GetId(), 0}).empty());
+    CheckWithCoins(pool, {});
+}
+
+BOOST_AUTO_TEST_CASE(a_body_spending_two_outputs_of_a_parent_links_to_it_once) {
+    CTxMemPool pool{GetConfig(), Checked()};
+    const auto parent{MakeTransactionRef(SpendingOutpoint(COutPoint{TxId{uint256::ONE}, 0}, 1))};
+    CMutableTransaction both{SpendingOutpoint(COutPoint{parent->GetId(), 0}, 2)};
+    both.vin.emplace_back(COutPoint{parent->GetId(), 1}, CScript() << OP_TRUE);
+    CMutableTransaction two_outputs{*parent};
+    two_outputs.vout.push_back(two_outputs.vout[0]);
+    const auto two{MakeTransactionRef(two_outputs)};
+    both.vin[0].prevout = COutPoint{two->GetId(), 0};
+    both.vin[1].prevout = COutPoint{two->GetId(), 1};
+    const auto child{MakeTransactionRef(both)};
+    LOCK2(cs_main, pool.cs);
+    BOOST_REQUIRE(pool.Hold(two, 1000 * SATOSHI, 1, {}));
+    BOOST_REQUIRE(pool.Hold(child, 1000 * SATOSHI, 1,
+                            {PoolKey::Of(*two), PoolKey::Of(*two)}));
+    BOOST_CHECK(pool.FindHeld(PoolKey::Of(*child))->parents ==
+                std::vector<PoolKey>{PoolKey::Of(*two)});
+    BOOST_CHECK_EQUAL(pool.HeldUsage(), CTxMemPool::HeldUsageOf(*two, 0) +
+                                            CTxMemPool::HeldUsageOf(*child, 1));
+    CheckWithCoins(pool, {});
+    BOOST_REQUIRE(pool.EvictHeld(PoolKey::Of(*child)));
+    BOOST_CHECK(pool.HeldChildrenOf(PoolKey::Of(*two)).empty());
+    CheckWithCoins(pool, {});
+}
+
+BOOST_AUTO_TEST_CASE(a_parent_held_again_still_comes_before_its_child) {
+    CTxMemPool pool{GetConfig(), Checked()};
+    const auto live{MakeTransactionRef(SpendingOutpoint(COutPoint{TxId{uint256::ONE}, 0}, 1))};
+    const auto parent{MakeTransactionRef(SpendingOutpoint(COutPoint{live->GetId(), 0}, 2))};
+    const auto child{MakeTransactionRef(SpendingOutpoint(COutPoint{parent->GetId(), 0}, 3))};
+    const auto unrelated{MakeTransactionRef(SpendingOutpoint(COutPoint{TxId{uint256::ONE}, 1}, 4))};
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.Fee(1000 * SATOSHI).FromTx(live));
+    BOOST_REQUIRE(pool.Hold(parent, 1000 * SATOSHI, 1, {PoolKey::Of(*live)}));
+    BOOST_REQUIRE(pool.Hold(child, 1000 * SATOSHI, 1, {PoolKey::Of(*parent)}));
+    BOOST_REQUIRE(pool.Hold(unrelated, 1000 * SATOSHI, 1, {}));
+    // Evicted and held again, the parent has the newest id of the three.
+    BOOST_REQUIRE(pool.EvictHeld(PoolKey::Of(*parent)));
+    BOOST_REQUIRE(pool.Hold(parent, 1000 * SATOSHI, 1, {PoolKey::Of(*live)}));
+    BOOST_REQUIRE_GT(pool.FindHeld(PoolKey::Of(*parent))->entry_id,
+                     pool.FindHeld(PoolKey::Of(*child))->entry_id);
+    BOOST_CHECK(pool.HeldDescendantsOf(PoolKey::Of(*live)) ==
+                (std::vector<PoolKey>{PoolKey::Of(*parent), PoolKey::Of(*child)}));
+    std::vector<CTransactionRef> ordered;
+    for (const HeldEntry *held : pool.HeldOrdered()) ordered.push_back(held->tx);
+    // The child, held before the unrelated body, still comes before it.
+    BOOST_CHECK(ordered == (std::vector<CTransactionRef>{parent, child, unrelated}));
+    CheckWithCoins(pool, {COutPoint{TxId{uint256::ONE}, 0}});
+}
+
 BOOST_AUTO_TEST_SUITE_END()
