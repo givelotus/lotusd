@@ -241,6 +241,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		lotus_v2_tests.cpp
 		mempool_admission_tests.cpp
 		mempool_overlay_tests.cpp
+		mempool_policy_tests.cpp
 		mempool_tests.cpp
 		native_batch_admission_tests.cpp
 		native_coin_provenance_tests.cpp
