@@ -303,4 +303,23 @@ std::vector<const HeldEntry *> SnowstormHolding::Ordered() const {
     return HeldOrdered();
 }
 
+bool SnowstormHolding::Consistent() const {
+    // The same bodies as the held set, each pointing at its entry.
+    const std::vector<const HeldEntry *> held{HeldOrdered()};
+    if (held.size() != m_bodies.size() || m_by_rate.size() != m_bodies.size()) return false;
+    size_t bytes{0};
+    std::map<NodeId, size_t> per_donor;
+    for (const HeldEntry *entry : held) {
+        const Key key{KeyOf(*entry->tx)};
+        auto it{m_bodies.find(key)};
+        if (it == m_bodies.end() || it->second.entry != entry) return false;
+        if (!m_by_rate.count(RateKey{RateOf(entry->fee, entry->tx->GetTotalSize()), key})) {
+            return false;
+        }
+        bytes += entry->tx->GetTotalSize();
+        ++per_donor[it->second.first_donor];
+    }
+    return bytes == m_bytes && per_donor == m_per_donor;
+}
+
 } // namespace node
