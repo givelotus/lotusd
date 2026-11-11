@@ -503,8 +503,7 @@ struct Peer {
          * this peer. Can relay txs with lower sequence numbers than this (see
          * CTxMempool::info_for_relay).
          */
-        uint64_t m_last_inv_sequence
-            GUARDED_BY(NetEventsInterface::g_msgproc_mutex){1};
+        uint64_t m_last_inv_sequence GUARDED_BY(m_tx_inventory_mutex){1};
 
         /**
          * Minimum fee rate with which to filter transaction announcements to
@@ -1548,8 +1547,7 @@ private:
      */
     CTransactionRef FindTxForGetData(const Peer &peer, const TxId &txid)
         LOCKS_EXCLUDED(cs_main)
-            EXCLUSIVE_LOCKS_REQUIRED(!m_most_recent_block_mutex,
-                                     NetEventsInterface::g_msgproc_mutex);
+            EXCLUSIVE_LOCKS_REQUIRED(!m_most_recent_block_mutex);
 
     void ProcessGetData(const Config &config, CNode &pfrom, Peer &peer,
                         const std::atomic<bool> &interruptMsgProc)
@@ -2697,9 +2695,9 @@ bool PeerManagerImpl::GetNodeStateStats(NodeId nodeid,
         stats.m_relay_txs = WITH_LOCK(tx_relay->m_bloom_filter_mutex,
                                       return tx_relay->m_relay_txs);
         stats.m_fee_filter_received = tx_relay->m_fee_filter_received.load();
-        stats.m_inv_to_send =
-            WITH_LOCK(tx_relay->m_tx_inventory_mutex,
-                      return tx_relay->m_tx_inventory_to_send.size());
+        LOCK(tx_relay->m_tx_inventory_mutex);
+        stats.m_last_inv_seq = tx_relay->m_last_inv_sequence;
+        stats.m_inv_to_send = tx_relay->m_tx_inventory_to_send.size();
     } else {
         stats.m_relay_txs = false;
         stats.m_fee_filter_received = Amount::zero();
@@ -3559,8 +3557,10 @@ CTransactionRef PeerManagerImpl::FindTxForGetData(const Peer &peer,
                                                   const TxId &txid) {
     // If a tx was in the mempool prior to the last INV for this peer, permit
     // the request.
+    const auto *tx_relay = Assume(peer.GetTxRelay());
     auto txinfo = m_mempool.info_for_relay(
-        txid, Assume(peer.GetTxRelay())->m_last_inv_sequence);
+        txid, WITH_LOCK(tx_relay->m_tx_inventory_mutex,
+                        return tx_relay->m_last_inv_sequence));
     if (txinfo.tx) {
         return std::move(txinfo.tx);
     }

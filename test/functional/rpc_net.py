@@ -162,6 +162,7 @@ class NetTest(BitcoinTestFramework):
                 "bytesrecv",
                 "bytesrecv",
                 "bytes_inflight",
+                "last_inv_sequence",
                 "inv_to_send",
             ],
         ):
