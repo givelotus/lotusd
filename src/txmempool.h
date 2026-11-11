@@ -200,6 +200,40 @@ enum class MemPoolRemovalReason {
 std::string RemovalReasonToString(const MemPoolRemovalReason &r) noexcept;
 
 /**
+ * A body in the mempool's held set, or the parent it links to, by TxId and
+ * hash. Variants share a TxId, so the TxId alone doesn't name a body.
+ */
+struct PoolKey {
+    TxId txid{};
+    TxHash hash{};
+    static PoolKey Of(const CTransaction &tx) {
+        return PoolKey{tx.GetId(), tx.GetHash()};
+    }
+    bool operator==(const PoolKey &o) const {
+        return txid == o.txid && hash == o.hash;
+    }
+    bool operator<(const PoolKey &o) const {
+        return txid != o.txid ? txid < o.txid : hash < o.hash;
+    }
+};
+
+/**
+ * A body the mempool keeps beside its live entries for its policy: verified,
+ * but not relayed, mined or seen by the live pool's indexes, since it may
+ * share a TxId with a live entry and spend an outpoint a live entry spends.
+ */
+struct HeldEntry {
+    CTransactionRef tx;
+    Amount fee{Amount::zero()};
+    int sig_checks{0};
+    //! From the live entries' sequence, so held and live ids share one order
+    uint64_t entry_id{0};
+    //! Its parents in the pool when it was held, live or held. A parent can
+    //! leave and the link stays: the policy decides what follows.
+    std::vector<PoolKey> parents;
+};
+
+/**
  * CTxMemPool stores valid-according-to-the-current-best-chain transactions that
  * may be included in the next block.
  *
@@ -280,6 +314,19 @@ private:
     std::atomic<uint64_t> m_removal_sequence{0};
     //! m_opts.policy, or an OrdinaryPolicy. Never null.
     MempoolPolicy *m_policy{nullptr};
+
+    //! The held set, by key, by outpoint spent, and its links as (parent,
+    //! child): see Hold.
+    std::map<PoolKey, HeldEntry> m_held GUARDED_BY(cs);
+    std::unordered_map<COutPoint, std::vector<PoolKey>, SaltedOutpointHasher>
+        m_held_next GUARDED_BY(cs);
+    std::set<std::pair<PoolKey, PoolKey>> m_held_links GUARDED_BY(cs);
+    size_t m_held_usage GUARDED_BY(cs){0};
+    //! Whether the held set's indexes agree, for check().
+    bool HeldConsistent() const EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! These held bodies, each after the parents among them it links to.
+    std::vector<PoolKey> HeldParentsFirst(const std::set<PoolKey> &members) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     mutable Mutex cs_orphanage;
     /** Storage for orphan information */
@@ -697,6 +744,53 @@ public:
 
     size_t DynamicMemoryUsage() const;
     size_t DynamicMemoryUsageLocked() const EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! The entries' own use and their links', without the indexes' overhead.
+    size_t InnerUsage() const EXCLUSIVE_LOCKS_REQUIRED(cs) { return cachedInnerUsage; }
+
+    /**
+     * The held set: bodies the policy keeps beside the live entries. It is
+     * storage only. Nothing the mempool does to its live entries holds,
+     * releases or evicts a held body, so a held body whose live parent leaves
+     * stays, with its link to that parent, and the policy, told of the removal
+     * by OnTxRemoved, decides what follows. A clear leaves it too. Nothing
+     * that reads the live pool (relay, mining, RPC, fee estimation,
+     * validation signals) sees a held body.
+     *
+     * Hold a body with its parents in the pool. Returns nullptr, holding
+     * nothing, if that body is held already.
+     */
+    const HeldEntry *Hold(CTransactionRef tx, Amount fee, int sig_checks,
+                          std::vector<PoolKey> parents)
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! Stop holding one body, leaving any held child with its link.
+    std::optional<HeldEntry> EvictHeld(const PoolKey &key)
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    const HeldEntry *FindHeld(const PoolKey &key) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! Held bodies with this TxId.
+    std::vector<const HeldEntry *> FindHeldByTxId(const TxId &txid) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! The held bodies spending this outpoint, in the order they were held.
+    std::span<const PoolKey> HeldSpendersOf(const COutPoint &outpoint) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! The held bodies linked to `parent` as a parent, live or held, by key.
+    std::vector<PoolKey> HeldChildrenOf(const PoolKey &parent) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! `key`'s held descendants through the links, parents before children.
+    std::vector<PoolKey> HeldDescendantsOf(const PoolKey &key) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! Every held body, parents before children.
+    std::vector<const HeldEntry *> HeldOrdered() const
+        EXCLUSIVE_LOCKS_REQUIRED(cs);
+    size_t HeldCount() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
+        return m_held.size();
+    }
+    //! The held set's memory, apart from DynamicMemoryUsage, which is the
+    //! live pool's.
+    size_t HeldUsage() const EXCLUSIVE_LOCKS_REQUIRED(cs) {
+        return m_held_usage;
+    }
+    static size_t HeldUsageOf(const CTransaction &tx, size_t parents);
     /** Check the entire staged batch before publishing any mutation. Unlike
      * ordinary single admission, an atomic batch does not evict existing txs. */
     bool CanFitRawTxBatch(const std::vector<const CTxMemPoolEntry *> &entries) const
