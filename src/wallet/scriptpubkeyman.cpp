@@ -6,12 +6,16 @@
 #include <common/args.h>
 #include <config.h>
 #include <key_io.h>
-#include <lotus_v2/commitment.h>
 #include <logging.h>
+#include <lotus_v2/commitment.h>
+#include <lotus_v2/multisig.h>
+#include <lotus_v2/signing.h>
 #include <node/types.h>
 #include <outputtype.h>
+#include <random.h>
 #include <script/descriptor.h>
 #include <script/sign.h>
+#include <support/cleanse.h>
 #include <util/bip32.h>
 #include <util/strencodings.h>
 #include <util/string.h>
@@ -156,6 +160,121 @@ IsMineResult IsMineInner(const LegacyScriptPubKeyMan &keystore,
 }
 
 } // namespace
+
+namespace {
+// Signs inside the key store: the secret is copied only into a cleansed local
+// buffer for the BIP340 call, and the result is verified against `xonly`.
+SigningResult SignNativeDigestWithKey(const CKey &key,
+                                      const std::array<uint8_t, 32> &xonly,
+                                      const lotus::v2::Hash32 &digest,
+                                      uint8_t mode,
+                                      std::vector<uint8_t> &signature) {
+    if (!key.IsValid() || key.size() != 32) {
+        return SigningResult::SIGNING_FAILED;
+    }
+    std::array<uint8_t, 32> secret{};
+    std::copy(key.begin(), key.end(), secret.begin());
+    std::array<uint8_t, 32> aux{};
+    GetStrongRandBytes(aux);
+    std::string error;
+    std::vector<uint8_t> result;
+    const bool signed_ok =
+        lotus::v2::SignBip340Message(secret, digest, mode, aux, result, error);
+    memory_cleanse(secret.data(), secret.size());
+    if (!signed_ok ||
+        lotus::v2::VerifyBip340Signature(xonly, result, digest, false) !=
+            lotus::v2::SignatureStatus::Valid) {
+        return SigningResult::SIGNING_FAILED;
+    }
+    signature = std::move(result);
+    return SigningResult::OK;
+}
+
+bool XOnlyMatches(const CPubKey &pubkey, const std::array<uint8_t, 32> &xonly) {
+    return pubkey.IsValid() && pubkey.size() >= 33 &&
+           std::equal(xonly.begin(), xonly.end(), pubkey.begin() + 1);
+}
+
+// Root of a canonical native m-of-n lookup script, or nullopt.
+std::optional<uint256> NativeMultisigLookupRoot(const CScript &script) {
+    uint8_t threshold;
+    std::vector<NativeXOnlyKey> keys;
+    if (!ParseNativeMultisigLookupScript(script, threshold, keys)) {
+        return std::nullopt;
+    }
+    lotus::v2::MultisigPolicy policy;
+    lotus::v2::Hash root;
+    std::string error;
+    if (!lotus::v2::MakeMultisigPolicy(threshold, keys, policy, error) ||
+        !lotus::v2::MultisigRoot(policy, root, error)) {
+        return std::nullopt;
+    }
+    uint256 branch;
+    std::copy(root.begin(), root.end(), branch.begin());
+    return branch;
+}
+} // namespace
+
+SigningResult LegacyScriptPubKeyMan::SignNativeDigest(
+    const std::array<uint8_t, 32> &xonly, const lotus::v2::Hash32 &digest,
+    uint8_t mode, std::vector<uint8_t> &signature) const {
+    LOCK(cs_KeyStore);
+    // Try both SEC parities: x-only keys P and -P share one native identity.
+    for (uint8_t parity : {2, 3}) {
+        std::vector<uint8_t> encoded{parity};
+        encoded.insert(encoded.end(), xonly.begin(), xonly.end());
+        const CPubKey pubkey(encoded);
+        if (!pubkey.IsFullyValid()) continue;
+        CKey key;
+        if (GetKey(pubkey.GetID(), key)) {
+            return SignNativeDigestWithKey(key, xonly, digest, mode, signature);
+        }
+    }
+    return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
+}
+
+bool LegacyScriptPubKeyMan::HaveNativeKey(
+    const std::array<uint8_t, 32> &xonly) const {
+    LOCK(cs_KeyStore);
+    for (uint8_t parity : {2, 3}) {
+        std::vector<uint8_t> encoded{parity};
+        encoded.insert(encoded.end(), xonly.begin(), xonly.end());
+        const CPubKey pubkey(encoded);
+        if (pubkey.IsFullyValid() && HaveKey(pubkey.GetID())) return true;
+    }
+    return false;
+}
+
+bool DescriptorScriptPubKeyMan::HaveNativeKey(
+    const std::array<uint8_t, 32> &xonly) const {
+    LOCK(cs_desc_man);
+    if (!HavePrivateKeys()) return false;
+    for (const auto &[pubkey, index] : m_map_pubkeys) {
+        if (!XOnlyMatches(pubkey, xonly)) continue;
+        // Locked: the descriptor's private keys cannot be expanded yet.
+        if (m_storage.IsLocked()) return true;
+        const auto provider = GetSigningProvider(index, true);
+        CKey key;
+        return provider && provider->GetKey(pubkey.GetID(), key);
+    }
+    return false;
+}
+
+SigningResult DescriptorScriptPubKeyMan::SignNativeDigest(
+    const std::array<uint8_t, 32> &xonly, const lotus::v2::Hash32 &digest,
+    uint8_t mode, std::vector<uint8_t> &signature) const {
+    LOCK(cs_desc_man);
+    for (const auto &[pubkey, index] : m_map_pubkeys) {
+        if (!XOnlyMatches(pubkey, xonly)) continue;
+        const auto provider = GetSigningProvider(index, true);
+        CKey key;
+        if (!provider || !provider->GetKey(pubkey.GetID(), key)) {
+            return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
+        }
+        return SignNativeDigestWithKey(key, xonly, digest, mode, signature);
+    }
+    return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
+}
 
 std::optional<CScript>
 LegacyScriptPubKeyMan::GetScriptForV2Branch(const uint256 &branch) const {
@@ -1799,6 +1918,11 @@ DescriptorScriptPubKeyMan::GetScriptForV2Branch(const uint256 &branch) const {
     if (m_v2_branch_index_size != m_map_script_pub_keys.size()) {
         m_v2_branch_scripts.clear();
         for (const auto &[script, index] : m_map_script_pub_keys) {
+            // A native m-of-n policy is owned through its lookup script.
+            if (const auto root = NativeMultisigLookupRoot(script)) {
+                m_v2_branch_scripts.emplace(*root, script);
+                continue;
+            }
             const auto provider = GetSigningProvider(script);
             CTxDestination dest;
             if (!provider || !ExtractDestination(script, dest)) continue;
