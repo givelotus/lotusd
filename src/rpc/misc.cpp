@@ -18,6 +18,7 @@
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <logging.h>
+#include <lotus_v2/multisig.h>
 #include <node/context.h>
 #include <outputtype.h>
 #include <policy/block/stakingrewards.h>
@@ -109,6 +110,65 @@ static RPCHelpMan validateaddress() {
     };
 }
 
+// createmultisig address_type=native: the xpimulti/1 policy of
+// lotus_v2/multisig.h. Its address is a type-0 (explicit root) native address.
+static UniValue NativeMultisigResult(const Config &config, int required,
+                                     const std::vector<CPubKey> &pubkeys,
+                                     const UniValue &key_strings) {
+    std::vector<lotus::v2::XOnlyKey> xonly;
+    for (const CPubKey &pubkey : pubkeys) {
+        if (!pubkey.IsFullyValid() || !pubkey.IsCompressed()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                               "native multisig requires compressed public "
+                               "keys");
+        }
+        lotus::v2::XOnlyKey key;
+        std::copy(pubkey.begin() + 1, pubkey.begin() + 33, key.begin());
+        xonly.push_back(key);
+    }
+    lotus::v2::MultisigPolicy policy;
+    lotus::v2::Hash root;
+    std::string error;
+    if (required < 1 ||
+        !lotus::v2::MakeMultisigPolicy(size_t(required), xonly, policy,
+                                       error) ||
+        !lotus::v2::MultisigRoot(policy, root, error)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           error.empty() ? "invalid native multisig" : error);
+    }
+    NativeDestination dest;
+    dest.type = 0;
+    std::copy(root.begin(), root.end(), dest.payload.begin());
+
+    std::string text = strprintf("xpimulti(%d", required);
+    for (const UniValue &key : key_strings.getValues()) {
+        text += "," + key.get_str();
+    }
+    text += ")";
+    FlatSigningProvider provider;
+    std::string parse_error;
+    const auto descriptor = Parse(text, provider, parse_error);
+    if (!descriptor) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, parse_error);
+    }
+
+    UniValue keys_out(UniValue::VARR);
+    for (const auto &key : policy.keys) {
+        keys_out.push_back(HexStr(key));
+    }
+    size_t leaves = 1;
+    for (size_t i = 1; i <= policy.threshold; ++i) {
+        leaves = leaves * (policy.keys.size() - policy.threshold + i) / i;
+    }
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("address", EncodeDestination(dest, config));
+    result.pushKV("descriptor", descriptor->ToString());
+    result.pushKV("root", HexStr(root));
+    result.pushKV("xonly_keys", keys_out);
+    result.pushKV("leaves", uint64_t(leaves));
+    return result;
+}
+
 static RPCHelpMan createmultisig() {
     return RPCHelpMan{
         "createmultisig",
@@ -126,6 +186,10 @@ static RPCHelpMan createmultisig() {
                  {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
                   "The hex-encoded public key"},
              }},
+            {"address_type", RPCArg::Type::STR, RPCArg::Default{"legacy"},
+             "\"legacy\" (P2SH CHECKMULTISIG) or \"native\": the xpimulti/1 "
+             "policy, a native root over every nrequired-key leaf of the "
+             "sorted x-only keys (compressed keys, at most 16)"},
         },
         RPCResult{
             RPCResult::Type::OBJ,
@@ -135,9 +199,21 @@ static RPCHelpMan createmultisig() {
                 {RPCResult::Type::STR, "address",
                  "The value of the new multisig address."},
                 {RPCResult::Type::STR_HEX, "redeemScript",
-                 "The string value of the hex-encoded redemption script."},
+                 /*optional=*/true,
+                 "The string value of the hex-encoded redemption script "
+                 "(legacy only)."},
                 {RPCResult::Type::STR, "descriptor",
                  "The descriptor for this multisig"},
+                {RPCResult::Type::STR_HEX, "root", /*optional=*/true,
+                 "The native branch root the address commits to (native "
+                 "only)."},
+                {RPCResult::Type::ARR,
+                 "xonly_keys",
+                 /*optional=*/true,
+                 "The policy's x-only keys in ascending order (native only)",
+                 {{RPCResult::Type::STR_HEX, "", "x-only public key"}}},
+                {RPCResult::Type::NUM, "leaves", /*optional=*/true,
+                 "The number of signer-subset leaves (native only)."},
             }},
         RPCExamples{
             "\nCreate a multisig address from 2 public keys\n" +
@@ -174,6 +250,17 @@ static RPCHelpMan createmultisig() {
                                        strprintf("Invalid public key: %s\n",
                                                  keys[i].get_str()));
                 }
+            }
+
+            const std::string address_type = request.params[2].isNull()
+                                                 ? "legacy"
+                                                 : request.params[2].get_str();
+            if (address_type == "native") {
+                return NativeMultisigResult(config, required, pubkeys, keys);
+            }
+            if (address_type != "legacy") {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "address_type must be legacy or native");
             }
 
             // Get the output type
