@@ -162,6 +162,7 @@ class NetTest(BitcoinTestFramework):
                 "bytesrecv",
                 "bytesrecv",
                 "bytes_inflight",
+                "inv_to_send",
             ],
         ):
             assert field in peer_info[node][peer].keys()
