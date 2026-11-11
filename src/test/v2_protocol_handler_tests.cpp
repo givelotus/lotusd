@@ -1812,6 +1812,109 @@ BOOST_AUTO_TEST_CASE(fast_trickle_does_not_expose_held_back_local_tx) {
     SetMockTime(0);
 }
 
+BOOST_AUTO_TEST_CASE(live_mempool_getshorttx_only_serves_announced_txs) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman =
+        std::make_unique<ConnmanTestMsg>(config, 123, 456, *m_node.addrman);
+    PeerManager::Options peer_opts;
+    peer_opts.deterministic_rng = true;
+    auto peerman =
+        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                          *m_node.mempool, nullptr, peer_opts);
+    CConnman::Options opts;
+    opts.m_msgproc = {peerman.get()};
+    opts.nSendBufferMaxSize = 1024 * 1024;
+    connman->Init(opts);
+    SetMockTime(1'700'000'000);
+    CAddress addr(MakeTestIp(0xa0b0c0b0), NODE_NONE);
+    CNode node(/*id=*/960, nullptr, addr, 0, 0, 0, CAddress(), "",
+               ConnectionType::OUTBOUND_FULL_RELAY, false);
+    connman->Handshake(node, true, NODE_NETWORK, NODE_NETWORK, PROTOCOL_VERSION,
+                       true);
+    // Prime the ordinary clock so that it does not fire while time is frozen.
+    BOOST_REQUIRE(peerman->SendMessages(config, &node));
+    WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
+
+    FastRandomContext rng(uint256{78});
+    auto tx = MakeNonCoinbaseTx(rng, 0xb1);
+    BOOST_REQUIRE(tx);
+    {
+        // Give the entry a mempool sequence as validation does.
+        LOCK2(cs_main, m_node.mempool->cs);
+        TestMemPoolEntryHelper entry;
+        m_node.mempool->addUnchecked(
+            entry.Sequence(m_node.mempool->GetSequence()).FromTx(tx));
+        m_node.mempool->GetAndIncrementSequence();
+    }
+    peerman->RelayTransaction(tx->GetId());
+
+    auto sent = [&]() {
+        std::vector<std::pair<std::string, uint256>> out;
+        V1TransportDeserializer deser(config, node.GetId());
+        LOCK(node.cs_vSend);
+        for (const auto &chunk : node.vSendMsg) {
+            Span<const uint8_t> bytes{chunk};
+            while (!bytes.empty()) {
+                BOOST_REQUIRE_GE(deser.Read(config, bytes), 0);
+                if (!deser.Complete()) {
+                    continue;
+                }
+                bool rejected = false;
+                auto msg = deser.GetMessage(0us, rejected);
+                BOOST_REQUIRE(!rejected);
+                if (msg.m_type == NetMsgType::INV) {
+                    std::vector<CInv> invs;
+                    msg.m_recv >> invs;
+                    for (const auto &inv : invs) {
+                        out.emplace_back(msg.m_type, inv.hash);
+                    }
+                } else if (msg.m_type == NetMsgType::SHORTTX) {
+                    ShortTxResponse response;
+                    msg.m_recv >> response;
+                    for (const auto &sent_tx : response.txs) {
+                        out.emplace_back(msg.m_type, sent_tx->GetId());
+                    }
+                }
+            }
+        }
+        node.vSendMsg.clear();
+        return out;
+    };
+    std::chrono::microseconds recv_time{GetTime<std::chrono::microseconds>()};
+    auto request = [&]() {
+        const auto [k0, k1] =
+            DeriveReconSipHashKey(ReconScope::LIVE_MEMPOOL, uint256{}, 0);
+        ShortTxRequest req;
+        req.scope = static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL);
+        req.salt_k0 = k0;
+        req.salt_k1 = k1;
+        req.short_ids = {ComputeMerklixShortId(k0, k1, tx->GetId())};
+        DataStream ss{};
+        ss << req;
+        std::atomic<bool> interrupt{false};
+        // Stay clear of the per-peer rate limit window.
+        recv_time += 2s;
+        peerman->ProcessMessage(config, node, NetMsgType::GETSHORTTX, ss,
+                                recv_time, interrupt);
+        return sent();
+    };
+    using Sent = std::vector<std::pair<std::string, uint256>>;
+
+    // Not announced yet: a short-ID request must not fetch it.
+    BOOST_CHECK(request().empty());
+
+    // Once the ordinary trickle has announced it, it can be fetched.
+    SetMockTime(1'700'000'060);
+    BOOST_REQUIRE(peerman->SendMessages(config, &node));
+    BOOST_CHECK(sent() == Sent({{NetMsgType::INV, tx->GetId()}}));
+    BOOST_CHECK(request() == Sent({{NetMsgType::SHORTTX, tx->GetId()}}));
+
+    peerman->FinalizeNode(config, node);
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->clear());
+    SetMockTime(0);
+}
+
 BOOST_AUTO_TEST_CASE(inventory_broadcast_constants) {
     // Verify Stage H1 inventory broadcast constants
     static_assert(INBOUND_INVENTORY_BROADCAST_INTERVAL ==
