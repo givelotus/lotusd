@@ -247,6 +247,11 @@ void SnowstormNode::Impl::handle_poll(PeerId peer, detail::PeerState &state, Byt
     }
     const auto &poll = std::get<Poll>(*parsed.message);
     const auto &header = poll.header;
+    // §8.1: a tip that's off answers every poll so, and is no fixed voter at its peers.
+    if (has_tip_ && !on_) {
+        send_abstain(peer, header, AbstainReason::resource_limited);
+        return;
+    }
     // Step 2: tip.
     if (!has_tip_ || header.tip_context != tip_) {
         send_abstain(peer, header, AbstainReason::tip_mismatch);

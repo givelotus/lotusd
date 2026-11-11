@@ -485,6 +485,8 @@ private:
 
     // Tip state (§5.1).
     bool has_tip_{};
+    /** §8.1: on for this tip, decided at its TipChanged. Off from construction. */
+    bool on_{};
     TipContext tip_{};
     ShortIdKey key_{};
     TipGeneration generation_{};
