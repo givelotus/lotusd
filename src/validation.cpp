@@ -304,6 +304,13 @@ public:
         const bool m_test_accept;
         const unsigned int m_heightOverride;
         /**
+         * The entry sequence used when m_bypass_limits is set. Bitcoin ABC
+         * re-adds the whole mempool after a reorg, so the transactions that
+         * were already in it keep their sequence; transactions from
+         * disconnected blocks use 0.
+         */
+        const uint64_t m_entry_sequence_override;
+        /**
          * When true, the mempool will not be trimmed when any transactions are
          * submitted in Finalize(). Instead, limits should be enforced at the
          * end to ensure the package is not partially submitted.
@@ -321,7 +328,8 @@ public:
                                      bool bypass_limits,
                                      std::vector<COutPoint> &coins_to_uncache,
                                      bool test_accept,
-                                     unsigned int heightOverride) {
+                                     unsigned int heightOverride,
+                                     uint64_t entrySequenceOverride) {
             return ATMPArgs{
                 config,
                 accept_time,
@@ -329,6 +337,7 @@ public:
                 coins_to_uncache,
                 test_accept,
                 heightOverride,
+                entrySequenceOverride,
                 /*package_submission=*/false,
                 /*package_feerates=*/false,
             };
@@ -348,6 +357,7 @@ public:
                 coins_to_uncache,
                 /*test_accept=*/true,
                 /*height_override=*/0,
+                /*entry_sequence_override=*/0,
                 // not submitting to mempool
                 /*package_submission=*/false,
                 /*package_feerates=*/false,
@@ -365,6 +375,7 @@ public:
                 coins_to_uncache,
                 /*test_accept=*/false,
                 /*height_override=*/0,
+                /*entry_sequence_override=*/0,
                 /*package_submission=*/true,
                 /*package_feerates=*/true,
             };
@@ -379,6 +390,7 @@ public:
                 /*coins_to_uncache=*/package_args.m_coins_to_uncache,
                 /*test_accept=*/package_args.m_test_accept,
                 /*height_override=*/package_args.m_heightOverride,
+                /*entry_sequence_override=*/0,
                 // do not LimitMempoolSize in Finalize()
                 /*package_submission=*/true,
                 // only 1 transaction
@@ -392,12 +404,13 @@ public:
         // functions above instead.
         ATMPArgs(const Config &config, int64_t accept_time, bool bypass_limits,
                  std::vector<COutPoint> &coins_to_uncache, bool test_accept,
-                 unsigned int height_override, bool package_submission,
-                 bool package_feerates)
+                 unsigned int height_override, uint64_t entry_sequence_override,
+                 bool package_submission, bool package_feerates)
             : m_config{config}, m_accept_time{accept_time},
               m_bypass_limits{bypass_limits},
               m_coins_to_uncache{coins_to_uncache}, m_test_accept{test_accept},
               m_heightOverride{height_override},
+              m_entry_sequence_override{entry_sequence_override},
               m_package_submission{package_submission},
               m_package_feerates(package_feerates) {}
     };
@@ -738,10 +751,16 @@ bool MemPoolAccept::PreChecks(ATMPArgs &args, Workspace &ws) {
         return false;
     }
 
+    // Set entry_sequence to 0 when bypass_limits is used; this allows txs from
+    // a block reorg to be marked earlier than any child txs that were already
+    // in the mempool. Transactions that were in the mempool before the reorg
+    // keep their sequence (m_entry_sequence_override).
+    const uint64_t entry_sequence =
+        bypass_limits ? args.m_entry_sequence_override : m_pool.GetSequence();
     ws.m_entry = std::make_unique<CTxMemPoolEntry>(
         ptx, ws.m_base_fees, nAcceptTime,
         heightOverride ? heightOverride : m_active_chainstate.m_chain.Height(),
-        m_pool.GetSequence(), ws.m_sig_checks_standard, lock_points.value());
+        entry_sequence, ws.m_sig_checks_standard, lock_points.value());
 
     ws.m_vsize = ws.m_entry->GetTxVirtualSize();
 
@@ -1415,7 +1434,8 @@ MempoolAcceptResult AcceptToMemoryPool(Chainstate &active_chainstate,
                                        const CTransactionRef &tx,
                                        int64_t accept_time, bool bypass_limits,
                                        bool test_accept,
-                                       unsigned int heightOverride) {
+                                       unsigned int heightOverride,
+                                       uint64_t entrySequenceOverride) {
     AssertLockHeld(::cs_main);
     assert(active_chainstate.GetMempool() != nullptr);
     CTxMemPool &pool{*active_chainstate.GetMempool()};
@@ -1423,7 +1443,7 @@ MempoolAcceptResult AcceptToMemoryPool(Chainstate &active_chainstate,
     std::vector<COutPoint> coins_to_uncache;
     auto args = MemPoolAccept::ATMPArgs::SingleAccept(
         active_chainstate.m_chainman.GetConfig(), accept_time, bypass_limits,
-        coins_to_uncache, test_accept, heightOverride);
+        coins_to_uncache, test_accept, heightOverride, entrySequenceOverride);
     MempoolAcceptResult result = MemPoolAccept(pool, active_chainstate)
                                      .AcceptSingleTransaction(tx, args);
     if (result.m_result_type != MempoolAcceptResult::ResultType::VALID) {
