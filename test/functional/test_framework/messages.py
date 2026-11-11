@@ -27,7 +27,7 @@ import unittest
 from base64 import b64decode, b64encode
 from enum import IntEnum
 from io import BytesIO
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from test_framework.siphash import siphash256
 from test_framework.util import assert_equal, uint256_hex
@@ -1661,6 +1661,7 @@ class AvalancheProof:
         "master",
         "stakes",
         "payout_script",
+        "treasury_payouts",
         "signature",
         "limited_proofid",
         "proofid",
@@ -1674,6 +1675,7 @@ class AvalancheProof:
         signed_stakes=None,
         payout_script=b"",
         signature=b"",
+        treasury_payouts=None,
     ):
         self.sequence: int = sequence
         self.expiration: int = expiration
@@ -1684,6 +1686,9 @@ class AvalancheProof:
         ]
 
         self.payout_script = payout_script
+        # The staker's treasury vote, as (script, weight) pairs. Empty votes
+        # for the built-in treasury slate.
+        self.treasury_payouts: List[Tuple[bytes, int]] = treasury_payouts or []
         self.signature = signature
 
         self.limited_proofid: int = None
@@ -1697,6 +1702,7 @@ class AvalancheProof:
         ss = self.sequence.to_bytes(8, "little")
         ss += self.expiration.to_bytes(8, "little", signed=True)
         ss += ser_string(self.payout_script)
+        ss += self.ser_treasury_payouts()
         ss += ser_compact_size(len(self.stakes))
         # Use unsigned stakes
         for s in self.stakes:
@@ -1708,6 +1714,12 @@ class AvalancheProof:
         # make it an int, for comparing with Delegation.proofid
         self.proofid = uint256_from_str(h)
 
+    def ser_treasury_payouts(self) -> bytes:
+        return ser_compact_size(len(self.treasury_payouts)) + b"".join(
+            ser_string(script) + weight.to_bytes(4, "little")
+            for script, weight in self.treasury_payouts
+        )
+
     def get_score(self):
         return sum([stake.stake.amount for stake in self.stakes]) // 1000000
 
@@ -1717,6 +1729,10 @@ class AvalancheProof:
         self.master = deser_string(f)
         self.stakes = deser_vector(f, AvalancheSignedStake)
         self.payout_script = deser_string(f)
+        self.treasury_payouts = [
+            (deser_string(f), int.from_bytes(f.read(4), "little"))
+            for _ in range(deser_compact_size(f))
+        ]
         self.signature = f.read(64)
         self.compute_proof_id()
 
@@ -1727,6 +1743,7 @@ class AvalancheProof:
             + ser_string(self.master)
             + ser_vector(self.stakes)
             + ser_string(self.payout_script)
+            + self.ser_treasury_payouts()
             + self.signature
         )
 
@@ -1738,6 +1755,7 @@ class AvalancheProof:
             f"expiration={self.expiration}, "
             f"master={self.master.hex()}, "
             f"payout_script={self.payout_script.hex()}, "
+            f"treasury_payouts={[(s.hex(), w) for s, w in self.treasury_payouts]}, "
             f"signature={b64encode(self.signature)}, "
             f"stakes={self.stakes})"
         )

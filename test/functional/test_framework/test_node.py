@@ -571,6 +571,7 @@ class TestNode:
         master: str,
         stakes: List[Dict[str, Any]],
         payoutAddress: str = ADDRESS_ECREG_UNSPENDABLE,
+        treasurypayouts: Optional[List[str]] = None,
     ) -> str:
         return self.__getattr__("buildavalancheproof")(
             sequence=sequence,
@@ -578,6 +579,7 @@ class TestNode:
             master=master,
             stakes=stakes,
             payoutAddress=payoutAddress,
+            treasurypayouts=treasurypayouts or [],
         )
 
     def setmocktime(self, timestamp):
