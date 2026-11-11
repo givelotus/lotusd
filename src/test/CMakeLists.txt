@@ -245,6 +245,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		mempool_tests.cpp
 		native_batch_admission_tests.cpp
 		native_coin_provenance_tests.cpp
+		outside_mempool_tests.cpp
 		merkle_tests.cpp
 		metrics_tests.cpp
 		merkleblock_tests.cpp
