@@ -198,6 +198,8 @@ static RPCHelpMan getpeerinfo() {
                     {RPCResult::Type::NUM, "addr_rate_limited",
                      "The total number of addresses dropped due to rate "
                      "limiting"},
+                    {RPCResult::Type::NUM, "last_inv_sequence",
+                     "Mempool sequence number of this peer's last INV"},
                     {RPCResult::Type::STR, "network",
                      "Network (" +
                          Join(GetNetworkNames(/* append_unroutable */ true),
@@ -500,6 +502,7 @@ static RPCHelpMan getpeerinfo() {
                     obj.pushKV("addr_processed", statestats.m_addr_processed);
                     obj.pushKV("addr_rate_limited",
                                statestats.m_addr_rate_limited);
+                    obj.pushKV("last_inv_sequence", statestats.m_last_inv_seq);
                 }
                 UniValue permissions(UniValue::VARR);
                 for (const auto &permission :
