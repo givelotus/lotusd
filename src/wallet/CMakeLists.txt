@@ -26,6 +26,7 @@ add_library(wallet
 	fees.cpp
 	interfaces.cpp
 	load.cpp
+	native.cpp
 	receive.cpp
 	rpcwallet.cpp
 	rpc/backup.cpp
