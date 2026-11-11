@@ -3,12 +3,10 @@
 #include <wallet/rpc/native_psbt.h>
 
 #include <interfaces/chain.h>
-#include <key.h>
-#include <random.h>
 #include <rpc/native_psbt.h>
 #include <rpc/server.h>
 #include <rpc/util.h>
-#include <support/cleanse.h>
+#include <wallet/native.h>
 #include <wallet/rpc/util.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
@@ -74,32 +72,23 @@ UniValue WalletProcessNativePsbtRPC(const JSONRPCRequest &request,
     if (!sign && request.params[2].isNull()) context.allow_partial_modes = true;
     if (sign) {
         EnsureWalletIsUnlocked(&wallet);
-        LOCK(wallet.cs_wallet);
-        auto manager = wallet.GetLegacyScriptPubKeyMan();
-        if (!manager) {
-            throw JSONRPCError(RPC_WALLET_ERROR,
-                               "native PSBT key lookup currently requires a "
-                               "legacy key-store wallet");
-        }
-        NativePsbtKeyLookup keys = [manager](std::span<const uint8_t> xonly,
-                                             std::array<uint8_t, 32> &secret) {
-            // Try both SEC parities. The x-only policy and BIP340 helper
-            // verify the key relation and apply scalar normalization.
-            for (uint8_t parity : {2, 3}) {
-                std::vector<uint8_t> encoded{parity};
-                encoded.insert(encoded.end(), xonly.begin(), xonly.end());
-                const CPubKey public_key(encoded);
-                CKey key;
-                if (manager->GetKey(public_key.GetID(), key)) {
-                    std::copy(key.begin(), key.end(), secret.begin());
-                    return true;
-                }
+        {
+            // Describe the wallet's own inputs (the program arguments and a
+            // signature request per key) when the document lacks them.
+            LOCK(wallet.cs_wallet);
+            NativePsbtData data;
+            if (!psbt.Inspect(data, error) ||
+                !AddNativePsbtRequests(
+                    wallet, psbt,
+                    CMutableTransaction::FromV2Transaction(data.tx_template),
+                    error)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, error);
             }
-            return false;
-        };
-        std::array<uint8_t, 32> aux;
-        GetStrongRandBytes(aux);
-        if (!SignNativePsbt(psbt, context, keys, aux, slots, error)) {
+        }
+        // Keys stay in the wallet's key stores: the signer is handed only the
+        // digest and returns a verified signature.
+        if (!SignNativePsbt(psbt, context, WalletNativePsbtSigner(wallet),
+                            slots, error)) {
             throw JSONRPCError(RPC_WALLET_ERROR, error);
         }
     }
@@ -117,4 +106,47 @@ UniValue WalletProcessNativePsbtRPC(const JSONRPCRequest &request,
     result.pushKV("signed_slots", slots);
     if (!complete) result.pushKV("error", error);
     return result;
+}
+
+std::string WalletCreateNativePsbt(const JSONRPCRequest &request,
+                                   const CWallet &wallet,
+                                   const CMutableTransaction &tx, bool sign) {
+    using namespace lotus::v2;
+    auto *node = wallet.chain().context();
+    if (!node) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "native PSBT requires an in-process node chain");
+    }
+    JSONRPCRequest node_request = request;
+    node_request.context = node;
+    const auto context = rpc::NativePsbtNodeContext(node_request);
+    // The creator takes the unsigned template: programs and proofs, but no
+    // arguments. Arguments travel as PSBT records.
+    CMutableTransaction unsigned_tx = tx;
+    for (CTxIn &in : unsigned_tx.vin) {
+        for (auto &witness : in.vWitnesses) {
+            witness.arguments.clear();
+        }
+    }
+    NativePsbt psbt;
+    std::string error;
+    if (!CreateNativePsbt(unsigned_tx.ToV2Transaction(), context.chain_id, psbt,
+                          error)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+    }
+    {
+        LOCK(wallet.cs_wallet);
+        if (!AddNativePsbtRequests(wallet, psbt, unsigned_tx, error)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, error);
+        }
+    }
+    if (!UpdateNativePsbt(psbt, context, error)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+    }
+    size_t slots = 0;
+    if (sign && !SignNativePsbt(psbt, context, WalletNativePsbtSigner(wallet),
+                                slots, error)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, error);
+    }
+    return rpc::EncodeNativePsbtBase64(psbt);
 }
