@@ -104,25 +104,6 @@ bool IsDefaultTreasuryExplicitlyDisabled() {
     return false;
 }
 
-bool IsDefaultTreasuryExplicitlyEnabled() {
-    if (IsDefaultTreasuryExplicitlyDisabled()) {
-        return false;
-    }
-    if (gArgs.IsArgSet("-avalanchetreasuryaddress") &&
-        !gArgs.GetArgs("-avalanchetreasuryaddress").empty()) {
-        return true;
-    }
-    if (gArgs.IsArgSet("-avalanchedefaulttreasury") &&
-        gArgs.GetBoolArg("-avalanchedefaulttreasury", false)) {
-        return true;
-    }
-    if (gArgs.IsArgSet("-avalancheusedefaulttreasury") &&
-        gArgs.GetBoolArg("-avalancheusedefaulttreasury", false)) {
-        return true;
-    }
-    return false;
-}
-
 } // namespace
 
 bool IsValidTreasuryOutputs(const std::vector<CTxOut> &outputs,
@@ -556,6 +537,7 @@ bool TreasuryContenderCache::finalize(const TreasuryContenderId &contenderId) {
     return contenders.modify(it, [](TreasuryContenderEntry &entry) {
         entry.status |= TreasuryContenderStatus::TREASURY_ACCEPTED |
                         TreasuryContenderStatus::TREASURY_IN_WINNER_SET;
+        entry.status &= ~TreasuryContenderStatus::TREASURY_LOCAL_WINNER;
     });
 }
 
@@ -599,6 +581,13 @@ int TreasuryContenderCache::getVoteStatus(
     }
 
     prevblockhashout = it->prevblockhash;
+    // Like a stake contender, a treasury contender is pending until we know
+    // our own winner for its block, to avoid convergence issues.
+    if (!hasTally(it->prevblockhash) &&
+        manualWinners.get<by_treasury_prevblockhash>().count(
+            it->prevblockhash) == 0) {
+        return -2;
+    }
     if (it->isAccepted()) {
         return 0;
     }
@@ -702,9 +691,10 @@ bool TreasuryContenderCache::setTally(
     return true;
 }
 
-bool TreasuryContenderCache::getWinner(const BlockHash &prevblockhash,
-                                       std::vector<CTxOut> &outputs) const {
-    outputs.clear();
+bool TreasuryContenderCache::getWinners(
+    const BlockHash &prevblockhash,
+    std::vector<std::vector<CTxOut>> &winners) const {
+    winners.clear();
     if (prevblockhash.IsNull()) {
         return false;
     }
@@ -712,78 +702,51 @@ bool TreasuryContenderCache::getWinner(const BlockHash &prevblockhash,
     auto &mwView = manualWinners.get<by_treasury_prevblockhash>();
     auto mwIt = mwView.find(prevblockhash);
     if (mwIt != manualWinners.end() && !mwIt->outputs.empty()) {
-        outputs = mwIt->outputs;
-        return true;
+        winners.push_back(mwIt->outputs);
     }
 
-    std::vector<const TreasuryContenderEntry *> winners;
+    std::vector<const TreasuryContenderEntry *> winnerSet;
     auto &view = contenders.get<by_treasury_prevblockhash>();
     auto [begin, end] = view.equal_range(prevblockhash);
     for (auto it = begin; it != end; ++it) {
-        if (it->isInWinnerSet() || it->isAccepted()) {
-            winners.push_back(&(*it));
+        if (it->isInWinnerSet()) {
+            winnerSet.push_back(&(*it));
         }
     }
 
-    if (!winners.empty()) {
-        std::sort(winners.begin(), winners.end(),
-                  [](const TreasuryContenderEntry *lhs,
-                     const TreasuryContenderEntry *rhs) {
-                      if (lhs->isInWinnerSet() != rhs->isInWinnerSet()) {
-                          return lhs->isInWinnerSet();
-                      }
-                      // A winner finalized by polling is preferred over our
-                      // own tally's pick.
-                      if (lhs->isLocalWinner() != rhs->isLocalWinner()) {
-                          return rhs->isLocalWinner();
-                      }
-                      if (lhs->isAccepted() != rhs->isAccepted()) {
-                          return lhs->isAccepted();
-                      }
-                      if (lhs->score != rhs->score) {
-                          return lhs->score > rhs->score;
-                      }
-                      return lhs->getTreasuryContenderId() <
-                             rhs->getTreasuryContenderId();
-                  });
-
-        outputs = winners.front()->outputs;
-        return !outputs.empty();
+    std::sort(winnerSet.begin(), winnerSet.end(),
+              [](const TreasuryContenderEntry *lhs,
+                 const TreasuryContenderEntry *rhs) {
+                  // A winner finalized by polling is preferred over our own
+                  // tally's pick.
+                  if (lhs->isLocalWinner() != rhs->isLocalWinner()) {
+                      return rhs->isLocalWinner();
+                  }
+                  if (lhs->isAccepted() != rhs->isAccepted()) {
+                      return lhs->isAccepted();
+                  }
+                  if (lhs->score != rhs->score) {
+                      return lhs->score > rhs->score;
+                  }
+                  return lhs->getTreasuryContenderId() <
+                         rhs->getTreasuryContenderId();
+              });
+    for (const TreasuryContenderEntry *entry : winnerSet) {
+        winners.push_back(entry->outputs);
     }
 
-    if (IsDefaultTreasuryExplicitlyDisabled()) {
+    return !winners.empty();
+}
+
+bool TreasuryContenderCache::getWinner(const BlockHash &prevblockhash,
+                                       std::vector<CTxOut> &outputs) const {
+    outputs.clear();
+    std::vector<std::vector<CTxOut>> winners;
+    if (!getWinners(prevblockhash, winners)) {
         return false;
     }
-
-    if (!defaultTreasuryOutputs.empty() || IsDefaultTreasuryExplicitlyEnabled()) {
-        std::vector<std::pair<CScript, uint32_t>> activeTemplate;
-        if (gArgs.IsArgSet("-avalanchetreasuryaddress")) {
-            const auto rawArgs = gArgs.GetArgs("-avalanchetreasuryaddress");
-            if (!ParseTreasuryAddressArgs(rawArgs, activeTemplate)) {
-                return false;
-            }
-        } else if (!defaultTreasuryOutputs.empty()) {
-            activeTemplate = defaultTreasuryOutputs;
-        } else {
-            activeTemplate = Params().GetConsensus().defaultTreasuryOutputs;
-        }
-
-        Amount totalTreasuryReward = m_defaultTreasuryReward;
-        if (totalTreasuryReward <= Amount::zero()) {
-            if (begin != end && begin->GetTotalValue() > Amount::zero()) {
-                totalTreasuryReward = begin->GetTotalValue();
-            } else {
-                totalTreasuryReward = GetTreasuryRewardsAmount(
-                    GetBlockSubsidy(1, Params().GetConsensus()));
-            }
-        }
-
-        outputs = ComputeProportionalTreasuryOutputs(activeTemplate,
-                                                     totalTreasuryReward);
-        return !outputs.empty();
-    }
-
-    return false;
+    outputs = std::move(winners.front());
+    return true;
 }
 
 } // namespace avalanche
@@ -794,59 +757,57 @@ bool TreasuryPolicy::operator()(BlockPolicyValidationState &state) {
         return true;
     }
 
-    std::vector<CTxOut> winnerOutputs;
-    if (!m_avalanche.getTreasuryRewardWinner(m_blockIndex.pprev->GetBlockHash(),
-                                             winnerOutputs) ||
-        winnerOutputs.empty()) {
-        // No local treasury winner has been finalized for this block yet.
+    std::vector<std::vector<CTxOut>> winners;
+    if (!m_avalanche.getTreasuryRewardWinners(
+            m_blockIndex.pprev->GetBlockHash(), winners)) {
+        LogDebug(BCLog::AVALANCHE, "Treasury for block %s: not ready yet\n",
+                 m_blockIndex.GetBlockHash().ToString());
         return true;
     }
 
     const Amount minTreasuryReward = GetTreasuryRewardsAmount(m_blockSubsidy);
-    Amount matchedValue = Amount::zero();
-    std::vector<bool> used(m_block.vtx[0]->vout.size(), false);
-
-    for (const CTxOut &expected : winnerOutputs) {
-        bool found = false;
-        for (size_t i = 0; i < m_block.vtx[0]->vout.size(); ++i) {
-            if (used[i]) {
-                continue;
-            }
-            const CTxOut &candidate = m_block.vtx[0]->vout[i];
-            if (CoinbaseOutputPaysScript(candidate, expected.scriptPubKey)) {
-                if (expected.nValue <= Amount::zero() ||
-                    candidate.nValue >= expected.nValue) {
-                    used[i] = true;
-                    matchedValue += candidate.nValue;
-                    found = true;
-                    break;
+    const auto &coinbaseOutputs = m_block.vtx[0]->vout;
+    auto paysWinner = [&](const std::vector<CTxOut> &winnerOutputs) {
+        Amount matchedValue = Amount::zero();
+        std::vector<bool> used(coinbaseOutputs.size(), false);
+        for (const CTxOut &expected : winnerOutputs) {
+            bool found = false;
+            for (size_t i = 0; i < coinbaseOutputs.size(); ++i) {
+                if (used[i] || !CoinbaseOutputPaysScript(coinbaseOutputs[i],
+                                                         expected.scriptPubKey) ||
+                    coinbaseOutputs[i].nValue < expected.nValue) {
+                    continue;
                 }
+                used[i] = true;
+                matchedValue += coinbaseOutputs[i].nValue;
+                found = true;
+                break;
+            }
+            if (!found) {
+                return false;
             }
         }
-        if (!found) {
-            LogPrintf("Block %s violates treasury reward policy: missing "
-                      "treasury output\n",
-                      m_blockIndex.GetBlockHash().ToString());
-            return state.Invalid(
-                BlockPolicyValidationResult::POLICY_VIOLATION,
-                "bad-cb-treasury-reward",
-                strprintf("Block %s violates treasury reward policy",
-                          m_blockIndex.GetBlockHash().ToString()));
+        return matchedValue >= minTreasuryReward;
+    };
+
+    for (size_t i = 0; i < winners.size(); ++i) {
+        if (paysWinner(winners[i])) {
+            if (i > 0) {
+                LogDebug(BCLog::AVALANCHE,
+                         "Treasury for block %s: pays an alternative winner\n",
+                         m_blockIndex.GetBlockHash().ToString());
+            }
+            return true;
         }
     }
 
-    if (matchedValue < minTreasuryReward) {
-        LogPrintf("Block %s violates treasury reward policy: insufficient "
-                  "treasury payout\n",
-                  m_blockIndex.GetBlockHash().ToString());
-        return state.Invalid(
-            BlockPolicyValidationResult::POLICY_VIOLATION,
-            "bad-cb-treasury-reward",
-            strprintf("Block %s violates treasury reward policy",
-                      m_blockIndex.GetBlockHash().ToString()));
-    }
-
-    return true;
+    LogPrintf("Block %s violates treasury reward policy: it does not pay a "
+              "treasury winner\n",
+              m_blockIndex.GetBlockHash().ToString());
+    return state.Invalid(
+        BlockPolicyValidationResult::POLICY_VIOLATION, "bad-cb-treasury-reward",
+        strprintf("Block %s violates treasury reward policy",
+                  m_blockIndex.GetBlockHash().ToString()));
 }
 
 bool IsTreasuryActivated(const Consensus::Params &params,

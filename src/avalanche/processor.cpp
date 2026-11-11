@@ -806,22 +806,8 @@ bool Processor::registerVotes(NodeId nodeid, const Response &response,
         const auto &item = update.getVoteItem();
         const VoteStatus status = update.getStatus();
 
-        if (std::holds_alternative<const TreasuryContenderId>(item)) {
-            const auto &contenderId = std::get<const TreasuryContenderId>(item);
-            if (status == VoteStatus::Accepted) {
-                acceptTreasuryContender(contenderId);
-            } else if (status == VoteStatus::Finalized) {
-                finalizeTreasuryContender(contenderId);
-                setRecentlyFinalized(contenderId);
-            } else if (status == VoteStatus::Rejected ||
-                       status == VoteStatus::Invalid) {
-                rejectTreasuryContender(contenderId);
-            }
-            continue;
-        }
-
-        // Treasury handles provisional decisions above. Other item kinds
-        // update finalized state only after the vote has actually finalized.
+        // Only finalized decisions are handled here. Contender decisions are
+        // applied in net_processing.
         if (status != VoteStatus::Finalized && status != VoteStatus::Invalid) {
             continue;
         }
@@ -2059,6 +2045,13 @@ bool Processor::getTreasuryRewardWinner(const BlockHash &prevBlockHash,
                                         std::vector<CTxOut> &outputs) const {
     LOCK(cs_treasury);
     return m_treasuryContenderCache.getWinner(prevBlockHash, outputs);
+}
+
+bool Processor::getTreasuryRewardWinners(
+    const BlockHash &prevBlockHash,
+    std::vector<std::vector<CTxOut>> &winners) const {
+    LOCK(cs_treasury);
+    return m_treasuryContenderCache.getWinners(prevBlockHash, winners);
 }
 
 bool Processor::setTreasuryRewardWinner(const BlockHash &prevBlockHash,

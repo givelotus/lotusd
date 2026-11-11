@@ -3116,6 +3116,14 @@ def blake3_keyed_single_chunk(key_32: bytes, data: bytes) -> bytes:
     return b"".join(w.to_bytes(4, "little") for w in cv)
 
 
+def treasury_contender_id(prevblockhash: int, outputs) -> int:
+    """The id of the treasury contender paying outputs in the block after
+    prevblockhash (TreasuryContenderId::ComputeId)."""
+    key = b"lotus.v2.ava.treasury_contender".ljust(32, b"\x00")
+    payload = ser_uint256(prevblockhash) + ser_vector(outputs)
+    return uint256_from_str(blake3_keyed_single_chunk(key, payload))
+
+
 class msg_avatreasury:
     __slots__ = ("prevblockhash", "outputs", "total_reward")
     msgtype = b"avatreasury"
@@ -3138,9 +3146,7 @@ class msg_avatreasury:
         )
 
     def contender_id(self) -> int:
-        key = b"lotus.v2.ava.treasury_contender".ljust(32, b"\x00")
-        payload = ser_uint256(self.prevblockhash) + ser_vector(self.outputs)
-        return uint256_from_str(blake3_keyed_single_chunk(key, payload))
+        return treasury_contender_id(self.prevblockhash, self.outputs)
 
     def __repr__(self):
         return (

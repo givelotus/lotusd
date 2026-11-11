@@ -600,6 +600,10 @@ public:
     bool getTreasuryRewardWinner(const BlockHash &prevBlockHash,
                                  std::vector<CTxOut> &outputs) const
         EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury);
+    bool getTreasuryRewardWinners(
+        const BlockHash &prevBlockHash,
+        std::vector<std::vector<CTxOut>> &winners) const
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury);
     bool getTreasuryWinner(const BlockHash &prevBlockHash,
                            std::vector<CTxOut> &outputs) const
         EXCLUSIVE_LOCKS_REQUIRED(!cs_treasury) {

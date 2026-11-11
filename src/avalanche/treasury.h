@@ -351,6 +351,14 @@ public:
         return m_talliedBlocks.count(prevblockhash) > 0;
     }
 
+    /**
+     * Get the treasury winners for the block after prevblockhash: a manual
+     * winner, then the winner set, the slates finalized by polling before
+     * our own tally's pick. Returns false when no winner is known yet.
+     */
+    bool getWinners(const BlockHash &prevblockhash,
+                    std::vector<std::vector<CTxOut>> &winners) const;
+    /** The first of getWinners, which a miner pays. */
     bool getWinner(const BlockHash &prevblockhash,
                    std::vector<CTxOut> &outputs) const;
 };
