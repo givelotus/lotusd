@@ -334,11 +334,16 @@ struct PackageMempoolAcceptResult {
  *                                It is also used to determine when the entry
  *                                expires.
  * @param[in]  bypass_limits      When true, don't enforce mempool fee and
- *                                capacity limits.
+ *                                capacity limits, and set entry_sequence to
+ *                                entrySequenceOverride (zero by default).
  * @param[in]  test_accept        When true, run validation checks but don't
  *                                submit to mempool.
  * @param[in]  heightOverride     Override the block height of the transaction.
  *                                Used only upon reorg.
+ * @param[in]  entrySequenceOverride  The entry sequence used with
+ *                                bypass_limits. Used only upon reorg, to keep
+ *                                the sequence of transactions that were in the
+ *                                mempool before it.
  *
  * @returns a MempoolAcceptResult indicating whether the transaction was
  *     accepted/rejected with reason.
@@ -346,7 +351,8 @@ struct PackageMempoolAcceptResult {
 MempoolAcceptResult
 AcceptToMemoryPool(Chainstate &active_chainstate, const CTransactionRef &tx,
                    int64_t accept_time, bool bypass_limits,
-                   bool test_accept = false, unsigned int heightOverride = 0)
+                   bool test_accept = false, unsigned int heightOverride = 0,
+                   uint64_t entrySequenceOverride = 0)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 /**
