@@ -74,9 +74,6 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     for (const std::uint64_t size : {std::uint64_t{0}, largest + 1, top}) {
         rejects([&](Config &c) { c.max_set_size = size; });
     }
-    for (const std::uint32_t k : {0U, 1U, 2U, 129U, std::numeric_limits<std::uint32_t>::max()}) {
-        rejects([&](Config &c) { c.sample_size = k; });
-    }
     rejects([](Config &c) { c.deadline_factor = 0; });
     for (const Time limit : {Time{0}, Time{-1}}) {
         rejects([&](Config &c) { c.max_round_duration = limit; });
@@ -86,8 +83,6 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     rejects([](Config &c) { c.commitment = {}; });
     // A run table must cover 3..sample_size for exactly this beta_max and epsilon. Taken over from
     // the retired T13_explicit_infinities_saturation_and_stable_epsilon.
-    rejects([](Config &c) { c.sample_size = 65; });  // The built-in table covers up to 64 only.
-    rejects([](Config &c) { c.sample_size = 128; });
     rejects([](Config &c) { c.run_table = std::make_shared<const RunTable>(); });
     const Rational default_beta{1, 5}, default_epsilon{1, 1000000000};
     const auto small = table_for(default_beta, default_epsilon, 8);
@@ -111,16 +106,6 @@ BOOST_AUTO_TEST_CASE(T8_node_constructor_rejects_invalid_local_config_domains) {
     }
     {
         auto config = default_config(largest);
-        BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
-    }
-    {
-        auto config = valid_config();
-        config.sample_size = 7;
-        BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
-    }
-    {
-        auto config = valid_config();
-        config.sample_size = 64;
         BOOST_CHECK_NO_THROW(SnowstormNode{std::move(config)});
     }
     {

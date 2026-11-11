@@ -56,23 +56,9 @@ void ItemState::clear_run() {
     run_score = 0;
 }
 Thresholds thresholds(u32 k, u32 a) {
-    return {k <= 8 ? a : a + 1, k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
-}
-u32 default_contested_bound(u32 k, const RunLaw &root) {
-    const auto rounds_at = [&](u32 y) -> std::optional<u64> {
-        if (y < root.a) return std::nullopt;
-        for (u64 r = 1; r <= root.run_max; ++r) {
-            if (root.qualifies(r, r * root.score(y))) return r;
-        }
-        return std::nullopt;
-    };
-    auto length = rounds_at(k - k / 5);
-    if (!length) length = rounds_at(k);
-    return length ? std::max<u32>(30, static_cast<u32>(*length) + 18) : 0;
+    return {a + 1, k / 2 + 1, std::max(a, (5 * k + 5) / 6)};
 }
 void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext context) {
-    // §8.2 D19: the skip leaves what an ignored round leaves, and only where neither side reached a.
-    if (context.coin_skips && yes < a && no < a) return;
     enum class Count { none, in, out } count = Count::none;
     if (context.in_conflict_set) {
         if (2 * u64{yes} > k) count = Count::in;
@@ -135,17 +121,6 @@ bool RootRun::qualifies(const RunLaw &law) const { return law.qualifies(length, 
 void RootRun::clear() {
     length = 0;
     score = 0;
-}
-void Latch::reset() { k = 0; }
-bool Latch::at_round_start(u32 d) {
-    if (d < 7) return false; // §8.1: D<7 opens no round, so nothing latches.
-    if (k == 0) {
-        k = std::min(d, sample_size);
-        return false;
-    }
-    if (d >= k) return false;
-    k = d;
-    return true;
 }
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap) {
     std::sort(estimates.begin(), estimates.end());

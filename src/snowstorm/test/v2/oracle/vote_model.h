@@ -43,23 +43,16 @@ struct RunLaw {
 enum class Side : u8 { none, in, out };
 /** §§8.2,8.3: the derived thresholds, with `a` from whichever table the caller holds. */
 struct Thresholds {
-    u32 t_in{};  ///< a at K of 8 or less, a+1 from K=9.
+    u32 t_in{};  ///< a+1.
     u32 t_out{}; ///< floor(K/2)+1.
     u32 gate{};  ///< max(a, ceil(5K/6)): FINAL-in's gate.
 };
 Thresholds thresholds(u32 k, u32 a);
-/** §8.5: the bound `contested_bound` zero selects: max(30, L+18), where L is the smallest root run
- * length that qualifies with every round at y=K-floor(K/5), or at y=K if that never does. 0 if
- * neither does. */
-u32 default_contested_bound(u32 k, const RunLaw &root);
 inline constexpr u64 COUNTER_CAP = 2;          ///< §8.2: outside a conflict set.
 inline constexpr u64 CONFLICT_COUNTER_CAP = 8; ///< §8.2: in a conflict set.
 /** What §8.2's update reads beyond the votes. Both default to the plain case. */
 struct RoundContext {
     bool in_conflict_set{};
-    /** §8.2 D19: the round sampled every pollable peer and its one bounded(2) drew 0. The caller
-     * draws, since it holds the node's stream; a round with n<D draws nothing. */
-    bool coin_skips{};
     /** §8.2: `conflict_plurality_floor`. Zero selects K-floor(K/5), a lower value is raised to a,
      * and a value above K turns the third branch off. Provisional. */
     u32 plurality_floor{};
@@ -84,18 +77,6 @@ struct RootRun {
     void round(u32 matches, const RunLaw &root_law);
     bool qualifies(const RunLaw &root_law) const;
     void clear();
-};
-/** §8.1: K latch. */
-struct Latch {
-    u32 sample_size{};
-    u32 k{};               ///< 0 until latched.
-    /** Tip, rollover, performed idle cut: K is unset and set at the next round's start. */
-    void reset();
-    /** §8.1: at a round start, set K if unset, else K=min(K,D). True if that lowered K, which
-     * clears nonterminal runs and keeps the counters. */
-    bool at_round_start(u32 d);
-    /** §8.1: peers to sample: always K, with no unsampled places. */
-    u32 sampled() const { return k; }
 };
 /** §6.9: the threshold-th smallest of `estimates`, times factor, within [1,cap]. */
 std::int64_t normal_duration(std::vector<std::int64_t> estimates, u32 threshold, u32 factor, std::int64_t cap);

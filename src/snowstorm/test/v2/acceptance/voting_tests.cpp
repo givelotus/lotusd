@@ -91,7 +91,6 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     check_item(after, idb, model);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 1U);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
-    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK_EQUAL(after.root_run_length, run.length);
     BOOST_CHECK_EQUAL(after.root_run_score, run.score);
     BOOST_CHECK_EQUAL(run.score, score(K32, K32) + score(K32, threshold32));
@@ -107,7 +106,6 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     BOOST_CHECK_EQUAL(model.count_in, 1U);
     BOOST_CHECK_EQUAL(model.count_out, 1U);
     BOOST_CHECK_EQUAL(model.run_length, 0U);
-    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK_EQUAL(after.root_run_length, 0U);
 
     // 21 of 32, with 11 terminal: abstentions aren't NO, and t_in counts against full K.
@@ -127,7 +125,6 @@ BOOST_AUTO_TEST_CASE(T13_rootmatched_candidate_yes_and_abstainers_are_not_no_vot
     check_item(after, ida, model);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 2U);
     BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 1U);
-    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
 }
 
@@ -160,7 +157,6 @@ BOOST_AUTO_TEST_CASE(T13_unfinished_mismatch_abstains_until_done) {
     BOOST_CHECK_EQUAL(item->count_in, 0U);
     BOOST_CHECK_EQUAL(item->count_out, 0U);
     BOOST_CHECK_EQUAL(item->run_length, 0U);
-    BOOST_CHECK_EQUAL(after.latched_k, K32);
     BOOST_CHECK(s.host.ledger(s.node).fetches.empty());
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
 

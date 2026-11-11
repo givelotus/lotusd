@@ -118,8 +118,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // Mutation: a node that pools by refetching on each disclosure fails the one-fetch-per-ID count; a
 // node deriving K from the population fails K=8 at 100 nodes; one sampling sticky peers fails the
-// sampled-then-absent check. Without §8.2's coin, K=D=19 at 20 nodes keeps a 10:10 split forever at zero
-// jitter, and the wait for quiescence runs out.
+// sampled-then-absent check.
 BOOST_AUTO_TEST_CASE(T9_full_mesh_5_20_100_nodes_with_always_on_pooling) {
     // Zero jitter is the contract's case. The small jitter stays as a second shape, not a workaround, and
     // at 100 nodes K<D anyway, so that size runs once for its cost.
@@ -303,7 +302,6 @@ BOOST_AUTO_TEST_CASE(T9_three_node_pending_reference_holder_and_absent_peer) {
             f.host.run_for(50000);
             const auto s = f.host.stats(0);
             BOOST_CHECK(!f.host.truth(0).contains(id));
-            BOOST_CHECK_EQUAL(s.latched_k, 8U);
             const auto *item = find_item(s, id);
             if (fifth_holds) {
                 // §8.2: x can be shed or end by FINAL-out, depending on the replies. While the record stands, it stays

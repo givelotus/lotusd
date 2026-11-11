@@ -15,30 +15,6 @@ using namespace snowstorm::v2::test::rounds;
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
-// §8.1: K is set "at the first round after a tip reset, a rollover or a performed idle cut". Mutation: with auto_cut off a
-// rollover performs no cut, so a K relatched only at a cut stays at 7.
-BOOST_AUTO_TEST_CASE(T18_k_relatches_at_a_rollover_with_auto_cut_off) {
-    const auto body = make_body(0x18f301);
-    Scripted s(0x18f301, MIN_PEERS, 256, {body}, [](Config &config) {
-        config.auto_cut = false;
-        config.sample_size = 8;
-    });
-    Driver d(s.host, s.node);
-    const auto id = s.host.id_of(s.node, body);
-    s.host.cut_request(s.node);
-    const auto opened = d.await(120000000, 0);
-    BOOST_REQUIRE_EQUAL(opened.round.k, 7U);
-    s.host.connect_wire(s.node, silent_peer());
-    for (unsigned round = 0; round < 64 && s.host.ledger(s.node).frozen.empty(); ++round) {
-        d.answer_match({id});
-        if (s.host.ledger(s.node).frozen.empty()) d.await(120000000, 0);
-    }
-    BOOST_REQUIRE_EQUAL(s.host.ledger(s.node).frozen.size(), 1U);
-    const auto next = d.await(120000000, 0);
-    BOOST_CHECK_EQUAL(next.round.k, 8U);
-    BOOST_CHECK_EQUAL(next.latched_k, 8U);
-}
-
 // §6.7: decoding reads the current reference. With auto_cut off a freeze performs no cut, so nothing else drops a cache a
 // fallback reply filled. Mutation: no invalidation at the freeze decodes against the frozen bodies, 16 differences more
 // than 8 cells carry, and y isn't fetched. The abort build also sees it, on any read.

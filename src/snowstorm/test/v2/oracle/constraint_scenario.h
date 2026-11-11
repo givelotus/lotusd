@@ -132,7 +132,7 @@ public:
             if (entry.cls != Class::active || entry.item.final_side != vote::Side::none || activated.contains(entry.body.key)) continue;
             const auto yes = yes_of(entry.body.id);
             const bool blocked = is_blocked(before, entry.body.key);
-            const vote::RoundContext context{in_a_set(sets_before, entry.body.key), false};
+            const vote::RoundContext context{in_a_set(sets_before, entry.body.key)};
             auto counters_only = entry.item;
             counters_only.update_counters(k_, yes, k_ - yes, law_.a, context);
             entry.item.round(k_, yes, k_ - yes, law_, context);

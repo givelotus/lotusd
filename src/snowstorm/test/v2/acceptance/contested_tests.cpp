@@ -62,26 +62,10 @@ LinkOptions with_rtt(Time rtt) {
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
-// §8.5's table, from K=7, the owner's floor. Mutation: an item table, or y=K alone, gives other values.
-BOOST_AUTO_TEST_CASE(T38_the_default_bound_follows_k_as_the_table_states) {
-    struct Row {
-        std::uint32_t k, bound;
-    };
-    for (const auto &row : {Row{7, 69}, Row{8, 43}, Row{9, 38}, Row{10, 73}, Row{11, 47}, Row{12, 47}, Row{13, 37}, Row{14, 34}, Row{15, 50}, Row{16, 39}, Row{26, 30}, Row{32, 30}, Row{37, 30}}) {
-        BOOST_TEST_CONTEXT("K=" << row.k) {
-            BOOST_CHECK_EQUAL(default_contested_bound(default_run_table(), row.k), row.bound);
-            BOOST_CHECK_EQUAL(ov::default_contested_bound(row.k, root_law(row.k)), row.bound);
-        }
-    }
-}
-
 // Mutation: a bound other than 30 fails one of the two counts. Keeping a preferred member while
 // contested fails the flags and W. Blocking the rest of W, or holding it back, fails the freeze.
 BOOST_AUTO_TEST_CASE(T38_thirty_rounds_then_both_out_and_the_rest_of_w_freezes) {
-    // §8.5: zero selects the bound by K, by the node's function and by the independent one.
     BOOST_REQUIRE_EQUAL(Config{}.contested_bound, 0U);
-    BOOST_REQUIRE_EQUAL(default_contested_bound(default_run_table(), K32), BOUND);
-    BOOST_REQUIRE_EQUAL(ov::default_contested_bound(K32, root_law(K32)), BOUND);
     EvenPair p(38000);
     auto after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, p.a).effective_in != observed(after, p.b).effective_in);
@@ -805,74 +789,6 @@ BOOST_AUTO_TEST_CASE(T38_with_no_spender_left_nothing_is_marked_and_a_later_body
     BOOST_REQUIRE_GE(frozen_count(p.s.host, p.s.node), 1U);
     after = p.s.host.stats(p.s.node);
     BOOST_CHECK(observed(after, later).body_class == BodyClass::open);
-}
-
-// §8.1: below D=7, "working epoch, K, runs, counters, marks and clocks are unchanged", and a clock counts
-// ended rounds, so time spent off adds nothing. §8.5: a K lowered within an epoch raises the bound and unsets no mark.
-// Mutation: a clock reset by the drop, or one counting time or skipped rounds, fires on the wrong round of the
-// first arm. Marks cleared when rounds stop, or at the lower K's higher bound, fail the second.
-BOOST_AUTO_TEST_CASE(T21_marks_and_clocks_stand_across_a_drop_below_seven) {
-    constexpr std::uint32_t k = K32, bound = BOUND;
-    const auto drop_to_six = [](Scripted &s) {
-        for (std::size_t i = 6; i < s.peers.size(); ++i) s.host.disconnect_peer(s.node, s.peers[i]);
-        s.host.run_for(120000000);
-        BOOST_CHECK(!s.host.stats(s.node).round.open);
-    };
-    { // Ten rounds, one that the drop ends, then back to 33 peers and on to the bound.
-        const auto c = make_body(21100), a = make_body(21101), b = make_conflict(21102, a);
-        Scripted s(21100, k + 1, 512, {c, a, b}, sample_32, with_rtt(1000));
-        Driver d(s.host, s.node);
-        const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
-        const auto even = [&] {
-            d.await();
-            vote(d, k, {{idc, k}, {ida, k / 2}, {idb, k / 2}});
-        };
-        for (unsigned round = 0; round < 10; ++round) even();
-        const auto before = s.host.stats(s.node);
-        d.await();
-        drop_to_six(s);
-        auto after = s.host.stats(s.node);
-        BOOST_CHECK_EQUAL(after.latched_k, before.latched_k);
-        BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
-        BOOST_CHECK(after.working_root == before.working_root);
-        BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, find_item(before, ida)->count_in);
-        BOOST_CHECK_EQUAL(find_item(after, idc)->finality == Finality::final_in, find_item(before, idc)->finality == Finality::final_in);
-        for (unsigned i = 0; i < k + 1 - 6; ++i) s.host.connect_wire(s.node, silent_peer(), with_rtt(1000));
-        // Eleven rounds have ended, so 18 more leave the clock one short and the next fires it.
-        for (std::uint32_t round = 11; round < bound - 1; ++round) even();
-        after = s.host.stats(s.node);
-        BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
-        BOOST_CHECK(observed(after, a).effective_in != observed(after, b).effective_in);
-        even();
-        after = s.host.stats(s.node);
-        BOOST_CHECK_GE(after.counters.contested_sets, 1U);
-        BOOST_CHECK(!observed(after, a).effective_in && !observed(after, b).effective_in);
-    }
-    { // Marked at K=32, then off, then K=7 with its bound of 69: still out.
-        const auto c = make_body(21110), a = make_body(21111), b = make_conflict(21112, a);
-        Scripted s(21110, k + 1, 512, {c, a, b}, sample_32, with_rtt(1000));
-        Driver d(s.host, s.node);
-        const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
-        for (std::uint32_t round = 0; round < bound; ++round) {
-            d.await();
-            vote(d, k, {{idc, k}, {ida, k / 2}, {idb, k / 2}});
-        }
-        const auto marks = s.host.stats(s.node).counters.contested_sets;
-        BOOST_REQUIRE_GE(marks, 1U);
-        d.await();
-        drop_to_six(s);
-        auto after = s.host.stats(s.node);
-        BOOST_CHECK(!observed(after, a).effective_in && !observed(after, b).effective_in);
-        s.host.connect_wire(s.node, silent_peer(), with_rtt(1000));
-        for (unsigned round = 0; round < 3; ++round) {
-            const auto opened = d.await();
-            BOOST_REQUIRE_EQUAL(opened.round.k, 7U);
-            vote(d, 7, {{idc, 7}, {ida, 3}, {idb, 3}});
-            after = s.host.stats(s.node);
-            BOOST_CHECK(!observed(after, a).effective_in && !observed(after, b).effective_in);
-        }
-        BOOST_CHECK_EQUAL(after.counters.contested_sets, marks);
-    }
 }
 
 // §8.5, v5.9: a bound also needs contested_min_time since its set's clock first started, read at round end.

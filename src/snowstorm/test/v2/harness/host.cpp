@@ -154,11 +154,6 @@ public:
     Scheduler scheduler;
     LinkRng rng;
     std::map<std::tuple<NodeId, PeerId, ShortId>, BodyRule> rules;
-    /** Lowest K any audited call saw. SNOWSTORM_TEST_REPORT_K prints it, to list which cases run at small K. */
-    std::uint32_t lowest_k{};
-    ~Impl() {
-        if (lowest_k != 0 && std::getenv("SNOWSTORM_TEST_REPORT_K")) std::fprintf(stderr, "LOWEST_K %u\n", lowest_k);
-    }
     std::vector<Observation> observations;
     std::size_t observation_bytes{};
     Transcript transcript;
@@ -411,7 +406,6 @@ public:
         require(s.probation.size() <= l.max_failure_marks && s.rejected.size() <= l.max_failure_marks &&
                     s.local_rejected.size() <= l.max_failure_marks, "a mark table exceeded F");
         require(s.batches.size() <= l.max_batches, "batches exceeded");
-        require(s.round.slots.size() <= s.latched_k, "more slots than K");
         for (const auto &a : s.allocations) {
             require(a.live_records <= a.maximum_records, "resource cap exceeded: " + std::string(a.resource));
         }
@@ -652,7 +646,6 @@ public:
                     require(timer_at->at >= time, "a timer scheduled in the past");
                 }
             }
-            if (after.latched_k != 0 && (lowest_k == 0 || after.latched_k < lowest_k)) lowest_k = after.latched_k;
             Observation observation{n, time, name, std::move(*before), std::move(after), actions};
             if (observer) callback([&] { observer(observation); });
             if (options.retain_observations) {

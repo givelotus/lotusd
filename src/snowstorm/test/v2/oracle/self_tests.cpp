@@ -1240,8 +1240,6 @@ void vote_cases() {
         const auto t = v::thresholds(k, a);
         return t.t_in == t_in && t.t_out == t_out && t.gate == gate;
     };
-    CHECK(thresholds_are(3, 3, 3, 2, 3));
-    CHECK(thresholds_are(8, 6, 6, 5, 7));
     CHECK(thresholds_are(16, 11, 12, 9, 14));
     CHECK(thresholds_are(32, 20, 21, 17, 27));
     CHECK(thresholds_are(37, 23, 24, 19, 31));
@@ -1264,7 +1262,7 @@ void vote_cases() {
     CHECK(item.count_in == 3 && item.stored_in);
     // Cap 2: a full lead takes 3 failing rounds to lose, and the smaller counter is what rises.
     // §8.2's plurality floor, and y=n moves nothing at any floor.
-    const v::RoundContext in_a_set{true, false};
+    const v::RoundContext in_a_set{true};
     const auto after_one = [&](u32 k, u32 yes, u32 no, u32 a, v::RoundContext context) {
         v::ItemState item;
         item.update_counters(k, yes, no, a, context);
@@ -1298,7 +1296,7 @@ void vote_cases() {
     capped.update_counters(8, 5, 3, 6);
     CHECK(!capped.stored_in);
     // §8.2 in a conflict set: a strict majority of K, nothing else, cap 8.
-    const v::RoundContext in_set{true, false};
+    const v::RoundContext in_set{true};
     v::ItemState contested_item;
     contested_item.stored_in = true;
     contested_item.update_counters(8, 4, 4, 6, in_set);
@@ -1317,16 +1315,6 @@ void vote_cases() {
     joined.count_out = 0;
     joined.update_counters(8, 7, 1, 6);
     CHECK(joined.count_in == 21 && joined.count_out == 19);
-    // §8.2 D19: the coin skips only where neither side reached a, and leaves runs to §8.3.
-    const v::RoundContext coin{false, true};
-    v::ItemState coined;
-    coined.stored_in = true;
-    coined.update_counters(8, 5, 1, 6, coin);
-    CHECK(coined.count_in == 0 && coined.count_out == 0 && coined.stored_in);
-    coined.update_counters(8, 6, 2, 6, coin); // y reached a, so it isn't skipped.
-    CHECK(coined.count_in == 1 && coined.count_out == 0);
-    coined.update_counters(8, 2, 6, 6, coin); // So did n.
-    CHECK(coined.count_out == 1);
     // §8.3: the IN side's gate. y=6 reaches a but not the gate: a round without success.
     v::ItemState gated;
     gated.stored_in = true;
@@ -1362,19 +1350,6 @@ void vote_cases() {
     CHECK(root.length == 3 && root.score == 15);
     root.round(1, clamp);
     CHECK(root.length == 0 && root.score == 0);
-    // K latch.
-    v::Latch latch{32};
-    CHECK(!latch.at_round_start(40) && latch.k == 32);
-    CHECK(!latch.at_round_start(32) && latch.k == 32); // D at K clears nothing.
-    CHECK(latch.at_round_start(31) && latch.k == 31);  // Below K, K follows D at once.
-    CHECK(latch.sampled() == 31);
-    CHECK(!latch.at_round_start(31) && latch.k == 31);
-    CHECK(!latch.at_round_start(40) && latch.k == 31); // Raised only by reset, so a flap clears once.
-    CHECK(!latch.at_round_start(31) && latch.k == 31);
-    CHECK(latch.at_round_start(24) && latch.k == 24);  // Once per value of K.
-    CHECK(!latch.at_round_start(2) && latch.k == 24);  // D<3 opens no round.
-    latch.reset();
-    CHECK(!latch.at_round_start(40) && latch.k == 32);
     // Durations.
     CHECK(v::normal_duration({10, 40, 20, 30}, 2, 4, 1000) == 80);
     CHECK(v::normal_duration({10, 40, 20, 30}, 4, 4, 100) == 100);

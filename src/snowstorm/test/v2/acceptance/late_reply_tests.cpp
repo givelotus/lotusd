@@ -293,36 +293,6 @@ BOOST_AUTO_TEST_CASE(T16_rtt_rise_after_connect_raises_the_estimate_through_late
     BOOST_CHECK_GE(following.round.duration, normal);
 }
 
-// Mutation: without the coin, T7 static's seed at delta=1000 trial=12 runs out the wait, on a review's no-coin node with
-// T7's own options. The review's old seed and the fresh ones were K=3 cases, and now only pin settling: no-coin passes them.
-BOOST_AUTO_TEST_CASE(T7_stuck_seeds_settle_at_zero_jitter) {
-    struct Row {
-        std::size_t delta;
-        std::uint64_t trial, seed;
-    };
-    // Each is set up as T7's own trial loop does.
-    for (const Row row : {Row{100, 8, 16003495287348616245ULL}, Row{1000, 12, 11615174064402436006ULL}}) {
-        std::mt19937_64 bodies(row.seed);
-        std::vector<TxHandle> commons;
-        for (unsigned i = 0; i < 8; ++i) commons.push_back(make_body(bodies()));
-        std::vector<std::vector<TxHandle>> held(MIN_NODES, commons);
-        for (std::size_t i = 0; i < row.delta; ++i) held[(i + row.trial) % MIN_NODES].push_back(make_body(bodies()));
-        Held mesh(row.seed, held, 2048, cheap());
-        BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, MIN_NODES, 8 + row.delta); }, 60000000, 20000000));
-    }
-    // Stuck rates were about 8% at delta 100 and 7% at delta 200, so 100 fresh seeds each find many.
-    for (const std::size_t delta : {std::size_t{100}, std::size_t{200}}) {
-        std::mt19937_64 seeds(0x743773747563ULL + delta);
-        for (unsigned trial = 0; trial < 100; ++trial) {
-            const auto seed = seeds();
-            BOOST_TEST_CONTEXT("delta=" << delta << " seed=" << seed) {
-                Held mesh(seed, spread(seed, MIN_NODES, delta), 2048, cheap());
-                BOOST_CHECK(mesh.host.run_until([&](const Host &h) { return all_frozen(h, MIN_NODES, 8 + delta); }, 60000000, 20000000));
-            }
-        }
-    }
-}
-
 // Mutation: without late replies, the slow group's estimates stay at the 1 ms cap, and the node never
 // hears the slow peers: the wait runs out at K=D at each size.
 BOOST_AUTO_TEST_CASE(T7_two_latency_groups_settle_with_default_caps) {
