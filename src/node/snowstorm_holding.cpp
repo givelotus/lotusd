@@ -4,6 +4,8 @@
 
 #include <node/snowstorm_holding.h>
 
+#include <random.h>
+
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -29,7 +31,11 @@ SnowstormHolding::Limits SnowstormHolding::LimitsFor(uint64_t max_set) {
 }
 
 SnowstormHolding::SnowstormHolding(Limits limits, CTxMemPool &mempool)
-    : m_mempool(mempool), m_limits(limits) {}
+    : m_mempool(mempool), m_limits(limits),
+      m_priority{[] {
+          FastRandomContext rng;
+          return KeyPriority{rng.rand64(), rng.rand64()};
+      }()} {}
 
 const HeldEntry *SnowstormHolding::HeldOf(const Key &key) const NO_THREAD_SAFETY_ANALYSIS {
     AssertLockHeld(m_mempool.cs);
@@ -338,14 +344,167 @@ std::optional<std::vector<SnowstormHolding::Key>> SnowstormHolding::PlanRoom(
     return plan;
 }
 
+const SnowstormHolding::WalkSet *SnowstormHolding::WalkSetOf(const Key &key, size_t limit,
+                                                              size_t &walked) {
+    if (auto it{m_walk_sets.find(key)}; it != m_walk_sets.end()) return &it->second;
+    Ancestry set{m_priority};
+    std::vector<Key> stack{key};
+    while (!stack.empty()) {
+        const Key next{stack.back()};
+        stack.pop_back();
+        if (!set.insert(next)) continue;
+        if (++walked > limit) return nullptr;
+        const auto node{FindInPool(next)};
+        if (!node) continue;
+        for (const Key &parent : node->parents) {
+            if (set.contains(parent)) continue;
+            // A parent's walk set already holds its whole ancestry.
+            if (auto cached{m_walk_sets.find(parent)}; cached != m_walk_sets.end()) {
+                cached->second.set.ForEach(0, cached->second.set.size(),
+                                           [&](const Key &member) { set.insert(member); });
+                continue;
+            }
+            stack.push_back(parent);
+        }
+    }
+    return &m_walk_sets.emplace(key, WalkSet{std::move(set), 0}).first->second;
+}
+
+SnowstormHolding::AncestryResult SnowstormHolding::BuildAncestry(const CTransaction &tx,
+                                                                 size_t walk_limit) {
+    using Status = AncestryResult::Status;
+    AncestryResult result;
+    const Key self{KeyOf(tx)};
+    result.parents = ParentLinksFor(tx);
+    // Each parent's own ancestry: a held parent's set, or a live parent's walk
+    // set.
+    const auto source_of{[&](const Key &parent) -> const Ancestry * {
+        if (const Body *body{Find(parent)}) {
+            return body->ancestry ? &*body->ancestry : nullptr;
+        }
+        const size_t remaining{walk_limit > result.walked ? walk_limit - result.walked : 0};
+        const WalkSet *walk{WalkSetOf(parent, remaining, result.walked)};
+        return walk ? &walk->set : nullptr;
+    }};
+    std::vector<const Ancestry *> sources;
+    for (const Key &parent : result.parents) {
+        const Ancestry *source{source_of(parent)};
+        if (!source && !Find(parent)) {
+            result.status = Status::WALK_LIMIT;
+            return result;
+        }
+        sources.push_back(source);
+    }
+    // Variants: an input naming a TxId with several bodies in the pool links to
+    // the one already in its ancestry through another input, if any.
+    for (size_t i{0}; i < result.parents.size(); ++i) {
+        const auto variants{Variants(result.parents[i].txid)};
+        if (!variants || variants->size() < 2) continue;
+        for (const PoolBody &variant : *variants) {
+            const Key candidate{KeyOf(*variant.tx)};
+            if (candidate == result.parents[i]) continue;
+            const bool in_another{[&] {
+                for (size_t j{0}; j < sources.size(); ++j) {
+                    if (j != i && sources[j] && sources[j]->contains(candidate)) return true;
+                }
+                return false;
+            }()};
+            if (!in_another) continue;
+            result.parents[i] = candidate;
+            sources[i] = source_of(candidate);
+            if (!sources[i] && !variant.held) {
+                result.status = Status::WALK_LIMIT;
+                return result;
+            }
+            break;
+        }
+    }
+    for (const Key &parent : result.parents) {
+        if (!Find(parent)) result.walk_parents.push_back(parent);
+    }
+    // Start from the largest, and merge another only when it doesn't nest.
+    size_t base{0};
+    for (size_t i{0}; i < sources.size(); ++i) {
+        if (sources[i] && sources[base] && sources[i]->size() > sources[base]->size()) base = i;
+    }
+    Ancestry set{m_priority};
+    if (!sources.empty() && sources[base]) set = *sources[base];
+    std::vector<Key> added;
+    for (size_t i{0}; i < sources.size(); ++i) {
+        if (i == base) continue;
+        if (set.contains(result.parents[i])) continue;
+        if (!sources[i]) {
+            if (set.insert(result.parents[i])) added.push_back(result.parents[i]);
+            continue;
+        }
+        sources[i]->ForEach(0, sources[i]->size(), [&](const Key &member) {
+            ++result.merged;
+            if (set.insert(member)) added.push_back(member);
+        });
+    }
+    if (!sources.empty() && !sources[base] && set.insert(result.parents[base])) {
+        added.push_back(result.parents[base]);
+    }
+    set.insert(self);
+    added.push_back(self);
+    // Exact: two members that conflict were both in one source, checked when
+    // its body entered, or one of them is new here and its lookup finds the other.
+    for (const Key &member : added) {
+        std::optional<PoolBody> node;
+        if (!(member == self)) node = FindInPool(member);
+        const CTransaction *body{member == self ? &tx : node ? node->tx.get() : nullptr};
+        if (!body) continue;
+        for (const CTxIn &in : body->vin) {
+            if (!SpendsAnOutput(in)) continue;
+            const auto spenders{SpendersOf(in.prevout)};
+            if (!spenders) continue;
+            for (const Spender &spender : *spenders) {
+                ++result.looked_up;
+                if (!(spender.key == member) && set.contains(spender.key)) {
+                    result.status = Status::CONFLICT;
+                    return result;
+                }
+            }
+        }
+    }
+    result.set = std::move(set);
+    return result;
+}
+
+void SnowstormHolding::ReleaseUnusedWalkSets() {
+    for (auto it{m_walk_sets.begin()}; it != m_walk_sets.end();) {
+        it = it->second.users == 0 ? m_walk_sets.erase(it) : std::next(it);
+    }
+}
+
+const SnowstormHolding::Ancestry *SnowstormHolding::AncestryOf(const Key &key) const {
+    const Body *body{Find(key)};
+    return body && body->ancestry ? &*body->ancestry : nullptr;
+}
+
+void SnowstormHolding::OnMempoolRemove(const Key &key) {
+    m_walk_sets.erase(key);
+}
+
 const SnowstormHolding::Body *SnowstormHolding::Insert(CTransactionRef tx, Amount fee,
-                                                       int sig_checks, Body body) {
+                                                       int sig_checks, Body body,
+                                                       std::optional<std::vector<Key>> parents) {
     const Key key{KeyOf(*tx)};
     if (m_bodies.count(key)) return nullptr;
-    std::vector<PoolKey> parents{ParentLinksFor(*tx)};
+    if (!body.ancestry) {
+        AncestryResult built{BuildAncestry(*tx, std::numeric_limits<size_t>::max())};
+        if (built.status != AncestryResult::Status::OK) return nullptr;
+        body.ancestry = std::move(built.set);
+        parents = std::move(built.parents);
+        body.walk_parents = std::move(built.walk_parents);
+    }
+    std::vector<PoolKey> links{parents ? std::move(*parents) : ParentLinksFor(*tx)};
     const size_t size{tx->GetTotalSize()};
-    body.entry = Hold(std::move(tx), fee, sig_checks, std::move(parents));
+    body.entry = Hold(std::move(tx), fee, sig_checks, std::move(links));
     if (!body.entry) return nullptr;
+    for (const Key &parent : body.walk_parents) {
+        if (auto walk{m_walk_sets.find(parent)}; walk != m_walk_sets.end()) ++walk->second.users;
+    }
     m_bytes += size;
     ++m_per_donor[body.first_donor];
     m_by_rate.insert(RateKey{RateOf(fee, size), key});
@@ -357,6 +516,10 @@ std::optional<HeldEntry> SnowstormHolding::Remove(const Key &key) {
     if (it == m_bodies.end()) return std::nullopt;
     const Body body{it->second};
     m_bodies.erase(it);
+    for (const Key &parent : body.walk_parents) {
+        auto walk{m_walk_sets.find(parent)};
+        if (walk != m_walk_sets.end() && --walk->second.users == 0) m_walk_sets.erase(walk);
+    }
     const size_t size{body.entry->tx->GetTotalSize()};
     m_bytes -= size;
     if (auto donor{m_per_donor.find(body.first_donor)};
@@ -376,6 +539,10 @@ SnowstormHolding::WithDescendants(const Key &key) const {
     return cone;
 }
 
+std::vector<SnowstormHolding::Key> SnowstormHolding::HeldDescendantsOf(const Key &key) const {
+    return HeldDescendants(key);
+}
+
 std::vector<HeldEntry> SnowstormHolding::ClearForTip() {
     std::vector<const HeldEntry *> ordered{HeldOrdered()};
     std::vector<Key> keys;
@@ -389,6 +556,7 @@ std::vector<HeldEntry> SnowstormHolding::ClearForTip() {
         if (auto entry{Evict(key)}) bodies.push_back(std::move(*entry));
     }
     m_bodies.clear();
+    m_walk_sets.clear();
     m_by_rate.clear();
     m_per_donor.clear();
     m_bytes = 0;

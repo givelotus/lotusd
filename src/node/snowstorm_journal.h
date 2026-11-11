@@ -83,10 +83,13 @@ public:
 
     /**
      * Record a body entering the holding set, under the same lock as the
-     * mempool's own records. Its removal is an ordinary OnTxRemoved.
+     * mempool's own records.
      */
     void OnTxHeld(const CTransactionRef &tx, uint64_t entry_id, NodeId donor)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! Record a held body leaving holding. Unlike OnTxRemoved, not a live one's.
+    void OnHeldRemoved(const CTransactionRef &tx, uint64_t entry_id,
+                       MemPoolRemovalReason why) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /** What the holding set has to do in step with the mempool's records. */
     struct HoldHooks {
@@ -94,6 +97,9 @@ public:
         std::function<void(const CTransactionRef &tx)> after_mempool_add;
         //! The tip changed: the section's settlement mark is about to be written.
         std::function<void()> before_tip_mark;
+        //! A live body is leaving: its links are cut, and it is erased next.
+        std::function<void(const CTransactionRef &tx, MemPoolRemovalReason why)>
+            before_mempool_erase;
     };
     /** Install before the host binds to the mempool's policy, and keep for its life. */
     void SetHoldHooks(HoldHooks hooks) { m_hooks = std::move(hooks); }

@@ -852,6 +852,39 @@ BOOST_AUTO_TEST_CASE(child_of_two_conflicting_held_parents_is_refused) {
     BOOST_CHECK_EQUAL(HostCounter("held_size"), 2);
 }
 
+BOOST_AUTO_TEST_CASE(a_mempool_ancestor_leaving_takes_its_held_descendants) {
+    // §1.5 item 11: an ancestry member that left can't stay in a set, where no
+    // lookup would find its conflicts. Held P is a child of mempool M, and held
+    // X spends a coin M spends. When M is evicted, a child of P and X must not
+    // be held, as no state has M's and X's spends together.
+    StartHost();
+    const auto coin{wallet.outputs[next_output++]};
+    const auto m{admission_test::SignedSpend(wallet, {coin}, 2, true, 2)};
+    AdmitDirectly(m);
+    const auto x{admission_test::SignedSpend(wallet, {coin}, 2, true, 4)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, x).status == ss::BodyStatus::held);
+    const auto other{wallet.outputs[next_output++]};
+    AdmitDirectly(admission_test::SignedSpend(wallet, {other}, 2, true, 2));
+    const auto p{admission_test::SignedSpend(
+        wallet, {admission_test::SpendableOutput{COutPoint(m->GetId(), 0), m->vout[0].nValue}, other},
+        2, true, 6)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, p).status == ss::BodyStatus::held);
+    BOOST_REQUIRE_EQUAL(HostCounter("held_size"), 2);
+    {
+        LOCK(m_node.mempool->cs);
+        m_node.mempool->removeRecursive(*m, MemPoolRemovalReason::SIZELIMIT);
+    }
+    // P goes with M.
+    BOOST_CHECK(MempoolReaches([&] { return HostCounter("held_size") == 1; }));
+    const auto c{admission_test::SignedSpend(
+        wallet,
+        {admission_test::SpendableOutput{COutPoint(p->GetId(), 0), p->vout[0].nValue},
+         admission_test::SpendableOutput{COutPoint(x->GetId(), 0), x->vout[0].nValue}},
+        2, true, 8)};
+    BOOST_CHECK(FetchAndOutcome(PEER_B, 3, c).status != ss::BodyStatus::held);
+    BOOST_CHECK_EQUAL(HostCounter("held_size"), 1);
+}
+
 BOOST_AUTO_TEST_CASE(child_spending_what_its_held_parent_builds_on_is_refused) {
     StartHost();
     const auto output{wallet.outputs[next_output++]};
@@ -901,6 +934,79 @@ BOOST_AUTO_TEST_CASE(winner_trimmed_as_it_moves_in_is_held_again) {
     BOOST_CHECK(!InMempool(loser));
     BOOST_CHECK(!InMempool(winner));
     BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*winner).has_value()));
+}
+
+BOOST_AUTO_TEST_CASE(winner_trimmed_on_move_in_keeps_its_held_children) {
+    // A frozen winner trimmed straight after moving in is held again, and its
+    // held children, frozen or not, stay in the pool under it: the drop step
+    // re-holds it, so its leaving doesn't take them.
+    StartHost();
+    const auto output{wallet.outputs[next_output++]};
+    const auto loser{admission_test::SignedSpend(wallet, {output}, 2, true, 2)};
+    const auto winner{admission_test::SignedSpend(wallet, {output}, 2, true, 0)};
+    AdmitDirectly(loser);
+    std::vector<CTransactionRef> bystanders;
+    for (int i{0}; i < 20; ++i) {
+        bystanders.push_back(admission_test::SignedSpend(
+            wallet, {wallet.outputs[next_output++]}, 2, true, 40));
+        AdmitDirectly(bystanders.back());
+    }
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    const auto frozen_child{admission_test::SignedChild(wallet, winner, 0, true)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 2, frozen_child).status == ss::BodyStatus::held);
+    const auto honest_child{admission_test::SignedChild(wallet, winner, 1, true)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_B, 3, honest_child).status == ss::BodyStatus::held);
+    const auto in_a_pool{[&](const CTransactionRef &tx) {
+        return InMempool(tx) ||
+               WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*tx).has_value());
+    }};
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()) - 4000;
+    Freeze({winner, frozen_child});
+    const bool trimmed{MempoolReaches([&] { return HostCounter("winners_trimmed") > 0; })};
+    Settle();
+    BOOST_CHECK(MempoolReaches([&] {
+        return HostCounter("winners_moved") + HostCounter("winners_stay_held") +
+                   HostCounter("winners_trimmed") >= 2 ||
+               !in_a_pool(frozen_child);
+    }));
+    limit = before;
+    BOOST_REQUIRE(trimmed);
+    BOOST_CHECK(WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*winner).has_value()));
+    BOOST_CHECK(in_a_pool(frozen_child));
+    BOOST_CHECK(in_a_pool(honest_child));
+    BOOST_CHECK_EQUAL(Info()["diag"]["held_with_mempool_ancestor"].getInt<int64_t>(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_winner_trimmed_with_its_mempool_parent_is_not_held_without_it) {
+    // The trim straight after the winner moves in can take its mempool
+    // parent, the cheapest body there, with it. Held again without it, it
+    // could never be mined: it is lost instead.
+    StartHost();
+    const auto lost_parent{[&] {
+        const UniValue value{Info()["diag"]["winners_lost_parent"]};
+        return value.isNull() ? 0 : value.getInt<int64_t>();
+    }};
+    const auto parent{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2,
+                                                  true, 1)};
+    AdmitDirectly(parent);
+    AdmitDirectly(admission_test::SignedChild(wallet, parent, 0, true, 30));
+    const auto winner{admission_test::SignedChild(wallet, parent, 0, true, 0)};
+    BOOST_REQUIRE(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
+    for (int i{0}; i < 20; ++i) AdmitDirectly(NewTx(40));
+    auto &limit{const_cast<int64_t &>(m_node.mempool->m_opts.max_size_bytes)};
+    const int64_t before{limit};
+    limit = WITH_LOCK(m_node.mempool->cs, return m_node.mempool->DynamicMemoryUsage()) - 4000;
+    Freeze({winner});
+    BOOST_CHECK(MempoolReaches([&] {
+        return HostCounter("winners_moved") + HostCounter("winners_trimmed") +
+                   lost_parent() >= 1;
+    }));
+    limit = before;
+    BOOST_CHECK(!InMempool(parent));
+    BOOST_CHECK(!WITH_LOCK(m_node.mempool->cs, return host->FindHeld(*winner).has_value()));
+    BOOST_CHECK_EQUAL(lost_parent(), 1);
 }
 
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
