@@ -2,7 +2,7 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Receive genuine native keyhash coins without claiming ordinary funding works."""
+"""Receive genuine native keyhash coins; wallet_v2_native_spend.py spends them."""
 
 from test_framework.address import base58_to_byte, key_to_p2pkh
 from test_framework.messages import (
@@ -56,8 +56,8 @@ class NativeReceiveTest(BitcoinTestFramework):
         assert_equal(info["ismine"], True)
         assert_equal(info["iswatchonly"], False)
         assert_equal(info["known_policy"], True)
-        assert_equal(info["spendable"], False)
-        assert_equal(info["solvable"], False)
+        assert_equal(info["spendable"], True)
+        assert_equal(info["solvable"], True)
         pubkey = bytes.fromhex(info["pubkey"])
         hrp, kind, keyhash = decode_typed(address)
         assert_equal((hrp, kind), ("rxpi", 1))
@@ -99,18 +99,11 @@ class NativeReceiveTest(BitcoinTestFramework):
         for coin in coins:
             assert_equal(coin["address"], address)
             assert_equal(coin["label"], "renamed native")
-            assert_equal(coin["spendable"], False)
-            assert_equal(coin["solvable"], False)
+            assert_equal(coin["spendable"], True)
+            assert_equal(coin["solvable"], True)
         assert_equal(wallet.listunspent(1, 9999999, [unknown]), [])
         assert_equal(wallet.gettransaction(cbid)["details"][0]["address"], address)
         assert wallet.getbalance() > 0
-        assert_raises_rpc_error(
-            -4,
-            "Ordinary wallet native funding is unavailable",
-            wallet.sendtoaddress,
-            address,
-            1,
-        )
 
         # Exporting the test wallet's key through its explicit legacy key ID is
         # diagnostic only. The product never translates a payout address.
@@ -175,13 +168,15 @@ class NativeReceiveTest(BitcoinTestFramework):
         locked = node.get_wallet_rpc("locked")
         locked_address = locked.getnewaddress("locked native", "native")
         assert_equal(locked.getaddressinfo(locked_address)["ismine"], True)
-        assert_equal(locked.getaddressinfo(locked_address)["spendable"], False)
+        # Spendable once unlocked: the wallet holds the key.
+        assert_equal(locked.getaddressinfo(locked_address)["spendable"], True)
         node.createwallet("watch", disable_private_keys=True)
         watch = node.get_wallet_rpc("watch")
         watch.importpubkey(pubkey.hex(), "watch", False)
         assert_equal(watch.getaddressinfo(address)["ismine"], False)
         assert_equal(watch.getaddressinfo(address)["iswatchonly"], True)
         assert_equal(watch.getaddressinfo(address)["known_policy"], True)
+        assert_equal(watch.getaddressinfo(address)["spendable"], False)
         node.createwallet("descriptor", descriptors=True)
         descriptor = node.get_wallet_rpc("descriptor")
         descriptor_address = descriptor.getnewaddress("descriptor native", "native")
