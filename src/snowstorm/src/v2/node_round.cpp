@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 //
-// Rounds: the latched sample (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
+// Rounds: the sample of 37 (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
 // 8.6) and the ordered round end (§8.7). No float reaches any of these decisions.
 #include "node_impl.h"
 #include "rng.h"
@@ -23,16 +23,7 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     return at;
 }
 bool SnowstormNode::Impl::can_open_round() const noexcept {
-    return has_tip_ && !round_.open && pollable_peers() >= rules::MIN_K && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
-}
-void SnowstormNode::Impl::clear_nonterminal_runs() {
-    for (auto &[id, item] : items_) {
-        if (item.finality != Finality::none) continue;
-        item.run_side = detail::RunSide::none;
-        item.run_length = 0;
-        item.run_score = 0;
-    }
-    clear_root_run();
+    return has_tip_ && !round_.open && pollable_peers() >= rules::K && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
 }
 void SnowstormNode::Impl::open_round() {
     pace_next_round_ = false;
@@ -41,17 +32,10 @@ void SnowstormNode::Impl::open_round() {
         if (state.compatible && state.pollable) population.push_back(peer);
     }
     const auto d = static_cast<std::uint32_t>(population.size());
-    // §8.1: K is raised only where no run exists, and follows D down everywhere else.
-    auto k = latched_k_;
-    bool lowered = false;
-    if (k == 0) {
-        k = std::min(d, config_.sample_size);
-    } else if (rules::lowers_k(d, k)) {
-        k = d;
-        lowered = true;
-    }
+    // §8.1: every round samples exactly K, and none opens below it.
+    const auto k = rules::K;
     const auto threshold = table_->threshold(k);
-    const auto n = std::min(d, k);
+    const auto n = k;
     auto rng = rng_state_;
     std::vector<std::uint32_t> drawn;
     if (draw_sample(rng, d, n, drawn) != ApiError::ok) {
@@ -82,8 +66,6 @@ void SnowstormNode::Impl::open_round() {
         error_ = ApiError::overflow;
         return;
     }
-    latched_k_ = k;
-    if (lowered) clear_nonterminal_runs();
     rng_state_ = rng;
 
     auto &round = round_;

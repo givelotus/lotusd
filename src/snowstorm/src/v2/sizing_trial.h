@@ -42,7 +42,7 @@ inline std::uint64_t splitmix(std::uint64_t &state) {
 }
 inline Limits calibration_limits() {
     Limits limits;
-    if (derive_limits(CALIBRATION_M, MAX_SAMPLE_SIZE, 1024, 0, 0, limits) != ApiError::ok) std::abort();
+    if (derive_limits(CALIBRATION_M, 1024, 0, 0, limits) != ApiError::ok) std::abort();
     return limits;
 }
 /** One difference: the residual cells [0,n) of `positive` (the peer's extra items) less

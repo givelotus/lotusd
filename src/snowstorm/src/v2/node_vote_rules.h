@@ -12,8 +12,8 @@
 #include <cstdint>
 
 namespace snowstorm::v2::rules {
-/** §8.1: K is at least 7, and a node with fewer eligible peers opens no round. */
-inline constexpr std::uint32_t MIN_K = 7;
+/** §8.1: K is 37, and a node with fewer pollable peers opens no round. */
+inline constexpr std::uint32_t K = SAMPLE_SIZE;
 
 enum class ItemVote : std::uint8_t { abstain, yes, no };
 
@@ -79,8 +79,6 @@ constexpr RoundSide round_side(std::uint32_t yes, std::uint32_t no, std::uint32_
     if (no >= a) return {detail::RunSide::out, no};
     return {};
 }
-/** §8.1 [D13]: K follows D down at a round start, and nothing else lowers it. */
-constexpr bool lowers_k(std::uint32_t d, std::uint32_t k) noexcept { return d < k; }
 /** §§8.3, 8.4: the item reaches FINAL on this side at its first qualifying length. */
 constexpr bool final_gate(bool run_qualifies, detail::RunSide) noexcept { return run_qualifies; }
 /** §8.4: FINAL-in sets the stored preference to IN, whatever the counters say. They keep their values. */

@@ -194,8 +194,6 @@ struct Stats {
     JournalSeq last_journal_seq{};
     std::uint64_t root_run_length{};
     std::uint64_t root_run_score{};
-    /** §8.1: the latched K, or 0 before the first round of this reset. */
-    std::uint32_t latched_k{};
     /** §8.3: identity of the run table in use. */
     std::array<Byte, 32> run_table_digest{};
     /** §§6.8,10: the SizingModel's digest; all zero for a model with no table. */

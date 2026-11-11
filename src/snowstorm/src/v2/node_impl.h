@@ -451,7 +451,6 @@ private:
     void score_items();
     void apply_final_out(ShortId id);
     void evaluate_freeze();
-    void clear_nonterminal_runs();
     void release_round();
 
     // --- node_journal.cpp.
@@ -508,7 +507,6 @@ private:
     bool walk_stale_{true};
     /** Inside discover_all: the conflict sets are current and an idle discover needn't walk them. */
     bool discovering_{}, conflict_sets_fresh_{};
-    std::uint32_t latched_k_{};
     CommitmentViewRef prefix_view_;
     mutable CommitmentViewRef working_view_;
     Root prefix_root_{};

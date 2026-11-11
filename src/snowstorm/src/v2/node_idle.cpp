@@ -18,15 +18,15 @@ void SnowstormNode::Impl::open_set_changed() {
     due_from_open_set_ = true;
 }
 /** §5.4 [D10]: at most one automatic idle cut between round ends, except that a cut which selected
- * nothing doesn't hold back one made due by U changing. The limit is off at D<7, where no round
+ * nothing doesn't hold back one made due by U changing. The limit is off at D<37, where no round
  * opens. Rollover, tip and requested cuts neither count nor clear the window. */
 bool SnowstormNode::Impl::cut_rate_allows() const noexcept {
     if (!round_window_cut_) return true;
-    if (pollable_peers() < rules::MIN_K) return true;
+    if (pollable_peers() < rules::K) return true;
     return round_window_cut_empty_ && due_from_open_set_;
 }
 void SnowstormNode::Impl::perform_automatic_cut() {
-    const bool counted = pollable_peers() >= rules::MIN_K;
+    const bool counted = pollable_peers() >= rules::K;
     perform_cut();
     note_automatic_cut();
     if (!counted) return;

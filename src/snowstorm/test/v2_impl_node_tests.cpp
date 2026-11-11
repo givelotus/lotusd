@@ -1874,32 +1874,6 @@ BOOST_AUTO_TEST_CASE(repair_ends_and_limits) {
     request = std::get<RepairReq>(*parse(next.bytes).message);
     BOOST_CHECK(node.apply(WireMessage{next.peer, frame(reply_to(request, 1, {theirs->tx_hash()}))}, now).empty());
 }
-/** §8.1: K follows D down, and a round always samples K peers. */
-BOOST_AUTO_TEST_CASE(k_follows_d_down) {
-    auto config = base_config(5);
-    SnowstormNode node(config);
-    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
-    node.apply(tip_event({{tx(1), 1}}), 0);
-    Time now = 0;
-    diff_round(node, now, {id_of(tx(1))});
-    BOOST_CHECK_EQUAL(node.stats().latched_k, 8U);
-    // Raising D changes nothing inside an epoch.
-    node.apply(PeerConnected{9, {WIRE_VERSION, 100, true}}, now);
-    diff_round(node, now, {id_of(tx(1))});
-    BOOST_CHECK_EQUAL(node.stats().latched_k, 8U);
-    BOOST_CHECK_GT(item_of(node.stats(), id_of(tx(1))).run_length, 0U);
-    // One below K: K falls with it, the runs clear and the counters stay.
-    node.apply(PeerDisconnected{9}, now);
-    node.apply(PeerDisconnected{8}, now);
-    const auto counted = item_of(node.stats(), id_of(tx(1))).count_in;
-    now += 1000000;
-    const auto actions = node.apply(TimerFired{}, now);
-    const auto sends = std::count_if(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Send>(a); });
-    BOOST_CHECK_EQUAL(node.stats().latched_k, 7U);
-    BOOST_CHECK_EQUAL(sends, 7);
-    BOOST_CHECK_EQUAL(item_of(node.stats(), id_of(tx(1))).run_length, 0U);
-    BOOST_CHECK_EQUAL(item_of(node.stats(), id_of(tx(1))).count_in, counted);
-}
 namespace {
 std::vector<Poll> polls_in(const Actions &actions) {
     std::vector<Poll> polls;
@@ -2371,60 +2345,27 @@ BOOST_AUTO_TEST_CASE(retry_rate_limits_peel_attempts) {
     (void)answer_abstain(6, now + 125001);
     BOOST_CHECK_EQUAL(node.stats().counters.rescues_deferred, 2U);
 }
-/** §8.2 at K=8, a=6: the fallback's edges, and the same rule on a node with two peers silent. */
-BOOST_AUTO_TEST_CASE(conflict_fallback_at_k_8) {
-    const auto bars = vote_thresholds(8, 6);
+/** §8.2 at K=37, a=23, with the floor at `a`: the fallback's edges. */
+BOOST_AUTO_TEST_CASE(conflict_fallback_edges) {
+    const auto bars = vote_thresholds(37, 23);
     const auto update = [&](rules::Majority now, std::uint32_t yes, std::uint32_t no) {
-        return rules::update_majority(now, yes, no, 8, 6, bars, true, 6);
+        return rules::update_majority(now, yes, no, 37, 23, bars, true, 23);
     };
-    BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 4, 2).count_in, 1U);
-    BOOST_CHECK_EQUAL(update({0, 0, Preference::in}, 2, 4).count_out, 1U);
-    const auto tie = update({0, 0, Preference::in}, 3, 3);
+    BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 12, 11).count_in, 1U);
+    BOOST_CHECK_EQUAL(update({0, 0, Preference::in}, 11, 12).count_out, 1U);
+    const auto tie = update({0, 0, Preference::in}, 12, 12);
     BOOST_CHECK_EQUAL(tie.count_in + tie.count_out, 0U);
-    const auto few = update({0, 0, Preference::in}, 3, 2);
+    const auto few = update({0, 0, Preference::in}, 11, 11);
     BOOST_CHECK_EQUAL(few.count_in + few.count_out, 0U);
-    BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 5, 0).count_in, 1U);  // A majority needs no quorum.
-
-    // Floor `a`, since the default is 7 at K=8.
-    auto config = base_config(5);
-    config.conflict_plurality_floor = 1;
-    SnowstormNode node(config);
-    for (PeerId peer = 1; peer <= 8; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
-    const OutPointKey shared{make_id(50, 3), 0};
-    const auto left = spender(1, shared), right = spender(2, shared), anchor = tx(3);
-    node.apply(tip_event({{left, 1}, {right, 2}, {anchor, 3}}), 0);
-    Time now = 0;
-    const auto for_left = sorted_ids({left, anchor}), for_right = sorted_ids({right, anchor});
-    // Four say left, two say right, two abstain: neither side has `a` or a majority of K.
-    for (int round = 0; round < 8; ++round) {
-        const auto opened = open_round(node, now);
-        for (std::size_t i = 0; i < opened.polls.size(); ++i) {
-            const auto &[peer, poll] = opened.polls[i];
-            if (i < 4) node.apply(WireMessage{peer, frame(diff_for(poll, opened.advertised, for_left))}, now);
-            else if (i < 6) node.apply(WireMessage{peer, frame(diff_for(poll, opened.advertised, for_right))}, now);
-            else node.apply(WireMessage{peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
-        }
-        BOOST_REQUIRE(!node.stats().round.open);
-    }
-    const auto stats = node.stats();
-    BOOST_CHECK_GT(item_of(stats, id_of(left)).count_in, 0U);
-    BOOST_CHECK_EQUAL(item_of(stats, id_of(left)).count_out, 0U);
-    BOOST_CHECK_GT(item_of(stats, id_of(right)).count_out, 0U);
-    BOOST_CHECK(body_of(stats, left).effective_in);
-    BOOST_CHECK(!body_of(stats, right).effective_in);
+    BOOST_CHECK_EQUAL(update({0, 0, Preference::out}, 19, 0).count_in, 1U);  // A majority needs no quorum.
 }
-/** §§1.4, 8.1: sample_size starts at 7, and below 7 peers a node opens no round but still answers. */
-BOOST_AUTO_TEST_CASE(floor_of_seven) {
-    auto small = base_config(1);
-    small.sample_size = 6;
-    BOOST_CHECK_THROW(SnowstormNode{small}, std::invalid_argument);
-    small.sample_size = 7;
-    BOOST_CHECK_NO_THROW(SnowstormNode{small});
+/** §8.1: below 37 pollable peers a node opens no round but still answers. */
+BOOST_AUTO_TEST_CASE(no_round_below_k) {
     Limits limits;
-    BOOST_CHECK(derive_limits(256, 6, 8, 1024, 64, limits) == ApiError::invalid_argument);
-    BOOST_CHECK(derive_limits(256, 7, 8, 1024, 64, limits) == ApiError::ok);
+    BOOST_CHECK(derive_limits(256, 8, 1024, 64, limits) == ApiError::ok);
+    BOOST_CHECK_EQUAL(limits.max_retained_cells, SAMPLE_SIZE * limits.max_cells);
 
-    auto node = connected_node(6);
+    auto node = connected_node(PEERS - 1);
     const auto known = tx(1);
     node.apply(tip_event({{known, 1}}), 0);
     const auto idle = node.apply(TimerFired{}, 1000000);
@@ -2434,16 +2375,16 @@ BOOST_AUTO_TEST_CASE(floor_of_seven) {
     const auto stranger = tx(2);
     const auto fetch = fetch_stranger(node, known, stranger, 2, 1000001);
     BOOST_CHECK_EQUAL(fetch.short_id, id_of(stranger));
-    // The seventh peer schedules the round with no other event.
-    const auto seventh = node.apply(PeerConnected{7, {WIRE_VERSION, 100, true}}, 1000002);
-    BOOST_CHECK(std::any_of(seventh.begin(), seventh.end(), [](const Action &action) { return std::holds_alternative<ScheduleTimer>(action); }));
+    // The 37th peer schedules the round with no other event.
+    const auto last = node.apply(PeerConnected{PEERS, {WIRE_VERSION, 100, true}}, 1000002);
+    BOOST_CHECK(std::any_of(last.begin(), last.end(), [](const Action &action) { return std::holds_alternative<ScheduleTimer>(action); }));
     const auto opened = node.apply(TimerFired{}, 2000000);
-    BOOST_CHECK_EQUAL(polls_in(opened).size(), 7U);
-    BOOST_CHECK_EQUAL(node.stats().round.k, 7U);
+    BOOST_CHECK_EQUAL(polls_in(opened).size(), PEERS);
+    BOOST_CHECK_EQUAL(node.stats().round.k, PEERS);
 }
-/** §8.1: a drop below 7 finishes the open round and opens no more. Marks, clocks and K stay. */
-BOOST_AUTO_TEST_CASE(open_round_and_marks_across_a_drop_below_seven) {
-    auto node = connected_node(8, 5);
+/** §8.1: a drop below 37 finishes the open round and opens no more. Marks, clocks and K stay. */
+BOOST_AUTO_TEST_CASE(open_round_and_marks_across_a_drop_below_k) {
+    auto node = connected_node(PEERS, 5);
     const OutPointKey marked{make_id(50, 3), 0};
     const auto first = spender(1, marked), second = spender(2, marked), anchor = tx(9);
     node.apply(tip_event({{first, 1}, {second, 2}, {anchor, 3}}), 0);
@@ -2451,7 +2392,7 @@ BOOST_AUTO_TEST_CASE(open_round_and_marks_across_a_drop_below_seven) {
     for (int round = 0; round < 5; ++round) quiet_round(node, now);
     BOOST_REQUIRE_EQUAL(node.stats().counters.contested_sets, 1U);
     const auto opened = open_round(node, now);
-    BOOST_REQUIRE_EQUAL(node.stats().round.k, 8U);
+    BOOST_REQUIRE_EQUAL(node.stats().round.k, PEERS);
     node.apply(PeerDisconnected{opened.polls[0].first}, now);
     node.apply(PeerDisconnected{opened.polls[1].first}, now);
     BOOST_CHECK(node.stats().round.open);
@@ -2465,19 +2406,19 @@ BOOST_AUTO_TEST_CASE(open_round_and_marks_across_a_drop_below_seven) {
     BOOST_CHECK(!body_of(stats, first).effective_in);
     BOOST_CHECK(!body_of(stats, second).effective_in);
     BOOST_CHECK(body_of(stats, anchor).effective_in);
-    // Back at 8, the epoch goes on with its K, and the mark still holds.
+    // Back at 37, the epoch goes on, and the mark still holds.
     const auto back = opened.polls[0].first, other = opened.polls[1].first;
     node.apply(PeerConnected{back, {WIRE_VERSION, 100, true}}, now);
     node.apply(PeerConnected{other, {WIRE_VERSION, 100, true}}, now);
     quiet_round(node, now);
     stats = node.stats();
-    BOOST_CHECK_EQUAL(stats.round.k, 8U);
+    BOOST_CHECK_EQUAL(stats.round.k, PEERS);
     BOOST_CHECK_EQUAL(stats.counters.contested_sets, 1U);
     BOOST_CHECK(!body_of(stats, first).effective_in);
 }
-/** §8.5: a clock keeps its rounds across a drop below 7, since no round ends during it. */
-BOOST_AUTO_TEST_CASE(a_clock_keeps_its_rounds_across_a_drop_below_seven) {
-    auto node = connected_node(8, 10);
+/** §8.5: a clock keeps its rounds across a drop below 37, since no round ends during it. */
+BOOST_AUTO_TEST_CASE(a_clock_keeps_its_rounds_across_a_drop_below_k) {
+    auto node = connected_node(PEERS, 10);
     const OutPointKey shared{make_id(50, 3), 0};
     node.apply(tip_event({{spender(1, shared), 1}, {spender(2, shared), 2}, {tx(9), 3}}), 0);
     Time now = 0;
@@ -2787,7 +2728,6 @@ namespace {
  * count_in. Every round samples all 37 peers, and each moves the counters. */
 std::uint64_t plurality_rounds(std::uint32_t configured, std::size_t yes, std::size_t no) {
     auto config = base_config(5);
-    config.sample_size = 37;
     config.conflict_plurality_floor = configured;
     SnowstormNode node(config);
     for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
@@ -4472,7 +4412,7 @@ BOOST_AUTO_TEST_CASE(residual_only_append_matches_a_full_append) {
 /** §12: first-peel cost on the owner thread, which the contract leaves to be measured. Not run by
  * default. In each of ROUNDS rounds the first HOSTILE slots send a reply of one shape, and the rest abstain. Run in
  * an optimised build with, for example:
- *   PEEL_M=65536 PEEL_BODIES=30000 PEEL_K=37 PEEL_HOSTILE=7 PEEL_CELLS=74892 PEEL_SHAPE=pairs \
+ *   PEEL_M=65536 PEEL_BODIES=30000 PEEL_HOSTILE=7 PEEL_CELLS=74892 PEEL_SHAPE=pairs \
  *     snowstorm-impl-tests --run_test=snowstorm_impl_node/measure_first_peel_cost --log_level=message
  * Shapes: decode (STRANGERS new IDs), fresh (the same, different for each slot), zero (the reference
  * itself), pairs (every residual cell counts 2 and is random, so each is tried as a pair and none
@@ -4483,13 +4423,12 @@ BOOST_AUTO_TEST_CASE(measure_first_peel_cost, *boost::unit_test::disabled()) {
         return value != nullptr ? std::strtoull(value, nullptr, 10) : fallback;
     };
     const auto m = env("PEEL_M", 65536), bodies = env("PEEL_BODIES", 30000), strangers = env("PEEL_STRANGERS", 40000);
-    const auto cells_count = env("PEEL_CELLS", 74892), k = env("PEEL_K", 8);
-    const auto hostile = env("PEEL_HOSTILE", k);
+    const auto cells_count = env("PEEL_CELLS", 74892);
+    const auto hostile = env("PEEL_HOSTILE", PEERS);
     const std::string shape = std::getenv("PEEL_SHAPE") != nullptr ? std::getenv("PEEL_SHAPE") : "decode";
     auto config = base_config(5, m);
-    config.sample_size = static_cast<std::uint32_t>(k);
     SnowstormNode node(config);
-    for (PeerId peer = 1; peer <= k; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
     std::vector<AdmittedEntry> entries;
     entries.reserve(bodies);
     for (std::uint64_t name = 1; name <= bodies; ++name) entries.push_back({tx(name), name});
