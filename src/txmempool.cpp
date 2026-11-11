@@ -826,6 +826,7 @@ void CTxMemPool::check(const CCoinsViewCache &active_coins_tip,
     assert(totalTxSize == checkTotal);
     assert(m_total_fee == check_total_fee);
     assert(innerUsage == cachedInnerUsage);
+    assert(HeldConsistent());
 }
 
 bool CTxMemPool::CompareTopologically(const TxId &txida,
@@ -1643,4 +1644,156 @@ std::string RemovalReasonToString(const MemPoolRemovalReason &r) noexcept {
             return "manual";
     }
     assert(false);
+}
+
+size_t CTxMemPool::HeldUsageOf(const CTransaction &tx, size_t parents) {
+    // The transaction, the map node with its entry, its parent vector, and for
+    // each input a spender entry and a link.
+    return RecursiveDynamicUsage(tx) +
+           memusage::MallocUsage(sizeof(std::pair<const PoolKey, HeldEntry>) +
+                                 3 * sizeof(void *)) +
+           memusage::MallocUsage(parents * sizeof(PoolKey)) +
+           tx.vin.size() *
+               (memusage::MallocUsage(sizeof(PoolKey)) +
+                memusage::MallocUsage(
+                    sizeof(std::pair<const COutPoint, std::vector<PoolKey>>) +
+                    sizeof(void *))) +
+           parents * memusage::MallocUsage(sizeof(std::pair<PoolKey, PoolKey>) +
+                                           3 * sizeof(void *));
+}
+
+const HeldEntry *CTxMemPool::Hold(CTransactionRef tx, Amount fee,
+                                  int sig_checks,
+                                  std::vector<PoolKey> parents) {
+    AssertLockHeld(cs);
+    const PoolKey key{PoolKey::Of(*tx)};
+    if (m_held.count(key)) return nullptr;
+    for (const CTxIn &in : tx->vin) {
+        if (in.nFlags == 3) continue;
+        m_held_next[in.prevout].push_back(key);
+    }
+    for (const PoolKey &parent : parents) {
+        m_held_links.emplace(parent, key);
+    }
+    m_held_usage += HeldUsageOf(*tx, parents.size());
+    HeldEntry entry{.tx = std::move(tx),
+                    .fee = fee,
+                    .sig_checks = sig_checks,
+                    .entry_id = nextEntryId++,
+                    .parents = std::move(parents)};
+    return &m_held.emplace(key, std::move(entry)).first->second;
+}
+
+std::optional<HeldEntry> CTxMemPool::EvictHeld(const PoolKey &key) {
+    AssertLockHeld(cs);
+    auto it{m_held.find(key)};
+    if (it == m_held.end()) return std::nullopt;
+    HeldEntry entry{std::move(it->second)};
+    m_held.erase(it);
+    for (const CTxIn &in : entry.tx->vin) {
+        if (in.nFlags == 3) continue;
+        auto spenders{m_held_next.find(in.prevout)};
+        if (spenders == m_held_next.end()) continue;
+        auto &keys{spenders->second};
+        keys.erase(std::remove(keys.begin(), keys.end(), key), keys.end());
+        if (keys.empty()) m_held_next.erase(spenders);
+    }
+    for (const PoolKey &parent : entry.parents) {
+        m_held_links.erase({parent, key});
+    }
+    m_held_usage -= HeldUsageOf(*entry.tx, entry.parents.size());
+    return entry;
+}
+
+const HeldEntry *CTxMemPool::FindHeld(const PoolKey &key) const {
+    AssertLockHeld(cs);
+    const auto it{m_held.find(key)};
+    return it == m_held.end() ? nullptr : &it->second;
+}
+
+std::vector<const HeldEntry *>
+CTxMemPool::FindHeldByTxId(const TxId &txid) const {
+    AssertLockHeld(cs);
+    std::vector<const HeldEntry *> found;
+    for (auto it{m_held.lower_bound(PoolKey{txid, TxHash{}})};
+         it != m_held.end() && it->first.txid == txid; ++it) {
+        found.push_back(&it->second);
+    }
+    return found;
+}
+
+std::span<const PoolKey>
+CTxMemPool::HeldSpendersOf(const COutPoint &outpoint) const {
+    AssertLockHeld(cs);
+    const auto it{m_held_next.find(outpoint)};
+    if (it == m_held_next.end()) return {};
+    return it->second;
+}
+
+std::vector<PoolKey> CTxMemPool::HeldChildrenOf(const PoolKey &parent) const {
+    AssertLockHeld(cs);
+    std::vector<PoolKey> children;
+    for (auto it{m_held_links.lower_bound({parent, PoolKey{}})};
+         it != m_held_links.end() && it->first == parent; ++it) {
+        children.push_back(it->second);
+    }
+    return children;
+}
+
+std::vector<PoolKey> CTxMemPool::HeldDescendantsOf(const PoolKey &key) const {
+    AssertLockHeld(cs);
+    // Collect the cone, then order it by entry id: a held child is always held
+    // after the parents it links to, so ids order parents first.
+    std::set<PoolKey> seen;
+    std::vector<PoolKey> stack{HeldChildrenOf(key)};
+    while (!stack.empty()) {
+        const PoolKey next{stack.back()};
+        stack.pop_back();
+        if (!seen.insert(next).second) continue;
+        for (const PoolKey &child : HeldChildrenOf(next)) stack.push_back(child);
+    }
+    std::vector<std::pair<uint64_t, PoolKey>> by_id;
+    by_id.reserve(seen.size());
+    for (const PoolKey &member : seen) {
+        by_id.emplace_back(m_held.at(member).entry_id, member);
+    }
+    std::sort(by_id.begin(), by_id.end());
+    std::vector<PoolKey> cone;
+    cone.reserve(by_id.size());
+    for (const auto &[id, member] : by_id) cone.push_back(member);
+    return cone;
+}
+
+std::vector<const HeldEntry *> CTxMemPool::HeldOrdered() const {
+    AssertLockHeld(cs);
+    std::vector<const HeldEntry *> all;
+    all.reserve(m_held.size());
+    for (const auto &[key, entry] : m_held) all.push_back(&entry);
+    std::sort(all.begin(), all.end(), [](const HeldEntry *a, const HeldEntry *b) {
+        return a->entry_id < b->entry_id;
+    });
+    return all;
+}
+
+bool CTxMemPool::HeldConsistent() const {
+    AssertLockHeld(cs);
+    size_t spends{0}, links{0}, usage{0};
+    for (const auto &[key, entry] : m_held) {
+        if (!(PoolKey::Of(*entry.tx) == key)) return false;
+        for (const CTxIn &in : entry.tx->vin) {
+            if (in.nFlags == 3) continue;
+            const auto spenders{HeldSpendersOf(in.prevout)};
+            if (std::count(spenders.begin(), spenders.end(), key) != 1) return false;
+            ++spends;
+        }
+        for (const PoolKey &parent : entry.parents) {
+            if (!m_held_links.count({parent, key})) return false;
+            ++links;
+        }
+        usage += HeldUsageOf(*entry.tx, entry.parents.size());
+    }
+    size_t indexed{0};
+    for (const auto &[outpoint, keys] : m_held_next) indexed += keys.size();
+    return indexed == spends && m_held_links.size() == links &&
+           usage == m_held_usage;
 }
