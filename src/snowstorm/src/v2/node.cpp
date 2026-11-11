@@ -154,7 +154,7 @@ std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
     return count;
 }
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
-    return has_tip_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
+    return has_tip_ && on_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
 }
 /** §5.4: `min_cut_interval` delays only a cut that returns no body. The return step returns every
  * active and retired body, so with any of them the cut runs at the next timer and never delays a re-vote. */
@@ -198,6 +198,11 @@ void SnowstormNode::Impl::handle(const TimerFired &) {
 }
 void SnowstormNode::Impl::handle(const EpochCutRequest &) {
     if (!has_tip_) { error_ = ApiError::no_tip; return; }
+    // §§5.4, 8.1: an off tip performs no cut. The request is answered, and nothing else changes.
+    if (!on_) {
+        out_.emplace_back(CutReport{epoch_, false, 0, 0});
+        return;
+    }
     perform_cut();
 }
 void SnowstormNode::Impl::handle(const PeerConnected &event) {
@@ -273,6 +278,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.prefix_root = prefix_root_;
     s.working_root = working_root();
     s.idle = is_idle();
+    s.snowstorm_on = on_;
     s.resync_pending = resync_pending_;
     s.suspended_unadmitted = suspended_;
     s.last_journal_seq = last_seq_;

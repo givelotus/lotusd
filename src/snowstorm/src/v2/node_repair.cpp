@@ -147,6 +147,8 @@ void SnowstormNode::Impl::handle_repair_request(PeerId peer, detail::PeerState &
         send_abstain(peer, header, AbstainReason::tip_mismatch);
         return;
     }
+    // §§6.12, 8.1: a tip that's off gives no historical service, and no reply.
+    if (!on_) return;
     const detail::BatchRecord *history = nullptr;
     if (!select_state(header, history)) {
         send_abstain(peer, header, header.epoch > epoch_ ? AbstainReason::behind_epoch : AbstainReason::prefix_mismatch);
