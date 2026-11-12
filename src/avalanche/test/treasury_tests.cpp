@@ -579,6 +579,20 @@ BOOST_FIXTURE_TEST_CASE(treasury_stake_tally, AvalancheTestChain100Setup) {
     gArgs.ClearForcedArg("-avalanchetreasury");
 }
 
+BOOST_FIXTURE_TEST_CASE(treasury_no_default_slate_outside_regtest,
+                        BasicTestingSetup) {
+    // Mainnet and testnet have no default slate yet. A staker's empty vote
+    // must then count for nothing rather than pay any script.
+    for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET}) {
+        const auto chainParams = CreateChainParams(*m_node.args, chain);
+        const Consensus::Params &params = chainParams->GetConsensus();
+        BOOST_CHECK(params.defaultTreasuryOutputs.empty());
+        BOOST_CHECK(ComputeProportionalTreasuryOutputs(
+                        params.defaultTreasuryOutputs, 1000 * SATOSHI)
+                        .empty());
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(treasury_proportional_outputs,
                         AvalancheTestChain100Setup) {
     const Consensus::Params &consensusParams = Params().GetConsensus();

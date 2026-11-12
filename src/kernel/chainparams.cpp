@@ -160,22 +160,24 @@ const lotus::v2::ChainId V2_REGTEST_CHAIN_ID{};
 
 } // namespace
 
+/**
+ * The slate a staker's empty treasury vote is for, on networks that have
+ * not chosen one: none. An empty vote then counts for no slate, so no part
+ * of the reward goes to an address that nobody holds.
+ */
+static std::vector<std::pair<CScript, uint32_t>> NoDefaultTreasuryOutputs() {
+    return {};
+}
+
+/**
+ * Regtest's default slate, for the tests: two anyone-can-spend scripts,
+ * weighted 7000 and 3000.
+ */
 static std::vector<std::pair<CScript, uint32_t>>
-CreateDefaultDeveloperTreasuryOutputs() {
-    // Deterministic standard P2PKH node-developer treasury payout slate
-    // (7000 bps / 70% core protocol development, 3000 bps / 30% ecosystem &
-    // infrastructure maintenance).
-    const CScript primaryDevScript =
-        CScript() << OP_DUP << OP_HASH160
-                  << ParseHex("7a4f1b2c3d4e5f60718293a4b5c6d7e8f9012345")
-                  << OP_EQUALVERIFY << OP_CHECKSIG;
-    const CScript secondaryDevScript =
-        CScript() << OP_DUP << OP_HASH160
-                  << ParseHex("c3d4e5f60718293a4b5c6d7e8f90123456789abc")
-                  << OP_EQUALVERIFY << OP_CHECKSIG;
+RegtestDefaultTreasuryOutputs() {
     return {
-        {primaryDevScript, 7000},
-        {secondaryDevScript, 3000},
+        {CScript() << OP_1, 7000},
+        {CScript() << OP_2, 3000},
     };
 }
 
@@ -210,10 +212,9 @@ public:
         // The staking rewards are enabled by default on mainnet.
         consensus.enableStakingRewards = true;
 
-        // The built-in treasury slate. A staker's empty treasury vote is
-        // for it.
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        // The default treasury slate, which a staker's empty treasury vote
+        // is for, is not chosen yet: it must be set here before launch.
+        consensus.defaultTreasuryOutputs = NoDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -320,10 +321,9 @@ public:
         // The staking rewards are disabled by default on testnet.
         consensus.enableStakingRewards = false;
 
-        // The built-in treasury slate. A staker's empty treasury vote is
-        // for it.
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        // The default treasury slate, which a staker's empty treasury vote
+        // is for, is not chosen yet: it must be set here before launch.
+        consensus.defaultTreasuryOutputs = NoDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork =
@@ -424,10 +424,8 @@ public:
         // The staking rewards are disabled by default on regtest.
         consensus.enableStakingRewards = false;
 
-        // The built-in treasury slate. A staker's empty treasury vote is
-        // for it.
-        consensus.defaultTreasuryOutputs =
-            CreateDefaultDeveloperTreasuryOutputs();
+        // A staker's empty treasury vote is for this test slate.
+        consensus.defaultTreasuryOutputs = RegtestDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00");

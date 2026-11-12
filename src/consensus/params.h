@@ -57,8 +57,9 @@ struct Params {
     bool enableStakingRewards;
 
     /**
-     * Built-in default node-developer treasury destinations and their relative
-     * weights (basis points or arbitrary positive weights).
+     * The built-in treasury slate, which a staker's empty treasury vote is
+     * for: destinations and their relative weights. When it is empty, an
+     * empty vote counts for no slate.
      */
     std::vector<std::pair<CScript, uint32_t>> defaultTreasuryOutputs;
 
