@@ -41,7 +41,8 @@ void SnowstormNode::Impl::start_fetch(ShortId id, Record &record, PeerId donor) 
     out_.emplace_back(fetch);
 }
 void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted) {
-    if (records_.size() >= limits_.max_pending) {
+    // §§6.12, 7.2: repair-bound records are kept apart but count toward P.
+    if (records_.size() + repair_fetches_.size() >= limits_.max_pending) {
         ++counters_.recovery_records_refused;
         return;
     }
