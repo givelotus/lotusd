@@ -894,8 +894,7 @@ BOOST_AUTO_TEST_CASE(final_in_sets_stored_in_and_keeps_counters) {
     BOOST_CHECK_LE(item.count_in, item.count_out + VOTE_COUNTER_CAP);
     BOOST_CHECK(body_of(stats, x).effective_in);
 }
-/** §§7.3, 7.5: a refused FINAL-in record that refetched and now awaits admission keeps that state's limit
- * through an idle cut. */
+/** §7.5: a FINAL-in record that awaits admission keeps that state's limit through an idle cut. */
 BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     auto node = connected_node(PEERS);
     const auto common = tx(1), stranger = tx(77);
@@ -932,29 +931,7 @@ BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     for (int i = 0; i < 40 && !final_in(); ++i) round();
     BOOST_REQUIRE(final_in());
     BOOST_REQUIRE(fetch.has_value());
-    // A refusal makes the record refused, FINAL-in kept. Once the backoff clears, the next round end refetches.
-    BodyOutcome refused;
-    refused.fetch_id = fetch->fetch_id;
-    refused.status = BodyStatus::refused;
-    refused.binding = BodyBinding::matched;
-    refused.refusal = RefusalReason::hold_budget;
-    refused.hold_scope = HoldScope::node;
-    refused.body_tx_hash = stranger->tx_hash();
-    refused.body_txid = stranger->txid();
-    node.apply(refused, ++now);
     const auto state = [&] { return node.stats().records.at(0).state; };
-    BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
-    BOOST_REQUIRE(state() == RecordState::refused);
-    BOOST_REQUIRE(final_in());
-    node.apply(HoldSpaceAvailable{}, ++now);
-    node.apply(TimerFired{}, ++now);
-    const auto wait_opened_stats = node.stats();
-    BOOST_REQUIRE(wait_opened_stats.round.open);
-    const auto ended = node.apply(TimerFired{}, wait_opened_stats.round.deadline);
-    fetch.reset();
-    for (const auto &action : ended) if (const auto *f = std::get_if<FetchBody>(&action)) fetch = *f;
-    BOOST_REQUIRE(fetch.has_value());
-    now = wait_opened_stats.round.deadline;
     BodyOutcome admitted;
     admitted.fetch_id = fetch->fetch_id;
     admitted.status = BodyStatus::admitted;
@@ -962,7 +939,6 @@ BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     admitted.body_tx_hash = stranger->tx_hash();
     node.apply(admitted, ++now);
     BOOST_REQUIRE(state() == RecordState::awaiting_admission);
-    BOOST_REQUIRE_EQUAL(node.stats().refused_ids, 0U);
     // W empties, and the idle cut's return step leaves the record dormant.
     node.apply(removal(common, 1, 2), ++now);
     BOOST_REQUIRE(node.stats().idle);
@@ -3890,7 +3866,7 @@ namespace {
 /** A frame from `peer` disclosing `body` beside every advertised ID, and the fetch of it, if any. */
 std::optional<FetchBody> disclose_one(SnowstormNode &node, PeerId peer, const TxHandle &body, PollId poll_id, Time now) {
     auto ids = node.stats().advertised_ids;
-    ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(body)), id_of(body));
+    if (!std::binary_search(ids.begin(), ids.end(), id_of(body))) ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(body)), id_of(body));
     for (const auto &action : node.apply(WireMessage{peer, disclosing_poll(node.stats(), ids, poll_id)}, now)) {
         if (const auto *fetch = std::get_if<FetchBody>(&action); fetch != nullptr && fetch->short_id == id_of(body)) return *fetch;
     }
@@ -4014,8 +3990,8 @@ BOOST_AUTO_TEST_CASE(hold_budget_in_node_scope_backs_off_every_donor) {
     node.apply(HoldSpaceAvailable{}, ++now);
     BOOST_CHECK(disclose(3, body));
 }
-/** §7.3: a refused ID is held in N with its hash, item and donors and no fetch, and stays in Ref, so a
- * later disclosure only adds a donor. A locally rejected one isn't refetched. A cut's return step (§5.4)
+/** §7.3: a refused ID is held in N with its hash, item and donors and no fetch, and stays in Ref and
+ * A. A locally rejected one isn't refetched. A cut's return step (§5.4)
  * ends it, and its mark stays. */
 BOOST_AUTO_TEST_CASE(a_refused_id_is_held_until_the_return_step) {
     auto node = connected_node(PEERS);
@@ -4038,8 +4014,9 @@ BOOST_AUTO_TEST_CASE(a_refused_id_is_held_until_the_return_step) {
     BOOST_CHECK(std::find(stats.reference.begin(), stats.reference.end(), id_of(body)) != stats.reference.end());
     BOOST_CHECK(std::any_of(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(body); }));
     BOOST_CHECK(std::find(stats.local_rejected.begin(), stats.local_rejected.end(), id_of(body)) != stats.local_rejected.end());
+    // A peer holding the same set discloses nothing, so the donors stay.
     BOOST_CHECK(!disclose(3, body));
-    BOOST_CHECK((node.stats().records[0].donors == std::vector<PeerId>{2, 3}));
+    BOOST_CHECK((node.stats().records[0].donors == std::vector<PeerId>{2}));
     BOOST_CHECK(silent_round(node, now).empty());
     BOOST_CHECK(node.stats().records[0].state == RecordState::refused);
     // W empties, and the cut's return step ends the record.
@@ -4070,6 +4047,172 @@ BOOST_AUTO_TEST_CASE(a_refused_id_with_no_usable_donor_stays_refused) {
     BOOST_CHECK(stats.records[0].state == RecordState::refused);
     BOOST_CHECK(stats.records[0].in_reference);
     BOOST_CHECK_EQUAL(stats.refused_ids, 1U);
+}
+namespace {
+/** Drives `stranger`, which only the peers hold, to FINAL-in beside `common`, and returns its fetch. */
+FetchBody final_in_stranger(SnowstormNode &node, Time &now, const TxHandle &common, const TxHandle &stranger) {
+    auto both = std::vector<ShortId>{id_of(common), id_of(stranger)};
+    std::sort(both.begin(), both.end());
+    std::optional<FetchBody> fetch;
+    const auto final_in = [&] {
+        const auto stats = node.stats();
+        const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(stranger); });
+        return found != stats.items.end() && found->finality == Finality::final_in;
+    };
+    for (int i = 0; i < 40 && !final_in(); ++i) {
+        for (const auto &action : diff_round(node, now, both)) if (const auto *f = std::get_if<FetchBody>(&action)) fetch = *f;
+    }
+    BOOST_REQUIRE(final_in());
+    BOOST_REQUIRE(fetch.has_value());
+    return *fetch;
+}
+} // namespace
+/** §§7.3, 8.5: a refused ID is held as its key: an active member of its item, so it is in A, and in W
+ * when IN, with that key in the root. When its body is admitted, the body takes the key's place in the
+ * same state, so W and the root don't change. */
+BOOST_AUTO_TEST_CASE(a_refused_id_is_held_as_its_key) {
+    auto node = connected_node(PEERS);
+    const auto common = tx(1), stranger = tx(2);
+    node.apply(tip_event({{common, 1}}), 0);
+    Time now = 0;
+    const auto fetch = final_in_stranger(node, now, common, stranger);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::policy), ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.refused_ids, 1U);
+    const auto &member = body_of(stats, stranger);
+    BOOST_CHECK_EQUAL(member.incarnation, 0U);
+    BOOST_CHECK(!member.live);
+    BOOST_CHECK(member.body_class == BodyClass::active);
+    BOOST_CHECK(member.effective_in);
+    BOOST_CHECK(std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(stranger)));
+    BOOST_CHECK(stats.working_root == root_of({common, stranger}));
+    const auto changes = stats.counters.root_changes;
+    node.apply(TxAdmitted{{stranger, 7}, 2}, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK_EQUAL(stats.refused_ids, 0U);
+    BOOST_CHECK_EQUAL(body_of(stats, stranger).incarnation, 7U);
+    BOOST_CHECK(body_of(stats, stranger).live);
+    BOOST_CHECK(body_of(stats, stranger).effective_in);
+    BOOST_CHECK(stats.working_root == root_of({common, stranger}));
+    BOOST_CHECK_EQUAL(stats.counters.root_changes, changes);
+}
+/** §§3.1, 8.5: a TxId fixes its inputs, so a refused ID spends those of the tracked body of its TxId and
+ * conflicts with it. The root never holds two keys of one TxId. */
+BOOST_AUTO_TEST_CASE(a_refused_id_spends_its_txids_outpoints) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), stranger = tx(2);
+    const TxHandle variant = std::make_shared<Body>(2, std::vector<OutPointKey>(stranger->spent_inputs().begin(), stranger->spent_inputs().end()), 1);
+    BOOST_REQUIRE(variant->txid() == stranger->txid());
+    BOOST_REQUIRE(id_of(variant) != id_of(stranger));
+    node.apply(tip_event({{known, 1}, {variant, 2}}), 0);
+    BOOST_REQUIRE(body_of(node.stats(), variant).effective_in);
+    const auto fetch = disclose_one(node, 2, stranger, 1, 1);
+    BOOST_REQUIRE(fetch);
+    node.apply(refused_outcome(*fetch, stranger, RefusalReason::policy), 2);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    const auto &member = body_of(stats, stranger);
+    const auto &other = body_of(stats, variant);
+    BOOST_CHECK(member.body_class == BodyClass::active);
+    BOOST_CHECK_NE(member.effective_in, other.effective_in);
+    BOOST_CHECK(member.blocked_by_conflict || other.blocked_by_conflict);
+}
+/** §7.3: a refetched refused ID whose admission never comes is held as before, not ended. */
+BOOST_AUTO_TEST_CASE(a_refused_ids_lapsed_admission_keeps_it_refused) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), body = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    Time now = 1;
+    const auto first = disclose_one(node, 2, body, 1, ++now);
+    BOOST_REQUIRE(first);
+    node.apply(refused_outcome(*first, body, RefusalReason::hold_budget), ++now);
+    node.apply(HoldSpaceAvailable{}, ++now);
+    const auto refetch = silent_round(node, now);
+    BOOST_REQUIRE_EQUAL(refetch.size(), 1U);
+    BodyOutcome admitted;
+    admitted.fetch_id = refetch[0].fetch_id;
+    admitted.status = BodyStatus::admitted;
+    admitted.binding = BodyBinding::matched;
+    admitted.body_tx_hash = body->tx_hash();
+    node.apply(admitted, ++now);
+    BOOST_REQUIRE(node.stats().records.at(0).state == RecordState::awaiting_admission);
+    BOOST_CHECK_EQUAL(node.stats().refused_ids, 1U);
+    node.apply(TimerFired{}, now + base_config(5).awaiting_admission_limit + 1);
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
+    BOOST_CHECK(stats.records[0].state == RecordState::refused);
+    BOOST_CHECK_EQUAL(stats.refused_ids, 1U);
+    BOOST_CHECK(body_of(stats, body).body_class == BodyClass::active);
+}
+/** §7.3: refused IDs count toward M, so a refusal that would pass it ends the record, with no counter. */
+BOOST_AUTO_TEST_CASE(a_refusal_past_m_ends_the_record) {
+    SnowstormNode node(base_config(5, 16));
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    std::vector<AdmittedEntry> entries;
+    for (std::uint64_t i = 0; i < 16; ++i) entries.push_back({tx(10 + i), 1 + i});
+    node.apply(tip_event(entries), 0);
+    BOOST_REQUIRE_EQUAL(node.stats().bodies.size(), 16U);
+    const auto body = tx(2);
+    const auto fetch = disclose_one(node, 2, body, 1, 1);
+    BOOST_REQUIRE(fetch);
+    const auto before = node.stats().counters;
+    node.apply(refused_outcome(*fetch, body, RefusalReason::policy), 2);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK_EQUAL(stats.refused_ids, 0U);
+    BOOST_CHECK_EQUAL(stats.bodies.size(), 16U);
+    BOOST_CHECK_EQUAL(stats.counters.over_capacity_admissions, before.over_capacity_admissions);
+    BOOST_CHECK_EQUAL(stats.counters.recovery_records_refused, before.recovery_records_refused);
+}
+/** §5.5: a refused ID in E_k is frozen as an absent member: its key with incarnation 0 and no handle,
+ * covered by overlay_view. Its record ends. When its body is admitted later it becomes a tracked
+ * frozen body, and no second Frozen is sent. */
+BOOST_AUTO_TEST_CASE(a_refused_id_in_w_freezes_as_an_absent_member) {
+    auto node = connected_node(PEERS);
+    const auto common = tx(1), stranger = tx(2);
+    node.apply(tip_event({{common, 1}}), 0);
+    Time now = 0;
+    const auto fetch = final_in_stranger(node, now, common, stranger);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::policy), ++now);
+    BOOST_REQUIRE(body_of(node.stats(), stranger).effective_in);
+    std::optional<Frozen> frozen;
+    for (int i = 0; i < 40 && !frozen; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, sorted_ids({common, stranger}));
+            for (auto &action : node.apply(WireMessage{peer, frame(match)}, now)) {
+                if (auto *batch = std::get_if<Frozen>(&action); batch != nullptr && !frozen) frozen = std::move(*batch);
+            }
+        }
+    }
+    BOOST_REQUIRE(frozen);
+    BOOST_REQUIRE_EQUAL(frozen->batch.size(), 2U);
+    const TxKey key{stranger->txid(), stranger->tx_hash()};
+    const auto absent = std::find_if(frozen->batch.begin(), frozen->batch.end(), [&](const FrozenEntry &e) { return e.key == key; });
+    BOOST_REQUIRE(absent != frozen->batch.end());
+    BOOST_CHECK_EQUAL(absent->incarnation, 0U);
+    BOOST_CHECK(absent->tx == nullptr);
+    BOOST_CHECK_EQUAL(frozen->overlay_view->size(), 2U);
+    BOOST_CHECK(frozen->overlay_root == root_of({common, stranger}));
+    auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.frozen_absent_members, 1U);
+    BOOST_CHECK_EQUAL(stats.refused_ids, 0U);
+    BOOST_CHECK(std::none_of(stats.records.begin(), stats.records.end(), [&](const auto &r) { return r.item == id_of(stranger); }));
+    BOOST_CHECK(body_of(stats, stranger).body_class == BodyClass::frozen);
+    const auto admitted = node.apply(TxAdmitted{{stranger, 9}, 2}, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    BOOST_CHECK(std::none_of(admitted.begin(), admitted.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); }));
+    stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.frozen_absent_members, 0U);
+    BOOST_CHECK(body_of(stats, stranger).body_class == BodyClass::frozen);
+    BOOST_CHECK(body_of(stats, stranger).live);
+    BOOST_CHECK_EQUAL(body_of(stats, stranger).incarnation, 9U);
 }
 /** §7.3: hold_scope is required with hold_budget and illegal on any other outcome, checked before
  * anything changes, as conflict_outpoints is. */
