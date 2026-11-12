@@ -61,9 +61,11 @@ public:
     TxId txid() const noexcept override { return key_.txid; }
     TxHash tx_hash() const noexcept override { return key_.tx_hash; }
     std::span<const OutPointKey> spent_inputs() const noexcept override { return inputs_; }
+    /** A bare member takes its TxId's inputs once a body of that TxId is tracked. */
+    void adopt(std::span<const OutPointKey> inputs) const { inputs_.assign(inputs.begin(), inputs.end()); }
 private:
     TxKey key_;
-    std::vector<OutPointKey> inputs_;
+    mutable std::vector<OutPointKey> inputs_;
 };
 /** §5.1: one tracked body. Ordered through its handle; only these fields ever change. A key-only
  * member has incarnation 0, which no admitted body has, until its body is admitted. */
@@ -314,7 +316,10 @@ private:
     void report_double_final(BodyPtr body, bool reached);
     void remove_tracked(BodyPtr body);
     detail::Item &fresh_item(ShortId id, Preference preference);
-    bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;
+    bool conflicts_frozen(const TxId &txid, std::span<const OutPointKey> inputs, BodyPtr self) const;
+    template <typename F> bool txid_rival(BodyPtr body, F &&rival) const;
+    void adopt_inputs(BodyPtr body);
+    std::uint64_t lent_inputs(const TxId &txid, std::size_t count, BodyPtr self) const;
     bool conflicts_active(BodyPtr body) const;
     bool conflicts_tracked(BodyPtr body) const;
     bool has_tracked_parent(BodyPtr body) const;
@@ -540,6 +545,9 @@ private:
     std::uint64_t root_run_score_{};
     std::uint64_t open_bodies_{}, active_bodies_{}, retired_bodies_{}, frozen_bodies_{}, w_bodies_{}, indexed_inputs_{};
     std::uint64_t candidate_ids_{};
+    /** §§3.1, 8.5: key-only members with no inputs, as no body of their TxId was tracked. Each
+     * conflicts with every other key of its TxId directly, so only then is a TxId searched. */
+    std::uint64_t bare_members_{};
 
     std::array<detail::ResourceCounter, detail::R_COUNT> resources_{};
     std::set<detail::BodyRec, detail::BodyLess, detail::TrackedAlloc<detail::BodyRec>> bodies_;
