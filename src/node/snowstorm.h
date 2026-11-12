@@ -35,6 +35,13 @@ namespace node {
 /** Off by default: no thread, no journal, no advertised feature, no messages */
 static constexpr bool DEFAULT_SNOWSTORM{false};
 static constexpr bool DEFAULT_SNOWSTORM_EXCLUSIVE{true};
+//! A Snowstorm node's connection limit, the default for -maxconnections.
+static constexpr int SNOWSTORM_MAX_CONNECTIONS{500};
+//! The automatic outbound connections a Snowstorm node aims for: full relay,
+//! block relay only and Avalanche together. Polls are drawn from these.
+static constexpr int SNOWSTORM_OUTBOUND_TARGET{250};
+//! Inbound connections may exceed outbound ones by at most this many.
+static constexpr int SNOWSTORM_INBOUND_OVER_OUTBOUND{64};
 //! Seconds in the mempool before an unfrozen body is relayed despite exclusive
 //! mode. An unmeasured placeholder, above most freeze times for a burst.
 static constexpr int64_t DEFAULT_SNOWSTORM_STALLED_RELAY_S{30};

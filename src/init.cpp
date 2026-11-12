@@ -2409,6 +2409,8 @@ void InitParameterInteraction(ArgsManager &args) {
         // Snowstorm votes on the mempool's transactions in place of Avalanche's
         // pre-consensus. Avalanche's block voting and staking stay.
         args.SoftSetBoolArg("-avalanchepreconsensus", false);
+        args.SoftSetArg("-maxconnections",
+                        util::ToString(node::SNOWSTORM_MAX_CONNECTIONS));
     }
 
     // The wallet UI is served by the RPC server.
@@ -4051,6 +4053,17 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     connOptions.m_max_outbound_full_relay = std::min(
         MAX_OUTBOUND_FULL_RELAY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound);
+    if (node.snowstorm) {
+        // Each poll samples 37 outbound peers, and Snowstorm is off below 37,
+        // so outbound peers are what it needs. Inbound ones are bounded by them.
+        connOptions.m_max_outbound_full_relay = std::max(
+            0, std::min(node::SNOWSTORM_OUTBOUND_TARGET -
+                            connOptions.m_max_avalanche_outbound -
+                            MAX_BLOCK_RELAY_ONLY_CONNECTIONS,
+                        connOptions.nMaxConnections -
+                            connOptions.m_max_avalanche_outbound));
+        connOptions.m_inbound_over_outbound = node::SNOWSTORM_INBOUND_OVER_OUTBOUND;
+    }
     connOptions.m_max_outbound_block_relay = std::min(
         MAX_BLOCK_RELAY_ONLY_CONNECTIONS,
         connOptions.nMaxConnections - connOptions.m_max_avalanche_outbound -
