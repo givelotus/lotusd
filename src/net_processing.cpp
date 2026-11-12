@@ -985,6 +985,12 @@ public:
     lotus::v2::net::V2PeerProtocolHandler *GetV2ProtocolHandler() override {
         return &m_v2_protocol_handler;
     }
+    /**
+     * The mempool sequence below which peer_id may fetch transactions
+     * (0, nothing, without transaction relay)
+     */
+    uint64_t FetchableSequence(NodeId peer_id) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void MarkPeerKnownTx(NodeId peer_id, const TxId &txid) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void MarkPeerKnownTxBatch(NodeId peer_id,
@@ -4209,7 +4215,9 @@ std::vector<CTransactionRef> PeerManagerImpl::ResolveRelayShortIds(
         RCULock lock;
         for (const TxId &txid : txids) {
             m_mempool.withEntry(txid, [&](const CTxMemPoolEntry &entry) {
-                txs.push_back(entry.GetSharedTx());
+                if (entry.GetSequence() < fetchable) {
+                    txs.push_back(entry.GetSharedTx());
+                }
             });
         }
     }
