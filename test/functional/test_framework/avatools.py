@@ -458,11 +458,11 @@ def get_ava_p2p_interface(
     return n
 
 
-# The built-in treasury slate (CreateDefaultDeveloperTreasuryOutputs), which a
-# proof with an empty treasury vote votes for.
+# Regtest's default treasury slate (RegtestDefaultTreasuryOutputs), which a
+# proof with an empty treasury vote votes for: OP_1 and OP_2.
 DEFAULT_TREASURY_SLATE = [
-    ("76a9147a4f1b2c3d4e5f60718293a4b5c6d7e8f901234588ac", 7000),
-    ("76a914c3d4e5f60718293a4b5c6d7e8f90123456789abc88ac", 3000),
+    ("51", 7000),
+    ("52", 3000),
 ]
 
 
