@@ -28,9 +28,11 @@ SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntr
     indexed_inputs_ += inputs.size();
     body->admitted = now_;
     ++open_bodies_;
+    if (body->key_only() && inputs.empty()) ++bare_members_;
     // Closure reads a new parent for its active children, and a shared or marked outpoint moves the sets.
-    if (!spends_alone(body) || has_active_child(body)) walk_stale_ = true;
+    if (!spends_alone(body) || has_active_child(body) || bare_members_ != 0) walk_stale_ = true;
     lift_denial_marks(body);
+    adopt_inputs(body);
     return body;
 }
 void SnowstormNode::Impl::erase_body(BodyPtr body) {
@@ -48,6 +50,7 @@ void SnowstormNode::Impl::erase_body(BodyPtr body) {
         }
     }
     indexed_inputs_ -= inputs.size();
+    if (body->key_only() && inputs.empty()) --bare_members_;
     bodies_.erase(*body);
 }
 bool SnowstormNode::Impl::has_body_class(ShortId id, BodyClass cls) const {
@@ -138,14 +141,58 @@ void SnowstormNode::Impl::report_double_final(BodyPtr body, bool reached) {
         anomaly(Anomaly::conflict_double_final_in, first->id, first->key());
     }
 }
-bool SnowstormNode::Impl::conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const {
+/** §§3.1, 8.5: whether another key of `body`'s TxId with no inputs on one side satisfies `rival`.
+ * Two keys sharing inputs already conflict through them. */
+template <typename F> bool SnowstormNode::Impl::txid_rival(BodyPtr body, F &&rival) const {
+    if (bare_members_ == 0) return false;
+    const auto txid = body->tx->txid();
+    const bool bare = body->tx->spent_inputs().empty();
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (&*it != body && (bare || it->tx->spent_inputs().empty()) && rival(&*it)) return true;
+    }
+    return false;
+}
+/** §5.5: a frozen spender of one of `inputs`, or, for a key with no inputs on one side, a frozen key
+ * of the same TxId, so a variant of an absent member conflicts with O. */
+bool SnowstormNode::Impl::conflicts_frozen(const TxId &txid, std::span<const OutPointKey> inputs, BodyPtr self) const {
     for (const auto &input : inputs) {
         const auto range = spent_.equal_range(input);
         for (auto it = range.first; it != range.second; ++it) {
             if (it->second != self && it->second->cls == BodyClass::frozen) return true;
         }
     }
+    if (bare_members_ == 0) return false;
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (&*it != self && it->cls == BodyClass::frozen && (inputs.empty() || it->tx->spent_inputs().empty())) return true;
+    }
     return false;
+}
+/** §§8.5, 12: how many indexed inputs a body of `txid` with `count` inputs would lend to the refused
+ * IDs of its TxId that have none yet. An admission counts them against max_indexed_inputs. */
+std::uint64_t SnowstormNode::Impl::lent_inputs(const TxId &txid, std::size_t count, BodyPtr self) const {
+    if (bare_members_ == 0) return 0;
+    std::uint64_t lent = 0;
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (&*it != self && it->key_only() && it->cls != BodyClass::frozen && it->tx->spent_inputs().empty()) lent += count;
+    }
+    return lent;
+}
+/** §§3.1, 8.5: once a body of its TxId is tracked, a bare refused ID spends that body's inputs. A
+ * frozen absent member has none at the core and keeps conflicting by TxId alone. Admission has
+ * already counted these inputs (`lent_inputs`). */
+void SnowstormNode::Impl::adopt_inputs(BodyPtr body) {
+    if (bare_members_ == 0 || body->key_only()) return;
+    const auto txid = body->tx->txid();
+    const auto inputs = body->tx->spent_inputs();
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (!it->key_only() || it->cls == BodyClass::frozen || !it->tx->spent_inputs().empty()) continue;
+        static_cast<const detail::KeyOnlyBody &>(*it->tx).adopt(inputs);
+        for (const auto &input : inputs) spent_.emplace(input, &*it);
+        indexed_inputs_ += inputs.size();
+        --bare_members_;
+        walk_stale_ = true;
+        lift_denial_marks(&*it);
+    }
 }
 bool SnowstormNode::Impl::conflicts_active(BodyPtr body) const {
     for (const auto &input : body->tx->spent_inputs()) {
@@ -203,7 +250,8 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             // the same state. A TxId fixes its inputs, so a member that took them indexes nothing.
             const auto inputs = entry.tx->spent_inputs();
             const bool index = found->tx->spent_inputs().empty();
-            if (index && (inputs.size() > limits_.max_inputs_per_body || indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs)) {
+            if (index && (inputs.size() > limits_.max_inputs_per_body ||
+                          indexed_inputs_ + inputs.size() + lent_inputs(key.txid, inputs.size(), &*found) > limits_.max_indexed_inputs)) {
                 ++counters_.over_capacity_admissions;
                 // §7.4: the body won't be tracked, so a refused ID's record ends with its item, and
                 // ending a FINAL-in one is a veto exit (§7.5).
@@ -217,7 +265,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             // §7.4: like any body, a refused ID's body with a direct conflict against O_{k-1} (row 1),
             // or one admitted while W is empty (row 2), enters U, and its record is consumed.
             const bool idle = is_idle();
-            const bool frozen_conflict = !idle && conflicts_frozen(inputs, &*found);
+            const bool frozen_conflict = !idle && conflicts_frozen(key.txid, inputs, &*found);
             if (found->cls == BodyClass::active && (idle || frozen_conflict)) {
                 if (frozen_conflict) {
                     const auto item = items_.find(id);
@@ -239,6 +287,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             if (index) {
                 for (const auto &input : inputs) spent_.emplace(input, &*found);
                 indexed_inputs_ += inputs.size();
+                --bare_members_;
                 walk_stale_ = true;
             }
             local_rejected_.erase(id);
@@ -248,6 +297,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             }
             if (index) {
                 lift_denial_marks(&*found);
+                adopt_inputs(&*found);
                 recompute_candidate();
             }
             return ApiError::ok;
@@ -260,7 +310,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     }
     const auto inputs = entry.tx->spent_inputs();
     if (bodies_.size() >= limits_.max_set_size || inputs.size() > limits_.max_inputs_per_body ||
-        indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs) {
+        indexed_inputs_ + inputs.size() + lent_inputs(key.txid, inputs.size(), nullptr) > limits_.max_indexed_inputs) {
         // §7.4: the body will not be tracked, so a record waiting for it ends with its item, unless a
         // joined twin is active and keeps it (§7.1). Ending a FINAL-in record is a veto exit (§7.5).
         ++counters_.over_capacity_admissions;
@@ -276,7 +326,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     const bool targeted = record_it != records_.end() && record_it->second.recovery_epoch == epoch_;
     if (targeted && hash_matches && !is_idle()) {
         // §7.4 row 1: the live target receives this body.
-        if (conflicts_frozen(inputs, nullptr)) {
+        if (conflicts_frozen(key.txid, inputs, nullptr)) {
             const auto item = items_.find(id);
             if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id, key);
             const auto body = insert_body(entry, id);
@@ -469,6 +519,20 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
         }
         it = next;
     }
+    // §§3.1, 8.5: a bare member and the other keys of its TxId form a set, with no clock.
+    if (bare_members_ != 0) {
+        for (const auto &body : bodies_) {
+            if (body.cls == BodyClass::frozen || !body.tx->spent_inputs().empty()) continue;
+            (void)txid_rival(&body, [&](BodyPtr other) {
+                if (other->cls == BodyClass::frozen) return false;
+                const auto left = conflict_root(&body), right = conflict_root(other);
+                if (left != right) right->set_parent = left;
+                body.in_conflict_set = true;
+                other->in_conflict_set = true;
+                return false;
+            });
+        }
+    }
     struct Shared {
         std::uint64_t clock{detail::BodyRec::NO_CLOCK};
         Time clock_started{std::numeric_limits<Time>::max()};
@@ -563,7 +627,7 @@ void SnowstormNode::Impl::advance_conflict_clocks(Time logical_end) {
         const auto item = items_.find(body.id);
         const bool final_in = body.cls == BodyClass::active && item != items_.end() && item->second.finality == Finality::final_in;
         auto &entry = exempt[conflict_root(&body)];
-        entry = entry || final_in || conflicts_frozen(body.tx->spent_inputs(), &body);
+        entry = entry || final_in || conflicts_frozen(body.tx->txid(), body.tx->spent_inputs(), &body);
     }
     // §8.5: zero selects the default bound.
     const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : DEFAULT_CONTESTED_BOUND;
@@ -655,7 +719,7 @@ void SnowstormNode::Impl::update_bucket_adoption() {
 }
 /** §8.5: a body can stand for its bucket unless its set is contested or a frozen body conflicts with it. */
 bool SnowstormNode::Impl::body_eligible(BodyPtr body) const {
-    return !body->contested && !conflicts_frozen(body->tx->spent_inputs(), body);
+    return !body->contested && !conflicts_frozen(body->tx->txid(), body->tx->spent_inputs(), body);
 }
 /** §8.5: one body per bucket: the adopted body if one is set, otherwise the lower TxKey. */
 void SnowstormNode::Impl::choose_bucket_contributors() {
@@ -808,6 +872,9 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
                 blocked = other != body && (other->cls == BodyClass::frozen || other->kept || (other->cls == BodyClass::active && final_in(other)));
             }
         }
+        blocked = blocked || txid_rival(body, [&](BodyPtr other) {
+            return other->cls == BodyClass::frozen || other->kept || (other->cls == BodyClass::active && final_in(other));
+        });
         if (blocked) body->blocked_conflict = true;
         else body->kept = true;
     }
@@ -967,7 +1034,7 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
         const auto body = ready.top();
         ready.pop();
         if (body->contested) continue;  // §5.4 condition 3.
-        if (conflicts_frozen(body->tx->spent_inputs(), body)) continue;
+        if (conflicts_frozen(body->tx->txid(), body->tx->spent_inputs(), body)) continue;
         bool blocked = false;
         for (const auto &input : body->tx->spent_inputs()) {
             const auto range = spent_.equal_range(input);
