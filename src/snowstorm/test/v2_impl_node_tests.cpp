@@ -4214,6 +4214,59 @@ BOOST_AUTO_TEST_CASE(a_refused_id_in_w_freezes_as_an_absent_member) {
     BOOST_CHECK(body_of(stats, stranger).live);
     BOOST_CHECK_EQUAL(body_of(stats, stranger).incarnation, 9U);
 }
+/** §§3.1, 8.5: two refused keys of one TxId with no tracked body of it conflict directly, with no
+ * clock, so at most one is in W. */
+BOOST_AUTO_TEST_CASE(two_bare_refused_keys_of_one_txid_conflict) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), first = tx(2);
+    const TxHandle second = std::make_shared<Body>(2, std::vector<OutPointKey>(first->spent_inputs().begin(), first->spent_inputs().end()), 1);
+    BOOST_REQUIRE(id_of(first) != id_of(second));
+    node.apply(tip_event({{known, 1}}), 0);
+    Time now = 1;
+    PollId poll = 0;
+    for (const auto &body : {first, second}) {
+        const auto fetch = disclose_one(node, 2, body, ++poll, ++now);
+        BOOST_REQUIRE(fetch);
+        node.apply(refused_outcome(*fetch, body, RefusalReason::policy), ++now);
+        BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    }
+    const auto stats = node.stats();
+    BOOST_CHECK_EQUAL(stats.refused_ids, 2U);
+    const auto &a = body_of(stats, first);
+    const auto &b = body_of(stats, second);
+    BOOST_CHECK_NE(a.effective_in, b.effective_in);
+    BOOST_CHECK(a.blocked_by_conflict || b.blocked_by_conflict);
+    BOOST_CHECK_EQUAL(stats.counters.contested_sets, 0U);
+}
+/** §§5.5, 8.5: a variant of a frozen absent member conflicts with O, though no body of their TxId was
+ * tracked at the freeze, so a cut never selects it. */
+BOOST_AUTO_TEST_CASE(a_variant_of_an_absent_member_conflicts_with_o) {
+    auto node = connected_node(PEERS);
+    const auto common = tx(1), stranger = tx(2);
+    const TxHandle variant = std::make_shared<Body>(2, std::vector<OutPointKey>(stranger->spent_inputs().begin(), stranger->spent_inputs().end()), 1);
+    node.apply(tip_event({{common, 1}}), 0);
+    Time now = 0;
+    const auto fetch = final_in_stranger(node, now, common, stranger);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::policy), ++now);
+    bool frozen = false;
+    for (int i = 0; i < 40 && !frozen; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, sorted_ids({common, stranger}));
+            const auto actions = node.apply(WireMessage{peer, frame(match)}, now);
+            frozen = frozen || std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+        }
+    }
+    BOOST_REQUIRE(frozen);
+    BOOST_REQUIRE_EQUAL(node.stats().frozen_absent_members, 1U);
+    node.apply(TxAdmitted{{variant, 9}, 2}, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(EpochCutRequest{}, ++now);
+    BOOST_CHECK(body_of(node.stats(), variant).body_class == BodyClass::open);
+}
 /** §7.3: hold_scope is required with hold_budget and illegal on any other outcome, checked before
  * anything changes, as conflict_outpoints is. */
 BOOST_AUTO_TEST_CASE(hold_scope_is_required_with_hold_budget_and_illegal_otherwise) {
