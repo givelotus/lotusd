@@ -55,21 +55,26 @@ class P2PLeakTxTest(BitcoinTestFramework):
             "Check getpeerinfo last_inv_sequence and inv_to_send around an inv"
         )
         # The peer must keep the normal trickle, so run this without the noban
-        # permission that the other subtests use.
-        self.restart_node(0, extra_args=self.extra_args[0])
+        # permission that the other subtests use. Announcements go out on a
+        # fixed tick of the monotonic clock, which -mocktime does not pause,
+        # so use the longest tick to keep the transaction queued for a while.
+        self.restart_node(0, extra_args=self.extra_args[0] + ["-txrelaytick=1000"])
         inbound_peer = self.gen_node.add_p2p_connection(P2PNode())
         inbound_peer.sync_with_ping()
 
         inbound_peer.last_message.pop("inv", None)
 
-        self.gen_node.setmocktime(int(time.time()))  # pause time based activities
         txid = self.miniwallet.send_self_transfer(from_node=self.gen_node)["txid"]
         rawmp = self.gen_node.getrawmempool(False, True)
         pi = self.gen_node.getpeerinfo()[0]
         assert_equal(rawmp["mempool_sequence"], 2)  # our tx cause mempool activity
-        assert_equal(pi["last_inv_sequence"], 1)  # that is after the last inv
-        assert_equal(pi["inv_to_send"], 1)  # and our tx has been queued
-        self.gen_node.setmocktime(0)
+        if pi["inv_to_send"] == 1:
+            # Our tx has been queued, and the last inv was before it
+            assert_equal(pi["last_inv_sequence"], 1)
+        else:
+            # A tick boundary fell between the two calls and announced it
+            assert_equal(pi["inv_to_send"], 0)
+            assert_equal(pi["last_inv_sequence"], 2)
 
         inbound_peer.wait_until(
             lambda: (
