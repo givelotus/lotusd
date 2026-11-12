@@ -33,9 +33,9 @@ struct Limits {
     std::uint64_t peer_floor_bytes{};      ///< 1024.
     std::uint64_t node_floor_bytes{};      ///< 4096.
 };
-/** §12: derive; invalid inputs return invalid_argument and leave `out` unchanged.
- * max_indexed_inputs of 0 selects its derived default. */
-ApiError derive_limits(std::uint64_t max_set_size, std::uint32_t sample_size, std::uint32_t peers,
+/** §12: derive at K=SAMPLE_SIZE; invalid inputs return invalid_argument and leave `out`
+ * unchanged. max_indexed_inputs of 0 selects its derived default. */
+ApiError derive_limits(std::uint64_t max_set_size, std::uint32_t peers,
                        std::uint64_t max_indexed_inputs, std::uint64_t max_inputs_per_body,
                        Limits &out) noexcept;
 /** §6.1: most cells a reply may carry with `exclusions` raw IDs, within B. */

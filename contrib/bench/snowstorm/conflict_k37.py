@@ -10,7 +10,7 @@ failure. Then descendants and the next block. RSS sums to about 11 GiB:
 
     MallocSpaceEfficient=1 MallocNanoZone=0 \\
     python3 contrib/bench/snowstorm/conflict_k37.py --configfile=<build>/test/config.ini \\
-        --meshsize=38 --light --splits=26-12,19-19 --tries=5 --timeout-factor=1.5
+        --splits=26-12,19-19 --tries=5 --timeout-factor=1.5
 """
 import os, sys, time, __main__
 FT=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'test', 'functional')
@@ -124,7 +124,7 @@ class K37(SnowstormConflictTest):
         self.wallet=MiniWallet(self.nodes[0])
         # One coin a try, one for the descendants, and each only after coinbase maturity.
         coins=self.options.tries*len(self.options.splits.split(","))+1+(20 if self.options.trickle else 0)
-        self.generate(self.wallet,120+coins,sync_fun=self.no_op); self.sync_blocks(timeout=300); self.wait_for_peers()
+        self.generate(self.wallet,120+coins,sync_fun=self.no_op); self.sync_blocks(timeout=300); self.turn_snowstorm_on()
         self.log.info("K37 K=%s",self.info(self.nodes[0])["core"]["round_k"]); self.mem("start")
         if self.options.trickle: self.start_trickle()
         res={}

@@ -35,8 +35,9 @@ struct ItemObservation {
     std::uint64_t run_score{};
     Finality finality{Finality::none};
 };
-/** §7.2: state of a per-ID recovery record. */
-enum class RecordState : std::uint8_t { in_flight, awaiting_admission, final_in_waiting };
+/** §7.2: state of a per-ID recovery record. `refused` holds a refused ID in N with no fetch in
+ * flight; a refetch of it is `in_flight`. */
+enum class RecordState : std::uint8_t { in_flight, awaiting_admission, final_in_waiting, refused };
 /** §7.2: one recovery record; `recovery_epoch` is the target it can still associate with, or
  * 0 for a record created while idle. */
 struct RecordObservation {
@@ -189,13 +190,17 @@ struct Stats {
     Root prefix_root{};
     Root working_root{};
     bool idle{true};
+    /** §8.1: whether Snowstorm is on for this tip: D>=37 at its TipChanged. False before a tip. */
+    bool snowstorm_on{};
+    /** §§5.1, 7.3: N, the refused IDs, ascending, a refetch included. */
+    std::vector<ShortId> refused_ids;
+    /** §5.5: the keys of this tip's frozen absent members whose bodies aren't admitted yet, ascending. */
+    std::vector<TxKey> frozen_absent_members;
     bool resync_pending{};
     bool suspended_unadmitted{};
     JournalSeq last_journal_seq{};
     std::uint64_t root_run_length{};
     std::uint64_t root_run_score{};
-    /** §8.1: the latched K, or 0 before the first round of this reset. */
-    std::uint32_t latched_k{};
     /** §8.3: identity of the run table in use. */
     std::array<Byte, 32> run_table_digest{};
     /** §§6.8,10: the SizingModel's digest; all zero for a model with no table. */
@@ -213,6 +218,7 @@ struct Stats {
     std::uint64_t epoch_rounds{};
     /** §12: node-wide responder bucket balance. */
     std::uint64_t node_responder_budget{};
+    /** The tracked bodies. A refused ID's key, which has no body, isn't one. */
     std::vector<BodyObservation> bodies;
     std::vector<ShortId> advertised_ids;
     std::vector<ShortId> exclusions;

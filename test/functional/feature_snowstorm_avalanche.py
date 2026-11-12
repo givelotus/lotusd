@@ -7,20 +7,28 @@
 With -snowstorm=1, Avalanche's pre-consensus defaults off, and asking for it is a
 startup error, since the two could finalize different sides of one double spend.
 The finalizetransaction RPC is refused too. Avalanche itself stays on, for block
-voting and staking. A double spend still
-freezes through Snowstorm with Avalanche running.
+voting and staking.
+
+Two nodes are too few to turn Snowstorm on, so transactions move by ordinary
+relay here. feature_snowstorm_conflict runs some of its mesh with Avalanche on,
+and requires a double spend to freeze there.
 """
-from feature_snowstorm_conflict import SNOWSTORM, SnowstormConflictTest
 from test_framework.test_node import ErrorMatch
+from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet import MiniWallet
 
+SNOWSTORM = ["-snowstorm=1"]
 
-class SnowstormAvalancheTest(SnowstormConflictTest):
+
+class SnowstormAvalancheTest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 8
+        self.num_nodes = 2
         self.setup_clean_chain = True
         self.extra_args = [SNOWSTORM + ["-avalanche=1"]] * self.num_nodes
+
+    def skip_test_if_missing_module(self):
+        self.skip_if_no_snowstorm()
 
     def run_test(self):
         self.log.info("Avalanche runs, without pre-consensus")
@@ -45,33 +53,25 @@ class SnowstormAvalancheTest(SnowstormConflictTest):
             "-avalanche=1", "-avalanchepreconsensus=0"])
         assert_equal(last.getinfo()["avalanche"], True)
         assert_equal(last.getinfo()["avalanche_preconsensus"], False)
-        # Snowstorm peers form once the chain is out of initial download, below.
-        self.join(wait=False)
-
-        self.log.info("A double spend still freezes, with Avalanche running")
-        self.wallet = MiniWallet(self.nodes[0])
-        self.generate(self.wallet, 200)
-        self.sync_blocks()
-        self.wait_for_peers()
-        more = (self.num_nodes * 3 + 4) // 5
-        families, winner = self.conflict(more, label="with avalanche")
-        for node in self.nodes:
-            assert families[winner][0] in node.getrawmempool()
-            # No transaction was finalized by Avalanche.
-            assert_equal(node.getinfo()["avalanche_preconsensus"], False)
+        self.connect_nodes(0, 1)
 
         self.log.info("Nothing may Avalanche-finalize a mempool transaction")
+        wallet = MiniWallet(self.nodes[0])
+        self.generate(wallet, 110)
+        txid = wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
         assert_raises_rpc_error(
             -1, "finalizetransaction can't be used with -snowstorm",
-            self.nodes[0].finalizetransaction, families[winner][0])
+            self.nodes[0].finalizetransaction, txid)
 
-        self.log.info("The next block carries the winner, with Avalanche still on")
-        block = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
-        assert families[winner][0] in self.nodes[0].getblock(block)["tx"]
-        self.wait_until(lambda: all(n.getbestblockhash() == block for n in self.nodes),
-                        timeout=60)
+        self.log.info("With Snowstorm off, it relays and mines it with Avalanche on")
+        for node in self.nodes:
+            assert_equal(node.getsnowstorminfo()["snowstorm_on"], False)
+        self.wait_until(lambda: txid in self.nodes[1].getrawmempool())
+        block = self.generate(self.nodes[1], 1)[0]
+        assert txid in self.nodes[1].getblock(block)["tx"]
         for node in self.nodes:
             assert_equal(node.getinfo()["avalanche"], True)
+            assert_equal(node.getsnowstorminfo()["frozen"]["overlay_size"], 0)
 
 
 if __name__ == "__main__":
