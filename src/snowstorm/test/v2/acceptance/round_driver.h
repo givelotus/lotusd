@@ -20,7 +20,7 @@ inline constexpr ot::Ratio EPSILON{1, 1000000000};
 inline std::uint32_t threshold(std::uint32_t k) { return ot::success_threshold(k, BETA); }
 /** §8.3: the independent e'_K(y). */
 inline std::uint64_t score(std::uint32_t k, std::uint32_t y) { return ot::score(k, BETA, y); }
-/** One K's independently generated lists. Slow for large K, so cached. Keep to K of 7..32. */
+/** One K's independently generated lists. Slow for large K, so cached. K=37 builds in about 0.3 s. */
 inline const ot::KEntry &entry(std::uint32_t k) {
     static std::map<std::uint32_t, ot::KEntry> cache;
     const auto found = cache.find(k);
@@ -49,6 +49,11 @@ inline LinkOptions long_first_round() {
     LinkOptions link;
     link.initial_rtt = 4000000;
     return link;
+}
+/** These fixtures count rounds in simulated milliseconds, so §8.5's contested_min_time is off. T38's own cases
+ * test it. */
+inline void no_min_time(Config &config) {
+    config.contested_min_time = 0;
 }
 /** Pins K=32 for a fixture whose expectations are K=32's, whatever the default sample_size is. These fixtures
  * count rounds in simulated milliseconds, so §8.5's contested_min_time is off. T38's own cases test it. */
