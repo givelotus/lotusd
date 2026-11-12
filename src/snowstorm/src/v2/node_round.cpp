@@ -209,6 +209,16 @@ void SnowstormNode::Impl::score_items() {
 void SnowstormNode::Impl::apply_final_out(ShortId id) {
     auto &item = items_.find(id)->second;
     item.finality = Finality::final_out;
+    bool changed = false;
+    // §8.4: FINAL-out ends a refused ID, and its member has no body to retire.
+    if (const auto record = records_.find(id); record != records_.end() && record->second.refused) {
+        drop_refused_member(id, changed);
+        end_record(id, item.active_bodies == 0);
+        if (items_.count(id) == 0 || item.active_bodies == 0) {
+            if (changed) candidate_changed();
+            return;
+        }
+    }
     if (item.active_bodies == 0) {
         end_record(id, true);
         return;
@@ -218,13 +228,11 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
     for (auto it = range.first; it != range.second; ++it) {
         if (it->second->cls == BodyClass::active) moved.push_back(it->second);
     }
-    bool changed = false;
     for (const auto body : moved) {
         set_in_w(body, false, changed);
         evictable_.push_back(HeldEvictable{body->key(), body->incarnation});
         body->named_evictable = true;
     }
-    bool end_refused = false;
     with_ref(id, [&] {
         for (const auto body : moved) {
             body->cls = BodyClass::retired;
@@ -236,16 +244,10 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
         (void)sketch_.remove(id);
         // A record bound to another body under this ID cannot stay current without an item.
         if (const auto record = records_.find(id); record != records_.end() && record->second.recovery_epoch == epoch_) {
-            if (record->second.refused) {
-                end_refused = true;
-                return;
-            }
             record->second.recovery_epoch = 0;
             item.pending = false;
         }
     });
-    // §8.4: FINAL-out ends a refused ID.
-    if (end_refused) end_record(id, false);
     if (changed) candidate_changed();
 }
 void SnowstormNode::Impl::release_round() {
