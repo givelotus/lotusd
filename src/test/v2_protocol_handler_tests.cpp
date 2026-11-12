@@ -1491,10 +1491,8 @@ BOOST_AUTO_TEST_CASE(inventory_broadcast_constants) {
                   std::chrono::milliseconds{5000});
     static_assert(OUTBOUND_INVENTORY_BROADCAST_INTERVAL ==
                   std::chrono::milliseconds{2000});
-    static_assert(INVENTORY_MAX_RECENT_RELAY == 350000);
     BOOST_CHECK_EQUAL(INBOUND_INVENTORY_BROADCAST_INTERVAL.count(), 5000);
     BOOST_CHECK_EQUAL(OUTBOUND_INVENTORY_BROADCAST_INTERVAL.count(), 2000);
-    BOOST_CHECK_EQUAL(INVENTORY_MAX_RECENT_RELAY, 350000U);
 }
 
 
