@@ -2621,7 +2621,7 @@ MemPoolAccept::PrepareStaged(const std::vector<CTransactionRef> &txs,
         context.current_tx_idx = i;
         auto args =
             ATMPArgs::SingleAccept(m_active_chainstate.m_chainman.GetConfig(),
-                                   GetTime(), false, fetched[i], false, 0);
+                                   GetTime(), false, fetched[i], false, 0, 0);
         Workspace ws(tx, script_flags);
         if (!PreChecks(args, ws, /*defer_script_checks=*/true, &context)) {
             continue;
