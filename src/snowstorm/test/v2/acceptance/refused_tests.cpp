@@ -587,7 +587,8 @@ BOOST_AUTO_TEST_CASE(T39_a_hold_limit_beside_a_lone_variant_starts_a_clock_not_a
 // v5.39 §8.5: "when it takes outpoints that carry a denial bit, that bit lifts as at a second tracked spender (lift 2)".
 // v is tracked alone and z, another TxId on v's outpoint, is refused for hold_limit naming it, so the bit takes v out
 // (T38's lone-body mark). Then x, v's variant, is refused by policy: it takes v's outpoints, the bit lifts, and v is back
-// in W as the preferred member of {v, x}, with no contested set.
+// in W as the preferred member of {v, x}, with no contested set: lift 2 makes {v, x} "an ordinary conflict set whose clock
+// starts there", so it isn't past the bound.
 // Tagged @design_pending with T38's lone-body mark, which sets the bit here.
 // Mutation: a refused ID that isn't a tracked spender for the lift leaves v out until the tip.
 BOOST_AUTO_TEST_CASE(T39_a_refused_variant_taking_a_denied_outpoint_lifts_the_bit, SNOWSTORM_DESIGN_PENDING) {
@@ -602,13 +603,16 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_variant_taking_a_denied_outpoint_lifts_the_bi
     vote(r.d, K37, {{r.idc, K37}, {r.idv, K37}, {idz, 1}});
     BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return h.stats(r.s.node).counters.hold_backoffs >= 1; }, r.s.host.now() + WAIT));
     BOOST_REQUIRE_MESSAGE(!find_body(r.s.host.stats(r.s.node), key_of(r.v))->effective_in, "the denial bit didn't take v out");
+    // contested_sets is a cumulative counter whose scope §10 doesn't state, so the denial's own mark may count in it.
+    const auto contested_at_denial = r.s.host.stats(r.s.node).counters.contested_sets;
     r.d.await();
     vote(r.d, K37, {{r.idc, K37}, {r.idv, K37}, {r.idx, K37}});
     BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return v537::has_refused_record(h.stats(r.s.node), r.idx); }, r.s.host.now() + WAIT));
     const auto st = r.s.host.stats(r.s.node);
     BOOST_CHECK(find_body(st, key_of(r.v))->effective_in);
     BOOST_CHECK(!holds(st.exclusions, r.idv));
-    BOOST_CHECK_EQUAL(st.counters.contested_sets, 0U);
+    // Lift 2 starts a fresh clock for {v, x} (§8.5), so the lift contests nothing more.
+    BOOST_CHECK_EQUAL(st.counters.contested_sets, contested_at_denial);
 }
 
 // v5.39 §3.1: "a variant of an absent member conflicts with `O_{k-1}` and is effectively OUT, so `O_{k-1} ∪ W` never holds
