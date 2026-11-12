@@ -9,7 +9,8 @@ leave the node that admitted it is the Snowstorm core: a poll finds the
 difference, the host fetches and validates the body, and the core freezes the
 batch once the nodes agree. The test asserts each step on the 38 regtest nodes
 it takes to turn Snowstorm on, and that no ordinary transaction message crossed
-the network.
+the network. Merklix live sync is enabled, but two nodes with Snowstorm on don't
+run it between them, so no summary crosses either.
 """
 import http.client
 import re
@@ -24,7 +25,9 @@ SNOWSTORM_ARGS = MESH_ARGS + [
     "-snowstorm=1",
     # Silence every other way a transaction can move.
     "-txreconfull=0",
-    "-txreconinterval=0",
+    # Live sync would run, if Snowstorm didn't stop it.
+    "-txreconinterval=100",
+    "-txreconwindow=30",
     "-txrelayfanoutmin=0",
     "-txrelayfanoutmax=0",
     "-testdisablehighbandwidthshorttx=1",
@@ -157,6 +160,12 @@ class SnowstormReconciliationTest(SnowstormMesh, BitcoinTestFramework):
             assert_equal(info["host"]["ghost_removals"], 0)
             assert_equal(info["host"]["shadow_size"], len(txids))
             assert_equal(self.ordinary_tx_bytes(n), 0)
+
+        self.log.info("No live sync summary crossed between them")
+        for n in self.nodes:
+            for peer in n.getpeerinfo():
+                assert "merklixsync" not in peer["bytesrecv_per_msg"]
+                assert "merklixsync" not in peer["bytessent_per_msg"]
 
         self.log.info("The host's figures are served as metrics")
         for n in self.nodes:

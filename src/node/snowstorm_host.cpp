@@ -484,8 +484,11 @@ public:
     // included: a frozen body has to stay in some pool.
     std::function<bool(const TxId &)> TrimKeep() override;
     void Stop() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
+    bool IsOnForTip() const override {
+        return m_snowstorm_on.load(std::memory_order_relaxed);
+    }
     bool ReconcilesExclusively() const override {
-        return m_exclusive && m_snowstorm_on.load(std::memory_order_relaxed);
+        return m_exclusive && IsOnForTip();
     }
     void OnPeerReady(NodeId peer, std::chrono::microseconds rtt, bool outbound) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
