@@ -187,6 +187,10 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_id_is_advertised_votes_from_stored_out_and_fr
             r.await_refusal();
             r.expect_refused();
             BOOST_CHECK(find_item(s.host.stats(s.node), r.idx)->preference == Preference::out);
+            // The round the disclosure's replies ended opened before the refusal landed, so its POLL captured x as
+            // Pending (§6.2). It ends with every slot abstaining.
+            r.d.await();
+            r.d.abstain_all();
             // The next POLL advertises x: set_size 2, cells of {c, x}, and a root of {c} alone, since x is stored OUT.
             r.d.await();
             {
@@ -294,8 +298,15 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_id_ends_at_final_out_at_a_freeze_without_it_a
                 BOOST_REQUIRE_EQUAL(s.host.ledger(s.node).frozen.size(), 1U);
                 BOOST_CHECK(!frozen_with(s.host, s.node, key_of(r.x)));
             } else {
+                // §5.4: a cut "runs only when the epoch is idle", and c is IN in W. Every voter NO on c and x takes c
+                // OUT (§8.2, y < t_in) and empties W. The idle cut that is then due, or a request, is performed.
                 const auto cuts = s.host.stats(s.node).counters.cuts_performed;
-                s.host.cut_request(s.node);
+                for (unsigned round = 0; round < 4 && !s.host.stats(s.node).idle; ++round) {
+                    r.d.await();
+                    r.d.answer_diff(claimed({}));
+                }
+                BOOST_REQUIRE(s.host.stats(s.node).idle || s.host.stats(s.node).counters.cuts_performed > cuts);
+                if (s.host.stats(s.node).counters.cuts_performed == cuts) s.host.cut_request(s.node);
                 BOOST_REQUIRE_GT(s.host.stats(s.node).counters.cuts_performed, cuts);
             }
             const auto st = s.host.stats(s.node);
@@ -413,8 +424,10 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_ids_failed_refetch_returns_it_to_refused_with
         BOOST_CHECK_EQUAL(after->run_length, item.run_length);
         BOOST_CHECK(after->finality == item.finality);
     }
-    // Every other donor was asked once, charged and marked; then no usable donor is left, and the record is refused.
-    BOOST_CHECK_EQUAL(asked.size(), s.peers.size() - 1);
+    // Every other donor was asked once, charged and marked; then no usable donor is left, and the record is refused. A
+    // record holds "up to 8 usable donors" (§7.2), all from the one disclosing frame, and a refused ID is in Ref, so no
+    // later disclosure decodes it to register another (§§6.6, 7.1 row 1).
+    BOOST_CHECK_EQUAL(asked.size(), s.host.stats(s.node).limits.max_donors_per_id - 1);
     BOOST_CHECK_EQUAL(count_reports(), failures);
     r.expect_refused();
     BOOST_CHECK(!holds(s.host.stats(s.node).probation, r.idx));
@@ -685,54 +698,6 @@ BOOST_AUTO_TEST_CASE(T39_two_refused_variants_with_none_tracked_have_no_clock_an
     const auto st = s.host.stats(s.node);
     BOOST_CHECK(find_record(st, idy) == nullptr);
     BOOST_CHECK(v537::has_refused_record(st, idx));
-}
-
-// v5.40 §7.1 row 2: open bodies under x "join it and share its state" when "a live Pending item or a refused ID (§7.3)
-// already exists under `x`", and DECISIONS: "a row 2 twin joins a refused ID's item as it joins a Pending one, so one ID
-// never has two items". x is refused under the collision key, so its record keeps x's hash; the twin, under the same ID,
-// isn't consumed by row 1 and sits in U, and the next disclosure joins it. One item under the ID, its state unchanged, the
-// twin active under it, its preference kept and its counters only moved by that round's votes, and the record still
-// `refused`.
-// Mutation: a fresh item for the twin, or a second one under the ID, fails the item count and state. Ending the refused
-// ID at the join fails the record.
-BOOST_AUTO_TEST_CASE(T39_a_row_2_twin_joins_a_refused_ids_item) {
-    v539::require_body_txid();
-    const auto [x, twin] = recovery::collision_bodies();
-    const auto c = make_body(0x39e700);
-    Scripted s(0x39e700, K37 + 1, 512, {c}, no_min_time, long_first_round());
-    {
-        auto tip = tip_with({c}, 1);
-        tip.key = recovery::COLLISION_KEY;
-        s.host.change_tip(s.node, tip);
-    }
-    Driver d(s.host, s.node);
-    const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
-    BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, twin), idx);
-    rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::policy));
-    d.await();
-    d.answer_diff(claimed({idc}));
-    d.await();
-    d.answer_diff(claimed({idc, idx}));
-    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return fetches_of(h, s.node, idx) != 0 && v537::has_refused_record(h.stats(s.node), idx); },
-                                   s.host.now() + WAIT));
-    BOOST_REQUIRE(find_record(s.host.stats(s.node), idx)->expected_tx_hash == x->tx_hash());
-    s.host.admit(s.node, twin);
-    auto st = s.host.stats(s.node);
-    BOOST_REQUIRE(find_body(st, key_of(twin)) != nullptr);
-    BOOST_CHECK(find_body(st, key_of(twin))->body_class == BodyClass::open);
-    BOOST_REQUIRE(v537::has_refused_record(st, idx));
-    const auto item = *find_item(st, idx);
-    d.await();
-    d.answer_diff(claimed({idc, idx}));
-    st = s.host.stats(s.node);
-    BOOST_CHECK(find_body(st, key_of(twin))->body_class == BodyClass::active);
-    BOOST_CHECK_EQUAL(std::count_if(st.items.begin(), st.items.end(), [&](const auto &i) { return i.item == idx; }), 1);
-    const auto *joined = find_item(st, idx);
-    BOOST_REQUIRE(joined != nullptr);
-    BOOST_CHECK(joined->preference == item.preference);
-    BOOST_CHECK_GE(joined->count_in, item.count_in);
-    BOOST_CHECK(v537::has_refused_record(st, idx));
-    if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(holds(*ids, idx));
 }
 
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",

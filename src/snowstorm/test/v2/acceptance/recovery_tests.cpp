@@ -222,8 +222,9 @@ BOOST_AUTO_TEST_CASE(T19_row2_takes_precedence_over_rejected_suspended_and_over_
         BOOST_CHECK(has_class(r.st(), x, BodyClass::active));
         BOOST_CHECK(holds(r.st().rejected, fetch.short_id));
     }
-    { // Over-quota donor with an open body.
-        Rig r(0x743139723204ULL, MIN_PEERS, 8);
+    { // Over-quota donor with an open body. §7.3 Bounds (v5.38): a refused ID counts toward M, so the quota's refused
+      // IDs would fill M=8 and y's admission would be beyond it. M=64 leaves room, with the same Q of 16.
+        Rig r(0x743139723204ULL, MIN_PEERS, 64);
         r.fill_quota(r.peer(0));
         BOOST_REQUIRE(peer_of(r.st(), r.peer(0))->over_quota);
         const auto y = make_body(0x7904);
@@ -235,6 +236,17 @@ BOOST_AUTO_TEST_CASE(T19_row2_takes_precedence_over_rejected_suspended_and_over_
     { // Suspended with an open body.
         Rig r(0x743139723205ULL, MIN_PEERS, 4);
         r.suspend();
+        // §7.3 Bounds (v5.38): the suspension's refused IDs fill M, so y would be beyond it. "FINAL-out ends it and its
+        // record" (§7.3 End), and the marks stay to the tip, so every voter NO on them ends them and the node stays
+        // suspended.
+        for (unsigned round = 0; round < 16; ++round) {
+            const auto ids = v537::refused_ids(r.st());
+            if (!ids || ids->empty()) break;
+            for (const auto p : r.unanswered_slots()) r.host.inject(r.node, p, r.diff_from(p, with(r, {r.c})));
+            r.next_round();
+        }
+        if (const auto ids = v537::refused_ids(r.st())) BOOST_REQUIRE(ids->empty());
+        BOOST_REQUIRE(r.st().suspended_unadmitted);
         const auto y = make_body(0x7905);
         r.host.admit(r.node, y);
         const auto actions = r.say(r.peer(11), with(r, {r.c, y}));

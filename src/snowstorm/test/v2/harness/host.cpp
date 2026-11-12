@@ -271,8 +271,11 @@ public:
     /** §§5.1, 7.3 (v5.37): the keys of `refused` records whose item is IN, which may be in W. */
     std::set<TxKey> refused_in_keys(const Node &owner, const Stats &s) const {
         std::set<TxKey> out;
+        // A refused ID's refetch is `in_flight` and the ID stays in N (§7.3), so N comes from refused_ids when reported.
+        std::set<ShortId> in_n;
+        if (const auto ids = v537::refused_ids(s)) in_n.insert(ids->begin(), ids->end());
         for (const auto &r : s.records) {
-            if (!v537::is_refused(r).value_or(false) || !r.expected_tx_hash) continue;
+            if (!(v537::is_refused(r).value_or(false) || in_n.contains(r.item)) || !r.expected_tx_hash) continue;
             const auto *item = [&]() -> const ItemObservation * {
                 for (const auto &i : s.items) if (i.item == r.item) return &i;
                 return nullptr;
@@ -514,6 +517,13 @@ public:
         }
         // §8.5: contested members are unreported, so a cut after a mark can't be predicted here.
         if (after.counters.contested_sets != 0 || owner.marks_possible) return;
+        // v5.39 §3.1: a variant of a frozen absent member conflicts with O_{k-1}, but the absent member has no body for
+        // the selection model's prefix, so a cut beside one isn't predicted here.
+        for (const auto &b : after.bodies) {
+            for (const auto &k : owner.absent) {
+                if (b.key.txid == k.txid && b.key != k) return;
+            }
+        }
         const auto expected = o::cut::select(open, prefix);
         std::set<TxKey> selected;
         for (const auto &key : expected.selected) selected.insert({key.txid, key.hash});
@@ -609,6 +619,7 @@ public:
             const std::vector<TxKey> optional_keys(refused.begin(), refused.end());
             require(optional_keys.size() <= 8, "more refused IDs IN than the audit enumerates");
             bool root_ok = false;
+            std::set<TxKey> in_root; // The refused keys the matching subset holds, so the IDs a MATCH proof covers.
             for (std::uint32_t mask = 0; !root_ok && mask < (1U << optional_keys.size()); ++mask) {
                 auto with = root_set;
                 for (std::size_t i = 0; i < optional_keys.size(); ++i) {
@@ -619,6 +630,11 @@ public:
                 for (auto it = with.begin(); !twin && it != with.end() && std::next(it) != with.end(); ++it) twin = it->txid == std::next(it)->txid;
                 if (twin && v539::outcome_has_txid) continue;
                 root_ok = poll->root == oracle_root(with);
+                if (root_ok) {
+                    for (std::size_t i = 0; i < optional_keys.size(); ++i) {
+                        if (mask >> i & 1U) in_root.insert(optional_keys[i]);
+                    }
+                }
             }
             require(root_ok, "POLL root differs from an independent recomputation of the working root");
             std::vector<std::uint64_t> indices;
@@ -639,6 +655,8 @@ public:
             for (const auto &b : after.bodies) {
                 if (b.body_class == BodyClass::active && b.effective_in) record.candidates.insert(b.item);
             }
+            // §§5.1, 7.3: a refused ID IN is in W by key, so a peer agreeing with the root names its ID too.
+            for (const auto &key : in_root) record.candidates.insert(id_under(owner, key.tx_hash));
             for (const auto &r : after.records) {
                 if (r.recovery_epoch == after.epoch && !record.a_cap.contains(r.item)) record.pending.insert(r.item);
             }
@@ -790,6 +808,34 @@ public:
         if (action_observer) callback([&] { action_observer(n, time, name, actions); });
         return actions;
     }
+    /** §7.3 Bounds (v5.38): "The core counts a refused ID as a tracked body toward M, and a frozen absent member until
+     * it's admitted or the tip", and an admission past that count is beyond M: untracked, `capacity`. "Admitting a
+     * refused ID's or an absent member's own body replaces its count." The journal model counts bodies only, so the
+     * host adds this part, which it alone can't see, and an admission it makes beyond M stays out of the model. */
+    bool beyond_m_by_n(const Node &owner, const TxKey &admitted) const {
+        const auto s = owner.core->stats();
+        const auto ids = v537::refused_ids(s);
+        if ((!ids || ids->empty()) && owner.absent.empty()) return false;
+        std::size_t extra = 0;
+        if (ids) {
+            for (const auto id : *ids) {
+                const auto *r = [&]() -> const RecordObservation * {
+                    for (const auto &record : s.records) if (record.item == id) return &record;
+                    return nullptr;
+                }();
+                if (r && r->expected_tx_hash && *r->expected_tx_hash == admitted.tx_hash && id == id_under(owner, admitted.tx_hash)) return false;
+                ++extra;
+            }
+        }
+        for (const auto &k : owner.absent) {
+            if (k == admitted) return false;
+            if (!owner.model->live().contains(to_oracle(k))) ++extra;
+        }
+        if (extra == 0) return false;
+        const auto archived = std::any_of(s.bodies.begin(), s.bodies.end(), [&](const BodyObservation &b) { return b.key == admitted && b.body_class == BodyClass::frozen; });
+        if (archived || owner.model->live().contains(to_oracle(admitted))) return false;
+        return owner.model->live().size() + owner.model->archived_not_live() + extra >= owner.max_set_size;
+    }
     void feed_model(Node &owner, const Event &event) {
         const auto key = owner.tip.key;
         std::visit(
@@ -798,7 +844,7 @@ public:
                 if constexpr (std::is_same_v<T, TxAdmitted>) {
                     if (e.entry.tx) {
                         owner.known[key_of(e.entry.tx)] = e.entry.tx;
-                        owner.model->apply(o::journal::Admitted{to_oracle(e.entry.tx, e.entry.incarnation, key), e.seq});
+                        if (!beyond_m_by_n(owner, key_of(e.entry.tx))) owner.model->apply(o::journal::Admitted{to_oracle(e.entry.tx, e.entry.incarnation, key), e.seq});
                     }
                 } else if constexpr (std::is_same_v<T, TxRemoved>) {
                     owner.model->apply(o::journal::Removed{to_oracle(e.key), e.incarnation, e.seq});
@@ -829,6 +875,11 @@ public:
     }
     void call(NodeId n, const std::string &name, const Event &event) {
         if (const auto *admitted = std::get_if<TxAdmitted>(&event)) node(n).admitted_at[key_of(admitted->entry.tx)] = now();
+        // v5.39 §7.3: the audit keys a refused ID by the txid its refusal carried, whoever sent the outcome.
+        if (const auto *outcome = std::get_if<BodyOutcome>(&event)) {
+            const auto txid = v539::body_txid(*outcome);
+            if (outcome->status == BodyStatus::refused && txid && outcome->body_tx_hash) node(n).refused_txid[*outcome->body_tx_hash] = *txid;
+        }
         if (const auto *tip = std::get_if<TipChanged>(&event)) {
             for (const auto &entry : tip->surviving) node(n).admitted_at.try_emplace(key_of(entry.tx), now());
         }

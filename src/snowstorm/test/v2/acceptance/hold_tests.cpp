@@ -58,6 +58,12 @@ struct Pair {
         poll.cells = snowstorm_oracle::encode(ids, 0, poll.n);
         s.host.inject(s.node, peer, oracle_wire::encode(oracle_wire::Message{poll}));
     }
+    /** §7.3 (v5.37): a refused ID refetches "at the first round end after it has one", so a count after a disclosure
+     * waits for one: the open round's slots abstain and it ends. */
+    void end_a_round() {
+        d.await();
+        d.abstain_all();
+    }
     /** The donor the latest FetchBody for x went to. */
     PeerId last_donor() const {
         const auto &fetches = s.host.ledger(s.node).fetches;
@@ -264,36 +270,49 @@ BOOST_AUTO_TEST_CASE(T39_hold_budget_for_a_lone_spender_has_no_mark_bit_or_clock
     BOOST_CHECK_EQUAL(after.counters.contested_sets, 0U);
 }
 
-// v5.13 §7.3: hold_budget's backoff follows hold_scope. With donor, after P's refusal Q's disclosure fetches at the next round end
-// (v5.37: the refused ID's refetch) and P's waits for HoldSpaceAvailable. With node, no donor fetches until then. Mutation: one backoff for both scopes fails one arm. No backoff at
-// all fails P's count, and one the event doesn't clear fails the count after it.
+// v5.13 §7.3: hold_budget's backoff follows hold_scope. With donor, after P's refusal the refused ID's refetch goes to Q, a
+// donor with no backoff, at the next round end (v5.37), and P waits for HoldSpaceAvailable. With node, no donor fetches until
+// then. Q registers while x is Pending, through a REPLY_DIFF whose `missing` names x (§7.1 row 1): an inbound poll can't, since
+// x is in Ref and cancels in its peel (§6.6), and after the refusal x is in A as well.
+// Mutation: one backoff for both scopes fails one arm. No backoff at all fails P's count, and one the event doesn't clear
+// fails the count after it.
 BOOST_AUTO_TEST_CASE(T39_hold_budget_backs_off_by_hold_scope) {
     for (const auto scope : {HoldScope::donor, HoldScope::node}) {
         BOOST_TEST_CONTEXT((scope == HoldScope::donor ? "donor" : "node")) {
             Pair p(39300 + static_cast<std::uint64_t>(scope));
-            auto rule = refusal(p.x, RefusalReason::hold_budget);
+            auto rule = refusal(p.x, RefusalReason::hold_budget, 2000000);
             rule.hold_scope = scope;
             p.rule(rule);
-            const auto peer_p = p.s.peers[0], peer_q = p.s.peers[1];
+            const auto peer_p = p.s.peers[0];
             p.disclose_from(peer_p);
             BOOST_REQUIRE_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
             BOOST_REQUIRE(p.last_donor() == peer_p);
+            // While P's fetch is out, one sampled peer Q answers DIFF naming x in `missing`; the other slots abstain.
+            p.d.await();
+            const auto polls = p.d.polls();
+            const auto q = std::find_if(polls.begin(), polls.end(), [&](const PollRecord &r) { return r.peer != peer_p; });
+            BOOST_REQUIRE(q != polls.end());
+            const auto peer_q = q->peer;
+            auto claim = p.all;
+            claim.root = other_root(q->poll.root);
+            for (const auto &poll : polls) {
+                if (poll.peer == peer_q) p.d.send(poll, diff_reply(poll, claim));
+                else p.d.send(poll, abstain_reply(poll.poll, oracle_wire::RESOURCE_LIMITED));
+            }
+            BOOST_REQUIRE_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
             BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return refused_now(h, p.s.node, p.idx); }, p.s.host.now() + 30000000));
             BOOST_CHECK(p.s.host.last_error(p.s.node) != ApiError::host_contract_error);
-            p.disclose_from(peer_p);
-            BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
-            p.disclose_from(peer_q); // §7.1 row 1: x is in Ref, so Q is registered, and the round ends below refetch.
-            p.s.host.run_for(300000);
+            p.end_a_round();
             const std::size_t after_q = scope == HoldScope::donor ? 2 : 1;
             BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), after_q);
             if (scope == HoldScope::donor) {
                 BOOST_CHECK(p.last_donor() == peer_q);
                 BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return refused_now(h, p.s.node, p.idx); }, p.s.host.now() + 30000000));
-                p.disclose_from(peer_p);
+                p.end_a_round();
                 BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), after_q);
             }
             p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
-            p.disclose_from(peer_p);
+            p.end_a_round();
             BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), after_q + 1);
             BOOST_CHECK(p.last_donor() == peer_p);
         }
@@ -358,9 +377,11 @@ BOOST_AUTO_TEST_CASE(T39_hold_limit_backs_off_every_donor) {
     BOOST_REQUIRE(p.s.host.run_until([&](const Host &h) { return refused_now(h, p.s.node, p.idx); }, p.s.host.now() + 30000000));
     p.disclose_from(peer_q);
     p.disclose_from(peer_p);
+    p.end_a_round(); // §7.3: the refetch would come at a round end, so the backoff is checked across one.
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 1U);
     p.s.host.apply(p.s.node, Event{HoldSpaceAvailable{}});
     p.disclose_from(peer_q);
+    p.end_a_round();
     BOOST_CHECK_EQUAL(fetches_of(p.s.host, p.s.node, p.idx), 2U);
 }
 

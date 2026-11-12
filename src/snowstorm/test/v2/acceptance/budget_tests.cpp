@@ -12,6 +12,7 @@
 //   M=1:    F=136, Q=max(16,2)=16, P=34, claims=16, ceil(F/Q)=9, max_cells=4161.
 //   A not_found makes two new marks (unavailable and probation), a refusal one.
 #include "fixture_v2.h"
+#include "../harness/stats_v537.h"
 #include "../../oracle/model.h"
 #include "../oracle/common.h"
 #include <algorithm>
@@ -82,7 +83,11 @@ std::size_t fetches_from(const Host &h, NodeId n, PeerId peer) {
 void claim(Scripted &s, const TxHandle &common, PeerId peer, ShortId x, PollId poll_id) {
     (void)common; // The poll omits it: x is positive and the common body negative, one decodable cell.
     const auto stats = s.host.stats(s.node);
-    s.host.inject(s.node, peer, ow::encode(poll_over(stats, {x}, 1, poll_id)));
+    // §§5.1, 7.3 (v5.37): a refused ID stays in N, so in A and Ref. The poll holds the refused IDs too, so they
+    // cancel and the cell still peels to x and the common body.
+    Ids ids{x};
+    if (const auto refused = v537::refused_ids(stats)) ids.insert(refused->begin(), refused->end());
+    s.host.inject(s.node, peer, ow::encode(poll_over(stats, ids, 1, poll_id)));
     s.host.run_for(1000);
 }
 /** MATCHes every poll of a round, then waits for the next, until the first freeze. */
