@@ -3117,7 +3117,7 @@ void PeerManagerImpl::MaybeAnnounceSnowstormPeer(const CNode &node, Peer &peer) 
     const auto rtt{node.m_min_ping_time.load()};
     if (rtt == std::chrono::microseconds::max()) return;
     peer.m_snowstorm_announced = true;
-    snowstorm->OnPeerReady(node.GetId(), rtt);
+    snowstorm->OnPeerReady(node.GetId(), rtt, !node.IsInboundConn());
 }
 
 void PeerManagerImpl::MaybeSendSnowstormState(CNode &node, Peer &peer) {

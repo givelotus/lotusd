@@ -274,9 +274,10 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
             }
             return false;
         }));
-        // More than the floor of seven, so that a test can lose a peer.
+        // Nine outbound peers. Snowstorm stays off for want of 37, which
+        // this scripted core doesn't care about.
         for (NodeId peer{PEER_A}; peer < PEER_A + 9; ++peer) {
-            host->OnPeerReady(peer, std::chrono::milliseconds{1});
+            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
         }
         Settle();
     }
@@ -446,11 +447,11 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         Settle();
     }
 
-    //! Brings the node to the 37 peers that turn Snowstorm on, and
+    //! Brings the node to the 37 outbound peers that turn Snowstorm on, and
     //! moves to the tip that does.
     void TurnSnowstormOn() {
         for (NodeId peer{200}; peer < 228; ++peer) {
-            host->OnPeerReady(peer, std::chrono::milliseconds{1});
+            host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
         }
         NextTip();
     }
@@ -3811,8 +3812,10 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     BOOST_CHECK(!on());
     // Reaching 37 within a tip changes nothing until the next one.
     for (NodeId peer{100}; peer < 128; ++peer) {
-        host->OnPeerReady(peer, std::chrono::milliseconds{1});
+        host->OnPeerReady(peer, std::chrono::milliseconds{1}, /*outbound=*/true);
     }
+    // An inbound peer doesn't count.
+    host->OnPeerReady(99, std::chrono::milliseconds{1}, /*outbound=*/false);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 37);
     BOOST_CHECK(!on());
@@ -3826,6 +3829,36 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
     NextTip();
     BOOST_CHECK(!on());
     BOOST_CHECK(!exclusive());
+}
+
+// Only outbound peers may be sampled, since an attacker chooses who connects
+// inbound. Inbound peers are still announced, so their polls are answered.
+BOOST_AUTO_TEST_CASE(only_outbound_peers_are_pollable) {
+    StartHost();
+    host->OnPeerReady(40, std::chrono::milliseconds{1}, /*outbound=*/false);
+    host->OnPeerReady(41, std::chrono::milliseconds{1}, /*outbound=*/true);
+    Settle();
+    const auto pollable{[&](NodeId peer) -> std::optional<bool> {
+        std::lock_guard lock{state->mutex};
+        for (const auto &event : state->events) {
+            if (const auto *c{std::get_if<ss::PeerConnected>(&event)};
+                c && c->peer == snowstorm::PeerId(peer) + 1) {
+                return c->caps.pollable;
+            }
+        }
+        return std::nullopt;
+    }};
+    BOOST_CHECK(pollable(40) == std::optional<bool>{false});
+    BOOST_CHECK(pollable(41) == std::optional<bool>{true});
+    BOOST_CHECK_EQUAL(HostCounter("peers"), 11);
+    BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 10);
+    // A disconnect lowers the count only for a pollable peer.
+    host->OnPeerGone(40);
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 10);
+    host->OnPeerGone(41);
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 9);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
