@@ -550,7 +550,7 @@ private:
     std::vector<detail::RepairFetch> repair_fetches_;
     std::vector<TxHash> repair_failed_;  // §6.12: ascending, within the failure-mark limit.
     std::vector<detail::BatchRecord> batches_;
-    mutable std::vector<TxHandle> view_members_;
+    mutable std::vector<TxKey> view_members_;
     detail::Bucket node_budget_;
 
     detail::Round round_;
