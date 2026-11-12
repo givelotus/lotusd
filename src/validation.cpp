@@ -569,6 +569,7 @@ public:
                 coins_to_uncache,
                 /*test_accept=*/test_accept,
                 /*height_override=*/0,
+                /*entry_sequence_override=*/0,
                 /*package_submission=*/!test_accept,
                 /*package_feerates=*/false,
             };
