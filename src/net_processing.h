@@ -130,8 +130,6 @@ static constexpr bool DEFAULT_TXRELAY_PUSH_HB{false};
 /** Number of peers to announce a relayed transaction to (see above) */
 size_t TxRelayFanout(size_t relay_peers, size_t fanout_min, double fanout_pct,
                      size_t fanout_max) noexcept;
-/** The number of most recently announced transactions a peer can request. */
-static constexpr unsigned int INVENTORY_MAX_RECENT_RELAY = 350000;
 
 
 /**
