@@ -7,6 +7,7 @@
 #pragma once
 #include "../oracle/common.h"
 #include "fixture_v2.h"
+#include "../harness/v539.h"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -290,7 +291,7 @@ public:
         }
         wait_next_round();
     }
-    /** Repeats `round` until `done`, within a bound well above a K=7 root run. */
+    /** Repeats `round` until `done`, within a bound well above a K=37 root run. */
     bool rounds_until(const std::function<bool()> &done, const std::function<void()> &round, unsigned bound = 96) {
         for (unsigned i = 0; i < bound && !done(); ++i) round();
         return done();
@@ -341,6 +342,8 @@ public:
         result.binding = binding;
         result.body_tx_hash = hash;
         result.refusal = refusal;
+        // §7.3 (v5.39): a refused row carries its body's txid, as the daemon fills it from the parsed body.
+        if (status == BodyStatus::refused && hash) v539::set_body_txid(result, refusal_txid(*hash));
         return host.apply(node, Event{result});
     }
     Actions admitted(const FetchBody &fetch, const TxHandle &x) {
