@@ -1002,13 +1002,12 @@ TxMempoolInfo CTxMemPool::info(const TxId &txid) const {
 
 TxMempoolInfo CTxMemPool::info_for_relay(const TxId &txid,
                                          uint64_t last_sequence) const {
-    LOCK(cs);
-    indexed_transaction_set::const_iterator i = mapTx.find(txid);
-    if (i != mapTx.end() && (*i)->GetSequence() < last_sequence) {
-        return GetInfo(**i);
-    } else {
+    RCUPtr<const CTxMemPoolEntry> entry = m_tx_tree.get(txid);
+    if (!entry || entry->GetSequence() >= last_sequence) {
         return TxMempoolInfo();
     }
+
+    return GetInfo(*entry);
 }
 
 CFeeRate CTxMemPool::estimateFee() const {
