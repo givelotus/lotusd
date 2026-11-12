@@ -126,6 +126,9 @@ public:
         std::set<TxKey> absent;
         /** §7.3 (v5.39): the body_txid each refused hash was sent with, so a refused ID's key is (that, hash). */
         std::map<TxHash, TxId> refused_txid;
+        /** Whether this node was ever sent a `refused` outcome. A refused ID can outlive its tip's records only as
+         * §7.3 ends it, so this never resets: with it false the node has no refused ID, and no M count to add. */
+        bool refused_sent{};
         std::map<TxKey, LiveBody> live;
         std::map<TxKey, TxHandle> known;   // Every handle seen in this generation, frozen or not.
         std::map<TxKey, Time> admitted_at; // When the host last delivered each body's TxAdmitted.
@@ -813,6 +816,8 @@ public:
      * refused ID's or an absent member's own body replaces its count." The journal model counts bodies only, so the
      * host adds this part, which it alone can't see, and an admission it makes beyond M stays out of the model. */
     bool beyond_m_by_n(const Node &owner, const TxKey &admitted) const {
+        // No refused outcome ever sent and no absent member means no refused ID and nothing to add, so no snapshot.
+        if (!owner.refused_sent && owner.absent.empty()) return false;
         const auto s = owner.core->stats();
         const auto ids = v537::refused_ids(s);
         if ((!ids || ids->empty()) && owner.absent.empty()) return false;
@@ -877,6 +882,7 @@ public:
         if (const auto *admitted = std::get_if<TxAdmitted>(&event)) node(n).admitted_at[key_of(admitted->entry.tx)] = now();
         // v5.39 §7.3: the audit keys a refused ID by the txid its refusal carried, whoever sent the outcome.
         if (const auto *outcome = std::get_if<BodyOutcome>(&event)) {
+            if (outcome->status == BodyStatus::refused) node(n).refused_sent = true;
             const auto txid = v539::body_txid(*outcome);
             if (outcome->status == BodyStatus::refused && txid && outcome->body_tx_hash) node(n).refused_txid[*outcome->body_tx_hash] = *txid;
         }
