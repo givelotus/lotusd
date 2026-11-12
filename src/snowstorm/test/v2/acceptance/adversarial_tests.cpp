@@ -672,15 +672,15 @@ BOOST_AUTO_TEST_CASE(T12_wire_vector_limit_boundaries) {
     expect_malformed(huge);
     // §12: reply_cell_room(X) = min(max_cells, floor((B-140-8|X|)/28)), at least 4.
     Limits small{};
-    BOOST_REQUIRE(derive_limits(128, 32, 1024, 0, 0, small) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(128, 1024, 0, 0, small) == ApiError::ok);
     BOOST_CHECK_EQUAL(small.max_cells, 12289U);
     BOOST_CHECK_EQUAL(reply_cell_room(small, 0), 12289U);
     BOOST_CHECK_EQUAL(reply_cell_room(small, 128), 12289U);
     Limits largest{};
     constexpr std::uint64_t MAX_M = 262112; // floor((2^21-256)/8)
-    BOOST_REQUIRE(derive_limits(MAX_M, 32, 1024, 0, 0, largest) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(MAX_M, 1024, 0, 0, largest) == ApiError::ok);
     Limits refused{};
-    BOOST_CHECK(derive_limits(MAX_M + 1, 32, 1024, 0, 0, refused) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(MAX_M + 1, 1024, 0, 0, refused) == ApiError::invalid_argument);
     BOOST_CHECK_EQUAL(largest.max_cells, 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(largest, 0), 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(largest, MAX_M), 4U); // (2097012-2096896)/28 = 116/28
@@ -700,13 +700,15 @@ BOOST_AUTO_TEST_CASE(T12_wire_vector_limit_boundaries) {
 
 // Mutation: a derived limit that drifts from §12's formula, or an allocation outside it, fails.
 BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
+    // §§8.1, 12 (v5.37): K is 37, so derive_limits takes no sample size and retains K=37 reply sets.
+    constexpr std::uint64_t K = 37;
     struct Inputs {
         std::uint64_t m;
-        std::uint32_t k, d;
+        std::uint32_t d;
     };
-    for (const auto &in : {Inputs{1, 7, 7}, Inputs{1, 32, 1024}, Inputs{128, 32, 1024}, Inputs{112, 8, 9}, Inputs{262112, 128, 1024}}) {
+    for (const auto &in : {Inputs{1, 7}, Inputs{1, 1024}, Inputs{128, 1024}, Inputs{112, 9}, Inputs{262112, 1024}}) {
         Limits l{};
-        BOOST_REQUIRE(derive_limits(in.m, in.k, in.d, 0, 0, l) == ApiError::ok);
+        BOOST_REQUIRE(derive_limits(in.m, in.d, 0, 0, l) == ApiError::ok);
         const auto p = 2 * in.m + 32, f = 8 * in.m + 128;
         const auto symbol = std::min<std::uint64_t>((std::uint64_t{1} << 39) - 1, 64 * in.m + 4096);
         const auto cells = std::min<std::uint64_t>(symbol + 1, 74892);
@@ -724,7 +726,7 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
         BOOST_CHECK_EQUAL(l.max_inputs_per_body, 16 * in.m / 16);
         BOOST_CHECK_EQUAL(l.max_symbol_index, symbol);
         BOOST_CHECK_EQUAL(l.max_cells, cells);
-        BOOST_CHECK_EQUAL(l.max_retained_cells, in.k * cells);
+        BOOST_CHECK_EQUAL(l.max_retained_cells, K * cells);
         BOOST_CHECK_EQUAL(l.max_inbound_claims, 2 * in.m);
         BOOST_CHECK_EQUAL(l.max_outbound_claims, 2 * in.m + p);
         BOOST_CHECK_EQUAL(l.max_donors_per_id, donors);
@@ -739,29 +741,27 @@ BOOST_AUTO_TEST_CASE(T12_derived_capacity_envelopes_follow_live_components) {
     for (const auto &[m, cached] : std::array<std::pair<std::uint64_t, std::uint64_t>, 6>{
              {{128, 12289}, {1106, 74881}, {1107, 74892}, {131070, 74892}, {131071, 74893}, {262112, 74893}}}) {
         Limits cached_limits{};
-        BOOST_REQUIRE(derive_limits(m, 32, 1024, 0, 0, cached_limits) == ApiError::ok);
+        BOOST_REQUIRE(derive_limits(m, 1024, 0, 0, cached_limits) == ApiError::ok);
         BOOST_CHECK_EQUAL(cached_limits.max_cached_cells, cached);
         BOOST_CHECK_EQUAL(cached_limits.max_cached_cells, cached_limits.max_cells + (m >= 131071 ? 1U : 0U));
     }
-    // Literals at M=128, sample 32, 1024 peers, worked by hand from §12.
+    // Literals at M=128, K=37, 1024 peers, worked by hand from §12.
     Limits l{};
-    BOOST_REQUIRE(derive_limits(128, 32, 1024, 0, 0, l) == ApiError::ok);
+    BOOST_REQUIRE(derive_limits(128, 1024, 0, 0, l) == ApiError::ok);
     BOOST_CHECK_EQUAL(l.max_pending, 288U);
     BOOST_CHECK_EQUAL(l.max_failure_marks, 1152U);
     BOOST_CHECK_EQUAL(l.max_donor_failure_marks, 18U);
     BOOST_CHECK_EQUAL(l.max_donor_claims, 36U);
     BOOST_CHECK_EQUAL(l.max_item_records, 416U);
     BOOST_CHECK_EQUAL(l.max_cells, 12289U);
-    BOOST_CHECK_EQUAL(l.max_retained_cells, 393248U);
+    BOOST_CHECK_EQUAL(l.max_retained_cells, 454693U); // 37*12289
     BOOST_CHECK_EQUAL(l.max_donor_records, 12544U);
     BOOST_CHECK_EQUAL(l.max_actions, 16400U + 49156U + 1152U);
     // Invalid inputs leave the output alone.
     Limits untouched{};
     untouched.max_set_size = 77;
-    BOOST_CHECK(derive_limits(0, 32, 1024, 0, 0, untouched) == ApiError::invalid_argument);
-    BOOST_CHECK(derive_limits(128, 2, 1024, 0, 0, untouched) == ApiError::invalid_argument);
-    BOOST_CHECK(derive_limits(128, 129, 1024, 0, 0, untouched) == ApiError::invalid_argument);
-    BOOST_CHECK(derive_limits(128, 32, 1025, 0, 0, untouched) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(0, 1024, 0, 0, untouched) == ApiError::invalid_argument);
+    BOOST_CHECK(derive_limits(128, 1025, 0, 0, untouched) == ApiError::invalid_argument);
     BOOST_CHECK_EQUAL(untouched.max_set_size, 77U);
 
     // Actual allocation against those values, in a five-node mesh recovering across nodes.
