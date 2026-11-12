@@ -355,7 +355,7 @@ bool SnowstormNode::Impl::repair_admission(const AdmittedEntry &entry, ShortId i
     if (found == repair_fetches_.end()) return false;
     repair_fetches_.erase(found);
     const auto item = items_.find(id);
-    if (is_idle() || item == items_.end() || item->second.active_bodies == 0 || conflicts_frozen(entry.tx->spent_inputs(), nullptr)) return false;
+    if (is_idle() || item == items_.end() || item->second.active_bodies == 0 || conflicts_frozen(entry.tx->txid(), entry.tx->spent_inputs(), nullptr)) return false;
     const auto body = insert_body(entry, id);
     ++item->second.active_bodies;
     body->cls = BodyClass::active;
