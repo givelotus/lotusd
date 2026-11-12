@@ -68,9 +68,10 @@ class P2PLeakTxTest(BitcoinTestFramework):
         rawmp = self.gen_node.getrawmempool(False, True)
         pi = self.gen_node.getpeerinfo()[0]
         assert_equal(rawmp["mempool_sequence"], 2)  # our tx cause mempool activity
-        if pi["inv_to_send"] == 1:
-            # Our tx has been queued, and the last inv was before it
-            assert_equal(pi["last_inv_sequence"], 1)
+        if pi["last_inv_sequence"] == 1:
+            # The last inv was before our tx. The tx is queued for the peer
+            # at the next relay tick, and may already be.
+            assert pi["inv_to_send"] in (0, 1)
         else:
             # A tick boundary fell between the two calls and announced it
             assert_equal(pi["inv_to_send"], 0)
