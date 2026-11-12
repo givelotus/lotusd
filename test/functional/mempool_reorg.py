@@ -7,8 +7,6 @@ Test re-org scenarios with a mempool that contains transactions
 that spend (directly or indirectly) coinbase transactions.
 """
 
-import time
-
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.messages import MSG_TX, CInv, msg_getdata
 from test_framework.p2p import P2PTxInvStore, p2p_lock
@@ -17,13 +15,28 @@ from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet import MiniWallet
 
 
+class TxServedStore(P2PTxInvStore):
+    """Records each transaction received, and whether its inv came first."""
+
+    def __init__(self):
+        super().__init__()
+        self.served = []
+
+    def on_tx(self, message):
+        super().on_tx(message)
+        txid = message.tx.txid_int
+        self.served.append((txid, txid in self.tx_invs_received))
+
+
 class MempoolCoinbaseTest(BitcoinTestFramework):
     num_nodes = 2
     extra_args = [
         [
             "-whitelist=noban@127.0.0.1",  # immediate tx relay
         ],
-        [],
+        # The longest relay tick, so that announcements usually come after
+        # the requests in test_reorg_relay
+        ["-txrelaytick=1000"],
     ]
 
     def test_reorg_relay(self):
@@ -31,15 +44,13 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
             "Test that transactions from disconnected blocks are available for relay"
             " immediately"
         )
-        # Prevent time from moving forward
-        self.nodes[1].setmocktime(int(time.time()))
         self.connect_nodes(0, 1)
         self.generate(self.wallet, 3)
 
         # Disconnect node0 and node1 to create different chains.
         self.disconnect_nodes(0, 1)
         # Connect a peer to node1, which doesn't have immediate tx relay
-        peer1 = self.nodes[1].add_p2p_connection(P2PTxInvStore())
+        peer1 = self.nodes[1].add_p2p_connection(TxServedStore())
 
         # Create a transaction that is included in a block.
         tx_disconnected = self.wallet.send_self_transfer(from_node=self.nodes[1])
@@ -53,7 +64,6 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
             utxo_to_spend=tx_disconnected["new_utxo"], from_node=self.nodes[1]
         )
         assert_equal(self.nodes[1].getmempoolentry(tx_child["txid"])["depends"], [])
-        assert_equal(len(peer1.get_invs()), 0)
 
         # node0 has a longer chain in which tx_disconnected was not confirmed.
         self.generate(self.nodes[0], 3, sync_fun=self.no_op)
@@ -71,55 +81,29 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
             self.nodes[1].getmempoolentry(tx_before_reorg["txid"])["depends"], []
         )
 
-        # peer1 should not have received an inv for any of the transactions during
-        # this time, as not enough time has elapsed for those transactions to be
-        # announced. Likewise, it cannot request very recent, unanounced
-        # transactions.
-        assert_equal(len(peer1.get_invs()), 0)
-        # It's too early to request these two transactions
-        requests_too_recent = msg_getdata(
-            [CInv(t=MSG_TX, h=tx["tx"].txid_int) for tx in [tx_before_reorg, tx_child]]
+        # node1 announces on a fixed relay tick of the monotonic clock, which
+        # mocktime cannot pause, so some of these transactions may already
+        # have been announced. A peer can fetch a mempool transaction only
+        # once it has been announced to it; the inv goes out before any tx
+        # reply on the same connection. The transaction from the
+        # recently-disconnected block is the exception: the node answers for
+        # it whether or not it has been announced.
+        txs = [tx_before_reorg, tx_child, tx_disconnected]
+        peer1.send_and_ping(
+            msg_getdata([CInv(t=MSG_TX, h=tx["tx"].txid_int) for tx in txs])
         )
-        peer1.send_and_ping(requests_too_recent)
-        for _ in range(len(requests_too_recent.inv)):
+        for _ in range(len(txs)):
             peer1.sync_with_ping()
         with p2p_lock:
-            assert "tx" not in peer1.last_message
-            assert "notfound" in peer1.last_message
+            served = dict(peer1.served)
+        assert tx_disconnected["tx"].txid_int in served
+        for txid, announced in served.items():
+            assert announced or txid == tx_disconnected["tx"].txid_int
 
-        # Request the tx from the disconnected block
-        request_disconnected_tx = msg_getdata(
-            [CInv(t=MSG_TX, h=tx_disconnected["tx"].txid_int)]
+        # All three are announced at the next ticks
+        peer1.wait_until(
+            lambda: {tx["tx"].txid_int for tx in txs} <= set(peer1.tx_invs_received)
         )
-        peer1.send_and_ping(request_disconnected_tx)
-
-        # The tx from the disconnected block was never announced, and it entered the
-        # mempool later than the transactions that are too recent.
-        assert_equal(len(peer1.get_invs()), 0)
-        with p2p_lock:
-            # However, the node will answer requests for the tx from the
-            # recently-disconnected block.
-            assert_equal(
-                peer1.last_message["tx"].tx.txid_hex, tx_disconnected["tx"].txid_hex
-            )
-
-        self.nodes[1].setmocktime(int(time.time()) + 30)
-        peer1.sync_with_ping()
-        # the transactions are now announced
-        assert_equal(len(peer1.get_invs()), 3)
-        for _ in range(3):
-            # make sure all tx requests have been responded to
-            peer1.sync_with_ping()
-        last_tx_received = peer1.last_message["tx"]
-
-        tx_after_reorg = self.wallet.send_self_transfer(from_node=self.nodes[1])
-        request_after_reorg = msg_getdata(
-            [CInv(t=MSG_TX, h=tx_after_reorg["tx"].txid_int)]
-        )
-        assert tx_after_reorg["txid"] in self.nodes[1].getrawmempool()
-        peer1.send_and_ping(request_after_reorg)
-        with p2p_lock:
-            assert_equal(peer1.last_message["tx"], last_tx_received)
 
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])
