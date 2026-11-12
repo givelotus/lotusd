@@ -376,6 +376,7 @@ private:
     void enter_final_wait(ShortId id, Record &record);
     bool live_record(ShortId id, const Record &record) const;
     void make_refused(ShortId id, Record &record, const TxHash &hash);
+    void return_to_refused(Record &record);
     void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
     void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
     void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash, PeerId donor, HoldScope scope);
