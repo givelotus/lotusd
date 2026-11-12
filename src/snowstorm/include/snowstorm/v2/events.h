@@ -53,10 +53,11 @@ struct BodyOutcome {
     BodyStatus status{BodyStatus::not_found};
     BodyBinding binding{BodyBinding::unbound};
     /** §7.3: hash of the returned body. Required on the admitted, held, invalid/matched and
-     * refused rows. not_found with any binding is legal, and this field is then ignored. From
-     * v5.39 a refused row also requires the body's txid, ignored on not_found and illegal on other rows; the node lane
-     * adds that field. */
+     * refused rows. not_found with any binding is legal, and this field is then ignored. */
     std::optional<TxHash> body_tx_hash;
+    /** §7.3: txid of the refused body, so a refused ID is held as its TxKey. Required on the
+     * refused rows, ignored on not_found and illegal on every other row. Trusted like the binding. */
+    std::optional<TxId> body_txid;
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise: for a full H, the outpoints the
      * refused body shares with bodies the host tracks; for the outpoint limit, only those at that
