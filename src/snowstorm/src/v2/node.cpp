@@ -292,6 +292,11 @@ Stats SnowstormNode::Impl::stats() const {
     s.epoch_rounds = epoch_rounds_;
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));
     for (const auto &body : bodies_) {
+        // §10: a refused ID's key-only member has no body, so it shows only as a refused or absent member.
+        if (body.key_only()) {
+            if (body.cls == BodyClass::frozen) s.frozen_absent_members.push_back(body.key());
+            continue;
+        }
         s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency});
         if (body.cls == BodyClass::open && body.live) {
             ++s.open_backlog;

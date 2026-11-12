@@ -80,7 +80,7 @@ void SnowstormNode::Impl::return_step() {
     withdraw_discarded_names();
     invalidate_reference();
     clear_repairs();
-    end_refused_records();
+    end_refused_records(false);
     for (auto it = records_.begin(); it != records_.end();) {
         const auto id = it->first;
         const bool waiting = it->second.state == RecordState::final_in_waiting;

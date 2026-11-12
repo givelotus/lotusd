@@ -187,6 +187,12 @@ void SnowstormNode::Impl::clear_deadline(ShortId id, Record &record) {
 void SnowstormNode::Impl::end_record(ShortId id, bool end_item) {
     const auto found = records_.find(id);
     if (found == records_.end()) return;
+    // §7.3: a refused ID ends with its record, so its member leaves A and W.
+    if (found->second.refused && refused_member(id) != nullptr) {
+        bool changed = false;
+        drop_refused_member(id, changed);
+        recompute_candidate(changed);
+    }
     with_ref(id, [&] {
         auto &record = found->second;
         if (record.state == RecordState::in_flight && record.has_token) tokens_.erase(record.token);
@@ -276,15 +282,50 @@ bool SnowstormNode::Impl::live_record(ShortId id, const Record &record) const {
     return record.recovery_epoch == epoch_ && items_.count(id) != 0;
 }
 /** §7.3: the ID moves from P to N. Its hash, donors and item stay, FINAL-in included, so it votes
- * on as before; it never waits and never vetoes. */
-void SnowstormNode::Impl::make_refused(ShortId id, Record &record, const TxHash &hash) {
+ * on as before; it never waits and never vetoes. It is held as its key, an active member of its
+ * item with the inputs of the first tracked body of its TxId, so it is in A, and in W when IN. A
+ * refusal that would pass M ends the record instead. */
+void SnowstormNode::Impl::make_refused(ShortId id, Record &record, const TxKey &key) {
     if (record.has_token && record.state == RecordState::in_flight) tokens_.erase(record.token);
     record.has_token = false;
     clear_deadline(id, record);
     record.waited = false;
-    record.refused = true;
-    hashes_[id] = hash;
+    hashes_[id] = key.tx_hash;
+    if (!record.refused) {
+        std::span<const OutPointKey> inputs;
+        const auto sibling = bodies_.lower_bound(TxKey{key.txid, TxHash{}});
+        if (sibling != bodies_.end() && sibling->tx->txid() == key.txid) inputs = sibling->tx->spent_inputs();
+        if (bodies_.size() >= limits_.max_set_size || bodies_.count(key) != 0 || indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs) {
+            end_record(id, true);
+            return;
+        }
+        record.refused = true;
+        const auto body = insert_body({std::make_shared<detail::KeyOnlyBody>(key, inputs), 0}, id);
+        body->live = false;
+        make_active(body, Preference::out);
+        recompute_candidate();
+    }
     return_to_refused(record);
+}
+/** §7.3: the key-only member that holds a refused ID, if any. */
+SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::refused_member(ShortId id) const {
+    for (auto it = by_id_.lower_bound(id); it != by_id_.end() && it->first == id; ++it) {
+        if (it->second->key_only() && it->second->cls == BodyClass::active) return it->second;
+    }
+    return nullptr;
+}
+/** §7.3: a refused ID's member leaves its item, A and W. The item and the record stay for the
+ * caller, and W's change is reported through `changed`. */
+void SnowstormNode::Impl::drop_refused_member(ShortId id, bool &changed) {
+    const auto body = refused_member(id);
+    if (body == nullptr) return;
+    set_in_w(body, false, changed);
+    --active_bodies_;
+    with_ref(id, [&] {
+        auto &item = items_.find(id)->second;
+        if (--item.active_bodies == 0) (void)sketch_.remove(id);
+    });
+    erase_body(body);
 }
 void SnowstormNode::Impl::return_to_refused(Record &record) {
     record.state = RecordState::refused;
@@ -292,8 +333,8 @@ void SnowstormNode::Impl::return_to_refused(Record &record) {
 }
 /** §7.6, the one seam: everything that depends on [D6] is this row of §7.3. A later version that
  * adopts replacement would add a host action here, and no other rule consults a refusal. */
-void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash) {
-    if (live_record(id, record)) make_refused(id, record, hash);
+void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId donor, const TxKey &key) {
+    if (live_record(id, record)) make_refused(id, record, key);
     else end_record(id, true);
     add_mark(local_rejected_, id, donor, false);
 }
@@ -336,20 +377,21 @@ void SnowstormNode::Impl::clear_budget_backoff() {
     }
 }
 /** §7.3: nonpunitive, and charges no donor. The list was validated before this is called. */
-void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints) {
+void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const TxKey &key, std::span<const OutPointKey> outpoints) {
     enter_hold_backoff(id);
-    apply_hold_limit_marks(outpoints);
-    if (live_record(id, record)) make_refused(id, record, hash);
+    // §8.5: the refused ID is a tracked spender of its TxId's outpoints before the marks are read.
+    if (live_record(id, record)) make_refused(id, record, key);
     else end_record(id, true);
+    apply_hold_limit_marks(outpoints);
     recompute_candidate();
 }
 /** §7.3: a transient limit. The ID backs off, and the pair stays in ordinary voting. */
-void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const TxHash &hash, PeerId donor, HoldScope scope) {
+void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const TxKey &key, PeerId donor, HoldScope scope) {
     ++counters_.hold_budget_refusals;
     // §7.3: a node-wide limit backs off every donor of the ID, so donors can't each refetch at once.
     if (scope == HoldScope::donor) enter_budget_backoff(donor, id);
     else enter_hold_backoff(id);
-    if (live_record(id, record)) make_refused(id, record, hash);
+    if (live_record(id, record)) make_refused(id, record, key);
     else end_record(id, true);
 }
 /** §7.3: the outcome's lists. `conflict_outpoints` is required on hold_limit and illegal everywhere
@@ -436,7 +478,6 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         tokens_.erase(token);
         record.state = RecordState::awaiting_admission;
         record.in_flight = 0;
-        record.refused = false;  // The host holds the body now, so a refetched ID leaves N.
         hashes_[id] = *event.body_tx_hash;
         {
             const auto limit = config_.awaiting_admission_limit;
@@ -464,19 +505,21 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         lost_fetch(id, record, donor);
         return;
     }
-    case BodyStatus::refused:
+    case BodyStatus::refused: {
         tokens_.erase(token);
         record.has_token = false;
+        const TxKey key{*event.body_txid, *event.body_tx_hash};
         if (event.refusal == RefusalReason::hold_limit) {
-            outcome_hold_limit(id, record, *event.body_tx_hash, event.conflict_outpoints);
+            outcome_hold_limit(id, record, key, event.conflict_outpoints);
         } else if (event.refusal == RefusalReason::hold_budget) {
-            outcome_hold_budget(id, record, *event.body_tx_hash, donor, *event.hold_scope);
+            outcome_hold_budget(id, record, key, donor, *event.hold_scope);
         } else if (event.refusal == RefusalReason::frozen_conflict) {
             outcome_frozen_conflict(id);
         } else {
-            outcome_refused(id, record, donor, *event.body_tx_hash);
+            outcome_refused(id, record, donor, key);
         }
         return;
+    }
     }
 }
 void SnowstormNode::Impl::expire_records() {
@@ -519,8 +562,8 @@ void SnowstormNode::Impl::retry_waiting_records() {
         }
     }
 }
-/** §7.5: a live FINAL-in Pending item vetoes freeze until its own exits. A twin body that joined the
- * item under §7.1 row 2 isn't one of them, so the record and its veto stay. A refused ID never vetoes. */
+/** §7.5: a live FINAL-in Pending item vetoes freeze until its own exits. A twin body that joined an
+ * awaiting record's item under §7.1 row 2 isn't one of them, so the veto stays. A refused ID never vetoes. */
 bool SnowstormNode::Impl::final_in_pending() const {
     for (const auto &[id, item] : items_) {
         if (!item.pending || item.finality != Finality::final_in) continue;
@@ -529,13 +572,21 @@ bool SnowstormNode::Impl::final_in_pending() const {
     }
     return false;
 }
-/** §§5.4, 5.5: a performed cut's return step and a freeze end every refused ID, marks and backoffs kept. */
-void SnowstormNode::Impl::end_refused_records() {
-    for (auto it = records_.begin(); it != records_.end();) {
-        const auto id = it->first;
-        const bool refused = it->second.refused;
-        ++it;
-        if (refused) end_record(id, true);
+/** §§5.4, 5.5: a performed cut's return step and a freeze end every refused ID, marks and backoffs
+ * kept. At a freeze one in W stays as an absent member, so only its record ends. Each caller replaces
+ * W and the items itself, so nothing is recomputed here. */
+void SnowstormNode::Impl::end_refused_records(bool keep_in_w) {
+    std::vector<ShortId> ended;
+    for (const auto &[id, record] : records_) if (record.refused) ended.push_back(id);
+    for (const auto id : ended) {
+        const auto member = refused_member(id);
+        if (member != nullptr && !(keep_in_w && member->in_w)) {
+            bool changed = false;
+            drop_refused_member(id, changed);
+        }
+        // The member, if kept, stays as an absent member, and end_record mustn't recompute W here.
+        records_.find(id)->second.refused = false;
+        end_record(id, true);
     }
 }
 /** §7.4: a disconnect cancels this peer's in-flight tokens. No mark and no charge is made, and an
