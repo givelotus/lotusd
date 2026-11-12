@@ -50,7 +50,6 @@ void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 #endif
 
 namespace {
-constexpr std::uint32_t K32 = 32;
 constexpr std::uint32_t K37 = 37;
 Rational to_rational(ot::Ratio r) { return {r.num, r.den}; }
 /** §8.3: an independently generated table for K in 3..max_k, or nullopt when any R or the total
@@ -324,46 +323,38 @@ BOOST_AUTO_TEST_CASE(T13_large_k_and_extreme_epsilon_equal_oracle_or_infeasible)
     BOOST_CHECK_EQUAL(out.max_k(), 0U);
 }
 
-// Mutation: construction running the generator, or accepting a table for other parameters or
-// fewer K, fails the throw checks.
+// §1.4 (v5.37): a run table "whose K range includes 37 for exactly this beta_max and epsilon". Mutation: construction
+// running the generator, or accepting a table for other parameters or one that stops below 37, fails the throw checks.
 BOOST_AUTO_TEST_CASE(T13_construction_with_uncovered_table_throws) {
     auto small = std::make_shared<RunTable>();
-    BOOST_REQUIRE(build_run_table(Rational{1, 5}, Rational{1, 1000000000}, 8, *small) == ApiError::ok);
-    {   // Covers fewer K than sample_size.
+    BOOST_REQUIRE(build_run_table(Rational{1, 5}, Rational{1, 1000000000}, K37 - 1, *small) == ApiError::ok);
+    auto covering = std::make_shared<RunTable>();
+    BOOST_REQUIRE(build_run_table(Rational{1, 5}, Rational{1, 1000000000}, K37, *covering) == ApiError::ok);
+    {   // Stops at K=36.
         auto config = default_config(16, 1);
-        config.sample_size = 16;
         config.run_table = small;
         BOOST_CHECK_THROW(SnowstormNode node(std::move(config)), std::invalid_argument);
     }
-    {   // Covers exactly sample_size.
+    {   // Reaches K=37.
         auto config = default_config(16, 1);
-        config.sample_size = 8;
-        config.run_table = small;
+        config.run_table = covering;
         BOOST_CHECK_NO_THROW(SnowstormNode node(std::move(config)));
     }
     {   // Different beta.
         auto config = default_config(16, 1);
-        config.sample_size = 8;
         config.beta_max = {1, 4};
-        config.run_table = small;
+        config.run_table = covering;
         BOOST_CHECK_THROW(SnowstormNode node(std::move(config)), std::invalid_argument);
     }
     {   // Different epsilon.
         auto config = default_config(16, 1);
-        config.sample_size = 8;
         config.epsilon = {1, 1000};
-        config.run_table = small;
+        config.run_table = covering;
         BOOST_CHECK_THROW(SnowstormNode node(std::move(config)), std::invalid_argument);
     }
     {   // An empty table covers no K.
         auto config = default_config(16, 1);
-        config.sample_size = 8;
         config.run_table = std::make_shared<RunTable>();
-        BOOST_CHECK_THROW(SnowstormNode node(std::move(config)), std::invalid_argument);
-    }
-    {   // The built-in does not cover K=65, and null selects it.
-        auto config = default_config(16, 1);
-        config.sample_size = 65;
         BOOST_CHECK_THROW(SnowstormNode node(std::move(config)), std::invalid_argument);
     }
     {   // The built-in does not cover other parameters, and the constructor never generates.
@@ -413,7 +404,7 @@ BOOST_AUTO_TEST_CASE(T13_run_qualifies_never_allocates_or_fails) {
 }
 
 // Mutation: a wrong rounding in t_in, t_out or the gate fails the hand table. Letting an item succeed
-// at a, or the root only at the gate, fails the live arm at K=8, 16 or 32. A fixed count such as
+// at a, or the root only at the gate, fails the live arm at K=37. A fixed count such as
 // K/2+1 in the deadline order statistic or the doubling predicate fails the last two arms.
 BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_own) {
     // §8.2's table, by hand. Only K=37 has been simulated, and the rest are the same formula.
@@ -433,11 +424,11 @@ BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_ow
             BOOST_CHECK_EQUAL(model.gate, row.gate);
         }
     }
-    for (const std::uint32_t k : {16U, 32U}) {
+    for (const std::uint32_t k : {37U}) {
         const auto a = threshold(k);
         const auto gate = ov::thresholds(k, a).gate;
         const auto seed = 13100 + k;
-        const auto configure = [k](Config &config) { config.sample_size = k; };
+        const auto configure = [k](Config &config) { };
         // The root gate at a-1 and a, and the item's IN gate at g-1 and g.
         {
             const auto c = make_body(seed);
@@ -476,7 +467,9 @@ BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_ow
             const auto id = s.host.id_of(s.node, c);
             const auto first = dr.await(120000000, 0);
             const auto polls = dr.polls();
-            constexpr Time step = 19000;
+            // §6.9: the next round's N is computed at its start, so every reply must land inside the first round's
+            // 640000 deadline (37 x 17000 = 629000). A later reply would be unmeasured then and take the upper median.
+            constexpr Time step = 17000;
             for (std::size_t i = 0; i < polls.size(); ++i) {
                 s.host.send_wire(s.node, polls[i].peer, match_reply(polls[i].poll, {id}), static_cast<Time>(i + 1) * step);
             }
@@ -520,7 +513,7 @@ BOOST_AUTO_TEST_CASE(T13_clamping_at_R_saturates_a_vetoed_root_run) {
     Scripted s(13200, MIN_PEERS, 512, {c}, {}, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
-    constexpr std::uint32_t k = 7;
+    constexpr std::uint32_t k = 37;
     const auto &oracle = entry(k);
     const std::uint32_t run_max = static_cast<std::uint32_t>(oracle.root.run_max);
     BOOST_REQUIRE_GE(run_max, 3U);
@@ -552,13 +545,14 @@ BOOST_AUTO_TEST_CASE(T13_clamping_at_R_saturates_a_vetoed_root_run) {
 // vote counts, K and slot causes.
 BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
     const auto c = make_body(21001);
-    Scripted s(21001, 32, 512, {c}, sample_32, with_rtt(100000));
+    Scripted s(21001, K37, 512, {c}, no_min_time, with_rtt(100000));
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
-    const auto law = item_law(K32);
+    const auto law = item_law(K37);
     auto model = stored(true);
 
-    // Eleven terminal slots across the abstention reasons, and 21 delayed matches, enough to stay IN.
+    // Eleven terminal slots across the abstention reasons, and 26 delayed matches: at least t_in=24 to stay IN and
+    // a=23 for a root success (§8.2, §8.3).
     const auto opened = d.await(120000000, 0);
     const auto polls = d.polls();
     const std::array<std::pair<std::uint8_t, TerminalCause>, 4> reasons{{
@@ -570,7 +564,7 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
     for (std::size_t i = 0; i < 11; ++i) d.send(polls[i], abstain_reply(polls[i].poll, reasons[i % 4].first));
     auto now = s.host.stats(s.node);
     BOOST_CHECK(now.round.open);
-    BOOST_CHECK_EQUAL(now.round.k, K32);
+    BOOST_CHECK_EQUAL(now.round.k, K37);
     for (const auto &slot : now.round.slots) {
         const auto it = std::find_if(polls.begin(), polls.end(), [&](const PollRecord &p) { return p.peer == slot.peer; });
         const auto index = static_cast<std::size_t>(it - polls.begin());
@@ -581,14 +575,14 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
             BOOST_CHECK(slot.state == SlotState::unanswered);
         }
     }
-    for (std::size_t i = 11; i < 32; ++i) s.host.send_wire(s.node, polls[i].peer, match_reply(polls[i].poll, {id}), 10000 + static_cast<Time>(i));
+    for (std::size_t i = 11; i < polls.size(); ++i) s.host.send_wire(s.node, polls[i].peer, match_reply(polls[i].poll, {id}), 10000 + static_cast<Time>(i));
     s.host.run_for(9000);
     BOOST_CHECK(s.host.stats(s.node).round.open);
     BOOST_CHECK_EQUAL(find_item(s.host.stats(s.node), id)->count_in, 0U);
     s.host.run_for(2000);
     now = s.host.stats(s.node);
     BOOST_CHECK(opened.round.deadline > s.host.now());
-    model.round(K32, 21, 0, law);
+    model.round(K37, 26, 0, law);
     check_item(now, id, model);
     BOOST_CHECK_EQUAL(now.root_run_length, 1U);
 
@@ -604,12 +598,12 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
     };
     const auto stale_before = stale_or_late();
     s.host.advance_to(second.round.deadline);
-    model.round(K32, 0, 0, law);
+    model.round(K37, 0, 0, law);
     check_item(s.host.stats(s.node), id, model);
     s.host.run_for(1);
     now = s.host.stats(s.node);
     check_item(now, id, model);
-    BOOST_CHECK_EQUAL(stale_or_late(), stale_before + K32);
+    BOOST_CHECK_EQUAL(stale_or_late(), stale_before + K37);
     BOOST_CHECK_EQUAL(now.root_run_length, 0U);
     BOOST_CHECK(s.host.ledger(s.node).reports.empty());
 }
@@ -618,7 +612,7 @@ BOOST_AUTO_TEST_CASE(T21_terminal_abstention_versus_delayed_reply) {
 // round reentrantly from a message, fails the immediate checks.
 BOOST_AUTO_TEST_CASE(T21_no_waiting_after_the_last_reply) {
     const auto c = make_body(21002);
-    Scripted s(21002, 32, 512, {c}, sample_32, long_first_round());
+    Scripted s(21002, K37, 512, {c}, no_min_time, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
     const auto check_ended = [&](const Stats &opened) {
@@ -652,7 +646,7 @@ BOOST_AUTO_TEST_CASE(T21_no_waiting_after_the_last_reply) {
 // arrival upgrading a slot votes after terminal. Both fail here.
 BOOST_AUTO_TEST_CASE(T21_old_replies_not_admitted_to_later_rounds) {
     const auto c = make_body(21003);
-    Scripted s(21003, 32, 512, {c}, sample_32, with_rtt(100000));
+    Scripted s(21003, K37, 512, {c}, no_min_time, with_rtt(100000));
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
     d.await(120000000, 0);
@@ -665,7 +659,7 @@ BOOST_AUTO_TEST_CASE(T21_old_replies_not_admitted_to_later_rounds) {
     for (const auto &old : old_polls) d.send(old, match_reply(old.poll, {id}));
     auto after = s.host.stats(s.node);
     // §6.9: each may match its peer's late record, which counts there and not here.
-    BOOST_CHECK_EQUAL(after.counters.stale_replies + after.counters.late_replies, before.counters.stale_replies + before.counters.late_replies + K32);
+    BOOST_CHECK_EQUAL(after.counters.stale_replies + after.counters.late_replies, before.counters.stale_replies + before.counters.late_replies + K37);
     BOOST_CHECK(after.round.open);
     for (const auto &slot : after.round.slots) BOOST_CHECK(slot.state == SlotState::unanswered);
     BOOST_CHECK(after.last_call.decodes.empty());
@@ -691,7 +685,7 @@ BOOST_AUTO_TEST_CASE(T21_old_replies_not_admitted_to_later_rounds) {
 // Mutation: reinterpreting a retained reply's abstentions after rescue fails d's counters.
 BOOST_AUTO_TEST_CASE(T21_consumed_evidence_not_upgraded_by_rescue) {
     const auto c = make_body(21004), kept = make_body(210041);
-    Scripted s(21004, 32, 512, {c, kept}, sample_32, long_first_round());
+    Scripted s(21004, K37, 512, {c, kept}, no_min_time, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idk = s.host.id_of(s.node, kept);
     // Find, with the independent peeler, a prefix of a hidden difference that decodes partly.
@@ -761,11 +755,11 @@ BOOST_AUTO_TEST_CASE(T21_consumed_evidence_not_upgraded_by_rescue) {
 // Mutation: decay computed from the ended round's sample, a fixed growth count or a measurement
 // taken from abstentions fails the exact duration sequence.
 BOOST_AUTO_TEST_CASE(T21_growth_and_decay_from_the_next_samples_normal_duration) {
-    constexpr std::uint32_t k = 8;
+    constexpr std::uint32_t k = 37;
     constexpr Time rtt = 1000;
     const auto a = threshold(k);
     const auto c = make_body(21005);
-    Scripted s(21005, 32, 512, {c}, [](Config &config) { config.sample_size = k; }, with_rtt(rtt));
+    Scripted s(21005, K37, 512, {c}, {}, with_rtt(rtt));
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
     std::map<PeerId, Time> measured;
@@ -783,8 +777,10 @@ BOOST_AUTO_TEST_CASE(T21_growth_and_decay_from_the_next_samples_normal_duration)
     struct Step {
         std::uint32_t matches, unanswered; // The rest of the K slots abstain.
     };
-    // No more than three successes in a row, so the root run does not reach a freeze at K=8.
-    const std::array<Step, 8> script{{{8, 0}, {7, 0}, {5, 3}, {0, 8}, {0, 0}, {0, a}, {0, a - 1}, {a - 1, 1}}};
+    // No more than two root successes in a row, since no run of length 2 qualifies and a third would freeze at K=37
+    // (§8.3: the root's T_3 is 578, and e'(37)+e'(36)+e'(23) is 814). Then growth with Y<a and Y+U'>=a, all unanswered,
+    // all abstaining, and the doubling predicate at U'=a and a-1.
+    const std::array<Step, 8> script{{{k, 0}, {k - 1, 0}, {a - 1, 3}, {0, k}, {0, 0}, {0, a}, {0, a - 1}, {a - 1, 1}}};
     auto opened = d.await(120000000, 0);
     BOOST_REQUIRE_EQUAL(opened.round.k, k);
     BOOST_CHECK_EQUAL(opened.round.duration, 4 * rtt);
@@ -824,8 +820,7 @@ BOOST_AUTO_TEST_CASE(T21_growth_and_decay_from_the_next_samples_normal_duration)
 BOOST_AUTO_TEST_CASE(T21_max_round_duration_bounds_every_round) {
     constexpr Time cap = 100000;
     const auto c = make_body(21006);
-    Scripted s(21006, 32, 512, {c}, [](Config &config) {
-        config.sample_size = 32;
+    Scripted s(21006, K37, 512, {c}, [](Config &config) {
         config.max_round_duration = cap;
     }, with_rtt(1000));
     Driver d(s.host, s.node);
@@ -837,8 +832,7 @@ BOOST_AUTO_TEST_CASE(T21_max_round_duration_bounds_every_round) {
     }
     // A normal duration above the cap is itself capped.
     const auto high = make_body(210061);
-    Scripted t(210061, 32, 512, {high}, [](Config &config) {
-        config.sample_size = 32;
+    Scripted t(210061, K37, 512, {high}, [](Config &config) {
         config.max_round_duration = cap;
     }, with_rtt(1000000));
     Driver dt(t.host, t.node);
@@ -848,7 +842,7 @@ BOOST_AUTO_TEST_CASE(T21_max_round_duration_bounds_every_round) {
 // Mutation: reopening at once after an all-abstain round makes a node spin.
 BOOST_AUTO_TEST_CASE(T21_all_abstain_rounds_keep_their_spacing) {
     const auto c = make_body(21007);
-    Scripted s(21007, 32, 512, {c}, sample_32, with_rtt(1000));
+    Scripted s(21007, K37, 512, {c}, no_min_time, with_rtt(1000));
     Driver d(s.host, s.node);
     std::optional<Stats> previous;
     for (unsigned round = 0; round < 50; ++round) {
@@ -884,7 +878,7 @@ BOOST_AUTO_TEST_CASE(T21_lost_messages_abstain_and_settle) {
     claim->root = oracle_root({key_of(c)});
     LinkOptions link;
     link.loss_per_million = 200000;
-    for (unsigned i = 0; i < 32; ++i) host.connect_wire(node, honest_peer(claim), link);
+    for (unsigned i = 0; i < K37; ++i) host.connect_wire(node, honest_peer(claim), link);
     BOOST_REQUIRE(host.run_until([&](const Host &h) { return !h.ledger(node).frozen.empty(); }, 600000000));
     const auto after = host.stats(node);
     BOOST_CHECK_EQUAL(host.ledger(node).frozen.size(), 1U);
@@ -908,7 +902,7 @@ BOOST_AUTO_TEST_CASE(T21_full_blackout_then_heal) {
     LinkOptions link;
     link.delay = 500;
     link.initial_rtt = 1000;
-    for (unsigned i = 0; i < 32; ++i) {
+    for (unsigned i = 0; i < K37; ++i) {
         host.connect_wire(node, [&blackout, honest](const WireInput &input) -> std::vector<WireReply> {
             if (blackout) return {};
             return honest(input);
@@ -922,7 +916,7 @@ BOOST_AUTO_TEST_CASE(T21_full_blackout_then_heal) {
         const Time expected = round == 0 ? 4000 : std::min<Time>(16000000, 2 * previous);
         BOOST_CHECK_EQUAL(opened.round.duration, expected);
         previous = opened.round.duration;
-        BOOST_CHECK_EQUAL(opened.round.k, K32);
+        BOOST_CHECK_EQUAL(opened.round.k, K37);
         d.end_round();
     }
     BOOST_CHECK_EQUAL(previous, 16000000);
@@ -946,7 +940,7 @@ BOOST_AUTO_TEST_CASE(T21_full_blackout_then_heal) {
 // already supplied fails the voted slot.
 BOOST_AUTO_TEST_CASE(T30_a_change_during_a_round_affects_only_the_next) {
     const auto c = make_body(30001);
-    Scripted s(30001, 32, 512, {c}, sample_32, long_first_round());
+    Scripted s(30001, K37, 512, {c}, no_min_time, long_first_round());
     Driver d(s.host, s.node);
     const auto id = s.host.id_of(s.node, c);
     const auto opened = d.await();
