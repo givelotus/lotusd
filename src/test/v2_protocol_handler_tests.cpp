@@ -1485,6 +1485,129 @@ BOOST_AUTO_TEST_CASE(bursts_wait_for_the_relay_tick) {
     SetMockTime(0);
 }
 
+BOOST_AUTO_TEST_CASE(live_mempool_short_ids_are_not_served_from_a_mempool_scan) {
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    MockRelayTick tick{std::chrono::milliseconds{13'000'001}};
+    const Config &config = m_node.chainman->GetConfig();
+    auto connman =
+        std::make_unique<ConnmanTestMsg>(config, 0x97, 0x98, *m_node.addrman);
+    PeerManager::Options peer_opts;
+    peer_opts.deterministic_rng = true;
+    auto peerman =
+        PeerManager::make(*connman, *m_node.addrman, nullptr, *m_node.chainman,
+                          *m_node.mempool, nullptr, peer_opts);
+    CConnman::Options opts;
+    opts.m_msgproc = {peerman.get()};
+    opts.nSendBufferMaxSize = 1024 * 1024;
+    connman->Init(opts);
+    SetMockTime(1'700'000'000);
+
+    CAddress addr(MakeTestIp(0xa0b0c0b0), NODE_NONE);
+    CNode node(/*id=*/960, nullptr, addr, 0, 0, 0, CAddress(), "",
+               ConnectionType::OUTBOUND_FULL_RELAY, false);
+    connman->Handshake(node, true, NODE_NETWORK, NODE_NETWORK, PROTOCOL_VERSION,
+                       /*relay_txs=*/true);
+    // A block-relay-only peer gets no transactions from us at all.
+    CNode blocks_only(/*id=*/961, nullptr,
+                      CAddress(MakeTestIp(0xa0b0c0b1), NODE_NONE), 0, 0, 0,
+                      CAddress(), "", ConnectionType::BLOCK_RELAY, false);
+    connman->Handshake(blocks_only, true, NODE_NETWORK, NODE_NETWORK,
+                       PROTOCOL_VERSION, /*relay_txs=*/false);
+    BOOST_REQUIRE(peerman->SendMessages(config, &node));
+    BOOST_REQUIRE(peerman->SendMessages(config, &blocks_only));
+    WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
+
+    FastRandomContext rng(uint256{78});
+    auto tx = MakeNonCoinbaseTx(rng, 0xb1);
+    BOOST_REQUIRE(tx);
+    {
+        // Give the entry a mempool sequence as validation does.
+        LOCK2(cs_main, m_node.mempool->cs);
+        TestMemPoolEntryHelper entry;
+        m_node.mempool->addUnchecked(
+            entry.Sequence(m_node.mempool->GetAndIncrementSequence())
+                .FromTx(tx));
+    }
+    peerman->RelayTransaction(tx->GetId());
+
+    auto *handler = peerman->GetV2ProtocolHandler();
+    BOOST_REQUIRE(handler);
+    const auto [k0, k1] =
+        DeriveReconSipHashKey(ReconScope::LIVE_MEMPOOL, uint256{}, 0);
+    auto served = [&](const CNode &peer) {
+        return handler->GetScopedTransactions(ReconScope::LIVE_MEMPOOL,
+                                              uint256{}, peer.GetId());
+    };
+    std::chrono::microseconds recv_time{GetTime<std::chrono::microseconds>()};
+    auto request = [&]() {
+        WITH_LOCK(node.cs_vSend, node.vSendMsg.clear());
+        ShortTxRequest req;
+        req.scope = static_cast<uint8_t>(ReconScope::LIVE_MEMPOOL);
+        req.salt_k0 = k0;
+        req.salt_k1 = k1;
+        req.short_ids = {ComputeMerklixShortId(k0, k1, tx->GetId())};
+        DataStream ss{};
+        ss << req;
+        std::atomic<bool> interrupt{false};
+        // Stay clear of the per-peer rate limit window.
+        recv_time += 2s;
+        peerman->ProcessMessage(config, node, NetMsgType::GETSHORTTX, ss,
+                                NodeClock::time_point{recv_time}, interrupt);
+        std::vector<TxId> got;
+        V1TransportDeserializer deser(config, node.GetId());
+        LOCK(node.cs_vSend);
+        for (const auto &chunk : node.vSendMsg) {
+            Span<const uint8_t> bytes{chunk};
+            while (!bytes.empty()) {
+                BOOST_REQUIRE_GE(deser.Read(config, bytes), 0);
+                if (!deser.Complete()) {
+                    continue;
+                }
+                bool rejected = false;
+                auto msg =
+                    deser.GetMessage(NodeClock::time_point{0us}, rejected);
+                BOOST_REQUIRE(!rejected);
+                if (msg.m_type == NetMsgType::SHORTTX) {
+                    ShortTxResponse response;
+                    msg.m_recv >> response;
+                    for (const auto &sent_tx : response.txs) {
+                        got.push_back(sent_tx->GetId());
+                    }
+                }
+            }
+        }
+        node.vSendMsg.clear();
+        return got;
+    };
+
+    // The whole mempool, as our own view, has it.
+    BOOST_CHECK_EQUAL(handler
+                          ->GetScopedTransactions(ReconScope::LIVE_MEMPOOL,
+                                                  uint256{})
+                          .size(),
+                      1U);
+    // Not announced to the peer yet: a short-id request may not
+    // hand it out.
+    BOOST_CHECK(served(node).empty());
+    BOOST_CHECK(request().empty());
+
+    // Announced at the next relay tick, it is still not served from a copy
+    // of the whole mempool, which every such request would cost: a peer
+    // fetches live-mempool bodies by short id under a relay epoch, at the
+    // cost of its request (ResolveRelayShortIds).
+    tick.Set(std::chrono::milliseconds{13'000'020});
+    BOOST_REQUIRE(peerman->SendMessages(config, &node));
+    BOOST_REQUIRE(peerman->SendMessages(config, &blocks_only));
+    BOOST_CHECK(served(node).empty());
+    BOOST_CHECK(request().empty());
+    BOOST_CHECK(served(blocks_only).empty());
+
+    peerman->FinalizeNode(config, node);
+    peerman->FinalizeNode(config, blocks_only);
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->clear());
+    SetMockTime(0);
+}
+
 BOOST_AUTO_TEST_CASE(inventory_broadcast_constants) {
     // Verify Stage H1 inventory broadcast constants
     static_assert(INBOUND_INVENTORY_BROADCAST_INTERVAL ==
