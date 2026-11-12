@@ -3798,6 +3798,89 @@ BOOST_AUTO_TEST_CASE(a_parent_admitted_after_its_active_child_blocks_it_at_once)
     BOOST_CHECK(!body_of(stats, child).effective_in);
     BOOST_CHECK(stats.working_root != root);
 }
+/** §7.3: a refused FINAL-in ID keeps its item, votes on with no veto and never waits. Its refetch goes to
+ * the first known donor with no backoff at a round end. One that ends in not_found charges the donor and
+ * marks it unavailable with no probation, and one lost to a disconnect makes no mark; each returns the
+ * record to refused, and the next round end tries the next donor. */
+BOOST_AUTO_TEST_CASE(a_refused_final_in_id_refetches_from_the_next_donor) {
+    auto node = connected_node(PEERS + 1);
+    const auto common = tx(1), stranger = tx(2);
+    node.apply(tip_event({{common, 1}}), 0);
+    const auto id = id_of(stranger);
+    auto both = std::vector<ShortId>{id_of(common), id};
+    std::sort(both.begin(), both.end());
+    Time now = 0;
+    std::optional<FetchBody> fetch;
+    const auto final_in = [&] {
+        const auto stats = node.stats();
+        const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id; });
+        return found != stats.items.end() && found->finality == Finality::final_in;
+    };
+    for (int i = 0; i < 40 && !final_in(); ++i) {
+        for (const auto &action : diff_round(node, now, both)) if (const auto *f = std::get_if<FetchBody>(&action)) fetch = *f;
+    }
+    BOOST_REQUIRE(final_in());
+    BOOST_REQUIRE(fetch.has_value());
+    const auto record = [&] {
+        const auto stats = node.stats();
+        BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
+        return stats.records.front();
+    };
+    const auto fault_marks = [&](PeerId peer) {
+        const auto stats = node.stats();
+        for (const auto &p : stats.peers) if (p.peer == peer) return p.fault_marks_charged;
+        return std::uint64_t{0};
+    };
+    // A donor-scoped hold_budget backs off the first donor only.
+    node.apply(refused_outcome(*fetch, stranger, RefusalReason::hold_budget), ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto donors = record().donors;
+    BOOST_REQUIRE_GE(donors.size(), 4U);
+    BOOST_REQUIRE_EQUAL(donors[0], fetch->peer);
+    BOOST_CHECK(record().state == RecordState::refused);
+    BOOST_CHECK(record().in_reference);
+    BOOST_CHECK(!record().fetch_id.has_value());
+    BOOST_CHECK(record().expected_tx_hash == stranger->tx_hash());
+    BOOST_CHECK_EQUAL(node.stats().refused_ids.size(), 1U);
+    BOOST_CHECK(final_in());
+    // The next round end refetches from the second donor, with the hash. The ID stays in N meanwhile.
+    auto refetch = silent_round(node, now);
+    BOOST_REQUIRE_EQUAL(refetch.size(), 1U);
+    BOOST_CHECK_EQUAL(refetch[0].peer, donors[1]);
+    BOOST_CHECK(refetch[0].expected_tx_hash == stranger->tx_hash());
+    BOOST_CHECK(record().state == RecordState::in_flight);
+    BOOST_CHECK_EQUAL(node.stats().refused_ids.size(), 1U);
+    BodyOutcome missing;
+    missing.fetch_id = refetch[0].fetch_id;
+    missing.status = BodyStatus::not_found;
+    missing.binding = BodyBinding::unbound;
+    const auto marks = fault_marks(donors[1]);
+    const auto after_missing = node.apply(missing, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    BOOST_CHECK(std::none_of(after_missing.begin(), after_missing.end(), [](const Action &a) { return std::holds_alternative<FetchBody>(a); }));
+    BOOST_CHECK(record().state == RecordState::refused);
+    BOOST_CHECK(record().in_reference);
+    BOOST_CHECK(node.stats().probation.empty());
+    BOOST_CHECK_EQUAL(fault_marks(donors[1]), marks + 1);
+    {
+        const auto left = record().donors;
+        BOOST_CHECK(std::find(left.begin(), left.end(), donors[1]) == left.end());
+    }
+    BOOST_CHECK(final_in());
+    // The third donor is next. Its disconnect returns the record to refused with no mark.
+    refetch = silent_round(node, now);
+    BOOST_REQUIRE_EQUAL(refetch.size(), 1U);
+    BOOST_CHECK_EQUAL(refetch[0].peer, donors[2]);
+    const auto after_disconnect = node.apply(PeerDisconnected{donors[2]}, ++now);
+    BOOST_CHECK(std::none_of(after_disconnect.begin(), after_disconnect.end(), [](const Action &a) { return std::holds_alternative<FetchBody>(a); }));
+    BOOST_CHECK(record().state == RecordState::refused);
+    BOOST_CHECK(node.stats().probation.empty());
+    refetch = silent_round(node, now);
+    BOOST_REQUIRE_EQUAL(refetch.size(), 1U);
+    BOOST_CHECK_EQUAL(refetch[0].peer, donors[3]);
+    BOOST_CHECK(final_in());
+    BOOST_CHECK_EQUAL(record().retries, 0U);
+}
 namespace {
 /** A frame from `peer` disclosing `body` beside every advertised ID, and the fetch of it, if any. */
 std::optional<FetchBody> disclose_one(SnowstormNode &node, PeerId peer, const TxHandle &body, PollId poll_id, Time now) {
