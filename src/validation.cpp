@@ -3569,7 +3569,7 @@ std::optional<std::vector<Coin>> MemPoolAccept::PrepareNativeCrypto(
     assert(tx->nVersion == 7);
     auto args = ATMPArgs::SingleAccept(
         m_active_chainstate.m_chainman.GetConfig(), GetTime(), false,
-        fetched, false, 0);
+        fetched, false, 0, 0);
     Workspace ws(tx, script_flags);
     if (!PreChecks(args, ws, /*defer_script_checks=*/true) ||
         ws.m_modified_fees <
