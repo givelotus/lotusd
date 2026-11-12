@@ -132,6 +132,11 @@ public:
      * for the core to open a round, or transactions would go nowhere.
      */
     virtual bool ReconcilesExclusively() const = 0;
+    /**
+     * Whether Snowstorm is on for the current tip: decided as its TipChanged
+     * went out, by the core's own rule, and fixed for the tip.
+     */
+    virtual bool IsOnForTip() const = 0;
 
     /**
      * A peer that negotiated Snowstorm, is past initial block download and

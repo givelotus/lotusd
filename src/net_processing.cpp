@@ -4460,6 +4460,11 @@ void PeerManagerImpl::MaybeReconcile() {
     if (!epoch) {
         return;
     }
+    // Two Snowstorm nodes reconcile through Snowstorm, so live sync between
+    // them is off while it is on for the tip. Off, the ordinary policy runs,
+    // live sync included.
+    const auto *snowstorm_host{node::GetSnowstorm()};
+    const bool snowstorm{snowstorm_host && snowstorm_host->IsOnForTip()};
     // Next negotiating peer after the last one, by id (round robin).
     NodeId next{-1};
     {
@@ -4467,7 +4472,9 @@ void PeerManagerImpl::MaybeReconcile() {
         NodeId first{-1};
         for (const auto &[id, peer] : m_peer_map) {
             if (!(peer->m_txrelay_features & txrelay::TXRELAY_RECON) ||
-                (peer->m_txrelay_features & txrelay::TXRELAY_FULL_MEMPOOL)) {
+                (peer->m_txrelay_features & txrelay::TXRELAY_FULL_MEMPOOL) ||
+                (snowstorm &&
+                 (peer->m_txrelay_features & txrelay::TXRELAY_SNOWSTORM))) {
                 continue;
             }
             if (first < 0) {
