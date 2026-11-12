@@ -4103,7 +4103,8 @@ std::vector<std::optional<MempoolAcceptResult>> AcceptToMemoryPoolStaged(
             coins_to_uncache.clear();
             auto args = MemPoolAccept::ATMPArgs::SingleAccept(
                 config, accept_time, /*bypass_limits=*/false, coins_to_uncache,
-                /*test_accept=*/false, /*height_override=*/0);
+                /*test_accept=*/false, /*height_override=*/0,
+                /*entry_sequence_override=*/0);
             args.m_limits = options.limits;
             MempoolAcceptResult result =
                 MemPoolAccept(*pool, chainstate)
