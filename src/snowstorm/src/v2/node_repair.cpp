@@ -266,7 +266,8 @@ void SnowstormNode::Impl::handle_repair_reply(PeerId peer, ByteSpan bytes) {
         for (const auto &hash : theirs.hashes) wanted.emplace_back(range.lo, hash);
     }
     for (const auto &[id, hash] : wanted) {
-        if (repair_fetches_.size() >= MAX_REPAIR_FETCHES || next_token_ == UINT64_MAX) break;
+        if (repair_fetches_.size() >= MAX_REPAIR_FETCHES || records_.size() + repair_fetches_.size() >= limits_.max_pending ||
+            next_token_ == UINT64_MAX) break;
         const auto key = std::find_if(by_id_.lower_bound(id), by_id_.upper_bound(id), [&, &wanted_hash = hash](const auto &entry) { return entry.second->tx->tx_hash() == wanted_hash; });
         if (key != by_id_.upper_bound(id)) continue;
         if (std::binary_search(repair_failed_.begin(), repair_failed_.end(), hash)) continue;
