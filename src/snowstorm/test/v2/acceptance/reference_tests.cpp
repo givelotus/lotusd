@@ -23,7 +23,6 @@ BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_freeze_with_auto_cut_off_decodes_agains
     for (unsigned i = 0; i < 16; ++i) bodies.push_back(make_body(0x18f400 + i));
     Scripted s(0x18f400, MIN_PEERS, 256, bodies, [](Config &config) {
         config.auto_cut = false;
-        config.sample_size = MIN_PEERS;
     });
     Driver d(s.host, s.node);
     IdSet ids;
@@ -53,7 +52,7 @@ BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_freeze_with_auto_cut_off_decodes_agains
 // §6.7, the same at an idle cut with nothing to select: contested pairs leave the return step's reference empty, and no
 // selection touches it. Mutation: no invalidation in the return step decodes against 16 old bodies in 8 cells.
 BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decodes_against_the_new_reference) {
-    constexpr std::uint32_t k = 8;
+    constexpr std::uint32_t k = 37;
     std::vector<TxHandle> bodies;
     for (unsigned i = 0; i < 8; ++i) {
         bodies.push_back(make_body(0x18f500 + 2 * i));
@@ -61,7 +60,6 @@ BOOST_AUTO_TEST_CASE(T18_a_reply_after_a_return_step_that_selects_nothing_decode
     }
     // One more peer than K, so §8.2's coin isn't drawn and y=n stays still.
     Scripted s(0x18f500, k + 1, 256, bodies, [](Config &config) {
-        config.sample_size = k;
         config.contested_min_time = 0;
     });
     Driver d(s.host, s.node);
