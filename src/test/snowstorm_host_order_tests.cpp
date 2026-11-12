@@ -482,6 +482,45 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         Settle();
     }
 
+    //! Freezes `present`, with `absent` as a member this node lacks.
+    void FreezeWithAbsent(const CTransactionRef &present, const CTransactionRef &absent) {
+        ss::Frozen frozen;
+        frozen.prefix_root = lotus::v2::MakeSnowstormCommitment()->empty()->root();
+        frozen.overlay_root[0] = 1;
+        ss::FrozenEntry have;
+        have.key = ss::TxKey{Bytes32(present->GetId()), Bytes32(present->GetHash())};
+        have.incarnation = 1;
+        have.tx = std::make_shared<const lotus::v2::SnowstormTxBody>(present);
+        ss::FrozenEntry lack;
+        lack.key = ss::TxKey{Bytes32(absent->GetId()), Bytes32(absent->GetHash())};
+        frozen.batch.push_back(std::move(have));
+        frozen.batch.push_back(std::move(lack));
+        std::sort(frozen.batch.begin(), frozen.batch.end(),
+                  [](const auto &a, const auto &b) { return a.key < b.key; });
+        {
+            std::lock_guard lock{state->mutex};
+            state->script.push_back(std::move(frozen));
+        }
+        SendCore(PEER_A);
+        Settle();
+    }
+
+    void SendNotFound(NodeId peer, uint64_t fetch_id) {
+        auto bytes{wire::EncodeBodyNotFound(fetch_id)};
+        DataStream recv{MakeByteSpan(bytes)};
+        BOOST_REQUIRE(!host->OnMessage(peer, std::string{node::SNOWSTORM_MSG_BODY}, recv));
+        Settle();
+    }
+
+    std::shared_ptr<const TemplateLayer> Overlay() {
+        LOCK(m_node.mempool->cs);
+        return m_node.mempool->Policy().TemplateOverlay(tip_hash());
+    }
+
+    int64_t FrozenCounter(const std::string &name) {
+        return Info()["frozen"][name].getInt<int64_t>();
+    }
+
     int64_t HostCounter(const std::string &name) {
         return Info()["host"][name].getInt<int64_t>();
     }
@@ -3910,6 +3949,70 @@ BOOST_AUTO_TEST_CASE(polls_outpacing_their_replies_are_no_silence) {
         ReplyFrom(answers, ss::Kind::reply_abstain, reason);
     }
     BOOST_CHECK_EQUAL(HostCounter("silent_peers_replaced"), 0);
+}
+
+// The host's own body requests for a frozen absent member's id space.
+constexpr uint64_t ABSENT_REQUEST{uint64_t{1} << 63};
+
+// A member frozen by votes that this node lacks is asked of the pollable peers
+// one at a time, in PeerId order, and admitted under the node's own policy.
+// Until then no overlay containing it fills a template.
+BOOST_AUTO_TEST_CASE(a_frozen_absent_member_is_fetched_and_admitted) {
+    StartHost();
+    const auto present{NewTx()};
+    AdmitDirectly(present);
+    const auto absent{NewTx()};
+    Settle();
+    FreezeWithAbsent(present, absent);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent"), 1);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_requests"), 1);
+    BOOST_CHECK(!Overlay());
+
+    // The first peer has none, the second sends another body: both fail.
+    SendNotFound(PEER_A, ABSENT_REQUEST | 1);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_requests"), 2);
+    SendBody(PEER_A + 1, ABSENT_REQUEST | 2, NewTx());
+    Settle();
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_requests"), 3);
+    // The third has it.
+    SendBody(PEER_A + 2, ABSENT_REQUEST | 3, absent);
+    BOOST_REQUIRE(MempoolReaches([&] { return InMempool(absent); }));
+    BOOST_REQUIRE(state->WaitFor([&] {
+        for (const auto &e : state->events) {
+            if (const auto *a{std::get_if<ss::TxAdmitted>(&e)};
+                a && a->entry.tx->tx_hash() == Bytes32(absent->GetHash())) {
+                return true;
+            }
+        }
+        return false;
+    }));
+    Settle();
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_filled"), 1);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 0);
+    const auto overlay{Overlay()};
+    BOOST_REQUIRE(overlay);
+    BOOST_CHECK_EQUAL(overlay->batch.size(), 2U);
+    BOOST_CHECK_EQUAL(overlay->cumulative_size, 2U);
+}
+
+// Once every peer present at the freeze has failed, the member stays absent
+// until the tip.
+BOOST_AUTO_TEST_CASE(a_frozen_absent_member_nobody_serves_stays_absent) {
+    StartHost();
+    const auto present{NewTx()};
+    AdmitDirectly(present);
+    const auto absent{NewTx()};
+    Settle();
+    FreezeWithAbsent(present, absent);
+    for (uint64_t i{1}; i <= 9; ++i) SendNotFound(PEER_A + NodeId(i) - 1, ABSENT_REQUEST | i);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_requests"), 9);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 1);
+    BOOST_CHECK(!Overlay());
+    // A late answer finds nothing to fill.
+    SendBody(PEER_A, ABSENT_REQUEST | 1, absent);
+    Settle();
+    BOOST_CHECK(!InMempool(absent));
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_filled"), 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

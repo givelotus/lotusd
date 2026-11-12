@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -84,6 +85,8 @@ struct SnowstormFrozenLayer final : TemplateLayer {
     //! Members this node froze by votes without having their bodies. The
     //! batch leaves them out, so its root isn't this layer's overlay_root.
     size_t absent{0};
+    //! Their keys, as (TxId, TxHash)
+    std::set<std::pair<std::array<uint8_t, 32>, std::array<uint8_t, 32>>> absent_keys;
     //! Neither this layer nor any before it has an absent member, so a block
     //! can be built from it.
     bool complete{true};

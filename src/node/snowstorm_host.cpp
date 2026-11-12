@@ -91,6 +91,9 @@ constexpr int64_t DEFAULT_MAX_SET{65536};
 constexpr int64_t DEFAULT_IDLE_POLL_MS{1000};
 constexpr int64_t DEFAULT_MIN_CUT_MS{0};
 constexpr int64_t DEFAULT_FETCH_TIMEOUT_MS{5000};
+//! Marks the host's own body requests for frozen absent members, which have no
+//! core token. The core's fetch ids never reach this bit.
+constexpr uint64_t ABSENT_FETCH_BIT{uint64_t{1} << 63};
 //! Unanswered polls in a row after which an outbound peer is replaced. A
 //! starting value. A poll is unanswered once the core's longest round has
 //! passed with no reply of any kind; an abstention, for any reason, is one.
@@ -182,6 +185,20 @@ struct Fetch {
     bool space_wait{false};
     //! By how much holding was over its limit when it began to wait
     size_t space_need{0};
+};
+
+//! A member this node froze by votes without its body.
+struct AbsentMember {
+    //! Peers still to ask, ascending: the pollable ones present at the freeze.
+    std::deque<NodeId> to_ask;
+    //! The request in flight, or 0
+    uint64_t fetch_id{0};
+    NodeId asked{-1};
+    snowstorm::Time deadline{0};
+    //! Every peer failed, or the body was refused: absent until the tip.
+    bool given_up{false};
+    //! Filled in: the overlays have its body.
+    bool filled{false};
 };
 
 struct PeerState {
@@ -559,6 +576,13 @@ private:
     //! Notes a poll sent to `peer`, and replaces the peer once it has left
     //! -snowstormsilentpolllimit polls in a row unanswered.
     void NotePollSent(NodeId peer);
+    //! Asks the next peer for an absent member, or gives up when none is left.
+    void AskAbsent(const ss::TxKey &key) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    void AbsentFailed(uint64_t fetch_id, bool give_up) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    void HandleAbsentBody(EvBody &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
+    void HandleAbsentVerdict(EvAdmissionDone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! Puts a tracked absent member's body into its overlay and every later one.
+    void FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! Resets a peer's silent count for any reply, an abstention included.
     void NoteReply(PeerState &peer, Span<const uint8_t> frame);
     bool TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame);
@@ -576,7 +600,7 @@ private:
     void Handle(EvInfo &ev);
     void DrainJournal() EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void RequestCapture() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
-    void ShadowAdd(const CTransactionRef &tx, uint64_t entry_id, bool held, NodeId donor = -1);
+    void ShadowAdd(const CTransactionRef &tx, uint64_t entry_id, bool held, NodeId donor = -1) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! Record an outpoint-limit refusal's listed outpoints, and note a body
     //! leaving the pool that spends one.
     void WantOutpoints(const std::vector<ss::OutPointKey> &listed);
@@ -1003,6 +1027,10 @@ private:
     std::unordered_map<snowstorm::ShortId, CTransactionRef> m_retained;
     std::shared_ptr<const SnowstormFrozenLayer> m_frozen_head;
     std::map<uint64_t, Fetch> m_fetches;
+    //! This tip's frozen absent members, and the host's own requests for them
+    std::map<ss::TxKey, AbsentMember> m_absent;
+    std::map<uint64_t, ss::TxKey> m_absent_by_fetch;
+    uint64_t m_absent_seq{0};
     std::set<std::pair<snowstorm::Time, uint64_t>> m_fetch_deadlines;
     std::map<snowstorm::TxId, std::set<uint64_t>> m_waiting_by_parent;
     //! Fetches waiting for a script bucket, by when to try again
@@ -1147,6 +1175,10 @@ private:
         uint64_t silent_peers_replaced{0};
         //! Members frozen without a body here
         uint64_t frozen_absent{0};
+        //! Requests for them, and how they ended
+        uint64_t absent_requests{0};
+        uint64_t absent_filled{0};
+        uint64_t absent_given_up{0};
         uint64_t prefix_breaks{0};
         uint64_t misbehaved{0};
         uint64_t penalized{0};
@@ -1840,6 +1872,12 @@ void SnowstormHost::Handle(EvPeerGone &ev) {
     if (gone_peer->second.pollable && m_pollable > 0) --m_pollable;
     m_peers.erase(gone_peer);
     Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
+    std::vector<uint64_t> absent_gone;
+    for (const auto &[id, key] : m_absent_by_fetch) {
+        const auto &member{m_absent.at(key)};
+        if (member.asked == ev.peer && member.deadline != 0) absent_gone.push_back(id);
+    }
+    for (const uint64_t id : absent_gone) AbsentFailed(id, /*give_up=*/false);
     m_room_wanted.donors.erase(ev.peer);
     // The core has cancelled this peer's tokens. Each still gets its one
     // outcome, which it will count as stale.
@@ -2122,6 +2160,10 @@ void SnowstormHost::EnqueueAdmission(uint64_t fetch_id, Fetch &fetch) {
 }
 
 void SnowstormHost::Handle(EvBody &ev) {
+    if (ev.body.fetch_id & ABSENT_FETCH_BIT) {
+        HandleAbsentBody(ev);
+        return;
+    }
     auto it{m_fetches.find(ev.body.fetch_id)};
     if (it == m_fetches.end()) {
         ++m_counters.bodies_unsolicited;
@@ -2242,6 +2284,10 @@ void SnowstormHost::ForgetParentWaits(uint64_t fetch_id, Fetch &fetch) {
 }
 
 void SnowstormHost::Handle(EvAdmissionDone &ev) {
+    if (ev.fetch_id & ABSENT_FETCH_BIT) {
+        HandleAbsentVerdict(ev);
+        return;
+    }
     auto it{m_fetches.find(ev.fetch_id)};
     if (it == m_fetches.end()) {
         // Cancelled by a tip or a disconnect. If it was admitted, the journal
@@ -2474,6 +2520,13 @@ void SnowstormHost::CheckDeadlines(snowstorm::Time answered_by) {
         outcome.binding = ss::BodyBinding::unbound;
         Complete(id, outcome);
     }
+    std::vector<uint64_t> absent_late;
+    for (const auto &[id, key] : m_absent_by_fetch) {
+        const auto &member{m_absent.at(key)};
+        // Zero while its body is being validated, which always reports back.
+        if (member.deadline != 0 && member.deadline <= answered_by) absent_late.push_back(id);
+    }
+    for (const uint64_t id : absent_late) AbsentFailed(id, /*give_up=*/false);
     for (auto it{m_parked.begin()}; it != m_parked.end();) {
         if (it->second.deadline <= answered_by) {
             ++m_counters.parked_timeouts;
@@ -2557,6 +2610,11 @@ void SnowstormHost::ShadowAdd(const CTransactionRef &tx, uint64_t entry_id, bool
     }
     ++m_shadow_untracked;
     if (held) ++m_shadow_held;
+    // A frozen absent member is admitted, by its own request or by any other
+    // route: it is now a frozen body like the rest.
+    if (const auto absent{m_absent.find(key)}; absent != m_absent.end() && !absent->second.filled) {
+        FillAbsent(key, it->second);
+    }
 }
 
 void SnowstormHost::WantOutpoints(const std::vector<ss::OutPointKey> &listed) {
@@ -2713,6 +2771,9 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     ++m_counters.tips;
     m_retained.clear();
     m_frozen_head.reset();
+    // Absent until the tip: a late answer to one of these finds nothing.
+    m_absent.clear();
+    m_absent_by_fetch.clear();
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
@@ -2901,13 +2962,16 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     layer->frozen_at_us = now;
     if (m_latency.size() < LATENCY_SAMPLES) m_latency.resize(LATENCY_SAMPLES);
     std::vector<CTransactionRef> only_held;
+    std::vector<ss::TxKey> absent_keys;
     for (const auto &entry : frozen.batch) {
         if (!entry.tx) {
             // A frozen absent member: the node refused it, and its peers froze
             // it. Until its body is admitted it can't be served or mined, and
             // no overlay that contains it can fill a block.
             ++layer->absent;
+            layer->absent_keys.emplace(entry.key.txid, entry.key.tx_hash);
             ++m_counters.frozen_absent;
+            absent_keys.push_back(entry.key);
             continue;
         }
         const CTransactionRef &tx{lotus::v2::SnowstormHandleTx(entry.tx)};
@@ -2949,6 +3013,18 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     }
     m_frozen_head = std::move(layer);
     SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+    for (const auto &key : absent_keys) {
+        AbsentMember &member{m_absent[key]};
+        for (const auto &[id, peer] : m_peers) {
+            if (peer.pollable) member.to_ask.push_back(id);
+        }
+        // Admitted after the core froze it, before this was seen.
+        if (const auto shadow{m_shadow.find(key)}; shadow != m_shadow.end()) {
+            FillAbsent(key, shadow->second);
+        } else {
+            AskAbsent(key);
+        }
+    }
     // Held bodies outside the batch may now be losers, evicted first. Which
     // ones takes the mempool lock to see, so any is taken as room.
     if (m_shadow_held > only_held.size()) EvictableRoom();
@@ -2982,6 +3058,186 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
                 SendBlockFallback(it->second.peer, it->first);
             }
             it = m_parked.erase(it);
+        }
+    }
+}
+
+void SnowstormHost::AskAbsent(const ss::TxKey &key) {
+    AbsentMember &member{m_absent.at(key)};
+    while (!member.to_ask.empty() && !m_peers.count(member.to_ask.front())) {
+        member.to_ask.pop_front();
+    }
+    if (member.to_ask.empty()) {
+        // It stays absent, and so its overlay and every later one stay unusable,
+        // until the tip.
+        member.given_up = true;
+        ++m_counters.absent_given_up;
+        return;
+    }
+    member.asked = member.to_ask.front();
+    member.to_ask.pop_front();
+    member.fetch_id = ABSENT_FETCH_BIT | ++m_absent_seq;
+    member.deadline = ClockNow() + m_fetch_timeout;
+    m_absent_by_fetch.emplace(member.fetch_id, key);
+    ++m_counters.absent_requests;
+    // The body request wire names a short ID only, so the hash is checked on
+    // arrival.
+    snowstorm_net::BodyRequest request;
+    request.context = ToUint256(m_keys.context);
+    request.entries.push_back(
+        {member.fetch_id, snowstorm::short_id({m_keys.k0, m_keys.k1}, key.tx_hash)});
+    SendFrame(member.asked, SNOWSTORM_MSG_GETBODY, snowstorm_net::EncodeBodyRequest(request));
+}
+
+void SnowstormHost::AbsentFailed(uint64_t fetch_id, bool give_up) {
+    const auto by_fetch{m_absent_by_fetch.find(fetch_id)};
+    if (by_fetch == m_absent_by_fetch.end()) return;
+    const ss::TxKey key{by_fetch->second};
+    m_absent_by_fetch.erase(by_fetch);
+    AbsentMember &member{m_absent.at(key)};
+    member.fetch_id = 0;
+    member.asked = -1;
+    member.deadline = 0;
+    if (member.filled) return;
+    if (give_up) {
+        member.given_up = true;
+        ++m_counters.absent_given_up;
+        return;
+    }
+    AskAbsent(key);
+}
+
+void SnowstormHost::HandleAbsentBody(EvBody &ev) {
+    const auto by_fetch{m_absent_by_fetch.find(ev.body.fetch_id)};
+    if (by_fetch == m_absent_by_fetch.end()) {
+        ++m_counters.bodies_unsolicited;
+        return;
+    }
+    AbsentMember &member{m_absent.at(by_fetch->second)};
+    if (member.asked != ev.peer || member.deadline == 0) {
+        ++m_counters.bodies_wrong_peer;
+        return;
+    }
+    // Not found, unreadable, or another body under the short ID: that peer
+    // failed, and the next is asked.
+    if (ev.body.not_found || ev.body.malformed_body ||
+        Bytes32(ev.body.tx->GetHash()) != by_fetch->second.tx_hash ||
+        Bytes32(ev.body.tx->GetId()) != by_fetch->second.txid) {
+        AbsentFailed(ev.body.fetch_id, /*give_up=*/false);
+        return;
+    }
+    bool queued{false};
+    {
+        LOCK(m_admission_mutex);
+        if (m_admission_queue.size() < std::max<size_t>(MIN_ADMISSION_QUEUE, 2 * m_max_set)) {
+            m_admission_queue.push_back(
+                AdmissionWork{ev.body.fetch_id, ev.body.tx, ev.peer, m_tip});
+            queued = true;
+        }
+    }
+    if (!queued) {
+        ++m_counters.admission_queue_full;
+        AbsentFailed(ev.body.fetch_id, /*give_up=*/true);
+        return;
+    }
+    // Validation always reports back, so no deadline runs meanwhile.
+    member.deadline = 0;
+    m_admission_cv.notify_one();
+}
+
+void SnowstormHost::HandleAbsentVerdict(EvAdmissionDone &ev) {
+    const auto by_fetch{m_absent_by_fetch.find(ev.fetch_id)};
+    if (by_fetch == m_absent_by_fetch.end()) {
+        ++m_counters.admission_late;
+        return;
+    }
+    switch (ev.verdict) {
+        case AdmissionVerdict::ADMITTED:
+        case AdmissionVerdict::HELD:
+            // The journal reports the admission, which fills the overlays.
+            m_absent_by_fetch.erase(by_fetch);
+            return;
+        case AdmissionVerdict::INVALID:
+            // As for any body this host asked for.
+            ++m_counters.penalized;
+            m_peerman.DiscouragePeer(m_absent.at(by_fetch->second).asked,
+                                     "snowstorm-invalid-body");
+            break;
+        default:
+            break;
+    }
+    // Invalid, or refused again by this node's own policy: absent until the tip.
+    AbsentFailed(ev.fetch_id, /*give_up=*/true);
+}
+
+void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
+    AbsentMember &member{m_absent.at(key)};
+    member.filled = true;
+    if (member.fetch_id != 0) {
+        m_absent_by_fetch.erase(member.fetch_id);
+        member.fetch_id = 0;
+        member.deadline = 0;
+    }
+    const CTransactionRef &tx{entry.tx};
+    // Layers are immutable once published, so the one with the member and
+    // every later one are copied, with the body in its place.
+    std::vector<std::shared_ptr<const SnowstormFrozenLayer>> chain;
+    for (auto layer{m_frozen_head}; layer; layer = layer->Prev()) chain.push_back(layer);
+    std::reverse(chain.begin(), chain.end());
+    size_t from{chain.size()};
+    for (size_t i{0}; i < chain.size(); ++i) {
+        if (chain[i]->absent > 0 && chain[i]->absent_keys.count({key.txid, key.tx_hash})) {
+            from = i;
+            break;
+        }
+    }
+    if (from == chain.size()) return;
+    std::shared_ptr<const SnowstormFrozenLayer> prev{from ? chain[from - 1] : nullptr};
+    for (size_t i{from}; i < chain.size(); ++i) {
+        auto copy{std::make_shared<SnowstormFrozenLayer>()};
+        copy->prev = prev;
+        copy->epoch = chain[i]->epoch;
+        copy->overlay_root = chain[i]->overlay_root;
+        copy->prefix_root = chain[i]->prefix_root;
+        copy->frozen_at_us = chain[i]->frozen_at_us;
+        copy->batch = chain[i]->batch;
+        copy->absent = chain[i]->absent;
+        copy->absent_keys = chain[i]->absent_keys;
+        if (i == from) {
+            const auto at{std::lower_bound(
+                copy->batch.begin(), copy->batch.end(), tx,
+                [](const CTransactionRef &a, const CTransactionRef &b) {
+                    return std::make_pair(a->GetId(), a->GetHash()) <
+                           std::make_pair(b->GetId(), b->GetHash());
+                })};
+            copy->batch.insert(at, tx);
+            copy->absent_keys.erase({key.txid, key.tx_hash});
+            --copy->absent;
+        }
+        copy->cumulative_size = (prev ? prev->cumulative_size : 0) + copy->batch.size();
+        copy->complete = copy->absent == 0 && (!prev || prev->complete);
+        prev = std::move(copy);
+    }
+    ++m_counters.absent_filled;
+    m_retained.emplace(snowstorm::short_id({m_keys.k0, m_keys.k1}, key.tx_hash), tx);
+    {
+        StdLockGuard frozen_lock(m_frozen_mutex);
+        const auto frozen_key{SnowstormHolding::KeyOf(*tx)};
+        m_frozen_keys.insert(frozen_key);
+        m_hold_evictable.erase(frozen_key);
+        for (const CTxIn &in : tx->vin) {
+            if (in.nFlags != 3) m_frozen_spends.emplace(in.prevout, frozen_key);
+        }
+        if (entry.held) m_frozen_outside_mempool = true;
+    }
+    m_frozen_head = std::move(prev);
+    SetFrozenView(m_tip, m_tip_height, m_frozen_head);
+    // Its losers are dropped from the mempool now that its inputs are known.
+    if (entry.held) {
+        ++m_loser_jobs;
+        if (!PushJob(JobDropLoser{m_tip, {tx}, {}, 0, {}})) {
+            ++m_loser_jobs_lost;
+            m_loser_job_lost.store(true);
         }
     }
 }
@@ -4969,6 +5225,9 @@ UniValue SnowstormHost::BuildInfo() const {
     frozen_info.pushKV("batches", o.frozen_batches);
     frozen_info.pushKV("bodies", o.frozen_bodies);
     frozen_info.pushKV("absent", o.frozen_absent);
+    frozen_info.pushKV("absent_requests", o.absent_requests);
+    frozen_info.pushKV("absent_filled", o.absent_filled);
+    frozen_info.pushKV("absent_given_up", o.absent_given_up);
     frozen_info.pushKV("overlay_size",
                        m_frozen_head ? m_frozen_head->cumulative_size : uint64_t{0});
     frozen_info.pushKV("overlay_root", m_frozen_head ? Hex(m_frozen_head->overlay_root) : "");
