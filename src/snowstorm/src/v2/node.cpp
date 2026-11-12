@@ -293,6 +293,7 @@ Stats SnowstormNode::Impl::stats() const {
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));
     for (const auto &body : bodies_) {
         s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency});
+        if (body.cls == BodyClass::frozen && body.key_only()) s.frozen_absent_members.push_back(body.key());
         if (body.cls == BodyClass::open && body.live) {
             ++s.open_backlog;
             if (!s.oldest_open_admitted || body.admitted < *s.oldest_open_admitted) s.oldest_open_admitted = body.admitted;
