@@ -194,6 +194,8 @@ struct Stats {
     bool snowstorm_on{};
     /** §7.3: the size of N, the refused IDs held with their hash and no body, a refetch included. */
     std::uint64_t refused_ids{};
+    /** §5.5: frozen absent members of this tip whose bodies aren't admitted yet. */
+    std::uint64_t frozen_absent_members{};
     bool resync_pending{};
     bool suspended_unadmitted{};
     JournalSeq last_journal_seq{};
