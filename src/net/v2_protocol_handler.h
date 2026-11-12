@@ -394,10 +394,14 @@ public:
     RelayEpochKey(const uint256 &context_id) const = 0;
     /** Short ids are truncated to this mask (all ones except in tests) */
     virtual uint64_t RelayShortIdMask() const = 0;
-    /** The mempool transactions with these short ids in this epoch */
+    /**
+     * The mempool transactions with these short ids in this epoch that
+     * peer_id may fetch from us (see PeerManager::FilterFetchableTxs)
+     */
     virtual std::vector<CTransactionRef>
     ResolveRelayShortIds(const uint256 &context_id,
-                         const std::vector<uint64_t> &short_ids) const = 0;
+                         const std::vector<uint64_t> &short_ids,
+                         NodeId peer_id) const = 0;
     /**
      * The reconciliation set of a relay epoch: transactions admitted within
      * the reconciliation window that are still in the mempool. nullopt if
@@ -572,9 +576,14 @@ public:
 
     /**
      * Retrieve the current local transactions for (scope, context_id).
+     * When answering a peer (for_peer), a LIVE_MEMPOOL set read from the
+     * mempool or a relay epoch holds only the transactions that peer may
+     * fetch by getdata (PeerManager::FilterFetchableTxs). Registered sets
+     * (SetScopedTransactions) are returned as they are.
      */
     std::vector<CTransactionRef>
-    GetScopedTransactions(ReconScope scope, const uint256 &context_id) const
+    GetScopedTransactions(ReconScope scope, const uint256 &context_id,
+                          std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -584,14 +593,16 @@ public:
     MerklixSyncSummary BuildSyncSummary(ReconScope scope,
                                         const uint256 &context_id,
                                         uint64_t salt_k0 = 0,
-                                        uint64_t salt_k1 = 0) const
+                                        uint64_t salt_k1 = 0,
+                                        std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
      * Compare a remote MerklixSyncSummary against our local set.
      */
     MerklixSyncDiffResult
-    DiffSyncSummary(const MerklixSyncSummary &remote_summary) const
+    DiffSyncSummary(const MerklixSyncSummary &remote_summary,
+                    std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -608,12 +619,11 @@ public:
      * Build a MerklixSubBucketSummary at depth_bits (8, 12, or 16) for
      * parent_prefix (4-bit, 8-bit, or 12-bit prefix).
      */
-    MerklixSubBucketSummary BuildSubBucketSummary(ReconScope scope,
-                                                  const uint256 &context_id,
-                                                  uint64_t salt_k0,
-                                                  uint64_t salt_k1,
-                                                  uint16_t parent_prefix,
-                                                  uint8_t depth_bits) const
+    MerklixSubBucketSummary
+    BuildSubBucketSummary(ReconScope scope, const uint256 &context_id,
+                          uint64_t salt_k0, uint64_t salt_k1,
+                          uint16_t parent_prefix, uint8_t depth_bits,
+                          std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -621,7 +631,8 @@ public:
      * recover missing short IDs via 1-tx and 2-tx GF(2^64) syndromes.
      */
     MerklixSubBucketDiffResult
-    DiffSubBucketSummary(const MerklixSubBucketSummary &remote_sub) const
+    DiffSubBucketSummary(const MerklixSubBucketSummary &remote_sub,
+                         std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -631,7 +642,8 @@ public:
     std::vector<CTransactionRef>
     ResolveShortIds(ReconScope scope, const uint256 &context_id,
                     uint64_t salt_k0, uint64_t salt_k1,
-                    const std::vector<uint64_t> &short_ids) const
+                    const std::vector<uint64_t> &short_ids,
+                    std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -713,7 +725,8 @@ private:
     void GetScopedTransactionsAndRoot(ReconScope scope,
                                       const uint256 &context_id,
                                       std::vector<CTransactionRef> &out_txs,
-                                      uint256 *out_root) const
+                                      uint256 *out_root,
+                                      std::optional<NodeId> for_peer) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool SendRawPayloadToPeerLocked(NodeId peer_id, const char *msg_type,
                                     Span<const uint8_t> payload)
