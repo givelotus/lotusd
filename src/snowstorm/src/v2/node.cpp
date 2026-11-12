@@ -24,7 +24,6 @@ Config validated(Config config) {
     const auto bad = [](const char *what) { throw std::invalid_argument(what); };
     if (config.beta_max.den == 0 || static_cast<unsigned __int128>(config.beta_max.num) * 3 >= config.beta_max.den) bad("beta_max must be in [0,1/3)");
     if (config.epsilon.den == 0 || config.epsilon.num == 0 || config.epsilon.num >= config.epsilon.den) bad("epsilon must be in (0,1)");
-    if (config.sample_size < rules::MIN_K || config.sample_size > MAX_SAMPLE_SIZE) bad("sample_size must be in [7,128]");
     if (config.deadline_factor == 0) bad("deadline_factor must be positive");
     if (config.max_round_duration <= 0 || config.final_in_wait_limit <= 0 || config.awaiting_admission_limit <= 0) bad("durations must be positive");
     if (config.min_cut_interval < 0 || config.idle_poll_interval < 0 || config.repeat_cut_hold < 0 || config.contested_min_time < 0) bad("intervals must not be negative");
@@ -32,12 +31,12 @@ Config validated(Config config) {
     // §7.7: an owner decision, and this build has only the flag-off path. Refusing is clearer than ignoring it.
     if (config.evidence_gate) bad("evidence_gate isn't built");
     Limits limits;
-    if (derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
+    if (derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits) != ApiError::ok) bad("invalid resource limits");
     if (config.sizing.fallback_floor_cells == 0 || config.sizing.poll_floor_cells == 0 ||
         config.sizing.max_samples_per_bank == 0 || config.sizing.max_samples_per_bank > 1024 ||
         detail::calibration_column(config.sizing.fallback_quantile) == detail::CALIBRATION_COLUMNS) bad("invalid sizing configuration");
     if (!config.run_table) config.run_table = std::make_shared<const RunTable>(default_run_table());
-    if (config.run_table->max_k() < config.sample_size || !same_rational(config.run_table->beta(), config.beta_max) ||
+    if (config.run_table->max_k() < SAMPLE_SIZE || !same_rational(config.run_table->beta(), config.beta_max) ||
         !same_rational(config.run_table->epsilon(), config.epsilon)) bad("run table does not cover this configuration");
     // §6.8: the built-in model is the uncalibrated profile, with a zero digest and no q. A host
     // selects the calibration with calibrated_sizing_model(config.sizing.fallback_quantile).
@@ -54,7 +53,7 @@ Config validated(Config config) {
 }
 Limits limits_of(const Config &config) {
     Limits limits;
-    (void)derive_limits(config.max_set_size, config.sample_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits);
+    (void)derive_limits(config.max_set_size, 1024, config.max_indexed_inputs, config.max_inputs_per_body, limits);
     return limits;
 }
 PeelerCapacity peeler_limits(const Limits &limits) {
@@ -155,7 +154,7 @@ std::uint32_t SnowstormNode::Impl::pollable_peers() const noexcept {
     return count;
 }
 bool SnowstormNode::Impl::idle_cut_ready() const noexcept {
-    return has_tip_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
+    return has_tip_ && on_ && is_idle() && cut_due_ && config_.auto_cut && !resync_pending_ && cut_rate_allows();
 }
 /** §5.4: `min_cut_interval` delays only a cut that returns no body. The return step returns every
  * active and retired body, so with any of them the cut runs at the next timer and never delays a re-vote. */
@@ -199,6 +198,11 @@ void SnowstormNode::Impl::handle(const TimerFired &) {
 }
 void SnowstormNode::Impl::handle(const EpochCutRequest &) {
     if (!has_tip_) { error_ = ApiError::no_tip; return; }
+    // §§5.4, 8.1: an off tip performs no cut. The request is answered, and nothing else changes.
+    if (!on_) {
+        out_.emplace_back(CutReport{epoch_, false, 0, 0});
+        return;
+    }
     perform_cut();
 }
 void SnowstormNode::Impl::handle(const PeerConnected &event) {
@@ -274,12 +278,12 @@ Stats SnowstormNode::Impl::stats() const {
     s.prefix_root = prefix_root_;
     s.working_root = working_root();
     s.idle = is_idle();
+    s.snowstorm_on = on_;
     s.resync_pending = resync_pending_;
     s.suspended_unadmitted = suspended_;
     s.last_journal_seq = last_seq_;
     s.root_run_length = root_run_length_;
     s.root_run_score = root_run_score_;
-    s.latched_k = latched_k_ != 0 || round_.slots.empty() ? latched_k_ : round_.k;
     s.run_table_digest = table_->digest();
     s.sizing_digest = sizing_model_->digest();
     s.epoch_started = epoch_started_.value_or(0);
@@ -288,6 +292,11 @@ Stats SnowstormNode::Impl::stats() const {
     s.epoch_rounds = epoch_rounds_;
     s.node_responder_budget = static_cast<std::uint64_t>(std::min<unsigned __int128>(topped_up(node_budget_, node_rate_, node_burst_) / MICRO, UINT64_MAX));
     for (const auto &body : bodies_) {
+        // §10: a refused ID's key-only member has no body, so it shows only as a refused or absent member.
+        if (body.key_only()) {
+            if (body.cls == BodyClass::frozen) s.frozen_absent_members.push_back(body.key());
+            continue;
+        }
         s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency});
         if (body.cls == BodyClass::open && body.live) {
             ++s.open_backlog;
@@ -320,6 +329,7 @@ Stats SnowstormNode::Impl::stats() const {
         if (const auto hash = hashes_.find(id); hash != hashes_.end()) o.expected_tx_hash = hash->second;
         o.donors = record.donors;
         o.retries = record.retries;
+        if (record.refused) s.refused_ids.push_back(id);
         s.records.push_back(std::move(o));
         donor_records += record.donors.size();
         donor_capacity += record.donors.capacity();
@@ -403,7 +413,7 @@ Stats SnowstormNode::Impl::stats() const {
     bounded_vector("slots", round_.slots.size(), round_.slots.capacity(), sizeof(detail::Slot), MAX_SAMPLE_SIZE);
     bounded_vector("retained_replies", round_.retained.size(), round_.retained.capacity(), sizeof(detail::RetainedReply), MAX_SAMPLE_SIZE);
     bounded_vector("retained_cells", retained_cells, retained_bytes / sizeof(IndexedCell), sizeof(IndexedCell), l.max_retained_cells);
-    bounded_vector("view_members", view_members_.size(), view_members_.capacity(), sizeof(TxHandle), l.max_set_size);
+    bounded_vector("view_members", view_members_.size(), view_members_.capacity(), sizeof(TxKey), l.max_set_size);
     const auto sketch = sketch_.memory();
     bounded_vector("sketch_items", sketch_.size(), sketch.powers_capacity, sketch.item_record_bytes, l.max_set_size);
     bounded_vector("sketch_index", sketch_.size(), sketch.index_capacity, sketch.index_record_bytes, 2 * l.max_set_size + 2);

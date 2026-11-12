@@ -53,9 +53,24 @@ template <typename K, typename V> using TMap = std::map<K, V, std::less<K>, Trac
 template <typename K, typename V> using TMultimap = std::multimap<K, V, std::less<K>, TrackedAlloc<std::pair<const K, V>>>;
 template <typename K> using TSet = std::set<K, std::less<K>, TrackedAlloc<K>>;
 
-/** §5.1: one tracked body. Ordered through its handle; only these fields ever change. */
+/** §§5.5, 7.3: a key the core holds with no body, a refused ID or a frozen absent member. A TxId
+ * fixes its inputs, so it spends those of the first tracked body of its TxId, set when it is made. */
+class KeyOnlyBody final : public TxBody {
+public:
+    KeyOnlyBody(TxKey key, std::span<const OutPointKey> inputs) : key_(key), inputs_(inputs.begin(), inputs.end()) {}
+    TxId txid() const noexcept override { return key_.txid; }
+    TxHash tx_hash() const noexcept override { return key_.tx_hash; }
+    std::span<const OutPointKey> spent_inputs() const noexcept override { return inputs_; }
+    /** A bare member takes its TxId's inputs once a body of that TxId is tracked. */
+    void adopt(std::span<const OutPointKey> inputs) const { inputs_.assign(inputs.begin(), inputs.end()); }
+private:
+    TxKey key_;
+    mutable std::vector<OutPointKey> inputs_;
+};
+/** §5.1: one tracked body. Ordered through its handle; only these fields ever change. A key-only
+ * member has incarnation 0, which no admitted body has, until its body is admitted. */
 struct BodyRec {
-    TxHandle tx;
+    mutable TxHandle tx;
     ShortId id{};
     mutable Incarnation incarnation{};
     mutable BodyClass cls{BodyClass::open};
@@ -80,6 +95,7 @@ struct BodyRec {
     mutable bool named_evictable{};    // §8.7: returned as HeldEvictable and not since withdrawn.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
+    bool key_only() const noexcept { return incarnation == 0; }
 };
 struct BodyLess {
     using is_transparent = void;
@@ -119,6 +135,7 @@ struct RecoveryRecord {
     RecordState state{RecordState::in_flight};
     bool has_token{};
     bool waited{};  // Has entered final_in_waiting, so the deadline counts from that entry.
+    bool refused{};  // §7.3: the ID is in N, in `refused` or refetching.
     std::vector<PeerId> donors;
 };
 /** §12: a token bucket in micro-units, so slow refill loses nothing to rounding. */
@@ -204,7 +221,6 @@ struct RetainedReply {
 };
 struct Round {
     bool open{};
-    bool sampled_all{};  // §8.2: this round sampled every pollable peer.
     std::size_t rescue_cursor{};  // §6.7: the slot after the last one retried.
     std::uint32_t population{};
     std::uint32_t k{};
@@ -300,7 +316,9 @@ private:
     void report_double_final(BodyPtr body, bool reached);
     void remove_tracked(BodyPtr body);
     detail::Item &fresh_item(ShortId id, Preference preference);
-    bool conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const;
+    bool conflicts_frozen(const TxId &txid, std::span<const OutPointKey> inputs, BodyPtr self) const;
+    template <typename F> bool txid_rival(BodyPtr body, F &&rival) const;
+    void adopt_inputs(BodyPtr body);
     bool conflicts_active(BodyPtr body) const;
     bool conflicts_tracked(BodyPtr body) const;
     bool has_tracked_parent(BodyPtr body) const;
@@ -330,6 +348,7 @@ private:
     detail::OutpointMark *mark_record(const OutPointKey &outpoint);
     void apply_hold_limit_marks(std::span<const OutPointKey> outpoints);
     bool valid_conflict_outpoints(const BodyOutcome &event) const;
+    static bool valid_body_txid(const BodyOutcome &event);
     void update_bucket_adoption();
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
@@ -374,9 +393,14 @@ private:
     void abandon_record(ShortId id);
     void lost_fetch(ShortId id, Record &record, PeerId failed);
     void enter_final_wait(ShortId id, Record &record);
-    void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
-    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
-    void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash, PeerId donor, HoldScope scope);
+    bool live_record(ShortId id, const Record &record) const;
+    void make_refused(ShortId id, Record &record, const TxKey &key);
+    void return_to_refused(Record &record);
+    BodyPtr refused_member(ShortId id) const;
+    void drop_refused_member(ShortId id, bool &changed);
+    void outcome_refused(ShortId id, Record &record, PeerId donor, const TxKey &key);
+    void outcome_hold_limit(ShortId id, Record &record, const TxKey &key, std::span<const OutPointKey> outpoints);
+    void outcome_hold_budget(ShortId id, Record &record, const TxKey &key, PeerId donor, HoldScope scope);
     void enter_hold_backoff(ShortId id);
     void enter_budget_backoff(PeerId donor, ShortId id);
     bool backed_off(PeerId donor, ShortId id) const;
@@ -389,6 +413,7 @@ private:
     void clear_deadline(ShortId id, Record &record);
     void expire_records();
     void retry_waiting_records();
+    void end_refused_records(bool keep_in_w);
     bool final_in_pending() const;
     void forget_donor(PeerId peer);
     void make_records_dormant();
@@ -452,7 +477,6 @@ private:
     void score_items();
     void apply_final_out(ShortId id);
     void evaluate_freeze();
-    void clear_nonterminal_runs();
     void release_round();
 
     // --- node_journal.cpp.
@@ -487,6 +511,8 @@ private:
 
     // Tip state (§5.1).
     bool has_tip_{};
+    /** §8.1: on for this tip, decided at its TipChanged. Off from construction. */
+    bool on_{};
     TipContext tip_{};
     ShortIdKey key_{};
     TipGeneration generation_{};
@@ -509,7 +535,6 @@ private:
     bool walk_stale_{true};
     /** Inside discover_all: the conflict sets are current and an idle discover needn't walk them. */
     bool discovering_{}, conflict_sets_fresh_{};
-    std::uint32_t latched_k_{};
     CommitmentViewRef prefix_view_;
     mutable CommitmentViewRef working_view_;
     Root prefix_root_{};
@@ -519,6 +544,9 @@ private:
     std::uint64_t root_run_score_{};
     std::uint64_t open_bodies_{}, active_bodies_{}, retired_bodies_{}, frozen_bodies_{}, w_bodies_{}, indexed_inputs_{};
     std::uint64_t candidate_ids_{};
+    /** §§3.1, 8.5: key-only members with no inputs, as no body of their TxId was tracked. Each
+     * conflicts with every other key of its TxId directly, so only then is a TxId searched. */
+    std::uint64_t bare_members_{};
 
     std::array<detail::ResourceCounter, detail::R_COUNT> resources_{};
     std::set<detail::BodyRec, detail::BodyLess, detail::TrackedAlloc<detail::BodyRec>> bodies_;
@@ -545,7 +573,7 @@ private:
     std::vector<detail::RepairFetch> repair_fetches_;
     std::vector<TxHash> repair_failed_;  // §6.12: ascending, within the failure-mark limit.
     std::vector<detail::BatchRecord> batches_;
-    mutable std::vector<TxHandle> view_members_;
+    mutable std::vector<TxKey> view_members_;
     detail::Bucket node_budget_;
 
     detail::Round round_;

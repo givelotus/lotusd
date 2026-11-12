@@ -47,15 +47,17 @@ TxHandle Handle(const CTransactionRef &tx) {
     return std::make_shared<const lotus::v2::SnowstormTxBody>(tx);
 }
 
-std::vector<TxHandle> SortedHandles(std::vector<CTransactionRef> txs) {
-    std::vector<TxHandle> out;
+snowstorm::v2::TxKey KeyOf(const CTransactionRef &tx) {
+    return {Bytes32Of(tx->GetId()), Bytes32Of(tx->GetHash())};
+}
+
+//! The commitment takes keys, ascending, from v5.39.
+std::vector<snowstorm::v2::TxKey> SortedKeys(std::vector<CTransactionRef> txs) {
+    std::vector<snowstorm::v2::TxKey> out;
     for (const auto &tx : txs) {
-        out.push_back(Handle(tx));
+        out.push_back(KeyOf(tx));
     }
-    std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) {
-        return std::make_pair(a->txid(), a->tx_hash()) <
-               std::make_pair(b->txid(), b->tx_hash());
-    });
+    std::sort(out.begin(), out.end());
     return out;
 }
 
@@ -140,7 +142,7 @@ BOOST_AUTO_TEST_CASE(commitment_is_the_consensus_subtree_root) {
     for (int i{0}; i < 200; ++i) {
         txs.push_back(RandomTx(rng));
     }
-    const auto whole{commitment->apply(commitment->empty(), SortedHandles(txs), {})};
+    const auto whole{commitment->apply(commitment->empty(), SortedKeys(txs), {})};
     BOOST_CHECK_EQUAL(whole->size(), txs.size());
     BOOST_CHECK(whole->root() == ConsensusSubtreeA(txs));
 }
@@ -155,9 +157,9 @@ BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
     const std::vector<CTransactionRef> first(txs.begin(), txs.begin() + 100);
     const std::vector<CTransactionRef> second(txs.begin() + 100, txs.end());
 
-    const auto a{commitment->apply(commitment->empty(), SortedHandles(first), {})};
+    const auto a{commitment->apply(commitment->empty(), SortedKeys(first), {})};
     const auto a_root{a->root()};
-    const auto ab{commitment->apply(a, SortedHandles(second), {})};
+    const auto ab{commitment->apply(a, SortedKeys(second), {})};
     BOOST_CHECK(ab->root() == ConsensusSubtreeA(txs));
 
     // The earlier view keeps its root and size after a later change.
@@ -166,7 +168,7 @@ BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
     BOOST_CHECK(a->root() == ConsensusSubtreeA(first));
 
     // Removing a delta returns exactly to the root of what remains.
-    const auto back{commitment->apply(ab, {}, SortedHandles(second))};
+    const auto back{commitment->apply(ab, {}, SortedKeys(second))};
     BOOST_CHECK(back->root() == a_root);
 
     // A view stays readable and droppable on another thread while the owner
@@ -180,7 +182,7 @@ BOOST_AUTO_TEST_CASE(commitment_is_path_independent_and_views_are_immutable) {
     }};
     auto view{ab};
     for (const auto &tx : first) {
-        view = commitment->apply(view, {}, std::vector<TxHandle>{Handle(tx)});
+        view = commitment->apply(view, {}, std::vector<snowstorm::v2::TxKey>{KeyOf(tx)});
     }
     reader.join();
     BOOST_CHECK(view->root() == ConsensusSubtreeA(second));
