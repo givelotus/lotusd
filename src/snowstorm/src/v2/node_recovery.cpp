@@ -220,10 +220,15 @@ void SnowstormNode::Impl::enter_final_wait(ShortId id, Record &record) {
     }
 }
 /** §§7.3, 7.4: the fetch from `failed` is over. Retry a known usable alternate at once; with no
- * alternate a FINAL-in record waits and any other record ends. */
+ * alternate a FINAL-in record waits and any other record ends. A refused ID's refetch instead
+ * returns to `refused`, and the next round end tries the next donor. */
 void SnowstormNode::Impl::lost_fetch(ShortId id, Record &record, PeerId failed) {
     if (record.has_token) tokens_.erase(record.token);
     record.has_token = false;
+    if (record.refused) {
+        return_to_refused(record);
+        return;
+    }
     if (!suspended_) {
         for (const auto donor : record.donors) {
             if (donor != failed && usable_donor(id, donor)) {
@@ -278,6 +283,9 @@ void SnowstormNode::Impl::make_refused(ShortId id, Record &record, const TxHash 
     record.waited = false;
     record.refused = true;
     hashes_[id] = hash;
+    return_to_refused(record);
+}
+void SnowstormNode::Impl::return_to_refused(Record &record) {
     record.state = RecordState::refused;
     record.in_flight = 0;
 }
@@ -445,7 +453,8 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         }
         if (unavailable_.size() >= limits_.max_failure_marks) suspended_ = true;
         record.donors.erase(std::remove(record.donors.begin(), record.donors.end(), donor), record.donors.end());
-        with_ref(id, [&] { add_mark(probation_, id, donor, true); });
+        // §7.3: a refused ID stays in Ref, so its failed refetch sets no probation.
+        if (!record.refused) with_ref(id, [&] { add_mark(probation_, id, donor, true); });
         lost_fetch(id, record, donor);
         return;
     }
