@@ -23,10 +23,7 @@ namespace ow = oracle_wire;
 namespace o = snowstorm_v2_oracle;
 
 namespace {
-constexpr std::uint32_t K8 = 8, K32 = 32;
-std::function<void(Config &)> sample_32_at_k8() {
-    return [](Config &config) { config.sample_size = K8; };
-}
+constexpr std::uint32_t K37 = 37;
 constexpr Time FAR = 100000000;
 enum class Form { diff, peel };
 const char *name_of(Form form) { return form == Form::diff ? "diff" : "peel"; }
@@ -53,7 +50,7 @@ std::vector<OutPointKey> ordered(std::vector<OutPointKey> outpoints) {
     return outpoints;
 }
 
-/** W={c} at K=8, one more peer than K. `x` empties it: x conflicts c, has the lower key at zero counters so it's kept, and
+/** W={c} at K=37, one more peer than K. `x` empties it: x conflicts c, has the lower key at zero counters so it's kept, and
  * closure then removes it, since its parent q is open. `y` is open, and `z` is an ID nobody here holds. */
 struct Later {
     TxHandle c, q, x, y, z;
@@ -63,7 +60,7 @@ struct Later {
     Later(std::uint64_t seed, bool y_below_x, std::function<void(Config &)> configure, bool request_cut = false, LinkOptions link = {})
         : c(make_body(seed)), q(make_body(seed + 1)),
           x(spender_with_key(seed + 100, {c->spent_inputs()[0], output_of(q)}, c, true)),
-          y(pick_y(seed + 6000, x, y_below_x)), z(make_body(seed + 4)), s(seed, K8 + 1, 256, {c}, std::move(configure), link), d(s.host, s.node) {
+          y(pick_y(seed + 6000, x, y_below_x)), z(make_body(seed + 4)), s(seed, K37 + 1, 256, {c}, std::move(configure), link), d(s.host, s.node) {
         idc = s.host.id_of(s.node, c);
         idx = s.host.id_of(s.node, x);
         idy = s.host.id_of(s.node, y);
@@ -111,7 +108,7 @@ struct Negative {
     ShortId idc{}, idd{}, idx{}, idz{}, idw{};
     Negative(std::uint64_t seed, std::vector<TxHandle> extra = {})
         : c(make_body(seed)), d_body(make_conflict(seed + 1, c)), q(make_body(seed + 2)), other(make_body(seed + 3)), w(make_body(seed + 5)),
-          s(seed, K32 + 1, 512, with(c, d_body, extra), sample_32, long_first_round()), d(s.host, s.node) {
+          s(seed, K37 + 1, 512, with(c, d_body, extra), no_min_time, long_first_round()), d(s.host, s.node) {
         const auto o2 = other->spent_inputs()[0];
         x = make_spender(seed + 10, ordered({c->spent_inputs()[0], o2}));
         z = spender_with_key(seed + 200, {o2, output_of(q)}, x, true);
@@ -122,11 +119,14 @@ struct Negative {
         idw = s.host.id_of(s.node, w);
         d.await();
         for (const auto &body : {q, x, z, w}) s.host.admit(s.node, body);
-        vote(d, K32, {{idc, 15}, {idd, 15}});
-        for (std::uint32_t c_yes : {15U, 15U, 16U}) {
-            d.await();
-            vote(d, K32, {{idc, c_yes}, {idd, 15}});
+        // §8.2, in a conflict set at K=37: 15 YES of 37 is n=22>K/2, OUT for both. The last round has 36 voters, so c's
+        // 18:18 is a plurality tie and moves nothing, while d's 15:21 counts OUT: c ends at -3 and d at -4.
+        for (int round = 0; round < 3; ++round) {
+            if (round) d.await();
+            vote(d, K37, {{idc, 15}, {idd, 15}});
         }
+        d.await();
+        vote(d, K37 - 1, {{idc, 18}, {idd, 15}});
         const auto kept = s.host.stats(s.node);
         BOOST_REQUIRE(observed(kept, c).effective_in);
         BOOST_REQUIRE(find_item(kept, idc)->preference == Preference::out);
@@ -150,7 +150,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_brings_them_back_in) {
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
-            Later r(19000 + static_cast<std::uint64_t>(form) * 10000, false, sample_32_at_k8());
+            Later r(19000 + static_cast<std::uint64_t>(form) * 10000, false, {});
             const auto cuts = r.cuts();
             send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, form);
             r.expect_end_of_frame();
@@ -172,7 +172,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_order_gives_the_same_classes_w_root_and_due_cut) 
         std::vector<std::tuple<BodyClass, BodyClass, snowstorm::Root>> seen;
         for (const auto form : {Form::diff, Form::peel}) {
             BOOST_TEST_CONTEXT(name_of(form) << " below=" << below) {
-                Later r(19200 + static_cast<std::uint64_t>(below), below, sample_32_at_k8());
+                Later r(19200 + static_cast<std::uint64_t>(below), below, {});
                 const auto cuts = r.cuts();
                 send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, form);
                 r.expect_end_of_frame();
@@ -193,7 +193,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_crossing_a_donor_quota_refuses_the_same_ids_in_bo
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
             const auto c = make_body(19300);
-            Scripted s(19300, K8 + 1, 32, {c}, [](Config &config) { config.sample_size = K8; });
+            Scripted s(19300, K37 + 1, 32, {c}, {});
             Driver d(s.host, s.node);
             const auto limit = s.host.stats(s.node).limits.max_donor_claims;
             BOOST_REQUIRE_LE(limit, 64U);
@@ -233,7 +233,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_crossing_max_pending_refuses_the_same_ids_in_both
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
             const auto c = make_body(19350);
-            Scripted s(19350, K8 + 1, 1, {c}, [](Config &config) { config.sample_size = K8; });
+            Scripted s(19350, K37 + 1, 1, {c}, {});
             Driver d(s.host, s.node);
             const auto limits = s.host.stats(s.node).limits;
             const auto room = limits.max_pending - 1; // c's ID holds no reservation; one left for the frame below.
@@ -289,8 +289,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_crossing_max_pending_refuses_the_same_ids_in_both
 // §7.1: "An idle frame stays idle". Mutation: reading the nonempty column activates y or targets z.
 BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) {
     const auto y = make_body(19500), z = make_body(19501);
-    Scripted s(19500, K8 + 1, 256, {}, [](Config &config) {
-        config.sample_size = K8;
+    Scripted s(19500, K37 + 1, 256, {}, [](Config &config) {
         config.min_cut_interval = 60000000;
     });
     s.host.run_for(1000);
@@ -326,7 +325,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) 
 // §7.1: a row 8 ID in the later-IDs frame gets a targeted record and a FetchBody, and the cut makes the record dormant.
 // Mutation: per-ID "idle" makes it dormant at once. A record kept targeted through the cut fails the last check.
 BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) {
-    Later r(19600, false, sample_32_at_k8());
+    Later r(19600, false, {});
     const auto cuts = r.cuts();
     send_frame(r.d, r.d.polls().front(), {r.idx, r.idy, r.idz}, Form::diff);
     r.expect_end_of_frame();
@@ -396,19 +395,21 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
     tip.key = COLLISION_KEY;
     tip.surviving = {low, high, other};
     auto config = default_config(512, 19800);
-    sample_32(config);
+    no_min_time(config);
     const auto node = host.add_node(std::move(config), tip);
-    for (std::uint32_t i = 0; i <= K32; ++i) host.connect_wire(node, silent_peer(), long_first_round());
+    for (std::uint32_t i = 0; i <= K37; ++i) host.connect_wire(node, silent_peer(), long_first_round());
     Driver d(host, node);
     const auto idd = host.id_of(node, other), idx = host.id_of(node, x);
     d.await();
     host.admit(node, q);
     host.admit(node, x);
-    vote(d, K32, {{COLLISION_ID, 15}, {idd, 15}});
-    for (std::uint32_t yes : {15U, 15U, 16U}) {
-        d.await();
-        vote(d, K32, {{COLLISION_ID, yes}, {idd, 15}});
+    // As in Negative (§8.2 at K=37): three OUT rounds, then an 18:18 tie for the pair that moves only `other` OUT.
+    for (int round = 0; round < 3; ++round) {
+        if (round) d.await();
+        vote(d, K37, {{COLLISION_ID, 15}, {idd, 15}});
     }
+    d.await();
+    vote(d, K37 - 1, {{COLLISION_ID, 18}, {idd, 15}});
     const auto low_root = oracle_root({key_of(low)});
     BOOST_REQUIRE(host.stats(node).working_root == low_root);
     d.await();
@@ -429,7 +430,6 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
 // move to IN without a cut, fails the wait.
 BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
     Later r(19900, false, [](Config &config) {
-        config.sample_size = K8;
         config.auto_cut = false;
     }, true);
     const auto cuts = r.cuts();
@@ -460,7 +460,6 @@ BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
     };
     { // auto_cut on, interval 1 s: the next timer cuts, before any round can vote on y.
         Later r(19950, false, [](Config &config) {
-            config.sample_size = K8;
             config.min_cut_interval = 1000000;
         });
         const auto cuts = r.cuts();
@@ -477,7 +476,6 @@ BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
     }
     { // auto_cut off: y gains votes in later rounds, and the requested cut discards them.
         Later r(19960, false, [](Config &config) {
-            config.sample_size = K8;
             config.auto_cut = false;
             config.min_cut_interval = 1000000;
         }, true);
@@ -487,7 +485,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
         r.expect_end_of_frame();
         rest_without_y(r, polls);
         r.d.await();
-        vote(r.d, K8, {{r.idy, 0}});
+        vote(r.d, K37, {{r.idy, 0}});
         auto st = r.s.host.stats(r.s.node);
         BOOST_REQUIRE_EQUAL(r.cuts(), cuts);
         BOOST_REQUIRE_GE(find_item(st, r.idy)->count_out, 1U);
@@ -526,8 +524,7 @@ BOOST_AUTO_TEST_CASE(T19_a_poll_that_abstains_after_peeling_makes_no_frame) {
     for (unsigned i = 0; i < 128; ++i) mine.push_back(make_body(20000 + i));
     for (unsigned i = 0; i < 24; ++i) theirs.push_back(make_body(20200 + i));
     const auto ask = [&](bool rich, std::uint64_t m) {
-        Scripted s(20000, K8 + 1, 512, mine, [rich](Config &config) {
-            config.sample_size = K8;
+        Scripted s(20000, K37 + 1, 512, mine, [rich](Config &config) {
             config.sizing_policy = std::make_shared<WholeRoom>();
             if (!rich) return;
             config.responder_budget.peer_units_per_second = std::uint64_t{1} << 40;
@@ -642,7 +639,7 @@ BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
     { // The reply's frame empties W, so the rescue's IDs take the idle column: an open body stays open, and a row 8 ID gets a dormant record.
         bool built = false;
         for (std::uint64_t seed = 31000; seed < 31000 + 64 * 400 && !built; seed += 400) {
-            Later r(seed, false, sample_32_at_k8(), false, long_first_round());
+            Later r(seed, false, {}, false, long_first_round());
             const auto m = cells_for_rescue({r.idx, r.idz, r.idy}, r.idx);
             if (!m) continue;
             built = true;
