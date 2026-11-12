@@ -549,6 +549,8 @@ BOOST_AUTO_TEST_CASE(T27_run_clearing_and_no_fabricated_final_out) {
 
 // v5.12 §7.1 row 2: a body under a probation-marked FINAL-in Pending item's ID, with another hash, sits in U (§7.4 step 2). A
 // disclosure then joins it to the live item: active, sharing FINAL-in, with the record and its veto kept and nothing reset.
+// v5.40 §7.5: "An active body under the ID, including a twin that joined through §7.1 row 2, neither ends the record nor
+// lifts its veto", and the record a join meets is this one, `awaiting_admission`, since it has a hash the twin doesn't match.
 // Mutation: a fresh item resets the counters and finality. Ending the record, or dropping its veto, fails the record and the freeze
 // checks. Fetching on the disclosure fails the count.
 BOOST_AUTO_TEST_CASE(T27_row_2_joins_a_live_pending_item) {
@@ -616,6 +618,132 @@ BOOST_AUTO_TEST_CASE(T27_row_2_joins_a_live_pending_item) {
         const auto now = f.s.host.stats(f.s.node);
         f.d.answer_match(IdSet(now.advertised_ids.begin(), now.advertised_ids.end()));
         BOOST_CHECK_EQUAL(frozen_count(f.s.host, f.s.node), 0U);
+    }
+}
+
+namespace {
+/** v5.40 §7.1, "Which records a row 2 join meets": x's FINAL-in record awaits admission with x's hash, and its twin, under
+ * x's ID, sits in U until a disclosure joins it to the item. The first donor's not_found after FINAL-in marks probation,
+ * and the next donor's admitted outcome, with its TxAdmitted withheld, gives the hash. */
+struct AwaitingTwin {
+    std::array<TxHandle, 2> bodies;
+    FinalInPending f;
+    AwaitingTwin(std::uint64_t seed, const std::function<void(Config &)> &configure)
+        : bodies(snowstorm::v2::test::recovery::collision_bodies()),
+          f(seed, bodies[0], snowstorm::v2::test::recovery::COLLISION_KEY, fails_after_final(BodyStatus::not_found, BodyBinding::unbound),
+            [](const TxHandle &x) {
+                BodyRule rule;
+                rule.body = x;
+                rule.result_delay = 500;
+                rule.deliver_admission = false;
+                return rule;
+            },
+            configure) {
+        BOOST_REQUIRE(f.item().finality == Finality::final_in);
+        BOOST_REQUIRE(f.s.host.run_until([&](const Host &h) {
+            const auto st = h.stats(f.s.node);
+            const auto *r = find_record(st, f.idx);
+            return r != nullptr && r->state == RecordState::awaiting_admission;
+        }, f.s.host.now() + 16000000));
+        BOOST_REQUIRE(find_record(f.s.host.stats(f.s.node), f.idx)->expected_tx_hash == x()->tx_hash());
+        BOOST_REQUIRE_EQUAL(f.s.host.id_of(f.s.node, twin()), f.idx);
+    }
+    const TxHandle &x() const { return bodies[0]; }
+    const TxHandle &twin() const { return bodies[1]; }
+    /** The twin's admission, into U, then one inbound disclosure, which joins it. */
+    void join(std::uint64_t poll_id) {
+        f.s.host.admit(f.s.node, twin());
+        const auto before = f.s.host.stats(f.s.node);
+        BOOST_REQUIRE(body_of(before, twin()).body_class == BodyClass::open);
+        oracle_wire::Poll poll;
+        poll.header = {before.tip_context, before.epoch, before.prefix_root, poll_id};
+        poll.nonce.fill(0x40);
+        poll.root = before.working_root;
+        poll.root[0] ^= 0xff;
+        const std::set<std::uint64_t> ids{f.idc, f.idx};
+        poll.set_size = ids.size();
+        poll.mode = 0;
+        poll.n = 16;
+        poll.cells = snowstorm_oracle::encode(ids, 0, poll.n);
+        f.s.host.inject(f.s.node, f.s.peers.back(), oracle_wire::encode(oracle_wire::Message{poll}));
+        const auto after = f.s.host.stats(f.s.node);
+        BOOST_REQUIRE(body_of(after, twin()).body_class == BodyClass::active);
+        BOOST_REQUIRE(find_record(after, f.idx) != nullptr);
+    }
+    /** MATCH rounds on the whole advertised set until a freeze, or `rounds` pass. */
+    std::size_t match_until_frozen(unsigned rounds) {
+        for (unsigned round = 0; round < rounds && frozen_count(f.s.host, f.s.node) == 0; ++round) {
+            f.d.await();
+            const auto now = f.s.host.stats(f.s.node);
+            f.d.answer_match(IdSet(now.advertised_ids.begin(), now.advertised_ids.end()));
+        }
+        return frozen_count(f.s.host, f.s.node);
+    }
+};
+} // namespace
+
+// v5.40 §7.1, "Which records a row 2 join meets": an awaiting record "ends at its admission, `awaiting_admission_limit`, a
+// resync showing the body absent or the tip", and "When the record ends and its item would end with it, while a joined twin
+// is active, the record ends and the twin keeps the item." So at the limit the record ends, and the item stays with the
+// twin, FINAL-in and its counters as they were. The veto goes with the record (§7.5), and the next matching rounds freeze.
+// Mutation: ending the item with the record drops the twin back to a fresh item or out of tracking. Keeping the record
+// past its limit holds the veto, and nothing freezes.
+BOOST_AUTO_TEST_CASE(T27_a_joined_twin_keeps_the_item_when_the_awaiting_record_ends) {
+    constexpr Time limit = 20000000;
+    AwaitingTwin t(27960, [](Config &config) { config.awaiting_admission_limit = limit; });
+    auto &f = t.f;
+    t.join(27960001);
+    const auto item = *find_item(f.s.host.stats(f.s.node), f.idx);
+    BOOST_REQUIRE(f.s.host.run_until([&](const Host &h) { return find_record(h.stats(f.s.node), f.idx) == nullptr; }, f.s.host.now() + 2 * limit));
+    const auto after = f.s.host.stats(f.s.node);
+    const auto *kept = find_item(after, f.idx);
+    BOOST_REQUIRE_MESSAGE(kept != nullptr, "v5.40 §7.1: the twin keeps the item");
+    BOOST_CHECK(kept->finality == Finality::final_in);
+    BOOST_CHECK_EQUAL(kept->count_in, item.count_in);
+    BOOST_CHECK_EQUAL(kept->count_out, item.count_out);
+    const auto *twin = find_body(after, key_of(t.twin()));
+    BOOST_REQUIRE(twin != nullptr);
+    BOOST_CHECK(twin->body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(twin->item, f.idx);
+    BOOST_REQUIRE_GE(t.match_until_frozen(12), 1U);
+    bool twin_frozen = false;
+    for (const auto &entry : f.s.host.ledger(f.s.node).frozen.front().batch) twin_frozen = twin_frozen || entry.key == key_of(t.twin());
+    BOOST_CHECK(twin_frozen);
+}
+
+// v5.40 §7.4: "An admission refused for capacity (§1.5, item 4) ends any record matching it, along with that record's item
+// ... If the item was FINAL-in, the core emits `final_in_wait_abandoned`", and §7.5 lists it as a veto exit. With no twin,
+// x's own admission past M=1 ends the record and the item, emits the anomaly, and {c} freezes. With a joined twin at M=2,
+// the same admission ends the record and emits the anomaly, and the twin keeps the item (§7.1).
+// Mutation: no anomaly on this exit fails both arms' counts. Holding the veto freezes nothing, and ending the twin's item
+// fails the second arm.
+BOOST_AUTO_TEST_CASE(T27_a_capacity_refused_admission_ends_a_final_in_record_with_final_in_wait_abandoned) {
+    for (const bool joined : {false, true}) {
+        BOOST_TEST_CONTEXT("joined twin " << joined) {
+            AwaitingTwin t(27970 + joined, [joined](Config &config) {
+                config.awaiting_admission_limit = 3600000000;
+                config.max_set_size = joined ? 2 : 1;
+            });
+            auto &f = t.f;
+            if (joined) t.join(27970001);
+            const auto item = *find_item(f.s.host.stats(f.s.node), f.idx);
+            f.s.host.admit(f.s.node, t.x());
+            BOOST_CHECK(f.s.host.last_error(f.s.node) == ApiError::capacity);
+            const auto after = f.s.host.stats(f.s.node);
+            BOOST_CHECK(find_record(after, f.idx) == nullptr);
+            BOOST_CHECK(find_body(after, key_of(t.x())) == nullptr);
+            BOOST_CHECK_EQUAL(anomalies_of(f.s.host, f.s.node, Anomaly::final_in_wait_abandoned), 1U);
+            const auto *kept = find_item(after, f.idx);
+            if (joined) {
+                BOOST_REQUIRE_MESSAGE(kept != nullptr, "v5.40 §7.1: the twin keeps the item");
+                BOOST_CHECK(kept->finality == Finality::final_in);
+                BOOST_CHECK_EQUAL(kept->count_in, item.count_in);
+                BOOST_CHECK(body_of(after, t.twin()).body_class == BodyClass::active);
+            } else {
+                BOOST_CHECK(kept == nullptr);
+            }
+            BOOST_CHECK_GE(t.match_until_frozen(12), 1U);
+        }
     }
 }
 

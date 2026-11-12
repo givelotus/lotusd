@@ -49,7 +49,7 @@ BodyOutcome outcome_of(FetchId token, BodyStatus status, BodyBinding binding, st
     result.binding = binding;
     result.body_tx_hash = hash;
     // §7.3 (v5.39): a refused row carries its body's txid, so a malformed one is malformed for its other field.
-    if (status == BodyStatus::refused && hash) v539::set_body_txid(result, txid_of_hash(*hash));
+    if (status == BodyStatus::refused && hash) v539::set_body_txid(result, refusal_txid(*hash));
     return result;
 }
 /** The bodies in W at this observation. */
@@ -223,7 +223,8 @@ BOOST_AUTO_TEST_CASE(T8_body_txid_is_required_on_refused_rows_ignored_on_not_fou
             BOOST_CHECK(r.host.apply(r.node, Event{result}).empty());
             BOOST_CHECK(r.host.last_error(r.node) == ApiError::host_contract_error);
             check_state_unchanged(before, r.st());
-            const auto *record = find_record(r.st(), fetch.short_id);
+            const auto now = r.st();
+            const auto *record = find_record(now, fetch.short_id);
             BOOST_REQUIRE(record != nullptr);
             BOOST_CHECK(record->fetch_id == fetch.fetch_id);
         }

@@ -73,7 +73,8 @@ struct Refuser {
     void await_refusal() {
         BOOST_REQUIRE(s.host.run_until(
             [&](const Host &h) {
-                const auto *r = find_record(h.stats(s.node), idx);
+                const auto r_stats = h.stats(s.node);
+                const auto *r = find_record(r_stats, idx);
                 return r == nullptr || !r->fetch_id.has_value();
             },
             s.host.now() + WAIT));
@@ -130,7 +131,8 @@ struct VariantRefuser {
         d.answer_diff(claimed({idc, idv, idx}));
         BOOST_REQUIRE(s.host.run_until(
             [&](const Host &h) {
-                const auto *r = find_record(h.stats(s.node), idx);
+                const auto r_stats = h.stats(s.node);
+                const auto *r = find_record(r_stats, idx);
                 return fetches_of(h, s.node, idx) != 0 && (r == nullptr || !r->fetch_id.has_value());
             },
             s.host.now() + WAIT));
@@ -459,7 +461,8 @@ BOOST_AUTO_TEST_CASE(T39_refused_ids_count_toward_m_and_an_admission_past_it_is_
     d.await();
     d.answer_diff(claimed({idc, idx}));
     BOOST_REQUIRE(s.host.run_until([&](const Host &h) {
-        const auto *r = find_record(h.stats(s.node), idx);
+        const auto r_stats = h.stats(s.node);
+        const auto *r = find_record(r_stats, idx);
         return r == nullptr || !r->fetch_id.has_value();
     }, s.host.now() + WAIT));
     auto st = s.host.stats(s.node);
@@ -684,6 +687,54 @@ BOOST_AUTO_TEST_CASE(T39_two_refused_variants_with_none_tracked_have_no_clock_an
     BOOST_CHECK(v537::has_refused_record(st, idx));
 }
 
+// v5.40 §7.1 row 2: open bodies under x "join it and share its state" when "a live Pending item or a refused ID (§7.3)
+// already exists under `x`", and DECISIONS: "a row 2 twin joins a refused ID's item as it joins a Pending one, so one ID
+// never has two items". x is refused under the collision key, so its record keeps x's hash; the twin, under the same ID,
+// isn't consumed by row 1 and sits in U, and the next disclosure joins it. One item under the ID, its state unchanged, the
+// twin active under it, its preference kept and its counters only moved by that round's votes, and the record still
+// `refused`.
+// Mutation: a fresh item for the twin, or a second one under the ID, fails the item count and state. Ending the refused
+// ID at the join fails the record.
+BOOST_AUTO_TEST_CASE(T39_a_row_2_twin_joins_a_refused_ids_item) {
+    v539::require_body_txid();
+    const auto [x, twin] = recovery::collision_bodies();
+    const auto c = make_body(0x39e700);
+    Scripted s(0x39e700, K37 + 1, 512, {c}, no_min_time, long_first_round());
+    {
+        auto tip = tip_with({c}, 1);
+        tip.key = recovery::COLLISION_KEY;
+        s.host.change_tip(s.node, tip);
+    }
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
+    BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, twin), idx);
+    rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::policy));
+    d.await();
+    d.answer_diff(claimed({idc}));
+    d.await();
+    d.answer_diff(claimed({idc, idx}));
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return fetches_of(h, s.node, idx) != 0 && v537::has_refused_record(h.stats(s.node), idx); },
+                                   s.host.now() + WAIT));
+    BOOST_REQUIRE(find_record(s.host.stats(s.node), idx)->expected_tx_hash == x->tx_hash());
+    s.host.admit(s.node, twin);
+    auto st = s.host.stats(s.node);
+    BOOST_REQUIRE(find_body(st, key_of(twin)) != nullptr);
+    BOOST_CHECK(find_body(st, key_of(twin))->body_class == BodyClass::open);
+    BOOST_REQUIRE(v537::has_refused_record(st, idx));
+    const auto item = *find_item(st, idx);
+    d.await();
+    d.answer_diff(claimed({idc, idx}));
+    st = s.host.stats(s.node);
+    BOOST_CHECK(find_body(st, key_of(twin))->body_class == BodyClass::active);
+    BOOST_CHECK_EQUAL(std::count_if(st.items.begin(), st.items.end(), [&](const auto &i) { return i.item == idx; }), 1);
+    const auto *joined = find_item(st, idx);
+    BOOST_REQUIRE(joined != nullptr);
+    BOOST_CHECK(joined->preference == item.preference);
+    BOOST_CHECK_GE(joined->count_in, item.count_in);
+    BOOST_CHECK(v537::has_refused_record(st, idx));
+    if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(holds(*ids, idx));
+}
+
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",
 // in the model's `vr` shape: a valid body refused independently by a share of honest nodes, with unrelated traffic. A
 // refuser now follows the majority (§7.3), so every node freezes the body, and each refuser holds it as a frozen absent
@@ -729,7 +780,8 @@ BOOST_AUTO_TEST_CASE(T7_a_body_a_third_of_the_mesh_refuses_freezes_everywhere_an
             for (NodeId n = 0; n < MIN_NODES; ++n) {
                 BOOST_TEST_CONTEXT("node " << n) {
                     BOOST_CHECK(frozen_with(host, n, key_of(x)));
-                    const auto *body = find_body(host.stats(n), key_of(x));
+                    const auto body_stats = host.stats(n);
+                    const auto *body = find_body(body_stats, key_of(x));
                     if (n < refusers) BOOST_CHECK(body == nullptr);
                     else BOOST_CHECK(body != nullptr && body->body_class == BodyClass::frozen);
                 }

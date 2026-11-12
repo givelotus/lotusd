@@ -21,6 +21,10 @@ TestBody::TestBody(TxId txid, TxHash hash, std::vector<OutPointKey> inputs)
     const std::lock_guard guard(registry_lock);
     registry()[hash] = txid;
 }
+TxId refusal_txid(const TxHash &hash) {
+    const auto txid = txid_of_hash(hash);
+    return txid ? *txid : TxId(hash);
+}
 std::optional<TxId> txid_of_hash(const TxHash &hash) {
     const std::lock_guard guard(registry_lock);
     const auto found = registry().find(hash);

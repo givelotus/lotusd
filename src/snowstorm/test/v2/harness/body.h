@@ -70,6 +70,9 @@ bool view_contains(const CommitmentViewRef &view, const TxKey &key);
 /** v5.39 §7.3: the TxId of a body built here with this hash. The daemon fills a refused row's body_txid from the
  * parsed body; the harness fills it from this. */
 std::optional<TxId> txid_of_hash(const TxHash &hash);
+/** The txid a refused row carries for `hash`: the built body's, or, for a synthetic hash no body was built with, the hash's
+ * own bytes, standing in for the TxId the daemon would parse from the refused body. */
+TxId refusal_txid(const TxHash &hash);
 /** §1.6: from-scratch evaluation with separate code. */
 Root oracle_root(const std::set<TxKey> &bodies);
 } // namespace snowstorm::v2::test

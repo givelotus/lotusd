@@ -467,7 +467,9 @@ BOOST_AUTO_TEST_CASE(T13_derived_thresholds_are_pinned_and_each_role_uses_its_ow
             const auto id = s.host.id_of(s.node, c);
             const auto first = dr.await(120000000, 0);
             const auto polls = dr.polls();
-            constexpr Time step = 19000;
+            // §6.9: the next round's N is computed at its start, so every reply must land inside the first round's
+            // 640000 deadline (37 x 17000 = 629000). A later reply would be unmeasured then and take the upper median.
+            constexpr Time step = 17000;
             for (std::size_t i = 0; i < polls.size(); ++i) {
                 s.host.send_wire(s.node, polls[i].peer, match_reply(polls[i].poll, {id}), static_cast<Time>(i + 1) * step);
             }

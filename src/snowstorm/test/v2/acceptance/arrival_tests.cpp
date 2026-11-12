@@ -141,9 +141,10 @@ BOOST_AUTO_TEST_CASE(T17_ordinary_arrival_changes_no_root_cell_vote_capture_or_r
             const NodeId n = 0;
             const auto c_id = host.id_of(n, C);
             const auto ab = std::set<TxKey>{key_of(A), key_of(B)};
-            // v5.37: 23 of the 37 match and the rest are silent. That's a root success each round, at e'(23)=17, whose run
-            // doesn't qualify while the case runs (§8.3), so AB doesn't freeze under it as K=37's unanimous run would at three.
-            auto peers = honest_peers(host, n, {A, B}, {A, B}, 23);
+            // v5.37: 24 of the 37 match and the rest are silent. §8.2's reversed hysteresis keeps a stored-IN item IN only at
+            // y>=t_in=24, so 23 would turn A and B OUT. 24 is a root success each round at e'(24)=25, whose run doesn't
+            // qualify while the case runs (§8.3: 25r stays under T_r), so AB doesn't freeze as K=37's unanimous run would at three.
+            auto peers = honest_peers(host, n, {A, B}, {A, B}, 24);
             top_up(host, n);
             BodyRule delayed;
             delayed.body = C;

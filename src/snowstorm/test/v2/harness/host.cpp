@@ -331,10 +331,19 @@ public:
                 if (b.effective_in) working.insert(b.item);
             }
         }
-        require(as_set(s.advertised_ids) == advertised, "A differs from active bodies");
+        // §5.1 (v5.37): A is the active bodies' IDs and the refused IDs N. A refused ID has no body, so whether it is in
+        // W, and so outside X, isn't observed: X lies between A's active part minus IDs(W) and that plus N.
+        std::set<ShortId> refused;
+        if (const auto ids = v537::refused_ids(s)) refused.insert(ids->begin(), ids->end());
         std::set<ShortId> x = advertised;
         for (const auto id : working) x.erase(id);
-        require(as_set(s.exclusions) == x, "X differs from A minus IDs(W)");
+        advertised.insert(refused.begin(), refused.end());
+        require(as_set(s.advertised_ids) == advertised, "A differs from the active bodies' IDs and N");
+        {
+            const auto reported_x = as_set(s.exclusions);
+            for (const auto id : x) require(reported_x.contains(id), "X lacks an active ID outside W");
+            for (const auto id : reported_x) require(x.contains(id) || refused.contains(id), "X holds an ID that is neither an active ID outside W nor in N");
+        }
         const auto probation = as_set(s.probation);
         std::set<ShortId> reference = advertised;
         for (const auto &r : s.records) {
@@ -347,7 +356,8 @@ public:
             require(!r.fetch_id || r.state != RecordState::final_in_waiting, "a FINAL-in wait has an operation in flight");
         }
         require(as_set(s.reference) == reference, "Ref differs from A plus Pending less probation");
-        require(s.idle == working.empty(), "idle differs from W being empty");
+        // §5.1: idle is W empty, and a refused ID IN is in W unobserved, so with refused IDs only "not idle" is checked.
+        require(refused.empty() ? s.idle == working.empty() : (working.empty() || !s.idle), "idle differs from W being empty");
         // §8.5, against the brute-force model.
         if (!owner.relaxed) {
             std::map<ShortId, const ItemObservation *> items;
@@ -397,7 +407,10 @@ public:
                 if (b.body_class == BodyClass::active) ++bucket_sizes[b.item];
             }
             const bool buckets = std::any_of(bucket_sizes.begin(), bucket_sizes.end(), [](const auto &entry) { return entry.second > 1; });
-            if (s.counters.contested_sets != 0 || owner.marks_possible || buckets) {
+            // v5.39 §8.5: a refused ID is a spender with its TxId's outpoints, and an absent member conflicts with every
+            // other key of its TxId, and neither is a body the model sees, so with either only the invariants are checked.
+            const bool keys_only = !refused.empty() || !owner.absent.empty();
+            if (s.counters.contested_sets != 0 || owner.marks_possible || buckets || keys_only) {
                 std::vector<o::Body> w;
                 std::map<ShortId, unsigned> contributing;
                 for (const auto &b : s.bodies) {
@@ -1194,7 +1207,7 @@ public:
             auto txid = rule.body_txid;
             if (!txid && rule.status == BodyStatus::refused) {
                 if (rule.body) txid = rule.body->txid();
-                else if (result.body_tx_hash) txid = txid_of_hash(*result.body_tx_hash);
+                else if (result.body_tx_hash) txid = refusal_txid(*result.body_tx_hash);
             }
             if (rule.omit_txid) txid.reset();
             v539::set_body_txid(result, txid);
