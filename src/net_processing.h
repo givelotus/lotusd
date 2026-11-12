@@ -271,6 +271,14 @@ public:
 
     virtual lotus::v2::net::V2PeerProtocolHandler *GetV2ProtocolHandler() = 0;
     virtual void MarkPeerKnownTx(NodeId peer_id, const TxId &txid) = 0;
+    /**
+     * Keep only the transactions peer_id may fetch from us, by the rule
+     * getdata follows: in the mempool, and entered it before our last
+     * transaction announcement to that peer (CTxMemPool::info_for_relay).
+     * A peer we do not relay transactions to may fetch none.
+     */
+    virtual void FilterFetchableTxs(NodeId peer_id,
+                                    std::vector<CTransactionRef> &txs) const = 0;
 
     /**
      * Queue a transaction for relay. At the next relay tick it is announced
