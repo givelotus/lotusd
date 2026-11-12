@@ -69,9 +69,9 @@ struct Coverage {
 };
 class Scenario {
 public:
-    /** Bodies are all live at the epoch's first cut, with empty prefix. `contested_bound` is §8.5's default
-     * at K=8, the K these scenarios run at. */
-    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 43)
+    /** Bodies are all live at the epoch's first cut, with empty prefix. `contested_bound` is §8.5's default,
+     * flat 30 from v5.37. These scenarios run at K=37, the only K (§8.1). */
+    Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 30)
         : k_(k), law_(std::move(law)), marks_(contested_bound) {
         const auto cut = cut::select(bodies, {});
         const std::set<Key> selected(cut.selected.begin(), cut.selected.end());
@@ -280,21 +280,22 @@ private:
     std::string stop_reason_;
     constraint::MarkStore marks_;
 };
-/** Vote targets: each round's support for an item, K=8 (a=6, t_in=6, gate 7, and only y=8 can reach FINAL fast). */
+/** Vote targets: each round's support for an item at K=37 (a=23, t_in=24, t_out=19, gate 31; §§8.2, 8.3), with every
+ * other voter NO. K is odd, so a full sample always has a majority. Only y=37 reaches FINAL in three rounds. */
 enum class Target : u8 { in_strong, in_weak, out, final_in, final_out, late_in, late_from_out };
 inline constexpr std::array<Target, 5> ALL_TARGETS{Target::in_strong, Target::in_weak, Target::out, Target::final_in, Target::final_out};
 /** Adds the pair of scripts that reach FINAL-in in one round, for §8.5's double FINAL-in: five
- * rounds with no run (one with no majority, one with a NO majority), then six unanimous. */
+ * rounds with a NO majority and no run (n of 19 and 22, below a), then six unanimous. */
 inline constexpr std::array<Target, 7> ALL_TARGETS_WITH_LATE{Target::in_strong, Target::in_weak, Target::out, Target::final_in, Target::final_out, Target::late_in, Target::late_from_out};
 inline u32 support_for(Target target, u32 round) {
     switch (target) {
-    case Target::in_strong: return 7;
-    case Target::in_weak: return round % 2 == 0 ? 7 : 4; // 4 of 8: no majority, and OUT if stored IN.
-    case Target::out: return 2;
-    case Target::final_in: return 8;
+    case Target::in_strong: return 31; // The gate: an IN run, FINAL-in at the fifth round (5*146>=721).
+    case Target::in_weak: return round % 2 == 0 ? 31 : 18; // 18 of 37: a NO majority, and OUT if stored IN.
+    case Target::out: return 9;
+    case Target::final_in: return 37;
     case Target::final_out: return 0;
-    case Target::late_in: return round < 5 ? 4 : 8;
-    case Target::late_from_out: return round < 5 ? 3 : 8;
+    case Target::late_in: return round < 5 ? 18 : 37;
+    case Target::late_from_out: return round < 5 ? 15 : 37;
     }
     return 0;
 }
