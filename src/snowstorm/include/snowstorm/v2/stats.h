@@ -194,6 +194,8 @@ struct Stats {
     bool snowstorm_on{};
     /** §§5.1, 7.3: N, the refused IDs, ascending, a refetch included. */
     std::vector<ShortId> refused_ids;
+    /** §5.5: the keys of this tip's frozen absent members whose bodies aren't admitted yet, ascending. */
+    std::vector<TxKey> frozen_absent_members;
     bool resync_pending{};
     bool suspended_unadmitted{};
     JournalSeq last_journal_seq{};
@@ -216,6 +218,7 @@ struct Stats {
     std::uint64_t epoch_rounds{};
     /** §12: node-wide responder bucket balance. */
     std::uint64_t node_responder_budget{};
+    /** The tracked bodies. A refused ID's key, which has no body, isn't one. */
     std::vector<BodyObservation> bodies;
     std::vector<ShortId> advertised_ids;
     std::vector<ShortId> exclusions;
