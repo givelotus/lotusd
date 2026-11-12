@@ -459,9 +459,14 @@ public:
 
     /**
      * Retrieve the current local transactions for (scope, context_id).
+     * When answering a peer (for_peer), a set read from the mempool holds
+     * only the transactions that peer may fetch by getdata
+     * (PeerManager::FilterFetchableTxs). Registered sets
+     * (SetScopedTransactions) are returned as they are.
      */
     std::vector<CTransactionRef>
-    GetScopedTransactions(ReconScope scope, const uint256 &context_id) const
+    GetScopedTransactions(ReconScope scope, const uint256 &context_id,
+                          std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
@@ -471,7 +476,8 @@ public:
     std::vector<CTransactionRef>
     ResolveShortIds(ReconScope scope, const uint256 &context_id,
                     uint64_t salt_k0, uint64_t salt_k1,
-                    const std::vector<uint64_t> &short_ids) const
+                    const std::vector<uint64_t> &short_ids,
+                    std::optional<NodeId> for_peer = std::nullopt) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
