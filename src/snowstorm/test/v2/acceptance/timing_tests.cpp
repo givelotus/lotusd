@@ -186,7 +186,8 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
                     for (std::size_t other = 0; other < nodes; ++other) {
                         if (other != i) held.insert(held.end(), own[other].begin(), own[other].end());
                     }
-                    host.add_node(default_config(128, 0x716000 + nodes + i), tip_with(held));
+                    // §11.3: a tip past M tracks none of its survivors, and each node holds 4*(nodes-1)>128 here.
+                    host.add_node(default_config(256, 0x716000 + nodes + i), tip_with(held));
                 }
                 for (std::size_t i = 0; i < nodes; ++i) {
                     for (std::size_t j = i + 1; j < nodes; ++j) host.connect(i, j, LinkOptions{rtt / 2, 0, loss, 1000});
@@ -219,14 +220,15 @@ BOOST_AUTO_TEST_CASE(T16_loss_and_rtt_jump_eventual_exact_reconciliation, SNOWST
 // Mutation: a catch-up loop opens many rounds for one overdue timer; an end time taken from the wake-up rather than the deadline changes the duration law.
 BOOST_AUTO_TEST_CASE(T16_late_timer_uses_captured_deadline_without_catchup) {
     SnowstormNode n(default_config(128, 0x716));
-    n.apply(first_tip({make_body(716003)}), 0);
+    // §8.1: on for the tip only with D>=37 at its TipChanged, so the peers connect first.
     Time timer = -1;
-    for (PeerId p = 1; p <= MIN_PEERS; ++p) {
-        const auto actions = n.apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 0);
+    const auto note_timer = [&](const Actions &actions) {
         for (const auto &a : actions) {
             if (const auto *t = std::get_if<ScheduleTimer>(&a)) timer = t->at;
         }
-    }
+    };
+    for (PeerId p = 1; p <= MIN_PEERS; ++p) note_timer(n.apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 0));
+    note_timer(n.apply(first_tip({make_body(716003)}), 0));
     BOOST_REQUIRE_GE(timer, 0);
     const auto first = polls_in(n.apply(TimerFired{}, timer));
     BOOST_REQUIRE_EQUAL(first.size(), MIN_PEERS);

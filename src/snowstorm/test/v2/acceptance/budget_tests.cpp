@@ -161,8 +161,9 @@ BOOST_AUTO_TEST_CASE(T34_cached_cells_reach_max_cells_plus_one_only_from_m_13107
         }
         BOOST_REQUIRE_EQUAL(ids.size(), m);
         SnowstormNode node(default_config(m, 0x7348));
+        // §8.1 (v5.38): an off node abstains resource_limited to every poll, so 37 peers connect before the tip.
+        for (snowstorm::PeerId p = 1; p <= 37; ++p) node.apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 0);
         node.apply(event, 0);
-        node.apply(PeerConnected{1, PeerCaps{WIRE_VERSION, 1000, true}}, 0);
         const auto start = node.stats();
         ow::Poll poll;
         poll.header = {start.tip_context, start.epoch, start.prefix_root, 1};

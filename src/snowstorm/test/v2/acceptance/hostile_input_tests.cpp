@@ -166,6 +166,7 @@ BOOST_AUTO_TEST_CASE(T23_grinding_collisions_on_short_ids) {
         auto config = default_config(128, 0x2302);
         tip.surviving = std::vector<TxHandle>{c, body_a, body_b};
         host.add_node(std::move(config), tip);
+        top_up(host, 0); // §8.1: on for the tip, so its first cut runs.
         const auto s = host.stats(0);
         BOOST_CHECK_EQUAL(s.advertised_ids.size(), 2U);
         BOOST_CHECK(holds(s.advertised_ids, collision));

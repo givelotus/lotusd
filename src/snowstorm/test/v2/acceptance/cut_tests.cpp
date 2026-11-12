@@ -632,15 +632,19 @@ BOOST_AUTO_TEST_CASE(T18_min_cut_interval_spaces_automatic_cuts_and_not_requests
     auto config = default_config(64);
     config.min_cut_interval = interval;
     host.add_node(std::move(config), tip_with({})); // The tip cut is performed at time 0.
+    top_up(host, 0); // §8.1: on for the tip, so automatic cuts run.
     host.run_for(1000);
     const auto first = make_body(0x1860001);
-    host.admit(0, first);
+    // §8.7 step 7: the cut's time goes in the next ScheduleTimer, which may follow a round timer already pending.
     bool scheduled = false;
-    for (const auto &action : host.last_actions(0)) {
-        if (const auto *timer = std::get_if<ScheduleTimer>(&action); timer && timer->at == interval) scheduled = true;
-    }
-    BOOST_CHECK(scheduled);
+    host.observe_actions([&](NodeId, Time, std::string_view, std::span<const Action> actions) {
+        for (const auto &action : actions) {
+            if (const auto *timer = std::get_if<ScheduleTimer>(&action); timer && timer->at == interval) scheduled = true;
+        }
+    });
+    host.admit(0, first);
     host.advance_to(interval - 1);
+    BOOST_CHECK(scheduled);
     BOOST_CHECK(class_of(host.stats(0), first) == BodyClass::open);
     host.advance_to(interval);
     BOOST_CHECK(class_of(host.stats(0), first) == BodyClass::active);
@@ -711,7 +715,9 @@ BOOST_AUTO_TEST_CASE(T18_return_step_is_unconditional_with_recovery_epoch_zero, 
     for (const auto peer : scripted.peers) {
         BodyRule lost;
         lost.status = BodyStatus::not_found;
-        lost.result_delay = 400000;
+        // §§7.1 row 7, 7.3: new disclosures keep registering donors, and the record tries each in turn, so a
+        // short delay lets all 37 fail inside the window.
+        lost.result_delay = 100000;
         lost.deliver_admission = false;
         host.body_rule(0, peer, y_id, lost);
     }
@@ -932,16 +938,21 @@ BOOST_AUTO_TEST_CASE(T18_automatic_idle_cut_runs_only_from_timer_with_one_transc
     const auto deadline_run = run(End::deadline);
     BOOST_REQUIRE(!reply_run.cuts.empty());
     BOOST_REQUIRE(!deadline_run.cuts.empty());
+    // §11.3: the first cut runs at TipChanged, which the harness delivers after the peers connect (§8.1). Every
+    // later one comes from the timer.
     for (const auto *each : {&reply_run, &malformed_run, &deadline_run}) {
-        for (const auto &cut : each->cuts) BOOST_CHECK_EQUAL(std::get<1>(cut), "timer");
+        BOOST_REQUIRE_GE(each->cuts.size(), 2U);
+        BOOST_CHECK_EQUAL(std::get<1>(each->cuts.front()), "tip");
+        BOOST_CHECK_EQUAL(std::get<0>(each->cuts.front()), 0);
+        for (std::size_t i = 1; i < each->cuts.size(); ++i) BOOST_CHECK_EQUAL(std::get<1>(each->cuts[i]), "timer");
     }
     // Which event ended the round changes nothing about cuts or polls. PeerMisbehaved aside, these
     // two runs have the same transcript.
     BOOST_CHECK(reply_run.cuts == malformed_run.cuts);
     BOOST_CHECK(reply_run.polls == malformed_run.polls);
     // Whatever ended the round, the body is reselected, and the next round advertises it again.
-    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts.front()), 1U);
-    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts.front()), 1U);
+    BOOST_CHECK_EQUAL(std::get<2>(reply_run.cuts[1]), 1U);
+    BOOST_CHECK_EQUAL(std::get<2>(deadline_run.cuts[1]), 1U);
 }
 
 // Mutation: a node that cuts more than once per disclosure, or coalesces disclosures, fails the exact

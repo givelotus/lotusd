@@ -752,6 +752,8 @@ BOOST_AUTO_TEST_CASE(T36_reorg_with_staggered_readmission_and_trim_yields_one_co
     // Mutation: forwarding a section's entries before its mark puts survivors into U as staggered
     // ordinary admissions, after the epoch-1 cut, and they miss it.
     JournalRig rig(64);
+    // §§8.1, 11.3: the epoch-1 cut runs only on a tip that's on, so D=37 before the reorg's TipChanged.
+    for (snowstorm::PeerId p = 1; p <= 37; ++p) (void)rig.node().apply(PeerConnected{p, PeerCaps{WIRE_VERSION, 1000, true}}, 1);
     const auto a = make_body(0x9101), b = make_body(0x9102), c = make_body(0x9103), d = make_body(0x9104);
     rig.admit(a);
     rig.admit(b);

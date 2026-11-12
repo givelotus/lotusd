@@ -889,8 +889,9 @@ BOOST_AUTO_TEST_CASE(T12_eight_simultaneous_donors_and_ninth_replacement) {
             h.body_rule(0, peer, item, rule);
         }
         // §8.1: on for the tip. One peer above 37 keeps rounds going after the disconnect below, so each round samples
-        // 37 of 38 and the nine are in most of them.
-        top_up(h, 0);
+        // 37 of 38 and the nine are in most of them. The fillers abstain, since silent slots would double each round's
+        // duration (§6.9) and the ninth donor would register after the window.
+        top_up_abstaining(h, 0);
         h.connect_wire(0, silent_peer());
         BOOST_REQUIRE(h.run_until(
             [&](const Host &host) {

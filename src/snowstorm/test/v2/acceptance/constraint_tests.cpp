@@ -367,8 +367,13 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
         d.await();
         const auto polls = d.polls();
+        // K=37 is odd: 36 voters split 18:18 on a, and the last slot abstains, as contested_tests does (§8.2).
         for (std::size_t i = 0; i < polls.size(); ++i) {
-            const auto claim_set = i < 16 ? IdSet{idc, ida, idb} : IdSet{idc, idb};
+            if (i == polls.size() - 1) {
+                d.send(polls[i], abstain_reply(polls[i].poll, oracle_wire::RESOURCE_LIMITED));
+                continue;
+            }
+            const auto claim_set = i < 18 ? IdSet{idc, ida, idb} : IdSet{idc, idb};
             auto claim = claim_of(claim_set, claim_set);
             claim.root = other_root(polls[i].poll.root);
             d.send(polls[i], diff_reply(polls[i], claim));

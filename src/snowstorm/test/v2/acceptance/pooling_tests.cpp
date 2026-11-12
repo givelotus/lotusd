@@ -350,7 +350,8 @@ BOOST_AUTO_TEST_CASE(T10_fake_failures_cleanup_all_references_and_repeated_sourc
             const auto claimed = std::set<ShortId>{c_id, real_id, fake_id};
             const auto malicious = f.host.connect_wire(0, honest_peer(claim_of(claimed), 500));
             const auto is_invalid = status == BodyStatus::invalid;
-            const auto first = failed(status, is_invalid ? BodyBinding::matched : BodyBinding::unbound, 4000,
+            // §8.4: 37 NO votes take the fake ID FINAL-out near t=4000, which ends its record, so the outcome lands first.
+            const auto first = failed(status, is_invalid ? BodyBinding::matched : BodyBinding::unbound, 2000,
                                       is_invalid ? std::optional<TxHash>{fake->tx_hash()} : std::nullopt);
             f.host.body_rule(0, malicious, fake_id, first);
             BodyRule valid;
