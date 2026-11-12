@@ -198,6 +198,7 @@ struct PeerState {
 struct EvPeerReady {
     NodeId peer;
     int64_t rtt_us;
+    bool outbound;
 };
 struct EvPeerGone {
     NodeId peer;
@@ -457,7 +458,7 @@ public:
     bool ReconcilesExclusively() const override {
         return m_exclusive && m_snowstorm_on.load(std::memory_order_relaxed);
     }
-    void OnPeerReady(NodeId peer, std::chrono::microseconds rtt) override
+    void OnPeerReady(NodeId peer, std::chrono::microseconds rtt, bool outbound) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     void OnPeerGone(NodeId peer) override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
     std::optional<std::string> OnMessage(NodeId peer, const std::string &type,
@@ -1350,8 +1351,9 @@ bool SnowstormHost::PushJob(Job job) {
 // ---------------------------------------------------------------------------
 // Producers: called on daemon threads, possibly holding daemon locks.
 
-void SnowstormHost::OnPeerReady(NodeId peer, std::chrono::microseconds rtt) {
-    Push(EvPeerReady{peer, std::max<int64_t>(rtt.count(), 1)});
+void SnowstormHost::OnPeerReady(NodeId peer, std::chrono::microseconds rtt,
+                                bool outbound) {
+    Push(EvPeerReady{peer, std::max<int64_t>(rtt.count(), 1), outbound});
 }
 
 void SnowstormHost::OnPeerGone(NodeId peer) {
@@ -1771,7 +1773,9 @@ void SnowstormHost::Execute(ss::Actions &actions) {
 void SnowstormHost::Handle(EvPeerReady &ev) {
     auto [peer, added]{m_peers.try_emplace(ev.peer)};
     if (!added) return;
-    peer->second.pollable = true;
+    // Polls go only to outbound peers. Inbound ones are still announced, so
+    // their polls are answered.
+    peer->second.pollable = ev.outbound;
     ss::PeerConnected connected;
     connected.peer = snowstorm::PeerId(ev.peer) + 1;
     connected.caps.protocol_version = ss::WIRE_VERSION;

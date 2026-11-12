@@ -2,12 +2,13 @@
 # Copyright (c) 2026 The Lotus developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Snowstorm is on for a tip only with 37 Snowstorm peers.
+"""Snowstorm is on for a tip only with 37 outbound Snowstorm peers.
 
-A node decides as each tip arrives. With fewer than 37 peers that
+A node decides as each tip arrives. With fewer than 37 outbound peers that
 negotiated Snowstorm and have left initial block download, it is off for the
 tip: it opens no rounds and relays transactions the ordinary way. With 37 it is
-on. Gaining or losing peers within a tip changes nothing until the next one.
+on. Peers that connected to it don't count, since it polls only the ones it
+chose. Gaining or losing peers within a tip changes nothing until the next one.
 
 The peers here are test peers that offer the feature and answer nothing, so the
 test watches the node's own state and the polls it sends. Node 1 doesn't run
@@ -71,7 +72,7 @@ class SnowstormFewPeersTest(SnowstormMesh, BitcoinTestFramework):
         self.generate(self.wallet, 110)
         self.peers = []
 
-        self.log.info("With 36 Snowstorm peers, a tip is off")
+        self.log.info("With 36 outbound Snowstorm peers, a tip is off")
         self.add_outbound(SAMPLE_SIZE - 1)
         self.wait_until(lambda: self.state()[1] == SAMPLE_SIZE - 1)
         self.new_tip()
@@ -110,6 +111,17 @@ class SnowstormFewPeersTest(SnowstormMesh, BitcoinTestFramework):
         self.add_outbound(1, state=STATE_EXCLUSIVE)
         self.new_tip()
         assert_equal(self.state(), (False, SAMPLE_SIZE - 1, False))
+
+        self.log.info("Peers that connected to the node don't count")
+        self.drop(len(self.peers))
+        self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
+        for _ in range(SAMPLE_SIZE):
+            self.peers.append(self.add_inbound_snowstorm_peer(node))
+        self.wait_until(lambda: self.info(node)["host"]["peers"] == SAMPLE_SIZE)
+        self.new_tip()
+        assert_equal(self.state(), (False, 0, False))
+        self.assert_ordinary_relay()
+        assert_equal(self.polls(), 0)
 
 
 if __name__ == '__main__':

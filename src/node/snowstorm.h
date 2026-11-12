@@ -123,8 +123,14 @@ public:
      */
     virtual bool ReconcilesExclusively() const = 0;
 
-    //! The peer negotiated Snowstorm and has a measured round trip.
-    virtual void OnPeerReady(NodeId peer, std::chrono::microseconds rtt) = 0;
+    /**
+     * A peer that negotiated Snowstorm, is past initial block download and
+     * has a measured round trip.
+     * Only an outbound one may be sampled: who connects inbound is the
+     * connecting side's choice, so an attacker could fill a sample that way.
+     */
+    virtual void OnPeerReady(NodeId peer, std::chrono::microseconds rtt,
+                             bool outbound) = 0;
     //! The connection is gone. Everything it sent earlier is delivered first.
     virtual void OnPeerGone(NodeId peer) = 0;
     /**
