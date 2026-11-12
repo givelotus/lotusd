@@ -264,16 +264,28 @@ bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, Pee
     if (table.size() + shared >= limits_.max_failure_marks) suspended_ = true;
     return true;
 }
+/** §7.3: a record that can hold a refused ID: a current-epoch target with its item. A dormant or
+ * idle record has none, so a refusal still ends it. */
+bool SnowstormNode::Impl::live_record(ShortId id, const Record &record) const {
+    return record.recovery_epoch == epoch_ && !is_idle() && items_.count(id) != 0;
+}
+/** §7.3: the ID moves from P to N. Its hash, donors and item stay, FINAL-in included, so it votes
+ * on as before; it never waits and never vetoes. */
+void SnowstormNode::Impl::make_refused(ShortId id, Record &record, const TxHash &hash) {
+    if (record.has_token && record.state == RecordState::in_flight) tokens_.erase(record.token);
+    record.has_token = false;
+    clear_deadline(id, record);
+    record.waited = false;
+    record.refused = true;
+    hashes_[id] = hash;
+    record.state = RecordState::refused;
+    record.in_flight = 0;
+}
 /** §7.6, the one seam: everything that depends on [D6] is this row of §7.3. A later version that
  * adopts replacement would add a host action here, and no other rule consults a refusal. */
 void SnowstormNode::Impl::outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash) {
-    const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in) {
-        hashes_[id] = hash;
-        enter_final_wait(id, record);
-        return;
-    }
-    end_record(id, true);
+    if (live_record(id, record)) make_refused(id, record, hash);
+    else end_record(id, true);
     add_mark(local_rejected_, id, donor, false);
 }
 /** §7.3: stored within the locally rejected limit, and not a mark in §12's sense. */
@@ -318,13 +330,8 @@ void SnowstormNode::Impl::clear_budget_backoff() {
 void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints) {
     enter_hold_backoff(id);
     apply_hold_limit_marks(outpoints);
-    const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in) {
-        hashes_[id] = hash;
-        enter_final_wait(id, record);
-    } else {
-        end_record(id, true);
-    }
+    if (live_record(id, record)) make_refused(id, record, hash);
+    else end_record(id, true);
     recompute_candidate();
 }
 /** §7.3: a transient limit. The ID backs off, and the pair stays in ordinary voting. */
@@ -333,13 +340,8 @@ void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const 
     // §7.3: a node-wide limit backs off every donor of the ID, so donors can't each refetch at once.
     if (scope == HoldScope::donor) enter_budget_backoff(donor, id);
     else enter_hold_backoff(id);
-    const auto item = items_.find(id);
-    if (item != items_.end() && item->second.finality == Finality::final_in) {
-        hashes_[id] = hash;
-        enter_final_wait(id, record);
-    } else {
-        end_record(id, true);
-    }
+    if (live_record(id, record)) make_refused(id, record, hash);
+    else end_record(id, true);
 }
 /** §7.3: the outcome's lists. `conflict_outpoints` is required on hold_limit and illegal everywhere
  * else: ascending, unique, nonempty, limited. `hold_scope` is required on hold_budget and illegal
@@ -420,6 +422,7 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         tokens_.erase(token);
         record.state = RecordState::awaiting_admission;
         record.in_flight = 0;
+        record.refused = false;  // The host holds the body now, so a refetched ID leaves N.
         hashes_[id] = *event.body_tx_hash;
         {
             const auto limit = config_.awaiting_admission_limit;
@@ -475,10 +478,22 @@ void SnowstormNode::Impl::expire_records() {
         }
     }
 }
-/** §7.5: at each round end, a waiting record with a usable donor and retries left fetches again. */
+/** §7.5: at each round end, a waiting record with a usable donor and retries left fetches again.
+ * §7.3: a refused ID that isn't locally rejected refetches, with its expected hash, from the
+ * first known usable donor with no backoff. */
 void SnowstormNode::Impl::retry_waiting_records() {
     if (suspended_) return;
     for (auto &[id, record] : records_) {
+        if (record.state == RecordState::refused) {
+            if (local_rejected_.count(id) != 0) continue;
+            for (const auto donor : record.donors) {
+                if (usable_donor(id, donor) && !backed_off(donor, id)) {
+                    start_fetch(id, record, donor);
+                    break;
+                }
+            }
+            continue;
+        }
         if (record.state != RecordState::final_in_waiting || record.retries >= config_.max_final_in_retries) continue;
         for (const auto donor : record.donors) {
             if (usable_donor(id, donor)) {
@@ -490,12 +505,23 @@ void SnowstormNode::Impl::retry_waiting_records() {
     }
 }
 /** §7.5: a live FINAL-in Pending item vetoes freeze until its own exits. A twin body that joined the
- * item under §7.1 row 2 isn't one of them, so the record and its veto stay. */
+ * item under §7.1 row 2 isn't one of them, so the record and its veto stay. A refused ID never vetoes. */
 bool SnowstormNode::Impl::final_in_pending() const {
     for (const auto &[id, item] : items_) {
-        if (item.pending && item.finality == Finality::final_in) return true;
+        if (!item.pending || item.finality != Finality::final_in) continue;
+        if (const auto record = records_.find(id); record != records_.end() && record->second.refused) continue;
+        return true;
     }
     return false;
+}
+/** §§5.4, 5.5: a performed cut's return step and a freeze end every refused ID, marks and backoffs kept. */
+void SnowstormNode::Impl::end_refused_records() {
+    for (auto it = records_.begin(); it != records_.end();) {
+        const auto id = it->first;
+        const bool refused = it->second.refused;
+        ++it;
+        if (refused) end_record(id, true);
+    }
 }
 /** §7.4: a disconnect cancels this peer's in-flight tokens. No mark and no charge is made, and an
  * awaiting record is untouched, because the host still owes its notification. */
