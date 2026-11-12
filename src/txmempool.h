@@ -608,7 +608,8 @@ public:
     TxMempoolInfo info(const TxId &txid) const;
 
     /**
-     * Returns info for a transaction if its entry_sequence < last_sequence
+     * Returns info for a transaction if its entry_sequence < last_sequence.
+     * Lock-free, like info(); the entry sequence is immutable.
      */
     TxMempoolInfo info_for_relay(const TxId &txid,
                                  uint64_t last_sequence) const;
