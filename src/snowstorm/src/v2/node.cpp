@@ -324,6 +324,7 @@ Stats SnowstormNode::Impl::stats() const {
         if (const auto hash = hashes_.find(id); hash != hashes_.end()) o.expected_tx_hash = hash->second;
         o.donors = record.donors;
         o.retries = record.retries;
+        if (record.refused) ++s.refused_ids;
         s.records.push_back(std::move(o));
         donor_records += record.donors.size();
         donor_capacity += record.donors.capacity();

@@ -35,8 +35,9 @@ struct ItemObservation {
     std::uint64_t run_score{};
     Finality finality{Finality::none};
 };
-/** §7.2: state of a per-ID recovery record. */
-enum class RecordState : std::uint8_t { in_flight, awaiting_admission, final_in_waiting };
+/** §7.2: state of a per-ID recovery record. `refused` holds a refused ID in N with no fetch in
+ * flight; a refetch of it is `in_flight`. */
+enum class RecordState : std::uint8_t { in_flight, awaiting_admission, final_in_waiting, refused };
 /** §7.2: one recovery record; `recovery_epoch` is the target it can still associate with, or
  * 0 for a record created while idle. */
 struct RecordObservation {
@@ -191,6 +192,8 @@ struct Stats {
     bool idle{true};
     /** §8.1: whether Snowstorm is on for this tip: D>=37 at its TipChanged. False before a tip. */
     bool snowstorm_on{};
+    /** §7.3: the size of N, the refused IDs held with their hash and no body, a refetch included. */
+    std::uint64_t refused_ids{};
     bool resync_pending{};
     bool suspended_unadmitted{};
     JournalSeq last_journal_seq{};

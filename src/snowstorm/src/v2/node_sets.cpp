@@ -975,6 +975,8 @@ void SnowstormNode::Impl::freeze() {
     prefix_index_.emplace(prefix_root_, k);
     // Released first, so no ref_delta runs against replies that are about to go.
     release_round();
+    // §5.5: a refused ID ends here. W holds bodies only, so none is in E_k.
+    end_refused_records();
     make_records_dormant();
     clear_repairs();
     // §5.5 step 2: the bodies returning to U lose their items, and with them any name. A drop that
