@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.39 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.40 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -856,3 +856,9 @@ Where this section differs from an earlier one, this section wins.
 | One key per TxId (new) | A refused ID and its active variant are never both in `W`; a variant refused for `hold_budget` beside a live variant shares its outpoints and is contested once the bound's rounds and `contested_min_time` have both passed; a refused variant counts as a tracked spender for the denial-bit rules; an admitted variant of an absent member is effectively OUT; `not_found` with a `body_txid` is legal and ignores it; a failed repair fetch ends its record |
 | Waiting retry (changed) | A §7.5 retry carries no expected hash; cases expecting one are removed |
 | Off-tip cut (new) | A requested cut on a tip that's off returns `performed=false`, with no error and no change |
+
+## Changes for contract v5.40
+
+| Group | Change |
+|---|---|
+| Row 2 twin (changed) | Remove any case of a waiting FINAL-in record with a row 2 twin; it's unreachable. A twin joins an `awaiting_admission` record, whose veto it doesn't lift until that record ends, or a refused ID's item, and keeps the item when that record ends. A capacity refusal that ends a FINAL-in record emits `final_in_wait_abandoned` |
