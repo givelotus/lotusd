@@ -59,6 +59,12 @@ struct PoolJob {
     BlockHash parent_id{BlockHash()};
     uint32_t nBits{0};
     uint256 network_target;
+    /**
+     * The share target handed out with this job. Shares on this job are
+     * judged against it, whatever vardiff does to the worker's target later.
+     * It is never harder than network_target.
+     */
+    uint256 share_target;
     int64_t created_time{0};
     uint64_t block_size{0};
     Amount block_reward{Amount::zero()};
@@ -70,6 +76,21 @@ struct PoolJob {
     bool block_sealed{false};
     std::unordered_set<uint64_t> submitted_nonces;
 };
+
+/**
+ * Parse a pool number parameter: a non-negative JSON integer, a string of
+ * decimal digits, or "0x" followed by hex digits, and at most 2^64 - 1.
+ * Anything else,
+ * including hex digits without "0x", is refused.
+ */
+std::optional<uint64_t> ParsePoolUint64(const UniValue &val);
+
+/**
+ * Parse a pool number parameter: a non-negative JSON integer, a string of
+ * decimal digits, or "0x" followed by 1 to 16 hex digits. Anything else,
+ * including hex digits without "0x", is refused.
+ */
+std::optional<uint64_t> ParsePoolUint64(const UniValue &val);
 
 /**
  * Per-worker state tracked by the built-in mining pool.

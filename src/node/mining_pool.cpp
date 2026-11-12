@@ -47,6 +47,7 @@
 #include <validationinterface.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -75,6 +76,33 @@ UniValue ShareSubmissionResult::ToUniValue() const {
     obj.pushKV("newsletter_credits_usd_cents", newsletter_credits_usd_cents);
     obj.pushKV("subscription_unlocked", subscription_unlocked);
     return obj;
+}
+
+std::optional<uint64_t> ParsePoolUint64(const UniValue &val) {
+    if (!val.isNum() && !val.isStr()) {
+        return std::nullopt;
+    }
+    const std::string_view s{val.getValStr()};
+    std::string_view digits = s;
+    int base = 10;
+    if (val.isStr() && (s.starts_with("0x") || s.starts_with("0X"))) {
+        digits = s.substr(2);
+        base = 16;
+    }
+    const auto is_digit = [base](char c) {
+        return IsDigit(c) ||
+               (base == 16 && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')));
+    };
+    if (digits.empty() || !std::all_of(digits.begin(), digits.end(), is_digit)) {
+        return std::nullopt;
+    }
+    uint64_t out{0};
+    const auto [end, error] =
+        std::from_chars(digits.data(), digits.data() + digits.size(), out, base);
+    if (end != digits.data() + digits.size() || error != std::errc{}) {
+        return std::nullopt;
+    }
+    return out;
 }
 
 MiningPoolManager::MiningPoolManager() = default;
@@ -642,6 +670,12 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     job_slot.parent_id = tmpl.prev_block_hash;
     job_slot.nBits = nBits;
     job_slot.network_target = network_target;
+    // Never ask for shares harder than a block: a hash between the two
+    // targets would be neither a share nor a submitted block.
+    job_slot.share_target =
+        UintToArith256(worker.share_target) < UintToArith256(network_target)
+            ? network_target
+            : worker.share_target;
     job_slot.created_time = curtime;
     job_slot.block_size = blocksize;
     job_slot.block_reward = blockReward;
@@ -687,9 +721,9 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     result.pushKV("nonce_prefix", static_cast<uint64_t>(worker.nonce_prefix));
     result.pushKV("nonce_prefix_hex",
                   strprintf("%06x", worker.nonce_prefix));
-    result.pushKV("share_target", worker.share_target.GetHex());
+    result.pushKV("share_target", job_slot.share_target.GetHex());
     result.pushKV("network_target", network_target.GetHex());
-    result.pushKV("target", worker.share_target.GetHex());
+    result.pushKV("target", job_slot.share_target.GetHex());
     result.pushKV("coinbase_tx_hex", EncodeHexTx(*coinbaseRef));
     result.pushKV("coinbase_outputs", std::move(coinbase_outputs));
     result.pushKV("operator_fee_bps", job_slot.operator_fee_bps);
@@ -776,12 +810,18 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         const BlockHash pow_hash = header.GetHash();
         result.share_hash = pow_hash;
 
+        // A hash that meets the network target is a block, and so always a
+        // share. Otherwise it is judged against the target its job was
+        // issued with, not the worker's current one.
+        const bool meets_network =
+            CheckProofOfWork(pow_hash, header.nBits, consensusParams);
         lotus::v2::Hash pow_bytes{};
         std::memcpy(pow_bytes.data(), pow_hash.begin(), 32);
         lotus::v2::Hash share_target_bytes{};
-        std::memcpy(share_target_bytes.data(), worker.share_target.begin(), 32);
+        std::memcpy(share_target_bytes.data(), job.share_target.begin(), 32);
 
-        if (!lotus::v2::MeetsTarget(pow_bytes, share_target_bytes)) {
+        if (!meets_network &&
+            !lotus::v2::MeetsTarget(pow_bytes, share_target_bytes)) {
             ++worker.rejected_shares;
             ++m_total_rejected_shares;
             result.accepted = false;
@@ -795,7 +835,7 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
         job.submitted_nonces.insert(nNonce);
 
         const double share_diff =
-            ComputeShareDifficulty(worker.share_target, consensusParams.powLimit);
+            ComputeShareDifficulty(job.share_target, consensusParams.powLimit);
 
         PPLNSShare pplns_entry;
         pplns_entry.worker_id = worker.worker_id;
@@ -833,8 +873,7 @@ ShareSubmissionResult MiningPoolManager::SubmitShare(
              worker.accepted_shares > 0);
 
         // Check if this share ALSO satisfies the full network target
-        if (!job.block_sealed &&
-            CheckProofOfWork(pow_hash, header.nBits, consensusParams)) {
+        if (!job.block_sealed && meets_network) {
             candidate_block = std::make_shared<CBlock>(header);
             candidate_block->vtx.reserve(1 + job.template_txs.size());
             candidate_block->vtx.push_back(job.coinbase_tx);

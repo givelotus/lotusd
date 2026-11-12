@@ -125,6 +125,26 @@ uint64_t FindHighHashNonce(CBlockHeader header, uint32_t nonce_prefix,
     return 0;
 }
 
+/**
+ * Find a nonce with the given prefix whose hash meets `meets` but not
+ * `misses`, and, unless `allow_block`, does not meet `network_target`.
+ */
+uint64_t FindNonceBetween(CBlockHeader header, uint32_t nonce_prefix,
+                          const uint256 &meets, const uint256 &misses,
+                          const uint256 &network_target, bool allow_block) {
+    const uint64_t base = static_cast<uint64_t>(nonce_prefix) << 40;
+    for (uint64_t local = 1; local < 1000000; ++local) {
+        header.nNonce = base | local;
+        const BlockHash h = header.GetHash();
+        if (HashMeetsTarget(h, meets) && !HashMeetsTarget(h, misses) &&
+            (allow_block || !HashMeetsTarget(h, network_target))) {
+            return header.nNonce;
+        }
+    }
+    BOOST_FAIL("Failed to find a nonce between the two targets");
+    return 0;
+}
+
 } // namespace
 
 struct MiningPoolTestSetup : TestChain100Setup {
@@ -998,6 +1018,135 @@ BOOST_AUTO_TEST_CASE(shutdown_drains_node_dependent_work) {
     BOOST_CHECK_THROW(
         pool->SubmitShare(config, m_node, 1, "late", std::nullopt, 0),
         std::runtime_error);
+}
+
+// A share is judged against the share target of the job it was mined on.
+// Vardiff changes to the worker's target apply to later jobs only.
+BOOST_AUTO_TEST_CASE(share_judged_against_its_job_target) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const auto job = pool->GetMiningJobJSON(config, m_node, "job-target");
+    CBlockHeader header;
+    BOOST_REQUIRE(
+        DecodeHexBlockHeader(header, job.find_value("header_hex").get_str()));
+    const auto job_target = uint256S(job.find_value("share_target").get_str());
+    const auto net_target =
+        uint256S(job.find_value("network_target").get_str());
+    const auto prefix = job.find_value("nonce_prefix").getInt<uint32_t>();
+    const auto job_id = job.find_value("job_id_num").getInt<uint64_t>();
+
+    // The worker's target tightens after the job was issued, as vardiff
+    // does after an accepted share.
+    const uint256 tighter = ArithToUint256(
+        (UintToArith256(job_target) - UintToArith256(net_target)) / 2 +
+        UintToArith256(net_target));
+    pool->SetWorkerShareTarget("job-target", tighter, config);
+
+    // A hash that meets the job's target but not the worker's new one is
+    // still a valid share for this job.
+    const uint64_t nonce = FindNonceBetween(header, prefix, job_target, tighter,
+                                            net_target, false);
+    const auto res = pool->SubmitShare(config, m_node, job_id, "job-target",
+                                       std::nullopt, nonce);
+    BOOST_CHECK_EQUAL(res.reason, "accepted");
+    BOOST_CHECK(res.accepted);
+
+    // The next job carries the worker's new target.
+    const auto next = pool->GetMiningJobJSON(config, m_node, "job-target");
+    BOOST_CHECK(UintToArith256(uint256S(
+                    next.find_value("share_target").get_str())) <=
+                UintToArith256(tighter));
+}
+
+// A job's share target is never harder than its network target, and a hash
+// that meets the network target is always a block, whatever the worker's
+// share target says.
+BOOST_AUTO_TEST_CASE(share_target_never_harder_than_network_target) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const auto first = pool->GetMiningJobJSON(config, m_node, "hard-worker");
+    const auto net_target =
+        uint256S(first.find_value("network_target").get_str());
+    const uint256 harder =
+        ArithToUint256(UintToArith256(net_target) >> 4);
+
+    // Vardiff, or an override, sets a share target harder than the network
+    // target. The job must not hand it out.
+    pool->SetWorkerShareTarget("hard-worker", harder, config);
+    const auto job = pool->GetMiningJobJSON(config, m_node, "hard-worker");
+    BOOST_CHECK_EQUAL(job.find_value("network_target").get_str(),
+                      net_target.GetHex());
+    BOOST_CHECK(
+        UintToArith256(uint256S(job.find_value("share_target").get_str())) >=
+        UintToArith256(net_target));
+
+    // Even when the worker's target is made harder after the job was
+    // issued, a hash between the two targets is a block.
+    CBlockHeader header;
+    BOOST_REQUIRE(
+        DecodeHexBlockHeader(header, job.find_value("header_hex").get_str()));
+    const auto prefix = job.find_value("nonce_prefix").getInt<uint32_t>();
+    const auto job_id = job.find_value("job_id_num").getInt<uint64_t>();
+    pool->SetWorkerShareTarget("hard-worker", harder, config);
+    const uint64_t nonce =
+        FindNonceBetween(header, prefix, net_target, harder, net_target, true);
+    const auto res = pool->SubmitShare(config, m_node, job_id, "hard-worker",
+                                       std::nullopt, nonce);
+    BOOST_CHECK_EQUAL(res.reason, "accepted");
+    BOOST_CHECK(res.block_found);
+    LOCK(cs_main);
+    BOOST_CHECK_EQUAL(m_node.chainman->ActiveHeight(), 101);
+}
+
+// Pool numbers are a JSON integer, a string of decimal digits, or "0x"
+// followed by hex digits. Anything else is refused, rather than having its
+// base guessed from the digits it happens to contain.
+BOOST_AUTO_TEST_CASE(pool_number_parameters_are_unambiguous) {
+    const Config &config = GetConfig();
+    auto pool = node::GetMiningPool(m_node);
+    const auto job = pool->GetMiningJobJSON(config, m_node, "parse-worker");
+    const std::string job_id = job.find_value("job_id").get_str();
+    auto submit = [&](const UniValue &nonce) {
+        JSONRPCRequest req;
+        req.context = &m_node;
+        req.strMethod = "submitminingshare";
+        req.params = UniValue(UniValue::VARR);
+        req.params.push_back(job_id);
+        req.params.push_back("parse-worker");
+        req.params.push_back(nonce);
+        return tableRPC.execute(config, req);
+    };
+    auto refused = [&](const UniValue &nonce) {
+        try {
+            submit(nonce);
+        } catch (const UniValue &err) {
+            return err.find_value("code").getInt<int>() ==
+                   RPC_INVALID_PARAMETER;
+        } catch (...) {
+            return false;
+        }
+        return false;
+    };
+
+    // Accepted forms reach the pool (the share itself may be rejected).
+    BOOST_CHECK_NO_THROW(submit(UniValue(uint64_t{1234})));
+    BOOST_CHECK_NO_THROW(submit("1235"));
+    BOOST_CHECK_NO_THROW(submit("0000000000001236"));
+    BOOST_CHECK_NO_THROW(submit("0x0000000000001237"));
+    BOOST_CHECK_NO_THROW(submit("0XABCDEF"));
+
+    // Hex digits without "0x" are not guessed to be hex.
+    BOOST_CHECK(refused("00000000deadbeef"));
+    BOOST_CHECK(refused("abc"));
+    // Malformed or out of range.
+    for (const char *bad : {"", "0x", "-1", "+1", " 1", "1 ", "1.5", "0x-1",
+                            "0x10000000000000000", "18446744073709551616"}) {
+        BOOST_CHECK_MESSAGE(refused(bad), bad);
+    }
+    BOOST_CHECK(refused(UniValue(-1)));
+    UniValue fraction;
+    BOOST_REQUIRE(fraction.read("1.5"));
+    BOOST_CHECK(refused(fraction));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

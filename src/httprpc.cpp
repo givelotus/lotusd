@@ -679,37 +679,11 @@ ParseURIQueryParams(std::string_view uri) {
 }
 
 static bool ParseUint64FromUniValue(const UniValue &val, uint64_t &out) {
-    if (val.isNum()) {
-        out = val.getInt<uint64_t>();
-        return true;
-    }
-    if (!val.isStr()) {
+    const auto parsed = lotus::v2::node::ParsePoolUint64(val);
+    if (!parsed) {
         return false;
     }
-    std::string s{TrimStringView(val.get_str())};
-    if (s.empty()) {
-        return false;
-    }
-    int base = 10;
-    if (s.rfind("0x", 0) == 0 || s.rfind("0X", 0) == 0) {
-        s = s.substr(2);
-        base = 16;
-    } else {
-        for (char c : s) {
-            if ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-                base = 16;
-                break;
-            }
-        }
-    }
-    char *endptr = nullptr;
-    errno = 0;
-    const unsigned long long parsed =
-        std::strtoull(s.c_str(), &endptr, base);
-    if (errno != 0 || endptr == s.c_str() || *endptr != '\0') {
-        return false;
-    }
-    out = static_cast<uint64_t>(parsed);
+    out = *parsed;
     return true;
 }
 

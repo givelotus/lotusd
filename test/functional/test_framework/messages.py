@@ -3388,7 +3388,9 @@ class TestFrameworkMessages(unittest.TestCase):
         of deserialization-serialization.
         """
 
-        # Extracted from proof_tests.cpp
+        # Extracted from proof_tests.cpp, in the V2 proof format: an empty
+        # treasury vote, and the master signature redone over the new
+        # limited proof id.
         proof_hex = (
             "d97587e6c882615796011ec8f9a7b1c621023beefdde700a6bc02036335b4df141"
             "c8bc67bb05a971f5ac2745fd683797dde30169a79ff23e1d58c64afad42ad81cff"
@@ -3397,8 +3399,9 @@ class TestFrameworkMessages(unittest.TestCase):
             "804534ca1f5e22670be3df5cbd5957d8dd83d05c8f17eae391f0e7ffdce4fb3def"
             "adb7c079473ebeccf88c1f8ce87c61e451447b89c445967335ffd1aadef4299823"
             "21023beefdde700a6bc02036335b4df141c8bc67bb05a971f5ac2745fd683797dd"
-            "e3ac7b0b7865200f63052ff980b93f965f398dda04917d411dd46e3c009a5fef35"
-            "661fac28779b6a22760c00004f5ddf7d9865c7fead7e4a840b947939590261640f"
+            "e3ac003626a4f7d342cbf6c6b8b05dfd1fa6eaf4675e619ea750ad4ef1760604b2"
+            "ce9fb977ac1b76afb7fd37f709120ada2809f6399936a4c40d737ca375aade79ac"
+            "a3"
         )
 
         avaproof = FromHex(AvalancheProof(), proof_hex)
@@ -3406,7 +3409,7 @@ class TestFrameworkMessages(unittest.TestCase):
 
         self.assertEqual(
             uint256_hex(avaproof.proofid),
-            "455f34eb8a00b0799630071c0728481bdb1653035b1484ac33e974aa4ae7db6d",
+            "b68d823922f2bb063224b285fd656de65af23df67892c7a3784808411c9d255a",
         )
         self.assertEqual(avaproof.sequence, 6296457553413371353)
         self.assertEqual(avaproof.expiration, -4129334692075929194)
@@ -3428,7 +3431,7 @@ class TestFrameworkMessages(unittest.TestCase):
         self.assertEqual(
             avaproof.signature,
             b64decode(
-                "ewt4ZSAPYwUv+YC5P5ZfOY3aBJF9QR3UbjwAml/vNWYfrCh3m2oidgwAAE9d332YZcf+rX5KhAuUeTlZAmFkDw=="
+                "Niak99NCy/bGuLBd/R+m6vRnXmGep1CtTvF2BgSyzp+5d6wbdq+3/Tf3CRIK2igJ9jmZNqTEDXN8o3Wq3nmsow=="
             ),
         )
 
