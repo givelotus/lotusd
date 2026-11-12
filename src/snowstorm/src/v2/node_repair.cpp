@@ -324,7 +324,7 @@ bool SnowstormNode::Impl::repair_outcome(const BodyOutcome &event) {
         error_ = ApiError::host_contract_error;
         return true;
     }
-    if (!valid_conflict_outpoints(event)) {
+    if (!valid_conflict_outpoints(event) || !valid_body_txid(event)) {
         error_ = ApiError::host_contract_error;
         return true;
     }

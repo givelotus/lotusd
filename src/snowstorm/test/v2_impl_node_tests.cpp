@@ -940,6 +940,7 @@ BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     refused.refusal = RefusalReason::hold_budget;
     refused.hold_scope = HoldScope::node;
     refused.body_tx_hash = stranger->tx_hash();
+    refused.body_txid = stranger->txid();
     node.apply(refused, ++now);
     const auto state = [&] { return node.stats().records.at(0).state; };
     BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
@@ -1427,6 +1428,7 @@ BodyOutcome refused_outcome(const FetchBody &fetch, const TxHandle &body, Refusa
     outcome.status = BodyStatus::refused;
     outcome.binding = BodyBinding::matched;
     outcome.body_tx_hash = body->tx_hash();
+    outcome.body_txid = body->txid();
     outcome.refusal = reason;
     if (reason == RefusalReason::hold_budget) outcome.hold_scope = HoldScope::donor;
     return outcome;
@@ -4111,6 +4113,7 @@ BOOST_AUTO_TEST_CASE(hold_scope_is_required_with_hold_budget_and_illegal_otherwi
             BOOST_REQUIRE(fetch);
             auto outcome = refused_outcome(*fetch, body, row.reason);
             outcome.status = row.status;
+            if (row.status != BodyStatus::refused) outcome.body_txid.reset();
             outcome.hold_scope = row.scope;
             if (row.reason == RefusalReason::hold_limit) outcome.conflict_outpoints = {body->spent_inputs().front()};
             const auto before = node.stats();
@@ -4127,6 +4130,34 @@ BOOST_AUTO_TEST_CASE(hold_scope_is_required_with_hold_budget_and_illegal_otherwi
             BOOST_CHECK_EQUAL(node.stats().counters.hold_budget_refusals, 1U);
         }
     }
+}
+/** §7.3: `body_txid` is required on a refused row, illegal on the other rows with a body and ignored on
+ * not_found. A violation changes nothing, so the token stays live. */
+BOOST_AUTO_TEST_CASE(body_txid_is_required_on_refused_rows_only) {
+    auto node = connected_node(PEERS);
+    const auto body = tx(2);
+    node.apply(tip_event({{tx(1), 1}}), 0);
+    const auto fetch = disclose_one(node, 2, body, 1, 2);
+    BOOST_REQUIRE(fetch);
+    auto missing = refused_outcome(*fetch, body, RefusalReason::policy);
+    missing.body_txid.reset();
+    node.apply(missing, 3);
+    BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    for (const auto status : {BodyStatus::admitted, BodyStatus::held, BodyStatus::invalid}) {
+        auto extra = refused_outcome(*fetch, body, RefusalReason::resource);
+        extra.status = status;
+        node.apply(extra, 3);
+        BOOST_CHECK(node.last_error() == ApiError::host_contract_error);
+    }
+    BOOST_CHECK_EQUAL(node.stats().records.size(), 1U);
+    BOOST_CHECK(node.stats().records[0].state == RecordState::in_flight);
+    // On not_found the field is ignored.
+    BodyOutcome lost;
+    lost.fetch_id = fetch->fetch_id;
+    lost.status = BodyStatus::not_found;
+    lost.body_txid = body->txid();
+    node.apply(lost, 4);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
 }
 /** §5.4: `min_cut_interval` delays only a cut that returns no body. A parent fetched after its child
  * leaves both active and out of W, so when the anchor goes the cut runs at the next timer however long

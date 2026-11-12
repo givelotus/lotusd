@@ -330,6 +330,7 @@ private:
     detail::OutpointMark *mark_record(const OutPointKey &outpoint);
     void apply_hold_limit_marks(std::span<const OutPointKey> outpoints);
     bool valid_conflict_outpoints(const BodyOutcome &event) const;
+    static bool valid_body_txid(const BodyOutcome &event);
     void update_bucket_adoption();
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
