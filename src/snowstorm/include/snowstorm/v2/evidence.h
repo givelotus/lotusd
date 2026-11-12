@@ -22,7 +22,7 @@ namespace snowstorm::v2 {
 inline constexpr std::uint32_t SCORE_FRACTION_BITS{4};
 /** §8.3: fractional bits of the integer mass recursion, so Q=2^120. */
 inline constexpr std::uint32_t MASS_FRACTION_BITS{120};
-/** §1.4: the largest supported sample_size. */
+/** §8.3: the largest K the run table generator supports. The core samples SAMPLE_SIZE. */
 inline constexpr std::uint32_t MAX_SAMPLE_SIZE{128};
 /** §8.3: a table with any longer required run is infeasible. */
 inline constexpr std::uint32_t MAX_RUN_LENGTH{4096};
@@ -33,9 +33,10 @@ inline constexpr std::uint64_t NO_RUN_THRESHOLD{UINT64_MAX};
 /** §8.3: min{y : Pr[Binomial(K,(1+beta)/2) >= y] < 1/2}. Requires 3<=K<=MAX_SAMPLE_SIZE and
  * 0<=beta<1/3. Returns invalid_argument otherwise, with `threshold` unchanged. */
 ApiError success_threshold(std::uint32_t k, Rational beta, std::uint32_t &threshold) noexcept;
-/** §§8.2,8.3: provisional v5.36 vote thresholds, derived from K and a. `t_in` is a at K=7 and 8
- * and a+1 from K=9. K is at least 7 (§8.1). Only K=37 has been simulated at scale, giving 24, 19
- * and 31. */
+/** §8.1: K. Every round samples exactly this many pollable peers. */
+inline constexpr std::uint32_t SAMPLE_SIZE{37};
+/** §§8.2,8.3: provisional v5.40 vote thresholds, derived from K and a. K is 37 (§8.1), giving
+ * t_in=a+1=24, t_out=19 and a FINAL-in gate of 31. */
 struct VoteThresholds {
     std::uint32_t t_in{};
     std::uint32_t t_out{};
@@ -43,7 +44,7 @@ struct VoteThresholds {
 };
 constexpr VoteThresholds vote_thresholds(std::uint32_t k, std::uint32_t a) noexcept {
     const std::uint32_t five_sixths = (5 * k + 5) / 6;
-    return {k <= 8 ? a : a + 1, k / 2 + 1, a > five_sixths ? a : five_sixths};
+    return {a + 1, k / 2 + 1, a > five_sixths ? a : five_sixths};
 }
 /** §8.2: the plurality floor when `conflict_plurality_floor` is zero. */
 constexpr std::uint32_t default_plurality_floor(std::uint32_t k) noexcept { return k - k / 5; }
@@ -86,12 +87,8 @@ ApiError build_run_table(Rational beta, Rational epsilon, std::uint32_t max_k, R
  * it cannot allocate or fail, and is false for any K or length outside the table. */
 bool run_qualifies(const RunTable &table, std::uint32_t k, RunScope scope,
                    std::uint64_t run_length, std::uint64_t run_score) noexcept;
-/** §8.5: the bound at K when `contested_bound` is zero: max(30, L+18), where L is the smallest
- * root run length that qualifies with every round at y=K-floor(K/5), or at y=K if that never
- * does. On the built-in table: 69, 43, 38, 73, 47, 47, 37, 34, 50, 39 at K=7 to 16, and 30 from
- * K=26 up, so 30 at K=37. Provisional. 0 outside the table. A table lookup: it cannot allocate
- * or fail. */
-std::uint32_t default_contested_bound(const RunTable &table, std::uint32_t k) noexcept;
+/** §8.5: the bound when `contested_bound` is zero. Provisional. */
+inline constexpr std::uint32_t DEFAULT_CONTESTED_BOUND{30};
 /** §6.9: normal round duration: min(max_duration, max(1, deadline_factor times the
  * threshold-th smallest of `estimates`)), with checked saturating arithmetic. */
 ApiError normal_round_duration(std::span<const Time> estimates, std::uint32_t threshold,

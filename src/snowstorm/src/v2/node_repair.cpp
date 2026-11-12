@@ -147,6 +147,8 @@ void SnowstormNode::Impl::handle_repair_request(PeerId peer, detail::PeerState &
         send_abstain(peer, header, AbstainReason::tip_mismatch);
         return;
     }
+    // §§6.12, 8.1: a tip that's off gives no historical service, and no reply.
+    if (!on_) return;
     const detail::BatchRecord *history = nullptr;
     if (!select_state(header, history)) {
         send_abstain(peer, header, header.epoch > epoch_ ? AbstainReason::behind_epoch : AbstainReason::prefix_mismatch);
@@ -264,7 +266,8 @@ void SnowstormNode::Impl::handle_repair_reply(PeerId peer, ByteSpan bytes) {
         for (const auto &hash : theirs.hashes) wanted.emplace_back(range.lo, hash);
     }
     for (const auto &[id, hash] : wanted) {
-        if (repair_fetches_.size() >= MAX_REPAIR_FETCHES || next_token_ == UINT64_MAX) break;
+        if (repair_fetches_.size() >= MAX_REPAIR_FETCHES || records_.size() + repair_fetches_.size() >= limits_.max_pending ||
+            next_token_ == UINT64_MAX) break;
         const auto key = std::find_if(by_id_.lower_bound(id), by_id_.upper_bound(id), [&, &wanted_hash = hash](const auto &entry) { return entry.second->tx->tx_hash() == wanted_hash; });
         if (key != by_id_.upper_bound(id)) continue;
         if (std::binary_search(repair_failed_.begin(), repair_failed_.end(), hash)) continue;
@@ -321,7 +324,7 @@ bool SnowstormNode::Impl::repair_outcome(const BodyOutcome &event) {
         error_ = ApiError::host_contract_error;
         return true;
     }
-    if (!valid_conflict_outpoints(event)) {
+    if (!valid_conflict_outpoints(event) || !valid_body_txid(event)) {
         error_ = ApiError::host_contract_error;
         return true;
     }
@@ -352,7 +355,7 @@ bool SnowstormNode::Impl::repair_admission(const AdmittedEntry &entry, ShortId i
     if (found == repair_fetches_.end()) return false;
     repair_fetches_.erase(found);
     const auto item = items_.find(id);
-    if (is_idle() || item == items_.end() || item->second.active_bodies == 0 || conflicts_frozen(entry.tx->spent_inputs(), nullptr)) return false;
+    if (is_idle() || item == items_.end() || item->second.active_bodies == 0 || conflicts_frozen(entry.tx->txid(), entry.tx->spent_inputs(), nullptr)) return false;
     const auto body = insert_body(entry, id);
     ++item->second.active_bodies;
     body->cls = BodyClass::active;

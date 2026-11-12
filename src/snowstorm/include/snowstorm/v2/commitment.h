@@ -31,13 +31,14 @@ public:
     /** §1.6: the view of the empty set. Never null. Trusted host code has no failure
      * path: an allocation failure terminates the process. */
     virtual CommitmentViewRef empty() const noexcept = 0;
-    /** §1.6: `base` minus `erased` plus `inserted`. Both spans are ascending by
-     * TxKey and disjoint; each erased body is in base and no inserted TxId is in
+    /** §1.6: `base` minus `erased` plus `inserted`. ρ depends only on TxKeys, so a key with no
+     * body, a refused ID or a frozen absent member, enters it like any other. Both spans are
+     * ascending by TxKey and disjoint; each erased key is in base and no inserted TxId is in
      * the result twice. Required cost: O((|inserted|+|erased|) log |base|)
      * hashing, with no scan of base. Never null, with no failure path. */
     virtual CommitmentViewRef apply(const CommitmentViewRef &base,
-                                    std::span<const TxHandle> inserted,
-                                    std::span<const TxHandle> erased) const noexcept = 0;
+                                    std::span<const TxKey> inserted,
+                                    std::span<const TxKey> erased) const noexcept = 0;
 };
 } // namespace snowstorm::v2
 /** @} */

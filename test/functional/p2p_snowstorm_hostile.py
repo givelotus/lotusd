@@ -12,85 +12,33 @@ kind: silence, a false "not found", an unrelated valid transaction, or bytes tha
 aren't a transaction. None of those may be admitted or cost the victim its peers,
 and every node must converge on the next tip.
 
-With exactly three peers each round needs all three votes, so this victim stalls
-the honest nodes for the rest of the tip. The test logs how far the transactions
-got rather than asserting it, because the vote rule is expected to change.
+Each honest node polls the victim's path every round, since it has exactly the
+37 outbound peers a round samples, so a victim that lies can stall the honest
+nodes for the rest of the tip. The test logs how far the transactions got rather
+than asserting it, because the vote rule is expected to change.
 """
 import os
 import struct
 import time
 
-from test_framework import p2p
-from test_framework.messages import msg_sendinvshort
-from test_framework.p2p import P2PInterface
+from test_framework.snowstorm import (
+    MESH_ARGS,
+    SAMPLE_SIZE,
+    SnowstormMesh,
+    SnowstormPeer,
+    msg_snowstorm,
+    msg_ssbody,
+    msg_ssgetbody,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 from test_framework.wallet import MiniWallet
 
-TXRELAY_SNOWSTORM = 1 << 16
 MAX_GETBODY_ENTRIES = 256
 WIRE_VERSION = 3
 BODY_FOUND = 0
 BODY_NOT_FOUND = 1
-
-
-class RawFrame:
-    __slots__ = ("data",)
-    msgtype = b""
-
-    def __init__(self, data=b""):
-        self.data = data
-
-    def deserialize(self, f):
-        self.data = f.read()
-
-    def serialize(self):
-        return self.data
-
-    def __repr__(self):
-        return f"{self.msgtype.decode()}({len(self.data)} bytes)"
-
-
-class msg_snowstorm(RawFrame):
-    msgtype = b"snowstorm"
-
-
-class msg_ssgetbody(RawFrame):
-    msgtype = b"ssgetbody"
-
-
-class msg_ssbody(RawFrame):
-    msgtype = b"ssbody"
-
-
-class msg_ssstate(RawFrame):
-    msgtype = b"ssstate"
-
-
-p2p.MESSAGEMAP[b"snowstorm"] = msg_snowstorm
-p2p.MESSAGEMAP[b"ssgetbody"] = msg_ssgetbody
-p2p.MESSAGEMAP[b"ssbody"] = msg_ssbody
-p2p.MESSAGEMAP[b"ssstate"] = msg_ssstate
-
-# Below this many eligible peers a node takes no part in rounds.
-FLOOR = 7
-
-
-class SnowstormPeer(P2PInterface):
-    """Offers the feature, and ignores everything the node sends it"""
-
-    def on_ssstate(self, message):
-        pass
-
-    def on_snowstorm(self, message):
-        pass
-
-    def on_ssgetbody(self, message):
-        pass
-
-    def on_ssbody(self, message):
-        pass
 
 
 class Forwarder(SnowstormPeer):
@@ -133,7 +81,7 @@ class Forwarder(SnowstormPeer):
             raise AssertionError(self.mode)
 
 
-COMMON_ARGS = [
+COMMON_ARGS = MESH_ARGS + [
     "-snowstorm=1",
     "-txreconfull=0",
     "-txreconinterval=0",
@@ -145,37 +93,29 @@ COMMON_ARGS = [
 ]
 
 
-class SnowstormHostileTest(BitcoinTestFramework):
+class SnowstormHostileTest(SnowstormMesh, BitcoinTestFramework):
     def set_test_params(self):
-        # The honest nodes have six peers among them and one path to the victim,
-        # which is the floor for rounds. The spare stays apart until the last case.
-        self.num_nodes = 9
+        # The honest nodes have 36 outbound peers among them and one path to the
+        # victim, which is what turns Snowstorm on. The victim's 37 outbound peers
+        # are those paths. The spare stays apart until the last case.
+        self.num_nodes = SAMPLE_SIZE + 2
         self.setup_clean_chain = True
         self.extra_args = [COMMON_ARGS] * self.num_nodes
-        self.honest = tuple(range(7))
-        self.victim = 7
-        self.spare = 8
+        self.honest = tuple(range(SAMPLE_SIZE))
+        self.victim = SAMPLE_SIZE
+        self.spare = SAMPLE_SIZE + 1
+        # Each honest node's links: one each way to every other, and the path.
+        self.honest_peers = 2 * (SAMPLE_SIZE - 1) + 1
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_snowstorm()
 
     def setup_network(self):
         self.setup_nodes()
-        for a in self.honest:
-            for b in self.honest:
-                if a < b:
-                    self.connect_nodes(a, b)
-
-    def info(self, node):
-        return node.getsnowstorminfo()
+        self.connect_mesh(self.honest)
 
     def add_snowstorm_peer(self, node, peer=None):
-        peer = node.add_p2p_connection(peer or SnowstormPeer())
-        peer.send_without_ping(msg_sendinvshort(version=1, flags=TXRELAY_SNOWSTORM))
-        # Past initial block download, and wanting no ordinary announcements.
-        peer.send_without_ping(msg_ssstate(bytes([3])))
-        peer.sync_with_ping()
-        return peer
+        return self.add_inbound_snowstorm_peer(node, peer)
 
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])
@@ -189,7 +129,7 @@ class SnowstormHostileTest(BitcoinTestFramework):
 
         self.test_malformed_frames()
         far_sides = self.test_lying_responders()
-        self.test_one_lying_path_among_eight(far_sides)
+        self.test_one_lying_path_among_38(far_sides)
 
     def test_malformed_frames(self):
         node = self.nodes[self.victim]
@@ -273,7 +213,10 @@ class SnowstormHostileTest(BitcoinTestFramework):
         self.wait_until(lambda: self.info(node)["host"]["peers"] == 0)
 
     def attach_forwarders(self):
-        """The victim's only links run through one forwarder per honest node"""
+        """The victim's only links run through one forwarder per honest node
+
+        Both ends connect out to theirs, so each counts the path as a peer it polls.
+        """
         victim = self.nodes[self.victim]
         pairs = []
         for i in self.honest:
@@ -281,12 +224,17 @@ class SnowstormHostileTest(BitcoinTestFramework):
             far = Forwarder()
             near.towards_victim = True
             near.other, far.other = far, near
-            self.add_snowstorm_peer(victim, near)
-            self.add_snowstorm_peer(self.nodes[i], far)
+            self.add_outbound_snowstorm_peer(victim, near)
+            self.add_outbound_snowstorm_peer(self.nodes[i], far)
             pairs.append(far)
-        self.wait_until(lambda: self.info(victim)["host"]["peers"] == FLOOR)
+        self.wait_until(lambda: self.info(victim)["host"]["pollable_peers"] == SAMPLE_SIZE)
         self.wait_until(lambda: all(
-            self.info(self.nodes[i])["host"]["peers"] == FLOOR for i in self.honest))
+            self.info(self.nodes[i])["host"]["pollable_peers"] == SAMPLE_SIZE
+            for i in self.honest))
+        # Snowstorm is on from the next tip.
+        self.settle_on_new_tip()
+        for i in self.honest + (self.victim,):
+            assert self.info(self.nodes[i])["snowstorm_on"]
         return pairs
 
     def settle_on_new_tip(self, *, empty=False):
@@ -351,12 +299,12 @@ class SnowstormHostileTest(BitcoinTestFramework):
             assert_equal(victim.getrawmempool(), [])
             assert_equal(self.info(victim)["fetches"]["admitted"], admitted_before)
             # A wrong body isn't a framing fault, so nobody was disconnected.
-            assert_equal(self.info(victim)["host"]["peers"], FLOOR)
+            assert_equal(self.info(victim)["host"]["peers"], SAMPLE_SIZE)
             for n in honest:
-                assert_equal(self.info(n)["host"]["peers"], FLOOR)
+                assert_equal(self.info(n)["host"]["peers"], self.honest_peers)
             self.settle_on_new_tip()
 
-        self.log.info("With exactly seven peers, the victim is in every honest "
+        self.log.info("With exactly 37 outbound peers, the victim is in every honest "
                       "node's sample, so see how far they get while it's lied to")
         for far in far_sides:
             far.mode = "withhold"
@@ -413,15 +361,16 @@ class SnowstormHostileTest(BitcoinTestFramework):
         self.wait_until(settled, timeout=60)
         return far_sides
 
-    def test_one_lying_path_among_eight(self, far_sides):
-        self.log.info("With an eighth peer, see how far the honest nodes get with "
-                      "one lying path among their samples")
+    def test_one_lying_path_among_38(self, far_sides):
+        self.log.info("With a 38th outbound peer, see how far the honest nodes get "
+                      "with one lying path among their samples")
         spare = self.nodes[self.spare]
         for i in self.honest:
             self.connect_nodes(i, self.spare)
         self.sync_blocks([self.nodes[i] for i in self.honest] + [spare])
         self.wait_until(lambda: all(
-            self.info(self.nodes[i])["host"]["peers"] == FLOOR + 1 for i in self.honest))
+            self.info(self.nodes[i])["host"]["pollable_peers"] == SAMPLE_SIZE + 1
+            for i in self.honest))
         self.settle_on_new_tip()
         for far in far_sides:
             far.mode = "withhold"

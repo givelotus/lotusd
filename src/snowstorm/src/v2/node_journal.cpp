@@ -83,7 +83,8 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
     std::vector<BodyPtr> gone;
     for (const auto &body : bodies_) {
         const auto *entry = find_entry(body.key());
-        if (body.cls == BodyClass::frozen && entry == nullptr) {
+        // §7.3: refused IDs count toward M as frozen bodies do.
+        if ((body.cls == BodyClass::frozen || body.key_only()) && entry == nullptr) {
             ++tracked_after;
             inputs_after += body.tx->spent_inputs().size();
         }
@@ -117,7 +118,16 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
         }
         if (!present) absent.push_back(id);
     }
-    for (const auto id : absent) end_record(id, true);
+    for (const auto id : absent) {
+        auto &record = records_.find(id)->second;
+        // §7.3: a refetched refused ID is held as before.
+        if (record.refused) {
+            clear_deadline(id, record);
+            return_to_refused(record);
+        } else {
+            end_record(id, true);
+        }
+    }
     resync_pending_ = false;
     last_seq_ = event.seq;
     ++counters_.resyncs;
@@ -145,7 +155,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     unavailable_.clear();
     prefix_index_.clear();
     std::vector<detail::BatchRecord>{}.swap(batches_);
-    std::vector<TxHandle>{}.swap(view_members_);
+    std::vector<TxKey>{}.swap(view_members_);
     clear_sketch();
     // Workspace grown on the old tip goes with it, so per-tip state cannot ratchet across heights.
     std::vector<ShortId>{}.swap(reference_ids_);
@@ -183,7 +193,6 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     for (auto &[peer, timing] : peer_timing_) timing.late_poll_id = 0;
     last_cut_.reset();
     suspended_ = false;
-    latched_k_ = 0;
     prefix_view_ = commitment_->empty();
     working_view_ = prefix_view_;
     prefix_root_ = prefix_view_->root();
@@ -192,7 +201,7 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     root_run_length_ = 0;
     root_run_score_ = 0;
     walk_stale_ = true;
-    open_bodies_ = active_bodies_ = retired_bodies_ = frozen_bodies_ = w_bodies_ = indexed_inputs_ = candidate_ids_ = 0;
+    open_bodies_ = active_bodies_ = retired_bodies_ = frozen_bodies_ = w_bodies_ = indexed_inputs_ = candidate_ids_ = bare_members_ = 0;
     if (track) {
         for (const auto &entry : event.surviving) insert_body(entry, short_id(key_, entry.tx->tx_hash()));
         cut_due_ = !event.surviving.empty();
@@ -222,11 +231,13 @@ void SnowstormNode::Impl::handle(const TipChanged &event) {
     // §11.3: a tip cannot be refused. Beyond M it moves, tracks none and waits for a resync.
     const bool track = keys.size() <= limits_.max_set_size && per_body_ok && inputs <= limits_.max_indexed_inputs;
     reset_for_tip(event, track);
+    // §8.1: on or off for the whole tip, from D now.
+    on_ = pollable_peers() >= SAMPLE_SIZE;
     if (!track) {
         resync_pending_ = true;
         error_ = ApiError::capacity;
         return;
     }
-    if (config_.auto_cut) perform_cut();
+    if (config_.auto_cut && on_) perform_cut();
 }
 } // namespace snowstorm::v2

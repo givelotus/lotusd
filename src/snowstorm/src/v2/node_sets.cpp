@@ -28,9 +28,11 @@ SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntr
     indexed_inputs_ += inputs.size();
     body->admitted = now_;
     ++open_bodies_;
+    if (body->key_only() && inputs.empty()) ++bare_members_;
     // Closure reads a new parent for its active children, and a shared or marked outpoint moves the sets.
-    if (!spends_alone(body) || has_active_child(body)) walk_stale_ = true;
+    if (!spends_alone(body) || has_active_child(body) || bare_members_ != 0) walk_stale_ = true;
     lift_denial_marks(body);
+    adopt_inputs(body);
     return body;
 }
 void SnowstormNode::Impl::erase_body(BodyPtr body) {
@@ -48,6 +50,7 @@ void SnowstormNode::Impl::erase_body(BodyPtr body) {
         }
     }
     indexed_inputs_ -= inputs.size();
+    if (body->key_only() && inputs.empty()) --bare_members_;
     bodies_.erase(*body);
 }
 bool SnowstormNode::Impl::has_body_class(ShortId id, BodyClass cls) const {
@@ -138,14 +141,47 @@ void SnowstormNode::Impl::report_double_final(BodyPtr body, bool reached) {
         anomaly(Anomaly::conflict_double_final_in, first->id, first->key());
     }
 }
-bool SnowstormNode::Impl::conflicts_frozen(std::span<const OutPointKey> inputs, BodyPtr self) const {
+/** §§3.1, 8.5: whether another key of `body`'s TxId with no inputs on one side satisfies `rival`.
+ * Two keys sharing inputs already conflict through them. */
+template <typename F> bool SnowstormNode::Impl::txid_rival(BodyPtr body, F &&rival) const {
+    if (bare_members_ == 0) return false;
+    const auto txid = body->tx->txid();
+    const bool bare = body->tx->spent_inputs().empty();
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (&*it != body && (bare || it->tx->spent_inputs().empty()) && rival(&*it)) return true;
+    }
+    return false;
+}
+/** §5.5: a frozen spender of one of `inputs`, or, for a key with no inputs on one side, a frozen key
+ * of the same TxId, so a variant of an absent member conflicts with O. */
+bool SnowstormNode::Impl::conflicts_frozen(const TxId &txid, std::span<const OutPointKey> inputs, BodyPtr self) const {
     for (const auto &input : inputs) {
         const auto range = spent_.equal_range(input);
         for (auto it = range.first; it != range.second; ++it) {
             if (it->second != self && it->second->cls == BodyClass::frozen) return true;
         }
     }
+    if (bare_members_ == 0) return false;
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (&*it != self && it->cls == BodyClass::frozen && (inputs.empty() || it->tx->spent_inputs().empty())) return true;
+    }
     return false;
+}
+/** §§3.1, 8.5: once a body of its TxId is tracked, a bare member spends that body's inputs. */
+void SnowstormNode::Impl::adopt_inputs(BodyPtr body) {
+    if (bare_members_ == 0 || body->key_only()) return;
+    const auto txid = body->tx->txid();
+    const auto inputs = body->tx->spent_inputs();
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (!it->key_only() || !it->tx->spent_inputs().empty()) continue;
+        if (indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs) return;  // It stays bare, conflicting by TxId.
+        static_cast<const detail::KeyOnlyBody &>(*it->tx).adopt(inputs);
+        for (const auto &input : inputs) spent_.emplace(input, &*it);
+        indexed_inputs_ += inputs.size();
+        --bare_members_;
+        walk_stale_ = true;
+        lift_denial_marks(&*it);
+    }
 }
 bool SnowstormNode::Impl::conflicts_active(BodyPtr body) const {
     for (const auto &input : body->tx->spent_inputs()) {
@@ -198,6 +234,37 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     }();
     if (const auto found = bodies_.find(key); found != bodies_.end()) {
         if (found->live) return found->incarnation == entry.incarnation ? ApiError::ok : ApiError::host_contract_error;
+        if (found->key_only()) {
+            // §§5.2, 7.4 row 1: a refused ID's or an absent member's body takes the key's place, in
+            // the same state. A TxId fixes its inputs, so a member that took them indexes nothing.
+            const auto inputs = entry.tx->spent_inputs();
+            const bool index = found->tx->spent_inputs().empty();
+            if (index && (inputs.size() > limits_.max_inputs_per_body || indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs)) {
+                ++counters_.over_capacity_admissions;
+                return ApiError::capacity;
+            }
+            found->tx = entry.tx;
+            found->incarnation = entry.incarnation;
+            found->live = true;
+            found->admitted = now_;
+            if (index) {
+                for (const auto &input : inputs) spent_.emplace(input, &*found);
+                indexed_inputs_ += inputs.size();
+                --bare_members_;
+                walk_stale_ = true;
+            }
+            local_rejected_.erase(id);
+            if (found->cls == BodyClass::active) {
+                if (hash_matches) end_record(id, false);
+                last_call_.associated_on_admission.push_back(id);
+            }
+            if (index) {
+                lift_denial_marks(&*found);
+                adopt_inputs(&*found);
+                recompute_candidate();
+            }
+            return ApiError::ok;
+        }
         // §5.2: archived readmission. Stays frozen and enters no other set.
         found->live = true;
         found->incarnation = entry.incarnation;
@@ -207,9 +274,14 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     const auto inputs = entry.tx->spent_inputs();
     if (bodies_.size() >= limits_.max_set_size || inputs.size() > limits_.max_inputs_per_body ||
         indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs) {
-        // §7.4: the body will not be tracked, so a record waiting for it ends with its item.
+        // §7.4: the body will not be tracked, so a record waiting for it ends with its item, unless a
+        // joined twin is active and keeps it (§7.1). Ending a FINAL-in record is a veto exit (§7.5).
         ++counters_.over_capacity_admissions;
-        if (hash_matches) end_record(id, true);
+        if (hash_matches) {
+            const auto item = items_.find(id);
+            if (item != items_.end() && item->second.finality == Finality::final_in) abandon_record(id);
+            else end_record(id, true);
+        }
         return ApiError::capacity;
     }
     if (rejected_.count(id) != 0) ++counters_.rejected_id_admissions;
@@ -217,7 +289,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     const bool targeted = record_it != records_.end() && record_it->second.recovery_epoch == epoch_;
     if (targeted && hash_matches && !is_idle()) {
         // §7.4 row 1: the live target receives this body.
-        if (conflicts_frozen(inputs, nullptr)) {
+        if (conflicts_frozen(key.txid, inputs, nullptr)) {
             const auto item = items_.find(id);
             if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id, key);
             const auto body = insert_body(entry, id);
@@ -410,6 +482,20 @@ void SnowstormNode::Impl::refresh_conflict_sets() {
         }
         it = next;
     }
+    // §§3.1, 8.5: a bare member and the other keys of its TxId form a set, with no clock.
+    if (bare_members_ != 0) {
+        for (const auto &body : bodies_) {
+            if (body.cls == BodyClass::frozen || !body.tx->spent_inputs().empty()) continue;
+            (void)txid_rival(&body, [&](BodyPtr other) {
+                if (other->cls == BodyClass::frozen) return false;
+                const auto left = conflict_root(&body), right = conflict_root(other);
+                if (left != right) right->set_parent = left;
+                body.in_conflict_set = true;
+                other->in_conflict_set = true;
+                return false;
+            });
+        }
+    }
     struct Shared {
         std::uint64_t clock{detail::BodyRec::NO_CLOCK};
         Time clock_started{std::numeric_limits<Time>::max()};
@@ -504,10 +590,10 @@ void SnowstormNode::Impl::advance_conflict_clocks(Time logical_end) {
         const auto item = items_.find(body.id);
         const bool final_in = body.cls == BodyClass::active && item != items_.end() && item->second.finality == Finality::final_in;
         auto &entry = exempt[conflict_root(&body)];
-        entry = entry || final_in || conflicts_frozen(body.tx->spent_inputs(), &body);
+        entry = entry || final_in || conflicts_frozen(body.tx->txid(), body.tx->spent_inputs(), &body);
     }
-    // §8.5: zero selects the bound derived from this round's K. Off the table nothing can fire.
-    const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : default_contested_bound(*table_, round_.k);
+    // §8.5: zero selects the default bound.
+    const std::uint64_t bound = config_.contested_bound != 0 ? config_.contested_bound : DEFAULT_CONTESTED_BOUND;
     const auto due = [&](BodyPtr root) {
         if (bound == 0 || exempt[root] || root->conflict_clock == detail::BodyRec::NO_CLOCK || rounds_ended_ - root->conflict_clock < bound) return false;
         // §8.5: a floor under the rounds, in time. It adds nothing once they've taken longer.
@@ -585,7 +671,7 @@ void SnowstormNode::Impl::update_bucket_adoption() {
         }
         if (current == nullptr) continue;
         for (const auto other : others) {
-            const std::array<TxHandle, 1> inserted{other->tx}, erased{current->tx};
+            const std::array<TxKey, 1> inserted{other->key()}, erased{current->key()};
             const auto substituted = commitment_->apply(working_view_, inserted, erased);
             if (std::binary_search(reached.begin(), reached.end(), substituted->root())) {
                 item.adopted = other;
@@ -596,7 +682,7 @@ void SnowstormNode::Impl::update_bucket_adoption() {
 }
 /** §8.5: a body can stand for its bucket unless its set is contested or a frozen body conflicts with it. */
 bool SnowstormNode::Impl::body_eligible(BodyPtr body) const {
-    return !body->contested && !conflicts_frozen(body->tx->spent_inputs(), body);
+    return !body->contested && !conflicts_frozen(body->tx->txid(), body->tx->spent_inputs(), body);
 }
 /** §8.5: one body per bucket: the adopted body if one is set, otherwise the lower TxKey. */
 void SnowstormNode::Impl::choose_bucket_contributors() {
@@ -749,6 +835,9 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
                 blocked = other != body && (other->cls == BodyClass::frozen || other->kept || (other->cls == BodyClass::active && final_in(other)));
             }
         }
+        blocked = blocked || txid_rival(body, [&](BodyPtr other) {
+            return other->cls == BodyClass::frozen || other->kept || (other->cls == BodyClass::active && final_in(other));
+        });
         if (blocked) body->blocked_conflict = true;
         else body->kept = true;
     }
@@ -816,18 +905,16 @@ void SnowstormNode::Impl::clear_sketch() {
 void SnowstormNode::Impl::ensure_working_view() const {
     if (!working_dirty_) return;
     working_dirty_ = false;
-    std::vector<TxHandle> desired, inserted, erased;
+    std::vector<TxKey> desired, inserted, erased;
     desired.reserve(w_bodies_);
-    for (const auto &body : bodies_) if (body.in_w) desired.push_back(body.tx);
-    const auto key_of = [](const TxHandle &handle) { return TxKey{handle->txid(), handle->tx_hash()}; };
+    for (const auto &body : bodies_) if (body.in_w) desired.push_back(body.key());
     auto a = view_members_.begin();
     auto b = desired.begin();
     while (a != view_members_.end() || b != desired.end()) {
         if (b == desired.end()) { erased.push_back(*a++); continue; }
         if (a == view_members_.end()) { inserted.push_back(*b++); continue; }
-        const auto ka = key_of(*a), kb = key_of(*b);
-        if (ka < kb) erased.push_back(*a++);
-        else if (kb < ka) inserted.push_back(*b++);
+        if (*a < *b) erased.push_back(*a++);
+        else if (*b < *a) inserted.push_back(*b++);
         else { ++a; ++b; }
     }
     if (!inserted.empty() || !erased.empty()) {
@@ -874,7 +961,6 @@ void SnowstormNode::Impl::perform_cut() {
     epoch_rounds_ = 0;
     cut_due_ = false;
     due_from_open_set_ = false;
-    latched_k_ = 0;
     last_cut_selected_ = selected;
     out_.emplace_back(CutReport{epoch_, true, selected, deferred});
 }
@@ -911,7 +997,7 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
         const auto body = ready.top();
         ready.pop();
         if (body->contested) continue;  // §5.4 condition 3.
-        if (conflicts_frozen(body->tx->spent_inputs(), body)) continue;
+        if (conflicts_frozen(body->tx->txid(), body->tx->spent_inputs(), body)) continue;
         bool blocked = false;
         for (const auto &input : body->tx->spent_inputs()) {
             const auto range = spent_.equal_range(input);
@@ -966,7 +1052,7 @@ void SnowstormNode::Impl::freeze() {
     collect_candidates(batch.ids);
     batch.ids.shrink_to_fit();
     for (const auto &body : bodies_) {
-        if (body.in_w) frozen.batch.push_back({body.key(), body.incarnation, body.tx});
+        if (body.in_w) frozen.batch.push_back({body.key(), body.incarnation, body.key_only() ? nullptr : body.tx});
     }
     batch.size = frozen.batch.size();
     batch.cut = epoch_started_.value_or(now_);
@@ -976,6 +1062,8 @@ void SnowstormNode::Impl::freeze() {
     prefix_index_.emplace(prefix_root_, k);
     // Released first, so no ref_delta runs against replies that are about to go.
     release_round();
+    // §5.5: a refused ID ends here. One in E_k stays in O_k as an absent member: its key, no body.
+    end_refused_records(true);
     make_records_dormant();
     clear_repairs();
     // §5.5 step 2: the bodies returning to U lose their items, and with them any name. A drop that
@@ -1009,7 +1097,6 @@ void SnowstormNode::Impl::freeze() {
     view_members_.clear();
     working_dirty_ = false;
     epoch_ = k + 1;
-    latched_k_ = 0;
     memory_.duration_valid = false;
     next_shape_.reset();
     prefix_cells_ = 0;

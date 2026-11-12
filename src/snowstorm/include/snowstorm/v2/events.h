@@ -27,7 +27,8 @@ enum class BodyStatus : std::uint8_t { admitted, not_found, invalid, refused, he
 enum class BodyBinding : std::uint8_t { matched, unbound };
 /** §7.3: why a matched valid body was not admitted. None establishes invalidity. hold_limit,
  * hold_budget and frozen_conflict have their own rows and charge no donor; the rest are handled
- * alike. hold_budget is a transient limit and sets no mark. */
+ * alike. hold_budget is a transient limit and sets no mark. From v5.37 every reason but
+ * frozen_conflict makes a live record `refused`, keeping the ID as a refused ID that votes. */
 enum class RefusalReason : std::uint8_t { policy, resource, context, hold_limit, frozen_conflict, hold_budget };
 /** §§1.5 item 11, 7.3: which limit refused a hold_budget. donor: a per-donor count or bucket, a
  * waiting share or a waiting deadline, backed off per (donor, ID). node: the node-wide bucket, a full
@@ -54,6 +55,9 @@ struct BodyOutcome {
     /** §7.3: hash of the returned body. Required on the admitted, held, invalid/matched and
      * refused rows. not_found with any binding is legal, and this field is then ignored. */
     std::optional<TxHash> body_tx_hash;
+    /** §7.3: txid of the refused body, so a refused ID is held as its TxKey. Required on the
+     * refused rows, ignored on not_found and illegal on every other row. Trusted like the binding. */
+    std::optional<TxId> body_txid;
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise: for a full H, the outpoints the
      * refused body shares with bodies the host tracks; for the outpoint limit, only those at that
@@ -123,12 +127,14 @@ struct FetchBody {
     PeerId peer{};
     ShortId short_id{};
     FetchId fetch_id{};
-    /** §7.5: present for a retry whose body hash is already known. */
+    /** §§6.12,7.3,7.7: present for a refused ID's refetch, a repair fetch and a gate fetch. From
+     * v5.39 a §7.5 retry sends none with §7.7 off, since a waiting record then has no expected hash. */
     std::optional<TxHash> expected_tx_hash;
     /** §7.7: optional gate, off by default. May exceed the count by one and displace a held body. */
     bool displace{false};
 };
-/** §5.5: one member of a frozen batch. */
+/** §5.5: one member of a frozen batch. From v5.39 a frozen absent member has incarnation 0 and a
+ * null tx; the node lane makes that the representation. */
 struct FrozenEntry {
     TxKey key;
     Incarnation incarnation{};

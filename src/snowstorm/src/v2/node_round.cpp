@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license, see COPYING.
 //
-// Rounds: the latched sample (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
+// Rounds: the sample of 37 (§8.1), capture (§6.5), timing (§6.9), integer scoring (§§8.2-8.4,
 // 8.6) and the ordered round end (§8.7). No float reaches any of these decisions.
 #include "node_impl.h"
 #include "rng.h"
@@ -23,16 +23,7 @@ Time SnowstormNode::Impl::earliest_round_open() const {
     return at;
 }
 bool SnowstormNode::Impl::can_open_round() const noexcept {
-    return has_tip_ && !round_.open && pollable_peers() >= rules::MIN_K && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
-}
-void SnowstormNode::Impl::clear_nonterminal_runs() {
-    for (auto &[id, item] : items_) {
-        if (item.finality != Finality::none) continue;
-        item.run_side = detail::RunSide::none;
-        item.run_length = 0;
-        item.run_score = 0;
-    }
-    clear_root_run();
+    return has_tip_ && on_ && !round_.open && pollable_peers() >= rules::K && now_ <= INT64_MAX - config_.max_round_duration && next_poll_id_ < UINT64_MAX - MAX_SAMPLE_SIZE;
 }
 void SnowstormNode::Impl::open_round() {
     pace_next_round_ = false;
@@ -41,17 +32,10 @@ void SnowstormNode::Impl::open_round() {
         if (state.compatible && state.pollable) population.push_back(peer);
     }
     const auto d = static_cast<std::uint32_t>(population.size());
-    // §8.1: K is raised only where no run exists, and follows D down everywhere else.
-    auto k = latched_k_;
-    bool lowered = false;
-    if (k == 0) {
-        k = std::min(d, config_.sample_size);
-    } else if (rules::lowers_k(d, k)) {
-        k = d;
-        lowered = true;
-    }
+    // §8.1: every round samples exactly K, and none opens below it.
+    const auto k = rules::K;
     const auto threshold = table_->threshold(k);
-    const auto n = std::min(d, k);
+    const auto n = k;
     auto rng = rng_state_;
     std::vector<std::uint32_t> drawn;
     if (draw_sample(rng, d, n, drawn) != ApiError::ok) {
@@ -82,15 +66,12 @@ void SnowstormNode::Impl::open_round() {
         error_ = ApiError::overflow;
         return;
     }
-    latched_k_ = k;
-    if (lowered) clear_nonterminal_runs();
     rng_state_ = rng;
 
     auto &round = round_;
     round.open = true;
     ++epoch_rounds_;
     round.population = d;
-    round.sampled_all = n == d;
     round.k = k;
     round.threshold = threshold;
     round.start = now_;
@@ -182,8 +163,6 @@ void SnowstormNode::Impl::score_items() {
     const auto top = table_->max_run_length(k, RunScope::item_side);
     const auto bars = vote_thresholds(k, a);
     const auto floor = rules::plurality_floor(config_.conflict_plurality_floor, k, a);
-    // §8.2 [D19]: drawn at every full-sample round, whether or not an item uses it.
-    const bool coin_zero = round_.sampled_all && detail::bounded(rng_state_, 2) == 0;
     std::vector<std::pair<ShortId, detail::RunSide>> staged;
     for (const auto &record : round_.capture) {
         const auto found = items_.find(record.id);
@@ -191,12 +170,10 @@ void SnowstormNode::Impl::score_items() {
         auto &item = found->second;
         if (item.finality != Finality::none) continue;
         if (record.yes != 0 || record.no != 0) last_call_.round_votes_applied.push_back(record.id);
-        if (!rules::coin_skips_update(coin_zero, record.yes, record.no, a)) {
-            const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k, a, bars, item.in_conflict, floor);
-            item.count_in = majority.count_in;
-            item.count_out = majority.count_out;
-            item.preference = majority.preference;
-        }
+        const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k, a, bars, item.in_conflict, floor);
+        item.count_in = majority.count_in;
+        item.count_out = majority.count_out;
+        item.preference = majority.preference;
         const auto [side, support] = rules::round_side(record.yes, record.no, a, bars.final_in_gate, item.blocked);
         if (side == detail::RunSide::none) {
             item.run_side = side;
@@ -232,6 +209,16 @@ void SnowstormNode::Impl::score_items() {
 void SnowstormNode::Impl::apply_final_out(ShortId id) {
     auto &item = items_.find(id)->second;
     item.finality = Finality::final_out;
+    bool changed = false;
+    // §8.4: FINAL-out ends a refused ID, and its member has no body to retire.
+    if (const auto record = records_.find(id); record != records_.end() && record->second.refused) {
+        drop_refused_member(id, changed);
+        end_record(id, item.active_bodies == 0);
+        if (items_.count(id) == 0 || item.active_bodies == 0) {
+            if (changed) candidate_changed();
+            return;
+        }
+    }
     if (item.active_bodies == 0) {
         end_record(id, true);
         return;
@@ -241,7 +228,6 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
     for (auto it = range.first; it != range.second; ++it) {
         if (it->second->cls == BodyClass::active) moved.push_back(it->second);
     }
-    bool changed = false;
     for (const auto body : moved) {
         set_in_w(body, false, changed);
         evictable_.push_back(HeldEvictable{body->key(), body->incarnation});

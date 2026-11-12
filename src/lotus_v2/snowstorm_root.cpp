@@ -47,18 +47,20 @@ public:
 
     snowstorm::v2::CommitmentViewRef
     apply(const snowstorm::v2::CommitmentViewRef &base,
-          std::span<const snowstorm::v2::TxHandle> inserted,
-          std::span<const snowstorm::v2::TxHandle> erased)
+          std::span<const snowstorm::v2::TxKey> inserted,
+          std::span<const snowstorm::v2::TxKey> erased)
         const noexcept override {
         // Every view comes from this function. Copying a tree shares its nodes
         // and the writes below copy only the paths they touch.
         txmerklix::Tree tree{
             static_cast<const MerklixView &>(*base).tree()};
-        for (const auto &handle : erased) {
-            tree.Erase(handle->txid());
+        // The tree is keyed by TxId alone. The core never puts two keys of
+        // one TxId into a set, a refused ID or an absent member included.
+        for (const auto &key : erased) {
+            tree.Erase(key.txid);
         }
-        for (const auto &handle : inserted) {
-            tree.Insert(handle->txid(), handle->tx_hash());
+        for (const auto &key : inserted) {
+            tree.Insert(key.txid, key.tx_hash);
         }
         return std::make_shared<const MerklixView>(std::move(tree));
     }

@@ -34,14 +34,11 @@ struct Config {
     Rational epsilon{1, 1000000000};
     /** §12: M, in [1, floor((2^21-256)/8)]. */
     std::uint64_t max_set_size{};
-    /** §§1.4,8.1: upper limit on K, in [7,MAX_SAMPLE_SIZE]. K is latched at min(D,sample_size);
-     * D<7 opens no round, and the node keeps answering polls and relaying. */
-    std::uint32_t sample_size{37};
     /** §6.9: multiplier on the threshold order statistic. */
     std::uint32_t deadline_factor{4};
     /** §6.9: cap on any round duration. A configurable starting value, not a measurement. */
     Time max_round_duration{16000000};
-    /** §8.3: covers 3..sample_size for this beta_max and epsilon. Null selects
+    /** §8.3: covers K=37 for this beta_max and epsilon. Null selects
      * default_run_table(). The constructor never runs the generator. */
     std::shared_ptr<const RunTable> run_table;
     /** §1.6: the host's commitment. Required. */
@@ -69,8 +66,7 @@ struct Config {
     /** §7.7: optional evidence gate. An owner decision, off by default: not shown safe. */
     bool evidence_gate{false};
     /** §8.5: rounds before an unresolved conflict set's outpoints are marked until the tip. Zero
-     * selects `default_contested_bound` for the K of each round end, 30 at K=37 on the built-in
-     * table. A provisional default, for the owner to review. A longer bound makes §8.2's
+     * selects DEFAULT_CONTESTED_BOUND, 30. A provisional default, for the owner to review. A longer bound makes §8.2's
      * sequential attack cheaper, so don't raise it casually. */
     std::uint32_t contested_bound{};
     /** §8.5: smallest time from a set's clock starting to its bound firing, a floor under the

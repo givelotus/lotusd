@@ -21,6 +21,7 @@ import time
 from test_framework.authproxy import JSONRPCException
 from test_framework.messages import NODE_NETWORK, NODE_TXRELAY_SHORTIDS
 from test_framework.p2p import P2PInterface
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -37,18 +38,20 @@ SILENT = [
     "-txrelayfanoutmin=0",
     "-txrelayfanoutmax=0",
 ]
-SNOWSTORM = [
+SNOWSTORM = MESH_ARGS + [
+    # A restarted mesh takes its mempools back from disk.
+    "-persistmempool=1",
     "-snowstorm=1",
     "-highbandwidthtx=1",
     "-testdisablehighbandwidthshorttx=0",
     "-snowstormidlepollms=100",
     "-snowstormfetchtimeoutms=1000",
 ]
-# Nodes 0-8 are a mesh, which is one more than rounds need: several scenarios take
-# one node away and expect the others to carry on, with the seven peers they need.
-# Node 9 hangs off node 0 and doesn't have the feature.
-MESH = 9
-OFF = 9
+# Nodes 0-38 are a mesh, one more than Snowstorm needs: several scenarios take one
+# node away and expect the others to carry on, with the 37 outbound peers they
+# need. Node 39 hangs off node 0 and doesn't have the feature.
+MESH = MESH_SIZE + 1
+OFF = MESH
 TXRELAY_SNOWSTORM = 1 << 16
 SHORT_ID_PEER = NODE_NETWORK | NODE_TXRELAY_SHORTIDS
 FRAMES = ("snowstorm", "ssgetbody", "ssbody", "ssstate")
@@ -63,7 +66,7 @@ class InvShortPeer(P2PInterface):
         self.flags = message.flags
 
 
-class SnowstormScenariosTest(BitcoinTestFramework):
+class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = MESH + 1
         self.setup_clean_chain = True
@@ -72,7 +75,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.mesh_args = [SNOWSTORM + (["-txreconfull=0", "-txreconinterval=0"]
                                        if i == 0 else SILENT)
                           for i in range(MESH)]
-        self.extra_args = self.mesh_args + [["-snowstorm=0"]]
+        self.extra_args = self.mesh_args + [MESH_ARGS + ["-snowstorm=0"]]
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_snowstorm()
@@ -81,31 +84,21 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.setup_nodes()
         # Neither side of a link counts the other until both have left
         # initial block download.
-        self.connect_mesh(wait=False)
+        self.connect_mesh(range(MESH))
         self.connect_nodes(OFF, 0)
 
-    def connect_mesh(self, *, wait=True):
-        for a in range(MESH):
-            for b in range(a + 1, MESH):
-                self.connect_nodes(a, b)
-        if wait:
-            self.wait_for_peers()
+    def join_mesh(self):
+        self.connect_mesh(range(MESH))
+        self.wait_for_peers()
 
     def disconnect_mesh(self):
-        for a in range(MESH):
-            for b in range(a + 1, MESH):
-                self.disconnect_nodes(a, b)
+        self.disconnect_between(range(MESH))
 
     def wait_for_peers(self):
-        self.wait_until(lambda: all(
-            self.info(n)["host"]["peers"] == MESH - 1 for n in self.mesh()),
-            timeout=60)
+        self.wait_for_pollable(range(MESH), MESH - 1)
 
     def rate(self, atoms):
         return self.wallet._currency.from_atoms(atoms)
-
-    def info(self, node):
-        return node.getsnowstorminfo()
 
     def mesh(self):
         return self.nodes[:MESH]
@@ -166,6 +159,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.generate(self.wallet, 700)
         self.sync_blocks()
         self.wait_for_peers()
+        self.turn_snowstorm_on(range(MESH))
         self.scenario_feature_off()
         self.scenario_divergent_sets()
         self.scenario_late_arrival()
@@ -204,7 +198,9 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         block = self.generate(node0, 1, sync_fun=self.no_op)[0]
         self.wait_until(lambda: off.getbestblockhash() == block, timeout=60)
         assert_equal(off.getrawmempool(), [])
-        block = self.generate(off, 1, sync_fun=self.no_op)[0]
+        # The framework has keys for the first nodes only.
+        block = self.generatetoaddress(off, 1, ADDRESS_NATIVE_UNSPENDABLE,
+                                       sync_fun=self.no_op)[0]
         self.wait_until(lambda: all(
             n.getbestblockhash() == block for n in self.nodes), timeout=60)
 
@@ -231,7 +227,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         for n in self.mesh():
             assert_equal(n.getmempoolinfo()["size"], 2)
         start = time.time()
-        self.connect_mesh()
+        self.join_mesh()
         self.wait_until(lambda: all(
             txids <= set(n.getrawmempool()) for n in self.mesh()), timeout=60)
         self.wait_frozen(len(txids))
@@ -244,17 +240,14 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.log.info("A node arriving after the set froze")
         late = self.nodes[MESH - 1]
         others = self.nodes[:MESH - 1]
-        for n in others:
-            self.disconnect_nodes(n.index, late.index)
-        # The rest are left with the seven peers each that a round needs.
+        self.disconnect_between([late.index], range(MESH - 1))
+        # The rest are left with the 37 outbound peers each that a round needs.
         self.wait_until(lambda: self.info(late)["host"]["peers"] == 0)
         txids = {self.wallet.send_self_transfer(from_node=others[0])["txid"]
                  for _ in range(4)}
         self.wait_frozen(len(txids), others)
         self.log_state("before-arrival")
-        for n in others:
-            self.connect_nodes(n.index, late.index)
-        self.wait_for_peers()
+        self.join_mesh()
         time.sleep(5)
         self.log.info("5s after connecting, the late node holds %d of %d, frozen %d",
                       len(txids & set(late.getrawmempool())), len(txids),
@@ -317,7 +310,7 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         for n in self.mesh()[4:]:
             n.sendrawtransaction(two["hex"])
         unrelated = self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
-        self.connect_mesh()
+        self.join_mesh()
         time.sleep(15)
         self.log_state("conflict")
         pools = [set(n.getrawmempool()) for n in self.mesh()]
@@ -388,16 +381,14 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.log.info("A competing block arrives while a header is parked")
         node0 = self.nodes[0]
         parked_node = self.nodes[MESH - 1]
-        for i in range(MESH - 1):
-            self.disconnect_nodes(i, MESH - 1)
+        self.disconnect_between([MESH - 1], range(MESH - 1))
         self.restart_node(MESH - 1, self.mesh_args[MESH - 1]
                           + ["-snowstormparkms=120000"])
         # Only node 0, so it has no population to freeze with.
         self.connect_nodes(0, MESH - 1)
         others = self.nodes[:MESH - 1]
         self.wait_until(lambda: self.info(parked_node)["host"]["peers"] == 1)
-        self.wait_until(lambda: all(
-            self.info(n)["host"]["peers"] >= 7 for n in others))
+        self.wait_for_pollable(range(MESH - 1))
         txids = {self.wallet.send_self_transfer(from_node=node0)["txid"]
                  for _ in range(3)}
         self.wait_frozen(len(txids), others)
@@ -428,23 +419,19 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         block = self.generate(node0, 1, sync_fun=self.no_op)[0]
         self.wait_until(lambda: parked_node.getbestblockhash() == block, timeout=60)
 
-        for i in range(1, MESH - 1):
-            self.connect_nodes(i, MESH - 1)
-        self.wait_for_peers()
+        self.join_mesh()
         self.restart_node(MESH - 1, self.mesh_args[MESH - 1])
-        for i in range(MESH - 1):
-            self.connect_nodes(i, MESH - 1)
-        self.wait_for_peers()
+        self.join_mesh()
         self.clear()
 
     def scenario_journal_overflow(self):
         self.log.info("Journal overflow is repaired from a capture of the mempool")
         node0 = self.nodes[0]
         self.restart_node(0, self.mesh_args[0] + ["-snowstormjournalcap=1"])
-        for i in range(1, MESH):
-            self.connect_nodes(0, i)
+        self.join_mesh()
         self.connect_nodes(OFF, 0)
-        self.wait_for_peers()
+        # It came back to a tip it had no peers for.
+        self.turn_snowstorm_on(range(MESH))
         # A reorg moves its transactions back in one burst that the owner thread
         # can't drain record by record.
         txids = {self.wallet.send_self_transfer(from_node=node0)["txid"]
@@ -473,10 +460,8 @@ class SnowstormScenariosTest(BitcoinTestFramework):
             for n in self.mesh()), timeout=60)
         self.assert_shadow_is_mempool(self.mesh())
         self.restart_node(0, self.mesh_args[0])
-        for i in range(1, MESH):
-            self.connect_nodes(0, i)
+        self.join_mesh()
         self.connect_nodes(OFF, 0)
-        self.wait_for_peers()
         self.clear()
 
     def scenario_initial_block_download(self):
@@ -490,17 +475,16 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.restart_node(MESH - 1, self.mesh_args[MESH - 1] + [
             "-maxtipage=1000", f"-mocktime={ahead}"])
         assert behind.getblockchaininfo()["initialblockdownload"]
-        for i in range(MESH - 1):
-            self.connect_nodes(i, MESH - 1)
+        self.connect_mesh(range(MESH))
         # It can't answer for bodies, so neither side counts the other as a peer.
         self.wait_until(lambda: all(
-            self.info(n)["host"]["peers"] == MESH - 2 for n in rest), timeout=60)
+            self.info(n)["host"]["pollable_peers"] == MESH - 2 for n in rest), timeout=60)
         self.wait_until(lambda: all(
             p["bytesrecv_per_msg"].get("ssstate", 0) > 0 for p in behind.getpeerinfo()),
             timeout=60)
         assert_equal(self.info(behind)["host"]["peers"], 0)
 
-        # The others don't depend on it: each still has seven peers.
+        # The others don't depend on it: each still has 37 outbound peers.
         txids = [self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
                  for _ in range(5)]
         self.wait_until(lambda: all(
@@ -515,7 +499,9 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         behind.setmocktime(0)
         self.clear()
         assert not behind.getblockchaininfo()["initialblockdownload"]
+        # It had no Snowstorm peers for that tip, so it needs the next.
         self.wait_for_peers()
+        self.turn_snowstorm_on(range(MESH))
         self.log.info("Bodies reach it once it has left the download")
         txids = [self.wallet.send_self_transfer(from_node=self.nodes[0])["txid"]
                  for _ in range(5)]
@@ -525,15 +511,14 @@ class SnowstormScenariosTest(BitcoinTestFramework):
         self.assert_tokens_settled()
         self.clear()
         self.restart_node(MESH - 1, self.mesh_args[MESH - 1])
-        for i in range(MESH - 1):
-            self.connect_nodes(i, MESH - 1)
-        self.wait_for_peers()
+        self.join_mesh()
 
     def restart_mesh(self, extra):
         for i in range(MESH):
             self.restart_node(i, self.mesh_args[i] + extra)
-        self.connect_mesh()
+        self.join_mesh()
         self.connect_nodes(OFF, 0)
+        self.turn_snowstorm_on(range(MESH))
 
     def scenario_capacity(self):
         self.log.info("A mempool larger than the limit on the frozen set")
@@ -603,6 +588,11 @@ class SnowstormScenariosTest(BitcoinTestFramework):
                 self.wallet.send_self_transfer(from_node=node0, target_size=100000,
                                                fee_rate=self.rate(300000 + i * 3000),
                                                confirmed_only=True)
+                # Each 100 kB body goes to 38 peers, which on one machine is
+                # slower than submitting the next, so let the pool fill with
+                # frozen bodies.
+                self.wait_until(lambda: self.info(node0)["frozen"]["overlay_size"]
+                                >= node0.getmempoolinfo()["size"], timeout=60)
             except JSONRPCException as e:
                 # Frozen bodies are spared by the trim until the tip, so once
                 # they fill the pool an arrival can find no room.

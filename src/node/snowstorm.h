@@ -74,6 +74,12 @@ struct SnowstormFrozenLayer final : TemplateLayer {
     //! Its batch is ascending by (TxId, TxHash).
     //! Owner clock at the freeze, for the miner's template lag
     int64_t frozen_at_us{0};
+    //! Members this node froze by votes without having their bodies. The
+    //! batch leaves them out, so its root isn't this layer's overlay_root.
+    size_t absent{0};
+    //! Neither this layer nor any before it has an absent member, so a block
+    //! can be built from it.
+    bool complete{true};
 };
 
 /** What a miner or a block receiver may read about a tip. */

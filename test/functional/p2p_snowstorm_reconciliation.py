@@ -7,18 +7,20 @@
 Ordinary transaction relay is turned off, so the only way a transaction can
 leave the node that admitted it is the Snowstorm core: a poll finds the
 difference, the host fetches and validates the body, and the core freezes the
-batch once the nodes agree. The test asserts each step on real regtest nodes
-and that no ordinary transaction message crossed the network.
+batch once the nodes agree. The test asserts each step on the 38 regtest nodes
+it takes to turn Snowstorm on, and that no ordinary transaction message crossed
+the network.
 """
 import http.client
 import re
 import time
 
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, rpc_port
 from test_framework.wallet import MiniWallet
 
-SNOWSTORM_ARGS = [
+SNOWSTORM_ARGS = MESH_ARGS + [
     "-snowstorm=1",
     # Silence every other way a transaction can move.
     "-txreconfull=0",
@@ -28,13 +30,12 @@ SNOWSTORM_ARGS = [
     "-testdisablehighbandwidthshorttx=1",
     "-snowstormidlepollms=100",
     "-metrics",
-    "-debug=net",
 ]
 
 
-class SnowstormReconciliationTest(BitcoinTestFramework):
+class SnowstormReconciliationTest(SnowstormMesh, BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 8
+        self.num_nodes = MESH_SIZE
         self.setup_clean_chain = True
         self.extra_args = [SNOWSTORM_ARGS] * self.num_nodes
 
@@ -43,20 +44,9 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
 
     def setup_network(self):
         self.setup_nodes()
-        for a in range(self.num_nodes):
-            for b in range(a + 1, self.num_nodes):
-                self.connect_nodes(a, b)
-
-    def info(self, node):
-        return node.getsnowstorminfo()
-
-    def wait_for_snowstorm_peers(self):
-        def ready():
-            return all(
-                self.info(n)["host"]["peers"] == self.num_nodes - 1
-                for n in self.nodes
-            )
-        self.wait_until(ready, timeout=60)
+        self.connect_mesh()
+        # A link each way to every other node.
+        self.links = 2 * (self.num_nodes - 1)
 
     def ordinary_tx_bytes(self, node):
         total = 0
@@ -100,12 +90,14 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
         self.sync_blocks()
         for n in self.nodes:
             self.wait_until(lambda: self.info(n)["height"] == n.getblockcount())
-        # Neither side of a link counts the other until both have left it.
-        self.wait_for_snowstorm_peers()
-        assert_equal(len({self.info(n)["tip"] for n in self.nodes}), 1)
+        # Neither side of a link counts the other until both have left it, and
+        # Snowstorm is on from the next tip.
+        self.turn_snowstorm_on()
+        for n in self.nodes:
+            assert_equal(self.info(n)["host"]["peers"], self.links)
 
         self.log.info("Each template built with nothing frozen counts as having no overlay")
-        assert self.info(node0)["template"]["no_overlay"] >= 110
+        assert self.info(node0)["template"]["no_overlay"] > 110
         for n in self.nodes:
             assert_equal(self.info(n)["template"]["frozen"], 0)
         for n in self.nodes[1:]:
@@ -171,7 +163,7 @@ class SnowstormReconciliationTest(BitcoinTestFramework):
             values = self.metrics(n)
             info = self.info(n)
             assert_equal(values["frozen_overlay_size"], len(txids))
-            assert_equal(values["host_peers"], self.num_nodes - 1)
+            assert_equal(values["host_peers"], self.links)
             assert_equal(values["fetches_live"], 0)
             assert_equal(values["fetches_registered"],
                          info["fetches"]["registered"])

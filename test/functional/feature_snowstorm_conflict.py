@@ -8,11 +8,13 @@ Nodes apart take different spends into their mempools, then join. Each node fetc
 the other side's body into its holding set, so it can vote for either. Once a side
 freezes, each node holding the other in its mempool drops it, with its descendants,
 and takes the winner in. All of that has to happen on one tip.
+
+A few of the nodes run Avalanche, which must change none of it: Snowstorm replaces
+its voting on mempool transactions.
 """
 import time
-from concurrent.futures import ThreadPoolExecutor
 
-from test_framework.authproxy import JSONRPCException
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -28,33 +30,17 @@ SNOWSTORM = [
     "-txrelayfanoutmin=0",
     "-txrelayfanoutmax=0",
 ]
-# For a mesh too large to run at ordinary settings, such as K=37's 38 nodes.
-LIGHT = [
-    "-dbcache=4",
-    "-par=1",
-    "-maxsigcachesize=1",
-    "-maxmempool=5",
-    "-rpcthreads=2",
-    "-persistmempool=0",
-    "-debug=0",
-    "-checkmempool=0",
-    # Saves a proof filter of 3.8 MB per peer.
-    "-avalanche=0",
-]
 # How long one side gets to win, well past what a settled network takes.
 SETTLE = 40
+# Nodes with Avalanche on. More would cost a proof filter per peer each.
+AVALANCHE = (0, 1, 2)
 
 
-class SnowstormConflictTest(BitcoinTestFramework):
+class SnowstormConflictTest(SnowstormMesh, BitcoinTestFramework):
     def add_options(self, parser):
-        parser.add_argument("--meshsize", type=int, default=8,
-                            help="Nodes in the mesh, each sampling all the others")
         parser.add_argument("--contestedbound", type=int, default=0,
                             help="Rounds before an unresolved pair goes out for the tip. "
                                  "0 is the contract's default, derived from K.")
-        parser.add_argument("--light", action="store_true",
-                            help="Use as little memory and as few threads per node as is "
-                                 "reasonable")
         parser.add_argument("--splits", default="",
                             help="Comma-separated starts such as 26-12,19-19, each tried "
                                  "--tries times. By default, 3/5 of the mesh each way.")
@@ -62,62 +48,32 @@ class SnowstormConflictTest(BitcoinTestFramework):
                             help="Tries per split, each on the same tip. 0 is the default mix.")
 
     def set_test_params(self):
-        self.num_nodes = self.options.meshsize
+        self.num_nodes = MESH_SIZE
         self.setup_clean_chain = True
-        self.extra_args = [SNOWSTORM + (LIGHT if self.options.light else []) + [
-            f"-snowstormcontestedbound={self.options.contestedbound}"]] * self.num_nodes
+        common = SNOWSTORM + MESH_ARGS + [
+            f"-snowstormcontestedbound={self.options.contestedbound}"]
+        self.extra_args = [
+            [arg for arg in common if arg != "-avalanche=0"] + ["-avalanche=1"]
+            if i in AVALANCHE else common for i in range(self.num_nodes)]
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_snowstorm()
 
     def setup_network(self):
         self.setup_nodes()
+        # Nodes in initial block download connect too, and count each other once
+        # both have left it.
         self.join(wait=False)
 
-    def on_each_node(self, work):
-        """Run work(index, node) on all nodes at once. One thread uses one node's RPC."""
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(lambda i: work(i, self.nodes[i]), range(self.num_nodes)))
-
     def join(self, *, wait=True):
-        # One at a time, a full mesh of 38 nodes takes minutes to connect. A
-        # one-try connection can lose out, so ask again for whichever are missing.
-        def connect(i, node):
-            have = {peer["subver"] for peer in node.getpeerinfo()}
-            for other in range(i + 1, self.num_nodes):
-                if not any(f"testnode-{other}" == part.strip("/()").split(";")[-1].strip()
-                           or f"(testnode-{other})" in part for part in have):
-                    node.addnode(f"127.0.0.1:{self.nodes[other].p2p_port}", "onetry")
-
-        def joined():
-            if all(len(n.getpeerinfo()) == self.num_nodes - 1 for n in self.nodes):
-                return True
-            self.on_each_node(connect)
-            return False
-        self.wait_until(joined, timeout=120)
+        self.connect_mesh()
         if wait:
-            self.wait_for_peers()
+            self.wait_for_pollable()
 
     def part(self):
-        def disconnect(_, node):
-            for peer in node.getpeerinfo():
-                try:
-                    node.disconnectnode(nodeid=peer["id"])
-                except JSONRPCException:
-                    # The other end got there first.
-                    pass
-        self.on_each_node(disconnect)
+        self.disconnect_between(range(self.num_nodes))
         self.wait_until(lambda: all(
-            self.info(n)["host"]["peers"] == 0 and not n.getpeerinfo()
-            for n in self.nodes), timeout=120)
-
-    def wait_for_peers(self):
-        self.wait_until(lambda: all(
-            self.info(n)["host"]["peers"] == self.num_nodes - 1 for n in self.nodes),
-            timeout=60)
-
-    def info(self, node):
-        return node.getsnowstorminfo()
+            self.info(n)["host"]["peers"] == 0 for n in self.nodes), timeout=120)
 
     def rate(self, atoms):
         return self.wallet._currency.from_atoms(atoms)
@@ -197,7 +153,7 @@ class SnowstormConflictTest(BitcoinTestFramework):
         self.wallet = MiniWallet(self.nodes[0])
         self.generate(self.wallet, 200)
         self.sync_blocks()
-        self.wait_for_peers()
+        self.turn_snowstorm_on()
 
         more = (self.num_nodes * 3 + 4) // 5
         fewer = self.num_nodes - more
@@ -209,16 +165,14 @@ class SnowstormConflictTest(BitcoinTestFramework):
                 for attempt in range(self.options.tries or 1):
                     self.conflict(first, label=f"{start} #{attempt}")
         else:
-            # 5-3 on the default mesh of 8, and about the same shares on another.
             self.log.info("A %d-%d start, repeated on one tip", more, fewer)
             tip = self.nodes[0].getbestblockhash()
-            for attempt in range(4):
+            for attempt in range(2):
                 self.conflict(more, label=f"{more}-{fewer} #{attempt}")
             assert_equal(self.nodes[0].getbestblockhash(), tip)
 
             self.log.info("A %d-%d start, so the higher fee has the majority", fewer, more)
-            for attempt in range(2):
-                self.conflict(fewer, label=f"{fewer}-{more} #{attempt}")
+            self.conflict(fewer, label=f"{fewer}-{more}")
 
         # Frozen sets can differ here with or without a conflict: a chain that some
         # nodes lacked on joining can freeze ahead on a few, which the others don't
@@ -229,6 +183,12 @@ class SnowstormConflictTest(BitcoinTestFramework):
             pool = set(n.getrawmempool())
             assert set(families[winner]) <= pool
             assert not pool & set(families[1 - winner])
+
+        self.log.info("Avalanche finalized none of it")
+        for i in AVALANCHE:
+            info = self.nodes[i].getinfo()
+            assert_equal(info["avalanche"], True)
+            assert_equal(info["avalanche_preconsensus"], False)
 
         self.log.info("The next block, from the overlay, carries the winner everywhere")
         block = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]

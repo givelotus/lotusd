@@ -16,21 +16,23 @@ since whether freezing recovers is an open question in the contract.
 import time
 
 from test_framework.authproxy import JSONRPCException
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.wallet import MiniWallet
 
 RELAY_AFTER = 5
-NODES = 8
 PAIRS = 500
 BURST = 10000
 
 
-class SnowstormStallRecoveryTest(BitcoinTestFramework):
+class SnowstormStallRecoveryTest(SnowstormMesh, BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = NODES
+        self.num_nodes = MESH_SIZE
         self.setup_clean_chain = True
         self.rpc_timeout = 300
-        self.extra_args = [[
+        self.extra_args = [MESH_ARGS + [
+            # Room for the burst.
+            "-maxmempool=100",
             "-snowstorm=1",
             "-snowstormidlepollms=100",
             f"-snowstormstalledrelaysecs={RELAY_AFTER}",
@@ -40,20 +42,14 @@ class SnowstormStallRecoveryTest(BitcoinTestFramework):
             "-txreconinterval=0",
             "-txrelayfanoutmin=0",
             "-txrelayfanoutmax=0",
-        ]] * NODES
+        ]] * self.num_nodes
+
+    def skip_test_if_missing_module(self):
+        self.skip_if_no_snowstorm()
 
     def setup_network(self):
         self.setup_nodes()
-        for a in range(NODES):
-            for b in range(a + 1, NODES):
-                self.connect_nodes(a, b)
-
-    def info(self, node):
-        return node.getsnowstorminfo()
-
-    def wait_for_peers(self):
-        self.wait_until(lambda: all(self.info(n)["host"]["in_rounds"] for n in self.nodes),
-                        timeout=60)
+        self.connect_mesh()
 
     def make_coins(self, count):
         for _ in range(count // 200 + 1):
@@ -118,7 +114,7 @@ class SnowstormStallRecoveryTest(BitcoinTestFramework):
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])
         self.generate(self.wallet, 200, sync_fun=self.sync_blocks)
-        self.wait_for_peers()
+        self.turn_snowstorm_on()
         # A block needn't clear the flood, so what comes later spends coins it left.
         self.mature = self.wallet.get_utxo()
         self.coins = self.make_coins(PAIRS + 3)

@@ -12,11 +12,15 @@ are kept in the mempool and frozen again on the new tip.
 """
 import time
 
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 from test_framework.wallet import MiniWallet
 
-SNOWSTORM_ARGS = [
+SNOWSTORM_ARGS = MESH_ARGS + [
+    # A restarted node takes its mempool back from disk.
+    "-persistmempool=1",
     "-snowstorm=1",
     "-txreconfull=0",
     "-txreconinterval=0",
@@ -26,15 +30,15 @@ SNOWSTORM_ARGS = [
     "-testdisablehighbandwidthshorttx=0",
     "-snowstormidlepollms=100",
     "-snowstormparkms=1500",
-    "-debug=net",
 ]
-# Nodes 0-7 are a full mesh, so each has the seven peers a round needs. The leaf
-# hangs off node 0 alone, so it never freezes and every header misses.
-MESH = 8
+# Nodes 0-37 are a full mesh, so each has the 37 outbound peers that turn
+# Snowstorm on. The leaf hangs off node 0 alone, so it never freezes and every
+# header misses.
+MESH = MESH_SIZE
 LEAF = MESH
 
 
-class SnowstormBlockTest(BitcoinTestFramework):
+class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = MESH + 1
         self.setup_clean_chain = True
@@ -45,24 +49,11 @@ class SnowstormBlockTest(BitcoinTestFramework):
 
     def setup_network(self):
         self.setup_nodes()
-        self.connect_mesh()
+        self.connect_mesh(range(MESH))
         self.connect_nodes(LEAF, 0)
-
-    def connect_mesh(self):
-        for a in range(MESH):
-            for b in range(a + 1, MESH):
-                self.connect_nodes(a, b)
-
-    def info(self, node):
-        return node.getsnowstorminfo()
 
     def mesh(self):
         return self.nodes[:MESH]
-
-    def wait_for_peers(self):
-        self.wait_until(lambda: all(
-            self.info(n)["host"]["peers"] >= MESH - 1 for n in self.mesh()),
-            timeout=60)
 
     def wait_settled_on_tip(self, nodes):
         tip = nodes[0].getbestblockhash()
@@ -109,7 +100,7 @@ class SnowstormBlockTest(BitcoinTestFramework):
         self.generate(wallet, 110)
         # Neither side of a link counts the other until both have left initial
         # block download.
-        self.wait_for_peers()
+        self.turn_snowstorm_on(range(MESH))
         self.sync_blocks()
         self.wait_settled_on_tip(self.nodes)
 
@@ -221,10 +212,9 @@ class SnowstormBlockTest(BitcoinTestFramework):
         txids, _ = self.freeze(wallet, 4)
         before = self.info(self.nodes[1])
         self.restart_node(1, extra_args=SNOWSTORM_ARGS)
-        for other in [i for i in range(MESH) if i != 1]:
-            self.connect_nodes(1, other)
+        self.connect_mesh(range(MESH))
         node1 = self.nodes[1]
-        self.wait_for_peers()
+        self.wait_for_pollable(range(MESH))
         info = self.info(node1)
         self.log.info("restarted: gen %d->%d mempool=%d frozen=%s",
                       before["core_tip_generation"], info["core_tip_generation"],
@@ -235,6 +225,8 @@ class SnowstormBlockTest(BitcoinTestFramework):
         self.wait_until(lambda: self.info(node1)["host"]["shadow_size"] == len(txids),
                         timeout=30)
 
+        # It came back to a tip it had no peers for, so it's off until the next.
+        assert_equal(info["snowstorm_on"], False)
         self.log.info("New work reaches and freezes on every mesh node")
         more = [wallet.send_self_transfer(from_node=node0)["txid"] for _ in range(4)]
         self.wait_until(lambda: all(set(more) <= set(n.getrawmempool())
@@ -292,15 +284,17 @@ class SnowstormBlockTest(BitcoinTestFramework):
     def test_competing_chain(self, wallet):
         self.log.info("Losing a chain to a heavier one settles on one TipChanged per section")
         node0, other_side = self.nodes[0], self.nodes[MESH // 2]
-        for a, b in self.across_the_split():
-            self.disconnect_nodes(a, b)
-        # Each side now has too few peers to open a round, so this is a plain
-        # chain split as far as the hosts care.
+        self.disconnect_between(range(MESH // 2), range(MESH // 2, MESH))
+        # Each side now has too few peers to open a round, and too few to turn
+        # Snowstorm on for its blocks, so this is a plain chain split as far as
+        # the hosts care.
         txid = wallet.send_self_transfer(from_node=node0)["txid"]
         short_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
         assert txid in node0.getblock(short_hash, 1)["tx"]
-        long_hashes = self.generate(other_side, 2, sync_fun=self.no_op)
-        self.connect_mesh_missing()
+        # The framework has keys for the first nodes only.
+        long_hashes = self.generatetoaddress(other_side, 2, ADDRESS_NATIVE_UNSPENDABLE,
+                                             sync_fun=self.no_op)
+        self.connect_mesh(range(MESH))
         self.wait_until(lambda: all(n.getbestblockhash() == long_hashes[-1]
                                     for n in self.mesh()), timeout=60)
         self.wait_settled_on_tip(self.mesh())
@@ -313,16 +307,6 @@ class SnowstormBlockTest(BitcoinTestFramework):
             assert_equal(info["host"]["prefix_breaks"], 0)
             assert_equal(info["fetches"]["registered"],
                          info["fetches"]["completed"] + info["fetches"]["live"])
-
-    def across_the_split(self):
-        return [(a, b) for a in range(MESH // 2) for b in range(MESH // 2, MESH)]
-
-    def connect_mesh_missing(self):
-        for a, b in self.across_the_split():
-            self.connect_nodes(a, b)
-
-    def no_op(self):
-        pass
 
 
 if __name__ == "__main__":

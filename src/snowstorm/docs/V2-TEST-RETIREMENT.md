@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.36 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.40 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -822,3 +822,43 @@ Where this section differs from an earlier one, this section wins.
 | Subset apart (new) | A node that froze `AB` while peers froze `ABC` stays apart until the tip and recovers at the tip |
 | Malformed (new) | A POLL with `mode=2` and a REPAIR_REQ with `scope=1` are malformed |
 | `repair_serve_interval` (renamed) | The repair responder's per-connection interval cases use the new name |
+
+## Changes for contract v5.37
+
+Where this section differs from an earlier one, this section wins.
+
+| Group | Change |
+|---|---|
+| Small networks (changed) | Every case that sets `sample_size` below 37 or runs fewer than 38 nodes or 37 scripted peers (T9's 5- and 20-node meshes and its `sample_size=8` fixture, T13's 32-peer fixtures, the K=7 to 9 floor cases and others) moves to K=37 with at least 37 pollable outbound peers, or asserts that Snowstorm is off |
+| Removed: floor, latch, coin | Cases for the `D<7` floor, D13's latch and lowering, K-dependent bounds (`L(K)`), `t_in=a` at K=7 and 8, and D19's coin, including T9's zero-jitter `K=D=19` lock check; goldens that drew the coin |
+| On and off (new) | A tip started with `D=36` opens no round, performs no cut, freezes nothing and answers every poll REPLY_ABSTAIN(`resource_limited`); `D=37` at the next `TipChanged` turns it on; a drop to 36 within a tip finishes the open round, pauses rounds, resumes on a `PeerConnected` to 37, and turns off at the next tip if still 36; construction starts off |
+| Outbound sample (new, host) | Only outbound Snowstorm peers are `pollable`; inbound polls are answered; connection limit 500, outbound target 250, inbound refused past outbound plus 64 |
+| Silent replacement (new, host) | An outbound peer with 8 consecutive unanswered polls is disconnected and replaced; any reply but REPLY_ABSTAIN(`resource_limited`) resets the count, so an off peer is replaced |
+| Refused IDs (new) | `hold_limit`, `hold_budget` and a policy refusal on a live record each make it `refused` with its item; the ID is in `A`, cells and `set_size`, votes from stored OUT, enters `W` when IN and freezes as a frozen absent member; a dormant or idle record still ends; a FINAL-in refusal enters no `final_in_waiting` and vetoes nothing; refetch from a donor with no backoff; a later `TxAdmitted` is row 1, or frozen for an absent member; FINAL-out ends it; refused IDs outside a frozen batch end; every performed cut, idle included, ends them; at M a refusal ends the record and a `TxAdmitted` draws `capacity`; `context` and `resource` refusals also make a record `refused` |
+| Refused-body stall (new) | The `vr` shape on nodes: a body refused independently by a share of honest nodes, with unrelated traffic, freezes everywhere, and refusers end with the body absent until fetched |
+| Absent member (new, host) | The host fetches and admits an absent member; if the fetch fails it uses the highest usable overlay or ordinary selection; the drop of losers runs after admission; while it is absent, ordinary selection can mine its rival; holding full can refuse it |
+
+## Changes for contract v5.38
+
+| Group | Change |
+|---|---|
+| Off node and tip (clarified) | An off node with a tip answers `tip_mismatch` to a poll under another `tip_context`, and `resource_limited` only to polls that pass §6.4 step 2 |
+| Refused refetch failure (clarified) | A refused ID's refetch ending in `not_found`, `invalid`/unbound or a disconnect with no alternate returns the record to `refused`, with the usual donor marks; it never enters `final_in_waiting`, and the ID keeps voting. T27 row 2 cases that expected `final_in_waiting` for a refused ID change to this |
+| Stats names (fixed) | `RecordState::refused`, `Stats::snowstorm_on`, `Stats::refused_ids`, `Stats::frozen_absent_members` |
+
+## Changes for contract v5.39
+
+| Group | Change |
+|---|---|
+| Refused txid (new) | A `refused` outcome without `body_txid`, or an outcome other than `refused` or `not_found` with one, is a `host_contract_error`; a refused ID's key, root and `Frozen` entry use that txid |
+| Commitment keys (changed) | Commitment cases call `apply` with `TxKey` spans; a refused ID in `W` changes the root as a body with that key would |
+| Absent member (changed) | A frozen absent member is in `Frozen.batch` with incarnation 0 and a null handle, and in `overlay_view` by key; its admission emits no second `Frozen` |
+| One key per TxId (new) | A refused ID and its active variant are never both in `W`; a variant refused for `hold_budget` beside a live variant shares its outpoints and is contested once the bound's rounds and `contested_min_time` have both passed; a refused variant counts as a tracked spender for the denial-bit rules; an admitted variant of an absent member is effectively OUT; `not_found` with a `body_txid` is legal and ignores it; a failed repair fetch ends its record |
+| Waiting retry (changed) | A §7.5 retry carries no expected hash; cases expecting one are removed |
+| Off-tip cut (new) | A requested cut on a tip that's off returns `performed=false`, with no error and no change |
+
+## Changes for contract v5.40
+
+| Group | Change |
+|---|---|
+| Row 2 twin (changed) | Remove any case of a waiting FINAL-in record with a row 2 twin; it's unreachable. A twin joins an `awaiting_admission` record, whose veto it doesn't lift until that record ends, or a refused ID's item, and keeps the item when that record ends. A capacity refusal that ends a FINAL-in record emits `final_in_wait_abandoned` |

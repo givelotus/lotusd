@@ -70,8 +70,6 @@ constexpr size_t MIN_ADMISSION_QUEUE{4096};
 constexpr size_t MAX_WAITING_FOR_PARENT{4096};
 constexpr size_t MAX_INPUTS_WAITED_ON{64};
 constexpr size_t MAX_JOB_QUEUE{64};
-//! The core opens no round with fewer peers than this, so nothing would spread.
-constexpr size_t MIN_PEERS_TO_RECONCILE{7};
 //! Bytes of core replies taken from one peer, per second and at once. See the
 //! reply limit in TakeReplyBytes: a full reply is the largest frame, and a peer
 //! can send four in a row, then one each second.
@@ -183,6 +181,8 @@ struct Fetch {
 };
 
 struct PeerState {
+    //! Announced to the core as one it may sample.
+    bool pollable{false};
     double reply_allowance{REPLY_BYTES_BURST};
     //! The second of replies being counted, for the peak in getsnowstorminfo.
     snowstorm::Time reply_second_start{0};
@@ -455,7 +455,7 @@ public:
     std::function<bool(const TxId &)> TrimKeep() override;
     void Stop() override EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_admission_mutex, !m_jobs_mutex);
     bool ReconcilesExclusively() const override {
-        return m_exclusive && m_enough_peers.load(std::memory_order_relaxed);
+        return m_exclusive && m_snowstorm_on.load(std::memory_order_relaxed);
     }
     void OnPeerReady(NodeId peer, std::chrono::microseconds rtt) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex);
@@ -712,7 +712,12 @@ private:
     const bool m_waiting_charge_donor;
     //! Write frames to the socket on the owner thread, as other messages are.
     const bool m_optimistic_send;
-    std::atomic<bool> m_enough_peers{false};
+    //! Whether Snowstorm is on for the current tip: at least K pollable peers
+    //! when its TipChanged was delivered, the core's own rule. Off runs the
+    //! ordinary policy and relay for the whole tip.
+    std::atomic<bool> m_snowstorm_on{false};
+    //! Peers announced to the core as pollable: D.
+    size_t m_pollable{0};
     //! For a caller that waits on the owner: when its current pass began (0 when
     //! idle), what it is doing, and the core event it is applying (-1 for none).
     std::atomic<int64_t> m_owner_pass_from{0};
@@ -1116,6 +1121,8 @@ private:
         uint64_t ghost_removals{0};
         uint64_t frozen_batches{0};
         uint64_t frozen_bodies{0};
+        //! Members frozen without a body here
+        uint64_t frozen_absent{0};
         uint64_t prefix_breaks{0};
         uint64_t misbehaved{0};
         uint64_t penalized{0};
@@ -1124,6 +1131,8 @@ private:
         uint64_t capacity_errors{0};
         uint64_t contract_errors{0};
         uint64_t parked_resolved{0};
+        //! Parked headers whose overlay had an absent member
+        uint64_t parked_incomplete{0};
         uint64_t parked_timeouts{0};
         uint64_t parked_purged{0};
         ss::ApiError last_error{ss::ApiError::ok};
@@ -1143,9 +1152,6 @@ ss::Config MakeConfig(const ArgsManager &args,
         args.GetIntArg("-snowstormmincutms", DEFAULT_MIN_CUT_MS) * 1000;
     if (args.IsArgSet("-snowstormcontestedbound")) {
         config.contested_bound = uint32_t(args.GetIntArg("-snowstormcontestedbound", 0));
-    }
-    if (args.IsArgSet("-snowstormsamplesize")) {
-        config.sample_size = uint32_t(args.GetIntArg("-snowstormsamplesize", 0));
     }
     return config;
 }
@@ -1178,7 +1184,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
           int64_t(HOLD_STEP_UNITS)))) {
     ss::Config config{MakeConfig(args, m_commitment)};
     ss::Limits limits;
-    if (ss::derive_limits(config.max_set_size, config.sample_size, 1024,
+    if (ss::derive_limits(config.max_set_size, 1024,
                           config.max_indexed_inputs, config.max_inputs_per_body,
                           limits) == ss::ApiError::ok) {
         m_max_body_inputs = limits.max_inputs_per_body;
@@ -1406,6 +1412,12 @@ SnowstormReceipt SnowstormHost::OnSealedHeader(const CBlockHeader &header,
             break;
         }
     }
+    if (match && !match->complete) {
+        // The block has a body this node froze without having it.
+        RemovePendingBlock(hash);
+        ++m_receipt_misses;
+        return SnowstormReceipt::MISS;
+    }
     const bool empty_match{
         !match && lotus::v2::net::ComputeV2TxRootFromSubtreeA(
                       *coinbase, m_commitment->empty()->root()) ==
@@ -1437,7 +1449,8 @@ SnowstormHost::ChooseTemplate(const BlockHash &tip) const {
     if (!view || view->tip != tip) return nullptr;
     const snowstorm::Time cutoff{ClockNow() - m_template_lag};
     for (auto layer{view->head}; layer; layer = layer->Prev()) {
-        if (layer->frozen_at_us <= cutoff) return layer;
+        // An overlay with an absent member, or after one, can't fill a block.
+        if (layer->frozen_at_us <= cutoff && layer->complete) return layer;
     }
     return nullptr;
 }
@@ -1756,23 +1769,25 @@ void SnowstormHost::Execute(ss::Actions &actions) {
 }
 
 void SnowstormHost::Handle(EvPeerReady &ev) {
-    m_peers.try_emplace(ev.peer);
+    auto [peer, added]{m_peers.try_emplace(ev.peer)};
+    if (!added) return;
+    peer->second.pollable = true;
     ss::PeerConnected connected;
     connected.peer = snowstorm::PeerId(ev.peer) + 1;
     connected.caps.protocol_version = ss::WIRE_VERSION;
     connected.caps.rtt = ev.rtt_us;
-    connected.caps.pollable = true;
-    Apply(connected);
-    UpdateRelayGate();
+    connected.caps.pollable = peer->second.pollable;
+    if (Apply(connected) == ss::ApiError::ok && connected.caps.pollable) ++m_pollable;
 }
 
 void SnowstormHost::UpdateRelayGate() {
-    const bool enough{m_peers.size() >= MIN_PEERS_TO_RECONCILE};
-    const bool had{m_enough_peers.exchange(enough, std::memory_order_relaxed)};
-    if (!had || enough || !m_exclusive) return;
-    // These were left to reconciliation, which has now stopped. What froze has
-    // reached the peers that voted for it, so only the rest needs announcing,
-    // and each peer's known filter stops repeats if a peer keeps flapping.
+    // On or off is fixed for a tip, so this runs only as a TipChanged goes out.
+    const bool on{m_pollable >= ss::SAMPLE_SIZE};
+    const bool had{m_snowstorm_on.exchange(on, std::memory_order_relaxed)};
+    if (!had || on || !m_exclusive) return;
+    // These were left to reconciliation, which is off for the new tip. What
+    // froze has reached the peers that voted for it, so only the rest needs
+    // announcing, and each peer's known filter stops repeats.
     JobRelay relay;
     for (const auto &[_, entry] : m_shadow) {
         // Held bodies only go out in answer to a body request.
@@ -1785,10 +1800,12 @@ void SnowstormHost::UpdateRelayGate() {
 }
 
 void SnowstormHost::Handle(EvPeerGone &ev) {
-    if (m_peers.erase(ev.peer) == 0) return;
+    const auto gone_peer{m_peers.find(ev.peer)};
+    if (gone_peer == m_peers.end()) return;
+    if (gone_peer->second.pollable && m_pollable > 0) --m_pollable;
+    m_peers.erase(gone_peer);
     Apply(ss::PeerDisconnected{snowstorm::PeerId(ev.peer) + 1});
     m_room_wanted.donors.erase(ev.peer);
-    UpdateRelayGate();
     // The core has cancelled this peer's tokens. Each still gets its one
     // outcome, which it will count as stale.
     std::vector<uint64_t> gone;
@@ -1977,6 +1994,11 @@ void SnowstormHost::CompleteVerdict(uint64_t fetch_id, const Fetch &fetch,
             outcome.status = ss::BodyStatus::refused;
             outcome.refusal = ss::RefusalReason::context;
             break;
+    }
+    // The core keeps a refused ID as its key, so it needs the parsed body's
+    // txid on every refusal and may have it on no other row.
+    if (outcome.status == ss::BodyStatus::refused) {
+        outcome.body_txid = Bytes32(fetch.tx->GetId());
     }
     Complete(fetch_id, outcome);
 }
@@ -2605,6 +2627,8 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     ++m_counters.tips;
     m_retained.clear();
     m_frozen_head.reset();
+    // The core decides on or off for this tip from the same count.
+    UpdateRelayGate();
     {
         StdLockGuard frozen_lock(m_frozen_mutex);
         m_frozen_tip = tip;
@@ -2789,11 +2813,17 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     layer->prefix_root = frozen.prefix_root;
     layer->batch.reserve(frozen.batch.size());
     layer->frozen_at_us = now;
-    layer->cumulative_size =
-        (m_frozen_head ? m_frozen_head->cumulative_size : 0) + frozen.batch.size();
     if (m_latency.size() < LATENCY_SAMPLES) m_latency.resize(LATENCY_SAMPLES);
     std::vector<CTransactionRef> only_held;
     for (const auto &entry : frozen.batch) {
+        if (!entry.tx) {
+            // A frozen absent member: the node refused it, and its peers froze
+            // it. Until its body is admitted it can't be served or mined, and
+            // no overlay that contains it can fill a block.
+            ++layer->absent;
+            ++m_counters.frozen_absent;
+            continue;
+        }
         const CTransactionRef &tx{lotus::v2::SnowstormHandleTx(entry.tx)};
         layer->batch.push_back(tx);
         const auto hash{Bytes32(tx->GetHash())};
@@ -2814,6 +2844,9 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
             if (shadow != m_shadow.end() && shadow->second.held) only_held.push_back(tx);
         }
     }
+    layer->cumulative_size =
+        (m_frozen_head ? m_frozen_head->cumulative_size : 0) + layer->batch.size();
+    layer->complete = layer->absent == 0 && (!m_frozen_head || m_frozen_head->complete);
     {
         // Before the view goes out: a miner that sees this overlay must see this.
         StdLockGuard frozen_lock(m_frozen_mutex);
@@ -2844,8 +2877,16 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
     // A parked header may have been waiting for this overlay.
     for (auto it{m_parked.begin()}; it != m_parked.end();) {
         if (lotus::v2::net::ComputeV2TxRootFromSubtreeA(
-                *it->second.coinbase, frozen.overlay_root) ==
+                *it->second.coinbase, frozen.overlay_root) !=
             it->second.header.hashMerkleRoot) {
+            ++it;
+        } else if (!m_frozen_head->complete) {
+            // Its block has a body this node doesn't, so it can't be rebuilt.
+            ++m_counters.parked_incomplete;
+            RemovePendingBlock(it->first);
+            SendBlockFallback(it->second.peer, it->first);
+            it = m_parked.erase(it);
+        } else {
             ++m_counters.parked_resolved;
             ++m_receipt_hits;
             if (!PushJob(JobReceipt{it->second.header, it->second.coinbase,
@@ -2855,8 +2896,6 @@ void SnowstormHost::HandleFrozen(ss::Frozen &frozen) {
                 SendBlockFallback(it->second.peer, it->first);
             }
             it = m_parked.erase(it);
-        } else {
-            ++it;
         }
     }
 }
@@ -4603,7 +4642,9 @@ UniValue SnowstormHost::BuildInfo() const {
     info.pushKV("prefix_root", Hex(stats.prefix_root));
     info.pushKV("root_run_length", stats.root_run_length);
     info.pushKV("root_run_score", stats.root_run_score);
-    info.pushKV("latched_k", int64_t(stats.latched_k));
+    info.pushKV("snowstorm_on", stats.snowstorm_on);
+    info.pushKV("refused_ids", uint64_t(stats.refused_ids.size()));
+    info.pushKV("frozen_absent_members", uint64_t(stats.frozen_absent_members.size()));
     info.pushKV("last_error", ApiErrorName(m_counters.last_error));
     info.pushKV("max_set", m_max_set);
 
@@ -4687,7 +4728,8 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("bytes_received", o.bytes_received);
     host.pushKV("outbox_drops", o.outbox_drops);
     host.pushKV("exclusive_relay", ReconcilesExclusively());
-    host.pushKV("in_rounds", m_enough_peers.load());
+    host.pushKV("in_rounds", m_snowstorm_on.load());
+    host.pushKV("pollable_peers", uint64_t(m_pollable));
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);
     host.pushKV("reply_bytes_dropped", m_counters.reply_bytes_dropped);
     host.pushKV("reply_bytes_peak_second", m_counters.reply_bytes_peak_second);
@@ -4838,6 +4880,7 @@ UniValue SnowstormHost::BuildInfo() const {
     UniValue frozen_info{UniValue::VOBJ};
     frozen_info.pushKV("batches", o.frozen_batches);
     frozen_info.pushKV("bodies", o.frozen_bodies);
+    frozen_info.pushKV("absent", o.frozen_absent);
     frozen_info.pushKV("overlay_size",
                        m_frozen_head ? m_frozen_head->cumulative_size : uint64_t{0});
     frozen_info.pushKV("overlay_root", m_frozen_head ? Hex(m_frozen_head->overlay_root) : "");
@@ -4852,6 +4895,7 @@ UniValue SnowstormHost::BuildInfo() const {
     receipt.pushKV("park_refused", m_receipt_park_refused.load());
     receipt.pushKV("parked_now", uint64_t(m_parked.size()));
     receipt.pushKV("parked_resolved", o.parked_resolved);
+    receipt.pushKV("parked_incomplete", o.parked_incomplete);
     receipt.pushKV("parked_timeouts", o.parked_timeouts);
     receipt.pushKV("parked_purged", o.parked_purged);
     receipt.pushKV("accepted", m_receipt_accepted.load());

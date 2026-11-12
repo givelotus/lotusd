@@ -428,6 +428,33 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         }
         return usage;
     }
+    //! Waits for the TipChanged of a new block, and for the owner to finish it.
+    //! `tip` is that TipChanged afterwards.
+    void NextTip() {
+        const auto tips{state->Count(Index<ss::TipChanged>())};
+        CreateAndProcessBlock({}, GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+        BOOST_REQUIRE(state->WaitFor([&] {
+            size_t count{0};
+            for (const auto &e : state->events) {
+                if (const auto *t{std::get_if<ss::TipChanged>(&e)}) {
+                    ++count;
+                    tip = *t;
+                }
+            }
+            return count > tips;
+        }));
+        Settle();
+    }
+
+    //! Brings the node to the 37 peers that turn Snowstorm on, and
+    //! moves to the tip that does.
+    void TurnSnowstormOn() {
+        for (NodeId peer{200}; peer < 228; ++peer) {
+            host->OnPeerReady(peer, std::chrono::milliseconds{1});
+        }
+        NextTip();
+    }
+
     int64_t HostCounter(const std::string &name) {
         return Info()["host"][name].getInt<int64_t>();
     }
@@ -2855,6 +2882,8 @@ BOOST_AUTO_TEST_CASE(a_variant_swap_keeps_the_mempool_to_its_limit) {
 BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
     args.ForceSetArg("-snowstormstalledrelaysecs", "30");
     StartHost();
+    // The stalled relay goes round exclusive relay, which needs Snowstorm on.
+    TurnSnowstormOn();
     const auto tx{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2, true, 2)};
     AdmitDirectly(tx);
     Settle();
@@ -2870,6 +2899,8 @@ BOOST_AUTO_TEST_CASE(stalled_relay_takes_an_old_body_once) {
 BOOST_AUTO_TEST_CASE(stalled_relay_skips_held_and_frozen_until_a_tip) {
     args.ForceSetArg("-snowstormstalledrelaysecs", "30");
     StartHost();
+    // The stalled relay goes round exclusive relay, which needs Snowstorm on.
+    TurnSnowstormOn();
     const auto [loser, winner]{Conflict()};
     BOOST_CHECK(FetchAndOutcome(PEER_A, 1, winner).status == ss::BodyStatus::held);
     const auto frozen{admission_test::SignedSpend(wallet, {wallet.outputs[next_output++]}, 2, true, 2)};
@@ -3764,6 +3795,37 @@ BOOST_AUTO_TEST_CASE(no_mempool_template_while_host_runs) {
     node::SetSnowstorm(nullptr);
     publish();
     BOOST_CHECK(publisher.Load()->mining_template.template_valid);
+}
+
+// Snowstorm is on for a tip exactly when at least 37 pollable peers were
+// announced when its TipChanged went out, and it stays so for the whole tip.
+// Off, the host relays ordinarily.
+BOOST_AUTO_TEST_CASE(snowstorm_is_on_or_off_for_each_tip) {
+    StartHost();
+    const auto on{[&] { return Info()["host"]["in_rounds"].get_bool(); }};
+    const auto exclusive{[&] { return Info()["host"]["exclusive_relay"].get_bool(); }};
+    // Nine peers: off, and ordinary relay.
+    BOOST_CHECK(!on());
+    BOOST_CHECK(!exclusive());
+    NextTip();
+    BOOST_CHECK(!on());
+    // Reaching 37 within a tip changes nothing until the next one.
+    for (NodeId peer{100}; peer < 128; ++peer) {
+        host->OnPeerReady(peer, std::chrono::milliseconds{1});
+    }
+    Settle();
+    BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 37);
+    BOOST_CHECK(!on());
+    NextTip();
+    BOOST_CHECK(on());
+    BOOST_CHECK(exclusive());
+    // Losing one within the tip keeps it on, and the next tip turns it off.
+    host->OnPeerGone(100);
+    Settle();
+    BOOST_CHECK(on());
+    NextTip();
+    BOOST_CHECK(!on());
+    BOOST_CHECK(!exclusive());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
