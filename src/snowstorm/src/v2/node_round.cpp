@@ -224,6 +224,7 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
         evictable_.push_back(HeldEvictable{body->key(), body->incarnation});
         body->named_evictable = true;
     }
+    bool end_refused = false;
     with_ref(id, [&] {
         for (const auto body : moved) {
             body->cls = BodyClass::retired;
@@ -235,10 +236,16 @@ void SnowstormNode::Impl::apply_final_out(ShortId id) {
         (void)sketch_.remove(id);
         // A record bound to another body under this ID cannot stay current without an item.
         if (const auto record = records_.find(id); record != records_.end() && record->second.recovery_epoch == epoch_) {
+            if (record->second.refused) {
+                end_refused = true;
+                return;
+            }
             record->second.recovery_epoch = 0;
             item.pending = false;
         }
     });
+    // §8.4: FINAL-out ends a refused ID.
+    if (end_refused) end_record(id, false);
     if (changed) candidate_changed();
 }
 void SnowstormNode::Impl::release_round() {
