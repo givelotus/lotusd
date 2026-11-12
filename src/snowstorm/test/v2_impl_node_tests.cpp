@@ -2443,8 +2443,19 @@ BOOST_AUTO_TEST_CASE(snowstorm_is_off_for_a_tip_below_k) {
     BOOST_CHECK(std::none_of(repaired.begin(), repaired.end(), [](const Action &a) { return std::holds_alternative<Send>(a) || std::holds_alternative<PeerMisbehaved>(a); }));
     request.header.tip_context.fill(8);
     BOOST_CHECK(abstain_reason(node.apply(WireMessage{3, frame(request)}, 1000002)) == AbstainReason::tip_mismatch);
-    node.apply(EpochCutRequest{}, 1000003);
-    BOOST_CHECK_EQUAL(node.stats().counters.cuts_performed, 0U);
+    // A requested cut isn't performed, changes nothing and sets no error.
+    {
+        const auto before = node.stats();
+        const auto reports = cut_reports(node.apply(EpochCutRequest{}, 1000003));
+        BOOST_CHECK(node.last_error() == ApiError::ok);
+        BOOST_REQUIRE_EQUAL(reports.size(), 1U);
+        BOOST_CHECK(!reports[0].performed);
+        BOOST_CHECK_EQUAL(reports[0].selected, 0U);
+        const auto after = node.stats();
+        BOOST_CHECK_EQUAL(after.counters.cuts_performed, 0U);
+        BOOST_CHECK_EQUAL(after.counters.cuts_declined, before.counters.cuts_declined);
+        BOOST_CHECK(open_ids(after) == open_ids(before));
+    }
     // Reaching 37 within the tip changes nothing: the tip stays off.
     const auto connected = node.apply(PeerConnected{PEERS, {WIRE_VERSION, 100, true}}, 1000004);
     BOOST_CHECK(std::none_of(connected.begin(), connected.end(), [](const Action &action) { return std::holds_alternative<ScheduleTimer>(action); }));

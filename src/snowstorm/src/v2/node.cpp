@@ -198,7 +198,11 @@ void SnowstormNode::Impl::handle(const TimerFired &) {
 }
 void SnowstormNode::Impl::handle(const EpochCutRequest &) {
     if (!has_tip_) { error_ = ApiError::no_tip; return; }
-    if (!on_) return;  // §8.1: an off tip performs no cut.
+    // §§5.4, 8.1: an off tip performs no cut. The request is answered, and nothing else changes.
+    if (!on_) {
+        out_.emplace_back(CutReport{epoch_, false, 0, 0});
+        return;
+    }
     perform_cut();
 }
 void SnowstormNode::Impl::handle(const PeerConnected &event) {
