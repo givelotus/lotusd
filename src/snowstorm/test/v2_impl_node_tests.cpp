@@ -57,14 +57,14 @@ public:
 class Commitment final : public CommitmentFunction {
 public:
     CommitmentViewRef empty() const noexcept override { return std::make_shared<View>(); }
-    CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxHandle> inserted, std::span<const TxHandle> erased) const noexcept override {
+    CommitmentViewRef apply(const CommitmentViewRef &base, std::span<const TxKey> inserted, std::span<const TxKey> erased) const noexcept override {
         auto next = std::make_shared<View>(static_cast<const View &>(*base));
-        const auto mix = [&](const TxHandle &tx) {
-            const auto hash = tx->tx_hash();
+        const auto mix = [&](const TxKey &key) {
+            const auto &hash = key.tx_hash;
             for (std::size_t i = 0; i < 32; ++i) next->value[i] ^= static_cast<Byte>(hash[i] * 167 + hash[(i + 1) % 32]);
         };
-        for (const auto &tx : inserted) { mix(tx); ++next->count; }
-        for (const auto &tx : erased) { mix(tx); --next->count; }
+        for (const auto &key : inserted) { mix(key); ++next->count; }
+        for (const auto &key : erased) { mix(key); --next->count; }
         return next;
     }
 };
@@ -1707,7 +1707,10 @@ TxHandle colliding(std::uint64_t name, std::uint64_t x) {
 }
 Root root_of(const std::vector<TxHandle> &bodies) {
     const Commitment commitment;
-    return commitment.apply(commitment.empty(), bodies, {})->root();
+    std::vector<TxKey> keys;
+    for (const auto &body : bodies) keys.push_back({body->txid(), body->tx_hash()});
+    std::sort(keys.begin(), keys.end());
+    return commitment.apply(commitment.empty(), keys, {})->root();
 }
 std::optional<Send> repair_request_in(const Actions &actions) {
     for (const auto &action : actions) {

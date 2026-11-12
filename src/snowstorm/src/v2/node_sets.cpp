@@ -585,7 +585,7 @@ void SnowstormNode::Impl::update_bucket_adoption() {
         }
         if (current == nullptr) continue;
         for (const auto other : others) {
-            const std::array<TxHandle, 1> inserted{other->tx}, erased{current->tx};
+            const std::array<TxKey, 1> inserted{other->key()}, erased{current->key()};
             const auto substituted = commitment_->apply(working_view_, inserted, erased);
             if (std::binary_search(reached.begin(), reached.end(), substituted->root())) {
                 item.adopted = other;
@@ -816,18 +816,16 @@ void SnowstormNode::Impl::clear_sketch() {
 void SnowstormNode::Impl::ensure_working_view() const {
     if (!working_dirty_) return;
     working_dirty_ = false;
-    std::vector<TxHandle> desired, inserted, erased;
+    std::vector<TxKey> desired, inserted, erased;
     desired.reserve(w_bodies_);
-    for (const auto &body : bodies_) if (body.in_w) desired.push_back(body.tx);
-    const auto key_of = [](const TxHandle &handle) { return TxKey{handle->txid(), handle->tx_hash()}; };
+    for (const auto &body : bodies_) if (body.in_w) desired.push_back(body.key());
     auto a = view_members_.begin();
     auto b = desired.begin();
     while (a != view_members_.end() || b != desired.end()) {
         if (b == desired.end()) { erased.push_back(*a++); continue; }
         if (a == view_members_.end()) { inserted.push_back(*b++); continue; }
-        const auto ka = key_of(*a), kb = key_of(*b);
-        if (ka < kb) erased.push_back(*a++);
-        else if (kb < ka) inserted.push_back(*b++);
+        if (*a < *b) erased.push_back(*a++);
+        else if (*b < *a) inserted.push_back(*b++);
         else { ++a; ++b; }
     }
     if (!inserted.empty() || !erased.empty()) {
