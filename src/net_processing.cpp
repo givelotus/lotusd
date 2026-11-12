@@ -3169,7 +3169,7 @@ bool PeerManagerImpl::GetNodeStateStats(NodeId nodeid,
         stats.m_fee_filter_received = tx_relay->m_fee_filter_received.load();
         LOCK(tx_relay->m_tx_inventory_mutex);
         stats.m_last_inv_seq = tx_relay->m_last_inv_sequence;
-        stats.m_inv_to_send = tx_relay->m_tx_inventory_to_send.size();
+        stats.m_inv_to_send = tx_relay->m_tx_inventory_to_send.Size();
     } else {
         stats.m_relay_txs = false;
         stats.m_fee_filter_received = Amount::zero();
