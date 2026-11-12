@@ -198,6 +198,60 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     }();
     if (const auto found = bodies_.find(key); found != bodies_.end()) {
         if (found->live) return found->incarnation == entry.incarnation ? ApiError::ok : ApiError::host_contract_error;
+        if (found->key_only()) {
+            // §§5.2, 7.4 row 1: a refused ID's or an absent member's body takes the key's place, in
+            // the same state. A TxId fixes its inputs, so a member that took them indexes nothing.
+            const auto inputs = entry.tx->spent_inputs();
+            const bool index = found->tx->spent_inputs().empty();
+            if (index && (inputs.size() > limits_.max_inputs_per_body || indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs)) {
+                ++counters_.over_capacity_admissions;
+                // §7.4: the body won't be tracked, so a refused ID's record ends with its item, and
+                // ending a FINAL-in one is a veto exit (§7.5).
+                if (found->cls == BodyClass::active) {
+                    const auto item = items_.find(id);
+                    if (item != items_.end() && item->second.finality == Finality::final_in) abandon_record(id);
+                    else end_record(id, true);
+                }
+                return ApiError::capacity;
+            }
+            // §7.4: like any body, a refused ID's body with a direct conflict against O_{k-1} (row 1),
+            // or one admitted while W is empty (row 2), enters U, and its record is consumed.
+            const bool idle = is_idle();
+            const bool frozen_conflict = !idle && conflicts_frozen(inputs, &*found);
+            if (found->cls == BodyClass::active && (idle || frozen_conflict)) {
+                if (frozen_conflict) {
+                    const auto item = items_.find(id);
+                    if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id, key);
+                }
+                bool changed = false;
+                drop_refused_member(id, changed);
+                local_rejected_.erase(id);
+                (void)insert_body(entry, id);
+                open_set_changed();
+                end_record(id, true);
+                recompute_candidate(changed);
+                return ApiError::ok;
+            }
+            found->tx = entry.tx;
+            found->incarnation = entry.incarnation;
+            found->live = true;
+            found->admitted = now_;
+            if (index) {
+                for (const auto &input : inputs) spent_.emplace(input, &*found);
+                indexed_inputs_ += inputs.size();
+                walk_stale_ = true;
+            }
+            local_rejected_.erase(id);
+            if (found->cls == BodyClass::active) {
+                if (hash_matches) end_record(id, false);
+                last_call_.associated_on_admission.push_back(id);
+            }
+            if (index) {
+                lift_denial_marks(&*found);
+                recompute_candidate();
+            }
+            return ApiError::ok;
+        }
         // §5.2: archived readmission. Stays frozen and enters no other set.
         found->live = true;
         found->incarnation = entry.incarnation;
@@ -207,9 +261,14 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     const auto inputs = entry.tx->spent_inputs();
     if (bodies_.size() >= limits_.max_set_size || inputs.size() > limits_.max_inputs_per_body ||
         indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs) {
-        // §7.4: the body will not be tracked, so a record waiting for it ends with its item.
+        // §7.4: the body will not be tracked, so a record waiting for it ends with its item, unless a
+        // joined twin is active and keeps it (§7.1). Ending a FINAL-in record is a veto exit (§7.5).
         ++counters_.over_capacity_admissions;
-        if (hash_matches) end_record(id, true);
+        if (hash_matches) {
+            const auto item = items_.find(id);
+            if (item != items_.end() && item->second.finality == Finality::final_in) abandon_record(id);
+            else end_record(id, true);
+        }
         return ApiError::capacity;
     }
     if (rejected_.count(id) != 0) ++counters_.rejected_id_admissions;
@@ -963,7 +1022,7 @@ void SnowstormNode::Impl::freeze() {
     collect_candidates(batch.ids);
     batch.ids.shrink_to_fit();
     for (const auto &body : bodies_) {
-        if (body.in_w) frozen.batch.push_back({body.key(), body.incarnation, body.tx});
+        if (body.in_w) frozen.batch.push_back({body.key(), body.incarnation, body.key_only() ? nullptr : body.tx});
     }
     batch.size = frozen.batch.size();
     batch.cut = epoch_started_.value_or(now_);
@@ -973,8 +1032,8 @@ void SnowstormNode::Impl::freeze() {
     prefix_index_.emplace(prefix_root_, k);
     // Released first, so no ref_delta runs against replies that are about to go.
     release_round();
-    // §5.5: a refused ID ends here. W holds bodies only, so none is in E_k.
-    end_refused_records();
+    // §5.5: a refused ID ends here. One in E_k stays in O_k as an absent member: its key, no body.
+    end_refused_records(true);
     make_records_dormant();
     clear_repairs();
     // §5.5 step 2: the bodies returning to U lose their items, and with them any name. A drop that

@@ -83,7 +83,8 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
     std::vector<BodyPtr> gone;
     for (const auto &body : bodies_) {
         const auto *entry = find_entry(body.key());
-        if (body.cls == BodyClass::frozen && entry == nullptr) {
+        // §7.3: refused IDs count toward M as frozen bodies do.
+        if ((body.cls == BodyClass::frozen || body.key_only()) && entry == nullptr) {
             ++tracked_after;
             inputs_after += body.tx->spent_inputs().size();
         }
