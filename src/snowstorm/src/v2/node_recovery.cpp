@@ -375,6 +375,11 @@ void SnowstormNode::Impl::outcome_frozen_conflict(ShortId id) {
     if (local_rejected_.size() + backoff_entries() >= limits_.max_failure_marks) suspended_ = true;
     else local_rejected_.insert(id);
 }
+/** §7.3: `body_txid` is required on the refused rows, ignored on not_found and illegal elsewhere. */
+bool SnowstormNode::Impl::valid_body_txid(const BodyOutcome &event) {
+    if (event.status == BodyStatus::not_found) return true;
+    return event.body_txid.has_value() == (event.status == BodyStatus::refused);
+}
 /** §7.3: clears every backoff, per ID and per (donor, ID). */
 void SnowstormNode::Impl::handle(const HoldSpaceAvailable &) {
     hold_backoff_.clear();
@@ -406,7 +411,7 @@ void SnowstormNode::Impl::handle(const BodyOutcome &event) {
         error_ = ApiError::host_contract_error;
         return;
     }
-    if (!valid_conflict_outpoints(event)) {
+    if (!valid_conflict_outpoints(event) || !valid_body_txid(event)) {
         error_ = ApiError::host_contract_error;
         return;
     }
