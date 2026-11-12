@@ -264,8 +264,10 @@ std::string CInv::ToString() const {
 }
 
 /**
- * p2p-v2 message ids (index + 1). APPEND ONLY: never reorder or remove, or
- * nodes would misread each other's messages.
+ * p2p-v2 message ids (index + 1). Once Lotus V2 has launched, this table only
+ * grows at the end: reordering or removing an entry would make nodes of
+ * different versions misread each other's messages. Until launch, entries may
+ * still be removed or reordered.
  */
 static const std::vector<std::string> g_p2p_v2_message_types{
     NetMsgType::VERSION,     NetMsgType::VERACK,       NetMsgType::ADDR,
