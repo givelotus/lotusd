@@ -9,7 +9,11 @@
 //   Stats::snowstorm_on          whether Snowstorm is on for the tip (§8.1)
 //   Stats::refused_ids           the refused IDs N, so its size is |N| (§5.1)
 //   Stats::frozen_absent_members the absent members not yet admitted, this tip (§5.5)
+//
+// §12 (v5.37): K is 37, so derive_limits takes no sample size. limits.h still declares one, so derive_at_k37 calls
+// whichever derive_limits is declared, passing 37 where it takes a sample size.
 #pragma once
+#include <snowstorm/v2/limits.h>
 #include <snowstorm/v2/stats.h>
 #include <optional>
 #include <stdexcept>
@@ -46,5 +50,14 @@ template <class S> bool has_refused_record(const S &s, ShortId id) {
 template <class S> std::optional<std::size_t> absent_member_count(const S &s) {
     if constexpr (requires { s.frozen_absent_members; }) return s.frozen_absent_members.size();
     else return std::nullopt;
+}
+/** §12: derive_limits at K=37 under either declaration. */
+template <class L>
+ApiError derive_at_k37(std::uint64_t max_set_size, std::uint32_t peers, std::uint64_t max_indexed_inputs, std::uint64_t max_inputs_per_body, L &out) {
+    if constexpr (requires { derive_limits(max_set_size, std::uint32_t{37}, peers, max_indexed_inputs, max_inputs_per_body, out); }) {
+        return derive_limits(max_set_size, std::uint32_t{37}, peers, max_indexed_inputs, max_inputs_per_body, out);
+    } else {
+        return derive_limits(max_set_size, peers, max_indexed_inputs, max_inputs_per_body, out);
+    }
 }
 } // namespace snowstorm::v2::test::v537

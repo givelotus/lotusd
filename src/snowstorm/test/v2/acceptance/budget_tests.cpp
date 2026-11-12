@@ -120,7 +120,7 @@ BOOST_AUTO_TEST_CASE(T34_derived_limits_and_reply_room_by_hand) {
     };
     for (const auto row : {Row{1, 136, 16, 34, 16, 9}, Row{112, 1024, 16, 256, 32, 64}, Row{128, 1152, 18, 288, 36, 64}}) {
         Limits limits;
-        BOOST_REQUIRE(derive_limits(row.m, 1024, 0, 0, limits) == ApiError::ok);
+        BOOST_REQUIRE(v537::derive_at_k37(row.m, 1024, 0, 0, limits) == ApiError::ok);
         BOOST_CHECK_EQUAL(limits.max_failure_marks, row.f);
         BOOST_CHECK_EQUAL(limits.max_donor_failure_marks, row.q);
         BOOST_CHECK_EQUAL(limits.max_pending, row.p);
@@ -132,7 +132,7 @@ BOOST_AUTO_TEST_CASE(T34_derived_limits_and_reply_room_by_hand) {
     }
     // §12: at maximum M the room stays at least 4, since |X|<=M.
     Limits maximum;
-    BOOST_REQUIRE(derive_limits(262112, 1024, 0, 0, maximum) == ApiError::ok);
+    BOOST_REQUIRE(v537::derive_at_k37(262112, 1024, 0, 0, maximum) == ApiError::ok);
     BOOST_CHECK_EQUAL(maximum.max_cells, 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(maximum, 0), 74892U);
     BOOST_CHECK_EQUAL(reply_cell_room(maximum, 262112), 4U);
@@ -146,7 +146,7 @@ BOOST_AUTO_TEST_CASE(T34_cached_cells_reach_max_cells_plus_one_only_from_m_13107
     };
     for (const auto row : {Row{128, 12289}, Row{131070, 74892}, Row{131071, 74893}, Row{262112, 74893}}) {
         Limits limits;
-        BOOST_REQUIRE(derive_limits(row.m, 1024, 0, 0, limits) == ApiError::ok);
+        BOOST_REQUIRE(v537::derive_at_k37(row.m, 1024, 0, 0, limits) == ApiError::ok);
         BOOST_CHECK_EQUAL(limits.max_cells, max_cells_of(row.m));
         BOOST_CHECK_EQUAL(limits.max_cached_cells, row.cached);
     }

@@ -12,6 +12,7 @@
 #include "round_driver.h"
 #include "vote_script.h"
 #include "wire_literals.h"
+#include <stdexcept>
 
 using snowstorm::Byte;
 using snowstorm::PeerId;
@@ -31,6 +32,13 @@ namespace o = snowstorm_v2_oracle;
 namespace ow = oracle_wire;
 
 namespace {
+/** §6.12 (v5.36): Config::repair_serve_interval trails in the contract's headers (V2-FREEZE-PROCEDURE), so it's detected,
+ * and a case that needs it fails with "not declared" until Config has it. */
+template <class C> constexpr bool has_serve_interval = requires(C c) { c.repair_serve_interval; };
+template <class C = Config> Time serve_interval() {
+    if constexpr (has_serve_interval<C>) return C{}.repair_serve_interval;
+    else throw std::runtime_error("§6.12 (v5.36): Config::repair_serve_interval isn't declared");
+}
 constexpr std::uint32_t K37 = 37;
 /** §6.12: SipHash-2-4 under the nonce of b || LE64(id) || tx_hash, for b in {3,4}. */
 o::Proof16 bucket_xor(const o::Nonce16 &nonce, const std::vector<std::pair<ShortId, TxHash>> &entries) {
@@ -636,7 +644,7 @@ BOOST_AUTO_TEST_CASE(T51_responder_answers_the_selected_state_and_the_frozen_bat
     BOOST_CHECK_EQUAL(peer_of(stats, peers[0])->state_bytes, state);
     // The per-connection interval: a second request at once draws no repair reply.
     BOOST_CHECK(!ask(0, 9003, peers[0]).has_value());
-    host.run_for(Config{}.repair_serve_interval + 1);
+    host.run_for(serve_interval() + 1);
     // After the interval the same connection is served again.
     BOOST_CHECK(ask(0, 9005, peers[0]).has_value());
     // Unchanged on every path: a frozen batch is never rewritten, and serving keeps no record.
@@ -651,7 +659,7 @@ BOOST_AUTO_TEST_CASE(T51_responder_answers_the_selected_state_and_the_frozen_bat
 // own timer" (v5's catchup_serve_interval, renamed). Mutation: a 1 s interval fails the request served at 500 ms; one
 // shared between connections fails the second peer; a refusal that restarts the interval fails the request after it.
 BOOST_AUTO_TEST_CASE(T51_the_repair_responder_interval_is_500ms_per_connection) {
-    BOOST_REQUIRE_EQUAL(Config{}.repair_serve_interval, 500000);
+    BOOST_REQUIRE_EQUAL(serve_interval(), 500000);
     const auto a = make_body(51100);
     Host host(51100);
     host.add_node(default_config(64, 51100), tip_with({a}));
@@ -678,7 +686,7 @@ BOOST_AUTO_TEST_CASE(T51_the_repair_responder_interval_is_500ms_per_connection) 
         }
         return false;
     };
-    const auto interval = Config{}.repair_serve_interval;
+    const auto interval = serve_interval();
     BOOST_CHECK(served(peers[0]));
     host.run_for(100000);
     BOOST_CHECK(!served(peers[0]));
