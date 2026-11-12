@@ -55,12 +55,6 @@ inline LinkOptions long_first_round() {
 inline void no_min_time(Config &config) {
     config.contested_min_time = 0;
 }
-/** Pins K=32 for a fixture whose expectations are K=32's, whatever the default sample_size is. These fixtures
- * count rounds in simulated milliseconds, so §8.5's contested_min_time is off. T38's own cases test it. */
-inline void sample_32(Config &config) {
-    config.sample_size = 32;
-    config.contested_min_time = 0;
-}
 inline std::size_t frozen_count(const Host &host, NodeId node) { return host.ledger(node).frozen.size(); }
 inline std::size_t fetches_of(const Host &host, NodeId node, ShortId id) {
     const auto &fetches = host.ledger(node).fetches;
