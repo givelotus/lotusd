@@ -408,7 +408,7 @@ Stats SnowstormNode::Impl::stats() const {
     bounded_vector("slots", round_.slots.size(), round_.slots.capacity(), sizeof(detail::Slot), MAX_SAMPLE_SIZE);
     bounded_vector("retained_replies", round_.retained.size(), round_.retained.capacity(), sizeof(detail::RetainedReply), MAX_SAMPLE_SIZE);
     bounded_vector("retained_cells", retained_cells, retained_bytes / sizeof(IndexedCell), sizeof(IndexedCell), l.max_retained_cells);
-    bounded_vector("view_members", view_members_.size(), view_members_.capacity(), sizeof(TxHandle), l.max_set_size);
+    bounded_vector("view_members", view_members_.size(), view_members_.capacity(), sizeof(TxKey), l.max_set_size);
     const auto sketch = sketch_.memory();
     bounded_vector("sketch_items", sketch_.size(), sketch.powers_capacity, sketch.item_record_bytes, l.max_set_size);
     bounded_vector("sketch_index", sketch_.size(), sketch.index_capacity, sketch.index_record_bytes, 2 * l.max_set_size + 2);
