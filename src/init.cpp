@@ -810,7 +810,7 @@ void SetupServerArgs(NodeContext &node) {
     for (const char *name :
          {"-snowstormmaxset=<n>", "-snowstormcontestedbound=<n>",
           "-snowstormidlepollms=<n>", "-snowstormmincutms=<n>",
-          "-snowstormfetchtimeoutms=<n>", "-snowstormtemplatelagms=<n>",
+          "-snowstormfetchtimeoutms=<n>", "-snowstormsilentpolllimit=<n>", "-snowstormtemplatelagms=<n>",
           "-snowstormparkms=<n>", "-snowstormjournalcap=<n>",
           "-snowstormstalledrelaysecs=<n>", "-snowstormwaitcap=<n>", "-snowstormwaitshare=<n>", "-snowstormwaitsharepressure", "-snowstormwaitchargedonor", "-snowstormoptimisticsend", "-snowstormwaittransient",
           "-snowstormholdperdonor=<n>", "-snowstormholdbudgetrate=<n>", "-snowstormexclusive", "-snowstormtrace", "-snowstormcheckmap", "-snowstormholdstepunits=<n>"}) {

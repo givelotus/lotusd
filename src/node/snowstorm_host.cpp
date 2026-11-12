@@ -91,6 +91,10 @@ constexpr int64_t DEFAULT_MAX_SET{65536};
 constexpr int64_t DEFAULT_IDLE_POLL_MS{1000};
 constexpr int64_t DEFAULT_MIN_CUT_MS{0};
 constexpr int64_t DEFAULT_FETCH_TIMEOUT_MS{5000};
+//! Unanswered polls in a row after which an outbound peer is replaced. A
+//! starting value. A poll is unanswered once the core's longest round has
+//! passed with no reply of any kind; an abstention, for any reason, is one.
+constexpr int64_t DEFAULT_SILENT_POLL_LIMIT{8};
 constexpr int64_t DEFAULT_TEMPLATE_LAG_MS{0};
 constexpr int64_t DEFAULT_PARK_MS{0};
 
@@ -183,6 +187,14 @@ struct Fetch {
 struct PeerState {
     //! Announced to the core as one it may sample.
     bool pollable{false};
+    //! A poll has been sent to it, and no reply has come since.
+    bool awaiting_reply{false};
+    //! When the window that the oldest unanswered poll opened began.
+    snowstorm::Time awaiting_since{0};
+    //! Windows in a row that passed with a poll outstanding and no reply.
+    uint32_t silent_polls{0};
+    //! Asked to disconnect for staying silent.
+    bool replaced{false};
     double reply_allowance{REPLY_BYTES_BURST};
     //! The second of replies being counted, for the peak in getsnowstorminfo.
     snowstorm::Time reply_second_start{0};
@@ -544,6 +556,11 @@ private:
     void Execute(ss::Actions &actions) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     //! Follow the peer count, and announce what reconciliation can no longer spread.
     void UpdateRelayGate() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! Notes a poll sent to `peer`, and replaces the peer once it has left
+    //! -snowstormsilentpolllimit polls in a row unanswered.
+    void NotePollSent(NodeId peer);
+    //! Resets a peer's silent count for any reply, an abstention included.
+    void NoteReply(PeerState &peer, Span<const uint8_t> frame);
     bool TakeReplyBytes(PeerState &peer, Span<const uint8_t> frame);
     void Handle(EvPeerReady &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void RetryLostLoserJob() EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
@@ -697,6 +714,10 @@ private:
     SnowstormPolicy &m_policy;
     const SnowstormHoldHook m_hold_hook;
     const snowstorm::Time m_fetch_timeout;
+    //! -snowstormsilentpolllimit
+    const uint32_t m_silent_poll_limit;
+    //! The core's longest round: a poll with no reply after this has timed out.
+    snowstorm::Time m_reply_window{0};
     const snowstorm::Time m_template_lag;
     const snowstorm::Time m_park_time;
     const uint64_t m_max_set;
@@ -1122,6 +1143,8 @@ private:
         uint64_t ghost_removals{0};
         uint64_t frozen_batches{0};
         uint64_t frozen_bodies{0};
+        //! Outbound peers disconnected for leaving polls unanswered
+        uint64_t silent_peers_replaced{0};
         //! Members frozen without a body here
         uint64_t frozen_absent{0};
         uint64_t prefix_breaks{0};
@@ -1164,6 +1187,9 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
       m_chainman(deps.chainman), m_policy(deps.policy),
       m_hold_hook(std::move(hold_hook)),
       m_fetch_timeout(args.GetIntArg("-snowstormfetchtimeoutms", DEFAULT_FETCH_TIMEOUT_MS) * 1000),
+      m_silent_poll_limit(uint32_t(std::clamp<int64_t>(
+          args.GetIntArg("-snowstormsilentpolllimit", DEFAULT_SILENT_POLL_LIMIT), 1,
+          std::numeric_limits<uint32_t>::max()))),
       m_template_lag(args.GetIntArg("-snowstormtemplatelagms", DEFAULT_TEMPLATE_LAG_MS) * 1000),
       m_park_time(args.GetIntArg("-snowstormparkms", DEFAULT_PARK_MS) * 1000),
       m_max_set(uint64_t(args.GetIntArg("-snowstormmaxset", DEFAULT_MAX_SET))),
@@ -1184,6 +1210,7 @@ SnowstormHost::SnowstormHost(const ArgsManager &args, SnowstormDependencies deps
           args.GetIntArg("-snowstormholdstepunits", int64_t(HOLD_STEP_UNITS)), 1,
           int64_t(HOLD_STEP_UNITS)))) {
     ss::Config config{MakeConfig(args, m_commitment)};
+    m_reply_window = config.max_round_duration;
     ss::Limits limits;
     if (ss::derive_limits(config.max_set_size, 1024,
                           config.max_indexed_inputs, config.max_inputs_per_body,
@@ -1718,7 +1745,11 @@ void SnowstormHost::Execute(ss::Actions &actions) {
             [&](auto &a) {
                 using T = std::decay_t<decltype(a)>;
                 if constexpr (std::is_same_v<T, ss::Send>) {
-                    SendFrame(NodeId(a.peer) - 1, SNOWSTORM_MSG_CORE, std::move(a.bytes));
+                    const NodeId to{NodeId(a.peer) - 1};
+                    const bool poll{a.bytes.size() >= 2 && a.bytes[0] == ss::WIRE_VERSION &&
+                                    ss::Kind(a.bytes[1]) == ss::Kind::poll};
+                    SendFrame(to, SNOWSTORM_MSG_CORE, std::move(a.bytes));
+                    if (poll) NotePollSent(to);
                 } else if constexpr (std::is_same_v<T, ss::FetchBody>) {
                     // a.displace only comes with Config.evidence_gate, which is off.
                     Register(a, requests);
@@ -1834,12 +1865,63 @@ void SnowstormHost::Handle(EvPeerGone &ev) {
     }
 }
 
+void SnowstormHost::NotePollSent(NodeId id) {
+    auto peer{m_peers.find(id)};
+    if (peer == m_peers.end() || !peer->second.pollable) return;
+    PeerState &state{peer->second};
+    const snowstorm::Time now{ClockNow()};
+    if (!state.awaiting_reply) {
+        state.awaiting_reply = true;
+        state.awaiting_since = now;
+        return;
+    }
+    // A poll sent while an earlier one is still within its time is no
+    // silence: when tips come quickly, polls go out faster than replies come
+    // back. Each window that passes with no reply counts once.
+    if (now - state.awaiting_since < m_reply_window) return;
+    ++state.silent_polls;
+    state.awaiting_since = now;
+    if (state.replaced || state.silent_polls < m_silent_poll_limit) return;
+    // It is replaced as a failed outbound peer is: the connection manager
+    // opens another outbound connection in its place. The core sees only the
+    // disconnect, and later the new peer.
+    state.replaced = true;
+    ++m_counters.silent_peers_replaced;
+    LogDebug(BCLog::NET, "snowstorm: peer=%d left %u polls unanswered, replacing it\n",
+             id, state.silent_polls);
+    m_connman.ForNode(id, [](CNode *node) {
+        node->fDisconnect = true;
+        return true;
+    });
+}
+
+void SnowstormHost::NoteReply(PeerState &state, Span<const uint8_t> frame) {
+    if (frame.size() < 2 || frame[0] != ss::WIRE_VERSION) return;
+    switch (ss::Kind(frame[1])) {
+        // An abstention is an answer, whatever its reason: one for the
+        // responder's own limits is also how a node that is off for its tip
+        // answers, and it is still there to poll.
+        case ss::Kind::reply_abstain:
+        case ss::Kind::reply_match:
+        case ss::Kind::reply:
+        case ss::Kind::reply_diff:
+        case ss::Kind::repair_reply:
+            break;
+        default:
+            return;
+    }
+    // Any reply, however late, resets the count.
+    state.awaiting_reply = false;
+    state.silent_polls = 0;
+}
+
 void SnowstormHost::Handle(EvWire &ev) {
     ++m_counters.frames_received;
     m_counters.bytes_received += ev.bytes.size();
     CountWire(m_diag.received, ev.bytes);
     auto peer{m_peers.find(ev.peer)};
     if (peer == m_peers.end()) return;
+    NoteReply(peer->second, ev.bytes);
     if (!TakeReplyBytes(peer->second, ev.bytes)) return;
     Apply(ss::WireMessage{snowstorm::PeerId(ev.peer) + 1,
                           snowstorm::ByteSpan{ev.bytes}});
@@ -4732,6 +4814,8 @@ UniValue SnowstormHost::BuildInfo() const {
     host.pushKV("bytes_received", o.bytes_received);
     host.pushKV("outbox_drops", o.outbox_drops);
     host.pushKV("exclusive_relay", ReconcilesExclusively());
+    host.pushKV("silent_poll_limit", uint64_t(m_silent_poll_limit));
+    host.pushKV("silent_peers_replaced", o.silent_peers_replaced);
     host.pushKV("in_rounds", m_snowstorm_on.load());
     host.pushKV("pollable_peers", uint64_t(m_pollable));
     host.pushKV("replies_over_limit", m_counters.replies_over_limit);

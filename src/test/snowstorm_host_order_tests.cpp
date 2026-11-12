@@ -456,6 +456,32 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         NextTip();
     }
 
+    //! Has the core send `peer` a poll: only the first two bytes matter here.
+    void PollPeer(NodeId peer) {
+        {
+            std::lock_guard lock{state->mutex};
+            ss::Send send;
+            send.peer = snowstorm::PeerId(peer) + 1;
+            send.bytes = {3, uint8_t(ss::Kind::poll), 0, 0};
+            state->script.push_back(std::move(send));
+        }
+        // PEER_B's frame is a poll, which never counts as a reply.
+        SendCore(PEER_B);
+        Settle();
+    }
+
+    //! A core frame of this kind from `peer`, with an abstention's reason last.
+    void ReplyFrom(NodeId peer, ss::Kind kind,
+                   ss::AbstainReason reason = ss::AbstainReason::behind_epoch) {
+        std::vector<uint8_t> frame(kind == ss::Kind::reply_abstain ? 83 : 98, 0);
+        frame[0] = 3;
+        frame[1] = uint8_t(kind);
+        if (kind == ss::Kind::reply_abstain) frame.back() = uint8_t(reason);
+        DataStream recv{MakeByteSpan(frame)};
+        host->OnMessage(peer, std::string{node::SNOWSTORM_MSG_CORE}, recv);
+        Settle();
+    }
+
     int64_t HostCounter(const std::string &name) {
         return Info()["host"][name].getInt<int64_t>();
     }
@@ -3859,6 +3885,31 @@ BOOST_AUTO_TEST_CASE(only_outbound_peers_are_pollable) {
     host->OnPeerGone(41);
     Settle();
     BOOST_CHECK_EQUAL(HostCounter("pollable_peers"), 9);
+}
+
+// A poll counts as unanswered only once the core's longest round has passed
+// with no reply. Polls sent faster than replies come back, as when tips arrive
+// quickly, are not silence, however many there are.
+BOOST_AUTO_TEST_CASE(polls_outpacing_their_replies_are_no_silence) {
+    args.ForceSetArg("-snowstormsilentpolllimit", "1");
+    StartHost();
+    for (int i{0}; i < 20; ++i) PollPeer(PEER_A);
+    BOOST_CHECK_EQUAL(HostCounter("silent_peers_replaced"), 0);
+    // Nor do replies of any kind, abstentions included, change that.
+    const NodeId answers{PEER_A + 2};
+    for (const ss::Kind kind : {ss::Kind::reply, ss::Kind::reply_match, ss::Kind::reply_diff,
+                                ss::Kind::reply_abstain, ss::Kind::repair_reply}) {
+        PollPeer(answers);
+        PollPeer(answers);
+        ReplyFrom(answers, kind);
+    }
+    for (const ss::AbstainReason reason :
+         {ss::AbstainReason::resource_limited, ss::AbstainReason::behind_epoch,
+          ss::AbstainReason::prefix_mismatch, ss::AbstainReason::tip_mismatch}) {
+        PollPeer(answers);
+        ReplyFrom(answers, ss::Kind::reply_abstain, reason);
+    }
+    BOOST_CHECK_EQUAL(HostCounter("silent_peers_replaced"), 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -13,12 +13,14 @@ test that needs a node's peer count without the nodes behind it.
 """
 import re
 import socket
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from test_framework import p2p
 from test_framework.authproxy import JSONRPCException
 from test_framework.messages import msg_sendinvshort
 from test_framework.p2p import NetworkThread, P2PInterface
+from test_framework.util import assert_equal
 
 #: The core polls this many peers a round, and needs that many outbound ones.
 SAMPLE_SIZE = 37
@@ -30,6 +32,12 @@ STATE_READY = 1 << 0
 STATE_EXCLUSIVE = 1 << 1
 #: The kind byte of a poll, after the wire version.
 FRAME_POLL = 0
+#: The kind byte of an abstention, and the header every reply echoes from its poll.
+FRAME_ABSTAIN = 4
+FRAME_HEADER_BYTES = 82
+#: Abstention reasons.
+ABSTAIN_BEHIND_EPOCH = 0
+ABSTAIN_RESOURCE_LIMITED = 2
 
 #: For each node of a mesh of MESH_SIZE nodes on one machine, which at ordinary
 #: settings needs more memory and threads than a test should take.
@@ -87,11 +95,17 @@ p2p.MESSAGEMAP[b"ssstate"] = msg_ssstate
 
 
 class SnowstormPeer(P2PInterface):
-    """Offers the feature, counts the polls it gets, and answers nothing"""
+    """Offers the feature and counts the polls it gets
 
-    def __init__(self):
+    It answers nothing, or, with `abstain` set to a reason, abstains from each
+    poll for that reason, `delay` seconds after the poll arrives.
+    """
+
+    def __init__(self, abstain=None, delay=0):
         super().__init__()
         self.polls = 0
+        self.abstain = abstain
+        self.delay = delay
 
     def offer(self, state=STATE_READY | STATE_EXCLUSIVE):
         self.send_without_ping(msg_sendinvshort(version=1, flags=TXRELAY_SNOWSTORM))
@@ -104,6 +118,18 @@ class SnowstormPeer(P2PInterface):
     def on_snowstorm(self, message):
         if len(message.data) > 1 and message.data[1] == FRAME_POLL:
             self.polls += 1
+            if self.abstain is not None:
+                header = bytearray(message.data[:FRAME_HEADER_BYTES])
+                header[1] = FRAME_ABSTAIN
+                reply = msg_snowstorm(bytes(header) + bytes([self.abstain]))
+                if self.delay:
+                    threading.Timer(self.delay, self.send_late, [reply]).start()
+                else:
+                    self.send_without_ping(reply)
+
+    def send_late(self, reply):
+        if self.is_connected:
+            self.send_without_ping(reply)
 
     def on_ssgetbody(self, message):
         pass
@@ -227,6 +253,9 @@ class SnowstormMesh:
         self.wait_until(lambda: all(
             self.nodes[i].getbestblockhash() == tip for i in indices), timeout=timeout)
         self.wait_on_tip(indices, timeout=timeout)
+        # Every peer answered: none was replaced as silent.
+        assert_equal([self.info(self.nodes[i])["host"]["silent_peers_replaced"]
+                      for i in indices], [0] * len(indices))
         return tip
 
     def add_outbound_snowstorm_peer(self, node, peer=None, **offer):
