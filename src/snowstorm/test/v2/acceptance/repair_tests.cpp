@@ -4,6 +4,7 @@
 // Contract v5 §§6.1, 6.5, 6.12 and 8.5: repair frames, the exchange, and one body per bucket (T47 to T51,
 // and the new obligations of T11, T12 and T23). The XOR comes from hand-written code here, and frames
 // from the independent encoder or hand-written bytes. Starting values are read from Config, not assumed.
+#include "../harness/stats_v537.h"
 #include "../oracle/common.h"
 #include "fixture_v2.h"
 #include "peer_script.h"
@@ -408,6 +409,52 @@ BOOST_AUTO_TEST_CASE(T48_narrowing_finds_one_differing_bucket_at_small_and_large
                 BOOST_CHECK_LE(request.ranges.size(), 16U);
                 for (std::size_t i = 1; i < request.ranges.size(); ++i) BOOST_CHECK_LT(request.ranges[i - 1].hi, request.ranges[i].lo);
             }
+        }
+    }
+}
+
+// v5.39 §6.12: "A repair-bound record is separate from the ID's discovery record and from §7.2's one record per ID, holds
+// no item, and ends on any outcome but admission: it never waits or becomes `refused`." T48's narrowing fetches b1 by
+// its hash; here every donor refuses it by policy, or has none. The record ends at that outcome: no record or refused
+// ID under the ID, no fetch from the next donor, b1 untracked and b0's item as it was.
+// Mutation: the discovery record's rows make the refusal a refused ID in N, or retry the next donor after not_found.
+BOOST_AUTO_TEST_CASE(T48_a_failed_repair_fetch_ends_its_record_which_never_waits_or_is_refused) {
+    v539::require_body_txid();
+    const auto [b0, b1] = collision_bodies();
+    for (const auto status : {BodyStatus::refused, BodyStatus::not_found}) {
+        BOOST_TEST_CONTEXT("status " << static_cast<int>(status)) {
+            Rig rig(48100 + static_cast<std::uint64_t>(status), {b0});
+            Driver d(rig.host, rig.node);
+            rig.repair->truth.emplace_back(COLLISION_ID, b1->tx_hash());
+            BodyRule rule;
+            rule.status = status;
+            rule.deliver_admission = false;
+            rule.result_delay = 500;
+            if (status == BodyStatus::refused) {
+                rule.binding = BodyBinding::matched;
+                rule.body_tx_hash = b1->tx_hash();
+                rule.refusal = RefusalReason::policy;
+            } else {
+                rule.binding = BodyBinding::unbound;
+            }
+            for (const auto peer : rig.peers) rig.host.body_rule(rig.node, peer, COLLISION_ID, rule);
+            const auto item = *find_item(rig.host.stats(rig.node), COLLISION_ID);
+            d.await();
+            rig.report_same_ids(d, {COLLISION_ID}, K37);
+            BOOST_REQUIRE(rig.host.run_until([&](const Host &h) { return fetches_of(h, rig.node, COLLISION_ID) != 0; }, rig.host.now() + 120000000));
+            const auto &fetch = rig.host.ledger(rig.node).fetches.back();
+            BOOST_REQUIRE(fetch.expected_tx_hash == b1->tx_hash());
+            rig.host.run_for(2000);
+            const auto after = rig.host.stats(rig.node);
+            BOOST_CHECK_EQUAL(fetches_of(rig.host, rig.node, COLLISION_ID), 1U);
+            BOOST_CHECK(find_record(after, COLLISION_ID) == nullptr);
+            if (const auto ids = v537::refused_ids(after)) BOOST_CHECK(!holds(*ids, COLLISION_ID));
+            BOOST_CHECK(find_body(after, key_of(b1)) == nullptr);
+            BOOST_REQUIRE(find_body(after, key_of(b0)) != nullptr);
+            const auto *kept = find_item(after, COLLISION_ID);
+            BOOST_REQUIRE(kept != nullptr);
+            BOOST_CHECK(kept->preference == item.preference);
+            BOOST_CHECK(kept->finality == item.finality);
         }
     }
 }

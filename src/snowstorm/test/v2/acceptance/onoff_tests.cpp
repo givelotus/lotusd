@@ -258,4 +258,49 @@ BOOST_AUTO_TEST_CASE(T30_only_compatible_pollable_peers_count_toward_d_and_are_s
     BOOST_CHECK(!std::holds_alternative<oracle_wire::Abstain>(reply));
 }
 
+// v5.39 §§5.4, 8.1: "A requested cut on a tip that's off returns its `CutReport` with `performed=false`, changes nothing and
+// sets no error." So an EpochCutRequest at D=36, with a body open in U, returns one report not performed, sets
+// last_error to ok, leaves the epoch, U, W, A and the prefix as they were, and freezes nothing. The epoch is idle with
+// no resync pending, so §5.4's other conditions for a cut hold and being off is the only reason not to cut.
+// Mutation: performing the cut moves y out of U and the epoch. Answering with host_contract_error or invalid_state fails
+// the error, and returning no report fails the report.
+BOOST_AUTO_TEST_CASE(T30_a_requested_cut_on_a_tip_thats_off_isnt_performed_and_sets_no_error) {
+    const auto c = make_body(0x30e001), y = make_body(0x30e002);
+    Scripted s(0x30e001, K37 - 1, 512, {c}, {}, with_rtt(1000));
+    s.host.run_for(MINUTE);
+    expect_on(s.host.stats(s.node), false);
+    s.host.admit(s.node, y);
+    const auto before = s.host.stats(s.node);
+    // The epoch is idle with no resync pending, so being off is the only reason not to cut (§5.4).
+    BOOST_REQUIRE(before.idle);
+    BOOST_REQUIRE(!before.resync_pending);
+    const auto reports = s.host.ledger(s.node).cuts.size();
+    s.host.cut_request(s.node);
+    const auto after = s.host.stats(s.node);
+    std::vector<CutReport> returned;
+    for (const auto &action : s.host.last_actions(s.node)) {
+        if (const auto *report = std::get_if<CutReport>(&action)) returned.push_back(*report);
+    }
+    BOOST_REQUIRE_EQUAL(returned.size(), 1U);
+    BOOST_CHECK(!returned.front().performed);
+    BOOST_CHECK_EQUAL(s.host.ledger(s.node).cuts.size(), reports + 1);
+    BOOST_CHECK(s.host.last_error(s.node) == ApiError::ok);
+    BOOST_CHECK(after.last_error == ApiError::ok);
+    BOOST_CHECK_EQUAL(after.epoch, before.epoch);
+    BOOST_CHECK(after.prefix_root == before.prefix_root);
+    BOOST_CHECK(after.working_root == before.working_root);
+    BOOST_CHECK(after.advertised_ids == before.advertised_ids);
+    BOOST_CHECK_EQUAL(after.counters.cuts_performed, before.counters.cuts_performed);
+    const auto *open = find_body(after, key_of(y));
+    BOOST_REQUIRE(open != nullptr);
+    BOOST_CHECK(open->body_class == BodyClass::open);
+    BOOST_REQUIRE_EQUAL(after.bodies.size(), before.bodies.size());
+    for (std::size_t i = 0; i < after.bodies.size(); ++i) {
+        BOOST_CHECK(after.bodies[i].key == before.bodies[i].key);
+        BOOST_CHECK(after.bodies[i].body_class == before.bodies[i].body_class);
+        BOOST_CHECK_EQUAL(after.bodies[i].effective_in, before.bodies[i].effective_in);
+    }
+    BOOST_CHECK(s.host.ledger(s.node).frozen.empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -1102,7 +1102,8 @@ BOOST_AUTO_TEST_CASE(T31_final_in_pending_vetoes_freeze_until_it_exits) {
     // Mutation: omitting the veto freezes a batch with a decided body missing; holding it after the
     // exit stops the node freezing at all.
     // §7.5 (v5.37): a refusal makes a refused ID, which holds no veto, and its key is in W while it is IN, so the
-    // batch freezes it as an absent member (§5.5). Abandonment is the wait limit after a lost fetch.
+    // batch freezes it as an absent member (§5.5), which v5.39 puts in the batch by key with incarnation 0 and no
+    // handle. Abandonment is the wait limit after a lost fetch.
     enum class Exit { admission, consensus_invalid, abandonment, refusal };
     for (const auto way : {Exit::admission, Exit::consensus_invalid, Exit::abandonment, Exit::refusal}) {
         BOOST_TEST_CONTEXT("exit " << static_cast<int>(way)) {
@@ -1144,6 +1145,14 @@ BOOST_AUTO_TEST_CASE(T31_final_in_pending_vetoes_freeze_until_it_exits) {
                 const auto absent = v537::absent_member_count(r.st());
                 BOOST_CHECK_MESSAGE(absent.has_value(), "§10: frozen absent members aren't reported");
                 if (absent) BOOST_CHECK_EQUAL(*absent, 1U);
+                // §5.5 (v5.39): x is its key from the refusal's body_txid, with incarnation 0, no handle, and in overlay_view.
+                BOOST_CHECK_MESSAGE(v539::outcome_has_txid, "§7.3 (v5.39): BodyOutcome::body_txid isn't declared");
+                for (const auto &entry : frozen.front().batch) {
+                    if (entry.key != key_of(x)) continue;
+                    BOOST_CHECK(!entry.tx);
+                    BOOST_CHECK_EQUAL(entry.incarnation, 0U);
+                }
+                BOOST_CHECK(view_contains(frozen.front().overlay_view, key_of(x)));
             }
         }
     }

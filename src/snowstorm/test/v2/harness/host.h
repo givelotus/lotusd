@@ -74,6 +74,11 @@ struct BodyRule {
     TxHandle body;
     /** Overrides the outcome's hash; a missing one defaults to the body's. */
     std::optional<TxHash> body_tx_hash;
+    /** §7.3 (v5.39): overrides the outcome's body_txid. A missing one defaults, on `refused` rows only, to the TxId
+     * of the body with that hash (txid_of_hash), as the daemon fills it from the parsed body. */
+    std::optional<TxId> body_txid;
+    /** True sends no body_txid, even on a `refused` row: a host_contract_error from v5.39. */
+    bool omit_txid{};
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise, as the case wants to send it. */
     std::vector<OutPointKey> conflict_outpoints;

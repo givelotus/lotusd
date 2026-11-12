@@ -9,15 +9,18 @@
 // sections. The harness audit holds every POLL to an independent encoding of A and of the working root, frozen absent
 // members included. These are T39 cases, since T39 holds §7.3's other refusals.
 #include "../harness/stats_v537.h"
+#include "../harness/v539.h"
 #include "fixture_v2.h"
 #include "peer_script.h"
 #include "recovery_support.h"
 #include "round_driver.h"
 #include "vote_script.h"
+#include <functional>
 #include <random>
 #include <set>
 
 using snowstorm::PeerId;
+using snowstorm::Root;
 using snowstorm::ShortId;
 using snowstorm::Time;
 using namespace snowstorm::v2;
@@ -99,6 +102,65 @@ bool frozen_with(const Host &host, NodeId node, const TxKey &key) {
     }
     return false;
 }
+/** v5.39 §§3.1, 8.5: a node tracking c and v, whose 37 peers also hold x, a variant of v (one TxId, so v's inputs),
+ * and whose host refuses x. The refusal carries x's TxId, so x is a refused ID with v's spent outpoints. */
+struct VariantRefuser {
+    TxHandle c, v, x;
+    Scripted s;
+    Driver d;
+    ShortId idc{}, idv{}, idx{};
+    VariantRefuser(std::uint64_t seed, RefusalReason reason, std::function<void(Config &)> configure = no_min_time, LinkOptions link = long_first_round())
+        : c(make_body(seed)), v(make_body(seed + 1)), x(make_variant(seed + 2, v)), s(seed, K37 + 1, 512, {c, v}, std::move(configure), link),
+          d(s.host, s.node) {
+        idc = s.host.id_of(s.node, c);
+        idv = s.host.id_of(s.node, v);
+        idx = s.host.id_of(s.node, x);
+        auto rule = refusal(x, reason);
+        // §7.3: a hold_limit names the outpoints of the full H, here v's.
+        if (reason == RefusalReason::hold_limit) rule.conflict_outpoints = {v->spent_inputs()[0]};
+        rule_all(s.host, s.node, s.peers, idx, rule);
+    }
+    /** x's disclosure, then its refusal: x is refused, with its hash, and v is untouched. */
+    void refuse() {
+        v539::require_body_txid();
+        BOOST_REQUIRE(x->txid() == v->txid() && x->tx_hash() != v->tx_hash());
+        d.await();
+        d.answer_diff(claimed({idc, idv}));
+        d.await();
+        d.answer_diff(claimed({idc, idv, idx}));
+        BOOST_REQUIRE(s.host.run_until(
+            [&](const Host &h) {
+                const auto *r = find_record(h.stats(s.node), idx);
+                return fetches_of(h, s.node, idx) != 0 && (r == nullptr || !r->fetch_id.has_value());
+            },
+            s.host.now() + WAIT));
+        BOOST_REQUIRE_MESSAGE(v537::has_refused_record(s.host.stats(s.node), idx), "§7.3: a refusal on a live record keeps it, `refused`");
+        BOOST_REQUIRE(find_body(s.host.stats(s.node), key_of(v)) != nullptr);
+    }
+    /** The root of the next POLL, which never names both keys of the one TxId. */
+    Root next_root() {
+        d.await();
+        const auto root = d.polls().front().poll.root;
+        BOOST_CHECK_MESSAGE(root != oracle_root({key_of(c), key_of(v), key_of(x)}), "§3.1 (v5.39): W holds two keys with one TxId");
+        return root;
+    }
+};
+/** §5.5 (v5.39): "A frozen absent member is in `batch` as its key with incarnation 0 and no handle", and "`overlay_view`
+ * covers its key like any other's". The key is the refused body's, from the outcome's body_txid (§7.3). */
+void expect_absent_entry(const Host &host, NodeId node, const TxKey &key) {
+    BOOST_CHECK_MESSAGE(v539::outcome_has_txid, "§7.3 (v5.39): BodyOutcome::body_txid isn't declared");
+    const FrozenEntry *entry = nullptr;
+    const Frozen *batch = nullptr;
+    for (const auto &f : host.ledger(node).frozen) {
+        for (const auto &member : f.batch) {
+            if (member.key == key) entry = &member, batch = &f;
+        }
+    }
+    BOOST_REQUIRE_MESSAGE(entry != nullptr, "§5.5: the refused ID's key isn't in a Frozen batch");
+    BOOST_CHECK(!entry->tx);
+    BOOST_CHECK_EQUAL(entry->incarnation, 0U);
+    BOOST_CHECK(batch->overlay_view && view_contains(batch->overlay_view, key));
+}
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
@@ -147,16 +209,19 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_id_is_advertised_votes_from_stored_out_and_fr
             const auto &batch = s.host.ledger(s.node).frozen.front().batch;
             BOOST_CHECK_EQUAL(batch.size(), 2U);
             BOOST_CHECK(frozen_with(s.host, s.node, key_of(r.x)));
+            expect_absent_entry(s.host, s.node, key_of(r.x));
             auto st = s.host.stats(s.node);
             BOOST_CHECK(find_record(st, r.idx) == nullptr);
             BOOST_CHECK(find_body(st, key_of(r.x)) == nullptr);
             if (const auto absent = v537::absent_member_count(st)) BOOST_CHECK_EQUAL(*absent, 1U);
-            // The host fetches and admits it (§1.5 item 9): a tracked frozen body.
+            // The host fetches and admits it (§1.5 item 9): a tracked frozen body, with no second Frozen (v5.39 §5.5).
+            const auto frozen = s.host.ledger(s.node).frozen.size();
             s.host.admit(s.node, r.x);
             st = s.host.stats(s.node);
             const auto *tracked = find_body(st, key_of(r.x));
             BOOST_REQUIRE(tracked != nullptr);
             BOOST_CHECK(tracked->body_class == BodyClass::frozen);
+            BOOST_CHECK_EQUAL(s.host.ledger(s.node).frozen.size(), frozen);
             if (const auto absent = v537::absent_member_count(st)) BOOST_CHECK_EQUAL(*absent, 0U);
         }
     }
@@ -423,6 +488,200 @@ BOOST_AUTO_TEST_CASE(T39_refused_ids_count_toward_m_and_an_admission_past_it_is_
     BOOST_REQUIRE(find_body(st, key_of(x)) != nullptr);
     BOOST_CHECK(find_record(st, idx) == nullptr);
     BOOST_CHECK_EQUAL(st.counters.over_capacity_admissions, over + 1);
+}
+
+// v5.39 §3.1: "A refused ID, until the core tracks a body of its TxId (§8.5), and a frozen absent member have no inputs
+// at the core, so the core treats each as directly conflicting with every other key of the same TxId", and §8.5: "from
+// when the core first tracks a body of its TxId, the refused ID takes that body's spent outpoints", so "It never holds
+// two keys with one TxId". Here v is tracked and IN, and every voter says YES to v and to x, its refused variant, so x
+// goes IN too. Each POLL's root is {c} with one of them, never with both, and v's flag says why it's out when it is.
+// Mutation: a refused ID with no inputs sits beside v in W once both are IN, and the POLL names {c, v, x}.
+BOOST_AUTO_TEST_CASE(T39_a_refused_id_and_its_active_variant_are_never_both_in_w) {
+    VariantRefuser r(0x39e100, RefusalReason::policy);
+    r.refuse();
+    const auto with_v = oracle_root({key_of(r.c), key_of(r.v)}), with_x = oracle_root({key_of(r.c), key_of(r.x)});
+    bool x_in = false;
+    for (unsigned round = 0; round < 8; ++round) {
+        const auto root = r.next_root();
+        BOOST_CHECK(root == with_v || root == with_x || root == oracle_root({key_of(r.c)}));
+        const auto st = r.s.host.stats(r.s.node);
+        x_in = x_in || find_item(st, r.idx)->preference == Preference::in;
+        if (const auto *v = find_body(st, key_of(r.v)); v && !v->effective_in && find_item(st, r.idv)->preference == Preference::in) {
+            BOOST_CHECK(v->blocked_by_conflict);
+        }
+        vote(r.d, K37, {{r.idc, K37}, {r.idv, K37}, {r.idx, K37}});
+    }
+    BOOST_CHECK_MESSAGE(x_in, "x never went IN, so the case tested nothing");
+}
+
+// v5.39 §8.5: with v's outpoints the refused ID "is a spender like any other, for direct conflict, conflict sets, clocks,
+// marks and contested status", and §8.5's bound needs its rounds and "`contested_min_time` to have passed since its
+// clock started", 2 s by default. x is refused for a donor-scope hold_budget beside v, and an even split moves neither.
+// Rounds of about 1 ms run well past the bound inside the 2 s, with nothing contested; the first round end after the time
+// marks the set, so v and x both leave W, and the root is {c}.
+// Mutation: a refused ID with no outpoints is in no set, so nothing is ever contested and v stays in W. Ignoring the time
+// marks at the 30th round.
+BOOST_AUTO_TEST_CASE(T39_a_variant_refused_for_hold_budget_beside_a_live_variant_is_contested_after_the_bound_and_the_time) {
+    constexpr Time min_time = 2000000;
+    BOOST_REQUIRE_EQUAL(Config{}.contested_min_time, min_time);
+    LinkOptions link;
+    link.initial_rtt = 1000;
+    VariantRefuser r(0x39e200, RefusalReason::hold_budget, {}, link);
+    r.refuse();
+    const auto refused_at = r.s.host.now();
+    constexpr std::uint32_t even = K37 - 1, half = even / 2;
+    for (std::uint32_t round = 0; round < 40; ++round) {
+        r.next_root();
+        vote(r.d, even, {{r.idc, even}, {r.idv, half}, {r.idx, half}});
+    }
+    BOOST_REQUIRE_LT(r.s.host.now(), refused_at + min_time);
+    auto st = r.s.host.stats(r.s.node);
+    BOOST_CHECK_EQUAL(st.counters.contested_sets, 0U);
+    BOOST_CHECK(find_body(st, key_of(r.v))->effective_in);
+    BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return h.stats(r.s.node).counters.contested_sets >= 1; }, refused_at + 120000000));
+    BOOST_CHECK_GE(r.s.host.now(), refused_at + min_time);
+    st = r.s.host.stats(r.s.node);
+    BOOST_CHECK(!find_body(st, key_of(r.v))->effective_in);
+    BOOST_CHECK(holds(st.exclusions, r.idv));
+    BOOST_CHECK(holds(st.exclusions, r.idx));
+    BOOST_CHECK(st.working_root == oracle_root({key_of(r.c)}));
+}
+
+// v5.39 §8.5: the refused ID is "a tracked spender for the denial-bit rules: an outpoint it shares with a lone variant has
+// two spenders, so a `hold_limit` there starts a clock rather than a denial bit". x is refused for hold_limit naming v's
+// outpoint: v keeps its place in W, unmarked, and an even split then reaches the bound at its 30th round.
+// Mutation: counting only bodies as spenders sets the denial bit, takes v out of W at once and puts it in X.
+BOOST_AUTO_TEST_CASE(T39_a_hold_limit_beside_a_lone_variant_starts_a_clock_not_a_denial_bit) {
+    VariantRefuser r(0x39e300, RefusalReason::hold_limit);
+    r.refuse();
+    auto st = r.s.host.stats(r.s.node);
+    BOOST_CHECK(find_body(st, key_of(r.v))->effective_in);
+    BOOST_CHECK(!holds(st.exclusions, r.idv));
+    constexpr std::uint32_t bound = 30, even = K37 - 1, half = even / 2;
+    for (std::uint32_t round = 0; round < bound; ++round) {
+        BOOST_REQUIRE_EQUAL(r.s.host.stats(r.s.node).counters.contested_sets, 0U);
+        r.next_root();
+        vote(r.d, even, {{r.idc, even}, {r.idv, half}, {r.idx, half}});
+    }
+    st = r.s.host.stats(r.s.node);
+    BOOST_CHECK_GE(st.counters.contested_sets, 1U);
+    BOOST_CHECK(!find_body(st, key_of(r.v))->effective_in);
+}
+
+// v5.39 §8.5: "when it takes outpoints that carry a denial bit, that bit lifts as at a second tracked spender (lift 2)".
+// v is tracked alone and z, another TxId on v's outpoint, is refused for hold_limit naming it, so the bit takes v out
+// (T38's lone-body mark). Then x, v's variant, is refused by policy: it takes v's outpoints, the bit lifts, and v is back
+// in W as the preferred member of {v, x}, with no contested set.
+// Tagged @design_pending with T38's lone-body mark, which sets the bit here.
+// Mutation: a refused ID that isn't a tracked spender for the lift leaves v out until the tip.
+BOOST_AUTO_TEST_CASE(T39_a_refused_variant_taking_a_denied_outpoint_lifts_the_bit, SNOWSTORM_DESIGN_PENDING) {
+    VariantRefuser r(0x39e400, RefusalReason::policy);
+    const auto z = make_conflict(0x39e4ff, r.v);
+    const auto idz = r.s.host.id_of(r.s.node, z);
+    auto limit = refusal(z, RefusalReason::hold_limit);
+    limit.conflict_outpoints = {r.v->spent_inputs()[0]};
+    rule_all(r.s.host, r.s.node, r.s.peers, idz, limit);
+    v539::require_body_txid();
+    r.d.await();
+    vote(r.d, K37, {{r.idc, K37}, {r.idv, K37}, {idz, 1}});
+    BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return h.stats(r.s.node).counters.hold_backoffs >= 1; }, r.s.host.now() + WAIT));
+    BOOST_REQUIRE_MESSAGE(!find_body(r.s.host.stats(r.s.node), key_of(r.v))->effective_in, "the denial bit didn't take v out");
+    r.d.await();
+    vote(r.d, K37, {{r.idc, K37}, {r.idv, K37}, {r.idx, K37}});
+    BOOST_REQUIRE(r.s.host.run_until([&](const Host &h) { return v537::has_refused_record(h.stats(r.s.node), r.idx); }, r.s.host.now() + WAIT));
+    const auto st = r.s.host.stats(r.s.node);
+    BOOST_CHECK(find_body(st, key_of(r.v))->effective_in);
+    BOOST_CHECK(!holds(st.exclusions, r.idv));
+    BOOST_CHECK_EQUAL(st.counters.contested_sets, 0U);
+}
+
+// v5.39 §3.1: "a variant of an absent member conflicts with `O_{k-1}` and is effectively OUT, so `O_{k-1} ∪ W` never holds
+// two keys with one TxId either." x freezes as an absent member, as in the first T39 case; then the host admits v, a
+// variant of x, with w, an unrelated body. However the voters back v, it never enters W or a POLL root, and it never
+// freezes.
+// Mutation: an absent member with no inputs leaves v free, so v joins W at the next cut and the root names both keys.
+BOOST_AUTO_TEST_CASE(T39_an_admitted_variant_of_a_frozen_absent_member_is_effectively_out) {
+    v539::require_body_txid();
+    Refuser r(0x39e500, RefusalReason::policy);
+    auto &s = r.s;
+    r.d.await();
+    r.d.answer_diff(claimed({r.idc}));
+    r.peers_hold_both();
+    r.await_refusal();
+    r.expect_refused();
+    r.d.await();
+    r.d.answer_diff(claimed({r.idc, r.idx}));
+    for (unsigned round = 0; round < 12 && s.host.ledger(s.node).frozen.empty(); ++round) {
+        r.d.await();
+        r.d.answer_match({r.idc, r.idx});
+    }
+    BOOST_REQUIRE_EQUAL(s.host.ledger(s.node).frozen.size(), 1U);
+    expect_absent_entry(s.host, s.node, key_of(r.x));
+    // w, unrelated, keeps W nonempty so rounds go on.
+    const auto v = make_variant(0x39e5ff, r.x), w = make_body(0x39e5fe);
+    const auto idv = s.host.id_of(s.node, v), idw = s.host.id_of(s.node, w);
+    s.host.admit(s.node, w);
+    s.host.admit(s.node, v);
+    BOOST_REQUIRE(find_body(s.host.stats(s.node), key_of(v)) != nullptr);
+    const auto prefix = oracle_root({key_of(r.c), key_of(r.x)});
+    for (unsigned round = 0; round < 8; ++round) {
+        r.d.await();
+        const auto poll = r.d.polls().front().poll;
+        BOOST_CHECK(poll.header.prefix == prefix);
+        BOOST_CHECK(poll.root != oracle_root({key_of(r.c), key_of(r.x), key_of(v)}));
+        BOOST_CHECK(poll.root != oracle_root({key_of(r.c), key_of(r.x), key_of(w), key_of(v)}));
+        const auto st = s.host.stats(s.node);
+        BOOST_CHECK(!find_body(st, key_of(v))->effective_in);
+        vote(r.d, K37, {{idv, K37}, {idw, K37}});
+    }
+    BOOST_CHECK(!frozen_with(s.host, s.node, key_of(v)));
+}
+
+// §13 (v5.39): "Two variants both refused at one node, with neither tracked there, form a conflict set with no clock, so
+// §8.5's bound can't put that pair out, and it can hold this node's `W` until one side reaches FINAL-out or the tip." So
+// x and y, variants of one TxId the node doesn't track, are both refused, go IN on YES votes, and an even split then
+// runs well past the bound: nothing is contested and neither is in W with the other. Then every voter says NO to y: it reaches FINAL-out, ends, and
+// x alone is left.
+// Mutation: a clock on a key-only set contests the pair at the 30th round. Giving the pair no conflict puts both keys in W.
+BOOST_AUTO_TEST_CASE(T39_two_refused_variants_with_none_tracked_have_no_clock_and_end_at_final_out) {
+    v539::require_body_txid();
+    const auto c = make_body(0x39e600), x = make_body(0x39e601), y = make_variant(0x39e602, x);
+    Scripted s(0x39e600, K37 + 1, 512, {c}, no_min_time, long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x), idy = s.host.id_of(s.node, y);
+    rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::policy));
+    rule_all(s.host, s.node, s.peers, idy, refusal(y, RefusalReason::policy));
+    d.await();
+    d.answer_diff(claimed({idc}));
+    d.await();
+    d.answer_diff(claimed({idc, idx, idy}));
+    BOOST_REQUIRE(s.host.run_until([&](const Host &h) {
+        const auto st = h.stats(s.node);
+        return v537::has_refused_record(st, idx) && v537::has_refused_record(st, idy);
+    }, s.host.now() + WAIT));
+    const auto both = oracle_root({key_of(c), key_of(x), key_of(y)});
+    // YES to both: both go IN, and only one is in W.
+    for (unsigned round = 0; round < 3; ++round) {
+        d.await();
+        BOOST_CHECK(d.polls().front().poll.root != both);
+        vote(d, K37, {{idc, K37}, {idx, K37}, {idy, K37}});
+    }
+    constexpr std::uint32_t even = K37 - 1, half = even / 2;
+    for (std::uint32_t round = 0; round < 40; ++round) {
+        d.await();
+        BOOST_CHECK(d.polls().front().poll.root != both);
+        vote(d, even, {{idc, even}, {idx, half}, {idy, half}});
+    }
+    BOOST_CHECK_EQUAL(s.host.stats(s.node).counters.contested_sets, 0U);
+    BOOST_CHECK(!holds(s.host.stats(s.node).exclusions, idx));
+    for (unsigned round = 0; round < 24 && find_record(s.host.stats(s.node), idy) != nullptr; ++round) {
+        d.await();
+        BOOST_CHECK(d.polls().front().poll.root != both);
+        vote(d, K37, {{idc, K37}, {idx, K37}});
+    }
+    const auto st = s.host.stats(s.node);
+    BOOST_CHECK(find_record(st, idy) == nullptr);
+    BOOST_CHECK(v537::has_refused_record(st, idx));
 }
 
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",

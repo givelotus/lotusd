@@ -3,6 +3,7 @@
 #include "host.h"
 #include "stats_v527.h"
 #include "stats_v537.h"
+#include "v539.h"
 #include <cstdio>
 #include <cstdlib>
 #include "../oracle/capture_model.h"
@@ -123,6 +124,8 @@ public:
         bool snowstorm_on{};
         /** §5.5 (v5.37): frozen absent members of this tip, keys a Frozen named with no body. Each stays in O_k. */
         std::set<TxKey> absent;
+        /** §7.3 (v5.39): the body_txid each refused hash was sent with, so a refused ID's key is (that, hash). */
+        std::map<TxHash, TxId> refused_txid;
         std::map<TxKey, LiveBody> live;
         std::map<TxKey, TxHandle> known;   // Every handle seen in this generation, frozen or not.
         std::map<TxKey, Time> admitted_at; // When the host last delivered each body's TxAdmitted.
@@ -275,6 +278,11 @@ public:
                 return nullptr;
             }();
             if (!item || item->preference != Preference::in) continue;
+            // v5.39 §7.3: the key is the body_txid the refusal carried. Without the field, any known key with the hash.
+            if (const auto sent = owner.refused_txid.find(*r.expected_tx_hash); sent != owner.refused_txid.end()) {
+                out.insert({sent->second, *r.expected_tx_hash});
+                continue;
+            }
             for (const auto &[key, handle] : owner.known) {
                 if (key.tx_hash == *r.expected_tx_hash) out.insert(key);
             }
@@ -513,8 +521,16 @@ public:
             require(i == 0 || f.batch[i - 1].key < f.batch[i].key, "Frozen batch is not ascending");
             batch.insert(f.batch[i].key);
             // §5.5 (v5.37): a refused ID in E_k freezes as a key with no body.
+            // §5.5: O_k is O_{k-1} plus E_k, so a key once frozen this tip is never in a later batch. v5.39: an absent
+            // member's later admission emits no second Frozen.
+            require(!owner.absent.contains(f.batch[i].key), "a frozen absent member appeared in a second Frozen");
             if (!f.batch[i].tx) {
                 require(refused_in_keys(owner, before).contains(f.batch[i].key), "a Frozen member with no body that wasn't a refused ID IN");
+                // §5.5 (v5.39): incarnation 0, since incarnations are nonzero, and overlay_view covers its key.
+                if (v539::outcome_has_txid) {
+                    require(f.batch[i].incarnation == 0, "a frozen absent member's incarnation isn't 0");
+                    require(f.overlay_view && view_contains(f.overlay_view, f.batch[i].key), "overlay_view doesn't hold a frozen absent member's key");
+                }
                 owner.absent.insert(f.batch[i].key);
                 continue;
             }
@@ -585,6 +601,10 @@ public:
                 for (std::size_t i = 0; i < optional_keys.size(); ++i) {
                     if (mask >> i & 1U) with.insert(optional_keys[i]);
                 }
+                // v5.39 §§3.1, 8.5: a refused ID conflicts with every other key of its TxId, so ρ never has two.
+                bool twin = false;
+                for (auto it = with.begin(); !twin && it != with.end() && std::next(it) != with.end(); ++it) twin = it->txid == std::next(it)->txid;
+                if (twin && v539::outcome_has_txid) continue;
                 root_ok = poll->root == oracle_root(with);
             }
             require(root_ok, "POLL root differs from an independent recomputation of the working root");
@@ -1169,6 +1189,17 @@ public:
         result.binding = rule.binding;
         result.body_tx_hash = rule.body_tx_hash;
         if (!result.body_tx_hash && rule.body) result.body_tx_hash = rule.body->tx_hash();
+        {
+            // §7.3 (v5.39): body_txid is required on refused rows and illegal on admitted, held and invalid ones.
+            auto txid = rule.body_txid;
+            if (!txid && rule.status == BodyStatus::refused) {
+                if (rule.body) txid = rule.body->txid();
+                else if (result.body_tx_hash) txid = txid_of_hash(*result.body_tx_hash);
+            }
+            if (rule.omit_txid) txid.reset();
+            v539::set_body_txid(result, txid);
+            if (v539::outcome_has_txid && txid && rule.status == BodyStatus::refused && result.body_tx_hash) owner.refused_txid[*result.body_tx_hash] = *txid;
+        }
         result.refusal = rule.refusal;
         result.conflict_outpoints = rule.conflict_outpoints;
         result.hold_scope = rule.hold_scope;

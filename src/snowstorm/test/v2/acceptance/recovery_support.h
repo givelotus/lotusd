@@ -7,6 +7,7 @@
 #pragma once
 #include "../oracle/common.h"
 #include "fixture_v2.h"
+#include "../harness/v539.h"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -341,6 +342,8 @@ public:
         result.binding = binding;
         result.body_tx_hash = hash;
         result.refusal = refusal;
+        // §7.3 (v5.39): a refused row carries its body's txid, as the daemon fills it from the parsed body.
+        if (status == BodyStatus::refused && hash) v539::set_body_txid(result, txid_of_hash(*hash));
         return host.apply(node, Event{result});
     }
     Actions admitted(const FetchBody &fetch, const TxHandle &x) {
