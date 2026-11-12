@@ -53,9 +53,22 @@ template <typename K, typename V> using TMap = std::map<K, V, std::less<K>, Trac
 template <typename K, typename V> using TMultimap = std::multimap<K, V, std::less<K>, TrackedAlloc<std::pair<const K, V>>>;
 template <typename K> using TSet = std::set<K, std::less<K>, TrackedAlloc<K>>;
 
-/** §5.1: one tracked body. Ordered through its handle; only these fields ever change. */
+/** §§5.5, 7.3: a key the core holds with no body, a refused ID or a frozen absent member. A TxId
+ * fixes its inputs, so it spends those of the first tracked body of its TxId, set when it is made. */
+class KeyOnlyBody final : public TxBody {
+public:
+    KeyOnlyBody(TxKey key, std::span<const OutPointKey> inputs) : key_(key), inputs_(inputs.begin(), inputs.end()) {}
+    TxId txid() const noexcept override { return key_.txid; }
+    TxHash tx_hash() const noexcept override { return key_.tx_hash; }
+    std::span<const OutPointKey> spent_inputs() const noexcept override { return inputs_; }
+private:
+    TxKey key_;
+    std::vector<OutPointKey> inputs_;
+};
+/** §5.1: one tracked body. Ordered through its handle; only these fields ever change. A key-only
+ * member has incarnation 0, which no admitted body has, until its body is admitted. */
 struct BodyRec {
-    TxHandle tx;
+    mutable TxHandle tx;
     ShortId id{};
     mutable Incarnation incarnation{};
     mutable BodyClass cls{BodyClass::open};
@@ -80,6 +93,7 @@ struct BodyRec {
     mutable bool named_evictable{};    // §8.7: returned as HeldEvictable and not since withdrawn.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
     TxKey key() const noexcept { return {tx->txid(), tx->tx_hash()}; }
+    bool key_only() const noexcept { return incarnation == 0; }
 };
 struct BodyLess {
     using is_transparent = void;
@@ -376,11 +390,13 @@ private:
     void lost_fetch(ShortId id, Record &record, PeerId failed);
     void enter_final_wait(ShortId id, Record &record);
     bool live_record(ShortId id, const Record &record) const;
-    void make_refused(ShortId id, Record &record, const TxHash &hash);
+    void make_refused(ShortId id, Record &record, const TxKey &key);
     void return_to_refused(Record &record);
-    void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
-    void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
-    void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash, PeerId donor, HoldScope scope);
+    BodyPtr refused_member(ShortId id) const;
+    void drop_refused_member(ShortId id, bool &changed);
+    void outcome_refused(ShortId id, Record &record, PeerId donor, const TxKey &key);
+    void outcome_hold_limit(ShortId id, Record &record, const TxKey &key, std::span<const OutPointKey> outpoints);
+    void outcome_hold_budget(ShortId id, Record &record, const TxKey &key, PeerId donor, HoldScope scope);
     void enter_hold_backoff(ShortId id);
     void enter_budget_backoff(PeerId donor, ShortId id);
     bool backed_off(PeerId donor, ShortId id) const;
@@ -393,7 +409,7 @@ private:
     void clear_deadline(ShortId id, Record &record);
     void expire_records();
     void retry_waiting_records();
-    void end_refused_records();
+    void end_refused_records(bool keep_in_w);
     bool final_in_pending() const;
     void forget_donor(PeerId peer);
     void make_records_dormant();
