@@ -119,6 +119,7 @@ struct RecoveryRecord {
     RecordState state{RecordState::in_flight};
     bool has_token{};
     bool waited{};  // Has entered final_in_waiting, so the deadline counts from that entry.
+    bool refused{};  // §7.3: the ID is in N, in `refused` or refetching.
     std::vector<PeerId> donors;
 };
 /** §12: a token bucket in micro-units, so slow refill loses nothing to rounding. */
@@ -373,6 +374,8 @@ private:
     void abandon_record(ShortId id);
     void lost_fetch(ShortId id, Record &record, PeerId failed);
     void enter_final_wait(ShortId id, Record &record);
+    bool live_record(ShortId id, const Record &record) const;
+    void make_refused(ShortId id, Record &record, const TxHash &hash);
     void outcome_refused(ShortId id, Record &record, PeerId donor, const TxHash &hash);
     void outcome_hold_limit(ShortId id, Record &record, const TxHash &hash, std::span<const OutPointKey> outpoints);
     void outcome_hold_budget(ShortId id, Record &record, const TxHash &hash, PeerId donor, HoldScope scope);
@@ -388,6 +391,7 @@ private:
     void clear_deadline(ShortId id, Record &record);
     void expire_records();
     void retry_waiting_records();
+    void end_refused_records();
     bool final_in_pending() const;
     void forget_donor(PeerId peer);
     void make_records_dormant();

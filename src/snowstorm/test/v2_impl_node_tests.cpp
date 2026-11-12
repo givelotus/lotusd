@@ -894,7 +894,8 @@ BOOST_AUTO_TEST_CASE(final_in_sets_stored_in_and_keeps_counters) {
     BOOST_CHECK_LE(item.count_in, item.count_out + VOTE_COUNTER_CAP);
     BOOST_CHECK(body_of(stats, x).effective_in);
 }
-/** §7.5: a record that waited, retried and now awaits admission keeps that state's limit through an idle cut. */
+/** §§7.3, 7.5: a refused FINAL-in record that refetched and now awaits admission keeps that state's limit
+ * through an idle cut. */
 BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     auto node = connected_node(PEERS);
     const auto common = tx(1), stranger = tx(77);
@@ -931,17 +932,20 @@ BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     for (int i = 0; i < 40 && !final_in(); ++i) round();
     BOOST_REQUIRE(final_in());
     BOOST_REQUIRE(fetch.has_value());
-    // A refusal enters final_in_waiting, and the next round end retries.
+    // A refusal makes the record refused, FINAL-in kept. Once the backoff clears, the next round end refetches.
     BodyOutcome refused;
     refused.fetch_id = fetch->fetch_id;
     refused.status = BodyStatus::refused;
     refused.binding = BodyBinding::matched;
-    refused.refusal = RefusalReason::policy;
+    refused.refusal = RefusalReason::hold_budget;
+    refused.hold_scope = HoldScope::node;
     refused.body_tx_hash = stranger->tx_hash();
     node.apply(refused, ++now);
     const auto state = [&] { return node.stats().records.at(0).state; };
     BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
-    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
+    BOOST_REQUIRE(state() == RecordState::refused);
+    BOOST_REQUIRE(final_in());
+    node.apply(HoldSpaceAvailable{}, ++now);
     node.apply(TimerFired{}, ++now);
     const auto wait_opened_stats = node.stats();
     BOOST_REQUIRE(wait_opened_stats.round.open);
@@ -957,6 +961,7 @@ BOOST_AUTO_TEST_CASE(awaiting_admission_limit_survives_an_idle_cut) {
     admitted.body_tx_hash = stranger->tx_hash();
     node.apply(admitted, ++now);
     BOOST_REQUIRE(state() == RecordState::awaiting_admission);
+    BOOST_REQUIRE_EQUAL(node.stats().refused_ids.size(), 0U);
     // W empties, and the idle cut's return step leaves the record dormant.
     node.apply(removal(common, 1, 2), ++now);
     BOOST_REQUIRE(node.stats().idle);
@@ -1403,6 +1408,19 @@ FetchBody fetch_stranger(SnowstormNode &node, const TxHandle &known, const TxHan
     BOOST_FAIL("no fetch");
     return {};
 }
+/** Opens a round, lets it reach its deadline with no reply, and returns the fetches made at its end. The
+ * same call can open the next round. */
+std::vector<FetchBody> silent_round(SnowstormNode &node, Time &now) {
+    node.apply(TimerFired{}, ++now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    now = std::max(now + 1, stats.round.deadline);
+    std::vector<FetchBody> fetches;
+    for (const auto &action : node.apply(TimerFired{}, now)) {
+        if (const auto *fetch = std::get_if<FetchBody>(&action)) fetches.push_back(*fetch);
+    }
+    return fetches;
+}
 BodyOutcome refused_outcome(const FetchBody &fetch, const TxHandle &body, RefusalReason reason) {
     BodyOutcome outcome;
     outcome.fetch_id = fetch.fetch_id;
@@ -1443,11 +1461,14 @@ BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     BOOST_CHECK(node.last_error() == ApiError::ok);
     auto stats = node.stats();
     BOOST_CHECK_EQUAL(stats.counters.hold_backoffs, 1U);
-    // A lone body keeps the mark.
+    // A lone body keeps the mark. The record is refused and stays.
     BOOST_CHECK(!body_of(stats, known).effective_in);
-    BOOST_CHECK(stats.records.empty());
+    BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
+    BOOST_CHECK(stats.records[0].state == RecordState::refused);
     for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged + peer.fault_marks_charged, 0U);
-    // §7.1 row 4: the backoff stops a later claim. HoldSpaceAvailable lets it fetch again.
+    // §7.1 row 1: the refused ID is in Ref, so a later claim only adds a donor, even once HoldSpaceAvailable
+    // clears the backoff. W is empty, so the node is idle, and a cut's return step ends the record; a claim
+    // then fetches again.
     auto poll = prefix_poll(stats, 2, 4);
     const auto claim = [&](Time now) {
         poll.header = {stats.tip_context, stats.epoch, stats.prefix_root, static_cast<PollId>(now)};
@@ -1461,9 +1482,13 @@ BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     };
     BOOST_CHECK(!claim(3));
     node.apply(HoldSpaceAvailable{}, 4);
-    BOOST_CHECK(claim(5));
+    BOOST_CHECK(!claim(5));
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(EpochCutRequest{}, 6);
+    BOOST_CHECK(node.stats().records.empty());
+    BOOST_CHECK(claim(7));
     // An admission that gives the outpoint two tracked spenders lifts the denial bit, and it's a pair again.
-    node.apply(TxAdmitted{{stranger, 9}, 2}, 6);
+    node.apply(TxAdmitted{{stranger, 9}, 2}, 8);
     stats = node.stats();
     BOOST_CHECK(body_of(stats, known).effective_in || body_of(stats, stranger).effective_in);
 }
@@ -3773,92 +3798,6 @@ BOOST_AUTO_TEST_CASE(a_parent_admitted_after_its_active_child_blocks_it_at_once)
     BOOST_CHECK(!body_of(stats, child).effective_in);
     BOOST_CHECK(stats.working_root != root);
 }
-/** §§7.1 row 2, 7.5: a twin joined to a FINAL-in Pending item isn't one of the record's exits. When the
- * record's retry then fails, it waits again, keeping its expected hash and so its veto. */
-BOOST_AUTO_TEST_CASE(a_joined_twin_keeps_a_final_in_record_waiting_and_its_veto) {
-    const auto stranger = colliding(1, COLLIDING_A), twin = colliding(2, COLLIDING_B);
-    BOOST_REQUIRE_EQUAL(id_of(stranger), id_of(twin));
-    auto node = connected_node(PEERS);
-    const auto common = tx(1);
-    node.apply(tip_event({{common, 1}}), 0);
-    const auto id = id_of(stranger);
-    auto both = std::vector<ShortId>{id_of(common), id};
-    std::sort(both.begin(), both.end());
-    Time now = 0;
-    std::optional<FetchBody> fetch;
-    const auto take_fetch = [&](const Actions &actions) {
-        for (const auto &action : actions) if (const auto *f = std::get_if<FetchBody>(&action)) fetch = *f;
-    };
-    const auto final_in = [&] {
-        const auto stats = node.stats();
-        const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id; });
-        return found != stats.items.end() && found->finality == Finality::final_in;
-    };
-    for (int i = 0; i < 40 && !final_in(); ++i) take_fetch(diff_round(node, now, both));
-    BOOST_REQUIRE(final_in());
-    BOOST_REQUIRE(fetch.has_value());
-    const auto refuse = [&] {
-        BodyOutcome refused;
-        refused.fetch_id = fetch->fetch_id;
-        refused.status = BodyStatus::refused;
-        refused.binding = BodyBinding::matched;
-        refused.refusal = RefusalReason::policy;
-        refused.body_tx_hash = stranger->tx_hash();
-        node.apply(refused, ++now);
-        BOOST_REQUIRE(node.last_error() == ApiError::ok);
-        fetch.reset();
-    };
-    const auto state = [&] {
-        const auto stats = node.stats();
-        BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
-        return stats.records.front().state;
-    };
-    const auto retry = [&] {
-        for (int i = 0; i < 4 && !fetch; ++i) {
-            node.apply(TimerFired{}, ++now);
-            const auto stats = node.stats();
-            if (stats.round.open) take_fetch(node.apply(TimerFired{}, now = std::max(now + 1, stats.round.deadline)));
-        }
-        BOOST_REQUIRE(fetch.has_value());
-    };
-    refuse();
-    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
-    // A retry that finds nothing marks probation (§7.3), which takes the ID out of Ref, so row 2 can join.
-    // The alternate it moves to refuses, and the record waits again with donors left.
-    retry();
-    BodyOutcome missing;
-    missing.fetch_id = fetch->fetch_id;
-    missing.status = BodyStatus::not_found;
-    missing.binding = BodyBinding::unbound;
-    fetch.reset();
-    take_fetch(node.apply(missing, ++now));
-    BOOST_REQUIRE(fetch.has_value());
-    refuse();
-    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
-    {
-        const auto probation = node.stats().probation;
-        BOOST_REQUIRE(std::find(probation.begin(), probation.end(), id) != probation.end());
-    }
-    // The twin has another hash, so it enters U, and a disclosure joins it to the live item.
-    node.apply(TxAdmitted{{twin, 5}, 2}, ++now);
-    BOOST_REQUIRE(body_of(node.stats(), twin).body_class == BodyClass::open);
-    auto ids = node.stats().advertised_ids;
-    if (!std::binary_search(ids.begin(), ids.end(), id)) ids.insert(std::lower_bound(ids.begin(), ids.end(), id), id);
-    node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 9001)}, ++now);
-    BOOST_REQUIRE(body_of(node.stats(), twin).body_class == BodyClass::active);
-    BOOST_REQUIRE(state() == RecordState::final_in_waiting);
-    // The next round end retries, and the retry is refused.
-    retry();
-    refuse();
-    BOOST_CHECK(state() == RecordState::final_in_waiting);
-    BOOST_CHECK(final_in());
-    // The record is live and its item FINAL-in with no operation in flight, which is what §7.5's veto reads.
-    // T27_row_2_joins_a_live_pending_item shows the freeze it holds back.
-    const auto stats = node.stats();
-    BOOST_CHECK(!stats.records.front().fetch_id.has_value());
-    BOOST_CHECK(stats.records.front().expected_tx_hash == stranger->tx_hash());
-    BOOST_CHECK(body_of(stats, twin).body_class == BodyClass::active);
-}
 namespace {
 /** A frame from `peer` disclosing `body` beside every advertised ID, and the fetch of it, if any. */
 std::optional<FetchBody> disclose_one(SnowstormNode &node, PeerId peer, const TxHandle &body, PollId poll_id, Time now) {
@@ -3871,11 +3810,12 @@ std::optional<FetchBody> disclose_one(SnowstormNode &node, PeerId peer, const Tx
 }
 } // namespace
 /** §7.3: hold_budget in donor scope backs off that (donor, ID) only, so a second donor fetches the body at once and
- * the first doesn't until a space event. hold_limit still backs off the ID for every donor. */
+ * the first doesn't until a space event. hold_limit still backs off the ID for every donor. The node is idle, so
+ * each refused record ends and every disclosure is a new claim under §7.1 row 4. */
 BOOST_AUTO_TEST_CASE(hold_budget_backs_off_per_donor) {
     auto node = connected_node(PEERS);
-    const auto known = tx(1), body = tx(2), denied = tx(3);
-    node.apply(tip_event({{known, 1}}), 0);
+    const auto body = tx(2), denied = tx(3);
+    node.apply(tip_event({}), 0);
     Time now = 1;
     PollId poll = 0;
     const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
@@ -3906,12 +3846,13 @@ BOOST_AUTO_TEST_CASE(hold_budget_backs_off_per_donor) {
     BOOST_CHECK(disclose(5, denied));
 }
 /** §§7.3, 12: a donor's (donor, ID) backoff is bounded by its mark quota. Past it, that donor backs off
- * every ID until the backoff clears, and other donors still fetch. The shared limit isn't reached. */
+ * every ID until the backoff clears, and other donors still fetch. The shared limit isn't reached. The node
+ * is idle, so each refused record ends and releases its claim. */
 BOOST_AUTO_TEST_CASE(a_donor_s_budget_backoff_is_bounded) {
     auto config = base_config(5, 16);
     SnowstormNode node(config);
     for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
-    node.apply(tip_event({{tx(1), 1}}), 0);
+    node.apply(tip_event({}), 0);
     Time now = 1;
     PollId poll = 0;
     const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
@@ -3935,10 +3876,11 @@ BOOST_AUTO_TEST_CASE(a_donor_s_budget_backoff_is_bounded) {
     BOOST_CHECK(disclose(2, tx(201)));
     BOOST_CHECK(disclose(2, tx(101)));
 }
-/** §11.6: a disconnected donor's (donor, ID) backoff goes with it, and a tip reset clears all of it. */
+/** §11.6: a disconnected donor's (donor, ID) backoff goes with it, and a tip reset clears all of it. The
+ * first tip is idle, so each refused record ends. */
 BOOST_AUTO_TEST_CASE(budget_backoff_leaves_with_its_donor_and_the_tip) {
     auto node = connected_node(PEERS);
-    node.apply(tip_event({{tx(1), 1}}), 0);
+    node.apply(tip_event({}), 0);
     Time now = 1;
     PollId poll = 0;
     const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
@@ -3962,11 +3904,11 @@ BOOST_AUTO_TEST_CASE(budget_backoff_leaves_with_its_donor_and_the_tip) {
     BOOST_CHECK(disclose(3, body));
 }
 /** §7.3: hold_budget in node scope backs off the ID for every donor, so donors can't each refetch at
- * once and drain a node-wide limit. A space event clears it. */
+ * once and drain a node-wide limit. A space event clears it. The node is idle, so the refused record ends. */
 BOOST_AUTO_TEST_CASE(hold_budget_in_node_scope_backs_off_every_donor) {
     auto node = connected_node(PEERS);
     const auto body = tx(2);
-    node.apply(tip_event({{tx(1), 1}}), 0);
+    node.apply(tip_event({}), 0);
     Time now = 1;
     PollId poll = 0;
     const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
@@ -3983,6 +3925,82 @@ BOOST_AUTO_TEST_CASE(hold_budget_in_node_scope_backs_off_every_donor) {
     for (const auto &peer : stats.peers) BOOST_CHECK_EQUAL(peer.refusal_marks_charged + peer.fault_marks_charged, 0U);
     node.apply(HoldSpaceAvailable{}, ++now);
     BOOST_CHECK(disclose(3, body));
+}
+/** §7.3: a refused ID is held in N with its hash, item and donors and no fetch, and stays in Ref, so a
+ * later disclosure only adds a donor. A locally rejected one isn't refetched. A cut's return step (§5.4)
+ * ends it, and its mark stays. */
+BOOST_AUTO_TEST_CASE(a_refused_id_is_held_until_the_return_step) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), body = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    Time now = 1;
+    PollId poll = 0;
+    const auto disclose = [&](PeerId peer, const TxHandle &t) { return disclose_one(node, peer, t, ++poll, ++now); };
+    const auto first = disclose(2, body);
+    BOOST_REQUIRE(first);
+    node.apply(refused_outcome(*first, body, RefusalReason::policy), ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
+    BOOST_CHECK(stats.records[0].state == RecordState::refused);
+    BOOST_CHECK(stats.records[0].in_reference);
+    BOOST_CHECK(!stats.records[0].fetch_id.has_value());
+    BOOST_CHECK(stats.records[0].expected_tx_hash == body->tx_hash());
+    BOOST_CHECK_EQUAL(stats.refused_ids.size(), 1U);
+    BOOST_CHECK(std::find(stats.reference.begin(), stats.reference.end(), id_of(body)) != stats.reference.end());
+    BOOST_CHECK(std::any_of(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(body); }));
+    BOOST_CHECK(std::find(stats.local_rejected.begin(), stats.local_rejected.end(), id_of(body)) != stats.local_rejected.end());
+    BOOST_CHECK(!disclose(3, body));
+    BOOST_CHECK((node.stats().records[0].donors == std::vector<PeerId>{2, 3}));
+    BOOST_CHECK(silent_round(node, now).empty());
+    BOOST_CHECK(node.stats().records[0].state == RecordState::refused);
+    // W empties, and the cut's return step ends the record.
+    node.apply(removal(known, 1, 2), ++now);
+    BOOST_REQUIRE(node.stats().idle);
+    const auto reports = cut_reports(node.apply(EpochCutRequest{}, ++now));
+    BOOST_REQUIRE_EQUAL(reports.size(), 1U);
+    BOOST_REQUIRE(reports[0].performed);
+    stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK_EQUAL(stats.refused_ids.size(), 0U);
+    BOOST_CHECK(std::find(stats.local_rejected.begin(), stats.local_rejected.end(), id_of(body)) != stats.local_rejected.end());
+}
+/** §7.3: with no usable donor left a refused ID isn't refetched and stays in N and Ref. */
+BOOST_AUTO_TEST_CASE(a_refused_id_with_no_usable_donor_stays_refused) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), body = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    Time now = 1;
+    PollId poll = 0;
+    const auto first = disclose_one(node, 2, body, ++poll, ++now);
+    BOOST_REQUIRE(first);
+    node.apply(refused_outcome(*first, body, RefusalReason::hold_budget), ++now);
+    BOOST_CHECK(silent_round(node, now).empty());
+    BOOST_CHECK(silent_round(node, now).empty());
+    const auto stats = node.stats();
+    BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
+    BOOST_CHECK(stats.records[0].state == RecordState::refused);
+    BOOST_CHECK(stats.records[0].in_reference);
+    BOOST_CHECK_EQUAL(stats.refused_ids.size(), 1U);
+}
+/** §7.3: a refusal on a current-epoch record with an item makes it refused, even while W happens to
+ * be empty. Only a dormant record, or one created while idle, ends. */
+BOOST_AUTO_TEST_CASE(a_refusal_while_w_is_empty_keeps_a_live_record_refused) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), stranger = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = disclose_one(node, 2, stranger, 1, 2);
+    BOOST_REQUIRE(fetch);
+    BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
+    node.apply(removal(known, 1, 2), 3);
+    BOOST_REQUIRE(node.stats().idle);
+    BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
+    BOOST_REQUIRE_EQUAL(node.stats().records[0].recovery_epoch, node.stats().epoch);
+    node.apply(refused_outcome(*fetch, stranger, RefusalReason::hold_budget), 4);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.refused_ids == std::vector<ShortId>{id_of(stranger)});
+    BOOST_CHECK(std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(stranger)));
 }
 /** §7.3: hold_scope is required with hold_budget and illegal on any other outcome, checked before
  * anything changes, as conflict_outpoints is. */
