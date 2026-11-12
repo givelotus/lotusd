@@ -53,7 +53,9 @@ struct BodyOutcome {
     BodyStatus status{BodyStatus::not_found};
     BodyBinding binding{BodyBinding::unbound};
     /** §7.3: hash of the returned body. Required on the admitted, held, invalid/matched and
-     * refused rows. not_found with any binding is legal, and this field is then ignored. */
+     * refused rows. not_found with any binding is legal, and this field is then ignored. From
+     * v5.39 a refused row also requires the body's txid, ignored on not_found and illegal on other rows; the node lane
+     * adds that field. */
     std::optional<TxHash> body_tx_hash;
     RefusalReason refusal{RefusalReason::resource};
     /** §7.3: required with hold_limit and illegal otherwise: for a full H, the outpoints the
@@ -124,12 +126,14 @@ struct FetchBody {
     PeerId peer{};
     ShortId short_id{};
     FetchId fetch_id{};
-    /** §7.5: present for a retry whose body hash is already known. */
+    /** §§6.12,7.3,7.7: present for a refused ID's refetch, a repair fetch and a gate fetch. From
+     * v5.39 a §7.5 retry sends none with §7.7 off, since a waiting record then has no expected hash. */
     std::optional<TxHash> expected_tx_hash;
     /** §7.7: optional gate, off by default. May exceed the count by one and displace a held body. */
     bool displace{false};
 };
-/** §5.5: one member of a frozen batch. */
+/** §5.5: one member of a frozen batch. From v5.39 a frozen absent member has incarnation 0 and a
+ * null tx; the node lane makes that the representation. */
 struct FrozenEntry {
     TxKey key;
     Incarnation incarnation{};

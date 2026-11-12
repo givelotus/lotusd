@@ -31,7 +31,8 @@ public:
     /** §1.6: the view of the empty set. Never null. Trusted host code has no failure
      * path: an allocation failure terminates the process. */
     virtual CommitmentViewRef empty() const noexcept = 0;
-    /** §1.6: `base` minus `erased` plus `inserted`. Both spans are ascending by
+    /** §1.6: `base` minus `erased` plus `inserted`. From v5.39 ρ depends only on TxKeys and the
+     * spans are TxKeys, not handles; the node lane changes this signature. Both spans are ascending by
      * TxKey and disjoint; each erased body is in base and no inserted TxId is in
      * the result twice. Required cost: O((|inserted|+|erased|) log |base|)
      * hashing, with no scan of base. Never null, with no failure path. */

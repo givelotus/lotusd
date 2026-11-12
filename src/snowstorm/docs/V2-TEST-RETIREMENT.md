@@ -1,6 +1,6 @@
 # Snowstorm test retirement map
 
-This map marks all 104 existing acceptance cases against contract v5.38 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
+This map marks all 104 existing acceptance cases against contract v5.39 in `docs/lotus-v2/snowstorm.md`. The file keeps its V2 name so links stay stable. It is a plan: no test file has been changed, and none of the new cases exist yet. Stage B test authors do that work, under [the freeze procedure](V2-FREEZE-PROCEDURE.md).
 
 | Disposition | Count | Meaning |
 |---|---:|---|
@@ -845,3 +845,14 @@ Where this section differs from an earlier one, this section wins.
 | Off node and tip (clarified) | An off node with a tip answers `tip_mismatch` to a poll under another `tip_context`, and `resource_limited` only to polls that pass §6.4 step 2 |
 | Refused refetch failure (clarified) | A refused ID's refetch ending in `not_found`, `invalid`/unbound or a disconnect with no alternate returns the record to `refused`, with the usual donor marks; it never enters `final_in_waiting`, and the ID keeps voting. T27 row 2 cases that expected `final_in_waiting` for a refused ID change to this |
 | Stats names (fixed) | `RecordState::refused`, `Stats::snowstorm_on`, `Stats::refused_ids`, `Stats::frozen_absent_members` |
+
+## Changes for contract v5.39
+
+| Group | Change |
+|---|---|
+| Refused txid (new) | A `refused` outcome without `body_txid`, or an outcome other than `refused` or `not_found` with one, is a `host_contract_error`; a refused ID's key, root and `Frozen` entry use that txid |
+| Commitment keys (changed) | Commitment cases call `apply` with `TxKey` spans; a refused ID in `W` changes the root as a body with that key would |
+| Absent member (changed) | A frozen absent member is in `Frozen.batch` with incarnation 0 and a null handle, and in `overlay_view` by key; its admission emits no second `Frozen` |
+| One key per TxId (new) | A refused ID and its active variant are never both in `W`; a variant refused for `hold_budget` beside a live variant shares its outpoints and is contested once the bound's rounds and `contested_min_time` have both passed; a refused variant counts as a tracked spender for the denial-bit rules; an admitted variant of an absent member is effectively OUT; `not_found` with a `body_txid` is legal and ignores it; a failed repair fetch ends its record |
+| Waiting retry (changed) | A §7.5 retry carries no expected hash; cases expecting one are removed |
+| Off-tip cut (new) | A requested cut on a tip that's off returns `performed=false`, with no error and no change |
