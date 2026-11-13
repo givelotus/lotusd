@@ -520,4 +520,84 @@ BOOST_FIXTURE_TEST_CASE(utxo_roots_and_shards_served_from_the_state_tree, StateP
     BOOST_CHECK(!ServeV2UtxoRoots(*m_node.chainman, roots_request, served, error));
 }
 
+BOOST_FIXTURE_TEST_CASE(fast_sync_restart_costs_one_state_load, StatePaths) {
+    // A node restarted during fast sync checks its pivot and frontier
+    // states against their headers. That check must cost no more than
+    // loading the state from its file: no copy of the coin set, no rebuilt
+    // set, no rehash.
+    Fund(4);
+    MineForward(Payments(2));
+    // Give the tip's state 200,000 more coins and mine on it, so the next
+    // block's header commits to a large state.
+    {
+        const auto *tip = Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        for (uint32_t i = 0; i < 200'000; ++i) {
+            lotus::v2::Coin coin;
+            coin.outpoint.tx_id[0] = 0xee;
+            std::memcpy(coin.outpoint.tx_id.data() + 1, &i, sizeof(i));
+            coin.output = Leaf(1000).ToV2Output();
+            coin.creation_height = 1;
+            coin.fee_per_output = 0;
+            coin.expiration_height = lotus::v2::ComputeUtxoExpirationHeight(coin);
+            coins.push_back(coin);
+        }
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+            tip->GetBlockHash(), coins, monetary,
+            *GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight)));
+    }
+    MineForward(Payments(1));
+    LOCK(cs_main);
+    auto &cs = m_node.chainman->ActiveChainstate();
+    auto *pivot = cs.m_chain.Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(pivot->GetBlockHash(), pivot->nHeight, coins,
+                                                  monetary));
+    BOOST_REQUIRE_GT(coins.size(), 200'000U);
+    const auto frontier =
+        GetV2NextBlockHistoryFrontier(pivot->pprev->GetBlockHash(), pivot->nHeight);
+    BOOST_REQUIRE(frontier);
+    // Store the pivot's state as the node keeps a fast-sync pivot: one
+    // complete file.
+    const auto dir = m_path_root / "restart-states";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(pivot->GetBlockHash(), coins, monetary,
+                                                     *frontier));
+    for (int height = 1; height <= pivot->nHeight; ++height) {
+        cs.m_chain[height]->nStatus =
+            cs.m_chain[height]->nStatus.withValidity(BlockValidity::TRANSACTIONS);
+    }
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(pivot, coins, monetary, error), error);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    // Drop every cached state, as a restart does.
+    auto restart = [&] {
+        SetV2StatePersistDir("");
+        SetV2StatePersistDir(fs::PathToString(dir));
+    };
+    using Clock = std::chrono::steady_clock;
+    restart();
+    auto start = Clock::now();
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(pivot->GetBlockHash(), root, monetary));
+    const auto load = Clock::now() - start;
+    restart();
+    cs.m_chain.SetTip(*cs.m_chain.Genesis());
+    start = Clock::now();
+    BOOST_REQUIRE(cs.LoadChainTip());
+    const auto load_chain_tip = Clock::now() - start;
+    BOOST_CHECK(cs.m_chain.Tip() == pivot);
+    BOOST_TEST_MESSAGE("state load "
+                       << std::chrono::duration_cast<std::chrono::milliseconds>(load).count()
+                       << " ms, LoadChainTip "
+                       << std::chrono::duration_cast<std::chrono::milliseconds>(load_chain_tip).count()
+                       << " ms, " << root->count << " coins");
+    BOOST_CHECK(load_chain_tip < load * 3 / 2 + std::chrono::milliseconds(50));
+    SetV2StatePersistDir("");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
