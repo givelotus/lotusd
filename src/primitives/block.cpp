@@ -1144,6 +1144,46 @@ void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::pat
     g_v2_state_sync_observer = std::move(observer);
 }
 
+bool GetCachedV2BlockStateSnapshot(
+    const BlockHash &blockHash,
+    std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+    lotus::v2::MonetaryState &mon_state_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    auto it = g_v2_state_snapshots.find(blockHash);
+    if (it == g_v2_state_snapshots.end()) return false;
+    utxo_root_out = it->second.utxo_root;
+    mon_state_out = it->second.mon_state;
+    TouchV2StateLruLocked(lock, blockHash);
+    return true;
+}
+
+bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
+                                   std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                                   lotus::v2::MonetaryState &mon_state_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    // Refuse a change file before reading it: only its header is looked at.
+    if (g_v2_state_persist_dir.empty()) return false;
+    {
+        std::ifstream in(std::filesystem::path(g_v2_state_persist_dir) / (blockHash.GetHex() + ".bin"),
+                         std::ios::binary);
+        uint8_t head[56 + 8 + 32]{};
+        if (!in.read(reinterpret_cast<char *>(head), sizeof(head))) return false;
+        uint64_t marker = 0;
+        for (unsigned i = 0; i < 8; ++i) marker |= uint64_t(head[56 + i]) << (8 * i);
+        const bool has_parent =
+            std::any_of(head + 64, head + 96, [](uint8_t b) { return b != 0; });
+        if (marker == kDeltaSnapshotMagic && has_parent) return false;
+    }
+    V2BlockStateSnapshot loaded{{}, InitialV2MonetaryState(), BlockHash(), {}, {}};
+    if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded, /*max_cached=*/0,
+                                        /*max_files=*/1)) {
+        return false;
+    }
+    utxo_root_out = loaded.utxo_root;
+    mon_state_out = loaded.mon_state;
+    return true;
+}
+
 uint64_t GetV2StateFilesRead() {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     return g_v2_state_files_read;
