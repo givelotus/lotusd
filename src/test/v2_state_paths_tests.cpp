@@ -25,11 +25,13 @@
 #include <node/miner.h>
 #include <node/v2_block_undo.h>
 #include <node/v2_fast_sync_serve.h>
+#include <node/v2_state_checkpoint.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
 #include <random.h>
+#include <test/util/mining.h>
 #include <test/util/setup_common.h>
 #include <txdb.h>
 #include <txmempool.h>
@@ -42,10 +44,13 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <future>
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -597,6 +602,217 @@ BOOST_FIXTURE_TEST_CASE(fast_sync_restart_costs_one_state_load, StatePaths) {
                        << std::chrono::duration_cast<std::chrono::milliseconds>(load_chain_tip).count()
                        << " ms, " << root->count << " coins");
     BOOST_CHECK(load_chain_tip < load * 3 / 2 + std::chrono::milliseconds(50));
+    SetV2StatePersistDir("");
+}
+
+BOOST_FIXTURE_TEST_CASE(damaged_state_file_is_a_local_error, StatePaths) {
+    // A state rebuilt from its files must match the state root in its
+    // block's header. A damaged file is the node's own storage failing: the
+    // load fails, and the next block, which is honest, must not be marked
+    // invalid because of it.
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *tip = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                  monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+    BOOST_REQUIRE(frontier);
+    const CBlock next = CreateBlock(Payments(1), CScript() << OP_TRUE,
+                                    m_node.chainman->ActiveChainstate());
+    // Keep the tip's state as one complete file, then flip a bit in the
+    // first coin's transaction id.
+    const auto dir = m_path_root / "damaged-state";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                     *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const auto file = dir / fs::u8path(tip->GetBlockHash().GetHex() + ".bin");
+    {
+        // monetary 56 | marker 8 | parent 32 | erased 4 | inserted 4 | length 4 | coin
+        std::fstream stream(file, std::ios::in | std::ios::out | std::ios::binary);
+        stream.seekg(108);
+        char byte = 0;
+        stream.read(&byte, 1);
+        byte ^= 1;
+        stream.seekp(108);
+        stream.write(&byte, 1);
+    }
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    BOOST_CHECK(!GetV2BlockStateSnapshot(tip->GetBlockHash(), root, monetary));
+
+    bool new_block = false;
+    m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(next), /*force_processing=*/true,
+                                     /*min_pow_checked=*/true, &new_block);
+    {
+        LOCK(cs_main);
+        const auto *index = m_node.chainman->m_blockman.LookupBlockIndex(next.GetHash());
+        BOOST_REQUIRE(index);
+        BOOST_CHECK(!index->nStatus.isInvalid());
+        BOOST_CHECK(m_node.chainman->ActiveTip() == tip);
+    }
+    SetV2StatePersistDir("");
+}
+
+// Loading a state from its files checks it against its block's header. That
+// check must not take cs_main: states are loaded under mempool.cs (the
+// mempool's overlay following a tip) and other locks the node takes after
+// cs_main, so waiting for cs_main there inverts the lock order and can
+// deadlock with block connection, which takes cs_main and then mempool.cs.
+BOOST_FIXTURE_TEST_CASE(loading_a_state_never_waits_for_cs_main, StatePaths) {
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *tip = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                  monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+    BOOST_REQUIRE(frontier);
+    const auto dir = m_path_root / "lock-order";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                     *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    // Drop the cached states: the next lookup reads the file.
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    // The node's order (a DEBUG_LOCKORDER build reports the inversion).
+    { LOCK2(cs_main, m_node.mempool->cs); }
+    std::promise<void> holding;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::thread holder([&] {
+        LOCK(cs_main);
+        holding.set_value();
+        released.wait();
+    });
+    holding.get_future().wait();
+    auto load = std::async(std::launch::async, [&] {
+        LOCK(m_node.mempool->cs);
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState loaded;
+        return GetV2BlockStateSnapshot(tip->GetBlockHash(), root, loaded);
+    });
+    const bool finished = load.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+    release.set_value();
+    holder.join();
+    BOOST_CHECK_MESSAGE(finished, "loading a state waited for cs_main");
+    BOOST_CHECK(load.get());
+    SetV2StatePersistDir("");
+}
+
+// A state that fails its header check must leave the caller with nothing
+// of it. Block 1's parent is genesis, whose state is empty by definition, so
+// a caller that finds no genesis state starts block 1 from the empty state;
+// had the failed load handed back the damaged genesis tree instead, block 1,
+// which is honest, would be marked invalid (bad-blk-stateroot).
+struct RegtestGenesis : TestingSetup {
+    RegtestGenesis() : TestingSetup(ChainType::REGTEST) {}
+};
+
+BOOST_FIXTURE_TEST_CASE(damaged_genesis_state_does_not_reject_block_one, RegtestGenesis) {
+    const Config &config = m_node.chainman->GetConfig();
+    const CBlock &genesis = m_node.chainman->GetParams().GenesisBlock();
+    node::BlockAssembler::Options options;
+    options.coinbase_version = 2; // As TestChain100Setup mines.
+    auto block = PrepareBlock(config, m_node, CScript() << OP_TRUE, options);
+    while (!CheckProofOfWork(block->GetHash(), block->nBits,
+                             m_node.chainman->GetParams().GetConsensus())) {
+        ++block->nNonce;
+    }
+    const auto dir = m_path_root / "damaged-genesis";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const auto file = dir / fs::u8path(genesis.GetHash().GetHex() + ".bin");
+    BOOST_REQUIRE(fs::exists(file));
+    {
+        // A bit of the monetary record, the file's first bytes.
+        std::fstream stream(file, std::ios::in | std::ios::out | std::ios::binary);
+        char byte = 0;
+        stream.read(&byte, 1);
+        byte ^= 1;
+        stream.seekp(0);
+        stream.write(&byte, 1);
+    }
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    BOOST_CHECK(!GetV2BlockStateSnapshot(genesis.GetHash(), root, monetary));
+    // Block 1's root computed from its parent's state, as block connection
+    // does when the mempool's overlay does not supply it.
+    const auto parent_mtp = WITH_LOCK(
+        cs_main, return m_node.chainman->m_blockman.LookupBlockIndex(genesis.GetHash())
+                     ->GetMedianTimePast());
+    BOOST_CHECK(ComputeV2BlockStateRoot(*block, genesis.GetHash(), 1, uint64_t(parent_mtp)) ==
+                block->hashStateRoot);
+
+    m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true,
+                                     nullptr);
+    {
+        LOCK(cs_main);
+        const auto *index = m_node.chainman->m_blockman.LookupBlockIndex(block->GetHash());
+        BOOST_REQUIRE(index);
+        BOOST_CHECK(!index->nStatus.isInvalid());
+        BOOST_CHECK_EQUAL(m_node.chainman->ActiveHeight(), 1);
+    }
+    SetV2StatePersistDir("");
+}
+
+// Loading a state rebuilds every state between it and the nearest complete
+// file, and keeps the nearest of them in the cache. Each is checked against
+// its own block's header before it is kept: a damaged file can leave the
+// requested state right (its own file restates the monetary record) while
+// an intermediate one is wrong, and a block built on that one would be
+// rejected.
+BOOST_FIXTURE_TEST_CASE(damaged_intermediate_state_is_not_cached, StatePaths) {
+    Fund(4);
+    {
+        const auto *tip = Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        const auto frontier =
+            GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+        BOOST_REQUIRE(frontier);
+        SetV2StatePersistDir(fs::PathToString(m_path_root / "damaged-intermediate"));
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                         *frontier));
+    }
+    MineForward(Payments(2));
+    const auto *b = Tip();
+    MineForward(Payments(2));
+    const auto *c = Tip();
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState b_monetary, monetary;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(b->GetBlockHash(), root, b_monetary));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const auto dir = m_path_root / "damaged-intermediate";
+    BOOST_REQUIRE(!InspectV2StateFile(dir, b->GetBlockHash()).complete);
+    {
+        // A bit of b's monetary record, its file's first bytes.
+        std::fstream stream(dir / fs::u8path(b->GetBlockHash().GetHex() + ".bin"),
+                            std::ios::in | std::ios::out | std::ios::binary);
+        char byte = 0;
+        stream.read(&byte, 1);
+        byte ^= 1;
+        stream.seekp(0);
+        stream.write(&byte, 1);
+    }
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(c->GetBlockHash(), root, monetary));
+    // Not cached, b is read again and fails its check; cached, it is
+    // returned as it was rebuilt.
+    if (GetV2BlockStateSnapshot(b->GetBlockHash(), root, monetary)) {
+        BOOST_CHECK_MESSAGE(monetary == b_monetary, "a damaged state was cached");
+    }
     SetV2StatePersistDir("");
 }
 

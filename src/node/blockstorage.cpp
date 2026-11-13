@@ -16,6 +16,7 @@
 #include <kernel/chain.h>
 #include <kernel/chainparams.h>
 #include <logging.h>
+#include <node/v2_state_checkpoint.h>
 #include <pow/pow.h>
 #include <reverse_iterator.h>
 #include <streams.h>
@@ -84,6 +85,7 @@ CBlockIndex *BlockManager::AddToBlockIndex(const CBlockHeader &block,
         (pindexNew->pprev ? pindexNew->pprev->nChainWork : 0) +
         GetBlockProof(*pindexNew);
     pindexNew->RaiseValidity(BlockValidity::TREE);
+    RecordV2HeaderRootOf(*pindexNew);
     if (best_header == nullptr ||
         best_header->nChainWork < pindexNew->nChainWork) {
         best_header = pindexNew;
@@ -308,6 +310,7 @@ bool BlockManager::LoadBlockIndex(
             return false;
         }
         previous_index = pindex;
+        RecordV2HeaderRootOf(*pindex);
 
         pindex->nChainWork = (pindex->pprev ? pindex->pprev->nChainWork : 0) +
                              GetBlockProof(*pindex);
