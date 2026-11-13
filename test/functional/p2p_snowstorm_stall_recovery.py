@@ -10,8 +10,12 @@ given to one node. Reconciliation can't cross that stall, and in exclusive mode 
 ordinary relay goes round it, so an unrelated transaction stays on the node that
 took it. Contract v5.11's §1.5 item 13 relays it once it's old enough.
 
-The test asserts the transaction arrives everywhere. It only logs frozen counts,
-since whether freezing recovers is an open question in the contract.
+The test asserts the transaction reaches every node that is in step before any
+block. A node out of step waits for the tip (contract v5.36), so one left behind
+an earlier epoch is logged as lagging rather than failed. One block then follows,
+and every node, a lagging one too, must take it, come to the same frozen root and
+have the transaction, in the block or frozen on the new tip, within a bounded
+number of rounds.
 """
 import time
 
@@ -23,6 +27,10 @@ from test_framework.wallet import MiniWallet
 RELAY_AFTER = 5
 PAIRS = 500
 BURST = 10000
+#: After the block, every node comes to one root within this many rounds, each
+#: at most the core's max_round_duration.
+CATCH_UP_ROUNDS = 8
+MAX_ROUND_SECS = 16
 
 
 class SnowstormStallRecoveryTest(SnowstormMesh, BitcoinTestFramework):
@@ -67,18 +75,60 @@ class SnowstormStallRecoveryTest(SnowstormMesh, BitcoinTestFramework):
         tx = self.wallet.create_self_transfer(utxo_to_spend=self.spare.pop())
         txid = self.nodes[-1].sendrawtransaction(tx["hex"])
         started = time.time()
-        self.wait_until(lambda: all(txid in n.getrawmempool() for n in self.nodes),
-                        timeout=RELAY_AFTER + 60)
+        lagging = self.wait_for_relay(txid)
         infos = [self.info(n) for n in self.nodes]
-        self.log.info("%s: everywhere after %.1fs. frozen %s then %s, relayed %s", label,
-                      time.time() - started, before,
+        self.log.info("%s: on every node in step after %.1fs, lagging %s. frozen %s then %s, "
+                      "relayed %s", label, time.time() - started, lagging, before,
                       [i["frozen"]["overlay_size"] for i in infos],
                       [i["host"]["stalled_relay_bodies"] for i in infos])
+        self.mine_and_catch_up(txid, lagging, label)
 
-    def clear(self):
-        block = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
-        self.wait_until(lambda: all(n.getbestblockhash() == block for n in self.nodes),
-                        timeout=120)
+    def wait_for_relay(self, txid):
+        """Until every node in step has txid. Returns the nodes out of step without it.
+
+        A node is out of step when its epoch is behind every node that has txid.
+        """
+        def missing():
+            return [i for i, n in enumerate(self.nodes) if txid not in n.getrawmempool()]
+        try:
+            self.wait_until(lambda: not missing(), timeout=RELAY_AFTER + 60)
+            return []
+        except AssertionError:
+            pass
+        left = missing()
+        epochs = [self.info(n)["epoch"] for n in self.nodes]
+        lowest_with = min(e for i, e in enumerate(epochs) if i not in left)
+        in_step = [i for i in left if epochs[i] >= lowest_with]
+        assert not in_step, f"nodes {in_step} are in step without {txid}"
+        for i in left:
+            self.log.info("node%d is lagging: epoch %d, the nodes with the transaction %d or later",
+                          i, epochs[i], lowest_with)
+        return left
+
+    def mine_and_catch_up(self, txid, lagging, label):
+        """Mine one block; every node takes it, comes to one frozen root and has txid.
+
+        Freezing may have stopped before txid froze, so the block needn't hold it. Then
+        every node must have it frozen on the new tip, in its block template.
+        """
+        miner = next(n for i, n in enumerate(self.nodes) if i not in lagging)
+        block = self.generate(miner, 1, sync_fun=self.no_op)[0]
+        mined = txid in miner.getblock(block)["tx"]
+        started = time.time()
+
+        def has(node):
+            return mined or txid in {t["txid"] for t in node.getblocktemplate()["transactions"]}
+
+        def caught_up():
+            if any(n.getbestblockhash() != block for n in self.nodes):
+                return False
+            infos = [self.info(n) for n in self.nodes]
+            return (all(i["tip"] == block and i["idle"] for i in infos)
+                    and len({i["frozen"]["overlay_root"] for i in infos}) == 1
+                    and all(has(n) for n in self.nodes))
+        self.wait_until(caught_up, timeout=CATCH_UP_ROUNDS * MAX_ROUND_SECS)
+        self.log.info("%s: one block (%s the transaction), then one root on every node "
+                      "after %.1fs", label, "with" if mined else "without", time.time() - started)
 
     def conflict_flood(self):
         utxos = self.coins[:PAIRS]
@@ -120,7 +170,6 @@ class SnowstormStallRecoveryTest(SnowstormMesh, BitcoinTestFramework):
         self.coins = self.make_coins(PAIRS + 3)
         self.spare = self.coins[PAIRS:]
         self.conflict_flood()
-        self.clear()
         self.chained_burst()
 
 
