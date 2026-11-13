@@ -569,9 +569,10 @@ BOOST_AUTO_TEST_CASE(T27_a_kept_member_closure_removes_at_step_3_loses_its_run_t
     expect_counts(after, idh, 3, 0, Preference::in);
 }
 
-// §8.5: "a child of a parent that is only stored OUT". Mutation: treating stored OUT as enough to block fails the
-// kept parent's arm. Reading only kept children fails nothing here, since this child is stored IN, so the stored-OUT
-// child above covers that. A run past the first round fails the run and FINAL checks.
+// §8.5: "a child of a parent that is only stored OUT". Mutation: keeping a stored-OUT parent that is its set's
+// incumbent, which v5.41 §8.5 forbids, unblocks the child in the second arm. Reading only kept children fails nothing
+// here, since this child is stored IN, so the stored-OUT child above covers that. A run past the first round fails the
+// run and FINAL checks.
 BOOST_AUTO_TEST_CASE(T27_a_child_of_a_stored_out_parent_is_blocked_unless_that_parent_is_kept) {
     const std::uint32_t k = 37;
     { // A plain parent, stored OUT and so outside W. A y that would be FINAL-in in three rounds buys nothing.
@@ -590,7 +591,8 @@ BOOST_AUTO_TEST_CASE(T27_a_child_of_a_stored_out_parent_is_blocked_unless_that_p
             BOOST_CHECK(find_item(after, idh)->finality == Finality::none);
         }
     }
-    { // A parent stored OUT and kept as its set's preferred member is in W, so its child isn't blocked.
+    { // v5.41 §8.5: a parent that is its set's incumbent but stored OUT, with its rival stored OUT too, isn't kept, so
+      // its child is blocked.
         const auto seed = seed_with_lower_first(27940);
         const auto p = make_body(seed), rival = make_conflict(seed + 1, p), c = make_body(seed + 2), child = make_child(seed + 3, {p});
         Scripted s(seed, k + 1, 512, {c, p, rival, child}, no_min_time, long_first_round());
@@ -603,9 +605,12 @@ BOOST_AUTO_TEST_CASE(T27_a_child_of_a_stored_out_parent_is_blocked_unless_that_p
         }
         const auto after = s.host.stats(s.node);
         BOOST_CHECK(find_item(after, idp)->preference == Preference::out);
-        BOOST_CHECK(observed(after, p).effective_in);
-        BOOST_CHECK(!observed(after, child).blocked_by_dependency);
-        BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 2U);
+        BOOST_CHECK(find_item(after, idr)->preference == Preference::out);
+        BOOST_CHECK(is_incumbent(observed(after, p)));
+        BOOST_CHECK(!observed(after, p).effective_in);
+        BOOST_CHECK(!observed(after, rival).effective_in);
+        BOOST_CHECK(observed(after, child).blocked_by_dependency);
+        BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
     }
 }
 
