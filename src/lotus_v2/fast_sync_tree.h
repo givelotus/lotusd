@@ -20,18 +20,21 @@ namespace lotus::v2 {
  * the tree already stores: the roots message reads 256 subtree hashes, and a
  * shard visits only the coins it returns plus at most eight boundary
  * subtrees. Neither cost depends on the size of the rest of the set.
+ * `visited`, if given, is increased by the number of tree nodes read.
  */
 bool ExportUtxoRootsFromTree(const std::shared_ptr<const SmtNode> &root,
                              const ChainId &chain_id,
                              const Header &pivot_header,
                              const MonetaryState &monetary,
-                             UtxoRootsMessage &out, std::string &error);
+                             UtxoRootsMessage &out, std::string &error,
+                             size_t *visited = nullptr);
 
 bool ExportUtxoShardFromTree(const std::shared_ptr<const SmtNode> &root,
                              const Hash &pivot_block_id, uint8_t prefix_depth,
                              uint16_t prefix_bits, UtxoShardMessage &out,
                              std::string &error,
-                             size_t max_shard_leaves = kMaxUtxoShardLeaves);
+                             size_t max_shard_leaves = kMaxUtxoShardLeaves,
+                             size_t *visited = nullptr);
 
 } // namespace lotus::v2
 
