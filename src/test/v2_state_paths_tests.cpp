@@ -24,6 +24,7 @@
 #include <lotus_v2/output.h>
 #include <node/miner.h>
 #include <node/v2_block_undo.h>
+#include <node/v2_fast_sync_serve.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -471,6 +472,52 @@ BOOST_FIXTURE_TEST_CASE(blockundo_cost_does_not_depend_on_coin_count, StatePaths
                        << std::chrono::duration_cast<std::chrono::microseconds>(large).count()
                        << " us with " << coins.size());
     BOOST_CHECK(large < small * 3 + std::chrono::milliseconds(20));
+}
+
+BOOST_FIXTURE_TEST_CASE(utxo_roots_and_shards_served_from_the_state_tree, StatePaths) {
+    // GETUTXOROOTS/GETUTXOSHARD answers read from the block's state tree
+    // equal the exports from a UtxoSet built from the same block's coins.
+    Fund(20);
+    MineForward(Payments(8));
+    const auto *tip = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                  monetary));
+    lotus::v2::UtxoSet utxo;
+    for (const auto &coin : coins) BOOST_REQUIRE(utxo.Insert(coin));
+    std::string error;
+    lotus::v2::UtxoRootsMessage expected;
+    BOOST_REQUIRE_MESSAGE(lotus::v2::ExportUtxoRoots(utxo, GetActiveV2ChainId(),
+                                                     tip->GetBlockHeader().ToV2Header(),
+                                                     monetary, expected, error),
+                          error);
+    lotus::v2::GetUtxoRootsRequest roots_request;
+    roots_request.pivot_block_id = expected.pivot_block_id;
+    lotus::v2::UtxoRootsMessage served;
+    BOOST_REQUIRE_MESSAGE(ServeV2UtxoRoots(*m_node.chainman, roots_request, served, error),
+                          error);
+    BOOST_CHECK(served == expected);
+    size_t shard_coins = 0;
+    for (uint16_t s = 0; s < 256; ++s) {
+        lotus::v2::GetUtxoShardRequest request;
+        request.pivot_block_id = expected.pivot_block_id;
+        request.prefix_depth = 8;
+        request.prefix_bits = s;
+        lotus::v2::UtxoShardMessage want, got;
+        BOOST_REQUIRE(lotus::v2::ExportUtxoShard(utxo, expected.pivot_block_id, 8, s, want,
+                                                 error));
+        BOOST_REQUIRE_MESSAGE(ServeV2UtxoShard(*m_node.chainman, request, got, error), error);
+        std::vector<uint8_t> want_wire, got_wire;
+        BOOST_REQUIRE(lotus::v2::EncodeUtxoShardMessage(want, want_wire, error));
+        BOOST_REQUIRE(lotus::v2::EncodeUtxoShardMessage(got, got_wire, error));
+        BOOST_CHECK(want_wire == got_wire);
+        shard_coins += got.coins.size();
+    }
+    BOOST_CHECK_EQUAL(shard_coins, coins.size());
+    // A block off the active chain is not served.
+    roots_request.pivot_block_id.fill(0x5a);
+    BOOST_CHECK(!ServeV2UtxoRoots(*m_node.chainman, roots_request, served, error));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

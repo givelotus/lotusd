@@ -699,6 +699,7 @@ add_library(server
 	node/transaction.cpp
 	node/ui_interface.cpp
 	node/v2_block_undo.cpp
+	node/v2_fast_sync_serve.cpp
 	node/utxo_snapshot.cpp
 	noui.cpp
 	policy/block/minerfund.cpp
