@@ -37,6 +37,7 @@
 #include <node/metrics.h>
 #include <node/snapshot.h>
 #include <node/v2_block_undo.h>
+#include <node/v2_state_checkpoint.h>
 #include <node/utxo_snapshot.h>
 #include <policy/block/parkingpolicy.h>
 #include <policy/block/preconsensus.h>
@@ -5098,6 +5099,7 @@ void Chainstate::InitCoinsDB(size_t cache_size_bytes, bool in_memory,
     SetV2StatePersistDir(
         in_memory ? std::string{}
                   : fs::PathToString(m_chainman.m_options.datadir / "v2_state"));
+    GetV2StateCheckpointer().Open(in_memory ? fs::path{} : m_chainman.m_options.datadir / "v2_state");
     const CBlock &genesis = m_chainman.GetParams().GenesisBlock();
     RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
 
@@ -7269,6 +7271,8 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                         throw std::runtime_error(
                             "Unable to persist native block states before coins flush");
                     }
+                    // Bounds restart work; a failure leaves the files as they were.
+                    if (m_chain.Tip()) GetV2StateCheckpointer().AfterFlush(*m_chain.Tip());
                     const auto flush_start{SteadyClock::now()};
                     empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                     full_flush_completed = true;
