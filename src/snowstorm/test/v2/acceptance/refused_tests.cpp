@@ -95,6 +95,13 @@ struct Refuser {
         if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(holds(*ids, idx));
     }
 };
+void expect_counts(const Stats &stats, ShortId id, std::uint64_t in, std::uint64_t out, Preference preference) {
+    const auto *item = find_item(stats, id);
+    BOOST_REQUIRE(item != nullptr);
+    BOOST_CHECK_EQUAL(item->count_in, in);
+    BOOST_CHECK_EQUAL(item->count_out, out);
+    BOOST_CHECK(item->preference == preference);
+}
 bool frozen_with(const Host &host, NodeId node, const TxKey &key) {
     for (const auto &f : host.ledger(node).frozen) {
         for (const auto &member : f.batch) {
@@ -1132,6 +1139,82 @@ BOOST_AUTO_TEST_CASE(T7_a_body_a_third_of_the_mesh_refuses_freezes_everywhere_an
                 }
             }
         }
+    }
+}
+
+// v5.41 §8.5, "Refused IDs at the last step. A refused ID has no incarnation. At the last step a body comes before a
+// refused ID, and two refused IDs, which can only be key-only variants of one TxId (§3.1), go by lower TxKey. That step is
+// reached only by members level on FINAL-in and margin with no incumbent among them." Here no member is kept until one
+// unanimous round takes every member from stored OUT to stored IN at once, so none is an incumbent then. v is held open
+// for its inputs (§3.1, v5.39 §8.5) and, in the first arm, disclosed with one voter, which moves nothing. Mutation:
+// ordering a body and a refused ID by TxKey, as v5.40 did, keeps x in the first arm, which has x on the lower TxKey.
+// Ordering two refused IDs by anything but the lower TxKey fails the second.
+BOOST_AUTO_TEST_CASE(T39_the_last_step_takes_a_body_before_a_refused_id_and_two_refused_ids_by_lower_txkey) {
+    v539::require_body_txid();
+    // Every slot but the first abstains: one YES is under `a` outside a set, and nothing in one.
+    const auto disclose = [](Driver &d, const IdSet &ids) {
+        d.await();
+        d.answer_diff(claimed(ids), 1, true);
+    };
+    const auto refused_by = [](Scripted &s, ShortId id) {
+        BOOST_REQUIRE(s.host.run_until(
+            [&](const Host &h) {
+                const auto st = h.stats(s.node);
+                return find_record(st, id) == nullptr || v537::has_refused_record(st, id);
+            },
+            s.host.now() + WAIT));
+        BOOST_REQUIRE_MESSAGE(v537::has_refused_record(s.host.stats(s.node), id), "§7.3: a refusal on a live record keeps it, `refused`");
+    };
+    { // A body before a refused ID.
+        std::uint64_t seed = 41500;
+        while (!(key_of(make_variant(seed + 2, make_body(seed + 1))) < key_of(make_body(seed + 1)))) seed += 10;
+        const auto c = make_body(seed), v = make_body(seed + 1), x = make_variant(seed + 2, v);
+        BOOST_REQUIRE(x->txid() == v->txid());
+        Scripted s(seed, K37 + 1, 512, {c}, no_min_time, long_first_round());
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), idv = s.host.id_of(s.node, v), idx = s.host.id_of(s.node, x);
+        rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::policy));
+        s.host.admit(s.node, v);
+        BOOST_REQUIRE(find_body(s.host.stats(s.node), key_of(v))->body_class == BodyClass::open);
+        disclose(d, {idc, idx});
+        refused_by(s, idx);
+        disclose(d, {idc, idx, idv});
+        auto after = s.host.stats(s.node);
+        BOOST_REQUIRE(find_body(after, key_of(v))->body_class == BodyClass::active);
+        BOOST_CHECK(find_item(after, idv)->preference == Preference::out);
+        BOOST_CHECK(find_item(after, idx)->preference == Preference::out);
+        BOOST_CHECK(after.working_root == oracle_root({key_of(c)}));
+        d.end_round();
+        d.await();
+        vote(d, K37, {{idc, K37}, {idx, K37}, {idv, K37}});
+        after = s.host.stats(s.node);
+        expect_counts(after, idv, 1, 0, Preference::in);
+        expect_counts(after, idx, 1, 0, Preference::in);
+        BOOST_CHECK(find_body(after, key_of(v))->effective_in);
+        BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(v)}));
+        BOOST_CHECK(is_incumbent(*find_body(after, key_of(v))));
+    }
+    { // Two refused IDs, key-only variants of v, which stays open: the lower TxKey.
+        const std::uint64_t seed = 41600;
+        const auto c = make_body(seed), v = make_body(seed + 1), x1 = make_variant(seed + 2, v), x2 = make_variant(seed + 3, v);
+        BOOST_REQUIRE(x1->txid() == v->txid() && x2->txid() == v->txid() && key_of(x1) != key_of(x2));
+        const auto &lower = key_of(x1) < key_of(x2) ? x1 : x2;
+        Scripted s(seed, K37 + 1, 512, {c}, no_min_time, long_first_round());
+        Driver d(s.host, s.node);
+        const auto idc = s.host.id_of(s.node, c), id1 = s.host.id_of(s.node, x1), id2 = s.host.id_of(s.node, x2);
+        rule_all(s.host, s.node, s.peers, id1, refusal(x1, RefusalReason::policy));
+        rule_all(s.host, s.node, s.peers, id2, refusal(x2, RefusalReason::policy));
+        s.host.admit(s.node, v);
+        disclose(d, {idc, id1, id2});
+        refused_by(s, id1);
+        refused_by(s, id2);
+        d.await();
+        vote(d, K37, {{idc, K37}, {id1, K37}, {id2, K37}});
+        const auto after = s.host.stats(s.node);
+        expect_counts(after, id1, 1, 0, Preference::in);
+        expect_counts(after, id2, 1, 0, Preference::in);
+        BOOST_CHECK(find_body(after, key_of(v))->body_class == BodyClass::open);
+        BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(lower)}));
     }
 }
 
