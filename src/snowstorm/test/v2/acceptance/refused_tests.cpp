@@ -912,6 +912,25 @@ BOOST_AUTO_TEST_CASE(T39_a_final_in_refused_ids_body_conflicting_with_o_k_minus_
     BOOST_CHECK(find_body(st, key_of(r.w))->effective_in);
 }
 
+// §7.4 row 2: "Otherwise the body enters U. ... A record targeting the current epoch while W is empty is consumed the same
+// way, and its item state is discarded". x is refused with its item after W has emptied (§7.3, as in the case above it
+// on an emptied W), and its body, which also conflicts with O_{k-1}, then arrives: U, the record consumed, the item
+// discarded and x out of N. Row 2 emits nothing, and the item was never FINAL-in.
+// Mutation: keeping the refused record, or the item, fails those checks. Applying row 1 with W empty makes the body active.
+BOOST_AUTO_TEST_CASE(T39_a_refused_ids_body_with_w_empty_enters_u_and_discards_the_item) {
+    FrozenConflict r(0x39e900, 20000000);
+    r.disclose(1);
+    empty_w(r.s, r.d);
+    BOOST_REQUIRE(find_record(r.s.host.stats(r.s.node), r.idx) != nullptr);
+    r.await_outcome();
+    auto st = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE(st.idle);
+    BOOST_REQUIRE(find_item(st, r.idx) != nullptr);
+    st = r.admit_x();
+    BOOST_CHECK_MESSAGE(find_item(st, r.idx) == nullptr, "§7.4 row 2: the item state is discarded");
+    BOOST_CHECK_EQUAL(anomalies_of(r.s.host, r.s.node, Anomaly::final_in_frozen_conflict), 0U);
+}
+
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",
 // in the model's `vr` shape: a valid body refused independently by a share of honest nodes, with unrelated traffic. A
 // refuser now follows the majority (§7.3), so every node freezes the body, and each refuser holds it as a frozen absent
