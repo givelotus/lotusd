@@ -4048,6 +4048,25 @@ BOOST_AUTO_TEST_CASE(a_refused_id_with_no_usable_donor_stays_refused) {
     BOOST_CHECK(stats.records[0].in_reference);
     BOOST_CHECK_EQUAL(stats.refused_ids.size(), 1U);
 }
+/** §7.3: a refusal on a current-epoch record with an item makes it refused, even while W happens to
+ * be empty. Only a dormant record, or one created while idle, ends. */
+BOOST_AUTO_TEST_CASE(a_refusal_while_w_is_empty_keeps_a_live_record_refused) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), stranger = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = disclose_one(node, 2, stranger, 1, 2);
+    BOOST_REQUIRE(fetch);
+    BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
+    node.apply(removal(known, 1, 2), 3);
+    BOOST_REQUIRE(node.stats().idle);
+    BOOST_REQUIRE_EQUAL(node.stats().records.size(), 1U);
+    BOOST_REQUIRE_EQUAL(node.stats().records[0].recovery_epoch, node.stats().epoch);
+    node.apply(refused_outcome(*fetch, stranger, RefusalReason::hold_budget), 4);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.refused_ids == std::vector<ShortId>{id_of(stranger)});
+    BOOST_CHECK(std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(stranger)));
+}
 namespace {
 /** Drives `stranger`, which only the peers hold, to FINAL-in beside `common`, and returns its fetch. */
 FetchBody final_in_stranger(SnowstormNode &node, Time &now, const TxHandle &common, const TxHandle &stranger) {

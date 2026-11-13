@@ -276,10 +276,10 @@ bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, Pee
     if (table.size() + shared >= limits_.max_failure_marks) suspended_ = true;
     return true;
 }
-/** §7.3: a record that can hold a refused ID: a current-epoch target with its item. A dormant or
- * idle record has none, so a refusal still ends it. */
+/** §7.3: a record that can hold a refused ID: a current-epoch target with its item, whether or not
+ * W is empty now. A dormant record, or one created while idle, has none, so a refusal ends it. */
 bool SnowstormNode::Impl::live_record(ShortId id, const Record &record) const {
-    return record.recovery_epoch == epoch_ && !is_idle() && items_.count(id) != 0;
+    return record.recovery_epoch == epoch_ && items_.count(id) != 0;
 }
 /** §7.3: the ID moves from P to N. Its hash, donors and item stay, FINAL-in included, so it votes
  * on as before; it never waits and never vetoes. It is held as its key, an active member of its
