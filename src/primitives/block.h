@@ -290,6 +290,19 @@ void ClearV2StateFileWrittenObserver(const void *owner);
 bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
                                    std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
                                    lotus::v2::MonetaryState &mon_state_out);
+/**
+ * Load a state from its state files, however many it takes, without adding
+ * it or the states rebuilt on the way to the cache, and check it against
+ * `header` (height and state root) when given. No header lookup is made,
+ * so cs_main is not needed.
+ * For the node's own occasional work (writing a checkpoint), never for a
+ * peer's request.
+ */
+bool LoadV2BlockStateUncached(const BlockHash &blockHash,
+                              const std::optional<std::pair<uint64_t, uint256>> &header,
+                              std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                              lotus::v2::MonetaryState &mon_state_out,
+                              lotus::v2::HeaderHistoryFrontier &frontier_out);
 // State files read from disk since startup, for tests and diagnostics.
 uint64_t GetV2StateFilesRead();
 // Coins copied out of state trees by GetV2BlockStateCoinsAndMonetary.
