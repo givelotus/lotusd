@@ -459,9 +459,22 @@ public:
                 // v5.41 §10: stats() exposes "whether it is its conflict set's incumbent", for every tracked body.
                 const auto check_incumbency = [&](const auto &bodies) {
                     if constexpr (requires { bodies.front().incumbent; }) {
+                        bool same = true;
                         for (const auto &b : bodies) {
                             if (b.body_class == BodyClass::frozen) continue;
-                            require(static_cast<bool>(b.incumbent) == owner.incumbents.keys().contains(to_oracle(b.key)), "incumbency differs from §8.5");
+                            same = same && static_cast<bool>(b.incumbent) == owner.incumbents.keys().contains(to_oracle(b.key));
+                        }
+                        if (!same) {
+                            std::string detail = "incumbency differs from §8.5:";
+                            for (const auto &b : bodies) {
+                                if (b.body_class == BodyClass::frozen) continue;
+                                const auto *item = b.body_class == BodyClass::active ? items.at(b.item) : nullptr;
+                                detail += " [class " + std::to_string(static_cast<int>(b.body_class)) + " id " + std::to_string(b.item % 1000) + " inc " + std::to_string(b.incarnation) +
+                                          " node " + (b.incumbent ? "I" : "-") + " model " + (owner.incumbents.keys().contains(to_oracle(b.key)) ? "I" : "-") + (b.effective_in ? " in" : " out");
+                                if (item) detail += " stored " + std::string(item->preference == Preference::in ? "in" : "out") + " final " + std::to_string(static_cast<int>(item->finality)) + " " + std::to_string(item->count_in) + ":" + std::to_string(item->count_out);
+                                detail += "]";
+                            }
+                            require(false, detail.c_str());
                         }
                     }
                 };
