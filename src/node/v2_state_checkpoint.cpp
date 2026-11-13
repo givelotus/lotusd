@@ -5,6 +5,8 @@
 #include <node/v2_state_checkpoint.h>
 
 #include <chain.h>
+#include <common/args.h>
+#include <logging.h>
 #include <lotus_v2/header.h>
 #include <validation.h>
 #include <lotus_v2/sparse_state.h>
@@ -143,33 +145,97 @@ bool WriteV2StateCheckpoint(const fs::path &dir, const BlockHash &hash,
     return true;
 }
 
-void V2StateCheckpointer::Open(const fs::path &dir) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_dir = dir;
-    if (m_dir.empty()) return;
-    std::error_code ec;
-    for (fs::directory_iterator it(m_dir, ec), end; !ec && it != end; it.increment(ec)) {
-        const auto name = fs::PathToString(it->path().filename());
-        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0) {
-            std::error_code remove_ec;
-            fs::remove(it->path(), remove_ec);
-        }
+V2StateCheckpointer::~V2StateCheckpointer() {
+    ClearV2StateFileWrittenObserver(this);
+    std::unique_lock<std::mutex> lock(m_mutex);
+    JoinLocked(lock);
+}
+
+void V2StateCheckpointer::JoinLocked(std::unique_lock<std::mutex> &lock) {
+    m_idle.wait(lock, [this] { return !m_writing; });
+    if (m_worker.joinable()) {
+        std::thread worker = std::move(m_worker);
+        lock.unlock();
+        worker.join();
+        lock.lock();
     }
 }
 
-V2StateCheckpointer::Walk V2StateCheckpointer::WalkToCheckpoint(const CBlockIndex &tip) const {
-    fs::path dir;
+void V2StateCheckpointer::Open(const fs::path &dir) {
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        dir = m_dir;
+        std::unique_lock<std::mutex> lock(m_mutex);
+        JoinLocked(lock);
+        m_dir = dir;
+        m_counted = false;
+        m_since = {};
+        m_written = 0;
+        m_inspected = 0;
+        if (this == &GetV2StateCheckpointer() && gArgs.IsArgSet("-v2statecheckpointblocks")) {
+            m_policy.max_blocks =
+                uint64_t(std::max<int64_t>(1, gArgs.GetIntArg("-v2statecheckpointblocks", 1)));
+        }
+        std::error_code ec;
+        for (fs::directory_iterator it(m_dir, ec), end; !m_dir.empty() && !ec && it != end;
+             it.increment(ec)) {
+            const auto name = fs::PathToString(it->path().filename());
+            if (name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0) {
+                std::error_code remove_ec;
+                fs::remove(it->path(), remove_ec);
+            }
+        }
     }
+    if (dir.empty()) {
+        ClearV2StateFileWrittenObserver(this);
+    } else {
+        SetV2StateFileWrittenObserver(this, [this](const BlockHash &hash, uint64_t bytes,
+                                                   bool complete) {
+            Written(hash, bytes, complete);
+        });
+    }
+}
+
+void V2StateCheckpointer::Written(const BlockHash &, uint64_t bytes, bool complete) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_counted) return;
+    if (complete) {
+        m_since = {};
+        m_since.reached_complete = true;
+        m_since.complete_bytes = bytes;
+        return;
+    }
+    ++m_since.blocks;
+    m_since.delta_bytes += bytes;
+}
+
+fs::path V2StateCheckpointer::Dir() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_dir;
+}
+
+uint64_t V2StateCheckpointer::Written() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_written;
+}
+
+uint64_t V2StateCheckpointer::FilesInspected() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_inspected;
+}
+
+void V2StateCheckpointer::WaitForIdle() {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    m_idle.wait(lock, [this] { return !m_writing; });
+}
+
+V2StateCheckpointer::Walk V2StateCheckpointer::WalkLocked(const fs::path &dir,
+                                                          const CBlockIndex &tip) const {
     Walk walk;
-    if (dir.empty()) return walk;
     // A chain written by this code has a complete file within max_blocks;
     // stop well past that on older or damaged directories.
     const uint64_t limit = std::max<uint64_t>(4 * m_policy.max_blocks, 64);
     for (const CBlockIndex *index = &tip; index && walk.blocks <= limit; index = index->pprev) {
         const auto info = InspectV2StateFile(dir, index->GetBlockHash());
+        ++m_inspected;
         if (!info.exists) break;
         if (info.complete) {
             walk.reached_complete = true;
@@ -182,30 +248,71 @@ V2StateCheckpointer::Walk V2StateCheckpointer::WalkToCheckpoint(const CBlockInde
     return walk;
 }
 
+V2StateCheckpointer::Walk V2StateCheckpointer::WalkToCheckpoint(const CBlockIndex &tip) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_dir.empty()) return {};
+    return WalkLocked(m_dir, tip);
+}
+
 bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
     fs::path dir;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_dir.empty() || !tip.pprev) return true;
+        if (!m_counted) {
+            // Once after Open: count the change files already on disk.
+            m_since = WalkLocked(m_dir, tip);
+            m_counted = true;
+        }
+        if (m_writing || m_since.blocks == 0) return true;
+        const bool due =
+            m_since.blocks >= m_policy.max_blocks ||
+            m_since.delta_bytes >= std::max(m_policy.min_bytes, m_since.complete_bytes);
+        if (!due) return true;
         dir = m_dir;
     }
-    if (dir.empty() || !tip.pprev) return true;
-    const auto walk = WalkToCheckpoint(tip);
-    // Nothing flushed for the tip yet, or the tip is itself complete.
-    if (walk.blocks == 0) return true;
-    const bool due = walk.blocks >= m_policy.max_blocks ||
-                     walk.delta_bytes >= std::max(m_policy.min_bytes, walk.complete_bytes);
-    if (!due) return true;
+    // The tree is immutable and shared, so the write can read it while the
+    // node goes on connecting blocks. The state lock is taken without ours.
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState monetary;
-    if (!GetV2BlockStateSnapshot(tip.GetBlockHash(), root, monetary)) return false;
-    const auto frontier =
-        GetV2NextBlockHistoryFrontier(tip.pprev->GetBlockHash(), uint64_t(tip.nHeight));
-    if (!frontier) return false;
+    lotus::v2::HeaderHistoryFrontier frontier;
     std::vector<lotus::v2::Coin> pending;
-    if (!GetV2BlockPendingCoinbase(tip.GetBlockHash(), pending)) return false;
-    uint64_t bytes = 0;
-    return WriteV2StateCheckpoint(dir, tip.GetBlockHash(), root, monetary, *frontier, pending,
-                                  bytes, m_before_rename);
+    if (!GetCachedV2BlockStateSnapshot(tip.GetBlockHash(), root, monetary, &frontier,
+                                       &pending)) {
+        return false;
+    }
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_writing || m_dir != dir) return true;
+    JoinLocked(lock);
+    m_writing = true;
+    m_writing_covers = m_since;
+    m_worker = std::thread([this, dir, hash = tip.GetBlockHash(), height = tip.nHeight,
+                            root = std::move(root), monetary, frontier = std::move(frontier),
+                            pending = std::move(pending),
+                            before_write = m_before_write, before_rename = m_before_rename] {
+        if (before_write) before_write();
+        uint64_t bytes = 0;
+        const bool ok = WriteV2StateCheckpoint(dir, hash, root, monetary, frontier, pending,
+                                               bytes, before_rename);
+        if (ok) {
+            LogInfo("Wrote V2 state checkpoint at height %d (%u coins, %u bytes)\n", height,
+                    root ? root->count : 0, bytes);
+        } else {
+            LogWarning("Could not write V2 state checkpoint at height %d\n", height);
+        }
+        std::lock_guard<std::mutex> guard(m_mutex);
+        if (ok && m_dir == dir) {
+            ++m_written;
+            // Change files written meanwhile stay counted.
+            m_since.blocks -= std::min(m_since.blocks, m_writing_covers.blocks);
+            m_since.delta_bytes -= std::min(m_since.delta_bytes, m_writing_covers.delta_bytes);
+            m_since.reached_complete = true;
+            m_since.complete_bytes = bytes;
+        }
+        m_writing = false;
+        m_idle.notify_all();
+    });
+    return true;
 }
 
 V2StateCheckpointer &GetV2StateCheckpointer() {

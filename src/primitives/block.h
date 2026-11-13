@@ -350,11 +350,26 @@ bool GetV2BlockStateSnapshot(
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
     lotus::v2::MonetaryState &mon_state_out);
 // Like GetV2BlockStateSnapshot, but never reads a state file: false unless
-// the state is in the cache.
+// the state is in the cache. Also gives its frontier and pending coinbase
+// when asked.
 bool GetCachedV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
-    lotus::v2::MonetaryState &mon_state_out);
+    lotus::v2::MonetaryState &mon_state_out,
+    lotus::v2::HeaderHistoryFrontier *frontier_out = nullptr,
+    std::vector<lotus::v2::Coin> *pending_out = nullptr);
+/**
+ * Told of each block state file written: its block, its size, and whether it
+ * is complete (names no parent). Called without the state lock held, from
+ * whichever thread wrote the file. `owner` identifies the registration.
+ * Setting or clearing the observer waits for calls under way, so the
+ * owner may be destroyed once it has cleared it; neither may be called
+ * from the observer itself.
+ */
+using V2StateFileWrittenObserver =
+    std::function<void(const BlockHash &, uint64_t bytes, bool complete)>;
+void SetV2StateFileWrittenObserver(const void *owner, V2StateFileWrittenObserver observer);
+void ClearV2StateFileWrittenObserver(const void *owner);
 /**
  * Load a state stored as one complete file (a checkpoint or an imported
  * pivot) without adding it to the cache, so a peer's request cannot evict
