@@ -4,6 +4,7 @@
 
 #include <lotus_v2/block_assembler_test/fixtures.h>
 #include <lotus_v2/fast_sync.h>
+#include <lotus_v2/fast_sync_tree.h>
 #include <primitives/block.h>
 #include <protocol.h>
 #include <test/util/setup_common.h>
@@ -11,6 +12,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <random.h>
 #include <filesystem>
 
 using namespace lotus::v2;
@@ -1435,6 +1438,146 @@ BOOST_AUTO_TEST_CASE(parallel_smt_batch_import_and_circulating_supply) {
         BOOST_REQUIRE(reconstructed.Insert(c));
     }
     BOOST_CHECK(reconstructed.Root() == utxo.Root());
+}
+
+BOOST_AUTO_TEST_CASE(tree_exports_match_utxoset_exports) {
+    // Serving reads the node's state tree; the answers must be byte for byte
+    // the ones ExportUtxoRoots/ExportUtxoShard give for the same coins.
+    ChainId chain_id{};
+    chain_id[0] = 0x77;
+    const MonetaryState monetary = MakeTestMonetaryState();
+    FastRandomContext rng(/*fDeterministic=*/true);
+
+    std::vector<std::vector<lotus::v2::Coin>> sets;
+    sets.push_back({});
+    sets.push_back({MakeCoinWithIndex(0x05, 1, 1000)});
+    // Two coins that share their first 16 key bits.
+    {
+        auto a = MakeCoinWithIndex(0x2A, 1, 1000);
+        auto b = a;
+        b.outpoint.tx_id[5] ^= 0x10;
+        sets.push_back({a, b});
+    }
+    // Spread over every shard, plus a cluster in one shard deep enough to
+    // need prefixes past depth 8, plus a pair that agrees through bit 15.
+    {
+        std::vector<lotus::v2::Coin> coins;
+        for (uint32_t i = 0; i < 3000; ++i) {
+            auto c = MakeCoinWithIndex(0, i % 4, 100 + i);
+            const uint256 r = rng.rand256();
+            std::copy(r.begin(), r.end(), c.outpoint.tx_id.begin());
+            if (i % 3 == 0) c.outpoint.tx_id[0] = 0xC3;
+            coins.push_back(c);
+        }
+        auto deep = MakeCoinWithIndex(0x11, 0, 7);
+        deep.outpoint.tx_id[1] = 0x22;
+        auto deep2 = deep;
+        deep2.outpoint.tx_id[9] ^= 1;
+        coins.push_back(deep);
+        coins.push_back(deep2);
+        sets.push_back(coins);
+    }
+
+    for (const auto &coins : sets) {
+        UtxoSet utxo;
+        std::shared_ptr<const SmtNode> tree;
+        for (const auto &c : coins) {
+            BOOST_REQUIRE(utxo.Insert(c));
+            SmtInsert(tree, c);
+        }
+        BOOST_REQUIRE(SmtRoot(tree) == utxo.Root());
+        const Header pivot = MakePivotHeader(chain_id, 150, utxo.Root(), monetary);
+        UtxoRootsMessage from_set, from_tree;
+        std::string error;
+        BOOST_REQUIRE(ExportUtxoRoots(utxo, chain_id, pivot, monetary, from_set, error));
+        BOOST_REQUIRE_MESSAGE(
+            ExportUtxoRootsFromTree(tree, chain_id, pivot, monetary, from_tree, error), error);
+        BOOST_CHECK(from_set == from_tree);
+        Header wrong = pivot;
+        wrong.state_root[0] ^= 1;
+        BOOST_CHECK(!ExportUtxoRootsFromTree(tree, chain_id, wrong, monetary, from_tree, error));
+
+        // Every depth-8 shard, and for each coin its prefix and the
+        // neighbouring prefix at each deeper depth.
+        std::vector<std::pair<uint8_t, uint16_t>> requests;
+        for (uint16_t s = 0; s < 256; ++s) requests.emplace_back(8, s);
+        for (const auto &c : coins) {
+            const lotus::v2::Hash key = OutpointKey(c.outpoint);
+            const uint16_t bits = uint16_t(key[0] | (uint16_t(key[1]) << 8));
+            for (uint8_t depth = 9; depth <= 16; ++depth) {
+                const uint16_t mask = uint16_t((1u << depth) - 1u);
+                requests.emplace_back(depth, uint16_t(bits & mask));
+                requests.emplace_back(depth, uint16_t((bits ^ (1u << (depth - 1))) & mask));
+            }
+        }
+        requests.emplace_back(7, 0);
+        requests.emplace_back(17, 0);
+        requests.emplace_back(9, 0x200);
+        for (const auto &[depth, bits] : requests) {
+            for (const size_t max_leaves : {kMaxUtxoShardLeaves, size_t{5}}) {
+                UtxoShardMessage a, b;
+                std::string error_a, error_b;
+                const bool ok_a = ExportUtxoShard(utxo, from_set.pivot_block_id, depth,
+                                                  bits, a, error_a, max_leaves);
+                const bool ok_b = ExportUtxoShardFromTree(tree, from_set.pivot_block_id,
+                                                          depth, bits, b, error_b, max_leaves);
+                BOOST_REQUIRE_EQUAL(ok_a, ok_b);
+                BOOST_CHECK_EQUAL(error_a, error_b);
+                if (!ok_a) continue;
+                std::vector<uint8_t> wire_a, wire_b;
+                BOOST_REQUIRE(EncodeUtxoShardMessage(a, wire_a, error_a));
+                BOOST_REQUIRE(EncodeUtxoShardMessage(b, wire_b, error_b));
+                BOOST_REQUIRE_MESSAGE(wire_a == wire_b, "shard depth " << int(depth)
+                                                                       << " bits " << bits);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(tree_export_cost_does_not_depend_on_coin_count) {
+    // A peer can ask for roots and shards as often as it likes, so the cost
+    // of an answer must not grow with the rest of the coin set. Shard 0x00
+    // holds the same ten coins in both sets; the other coins avoid it.
+    ChainId chain_id{};
+    chain_id[0] = 0x77;
+    const MonetaryState monetary = MakeTestMonetaryState();
+    FastRandomContext rng(/*fDeterministic=*/true);
+    auto build = [&](size_t extra) {
+        std::shared_ptr<const SmtNode> tree;
+        for (uint32_t i = 0; i < 10; ++i) {
+            SmtInsert(tree, MakeCoinWithIndex(0x00, i + 1, 1000 + i));
+        }
+        for (size_t i = 0; i < extra; ++i) {
+            auto c = MakeCoinWithIndex(0x01, 0, 1000);
+            const uint256 r = rng.rand256();
+            std::copy(r.begin(), r.end(), c.outpoint.tx_id.begin());
+            if (c.outpoint.tx_id[0] == 0) c.outpoint.tx_id[0] = 1;
+            SmtInsert(tree, c);
+        }
+        return tree;
+    };
+    auto serve = [&](const std::shared_ptr<const SmtNode> &tree) {
+        const Header pivot = MakePivotHeader(chain_id, 150, SmtRoot(tree), monetary);
+        std::string error;
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 20; ++i) {
+            UtxoRootsMessage roots;
+            BOOST_REQUIRE(ExportUtxoRootsFromTree(tree, chain_id, pivot, monetary, roots, error));
+            UtxoShardMessage shard;
+            BOOST_REQUIRE(ExportUtxoShardFromTree(tree, roots.pivot_block_id, 8, 0x00, shard,
+                                                  error));
+            BOOST_REQUIRE_EQUAL(shard.coins.size(), 10U);
+        }
+        return std::chrono::steady_clock::now() - start;
+    };
+    const auto small = serve(build(2'000));
+    const auto large = serve(build(300'000));
+    BOOST_TEST_MESSAGE("20 roots + 20 shard answers: "
+                       << std::chrono::duration_cast<std::chrono::microseconds>(small).count()
+                       << " us with 2,010 coins, "
+                       << std::chrono::duration_cast<std::chrono::microseconds>(large).count()
+                       << " us with 300,010");
+    BOOST_CHECK(large < small * 3 + std::chrono::milliseconds(20));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
