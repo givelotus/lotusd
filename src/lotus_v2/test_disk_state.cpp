@@ -968,6 +968,36 @@ void PeekCoinCases(const std::string &directory) {
     Check(!tx.Insert(MakeCoin(1), error) && error.code == DiskStateErrorCode::Corruption,
           "insert after a probe miss reports the missing row");
 }
+// Staged tree nodes reach the pending-change budget only when a read flushes
+// them. A flush that crosses the budget ends the transaction, as an insert or
+// erase that crosses it does: no later read, probe or commit may run on it.
+void FlushResourceLimitCases(const std::string &directory) {
+    DiskStateOptions options = Options();
+    options.max_pending_bytes = 64 << 10;
+    DiskStateError error;
+    DiskStateStore store;
+    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "flush limit open");
+    DiskStateTransaction tx;
+    Ok(store.Begin(tx, error), error, "flush limit begin");
+    std::optional<Coin> found;
+    uint32_t inserted = 0;
+    for (; inserted < 2000; ++inserted) {
+        Ok(tx.Insert(MakeCoin(inserted + 1), error), error, "flush limit insert");
+        if (!tx.ReadCoin(MakeCoin(inserted + 1).outpoint, found, error)) break;
+    }
+    Check(inserted < 2000 && error.code == DiskStateErrorCode::Resource,
+          "a read's flush crosses the pending budget");
+    Check(!tx.PeekCoin(MakeCoin(1).outpoint, found, error) &&
+              error.code == DiskStateErrorCode::TransactionAborted,
+          "probe after a failed flush is refused");
+    Check(!tx.ReadCoin(MakeCoin(1).outpoint, found, error) &&
+              error.code == DiskStateErrorCode::TransactionAborted,
+          "read after a failed flush is refused");
+    Check(!tx.Commit(Meta(1), error) && error.code == DiskStateErrorCode::TransactionAborted,
+          "commit after a failed flush is refused");
+    tx.Abort();
+    Check(store.Metadata() == Meta(0) && store.Root() == EmptyUtxoRoot(), "failed flush publishes nothing");
+}
 void FinalizedOverlayPreparationCases(const std::string &directory) {
     // Exercise both sides of the preparation threshold, uneven worker chunks,
     // and both commit overloads against the original serial mutation API.
@@ -1088,6 +1118,7 @@ int main(int argc, char **argv) {
     FinalizedOverlayPreparationCases(path + "/finalized-overlay");
     InterleavedReadFlushCases(path + "/interleaved-flush");
     PeekCoinCases(path + "/peek");
+    FlushResourceLimitCases(path + "/flush-limit");
     if (argc == 2 && std::string(argv[1]) == "--overlay-only") {
         std::filesystem::remove_all(path);
         std::cout << "V2 finalized overlay preparation cases passed\n";

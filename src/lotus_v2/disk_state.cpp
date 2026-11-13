@@ -1710,7 +1710,8 @@ struct DiskStateTransaction::Impl {
     // not O(cached nodes). May hold duplicates and paths since dropped.
     mutable std::vector<Path> dirty_paths;
     mutable DiskStateStats stats;
-    bool failed{};
+    // Mutable so a failed flush (from const reads) can end the transaction.
+    mutable bool failed{};
     bool finished{};
     std::optional<DiskRecoveryUpdate> recovery_update;
     explicit Impl(std::shared_ptr<DiskStateStore::Impl> owner)
@@ -1801,13 +1802,20 @@ struct DiskStateTransaction::Impl {
     void FlushNodes() const {
         if (!has_dirty_nodes) return;
         EnsureBranchDigests();
-        for (const Path &path : dirty_paths) {
-            const auto found = node_cache.find(path);
-            if (found == node_cache.end() || !found->second.dirty) continue;
-            auto &entry = found->second;
-            entry.dirty = false;
-            Value after = entry.node ? Value(EncodeNode(*entry.node)) : std::nullopt;
-            SetWithBefore(path.Key(), entry.in_db ? entry.db_before : std::nullopt, std::move(after));
+        try {
+            for (const Path &path : dirty_paths) {
+                const auto found = node_cache.find(path);
+                if (found == node_cache.end() || !found->second.dirty) continue;
+                auto &entry = found->second;
+                Value after = entry.node ? Value(EncodeNode(*entry.node)) : std::nullopt;
+                SetWithBefore(path.Key(), entry.in_db ? entry.db_before : std::nullopt, std::move(after));
+                entry.dirty = false;
+            }
+        } catch (...) {
+            // Part of the staged tree has moved into the change set and the
+            // pending budget may be exceeded; nothing may build on that.
+            failed = true;
+            throw;
         }
         has_dirty_nodes = false;
         dirty_paths.clear();
