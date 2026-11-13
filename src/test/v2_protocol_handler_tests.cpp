@@ -55,6 +55,14 @@
 using namespace lotus::v2::net;
 
 namespace {
+/**
+ * A state checkpoint every 2 blocks, so that a fast-sync client's pivot (the
+ * newest checkpoint at or below its best header) is these short chains' tip.
+ */
+struct CheckpointEveryTwoBlocks {
+    CheckpointEveryTwoBlocks() { gArgs.ForceSetArg("-v2statecheckpointblocks", "2"); }
+    ~CheckpointEveryTwoBlocks() { gArgs.ClearForcedArg("-v2statecheckpointblocks"); }
+};
 
 /** Mock the transaction relay tick clock for the duration of a test */
 struct MockRelayTick {
@@ -2504,6 +2512,7 @@ BOOST_AUTO_TEST_CASE(inventory_broadcast_constants) {
 
 
 BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
+    const CheckpointEveryTwoBlocks checkpoints;
     gArgs.ForceSetArg("-reversesynchorizon", "0");
     LOCK(NetEventsInterface::g_msgproc_mutex);
 
@@ -2797,12 +2806,16 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
         /*auto_peel=*/false, swarm_err));
 
     // A silent supplier must fail over through the normal SendMessages tick,
-    // even when no incoming message calls the swarm handler.
+    // even when no incoming message calls the swarm handler. Silence is what
+    // an honest server answers for a pivot it does not serve, so it only
+    // drops the peer from this session: no misbehaviour, no disconnection.
     const auto timeout_start = GetTime<std::chrono::seconds>();
     SetMockTime(timeout_start + 31s);
     BOOST_CHECK(peerman->SendMessages(config, &peer_bad));
     BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().banned_swarm_peers, 1U);
     BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().active_peers, 1U);
+    BOOST_CHECK(peerman->SendMessages(config, &peer_bad));
+    BOOST_CHECK(!peer_bad.fDisconnect);
     BOOST_CHECK(peerman->SendMessages(config, &peer_honest));
     BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().banned_swarm_peers, 1U);
     SetMockTime(0s);
@@ -4225,6 +4238,7 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_the_blocks_swept_coins) {
 
 BOOST_AUTO_TEST_CASE(
     fast_sync_swarm_multi_peer_fault_injection_and_forward_mining) {
+    const CheckpointEveryTwoBlocks checkpoints;
     LOCK(NetEventsInterface::g_msgproc_mutex);
 
     const Config &config = m_node.chainman->GetConfig();
