@@ -20,6 +20,7 @@
 #include <deque>
 #include <memory>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -350,6 +351,43 @@ BOOST_AUTO_TEST_CASE(corrupt_count_in_a_large_file_fails_cleanly) {
     lotus::v2::MonetaryState monetary;
     BOOST_CHECK_NO_THROW(BOOST_CHECK(!GetV2BlockStateSnapshot(full, root, monetary)));
     BOOST_CHECK_NO_THROW(BOOST_CHECK(!GetV2BlockStateSnapshot(delta, root, monetary)));
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// The coins database records a new best block right after the V2 states
+// are flushed, so every state file written since the previous flush must be
+// on disk by then. A power loss drops whatever was not synced; the flushed
+// states must still load.
+BOOST_AUTO_TEST_CASE(flush_syncs_every_state_file_it_relies_on) {
+    const auto dir = m_path_root / "durable";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    std::set<fs::path> synced;
+    SetV2StateSyncObserverForTest([&synced](const std::filesystem::path &path) {
+        synced.insert(fs::PathFromString(path.string()));
+    });
+    IndexedChain chain{200, 0x7700};
+    chain.Extend(5);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    chain.Extend(5);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    SetV2StateSyncObserverForTest(nullptr);
+    const BlockHash tip = chain.Tip().GetBlockHash();
+    const auto expected = RootOf(tip);
+
+    // Simulate the loss: every state file that was never synced is gone.
+    SetV2StatePersistDir("");
+    BOOST_CHECK(synced.count(dir));
+    size_t lost = 0;
+    for (const auto &entry : fs::directory_iterator(dir)) {
+        if (!synced.count(entry.path())) {
+            fs::remove(entry.path());
+            ++lost;
+        }
+    }
+    BOOST_TEST_MESSAGE(lost << " unsynced files dropped, " << synced.size() << " synced");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_CHECK(RootOf(tip) == expected);
     SetV2StatePersistDir("");
     fs::remove_all(dir);
 }
