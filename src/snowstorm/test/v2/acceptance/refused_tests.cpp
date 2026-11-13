@@ -931,6 +931,54 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_ids_body_with_w_empty_enters_u_and_discards_t
     BOOST_CHECK_EQUAL(anomalies_of(r.s.host, r.s.node, Anomaly::final_in_frozen_conflict), 0U);
 }
 
+// v5.40 §7.4: "An admission refused for capacity (§1.5, item 4) ends any record matching it, along with that record's
+// item, because the body will not be tracked. If the item was FINAL-in, the core emits final_in_wait_abandoned." §12:
+// "An admission above a limit is a typed capacity error with no partial mutation", and its limits include indexed spent
+// inputs. At max_indexed_inputs=2 the node indexes c's one input. x, with two, is refused by policy: a refused ID with no
+// inputs at the core (§3.1), so it indexes none, and §7.3's M count doesn't apply here (M=512). x's own TxAdmitted would
+// index three: capacity, and the matching refused record ends with its item, x leaving N and A. §1.5 item 4 names only M,
+// so this reads §7.4's capacity as §12's typed error (CONTRACT-QUESTIONS, v5.40).
+// Mutation: keeping the refused record past the capacity admission fails the record, its item and N. No anomaly on the
+// FINAL-in arm fails the count.
+BOOST_AUTO_TEST_CASE(T39_an_input_capacity_refused_admission_ends_the_refused_record_and_its_item) {
+    for (const bool final_in : {false, true}) {
+        BOOST_TEST_CONTEXT("FINAL-in " << final_in) {
+            const std::uint64_t seed = 0x39ea00 + static_cast<std::uint64_t>(final_in) * 16;
+            const auto c = make_body(seed);
+            std::vector<OutPointKey> inputs{make_body(seed + 2)->spent_inputs()[0], make_body(seed + 3)->spent_inputs()[0]};
+            std::sort(inputs.begin(), inputs.end());
+            const auto x = make_spender(seed + 1, inputs);
+            Scripted s(seed, K37 + 1, 512, {c}, [](Config &config) {
+                no_min_time(config);
+                config.max_indexed_inputs = 2;
+                config.max_inputs_per_body = 2;
+            }, long_first_round());
+            Driver d(s.host, s.node);
+            const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
+            rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::policy));
+            d.await();
+            vote(d, K37, {{idc, K37}, {idx, K37}});
+            BOOST_REQUIRE(s.host.run_until([&](const Host &h) { return v537::has_refused_record(h.stats(s.node), idx); }, s.host.now() + WAIT));
+            for (unsigned round = 0; final_in && round < 24 && find_item(s.host.stats(s.node), idx)->finality != Finality::final_in; ++round) {
+                d.await();
+                vote(d, K37, {{idc, K37}, {idx, K37}});
+            }
+            if (final_in) BOOST_REQUIRE(find_item(s.host.stats(s.node), idx)->finality == Finality::final_in);
+            BOOST_REQUIRE(v537::has_refused_record(s.host.stats(s.node), idx));
+            const auto abandoned = anomalies_of(s.host, s.node, Anomaly::final_in_wait_abandoned);
+            s.host.admit(s.node, x);
+            BOOST_CHECK(s.host.last_error(s.node) == ApiError::capacity);
+            const auto st = s.host.stats(s.node);
+            BOOST_CHECK(find_body(st, key_of(x)) == nullptr);
+            BOOST_CHECK_MESSAGE(find_record(st, idx) == nullptr, "§7.4: a capacity admission ends the matching record");
+            BOOST_CHECK(find_item(st, idx) == nullptr);
+            BOOST_CHECK(!holds(st.advertised_ids, idx));
+            if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(!holds(*ids, idx));
+            BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::final_in_wait_abandoned), abandoned + (final_in ? 1U : 0U));
+        }
+    }
+}
+
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",
 // in the model's `vr` shape: a valid body refused independently by a share of honest nodes, with unrelated traffic. A
 // refuser now follows the majority (§7.3), so every node freezes the body, and each refuser holds it as a frozen absent
