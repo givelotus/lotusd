@@ -1037,4 +1037,40 @@ BOOST_AUTO_TEST_CASE(T27_the_incumbent_keeps_a_level_tie_against_a_lower_incarna
     BOOST_CHECK(is_incumbent(observed(after, a)));
 }
 
+// v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes ... So a set whose members are all stored
+// OUT has no member in W", and every member is blocked: "Every other member is effectively OUT and blocked", gaining
+// "no IN run". The incumbent, kept once, stays one, since no other member is kept. Mutation: keeping the stored-OUT
+// member with the larger margin, as v5.40 did, puts a in W and gives it a run in the last round.
+BOOST_AUTO_TEST_CASE(T27_a_set_with_every_member_stored_out_has_none_in_w_whatever_the_margins) {
+    const std::uint32_t k = 37;
+    const auto a = make_body(41200), b = make_conflict(41201, a), c = make_body(41202);
+    Scripted s(41200, k + 1, 512, {c, a, b}, no_min_time, long_first_round());
+    Driver d(s.host, s.node);
+    const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c);
+    BOOST_CHECK(is_incumbent(observed(s.host.stats(s.node), a)));
+    // 15 YES of 37 is n=22 > K/2: both 0:1. Then 36 voters: a's 18:18 moves nothing and b's 15:21 counts OUT.
+    d.await();
+    vote(d, k, {{idc, k}, {ida, 15}, {idb, 15}});
+    d.await();
+    vote(d, k - 1, {{idc, k - 1}, {ida, 18}, {idb, 15}});
+    auto after = s.host.stats(s.node);
+    expect_counts(after, ida, 0, 1, Preference::out);
+    expect_counts(after, idb, 0, 2, Preference::out);
+    for (const auto &body : {a, b}) {
+        BOOST_CHECK(!observed(after, body).effective_in);
+        BOOST_CHECK(observed(after, body).blocked_by_conflict);
+    }
+    BOOST_CHECK(after.working_root == oracle_root({key_of(c)}));
+    BOOST_CHECK(is_incumbent(observed(after, a)));
+    BOOST_CHECK(!is_incumbent(observed(after, b)));
+    // 33 YES on a, above the gate: a goes to 1:1 and keeps OUT, and blocked at step 2 it gains no run.
+    d.await();
+    vote(d, k, {{idc, k}, {ida, 33}, {idb, 15}});
+    after = s.host.stats(s.node);
+    expect_counts(after, ida, 1, 1, Preference::out);
+    BOOST_CHECK(!observed(after, a).effective_in);
+    BOOST_CHECK_EQUAL(find_item(after, ida)->run_length, 0U);
+    BOOST_CHECK(after.working_root == oracle_root({key_of(c)}));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
