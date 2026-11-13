@@ -41,6 +41,17 @@ Coin MakeCoin(uint32_t index) {
     coin.coinbase = true;
     return coin;
 }
+
+Coin SpreadCoin(uint32_t n) {
+    Coin coin = MakeCoin(n % 3);
+    // Spread keys over the whole tree rather than only the low bits.
+    uint32_t x = n * 2654435761u + 0x9e3779b9u;
+    for (unsigned i = 0; i < 8; ++i) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        coin.outpoint.tx_id[i] = uint8_t(x);
+    }
+    return coin;
+}
 } // namespace
 
 int main() {
@@ -225,5 +236,54 @@ int main() {
     money.ema_block_cost--;
     Check(StateRoot(chain, 9, original, money) == state, "monetary undo restores state root");
     Check(StateRoot(chain, 10, original, money) != state, "height binds state root");
+    {
+        // Keyed lookup: two outpoints with the same key cannot coexist, and
+        // lookups by the outpoint that does not occupy the key miss.
+        UtxoSet keyed;
+        const Coin holder = MakeCoin(5);
+        Coin twin = MakeCoin(5 ^ 1);
+        twin.outpoint.tx_id[28] ^= 1; // index 4 xor 1 in byte 28: same key.
+        Check(OutpointKey(twin.outpoint) == OutpointKey(holder.outpoint) &&
+                  twin.outpoint != holder.outpoint,
+              "constructed distinct outpoints with one key");
+        Check(keyed.Insert(holder) && !keyed.Insert(twin) && keyed.Size() == 1,
+              "occupied key rejects a different outpoint");
+        Check(keyed.Find(twin.outpoint) == nullptr && keyed.Find(holder.outpoint) != nullptr,
+              "find checks the outpoint, not only the key");
+        Check(!keyed.Erase(twin.outpoint) && keyed.Size() == 1 &&
+                  keyed.Find(holder.outpoint) != nullptr,
+              "erase checks the outpoint, not only the key");
+    }
+    {
+        // Many coins, inserted and erased in different orders, give the same
+        // root and lookups as a set built directly from the survivors.
+        constexpr uint32_t kCoins = 4000;
+        UtxoSet forward, backward;
+        for (uint32_t n = 0; n < kCoins; ++n) Check(forward.Insert(SpreadCoin(n)), "insert spread coin");
+        for (uint32_t n = kCoins; n-- > 0;) Check(backward.Insert(SpreadCoin(n)), "insert spread coin backward");
+        Check(forward.Size() == kCoins && forward.Root() == backward.Root(),
+              "large set root independent of insertion order");
+        for (uint32_t n = 0; n < kCoins; n += 3) {
+            Check(forward.Erase(SpreadCoin(n).outpoint), "erase spread coin");
+        }
+        for (uint32_t n = kCoins; n-- > 0;) {
+            if (n % 3 == 0) Check(backward.Erase(SpreadCoin(n).outpoint), "erase spread coin backward");
+        }
+        UtxoSet survivors;
+        for (uint32_t n = 0; n < kCoins; ++n) {
+            if (n % 3 != 0) survivors.Insert(SpreadCoin(n));
+        }
+        Check(forward.Root() == survivors.Root() && backward.Root() == survivors.Root(),
+              "erasures in any order match the surviving set");
+        for (uint32_t n = 0; n < kCoins; ++n) {
+            const Coin *found = forward.Find(SpreadCoin(n).outpoint);
+            Check((n % 3 == 0) == (found == nullptr), "find after erasures");
+            if (found) Check(found->outpoint == SpreadCoin(n).outpoint, "found coin matches");
+        }
+        Check(!forward.Erase(SpreadCoin(0).outpoint), "erased coin stays absent");
+        const Coin back = SpreadCoin(0);
+        Check(forward.Insert(back) && forward.Find(back.outpoint) != nullptr,
+              "erased outpoint can be inserted again");
+    }
     std::cout << "V2 sparse UTXO and state vectors passed\n";
 }
