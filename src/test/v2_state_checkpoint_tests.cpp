@@ -14,10 +14,13 @@
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
 #include <util/fs.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -457,24 +460,42 @@ BOOST_AUTO_TEST_CASE(interval_checkpoint_of_an_evicted_state) {
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState monetary;
     BOOST_REQUIRE(!GetCachedV2BlockStateSnapshot(at->GetBlockHash(), root, monetary));
-    // The writing thread must not look the header up: the lookup takes
-    // cs_main, and Open waits for this thread while holding cs_main.
+    // Open runs under cs_main and waits for the writing thread, so that
+    // thread must never wait for cs_main. The node's header lookup takes
+    // cs_main; this one tries for five seconds and counts a failure, so a
+    // deadlock fails the test instead of hanging it.
     std::atomic<int> lookups{0};
+    std::atomic<int> blocked{0};
     const int owner = 0;
-    SetV2StateRootLookup(&owner, [&lookups](const BlockHash &) {
+    SetV2StateRootLookup(&owner, [&](const BlockHash &) {
         ++lookups;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (std::chrono::steady_clock::now() < deadline) {
+            TRY_LOCK(cs_main, locked);
+            if (locked) return std::optional<std::pair<uint64_t, uint256>>{};
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        ++blocked;
         return std::optional<std::pair<uint64_t, uint256>>{};
     });
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    checkpoints.m_before_write = [released] { released.wait(); };
     BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
-    checkpoints.WaitForIdle();
+    {
+        LOCK(cs_main);
+        release.set_value();
+        checkpoints.Open(dir); // Waits for the write, as InitCoinsDB does.
+    }
+    checkpoints.m_before_write = nullptr;
     ClearV2StateRootLookup(&owner);
+    BOOST_CHECK_EQUAL(blocked.load(), 0);
     BOOST_CHECK_EQUAL(lookups.load(), 0);
-    BOOST_CHECK_EQUAL(checkpoints.Written(), 1U);
     BOOST_CHECK(InspectV2StateFile(dir, at->GetBlockHash()).complete);
-    // Taken once per interval height.
+    // Taken once per interval height: after the reopen, it is found on disk.
     BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
     checkpoints.WaitForIdle();
-    BOOST_CHECK_EQUAL(checkpoints.Written(), 1U);
+    BOOST_CHECK_EQUAL(checkpoints.Written(), 0U);
     Restart(dir);
     const uint64_t files = GetV2StateFilesRead();
     BOOST_CHECK(GetV2BlockStateSnapshot(at->GetBlockHash(), root, monetary));
