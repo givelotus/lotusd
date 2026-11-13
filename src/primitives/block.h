@@ -11,6 +11,7 @@
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
@@ -344,6 +345,8 @@ bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
     lotus::v2::MonetaryState &mon_state_out);
+// State files read from disk since startup, for tests and diagnostics.
+uint64_t GetV2StateFilesRead();
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
                                 const BlockHash &hashPrevBlock,
                                 uint64_t nHeight,

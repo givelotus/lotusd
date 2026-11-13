@@ -111,4 +111,14 @@ private:
 /** The node's checkpointer. */
 V2StateCheckpointer &GetV2StateCheckpointer();
 
+/**
+ * Record `index`'s header, so that a state loaded from files for its block
+ * is checked against the state root it commits to
+ * (primitives/v2_header_roots.h). Headers with a null state root (allowed
+ * on regtest) or of an earlier version are not recorded, and their states
+ * are not checked. Called by the block index for each header it accepts or
+ * loads.
+ */
+void RecordV2HeaderRootOf(const CBlockIndex &index);
+
 #endif // BITCOIN_NODE_V2_STATE_CHECKPOINT_H
