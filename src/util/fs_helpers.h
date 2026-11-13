@@ -18,6 +18,13 @@
  * feature analogous to fsync().
  */
 bool FileCommit(FILE *file);
+/**
+ * Like FileCommit, but on macOS only hands the data to the drive (fsync),
+ * without flushing the drive's cache (F_FULLFSYNC). A batch of these
+ * followed by one FileCommit makes the whole batch durable: F_FULLFSYNC
+ * flushes everything the drive holds, not just one file.
+ */
+bool FileCommitToDevice(FILE *file);
 
 /**
  * Sync directory contents. This is required on some environments to ensure that

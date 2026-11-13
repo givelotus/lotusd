@@ -156,6 +156,15 @@ bool FileCommit(FILE *file) {
     return true;
 }
 
+bool FileCommitToDevice(FILE *file) {
+#if defined(MAC_OSX)
+    if (fflush(file) != 0) return false;
+    return fsync(fileno(file)) == 0;
+#else
+    return FileCommit(file);
+#endif
+}
+
 void DirectoryCommit(const fs::path &dirname) {
 #ifndef WIN32
     FILE *file = fsbridge::fopen(dirname, "r");

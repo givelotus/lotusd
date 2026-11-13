@@ -109,6 +109,10 @@ bool SyncV2StateFilesLocked(std::unique_lock<std::mutex> &lock) {
     bool synced = true;
     std::set<std::filesystem::path> dirs;
     lock.unlock();
+    // Each file is handed to the drive, then one full flush of the drive's
+    // cache (F_FULLFSYNC on macOS, where a full flush per file made 2,000
+    // files take seconds) makes them all durable at once.
+    std::optional<std::filesystem::path> last;
     for (const auto &path : files) {
         FILE *file = fsbridge::fopen(fs::PathFromString(path.string()), "r+b");
         if (!file) {
@@ -117,14 +121,21 @@ bool SyncV2StateFilesLocked(std::unique_lock<std::mutex> &lock) {
             if (std::filesystem::exists(path, ec)) synced = false;
             continue;
         }
-        const bool ok = FileCommit(file);
+        const bool ok = FileCommitToDevice(file);
         synced = (std::fclose(file) == 0) && ok && synced;
         if (ok && observer) observer(path);
+        if (ok) last = path;
         dirs.insert(path.parent_path());
     }
     for (const auto &dir : dirs) {
         DirectoryCommit(fs::PathFromString(dir.string()));
         if (observer) observer(dir);
+    }
+    if (last) {
+        FILE *file = fsbridge::fopen(fs::PathFromString(last->string()), "r+b");
+        const bool ok = file && FileCommit(file);
+        if (file) std::fclose(file);
+        synced = ok && synced;
     }
     lock.lock();
     if (!synced) g_v2_state_unsynced.insert(files.begin(), files.end());
