@@ -537,25 +537,28 @@ BOOST_AUTO_TEST_CASE(T27_a_stored_out_child_in_no_set_loses_its_run_when_its_par
 
 // The owner's ruling on §8.5: closure's removal at step 3 isn't exempt. Mutation: clearing only what step 2 saw blocked
 // keeps the run of a member that was kept when the round started.
-BOOST_AUTO_TEST_CASE(T27_a_kept_stored_out_member_closure_removes_at_step_3_loses_its_run_that_round) {
+BOOST_AUTO_TEST_CASE(T27_a_kept_member_closure_removes_at_step_3_loses_its_run_that_round) {
     const std::uint32_t k = 37;
     const auto p = make_body(27910), c = make_body(27911);
-    std::uint64_t seed = 27920;
-    while (!(key_of(make_child(seed, {p})) < key_of(make_conflict(seed + 1, make_child(seed, {p}))))) seed += 10;
+    const std::uint64_t seed = 27920;
     const auto child = make_child(seed, {p}), rival = make_conflict(seed + 1, child);
     Scripted s(seed, k + 1, 512, {c, p, child, rival}, no_min_time, long_first_round());
     Driver d(s.host, s.node);
     const auto idc = s.host.id_of(s.node, c), idp = s.host.id_of(s.node, p), idh = s.host.id_of(s.node, child),
                idr = s.host.id_of(s.node, rival);
-    // Both stored OUT at 0:2, and the lower key is kept. 22 NO is a conflict majority under `a`, so no OUT run.
+    // §5.4 selects the child, which stays stored IN at 24 YES (t_in, below the gate of 31, so no run) and is kept, v5.41
+    // §8.5, as the only candidate: the rival stays stored OUT. The parent goes 1:0 then 1:1, still stored IN.
     d.await();
-    vote(d, k, {{idc, k}, {idp, 24}, {idh, 15}, {idr, 15}});
+    vote(d, k, {{idc, k}, {idp, 24}, {idh, 24}, {idr, 15}});
     d.await();
-    vote(d, k, {{idc, k}, {idp, 15}, {idh, 15}, {idr, 15}});
+    vote(d, k, {{idc, k}, {idp, 15}, {idh, 24}, {idr, 15}});
     auto after = s.host.stats(s.node);
-    expect_counts(after, idh, 0, 2, Preference::out);
+    expect_counts(after, idh, 2, 0, Preference::in);
+    expect_counts(after, idr, 0, 2, Preference::out);
     BOOST_CHECK(observed(after, child).effective_in);
     BOOST_CHECK(observed(after, p).effective_in);
+    BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
+    // 33 YES gives the kept child a run at step 2, and the parent leaves W at step 3, which clears it.
     d.await();
     vote(d, k, {{idc, k}, {idp, 15}, {idh, 33}, {idr, 15}});
     after = s.host.stats(s.node);
@@ -563,7 +566,7 @@ BOOST_AUTO_TEST_CASE(T27_a_kept_stored_out_member_closure_removes_at_step_3_lose
     BOOST_CHECK(!observed(after, child).effective_in);
     BOOST_CHECK(observed(after, child).blocked_by_dependency);
     BOOST_CHECK_EQUAL(find_item(after, idh)->run_length, 0U);
-    expect_counts(after, idh, 1, 2, Preference::out);
+    expect_counts(after, idh, 3, 0, Preference::in);
 }
 
 // §8.5: "a child of a parent that is only stored OUT". Mutation: treating stored OUT as enough to block fails the
