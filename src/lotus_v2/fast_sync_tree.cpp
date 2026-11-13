@@ -21,8 +21,10 @@ bool PrefixBit(uint16_t prefix_bits, unsigned depth) {
  * met above `depth` is in the subtree only if the rest of its key matches.
  */
 ShardRootEntry Subtree(const SmtNode *node, uint16_t prefix_bits,
-                       unsigned depth, const SmtNode **found = nullptr) {
+                       unsigned depth, size_t &visited,
+                       const SmtNode **found = nullptr) {
     for (unsigned d = 0; node && d < depth; ++d) {
+        ++visited;
         if (node->IsLeaf()) {
             for (unsigned e = d; e < depth; ++e) {
                 if (SmtKeyBit(node->key, e) != PrefixBit(prefix_bits, e)) {
@@ -39,14 +41,16 @@ ShardRootEntry Subtree(const SmtNode *node, uint16_t prefix_bits,
     return {static_cast<uint8_t>(node->IsLeaf() ? 1 : 2), node->digest};
 }
 
-void CollectLeaves(const SmtNode *node, std::vector<const SmtNode *> &out) {
+void CollectLeaves(const SmtNode *node, std::vector<const SmtNode *> &out,
+                   size_t &visited) {
     if (!node) return;
+    ++visited;
     if (node->IsLeaf()) {
         out.push_back(node);
         return;
     }
-    CollectLeaves(node->child[0].get(), out);
-    CollectLeaves(node->child[1].get(), out);
+    CollectLeaves(node->child[0].get(), out, visited);
+    CollectLeaves(node->child[1].get(), out, visited);
 }
 
 } // namespace
@@ -55,7 +59,9 @@ bool ExportUtxoRootsFromTree(const std::shared_ptr<const SmtNode> &root,
                              const ChainId &chain_id,
                              const Header &pivot_header,
                              const MonetaryState &monetary,
-                             UtxoRootsMessage &out, std::string &error) {
+                             UtxoRootsMessage &out, std::string &error,
+                             size_t *visited) {
+    size_t count = 0;
     Hash pivot_id{};
     if (!BlockId(chain_id, pivot_header, pivot_id)) {
         error = "invalid pivot header for ExportUtxoRoots";
@@ -73,8 +79,9 @@ bool ExportUtxoRootsFromTree(const std::shared_ptr<const SmtNode> &root,
     msg.history_root = monetary.history_root;
     for (size_t s = 0; s < kFastSyncShardCount; ++s) {
         msg.shards[s] = Subtree(root.get(), static_cast<uint16_t>(s),
-                                kMinUtxoShardPrefixDepth);
+                                kMinUtxoShardPrefixDepth, count);
     }
+    if (visited) *visited += count;
     out = msg;
     error.clear();
     return true;
@@ -83,7 +90,9 @@ bool ExportUtxoRootsFromTree(const std::shared_ptr<const SmtNode> &root,
 bool ExportUtxoShardFromTree(const std::shared_ptr<const SmtNode> &root,
                              const Hash &pivot_block_id, uint8_t prefix_depth,
                              uint16_t prefix_bits, UtxoShardMessage &out,
-                             std::string &error, size_t max_shard_leaves) {
+                             std::string &error, size_t max_shard_leaves,
+                             size_t *visited) {
+    size_t count = 0;
     if (prefix_depth < kMinUtxoShardPrefixDepth ||
         prefix_depth > kMaxUtxoShardPrefixDepth) {
         error = "prefix_depth out of range [8..16]";
@@ -94,7 +103,7 @@ bool ExportUtxoShardFromTree(const std::shared_ptr<const SmtNode> &root,
         return false;
     }
     const SmtNode *shard = nullptr;
-    Subtree(root.get(), prefix_bits, prefix_depth, &shard);
+    Subtree(root.get(), prefix_bits, prefix_depth, count, &shard);
     const size_t leaves = shard ? shard->count : 0;
     if (leaves > max_shard_leaves || leaves > kMaxUtxoShardLeaves) {
         error = "requested shard exceeds maximum leaf count; split to deeper prefix_depth";
@@ -113,15 +122,16 @@ bool ExportUtxoShardFromTree(const std::shared_ptr<const SmtNode> &root,
             static_cast<uint16_t>((prefix_bits & mask) |
                                   (~prefix_bits & (1u << d)));
         msg.boundary_siblings.push_back(
-            Subtree(root.get(), sibling, d + 1).subtree_root);
+            Subtree(root.get(), sibling, d + 1, count).subtree_root);
     }
     std::vector<const SmtNode *> nodes;
     nodes.reserve(leaves);
-    CollectLeaves(shard, nodes);
+    CollectLeaves(shard, nodes, count);
     std::sort(nodes.begin(), nodes.end(),
               [](const SmtNode *a, const SmtNode *b) { return a->key < b->key; });
     msg.coins.reserve(nodes.size());
     for (const SmtNode *node : nodes) msg.coins.push_back(*node->coin);
+    if (visited) *visited += count;
     out = std::move(msg);
     error.clear();
     return true;
