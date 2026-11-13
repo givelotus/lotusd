@@ -285,9 +285,9 @@ BOOST_AUTO_TEST_CASE(T27_a_member_at_margin_eight_overtakes_in_nine_and_is_final
     expect_counts(s.host.stats(s.node), idb, 16, 12, Preference::in);
 }
 
-// Mutation: keeping a stored-OUT member once another is retired fails the third check. Ignoring
-// stored-OUT candidates altogether fails the first.
-BOOST_AUTO_TEST_CASE(T27_preferred_member_stored_out_and_none_once_a_member_is_retired) {
+// v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes ... So a set whose members are all stored OUT
+// has no member in W." Mutation: keeping a stored-OUT member, the incumbent or the lower TxKey, fails the first check.
+BOOST_AUTO_TEST_CASE(T27_a_set_stored_out_on_every_member_has_none_in_w_before_and_after_a_member_retires) {
     const std::uint32_t k = 37;
     const auto seed = seed_with_lower_first(27830);
     const auto a = make_body(seed), b = make_conflict(seed + 1, a), c = make_body(seed + 2);
@@ -303,12 +303,16 @@ BOOST_AUTO_TEST_CASE(T27_preferred_member_stored_out_and_none_once_a_member_is_r
     auto after = s.host.stats(s.node);
     expect_counts(after, ida, 0, 2, Preference::out);
     BOOST_REQUIRE(observed(after, b).body_class == BodyClass::active);
-    BOOST_CHECK(observed(after, a).effective_in); // The lower key at equal margins, stored OUT.
+    BOOST_CHECK(!observed(after, a).effective_in); // Both stored OUT at equal margins: no candidate.
+    BOOST_CHECK(!observed(after, b).effective_in);
+    BOOST_CHECK(observed(after, a).blocked_by_conflict);
+    BOOST_CHECK(holds(after.exclusions, ida));
+    BOOST_CHECK(after.working_root == oracle_root({key_of(c)}));
     d.await();
     vote(d, k, {{idc, k}, {ida, 18}, {idb, 0}});
     after = s.host.stats(s.node);
     BOOST_REQUIRE(observed(after, b).body_class == BodyClass::retired);
-    BOOST_CHECK(!observed(after, a).effective_in); // A member retired: stored OUT no longer qualifies.
+    BOOST_CHECK(!observed(after, a).effective_in); // A member retired: still stored OUT, still none.
     BOOST_CHECK(holds(after.exclusions, ida));
     // Votes can still bring it back, once its counters put it stored IN. Whether it counts as blocked
     // on the way isn't asked, so only the end state is.
