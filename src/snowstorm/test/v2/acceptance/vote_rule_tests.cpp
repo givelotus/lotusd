@@ -1115,4 +1115,59 @@ BOOST_AUTO_TEST_CASE(T27_a_disclosed_rival_at_zero_counters_does_not_displace_th
     BOOST_CHECK(after.working_root == w_root);
 }
 
+// v5.41 §5.5 step 2: "All other active bodies and all retired bodies return to U, each conflict set's incumbent keeping
+// that role (§8.5)", and §5.4: "A freeze keeps each incumbent that isn't frozen (§5.5), so the rollover's cut selects it
+// IN ahead of its rivals, whatever their incarnations ... and they become active stored OUT as below." Here b takes the
+// role from a stored-OUT a, both end stored OUT, and the epoch freezes on c alone. 30 MATCH of 37 qualifies the root at
+// its seventh round (§8.3), and n=30 is below the gate, so neither member gains an OUT run or retires.
+// Mutation: a freeze that drops the incumbent, or a cut by incarnation alone, selects a.
+BOOST_AUTO_TEST_CASE(T27_the_incumbent_survives_the_freeze_and_the_rollover_cut_selects_it) {
+    const std::uint32_t k = 37, matching = 30;
+    const auto a = make_body(41400), b = make_conflict(41401, a), c = make_body(41402);
+    Scripted s(41400, k + 1, 512, {c, a, b}, no_min_time, long_first_round());
+    Driver d(s.host, s.node);
+    const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c);
+    BOOST_REQUIRE_LT(observed(s.host.stats(s.node), a).incarnation, observed(s.host.stats(s.node), b).incarnation);
+    // b 1:0 IN, a 0:1 OUT: b takes the role. Then 15 YES twice: b 1:2 OUT, a 0:3.
+    d.await();
+    vote(d, k, {{idc, k}, {ida, 11}, {idb, 21}});
+    BOOST_CHECK(is_incumbent(observed(s.host.stats(s.node), b)));
+    for (unsigned round = 0; round < 2; ++round) {
+        d.await();
+        vote(d, k, {{idc, k}, {ida, 15}, {idb, 15}});
+    }
+    auto after = s.host.stats(s.node);
+    expect_counts(after, idb, 1, 2, Preference::out);
+    BOOST_CHECK(after.working_root == oracle_root({key_of(c)}));
+    BOOST_CHECK(is_incumbent(observed(after, b)));
+    const auto before = frozen_count(s.host, s.node);
+    for (unsigned round = 0; round < 12 && frozen_count(s.host, s.node) == before; ++round) {
+        d.await();
+        const auto polls = d.polls();
+        for (std::size_t i = 0; i < polls.size(); ++i) {
+            if (i < matching) {
+                d.send(polls[i], match_reply(polls[i].poll, {idc}));
+            } else {
+                auto claim = claimed({idc, ida, idb});
+                claim.root = other_root(polls[i].poll.root);
+                d.send(polls[i], diff_reply(polls[i], claim));
+            }
+        }
+    }
+    BOOST_REQUIRE_EQUAL(frozen_count(s.host, s.node), before + 1);
+    const auto &batch = s.host.ledger(s.node).frozen.back().batch;
+    BOOST_REQUIRE_EQUAL(batch.size(), 1U);
+    BOOST_CHECK(batch.front().key == key_of(c));
+    after = s.host.stats(s.node);
+    BOOST_CHECK(observed(after, b).body_class == BodyClass::active);
+    BOOST_CHECK(observed(after, a).body_class == BodyClass::active);
+    BOOST_CHECK(find_item(after, idb)->preference == Preference::in);
+    BOOST_CHECK(find_item(after, ida)->preference == Preference::out);
+    BOOST_CHECK(observed(after, b).effective_in);
+    BOOST_CHECK(!observed(after, a).effective_in);
+    BOOST_CHECK(is_incumbent(observed(after, b)));
+    // §5.1: "The working root in epoch k is ρ(O_{k-1} ∪ W)".
+    BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(b)}));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
