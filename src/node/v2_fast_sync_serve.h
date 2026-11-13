@@ -16,7 +16,10 @@ class ChainstateManager;
  * active-chain block, read from that block's state tree. Neither copies the
  * coin set or rebuilds a tree, so an answer costs the same however many
  * coins the state holds (a shard costs the coins it returns). The state must
- * be cached or loadable from its state files; false otherwise.
+ * be in the node's cache or stored as one complete file (a checkpoint or an
+ * imported pivot); false otherwise, without reading any change file. A
+ * state read for a peer does not enter the node's cache; the most recent one
+ * is kept separately for further requests.
  */
 bool ServeV2UtxoRoots(ChainstateManager &chainman,
                       const lotus::v2::GetUtxoRootsRequest &request,
