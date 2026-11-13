@@ -4,6 +4,7 @@
 
 #include <net/v2_protocol_handler.h>
 #include <node/v2_block_undo.h>
+#include <node/v2_fast_sync_serve.h>
 
 #include <node/metrics.h>
 #include <common/args.h>
@@ -2667,38 +2668,8 @@ void V2PeerProtocolHandler::HandleGetUtxoRoots(
         return;
     }
 
-    uint256 raw_hash;
-    std::memcpy(raw_hash.begin(), req.pivot_block_id.data(), 32);
-    const BlockHash block_hash{raw_hash};
-    CBlockHeader hdr;
-    uint64_t height = 0;
-    {
-        LOCK(cs_main);
-        const CBlockIndex *pindex =
-            m_chainman.m_blockman.LookupBlockIndex(block_hash);
-        if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
-            return;
-        }
-        hdr = pindex->GetBlockHeader();
-        height = static_cast<uint64_t>(pindex->nHeight);
-    }
-
-    std::vector<lotus::v2::Coin> coins;
-    lotus::v2::MonetaryState mon_state{};
-    if (!GetV2BlockStateCoinsAndMonetary(block_hash, height, coins,
-                                         mon_state)) {
-        return;
-    }
-    lotus::v2::UtxoSet utxo_set;
-    for (const auto &c : coins) {
-        if (!utxo_set.Insert(c)) {
-            return;
-        }
-    }
     lotus::v2::UtxoRootsMessage roots_msg{};
-    if (!lotus::v2::ExportUtxoRoots(utxo_set, GetActiveV2ChainId(),
-                                    hdr.ToV2Header(), mon_state, roots_msg,
-                                    err)) {
+    if (!ServeV2UtxoRoots(m_chainman, req, roots_msg, err)) {
         return;
     }
     const std::vector<uint8_t> payload =
@@ -2831,36 +2802,8 @@ void V2PeerProtocolHandler::HandleGetUtxoShard(
         return;
     }
 
-    uint256 raw_hash;
-    std::memcpy(raw_hash.begin(), req.pivot_block_id.data(), 32);
-    const BlockHash block_hash{raw_hash};
-    uint64_t height = 0;
-    {
-        LOCK(cs_main);
-        const CBlockIndex *pindex =
-            m_chainman.m_blockman.LookupBlockIndex(block_hash);
-        if (!pindex || !m_chainman.ActiveChain().Contains(pindex)) {
-            return;
-        }
-        height = static_cast<uint64_t>(pindex->nHeight);
-    }
-
-    std::vector<lotus::v2::Coin> coins;
-    lotus::v2::MonetaryState mon_state{};
-    if (!GetV2BlockStateCoinsAndMonetary(block_hash, height, coins,
-                                         mon_state)) {
-        return;
-    }
-    lotus::v2::UtxoSet utxo_set;
-    for (const auto &c : coins) {
-        if (!utxo_set.Insert(c)) {
-            return;
-        }
-    }
     lotus::v2::UtxoShardMessage shard_msg{};
-    if (!lotus::v2::ExportUtxoShard(utxo_set, req.pivot_block_id,
-                                    req.prefix_depth, req.prefix_bits,
-                                    shard_msg, err)) {
+    if (!ServeV2UtxoShard(m_chainman, req, shard_msg, err)) {
         return;
     }
     std::vector<uint8_t> payload;
