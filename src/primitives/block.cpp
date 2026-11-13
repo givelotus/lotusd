@@ -344,6 +344,18 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
     if (!in) {
         return false;
     }
+    // A count is refused only when the file is too short to hold that many
+    // records (an outpoint is 36 bytes, a coin record at least 5), so a
+    // damaged count cannot make the reader reserve memory the file does not
+    // back, and a state of any real size still loads.
+    std::error_code size_error;
+    const uint64_t file_bytes = std::filesystem::file_size(path, size_error);
+    if (size_error) {
+        return false;
+    }
+    const auto fits = [file_bytes](uint64_t records, uint64_t min_bytes) {
+        return records <= file_bytes / min_bytes;
+    };
     out.block_hash = blockHash;
     std::vector<uint8_t> mon_bytes(56);
     if (!in.read(reinterpret_cast<char *>(mon_bytes.data()), 56)) {
@@ -377,7 +389,7 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
         for (unsigned i = 0; i < 4; ++i) {
             erased_count |= uint32_t(erased_buf[i]) << (8 * i);
         }
-        if (erased_count > 1000000) {
+        if (!fits(erased_count, 36)) {
             return false;
         }
         out.erased_outpoints.clear();
@@ -405,7 +417,7 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
         for (unsigned i = 0; i < 4; ++i) {
             inserted_count |= uint32_t(inserted_buf[i]) << (8 * i);
         }
-        if (inserted_count > 1000000) {
+        if (!fits(inserted_count, 5)) {
             return false;
         }
         out.inserted_coins.clear();
@@ -434,7 +446,7 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
         }
         return ReadHistoryFrontierTrailer(in, out);
     }
-    if (count > 1000000) {
+    if (!fits(count, 5)) {
         return false;
     }
     out.is_delta = false;
