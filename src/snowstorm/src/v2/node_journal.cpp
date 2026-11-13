@@ -90,6 +90,15 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
         }
         if (body.live && (entry == nullptr || entry->incarnation != body.incarnation)) gone.push_back(&body);
     }
+    // §§8.5, 12: the first body of a TxId lends its inputs to that TxId's refused IDs with none.
+    if (bare_members_ != 0) {
+        std::map<TxId, std::size_t> first;
+        for (const auto &entry : entries) {
+            const auto &tx = *entry.entry->tx;
+            if (bodies_.count(TxKey{tx.txid(), tx.tx_hash()}) == 0) first.try_emplace(tx.txid(), tx.spent_inputs().size());
+        }
+        for (const auto &[txid, count] : first) inputs_after += lent_inputs(txid, count, nullptr);
+    }
     if (tracked_after > limits_.max_set_size || inputs_after > limits_.max_indexed_inputs) {
         ++counters_.over_capacity_admissions;
         error_ = ApiError::capacity;

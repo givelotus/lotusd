@@ -4445,6 +4445,65 @@ BOOST_AUTO_TEST_CASE(a_variant_of_an_absent_member_conflicts_with_o) {
     node.apply(EpochCutRequest{}, ++now);
     BOOST_CHECK(body_of(node.stats(), variant).body_class == BodyClass::open);
 }
+/** §3.1: a frozen absent member has no inputs at the core, so a later variant of it lends it none. A
+ * body of another TxId spending the variant's outpoint doesn't conflict with O_{k-1}, and a cut can
+ * select it while the variant, which conflicts with the absent member by TxId, stays open. */
+BOOST_AUTO_TEST_CASE(a_frozen_absent_member_takes_no_inputs) {
+    auto node = connected_node(PEERS);
+    const auto common = tx(1), stranger = tx(2);
+    const TxHandle variant = std::make_shared<Body>(2, std::vector<OutPointKey>(stranger->spent_inputs().begin(), stranger->spent_inputs().end()), 1);
+    const TxHandle spender = std::make_shared<Body>(50, std::vector<OutPointKey>(stranger->spent_inputs().begin(), stranger->spent_inputs().end()));
+    node.apply(tip_event({{common, 1}}), 0);
+    Time now = 0;
+    const auto fetch = final_in_stranger(node, now, common, stranger);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::policy), ++now);
+    bool frozen = false;
+    for (int i = 0; i < 40 && !frozen; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, sorted_ids({common, stranger}));
+            const auto actions = node.apply(WireMessage{peer, frame(match)}, now);
+            frozen = frozen || std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+        }
+    }
+    BOOST_REQUIRE(frozen);
+    BOOST_REQUIRE_EQUAL(node.stats().frozen_absent_members.size(), 1U);
+    node.apply(TxAdmitted{{variant, 9}, 2}, ++now);
+    node.apply(TxAdmitted{{spender, 10}, 3}, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(EpochCutRequest{}, ++now);
+    const auto stats = node.stats();
+    BOOST_CHECK(body_of(stats, variant).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, spender).body_class == BodyClass::active);
+}
+/** §§8.5, 12: a refused ID takes the inputs of the first tracked body of its TxId, so that body's
+ * admission indexes its inputs twice. Past max_indexed_inputs it is an admission above a limit:
+ * `capacity`, with nothing changed. */
+BOOST_AUTO_TEST_CASE(an_admission_whose_refused_variant_would_pass_the_input_limit_is_capacity) {
+    auto config = base_config(5);
+    config.max_indexed_inputs = 4;
+    config.max_inputs_per_body = 2;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto known = tx(1);
+    const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(70, 3), 0}, {make_id(71, 3), 0}});
+    const TxHandle variant = std::make_shared<Body>(2, std::vector<OutPointKey>(stranger->spent_inputs().begin(), stranger->spent_inputs().end()), 1);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = disclose_one(node, 2, stranger, 1, 2);
+    BOOST_REQUIRE(fetch);
+    node.apply(refused_outcome(*fetch, stranger, RefusalReason::policy), 3);
+    BOOST_REQUIRE_EQUAL(node.stats().refused_ids.size(), 1U);
+    const auto before = node.stats();
+    node.apply(TxAdmitted{{variant, 9}, 2}, 4);
+    BOOST_CHECK(node.last_error() == ApiError::capacity);
+    const auto stats = node.stats();
+    BOOST_CHECK(std::none_of(stats.bodies.begin(), stats.bodies.end(), [&](const auto &b) { return b.item == id_of(variant); }));
+    BOOST_CHECK(stats.refused_ids == before.refused_ids);
+    BOOST_CHECK(stats.working_root == before.working_root);
+}
 /** §7.3: hold_scope is required with hold_budget and illegal on any other outcome, checked before
  * anything changes, as conflict_outpoints is. */
 BOOST_AUTO_TEST_CASE(hold_scope_is_required_with_hold_budget_and_illegal_otherwise) {

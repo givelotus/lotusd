@@ -319,6 +319,7 @@ private:
     bool conflicts_frozen(const TxId &txid, std::span<const OutPointKey> inputs, BodyPtr self) const;
     template <typename F> bool txid_rival(BodyPtr body, F &&rival) const;
     void adopt_inputs(BodyPtr body);
+    std::uint64_t lent_inputs(const TxId &txid, std::size_t count, BodyPtr self) const;
     bool conflicts_active(BodyPtr body) const;
     bool conflicts_tracked(BodyPtr body) const;
     bool has_tracked_parent(BodyPtr body) const;

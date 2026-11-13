@@ -167,14 +167,25 @@ bool SnowstormNode::Impl::conflicts_frozen(const TxId &txid, std::span<const Out
     }
     return false;
 }
-/** §§3.1, 8.5: once a body of its TxId is tracked, a bare member spends that body's inputs. */
+/** §§8.5, 12: how many indexed inputs a body of `txid` with `count` inputs would lend to the refused
+ * IDs of its TxId that have none yet. An admission counts them against max_indexed_inputs. */
+std::uint64_t SnowstormNode::Impl::lent_inputs(const TxId &txid, std::size_t count, BodyPtr self) const {
+    if (bare_members_ == 0) return 0;
+    std::uint64_t lent = 0;
+    for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
+        if (&*it != self && it->key_only() && it->cls != BodyClass::frozen && it->tx->spent_inputs().empty()) lent += count;
+    }
+    return lent;
+}
+/** §§3.1, 8.5: once a body of its TxId is tracked, a bare refused ID spends that body's inputs. A
+ * frozen absent member has none at the core and keeps conflicting by TxId alone. Admission has
+ * already counted these inputs (`lent_inputs`). */
 void SnowstormNode::Impl::adopt_inputs(BodyPtr body) {
     if (bare_members_ == 0 || body->key_only()) return;
     const auto txid = body->tx->txid();
     const auto inputs = body->tx->spent_inputs();
     for (auto it = bodies_.lower_bound(TxKey{txid, TxHash{}}); it != bodies_.end() && it->tx->txid() == txid; ++it) {
-        if (!it->key_only() || !it->tx->spent_inputs().empty()) continue;
-        if (indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs) return;  // It stays bare, conflicting by TxId.
+        if (!it->key_only() || it->cls == BodyClass::frozen || !it->tx->spent_inputs().empty()) continue;
         static_cast<const detail::KeyOnlyBody &>(*it->tx).adopt(inputs);
         for (const auto &input : inputs) spent_.emplace(input, &*it);
         indexed_inputs_ += inputs.size();
@@ -239,7 +250,8 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             // the same state. A TxId fixes its inputs, so a member that took them indexes nothing.
             const auto inputs = entry.tx->spent_inputs();
             const bool index = found->tx->spent_inputs().empty();
-            if (index && (inputs.size() > limits_.max_inputs_per_body || indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs)) {
+            if (index && (inputs.size() > limits_.max_inputs_per_body ||
+                          indexed_inputs_ + inputs.size() + lent_inputs(key.txid, inputs.size(), &*found) > limits_.max_indexed_inputs)) {
                 ++counters_.over_capacity_admissions;
                 // §7.4: the body won't be tracked, so a refused ID's record ends with its item, and
                 // ending a FINAL-in one is a veto exit (§7.5).
@@ -298,7 +310,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
     }
     const auto inputs = entry.tx->spent_inputs();
     if (bodies_.size() >= limits_.max_set_size || inputs.size() > limits_.max_inputs_per_body ||
-        indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs) {
+        indexed_inputs_ + inputs.size() + lent_inputs(key.txid, inputs.size(), nullptr) > limits_.max_indexed_inputs) {
         // §7.4: the body will not be tracked, so a record waiting for it ends with its item, unless a
         // joined twin is active and keeps it (§7.1). Ending a FINAL-in record is a veto exit (§7.5).
         ++counters_.over_capacity_admissions;
