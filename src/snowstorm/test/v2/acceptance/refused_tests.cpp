@@ -163,6 +163,19 @@ void expect_absent_entry(const Host &host, NodeId node, const TxKey &key) {
     BOOST_CHECK_EQUAL(entry->incarnation, 0U);
     BOOST_CHECK(batch->overlay_view && view_contains(batch->overlay_view, key));
 }
+/** auto_cut off: W stays empty until a requested cut (§5.4), so a record keeps its target after W empties. */
+void no_auto_cut(Config &config) {
+    no_min_time(config);
+    config.auto_cut = false;
+}
+/** Every voter NO, for up to four rounds, until W is empty. */
+void empty_w(Scripted &s, Driver &d) {
+    for (unsigned round = 0; round < 4 && !s.host.stats(s.node).idle; ++round) {
+        d.await();
+        vote(d, K37, {});
+    }
+    BOOST_REQUIRE(s.host.stats(s.node).idle);
+}
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
@@ -767,6 +780,51 @@ BOOST_AUTO_TEST_CASE(T39_a_refused_ids_awaiting_refetch_ends_with_its_item_at_th
             if (!resync) BOOST_CHECK_EQUAL(st.counters.awaiting_admission_expired, expired + 1);
             BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::final_in_wait_abandoned), 0U);
         }
+    }
+}
+
+// §7.3: the refusal rows "make a live current-epoch record `refused`", and only "A dormant record, or one created while
+// idle, has no item, and ends on those rows". x's record is created while W={c} is nonempty, so it targets the current
+// epoch with an item stored OUT (§7.1 row 8). Every voter then says NO, c goes OUT and W empties, and with auto_cut off no
+// cut runs (§5.4), so the record keeps its target and item. The policy refusal lands after that: the record is `refused`
+// with its item, and x is in N, A and Ref, and stays there on later rounds. W being empty at the outcome doesn't make the
+// record an idle one.
+// Mutation: ending the record because W is empty when the refusal lands fails the record.
+BOOST_AUTO_TEST_CASE(T39_a_current_record_with_an_item_is_refused_when_w_has_just_emptied) {
+    const auto c = make_body(0x39e700), x = make_body(0x39e701);
+    Scripted s(0x39e700, K37 + 1, 512, {c}, no_auto_cut, long_first_round());
+    Driver d(s.host, s.node);
+    const auto idc = s.host.id_of(s.node, c), idx = s.host.id_of(s.node, x);
+    rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::policy, 20000000));
+    s.host.cut_request(s.node);
+    BOOST_REQUIRE(!s.host.stats(s.node).idle);
+    d.await();
+    vote(d, K37, {{idc, K37}, {idx, 1}});
+    BOOST_REQUIRE_EQUAL(fetches_of(s.host, s.node, idx), 1U);
+    empty_w(s, d);
+    auto st = s.host.stats(s.node);
+    BOOST_REQUIRE(find_record(st, idx) != nullptr && find_record(st, idx)->fetch_id.has_value());
+    BOOST_REQUIRE(find_item(st, idx) != nullptr);
+    BOOST_REQUIRE(s.host.run_until(
+        [&](const Host &h) {
+            const auto r_stats = h.stats(s.node);
+            const auto *r = find_record(r_stats, idx);
+            return r == nullptr || !r->fetch_id.has_value();
+        },
+        s.host.now() + WAIT));
+    for (unsigned round = 0; round < 3; ++round) {
+        st = s.host.stats(s.node);
+        BOOST_TEST_CONTEXT("round " << round) {
+            BOOST_REQUIRE(st.idle);
+            BOOST_REQUIRE_MESSAGE(find_record(st, idx) != nullptr, "§7.3: a refusal on a current record with an item keeps it, `refused`");
+            BOOST_CHECK(v537::is_refused(*find_record(st, idx)).value_or(true));
+            BOOST_CHECK(find_item(st, idx) != nullptr);
+            BOOST_CHECK(holds(st.advertised_ids, idx));
+            BOOST_CHECK(holds(st.reference, idx));
+            if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(holds(*ids, idx));
+        }
+        d.await();
+        d.abstain_all();
     }
 }
 
