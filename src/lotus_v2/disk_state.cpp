@@ -1706,6 +1706,9 @@ struct DiskStateTransaction::Impl {
     mutable Changes changes;
     mutable std::unordered_map<Path, CachedNode, PathHash> node_cache;
     mutable bool has_dirty_nodes{false};
+    // Paths marked dirty since the last flush, so a flush costs O(changes),
+    // not O(cached nodes). May hold duplicates and paths since dropped.
+    mutable std::vector<Path> dirty_paths;
     mutable DiskStateStats stats;
     bool failed{};
     bool finished{};
@@ -1798,13 +1801,16 @@ struct DiskStateTransaction::Impl {
     void FlushNodes() const {
         if (!has_dirty_nodes) return;
         EnsureBranchDigests();
-        for (auto &[path, entry] : node_cache) {
-            if (!entry.dirty) continue;
+        for (const Path &path : dirty_paths) {
+            const auto found = node_cache.find(path);
+            if (found == node_cache.end() || !found->second.dirty) continue;
+            auto &entry = found->second;
             entry.dirty = false;
             Value after = entry.node ? Value(EncodeNode(*entry.node)) : std::nullopt;
             SetWithBefore(path.Key(), entry.in_db ? entry.db_before : std::nullopt, std::move(after));
         }
         has_dirty_nodes = false;
+        dirty_paths.clear();
     }
     const Node &GetNode(const Path &path, const Summary &summary) const {
         Require(summary.kind != 0, "read empty node");
@@ -1827,11 +1833,13 @@ struct DiskStateTransaction::Impl {
         const Summary s = node.summary;
         auto it = node_cache.find(path);
         if (it != node_cache.end()) {
+            if (!it->second.dirty) dirty_paths.push_back(path);
             it->second.node = std::move(node);
             it->second.dirty = true;
             it->second.digest_dirty = false;
         } else {
             node_cache.emplace(path, CachedNode{std::move(node), true, false, false, std::nullopt});
+            dirty_paths.push_back(path);
         }
         has_dirty_nodes = true;
         return s;
@@ -1848,11 +1856,13 @@ struct DiskStateTransaction::Impl {
         const Summary s = node.summary;
         auto it = node_cache.find(path);
         if (it != node_cache.end()) {
+            if (!it->second.dirty) dirty_paths.push_back(path);
             it->second.node = std::move(node);
             it->second.dirty = true;
             it->second.digest_dirty = true;
         } else {
             node_cache.emplace(path, CachedNode{std::move(node), true, true, false, std::nullopt});
+            dirty_paths.push_back(path);
         }
         has_dirty_nodes = true;
         return s;
@@ -1868,6 +1878,7 @@ struct DiskStateTransaction::Impl {
                 node_cache.erase(it);
                 return;
             }
+            if (!it->second.dirty) dirty_paths.push_back(path);
             it->second.node.reset();
             it->second.dirty = true;
             it->second.digest_dirty = false;
@@ -1875,6 +1886,7 @@ struct DiskStateTransaction::Impl {
             return;
         }
         node_cache.emplace(path, CachedNode{std::nullopt, true, false, false, std::nullopt});
+        dirty_paths.push_back(path);
         has_dirty_nodes = true;
     }
     void AuthCheckCoin(const Outpoint &outpoint, const Hash &key, bool &out_present) const {

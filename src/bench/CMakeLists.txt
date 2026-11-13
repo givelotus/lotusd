@@ -80,6 +80,7 @@ add_executable(bitcoin-bench
 	transaction_lifetime.cpp
 	util_time.cpp
 	v2_claim_flow.cpp
+	v2_state_reads.cpp
 	verify_script.cpp
 	ws_block_serve.cpp
 
