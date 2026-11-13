@@ -15,6 +15,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -273,6 +274,48 @@ BOOST_AUTO_TEST_CASE(large_checkpoint_reloads) {
     // The parent's file is not needed any more.
     BOOST_REQUIRE(fs::remove(dir / fs::u8path(chain.Tip().pprev->GetBlockHash().GetHex() + ".bin")));
     BOOST_CHECK(RootOf(tip) == expected);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// A damaged count in a large state file must not make the reader reserve
+// memory far beyond the file's size, and a failed allocation is a local
+// storage error, not an exception out of the loader.
+BOOST_AUTO_TEST_CASE(corrupt_count_in_a_large_file_fails_cleanly) {
+    const auto dir = m_path_root / "corrupt-count";
+    fs::create_directories(dir);
+    SetV2StatePersistDir(fs::PathToString(dir));
+    const uint64_t file_bytes = 4ull << 30; // Sparse: only the header is written.
+    auto write = [&](const BlockHash &hash, bool delta) {
+        std::vector<uint8_t> head(56, 0);
+        head[16] = 1; // Nonzero previous work.
+        auto put = [&head](uint64_t v, unsigned bytes) {
+            for (unsigned i = 0; i < bytes; ++i) head.push_back(uint8_t(v >> (8 * i)));
+        };
+        const uint64_t count = file_bytes / 5; // Within the file-size bound.
+        if (delta) {
+            put(0xFFFFFFFFFFFFFFFEULL, 8);
+            head.insert(head.end(), 32, 0);
+            put(0, 4);
+            put(count, 4);
+        } else {
+            put(count, 8);
+        }
+        const auto path = dir / fs::u8path(hash.GetHex() + ".bin");
+        FILE *file = fsbridge::fopen(path, "wb");
+        BOOST_REQUIRE(file);
+        BOOST_REQUIRE_EQUAL(std::fwrite(head.data(), 1, head.size(), file), head.size());
+        std::fclose(file);
+        fs::resize_file(path, file_bytes);
+    };
+    const BlockHash full{uint256S("cc00000000000000000000000000000000000000000000000000000000000001")};
+    const BlockHash delta{uint256S("cc00000000000000000000000000000000000000000000000000000000000002")};
+    write(full, false);
+    write(delta, true);
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(!GetV2BlockStateSnapshot(full, root, monetary)));
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(!GetV2BlockStateSnapshot(delta, root, monetary)));
     SetV2StatePersistDir("");
     fs::remove_all(dir);
 }

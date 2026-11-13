@@ -334,8 +334,23 @@ bool ReadHistoryFrontierTrailer(std::ifstream &in, RawDiskDeltaSnapshot &out) {
     return true;
 }
 
+bool ReadRawDiskSnapshotFileUnchecked(const std::string &directory, const BlockHash &blockHash,
+                                      RawDiskDeltaSnapshot &out);
+
+// A state file that cannot be read, including one whose counts would need
+// more memory than the node has, is a local storage error.
 bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &blockHash,
                              RawDiskDeltaSnapshot &out) {
+    try {
+        return ReadRawDiskSnapshotFileUnchecked(directory, blockHash, out);
+    } catch (const std::bad_alloc &) {
+        out = RawDiskDeltaSnapshot{};
+        return false;
+    }
+}
+
+bool ReadRawDiskSnapshotFileUnchecked(const std::string &directory, const BlockHash &blockHash,
+                                      RawDiskDeltaSnapshot &out) {
     if (directory.empty()) {
         return false;
     }
@@ -357,6 +372,11 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
     }
     const auto fits = [file_bytes](uint64_t records, uint64_t min_bytes) {
         return records <= file_bytes / min_bytes;
+    };
+    // Reserve no more than a typical record size would need; a damaged count
+    // in a large file then cannot reserve far more than the file holds.
+    const auto reserve = [file_bytes](uint64_t records) {
+        return size_t(std::min<uint64_t>(records, file_bytes / 100));
     };
     out.block_hash = blockHash;
     std::vector<uint8_t> mon_bytes(56);
@@ -395,7 +415,7 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
             return false;
         }
         out.erased_outpoints.clear();
-        out.erased_outpoints.reserve(erased_count);
+        out.erased_outpoints.reserve(reserve(erased_count));
         for (uint32_t c = 0; c < erased_count; ++c) {
             lotus::v2::Outpoint op{};
             if (!in.read(reinterpret_cast<char *>(op.tx_id.data()), 32)) {
@@ -423,7 +443,7 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
             return false;
         }
         out.inserted_coins.clear();
-        out.inserted_coins.reserve(inserted_count);
+        out.inserted_coins.reserve(reserve(inserted_count));
         for (uint32_t c = 0; c < inserted_count; ++c) {
             uint8_t len_buf[4]{};
             if (!in.read(reinterpret_cast<char *>(len_buf), 4)) {
@@ -455,7 +475,7 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
     out.parent_hash = BlockHash{};
     out.erased_outpoints.clear();
     out.inserted_coins.clear();
-    out.inserted_coins.reserve(count);
+    out.inserted_coins.reserve(reserve(count));
     for (uint64_t c = 0; c < count; ++c) {
         uint8_t len_buf[4]{};
         if (!in.read(reinterpret_cast<char *>(len_buf), 4)) {
