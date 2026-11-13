@@ -250,7 +250,7 @@ BOOST_AUTO_TEST_CASE(T27_counter_cap_of_eight_and_final_in_sets_stored_in) {
 // and FINAL-in a round early. A run for a blocked stored-OUT member reaches FINAL-in in round 3.
 BOOST_AUTO_TEST_CASE(T27_a_member_at_margin_eight_overtakes_in_nine_and_is_final_in_at_twelve) {
     const std::uint32_t k = 37;
-    // The member behind has the higher key, so a tie at round 8 doesn't keep it.
+    // v5.41 §8.5: at round 8 the two are level, and the member behind is still stored OUT, so no candidate.
     const auto seed = seed_with_lower_first(27830);
     const auto ahead = make_body(seed), behind = make_conflict(seed + 1, ahead), c = make_body(seed + 2);
     Scripted s(seed, k + 1, 512, {c, ahead, behind}, no_min_time, long_first_round());
