@@ -319,48 +319,54 @@ BOOST_AUTO_TEST_CASE(T27_dependency_closure_on_chains, SNOWSTORM_SIM) {
     BOOST_CHECK(d.polls()[0].poll.root == oracle_root({key_of(anchor), key_of(p), key_of(c1), key_of(c2), key_of(c3)}));
 }
 
-// Mutation: ordering by incarnation, by count_in alone, or letting a higher margin beat FINAL-in
-// picks the wrong member in one arm. Ignoring a stored-OUT candidate fails the first arm for the
-// key order in which it has the lower TxKey.
+// Mutation: ordering by TxKey, by count_in alone, or letting a higher margin beat FINAL-in picks the wrong member in
+// one arm. Making a stored-OUT member a candidate, as v5.40 did, fails the opening of the first arm for the key order
+// in which the rival has the lower TxKey.
 BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
-    // Both key orders: the lower TxKey is preferred at a tie, even when the cut stored it OUT.
+    // Both key orders. v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes", and TxKey doesn't
+    // order candidates, so the member §5.4 selected is kept at the start and, as the set's incumbent, at a tie.
     bool saw_lower = false, saw_higher = false;
     for (std::uint64_t seed = 27100; seed < 27200 && !(saw_lower && saw_higher); ++seed) {
         const auto c = make_body(seed), a = make_body(seed + 1000), b = make_conflict(seed + 2000, a);
         const bool first_lower = key_of(a) < key_of(b);
         if (first_lower ? saw_lower : saw_higher) continue;
         (first_lower ? saw_lower : saw_higher) = true;
+        BOOST_TEST_CONTEXT("selected member has the " << (first_lower ? "lower" : "higher") << " TxKey") {
         Scripted s(seed, K37, 512, {c, a, b}, no_min_time, long_first_round());
         Driver d(s.host, s.node);
         const auto idc = s.host.id_of(s.node, c), ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b);
-        const auto &winner = first_lower ? a : b, &loser = first_lower ? b : a;
-        // §5.4: the first in arrival order is selected, and the other is active and stored OUT.
+        // §5.4: the first in arrival order is selected, and the other is active and stored OUT, so no candidate.
         const auto opening = s.host.stats(s.node);
         BOOST_CHECK(body_of(opening, a).body_class == BodyClass::active);
         BOOST_CHECK(body_of(opening, b).body_class == BodyClass::active);
         BOOST_CHECK(find_item(opening, ida)->preference == Preference::in);
         BOOST_CHECK(find_item(opening, idb)->preference == Preference::out);
-        BOOST_CHECK(body_of(opening, winner).effective_in);
-        BOOST_CHECK(!body_of(opening, loser).effective_in);
-        // Unanimous for both: y>K/2 counts IN in a conflict set, so the margins stay equal.
+        BOOST_CHECK(body_of(opening, a).effective_in);
+        BOOST_CHECK(!body_of(opening, b).effective_in);
+        BOOST_CHECK(body_of(opening, b).blocked_by_conflict);
+        BOOST_CHECK(is_incumbent(body_of(opening, a)));
+        BOOST_CHECK(!is_incumbent(body_of(opening, b)));
+        // Unanimous for both: y>K/2 counts IN in a conflict set, so the margins stay equal, and b is stored IN.
         d.await();
         assert_set(d, {idc, ida, idb});
         auto after = s.host.stats(s.node);
         BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 1U);
         BOOST_CHECK_EQUAL(find_item(after, idb)->count_in, 1U);
         BOOST_CHECK(find_item(after, idb)->preference == Preference::in);
-        BOOST_CHECK(body_of(after, winner).effective_in);
-        BOOST_CHECK(!body_of(after, loser).effective_in);
-        BOOST_CHECK(body_of(after, loser).blocked_by_conflict);
-        BOOST_CHECK(!body_of(after, winner).blocked_by_conflict);
-        BOOST_CHECK(holds(after.exclusions, s.host.id_of(s.node, loser)));
-        BOOST_CHECK_EQUAL(find_item(after, s.host.id_of(s.node, loser))->run_length, 0U);
+        // Level on FINAL-in and margin: "then the set's incumbent", whatever the keys.
+        BOOST_CHECK(body_of(after, a).effective_in);
+        BOOST_CHECK(!body_of(after, b).effective_in);
+        BOOST_CHECK(body_of(after, b).blocked_by_conflict);
+        BOOST_CHECK(!body_of(after, a).blocked_by_conflict);
+        BOOST_CHECK(holds(after.exclusions, idb));
+        BOOST_CHECK_EQUAL(find_item(after, idb)->run_length, 0U);
+        BOOST_CHECK(is_incumbent(body_of(after, a)));
+        }
     }
     BOOST_CHECK(saw_lower && saw_higher);
 
-    { // A larger margin beats a lower key. Exactly K/2 on each side of the lower key's item counts nothing.
-        std::uint64_t seed = 27300;
-        while (!(key_of(make_body(seed + 1)) < key_of(make_conflict(seed + 2, make_body(seed + 1))))) seed += 10;
+    { // A larger margin beats the incumbent. Exactly K/2 on each side of the incumbent's item counts nothing.
+        const std::uint64_t seed = 27300;
         const auto c = make_body(seed), a = make_body(seed + 1), b = make_conflict(seed + 2, a);
         Scripted s(seed, K37, 512, {c, a, b}, no_min_time, long_first_round());
         Driver d(s.host, s.node);
@@ -385,10 +391,12 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         BOOST_CHECK(find_item(after, ida)->preference == Preference::in);
         BOOST_CHECK(body_of(after, b).effective_in);
         BOOST_CHECK(body_of(after, a).blocked_by_conflict);
+        // v5.41 §8.5: a kept member that strictly outranks the incumbent takes the role.
+        BOOST_CHECK(is_incumbent(body_of(after, b)));
+        BOOST_CHECK(!is_incumbent(body_of(after, a)));
     }
     { // FINAL-in comes first, whatever the margins, and a blocked item gains no IN run.
-        std::uint64_t seed = 27400;
-        while (!(key_of(make_body(seed + 1)) < key_of(make_conflict(seed + 2, make_body(seed + 1))))) seed += 10;
+        const std::uint64_t seed = 27400;
         const auto c = make_body(seed), a = make_body(seed + 1), b = make_conflict(seed + 2, a);
         Scripted s(seed, K37, 512, {c, a, b}, no_min_time, long_first_round());
         Driver d(s.host, s.node);
@@ -416,8 +424,7 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         BOOST_CHECK_GT(find_item(after, idb)->count_in, in_a);
     }
     { // A frozen winner cannot be replaced within a tip.
-        std::uint64_t seed = 27500;
-        while (!(key_of(make_body(seed)) < key_of(make_conflict(seed + 1, make_body(seed))))) seed += 10;
+        const std::uint64_t seed = 27500;
         const auto a = make_body(seed), b = make_conflict(seed + 1, a), next = make_body(seed + 2);
         Scripted s(seed, K37, 512, {a, b}, no_min_time, long_first_round());
         Driver d(s.host, s.node);
