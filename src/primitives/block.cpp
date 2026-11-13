@@ -1199,6 +1199,20 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
     return true;
 }
 
+bool LoadV2BlockStateUncached(const BlockHash &blockHash,
+                              std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                              lotus::v2::MonetaryState &mon_state_out,
+                              lotus::v2::HeaderHistoryFrontier &frontier_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (g_v2_state_persist_dir.empty()) return false;
+    V2BlockStateSnapshot loaded{{}, InitialV2MonetaryState(), BlockHash(), {}, {}};
+    if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded, /*max_cached=*/0)) return false;
+    utxo_root_out = loaded.utxo_root;
+    mon_state_out = loaded.mon_state;
+    frontier_out = loaded.history_frontier;
+    return true;
+}
+
 void SetV2StateFileWrittenObserver(const void *owner, V2StateFileWrittenObserver observer) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     g_v2_state_written_owner = owner;

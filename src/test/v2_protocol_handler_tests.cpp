@@ -2797,12 +2797,16 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
         /*auto_peel=*/false, swarm_err));
 
     // A silent supplier must fail over through the normal SendMessages tick,
-    // even when no incoming message calls the swarm handler.
+    // even when no incoming message calls the swarm handler. Silence is what
+    // an honest server answers for a pivot it does not serve, so it only
+    // drops the peer from this session: no misbehaviour, no disconnection.
     const auto timeout_start = GetTime<std::chrono::seconds>();
     SetMockTime(timeout_start + 31s);
     BOOST_CHECK(peerman->SendMessages(config, &peer_bad));
     BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().banned_swarm_peers, 1U);
     BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().active_peers, 1U);
+    BOOST_CHECK(peerman->SendMessages(config, &peer_bad));
+    BOOST_CHECK(!peer_bad.fDisconnect);
     BOOST_CHECK(peerman->SendMessages(config, &peer_honest));
     BOOST_CHECK_EQUAL(v2_handler->GetFastSyncSwarmStatus().banned_swarm_peers, 1U);
     SetMockTime(0s);

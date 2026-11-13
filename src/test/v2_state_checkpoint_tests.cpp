@@ -6,7 +6,9 @@
 // reconstructed exactly from its files, or not at all.
 
 #include <lotus_v2/mempool_overlay.h>
+#include <arith_uint256.h>
 #include <chain.h>
+#include <common/args.h>
 #include <lotus_v2/commitment.h>
 #include <node/v2_state_checkpoint.h>
 #include <primitives/block.h>
@@ -242,7 +244,8 @@ BOOST_AUTO_TEST_CASE(crash_before_rename_keeps_the_old_file) {
     const auto expected = RootOf(tip);
     const auto tmp = dir / fs::u8path(tip.GetHex() + ".bin.checkpoint.tmp");
 
-    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 4, .min_bytes = 1ull << 40}};
+    // The tip (height 7) is a checkpoint height.
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 7, .min_bytes = 1ull << 40}};
     checkpoints.Open(dir);
     checkpoints.m_before_rename = [] { return false; };
     BOOST_CHECK(checkpoints.AfterFlush(chain.Tip()));
@@ -375,7 +378,8 @@ BOOST_AUTO_TEST_CASE(flush_syncs_every_state_file_it_relies_on) {
 BOOST_AUTO_TEST_CASE(checkpoint_is_written_off_the_calling_thread) {
     const auto dir = m_path_root / "checkpoint-thread";
     SetV2StatePersistDir(fs::PathToString(dir));
-    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 4, .min_bytes = 1ull << 40}};
+    // The tip (height 6) is a checkpoint height.
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 6, .min_bytes = 1ull << 40}};
     checkpoints.Open(dir);
     IndexedChain chain{200'000, 0x7800};
     chain.Extend(1);
@@ -404,6 +408,102 @@ BOOST_AUTO_TEST_CASE(checkpoint_is_written_off_the_calling_thread) {
     BOOST_CHECK_EQUAL(checkpoints.Written(), 1U);
     SetV2StatePersistDir("");
     fs::remove_all(dir);
+}
+
+// Fast-sync servers answer for an old state only with their newest
+// checkpoint, so every node must take checkpoints at the same heights,
+// whenever it happens to flush: one at each multiple of the interval.
+BOOST_AUTO_TEST_CASE(checkpoints_are_taken_at_interval_heights) {
+    const auto dir = m_path_root / "interval-heights";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 8, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    IndexedChain chain{300, 0x7900};
+    // Flushes every 5 blocks: none of them at a multiple of 8 but 16.
+    for (int flush = 0; flush < 8; ++flush) {
+        chain.Extend(5);
+        BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+        BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+        checkpoints.WaitForIdle();
+    }
+    BOOST_REQUIRE_EQUAL(chain.Tip().nHeight, 41);
+    std::vector<int> complete;
+    for (const auto &index : chain.index) {
+        if (index.nHeight > 1 && InspectV2StateFile(dir, index.GetBlockHash()).complete) {
+            complete.push_back(index.nHeight);
+        }
+    }
+    const std::vector<int> expected{8, 16, 24, 32, 40};
+    BOOST_CHECK_EQUAL_COLLECTIONS(complete.begin(), complete.end(), expected.begin(),
+                                  expected.end());
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// A node that flushes rarely (as in initial sync) may have evicted the
+// interval block's state from its cache by the time it flushes. The
+// checkpoint is then rebuilt from the files on the writing thread, and a
+// load of it afterwards reads one file.
+BOOST_AUTO_TEST_CASE(interval_checkpoint_of_an_evicted_state) {
+    const auto dir = m_path_root / "interval-evicted";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 100, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    IndexedChain chain{300, 0x7a00};
+    chain.Extend(198);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const CBlockIndex *at = chain.Tip().GetAncestor(100);
+    BOOST_REQUIRE(at);
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(!GetCachedV2BlockStateSnapshot(at->GetBlockHash(), root, monetary));
+    BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    checkpoints.WaitForIdle();
+    BOOST_CHECK_EQUAL(checkpoints.Written(), 1U);
+    BOOST_CHECK(InspectV2StateFile(dir, at->GetBlockHash()).complete);
+    // Taken once per interval height.
+    BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    checkpoints.WaitForIdle();
+    BOOST_CHECK_EQUAL(checkpoints.Written(), 1U);
+    Restart(dir);
+    const uint64_t files = GetV2StateFilesRead();
+    BOOST_CHECK(GetV2BlockStateSnapshot(at->GetBlockHash(), root, monetary));
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead(), files + 1);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// A fast-sync client asks for a recent block as given and otherwise for the
+// newest checkpoint at or below the block it wants, which honest servers
+// hold, rather than a state no server keeps.
+BOOST_AUTO_TEST_CASE(fast_sync_client_asks_for_a_checkpoint) {
+    std::deque<BlockHash> hashes;
+    std::deque<CBlockIndex> index;
+    for (int height = 0; height <= 5000; ++height) {
+        hashes.push_back(BlockHash{ArithToUint256(arith_uint256(uint64_t(height) + 1))});
+        index.emplace_back();
+        index.back().phashBlock = &hashes.back();
+        index.back().nHeight = height;
+        if (height) index.back().pprev = &index[height - 1];
+        index.back().BuildSkip();
+    }
+    const CBlockIndex &best = index.back();
+    BOOST_REQUIRE_EQUAL(V2StateCheckpointInterval(), DEFAULT_V2_STATE_CHECKPOINT_BLOCKS);
+    // Recent: as given.
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4990], &best), &index[4990]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(best, &best), &best);
+    // Older: the checkpoint at or below it.
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4900], &best), &index[4032]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4032], &best), &index[4032]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4031], &best), &index[2016]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4990], nullptr), &index[4032]);
+    // No checkpoint below the first interval.
+    BOOST_CHECK(V2FastSyncPivotFor(index[2015], &best) == nullptr);
+    // The interval set for testing applies.
+    gArgs.ForceSetArg("-v2statecheckpointblocks", "10");
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4900], &best), &index[4900]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4899], &best), &index[4890]);
+    gArgs.ClearForcedArg("-v2statecheckpointblocks");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
