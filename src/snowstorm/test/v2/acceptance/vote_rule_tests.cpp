@@ -1073,4 +1073,46 @@ BOOST_AUTO_TEST_CASE(T27_a_set_with_every_member_stored_out_has_none_in_w_whatev
     BOOST_CHECK(after.working_root == oracle_root({key_of(c)}));
 }
 
+// v5.41 §7.1 row 2: "With a fresh item, W and the root do not change: a body stored OUT is no candidate (§8.5)", and §8.5:
+// "A body activated mid-round with a fresh item starts stored OUT, so it is no candidate and blocks no member until votes
+// make it stored IN." Once votes make both stored IN at level margins, "a tie keeps the incumbent". The rival has the
+// lower TxKey and a at zero counters is level with it. Mutation: a stored-OUT candidate or a TxKey order, as in v5.40,
+// lets the disclosure displace a; ordering the tie by TxKey displaces it after the vote.
+BOOST_AUTO_TEST_CASE(T27_a_disclosed_rival_at_zero_counters_does_not_displace_the_member_in_w) {
+    const std::uint32_t k = 37;
+    std::uint64_t seed = 41300;
+    while (!(key_of(make_conflict(seed + 1, make_body(seed))) < key_of(make_body(seed)))) seed += 10;
+    const auto a = make_body(seed), b = make_conflict(seed + 1, a), c = make_body(seed + 2);
+    Scripted s(seed, k + 1, 512, {c, a}, no_min_time, long_first_round());
+    Driver d(s.host, s.node);
+    const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c);
+    // Admitted after the tip's cut, b waits in U until a peer names it (§5.4).
+    s.host.admit(s.node, b);
+    BOOST_REQUIRE(observed(s.host.stats(s.node), b).body_class == BodyClass::open);
+    const auto w_root = oracle_root({key_of(c), key_of(a)});
+    d.await();
+    d.answer_diff(claimed({idc, ida, idb}), 1);
+    auto after = s.host.stats(s.node);
+    BOOST_REQUIRE(observed(after, b).body_class == BodyClass::active);
+    BOOST_CHECK(find_item(after, idb)->preference == Preference::out);
+    BOOST_CHECK_EQUAL(find_item(after, idb)->count_in, 0U);
+    BOOST_CHECK(observed(after, a).effective_in);
+    BOOST_CHECK(!observed(after, a).blocked_by_conflict);
+    BOOST_CHECK(!observed(after, b).effective_in);
+    BOOST_CHECK(after.working_root == w_root);
+    BOOST_CHECK(is_incumbent(observed(after, a)));
+    BOOST_CHECK(!is_incumbent(observed(after, b)));
+    // One voter moves nothing. Then a unanimous round: both 1:0, stored IN and level, and the incumbent stays in W.
+    d.end_round();
+    d.await();
+    vote(d, k, {{idc, k}, {ida, k}, {idb, k}});
+    after = s.host.stats(s.node);
+    expect_counts(after, ida, 1, 0, Preference::in);
+    expect_counts(after, idb, 1, 0, Preference::in);
+    BOOST_CHECK(observed(after, a).effective_in);
+    BOOST_CHECK(observed(after, b).blocked_by_conflict);
+    BOOST_CHECK_EQUAL(find_item(after, idb)->run_length, 0U);
+    BOOST_CHECK(after.working_root == w_root);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
