@@ -364,7 +364,9 @@ public:
             const bool in_p = current && !advertised.contains(r.item);
             if (in_p && !probation.contains(r.item)) reference.insert(r.item);
             require(!in_p || r.in_reference == !probation.contains(r.item), "record's reference bit is wrong");
-            require(current || !r.in_reference, "a dormant record is in Ref");
+            // §5.1: Ref = A ∪ (P \ probation). A dormant record leaves P (§5.4), but its ID stays in Ref while A holds it,
+            // as after a cut that returns and reselects a body joined to the record's item under §7.1 row 2.
+            require(current || !r.in_reference || advertised.contains(r.item), "a dormant record is in Ref");
             require(r.donors.size() <= s.limits.max_donors_per_id, "too many donors on a record");
             require(!r.fetch_id || r.state != RecordState::final_in_waiting, "a FINAL-in wait has an operation in flight");
         }
