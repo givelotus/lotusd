@@ -533,8 +533,10 @@ public:
     void RegisterPeerNode(CNode &pnode) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /**
-     * Start an autonomous multi-peer Fast-Sync UTXO Shard Swarm session for
-     * pivot_hash across peer_ids (or all connected peers if peer_ids is empty).
+     * Start an autonomous multi-peer Fast-Sync UTXO Shard Swarm session
+     * across peer_ids (or all connected peers if peer_ids is empty). The pivot
+     * is the block at the newest state checkpoint height at or below the best
+     * header, on pivot_hash's chain (see V2FastSyncPivotFor).
      */
     bool StartFastSyncSwarm(const BlockHash &pivot_hash,
                             const std::vector<NodeId> &peer_ids,
