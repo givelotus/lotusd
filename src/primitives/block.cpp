@@ -91,6 +91,10 @@ uint64_t g_latest_v2_circulating_supply = 0;
 bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
                                   const V2BlockStateSnapshot &snap);
 
+// Told of each state file written (guarded by g_v2_utxo_mutex; called without it).
+const void *g_v2_state_written_owner{nullptr};
+V2StateFileWrittenObserver g_v2_state_written_observer;
+
 // State files written but not yet synced to disk (guarded by g_v2_utxo_mutex).
 std::set<std::filesystem::path> g_v2_state_unsynced;
 std::function<void(const std::filesystem::path &)> g_v2_state_sync_observer;
@@ -320,12 +324,19 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
     // lock: callers may evict or replace the map entry during file I/O.
     const V2BlockStateSnapshot snapshot = snap;
     const std::string directory = g_v2_state_persist_dir;
+    const auto observer = g_v2_state_written_observer;
     bool written = false;
     lock.unlock();
     try {
         {
             std::lock_guard<std::mutex> io_lock(g_v2_state_io_mutex);
             written = WriteV2BlockStateFile(directory, blockHash, snapshot);
+        }
+        if (written && observer) {
+            std::error_code ec;
+            const auto bytes = std::filesystem::file_size(
+                std::filesystem::path(directory) / (blockHash.GetHex() + ".bin"), ec);
+            if (!ec) observer(blockHash, bytes, snapshot.parent_hash.IsNull());
         }
     } catch (...) {
         lock.lock();
@@ -1147,12 +1158,14 @@ void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::pat
 bool GetCachedV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
-    lotus::v2::MonetaryState &mon_state_out) {
+    lotus::v2::MonetaryState &mon_state_out,
+    lotus::v2::HeaderHistoryFrontier *frontier_out) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     auto it = g_v2_state_snapshots.find(blockHash);
     if (it == g_v2_state_snapshots.end()) return false;
     utxo_root_out = it->second.utxo_root;
     mon_state_out = it->second.mon_state;
+    if (frontier_out) *frontier_out = it->second.history_frontier;
     TouchV2StateLruLocked(lock, blockHash);
     return true;
 }
@@ -1182,6 +1195,19 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
     utxo_root_out = loaded.utxo_root;
     mon_state_out = loaded.mon_state;
     return true;
+}
+
+void SetV2StateFileWrittenObserver(const void *owner, V2StateFileWrittenObserver observer) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    g_v2_state_written_owner = owner;
+    g_v2_state_written_observer = std::move(observer);
+}
+
+void ClearV2StateFileWrittenObserver(const void *owner) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (g_v2_state_written_owner != owner) return;
+    g_v2_state_written_owner = nullptr;
+    g_v2_state_written_observer = nullptr;
 }
 
 uint64_t GetV2StateFilesRead() {

@@ -711,6 +711,11 @@ void SetupServerArgs(NodeContext &node) {
         "sync, default: 1)",
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
+        "-v2statecheckpointblocks=<n>",
+        "Rewrite the tip's V2 state file as a complete state at least every "
+        "<n> blocks (default: 2016)",
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg(
         "-reversesynchorizon=<n>",
         "Maximum number of historical blocks to reverse-peel below a SnapSync "
         "pivot for shallow reorg safety (0 to peel all the way to Genesis, "
