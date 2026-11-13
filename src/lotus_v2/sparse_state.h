@@ -12,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <map>
 #include <vector>
 
 namespace lotus::v2 {
@@ -197,8 +198,10 @@ struct CoinProof {
 bool VerifyCoinProof(const Outpoint &query, const CoinProof &proof,
                      const Hash &expected_root);
 
-// Bounded scalar reference model, not a database or incremental production
-// index. Every operation recomputes its root from the complete coin set.
+// Reference model, not a database or incremental production index. Root()
+// recomputes from the complete coin set; insert, erase and lookup are keyed
+// (O(log n)), so building a set of n coins costs O(n log n). Coins() lists
+// the coins in no particular order.
 class UtxoSet {
 public:
     bool Insert(const Coin &coin); // Reject duplicate outpoint or occupied key.
@@ -217,6 +220,8 @@ public:
 
 private:
     std::vector<Coin> coins_;
+    // OutpointKey -> position in coins_. Keys are unique within the set.
+    std::map<Hash, size_t> index_;
 };
 
 struct MonetaryState {

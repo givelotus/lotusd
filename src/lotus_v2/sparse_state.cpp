@@ -233,10 +233,10 @@ bool UtxoNode(uint16_t depth, const Hash &left, const Hash &right, Hash &out) {
 bool UtxoSet::Insert(const Coin &coin) {
     Hash ignored;
     if (!UtxoLeaf(coin, ignored)) return false;
-    const Hash key = OutpointKey(coin.outpoint);
-    for (const Coin &existing : coins_) {
-        if (existing.outpoint == coin.outpoint || OutpointKey(existing.outpoint) == key) return false;
-    }
+    // A repeated outpoint has the same key, so this also rejects duplicates.
+    const auto [slot, inserted] =
+        index_.emplace(OutpointKey(coin.outpoint), coins_.size());
+    if (!inserted) return false;
     Coin stored = coin;
     if (stored.expiration_height == 0) {
         stored.expiration_height = ComputeUtxoExpirationHeight(
@@ -247,17 +247,24 @@ bool UtxoSet::Insert(const Coin &coin) {
 }
 
 bool UtxoSet::Erase(const Outpoint &outpoint) {
-    auto it = std::find_if(coins_.begin(), coins_.end(),
-                           [&](const Coin &coin) { return coin.outpoint == outpoint; });
-    if (it == coins_.end()) return false;
-    coins_.erase(it);
+    const auto slot = index_.find(OutpointKey(outpoint));
+    if (slot == index_.end() || !(coins_[slot->second].outpoint == outpoint)) return false;
+    const size_t at = slot->second;
+    index_.erase(slot);
+    // Move the last coin into the gap. Coins() order is not meaningful: the
+    // root and proofs are defined by key, not by position.
+    if (at + 1 != coins_.size()) {
+        coins_[at] = std::move(coins_.back());
+        index_[OutpointKey(coins_[at].outpoint)] = at;
+    }
+    coins_.pop_back();
     return true;
 }
 
 const Coin *UtxoSet::Find(const Outpoint &outpoint) const {
-    auto it = std::find_if(coins_.begin(), coins_.end(),
-                           [&](const Coin &coin) { return coin.outpoint == outpoint; });
-    return it == coins_.end() ? nullptr : &(*it);
+    const auto slot = index_.find(OutpointKey(outpoint));
+    if (slot == index_.end() || !(coins_[slot->second].outpoint == outpoint)) return nullptr;
+    return &coins_[slot->second];
 }
 
 std::vector<Coin> UtxoSet::CollectExpiredCoins(uint64_t block_height,
