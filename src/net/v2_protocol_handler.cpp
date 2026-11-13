@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <net/v2_protocol_handler.h>
+#include <node/v2_block_undo.h>
 
 #include <node/metrics.h>
 #include <common/args.h>
@@ -2929,102 +2930,12 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
 
     uint256 raw_hash;
     std::memcpy(raw_hash.begin(), req.block_id.data(), 32);
-    const BlockHash block_hash{raw_hash};
-    BlockHash parent_hash;
-    uint64_t parent_height = 0;
-    CBlock block;
-    {
-        LOCK(cs_main);
-        const CBlockIndex *pindex =
-            m_chainman.m_blockman.LookupBlockIndex(block_hash);
-        if (!pindex || pindex->nHeight <= 0 || !pindex->pprev ||
-            !m_chainman.ActiveChain().Contains(pindex)) {
-            return;
-        }
-        if (!m_chainman.m_blockman.ReadBlock(block, *pindex)) {
-            return;
-        }
-        parent_hash = pindex->pprev->GetBlockHash();
-        parent_height = static_cast<uint64_t>(pindex->pprev->nHeight);
-    }
-
-    std::vector<lotus::v2::Coin> parent_coins;
-    lotus::v2::MonetaryState parent_mon_state{};
-    if (!GetV2BlockStateCoinsAndMonetary(parent_hash, parent_height,
-                                         parent_coins, parent_mon_state)) {
-        return;
-    }
-    struct V2OutpointLess {
-        bool operator()(const lotus::v2::Outpoint &a,
-                        const lotus::v2::Outpoint &b) const {
-            if (a.tx_id != b.tx_id) {
-                return a.tx_id < b.tx_id;
-            }
-            return a.index < b.index;
-        }
-    };
-    std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess> parent_view;
-    for (const auto &c : parent_coins) {
-        parent_view.emplace(c.outpoint, c);
-    }
-
-    std::set<lotus::v2::Outpoint, V2OutpointLess> created_outpoints;
-    for (const auto &ptx : block.vtx) {
-        const CTransaction &tx = *ptx;
-        lotus::v2::Hash txid{};
-        std::memcpy(txid.data(), tx.GetId().begin(), 32);
-        for (size_t j = 0; j < tx.vout.size(); ++j) {
-            if (tx.vout[j].scriptPubKey.IsUnspendable()) {
-                continue;
-            }
-            const lotus::v2::Output v2out = tx.vout[j].ToV2Output();
-            if (!v2out.IsBurn()) {
-                created_outpoints.insert(
-                    lotus::v2::Outpoint{txid, static_cast<uint32_t>(j)});
-            }
-        }
-    }
-
+    // Answered from the block and its undo record only: the cost is bounded
+    // by the block, and pruned state files do not matter.
     lotus::v2::BlockUndoMessage undo_msg{};
-    undo_msg.block_id = req.block_id;
-    undo_msg.parent_monetary_state =
-        lotus::v2::EncodeMonetaryState(parent_mon_state);
-    for (const auto &ptx : block.vtx) {
-        const CTransaction &tx = *ptx;
-        if (tx.IsCoinBase()) {
-            continue;
-        }
-        for (const auto &txin : tx.vin) {
-            if (txin.nFlags == 3) {
-                continue;
-            }
-            lotus::v2::Outpoint op{};
-            std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
-            op.index = txin.prevout.GetN();
-            if (created_outpoints.count(op) > 0) {
-                // Intra-block spend (I_h^intra): excluded from BlockUndo
-                continue;
-            }
-            const auto it = parent_view.find(op);
-            if (it == parent_view.end()) {
-                return;
-            }
-            undo_msg.prior_spent_coins.push_back(it->second);
-        }
-    }
-    // Expiry removals are not transaction inputs. Reuse the canonical sweep
-    // selector on the immutable parent snapshot after removing spent inputs.
-    // Only this local CoW root changes; the published parent remains intact.
-    bool found_parent = false;
-    auto post_spends = GetV2BlockUtxoRoot(parent_hash, &found_parent);
-    if (!found_parent && parent_height != 0) {
+    if (!ServeV2BlockUndo(m_chainman, BlockHash{raw_hash}, undo_msg, err)) {
         return;
     }
-    for (const auto &coin : undo_msg.prior_spent_coins) {
-        lotus::v2::SmtErase(post_spends, coin.outpoint);
-    }
-    undo_msg.expired_swept_coins = lotus::v2::SmtCollectExpired(
-        post_spends, block.nHeight);
     std::vector<uint8_t> payload;
     if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, payload, err)) {
         return;
