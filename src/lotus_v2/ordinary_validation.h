@@ -106,7 +106,11 @@ CandidateCheckResult CheckOrdinaryWithLookup(
     const ChainId &chain_id, const CoinLookup &lookup,
     OrdinaryCandidateEffects &effects, std::string &error,
     const uint64_t *precomputed_wire_bytes = nullptr,
-    const IdentityDigests *precomputed_identities = nullptr);
+    const IdentityDigests *precomputed_identities = nullptr,
+    // Optional cheaper occupancy check for the created outputs. It may skip
+    // authentication: a Found answer is confirmed with `lookup` before the
+    // transaction is rejected, and the caller's insert authenticates absence.
+    const CoinLookup *occupancy_lookup = nullptr);
 
 // Reference atomic application: validate against the original view, then
 // stage changes in a copy and swap only after every operation succeeds.

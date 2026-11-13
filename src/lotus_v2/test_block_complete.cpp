@@ -10,6 +10,8 @@
 #include "dev_genesis.h"
 #include "signing.h"
 #include <iostream>
+#include <optional>
+#include <set>
 #include <stdexcept>
 using namespace lotus::v2;
 namespace {
@@ -51,6 +53,36 @@ public:
     void Abort() noexcept override {
         aborted = true; coins.clear(); tree = IncrementalUtxoSet{};
     }
+};
+// Separates the cheap occupancy probe from the authenticated read so tests
+// can make them disagree, as a damaged store could.
+class ProbeState final : public BlockStateTransaction {
+public:
+    TestState inner;
+    std::set<Outpoint, OutpointLess> probe_rows; // Rows seen only by Probe.
+    std::set<Outpoint, OutpointLess> hidden_rows; // Present, but Probe misses them.
+    unsigned reads = 0, probes = 0;
+    // Root reported for the parent check, so a view with an extra occupier
+    // still matches the parent header and reaches the occupancy check.
+    std::optional<Hash> parent_root;
+    explicit ProbeState(const DevelopmentUtxoView &initial) : inner(initial) {}
+    CoinReadResult Read(const Outpoint &key, Coin &coin, std::string &error) override {
+        ++reads;
+        return inner.Read(key, coin, error);
+    }
+    CoinReadResult Probe(const Outpoint &key, Coin &coin, std::string &error) override {
+        ++probes;
+        if (hidden_rows.count(key)) return CoinReadResult::Missing;
+        if (probe_rows.count(key)) {
+            coin.outpoint = key;
+            return CoinReadResult::Found;
+        }
+        return inner.Read(key, coin, error);
+    }
+    bool Insert(const Coin &coin, std::string &error) override { return inner.Insert(coin, error); }
+    bool Erase(const Outpoint &key, std::string &error) override { return inner.Erase(key, error); }
+    Hash Root() const override { return parent_root ? *parent_root : inner.Root(); }
+    void Abort() noexcept override { inner.Abort(); }
 };
 const TxProfile TX{32, 32, 8, 512, 8, 8192, 64};
 const BlockCostProfile COST{1, 1, 1, 1};
@@ -582,6 +614,55 @@ void CompleteChecks() {
               == CandidateCheckResult::StorageError && throwing.aborted &&
               throwing.coins.empty() && throwing.writes == 2,
           "backend exception after mutation aborts as operational failure");
+    {
+        // Created-output occupancy uses the cheap probe; only a probe hit is
+        // confirmed by the authenticated read before it can make the block
+        // invalid. Spent inputs keep the authenticated read.
+        const Outpoint created = effects.created.at(0).outpoint;
+        ProbeState clean(view);
+        const Hash clean_root = clean.Root();
+        StagedBlockTransition ok;
+        Check(StageCompleteBlock(wire, parent, {parent.header, genesis}, hp, profile,
+                                 DevelopmentGenesis, COST, clean, ok, error) ==
+                  CandidateCheckResult::Accepted && ok.utxo_root == expected.Root(),
+              "probe path accepts the same block: " + error);
+        Check(clean.reads == spend.inputs.size() && clean.probes == effects.created.size(),
+              "authenticated reads only for spends, probes for created outputs: reads=" +
+                  std::to_string(clean.reads) + " probes=" + std::to_string(clean.probes) +
+                  " inputs=" + std::to_string(spend.inputs.size()) + " created=" +
+                  std::to_string(effects.created.size()));
+        // Occupied in both views: invalid, as with the authenticated read.
+        auto occupied_view = view;
+        Coin occupier = effects.created.at(0);
+        occupied_view.emplace(created, occupier);
+        ProbeState occupied(occupied_view);
+        occupied.parent_root = clean_root;
+        StagedBlockTransition rejected;
+        Check(StageCompleteBlock(wire, parent, {parent.header, genesis}, hp, profile,
+                                 DevelopmentGenesis, COST, occupied, rejected, error) ==
+                      CandidateCheckResult::Invalid &&
+                  error == "created outpoint already occupied",
+              "occupied created outpoint is invalid");
+        Check(occupied.reads == spend.inputs.size() + 1, "probe hit confirmed by one authenticated read");
+        // A row the authenticated read does not confirm never invalidates.
+        ProbeState stray(view);
+        stray.probe_rows.insert(created);
+        StagedBlockTransition accepted;
+        Check(StageCompleteBlock(wire, parent, {parent.header, genesis}, hp, profile,
+                                 DevelopmentGenesis, COST, stray, accepted, error) ==
+                  CandidateCheckResult::Accepted,
+              "unconfirmed probe hit does not invalidate: " + error);
+        // A probe miss for a coin that is present fails at Insert, which is
+        // operational, never a consensus rejection.
+        ProbeState missed(occupied_view);
+        missed.parent_root = clean_root;
+        missed.hidden_rows.insert(created);
+        StagedBlockTransition untouched;
+        Check(StageCompleteBlock(wire, parent, {parent.header, genesis}, hp, profile,
+                                 DevelopmentGenesis, COST, missed, untouched, error) ==
+                  CandidateCheckResult::StorageError,
+              "probe miss of a present coin is a storage error");
+    }
 #ifdef LOTUS_V2_TEST_DISK
     char directory[] = "/private/tmp/lotus-v2-disk-block-XXXXXX";
     Check(mkdtemp(directory) != nullptr, "disk test directory");

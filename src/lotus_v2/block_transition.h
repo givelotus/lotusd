@@ -10,6 +10,12 @@ class BlockStateTransaction {
 public:
     virtual ~BlockStateTransaction() = default;
     virtual CoinReadResult Read(const Outpoint &, Coin &, std::string &) = 0;
+    // Occupancy check for an outpoint the block creates. It may skip
+    // authentication: the connector confirms Found with Read before it can
+    // reject the block, and Insert authenticates a Missing answer.
+    virtual CoinReadResult Probe(const Outpoint &key, Coin &coin, std::string &error) {
+        return Read(key, coin, error);
+    }
     virtual bool Insert(const Coin &, std::string &) = 0;
     virtual bool Erase(const Outpoint &, std::string &) = 0;
     virtual Hash Root() const = 0;

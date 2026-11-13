@@ -273,6 +273,11 @@ public:
     DiskStateTransaction(const DiskStateTransaction &) = delete;
     DiskStateTransaction &operator=(const DiskStateTransaction &) = delete;
     bool ReadCoin(const Outpoint &, std::optional<Coin> &, DiskStateError &) const;
+    // Staged or stored coin row only, without proving it against the tree and
+    // without flushing staged nodes. For occupancy checks whose positive
+    // answer is then confirmed with ReadCoin and whose negative answer Insert
+    // authenticates. Never a basis for spending or for rejecting a block.
+    bool PeekCoin(const Outpoint &, std::optional<Coin> &, DiskStateError &) const;
     bool Prove(const Outpoint &, CoinProof &, DiskStateError &) const;
     bool Insert(const Coin &, DiskStateError &);
     bool Erase(const Outpoint &, DiskStateError &);

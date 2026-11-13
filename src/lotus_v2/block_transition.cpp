@@ -301,9 +301,14 @@ namespace {
                           0,
                           ComputeUtxoExpirationHeight(claimed.height, true, 0)};
                 Coin occupied;
-                const auto read = StorageCall([&] {
-                    return state.Read(coin.outpoint, occupied, error);
+                auto read = StorageCall([&] {
+                    return state.Probe(coin.outpoint, occupied, error);
                 });
+                // Only an authenticated read can make the block invalid.
+                if (read == CoinReadResult::Found)
+                    read = StorageCall([&] {
+                        return state.Read(coin.outpoint, occupied, error);
+                    });
                 if (read == CoinReadResult::Error)
                     return Result::StorageError;
                 if (read == CoinReadResult::Found) {
@@ -341,10 +346,15 @@ namespace {
                     read_coins.emplace(key, coin);
                 return read;
             };
+            const CoinLookup probe = [&](const Outpoint &key, Coin &coin,
+                                         std::string &why) {
+                return StorageCall([&] { return state.Probe(key, coin, why); });
+            };
             const auto result = CheckOrdinaryWithLookup(
                 tx, op, parent.chain_id, lookup, effects, error,
                 has_precomputed ? &block.transaction_bytes[1] : nullptr,
-                has_precomputed ? &block.transaction_identities[1] : nullptr);
+                has_precomputed ? &block.transaction_identities[1] : nullptr,
+                &probe);
             if (result != Result::Accepted) return result;
             const uint64_t tx_wire_bytes = effects.serialized_bytes;
             for (const auto &key : effects.consumed)
@@ -663,9 +673,15 @@ namespace {
                         const Outpoint outpoint{item.identities.txid,
                                                 uint32_t(j)};
                         Coin occupied;
-                        const auto read = StorageCall([&] {
-                            return state.Read(outpoint, occupied, error);
+                        auto read = StorageCall([&] {
+                            return state.Probe(outpoint, occupied, error);
                         });
+                        // Only an authenticated read can make the block
+                        // invalid; Insert authenticates a miss.
+                        if (read == CoinReadResult::Found)
+                            read = StorageCall([&] {
+                                return state.Read(outpoint, occupied, error);
+                            });
                         if (read == CoinReadResult::Error)
                             return Result::StorageError;
                         if (read == CoinReadResult::Found) {

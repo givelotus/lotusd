@@ -466,7 +466,8 @@ CandidateCheckResult CheckOrdinaryWithLookup(const Transaction &tx,
                             OrdinaryCandidateEffects &effects,
                             std::string &error,
                             const uint64_t *precomputed_wire_bytes,
-                            const IdentityDigests *precomputed_identities) {
+                            const IdentityDigests *precomputed_identities,
+                            const CoinLookup *occupancy_lookup) {
     try {
         if (!ValidateOrdinaryProfile(profile, error))
             return CandidateCheckResult::Inconclusive;
@@ -574,7 +575,11 @@ CandidateCheckResult CheckOrdinaryWithLookup(const Transaction &tx,
             if (tx.outputs[j].IsBurn()) continue;
             const Outpoint outpoint{identities.txid, uint32_t(j)};
             Coin occupied;
-            const auto read = lookup(outpoint, occupied, error);
+            auto read = occupancy_lookup
+                            ? (*occupancy_lookup)(outpoint, occupied, error)
+                            : lookup(outpoint, occupied, error);
+            if (occupancy_lookup && read == CoinReadResult::Found)
+                read = lookup(outpoint, occupied, error);
             if (read == CoinReadResult::Error)
                 return CandidateCheckResult::StorageError;
             if (read == CoinReadResult::Found) {

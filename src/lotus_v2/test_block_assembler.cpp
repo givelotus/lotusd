@@ -1,8 +1,12 @@
 // Copyright (c) 2026 The Lotus developers
 #include "block_assembler.h"
 #include "block_assembler_test/fixtures.h"
+#include "block_transition.h"
 #include "development_runtime.h"
+#include "disk_block.h"
+#include "incremental_utxo.h"
 #include <functional>
+#include <set>
 #include <iostream>
 #include <leveldb/env.h>
 using namespace lotus::v2;
@@ -662,6 +666,201 @@ void PendingRecoveryFences() {
     Build(home, Request(home));
 }
 } // namespace
+// A replayable state for StageCompleteBlock that counts authenticated reads
+// and occupancy probes, and lets the probe disagree with the read as a
+// damaged store could. parent_root is reported for the parent check only, so
+// a view with an extra occupier still reaches the occupancy check.
+class ProbeView final : public BlockStateTransaction {
+public:
+    DevelopmentUtxoView coins;
+    IncrementalUtxoSet tree;
+    std::set<Outpoint, OutpointLess> probe_rows, hidden_rows, read_keys;
+    std::optional<Hash> parent_root;
+    unsigned reads = 0, probes = 0;
+    explicit ProbeView(const std::vector<Coin> &initial) {
+        for (const auto &coin : initial) Add(coin);
+    }
+    void Add(const Coin &coin) {
+        Check(coins.emplace(coin.outpoint, coin).second && tree.Insert(coin),
+              "probe view coin");
+    }
+    CoinReadResult Read(const Outpoint &key, Coin &coin, std::string &) override {
+        ++reads;
+        read_keys.insert(key);
+        const auto it = coins.find(key);
+        if (it == coins.end()) return CoinReadResult::Missing;
+        coin = it->second;
+        return CoinReadResult::Found;
+    }
+    CoinReadResult Probe(const Outpoint &key, Coin &coin, std::string &) override {
+        ++probes;
+        if (hidden_rows.count(key)) return CoinReadResult::Missing;
+        if (probe_rows.count(key)) {
+            coin.outpoint = key;
+            return CoinReadResult::Found;
+        }
+        const auto it = coins.find(key);
+        if (it == coins.end()) return CoinReadResult::Missing;
+        coin = it->second;
+        return CoinReadResult::Found;
+    }
+    bool Insert(const Coin &coin, std::string &) override {
+        return coins.emplace(coin.outpoint, coin).second && tree.Insert(coin);
+    }
+    bool Erase(const Outpoint &key, std::string &) override {
+        return coins.erase(key) == 1 && tree.Erase(key);
+    }
+    Hash Root() const override { return parent_root ? *parent_root : tree.Root(); }
+    void Abort() noexcept override {}
+};
+CandidateCheckResult Replay(Home &home, const std::vector<uint8_t> &wire,
+                            ProbeView &state, std::string &error) {
+    const auto meta = home.store.Metadata();
+    std::vector<Header> history;
+    std::vector<uint8_t> body;
+    Check(ReadDiskChainContext(meta, home.p.header, history, body, error), error);
+    OrdinaryParentContext parent;
+    parent.chain_id = home.p.header.chain_id;
+    parent.header = history.front();
+    parent.monetary = DecodeMonetaryState(meta.monetary);
+    auto op = home.p.ordinary;
+    op.candidate_height = history.front().height + 1;
+    op.parent_mtp = *ParentMedianTime(home.p.header, history.front(), history);
+    StagedBlockTransition out;
+    return StageCompleteBlock(wire, parent, history, home.p.header, op,
+                              home.p.monetary, home.p.cost, state, out, error);
+}
+std::string CoinRowKey(const Outpoint &outpoint) {
+    auto reverse = [](uint8_t b) {
+        b = uint8_t(((b & 0xF0u) >> 4) | ((b & 0x0Fu) << 4));
+        b = uint8_t(((b & 0xCCu) >> 2) | ((b & 0x33u) << 2));
+        return uint8_t(((b & 0xAAu) >> 1) | ((b & 0x55u) << 1));
+    };
+    std::string key(1, 'C');
+    for (uint8_t b : outpoint.tx_id) key.push_back(char(reverse(b)));
+    for (unsigned i = 0; i < 4; ++i) key.push_back(char(outpoint.index >> (8 * i)));
+    return key;
+}
+// Created-output occupancy on the batched connector path: a block of a
+// coinbase paying a spendable output plus three payments, one of which spends
+// an output created earlier in the same block. The probe decides only "free";
+// a hit is confirmed by the authenticated read before the block is rejected.
+void OccupancyProbeBatchedBlock() {
+    Home home;
+    const auto funding = Mine(Build(home, Request(home, 100000)), home.p);
+    Connect(home, funding);
+    const auto second = Mine(Build(home, Request(home, 100000)), home.p);
+    Connect(home, second);
+    Connect(home, Mine(Build(home, Request(home)), home.p));
+    auto resolve = [&](const LocalBlockTemplate &block) {
+        const Coin coin = CoinAt(block, 0, home.p, true);
+        std::optional<Coin> found;
+        DiskStateError failure;
+        Check(home.store.ReadCoin(coin.outpoint, found, failure) && found,
+              "matured coinbase coin");
+        return *found;
+    };
+    std::string error;
+    const auto parent = Spend(resolve(funding), 95000, home.p);
+    IdentityDigests parent_ids;
+    Check(ComputeIdentities(parent, home.p.ordinary.transaction,
+                            home.p.header.chain_id, parent_ids, error),
+          error);
+    Coin intermediate;
+    intermediate.outpoint = {parent_ids.txid, 0};
+    intermediate.output = parent.outputs[0];
+    const auto child = Spend(intermediate, 90000, home.p);
+    const auto other = Spend(resolve(second), 95000, home.p);
+    auto request = Request(home);
+    request.ordinary = {parent, child, other};
+    const auto block = Mine(Build(home, request), home.p);
+    const auto decoded = Decode(block, home.p);
+    Check(decoded.transactions.size() == 4, "coinbase plus three payments");
+    std::vector<Outpoint> created;
+    std::vector<Outpoint> first_output;
+    for (const auto &tx : decoded.transactions) {
+        IdentityDigests ids;
+        Check(ComputeIdentities(tx, home.p.ordinary.transaction,
+                                home.p.header.chain_id, ids, error),
+              error);
+        first_output.push_back({ids.txid, 0});
+        for (size_t j = 0; j < tx.outputs.size(); ++j)
+            if (!tx.outputs[j].IsBurn()) created.push_back({ids.txid, uint32_t(j)});
+    }
+    const Outpoint coinbase_out = first_output[0], other_out = first_output[3];
+    Check(!decoded.transactions[0].outputs[0].IsBurn(), "spendable coinbase output");
+    std::vector<Coin> coins;
+    DiskStateError failure;
+    Check(home.store.ExportCoins(coins, failure), failure.message);
+    const Hash root = home.store.Root();
+    auto occupier = [&](const Outpoint &at) {
+        Coin coin;
+        coin.outpoint = at;
+        coin.output = Destination(1);
+        coin.creation_height = 1;
+        return coin;
+    };
+    {
+        ProbeView clean(coins);
+        Check(Replay(home, block.wire, clean, error) == CandidateCheckResult::Accepted,
+              "probe path accepts the batched block: " + error);
+        Check(clean.probes == created.size() && clean.reads == 3,
+              "one probe per created output, authenticated reads only for the three "
+              "spends: probes=" + std::to_string(clean.probes) +
+              " reads=" + std::to_string(clean.reads));
+        Check(clean.read_keys.count(intermediate.outpoint) == 1,
+              "same-block output is spent through an authenticated read");
+    }
+    for (const auto &at : {coinbase_out, other_out}) {
+        ProbeView occupied(coins);
+        occupied.Add(occupier(at));
+        occupied.parent_root = root;
+        Check(Replay(home, block.wire, occupied, error) == CandidateCheckResult::Invalid &&
+                  error == "created outpoint already occupied" && occupied.read_keys.count(at),
+              "occupied created outpoint is invalid after a confirming read");
+        ProbeView hidden(coins);
+        hidden.Add(occupier(at));
+        hidden.hidden_rows.insert(at);
+        hidden.parent_root = root;
+        Check(Replay(home, block.wire, hidden, error) == CandidateCheckResult::StorageError,
+              "probe miss of a present coin fails at insert as a storage error");
+    }
+    {
+        ProbeView stray(coins);
+        stray.probe_rows = {coinbase_out, other_out};
+        Check(Replay(home, block.wire, stray, error) == CandidateCheckResult::Accepted,
+              "unconfirmed probe hits never invalidate: " + error);
+    }
+    // The real disk adapter on a damaged store: a coin row at a created
+    // outpoint with no tree leaf. The probe sees the row, the authenticated
+    // read reports the disagreement, and the connect is a storage error.
+    const auto tip = home.store.Metadata().tip;
+    for (const auto &at : {coinbase_out, other_out}) {
+        std::vector<uint8_t> encoded;
+        Check(EncodeCoin(occupier(at), encoded), "stray row encoding");
+        home.store = {};
+        Check(RawDiskStateAccess(home.path, std::nullopt, nullptr,
+                                 {{CoinRowKey(at), std::string(encoded.begin(), encoded.end())}},
+                                 &error),
+              "stray row: " + error);
+        home.Open();
+        StagedBlockTransition out;
+        Check(ConnectStoredDiskBlock(block.wire, home.p.header, home.p.ordinary,
+                                     home.p.monetary, home.p.cost, home.store, out,
+                                     error) == CandidateCheckResult::StorageError &&
+                  home.store.Metadata().tip == tip,
+              "row without leaf is a storage error through the disk adapter");
+        home.store = {};
+        Check(RawDiskStateAccess(home.path, std::nullopt, nullptr,
+                                 {{CoinRowKey(at), std::nullopt}}, &error),
+              "stray row removal: " + error);
+        home.Open();
+    }
+    Connect(home, block);
+    std::optional<Coin> spent;
+    Check(home.store.ReadCoin(intermediate.outpoint, spent, failure) && !spent,
+          "same-block output consumed after the repaired store connects");
+}
 int main(int argc, char **argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--exceptions") {
@@ -670,6 +869,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         SignedMatureParentChild();
+        OccupancyProbeBatchedBlock();
         InsufficientAndResourceRefusals();
         BuilderExceptionsAreClassified();
         NonceBoundaries();

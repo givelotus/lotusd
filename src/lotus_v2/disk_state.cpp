@@ -3417,6 +3417,12 @@ bool DiskStateTransaction::ReadCoin(const Outpoint &outpoint, std::optional<Coin
         ::lotus::v2::AuthReadCoin([&](const Bytes &key) { return impl_->ReadView(key); }, impl_->head, outpoint, out);
     });
 }
+bool DiskStateTransaction::PeekCoin(const Outpoint &outpoint, std::optional<Coin> &out, DiskStateError &error) const {
+    return Guard(error, [&] {
+        if (!impl_) Fail(DiskStateErrorCode::Closed, "closed transaction");
+        ::lotus::v2::RawReadCoin([&](const Bytes &key) { return impl_->ReadView(key); }, outpoint, out);
+    });
+}
 bool DiskStateTransaction::Prove(const Outpoint &query, CoinProof &out, DiskStateError &error) const {
     return Guard(error, [&] {
         if (!impl_) Fail(DiskStateErrorCode::Closed, "closed transaction");

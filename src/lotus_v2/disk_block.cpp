@@ -19,6 +19,15 @@ public:
         if (!found) return CoinReadResult::Missing;
         coin = std::move(*found); return CoinReadResult::Found;
     }
+    CoinReadResult Probe(const Outpoint &key, Coin &coin, std::string &error) override {
+        std::optional<Coin> found;
+        DiskStateError failure;
+        if (!tx.PeekCoin(key, found, failure)) {
+            last_failure = failure; error = failure.message; return CoinReadResult::Error;
+        }
+        if (!found) return CoinReadResult::Missing;
+        coin = std::move(*found); return CoinReadResult::Found;
+    }
     bool Insert(const Coin &coin, std::string &error) override {
         DiskStateError failure;
         if (tx.Insert(coin, failure)) return true;

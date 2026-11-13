@@ -916,6 +916,58 @@ void InterleavedReadFlushCases(const std::string &directory) {
     Check(RawDiskStateSnapshot(directory + "/deferred", expected, &raw_error), "deferred undo snapshot: " + raw_error);
     Check(actual == expected, "interleaved undo restores equal stored state");
 }
+// PeekCoin is the unauthenticated coin-row lookup used for created-output
+// occupancy: it sees staged inserts and erases, and it does not check the
+// row against the tree (ReadCoin does, and reports the disagreement).
+void PeekCoinCases(const std::string &directory) {
+    const DiskStateOptions options = Options();
+    DiskStateError error;
+    {
+        DiskStateStore store;
+        Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "peek open");
+        DiskStateTransaction tx;
+        Ok(store.Begin(tx, error), error, "peek seed begin");
+        Ok(tx.Insert(MakeCoin(1), error), error, "peek seed insert");
+        Ok(tx.Insert(MakeCoin(4), error), error, "peek seed second insert");
+        Ok(tx.Commit(Meta(1), error), error, "peek seed commit");
+    }
+    // A coin row with no tree leaf, as a damaged store could hold.
+    RawChange(directory, Key(MakeCoin(3).outpoint), Encoded(MakeCoin(3)));
+    DiskStateStore store;
+    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "peek reopen");
+    DiskStateTransaction tx;
+    Ok(store.Begin(tx, error), error, "peek begin");
+    std::optional<Coin> found;
+    Ok(tx.PeekCoin(MakeCoin(1).outpoint, found, error), error, "peek stored");
+    Check(found && Encoded(*found) == Encoded(MakeCoin(1)), "peek sees stored coin");
+    Ok(tx.PeekCoin(MakeCoin(2).outpoint, found, error), error, "peek absent");
+    Check(!found, "peek absent coin");
+    Ok(tx.Insert(MakeCoin(2), error), error, "peek staged insert");
+    Ok(tx.PeekCoin(MakeCoin(2).outpoint, found, error), error, "peek staged");
+    Check(found && Encoded(*found) == Encoded(MakeCoin(2)), "peek sees staged insert");
+    Ok(tx.Erase(MakeCoin(1).outpoint, error), error, "peek staged erase");
+    Ok(tx.PeekCoin(MakeCoin(1).outpoint, found, error), error, "peek erased");
+    Check(!found, "peek sees staged erase");
+    Ok(tx.PeekCoin(MakeCoin(3).outpoint, found, error), error, "peek stray row");
+    Check(found.has_value(), "peek does not authenticate");
+    Check(!tx.ReadCoin(MakeCoin(3).outpoint, found, error) && error.code == DiskStateErrorCode::Corruption,
+          "authenticated read reports the stray row");
+    tx.Abort();
+    store = {};
+    // A tree leaf whose coin row is gone: the probe misses, and both the
+    // authenticated read and the insert that follows a miss report corruption.
+    RawChange(directory, Key(MakeCoin(1).outpoint), std::nullopt);
+    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "peek leaf reopen");
+    Ok(store.Begin(tx, error), error, "peek leaf begin");
+    Ok(tx.PeekCoin(MakeCoin(1).outpoint, found, error), error, "peek missing row");
+    Check(!found, "peek misses a leaf without a row");
+    Check(!tx.ReadCoin(MakeCoin(1).outpoint, found, error) && error.code == DiskStateErrorCode::Corruption,
+          "authenticated read reports the missing row");
+    tx.Abort();
+    Ok(store.Begin(tx, error), error, "peek leaf insert begin");
+    Check(!tx.Insert(MakeCoin(1), error) && error.code == DiskStateErrorCode::Corruption,
+          "insert after a probe miss reports the missing row");
+}
 void FinalizedOverlayPreparationCases(const std::string &directory) {
     // Exercise both sides of the preparation threshold, uneven worker chunks,
     // and both commit overloads against the original serial mutation API.
@@ -1035,6 +1087,7 @@ int main(int argc, char **argv) {
 #endif
     FinalizedOverlayPreparationCases(path + "/finalized-overlay");
     InterleavedReadFlushCases(path + "/interleaved-flush");
+    PeekCoinCases(path + "/peek");
     if (argc == 2 && std::string(argv[1]) == "--overlay-only") {
         std::filesystem::remove_all(path);
         std::cout << "V2 finalized overlay preparation cases passed\n";
