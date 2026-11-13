@@ -296,6 +296,8 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
                                    lotus::v2::MonetaryState &mon_state_out);
 // State files read from disk since startup, for tests and diagnostics.
 uint64_t GetV2StateFilesRead();
+// Coins copied out of state trees by GetV2BlockStateCoinsAndMonetary.
+uint64_t GetV2StateCoinsCollected();
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
                                 const BlockHash &hashPrevBlock,
                                 uint64_t nHeight,
