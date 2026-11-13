@@ -2,6 +2,7 @@
 // Distributed under the MIT software license; see COPYING.
 #include "constraint_model.h"
 #include <algorithm>
+#include <iterator>
 #include <stdexcept>
 
 namespace snowstorm_v2_oracle::constraint {
@@ -187,6 +188,57 @@ bool MarkStore::restart_bit(const Outpoint &outpoint) const {
     const auto found = records_.find(outpoint);
     return found != records_.end() && found->second.restarted;
 }
+void Incumbents::update(std::span<const Active> active, std::span<const Body> outside, const Result &result) {
+    std::vector<Body> tracked;
+    std::map<Key, const Active *> by_key;
+    for (const auto &a : active) {
+        tracked.push_back(a.body);
+        by_key[a.body.key] = &a;
+    }
+    for (const auto &b : outside) tracked.push_back(b);
+    std::map<Key, u64> incarnation;
+    for (const auto &b : tracked) incarnation[b.key] = b.incarnation;
+    // "ends only with its body": an incumbent no longer tracked ends.
+    for (auto it = keys_.begin(); it != keys_.end();) it = incarnation.contains(*it) ? std::next(it) : keys_.erase(it);
+    // The rank: FINAL-in, then margin. A body that isn't active has no item, so it ranks as an item with none.
+    const auto rank = [&](const Key &key) {
+        const auto found = by_key.find(key);
+        if (found == by_key.end()) return std::pair<bool, __int128>{false, 0};
+        return std::pair<bool, __int128>{found->second->finality == Final::in, margin(*found->second)};
+    };
+    // "or the incumbent is stored OUT ... A member with no item, an open body or one a freeze or cut has
+    // just returned, counts as stored OUT and ranks at margin 0." FINAL-in sets stored IN (§8.3).
+    const auto stored_out = [&](const Key &key) {
+        const auto found = by_key.find(key);
+        return found == by_key.end() || !(found->second->stored_in || found->second->finality == Final::in);
+    };
+    const auto sets = conflict_sets(tracked);
+    for (const auto &set : sets) {
+        // "When sets merge, the highest-ranked of their incumbents stays, by the order above".
+        std::vector<Key> held;
+        for (const auto &key : set) {
+            if (keys_.contains(key)) held.push_back(key);
+        }
+        if (held.size() < 2) continue;
+        std::sort(held.begin(), held.end(), [&](const Key &a, const Key &b) {
+            if (rank(a) != rank(b)) return rank(a) > rank(b);
+            return incarnation.at(a) < incarnation.at(b);
+        });
+        for (std::size_t i = 1; i < held.size(); ++i) keys_.erase(held[i]);
+    }
+    for (const auto &key : result.kept) {
+        const auto set = std::find_if(sets.begin(), sets.end(), [&](const std::set<Key> &s) { return s.contains(key); });
+        if (set == sets.end()) continue;
+        const auto held = std::find_if(set->begin(), set->end(), [&](const Key &k) { return keys_.contains(k); });
+        if (held == set->end()) {
+            keys_.insert(key);
+        } else if (*held != key && (rank(key) > rank(*held) || stored_out(*held))) {
+            keys_.erase(*held);
+            keys_.insert(key);
+        }
+    }
+}
+
 void MarkStore::reset() {
     records_.clear();
     ended_ = 0;
@@ -214,9 +266,6 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
             if (set.contains(key)) return &set;
         }
         return nullptr;
-    };
-    const auto set_has_retired = [&](const std::set<Key> &set) {
-        return std::any_of(set.begin(), set.end(), [&](const Key &key) { return context.retired.contains(key); });
     };
     const auto final_in = [](const Active &a) { return a.finality == Final::in; };
     // Both FINAL-in and directly conflicting: emit once, keep neither.
@@ -260,8 +309,8 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
             continue;
         }
         const auto *set = set_of(a.body.key);
-        // §8.5: stored-OUT members are candidates only in a set with no retired member.
-        const bool candidate = a.stored_in || final_in(a) || (set != nullptr && !set_has_retired(*set));
+        // v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes".
+        const bool candidate = a.stored_in || final_in(a);
         // §8.5: not a candidate, and not blocked by the conflict step either, so its run goes on.
         if (a.contested) {
             result.contested.insert(a.body.key);
@@ -274,6 +323,11 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
     std::sort(candidates.begin(), candidates.end(), [&](const Active *a, const Active *b) {
         if (final_in(*a) != final_in(*b)) return final_in(*a);
         if (margin(*a) != margin(*b)) return margin(*a) > margin(*b);
+        // v5.41 §8.5: "then the set's incumbent, then the body this node admitted first, by lower
+        // incarnation". TxKey orders only two refused IDs, which this model doesn't see.
+        const bool ia = context.incumbents.contains(a->body.key), ib = context.incumbents.contains(b->body.key);
+        if (ia != ib) return ia;
+        if (a->body.incarnation != b->body.incarnation) return a->body.incarnation < b->body.incarnation;
         return a->body.key < b->body.key;
     });
     std::vector<const Active *> kept;
@@ -285,6 +339,7 @@ Result evaluate(std::span<const Active> active, std::span<const Body> prefix, st
         for (const auto &a : active) ok = ok && (&a == candidate || !final_in(a) || !directly_conflict(body, a.body));
         if (ok) {
             kept.push_back(candidate);
+            result.kept.push_back(body.key);
             if (!candidate->stored_in) result.preferred_stored_out.insert(body.key);
         } else {
             result.blocked_by_conflict.insert(body.key);

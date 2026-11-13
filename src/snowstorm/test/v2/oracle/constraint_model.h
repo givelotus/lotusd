@@ -20,18 +20,22 @@ struct Result {
     std::set<Key> working;                  ///< W.
     std::set<Key> blocked_by_conflict;      ///< Any member the conflict step didn't keep, stored IN or OUT.
     std::set<Key> blocked_by_dependency;    ///< Has a parent's TxId with no body in O ∪ W, kept or not.
-    std::set<Key> preferred_stored_out;     ///< Kept while stored OUT: §8.5's preferred member.
+    std::set<Key> preferred_stored_out;     ///< Kept while stored OUT: none from v5.41, which keeps no stored-OUT member.
+    std::vector<Key> kept;                  ///< v5.41 §8.5: what the conflict step kept, in candidate order.
     std::set<Key> not_contributing;         ///< Active, but its bucket contributes another body.
     std::set<Key> contested;                ///< Effectively OUT by a mark, which isn't blocked (§8.5).
     std::vector<std::pair<Key, Key>> double_final_in;  ///< Unordered, lower key first; once each.
 };
 /** What §8.5 reads besides the active bodies. */
 struct Context {
-    /** Those of `tracked_outside` that are retired. A retired member removes the stored-OUT
-     * candidates of its set. */
+    /** Those of `tracked_outside` that are retired. Unused from v5.41, where no stored-OUT member
+     * is a candidate, so a retired member changes no candidate. */
     std::set<Key> retired;
     /** §8.5: a bucket's adopted body, by ID. */
     std::map<u64, Key> adopted;
+    /** v5.41 §8.5: each conflict set's incumbent, as Incumbents keeps it. It comes after FINAL-in and
+     * margin, and before the lower incarnation. */
+    std::set<Key> incumbents;
 };
 /** §5.1: conflict sets: connected components, with at least two members, of direct conflict
  * among tracked bodies that aren't frozen. */
@@ -43,6 +47,25 @@ std::vector<std::set<Key>> conflict_sets(std::span<const Body> tracked);
 Result evaluate(std::span<const Active> active, std::span<const Body> prefix,
                 std::span<const Body> tracked_outside = {}, std::size_t brute_subset_limit = 16,
                 const Context &context = {});
+/** v5.41 §8.5, "The incumbent": "When the conflict step keeps a member of a set that has no incumbent,
+ * that member becomes the incumbent. Afterwards the incumbent changes only when the step keeps another
+ * member and either that member strictly outranks it, FINAL-in where it isn't or, at the same FINAL-in
+ * status, a larger count_in - count_out, or the incumbent is stored OUT." A member with no item counts as
+ * stored OUT at margin 0. It survives closure, marks, the set leaving W and a freeze, and "ends only with
+ * its body or its refused ID, or at tip reset". Merged sets keep their highest-ranked incumbent. A
+ * caller forgets the incumbents a cut's return step returns (§5.4) and clears them at a tip. */
+class Incumbents {
+public:
+    /** After an evaluation of `active` with `outside`, which got `result`. */
+    void update(std::span<const Active> active, std::span<const Body> outside, const Result &result);
+    void forget(const std::set<Key> &keys) {
+        for (const auto &key : keys) keys_.erase(key);
+    }
+    void clear() { keys_.clear(); }
+    const std::set<Key> &keys() const { return keys_; }
+private:
+    std::set<Key> keys_;
+};
 /** §8.5's marks and clocks, per spent outpoint, from tip reset to tip reset. Tracked bodies here
  * are those that aren't frozen, which is how §5.1 builds conflict sets. A record holds an
  * outpoint's clock and two bits. Marks and clocks don't move at rollover, an idle cut or the

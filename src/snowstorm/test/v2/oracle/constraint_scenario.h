@@ -56,12 +56,12 @@ struct Entry {
 };
 /** How often each rule decided something, so a suite can show what it reached. */
 struct Coverage {
-    u64 rounds{}, conflict_blocked{}, dependency_blocked{}, won_by_final{}, won_by_margin{}, won_by_key{};
+    u64 rounds{}, conflict_blocked{}, dependency_blocked{}, won_by_final{}, won_by_margin{}, won_by_order{};
     u64 double_final{}, final_in{}, final_out{}, unblocked{}, in_run_cleared{}, row_two{}, deferred_at_cut{}, stopped{};
     u64 active_out_at_cut{}, preferred_stored_out{}, contested{};
     void add(const Coverage &o) {
         rounds += o.rounds; conflict_blocked += o.conflict_blocked; dependency_blocked += o.dependency_blocked;
-        won_by_final += o.won_by_final; won_by_margin += o.won_by_margin; won_by_key += o.won_by_key;
+        won_by_final += o.won_by_final; won_by_margin += o.won_by_margin; won_by_order += o.won_by_order;
         double_final += o.double_final; final_in += o.final_in; final_out += o.final_out; unblocked += o.unblocked;
         in_run_cleared += o.in_run_cleared; row_two += o.row_two; deferred_at_cut += o.deferred_at_cut; stopped += o.stopped;
         active_out_at_cut += o.active_out_at_cut; preferred_stored_out += o.preferred_stored_out; contested += o.contested;
@@ -191,6 +191,8 @@ public:
     }
     const std::vector<Entry> &entries() const { return entries_; }
     const constraint::Result &result() const { return result_; }
+    /** v5.41 §8.5: the incumbents the last evaluation read. */
+    const std::set<Key> &evaluated_with() const { return evaluated_with_; }
     const Coverage &coverage() const { return coverage_; }
     const std::string &stop_reason() const { return stop_reason_; }
     u64 double_final_pairs() const { return result_.double_final_in.size(); }
@@ -235,11 +237,12 @@ private:
             value.contested = marks_.contested(entry.body);
             active.push_back(std::move(value));
         }
+        // v5.41 §8.5: the incumbent orders a tie, ahead of the lower incarnation.
         constraint::Context context;
-        for (const auto &entry : entries_) {
-            if (entry.cls == Class::retired) context.retired.insert(entry.body.key);
-        }
+        context.incumbents = incumbents_.keys();
+        evaluated_with_ = context.incumbents;
         result_ = constraint::evaluate(active, {}, outside, 16, context);
+        incumbents_.update(active, outside, result_);
         coverage_.preferred_stored_out += result_.preferred_stored_out.size();
         coverage_.conflict_blocked += result_.blocked_by_conflict.size();
         coverage_.dependency_blocked += result_.blocked_by_dependency.size();
@@ -268,7 +271,7 @@ private:
                 const auto margin = [](const constraint::Active &a) { return static_cast<__int128>(a.count_in) - a.count_out; };
                 if ((winner.finality == constraint::Final::in) != (loser.finality == constraint::Final::in)) ++coverage_.won_by_final;
                 else if (margin(winner) != margin(loser)) ++coverage_.won_by_margin;
-                else ++coverage_.won_by_key;
+                else ++coverage_.won_by_order; // v5.41 §8.5: the incumbent, then the lower incarnation.
             }
         }
     }
@@ -276,6 +279,8 @@ private:
     vote::RunLaw law_;
     std::vector<Entry> entries_;
     constraint::Result result_;
+    constraint::Incumbents incumbents_;
+    std::set<Key> evaluated_with_;
     Coverage coverage_;
     std::string stop_reason_;
     constraint::MarkStore marks_;

@@ -4,11 +4,12 @@
 #include <algorithm>
 #include <map>
 #include <queue>
+#include <tuple>
 
 namespace snowstorm_v2_oracle::cut {
 Result select(std::span<const Body> open, std::span<const Body> prefix, std::span<const Body> other,
-              const std::set<Key> &contested) {
-    // Kahn's algorithm over open-to-open spend edges, with a min-heap on incarnation.
+              const std::set<Key> &contested, const std::set<Key> &incumbents) {
+    // Kahn's algorithm over open-to-open spend edges, with a min-heap on (not an incumbent, incarnation).
     const std::size_t n = open.size();
     std::vector<std::vector<std::size_t>> children(n);
     std::vector<std::size_t> indegree(n, 0);
@@ -20,10 +21,48 @@ Result select(std::span<const Body> open, std::span<const Body> prefix, std::spa
             }
         }
     }
-    using Ready = std::pair<u64, std::size_t>;
+    using Ready = std::tuple<bool, u64, std::size_t>;
+    const auto ready_of = [&](std::size_t i) { return Ready{!incumbents.contains(open[i].key), open[i].incarnation, i}; };
     std::priority_queue<Ready, std::vector<Ready>, std::greater<>> ready;
+    // v5.41 §5.4, "A rival waits for its incumbent: a body whose conflict set has an incumbent not yet
+    // visited isn't visited until the incumbent has been, even when the incumbent waits on an open
+    // parent. If the incumbent is never released, because a parent of it is never selected, its rivals
+    // are visited after every other body." Conflict sets are §5.1's components over tracked bodies that
+    // aren't frozen, here the open and the other tracked ones.
+    std::vector<const Body *> tracked;
+    for (const auto &b : open) tracked.push_back(&b);
+    for (const auto &b : other) tracked.push_back(&b);
+    std::vector<std::size_t> component(tracked.size());
+    for (std::size_t i = 0; i < tracked.size(); ++i) component[i] = i;
+    const auto find = [&](std::size_t i) {
+        while (component[i] != i) i = component[i] = component[component[i]];
+        return i;
+    };
+    for (std::size_t i = 0; i < tracked.size(); ++i) {
+        for (std::size_t j = i + 1; j < tracked.size(); ++j) {
+            if (directly_conflict(*tracked[i], *tracked[j])) component[find(i)] = find(j);
+        }
+    }
+    constexpr std::size_t none = SIZE_MAX;
+    std::vector<std::size_t> waits_on(n, none);
+    for (std::size_t inc = 0; inc < n; ++inc) {
+        if (!incumbents.contains(open[inc].key)) continue;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (i != inc && find(i) == find(inc)) waits_on[i] = inc;
+        }
+    }
+    std::vector<bool> visited(n, false);
+    std::map<std::size_t, std::vector<std::size_t>> waiting;  // By incumbent.
+    bool released = false;
+    const auto offer = [&](std::size_t i) {
+        if (!released && waits_on[i] != none && !visited[waits_on[i]]) {
+            waiting[waits_on[i]].push_back(i);
+        } else {
+            ready.push(ready_of(i));
+        }
+    };
     for (std::size_t i = 0; i < n; ++i) {
-        if (indegree[i] == 0) ready.push({open[i].incarnation, i});
+        if (indegree[i] == 0) offer(i);
     }
     Result result;
     std::vector<const Body *> chosen;
@@ -33,9 +72,23 @@ Result select(std::span<const Body> open, std::span<const Body> prefix, std::spa
         if (std::any_of(prefix.begin(), prefix.end(), same)) return true;
         return std::any_of(chosen.begin(), chosen.end(), [&](const Body *b) { return same(*b); });
     };
-    while (!ready.empty()) {
-        const auto index = ready.top().second;
+    while (true) {
+        if (ready.empty()) {
+            if (waiting.empty()) break;
+            // Only rivals of incumbents never released are left: they go after every other body.
+            released = true;
+            for (const auto &[inc, rivals] : waiting) {
+                for (const auto r : rivals) ready.push(ready_of(r));
+            }
+            waiting.clear();
+        }
+        const auto index = std::get<2>(ready.top());
         ready.pop();
+        visited[index] = true;
+        if (const auto held = waiting.find(index); held != waiting.end()) {
+            for (const auto r : held->second) ready.push(ready_of(r));
+            waiting.erase(held);
+        }
         const Body &body = open[index];
         result.visit.push_back(body.key);
         bool conflicts_prefix = false, conflicts_selected = false, parents_met = true;
@@ -56,7 +109,7 @@ Result select(std::span<const Body> open, std::span<const Body> prefix, std::spa
             result.deferred.push_back(body.key);
         }
         for (const auto child : children[index]) {
-            if (--indegree[child] == 0) ready.push({open[child].incarnation, child});
+            if (--indegree[child] == 0) offer(child);
         }
     }
     return result;

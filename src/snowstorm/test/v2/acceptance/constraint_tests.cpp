@@ -1115,7 +1115,7 @@ BOOST_AUTO_TEST_CASE(T27_exhaustive_small_conflict_graphs_against_the_model) {
     const auto total = exhaustive_small_graphs(2710000, false, sc::ALL_TARGETS_WITH_LATE);
     BOOST_CHECK_GT(total.won_by_final, 0U);
     BOOST_CHECK_GT(total.won_by_margin, 0U);
-    BOOST_CHECK_GT(total.won_by_key, 0U);
+    BOOST_CHECK_GT(total.won_by_order, 0U);
     BOOST_CHECK_GT(total.final_out, 0U);
     BOOST_CHECK_GT(total.unblocked, 0U);
     BOOST_CHECK_GT(total.in_run_cleared, 0U);
@@ -1126,7 +1126,7 @@ BOOST_AUTO_TEST_CASE(T27_exhaustive_small_conflict_graphs_against_the_model) {
 BOOST_AUTO_TEST_CASE(T27_exhaustive_small_mixed_graphs_against_the_model, SNOWSTORM_SIM) {
     const auto total = exhaustive_small_graphs(2720000, true, sc::ALL_TARGETS);
     BOOST_CHECK_GT(total.dependency_blocked, 0U);
-    BOOST_CHECK_GT(total.won_by_key, 0U);
+    BOOST_CHECK_GT(total.won_by_order, 0U);
     BOOST_CHECK_GT(total.unblocked, 0U);
 }
 
@@ -1136,14 +1136,14 @@ BOOST_AUTO_TEST_CASE(T27_random_conflict_graphs_at_scale) {
     BOOST_CHECK_EQUAL(total.stopped, 0U);
     BOOST_CHECK_GT(total.won_by_final, 0U);
     BOOST_CHECK_GT(total.won_by_margin, 0U);
-    BOOST_CHECK_GT(total.won_by_key, 0U);
+    BOOST_CHECK_GT(total.won_by_order, 0U);
     BOOST_CHECK_GT(total.unblocked, 0U);
 }
 BOOST_AUTO_TEST_CASE(T27_random_mixed_graphs_at_scale, SNOWSTORM_SIM) {
     const auto total = random_graphs(2740000, 2000, 4, 12, 150000, 200000, 25);
     BOOST_CHECK_EQUAL(total.stopped, 0U);
     BOOST_CHECK_GT(total.dependency_blocked, 0U);
-    BOOST_CHECK_GT(total.won_by_key, 0U);
+    BOOST_CHECK_GT(total.won_by_order, 0U);
 }
 // Above the audit's brute-force limit, where a linear scan and a wrong recomputation part ways.
 BOOST_AUTO_TEST_CASE(T27_random_large_graphs, SNOWSTORM_SIM) {

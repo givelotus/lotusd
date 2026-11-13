@@ -574,6 +574,30 @@ void cut_cases() {
     CHECK(result.active_out.size() == 1 && result.active_out[0] == b.key);
     CHECK(result.deferred.size() == 1 && result.deferred[0] == kid.key);
     CHECK(c::postconditions_hold(conflict, {}, result));
+    // v5.41 §5.4: the incumbent first, then ascending incarnation; and a rival waits for its incumbent,
+    // even when the incumbent waits on an open parent.
+    {
+        const auto inc_parent = body(20, {confirmed(20)}, 50);
+        const auto incumbent = body(21, {confirmed(21), output_of(inc_parent)}, 60);
+        const auto rival = body(22, {confirmed(21)}, 1);
+        const std::vector<o::Body> set{rival, incumbent, inc_parent};
+        const std::set<o::Key> held{incumbent.key};
+        const auto waited = c::select(set, {}, {}, {}, held);
+        CHECK((waited.visit == std::vector<o::Key>{inc_parent.key, incumbent.key, rival.key}));
+        CHECK((waited.selected == std::vector<o::Key>{inc_parent.key, incumbent.key}));
+        CHECK((waited.active_out == std::vector<o::Key>{rival.key}));
+        CHECK((c::select(set, {}).selected == std::vector<o::Key>{rival.key, inc_parent.key}));
+        // Never released: the incumbent's parent is in its set, so the incumbent waits on a body that waits
+        // on it. Its rivals go after every other body.
+        const auto p2 = body(30, {confirmed(30)}, 5);
+        const auto inc2 = body(31, {confirmed(31), output_of(p2)}, 6);
+        const auto r2 = body(32, {confirmed(31), confirmed(30)}, 1);  // Conflicts with both.
+        const auto other2 = body(33, {confirmed(33)}, 90);
+        const std::vector<o::Body> stuck{r2, inc2, p2, other2};
+        const auto late = c::select(stuck, {}, {}, {}, std::set<o::Key>{inc2.key});
+        CHECK(late.visit.size() == 4 && late.visit[0] == other2.key && late.visit[1] == r2.key);
+        CHECK(c::postconditions_hold(stuck, {}, late));
+    }
     // Conflict with the prefix, and parent in the prefix.
     const std::vector<o::Body> prefix{a};
     const std::vector<o::Body> after{b, body(13, {output_of(a)}, 4)};
@@ -605,26 +629,26 @@ void cut_cases() {
 void constraint_cases() {
     namespace k = o::constraint;
     {
-        // §8.5: with no retired member, the larger margin among stored-OUT members is preferred.
+        // v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes", so a set whose members are all
+        // stored OUT has none in W, whatever the margins, and every member is blocked.
         const auto m1 = body(70, {confirmed(70)}), m2 = body(71, {confirmed(70)}), lone = body(72, {confirmed(72)});
         std::vector<k::Active> pair{{m1, false, k::Final::none, 1, 3}, {m2, false, k::Final::none, 2, 3}, {lone, false}};
         auto preferred = k::evaluate(pair, {});
-        CHECK((preferred.working == std::set<o::Key>{m2.key}));
-        CHECK((preferred.preferred_stored_out == std::set<o::Key>{m2.key}));
+        CHECK(preferred.working.empty());
+        CHECK(preferred.preferred_stored_out.empty() && preferred.kept.empty());
+        CHECK(preferred.blocked_by_conflict.contains(m1.key) && preferred.blocked_by_conflict.contains(m2.key));
         // A lone stored-OUT body isn't in a set, so it's simply OUT.
-        CHECK(!preferred.working.contains(lone.key));
-        // Stored IN with a smaller margin than a stored-OUT member: the margin decides.
+        CHECK(!preferred.working.contains(lone.key) && !preferred.blocked_by_conflict.contains(lone.key));
+        // Stored IN with a smaller margin than a stored-OUT member: the stored-IN one is the only candidate.
         pair = {{m1, true, k::Final::none, 1, 1}, {m2, false, k::Final::none, 3, 1}};
-        CHECK((k::evaluate(pair, {}).working == std::set<o::Key>{m2.key}));
-        // A retired member removes the stored-OUT candidates, leaving stored IN and FINAL-in.
+        CHECK((k::evaluate(pair, {}).working == std::set<o::Key>{m1.key}));
+        // A retired member changes no candidate.
         const auto m3 = body(73, {confirmed(70)});
-        k::Context retired;
-        retired.retired.insert(m3.key);
         const std::vector<o::Body> gone{m3};
         pair = {{m1, false, k::Final::none, 5, 1}, {m2, true, k::Final::none, 0, 0}};
-        CHECK((k::evaluate(pair, {}, gone, 16, retired).working == std::set<o::Key>{m2.key}));
+        CHECK((k::evaluate(pair, {}, gone).working == std::set<o::Key>{m2.key}));
         pair = {{m1, false, k::Final::none, 5, 1}};
-        CHECK(k::evaluate(pair, {}, gone, 16, retired).working.empty());
+        CHECK(k::evaluate(pair, {}, gone).working.empty());
         // Contested members are all effectively OUT, aren't blocked, and leave the rest of W alone.
         std::vector<k::Active> marked{{m1, true}, {m2, false}, {lone, true}};
         marked[0].contested = marked[1].contested = true;
@@ -896,10 +920,64 @@ void constraint_cases() {
     pair = {{x, true, k::Final::none, 1, 0}, {y, true, k::Final::none, 3, 0}};
     result = k::evaluate(pair, {});
     CHECK(result.working.contains(y.key) && result.blocked_by_conflict.contains(x.key));
-    // Lower key last.
-    pair = {{x, true, k::Final::none, 1, 0}, {y, true, k::Final::none, 1, 0}};
+    // v5.41: then the incumbent, then the lower incarnation, whatever the keys. TxKey orders no body.
+    const auto x_late = body(4, {confirmed(4)}, 40), y_early = body(5, {confirmed(4)}, 2);
+    pair = {{x_late, true, k::Final::none, 1, 0}, {y_early, true, k::Final::none, 1, 0}};
     result = k::evaluate(pair, {});
-    CHECK(result.working.contains(std::min(x.key, y.key)));
+    CHECK((result.working == std::set<o::Key>{y_early.key}));
+    {
+        k::Context held;
+        held.incumbents.insert(x_late.key);
+        CHECK((k::evaluate(pair, {}, {}, 16, held).working == std::set<o::Key>{x_late.key}));
+        // The incumbent comes after margin: a larger margin keeps the other.
+        std::vector<k::Active> ahead{{x_late, true, k::Final::none, 1, 0}, {y_early, true, k::Final::none, 2, 0}};
+        CHECK((k::evaluate(ahead, {}, {}, 16, held).working == std::set<o::Key>{y_early.key}));
+        // Incumbents: the first kept member becomes one, a tie never moves it, and a strictly larger margin does.
+        k::Incumbents incumbents;
+        const auto first = k::evaluate(pair, {});
+        incumbents.update(pair, {}, first);
+        CHECK((incumbents.keys() == std::set<o::Key>{y_early.key}));
+        std::vector<k::Active> level{{x_late, true, k::Final::none, 3, 0}, {y_early, true, k::Final::none, 3, 0}};
+        k::Context with;
+        with.incumbents = incumbents.keys();
+        const auto tie = k::evaluate(level, {}, {}, 16, with);
+        incumbents.update(level, {}, tie);
+        CHECK((tie.working == std::set<o::Key>{y_early.key}) && (incumbents.keys() == std::set<o::Key>{y_early.key}));
+        std::vector<k::Active> past{{x_late, true, k::Final::none, 4, 0}, {y_early, true, k::Final::none, 3, 0}};
+        const auto overtaken = k::evaluate(past, {}, {}, 16, with);
+        incumbents.update(past, {}, overtaken);
+        CHECK((overtaken.working == std::set<o::Key>{x_late.key}) && (incumbents.keys() == std::set<o::Key>{x_late.key}));
+        // Back level: x stays, since a tie never moves the incumbent.
+        with.incumbents = incumbents.keys();
+        CHECK((k::evaluate(level, {}, {}, 16, with).working == std::set<o::Key>{x_late.key}));
+        // Not kept, since stored OUT, it stays the incumbent; and it ends with its body.
+        std::vector<k::Active> out{{x_late, false, k::Final::none, 0, 3}, {y_early, false, k::Final::none, 0, 3}};
+        const auto none = k::evaluate(out, {}, {}, 16, with);
+        incumbents.update(out, {}, none);
+        CHECK(none.working.empty() && (incumbents.keys() == std::set<o::Key>{x_late.key}));
+        // "or the incumbent is stored OUT": y, kept stored IN at a lower margin, takes the role from a
+        // stored-OUT x at a larger one.
+        std::vector<k::Active> x_out{{x_late, false, k::Final::none, 6, 0}, {y_early, true, k::Final::none, 1, 0}};
+        const auto yielded = k::evaluate(x_out, {}, {}, 16, with);
+        incumbents.update(x_out, {}, yielded);
+        CHECK((yielded.working == std::set<o::Key>{y_early.key}) && (incumbents.keys() == std::set<o::Key>{y_early.key}));
+        // A member with no item counts as stored OUT: an open incumbent yields to a kept rival.
+        k::Incumbents open_held;
+        open_held.update(std::vector<k::Active>{{x_late, true, k::Final::none, 1, 0}}, std::vector<o::Body>{y_early},
+                         k::evaluate(std::vector<k::Active>{{x_late, true, k::Final::none, 1, 0}}, {}, std::vector<o::Body>{y_early}));
+        CHECK((open_held.keys() == std::set<o::Key>{x_late.key}));
+        std::vector<k::Active> y_only_active{{y_early, true, k::Final::none, 0, 0}};
+        const std::vector<o::Body> x_open{x_late};
+        open_held.update(y_only_active, x_open, k::evaluate(y_only_active, {}, x_open));
+        CHECK((open_held.keys() == std::set<o::Key>{y_early.key}));
+        incumbents.update(out, {}, none);
+        std::vector<k::Active> only_y{{y_early, true, k::Final::none, 1, 0}};
+        incumbents.update(only_y, {}, k::evaluate(only_y, {}));
+        CHECK((incumbents.keys() == std::set<o::Key>{y_early.key}));
+        std::vector<k::Active> only_x{{x_late, true, k::Final::none, 1, 0}};
+        incumbents.update(only_x, {}, k::evaluate(only_x, {}));
+        CHECK(incumbents.keys().empty());
+    }
     // Double FINAL-in: keep neither, emit once.
     pair = {{x, true, k::Final::in}, {y, true, k::Final::in}};
     result = k::evaluate(pair, {});
@@ -986,9 +1064,7 @@ void constraint_invariants(const o::scenario::Scenario &model) {
         active.push_back(std::move(value));
     }
     k::Context context;
-    for (const auto &entry : model.entries()) {
-        if (entry.cls == sc::Class::retired) context.retired.insert(entry.body.key);
-    }
+    context.incumbents = model.evaluated_with();
     const auto iterative = k::evaluate(active, {}, outside, 0, context);
     const auto &result = model.result();
     CHECK(iterative.working == result.working);
@@ -1088,7 +1164,7 @@ void constraint_scenario_cases() {
     const auto conflict = exhaustive(3, false, sc::ALL_TARGETS_WITH_LATE);
     CHECK(conflict.won_by_final > 0);
     CHECK(conflict.won_by_margin > 0);
-    CHECK(conflict.won_by_key > 0);
+    CHECK(conflict.won_by_order > 0);
     // Under §8.5 a blocked member can't gain IN confidence, so votes alone never reach a double
     // FINAL-in here. A live case reaches it by a Pending FINAL-in's admission (T27).
     CHECK(conflict.final_in > 0);
@@ -1096,7 +1172,7 @@ void constraint_scenario_cases() {
     CHECK(conflict.unblocked > 0);
     CHECK(conflict.in_run_cleared > 0);
     CHECK(conflict.active_out_at_cut > 0);
-    CHECK(conflict.preferred_stored_out > 0);
+    CHECK(conflict.preferred_stored_out == 0); // v5.41: a stored-OUT member is never kept.
     const auto mixed = exhaustive(3, true, sc::ALL_TARGETS);
     CHECK(mixed.dependency_blocked > 0);
     CHECK(mixed.row_two > 0);
@@ -1106,7 +1182,7 @@ void constraint_scenario_cases() {
     const std::array<sc::Target, 3> lively{sc::Target::in_strong, sc::Target::in_weak, sc::Target::out};
     const auto four = exhaustive(4, true, lively);
     CHECK(four.won_by_margin > 0);
-    CHECK(four.won_by_key > 0);
+    CHECK(four.won_by_order > 0);
     CHECK(four.dependency_blocked > 0);
     // Random graphs, above and below the brute-force limit.
     o::SplitMix64 rng{2026110};
@@ -1126,7 +1202,7 @@ void constraint_scenario_cases() {
         random.add(model.coverage());
     }
     CHECK(random.stopped == 0);
-    CHECK(random.won_by_key > 0);
+    CHECK(random.won_by_order > 0);
     CHECK(random.dependency_blocked > 0);
 }
 

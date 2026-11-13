@@ -204,6 +204,8 @@ private:
     std::map<u64, Record> records_;
     IdSet probation_, rejected_, local_rejected_, hold_backoff_;
     constraint::MarkStore marks_;
+    /** v5.41 §8.5: each conflict set's incumbent, updated at each evaluation. */
+    mutable constraint::Incumbents incumbents_;
     std::set<std::pair<u64, u64>> unavailable_;
     std::set<std::pair<u64, u64>> donor_backoff_;
     std::vector<std::vector<Key>> batches_;
