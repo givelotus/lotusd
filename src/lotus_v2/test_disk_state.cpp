@@ -815,6 +815,107 @@ void CorruptionCases(const std::string &directory) {
     Check(!DiskStateStore::Open(directory, options, Meta(0), store, error) && error.code == DiskStateErrorCode::Corruption,
           "reopen detects missing authenticated root");
 }
+// The block connector reads coins between writes, and every read flushes the
+// transaction's staged tree nodes. Flushing at each read must stage exactly
+// what a single flush at commit stages: same roots, node and coin deltas,
+// pending bytes, write batch and stored bytes. Covers sibling outputs of one
+// transaction (long shared-prefix chains), collapses, erase-then-reinsert of
+// the same coin and reads of absent coins.
+void InterleavedReadFlushCases(const std::string &directory) {
+    const DiskStateOptions options = Options();
+    DiskStateStore flushed, deferred;
+    DiskStateError error;
+    Ok(DiskStateStore::Open(directory + "/flushed", options, Meta(0), flushed, error), error, "flushed open");
+    Ok(DiskStateStore::Open(directory + "/deferred", options, Meta(0), deferred, error), error, "deferred open");
+    const auto sibling = [](uint32_t base, uint32_t index) {
+        Coin coin = MakeCoin(base);
+        coin.outpoint.index = index;
+        return coin;
+    };
+    std::vector<Coin> live;
+    for (uint32_t i = 1; i <= 200; ++i) live.push_back(MakeCoin(i));
+    for (uint32_t i = 0; i < 4; ++i) live.push_back(sibling(300, 1000 + i));
+    for (DiskStateStore *store : {&flushed, &deferred}) {
+        DiskStateTransaction tx;
+        Ok(store->Begin(tx, error), error, "interleaved seed begin");
+        for (const Coin &coin : live) Ok(tx.Insert(coin, error), error, "interleaved seed insert");
+        Ok(tx.Commit(Meta(1), error), error, "interleaved seed commit");
+    }
+    IncrementalUtxoSet oracle;
+    for (const Coin &coin : live) Check(oracle.Insert(coin), "interleaved oracle seed");
+    DiskStateTransaction a, b;
+    Ok(flushed.Begin(a, error), error, "flushed begin");
+    Ok(deferred.Begin(b, error), error, "deferred begin");
+    std::mt19937 rng(7);
+    const auto both_insert = [&](const Coin &coin) {
+        Ok(a.Insert(coin, error), error, "flushed insert");
+        Ok(b.Insert(coin, error), error, "deferred insert");
+        Check(oracle.Insert(coin), "oracle insert");
+        live.push_back(coin);
+    };
+    const auto both_erase = [&](size_t at) {
+        const Coin coin = live[at];
+        Ok(a.Erase(coin.outpoint, error), error, "flushed erase");
+        Ok(b.Erase(coin.outpoint, error), error, "deferred erase");
+        Check(oracle.Erase(coin.outpoint), "oracle erase");
+        live[at] = live.back();
+        live.pop_back();
+        return coin;
+    };
+    for (uint32_t step = 0; step < 600; ++step) {
+        switch (rng() % 4) {
+        case 0: both_insert(MakeCoin(5000 + step)); break;
+        case 1: // Two outputs of one transaction share a 224-bit key prefix.
+            both_insert(sibling(9000 + step, 0));
+            both_insert(sibling(9000 + step, 1));
+            break;
+        case 2: both_erase(rng() % live.size()); break;
+        default: both_insert(both_erase(rng() % live.size())); break;
+        }
+        // Only the flushed transaction reads (present and absent coins).
+        std::optional<Coin> found;
+        const Coin &probe = live[rng() % live.size()];
+        Ok(a.ReadCoin(probe.outpoint, found, error), error, "interleaved present read");
+        Check(found && Encoded(*found) == Encoded(probe), "interleaved present coin");
+        Ok(a.ReadCoin(MakeCoin(70000 + step).outpoint, found, error), error, "interleaved absent read");
+        Check(!found, "interleaved absent coin");
+        if (step % 50 == 0) Check(a.Root() == oracle.Root() && b.Root() == oracle.Root(), "interleaved roots");
+    }
+    const DiskStateStats sa = a.Stats(), sb = b.Stats();
+    Check(a.Root() == b.Root() && a.Root() == oracle.Root(), "interleaved final root");
+    Check(sa.dirty_nodes == sb.dirty_nodes && sa.dirty_coins == sb.dirty_coins &&
+              sa.pending_bytes == sb.pending_bytes,
+          "interleaved node, coin and pending-byte deltas: nodes " + std::to_string(sa.dirty_nodes) + "/" +
+              std::to_string(sb.dirty_nodes) + " coins " + std::to_string(sa.dirty_coins) + "/" +
+              std::to_string(sb.dirty_coins) + " pending " + std::to_string(sa.pending_bytes) + "/" +
+              std::to_string(sb.pending_bytes));
+    Ok(a.Commit(Meta(2), error), error, "flushed commit");
+    Ok(b.Commit(Meta(2), error), error, "deferred commit");
+    const DiskStateStats ca = flushed.LastStats(), cb = deferred.LastStats();
+    Check(ca.batch_puts == cb.batch_puts && ca.batch_deletes == cb.batch_deletes &&
+              ca.batch_bytes == cb.batch_bytes && ca.dirty_nodes == cb.dirty_nodes,
+          "interleaved write batch");
+    a.Abort();
+    b.Abort();
+    flushed = {};
+    deferred = {};
+    std::map<std::string, std::string> actual, expected;
+    std::string raw_error;
+    Check(RawDiskStateSnapshot(directory + "/flushed", actual, &raw_error), "flushed snapshot: " + raw_error);
+    Check(RawDiskStateSnapshot(directory + "/deferred", expected, &raw_error), "deferred snapshot: " + raw_error);
+    Check(actual == expected, "interleaved stored coins, nodes, metadata and undo equal");
+    // The staged undo restores the seeded state exactly.
+    for (const char *name : {"/flushed", "/deferred"}) {
+        DiskStateStore store;
+        Ok(DiskStateStore::Open(directory + name, options, Meta(0), store, error), error, "interleaved reopen");
+        Ok(store.Disconnect(Id(2), error), error, "interleaved disconnect");
+    }
+    actual.clear();
+    expected.clear();
+    Check(RawDiskStateSnapshot(directory + "/flushed", actual, &raw_error), "flushed undo snapshot: " + raw_error);
+    Check(RawDiskStateSnapshot(directory + "/deferred", expected, &raw_error), "deferred undo snapshot: " + raw_error);
+    Check(actual == expected, "interleaved undo restores equal stored state");
+}
 void FinalizedOverlayPreparationCases(const std::string &directory) {
     // Exercise both sides of the preparation threshold, uneven worker chunks,
     // and both commit overloads against the original serial mutation API.
@@ -933,6 +1034,7 @@ int main(int argc, char **argv) {
     }
 #endif
     FinalizedOverlayPreparationCases(path + "/finalized-overlay");
+    InterleavedReadFlushCases(path + "/interleaved-flush");
     if (argc == 2 && std::string(argv[1]) == "--overlay-only") {
         std::filesystem::remove_all(path);
         std::cout << "V2 finalized overlay preparation cases passed\n";

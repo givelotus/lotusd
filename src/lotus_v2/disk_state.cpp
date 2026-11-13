@@ -1860,7 +1860,11 @@ struct DiskStateTransaction::Impl {
     void ClearNode(const Path &path) {
         auto it = node_cache.find(path);
         if (it != node_cache.end()) {
-            if (!it->second.in_db) {
+            // A node created by this transaction can be forgotten only if no
+            // flush (a read, proof, root query or Stats call) has staged it.
+            // Once staged, its removal must be staged too, or the commit
+            // writes an orphan record that no tree path reaches.
+            if (!it->second.in_db && !changes.count(path.Key())) {
                 node_cache.erase(it);
                 return;
             }
