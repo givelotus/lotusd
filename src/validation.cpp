@@ -36,6 +36,7 @@
 #include <node/blockstorage.h>
 #include <node/metrics.h>
 #include <node/snapshot.h>
+#include <node/v2_block_undo.h>
 #include <node/utxo_snapshot.h>
 #include <policy/block/parkingpolicy.h>
 #include <policy/block/preconsensus.h>
@@ -5004,6 +5005,7 @@ bool Chainstate::PeelFastSyncBlock(
             return false;
         }
 
+        blockundo.parent_monetary_state = undo_msg.parent_monetary_state;
         if (!pindex->nStatus.hasUndo()) {
             BlockValidationState undo_state;
             if (!m_blockman.WriteBlockUndo(blockundo, undo_state, *pindex)) {
@@ -7029,6 +7031,9 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         return state.Error(error.what());
     }
 
+    if (!V2UndoParentMonetary(*pindex, blockundo.parent_monetary_state)) {
+        return state.Error("V2 parent monetary state unavailable for undo");
+    }
     if (!m_blockman.WriteBlockUndo(blockundo, state, *pindex)) {
         return false;
     }
