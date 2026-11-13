@@ -11,6 +11,7 @@
 #include "round_driver.h"
 #include "vote_script.h"
 #include <array>
+#include <optional>
 
 using snowstorm::PeerId;
 using snowstorm::ShortId;
@@ -143,8 +144,9 @@ BOOST_AUTO_TEST_CASE(T37_w_and_root_follow_preference_and_a_flip_clears_the_run)
 }
 
 // Mutation: the conflict rule's y>K/2 replaced by t_in or t_out fails the 65/35 arms, where only a
-// strict majority counts. Dropping stored-OUT candidates strands the arm where the first arrival
-// loses. An exact half has no arm: what the conflict rule does there is under review (v5.5 delta, F1).
+// strict majority counts. Keeping a stored-OUT member, as v5.40 did, or ordering by TxKey, keeps the
+// wrong member in the arms where the first arrival loses its first round. An exact half has no arm:
+// what the conflict rule does there is under review (v5.5 delta, F1).
 BOOST_AUTO_TEST_CASE(T37_both_sides_of_a_split_at_ninety_sixty_five_and_even) {
     const std::uint32_t k = 37;
     for (const std::uint32_t first_yes : {29U, 21U, 3U, 11U}) { // 90/10, 65/35, and the reverses.
@@ -159,36 +161,44 @@ BOOST_AUTO_TEST_CASE(T37_both_sides_of_a_split_at_ninety_sixty_five_and_even) {
                 ov::ItemState mf = stored(true), ms = stored(false);
                 const ov::RoundContext in_set{true};
                 const auto law = item_law(k);
-                // §8.5: larger margin, then lower key, keeps a member. The other is blocked, and a blocked item
-                // gains no IN run, both as the round starts and once the counters have moved.
-                const auto first_is_kept = [&] {
-                    const auto margin = [](const ov::ItemState &m) { return static_cast<std::int64_t>(m.count_in) - static_cast<std::int64_t>(m.count_out); };
-                    return margin(mf) != margin(ms) ? margin(mf) > margin(ms) : first_lower;
+                // v5.41 §8.5: the candidates are the members stored IN (none is FINAL here), by larger margin, then
+                // the set's incumbent. In a pair, the incumbent is the member last kept, and §5.4 kept the first.
+                bool first_incumbent = true;
+                const auto margin = [](const ov::ItemState &m) { return static_cast<std::int64_t>(m.count_in) - static_cast<std::int64_t>(m.count_out); };
+                const auto kept = [&]() -> std::optional<bool> {
+                    if (mf.stored_in && ms.stored_in) return margin(mf) != margin(ms) ? margin(mf) > margin(ms) : first_incumbent;
+                    if (mf.stored_in || ms.stored_in) return mf.stored_in;
+                    return std::nullopt;
                 };
-                const auto clear_in_run = [](ov::ItemState &m) {
-                    if (m.run_side == ov::Side::in) m.clear_run();
+                // Every member not kept is blocked, and a blocked item gains no IN run, both as the round starts
+                // and once the counters have moved.
+                const auto clear_unkept = [&](std::optional<bool> first_kept) {
+                    for (const bool is_first : {true, false}) {
+                        auto &m = is_first ? mf : ms;
+                        if (first_kept != is_first && m.run_side == ov::Side::in) m.clear_run();
+                    }
                 };
                 // Few rounds, so that neither side reaches FINAL and the contested bound stays far.
                 for (unsigned round = 0; round < 2; ++round) {
                     d.await();
                     vote(d, k, {{idc, k}, {idf, first_yes}, {ids, k - first_yes}});
-                    const bool first_kept_at_start = first_is_kept();
+                    const auto at_start = kept();
                     mf.round(k, first_yes, k - first_yes, law, in_set);
                     ms.round(k, k - first_yes, first_yes, law, in_set);
-                    clear_in_run(first_kept_at_start ? ms : mf);
-                    clear_in_run(first_is_kept() ? ms : mf);
+                    clear_unkept(at_start);
+                    clear_unkept(kept());
+                    if (const auto now = kept()) first_incumbent = *now;
                     const auto after = s.host.stats(s.node);
                     check_item(after, idf, mf);
                     check_item(after, ids, ms);
                 }
                 const auto after = s.host.stats(s.node);
-                const auto margin_f = static_cast<std::int64_t>(mf.count_in) - static_cast<std::int64_t>(mf.count_out);
-                const auto margin_s = static_cast<std::int64_t>(ms.count_in) - static_cast<std::int64_t>(ms.count_out);
-                const bool first_kept = margin_f != margin_s ? margin_f > margin_s : first_lower;
-                BOOST_CHECK(observed(after, first).effective_in == first_kept);
-                BOOST_CHECK(observed(after, second).effective_in == !first_kept);
-                BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(first_kept ? first : second)}));
-                BOOST_CHECK(first_kept == (first_yes > 18));
+                const auto first_kept = kept();
+                BOOST_REQUIRE(first_kept.has_value());
+                BOOST_CHECK(observed(after, first).effective_in == *first_kept);
+                BOOST_CHECK(observed(after, second).effective_in == !*first_kept);
+                BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(*first_kept ? first : second)}));
+                BOOST_CHECK(*first_kept == (first_yes > 18));
             }
         }
     }
