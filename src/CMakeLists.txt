@@ -550,6 +550,7 @@ add_library(common
 	outputtype.cpp
 	policy/policy.cpp
 	primitives/block.cpp
+	primitives/v2_header_roots.cpp
 	protocol.cpp
 	psbt.cpp
 	rpc/rawtransaction_util.cpp
@@ -975,6 +976,7 @@ if(BUILD_CHAINSTATE)
 		pow/aserti32d.cpp
 		pow/pow.cpp
 		primitives/block.cpp
+		primitives/v2_header_roots.cpp
 		primitives/transaction.cpp
 		pubkey.cpp
 		random.cpp

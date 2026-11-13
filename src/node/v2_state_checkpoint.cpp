@@ -5,8 +5,11 @@
 #include <node/v2_state_checkpoint.h>
 
 #include <chain.h>
+#include <lotus_v2/header.h>
+#include <validation.h>
 #include <lotus_v2/sparse_state.h>
 #include <primitives/block.h>
+#include <primitives/v2_header_roots.h>
 #include <util/fs_helpers.h>
 
 #include <algorithm>
@@ -198,4 +201,9 @@ bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
 V2StateCheckpointer &GetV2StateCheckpointer() {
     static V2StateCheckpointer checkpointer;
     return checkpointer;
+}
+
+void RecordV2HeaderRootOf(const CBlockIndex &index) {
+    if (index.hashStateRoot.IsNull() || index.nHeaderVersion != lotus::v2::kHeaderVersion) return;
+    RecordV2HeaderRoot(index.GetBlockHash(), index.nHeight, index.hashStateRoot);
 }
