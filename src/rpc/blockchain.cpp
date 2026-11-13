@@ -3692,7 +3692,7 @@ static RPCHelpMan syncutxoshardswarm() {
         "\nStart an autonomous multi-peer Fast UTXO Shard Sync swarm session for a pivot block.\n",
         {
             {"pivot_blockhash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
-             "The authenticated pivot block hash"},
+             "The block whose state is wanted. A recent block (within 32 of the best header) is the pivot; for an older one the pivot is its ancestor at the newest state checkpoint height, the only older state peers serve"},
             {"peer_ids",
              RPCArg::Type::ARR,
              RPCArg::Optional::OMITTED,
