@@ -12,7 +12,6 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <random.h>
 #include <filesystem>
 
@@ -1535,8 +1534,8 @@ BOOST_AUTO_TEST_CASE(tree_exports_match_utxoset_exports) {
 }
 
 BOOST_AUTO_TEST_CASE(tree_export_cost_does_not_depend_on_coin_count) {
-    // A peer can ask for roots and shards as often as it likes, so the cost
-    // of an answer must not grow with the rest of the coin set. Shard 0x00
+    // A peer can ask for roots and shards as often as it likes, so the work
+    // for an answer must not grow with the rest of the coin set. Shard 0x00
     // holds the same ten coins in both sets; the other coins avoid it.
     ChainId chain_id{};
     chain_id[0] = 0x77;
@@ -1556,28 +1555,30 @@ BOOST_AUTO_TEST_CASE(tree_export_cost_does_not_depend_on_coin_count) {
         }
         return tree;
     };
+    // Tree nodes read for one roots answer and one shard answer.
     auto serve = [&](const std::shared_ptr<const SmtNode> &tree) {
         const Header pivot = MakePivotHeader(chain_id, 150, SmtRoot(tree), monetary);
         std::string error;
-        const auto start = std::chrono::steady_clock::now();
-        for (int i = 0; i < 20; ++i) {
-            UtxoRootsMessage roots;
-            BOOST_REQUIRE(ExportUtxoRootsFromTree(tree, chain_id, pivot, monetary, roots, error));
-            UtxoShardMessage shard;
-            BOOST_REQUIRE(ExportUtxoShardFromTree(tree, roots.pivot_block_id, 8, 0x00, shard,
-                                                  error));
-            BOOST_REQUIRE_EQUAL(shard.coins.size(), 10U);
-        }
-        return std::chrono::steady_clock::now() - start;
+        size_t roots_visited = 0, shard_visited = 0;
+        UtxoRootsMessage roots;
+        BOOST_REQUIRE(ExportUtxoRootsFromTree(tree, chain_id, pivot, monetary, roots, error,
+                                              &roots_visited));
+        UtxoShardMessage shard;
+        BOOST_REQUIRE(ExportUtxoShardFromTree(tree, roots.pivot_block_id, 8, 0x00, shard, error,
+                                              kMaxUtxoShardLeaves, &shard_visited));
+        BOOST_REQUIRE_EQUAL(shard.coins.size(), 10U);
+        return std::make_pair(roots_visited, shard_visited);
     };
     const auto small = serve(build(2'000));
     const auto large = serve(build(300'000));
-    BOOST_TEST_MESSAGE("20 roots + 20 shard answers: "
-                       << std::chrono::duration_cast<std::chrono::microseconds>(small).count()
-                       << " us with 2,010 coins, "
-                       << std::chrono::duration_cast<std::chrono::microseconds>(large).count()
-                       << " us with 300,010");
-    BOOST_CHECK(large < small * 3 + std::chrono::milliseconds(20));
+    BOOST_TEST_MESSAGE("nodes read for roots/shard: " << small.first << "/" << small.second
+                       << " with 2,010 coins, " << large.first << "/" << large.second
+                       << " with 300,010");
+    // At most eight nodes down to each of the 256 depth-8 subtrees.
+    BOOST_CHECK_LE(large.first, 256U * 8);
+    BOOST_CHECK_LE(small.first, 256U * 8);
+    // The same ten coins under the same path, however large the rest.
+    BOOST_CHECK_EQUAL(large.second, small.second);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
