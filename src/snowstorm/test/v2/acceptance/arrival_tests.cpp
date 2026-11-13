@@ -791,4 +791,68 @@ BOOST_AUTO_TEST_CASE(T33_pair_alone_freezes_at_most_one_side_per_node_and_the_ne
     for (NodeId n = 0; n < split.nodes; ++n) BOOST_CHECK(split.host.ledger(n).frozen.front().overlay_root == oracle_root(key_set({split.one})));
 }
 
+// v5.41 §8.5: "A stored-OUT member is never a candidate, whatever its votes", so a member no node voted IN reaches no
+// batch. Node 0 alone admits M, and every other node's fetch of M from node 0 is slow, so its 37 peers vote NO and M
+// reaches FINAL-out at node 0 (§8.4) before any peer captures it, and an epoch freezes there without it. Then R, a rival of M, arrives everywhere, and M's
+// bodies arrive at the peers afterwards, stored OUT. With M's lower TxKey, v5.40's stored-OUT candidates and key order
+// put M in W with no vote. Mutation: keeping a stored-OUT member puts M in a batch or splits the nodes' roots.
+BOOST_AUTO_TEST_CASE(T27_a_member_no_node_voted_in_reaches_no_batch_on_thirty_eight_nodes) {
+    std::uint64_t seed = 0x2741;
+    while (!(key_of(make_body(seed + 1)) < key_of(make_conflict(seed + 2, make_body(seed + 1))))) seed += 10;
+    const auto A = make_body(seed), M = make_body(seed + 1), R = make_conflict(seed + 2, M);
+    Host host(seed);
+    for (std::uint64_t i = 1; i <= MIN_NODES; ++i) host.add_node(default_config(64, i), tip_with({A}));
+    std::vector<Connection> links;
+    for (NodeId a = 0; a < MIN_NODES; ++a) {
+        for (NodeId b = a + 1; b < MIN_NODES; ++b) links.push_back(host.connect(a, b));
+    }
+    BodyRule slow;
+    slow.body = M;
+    slow.result_delay = 20000000;
+    for (const auto &link : links) {
+        if (link.left == 0) host.body_rule(link.right, link.right_peer, host.id_of(link.right, M), slow);
+    }
+    // After the links: an admission delivers the first tips, and §8.1 decides on/off there.
+    const auto D = make_body(seed + 3);
+    for (NodeId n = 0; n < MIN_NODES; ++n) host.admit(n, D);
+    host.admit(0, M);
+    const auto m_key = key_of(M);
+    // §8.4: unanimous NO from peers that lack it takes M to FINAL-out at node 0, and the round that does it can also end
+    // the epoch, whose rollover returns M with fresh state (§5.4). So wait for a batch at node 0 frozen after M arrived.
+    const auto frozen_before = host.ledger(0).frozen.size();
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return h.ledger(0).frozen.size() > frozen_before; }, host.now() + 15000000));
+    for (NodeId n = 1; n < MIN_NODES; ++n) BOOST_REQUIRE(find_body(host.stats(n), m_key) == nullptr);
+    for (NodeId n = 0; n < MIN_NODES; ++n) host.admit(n, R);
+    // Past the slow fetches, until every node has frozen R or 120 s pass.
+    const auto r_key = key_of(R);
+    const auto froze = [&](const Host &h, NodeId n, const TxKey &key) {
+        for (const auto &f : h.ledger(n).frozen) {
+            for (const auto &entry : f.batch) {
+                if (entry.key == key) return true;
+            }
+        }
+        return false;
+    };
+    host.run_until(
+        [&](const Host &h) {
+            for (NodeId n = 0; n < MIN_NODES; ++n) {
+                if (!froze(h, n, r_key)) return false;
+            }
+            return true;
+        },
+        host.now() + 120000000);
+    for (NodeId n = 0; n < MIN_NODES; ++n) {
+        BOOST_TEST_CONTEXT("node " << n) {
+            BOOST_CHECK(!froze(host, n, m_key));
+            // One root per epoch: every node's batches agree with node 0's, as far as both go.
+            const auto &mine = host.ledger(n).frozen, &first = host.ledger(0).frozen;
+            for (std::size_t i = 0; i < std::min(mine.size(), first.size()); ++i) {
+                BOOST_CHECK_EQUAL(mine[i].epoch, first[i].epoch);
+                BOOST_CHECK(mine[i].overlay_root == first[i].overlay_root);
+            }
+        }
+    }
+    host.audit();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
