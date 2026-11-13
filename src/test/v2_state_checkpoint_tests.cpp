@@ -15,6 +15,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -22,6 +25,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -203,7 +207,11 @@ BOOST_AUTO_TEST_CASE(restart_reads_a_bounded_number_of_files) {
         chain.Extend(1);
         control.Extend(1);
         BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+        const uint64_t inspected = checkpoints.FilesInspected();
         BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+        checkpoints.WaitForIdle();
+        // Only the first call after Open reads state files.
+        if (height > 2) BOOST_CHECK_EQUAL(checkpoints.FilesInspected(), inspected);
         if (height == 21 || height == 41) {
             const auto walk = checkpoints.WalkToCheckpoint(chain.Tip());
             BOOST_CHECK(walk.reached_complete);
@@ -239,7 +247,9 @@ BOOST_AUTO_TEST_CASE(crash_before_rename_keeps_the_old_file) {
     V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 4, .min_bytes = 1ull << 40}};
     checkpoints.Open(dir);
     checkpoints.m_before_rename = [] { return false; };
-    BOOST_CHECK(!checkpoints.AfterFlush(chain.Tip()));
+    BOOST_CHECK(checkpoints.AfterFlush(chain.Tip()));
+    checkpoints.WaitForIdle();
+    BOOST_CHECK_EQUAL(checkpoints.Written(), 0U);
     BOOST_CHECK(fs::exists(tmp));
     BOOST_CHECK(!InspectV2StateFile(dir, tip).complete);
 
@@ -249,7 +259,9 @@ BOOST_AUTO_TEST_CASE(crash_before_rename_keeps_the_old_file) {
     BOOST_CHECK(RootOf(tip) == expected);
 
     checkpoints.m_before_rename = nullptr;
+    BOOST_REQUIRE(RootOf(tip) == expected); // Cached again for the checkpoint.
     BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    checkpoints.WaitForIdle();
     BOOST_CHECK(InspectV2StateFile(dir, tip).complete);
     BOOST_CHECK_EQUAL(checkpoints.WalkToCheckpoint(chain.Tip()).blocks, 0U);
     Restart(dir);
@@ -304,6 +316,7 @@ BOOST_AUTO_TEST_CASE(large_checkpoint_reloads) {
     V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 1, .min_bytes = 1ull << 40}};
     checkpoints.Open(dir);
     BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    checkpoints.WaitForIdle();
     BOOST_REQUIRE(InspectV2StateFile(dir, tip).complete);
     Restart(dir);
     // The parent's file is not needed any more.
@@ -388,6 +401,80 @@ BOOST_AUTO_TEST_CASE(flush_syncs_every_state_file_it_relies_on) {
     BOOST_TEST_MESSAGE(lost << " unsynced files dropped, " << synced.size() << " synced");
     SetV2StatePersistDir(fs::PathToString(dir));
     BOOST_CHECK(RootOf(tip) == expected);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// FlushStateToDisk calls AfterFlush under cs_main. Writing a checkpoint
+// encodes every coin of the state, so it must happen on another thread:
+// AfterFlush returns while the write is held back, having read no file.
+BOOST_AUTO_TEST_CASE(checkpoint_is_written_off_the_calling_thread) {
+    const auto dir = m_path_root / "checkpoint-thread";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 4, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    IndexedChain chain{200'000, 0x7800};
+    chain.Extend(1);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip())); // Counts the files on disk once.
+    chain.Extend(4);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const BlockHash tip = chain.Tip().GetBlockHash();
+
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> started{false};
+    checkpoints.m_before_write = [&] {
+        started = true;
+        released.wait();
+    };
+    const uint64_t inspected = checkpoints.FilesInspected();
+    BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    // Returned with the write not done (it cannot be: it is held back).
+    BOOST_CHECK(!InspectV2StateFile(dir, tip).complete);
+    BOOST_CHECK_EQUAL(checkpoints.FilesInspected(), inspected);
+    release.set_value();
+    checkpoints.WaitForIdle();
+    BOOST_CHECK(started);
+    BOOST_CHECK(InspectV2StateFile(dir, tip).complete);
+    BOOST_CHECK_EQUAL(checkpoints.Written(), 1U);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// The state store calls the written-file observer with its lock released,
+// so a call can be under way when the observer is cleared. Clearing must
+// wait for it: the checkpointer clears its observer in its destructor, and
+// a call still running would use the destroyed checkpointer.
+BOOST_AUTO_TEST_CASE(clearing_the_observer_waits_for_a_call_in_flight) {
+    const auto dir = m_path_root / "observer-in-flight";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    IndexedChain chain{50, 0x7b00};
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    chain.Extend(1);
+    std::promise<void> entered;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> once{false};
+    const int owner = 0;
+    SetV2StateFileWrittenObserver(&owner, [&](const BlockHash &, uint64_t, bool) {
+        if (once.exchange(true)) return;
+        entered.set_value();
+        released.wait();
+    });
+    std::thread flusher([] { FlushV2BlockStatesToDisk(); });
+    entered.get_future().wait();
+    std::atomic<bool> cleared{false};
+    std::thread clearer([&] {
+        ClearV2StateFileWrittenObserver(&owner);
+        cleared = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    BOOST_CHECK(!cleared); // Still waiting for the call in flight.
+    release.set_value();
+    clearer.join();
+    flusher.join();
+    BOOST_CHECK(cleared);
     SetV2StatePersistDir("");
     fs::remove_all(dir);
 }
