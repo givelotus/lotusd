@@ -12,10 +12,9 @@ from test_framework.avatools import (
     can_find_inv_in_poll,
     get_ava_p2p_interface,
 )
-from test_framework.blocktools import create_block, create_coinbase
+from test_framework.blocktools import coinbase_claim, create_block, create_coinbase
 from test_framework.key import ECPubKey
 from test_framework.messages import (
-    XEC,
     AvalancheProofVoteResponse,
     AvalancheVote,
     AvalancheVoteError,
@@ -89,12 +88,6 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
 
         self.generate(node, 1)
 
-        # Get block reward
-        coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
-        block_reward = sum([vout["value"] for vout in coinbase["vout"]])
-        staking_rewards_amount = int(
-            block_reward * XEC * STAKING_REWARDS_COINBASE_RATIO_PERCENT / 100
-        )
 
         avakey = ECPubKey()
         avakey.set(bytes.fromhex(node.getavalanchekey()))
@@ -112,10 +105,9 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
         def create_cb(payout_script, amount, height):
             # Build a coinbase with no staking reward
             cb = create_coinbase(height)
-            # Keep only the block reward output
+            # Keep only the block reward output, which the framework fits to
+            # the block's claim less the other outputs
             cb.vout = cb.vout[:1]
-            # Change the block reward to account for the staking reward
-            cb.vout[0].nValue = int(block_reward * XEC - amount)
             # Add the staking reward output
             if payout_script and amount > 0:
                 cb.vout.append(
@@ -128,20 +120,51 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
             pad_tx(cb)
             return cb
 
-        def new_block(tip, payout_script, amount, expect_accepted=None):
-            # Create a new block paying to the specified payout script
-            cb = create_cb(payout_script, amount, node.getblockcount() + 1)
+        def build_block(tip, payout_script, amount, height, time):
             block = create_block(
-                int(tip, 16), cb, node.getblock(tip)["time"] + 1, version=4
+                int(tip, 16), create_cb(payout_script, amount, height), time, version=4
             )
             block.solve()
+            return block
+
+        def required_staking(block):
+            # A quarter of what the coinbase may claim; these blocks have no
+            # transactions and sweep nothing, so that is the share basis.
+            return (
+                coinbase_claim(block, block.nHeight)
+                * STAKING_REWARDS_COINBASE_RATIO_PERCENT
+                // 100
+            )
+
+        # The amount values don't change the coinbase size, so a probe block
+        # gives the staking reward of every block at the next heights.
+        tip = node.getbestblockhash()
+        staking_rewards_amount = required_staking(
+            build_block(
+                tip,
+                SCRIPT_UNSPENDABLE,
+                1,
+                node.getblockcount() + 1,
+                node.getblock(tip)["time"] + 1,
+            )
+        )
+
+        def new_block(tip, payout_script, amount, expect_accepted=None):
+            # Create a new block paying to the specified payout script
+            block = build_block(
+                tip,
+                payout_script,
+                amount,
+                node.getblockcount() + 1,
+                node.getblock(tip)["time"] + 1,
+            )
             node.submitblock(ToHex(block))
 
             # Check the current tip is what we expect
             matches_policy = (
                 (
                     payout_script == SCRIPT_UNSPENDABLE
-                    and amount >= staking_rewards_amount
+                    and amount >= required_staking(block)
                 )
                 if expect_accepted is None
                 else expect_accepted
@@ -176,7 +199,6 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
 
             return block
 
-        tip = node.getbestblockhash()
         new_block(
             tip,
             SCRIPT_UNSPENDABLE,
@@ -235,11 +257,13 @@ class ABCStakingRewardsPolicyTest(BitcoinTestFramework):
 
         def new_unsubmitted_block(tip, payout_script, amount, height):
             # Create a new block paying to the specified payout script
-            cb = create_cb(payout_script, amount, height)
-            block = create_block(
-                int(tip, 16), cb, node.getblockheader(tip)["time"] + 1, version=4
+            block = build_block(
+                tip,
+                payout_script,
+                amount,
+                height,
+                node.getblockheader(tip)["time"] + 1,
             )
-            block.solve()
 
             # Only submit the header
             node.submitheader(CBlockHeader(block).serialize().hex())

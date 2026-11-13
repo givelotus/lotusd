@@ -160,11 +160,32 @@ bool CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash
 
 constexpr uint64_t kDeltaSnapshotMagic = 0xFFFFFFFFFFFFFFFEULL;
 
-constexpr lotus::v2::MonetaryProfile kDefaultMonetaryProfile{
-    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, lotus::v2::Hash{2}};
-
 lotus::v2::MonetaryState InitialV2MonetaryState() {
     return lotus::v2::GetInitialV2MonetaryState();
+}
+
+/**
+ * Development cost stand-ins (network_profile.h): no launch network has P05
+ * cu weights or C_envelope yet, and only a network that allows the stand-ins
+ * can run at all.
+ */
+uint64_t StandInLinearCost(const CTransaction &tx) {
+    return ::GetSerializeSize(tx) +
+           uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
+}
+
+lotus::v2::MonetaryInteger StandInEnvelopeCost(uint64_t tx_count) {
+    return 138 + tx_count * 64;
+}
+
+// The block cost the monetary EMA accounts, from the block's transactions,
+// coinbase first. Every path that advances the monetary state over a whole
+// block takes its cost from here.
+lotus::v2::MonetaryInteger
+V2BlockCost(const std::vector<uint64_t> &tx_linear_costs) {
+    return lotus::v2::BlockEffectiveCost(
+        StandInEnvelopeCost(tx_linear_costs.size()), tx_linear_costs,
+        NodeV2MonetaryProfile());
 }
 
 
@@ -556,10 +577,8 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     return true;
 }
 
-lotus::v2::MonetaryState
-AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
-                               uint32_t nBits,
-                               const lotus::v2::MonetaryInteger &block_cost) {
+namespace {
+lotus::v2::MonetaryInteger V2WorkFromBits(uint32_t nBits) {
     lotus::v2::Hash pow_limit{};
     pow_limit.fill(0xff);
     lotus::v2::Hash target_hash{};
@@ -575,18 +594,20 @@ AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
             work = 1;
         }
     }
-    const lotus::v2::MonetaryInteger capped_cost =
-        (lotus::v2::RequiredBlockBurn(block_cost,
-                                      parent_mon_state.ema_block_cost,
-                                      kDefaultMonetaryProfile) >
-         parent_mon_state.tail_subsidy)
-            ? lotus::v2::MonetaryInteger(kDefaultMonetaryProfile.ema_min)
-            : block_cost;
+    return work;
+}
+} // namespace
+
+lotus::v2::MonetaryState
+AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
+                               uint32_t nBits,
+                               const lotus::v2::MonetaryInteger &block_cost) {
+    // The next state depends only on the parent, the work and the block cost.
     const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        kDefaultMonetaryProfile, parent_mon_state, work, {},
+        NodeV2MonetaryProfile(), parent_mon_state, V2WorkFromBits(nBits), {},
         /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
-        /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
-        capped_cost);
+        /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, block_cost,
+        block_cost);
     return transition.state;
 }
 
@@ -725,10 +746,7 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
     }
     for (const auto &ptx : block.vtx) {
         const CTransaction &tx = *ptx;
-        const uint64_t linear_cost =
-            uint64_t(tx.GetTotalSize()) +
-            uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
-        tx_linear_costs.push_back(linear_cost);
+        tx_linear_costs.push_back(StandInLinearCost(tx));
         uint64_t resolved_in_value = 0;
         bool all_inputs_resolved = !tx.IsCoinBase();
         if (!tx.IsCoinBase()) {
@@ -831,23 +849,15 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         }
     }
 
-    // C17a deterministic block-level expiry sweep (capped at MAX_EXPIRY_SWEEPS_PER_BLOCK).
-    if (state.utxo_root &&
-        state.utxo_root->min_expiration_height <= nHeight) {
-        const auto expired_coins =
-            lotus::v2::SmtCollectExpired(state.utxo_root, nHeight);
-        for (const auto &exp_coin : expired_coins) {
-            SmtErase(state.utxo_root, exp_coin.outpoint);
-            state.erased_outpoints.push_back(exp_coin.outpoint);
-        }
+    // The block's expiry sweep, after its own spends.
+    for (const auto &exp_coin :
+         V2BlockExpiredSweep(state.utxo_root, block.vtx, nHeight)) {
+        SmtErase(state.utxo_root, exp_coin.outpoint);
+        state.erased_outpoints.push_back(exp_coin.outpoint);
     }
 
-    const lotus::v2::MonetaryInteger envelope_cost =
-        138 + uint64_t(block.vtx.size()) * 64;
-    const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        envelope_cost, tx_linear_costs, kDefaultMonetaryProfile);
-    state.mon_state = AdvanceV2MonetaryStateForBlock(state.mon_state,
-                                                     block.nBits, block_cost);
+    state.mon_state = AdvanceV2MonetaryStateForBlock(
+        state.mon_state, block.nBits, V2BlockCost(tx_linear_costs));
     state.history_frontier = next_history_frontier;
     state.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
         GetActiveV2ChainId(), state.history_frontier);
@@ -887,8 +897,7 @@ void ExtractOverlayTxData(
     std::vector<lotus::v2::Coin> &created_coins) {
     std::memcpy(tx_id.data(), tx.GetId().begin(), 32);
     std::memcpy(tx_hash.data(), tx.GetHash().begin(), 32);
-    linear_cost = uint64_t(tx.GetTotalSize()) +
-                  uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
+    linear_cost = StandInLinearCost(tx);
 
     spent_outpoints.clear();
     if (!tx.IsCoinBase()) {
@@ -950,8 +959,17 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
 }
 } // namespace
 
+CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame) {
+    SpanReader reader{frame};
+    CTransactionRef tx = SharedPtrDeserializer<CTransaction>::Make(reader);
+    if (!reader.empty()) {
+        throw std::ios_base::failure("block transaction frame not consumed");
+    }
+    return tx;
+}
+
 const lotus::v2::MonetaryProfile &NodeV2MonetaryProfile() {
-    return kDefaultMonetaryProfile;
+    return lotus::v2::GetDefaultV2MonetaryProfile();
 }
 
 ScopedV2ChainId::ScopedV2ChainId(const lotus::v2::ChainId &chain_id) noexcept
@@ -1190,15 +1208,18 @@ uint256 ComputeV2StateRootFromOverlay(
             }
         }
     }
+    // The overlay's tree is after the block's spends.
+    const std::vector<lotus::v2::Coin> swept =
+        V2BlockExpiredSweep(overlay.GetUtxoRoot(), {}, nHeight);
+    for (const auto &coin : swept) {
+        SmtErase(final_utxo_root, coin.outpoint);
+    }
     const lotus::v2::Hash utxo_digest = SmtRoot(final_utxo_root);
 
-    const uint64_t cb_linear_cost =
-        coinbase_tx.GetTotalSize() +
-        uint64_t(coinbase_tx.vin.size() * 64 + coinbase_tx.vout.size() * 64);
     const uint64_t cb_eff_cost = lotus::v2::TransactionEffectiveCost(
-        cb_linear_cost, kDefaultMonetaryProfile);
+        StandInLinearCost(coinbase_tx), NodeV2MonetaryProfile());
     const lotus::v2::MonetaryInteger envelope_cost =
-        138 + uint64_t(1 + overlay.GetTxCount()) * 64;
+        StandInEnvelopeCost(1 + overlay.GetTxCount());
     const lotus::v2::MonetaryInteger block_cost =
         envelope_cost + lotus::v2::MonetaryInteger(cb_eff_cost) +
         lotus::v2::MonetaryInteger(overlay.GetSumNonCbEffectiveCost());
@@ -1231,6 +1252,9 @@ uint256 ComputeV2StateRootFromOverlay(
         next_state.history_frontier = *next_history_frontier;
         next_state.parent_hash = parent_block_hash;
         next_state.erased_outpoints = overlay.GetNetErasedOutpoints();
+        for (const auto &coin : swept) {
+            next_state.erased_outpoints.push_back(coin.outpoint);
+        }
         next_state.inserted_coins = overlay.GetNetInsertedCoins();
         for (auto &c : cb_coins) {
             next_state.inserted_coins.push_back(std::move(c));
@@ -1436,14 +1460,11 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             NextHistoryFrontierFromParent(hashPrevBlock, nHeight, parent_frontier)
                 .value_or(lotus::v2::HeaderHistoryFrontier{});
     }
+    const std::shared_ptr<const SmtNode> parent_root = base.utxo_root;
     for (const auto &ptx : non_coinbase_txs) {
         const CTransaction &tx = *ptx;
-        const uint64_t linear_cost =
-            ::GetSerializeSize(tx) +
-            uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
-        base.sum_non_cb_effective_cost +=
-            lotus::v2::TransactionEffectiveCost(linear_cost,
-                                                kDefaultMonetaryProfile);
+        base.sum_non_cb_effective_cost += lotus::v2::TransactionEffectiveCost(
+            StandInLinearCost(tx), NodeV2MonetaryProfile());
         if (!tx.IsCoinBase()) {
             for (const auto &txin : tx.vin) {
                 if (txin.nFlags != 3) {
@@ -1473,7 +1494,30 @@ V2TemplateBaseState BuildV2TemplateBaseState(
             }
         }
     }
+    ApplyV2TemplateExpirySweep(base, parent_root, non_coinbase_txs);
     return base;
+}
+
+void ApplyV2TemplateExpirySweep(
+    V2TemplateBaseState &base, const std::shared_ptr<const SmtNode> &parent_root,
+    std::span<const CTransactionRef> non_coinbase_txs) {
+    base.expired_sweep =
+        V2BlockExpiredSweep(parent_root, non_coinbase_txs, base.height);
+    if (base.expired_sweep.empty()) {
+        return;
+    }
+    if (base.utxo_arena) {
+        auto arena =
+            std::make_shared<lotus::v2::UtxoOverlayArena>(*base.utxo_arena);
+        for (const auto &coin : base.expired_sweep) {
+            arena->EraseOutpoint(coin.outpoint);
+        }
+        base.utxo_arena = std::move(arena);
+    } else {
+        for (const auto &coin : base.expired_sweep) {
+            SmtErase(base.utxo_root, coin.outpoint);
+        }
+    }
 }
 
 uint256 ComputeV2StateRootFromTemplate(
@@ -1529,14 +1573,11 @@ uint256 ComputeV2StateRootFromTemplate(
             }
             utxo_root_hash = SmtRoot(utxo_root);
         }
-        const uint64_t cb_linear_cost =
-            ::GetSerializeSize(coinbase_tx) +
-            uint64_t(coinbase_tx.vin.size() * 64 + coinbase_tx.vout.size() * 64);
         const lotus::v2::MonetaryInteger cb_effective_cost =
-            lotus::v2::TransactionEffectiveCost(cb_linear_cost,
-                                                kDefaultMonetaryProfile);
+            lotus::v2::TransactionEffectiveCost(StandInLinearCost(coinbase_tx),
+                                                NodeV2MonetaryProfile());
         const lotus::v2::MonetaryInteger envelope_cost =
-            138 + uint64_t(1 + base_state.non_cb_tx_count) * 64;
+            StandInEnvelopeCost(1 + base_state.non_cb_tx_count);
         const lotus::v2::MonetaryInteger block_cost =
             envelope_cost + cb_effective_cost +
             base_state.sum_non_cb_effective_cost;
@@ -1630,50 +1671,179 @@ bool ImportV2BlockStateCoinsAndMonetary(
     return true;
 }
 
-lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
-    const CBlock &block,
-    const lotus::v2::MonetaryState &parent_mon_state) {
-    std::vector<uint64_t> tx_linear_costs;
-    tx_linear_costs.reserve(block.vtx.size());
-    for (const auto &ptx : block.vtx) {
-        const CTransaction &tx = *ptx;
-        const uint64_t linear_cost =
-            ::GetSerializeSize(tx) +
-            uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
-        tx_linear_costs.push_back(linear_cost);
-    }
-    lotus::v2::Hash pow_limit{};
-    pow_limit.fill(0xff);
-    lotus::v2::Hash target_hash{};
-    lotus::v2::MonetaryInteger work = 2;
-    if (lotus::v2::DecodeTarget(block.nBits, pow_limit, target_hash)) {
-        lotus::v2::MonetaryInteger target_int = 0;
-        for (size_t i = target_hash.size(); i > 0; --i) {
-            target_int <<= 8;
-            target_int += target_hash[i - 1];
+namespace {
+struct V2BlockMonetaryInputs {
+    std::vector<lotus::v2::MonetaryOrdinaryTx> transactions;
+    lotus::v2::MonetaryInteger coinbase_outputs{0};
+    lotus::v2::MonetaryInteger coinbase_burn{0};
+    uint64_t coinbase_bytes{0};
+    uint64_t frame_prefix_bytes{0};
+    lotus::v2::MonetaryInteger block_cost{0};
+};
+
+// Native output value and explicit burn of a transaction. Token outputs carry
+// token amounts, not native value, and are counted instead.
+void NativeOutputs(const CTransaction &tx,
+                   lotus::v2::MonetaryInteger &outputs,
+                   lotus::v2::MonetaryInteger &burn, uint32_t &tokens) {
+    outputs = 0;
+    burn = 0;
+    tokens = 0;
+    for (const CTxOut &out : tx.vout) {
+        if ((out.nFlags & 0x01) != 0) {
+            ++tokens;
+            continue;
         }
-        work = (lotus::v2::MonetaryInteger(1) << 256) / (target_int + 1);
-        if (work == 0) {
-            work = 1;
+        outputs += out.nValue / SATOSHI;
+        if ((out.nFlags & 0x02) != 0) {
+            burn += out.nValue / SATOSHI;
         }
     }
-    const lotus::v2::MonetaryInteger envelope_cost =
-        138 + uint64_t(block.vtx.size()) * 64;
-    const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        envelope_cost, tx_linear_costs, kDefaultMonetaryProfile);
-    const lotus::v2::MonetaryInteger capped_cost =
-        (lotus::v2::RequiredBlockBurn(block_cost,
-                                      parent_mon_state.ema_block_cost,
-                                      kDefaultMonetaryProfile) >
-         parent_mon_state.tail_subsidy)
-            ? lotus::v2::MonetaryInteger(kDefaultMonetaryProfile.ema_min)
-            : block_cost;
+}
+
+V2BlockMonetaryInputs
+CollectV2BlockMonetaryInputs(const CTransaction &coinbase,
+                             std::span<const CTransactionRef> transactions,
+                             std::span<const Amount> tx_fees) {
+    if (tx_fees.size() != transactions.size()) {
+        throw std::invalid_argument("block fee records");
+    }
+    V2BlockMonetaryInputs inputs;
+    inputs.transactions.reserve(transactions.size());
+    std::vector<uint64_t> linear_costs;
+    linear_costs.reserve(transactions.size() + 1);
+    for (size_t i = 0; i <= transactions.size(); ++i) {
+        const CTransaction &tx = i == 0 ? coinbase : *transactions[i - 1];
+        const uint64_t size = ::GetSerializeSize(tx);
+        inputs.frame_prefix_bytes += GetSizeOfCompactSize(size);
+        linear_costs.push_back(StandInLinearCost(tx));
+        lotus::v2::MonetaryInteger outputs, burn;
+        uint32_t tokens;
+        NativeOutputs(tx, outputs, burn, tokens);
+        if (i == 0) {
+            inputs.coinbase_outputs = outputs;
+            inputs.coinbase_burn = burn;
+            inputs.coinbase_bytes = size;
+            continue;
+        }
+        const Amount fee = tx_fees[i - 1];
+        if (fee < Amount::zero() || tokens > 65535) {
+            throw std::invalid_argument("ordinary fee record");
+        }
+        lotus::v2::MonetaryOrdinaryTx record;
+        record.native_outputs = outputs;
+        record.native_inputs = outputs + fee / SATOSHI;
+        record.serialized_bytes = size;
+        record.token_outputs = static_cast<uint16_t>(tokens);
+        record.explicit_native_burn = burn;
+        inputs.transactions.push_back(std::move(record));
+    }
+    inputs.block_cost = V2BlockCost(linear_costs);
+    return inputs;
+}
+} // namespace
+
+lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
+    const CBlock &block, const lotus::v2::MonetaryState &parent_mon_state,
+    std::span<const Amount> tx_fees, size_t expired_swept_count,
+    Amount expired_burned) {
+    if (block.vtx.empty()) {
+        throw std::invalid_argument("block without coinbase");
+    }
+    const V2BlockMonetaryInputs inputs = CollectV2BlockMonetaryInputs(
+        *block.vtx[0], std::span(block.vtx).subspan(1), tx_fees);
+    if (expired_burned < Amount::zero()) {
+        throw std::invalid_argument("expired burned atoms width");
+    }
+    return lotus::v2::AdvanceMonetary(
+        NodeV2MonetaryProfile(), parent_mon_state, V2WorkFromBits(block.nBits),
+        inputs.transactions, inputs.coinbase_outputs, inputs.coinbase_burn,
+        inputs.coinbase_bytes, inputs.frame_prefix_bytes, inputs.block_cost,
+        inputs.block_cost, expired_swept_count,
+        lotus::v2::MonetaryInteger(expired_burned / SATOSHI));
+}
+
+Amount V2OrdinaryFeeFloor(const CTransaction &tx) {
+    lotus::v2::MonetaryInteger outputs, burn;
+    uint32_t tokens;
+    NativeOutputs(tx, outputs, burn, tokens);
+    const lotus::v2::MonetaryInteger floor = lotus::v2::OrdinaryFeeFloor(
+        ::GetSerializeSize(tx), tokens, NodeV2MonetaryProfile());
+    if (floor > lotus::v2::MonetaryInteger(MAX_MONEY / SATOSHI)) {
+        return MAX_MONEY;
+    }
+    return floor.convert_to<int64_t>() * SATOSHI;
+}
+
+std::vector<lotus::v2::Coin>
+V2BlockExpiredSweep(const std::shared_ptr<const SmtNode> &utxo_root,
+                    std::span<const CTransactionRef> transactions,
+                    uint64_t nHeight) {
+    if (!utxo_root || utxo_root->min_expiration_height > nHeight) {
+        return {};
+    }
+    std::unordered_set<lotus::v2::Outpoint, lotus::v2::OutpointHasher> spent;
+    for (const CTransactionRef &tx : transactions) {
+        if (tx->IsCoinBase()) {
+            continue;
+        }
+        for (const CTxIn &txin : tx->vin) {
+            if (txin.nFlags == 3) {
+                continue;
+            }
+            lotus::v2::Outpoint op{};
+            std::memcpy(op.tx_id.data(), txin.prevout.GetTxId().begin(), 32);
+            op.index = txin.prevout.GetN();
+            spent.insert(op);
+        }
+    }
+    return lotus::v2::SmtCollectExpired(
+        utxo_root, nHeight, lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK,
+        /*leaf_visits=*/nullptr,
+        [&](const lotus::v2::Outpoint &op) { return spent.count(op) > 0; });
+}
+
+static Amount ClaimAmount(const lotus::v2::MonetaryInteger &atoms,
+                          const char *what) {
+    if (atoms < 0 || atoms > lotus::v2::MonetaryInteger(MAX_MONEY / SATOSHI)) {
+        throw std::invalid_argument(what);
+    }
+    return atoms.convert_to<int64_t>() * SATOSHI;
+}
+
+V2CoinbaseClaim V2CoinbaseClaimOf(const CTransaction &coinbase,
+                                  std::span<const CTransactionRef> transactions,
+                                  std::span<const Amount> tx_fees,
+                                  uint32_t nBits,
+                                  const lotus::v2::MonetaryState &parent_mon_state,
+                                  size_t expired_swept_count) {
+    const V2BlockMonetaryInputs inputs =
+        CollectV2BlockMonetaryInputs(coinbase, transactions, tx_fees);
+    // With nothing claimed the whole entitlement is underclaimed, which every
+    // rule but the claim itself allows.
     const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        kDefaultMonetaryProfile, parent_mon_state, work, {},
-        /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
-        /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
-        capped_cost);
-    return transition.state;
+        NodeV2MonetaryProfile(), parent_mon_state, V2WorkFromBits(nBits),
+        inputs.transactions, /*coinbase_native_outputs=*/0,
+        /*coinbase_native_burn=*/0, inputs.coinbase_bytes,
+        inputs.frame_prefix_bytes, inputs.block_cost, inputs.block_cost,
+        expired_swept_count);
+    return {ClaimAmount(lotus::v2::CoinbaseClaimLimit(transition),
+                        "coinbase entitlement width"),
+            V2CoinbaseShareBasis(transition)};
+}
+
+Amount V2CoinbaseClaimLimit(const CTransaction &coinbase,
+                            std::span<const CTransactionRef> transactions,
+                            std::span<const Amount> tx_fees, uint32_t nBits,
+                            const lotus::v2::MonetaryState &parent_mon_state) {
+    return V2CoinbaseClaimOf(coinbase, transactions, tx_fees, nBits,
+                             parent_mon_state)
+        .limit;
+}
+
+Amount V2CoinbaseShareBasis(const lotus::v2::MonetaryTransition &transition) {
+    return ClaimAmount(lotus::v2::CoinbaseShareBasis(transition),
+                       "coinbase share basis width");
 }
 
 std::shared_ptr<const SmtNode> GetV2BlockUtxoRoot(const BlockHash &blockHash,

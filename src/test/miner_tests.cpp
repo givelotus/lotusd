@@ -15,7 +15,6 @@
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
-#include <minerfund.h>
 #include <node/blockfitter.h>
 #include <pow/pow.h>
 #include <policy/policy.h>
@@ -180,7 +179,9 @@ void MinerTestingSetup::TestPackageSelection(
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
     tx.vout.resize(1);
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000) * SATOSHI;
+    // The coinbases claim the subsidy less their required underclaim.
+    const Amount first_value = txFirst[0]->vout[0].nValue;
+    tx.vout[0].nValue = first_value - 1000 * SATOSHI;
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
     // This tx has a low fee: 1000 satoshis.
@@ -190,14 +191,14 @@ void MinerTestingSetup::TestPackageSelection(
 
     // This tx has a medium fee: 10000 satoshis.
     tx.vin[0].prevout = COutPoint(txFirst[1]->GetId(), 0);
-    tx.vout[0].nValue = int64_t(5000000000LL - 10000) * SATOSHI;
+    tx.vout[0].nValue = txFirst[1]->vout[0].nValue - 10000 * SATOSHI;
     TxId mediumFeeTxId = tx.GetId();
     AddUnchecked(entry.Fee(10000 * SATOSHI).Time(GetTime()).FromTx(tx));
 
     // This tx has a high fee, but depends on the first transaction.
     tx.vin[0].prevout = COutPoint(parentTxId, 0);
     // 50k satoshi fee.
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000 - 50000) * SATOSHI;
+    tx.vout[0].nValue = first_value - (1000 + 50000) * SATOSHI;
     TxId highFeeTxId = tx.GetId();
     AddUnchecked(entry.Fee(50000 * SATOSHI).Time(GetTime()).FromTx(tx));
 
@@ -215,7 +216,7 @@ void MinerTestingSetup::TestPackageSelection(
     // get included
     tx.vin[0].prevout = COutPoint(highFeeTxId, 0);
     // 0 fee.
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000 - 50000) * SATOSHI;
+    tx.vout[0].nValue = first_value - (1000 + 50000) * SATOSHI;
     TxId freeTxId = tx.GetId();
     AddUnchecked(entry.Fee(Amount::zero()).FromTx(tx));
     BOOST_CHECK(!m_node.mempool->isAvalancheFinalizedPreConsensus(freeTxId));
@@ -225,7 +226,7 @@ void MinerTestingSetup::TestPackageSelection(
 
     tx.vin[0].prevout = COutPoint(freeTxId, 0);
     tx.vout[0].nValue =
-        int64_t(5000000000LL - 1000 - 50000) * SATOSHI - feeToUse;
+        first_value - (1000 + 50000) * SATOSHI - feeToUse;
     TxId highFeeDecendantTxId = tx.GetId();
     AddUnchecked(entry.Fee(feeToUse).FromTx(tx));
     BOOST_CHECK(!m_node.mempool->isAvalancheFinalizedPreConsensus(
@@ -295,7 +296,11 @@ void MinerTestingSetup::TestBasicMining(
         AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
     BOOST_CHECK(pblocktemplate);
 
-    const Amount BLOCKSUBSIDY = 50 * COIN;
+    // What the fixture's coinbases claim: the subsidy less the required
+    // underclaim. The declared fees below must match the real ones, since a
+    // coin's expiry follows its transaction's fee.
+    const Amount BLOCKSUBSIDY = txFirst[0]->vout[0].nValue;
+    BOOST_REQUIRE(txFirst[1]->vout[0].nValue == BLOCKSUBSIDY);
     const Amount LOWFEE = CENT;
     const Amount HIGHFEE = COIN;
     const Amount HIGHERFEE = 4 * COIN;
@@ -716,24 +721,42 @@ void MinerTestingSetup::TestPrioritisedMining(
     tx.vin[0].prevout = COutPoint{txFirst[0]->GetId(), 0};
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vout.resize(1);
-    const int64_t fiveBillion = 5000000000;
+    // Each coinbase claims the subsidy less its required underclaim; the
+    // fixture's coinbases are the same size, so they claim the same.
+    const int64_t coinbaseValue = txFirst[0]->vout[0].nValue / SATOSHI;
+    for (const CTransactionRef &coinbase : txFirst) {
+        BOOST_REQUIRE_EQUAL(coinbase->vout[0].nValue / SATOSHI, coinbaseValue);
+    }
+    // A block may not hold a transaction paying less than the consensus floor
+    // of one atom per byte, so the "free" transactions below pay exactly that,
+    // and these cases raise the block minimum above it. The size doesn't
+    // depend on the output value.
+    struct RestoreBlockMinFeeRate {
+        CFeeRate saved = blockMinFeeRate;
+        ~RestoreBlockMinFeeRate() { blockMinFeeRate = saved; }
+    } restore_block_min_fee_rate;
+    blockMinFeeRate = CFeeRate(2 * DEFAULT_BLOCK_MIN_TX_FEE_PER_KB);
+    const auto pay_fee_floor = [](CMutableTransaction &t, Amount input) {
+        const Amount floor_fee = int64_t(::GetSerializeSize(t)) * SATOSHI;
+        t.vout[0].nValue = input - floor_fee;
+        return floor_fee;
+    };
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
-    const TxId hashFreePrioritisedTx =
-        finalizePrioritizedTx(tx, Amount::zero(), 5 * COIN);
+    // The fee floor only
+    Amount floor_fee = pay_fee_floor(tx, coinbaseValue * SATOSHI);
+    const TxId hashFreePrioritisedTx = finalizePrioritizedTx(tx, floor_fee, 5 * COIN);
 
     // This tx has a low fee: 1000 satoshis
     tx.vin[0].prevout = COutPoint{txFirst[1]->GetId(), 0};
-    tx.vout[0].nValue = (fiveBillion - 1000) * SATOSHI;
+    tx.vout[0].nValue = (coinbaseValue - 1000) * SATOSHI;
     // save this txid for later use
     const TxId hashParentTx =
         finalizePrioritizedTx(tx, 1000 * SATOSHI, Amount::zero());
 
     // This tx has a medium fee: 10000 satoshis
     tx.vin[0].prevout = COutPoint{txFirst[2]->GetId(), 0};
-    tx.vout[0].nValue = (fiveBillion - 10000) * SATOSHI;
+    tx.vout[0].nValue = (coinbaseValue - 10000) * SATOSHI;
     const TxId hashMediumFeeTx =
         finalizePrioritizedTx(tx, 10000 * SATOSHI, -5 * COIN);
     BOOST_CHECK(
@@ -742,7 +765,7 @@ void MinerTestingSetup::TestPrioritisedMining(
     // This tx also has a low fee, but is prioritised
     tx.vin[0].prevout = COutPoint{hashParentTx, 0};
     // 1000 satoshi fee
-    tx.vout[0].nValue = (fiveBillion - 1000 - 1000) * SATOSHI;
+    tx.vout[0].nValue = (coinbaseValue - 1000 - 1000) * SATOSHI;
     const TxId hashPrioritisedChild =
         finalizePrioritizedTx(tx, 1000 * SATOSHI, 2 * COIN);
 
@@ -755,42 +778,46 @@ void MinerTestingSetup::TestPrioritisedMining(
     // When FreeChild is included, FreeChild's prioritisation should also not be
     // included.
     tx.vin[0].prevout = COutPoint{txFirst[3]->GetId(), 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
-    const TxId hashFreeParent =
-        finalizePrioritizedTx(tx, Amount::zero(), 10 * COIN);
+    // The fee floor only
+    floor_fee = pay_fee_floor(tx, coinbaseValue * SATOSHI);
+    const TxId hashFreeParent = finalizePrioritizedTx(tx, floor_fee, 10 * COIN);
 
     tx.vin[0].prevout = COutPoint{hashFreeParent, 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
-    const TxId hashFreeChild =
-        finalizePrioritizedTx(tx, Amount::zero(), 1 * COIN);
+    // The fee floor only
+    floor_fee = pay_fee_floor(tx, tx.vout[0].nValue);
+    const TxId hashFreeChild = finalizePrioritizedTx(tx, floor_fee, 1 * COIN);
 
     tx.vin[0].prevout = COutPoint{hashFreeChild, 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
+    // The fee floor only
+    floor_fee = pay_fee_floor(tx, tx.vout[0].nValue);
     const TxId hashFreeGrandchild =
-        finalizePrioritizedTx(tx, Amount::zero(), Amount::zero());
-    BOOST_CHECK(
-        !m_node.mempool->isAvalancheFinalizedPreConsensus(hashFreeGrandchild));
+        finalizePrioritizedTx(tx, floor_fee, Amount::zero());
+    // Preconsensus finalization applies the mempool's own block minimum,
+    // which is the consensus floor the grandchild pays, so there it is
+    // finalized and mined.
+    BOOST_CHECK_EQUAL(
+        m_node.mempool->isAvalancheFinalizedPreConsensus(hashFreeGrandchild),
+        m_preconsensus);
 
     auto pblocktemplate =
         AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
-    BOOST_REQUIRE_EQUAL(pblocktemplate->block.vtx.size(), 6U);
     std::vector<TxId> txids = {hashFreeParent, hashFreePrioritisedTx,
                                hashFreeChild, hashParentTx,
                                hashPrioritisedChild};
+    if (m_preconsensus) {
+        txids.push_back(hashFreeGrandchild);
+    }
     std::sort(txids.begin(), txids.end());
-    BOOST_CHECK(pblocktemplate->block.vtx[1]->GetId() == txids[0]);
-    BOOST_CHECK(pblocktemplate->block.vtx[2]->GetId() == txids[1]);
-    BOOST_CHECK(pblocktemplate->block.vtx[3]->GetId() == txids[2]);
-    BOOST_CHECK(pblocktemplate->block.vtx[4]->GetId() == txids[3]);
-    BOOST_CHECK(pblocktemplate->block.vtx[5]->GetId() == txids[4]);
+    BOOST_REQUIRE_EQUAL(pblocktemplate->block.vtx.size(), txids.size() + 1);
+    for (size_t i = 0; i < txids.size(); ++i) {
+        BOOST_CHECK(pblocktemplate->block.vtx[i + 1]->GetId() == txids[i]);
+    }
     for (size_t i = 0; i < pblocktemplate->block.vtx.size(); ++i) {
         // The FreeParent and FreeChild's prioritisations should not impact the
         // child.
-        BOOST_CHECK(pblocktemplate->block.vtx[i]->GetId() !=
-                    hashFreeGrandchild);
+        BOOST_CHECK(m_preconsensus ||
+                    pblocktemplate->block.vtx[i]->GetId() !=
+                        hashFreeGrandchild);
         // De-prioritised transaction should not be included.
         BOOST_CHECK(pblocktemplate->block.vtx[i]->GetId() != hashMediumFeeTx);
     }
@@ -798,18 +825,6 @@ void MinerTestingSetup::TestPrioritisedMining(
 
 // NOTE: These tests rely on CreateNewBlock doing its own self-validation!
 void MinerTestingSetup::CreateNewBlock_validity() {
-    struct RestoreMinerFundArg {
-        bool was_set = gArgs.IsArgSet("-enableminerfund");
-        std::string value = gArgs.GetArg("-enableminerfund", "");
-        ~RestoreMinerFundArg() {
-            if (was_set) {
-                gArgs.ForceSetArg("-enableminerfund", value);
-            } else {
-                gArgs.ClearForcedArg("-enableminerfund");
-            }
-        }
-    } restore_miner_fund;
-    gArgs.ForceSetArg("-enableminerfund", "0");
     // Note that by default, these tests run with size accounting enabled.
     GlobalConfig config;
     const CChainParams &chainparams = config.GetChainParams();
@@ -1119,12 +1134,8 @@ std::string ValidateWithCoinbaseVersion(node::NodeContext &node,
         PrepareBlock(GetConfig(), node, CScript() << OP_TRUE);
     LOCK(cs_main);
     CBlockIndex *tip = node.chainman->ActiveTip();
-    // The same payees: the block pays OP_TRUE and the miner fund.
-    std::vector<CScript> payees{CScript() << OP_TRUE};
-    for (const CTxDestination &dest :
-         GetMinerFundWhitelist(node.chainman->GetConsensus())) {
-        payees.push_back(GetScriptForDestination(dest));
-    }
+    // The same payee: the block pays OP_TRUE.
+    const std::vector<CScript> payees{CScript() << OP_TRUE};
     std::vector<CTxOut> outputs;
     for (const CTxOut &out : block->vtx[0]->vout) {
         const auto payee =
@@ -1358,6 +1369,185 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
         "From-Scratch Roots: %.3f ms (%.1fx speedup)",
         create_new_block_ms, overlay_roots_ms, full_roots_ms,
         overlay_roots_ms > 0.0 ? (full_roots_ms / overlay_roots_ms) : 0.0));
+}
+
+// Lotus V2 pays no miner fund: on mainnet, with no Avalanche payees, the
+// template pays everything its coinbase may claim to the miner alone.
+BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
+    BOOST_REQUIRE(Params().GetChainType() == ChainType::MAIN);
+    const CScript minerScript = CScript() << OP_TRUE;
+    Chainstate &chainstate = m_node.chainman->ActiveChainstate();
+    const auto tmpl =
+        node::BlockAssembler(GetConfig(), chainstate, m_node.mempool.get())
+            .CreateNewBlock(V0LeafOutput(Amount::zero(), minerScript));
+    BOOST_REQUIRE(tmpl);
+    const CTransaction &coinbase = *tmpl->block.vtx[0];
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
+    BOOST_CHECK(CoinbaseOutputPaysScript(coinbase.vout[0], minerScript));
+
+    const CBlockIndex *tip =
+        WITH_LOCK(cs_main, return chainstate.m_chain.Tip());
+    std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+    lotus::v2::MonetaryState parent_mon_state;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(tip->GetBlockHash(),
+                                          parent_utxo_root, parent_mon_state));
+    BOOST_CHECK_EQUAL(coinbase.vout[0].nValue,
+                      V2CoinbaseClaimLimit(coinbase, {}, {},
+                                           tmpl->block.nBits,
+                                           parent_mon_state));
+
+    // With a staking winner and a treasury slate, each takes a quarter of
+    // the share basis R and the miner keeps the other half. The block has no
+    // fees and sweeps nothing, so the claim limit is R itself.
+    node::CoinbasePayees payees;
+    payees.staking = CScript() << OP_2;
+    payees.treasurySlate = {CTxOut(1 * SATOSHI, CScript() << OP_3)};
+    CMutableTransaction shared(coinbase);
+    const node::CoinbaseShares shares = node::PayCoinbaseShares(
+        shared, V0LeafOutput(Amount::zero(), minerScript), payees, {}, {},
+        tmpl->block.nBits, parent_mon_state, 0);
+    const Amount basis = shares.claim.share_basis;
+    BOOST_CHECK_EQUAL(shares.claim.limit, basis);
+    BOOST_CHECK_EQUAL(shares.staking, basis / 4);
+    BOOST_REQUIRE_EQUAL(shares.treasury.size(), 1U);
+    BOOST_CHECK_EQUAL(shares.treasury[0].nValue, basis / 4);
+    BOOST_CHECK_EQUAL(shares.miner, basis - 2 * (basis / 4));
+    BOOST_REQUIRE_EQUAL(shared.vout.size(), 3U);
+    BOOST_CHECK(CoinbaseOutputPaysScript(shared.vout[0], minerScript));
+    BOOST_CHECK_EQUAL(shared.vout[0].nValue, shares.miner);
+    // The coinbase is native, so the payees get native outputs too.
+    BOOST_CHECK(!shared.vout[1].IsLegacy());
+    BOOST_CHECK(CoinbaseOutputPaysScript(shared.vout[1], *payees.staking));
+    BOOST_CHECK_EQUAL(shared.vout[1].nValue, shares.staking);
+    BOOST_CHECK(!shared.vout[2].IsLegacy());
+    BOOST_CHECK(CoinbaseOutputPaysScript(shared.vout[2],
+                                         payees.treasurySlate[0].scriptPubKey));
+    BOOST_CHECK_EQUAL(shared.vout[2].nValue, shares.treasury[0].nValue);
+}
+
+namespace {
+struct ShortLifespanSetup : public TestChain100Setup {
+    ShortLifespanSetup()
+        // -regtest so that init's regtest-only check sees the chain.
+        : TestChain100Setup(ChainType::REGTEST,
+                            {"-regtest", "-utxominlifespan=2"}) {}
+};
+} // namespace
+
+// A block built at the height where a coin expires sweeps it and claims the
+// cleaning bounty for it, on top of the subsidy and its half of the fees.
+BOOST_FIXTURE_TEST_CASE(template_at_expiry_height_claims_the_bounty,
+                        ShortLifespanSetup) {
+    const CScript keyScript =
+        GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    const Amount expiringFee = 400 * SATOSHI;
+    const CMutableTransaction expiring = CreateValidMempoolTransaction(
+        m_coinbase_txns[0], 0, 1, coinbaseKey, keyScript,
+        m_coinbase_txns[0]->vout[0].nValue - expiringFee, /*submit=*/false);
+    CreateAndProcessBlock({expiring}, keyScript);
+
+    Chainstate &chainstate = m_node.chainman->ActiveChainstate();
+    const COutPoint expiringOutpoint(expiring.GetId(), 0);
+    const auto created = WITH_LOCK(
+        cs_main, return chainstate.CoinsTip().GetCoin(expiringOutpoint));
+    BOOST_REQUIRE(created);
+    const uint64_t expiry = created->GetExpirationHeight();
+    // Two blocks of minimum lifespan plus one block per atom of fee.
+    BOOST_CHECK_EQUAL(expiry, created->GetHeight() + 2 + 400);
+
+    const int tipHeight = WITH_LOCK(cs_main, return chainstate.m_chain.Height());
+    mineBlocks(int(expiry) - 1 - tipHeight);
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return chainstate.m_chain.Height()),
+                        int(expiry) - 1);
+    BOOST_CHECK(WITH_LOCK(
+        cs_main, return chainstate.CoinsTip().HaveCoin(expiringOutpoint)));
+
+    // A fee of 10,000 atoms leaves 5,000 for the bounty to draw on, so the
+    // bounty for one coin is the full cleaning-crew reward.
+    const Amount fee = 10000 * SATOSHI;
+    CreateValidMempoolTransaction(m_coinbase_txns[1], 0, 2, coinbaseKey,
+                                  keyScript,
+                                  m_coinbase_txns[1]->vout[0].nValue - fee);
+
+    const auto tmpl =
+        node::BlockAssembler(GetConfig(), chainstate, m_node.mempool.get())
+            .CreateNewBlock(OpTrueOutput(Amount::zero()));
+    BOOST_REQUIRE(tmpl);
+    CBlock block = tmpl->block;
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 2U);
+    BOOST_REQUIRE_EQUAL(tmpl->entries[1].fees, fee);
+
+    std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+    lotus::v2::MonetaryState parent_mon_state;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(block.hashPrevBlock,
+                                          parent_utxo_root, parent_mon_state));
+    const auto transactions = std::span(block.vtx).subspan(1);
+    BOOST_CHECK_EQUAL(
+        V2BlockExpiredSweep(parent_utxo_root, transactions, expiry).size(), 1U);
+    const std::vector<Amount> fees{fee};
+    const Amount unswept = V2CoinbaseClaimLimit(*block.vtx[0], transactions,
+                                                fees, block.nBits,
+                                                parent_mon_state);
+    Amount paid = Amount::zero();
+    for (const CTxOut &out : block.vtx[0]->vout) {
+        paid += out.nValue;
+    }
+    BOOST_CHECK_EQUAL(paid, tmpl->coinbaseShares.claim.limit);
+    BOOST_CHECK_EQUAL(paid, unswept + 2000 * SATOSHI);
+
+    const Consensus::Params &params = Params().GetConsensus();
+    while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) {
+        ++block.nNonce;
+    }
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(
+        std::make_shared<const CBlock>(block), true, true, nullptr));
+    LOCK(cs_main);
+    BOOST_CHECK_EQUAL(chainstate.m_chain.Tip()->GetBlockHash(),
+                      block.GetHash());
+    BOOST_CHECK(!chainstate.CoinsTip().HaveCoin(expiringOutpoint));
+}
+
+// The bounty comes out of the burned half of the fees net of token-output
+// burns, G - floor(G/2), not out of floor(F/2): a token output's burn is
+// neither the miner's nor the cleaning crew's.
+BOOST_FIXTURE_TEST_CASE(bounty_draws_on_fees_net_of_token_burns,
+                        TestChain100Setup) {
+    Chainstate &chainstate = m_node.chainman->ActiveChainstate();
+    const auto tmpl =
+        node::BlockAssembler(GetConfig(), chainstate, m_node.mempool.get())
+            .CreateNewBlock(OpTrueOutput(Amount::zero()));
+    BOOST_REQUIRE(tmpl);
+    std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+    lotus::v2::MonetaryState parent_mon_state;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(tmpl->block.hashPrevBlock,
+                                          parent_utxo_root, parent_mon_state));
+
+    // Only its outputs and fee matter here, not whether it spends anything.
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn input(COutPoint(TxId(uint256::ONE), 0));
+    input.nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {0x51};
+    input.vWitnesses = {witness};
+    mtx.vin.push_back(std::move(input));
+    const uint8_t opTrue[1] = {V2_OP_TRUE};
+    lotus::v2::Output token = V0LeafV2Output(1000 * SATOSHI, opTrue);
+    token.flags |= lotus::v2::OUTPUT_FLAG_HAS_TOKEN;
+    token.token_id[0] = 1;
+    mtx.vout = {CTxOut::FromV2Output(token), OpTrueOutput(100000 * SATOSHI)};
+    const std::vector<CTransactionRef> txs{MakeTransactionRef(mtx)};
+    // F = 3000; the token output burns 2 * 546, so G = 1908 and the burned
+    // half of G is 954, below both floor(F/2) = 1500 and the 2000 reward.
+    const std::vector<Amount> fees{3000 * SATOSHI};
+    const CTransaction &coinbase = *tmpl->block.vtx[0];
+    const V2CoinbaseClaim plain = V2CoinbaseClaimOf(
+        coinbase, txs, fees, tmpl->block.nBits, parent_mon_state, 0);
+    const V2CoinbaseClaim swept = V2CoinbaseClaimOf(
+        coinbase, txs, fees, tmpl->block.nBits, parent_mon_state, 1);
+    BOOST_CHECK_EQUAL(plain.limit, plain.share_basis);
+    BOOST_CHECK_EQUAL(swept.share_basis, plain.share_basis);
+    BOOST_CHECK_EQUAL(swept.limit - plain.limit, 954 * SATOSHI);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

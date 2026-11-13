@@ -25,7 +25,7 @@ constexpr size_t MAX_COIN_BYTES = 10085;
 // C17a Deterministic Fee-Backed UTXO Expiry & Fee-Capped Cleaning Crew constants.
 constexpr uint64_t UTXO_MIN_LIFESPAN_BLOCKS = 131400;      // ~3 months at 1-min blocks
 constexpr uint64_t UTXO_MAX_LIFESPAN_BLOCKS = 21024000;    // ~40 years at 1-min blocks (ordinary cap & coinbase lifespan)
-constexpr uint64_t UTXO_RENT_ATOMS_PER_BLOCK = 1;          // 1 atom (10^-8 XPI) per block of lifespan extension
+constexpr uint64_t UTXO_RENT_ATOMS_PER_BLOCK = 1;          // 1 atom (10^-6 XPI) per block of lifespan extension
 constexpr size_t MAX_EXPIRY_SWEEPS_PER_BLOCK = 1024;       // Hard cap on expired UTXO sweeps per block
 constexpr uint64_t CLEANING_CREW_BASE_REWARD_ATOMS = 2000; // 2,000 atoms per swept expired UTXO (capped by block fees)
 
@@ -60,19 +60,27 @@ constexpr uint64_t ComputeTxFeePerSpendableOutput(uint64_t total_fee_atoms,
                : total_fee_atoms / static_cast<uint64_t>(spendable_output_count);
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
-                                             uint64_t fee_per_output = 0) {
+// The minimum lifespan in force. It is UTXO_MIN_LIFESPAN_BLOCKS on every
+// network; regtest may shorten it with -utxominlifespan so that tests can
+// reach expiry without mining three months of blocks.
+uint64_t UtxoMinLifespanBlocks() noexcept;
+// Accepts 2..UTXO_MAX_LIFESPAN_BLOCKS; throws std::invalid_argument otherwise.
+void SetUtxoMinLifespanBlocks(uint64_t blocks);
+
+inline uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
+                                          uint64_t fee_per_output = 0) {
     if (coinbase) {
         return UTXO_MAX_LIFESPAN_BLOCKS;
     }
+    const uint64_t min_lifespan = UtxoMinLifespanBlocks();
     const uint64_t extension = fee_per_output / UTXO_RENT_ATOMS_PER_BLOCK;
-    if (extension >= UTXO_MAX_LIFESPAN_BLOCKS - UTXO_MIN_LIFESPAN_BLOCKS) {
+    if (extension >= UTXO_MAX_LIFESPAN_BLOCKS - min_lifespan) {
         return UTXO_MAX_LIFESPAN_BLOCKS;
     }
-    return UTXO_MIN_LIFESPAN_BLOCKS + extension;
+    return min_lifespan + extension;
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
+inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
                                                bool coinbase,
                                                uint64_t fee_per_output = 0) {
     const uint64_t lifespan = ComputeUtxoLifespanBlocks(coinbase, fee_per_output);
@@ -82,11 +90,11 @@ constexpr uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
     return creation_height + lifespan;
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
+inline uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
     return ComputeUtxoLifespanBlocks(coin.coinbase, coin.fee_per_output);
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
+inline uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
     if (coin.expiration_height != 0) {
         return coin.expiration_height;
     }
@@ -94,16 +102,72 @@ constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
                                        coin.fee_per_output);
 }
 
-constexpr bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
+inline bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
     return block_height >= ComputeUtxoExpirationHeight(coin);
 }
 
-constexpr uint64_t ComputeCleaningCrewBounty(size_t swept_count,
-                                             uint64_t total_block_fees_atoms) {
+// min(m * reward, floor(F/2), G - floor(G/2)) where F is the block's fees and
+// G = F less its token-output burns: the bounty comes out of the burned half.
+constexpr uint64_t ComputeCleaningCrewBounty(
+    size_t swept_count, uint64_t total_block_fees_atoms,
+    uint64_t token_burn_atoms = 0,
+    uint64_t reward_per_sweep = CLEANING_CREW_BASE_REWARD_ATOMS) {
     const uint64_t capped_count = std::min<uint64_t>(
         static_cast<uint64_t>(swept_count), MAX_EXPIRY_SWEEPS_PER_BLOCK);
-    const uint64_t uncapped = capped_count * CLEANING_CREW_BASE_REWARD_ATOMS;
-    return std::min(uncapped, total_block_fees_atoms / 2);
+    const uint64_t uncapped = capped_count * reward_per_sweep;
+    const uint64_t remaining =
+        total_block_fees_atoms > token_burn_atoms
+            ? total_block_fees_atoms - token_burn_atoms
+            : 0;
+    return std::min({uncapped, total_block_fees_atoms / 2,
+                     remaining - remaining / 2});
+}
+
+// A coin an expiry sweep may take, with its sort key.
+struct ExpiryCandidate {
+    uint64_t expiration_height;
+    Hash key; // OutpointKey(coin.outpoint)
+    Coin coin;
+};
+
+// The C17a sweep selection, independent of how the UTXO set is stored: the
+// coins due at block_height (expiration_height <= block_height), in
+// (expiration_height, OutpointKey) order, at most max_sweeps of them.
+//
+// next() yields candidates in nondecreasing expiration_height, ties in any
+// order, and std::nullopt when there are no more. Selection stops reading
+// once it holds max_sweeps coins and every tie of the last height it took,
+// or at the first coin not yet due, so a store with an expiry-ordered index
+// reads only O(max_sweeps + ties) coins.
+template <typename Next>
+std::vector<Coin> SelectExpiredSweep(Next &&next, uint64_t block_height,
+                                     size_t max_sweeps) {
+    std::vector<ExpiryCandidate> taken;
+    if (max_sweeps == 0) {
+        return {};
+    }
+    while (std::optional<ExpiryCandidate> candidate = next()) {
+        if (candidate->expiration_height > block_height ||
+            (taken.size() >= max_sweeps &&
+             candidate->expiration_height > taken.back().expiration_height)) {
+            break;
+        }
+        taken.push_back(std::move(*candidate));
+    }
+    std::sort(taken.begin(), taken.end(),
+              [](const ExpiryCandidate &a, const ExpiryCandidate &b) {
+                  if (a.expiration_height != b.expiration_height) {
+                      return a.expiration_height < b.expiration_height;
+                  }
+                  return a.key < b.key;
+              });
+    const size_t count = std::min(taken.size(), max_sweeps);
+    std::vector<Coin> out;
+    out.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        out.push_back(std::move(taken[i].coin));
+    }
+    return out;
 }
 
 struct ExpirySweepResult {

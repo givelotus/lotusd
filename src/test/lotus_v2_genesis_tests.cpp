@@ -28,11 +28,13 @@ static void CheckPlaceholderGenesis(ChainType type) {
     BOOST_CHECK_EQUAL(genesis.GetHash(),
                       params->GetConsensus().hashGenesisBlock);
 
-    // Valid proof of work on its own, without CheckProofOfWork's genesis
-    // exemption.
-    Consensus::Params consensus = params->GetConsensus();
-    consensus.hashGenesisBlock = BlockHash{};
-    BOOST_CHECK(CheckProofOfWork(genesis.GetHash(), genesis.nBits, consensus));
+    // The Set A genesis target, not yet mined: the node refuses to start on
+    // it (V2NetworkStartupError).
+    BOOST_CHECK_EQUAL(genesis.nBits, 0x1a280830U);
+    BOOST_CHECK_EQUAL(genesis.nNonce, 0U);
+    BOOST_CHECK(V2NetworkStartupError(*params).has_value());
+    // It issues nothing.
+    BOOST_CHECK(genesis.vtx[0]->GetValueOut() == Amount::zero());
 
     DataStream stream{};
     stream << genesis;
@@ -56,7 +58,9 @@ static void CheckPlaceholderGenesis(ChainType type) {
                       "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7a"
                       "fdeda33b");
     BOOST_CHECK_EQUAL(in.prevout.GetN(), 0U);
-    BOOST_CHECK(genesis.vtx[1]->vout[0].nValue == 50 * COIN);
+    // Bitcoin's 50 BTC, as atoms.
+    BOOST_CHECK(genesis.vtx[1]->vout[0].nValue ==
+                int64_t(5'000'000'000) * SATOSHI);
 }
 
 BOOST_AUTO_TEST_CASE(mainnet_placeholder_genesis) {
@@ -71,6 +75,9 @@ BOOST_AUTO_TEST_CASE(regtest_genesis_is_not_placeholder) {
     const auto params = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
     BOOST_CHECK(!params->IsPlaceholderGenesis());
     BOOST_CHECK_EQUAL(params->GenesisBlock().vtx.size(), 1U);
+    BOOST_CHECK(params->GenesisBlock().vtx[0]->GetValueOut() ==
+                Amount::zero());
+    BOOST_CHECK(!V2NetworkStartupError(*params).has_value());
 }
 
 

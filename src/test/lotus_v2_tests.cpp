@@ -2,11 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <coins.h>
 #include <consensus/merkle.h>
+#include <crypto/common.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <key.h>
+#include <lotus_v2/block_wire.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/disk_state.h>
 #include <lotus_v2/fast_sync.h>
@@ -38,6 +41,7 @@
 #include <test/util/random.h>
 #include <test/util/parallel_range.h>
 #include <test/util/setup_common.h>
+#include <streams.h>
 #include <undo.h>
 #include <util/fs.h>
 #include <util/strencodings.h>
@@ -2606,7 +2610,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
     }
 
     // 4. Deterministic sweep ordering by (expiration_height, OutpointKey) and
-    //    MAX_EXPIRY_SWEEPS_PER_BLOCK (1,024) cap across UtxoSet, SmtNode, and CCoinsViewCache
+    //    MAX_EXPIRY_SWEEPS_PER_BLOCK (1,024) cap across UtxoSet and SmtNode
     {
         constexpr size_t kExpiredCount = 1100;
         constexpr size_t kAliveCount = 50;
@@ -2614,8 +2618,6 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
 
         lotus::v2::UtxoSet utxo_set;
         std::shared_ptr<const lotus::v2::SmtNode> smt_root;
-        CCoinsView coins_dummy;
-        CCoinsViewCache coins_cache(&coins_dummy);
 
         for (size_t i = 0; i < kExpiredCount + kAliveCount; ++i) {
             lotus::v2::Coin c{};
@@ -2645,16 +2647,6 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
 
             BOOST_REQUIRE(utxo_set.Insert(c));
             lotus::v2::SmtInsert(smt_root, c);
-
-            const COutPoint cop(
-                TxId(uint256(Span<const uint8_t>(c.outpoint.tx_id.data(), 32))),
-                c.outpoint.index);
-            coins_cache.AddCoin(
-                cop,
-                ::Coin(CTxOut::FromV2Output(c.output),
-                       static_cast<uint32_t>(c.creation_height), c.coinbase,
-                       c.fee_per_output, c.expiration_height),
-                false);
         }
 
         BOOST_CHECK(utxo_set.Root() == lotus::v2::SmtRoot(smt_root));
@@ -2662,13 +2654,10 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         // Sweep 1 at kSweepHeight: must cap at 1,024 in identical canonical order
         const auto sweep1_utxo = utxo_set.SweepExpired(kSweepHeight);
         const auto sweep1_smt = lotus::v2::SmtSweepExpired(smt_root, kSweepHeight);
-        const auto sweep1_cache = coins_cache.SweepExpiredCoins(kSweepHeight);
 
         BOOST_REQUIRE_EQUAL(sweep1_utxo.swept_coins.size(),
                             lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
         BOOST_REQUIRE_EQUAL(sweep1_smt.swept_coins.size(),
-                            lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
-        BOOST_REQUIRE_EQUAL(sweep1_cache.size(),
                             lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
         BOOST_CHECK_EQUAL(sweep1_utxo.burned_value_atoms,
                           sweep1_smt.burned_value_atoms);
@@ -2677,11 +2666,6 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         for (size_t i = 0; i < sweep1_utxo.swept_coins.size(); ++i) {
             BOOST_CHECK(sweep1_utxo.swept_coins[i].outpoint ==
                         sweep1_smt.swept_coins[i].outpoint);
-            const COutPoint expected_cop(
-                TxId(uint256(Span<const uint8_t>(
-                    sweep1_utxo.swept_coins[i].outpoint.tx_id.data(), 32))),
-                sweep1_utxo.swept_coins[i].outpoint.index);
-            BOOST_CHECK(sweep1_cache[i].first == expected_cop);
             if (i > 0) {
                 const uint64_t prev_exp =
                     sweep1_utxo.swept_coins[i - 1].expiration_height;
@@ -2702,14 +2686,10 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         const auto sweep2_utxo = utxo_set.SweepExpired(kSweepHeight + 1);
         const auto sweep2_smt =
             lotus::v2::SmtSweepExpired(smt_root, kSweepHeight + 1);
-        const auto sweep2_cache =
-            coins_cache.SweepExpiredCoins(kSweepHeight + 1);
 
         BOOST_CHECK_EQUAL(sweep2_utxo.swept_coins.size(),
                           kExpiredCount - lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
         BOOST_CHECK_EQUAL(sweep2_smt.swept_coins.size(),
-                          kExpiredCount - lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
-        BOOST_CHECK_EQUAL(sweep2_cache.size(),
                           kExpiredCount - lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
         BOOST_CHECK_EQUAL(utxo_set.Coins().size(), kAliveCount);
         BOOST_CHECK(utxo_set.Root() == lotus::v2::SmtRoot(smt_root));
@@ -2728,6 +2708,10 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         // Capped at MAX_EXPIRY_SWEEPS_PER_BLOCK (1,024 * 2,000 = 2,048,000)
         BOOST_CHECK_EQUAL(lotus::v2::ComputeCleaningCrewBounty(5000, 100000000),
                           2048000ULL);
+        // Token-output burns come out of the fees first: the bounty is at most
+        // the burned half of what remains (10,000 - 9,000 = 1,000 -> 500).
+        BOOST_CHECK_EQUAL(lotus::v2::ComputeCleaningCrewBounty(10, 10000, 9000),
+                          500ULL);
 
         const lotus::v2::MonetaryProfile profile{
             2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, lotus::v2::Hash{9}};
@@ -2787,13 +2771,12 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
                                    50, false, 150000, 281450);
         view.AddCoin(exp_op, orig_exp_coin, false);
 
-        auto swept = view.SweepExpiredCoins(300000);
-        BOOST_REQUIRE_EQUAL(swept.size(), 1U);
+        ::Coin swept_coin;
+        BOOST_REQUIRE(view.SpendCoin(exp_op, &swept_coin));
         BOOST_CHECK(!view.HaveCoin(exp_op));
 
         CBlockUndo block_undo;
-        block_undo.vexpired.push_back(
-            ExpiredCoinUndo{swept[0].first, swept[0].second});
+        block_undo.vexpired.push_back(ExpiredCoinUndo{exp_op, swept_coin});
 
         DataStream undo_stream{};
         undo_stream << block_undo;
@@ -2849,6 +2832,146 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         BOOST_CHECK_EQUAL(udecoded.expired_swept_coins[0].expiration_height,
                           281450ULL);
     }
+}
+
+// P04: a block is Header || transaction_count:u32 || Bytes(Tx)[count], where
+// Bytes() is the transaction's shortest CompactSize byte length and its bytes,
+// and the header's size is the exact encoded length. The standalone codec
+// (lotus_v2::DecodeBlockWire) is the reference for the node's CBlock.
+BOOST_AUTO_TEST_CASE(cblock_serializes_in_p04_layout) {
+    // The regtest genesis: mainnet's carries a legacy transaction, which the
+    // standalone codec doesn't decode.
+    const auto regtest = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
+    const CChainParams &params = *regtest;
+    const ScopedV2ChainId scoped_chain_id(params.V2ChainId());
+    const CBlock &genesis = params.GenesisBlock();
+    DataStream stream{};
+    stream << genesis;
+    const std::vector<uint8_t> wire(UCharCast(stream.data()),
+                                    UCharCast(stream.data()) + stream.size());
+    BOOST_CHECK_EQUAL(genesis.GetSize(), wire.size());
+
+    lotus::v2::FramedBlock framed;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(lotus::v2::DecodeBlockWire(
+                              wire, lotus::v2::DefaultTxProfile,
+                              params.V2ChainId(), framed, error),
+                          error);
+    BOOST_CHECK_EQUAL(framed.transactions.size(), genesis.vtx.size());
+    BOOST_CHECK_EQUAL(framed.wire_bytes, wire.size());
+
+    // The count is a u32, then each transaction follows its frame length.
+    const size_t pos = lotus::v2::HEADER_SIZE;
+    BOOST_CHECK_EQUAL(ReadLE32(wire.data() + pos), genesis.vtx.size());
+    const uint64_t cb_size = ::GetSerializeSize(*genesis.vtx[0]);
+    BOOST_REQUIRE(cb_size < 252);
+    BOOST_CHECK_EQUAL(wire[pos + 4], cb_size);
+
+    CBlock decoded;
+    DataStream in{wire};
+    in >> decoded;
+    BOOST_CHECK(in.empty());
+    BOOST_CHECK_EQUAL(decoded.GetHash(), genesis.GetHash());
+    BOOST_REQUIRE_EQUAL(decoded.vtx.size(), genesis.vtx.size());
+    BOOST_CHECK_EQUAL(decoded.vtx[0]->GetId(), genesis.vtx[0]->GetId());
+
+    // A frame longer than its transaction is refused: each transaction must
+    // consume its frame exactly.
+    std::vector<uint8_t> loose(wire);
+    loose[pos + 4] += 1;
+    loose.push_back(0);
+    DataStream loose_in{loose};
+    CBlock rejected;
+    BOOST_CHECK_THROW(loose_in >> rejected, std::ios_base::failure);
+}
+
+static lotus::v2::Coin ExpiryTestCoin(uint32_t n, uint64_t expiration_height) {
+    lotus::v2::Coin c{};
+    c.outpoint.tx_id[0] = uint8_t(n);
+    c.outpoint.tx_id[1] = uint8_t(n >> 8);
+    c.outpoint.tx_id[2] = uint8_t(n >> 16);
+    c.outpoint.tx_id[3] = 0xE7;
+    c.outpoint.index = n % 5;
+    c.output.flags = 0;
+    c.output.value = 1000 + n;
+    c.output.branches = {lotus::v2::Hash32{1}};
+    c.output.paths = {{0}};
+    c.coinbase = false;
+    c.creation_height = 1;
+    c.creation_parent_mtp = 1000;
+    c.expiration_height = expiration_height;
+    return c;
+}
+
+// With more coins due than one block may sweep, the best-first walk selects
+// the same first 1,024 as collecting every due coin and sorting, and reads
+// only those plus the ties at the last height it takes.
+BOOST_AUTO_TEST_CASE(expiry_sweep_backlog_reads_only_what_it_takes) {
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    std::vector<lotus::v2::ExpiryCandidate> due;
+    constexpr uint64_t kHeight = 100;
+    for (uint32_t n = 0; n < 5000; ++n) {
+        // 3,000 coins due at heights 10..59, 60 per height; 2,000 not due.
+        const uint64_t exp = n < 3000 ? 10 + n % 50 : kHeight + 1 + n % 7;
+        const lotus::v2::Coin coin = ExpiryTestCoin(n, exp);
+        lotus::v2::SmtInsert(root, coin);
+        if (exp <= kHeight) {
+            due.push_back({exp, lotus::v2::OutpointKey(coin.outpoint), coin});
+        }
+    }
+    std::sort(due.begin(), due.end(), [](const auto &a, const auto &b) {
+        return a.expiration_height != b.expiration_height
+                   ? a.expiration_height < b.expiration_height
+                   : a.key < b.key;
+    });
+    BOOST_REQUIRE(due.size() > lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
+
+    size_t leaf_visits = 0;
+    const std::vector<lotus::v2::Coin> swept =
+        lotus::v2::SmtCollectExpired(root, kHeight,
+                                     lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK,
+                                     &leaf_visits);
+    BOOST_REQUIRE_EQUAL(swept.size(), lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK);
+    for (size_t i = 0; i < swept.size(); ++i) {
+        BOOST_CHECK(swept[i].outpoint == due[i].coin.outpoint);
+    }
+    // The 1,024th coin expires at height 27: the walk reads the coins due
+    // at heights 10..27, 1,080 of them, and the one coin after them that
+    // shows no more are due at 27.
+    const uint64_t boundary =
+        due[lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK - 1].expiration_height;
+    BOOST_CHECK_EQUAL(boundary, 27U);
+    const size_t through_boundary = std::count_if(
+        due.begin(), due.end(),
+        [&](const auto &c) { return c.expiration_height <= boundary; });
+    BOOST_CHECK_EQUAL(through_boundary, 1080U);
+    BOOST_CHECK_EQUAL(leaf_visits, through_boundary + 1);
+
+    // With nothing due, nothing is read.
+    BOOST_CHECK(lotus::v2::SmtCollectExpired(root, 9, 1024, &leaf_visits)
+                    .empty());
+    BOOST_CHECK_EQUAL(leaf_visits, 0U);
+}
+
+// Subtree minimums are clamped to 32 bits. The clamp is never above the
+// true minimum, so no due coin is pruned, and the leaf's full height decides.
+BOOST_AUTO_TEST_CASE(expiry_sweep_heights_beyond_32_bits) {
+    const uint64_t far = (uint64_t{1} << 32) + 5;
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::SmtInsert(root, ExpiryTestCoin(1, 10));
+    lotus::v2::SmtInsert(root, ExpiryTestCoin(2, far));
+    BOOST_CHECK_EQUAL(root->min_expiration_height, 10U);
+
+    const auto at_2_32 = lotus::v2::SmtCollectExpired(root, uint64_t{1} << 32);
+    BOOST_REQUIRE_EQUAL(at_2_32.size(), 1U);
+    BOOST_CHECK_EQUAL(at_2_32[0].expiration_height, 10U);
+    BOOST_CHECK_EQUAL(lotus::v2::SmtCollectExpired(root, far).size(), 2U);
+
+    std::shared_ptr<const lotus::v2::SmtNode> far_only;
+    lotus::v2::SmtInsert(far_only, ExpiryTestCoin(2, far));
+    BOOST_CHECK_EQUAL(far_only->min_expiration_height, UINT32_MAX);
+    BOOST_CHECK(lotus::v2::SmtCollectExpired(far_only, far - 1).empty());
+    BOOST_CHECK_EQUAL(lotus::v2::SmtCollectExpired(far_only, far).size(), 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

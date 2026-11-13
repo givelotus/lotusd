@@ -30,7 +30,8 @@ void ValidateProfile(const MonetaryProfile &p) {
     Require(WorkInteger(p.genesis_work) != 0, "zero genesis work anchor");
     Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
     Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
-    Require(p.min_fee_per_kb == 1000, "P05 byte fee rate");
+    Require(p.min_fee_per_kb > 0, "P05 byte fee rate");
+    Require(p.tail_max <= MAX_NATIVE_AMOUNT, "tail maximum above MAX_MONEY");
 }
 Int WorkInteger(const Hash &work) {
     Int value = 0;
@@ -91,12 +92,40 @@ uint64_t AbsoluteTail(const MonetaryProfile &profile, const MonetaryInteger &wor
     return AsU64(std::min(Int(profile.tail_max), std::max(Int(profile.tail_min), raw)), "tail width");
 }
 
+uint64_t BlockSubsidy(const MonetaryProfile &profile,
+                      const MonetaryState &parent) {
+    ValidateProfile(profile);
+    ValidateState(parent);
+    Require(parent.tail_subsidy >= profile.tail_min &&
+            parent.tail_subsidy <= profile.tail_max, "parent tail bounds");
+    const uint64_t paid_tail =
+        AbsoluteTail(profile, WorkInteger(parent.prev_work));
+    Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
+    const uint64_t bootstrap =
+        parent.bootstrap_reserve == 0
+            ? 0
+            : std::max<uint64_t>(
+                  1, ShiftU64(parent.bootstrap_reserve, profile.boot_shift));
+    const Int subsidy = Int(bootstrap) + paid_tail;
+    Require(subsidy <= MAX_NATIVE_AMOUNT, "subsidy above MAX_MONEY");
+    return subsidy.convert_to<uint64_t>();
+}
+
+bool WithinIssuanceBound(const MonetaryProfile &profile,
+                         uint64_t initial_reserve) {
+    return Int(initial_reserve) +
+               Int(ISSUANCE_BOUND_BLOCKS) * profile.tail_max <
+           MAX_NATIVE_AMOUNT;
+}
+
 MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value) {
     ValidateProfile(profile);
     ValidateState(initial);
     Require(coinbase_native_value == 0, "genesis native issuance");
+    Require(WithinIssuanceBound(profile, initial.bootstrap_reserve),
+            "issuance bound reaches MAX_MONEY");
     Require(initial.tail_subsidy >= profile.tail_min &&
             initial.tail_subsidy <= profile.tail_max, "initial tail bounds");
     Require(initial.tail_subsidy == profile.genesis_tail && initial.prev_work == profile.genesis_work, "genesis anchor mismatch");
@@ -124,6 +153,14 @@ MonetaryInteger BlockEffectiveCost(
         Range(result, U128, "block cost width");
     }
     return result;
+}
+
+MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
+                                 uint32_t token_outputs,
+                                 const MonetaryProfile &profile) {
+    ValidateProfile(profile);
+    return std::max(Int(ByteFee(serialized_bytes, profile)),
+                    Int(2) * profile.dust_limit * token_outputs);
 }
 
 MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
@@ -197,10 +234,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     Require(expired_swept_count <= MAX_EXPIRY_SWEEPS_PER_BLOCK,
             "expiry sweep count exceeds block cap");
     Range(expired_burned_atoms, U128, "expired burned atoms width");
-    Require(parent.tail_subsidy >= profile.tail_min &&
-            parent.tail_subsidy <= profile.tail_max, "parent tail bounds");
-    const uint64_t paid_tail = AbsoluteTail(profile, WorkInteger(parent.prev_work));
-    Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
+    const uint64_t subsidy = BlockSubsidy(profile, parent);
     std::vector<Int> fees, token_burns, explicit_burns;
     fees.reserve(transactions.size());
     token_burns.reserve(transactions.size());
@@ -216,8 +250,9 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Int tx_fee = tx.native_inputs - tx.native_outputs;
         Int token_burn = Int(2) * profile.dust_limit * tx.token_outputs;
         Range(token_burn, U128, "token burn width");
-        Require(tx_fee >= ByteFee(tx.serialized_bytes, profile) &&
-                tx_fee >= token_burn, "ordinary fee floor");
+        Require(tx_fee >= OrdinaryFeeFloor(tx.serialized_bytes,
+                                           tx.token_outputs, profile),
+                "ordinary fee floor");
         fees.push_back(tx_fee);
         token_burns.push_back(token_burn);
         explicit_burns.push_back(tx.explicit_native_burn);
@@ -229,15 +264,13 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const size_t capped_swept_count =
         std::min<size_t>(expired_swept_count, MAX_EXPIRY_SWEEPS_PER_BLOCK);
     Int uncapped_bounty =
-        Int(capped_swept_count) * CLEANING_CREW_BASE_REWARD_ATOMS;
+        Int(capped_swept_count) * profile.cleaning_crew_reward;
     Int half_fee = fee / 2;
     Int cleaning_crew_bounty =
         std::min({uncapped_bounty, half_fee, raw_burned_fees});
     Int burned_fees = raw_burned_fees - cleaning_crew_bounty;
-    uint64_t bootstrap = parent.bootstrap_reserve == 0 ? 0 :
-        std::max<uint64_t>(1, ShiftU64(parent.bootstrap_reserve, profile.boot_shift));
+    const uint64_t bootstrap = subsidy - parent.tail_subsidy;
     uint64_t reserve = parent.bootstrap_reserve - bootstrap;
-    uint64_t subsidy = AsU64(Int(bootstrap) + paid_tail, "subsidy width");
     Int entitlement = Int(subsidy) + remaining / 2 + cleaning_crew_bounty;
     Range(entitlement, U128, "coinbase entitlement width");
     uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
@@ -278,6 +311,21 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             expired_burned_atoms,
             cleaning_crew_bounty,
             burned_total};
+}
+
+MonetaryInteger CoinbaseClaimLimit(const MonetaryTransition &transition) {
+    // AdvanceMonetary has checked that the requirement fits the entitlement.
+    return MonetaryInteger(transition.subsidy) +
+           (transition.total_fees - transition.token_burn) / 2 +
+           transition.cleaning_crew_bounty - transition.required_underclaim;
+}
+
+MonetaryInteger CoinbaseShareBasis(const MonetaryTransition &transition) {
+    const MonetaryInteger fee_share =
+        (transition.total_fees - transition.token_burn) / 2;
+    const MonetaryInteger basis = MonetaryInteger(transition.subsidy) +
+                                  fee_share - transition.required_underclaim;
+    return std::max(MonetaryInteger(0), basis);
 }
 
 } // namespace lotus::v2

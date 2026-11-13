@@ -13,6 +13,7 @@
 #include <config.h>
 #include <consensus/amount.h>
 #include <core_io.h>
+#include <crypto/common.h>
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
@@ -681,7 +682,9 @@ BOOST_AUTO_TEST_CASE(pplns_multi_worker_coinbase_splitting_and_block_discovery) 
     }
     BOOST_CHECK_GT(satsA, 0);
     BOOST_CHECK_GT(satsB, 0);
-    BOOST_CHECK_EQUAL(satsA, 3 * satsB);
+    // The reward leaves the block's required underclaim, so it need not split
+    // exactly 3:1; the split rounds to the atom.
+    BOOST_CHECK_LE(std::llabs(satsA - 3 * satsB), 3);
     BOOST_CHECK_EQUAL(satsA + satsB, totalPayout);
 
     // 5. Full block discovery: solve a network-target nonce on split_job and submit
@@ -1147,6 +1150,35 @@ BOOST_AUTO_TEST_CASE(pool_number_parameters_are_unambiguous) {
     UniValue fraction;
     BOOST_REQUIRE(fraction.read("1.5"));
     BOOST_CHECK(refused(fraction));
+}
+
+// P04: block = Header || transaction_count:u32 || Bytes(Tx)[count], where
+// Bytes() is a CompactSize length and the bytes, and the header's size is
+// the exact encoded length of the block.
+BOOST_AUTO_TEST_CASE(unsolved_block_uses_p04_framing) {
+    const Config &config = GetConfig();
+    JSONRPCRequest req;
+    req.context = &m_node;
+    req.strMethod = "getrawunsolvedblock";
+    req.params = UniValue(UniValue::VARR);
+    req.params.push_back(NativeAddress(coinbaseKey));
+    const UniValue res = tableRPC.execute(config, req);
+    const std::vector<uint8_t> wire = ParseHex(res.find_value("blockhex").get_str());
+    BOOST_REQUIRE(wire.size() > lotus::v2::HEADER_SIZE + 4);
+    CBlockHeader header;
+    BOOST_REQUIRE(DecodeHexBlockHeader(
+        header, HexStr(Span{wire}.first(lotus::v2::HEADER_SIZE))));
+    BOOST_CHECK_EQUAL(header.GetSize(), wire.size());
+    size_t pos = lotus::v2::HEADER_SIZE;
+    const uint32_t count = ReadLE32(wire.data() + pos);
+    pos += 4;
+    BOOST_CHECK_EQUAL(count, 1U);
+    for (uint32_t i = 0; i < count && pos < wire.size(); ++i) {
+        SpanReader frame{Span{wire}.subspan(pos)};
+        const uint64_t len = ReadCompactSize(frame);
+        pos += GetSizeOfCompactSize(len) + len;
+    }
+    BOOST_CHECK_EQUAL(pos, wire.size());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -10,7 +10,6 @@
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
 #include <lotus_v2/address.h>
-#include <minerfund.h>
 #include <node/miner.h>
 #include <node/snapshot.h>
 #include <pow/pow.h>
@@ -492,17 +491,12 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
         cached_tmpl->next_height);
     std::vector<CTxOut> coinbase_outputs{
         OpTrueOutput(cached_tmpl->block_reward)};
-    const auto minerFundWhitelist = GetMinerFundWhitelist(consensusParams);
-    if (!minerFundWhitelist.empty()) {
-        const Amount minerFundAmount = GetMinerFundAmount(
-            consensusParams, cached_tmpl->block_reward, nullptr);
-        coinbase_outputs[0].nValue -= minerFundAmount;
-        coinbase_outputs.emplace_back(
-            minerFundAmount,
-            GetScriptForDestination(*minerFundWhitelist.begin()));
-    }
     node::SetCoinbaseOutputs(coinbaseTx, coinbase_outputs);
     node::PadCoinbaseToMinSize(coinbaseTx);
+    // getblocktemplate leaves the block's required underclaim unclaimed.
+    node::FitCoinbaseToClaimLimit(coinbaseTx, 0, cached_tmpl->non_coinbase_txs,
+                                  cached_tmpl->tx_fees, cached_tmpl->nBits,
+                                  cached_tmpl->tip_mon_state);
 
     CBlockHeader header;
     header.nHeaderVersion =
@@ -515,10 +509,9 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
     header.SetBlockTime(tmpl_compact.find_value("curtime").getInt<uint64_t>());
     header.nBits = cached_tmpl->nBits;
     header.nHeight = cached_tmpl->next_height;
-    header.nSize =
-        ::GetSerializeSize(header) +
-        GetSizeOfCompactSize(1 + cached_tmpl->non_coinbase_txs.size()) +
-        ::GetSerializeSize(coinbaseTx) + cached_tmpl->non_cb_serialized_size;
+    header.nSize = ::GetSerializeSize(header) + BLOCK_TX_COUNT_SIZE +
+                   BlockFramedTxSize(::GetSerializeSize(coinbaseTx)) +
+                   cached_tmpl->non_cb_serialized_size;
     header.nNonce = 0;
 
     while (!CheckProofOfWork(header.GetHash(), header.nBits, consensusParams)) {

@@ -37,11 +37,12 @@ MAX_BLOCK_BASE_SIZE = 1000000
 MAX_BLOOM_FILTER_SIZE = 36000
 MAX_BLOOM_HASH_FUNCS = 50
 
-# 1,000,000 XEC in satoshis (legacy BCHA)
-COIN = 100000000
-# 1 XPI in satoshis, the unit RPC amounts are in (the name is inherited)
+# 1 XPI in atoms, as the node's COIN
+COIN = 1000000
+# 1 XPI in atoms, the unit RPC amounts are in (the name is inherited)
 XEC = 1000000
-MAX_MONEY = 21000000 * COIN
+# C16a: the largest valid native amount, 2^62 atoms. It limits amounts, not supply.
+MAX_MONEY = 1 << 62
 
 # Maximum length of incoming protocol messages
 MAX_PROTOCOL_MESSAGE_LENGTH = 2 * 1024 * 1024
@@ -454,6 +455,8 @@ class CTransaction:
         "fHasV2Lock",
         "nV2Lock",
         "_height",
+        "_fit_value",
+        "_fit_block",
     )
 
     def __init__(self, tx=None):
@@ -465,6 +468,8 @@ class CTransaction:
             self.fHasV2Lock = False
             self.nV2Lock = 0
             self._height = None
+            self._fit_value = None
+            self._fit_block = None
         else:
             self.nVersion = tx.nVersion
             self.vin = copy.deepcopy(tx.vin)
@@ -473,6 +478,10 @@ class CTransaction:
             self.fHasV2Lock = getattr(tx, "fHasV2Lock", False)
             self.nV2Lock = getattr(tx, "nV2Lock", 0)
             self._height = getattr(tx, "_height", None)
+            # A copy is the caller's own coinbase: the framework no longer
+            # fits its value.
+            self._fit_value = None
+            self._fit_block = None
 
     def deserialize(self, f):
         raw_version = int.from_bytes(f.read(4), "little")
@@ -1325,13 +1334,25 @@ class CBlock(CBlockHeader):
         super().__init__(header)
         self.vtx: List[CTransaction] = []
 
+    # P04: Header || transaction_count:u32 || Bytes(Tx)[transaction_count],
+    # where Bytes() is the shortest CompactSize byte length and the bytes.
     def deserialize(self, f):
         super().deserialize(f)
-        self.vtx = deser_vector(f, CTransaction)
+        count = int.from_bytes(f.read(4), "little")
+        self.vtx = []
+        for _ in range(count):
+            frame = f.read(deser_compact_size(f))
+            tx = CTransaction()
+            tx.deserialize(BytesIO(frame))
+            self.vtx.append(tx)
         self._auto_size = self.nSize
 
     def serialize(self) -> bytes:
-        return super().serialize() + ser_vector(self.vtx)
+        r = super().serialize() + len(self.vtx).to_bytes(4, "little")
+        for tx in self.vtx:
+            raw = tx.serialize()
+            r += ser_compact_size(len(raw)) + raw
+        return r
 
     def update_size(self):
         self.nSize = len(self.serialize())
@@ -1365,6 +1386,11 @@ class CBlock(CBlockHeader):
         return True
 
     def solve(self):
+        # A framework coinbase (blocktools.create_coinbase) fits its claim to
+        # the block's final transactions.
+        fit = getattr(self.vtx[0], "_fit_block", None) if self.vtx else None
+        if fit is not None:
+            fit(self)
         if (
             self.nHeight == 0
             and self.vtx

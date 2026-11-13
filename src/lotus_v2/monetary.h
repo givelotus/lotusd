@@ -27,7 +27,15 @@ struct MonetaryProfile {
     uint64_t min_fee_per_kb;
     uint64_t genesis_tail;
     Hash genesis_work;
+    // Paid per swept expired coin, within the block's fee limits.
+    uint64_t cleaning_crew_reward = CLEANING_CREW_BASE_REWARD_ATOMS;
 };
+
+// C16a: the largest valid native amount, 2^62 atoms. It limits amounts, not
+// supply; a profile's whole issuance bound must stay below it.
+inline constexpr uint64_t MAX_NATIVE_AMOUNT = uint64_t{1} << 62;
+// Blocks in 1,000 years of 120-second blocks (365.25-day years).
+inline constexpr uint64_t ISSUANCE_BOUND_BLOCKS = 262'980'000;
 
 struct MonetaryOrdinaryTx {
     MonetaryInteger native_inputs{}; // independently resolved u128 aggregate
@@ -56,6 +64,17 @@ struct MonetaryTransition {
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
 uint64_t AbsoluteTail(const MonetaryProfile &, const MonetaryInteger &work);
 
+// S_n = B_n + T_n for the block after the one whose state is parent: the
+// bootstrap payment from the parent's reserve plus the parent's cached tail.
+// Throws std::invalid_argument for an invalid profile or parent state.
+uint64_t BlockSubsidy(const MonetaryProfile &profile,
+                      const MonetaryState &parent);
+
+// C16a issuance bound: the whole reserve plus T_max in every block for 1,000
+// years, R_0 + 262,980,000 * T_max, must be below MAX_NATIVE_AMOUNT.
+bool WithinIssuanceBound(const MonetaryProfile &profile,
+                         uint64_t initial_reserve);
+
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
 MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
@@ -71,6 +90,11 @@ MonetaryInteger BlockEffectiveCost(
     const MonetaryProfile &profile);
 MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
                                   uint64_t ema, const MonetaryProfile &profile);
+// The least fee an ordinary transaction may pay: the byte fee of its
+// serialization, and at least the burn of its token outputs.
+MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
+                                 uint32_t token_outputs,
+                                 const MonetaryProfile &profile);
 
 // This adapter derives output counts and explicit burn values from the native
 // transaction. effects must come from a successful CheckOrdinaryCandidate;
@@ -91,6 +115,15 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const MonetaryInteger &enforce_block_cost,
     size_t expired_swept_count = 0,
     const MonetaryInteger &expired_burned_atoms = 0);
+
+// The most a block's coinbase may claim: its entitlement S_n + floor(G/2)
+// plus the cleaning-crew bounty, less the required underclaim.
+MonetaryInteger CoinbaseClaimLimit(const MonetaryTransition &transition);
+
+// The amount the coinbase's payouts are split from (miner, staker, treasury):
+// S_n + floor(G/2) - U_required, never below zero. The cleaning-crew bounty is
+// not part of it; it goes to the miner on top of the miner's share.
+MonetaryInteger CoinbaseShareBasis(const MonetaryTransition &transition);
 
 inline MonetaryTransition AdvanceMonetaryState(
     const MonetaryProfile &profile, const MonetaryState &parent,

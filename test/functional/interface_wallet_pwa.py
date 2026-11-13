@@ -201,9 +201,17 @@ class WalletPwaTest(BitcoinTestFramework):
             assert_equal(status, 404)
             assert h["content-security-policy"][0].startswith(CSP_START)
 
-        self.log.info("Other methods under /wallet/ are still JSON-RPC's")
-        assert_equal(self.request("HEAD", "/wallet/")[0], 405)
-        assert_equal(self.request("PUT", "/wallet/a.js")[0], 405)
+        # With wallet support /wallet/ is also the multi-wallet JSON-RPC
+        # endpoint, which refuses other methods; without it, the path is only
+        # the app's.
+        if self.is_wallet_compiled():
+            self.log.info("Other methods under /wallet/ are still JSON-RPC's")
+            other_method_status = 405
+        else:
+            self.log.info("Other methods under /wallet/ are not found")
+            other_method_status = 404
+        assert_equal(self.request("HEAD", "/wallet/")[0], other_method_status)
+        assert_equal(self.request("PUT", "/wallet/a.js")[0], other_method_status)
 
     def test_password_login(self):
         self.log.info("A wrong password is refused after a delay")

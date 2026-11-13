@@ -71,9 +71,11 @@ void HandCalculated() {
     auto lower = P; lower.tail_min = 180;
     Check(AbsoluteTail(lower, 1) == 180 && AbsoluteTail(lower, 9) == 200,
           "lower clipping recovery");
-    auto wide = P; wide.genesis_tail = UINT64_MAX; wide.tail_max = UINT64_MAX;
+    // The widest tail a profile may set is MAX_MONEY.
+    auto wide = P; wide.genesis_tail = MAX_NATIVE_AMOUNT;
+    wide.tail_max = MAX_NATIVE_AMOUNT;
     wide.genesis_work = Hash{1};
-    Check(AbsoluteTail(wide, (Int(1) << 256) - 1) == UINT64_MAX,
+    Check(AbsoluteTail(wide, (Int(1) << 256) - 1) == MAX_NATIVE_AMOUNT,
           "wide numerator clamps before narrowing");
     auto zero = P; zero.genesis_work = {};
     Reject([&] { AbsoluteTail(zero, 9); }, "zero genesis anchor");
@@ -151,6 +153,33 @@ void HandCalculated() {
     Check(TransactionEffectiveCost(1, wide_shift) == 1,
           "large profile shift");
     Check(Step(state).state.bootstrap_reserve == 7, "original profile intact");
+}
+// The coinbase payouts are split from R = S_n + floor(G/2) - U_required. The
+// cleaning-crew bounty is not part of R: it raises only what the miner may
+// claim.
+void ShareBasisAndBounty() {
+    const MonetaryState state =
+        InitializeMonetaryGenesis(P, State(9, 200, 9, 4), 0);
+    const MonetaryOrdinaryTx tx{100, 87, 10, 1, 2};
+    const auto plain = AdvanceMonetary(P, state, 9, {tx}, 0, 0, 1, 1, 4, 4);
+    // 202 + floor((13 - 6) / 2) - 140.
+    Check(CoinbaseShareBasis(plain) == 65 && CoinbaseClaimLimit(plain) == 65,
+          "share basis is the net claimable reward");
+    const auto swept =
+        AdvanceMonetary(P, state, 9, {tx}, 0, 0, 1, 1, 4, 4, 1);
+    // min(2000 per coin, floor(13 / 2), the 4 burned fee atoms).
+    Check(swept.cleaning_crew_bounty == 4 &&
+          swept.required_underclaim == plain.required_underclaim,
+          "a sweep with the byte charge binding");
+    Check(CoinbaseShareBasis(swept) == CoinbaseShareBasis(plain) &&
+          CoinbaseClaimLimit(swept) == CoinbaseClaimLimit(plain) + 4,
+          "the bounty goes to the miner only");
+    // Everything claimable can be claimed, and no more.
+    AdvanceMonetary(P, state, 9, {tx}, CoinbaseClaimLimit(swept), 0, 1, 1, 4,
+                    4, 1);
+    Reject([&] { AdvanceMonetary(P, state, 9, {tx}, CoinbaseClaimLimit(swept) + 1,
+                                 0, 1, 1, 4, 4, 1); },
+           "claim beyond the limit");
 }
 void NativeTransactionAdapter() {
     const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
@@ -255,6 +284,7 @@ int main(int argc, char **argv) {
             return EXIT_SUCCESS;
         }
         HandCalculated();
+        ShareBasisAndBounty();
         NativeTransactionAdapter();
         MixedTokenBurnAdapter();
         std::cout << "monetary arithmetic checks passed\n";

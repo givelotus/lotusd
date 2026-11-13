@@ -16,7 +16,9 @@
 #include <primitives/transaction.h>
 #include <serialize.h>
 #include <span>
+#include <limits>
 #include <stdexcept>
+#include <streams.h>
 #include <uint256.h>
 #include <util/time.h>
 
@@ -150,6 +152,20 @@ public:
     void SetSize(uint64_t size) { nSize = size; }
 };
 
+/**
+ * Decode one transaction that must fill frame exactly (P04 block framing).
+ * Throws std::ios_base::failure otherwise.
+ */
+CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame);
+
+/** The bytes a framed transaction of tx_size bytes takes in a block (P04). */
+inline uint64_t BlockFramedTxSize(uint64_t tx_size) {
+    return GetSizeOfCompactSize(tx_size) + tx_size;
+}
+
+/** The size of a block's u32 transaction count (P04). */
+static constexpr uint64_t BLOCK_TX_COUNT_SIZE = 4;
+
 class CBlock : public CBlockHeader {
 public:
     // network and disk
@@ -168,8 +184,47 @@ public:
         *(static_cast<CBlockHeader *>(this)) = header;
     }
 
-    SERIALIZE_METHODS(CBlock, obj) {
-        READWRITE(AsBase<CBlockHeader>(obj), obj.vtx);
+    /**
+     * Lotus V2 block layout (P04): Header || transaction_count:u32 ||
+     * Bytes(Tx)[transaction_count], where Bytes() is the transaction's
+     * shortest CompactSize byte length followed by its bytes. Each transaction
+     * must consume its frame exactly.
+     */
+    template <typename Stream> void Serialize(Stream &s) const {
+        s << AsBase<CBlockHeader>(*this);
+        if (vtx.size() > std::numeric_limits<uint32_t>::max()) {
+            throw std::ios_base::failure("block transaction count");
+        }
+        ser_writedata32(s, static_cast<uint32_t>(vtx.size()));
+        for (const auto &tx : vtx) {
+            WriteCompactSize(s, tx->GetTotalSize());
+            s << *tx;
+        }
+    }
+
+    template <typename Stream> void Unserialize(Stream &s) {
+        s >> AsBase<CBlockHeader>(*this);
+        const uint32_t count = ser_readdata32(s);
+        vtx.clear();
+        // Every frame takes at least one byte, so a count cannot reserve more
+        // than the stream could hold; cap the reservation regardless.
+        vtx.reserve(std::min<uint32_t>(count, 1 << 16));
+        std::vector<uint8_t> frame;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t len = ReadCompactSize(s);
+            if constexpr (ContiguousReadStream<Stream>) {
+                if (len > s.size()) {
+                    throw std::ios_base::failure("block transaction frame");
+                }
+                vtx.push_back(UnserializeFramedTransaction(
+                    {UCharCast(s.data()), size_t(len)}));
+                s.ignore(len);
+            } else {
+                frame.resize(len);
+                s.read(MakeWritableByteSpan(frame));
+                vtx.push_back(UnserializeFramedTransaction(frame));
+            }
+        }
     }
 
     void SetNull() {
@@ -252,6 +307,9 @@ struct V2TemplateBaseState {
     size_t non_cb_tx_count{0};
     uint64_t height{0};
     uint64_t parent_mtp{0};
+    // The block's expiry sweep, already taken out of the tree above
+    // (ApplyV2TemplateExpirySweep).
+    std::vector<lotus::v2::Coin> expired_sweep;
 };
 
 void SetV2StatePersistDir(const std::string &dir_path);
@@ -328,6 +386,15 @@ V2TemplateBaseState BuildV2TemplateBaseState(
 std::optional<lotus::v2::HeaderHistoryFrontier> GetV2NextBlockHistoryFrontier(
     const BlockHash &hashPrevBlock,
     uint64_t nHeight);
+/**
+ * Take the block's expiry sweep, V2BlockExpiredSweep over the parent's tree
+ * parent_root less the template's transactions' spends, out of the
+ * template's tree, and record it in base.expired_sweep.
+ */
+void ApplyV2TemplateExpirySweep(
+    V2TemplateBaseState &base,
+    const std::shared_ptr<const lotus::v2::SmtNode> &parent_root,
+    std::span<const CTransactionRef> non_coinbase_txs);
 uint256 ComputeV2StateRootFromTemplate(
     const V2TemplateBaseState &base_state,
     const CTransaction &coinbase_tx,
@@ -345,9 +412,64 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
     bool is_tip = true);
-lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
-    const CBlock &block,
-    const lotus::v2::MonetaryState &parent_mon_state);
+/**
+ * The block's monetary transition from its real contents: each ordinary
+ * transaction's native fee (tx_fees, in block order after the coinbase), size,
+ * token outputs and explicit burn; the coinbase's native outputs, burn and
+ * size; the expired coins swept and the native value they burn. Throws
+ * std::invalid_argument naming the rule the block breaks.
+ */
+lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
+    const CBlock &block, const lotus::v2::MonetaryState &parent_mon_state,
+    std::span<const Amount> tx_fees, size_t expired_swept_count = 0,
+    Amount expired_burned = Amount::zero());
+/**
+ * The least fee the transaction may pay in a block (C14b): the byte fee of its
+ * serialization, and at least the burn of its token outputs.
+ */
+Amount V2OrdinaryFeeFloor(const CTransaction &tx);
+/**
+ * The expired coins the block at nHeight sweeps, in sweep order: the coins of
+ * the UTXO tree `utxo_root` due at nHeight that the block's transactions
+ * don't spend, at most MAX_EXPIRY_SWEEPS_PER_BLOCK (SelectExpiredSweep).
+ * utxo_root may be the tree before or after the block's transactions, since
+ * a coin a block creates is never due in it. Validation, the block builders
+ * and every state-root path take the sweep from here.
+ */
+std::vector<lotus::v2::Coin>
+V2BlockExpiredSweep(const std::shared_ptr<const lotus::v2::SmtNode> &utxo_root,
+                    std::span<const CTransactionRef> transactions,
+                    uint64_t nHeight);
+
+/**
+ * What a block's coinbase may pay, given its size and outputs (not their
+ * values): `limit`, the most its native outputs may sum to, is the entitlement
+ * plus the cleaning-crew bounty less the required underclaim, max(K, R -
+ * burned fees); `share_basis` is the same without the bounty, the amount the
+ * miner, staker and treasury shares are taken from.
+ */
+struct V2CoinbaseClaim {
+    Amount limit;
+    Amount share_basis;
+};
+/**
+ * The claim of a coinbase for the given block contents; the bounty counts
+ * expired_swept_count swept coins. Throws std::invalid_argument if no
+ * coinbase can satisfy the block.
+ */
+V2CoinbaseClaim V2CoinbaseClaimOf(const CTransaction &coinbase,
+                                  std::span<const CTransactionRef> transactions,
+                                  std::span<const Amount> tx_fees,
+                                  uint32_t nBits,
+                                  const lotus::v2::MonetaryState &parent_mon_state,
+                                  size_t expired_swept_count = 0);
+/** V2CoinbaseClaimOf(...).limit for a block that sweeps no expired coins. */
+Amount V2CoinbaseClaimLimit(const CTransaction &coinbase,
+                            std::span<const CTransactionRef> transactions,
+                            std::span<const Amount> tx_fees, uint32_t nBits,
+                            const lotus::v2::MonetaryState &parent_mon_state);
+/** The share basis of a block whose monetary transition is known. */
+Amount V2CoinbaseShareBasis(const lotus::v2::MonetaryTransition &transition);
 std::shared_ptr<const lotus::v2::SmtNode>
 GetV2BlockUtxoRoot(const BlockHash &blockHash, bool *found_out = nullptr);
 std::optional<CTxOut>

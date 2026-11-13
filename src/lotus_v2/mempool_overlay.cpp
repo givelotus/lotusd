@@ -12,14 +12,43 @@
 #include <atomic>
 #include <cassert>
 #include <cstring>
+#include <optional>
+#include <queue>
 #include <thread>
 
 namespace lotus::v2 {
 
 namespace {
 
-constexpr MonetaryProfile kDefaultMonetaryProfile{
-    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
+// The selected network, its profile when every constant is set, and its
+// genesis state, resolved once when the network is selected.
+struct ActiveMonetaryNetwork {
+    const NetworkMonetaryConstants *constants;
+    std::optional<MonetaryProfile> profile;
+    MonetaryState genesis_state;
+};
+
+ActiveMonetaryNetwork MakeActiveMonetaryNetwork(
+    const NetworkMonetaryConstants &constants) {
+    ActiveMonetaryNetwork active{&constants, std::nullopt,
+                                 GenesisMonetaryState(constants)};
+    if (UnsetMonetaryConstants(constants).empty()) {
+        active.profile = ResolveMonetaryProfile(constants);
+        active.genesis_state =
+            InitializeMonetaryGenesis(*active.profile, active.genesis_state, 0);
+    }
+    return active;
+}
+
+ActiveMonetaryNetwork g_active_monetary_network =
+    MakeActiveMonetaryNetwork(RegtestMonetaryConstants);
+// Parameter construction may run on several threads; each scope is its own.
+thread_local const ActiveMonetaryNetwork *g_scoped_monetary_network = nullptr;
+
+const ActiveMonetaryNetwork &CurrentMonetaryNetwork() noexcept {
+    return g_scoped_monetary_network ? *g_scoped_monetary_network
+                                     : g_active_monetary_network;
+}
 
 /**
  * Reserve room for `extra` more elements while keeping amortized growth.
@@ -456,28 +485,6 @@ ZipSmtFromDepth4(unsigned depth, unsigned prefix,
     return branch;
 }
 
-struct ExpiredLeafCandidate {
-    uint64_t expiration_height;
-    Hash key;
-    Coin coin;
-};
-
-void CollectExpiredSmtAt(const std::shared_ptr<const SmtNode> &node,
-                         uint64_t block_height,
-                         std::vector<ExpiredLeafCandidate> &out) {
-    if (!node || node->min_expiration_height > block_height) {
-        return;
-    }
-    if (node->IsLeaf()) {
-        if (node->coin && IsUtxoExpired(*node->coin, block_height)) {
-            out.push_back({ComputeUtxoExpirationHeight(*node->coin), node->key,
-                           *node->coin});
-        }
-        return;
-    }
-    CollectExpiredSmtAt(node->child[0], block_height, out);
-    CollectExpiredSmtAt(node->child[1], block_height, out);
-}
 
 } // namespace
 
@@ -623,27 +630,58 @@ Hash SmtRoot(const std::shared_ptr<const SmtNode> &root) {
 
 std::vector<Coin> SmtCollectExpired(
     const std::shared_ptr<const SmtNode> &root, uint64_t block_height,
-    size_t max_sweeps) {
+    size_t max_sweeps, size_t *leaf_visits,
+    const std::function<bool(const Outpoint &)> &excluded) {
+    if (leaf_visits) {
+        *leaf_visits = 0;
+    }
     if (!root || max_sweeps == 0 ||
         root->min_expiration_height > block_height) {
         return {};
     }
-    std::vector<ExpiredLeafCandidate> candidates;
-    CollectExpiredSmtAt(root, block_height, candidates);
-    std::sort(candidates.begin(), candidates.end(),
-              [](const ExpiredLeafCandidate &a, const ExpiredLeafCandidate &b) {
-                  if (a.expiration_height != b.expiration_height) {
-                      return a.expiration_height < b.expiration_height;
-                  }
-                  return a.key < b.key;
-              });
-    const size_t count = std::min(candidates.size(), max_sweeps);
-    std::vector<Coin> out;
-    out.reserve(count);
-    for (size_t i = 0; i < count; ++i) {
-        out.push_back(std::move(candidates[i].coin));
-    }
-    return out;
+    // Best-first over a lower bound of each entry's expiration: a subtree's
+    // (u32-clamped, so never above the truth) minimum, or a leaf's exact
+    // height. Leaves therefore come out in nondecreasing expiration.
+    struct Entry {
+        uint64_t bound;
+        const SmtNode *node;
+        bool operator>(const Entry &other) const {
+            return bound > other.bound;
+        }
+    };
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> heap;
+    auto push = [&](const SmtNode *node) {
+        if (!node) {
+            return;
+        }
+        const uint64_t bound =
+            node->IsLeaf() ? ComputeUtxoExpirationHeight(*node->coin)
+                           : uint64_t{node->min_expiration_height};
+        if (bound <= block_height) {
+            heap.push({bound, node});
+        }
+    };
+    push(root.get());
+    auto next = [&]() -> std::optional<ExpiryCandidate> {
+        while (!heap.empty()) {
+            const Entry top = heap.top();
+            heap.pop();
+            if (top.node->IsLeaf()) {
+                if (leaf_visits) {
+                    ++*leaf_visits;
+                }
+                if (excluded && excluded(top.node->coin->outpoint)) {
+                    continue;
+                }
+                return ExpiryCandidate{top.bound, top.node->key,
+                                       *top.node->coin};
+            }
+            push(top.node->child[0].get());
+            push(top.node->child[1].get());
+        }
+        return std::nullopt;
+    };
+    return SelectExpiredSweep(next, block_height, max_sweeps);
 }
 
 ExpirySweepResult SmtSweepExpired(
@@ -669,17 +707,38 @@ Hash EmptyTxRoot() {
     return kEmpty;
 }
 
-const MonetaryProfile &GetDefaultV2MonetaryProfile() noexcept {
-    return kDefaultMonetaryProfile;
+const NetworkMonetaryConstants &ActiveV2MonetaryNetwork() noexcept {
+    return *CurrentMonetaryNetwork().constants;
+}
+
+void SetActiveV2MonetaryNetwork(const NetworkMonetaryConstants &constants) {
+    g_active_monetary_network = MakeActiveMonetaryNetwork(constants);
+}
+
+ScopedV2MonetaryNetwork::ScopedV2MonetaryNetwork(
+    const NetworkMonetaryConstants &constants)
+    : m_previous(g_scoped_monetary_network) {
+    g_scoped_monetary_network =
+        new ActiveMonetaryNetwork(MakeActiveMonetaryNetwork(constants));
+}
+
+ScopedV2MonetaryNetwork::~ScopedV2MonetaryNetwork() noexcept {
+    delete g_scoped_monetary_network;
+    g_scoped_monetary_network =
+        static_cast<const ActiveMonetaryNetwork *>(m_previous);
+}
+
+const MonetaryProfile &GetDefaultV2MonetaryProfile() {
+    const ActiveMonetaryNetwork &active = CurrentMonetaryNetwork();
+    if (!active.profile) {
+        // Throws, naming the constants the network leaves unset.
+        ResolveMonetaryProfile(*active.constants);
+    }
+    return *active.profile;
 }
 
 MonetaryState GetInitialV2MonetaryState() {
-    MonetaryState state{};
-    state.bootstrap_reserve = 9;
-    state.tail_subsidy = 200;
-    state.prev_work[0] = 2;
-    state.ema_block_cost = 4;
-    return InitializeMonetaryGenesis(kDefaultMonetaryProfile, state, 0);
+    return CurrentMonetaryNetwork().genesis_state;
 }
 
 // ============================================================================
@@ -2245,7 +2304,7 @@ bool MempoolOverlayLayer::AddTransaction(
     }
 
     const uint64_t eff_cost =
-        TransactionEffectiveCost(linear_cost, kDefaultMonetaryProfile);
+        TransactionEffectiveCost(linear_cost, GetDefaultV2MonetaryProfile());
 
     tx_tree_.Insert(tx_id, tx_hash, tx_ref, payload_bytes);
     sum_non_cb_effective_cost_ += eff_cost;
@@ -2310,7 +2369,7 @@ size_t MempoolOverlayLayer::AddTransactionBatch(
                             entry.payload_bytes);
         }
         entry.effective_cost =
-            TransactionEffectiveCost(entry.linear_cost, kDefaultMonetaryProfile);
+            TransactionEffectiveCost(entry.linear_cost, GetDefaultV2MonetaryProfile());
         sum_non_cb_effective_cost_ += entry.effective_cost;
 
         for (const auto &op : entry.spent_outpoints) {

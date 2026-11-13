@@ -755,7 +755,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                     prev->mining_template.tx_hex.size();
             size_t prev_idx = 0;
             for (auto &item : selected) {
-                tmpl.non_cb_serialized_size += item.tx->GetTotalSize();
+                tmpl.non_cb_serialized_size +=
+                    BlockFramedTxSize(item.tx->GetTotalSize());
                 if (can_reuse_prev_hex) {
                     const auto &prev_txs =
                         prev->mining_template.non_coinbase_txs;
@@ -950,6 +951,7 @@ void MiningTemplateSnapshot::EnsureRoots() const {
                 .value_or(lotus::v2::HeaderHistoryFrontier{});
             v2_base_state.height = uint64_t(next_height);
             v2_base_state.parent_mtp = uint64_t(parent_mtp);
+            ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root, {});
         } else {
             v2_base_state = BuildV2TemplateBaseState(
                 non_coinbase_txs, prev_block_hash, uint64_t(next_height),
@@ -990,6 +992,8 @@ void MiningTemplateSnapshot::EnsureRoots() const {
                         overlay.GetSumNonCbEffectiveCost();
                     v2_base_state.height = uint64_t(next_height);
                     v2_base_state.parent_mtp = uint64_t(parent_mtp);
+                    ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
+                                               non_coinbase_txs);
                 }
             }
         }
@@ -1028,6 +1032,8 @@ void MiningTemplateSnapshot::EnsureRoots() const {
             overlay.GetSumNonCbEffectiveCost();
         v2_base_state.height = uint64_t(next_height);
         v2_base_state.parent_mtp = uint64_t(parent_mtp);
+        ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
+                                   non_coinbase_txs);
         roots_ready = true;
         return;
     }
@@ -1214,8 +1220,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     dummyHeader.hashPrevBlock = tip->GetBlockHash();
     dummyHeader.SetBlockTime(tip->GetBlockTime());
     next->next_nBits = GetNextWorkRequired(tip, &dummyHeader, chainparams);
-    next->next_subsidy =
-        GetBlockSubsidy(tip->nHeight + 1, *next->consensus_params);
 
     next->prev_header_received_time.fill(0);
     const CBlockIndex *prev_idx = tip;
@@ -1265,6 +1269,11 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
         next->has_utxo_snapshot = GetV2BlockStateSnapshot(
             tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
     }
+    // Without the tip's native state the template claims no subsidy; it stays
+    // valid, and the next snapshot has the state.
+    next->next_subsidy = next->has_utxo_snapshot
+                             ? GetBlockSubsidy(next->tip_mon_state)
+                             : Amount::zero();
 
     if (mempool) {
         LOCK(mempool->cs);

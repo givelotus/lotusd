@@ -18,7 +18,7 @@ from test_framework.avatools import (
     wait_for_proof,
 )
 from test_framework.key import ECKey
-from test_framework.messages import AvalancheProofVoteResponse, AvalancheVote
+from test_framework.messages import XEC, AvalancheProofVoteResponse, AvalancheVote
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -46,7 +46,10 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         [
             f"-avalancheconflictingproofcooldown={conflicting_proof_cooldown}",
             "-avacooldown=0",
-            "-avaminquorumstake=25000",
+            # Quorum counts score, one point per whole 2,000 XPI staked. A
+            # proof of one coinbase, a little under 5,000 XPI, scores 2: ten
+            # proofs make the 20 points of 40,000 XPI.
+            "-avaminquorumstake=40000",
             "-avaminquorumconnectedstakeratio=0.9",
             "-avaproofstakeutxodustthreshold=100",
             "-avaminavaproofsnodecount=0",
@@ -72,7 +75,9 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         def assert_avalancheinfo(expected):
             assert_equal(node.getavalancheinfo(), expected)
 
-        coinbase_amount = Decimal("2500")
+        # Every proof stakes the coinbase of an empty block; they all claim
+        # the same amount.
+        coinbase_amount = Decimal(proof.stakes[0].stake.amount) / XEC
 
         self.log.info("The test node has no proof")
 

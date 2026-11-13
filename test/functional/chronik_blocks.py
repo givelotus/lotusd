@@ -6,7 +6,11 @@ Test Chronik's /blocks/:start_height/:end_height endpoint.
 """
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
-from test_framework.blocktools import GENESIS_BLOCK_HASH, TIME_GENESIS_BLOCK
+from test_framework.blocktools import (
+    GENESIS_BLOCK_HASH,
+    TIME_GENESIS_BLOCK,
+    coinbase_atoms,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -51,12 +55,12 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
             height=0,
             n_bits=0x207FFFFF,
             timestamp=TIME_GENESIS_BLOCK,
-            block_size=316,
+            block_size=320,
             num_txs=1,
             num_inputs=1,
             num_outputs=1,
             sum_input_sats=0,
-            sum_coinbase_output_sats=5000000000,
+            sum_coinbase_output_sats=0,
             sum_normal_output_sats=0,
             sum_burned_sats=0,
         )
@@ -80,12 +84,12 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
                         height=height,
                         n_bits=0x207FFFFF,
                         timestamp=1300000003,
-                        block_size=235,
+                        block_size=node.getblock(block_hashes[height])["size"],
                         num_txs=1,
                         num_inputs=1,
                         num_outputs=1,
                         sum_input_sats=0,
-                        sum_coinbase_output_sats=5000000000,
+                        sum_coinbase_output_sats=coinbase_atoms(node, height),
                         sum_normal_output_sats=0,
                         sum_burned_sats=0,
                     )

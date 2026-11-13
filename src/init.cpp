@@ -44,6 +44,7 @@
 #include <kernel/caches.h>
 #include <logging/values.h>
 #include <lotus_v2/fee_hysteresis.h>
+#include <lotus_v2/sparse_state.h>
 #include <mapport.h>
 #include <mempool_args.h>
 #include <net.h>
@@ -76,6 +77,7 @@
 #include <policy/block/rtt.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
+#include <pow/pow.h>
 #include <rpc/blockchain.h>
 #include <rpc/register.h>
 #include <rpc/server.h>
@@ -537,7 +539,6 @@ void SetupServerArgs(NodeContext &node) {
         "-parkdeepreorg",
         "-automaticunparking",
         "-replayprotectionactivationtime",
-        "-enableminerfund",
         "-chronikallowpause",
         "-chronikcors",
         // GUI args. These will be overwritten by SetupUIArgs for the GUI
@@ -578,6 +579,14 @@ void SetupServerArgs(NodeContext &node) {
                    "Specify directory to hold blocks subdirectory for *.dat "
                    "files (default: <datadir>)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg(
+        "-utxominlifespan=<n>",
+        strprintf("Minimum lifespan of an ordinary UTXO in blocks, so that "
+                  "tests can reach expiry (regtest only, 2 to %u, default: %u)",
+                  lotus::v2::UTXO_MAX_LIFESPAN_BLOCKS,
+                  lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS),
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+        OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-fastprune",
                    "Use smaller block files and lower minimum prune height for "
                    "testing purposes",
@@ -2173,8 +2182,12 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumstake",
         strprintf(
-            "Minimum amount of known stake for a usable quorum (default: %s)",
-            FormatMoney(AVALANCHE_DEFAULT_MIN_QUORUM_STAKE)),
+            "Minimum amount of known stake for a usable quorum (default: %s; "
+            "mainnet and testnet: %s)",
+            FormatMoney(AVALANCHE_DEFAULT_MIN_QUORUM_STAKE),
+            FormatMoney(int64_t(lotus::v2::MainnetMonetaryConstants
+                                    .min_quorum_stake) *
+                        SATOSHI)),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avaminquorumconnectedstakeratio",
@@ -2258,8 +2271,12 @@ void SetupServerArgs(NodeContext &node) {
         OptionsCategory::HIDDEN);
     argsman.AddArg("-avaproofstakeutxodustthreshold",
                    strprintf("Minimum value each stake utxo must have to be "
-                             "considered valid (default: %s)",
-                             avalanche::PROOF_DUST_THRESHOLD),
+                             "considered valid (default: %s; mainnet and "
+                             "testnet: %s)",
+                             FormatMoney(avalanche::PROOF_DUST_THRESHOLD),
+                             FormatMoney(int64_t(lotus::v2::MainnetMonetaryConstants
+                                                     .stake_dust) *
+                                         SATOSHI)),
                    ArgsManager::ALLOW_ANY, OptionsCategory::HIDDEN);
     argsman.AddArg("-avamasterkey",
                    "Master key associated with the proof. If a proof is "
@@ -2644,6 +2661,10 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         return InitError(Untranslated(
             "-testblockconnectpauseheight requires regtest and a positive block height."));
     }
+    if (args.IsArgSet("-utxominlifespan") && chain != ChainType::REGTEST) {
+        return InitError(
+            Untranslated("-utxominlifespan is only supported on regtest."));
+    }
     bilingual_str errors;
     for (const auto &arg : args.GetUnsuitableSectionOnlyArgs()) {
         errors +=
@@ -2929,7 +2950,7 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         }
 
         if (!chainparams.IsTestChain() &&
-            amount != avalanche::PROOF_DUST_THRESHOLD) {
+            amount != int64_t(chainparams.V2Monetary().stake_dust) * SATOSHI) {
             return InitError(_("Avalanche stake UTXO dust threshold can "
                                "only be set on test chains."));
         }
@@ -3001,6 +3022,13 @@ static bool LockDataDirectory(bool probeOnly) {
 }
 
 bool AppInitSanityChecks(const kernel::Context &kernel) {
+    // A Lotus V2 network without its consensus constants or a mined genesis
+    // block can't run. Unit tests skip this step, and so can still run nodes
+    // on such a network's chain parameters.
+    if (const auto error{V2NetworkStartupError(Params())}) {
+        return InitError(Untranslated(*error));
+    }
+
     // Step 4: sanity checks
     auto result{kernel::SanityChecks(kernel)};
     if (!result) {

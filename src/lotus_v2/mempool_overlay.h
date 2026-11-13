@@ -8,6 +8,7 @@
 #include "commitment.h"
 #include "header.h"
 #include "monetary.h"
+#include "network_profile.h"
 #include "output.h"
 #include "sparse_state.h"
 #include "tx_merklix.h"
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -63,9 +65,15 @@ std::shared_ptr<const Coin> SmtFind(const std::shared_ptr<const SmtNode> &root,
 const Coin *SmtFindBorrowed(const SmtNode *root,
                             const Outpoint &outpoint) noexcept;
 Hash SmtRoot(const std::shared_ptr<const SmtNode> &root);
+// The coins a block at block_height sweeps from the tree (SelectExpiredSweep),
+// leaving out any coin `excluded` names (the block's own spends). A
+// best-first walk over the subtrees' minimum expiration heights reads only
+// the leaves selection needs; leaf_visits, if given, counts them.
 std::vector<Coin> SmtCollectExpired(
     const std::shared_ptr<const SmtNode> &root, uint64_t block_height,
-    size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK);
+    size_t max_sweeps = MAX_EXPIRY_SWEEPS_PER_BLOCK,
+    size_t *leaf_visits = nullptr,
+    const std::function<bool(const Outpoint &)> &excluded = {});
 ExpirySweepResult SmtSweepExpired(
     std::shared_ptr<const SmtNode> &root, uint64_t block_height,
     uint64_t total_block_fees_atoms = 0,
@@ -460,7 +468,10 @@ private:
     std::vector<MempoolOverlayLayer> frozen_epochs_;
 };
 
-const MonetaryProfile &GetDefaultV2MonetaryProfile() noexcept;
+// The selected network's profile (network_profile.h). Throws std::logic_error
+// if the network leaves a consensus constant unset.
+const MonetaryProfile &GetDefaultV2MonetaryProfile();
+// The selected network's genesis MonetaryState.
 MonetaryState GetInitialV2MonetaryState();
 
 } // namespace lotus::v2

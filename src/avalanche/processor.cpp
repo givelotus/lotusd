@@ -11,6 +11,7 @@
 #include <avalanche/validation.h>
 #include <avalanche/voterecord.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <common/args.h>
 #include <consensus/activation.h>
 #include <key_io.h> // For DecodeSecret
@@ -239,6 +240,12 @@ Processor::~Processor() {
     peerManager->dumpPeersToFile(gArgs.GetDataDirNet() / AVAPEERS_FILE_NAME);
 }
 
+// The regtest values are the defaults where no network applies.
+static_assert(lotus::v2::RegtestMonetaryConstants.stake_dust ==
+              uint64_t(PROOF_DUST_THRESHOLD / SATOSHI));
+static_assert(lotus::v2::RegtestMonetaryConstants.min_quorum_stake ==
+              uint64_t(AVALANCHE_DEFAULT_MIN_QUORUM_STAKE / SATOSHI));
+
 std::unique_ptr<Processor>
 Processor::MakeProcessor(const ArgsManager &argsman, interfaces::Chain &chain,
                          CConnman *connman, ChainstateManager &chainman,
@@ -248,7 +255,9 @@ Processor::MakeProcessor(const ArgsManager &argsman, interfaces::Chain &chain,
     CKey masterKey;
     CKey sessionKey;
 
-    Amount stakeUtxoDustThreshold = PROOF_DUST_THRESHOLD;
+    const lotus::v2::NetworkMonetaryConstants &network =
+        chainman.GetParams().V2Monetary();
+    Amount stakeUtxoDustThreshold = int64_t(network.stake_dust) * SATOSHI;
     if (argsman.IsArgSet("-avaproofstakeutxodustthreshold") &&
         !ParseMoney(argsman.GetArg("-avaproofstakeutxodustthreshold", ""),
                     stakeUtxoDustThreshold)) {
@@ -347,7 +356,7 @@ Processor::MakeProcessor(const ArgsManager &argsman, interfaces::Chain &chain,
             "-avatimeout", AVALANCHE_DEFAULT_QUERY_TIMEOUT.count()));
 
     // Determine quorum parameters
-    Amount minQuorumStake = AVALANCHE_DEFAULT_MIN_QUORUM_STAKE;
+    Amount minQuorumStake = int64_t(network.min_quorum_stake) * SATOSHI;
     if (argsman.IsArgSet("-avaminquorumstake") &&
         !ParseMoney(argsman.GetArg("-avaminquorumstake", ""), minQuorumStake)) {
         error = _("The avalanche min quorum stake amount is invalid.");
@@ -1879,8 +1888,16 @@ bool Processor::computeTreasuryWinner(const CBlockIndex *pprev) {
         cs_peerManager, return peerManager->getTreasuryVotes(pprev));
 
     const Consensus::Params &params = chainman.GetConsensus();
-    const Amount treasuryReward = GetTreasuryRewardsAmount(
-        GetBlockSubsidy(pprev->nHeight + 1, params));
+    Amount blockSubsidy;
+    try {
+        blockSubsidy = GetBlockSubsidy(pprev);
+    } catch (const V2StateCacheError &) {
+        return false;
+    }
+    // A slate's committed outputs fix only its proportions: a block scales
+    // them to its own treasury share (ScaleTreasuryOutputs), which depends on
+    // the block's fees and coinbase. The subsidy's share is the nominal amount.
+    const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
 
     // Sum the eligible stake behind each distinct slate. Two votes are for
     // the same slate when they pay the same outputs.
