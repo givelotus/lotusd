@@ -57,8 +57,8 @@ struct Refuser {
     Scripted s;
     Driver d;
     ShortId idc{}, idx{};
-    Refuser(std::uint64_t seed, RefusalReason reason, Time delay = 100)
-        : c(make_body(seed)), x(make_body(seed + 1)), s(seed, K37 + 1, 512, {c}, no_min_time, long_first_round()), d(s.host, s.node) {
+    Refuser(std::uint64_t seed, RefusalReason reason, Time delay = 100, const std::function<void(Config &)> &configure = no_min_time)
+        : c(make_body(seed)), x(make_body(seed + 1)), s(seed, K37 + 1, 512, {c}, configure, long_first_round()), d(s.host, s.node) {
         idc = s.host.id_of(s.node, c);
         idx = s.host.id_of(s.node, x);
         rule_all(s.host, s.node, s.peers, idx, refusal(x, reason, delay));
@@ -702,6 +702,72 @@ BOOST_AUTO_TEST_CASE(T39_two_refused_variants_with_none_tracked_have_no_clock_an
     const auto st = s.host.stats(s.node);
     BOOST_CHECK(find_record(st, idy) == nullptr);
     BOOST_CHECK(v537::has_refused_record(st, idx));
+}
+
+// §7.3's `admitted` row: the record "becomes awaiting_admission, keeping token, hash and reservation until the matching
+// TxAdmitted, a resync that shows the body absent (§11.2), awaiting_admission_limit (§7.5), or tip reset". §7.5: "An
+// awaiting_admission record ends with its item when awaiting_admission_limit has passed since it entered that state",
+// and with an item that isn't FINAL-in "it counts awaiting_admission_expired". §11.2: "Any awaiting_admission record whose
+// body is absent from entries ends, with its item". §7.3's refetch rule returns a record to `refused` only on a refusal, a
+// failed refetch or a lost donor, so a refused ID's refetch that reached awaiting_admission ends at either exit like any
+// other, and x leaves N and A. After a donor-scope hold_budget from the first donor, the next donor answers admitted with
+// the TxAdmitted lost (§11.2), and the host doesn't hold the body when it resyncs.
+// Mutation: returning the record to `refused` at either exit keeps the record, its item and x's place in N and A.
+// Keeping the item when the record ends fails the item.
+BOOST_AUTO_TEST_CASE(T39_a_refused_ids_awaiting_refetch_ends_with_its_item_at_the_limit_and_at_a_resync) {
+    constexpr Time limit = 5000000;
+    for (const bool resync : {false, true}) {
+        BOOST_TEST_CONTEXT((resync ? "resync without the body" : "awaiting_admission_limit")) {
+            Refuser r(0x39eb00 + static_cast<std::uint64_t>(resync) * 16, RefusalReason::hold_budget, 100, [](Config &config) {
+                no_min_time(config);
+                config.awaiting_admission_limit = limit;
+            });
+            auto &s = r.s;
+            r.d.await();
+            r.d.answer_diff(claimed({r.idc}));
+            r.peers_hold_both();
+            r.await_refusal();
+            r.expect_refused();
+            const auto first_donor = s.host.ledger(s.node).fetches.back().peer;
+            BodyRule admitted;
+            admitted.body = r.x;
+            admitted.result_delay = 100;
+            admitted.deliver_admission = false;
+            for (const auto peer : s.peers) {
+                if (peer != first_donor) s.host.body_rule(s.node, peer, r.idx, admitted);
+            }
+            const auto fetched = fetches_of(s.host, s.node, r.idx);
+            r.peers_hold_both();
+            BOOST_REQUIRE(s.host.run_until(
+                [&](const Host &h) {
+                    const auto st = h.stats(s.node);
+                    const auto *record = find_record(st, r.idx);
+                    return fetches_of(h, s.node, r.idx) > fetched && record != nullptr && record->state == RecordState::awaiting_admission;
+                },
+                s.host.now() + WAIT));
+            BOOST_REQUIRE(s.host.ledger(s.node).fetches.back().peer != first_donor);
+            const auto entered = s.host.now();
+            const auto expired = s.host.stats(s.node).counters.awaiting_admission_expired;
+            if (resync) {
+                s.host.remove_unnotified(s.node, key_of(r.x));
+                s.host.overflow_journal(s.node);
+                s.host.resync(s.node);
+            } else {
+                // Past the limit either way, so the other arm still runs when the record stays.
+                const auto ended = s.host.run_until([&](const Host &h) { return find_record(h.stats(s.node), r.idx) == nullptr; }, entered + limit + WAIT);
+                if (ended) BOOST_CHECK_GE(s.host.now(), entered + limit);
+            }
+            const auto st = s.host.stats(s.node);
+            BOOST_CHECK_MESSAGE(find_record(st, r.idx) == nullptr, "§§7.5, 11.2: the awaiting record ends");
+            BOOST_CHECK(!v537::has_refused_record(st, r.idx));
+            BOOST_CHECK(find_item(st, r.idx) == nullptr);
+            BOOST_CHECK(find_body(st, key_of(r.x)) == nullptr);
+            BOOST_CHECK(!holds(st.advertised_ids, r.idx));
+            if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(!holds(*ids, r.idx));
+            if (!resync) BOOST_CHECK_EQUAL(st.counters.awaiting_admission_expired, expired + 1);
+            BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::final_in_wait_abandoned), 0U);
+        }
+    }
 }
 
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",
