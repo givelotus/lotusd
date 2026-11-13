@@ -984,4 +984,57 @@ BOOST_AUTO_TEST_CASE(T27_a_body_conflicting_a_final_in_member_closure_removed_st
     BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 0U);
 }
 
+// v5.41 §8.5's draft, by hand from its text. Candidates go "in order of FINAL-in first, then larger count_in - count_out,
+// then the set's incumbent, then the body this node admitted first, by lower incarnation". The incumbent "changes only
+// when the step keeps another member and either that member strictly outranks it ... or the incumbent is stored OUT",
+// and "a tie never moves it". §8.2: "Preference follows the larger counter, and keeps its value on a tie"; in a set,
+// y > K/2 counts IN and n > K/2 counts OUT. 21 YES is below the gate of 31, so no round here gains a run.
+// Mutation: ordering a tie by incarnation or by lower TxKey keeps a in the third round. Moving the role on a tie fails
+// the last round.
+BOOST_AUTO_TEST_CASE(T27_the_incumbent_keeps_a_level_tie_against_a_lower_incarnation_and_lower_txkey) {
+    const std::uint32_t k = 37;
+    // a is admitted first and has the lower TxKey, so both of the orders the draft replaced would keep it at a tie.
+    const auto seed = seed_with_lower_first(41100);
+    const auto a = make_body(seed), b = make_conflict(seed + 1, a), c = make_body(seed + 2);
+    Scripted s(seed, k + 1, 512, {c, a, b}, no_min_time, long_first_round());
+    Driver d(s.host, s.node);
+    const auto ida = s.host.id_of(s.node, a), idb = s.host.id_of(s.node, b), idc = s.host.id_of(s.node, c);
+    BOOST_REQUIRE_LT(observed(s.host.stats(s.node), a).incarnation, observed(s.host.stats(s.node), b).incarnation);
+    const auto round = [&](std::uint32_t a_yes, std::uint32_t b_yes) {
+        d.await();
+        vote(d, k, {{idc, k}, {ida, a_yes}, {idb, b_yes}});
+        return s.host.stats(s.node);
+    };
+    // a 0:1 stored OUT, b 1:0 stored IN: b is kept, and takes the role from an incumbent stored OUT.
+    auto after = round(11, 21);
+    BOOST_CHECK(observed(after, b).effective_in);
+    BOOST_CHECK(is_incumbent(observed(after, b)));
+    BOOST_CHECK(!is_incumbent(observed(after, a)));
+    // a 1:1 keeps OUT, b 1:1 keeps IN.
+    after = round(21, 11);
+    expect_counts(after, ida, 1, 1, Preference::out);
+    expect_counts(after, idb, 1, 1, Preference::in);
+    BOOST_CHECK(observed(after, b).effective_in);
+    // Both 2:1, stored IN and level: the incumbent b, not the lower incarnation or the lower TxKey.
+    after = round(21, 21);
+    expect_counts(after, ida, 2, 1, Preference::in);
+    expect_counts(after, idb, 2, 1, Preference::in);
+    BOOST_CHECK(observed(after, b).effective_in);
+    BOOST_CHECK(!observed(after, a).effective_in);
+    BOOST_CHECK(observed(after, a).blocked_by_conflict);
+    BOOST_CHECK(is_incumbent(observed(after, b)));
+    BOOST_CHECK(after.working_root == oracle_root({key_of(c), key_of(b)}));
+    // a 3:1 strictly outranks b at 2:2, which is still stored IN: a is kept and takes the role.
+    after = round(21, 11);
+    BOOST_CHECK(observed(after, a).effective_in);
+    BOOST_CHECK(is_incumbent(observed(after, a)));
+    BOOST_CHECK(!is_incumbent(observed(after, b)));
+    // Level again at 3:2: the role stays with a.
+    after = round(11, 21);
+    expect_counts(after, ida, 3, 2, Preference::in);
+    expect_counts(after, idb, 3, 2, Preference::in);
+    BOOST_CHECK(observed(after, a).effective_in);
+    BOOST_CHECK(is_incumbent(observed(after, a)));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
