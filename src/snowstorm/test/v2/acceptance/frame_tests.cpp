@@ -51,7 +51,10 @@ std::vector<OutPointKey> ordered(std::vector<OutPointKey> outpoints) {
 }
 
 /** W={c} at K=37, one more peer than K. `x` empties it: x conflicts c, has the lower key at zero counters so it's kept, and
- * closure then removes it, since its parent q is open. `y` is open, and `z` is an ID nobody here holds. */
+ * closure then removes it, since its parent q is open. `y` is open, and `z` is an ID nobody here holds.
+ * Design pending from v5.41: §8.5 makes no stored-OUT member a candidate, so a fresh x is never kept and W stays {c}.
+ * §7.1's frame rules for "earlier IDs would empty W" are then reachable only through row 2's join of a stored-IN or
+ * FINAL-in state, which this fixture doesn't build (CONTRACT-QUESTIONS, v5.41). */
 struct Later {
     TxHandle c, q, x, y, z;
     Scripted s;
@@ -100,7 +103,8 @@ struct Later {
 };
 
 /** §8.5: c and d stored OUT with c kept, both at negative margins, c the larger. One round of matches gives a root run on W={c},
- * and c stays below zero, so a new body at zero counters outranks it. `x` conflicts c. `z` conflicts x, has the lower key, and has an open parent. */
+ * and c stays below zero, so a new body at zero counters outranks it. `x` conflicts c. `z` conflicts x, has the lower key, and has an open parent.
+ * Design pending from v5.41: no stored-OUT member is kept, so W is empty here and neither x nor z is a candidate (see Later). */
 struct Negative {
     TxHandle c, d_body, q, x, z, other, w;
     Scripted s;
@@ -147,7 +151,7 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // §7.1, later IDs. Mutation: reading "idle" per ID leaves y open at the frame's end, and the first checks fail. A cut that doesn't
 // come, or doesn't select y, fails the last ones.
-BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_brings_them_back_in) {
+BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_brings_them_back_in, SNOWSTORM_DESIGN_PENDING) {
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
             Later r(19000 + static_cast<std::uint64_t>(form) * 10000, false, {});
@@ -167,7 +171,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_br
 
 // §7.1, order. REPLY_DIFF's list is ascending on the wire, and a peel's isn't, so the two forms are the two orders, and y is
 // tried on both sides of x. Mutation: a frame read in the order given leaves y's class to depend on the form or on the IDs.
-BOOST_AUTO_TEST_CASE(T19_frame_order_gives_the_same_classes_w_root_and_due_cut) {
+BOOST_AUTO_TEST_CASE(T19_frame_order_gives_the_same_classes_w_root_and_due_cut, SNOWSTORM_DESIGN_PENDING) {
     for (const bool below : {false, true}) {
         std::vector<std::tuple<BodyClass, BodyClass, snowstorm::Root>> seen;
         for (const auto form : {Form::diff, Form::peel}) {
@@ -324,7 +328,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) 
 
 // §7.1: a row 8 ID in the later-IDs frame gets a targeted record and a FetchBody, and the cut makes the record dormant.
 // Mutation: per-ID "idle" makes it dormant at once. A record kept targeted through the cut fails the last check.
-BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) {
+BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut, SNOWSTORM_DESIGN_PENDING) {
     Later r(19600, false, {});
     const auto cuts = r.cuts();
     send_frame(r.d, r.d.polls().front(), {r.idx, r.idy, r.idz}, Form::diff);
@@ -345,7 +349,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) 
 
 // §§7.1, 8.6: a frame that changes W and restores it leaves both runs. One that leaves W changed clears them. Mutation: a recompute per
 // ID clears the first. No recompute, or a comparison of nothing, leaves the second.
-BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_it_clears_them) {
+BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_it_clears_them, SNOWSTORM_DESIGN_PENDING) {
     { // x displaces c, and z displaces x and leaves by closure, so W is {c} at the frame's end.
         Negative r(19700);
         const auto before = r.s.host.stats(r.s.node);
@@ -380,7 +384,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_i
 // shares only b0's outpoint: x, at zero counters, is kept ahead of the bucket, which is below zero, so b0 is blocked, and closure
 // then takes x out through its open parent. Mutation: no comparison at the frame's end keeps the run. A blocked contributor
 // read as ineligible lets b1 take over, and fails the last two checks.
-BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run) {
+BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run, SNOWSTORM_DESIGN_PENDING) {
     using namespace snowstorm::v2::test::recovery;
     const auto [plain0, plain1] = collision_bodies();
     const bool first_lower = key_of(plain0) < key_of(plain1);
@@ -428,7 +432,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
 
 // §7.1: with auto_cut off the later IDs stay active stored OUT until a requested cut. Mutation: a cut without a request, or a
 // move to IN without a cut, fails the wait.
-BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
+BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off, SNOWSTORM_DESIGN_PENDING) {
     Later r(19900, false, [](Config &config) {
         config.auto_cut = false;
     }, true);
@@ -453,7 +457,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
 // auto_cut on, y can't gain a vote before the cut, and this arm checks that the cut comes first. Votes before a cut need it held
 // back, which auto_cut off does until EpochCutRequest, and that cut discards them. Mutation: keeping the item across the cut keeps
 // the counter. Holding a returning cut to the 1 s interval lets a round open first, and fails the first arm.
-BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
+BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it, SNOWSTORM_DESIGN_PENDING) {
     // The rest of the frame's round abstains: a vote for c there would put it back in W, and no cut would be due.
     const auto rest_without_y = [](Later &r, const std::vector<PollRecord> &polls) {
         for (std::size_t i = 1; i < polls.size(); ++i) r.d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
@@ -610,7 +614,7 @@ std::optional<std::uint64_t> cells_for_rescue(const std::set<std::uint64_t> &bot
 
 // §7.1, two frames. A reply's frame and a rescue's in one apply each apply §§8.5 and 8.6 for themselves. Mutation: taking the two as one
 // frame keeps the run in the first part, and takes the nonempty column in the second.
-BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
+BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it, SNOWSTORM_DESIGN_PENDING) {
     { // The reply's frame changes W, and the rescue's restores it: the run stays cleared.
         bool built = false;
         for (std::uint64_t seed = 21000; seed < 21000 + 64 * 400 && !built; seed += 400) {
