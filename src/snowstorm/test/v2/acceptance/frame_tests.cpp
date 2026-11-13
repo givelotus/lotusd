@@ -102,6 +102,104 @@ struct Later {
     }
 };
 
+/** v5.41: the join route to an emptied W, which §7.1 row 2 leaves: "A body that joins a stored-IN or FINAL-in state is a
+ * candidate at once and can change them". W={c} at K=37, and c is FINAL-in. x is the open twin of a Pending item under
+ * the collision ID that is FINAL-in, awaiting admission and probation-marked, so it's outside Ref and row 2 joins x to it
+ * (v5.40 T27_row_2_joins_a_live_pending_item). c spends x's only input, so the join makes two FINAL-in bodies in direct
+ * conflict, and §8.5 keeps neither: W empties within the frame. `y` is open, and `z` is an ID nobody here holds. x's record
+ * vetoes a freeze (§7.5), so the epoch can't end first. */
+struct JoinLater {
+    std::array<TxHandle, 2> pair;
+    TxHandle c, x, y, z;
+    Scripted s;
+    Driver d;
+    ShortId idc{}, idx{}, idy{}, idz{};
+    JoinLater(std::uint64_t seed, std::optional<bool> y_below_x, std::function<void(Config &)> configure, bool request_cut = false, LinkOptions link = long_first_round())
+        : pair(snowstorm::v2::test::recovery::collision_bodies()), c(std::make_shared<TestBody>(hash_from_seed(seed), hash_from_seed(seed + 1), std::vector<OutPointKey>{pair[1]->spent_inputs()[0]})),
+          x(pair[1]), z(make_body(seed + 4)),
+          s(seed, K37, 512, {c}, [configure](Config &config) {
+                if (configure) configure(config);
+                config.awaiting_admission_limit = 3600000000;
+            }, link), d(s.host, s.node) {
+        auto tip = tip_with({c}, 1);
+        tip.key = snowstorm::v2::test::recovery::COLLISION_KEY;
+        s.host.change_tip(s.node, tip);
+        if (request_cut) s.host.cut_request(s.node);
+        idc = s.host.id_of(s.node, c);
+        idx = s.host.id_of(s.node, x);
+        BOOST_REQUIRE_EQUAL(idx, snowstorm::v2::test::recovery::COLLISION_ID);
+        y = pick_y(seed + 6000, y_below_x);
+        idy = s.host.id_of(s.node, y);
+        idz = s.host.id_of(s.node, z);
+        // pair[0] is disclosed by every peer and voted, with c, to FINAL-in in four unanimous rounds. Its first donor's
+        // not_found after that marks probation, and the next donor's admitted outcome, its TxAdmitted withheld, leaves the
+        // record awaiting admission with pair[0]'s hash (§7.3).
+        const IdSet holder{idc, idx};
+        d.await();
+        const auto polls = d.polls();
+        for (const auto &poll : polls) {
+            BodyRule rule;
+            rule.body = pair[0];
+            if (poll.peer == polls[0].peer) {
+                rule.status = BodyStatus::not_found;
+                rule.binding = BodyBinding::unbound;
+                rule.result_delay = 3500;
+            } else {
+                rule.result_delay = 500;
+                rule.deliver_admission = false;
+            }
+            s.host.body_rule(s.node, poll.peer, idx, rule);
+        }
+        for (unsigned round = 0; round < 4; ++round) {
+            if (round) d.await();
+            d.answer_diff(claimed(holder));
+        }
+        BOOST_REQUIRE(s.host.run_until([&](const Host &h) {
+            const auto st = h.stats(s.node);
+            const auto *r = find_record(st, idx);
+            return r != nullptr && r->state == RecordState::awaiting_admission && holds(st.probation, idx);
+        }, s.host.now() + 16000000));
+        const auto ready = s.host.stats(s.node);
+        BOOST_REQUIRE(find_item(ready, idx)->finality == Finality::final_in);
+        BOOST_REQUIRE(find_item(ready, idc)->finality == Finality::final_in);
+        BOOST_REQUIRE(observed(ready, c).effective_in);
+        d.await(120000000, 0);
+        for (const auto &body : {x, y}) s.host.admit(s.node, body);
+        BOOST_REQUIRE(observed(s.host.stats(s.node), x).body_class == BodyClass::open);
+        BodyRule stalled;
+        stalled.body = z;
+        stalled.result_delay = FAR;
+        stalled.deliver_admission = false;
+        rule_all(s.host, s.node, s.peers, idz, stalled);
+    }
+    /** An open y whose ID is below or above x's, or any. */
+    TxHandle pick_y(std::uint64_t seed, std::optional<bool> below) const {
+        for (std::uint64_t i = 0; i < 4096; ++i) {
+            auto body = make_body(seed + i);
+            if (!below || (s.host.id_of(s.node, body) < idx) == *below) return body;
+        }
+        throw std::runtime_error("no such body found");
+    }
+    void rest_abstain() {
+        const auto polls = d.polls();
+        for (std::size_t i = 1; i < polls.size(); ++i) d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
+    }
+    std::uint64_t cuts() const { return s.host.stats(s.node).counters.cuts_performed; }
+    void expect_end_of_frame() const {
+        const auto st = s.host.stats(s.node);
+        BOOST_CHECK(observed(st, x).body_class == BodyClass::active);
+        BOOST_CHECK(observed(st, y).body_class == BodyClass::active);
+        BOOST_REQUIRE(find_item(st, idy) != nullptr);
+        BOOST_CHECK(find_item(st, idy)->preference == Preference::out);
+        BOOST_CHECK(find_item(st, idx)->finality == Finality::final_in);
+        BOOST_CHECK(!observed(st, y).effective_in);
+        BOOST_CHECK(!observed(st, x).effective_in);
+        BOOST_CHECK(!observed(st, c).effective_in);
+        BOOST_CHECK(st.working_root == oracle_root({}));
+        BOOST_CHECK_EQUAL(anomalies_of(s.host, s.node, Anomaly::conflict_double_final_in), 1U);
+    }
+};
+
 /** §8.5: c and d stored OUT with c kept, both at negative margins, c the larger. One round of matches gives a root run on W={c},
  * and c stays below zero, so a new body at zero counters outranks it. `x` conflicts c. `z` conflicts x, has the lower key, and has an open parent.
  * Design pending from v5.41: no stored-OUT member is kept, so W is empty here and neither x nor z is a candidate (see Later). */
@@ -151,10 +249,10 @@ BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
 
 // §7.1, later IDs. Mutation: reading "idle" per ID leaves y open at the frame's end, and the first checks fail. A cut that doesn't
 // come, or doesn't select y, fails the last ones.
-BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_brings_them_back_in, SNOWSTORM_DESIGN_PENDING) {
+BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_brings_them_back_in) {
     for (const auto form : {Form::diff, Form::peel}) {
         BOOST_TEST_CONTEXT(name_of(form)) {
-            Later r(19000 + static_cast<std::uint64_t>(form) * 10000, false, {});
+            JoinLater r(19000 + static_cast<std::uint64_t>(form) * 10000, std::nullopt, {});
             const auto cuts = r.cuts();
             send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, form);
             r.expect_end_of_frame();
@@ -171,12 +269,12 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_take_the_nonempty_column_and_the_cut_br
 
 // §7.1, order. REPLY_DIFF's list is ascending on the wire, and a peel's isn't, so the two forms are the two orders, and y is
 // tried on both sides of x. Mutation: a frame read in the order given leaves y's class to depend on the form or on the IDs.
-BOOST_AUTO_TEST_CASE(T19_frame_order_gives_the_same_classes_w_root_and_due_cut, SNOWSTORM_DESIGN_PENDING) {
+BOOST_AUTO_TEST_CASE(T19_frame_order_gives_the_same_classes_w_root_and_due_cut) {
     for (const bool below : {false, true}) {
         std::vector<std::tuple<BodyClass, BodyClass, snowstorm::Root>> seen;
         for (const auto form : {Form::diff, Form::peel}) {
             BOOST_TEST_CONTEXT(name_of(form) << " below=" << below) {
-                Later r(19200 + static_cast<std::uint64_t>(below), below, {});
+                JoinLater r(19200 + static_cast<std::uint64_t>(below), below, {});
                 const auto cuts = r.cuts();
                 send_frame(r.d, r.d.polls().front(), {r.idx, r.idy}, form);
                 r.expect_end_of_frame();
@@ -328,8 +426,8 @@ BOOST_AUTO_TEST_CASE(T19_frame_starting_idle_keeps_every_id_in_the_idle_column) 
 
 // §7.1: a row 8 ID in the later-IDs frame gets a targeted record and a FetchBody, and the cut makes the record dormant.
 // Mutation: per-ID "idle" makes it dormant at once. A record kept targeted through the cut fails the last check.
-BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut, SNOWSTORM_DESIGN_PENDING) {
-    Later r(19600, false, {});
+BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) {
+    JoinLater r(19600, false, {});
     const auto cuts = r.cuts();
     send_frame(r.d, r.d.polls().front(), {r.idx, r.idy, r.idz}, Form::diff);
     r.expect_end_of_frame();
@@ -432,8 +530,8 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
 
 // §7.1: with auto_cut off the later IDs stay active stored OUT until a requested cut. Mutation: a cut without a request, or a
 // move to IN without a cut, fails the wait.
-BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off, SNOWSTORM_DESIGN_PENDING) {
-    Later r(19900, false, [](Config &config) {
+BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off) {
+    JoinLater r(19900, false, [](Config &config) {
         config.auto_cut = false;
     }, true);
     const auto cuts = r.cuts();
@@ -457,13 +555,13 @@ BOOST_AUTO_TEST_CASE(T19_frame_later_ids_wait_for_a_request_with_auto_cut_off, S
 // auto_cut on, y can't gain a vote before the cut, and this arm checks that the cut comes first. Votes before a cut need it held
 // back, which auto_cut off does until EpochCutRequest, and that cut discards them. Mutation: keeping the item across the cut keeps
 // the counter. Holding a returning cut to the 1 s interval lets a round open first, and fails the first arm.
-BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it, SNOWSTORM_DESIGN_PENDING) {
+BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it) {
     // The rest of the frame's round abstains: a vote for c there would put it back in W, and no cut would be due.
-    const auto rest_without_y = [](Later &r, const std::vector<PollRecord> &polls) {
+    const auto rest_without_y = [](JoinLater &r, const std::vector<PollRecord> &polls) {
         for (std::size_t i = 1; i < polls.size(); ++i) r.d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
     };
     { // auto_cut on, interval 1 s: the next timer cuts, before any round can vote on y.
-        Later r(19950, false, [](Config &config) {
+        JoinLater r(19950, false, [](Config &config) {
             config.min_cut_interval = 1000000;
         });
         const auto cuts = r.cuts();
@@ -479,7 +577,7 @@ BOOST_AUTO_TEST_CASE(T19_frame_votes_before_the_cut_are_discarded_by_it, SNOWSTO
         BOOST_CHECK_LT(r.s.host.now(), polls.front().sent + 1000000);
     }
     { // auto_cut off: y gains votes in later rounds, and the requested cut discards them.
-        Later r(19960, false, [](Config &config) {
+        JoinLater r(19960, false, [](Config &config) {
             config.auto_cut = false;
             config.min_cut_interval = 1000000;
         }, true);
