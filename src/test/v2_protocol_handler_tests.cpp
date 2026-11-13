@@ -10,6 +10,7 @@
 
 #include <blockencodings.h>
 #include <chain.h>
+#include <undo.h>
 #include <chainparams.h>
 #include <common/args.h>
 #include <net/txrelay_index.h>
@@ -4295,7 +4296,7 @@ BOOST_AUTO_TEST_CASE(high_bandwidth_sealedheader_push_and_peer_cleanup) {
     connman->ClearTestNodes();
 }
 
-BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
+BOOST_AUTO_TEST_CASE(getblockundo_exports_the_blocks_swept_coins) {
     LOCK(NetEventsInterface::g_msgproc_mutex);
     const Config &config = m_node.chainman->GetConfig();
     // Block 1's coinbase enters the tree at block 2, the tip's parent.
@@ -4330,23 +4331,21 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
         swept.outpoint.tx_id[0] ^= 0x80;
         swept.coinbase = false;
         swept.fee_per_output = 0;
-        // Imported expiry provenance exercises the actual message path without
-        // mining the native 131,400-block lifetime. Ordinary outputs in this
-        // fixture retain their normal, much later expiration.
+        // The served sweep is the block's own undo record. Add one swept coin
+        // to it rather than mining the native 131,400-block lifetime.
         swept.expiration_height = tip->nHeight;
-        parent_coins.push_back(swept);
-        lotus::v2::HeaderHistoryFrontier parent_frontier{};
-        BOOST_REQUIRE(m_node.chainman->ActiveChainstate()
-                          .m_header_history_tree.GetFrontierAt(
-                              tip->pprev->nHeight, parent_frontier));
-        std::vector<lotus::v2::Coin> parent_pending;
-        BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->pprev->GetBlockHash(),
-                                                parent_pending));
-        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
-            tip->pprev->GetBlockHash(), parent_coins, parent_monetary,
-            parent_frontier, parent_pending, false));
-
-
+        CBlockUndo undo;
+        BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlockUndo(undo, *tip));
+        COutPoint outpoint(TxId(uint256(Span<const uint8_t>(swept.outpoint.tx_id.data(), 32))),
+                           swept.outpoint.index);
+        undo.vexpired.push_back(ExpiredCoinUndo{
+            outpoint, Coin(CTxOut::FromV2Output(swept.output),
+                           uint32_t(swept.creation_height), false, 0,
+                           swept.expiration_height)});
+        tip->nUndoPos = 0;
+        tip->nStatus = tip->nStatus.withUndo(false);
+        BlockValidationState state;
+        BOOST_REQUIRE(m_node.chainman->m_blockman.WriteBlockUndo(undo, state, *tip));
     }
 
     CAddress addr(MakeTestIp(0xa0b0c071), NODE_NONE);
@@ -4387,12 +4386,6 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
     BOOST_REQUIRE(lotus::v2::EncodeCoin(swept, expected));
     BOOST_REQUIRE(lotus::v2::EncodeCoin(undo.expired_swept_coins[0], actual));
     BOOST_CHECK(expected == actual);
-    bool found_parent = false;
-    BlockHash parent_hash;
-    { LOCK(cs_main); parent_hash = m_node.chainman->ActiveTip()->pprev->GetBlockHash(); }
-    const auto parent_root = GetV2BlockUtxoRoot(parent_hash, &found_parent);
-    BOOST_REQUIRE(found_parent);
-    BOOST_REQUIRE(lotus::v2::SmtFind(parent_root, swept.outpoint));
     handler->RemovePeer(peer);
 }
 

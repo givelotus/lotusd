@@ -36,6 +36,7 @@
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/output.h>
 #include <node/miner.h>
+#include <node/v2_block_undo.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -45,6 +46,7 @@
 #include <tinyformat.h>
 #include <txdb.h>
 #include <txmempool.h>
+#include <util/fs.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <validation.h>
@@ -52,6 +54,10 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -474,7 +480,16 @@ struct StatePaths : TestChain100Setup {
     // Fast sync from the tip: activate the tip as a verified pivot, then peel
     // every block back down to the funding block. Each peel rebuilds the
     // parent state from the child's and checks it against the parent header.
+    using UndoSource =
+        std::function<lotus::v2::BlockUndoMessage(const CBlockIndex *, const CBlock &)>;
+
     void PeelAll() {
+        PeelAll([this](const CBlockIndex *index, const CBlock &block) {
+            return Undo(index, block);
+        });
+    }
+
+    void PeelAll(const UndoSource &source) {
         LOCK(cs_main);
         auto &cs = m_node.chainman->ActiveChainstate();
         auto *tip = cs.m_chain.Tip();
@@ -495,7 +510,7 @@ struct StatePaths : TestChain100Setup {
             auto *index = cs.m_chain[cs.GetEarliestVerifiedHeight()];
             BOOST_REQUIRE(index->GetBlockHash() == block->GetHash());
             Chainstate::FastSyncPeelResult result;
-            const auto undo = Undo(index, *block);
+            const auto undo = source(index, *block);
             if (!cs.PeelFastSyncBlock(index->GetBlockHash(), undo, nullptr, result, error)) {
                 BOOST_ERROR("divergence: reverse peel of height " << index->nHeight
                             << " failed: " << error);
@@ -856,6 +871,101 @@ BOOST_FIXTURE_TEST_CASE(library_transition_agrees_with_node, StatePaths) {
         }
     }
     ReplayThroughLibrary();
+}
+
+// A serving node answers BLOCKUNDO from each block's own undo record. With
+// every V2 state file gone, it still answers for every block, and a peer
+// peels the whole chain with those answers.
+BOOST_FIXTURE_TEST_CASE(blockundo_from_undo_records_without_state_files, StatePaths) {
+    Fund(60);
+    for (int i = 0; i < 12; ++i) {
+        const auto txs = Payments(1 + rng.randrange(12));
+        if (i % 2) {
+            MineOverlay(txs);
+        } else {
+            MineForward(txs);
+        }
+    }
+    const auto *tip = Tip();
+    std::vector<lotus::v2::Coin> tip_coins;
+    lotus::v2::MonetaryState tip_monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, tip_coins,
+                                                  tip_monetary));
+    const auto tip_frontier =
+        GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+    BOOST_REQUIRE(tip_frontier);
+    std::vector<lotus::v2::Coin> tip_pending;
+    BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), tip_pending));
+    // Point the state store at an empty directory: every cached state is
+    // dropped and no state file exists.
+    const auto dir = m_path_root / "empty-v2-state";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    std::map<BlockHash, lotus::v2::BlockUndoMessage> served;
+    for (const auto &block : blocks) {
+        const auto *index = WITH_LOCK(cs_main, return m_node.chainman->m_blockman.LookupBlockIndex(
+                                                   block.GetHash()));
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(!GetV2BlockStateSnapshot(index->pprev->GetBlockHash(), root, monetary));
+        lotus::v2::BlockUndoMessage msg;
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(ServeV2BlockUndo(*m_node.chainman, block.GetHash(), msg, error),
+                              "no BLOCKUNDO for height " << index->nHeight << ": " << error);
+        served.emplace(block.GetHash(), std::move(msg));
+    }
+    // The peer starts from the tip's verified state, as fast sync does.
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+        tip->GetBlockHash(), tip_coins, tip_monetary, *tip_frontier, tip_pending));
+    PeelAll([&](const CBlockIndex *, const CBlock &block) { return served.at(block.GetHash()); });
+    SetV2StatePersistDir("");
+}
+
+// Serving one block's BLOCKUNDO reads that block and its undo record. Its
+// cost must not depend on how many coins the chain holds.
+BOOST_FIXTURE_TEST_CASE(blockundo_cost_does_not_depend_on_coin_count, StatePaths) {
+    Fund(20);
+    MineForward(Payments(8));
+    const auto *tip = Tip();
+    auto serve = [&] {
+        lotus::v2::BlockUndoMessage msg;
+        std::string error;
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 20; ++i) {
+            BOOST_REQUIRE_MESSAGE(ServeV2BlockUndo(*m_node.chainman, tip->GetBlockHash(), msg,
+                                                   error),
+                                  error);
+        }
+        return std::chrono::steady_clock::now() - start;
+    };
+    const auto small = serve();
+    // Give the parent state 300,000 more coins.
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->pprev->GetBlockHash(),
+                                                  tip->pprev->nHeight, coins, monetary));
+    std::vector<lotus::v2::Coin> pending;
+    BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->pprev->GetBlockHash(), pending));
+    for (uint32_t i = 0; i < 300'000; ++i) {
+        lotus::v2::Coin coin;
+        coin.outpoint.tx_id[0] = 0xee;
+        std::memcpy(coin.outpoint.tx_id.data() + 1, &i, sizeof(i));
+        coin.output = Leaf(1000).ToV2Output();
+        coin.creation_height = 1;
+        coin.fee_per_output = 0;
+        coin.expiration_height = lotus::v2::ComputeUtxoExpirationHeight(coin);
+        coins.push_back(coin);
+    }
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+        tip->pprev->GetBlockHash(), coins, monetary,
+        *GetV2NextBlockHistoryFrontier(tip->pprev->pprev->GetBlockHash(), tip->pprev->nHeight),
+        pending, /*is_tip=*/false));
+    const auto large = serve();
+    BOOST_TEST_MESSAGE("20 BLOCKUNDO answers: "
+                       << std::chrono::duration_cast<std::chrono::microseconds>(small).count()
+                       << " us with " << coins.size() - 300'000 << " coins, "
+                       << std::chrono::duration_cast<std::chrono::microseconds>(large).count()
+                       << " us with " << coins.size());
+    BOOST_CHECK(large < small * 3 + std::chrono::milliseconds(20));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
