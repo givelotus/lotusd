@@ -7,6 +7,7 @@
 #define BITCOIN_PRIMITIVES_BLOCK_H
 
 #include <array>
+#include <cstdio>
 #include <lotus_v2/header.h>
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
@@ -345,8 +346,17 @@ void SetV2StatePersistDir(const std::string &dir_path);
 bool FlushV2BlockStatesToDisk();
 // Incremented whenever the state directory is replaced (SetV2StatePersistDir).
 uint64_t GetV2StateDirectoryGeneration();
+// Tests only: the full flushes of the drive's cache flushes have made.
+uint64_t GetV2StateFullFlushesForTest();
 // Tests only: called with each state file and directory a flush syncs.
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer);
+/**
+ * Tests only: called in place of FileCommitToDevice for each state file the
+ * writer hands to the drive, with the file and the name it is about to be
+ * renamed to; returns whether the file was committed.
+ */
+using V2StateFileCommit = std::function<bool(FILE *, const std::filesystem::path &)>;
+void SetV2StateFileCommitForTest(V2StateFileCommit commit);
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
