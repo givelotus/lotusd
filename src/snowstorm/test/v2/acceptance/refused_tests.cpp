@@ -979,6 +979,57 @@ BOOST_AUTO_TEST_CASE(T39_an_input_capacity_refused_admission_ends_the_refused_re
     }
 }
 
+// v5.39 §3.1: "a frozen absent member have no inputs at the core, so the core treats each as directly conflicting with
+// every other key of the same TxId", and "Two bodies directly conflict when their spent inputs intersect". x freezes as
+// an absent member. The host then admits v, x's variant, and z, another TxId on v's inputs. v conflicts with O_{k-1}
+// through x and is effectively OUT. z shares no TxId with x, and x has no inputs, so z doesn't conflict with O_{k-1}: it
+// conflicts with v alone, which is out, and with every voter's YES z is in W and the working root, and freezes.
+// Mutation: giving the absent member its variant's inputs puts z in conflict with O_{k-1}, effectively OUT for good.
+BOOST_AUTO_TEST_CASE(T39_a_spender_of_an_absent_members_variants_inputs_doesnt_conflict_with_o_k_minus_1_through_it) {
+    v539::require_body_txid();
+    Refuser r(0x39ec00, RefusalReason::policy);
+    auto &s = r.s;
+    r.d.await();
+    r.d.answer_diff(claimed({r.idc}));
+    r.peers_hold_both();
+    r.await_refusal();
+    r.expect_refused();
+    r.d.await();
+    r.d.answer_diff(claimed({r.idc, r.idx}));
+    for (unsigned round = 0; round < 12 && s.host.ledger(s.node).frozen.empty(); ++round) {
+        r.d.await();
+        r.d.answer_match({r.idc, r.idx});
+    }
+    BOOST_REQUIRE_EQUAL(s.host.ledger(s.node).frozen.size(), 1U);
+    expect_absent_entry(s.host, s.node, key_of(r.x));
+    const auto v = make_variant(0x39ecff, r.x), z = make_conflict(0x39ecfe, v);
+    BOOST_REQUIRE(z->txid() != r.x->txid());
+    const auto idv = s.host.id_of(s.node, v), idz = s.host.id_of(s.node, z);
+    s.host.admit(s.node, v);
+    s.host.admit(s.node, z);
+    BOOST_REQUIRE(find_body(s.host.stats(s.node), key_of(v)) != nullptr);
+    BOOST_REQUIRE(find_body(s.host.stats(s.node), key_of(z)) != nullptr);
+    // §5.1: "The working root in epoch k is ρ(O_{k-1} ∪ W)", so epoch 2's covers c and x too (T20).
+    const auto with_z = oracle_root({key_of(r.c), key_of(r.x), key_of(z)});
+    bool z_in = false, rooted = false;
+    for (unsigned round = 0; round < 8 && !rooted; ++round) {
+        r.d.await();
+        const auto st = s.host.stats(s.node);
+        BOOST_CHECK(!find_body(st, key_of(v))->effective_in);
+        z_in = find_body(st, key_of(z))->effective_in;
+        rooted = z_in && r.d.polls().front().poll.root == with_z;
+        vote(r.d, K37, {{idz, K37}, {idv, 0}});
+    }
+    BOOST_CHECK_MESSAGE(z_in, "§3.1: z conflicts with O_{k-1} through the absent member, so it's never effectively IN");
+    BOOST_CHECK_MESSAGE(rooted, "§3.1: z isn't in the POLL root");
+    for (unsigned round = 0; round < 12 && s.host.ledger(s.node).frozen.size() == 1; ++round) {
+        r.d.await();
+        r.d.answer_match({idz});
+    }
+    BOOST_CHECK(frozen_with(s.host, s.node, key_of(z)));
+    BOOST_CHECK(!frozen_with(s.host, s.node, key_of(v)));
+}
+
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",
 // in the model's `vr` shape: a valid body refused independently by a share of honest nodes, with unrelated traffic. A
 // refuser now follows the majority (§7.3), so every node freezes the body, and each refuser holds it as a frozen absent
