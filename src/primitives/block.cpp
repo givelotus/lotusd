@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -94,6 +95,10 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock, const Bloc
 // Told of each state file written (guarded by g_v2_utxo_mutex; called without it).
 const void *g_v2_state_written_owner{nullptr};
 V2StateFileWrittenObserver g_v2_state_written_observer;
+// Observer calls under way (guarded by g_v2_utxo_mutex). Replacing or
+// clearing the observer waits for them, so its owner may then be destroyed.
+size_t g_v2_state_written_calls{0};
+std::condition_variable g_v2_state_written_idle;
 
 // State files written but not yet synced to disk (guarded by g_v2_utxo_mutex).
 std::set<std::filesystem::path> g_v2_state_unsynced;
@@ -336,6 +341,10 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
     const V2BlockStateSnapshot snapshot = snap;
     const std::string directory = g_v2_state_persist_dir;
     const auto observer = g_v2_state_written_observer;
+    if (observer) ++g_v2_state_written_calls;
+    const auto observer_done = [&] {
+        if (observer && --g_v2_state_written_calls == 0) g_v2_state_written_idle.notify_all();
+    };
     bool written = false;
     lock.unlock();
     try {
@@ -351,9 +360,11 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
         }
     } catch (...) {
         lock.lock();
+        observer_done();
         throw;
     }
     lock.lock();
+    observer_done();
     if (written) {
         g_v2_state_unsynced.insert(std::filesystem::path(directory) /
                                    (blockHash.GetHex() + ".bin"));
@@ -1247,6 +1258,8 @@ void SetV2StateFileWrittenObserver(const void *owner, V2StateFileWrittenObserver
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     g_v2_state_written_owner = owner;
     g_v2_state_written_observer = std::move(observer);
+    // A call to the observer replaced may still be under way.
+    g_v2_state_written_idle.wait(lock, [] { return g_v2_state_written_calls == 0; });
 }
 
 void ClearV2StateFileWrittenObserver(const void *owner) {
@@ -1254,6 +1267,7 @@ void ClearV2StateFileWrittenObserver(const void *owner) {
     if (g_v2_state_written_owner != owner) return;
     g_v2_state_written_owner = nullptr;
     g_v2_state_written_observer = nullptr;
+    g_v2_state_written_idle.wait(lock, [] { return g_v2_state_written_calls == 0; });
 }
 
 uint64_t GetV2StateCoinsCollected() {

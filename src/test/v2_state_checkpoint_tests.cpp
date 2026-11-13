@@ -537,4 +537,41 @@ BOOST_AUTO_TEST_CASE(fast_sync_client_asks_for_a_checkpoint) {
     gArgs.ClearForcedArg("-v2statecheckpointblocks");
 }
 
+// The state store calls the written-file observer with its lock released,
+// so a call can be under way when the observer is cleared. Clearing must
+// wait for it: the checkpointer clears its observer in its destructor, and
+// a call still running would use the destroyed checkpointer.
+BOOST_AUTO_TEST_CASE(clearing_the_observer_waits_for_a_call_in_flight) {
+    const auto dir = m_path_root / "observer-in-flight";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    IndexedChain chain{50, 0x7b00};
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    chain.Extend(1);
+    std::promise<void> entered;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> once{false};
+    const int owner = 0;
+    SetV2StateFileWrittenObserver(&owner, [&](const BlockHash &, uint64_t, bool) {
+        if (once.exchange(true)) return;
+        entered.set_value();
+        released.wait();
+    });
+    std::thread flusher([] { FlushV2BlockStatesToDisk(); });
+    entered.get_future().wait();
+    std::atomic<bool> cleared{false};
+    std::thread clearer([&] {
+        ClearV2StateFileWrittenObserver(&owner);
+        cleared = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    BOOST_CHECK(!cleared); // Still waiting for the call in flight.
+    release.set_value();
+    clearer.join();
+    flusher.join();
+    BOOST_CHECK(cleared);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

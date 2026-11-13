@@ -277,6 +277,9 @@ bool GetCachedV2BlockStateSnapshot(
  * Told of each block state file written: its block, its size, and whether it
  * is complete (names no parent). Called without the state lock held, from
  * whichever thread wrote the file. `owner` identifies the registration.
+ * Setting or clearing the observer waits for calls under way, so the
+ * owner may be destroyed once it has cleared it; neither may be called
+ * from the observer itself.
  */
 using V2StateFileWrittenObserver =
     std::function<void(const BlockHash &, uint64_t bytes, bool complete)>;
