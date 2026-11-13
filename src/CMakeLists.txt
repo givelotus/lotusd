@@ -698,6 +698,7 @@ add_library(server
 	node/psbt.cpp
 	node/transaction.cpp
 	node/ui_interface.cpp
+	node/v2_block_undo.cpp
 	node/utxo_snapshot.cpp
 	noui.cpp
 	policy/block/minerfund.cpp
@@ -963,6 +964,7 @@ if(BUILD_CHAINSTATE)
 		node/chainstate.cpp
 		node/snapshot.cpp
 		node/utxo_snapshot.cpp
+		node/v2_block_undo.cpp
 		policy/fees.cpp
 		policy/packages.cpp
 		policy/policy.cpp

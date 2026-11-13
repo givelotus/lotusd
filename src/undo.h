@@ -13,6 +13,8 @@
 #include <disconnectresult.h>
 #include <serialize.h>
 
+#include <array>
+
 class CBlock;
 class CBlockIndex;
 class CCoinsViewCache;
@@ -65,9 +67,12 @@ public:
     std::vector<CTxUndo> vtxundo;
     // C17a deterministically swept expired UTXOs
     std::vector<ExpiredCoinUndo> vexpired;
+    // The parent block's 56-byte V2 monetary record, so a BLOCKUNDO can be
+    // answered from this record alone, without the parent's state.
+    std::array<uint8_t, 56> parent_monetary_state{};
 
     SERIALIZE_METHODS(CBlockUndo, obj) {
-        READWRITE(obj.vtxundo, obj.vexpired);
+        READWRITE(obj.vtxundo, obj.vexpired, obj.parent_monetary_state);
     }
 };
 
