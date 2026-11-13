@@ -498,10 +498,14 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
         // publishing an old directory's tree into the new cache generation.
         if (generation != g_v2_state_directory_generation) return false;
         if (!read) {
-            if (chain.empty()) {
+            // Only genesis may be missing: it is never connected, so a
+            // height-1 state (frontier count 1) starts from the empty tree.
+            // Any other missing ancestor (damaged or pruned files) makes the
+            // state unrecoverable here; replaying over an empty tree would
+            // publish a state that matches no block.
+            if (chain.empty() || chain.back().history_frontier.count != 1) {
                 return false;
             }
-            // Reached unpersisted genesis ancestor; base UTXO tree is empty.
             base_root.reset();
             break;
         }
