@@ -154,6 +154,11 @@ public:
         mutable std::uint64_t evaluation_generation{};
         bool marks_possible{};
         mutable std::optional<o::constraint::Result> evaluation;
+        /** v5.41 §8.5: each conflict set's incumbent, from the model's own kept members, updated at each
+         * evaluation. Where the audit checks invariants only, it loses track, and from then until the tip
+         * W and the cut aren't predicted. */
+        mutable o::constraint::Incumbents incumbents;
+        mutable bool incumbents_known{true};
     };
     struct BodyJob {
         std::shared_ptr<std::size_t> activity;
@@ -367,6 +372,7 @@ public:
         // §5.1: idle is W empty, and a refused ID IN is in W unobserved, so with refused IDs only "not idle" is checked.
         require(refused.empty() ? s.idle == working.empty() : (working.empty() || !s.idle), "idle differs from W being empty");
         // §8.5, against the brute-force model.
+        if (owner.relaxed) owner.incumbents_known = false;
         if (!owner.relaxed) {
             std::map<ShortId, const ItemObservation *> items;
             for (const auto &item : s.items) items[item.item] = &item;
@@ -398,12 +404,11 @@ public:
                         outside.push_back(body);
                     }
                 }
-                // §8.5: a retired member removes its set's stored-OUT candidates.
+                // v5.41 §8.5: candidates go by FINAL-in, margin, the set's incumbent, then the lower incarnation.
                 o::constraint::Context context;
-                for (const auto &b : s.bodies) {
-                    if (b.body_class == BodyClass::retired) context.retired.insert(to_oracle(b.key));
-                }
+                context.incumbents = owner.incumbents.keys();
                 owner.evaluation = o::constraint::evaluate(active, prefix, outside, 16, context);
+                owner.incumbents.update(active, outside, *owner.evaluation);
                 owner.evaluation_generation = owner.generation;
                 owner.evaluation_input = std::move(input);
             }
@@ -418,7 +423,8 @@ public:
             // v5.39 §8.5: a refused ID is a spender with its TxId's outpoints, and an absent member conflicts with every
             // other key of its TxId, and neither is a body the model sees, so with either only the invariants are checked.
             const bool keys_only = !refused.empty() || !owner.absent.empty();
-            if (s.counters.contested_sets != 0 || owner.marks_possible || buckets || keys_only) {
+            if (s.counters.contested_sets != 0 || owner.marks_possible || buckets || keys_only) owner.incumbents_known = false;
+            if (!owner.incumbents_known) {
                 std::vector<o::Body> w;
                 std::map<ShortId, unsigned> contributing;
                 for (const auto &b : s.bodies) {
@@ -450,6 +456,16 @@ public:
                     require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
                     require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
                 }
+                // v5.41 §10: stats() exposes "whether it is its conflict set's incumbent", for every tracked body.
+                const auto check_incumbency = [&](const auto &bodies) {
+                    if constexpr (requires { bodies.front().incumbent; }) {
+                        for (const auto &b : bodies) {
+                            if (b.body_class == BodyClass::frozen) continue;
+                            require(static_cast<bool>(b.incumbent) == owner.incumbents.keys().contains(to_oracle(b.key)), "incumbency differs from §8.5");
+                        }
+                    }
+                };
+                check_incumbency(s.bodies);
             }
         }
         // §5.5: batches chain, with the prefix root from frozen membership.
@@ -502,7 +518,7 @@ public:
         }
     }
     /** §5.4: the outcome of any performed cut, against the selection model. */
-    void check_cut(NodeId n, const CutReport &report, const Stats &after) const {
+    void check_cut(NodeId n, const CutReport &report, const Stats &after, const std::set<o::Key> &incumbents) const {
         const auto &owner = node(n);
         require(report.epoch == after.epoch, "CutReport epoch differs");
         if (!report.performed) {
@@ -522,6 +538,8 @@ public:
         }
         // §8.5: contested members are unreported, so a cut after a mark can't be predicted here.
         if (after.counters.contested_sets != 0 || owner.marks_possible) return;
+        // v5.41 §5.4: ties go to an incumbent first, so where the audit lost track of them the order isn't predicted.
+        if (!owner.incumbents_known) return;
         // v5.39 §3.1: a variant of a frozen absent member conflicts with O_{k-1}, but the absent member has no body for
         // the selection model's prefix, so a cut beside one isn't predicted here.
         for (const auto &b : after.bodies) {
@@ -529,7 +547,7 @@ public:
                 if (b.key.txid == k.txid && b.key != k) return;
             }
         }
-        const auto expected = o::cut::select(open, prefix);
+        const auto expected = o::cut::select(open, prefix, {}, {}, incumbents);
         std::set<TxKey> selected;
         for (const auto &key : expected.selected) selected.insert({key.txid, key.hash});
         for (const auto &key : expected.active_out) selected.insert({key.txid, key.hash});
@@ -769,9 +787,25 @@ public:
             auto after = owner.core->stats();
             ++traffic.audits;
             // Frozen changes the journal model's archive view, so it comes before the set audit.
+            bool froze = false, cut = false;
             for (const auto &action : actions) {
-                if (const auto *f = std::get_if<Frozen>(&action)) check_frozen(n, *f, *before, after);
+                if (const auto *f = std::get_if<Frozen>(&action)) {
+                    check_frozen(n, *f, *before, after);
+                    froze = true;
+                }
+                if (const auto *report = std::get_if<CutReport>(&action)) cut = cut || report->performed;
             }
+            // v5.41 §5.4: "This draft's return step discards incumbency with item state for every body it returns",
+            // the active and retired ones. A freeze keeps each incumbent (§5.5 step 2), and the rollover's cut then
+            // returns nothing.
+            if (cut && !froze) {
+                std::set<o::Key> returned;
+                for (const auto &b : before->bodies) {
+                    if (b.body_class == BodyClass::active || b.body_class == BodyClass::retired) returned.insert(to_oracle(b.key));
+                }
+                owner.incumbents.forget(returned);
+            }
+            const auto incumbents_at_cut = owner.incumbents.keys();
             check(n, after);
             check_decodes(n, after);
             // §8.1 (v5.37): a node off for its tip "performs no cut".
@@ -785,7 +819,7 @@ public:
                     const auto *outcome = std::get_if<BodyOutcome>(&event);
                     check_fetch(n, *fetch, *before, after, outcome ? std::optional<FetchId>{outcome->fetch_id} : std::nullopt);
                 } else if (const auto *cut = std::get_if<CutReport>(&action)) {
-                    check_cut(n, *cut, after);
+                    check_cut(n, *cut, after, incumbents_at_cut);
                 } else if (const auto *timer_at = std::get_if<ScheduleTimer>(&action)) {
                     require(timer_at->at >= time, "a timer scheduled in the past");
                 }
@@ -1517,6 +1551,8 @@ void Host::change_tip(NodeId n, TipSpec tip) {
     owner.has_tip = true;
     owner.absent.clear(); // §11.3: a tip clears O.
     owner.marks_possible = false; // §11.3: a tip clears marks and clocks.
+    owner.incumbents.clear();     // v5.41 §8.5: an incumbent ends at tip reset.
+    owner.incumbents_known = true;
     std::map<TxKey, Impl::LiveBody> next;
     if (tip.surviving) {
         for (const auto &body : *tip.surviving) {
