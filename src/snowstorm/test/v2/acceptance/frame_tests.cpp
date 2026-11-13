@@ -34,73 +34,12 @@ void send_frame(Driver &d, const PollRecord &poll, IdSet raw, Form form) {
     const PeerClaim claim{raw, raw, other_root(poll.poll.root)};
     d.send(poll, form == Form::diff ? diff_reply(poll, claim) : fallback_reply(poll.poll, claim, 128));
 }
-/** A body spending `outpoints`, with the lowest key found below or above `than`. */
-TxHandle spender_with_key(std::uint64_t seed, std::vector<OutPointKey> outpoints, const TxHandle &than, bool below) {
-    std::sort(outpoints.begin(), outpoints.end());
-    for (std::uint64_t i = 0; i < 4096; ++i) {
-        auto body = make_spender(seed + i, outpoints);
-        if ((key_of(body) < key_of(than)) == below) return body;
-    }
-    throw std::runtime_error("no such key found");
-}
 /** The output of `parent`, for spending alongside another outpoint. */
 OutPointKey output_of(const TxHandle &parent) { return {parent->txid(), 0}; }
 std::vector<OutPointKey> ordered(std::vector<OutPointKey> outpoints) {
     std::sort(outpoints.begin(), outpoints.end());
     return outpoints;
 }
-
-/** W={c} at K=37, one more peer than K. `x` empties it: x conflicts c, has the lower key at zero counters so it's kept, and
- * closure then removes it, since its parent q is open. `y` is open, and `z` is an ID nobody here holds.
- * Design pending from v5.41: §8.5 makes no stored-OUT member a candidate, so a fresh x is never kept and W stays {c}.
- * §7.1's frame rules for "earlier IDs would empty W" are then reachable only through row 2's join of a stored-IN or
- * FINAL-in state, which this fixture doesn't build (CONTRACT-QUESTIONS, v5.41). */
-struct Later {
-    TxHandle c, q, x, y, z;
-    Scripted s;
-    Driver d;
-    ShortId idc{}, idx{}, idy{}, idz{};
-    Later(std::uint64_t seed, bool y_below_x, std::function<void(Config &)> configure, bool request_cut = false, LinkOptions link = {})
-        : c(make_body(seed)), q(make_body(seed + 1)),
-          x(spender_with_key(seed + 100, {c->spent_inputs()[0], output_of(q)}, c, true)),
-          y(pick_y(seed + 6000, x, y_below_x)), z(make_body(seed + 4)), s(seed, K37 + 1, 256, {c}, std::move(configure), link), d(s.host, s.node) {
-        idc = s.host.id_of(s.node, c);
-        idx = s.host.id_of(s.node, x);
-        idy = s.host.id_of(s.node, y);
-        idz = s.host.id_of(s.node, z);
-        if (request_cut) s.host.cut_request(s.node);
-        d.await(120000000, 0);
-        for (const auto &body : {q, x, y}) s.host.admit(s.node, body);
-        BodyRule stalled;
-        stalled.body = z;
-        stalled.result_delay = FAR;
-        stalled.deliver_admission = false;
-        rule_all(s.host, s.node, s.peers, idz, stalled);
-    }
-    TxHandle pick_y(std::uint64_t seed, const TxHandle &x_body, bool below) const {
-        for (std::uint64_t i = 0; i < 4096; ++i) {
-            auto body = make_body(seed + i);
-            if ((body->tx_hash() < x_body->tx_hash()) == below) return body;
-        }
-        throw std::runtime_error("no such body found");
-    }
-    void rest_abstain() {
-        const auto polls = d.polls();
-        for (std::size_t i = 1; i < polls.size(); ++i) d.send(polls[i], abstain_reply(polls[i].poll, ow::RESOURCE_LIMITED));
-    }
-    std::uint64_t cuts() const { return s.host.stats(s.node).counters.cuts_performed; }
-    void expect_end_of_frame() const {
-        const auto st = s.host.stats(s.node);
-        BOOST_CHECK(observed(st, x).body_class == BodyClass::active);
-        BOOST_CHECK(observed(st, y).body_class == BodyClass::active);
-        BOOST_REQUIRE(find_item(st, idy) != nullptr);
-        BOOST_CHECK(find_item(st, idy)->preference == Preference::out);
-        BOOST_CHECK(!observed(st, y).effective_in);
-        BOOST_CHECK(!observed(st, x).effective_in);
-        BOOST_CHECK(!observed(st, c).effective_in);
-        BOOST_CHECK(st.working_root == oracle_root({}));
-    }
-};
 
 /** v5.41: the join route to an emptied W, which §7.1 row 2 leaves: "A body that joins a stored-IN or FINAL-in state is a
  * candidate at once and can change them". W={c} at K=37, and c is FINAL-in. x is the open twin of a Pending item under
@@ -200,49 +139,120 @@ struct JoinLater {
     }
 };
 
-/** §8.5: c and d stored OUT with c kept, both at negative margins, c the larger. One round of matches gives a root run on W={c},
- * and c stays below zero, so a new body at zero counters outranks it. `x` conflicts c. `z` conflicts x, has the lower key, and has an open parent.
- * Design pending from v5.41: no stored-OUT member is kept, so W is empty here and neither x nor z is a candidate (see Later). */
-struct Negative {
-    TxHandle c, d_body, q, x, z, other, w;
-    Scripted s;
-    Driver d;
-    ShortId idc{}, idd{}, idx{}, idz{}, idw{};
-    Negative(std::uint64_t seed, std::vector<TxHandle> extra = {})
-        : c(make_body(seed)), d_body(make_conflict(seed + 1, c)), q(make_body(seed + 2)), other(make_body(seed + 3)), w(make_body(seed + 5)),
-          s(seed, K37 + 1, 512, with(c, d_body, extra), no_min_time, long_first_round()), d(s.host, s.node) {
-        const auto o2 = other->spent_inputs()[0];
-        x = make_spender(seed + 10, ordered({c->spent_inputs()[0], o2}));
-        z = spender_with_key(seed + 200, {o2, output_of(q)}, x, true);
-        idc = s.host.id_of(s.node, c);
-        idd = s.host.id_of(s.node, d_body);
-        idx = s.host.id_of(s.node, x);
-        idz = s.host.id_of(s.node, z);
-        idw = s.host.id_of(s.node, w);
-        d.await();
-        for (const auto &body : {q, x, z, w}) s.host.admit(s.node, body);
-        // §8.2, in a conflict set at K=37: 15 YES of 37 is n=22>K/2, OUT for both. The last round has 36 voters, so c's
-        // 18:18 is a plurality tie and moves nothing, while d's 15:21 counts OUT: c ends at -3 and d at -4.
-        for (int round = 0; round < 3; ++round) {
-            if (round) d.await();
-            vote(d, K37, {{idc, 15}, {idd, 15}});
-        }
-        d.await();
-        vote(d, K37 - 1, {{idc, 18}, {idd, 15}});
-        const auto kept = s.host.stats(s.node);
-        BOOST_REQUIRE(observed(kept, c).effective_in);
-        BOOST_REQUIRE(find_item(kept, idc)->preference == Preference::out);
-        d.await();
-        d.answer_match({idc});
-        BOOST_REQUIRE_EQUAL(s.host.stats(s.node).root_run_length, 1U);
-        d.await(120000000, 0);
+/** Pending items joined by twins, under the ground collision pairs of recovery_support.h. Before a twin is admitted, each pair's
+ * first hash is disclosed by every peer and voted, and its first donor's not_found marks probation, so the next donor's
+ * admitted outcome, its TxAdmitted withheld, leaves the record awaiting admission and outside Ref (§7.3, §5.1). Its twin,
+ * the pair's second hash with its own TxId and inputs, then sits in U, and a frame naming the ID joins it (§7.1 row 2). */
+struct GroundJoin {
+    TxHandle pending, twin;
+    ShortId id{};
+    GroundJoin(std::size_t pair, std::uint64_t seed, std::vector<OutPointKey> twin_inputs) {
+        const auto &g = snowstorm::v2::test::recovery::GROUND_PAIRS.at(pair);
+        std::sort(twin_inputs.begin(), twin_inputs.end());
+        pending = std::make_shared<TestBody>(hash_from_seed(seed), snowstorm::v2::test::recovery::ground_hash(g.first, g.tag),
+                                             std::vector<OutPointKey>{{hash_from_seed(seed + 1), 0}});
+        twin = std::make_shared<TestBody>(hash_from_seed(seed + 2), snowstorm::v2::test::recovery::ground_hash(g.second, g.tag), std::move(twin_inputs));
+        id = g.id;
     }
-    static std::vector<TxHandle> with(const TxHandle &a, const TxHandle &b, std::vector<TxHandle> extra) {
-        extra.push_back(a);
-        extra.push_back(b);
-        return extra;
+    /** Every peer's fetch of the pending body: the first donor fails after `delay`, the others admit it unnotified. */
+    void rules(Host &host, NodeId node, const std::vector<PollRecord> &polls) const {
+        for (const auto &poll : polls) {
+            BodyRule rule;
+            rule.body = pending;
+            if (poll.peer == polls[0].peer) {
+                rule.status = BodyStatus::not_found;
+                rule.binding = BodyBinding::unbound;
+                rule.result_delay = 3500;
+            } else {
+                rule.result_delay = 500;
+                rule.deliver_admission = false;
+            }
+            host.body_rule(node, poll.peer, id, rule);
+        }
+    }
+    bool ready(const Stats &st) const {
+        const auto *r = find_record(st, id);
+        return r != nullptr && r->state == RecordState::awaiting_admission && holds(st.probation, id);
     }
 };
+std::int64_t margin_of(const Stats &st, ShortId id) {
+    const auto *item = find_item(st, id);
+    if (!item) throw std::runtime_error("no item");
+    return static_cast<std::int64_t>(item->count_in) - static_cast<std::int64_t>(item->count_out);
+}
+/** v5.41: W={c, e} at K=37 with a root run of one and an IN run on e. x, joined, conflicts c, and z, joined, conflicts x and has
+ * an open parent q. By §8.5's order z, FINAL-in, is kept first. x, stored IN, outranks c by margin but conflicts z. c, at
+ * margin 0, is kept, and closure then takes z out, so a frame naming both leaves W as it was. x alone outranks c and
+ * changes W. Margins outside a set are capped at 2 (§8.2), so the round that gives the root run has 23 MATCH, a's count,
+ * and 14 slots asserting e alone: c counts OUT there (23 < t_in) and keeps IN at a tie, and x's item counts OUT too.
+ * `w` is an open body for the two-frames case. */
+struct Restore {
+    TxHandle c, e, q, w;
+    GroundJoin jx, jz;
+    Scripted s;
+    Driver d;
+    ShortId idc{}, ide{}, idx{}, idz{}, idw{};
+    const TxHandle &x() const { return jx.twin; }
+    const TxHandle &z() const { return jz.twin; }
+    static OutPointKey shared(std::uint64_t seed) { return {hash_from_seed(seed), 0}; }
+    Restore(std::uint64_t seed, TxHandle open_w)
+        : c(make_body(seed)), e(make_body(seed + 1)), q(make_body(seed + 2)), w(std::move(open_w)),
+          jx(0, seed + 10, {c->spent_inputs()[0], shared(seed + 3)}), jz(1, seed + 20, {shared(seed + 3), output_of(q)}),
+          s(seed, K37, 512, {c, e}, [](Config &config) { config.awaiting_admission_limit = 3600000000; }, long_first_round()), d(s.host, s.node) {
+        auto tip = tip_with({c, e}, 1);
+        tip.key = snowstorm::v2::test::recovery::COLLISION_KEY;
+        s.host.change_tip(s.node, tip);
+        idc = s.host.id_of(s.node, c);
+        ide = s.host.id_of(s.node, e);
+        idx = s.host.id_of(s.node, x());
+        idz = s.host.id_of(s.node, z());
+        idw = s.host.id_of(s.node, w);
+        BOOST_REQUIRE_EQUAL(idx, jx.id);
+        BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, jx.pending), jx.id);
+        BOOST_REQUIRE_EQUAL(idz, jz.id);
+        BOOST_REQUIRE_EQUAL(s.host.id_of(s.node, jz.pending), jz.id);
+        // §8.2 outside a set: c 1:0, 2:0, 3:1 by the cap, then 15 YES counts OUT, 3:2. x's item counts IN at 26 to 4:2 (or
+        // 3:1), with no run below the gate, and z's reaches FINAL-in. e stays IN at 30 with no run.
+        const std::uint32_t c_yes[4] = {24, 24, 24, 15};
+        for (unsigned round = 0; round < 4; ++round) {
+            d.await();
+            if (round == 0) {
+                jx.rules(s.host, s.node, d.polls());
+                jz.rules(s.host, s.node, d.polls());
+            }
+            vote(d, K37, {{idc, c_yes[round]}, {ide, 30}, {jx.id, 26}, {jz.id, K37}});
+        }
+        BOOST_REQUIRE(s.host.run_until([&](const Host &h) {
+            const auto st = h.stats(s.node);
+            return jx.ready(st) && jz.ready(st);
+        }, s.host.now() + 16000000));
+        d.await();
+        const auto polls = d.polls();
+        for (std::size_t i = 0; i < polls.size(); ++i) {
+            if (i < 23) {
+                d.send(polls[i], match_reply(polls[i].poll, {idc, ide}));
+            } else {
+                auto claim = claimed({ide});
+                claim.root = other_root(polls[i].poll.root);
+                d.send(polls[i], diff_reply(polls[i], claim));
+            }
+        }
+        const auto st = s.host.stats(s.node);
+        BOOST_REQUIRE_EQUAL(st.root_run_length, 1U);
+        BOOST_REQUIRE(find_item(st, idc)->preference == Preference::in);
+        BOOST_REQUIRE_GE(find_item(st, ide)->run_length, 1U);
+        BOOST_REQUIRE(find_item(st, jx.id)->preference == Preference::in);
+        BOOST_REQUIRE(find_item(st, jx.id)->finality == Finality::none);
+        BOOST_REQUIRE_GT(margin_of(st, jx.id), margin_of(st, idc));
+        BOOST_REQUIRE(find_item(st, jz.id)->finality == Finality::final_in);
+        d.await(120000000, 0);
+        for (const auto &body : {q, x(), z(), w}) s.host.admit(s.node, body);
+        const auto opened = s.host.stats(s.node);
+        BOOST_REQUIRE(observed(opened, x()).body_class == BodyClass::open);
+        BOOST_REQUIRE(observed(opened, z()).body_class == BodyClass::open);
+    }
+};
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
@@ -447,42 +457,42 @@ BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) 
 
 // §§7.1, 8.6: a frame that changes W and restores it leaves both runs. One that leaves W changed clears them. Mutation: a recompute per
 // ID clears the first. No recompute, or a comparison of nothing, leaves the second.
-BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_it_clears_them, SNOWSTORM_DESIGN_PENDING) {
-    { // x displaces c, and z displaces x and leaves by closure, so W is {c} at the frame's end.
-        Negative r(19700);
+BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_it_clears_them) {
+    { // v5.41: x displaces c, and z displaces x and leaves by closure, so W is {c, e} at the frame's end.
+        Restore r(19700, make_body(19705));
         const auto before = r.s.host.stats(r.s.node);
-        const auto run = find_item(before, r.idc)->run_length;
-        BOOST_REQUIRE_GE(run, 1U);
+        const auto run = find_item(before, r.ide)->run_length;
         const auto root = before.working_root;
         send_frame(r.d, r.d.polls().front(), {r.idx, r.idz}, Form::diff);
         const auto after = r.s.host.stats(r.s.node);
         BOOST_CHECK(after.working_root == root);
         BOOST_CHECK(observed(after, r.c).effective_in);
         BOOST_CHECK_EQUAL(after.root_run_length, 1U);
-        BOOST_CHECK_EQUAL(find_item(after, r.idc)->run_length, run);
-        BOOST_CHECK(observed(after, r.z).body_class == BodyClass::active);
-        BOOST_CHECK(observed(after, r.x).body_class == BodyClass::active);
-        BOOST_CHECK(!observed(after, r.x).effective_in);
+        BOOST_CHECK_EQUAL(find_item(after, r.ide)->run_length, run);
+        BOOST_CHECK(observed(after, r.z()).body_class == BodyClass::active);
+        BOOST_CHECK(observed(after, r.x()).body_class == BodyClass::active);
+        BOOST_CHECK(!observed(after, r.x()).effective_in);
+        BOOST_CHECK(!observed(after, r.z()).effective_in);
     }
-    { // x alone: W is {x}.
-        Negative r(19710);
+    { // x alone: W is {x, e}.
+        Restore r(19710, make_body(19715));
         const auto root = r.s.host.stats(r.s.node).working_root;
         send_frame(r.d, r.d.polls().front(), {r.idx}, Form::diff);
         const auto after = r.s.host.stats(r.s.node);
         BOOST_CHECK(after.working_root != root);
-        BOOST_CHECK(observed(after, r.x).effective_in);
+        BOOST_CHECK(observed(after, r.x()).effective_in);
         BOOST_CHECK(!observed(after, r.c).effective_in);
         BOOST_CHECK_EQUAL(after.root_run_length, 0U);
         BOOST_CHECK_EQUAL(find_item(after, r.idc)->run_length, 0U);
     }
 }
 
-// §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. Since v5.12 a swap through a frame is
-// reachable only by row 2's join, and this blocks the contributor instead. The set {b0, b1, d} has one spender that
-// shares only b0's outpoint: x, at zero counters, is kept ahead of the bucket, which is below zero, so b0 is blocked, and closure
-// then takes x out through its open parent. Mutation: no comparison at the frame's end keeps the run. A blocked contributor
-// read as ineligible lets b1 take over, and fails the last two checks.
-BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run, SNOWSTORM_DESIGN_PENDING) {
+// §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. v5.41: only a row 2 join can do
+// it. The set {b0, b1, d} has one spender that shares only b0's outpoint: x, the twin of a FINAL-in Pending item under a second
+// colliding ID (GroundJoin), joins it and is kept ahead of the bucket, which isn't FINAL, so b0 is blocked, and closure then
+// takes x out through its open parent. Mutation: no comparison at the frame's end keeps the run. A blocked contributor read
+// as ineligible lets b1 take over, and fails the last two checks.
+BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_root_run) {
     using namespace snowstorm::v2::test::recovery;
     const auto [plain0, plain1] = collision_bodies();
     const bool first_lower = key_of(plain0) < key_of(plain1);
@@ -490,7 +500,8 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
     const auto &high = first_lower ? plain1 : plain0;
     const auto o_low = low->spent_inputs()[0], o_high = high->spent_inputs()[0];
     const auto q = make_body(19801);
-    const auto x = make_spender(19810, ordered({o_low, output_of(q)}));
+    const GroundJoin jx(0, 19810, {o_low, output_of(q)});
+    const auto &x = jx.twin;
     const auto other = make_spender(19820, ordered({o_low, o_high}));
     Host host(19800);
     auto tip = default_tip();
@@ -498,29 +509,37 @@ BOOST_AUTO_TEST_CASE(T19_frame_blocking_a_contributing_bucket_twin_clears_the_ro
     tip.surviving = {low, high, other};
     auto config = default_config(512, 19800);
     no_min_time(config);
+    config.awaiting_admission_limit = 3600000000;
     const auto node = host.add_node(std::move(config), tip);
     for (std::uint32_t i = 0; i <= K37; ++i) host.connect_wire(node, silent_peer(), long_first_round());
     Driver d(host, node);
     const auto idd = host.id_of(node, other), idx = host.id_of(node, x);
-    d.await();
-    host.admit(node, q);
-    host.admit(node, x);
-    // As in Negative (§8.2 at K=37): three OUT rounds, then an 18:18 tie for the pair that moves only `other` OUT.
-    for (int round = 0; round < 3; ++round) {
-        if (round) d.await();
-        vote(d, K37, {{COLLISION_ID, 15}, {idd, 15}});
+    BOOST_REQUIRE_EQUAL(idx, jx.id);
+    BOOST_REQUIRE_EQUAL(host.id_of(node, jx.pending), jx.id);
+    // §8.2 in a set: 24 YES of 37 keeps the bucket IN with no run, below the gate, so it doesn't reach FINAL. `other` stays
+    // stored OUT. x's item reaches FINAL-in.
+    for (unsigned round = 0; round < 4; ++round) {
+        d.await();
+        if (round == 0) jx.rules(host, node, d.polls());
+        vote(d, K37, {{COLLISION_ID, 24}, {idd, 0}, {jx.id, K37}});
     }
-    d.await();
-    vote(d, K37 - 1, {{COLLISION_ID, 18}, {idd, 15}});
+    BOOST_REQUIRE(host.run_until([&](const Host &h) { return jx.ready(h.stats(node)); }, host.now() + 16000000));
+    BOOST_REQUIRE(find_item(host.stats(node), jx.id)->finality == Finality::final_in);
+    BOOST_REQUIRE(find_item(host.stats(node), COLLISION_ID)->finality == Finality::none);
     const auto low_root = oracle_root({key_of(low)});
     BOOST_REQUIRE(host.stats(node).working_root == low_root);
     d.await();
     d.answer_match({COLLISION_ID});
     BOOST_REQUIRE_EQUAL(host.stats(node).root_run_length, 1U);
+    BOOST_REQUIRE(find_item(host.stats(node), COLLISION_ID)->finality == Finality::none);
     d.await(120000000, 0);
+    host.admit(node, q);
+    host.admit(node, x);
+    BOOST_REQUIRE(observed(host.stats(node), x).body_class == BodyClass::open);
     send_frame(d, d.polls().front(), {idx}, Form::diff);
     const auto after = host.stats(node);
     BOOST_CHECK(observed(after, x).body_class == BodyClass::active);
+    BOOST_CHECK(!observed(after, x).effective_in);
     BOOST_CHECK(after.working_root != low_root);
     BOOST_CHECK_EQUAL(after.root_run_length, 0U);
     // v5.12 §8.5's eligible: the conflict step doesn't change it, so the higher twin doesn't take over and the ID goes to X.
@@ -712,36 +731,38 @@ std::optional<std::uint64_t> cells_for_rescue(const std::set<std::uint64_t> &bot
 
 // §7.1, two frames. A reply's frame and a rescue's in one apply each apply §§8.5 and 8.6 for themselves. Mutation: taking the two as one
 // frame keeps the run in the first part, and takes the nonempty column in the second.
-BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it, SNOWSTORM_DESIGN_PENDING) {
-    { // The reply's frame changes W, and the rescue's restores it: the run stays cleared.
-        bool built = false;
-        for (std::uint64_t seed = 21000; seed < 21000 + 64 * 400 && !built; seed += 400) {
-            Negative r(seed);
-            const auto m = cells_for_rescue({r.idx, r.idz, r.idw}, r.idx);
-            if (!m) continue;
-            built = true;
-            const auto root = r.s.host.stats(r.s.node).working_root;
-            const auto polls = r.d.polls();
-            IdSet raw(polls[1].a_cap.begin(), polls[1].a_cap.end());
-            raw.insert(r.idx);
-            raw.insert(r.idz);
-            raw.insert(r.idw);
-            // Undecodable on arrival: neither ID is alone in any cell.
-            r.d.send(polls[1], fallback_reply(polls[1].poll, PeerClaim{raw, raw, other_root(polls[1].poll.root)}, *m));
-            BOOST_REQUIRE(find_item(r.s.host.stats(r.s.node), r.idz) == nullptr);
-            r.s.host.run_for(Config{}.rescue_interval);
-            send_frame(r.d, polls[0], {r.idx}, Form::diff);
-            const auto after = r.s.host.stats(r.s.node);
-            BOOST_REQUIRE(observed(after, r.z).body_class == BodyClass::active); // The rescue ran in this apply.
-            BOOST_CHECK(after.working_root == root);
-            BOOST_CHECK_EQUAL(after.root_run_length, 0U);
+BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
+    { // v5.41: the reply's frame joins x, which displaces c, and the rescue's joins z, which restores W: the run stays cleared.
+        // The rescue decodes z and w only with a w whose ID leaves them alone in some cell, so w is searched for first.
+        const auto key = snowstorm::v2::test::recovery::COLLISION_KEY;
+        const auto idx = snowstorm::v2::test::recovery::GROUND_PAIRS[0].id, idz = snowstorm::v2::test::recovery::GROUND_PAIRS[1].id;
+        std::optional<std::uint64_t> found, cells;
+        for (std::uint64_t seed = 21005; seed < 21005 + 4096 && !found; ++seed) {
+            const auto idw = o::short_id(key.k0, key.k1, make_body(seed)->tx_hash());
+            if ((cells = cells_for_rescue({idx, idz, idw}, idx))) found = seed;
         }
-        BOOST_CHECK(built);
+        BOOST_REQUIRE(found.has_value());
+        Restore r(21000, make_body(*found));
+        const auto root = r.s.host.stats(r.s.node).working_root;
+        const auto polls = r.d.polls();
+        IdSet raw(polls[1].a_cap.begin(), polls[1].a_cap.end());
+        raw.insert(r.idx);
+        raw.insert(r.idz);
+        raw.insert(r.idw);
+        // Undecodable on arrival: neither ID is alone in any cell.
+        r.d.send(polls[1], fallback_reply(polls[1].poll, PeerClaim{raw, raw, other_root(polls[1].poll.root)}, *cells));
+        BOOST_REQUIRE(observed(r.s.host.stats(r.s.node), r.z()).body_class == BodyClass::open);
+        r.s.host.run_for(Config{}.rescue_interval);
+        send_frame(r.d, polls[0], {r.idx}, Form::diff);
+        const auto after = r.s.host.stats(r.s.node);
+        BOOST_REQUIRE(observed(after, r.z()).body_class == BodyClass::active); // The rescue ran in this apply.
+        BOOST_CHECK(after.working_root == root);
+        BOOST_CHECK_EQUAL(after.root_run_length, 0U);
     }
     { // The reply's frame empties W, so the rescue's IDs take the idle column: an open body stays open, and a row 8 ID gets a dormant record.
         bool built = false;
         for (std::uint64_t seed = 31000; seed < 31000 + 64 * 400 && !built; seed += 400) {
-            Later r(seed, false, {}, false, long_first_round());
+            JoinLater r(seed, false, {});
             const auto m = cells_for_rescue({r.idx, r.idz, r.idy}, r.idx);
             if (!m) continue;
             built = true;
