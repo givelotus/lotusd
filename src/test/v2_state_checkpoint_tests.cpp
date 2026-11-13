@@ -5,12 +5,15 @@
 // Durability of the node's per-block V2 state files: a state is either
 // reconstructed exactly from its files, or not at all.
 
+#include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/commitment.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
 #include <util/fs.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -60,6 +63,45 @@ BOOST_AUTO_TEST_CASE(missing_ancestor_file_fails_the_load) {
     BOOST_CHECK(!GetV2BlockStateSnapshot(three, root, monetary));
     // Height 1's own parent is genesis, which may legitimately have no file.
     BOOST_CHECK(GetV2BlockStateSnapshot(one, root, monetary));
+
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// A fast-sync pivot holds the whole coin set, which passes a million coins
+// long before the chain is old. Its state file must load again after a
+// restart; the reader may only refuse counts the file is too short to hold.
+BOOST_AUTO_TEST_CASE(state_above_a_million_coins_reloads) {
+    const auto dir = m_path_root / "large-state";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    const BlockHash genesis{uint256::ONE};
+    const auto one = RecordChild(genesis, 1, 0x7201);
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(one, root, monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(one, 2);
+    BOOST_REQUIRE(frontier);
+    std::vector<lotus::v2::Coin> coins(1'000'500);
+    for (uint32_t i = 0; i < coins.size(); ++i) {
+        auto &coin = coins[i];
+        coin.outpoint.tx_id[0] = 0xcc;
+        std::memcpy(coin.outpoint.tx_id.data() + 1, &i, sizeof(i));
+        coin.output.value = 1000;
+        coin.output.branches = {lotus::v2::BranchLeaf(std::vector<uint8_t>{0x4e})};
+        coin.output.paths = {{0}};
+        coin.creation_height = 1;
+    }
+    const BlockHash pivot{uint256S("aa00000000000000000000000000000000000000000000000000000000000002")};
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(pivot, coins, monetary, *frontier, {}));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(pivot, root, monetary));
+    const auto expected = lotus::v2::SmtRoot(root);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(pivot, root, monetary));
+    BOOST_CHECK_EQUAL(root->count, coins.size());
+    BOOST_CHECK(lotus::v2::SmtRoot(root) == expected);
 
     SetV2StatePersistDir("");
     fs::remove_all(dir);
