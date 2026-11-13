@@ -12,7 +12,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <condition_variable>
+#include <functional>
 #include <mutex>
+#include <thread>
 #include <optional>
 
 class CBlockIndex;
@@ -69,24 +72,39 @@ struct V2CheckpointPolicy {
 class V2StateCheckpointer {
 public:
     explicit V2StateCheckpointer(V2CheckpointPolicy policy = {}) : m_policy{policy} {}
+    /** Waits for a checkpoint being written. */
+    ~V2StateCheckpointer();
 
     /**
-     * Use `dir` (empty: no persistence). Removes files a crash left half
-     * written, and forgets what it knew about another directory.
+     * Use `dir` (empty: no persistence). Waits for a checkpoint being
+     * written, removes files a crash left half written, forgets what it
+     * knew about another directory, and from then on counts the state files
+     * the node writes. The node's checkpointer also takes its block interval
+     * from -v2statecheckpointblocks (testing only) here.
      */
     void Open(const fs::path &dir);
+    fs::path Dir() const;
 
     /**
-     * Called after the V2 state cache was flushed, with the active tip.
-     * Takes a checkpoint of the tip when the policy says so. Returns false
-     * only when a checkpoint was due and could not be written; the state
-     * files are then unchanged.
+     * Called with the active tip after the V2 state cache was flushed, under
+     * cs_main. The change files written since the last checkpoint are
+     * counted as they are written, so this reads no file, except once after
+     * Open to count those already on disk. When a checkpoint is due it takes
+     * a reference to the tip's cached state (an immutable tree, the monetary
+     * record and the header-history frontier) and writes it on a background
+     * thread, so its cost does not depend on the size of the state. At most
+     * one checkpoint is written at a time. Returns false only when a
+     * checkpoint was due and the tip's state was not cached.
      */
     bool AfterFlush(const CBlockIndex &tip);
+
+    /** Wait until no checkpoint is being written. */
+    void WaitForIdle();
 
     /**
      * The block files a load of `tip` would read: the number of change
      * files before the nearest complete file, and whether one was found.
+     * Reads the files' headers.
      */
     struct Walk {
         uint64_t blocks{0};
@@ -96,13 +114,35 @@ public:
     };
     Walk WalkToCheckpoint(const CBlockIndex &tip) const;
 
+    /** Checkpoints written since Open. */
+    uint64_t Written() const;
+    /** State-file headers read since Open. */
+    uint64_t FilesInspected() const;
+
     /** Tests only: called before a checkpoint's rename (see above). */
     bool (*m_before_rename)(){nullptr};
+    /** Tests only: called on the writing thread before it writes. */
+    std::function<void()> m_before_write;
 
 private:
+    Walk WalkLocked(const fs::path &dir, const CBlockIndex &tip) const;
+    void JoinLocked(std::unique_lock<std::mutex> &lock);
+    void Written(const BlockHash &hash, uint64_t bytes, bool complete);
+
     mutable std::mutex m_mutex;
+    std::condition_variable m_idle;
     V2CheckpointPolicy m_policy;
     fs::path m_dir;
+    /** Whether m_since holds the files on disk (counted after Open). */
+    bool m_counted{false};
+    /** Change files written since the newest complete file. */
+    Walk m_since;
+    bool m_writing{false};
+    /** What the checkpoint being written replaces. */
+    Walk m_writing_covers;
+    uint64_t m_written{0};
+    mutable uint64_t m_inspected{0};
+    std::thread m_worker;
 };
 
 /** The node's checkpointer. */
