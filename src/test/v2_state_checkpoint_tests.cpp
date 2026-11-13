@@ -6,7 +6,9 @@
 // reconstructed exactly from its files, or not at all.
 
 #include <lotus_v2/mempool_overlay.h>
+#include <chain.h>
 #include <lotus_v2/commitment.h>
+#include <node/v2_state_checkpoint.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
 #include <util/fs.h>
@@ -14,6 +16,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cstring>
+#include <deque>
+#include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -30,6 +35,80 @@ BlockHash RecordChild(const BlockHash &parent, uint64_t height, uint32_t nonce) 
     const auto hash = block.GetHash();
     RecordV2BlockState(block, hash, parent, height, 0);
     return hash;
+}
+
+std::vector<lotus::v2::Coin> MakeCoins(uint32_t count, uint8_t tag) {
+    std::vector<lotus::v2::Coin> coins(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        auto &coin = coins[i];
+        coin.outpoint.tx_id[0] = tag;
+        std::memcpy(coin.outpoint.tx_id.data() + 1, &i, sizeof(i));
+        coin.output.value = 1000 + i;
+        coin.output.branches = {lotus::v2::BranchLeaf(std::vector<uint8_t>{0x4e})};
+        coin.output.paths = {{0}};
+        coin.creation_height = 1;
+    }
+    return coins;
+}
+
+// Block states with a block index above them, as the node keeps them.
+// Height 1 is an imported state of `coins` coins (one complete file);
+// later heights are recorded blocks (one change file each).
+struct IndexedChain {
+    std::deque<BlockHash> hashes;
+    std::deque<CBlockIndex> index;
+
+    explicit IndexedChain(uint32_t coins, uint32_t nonce_base) : m_nonce{nonce_base} {
+        hashes.push_back(BlockHash{uint256::ONE});
+        index.emplace_back();
+        index.back().phashBlock = &hashes.back();
+        index.back().nHeight = 0;
+        const BlockHash first = RecordChild(hashes.back(), 1, m_nonce++);
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateSnapshot(first, root, monetary));
+        const auto frontier = GetV2NextBlockHistoryFrontier(hashes.back(), 1);
+        BOOST_REQUIRE(frontier);
+        uint256 raw = first;
+        raw.begin()[31] ^= 0x80; // A different hash for the imported state.
+        const BlockHash imported{raw};
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(imported, MakeCoins(coins, 0xcc),
+                                                         monetary, *frontier));
+        Append(imported);
+    }
+
+    const CBlockIndex &Tip() const { return index.back(); }
+
+    void Extend(int blocks) {
+        for (int i = 0; i < blocks; ++i) {
+            Append(RecordChild(hashes.back(), uint64_t(Tip().nHeight + 1), m_nonce++));
+        }
+    }
+
+private:
+    void Append(const BlockHash &hash) {
+        const CBlockIndex *prev = &index.back();
+        hashes.push_back(hash);
+        index.emplace_back();
+        index.back().phashBlock = &hashes.back();
+        index.back().pprev = const_cast<CBlockIndex *>(prev);
+        index.back().nHeight = prev->nHeight + 1;
+    }
+    uint32_t m_nonce;
+};
+
+// The coin root and the monetary record, whose history root is rebuilt from
+// the stored header-history frontier on load.
+std::pair<lotus::v2::Hash, lotus::v2::MonetaryState> RootOf(const BlockHash &hash) {
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(hash, root, monetary));
+    return {lotus::v2::SmtRoot(root), monetary};
+}
+
+void Restart(const fs::path &dir) {
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
 }
 
 } // namespace
@@ -103,6 +182,97 @@ BOOST_AUTO_TEST_CASE(state_above_a_million_coins_reloads) {
     BOOST_CHECK_EQUAL(root->count, coins.size());
     BOOST_CHECK(lotus::v2::SmtRoot(root) == expected);
 
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// Without checkpoints, loading a state replays every change file back to
+// the last complete one, however many blocks that is. With them, a load
+// reads at most max_blocks change files and one complete file.
+BOOST_AUTO_TEST_CASE(restart_reads_a_bounded_number_of_files) {
+    const auto dir = m_path_root / "checkpoints";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 8, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    IndexedChain chain{500, 0x7300};
+    IndexedChain control{500, 0x7400};
+    std::map<int, std::pair<BlockHash, std::pair<lotus::v2::Hash, lotus::v2::MonetaryState>>> roots;
+    for (int height = 2; height <= 41; ++height) {
+        chain.Extend(1);
+        control.Extend(1);
+        BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+        BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+        if (height == 21 || height == 41) {
+            const auto walk = checkpoints.WalkToCheckpoint(chain.Tip());
+            BOOST_CHECK(walk.reached_complete);
+            BOOST_CHECK_LT(walk.blocks, 8U);
+            roots[height] = {chain.Tip().GetBlockHash(), RootOf(chain.Tip().GetBlockHash())};
+        }
+    }
+    const auto unbounded = checkpoints.WalkToCheckpoint(control.Tip());
+    BOOST_CHECK(unbounded.reached_complete);
+    BOOST_CHECK_EQUAL(unbounded.blocks, 40U);
+
+    Restart(dir);
+    for (const auto &[height, entry] : roots) {
+        BOOST_CHECK_MESSAGE(RootOf(entry.first) == entry.second, "root at height " << height);
+    }
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// A checkpoint is written beside the block's file and renamed over it. A
+// crash before the rename leaves the old file, which still loads, and the
+// half-written file is removed when the directory is opened again.
+BOOST_AUTO_TEST_CASE(crash_before_rename_keeps_the_old_file) {
+    const auto dir = m_path_root / "checkpoint-crash";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    IndexedChain chain{300, 0x7500};
+    chain.Extend(6);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const BlockHash tip = chain.Tip().GetBlockHash();
+    const auto expected = RootOf(tip);
+    const auto tmp = dir / fs::u8path(tip.GetHex() + ".bin.checkpoint.tmp");
+
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 4, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    checkpoints.m_before_rename = [] { return false; };
+    BOOST_CHECK(!checkpoints.AfterFlush(chain.Tip()));
+    BOOST_CHECK(fs::exists(tmp));
+    BOOST_CHECK(!InspectV2StateFile(dir, tip).complete);
+
+    Restart(dir);
+    checkpoints.Open(dir);
+    BOOST_CHECK(!fs::exists(tmp));
+    BOOST_CHECK(RootOf(tip) == expected);
+
+    checkpoints.m_before_rename = nullptr;
+    BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    BOOST_CHECK(InspectV2StateFile(dir, tip).complete);
+    BOOST_CHECK_EQUAL(checkpoints.WalkToCheckpoint(chain.Tip()).blocks, 0U);
+    Restart(dir);
+    BOOST_CHECK(RootOf(tip) == expected);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// A checkpoint of a state above a million coins loads again.
+BOOST_AUTO_TEST_CASE(large_checkpoint_reloads) {
+    const auto dir = m_path_root / "checkpoint-large";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    IndexedChain chain{1'000'500, 0x7600};
+    chain.Extend(1);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const BlockHash tip = chain.Tip().GetBlockHash();
+    const auto expected = RootOf(tip);
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 1, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    BOOST_REQUIRE(InspectV2StateFile(dir, tip).complete);
+    Restart(dir);
+    // The parent's file is not needed any more.
+    BOOST_REQUIRE(fs::remove(dir / fs::u8path(chain.Tip().pprev->GetBlockHash().GetHex() + ".bin")));
+    BOOST_CHECK(RootOf(tip) == expected);
     SetV2StatePersistDir("");
     fs::remove_all(dir);
 }

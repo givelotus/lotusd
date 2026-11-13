@@ -700,6 +700,7 @@ add_library(server
 	node/ui_interface.cpp
 	node/v2_block_undo.cpp
 	node/v2_fast_sync_serve.cpp
+	node/v2_state_checkpoint.cpp
 	node/utxo_snapshot.cpp
 	noui.cpp
 	policy/block/minerfund.cpp
@@ -966,6 +967,7 @@ if(BUILD_CHAINSTATE)
 		node/snapshot.cpp
 		node/utxo_snapshot.cpp
 		node/v2_block_undo.cpp
+		node/v2_state_checkpoint.cpp
 		policy/fees.cpp
 		policy/packages.cpp
 		policy/policy.cpp
