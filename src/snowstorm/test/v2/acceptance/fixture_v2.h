@@ -86,6 +86,16 @@ std::vector<PeerId> top_up_abstaining(Host &host, NodeId node);
 /** Keys and IDs of a Stats, for assertions. */
 const BodyObservation *find_body(const Stats &stats, const TxKey &key);
 const ItemObservation *find_item(const Stats &stats, ShortId item);
+/** v5.41 §10: stats() exposes "whether it is its conflict set's incumbent". A core whose Stats has no
+ * such field fails every case that asks. */
+template <typename Observation> bool is_incumbent(const Observation &body) {
+    if constexpr (requires { body.incumbent; }) {
+        return static_cast<bool>(body.incumbent);
+    } else {
+        BOOST_ERROR("Stats reports no incumbency (v5.41 §10)");
+        return false;
+    }
+}
 const RecordObservation *find_record(const Stats &stats, ShortId item);
 bool holds(const std::vector<ShortId> &list, ShortId id);
 /** Every Send of a call's actions. */
