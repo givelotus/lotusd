@@ -12,6 +12,7 @@
 #include <lotus_v2/monetary.h>
 #include <memory>
 #include <functional>
+#include <filesystem>
 #include <optional>
 #include <primitives/blockhash.h>
 #include <primitives/transaction.h>
@@ -256,8 +257,11 @@ struct V2TemplateBaseState {
 };
 
 void SetV2StatePersistDir(const std::string &dir_path);
-// False if a pending native state could not be persisted.
+// False if a pending native state could not be persisted. On success every
+// state file written since the previous flush is synced to disk.
 bool FlushV2BlockStatesToDisk();
+// Tests only: called with each state file and directory a flush syncs.
+void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer);
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
