@@ -633,12 +633,21 @@ uint64_t g_v2_state_files_read{0};
  * files are read, and at most `max_cached` of the rebuilt states (the
  * nearest to `blockHash`) enter the cache. When the block's header is known,
  * the rebuilt state must match its state root; a mismatch means the files are
- * damaged, a local storage error, and nothing is cached.
+ * damaged, a local storage error, and nothing is cached. A cached state
+ * is returned as it is, with nothing read.
  */
 bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
                                     V2BlockStateSnapshot &snap,
                                     size_t max_cached = kMaxCachedV2StateSnapshots,
                                     size_t max_files = std::numeric_limits<size_t>::max()) {
+    // A caller that does not look in the cache first, or that raced another
+    // thread caching the state, gets the cached state: rebuilding it from
+    // no files would hand back an empty tree.
+    if (const auto cached = g_v2_state_snapshots.find(blockHash);
+        cached != g_v2_state_snapshots.end()) {
+        snap = cached->second;
+        return true;
+    }
     const auto generation = g_v2_state_directory_generation;
     std::vector<RawDiskDeltaSnapshot> chain;
     BlockHash cur = blockHash;
@@ -1230,6 +1239,52 @@ bool FlushV2BlockStatesToDisk() {
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     g_v2_state_sync_observer = std::move(observer);
+}
+
+bool GetCachedV2BlockStateSnapshot(
+    const BlockHash &blockHash,
+    std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+    lotus::v2::MonetaryState &mon_state_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    auto it = g_v2_state_snapshots.find(blockHash);
+    if (it == g_v2_state_snapshots.end()) return false;
+    utxo_root_out = it->second.utxo_root;
+    mon_state_out = it->second.mon_state;
+    TouchV2StateLruLocked(lock, blockHash);
+    return true;
+}
+
+bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
+                                   std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                                   lotus::v2::MonetaryState &mon_state_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (const auto cached = g_v2_state_snapshots.find(blockHash);
+        cached != g_v2_state_snapshots.end()) {
+        utxo_root_out = cached->second.utxo_root;
+        mon_state_out = cached->second.mon_state;
+        return true;
+    }
+    // Refuse a change file before reading it: only its header is looked at.
+    if (g_v2_state_persist_dir.empty()) return false;
+    {
+        std::ifstream in(std::filesystem::path(g_v2_state_persist_dir) / (blockHash.GetHex() + ".bin"),
+                         std::ios::binary);
+        uint8_t head[56 + 8 + 32]{};
+        if (!in.read(reinterpret_cast<char *>(head), sizeof(head))) return false;
+        uint64_t marker = 0;
+        for (unsigned i = 0; i < 8; ++i) marker |= uint64_t(head[56 + i]) << (8 * i);
+        const bool has_parent =
+            std::any_of(head + 64, head + 96, [](uint8_t b) { return b != 0; });
+        if (marker == kDeltaSnapshotMagic && has_parent) return false;
+    }
+    V2BlockStateSnapshot loaded{{}, InitialV2MonetaryState(), BlockHash(), {}, {}};
+    if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded, /*max_cached=*/0,
+                                        /*max_files=*/1)) {
+        return false;
+    }
+    utxo_root_out = loaded.utxo_root;
+    mon_state_out = loaded.mon_state;
+    return true;
 }
 
 uint64_t GetV2StateFilesRead() {
