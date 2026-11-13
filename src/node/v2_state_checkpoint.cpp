@@ -243,6 +243,16 @@ V2StateCheckpointer::Walk V2StateCheckpointer::WalkToCheckpoint(const CBlockInde
     return WalkLocked(m_dir, tip);
 }
 
+namespace {
+/** What a loaded state is checked against: none for a non-V2 header. */
+std::optional<std::pair<uint64_t, uint256>> HeaderOf(const CBlockIndex &index) {
+    if (index.hashStateRoot.IsNull() || index.nHeaderVersion != lotus::v2::kHeaderVersion) {
+        return std::nullopt;
+    }
+    return std::make_pair(uint64_t(index.nHeight), index.hashStateRoot);
+}
+} // namespace
+
 bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
     fs::path dir;
     const CBlockIndex *target = nullptr;
@@ -289,16 +299,18 @@ bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
     const bool at_tip = target == &tip;
     m_writing_covers = m_since;
     m_worker = std::thread([this, dir, hash = target->GetBlockHash(), height = target->nHeight,
-                            at_tip, cached, root = std::move(root), monetary,
+                            header = HeaderOf(*target), at_tip, cached, root = std::move(root), monetary,
                             frontier = std::move(frontier), before_write = m_before_write,
                             before_rename = m_before_rename]() mutable {
         if (before_write) before_write();
         uint64_t bytes = 0;
         // An evicted interval state is rebuilt here, off the caller's
-        // thread, with no lock of ours held: the load takes the state lock
-        // and, to check the header, cs_main.
+        // thread, with no lock of ours held. It is checked against the
+        // header fields taken under cs_main by AfterFlush, so this thread
+        // never waits for cs_main: Open and the destructor wait for it, and
+        // Open runs under cs_main.
         const bool ok =
-            (cached || LoadV2BlockStateUncached(hash, root, monetary, frontier)) &&
+            (cached || LoadV2BlockStateUncached(hash, header, root, monetary, frontier)) &&
             WriteV2StateCheckpoint(dir, hash, root, monetary, frontier, bytes, before_rename);
         if (ok) {
             LogInfo("Wrote V2 state checkpoint at height %d (%u coins, %u bytes)\n", height,
@@ -364,11 +376,8 @@ void RegisterV2StateRootLookup(ChainstateManager &chainman) {
         [&chainman](const BlockHash &hash) -> std::optional<std::pair<uint64_t, uint256>> {
             LOCK(cs_main);
             const CBlockIndex *index = chainman.m_blockman.LookupBlockIndex(hash);
-            if (!index || index->hashStateRoot.IsNull() ||
-                index->nHeaderVersion != lotus::v2::kHeaderVersion) {
-                return std::nullopt;
-            }
-            return std::make_pair(uint64_t(index->nHeight), index->hashStateRoot);
+            if (!index) return std::nullopt;
+            return HeaderOf(*index);
         });
 }
 

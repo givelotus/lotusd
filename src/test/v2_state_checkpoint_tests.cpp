@@ -457,8 +457,18 @@ BOOST_AUTO_TEST_CASE(interval_checkpoint_of_an_evicted_state) {
     std::shared_ptr<const lotus::v2::SmtNode> root;
     lotus::v2::MonetaryState monetary;
     BOOST_REQUIRE(!GetCachedV2BlockStateSnapshot(at->GetBlockHash(), root, monetary));
+    // The writing thread must not look the header up: the lookup takes
+    // cs_main, and Open waits for this thread while holding cs_main.
+    std::atomic<int> lookups{0};
+    const int owner = 0;
+    SetV2StateRootLookup(&owner, [&lookups](const BlockHash &) {
+        ++lookups;
+        return std::optional<std::pair<uint64_t, uint256>>{};
+    });
     BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
     checkpoints.WaitForIdle();
+    ClearV2StateRootLookup(&owner);
+    BOOST_CHECK_EQUAL(lookups.load(), 0);
     BOOST_CHECK_EQUAL(checkpoints.Written(), 1U);
     BOOST_CHECK(InspectV2StateFile(dir, at->GetBlockHash()).complete);
     // Taken once per interval height.
