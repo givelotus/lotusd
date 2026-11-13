@@ -9,6 +9,8 @@
 #include <primitives/block.h>
 #include <validation.h>
 
+#include <sync.h>
+
 #include <cstring>
 #include <memory>
 
@@ -41,10 +43,29 @@ bool LoadPivotState(ChainstateManager &chainman, const lotus::v2::Hash &pivot_id
         out.monetary = lotus::v2::GetInitialV2MonetaryState();
         return true;
     }
-    if (!GetV2BlockStateSnapshot(hash, out.root, out.monetary)) {
-        error = "state not available";
-        return false;
+    if (GetCachedV2BlockStateSnapshot(hash, out.root, out.monetary)) return true;
+    // Otherwise only a state stored as one complete file is served, and it
+    // is kept apart from the node's own cache so that peers cannot evict the
+    // states the node is using. The last one loaded is kept for further
+    // requests for the same pivot.
+    static Mutex served_mutex;
+    static BlockHash served_hash GUARDED_BY(served_mutex);
+    static std::shared_ptr<const lotus::v2::SmtNode> served_root GUARDED_BY(served_mutex);
+    static lotus::v2::MonetaryState served_monetary GUARDED_BY(served_mutex);
+    LOCK(served_mutex);
+    if (served_hash != hash) {
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        if (!LoadV2StateCheckpointUncached(hash, root, monetary)) {
+            error = "state not cached and not stored as a checkpoint";
+            return false;
+        }
+        served_hash = hash;
+        served_root = std::move(root);
+        served_monetary = monetary;
     }
+    out.root = served_root;
+    out.monetary = served_monetary;
     return true;
 }
 
