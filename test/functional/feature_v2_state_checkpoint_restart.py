@@ -6,10 +6,11 @@
 
 Each block's V2 state file normally holds only that block's changes, so
 loading a state replays change files back to the last complete one. The
-node rewrites the tip's file as a complete state (a checkpoint) after a
-flush once enough change files have built up. With the interval lowered to
-10 blocks, a flush at height 12 writes a checkpoint there; after five more
-blocks and a restart, loading the tip reads six files (five changes and the
+node rewrites the file of the block at each multiple of the checkpoint
+interval as a complete state (a checkpoint) at the next flush, so every node
+holds the same checkpoints. With the interval lowered to 10 blocks, a flush
+at height 12 writes a checkpoint at height 10; after five more blocks and a
+restart, loading the tip reads eight files (seven changes and the
 checkpoint) instead of eighteen, and the restarted node commits to the same
 state: the same next-block state root and coinbase value, and it goes on
 mining.
@@ -34,10 +35,10 @@ class V2StateCheckpointRestartTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         self.generate(node, 12, sync_fun=self.no_op)
-        checkpoint_hash = node.getbestblockhash()
+        checkpoint_hash = node.getblockhash(10)
         # gettxoutsetinfo flushes the chainstate, which runs the checkpointer.
         with node.assert_debug_log(
-            ["Wrote V2 state checkpoint at height 12"], timeout=30
+            ["Wrote V2 state checkpoint at height 10"], timeout=30
         ):
             node.gettxoutsetinfo()
 
@@ -56,13 +57,13 @@ class V2StateCheckpointRestartTest(BitcoinTestFramework):
             with open(node.debug_log_path, encoding="utf-8") as log:
                 return log.read()
 
-        # The restarted node loaded the tip from the five change files and
+        # The restarted node loaded the tip from the seven change files and
         # the checkpoint, once.
-        loaded = f"Loaded V2 state {tip} from 6 state files"
+        loaded = f"Loaded V2 state {tip} from 8 state files"
         self.wait_until(lambda: loaded in log_text(), timeout=10)
         text = log_text()
         assert_equal(text.count("Loaded V2 state"), 1)
-        # Five blocks since the checkpoint: the shutdown flush wrote none.
+        # No multiple of 10 passed since: the shutdown flush wrote none.
         assert_equal(text.count("Wrote V2 state checkpoint"), 1)
         assert checkpoint_hash != tip
 
