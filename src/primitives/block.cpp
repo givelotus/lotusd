@@ -14,6 +14,9 @@
 #include <fstream>
 #include <core_memusage.h>
 #include <hash.h>
+#include <functional>
+#include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <logging.h>
 #include <lotus_v2/candidate_state_key.h>
 #include <stdexcept>
@@ -89,6 +92,42 @@ uint64_t g_latest_v2_circulating_supply = 0;
 bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
                                   const V2BlockStateSnapshot &snap);
 
+// State files written but not yet synced to disk (guarded by g_v2_utxo_mutex).
+std::set<std::filesystem::path> g_v2_state_unsynced;
+std::function<void(const std::filesystem::path &)> g_v2_state_sync_observer;
+
+// Sync the written state files and then their directory. A file is synced by
+// reopening it: the writer has closed it, and the data is in the page cache.
+bool SyncV2StateFilesLocked(std::unique_lock<std::mutex> &lock) {
+    if (g_v2_state_unsynced.empty()) return true;
+    std::set<std::filesystem::path> files;
+    files.swap(g_v2_state_unsynced);
+    const auto observer = g_v2_state_sync_observer;
+    bool synced = true;
+    std::set<std::filesystem::path> dirs;
+    lock.unlock();
+    for (const auto &path : files) {
+        FILE *file = fsbridge::fopen(fs::PathFromString(path.string()), "r+b");
+        if (!file) {
+            // Replaced or removed since: a later write is in the set itself.
+            std::error_code ec;
+            if (std::filesystem::exists(path, ec)) synced = false;
+            continue;
+        }
+        const bool ok = FileCommit(file);
+        synced = (std::fclose(file) == 0) && ok && synced;
+        if (ok && observer) observer(path);
+        dirs.insert(path.parent_path());
+    }
+    for (const auto &dir : dirs) {
+        DirectoryCommit(fs::PathFromString(dir.string()));
+        if (observer) observer(dir);
+    }
+    lock.lock();
+    if (!synced) g_v2_state_unsynced.insert(files.begin(), files.end());
+    return synced;
+}
+
 bool FlushV2BlockStatesToDiskLocked(std::unique_lock<std::mutex> &lock) {
     if (g_v2_state_persist_dir.empty()) return true;
     const std::string directory = g_v2_state_persist_dir;
@@ -115,8 +154,12 @@ bool FlushV2BlockStatesToDiskLocked(std::unique_lock<std::mutex> &lock) {
             all_written = false;
         }
     }
-    return all_written;
+    // Every state file written since the last flush, including those written
+    // when the cache evicted a state, must be on disk before the caller
+    // records a best block that needs them.
+    return SyncV2StateFilesLocked(lock) && all_written;
 }
+
 
 void TouchV2StateLruLocked(std::unique_lock<std::mutex> &, const BlockHash &blockHash) {
     auto it = g_v2_state_lru_pos.find(blockHash);
@@ -290,6 +333,10 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
         throw;
     }
     lock.lock();
+    if (written) {
+        g_v2_state_unsynced.insert(std::filesystem::path(directory) /
+                                   (blockHash.GetHex() + ".bin"));
+    }
     return written;
 }
 
@@ -1079,6 +1126,11 @@ void SetV2StatePersistDir(const std::string &dir_path) {
 bool FlushV2BlockStatesToDisk() {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     return FlushV2BlockStatesToDiskLocked(lock);
+}
+
+void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    g_v2_state_sync_observer = std::move(observer);
 }
 
 uint64_t GetV2StateFilesRead() {
