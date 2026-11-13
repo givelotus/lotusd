@@ -5,6 +5,7 @@
 #include <net/v2_protocol_handler.h>
 #include <node/v2_block_undo.h>
 #include <node/v2_fast_sync_serve.h>
+#include <node/v2_state_checkpoint.h>
 
 #include <node/metrics.h>
 #include <common/args.h>
@@ -2344,16 +2345,24 @@ bool V2PeerProtocolHandler::StartFastSyncSwarm(
 
     lotus::v2::Header pivot_header{};
     int pivot_height = 0;
+    BlockHash chosen_hash;
     {
         LOCK(cs_main);
-        const CBlockIndex *pindex =
+        const CBlockIndex *target =
             m_chainman.m_blockman.LookupBlockIndex(pivot_hash);
-        if (!pindex) {
+        if (!target) {
             err = "pivot block header not found in block index";
             return false;
         }
-        if (pindex->nHeight <= 0) {
+        if (target->nHeight <= 0) {
             err = "pivot height must be > 0";
+            return false;
+        }
+        // Ask for a state honest servers hold: the target if it is recent,
+        // otherwise the newest checkpoint at or below it.
+        const CBlockIndex *pindex = V2FastSyncPivotFor(*target, m_chainman.m_best_header);
+        if (!pindex) {
+            err = "no state checkpoint at or below the pivot block";
             return false;
         }
         const CBlockHeader hdr = pindex->GetBlockHeader();
@@ -2363,6 +2372,7 @@ bool V2PeerProtocolHandler::StartFastSyncSwarm(
         }
         pivot_header = hdr.ToV2Header();
         pivot_height = pindex->nHeight;
+        chosen_hash = pindex->GetBlockHash();
     }
 
     std::vector<NodeId> connman_any_peers;
@@ -2392,8 +2402,8 @@ bool V2PeerProtocolHandler::StartFastSyncSwarm(
     m_swarm = FastSyncSwarmCoordinatorState{};
     m_swarm.max_peel_blocks = std::max<int64_t>(0, gArgs.GetIntArg("-reversesynchorizon", DEFAULT_MAX_PEEL_BLOCKS));
     m_swarm.state = FastSyncSwarmState::FETCHING_ROOTS;
-    m_swarm.pivot_hash = pivot_hash;
-    std::memcpy(m_swarm.pivot_v2_id.data(), pivot_hash.begin(), 32);
+    m_swarm.pivot_hash = chosen_hash;
+    std::memcpy(m_swarm.pivot_v2_id.data(), chosen_hash.begin(), 32);
     m_swarm.pivot_header = pivot_header;
     m_swarm.pivot_height = pivot_height;
     m_swarm.auto_peel = auto_peel;
