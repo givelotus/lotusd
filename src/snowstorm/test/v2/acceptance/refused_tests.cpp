@@ -176,6 +176,65 @@ void empty_w(Scripted &s, Driver &d) {
     }
     BOOST_REQUIRE(s.host.stats(s.node).idle);
 }
+/** §7.4 row 1's frozen conflict. f freezes in epoch 1, so it's in O_{k-1} in epoch 2, and x spends f's input under another
+ * TxId. Until its body arrives, x as a refused ID has no inputs at the core (§3.1), so nothing ties it to f. auto_cut is
+ * off, so each cut is requested, and epoch 2's W is {w}. Every peer refuses x by policy. */
+struct FrozenConflict {
+    TxHandle c, f, w, x;
+    Scripted s;
+    Driver d;
+    ShortId idc{}, idf{}, idw{}, idx{};
+    FrozenConflict(std::uint64_t seed, Time delay)
+        : c(make_body(seed)), f(make_body(seed + 1)), w(make_body(seed + 2)), x(make_conflict(seed + 3, f)),
+          s(seed, K37 + 1, 512, {c, f}, no_auto_cut, long_first_round()), d(s.host, s.node) {
+        idc = s.host.id_of(s.node, c);
+        idf = s.host.id_of(s.node, f);
+        idw = s.host.id_of(s.node, w);
+        idx = s.host.id_of(s.node, x);
+        rule_all(s.host, s.node, s.peers, idx, refusal(x, RefusalReason::policy, delay));
+        s.host.cut_request(s.node);
+        for (unsigned round = 0; round < 12 && s.host.ledger(s.node).frozen.empty(); ++round) {
+            d.await();
+            d.answer_match({idc, idf});
+        }
+        BOOST_REQUIRE_EQUAL(s.host.ledger(s.node).frozen.size(), 1U);
+        BOOST_REQUIRE(frozen_with(s.host, s.node, key_of(f)));
+        s.host.admit(s.node, w);
+        s.host.cut_request(s.node);
+        const auto st = s.host.stats(s.node);
+        BOOST_REQUIRE(find_body(st, key_of(w)) != nullptr && find_body(st, key_of(w))->effective_in);
+    }
+    /** One round discloses x with `yes` YES votes, and every voter says YES to w. */
+    void disclose(std::uint32_t yes) {
+        d.await();
+        vote(d, K37, {{idw, K37}, {idx, yes}});
+        BOOST_REQUIRE_EQUAL(fetches_of(s.host, s.node, idx), 1U);
+    }
+    void await_outcome() {
+        BOOST_REQUIRE(s.host.run_until(
+            [&](const Host &h) {
+                const auto r_stats = h.stats(s.node);
+                const auto *r = find_record(r_stats, idx);
+                return r == nullptr || !r->fetch_id.has_value();
+            },
+            s.host.now() + WAIT));
+        BOOST_REQUIRE_MESSAGE(v537::has_refused_record(s.host.stats(s.node), idx), "§7.3: a refusal on a live record keeps it, `refused`");
+    }
+    /** x's own TxAdmitted: tracked in U, its record consumed and its ID out of N. */
+    Stats admit_x() {
+        s.host.admit(s.node, x);
+        BOOST_CHECK(s.host.last_error(s.node) == ApiError::ok);
+        auto st = s.host.stats(s.node);
+        const auto *body = find_body(st, key_of(x));
+        BOOST_REQUIRE_MESSAGE(body != nullptr, "§7.4: the body is tracked");
+        BOOST_CHECK(body->body_class == BodyClass::open);
+        BOOST_CHECK(!body->effective_in);
+        BOOST_CHECK_MESSAGE(find_record(st, idx) == nullptr, "§7.4: the record is consumed");
+        BOOST_CHECK(!holds(st.advertised_ids, idx));
+        if (const auto ids = v537::refused_ids(st)) BOOST_CHECK(!holds(*ids, idx));
+        return st;
+    }
+};
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(snowstorm_v2_acceptance)
@@ -826,6 +885,31 @@ BOOST_AUTO_TEST_CASE(T39_a_current_record_with_an_item_is_refused_when_w_has_jus
         d.await();
         d.abstain_all();
     }
+}
+
+// §7.3, "Admission": "A matching TxAdmitted, after this fetch or by independent admission, is §7.4 row 1". §7.4 row 1: "A
+// refused record (§7.3) is such a record, and its ID leaves N. ... A body with a direct conflict against O_{k-1} instead
+// enters U, and the record is consumed; if its item was FINAL-in, emit final_in_frozen_conflict." x goes FINAL-in as a
+// refused ID with W={w} nonempty, and its body spends f's input, f being in O_{k-1}.
+// Mutation: making the body active with the item's state puts a body that conflicts with O_{k-1} in W. Keeping the record,
+// or leaving x in N, fails the record. No anomaly fails the count.
+BOOST_AUTO_TEST_CASE(T39_a_final_in_refused_ids_body_conflicting_with_o_k_minus_1_enters_u_with_final_in_frozen_conflict) {
+    FrozenConflict r(0x39e800, 100);
+    r.disclose(K37);
+    r.await_outcome();
+    for (unsigned round = 0; round < 24 && find_item(r.s.host.stats(r.s.node), r.idx)->finality != Finality::final_in; ++round) {
+        r.d.await();
+        vote(r.d, K37, {{r.idw, K37}, {r.idx, K37}});
+    }
+    auto st = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE(find_item(st, r.idx)->finality == Finality::final_in);
+    BOOST_REQUIRE(v537::has_refused_record(st, r.idx));
+    BOOST_REQUIRE(!st.idle);
+    BOOST_REQUIRE_EQUAL(r.s.host.ledger(r.s.node).frozen.size(), 1U);
+    const auto conflicts = anomalies_of(r.s.host, r.s.node, Anomaly::final_in_frozen_conflict);
+    st = r.admit_x();
+    BOOST_CHECK_EQUAL(anomalies_of(r.s.host, r.s.node, Anomaly::final_in_frozen_conflict), conflicts + 1);
+    BOOST_CHECK(find_body(st, key_of(r.w))->effective_in);
 }
 
 // §13 (v5.37): "Resolved by the owner's decision in v5.37: refused bodies stalled unrelated traffic in an honest network",
