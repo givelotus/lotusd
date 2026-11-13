@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -91,6 +92,14 @@ uint64_t g_latest_v2_circulating_supply = 0;
 
 bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
                                   const V2BlockStateSnapshot &snap);
+
+// Told of each state file written (guarded by g_v2_utxo_mutex; called without it).
+const void *g_v2_state_written_owner{nullptr};
+V2StateFileWrittenObserver g_v2_state_written_observer;
+// Observer calls under way (guarded by g_v2_utxo_mutex). Replacing or
+// clearing the observer waits for them, so its owner may then be destroyed.
+size_t g_v2_state_written_calls{0};
+std::condition_variable g_v2_state_written_idle;
 
 // State files written but not yet synced to disk (guarded by g_v2_utxo_mutex).
 std::set<std::filesystem::path> g_v2_state_unsynced;
@@ -321,6 +330,11 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
     // lock: callers may evict or replace the map entry during file I/O.
     const V2BlockStateSnapshot snapshot = snap;
     const std::string directory = g_v2_state_persist_dir;
+    const auto observer = g_v2_state_written_observer;
+    if (observer) ++g_v2_state_written_calls;
+    const auto observer_done = [&] {
+        if (observer && --g_v2_state_written_calls == 0) g_v2_state_written_idle.notify_all();
+    };
     bool written = false;
     lock.unlock();
     try {
@@ -328,11 +342,19 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
             std::lock_guard<std::mutex> io_lock(g_v2_state_io_mutex);
             written = WriteV2BlockStateFile(directory, blockHash, snapshot);
         }
+        if (written && observer) {
+            std::error_code ec;
+            const auto bytes = std::filesystem::file_size(
+                std::filesystem::path(directory) / (blockHash.GetHex() + ".bin"), ec);
+            if (!ec) observer(blockHash, bytes, snapshot.parent_hash.IsNull());
+        }
     } catch (...) {
         lock.lock();
+        observer_done();
         throw;
     }
     lock.lock();
+    observer_done();
     if (written) {
         g_v2_state_unsynced.insert(std::filesystem::path(directory) /
                                    (blockHash.GetHex() + ".bin"));
@@ -1136,12 +1158,14 @@ void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::pat
 bool GetCachedV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
-    lotus::v2::MonetaryState &mon_state_out) {
+    lotus::v2::MonetaryState &mon_state_out,
+    lotus::v2::HeaderHistoryFrontier *frontier_out) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     auto it = g_v2_state_snapshots.find(blockHash);
     if (it == g_v2_state_snapshots.end()) return false;
     utxo_root_out = it->second.utxo_root;
     mon_state_out = it->second.mon_state;
+    if (frontier_out) *frontier_out = it->second.history_frontier;
     TouchV2StateLruLocked(lock, blockHash);
     return true;
 }
@@ -1171,6 +1195,22 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
     utxo_root_out = loaded.utxo_root;
     mon_state_out = loaded.mon_state;
     return true;
+}
+
+void SetV2StateFileWrittenObserver(const void *owner, V2StateFileWrittenObserver observer) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    g_v2_state_written_owner = owner;
+    g_v2_state_written_observer = std::move(observer);
+    // A call to the observer replaced may still be under way.
+    g_v2_state_written_idle.wait(lock, [] { return g_v2_state_written_calls == 0; });
+}
+
+void ClearV2StateFileWrittenObserver(const void *owner) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (g_v2_state_written_owner != owner) return;
+    g_v2_state_written_owner = nullptr;
+    g_v2_state_written_observer = nullptr;
+    g_v2_state_written_idle.wait(lock, [] { return g_v2_state_written_calls == 0; });
 }
 
 uint64_t GetV2StateFilesRead() {
