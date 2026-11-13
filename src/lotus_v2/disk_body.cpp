@@ -30,30 +30,18 @@ RetainedBodyStatus ReadRetainedBlockBody(
         if (!retained) { error.clear(); return Status::Missing; }
         const auto &meta = retained->metadata;
         if (meta.tip != id) return corrupt("retained body identity mismatch");
-        // Refuse oversized replies before copying the body out of auxiliary.
-        // The backend has already read the undo record; this bounds the next
-        // copy/decoding step, not the database read itself.
-        Header stored;
-        if (!ParseHeader(meta.header.data(), meta.header.size(), stored))
-            return corrupt("retained body header encoding");
-        const auto &aux = meta.auxiliary;
-        const std::array<uint8_t, 5> prefix{'L', 'V', '2', 'C', 1};
-        if (aux.size() < 6 || !std::equal(prefix.begin(), prefix.end(), aux.begin()) ||
-            !aux[5] || aux[5] > 11)
-            return corrupt("retained body history framing");
-        const size_t offset = 6 + size_t(aux[5]) * HEADER_SIZE;
-        if (aux.size() < offset) return corrupt("retained body history framing");
-        const size_t body_size = aux.size() - offset;
-        if (body_size && (body_size != stored.size || body_size < HEADER_SIZE ||
-            !std::equal(meta.header.begin(), meta.header.end(), aux.begin() + offset)))
-            return corrupt("retained body header/length binding");
-        if (body_size > max_body_bytes) {
-            error = "retained body exceeds local response capacity"; return Status::CapacityRefused;
-        }
+        // The body is read from the block files only after its stored length
+        // is checked against the header and the caller's response limit.
         std::vector<Header> history;
+        if (!ReadDiskChainContext(meta, hp, history, error)) return Status::StorageError;
         std::vector<uint8_t> body;
-        if (!ReadDiskChainContext(meta, hp, history, body, error)) return Status::StorageError;
-        if (body.empty()) { error.clear(); return Status::Missing; }
+        switch (ReadStoredBlockBody(store, meta, max_body_bytes, &body, error)) {
+        case StoredBodyStatus::Available: break;
+        case StoredBodyStatus::Missing: error.clear(); return Status::Missing;
+        case StoredBodyStatus::CapacityRefused:
+            error = "retained body exceeds local response capacity"; return Status::CapacityRefused;
+        case StoredBodyStatus::StorageError: return Status::StorageError;
+        }
         FramedBlock block;
         if (!DecodeBlockWire(body, op.transaction, hp.chain_id, block, error)) return Status::StorageError;
         Hash actual, target;

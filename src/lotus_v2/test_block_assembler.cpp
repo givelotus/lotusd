@@ -717,8 +717,7 @@ CandidateCheckResult Replay(Home &home, const std::vector<uint8_t> &wire,
                             ProbeView &state, std::string &error) {
     const auto meta = home.store.Metadata();
     std::vector<Header> history;
-    std::vector<uint8_t> body;
-    Check(ReadDiskChainContext(meta, home.p.header, history, body, error), error);
+    Check(ReadDiskChainContext(meta, home.p.header, history, error), error);
     OrdinaryParentContext parent;
     parent.chain_id = home.p.header.chain_id;
     parent.header = history.front();

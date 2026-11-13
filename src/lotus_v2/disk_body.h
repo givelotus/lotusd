@@ -9,9 +9,11 @@ enum class RetainedBodyStatus { Available, Missing, CapacityRefused, StorageErro
 // or rerun historical VM execution. Previously connected side branches can remain
 // available after disconnect. Missing means no complete body in a directly indexed retained record,
 // not proof that the body never existed. No history/service promise is implied.
-// max_body_bytes limits decoding/returned bytes, not LevelDB's underlying undo
-// record allocation: storage currently reads the full historical delta record.
-// On any non-Available result, out remains unchanged. No store writes occur.
+// The body comes from the block files; max_body_bytes is checked against its
+// stored length before it is read. Up to four database reads: the retained
+// head (current S, or the undo record's after-head), the block location and
+// the body. On any non-Available result, out remains unchanged. No store
+// writes occur.
 RetainedBodyStatus ReadRetainedBlockBody(
     const Hash &id, uint64_t max_body_bytes, const HeaderChainProfile &,
     const OrdinaryCandidateProfile &, const MonetaryProfile &, const BlockCostProfile &,

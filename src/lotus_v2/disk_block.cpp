@@ -42,8 +42,7 @@ public:
     void Abort() noexcept override { tx.Abort(); }
 };
 } // namespace
-std::vector<uint8_t> EncodeDiskChainContext(const std::vector<Header> &history,
-                                          const std::vector<uint8_t> &block) {
+std::vector<uint8_t> EncodeDiskChainContext(const std::vector<Header> &history) {
     if (history.empty() || history.size() > 11)
         throw std::invalid_argument("disk history count");
     std::vector<uint8_t> bytes{'L', 'V', '2', 'C', 1, uint8_t(history.size())};
@@ -53,23 +52,16 @@ std::vector<uint8_t> EncodeDiskChainContext(const std::vector<Header> &history,
             throw std::invalid_argument("disk history header");
         bytes.insert(bytes.end(), encoded.begin(), encoded.end());
     }
-    if (!block.empty() && (block.size() != history.front().size ||
-        block.size() < HEADER_SIZE ||
-        !std::equal(bytes.begin() + 6, bytes.begin() + 6 + HEADER_SIZE, block.begin())))
-        throw std::invalid_argument("disk history block binding");
-    bytes.insert(bytes.end(), block.begin(), block.end());
     return bytes;
 }
 bool ReadDiskChainContext(const DiskStateMetadata &meta, const HeaderChainProfile &hp,
-                          std::vector<Header> &history, std::vector<uint8_t> &block,
-                          std::string &error) {
+                          std::vector<Header> &history, std::string &error) {
     const auto &bytes = meta.auxiliary;
     const std::vector<uint8_t> prefix{'L', 'V', '2', 'C', 1};
     auto fail = [&]() { error = "stored chain history encoding or binding"; return false; };
     if (bytes.size() < 6 || !std::equal(prefix.begin(), prefix.end(), bytes.begin()) ||
         bytes[5] == 0 || bytes[5] > 11) return fail();
-    const size_t end = 6 + size_t(bytes[5]) * HEADER_SIZE;
-    if (bytes.size() < end) return fail();
+    if (bytes.size() != 6 + size_t(bytes[5]) * HEADER_SIZE) return fail();
     std::vector<Header> decoded(bytes[5]);
     for (size_t i = 0; i < decoded.size(); ++i)
         if (!ParseHeader(bytes.data() + 6 + i * HEADER_SIZE, HEADER_SIZE, decoded[i])) return fail();
@@ -78,11 +70,36 @@ bool ReadDiskChainContext(const DiskStateMetadata &meta, const HeaderChainProfil
     if (!ParseHeader(meta.header.data(), meta.header.size(), parent) ||
         !BlockId(hp.chain_id, parent, id) || id != meta.tip ||
         !ParentMedianTime(hp, parent, decoded)) return fail();
-    const size_t body_size = bytes.size() - end;
-    if (body_size && (body_size != parent.size || body_size < HEADER_SIZE ||
-        !std::equal(meta.header.begin(), meta.header.end(), bytes.begin() + end))) return fail();
-    std::vector<uint8_t> body(bytes.begin() + end, bytes.end());
-    history = std::move(decoded); block = std::move(body); error.clear(); return true;
+    history = std::move(decoded); error.clear(); return true;
+}
+StoredBodyStatus ReadStoredBlockBody(const DiskStateStore &store, const DiskStateMetadata &meta,
+                                     uint64_t max_bytes, std::vector<uint8_t> *body,
+                                     std::string &error) {
+    using Status = StoredBodyStatus;
+    auto corrupt = [&]() { error = "stored block body binding"; return Status::StorageError; };
+    std::optional<DiskBlockLocation> location;
+    DiskStateError failure;
+    if (!store.ReadBlockLocation(meta.tip, location, failure)) {
+        error = failure.message; return Status::StorageError;
+    }
+    if (!location) { error.clear(); return Status::Missing; }
+    Header header;
+    if (!ParseHeader(meta.header.data(), meta.header.size(), header) ||
+        location->length != header.size || location->length < HEADER_SIZE) return corrupt();
+    if (location->length > max_bytes) {
+        error = "stored block body exceeds the caller's limit"; return Status::CapacityRefused;
+    }
+    if (body) {
+        std::vector<uint8_t> bytes;
+        uint64_t total{};
+        if (!store.ReadBlockSlice(meta.tip, 0, location->length, bytes, &total, failure)) {
+            error = failure.message; return Status::StorageError;
+        }
+        if (total != location->length || bytes.size() != total ||
+            !std::equal(meta.header.begin(), meta.header.end(), bytes.begin())) return corrupt();
+        *body = std::move(bytes);
+    }
+    error.clear(); return Status::Available;
 }
 static CandidateCheckResult ConnectDiskBlockImpl(
     const std::vector<uint8_t> &, const std::vector<Header> &,
@@ -98,8 +115,7 @@ static CandidateCheckResult ConnectStoredDiskBlockImpl(
     if (failure) *failure = DeterministicBlockFailure{};
     try {
         std::vector<Header> history;
-        std::vector<uint8_t> block;
-        if (!ReadDiskChainContext(store.Metadata(), hp, history, block, error))
+        if (!ReadDiskChainContext(store.Metadata(), hp, history, error))
             return CandidateCheckResult::StorageError;
         if (history.front().height == std::numeric_limits<uint64_t>::max()) {
             error = "stored chain height exhausted"; return CandidateCheckResult::StorageError;
@@ -152,8 +168,8 @@ BlockPreviewResult PreviewStoredBlockTemplate(
         if (!persisted || persisted->metadata != before || persisted->root != root) {
             error = "stored preview parent changed"; return Result::StorageError;
         }
-        std::vector<Header> history; std::vector<uint8_t> previous_block;
-        if (!ReadDiskChainContext(before, hp, history, previous_block, error)) return Result::StorageError;
+        std::vector<Header> history;
+        if (!ReadDiskChainContext(before, hp, history, error)) return Result::StorageError;
         OrdinaryParentContext parent; parent.chain_id = hp.chain_id;
         if (!ParseHeader(before.header.data(), before.header.size(), parent.header)) {
             error = "stored parent header encoding"; return Result::StorageError;
@@ -274,12 +290,12 @@ static CandidateCheckResult ConnectDiskBlockImpl(
         next.header.assign(header.begin(), header.end());
         const auto money = EncodeMonetaryState(staged.monetary.state);
         next.monetary.assign(money.begin(), money.end());
-        // Persist exact complete bytes with the same atomic state transition.
-        // Backend limits are operational; no partial/truncated block is stored.
+        // The exact complete bytes go to the block files in the same atomic
+        // batch; the head keeps only the recent-header window.
         std::vector<Header> recent{staged.header};
         recent.insert(recent.end(), history.begin(), history.begin() + std::min(size_t(10), history.size()));
-        next.auxiliary = EncodeDiskChainContext(recent, wire);
-        if (!tx.Commit(next, staged.header, storage_error)) { error = storage_error.message; return Result::StorageError; }
+        next.auxiliary = EncodeDiskChainContext(recent);
+        if (!tx.Commit(next, staged.header, wire, storage_error)) { error = storage_error.message; return Result::StorageError; }
         out = std::move(staged);
         error.clear();
         return Result::Accepted;

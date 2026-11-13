@@ -48,9 +48,10 @@ selected here.
 The initial packet embeds pinned bodies in the capped journal instead of using a
 separate body store. This intentionally repeats bounded journal serialization and
 writes on every step. Body lengths and remaining aggregate quotas are checked
-before copying decoded bodies or authorizing provider/retained-body calls. Source
-snapshot auxiliary bytes are inspected before their additional body copy. Undo
-probes receive both per-record and remaining aggregate quotas.
+before copying decoded bodies or authorizing provider/retained-body calls. The
+source snapshot's auxiliary bytes hold only its recent-header window; block
+bodies live in the block files, not in metadata or undo records. Undo probes
+receive both per-record and remaining aggregate quotas.
 
 `fork.max_reads` bounds preparation and each call's coordinator/index prechecks.
 Full block execution/undo additionally uses existing transaction/VM/block profiles

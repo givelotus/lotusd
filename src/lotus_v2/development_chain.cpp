@@ -14,13 +14,14 @@ MonetaryInteger Integer(const Hash &hash) {
 void Require(bool condition, const char *message) {
     if (!condition) throw std::invalid_argument(message);
 }
-void CheckStoredTip(const DiskStateMetadata &meta, const Hash &root,
-                    const HeaderChainProfile &hp) {
+void CheckStoredTip(const DiskStateStore &store, const DiskStateMetadata &meta,
+                    const Hash &root, const HeaderChainProfile &hp) {
     std::vector<Header> history;
-    std::vector<uint8_t> body;
     std::string error;
-    Require(ReadDiskChainContext(meta, hp, history, body, error), "stored chain history");
-    Require(!body.empty(), "stored tip body unavailable");
+    Require(ReadDiskChainContext(meta, hp, history, error), "stored chain history");
+    Require(ReadStoredBlockBody(store, meta, UINT64_MAX, nullptr, error) ==
+                StoredBodyStatus::Available,
+            "stored tip body unavailable");
     const auto money = DecodeMonetaryState(meta.monetary);
     Hash target;
     Require(DecodeTarget(history.front().bits, hp.pow_limit, target) &&
@@ -88,7 +89,7 @@ bool OpenDevelopmentChain(
         expected.header.assign(genesis_wire.begin(), genesis_wire.begin() + HEADER_SIZE);
         const auto monetary = EncodeMonetaryState(money);
         expected.monetary.assign(monetary.begin(), monetary.end());
-        expected.auxiliary = EncodeDiskChainContext({h}, genesis_wire);
+        expected.auxiliary = EncodeDiskChainContext({h});
         options.header_index = hp;
         options.identity = hp.chain_id;
         options.profile_digest = BlockValidationProfileDigest(hp, op, mp, cp);
@@ -105,9 +106,9 @@ bool OpenDevelopmentChain(
             for (const auto &coin : coins)
                 if (!tx.Insert(coin, failure)) { error = failure.message; return false; }
             Require(tx.Root() == tree.Root(), "genesis disk root");
-            if (!tx.Commit(expected, h, failure)) { error = failure.message; return false; }
+            if (!tx.Commit(expected, h, genesis_wire, failure)) { error = failure.message; return false; }
         }
-        CheckStoredTip(candidate.Metadata(), candidate.Root(), hp);
+        CheckStoredTip(candidate, candidate.Metadata(), candidate.Root(), hp);
         Header stored;
         const auto metadata = candidate.Metadata();
         Require(ParseHeader(metadata.header.data(), metadata.header.size(), stored), "stored header");
@@ -128,14 +129,14 @@ static bool DisconnectDevelopmentTipImpl(
                 "stored validator profile mismatch");
         const auto current = store.Metadata();
         Require(current.tip == expected_tip, "active tip changed");
-        CheckStoredTip(current, store.Root(), hp);
+        CheckStoredTip(store, current, store.Root(), hp);
         Header child;
         Require(ParseHeader(current.header.data(), current.header.size(), child), "stored child header");
         Require(child.height != 0 && current.tip != hp.genesis_id, "cannot disconnect genesis");
         DiskStateMetadataValidator validate = [&](const DiskStateMetadata &before,
                                                   const Hash &root, DiskStateError &failure) {
             try {
-                CheckStoredTip(before, root, hp);
+                CheckStoredTip(store, before, root, hp);
                 Header parent;
                 Require(ParseHeader(before.header.data(), before.header.size(), parent), "restored parent header");
                 Require(parent.height == child.height - 1 && before.tip == child.prev_id,

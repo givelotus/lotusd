@@ -477,7 +477,9 @@ void RetainedStateCases(const std::string &directory) {
     Ok(store.Begin(tx, error), error, "retained second begin");
     Ok(tx.Erase(MakeCoin(1).outpoint, error), error, "retained erase old coin");
     Ok(tx.Insert(MakeCoin(2), error), error, "retained second insert");
-    Ok(tx.Commit(Meta(2), error), error, "retained second commit"); tx.Abort(); roots[2] = store.Root();
+    // Block 2 carries a body; it starts with Meta(2)'s header bytes.
+    const std::vector<uint8_t> body2{1, 2, 3, 0x42, 0x43, 0x44};
+    Ok(tx.Commit(Meta(2), body2, error), error, "retained second commit"); tx.Abort(); roots[2] = store.Root();
     Ok(store.Begin(tx, error), error, "retained third begin");
     Ok(tx.Insert(MakeCoin(3), error), error, "retained third insert");
     Ok(tx.Commit(Meta(3), error), error, "retained third commit"); tx.Abort(); roots[3] = store.Root();
@@ -560,7 +562,14 @@ void RetainedStateCases(const std::string &directory) {
     std::optional<DiskUndoLocation> undo_loc;
     Ok(store.ReadBlockLocation(Id(2), blk_loc, error), error, "read block location");
     Ok(store.ReadUndoLocation(Id(2), undo_loc, error), error, "read undo location");
-    Check(blk_loc.has_value() && undo_loc.has_value() && undo_loc->length == canonical.size(), "flat file locations populated");
+    Check(blk_loc.has_value() && blk_loc->length == body2.size() && undo_loc.has_value() &&
+          undo_loc->length == canonical.size(), "flat file locations populated");
+    std::vector<uint8_t> body_read;
+    Ok(store.ReadBlockSlice(Id(2), 0, body2.size(), body_read, nullptr, error), error, "read block body");
+    Check(body_read == body2, "block body stored exactly");
+    std::optional<DiskBlockLocation> no_body;
+    Ok(store.ReadBlockLocation(Id(3), no_body, error), error, "read absent block location");
+    Check(!no_body, "a commit without a body stores none");
     std::vector<uint8_t> undo_slice;
     uint64_t undo_total{};
     Ok(store.ReadUndoSlice(Id(2), 4, 16, undo_slice, &undo_total, error), error, "read undo slice");
@@ -998,6 +1007,45 @@ void FlushResourceLimitCases(const std::string &directory) {
     tx.Abort();
     Check(store.Metadata() == Meta(0) && store.Root() == EmptyUtxoRoot(), "failed flush publishes nothing");
 }
+// A block of the size the adaptive limit allows (32 MB class) commits with the
+// default 16 MiB metadata cap, its body is stored once in the block files, and
+// neither the head nor the undo record carries it.
+void LargeBlockBodyCases(const std::string &directory) {
+    constexpr size_t kBody = 32'000'000;
+    const DiskStateOptions options = Options();
+    Check(options.max_metadata_bytes < kBody, "default metadata cap below the body size");
+    DiskStateMetadata next = Meta(1);
+    next.header.assign(HEADER_SIZE, 0);
+    for (size_t i = 0; i < HEADER_SIZE; ++i) next.header[i] = uint8_t(i * 7 + 1);
+    std::vector<uint8_t> body(kBody);
+    for (size_t i = 0; i < kBody; ++i) body[i] = uint8_t(i * 131 + (i >> 16));
+    std::copy(next.header.begin(), next.header.end(), body.begin());
+    DiskStateError error;
+    DiskStateStore store;
+    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "large body open");
+    DiskStateTransaction tx;
+    Ok(store.Begin(tx, error), error, "large body begin");
+    Ok(tx.Insert(MakeCoin(1), error), error, "large body insert");
+    std::vector<uint8_t> unbound = body;
+    unbound[3] ^= 1;
+    Check(!tx.Commit(next, unbound, error) && error.code == DiskStateErrorCode::Corruption,
+          "a body that does not start with the header is refused");
+    tx.Abort();
+    Ok(store.Begin(tx, error), error, "large body begin again");
+    Ok(tx.Insert(MakeCoin(1), error), error, "large body insert again");
+    Ok(tx.Commit(next, body, error), error, "large body commit");
+    tx.Abort();
+    std::vector<uint8_t> stored;
+    uint64_t total{};
+    Ok(store.ReadBlockSlice(next.tip, 0, kBody, stored, &total, error), error, "large body read");
+    Check(total == kBody && stored == body, "large body stored exactly once in block files");
+    std::optional<DiskUndoLocation> undo;
+    Ok(store.ReadUndoLocation(next.tip, undo, error), error, "large body undo location");
+    Check(undo && undo->length < (64u << 10), "undo record does not carry the body: " +
+          std::to_string(undo ? undo->length : 0) + " bytes");
+    store = {};
+    Check(RawRead(directory, "S").size() < (64u << 10), "stored head does not carry the body");
+}
 void FinalizedOverlayPreparationCases(const std::string &directory) {
     // Exercise both sides of the preparation threshold, uneven worker chunks,
     // and both commit overloads against the original serial mutation API.
@@ -1119,6 +1167,7 @@ int main(int argc, char **argv) {
     InterleavedReadFlushCases(path + "/interleaved-flush");
     PeekCoinCases(path + "/peek");
     FlushResourceLimitCases(path + "/flush-limit");
+    LargeBlockBodyCases(path + "/large-body");
     if (argc == 2 && std::string(argv[1]) == "--overlay-only") {
         std::filesystem::remove_all(path);
         std::cout << "V2 finalized overlay preparation cases passed\n";

@@ -103,8 +103,9 @@ struct Chain {
               failure.message);
         DiskStateTransaction tx;
         Check(store.Begin(tx, failure), failure.message);
-        auto metadata = Metadata(genesis, {cb});
-        Check(tx.Commit(metadata, failure), failure.message);
+        std::vector<uint8_t> wire;
+        auto metadata = Metadata(genesis, {cb}, wire);
+        Check(tx.Commit(metadata, wire, failure), failure.message);
     }
     static Output Burn() {
         Output out;
@@ -130,10 +131,11 @@ struct Chain {
             if (MeetsTarget(id, target)) break;
         }
     }
+    // The block's metadata; its exact bytes go to Commit separately.
     DiskStateMetadata Metadata(const Header &header,
-                               const std::vector<Transaction> &transactions) {
+                               const std::vector<Transaction> &transactions,
+                               std::vector<uint8_t> &wire) {
         std::string error;
-        std::vector<uint8_t> wire;
         Check(EncodeBlockWire(header, transactions,
                               profile.ordinary.transaction, wire, error),
               error);
@@ -142,7 +144,7 @@ struct Chain {
         metadata.header.assign(wire.begin(), wire.begin() + HEADER_SIZE);
         auto encoded = EncodeMonetaryState(money);
         metadata.monetary.assign(encoded.begin(), encoded.end());
-        metadata.auxiliary = EncodeDiskChainContext(history, wire);
+        metadata.auxiliary = EncodeDiskChainContext(history);
         return metadata;
     }
     Outpoint Append(const Output &funding,
@@ -203,17 +205,17 @@ struct Chain {
         Mine(header);
         history.insert(history.begin(), header);
         if (history.size() > 11) history.resize(11);
-        Check(tx.Commit(Metadata(header, transactions), failure),
-              failure.message);
+        std::vector<uint8_t> wire;
+        const auto metadata = Metadata(header, transactions, wire);
+        Check(tx.Commit(metadata, wire, failure), failure.message);
         return first;
     }
     void Disconnect() {
         DiskStateError error;
         Check(store.Disconnect(store.Metadata().tip, error), error.message);
-        std::vector<uint8_t> body;
         std::string detail;
         Check(ReadDiskChainContext(store.Metadata(), profile.header, history,
-                                   body, detail),
+                                   detail),
               detail);
     }
 };

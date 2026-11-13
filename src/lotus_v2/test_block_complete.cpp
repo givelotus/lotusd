@@ -221,6 +221,13 @@ void WireChecks() {
     Check(failed, "bare old genesis cannot afford K=240 from entitlement202");
 }
 #ifdef LOTUS_V2_TEST_DISK
+std::vector<uint8_t> StoredBody(const DiskStateStore &db, const DiskStateMetadata &meta) {
+    std::vector<uint8_t> body;
+    std::string error;
+    if (ReadStoredBlockBody(db, meta, UINT64_MAX, &body, error) != StoredBodyStatus::Available)
+        body.clear();
+    return body;
+}
 void DiskHistoryRolloverChecks() {
     // An explicitly trusted synthetic height-ten seed, not a genesis-derived
     // funding history. Subsequent children use actual complete-block
@@ -273,7 +280,7 @@ void DiskHistoryRolloverChecks() {
     seed.header.assign(raw_header.begin(), raw_header.end());
     const auto monetary_bytes = EncodeMonetaryState(money);
     seed.monetary.assign(monetary_bytes.begin(), monetary_bytes.end());
-    seed.auxiliary = EncodeDiskChainContext(history, {});
+    seed.auxiliary = EncodeDiskChainContext(history);
     char directory[] = "/private/tmp/lotus-v2-disk-rollover-XXXXXX";
     Check(mkdtemp(directory) != nullptr, "rollover directory");
     {
@@ -363,11 +370,8 @@ void DiskHistoryRolloverChecks() {
             const auto after = db.Metadata();
             auto check_window = [&]() {
                 std::vector<Header> restored;
-                std::vector<uint8_t> restored_wire;
-                Check(ReadDiskChainContext(db.Metadata(), hp, restored,
-                                           restored_wire, error),
-                      error);
-                Check(restored.size() == 11 && restored_wire == wire,
+                Check(ReadDiskChainContext(db.Metadata(), hp, restored, error), error);
+                Check(restored.size() == 11 && StoredBody(db, db.Metadata()) == wire,
                       "rollover exact body and eleven headers");
                 for (size_t i = 0; i < restored.size(); ++i)
                     Check(
@@ -682,22 +686,22 @@ void CompleteChecks() {
         parent_meta.header.assign(header_bytes.begin(), header_bytes.end());
         const auto monetary_bytes = EncodeMonetaryState(parent.monetary);
         parent_meta.monetary.assign(monetary_bytes.begin(), monetary_bytes.end());
-        parent_meta.auxiliary = EncodeDiskChainContext({parent.header, genesis}, {});
+        parent_meta.auxiliary = EncodeDiskChainContext({parent.header, genesis});
         std::vector<Header> recovered;
-        std::vector<uint8_t> recovered_wire;
-        Check(ReadDiskChainContext(parent_meta, hp, recovered, recovered_wire, error) &&
-                  recovered.size() == 2 && recovered_wire.empty(), "initial history recovery");
+        Check(ReadDiskChainContext(parent_meta, hp, recovered, error) &&
+                  recovered.size() == 2 && StoredBody(db, parent_meta).empty(),
+              "initial history recovery");
         auto corrupt_meta = parent_meta;
         corrupt_meta.auxiliary[6 + HEADER_SIZE + 4] ^= 1;
-        Check(!ReadDiskChainContext(corrupt_meta, hp, recovered, recovered_wire, error),
+        Check(!ReadDiskChainContext(corrupt_meta, hp, recovered, error),
               "corrupted ancestor history rejected");
         corrupt_meta = parent_meta;
         corrupt_meta.auxiliary[5] = 12;
-        Check(!ReadDiskChainContext(corrupt_meta, hp, recovered, recovered_wire, error),
+        Check(!ReadDiskChainContext(corrupt_meta, hp, recovered, error),
               "oversized history rejected before allocation");
         corrupt_meta = parent_meta;
         corrupt_meta.auxiliary.pop_back();
-        Check(!ReadDiskChainContext(corrupt_meta, hp, recovered, recovered_wire, error),
+        Check(!ReadDiskChainContext(corrupt_meta, hp, recovered, error),
               "truncated history rejected");
         {
             DiskStateTransaction seed;
@@ -743,15 +747,15 @@ void CompleteChecks() {
                                        error) == DiskBlockAdmission::Accepted,
               error);
         Check(db.Root() == expected.Root() && db.Metadata().tip == durable.block_id &&
-                  ReadDiskChainContext(db.Metadata(), hp, recovered, recovered_wire, error) &&
-                  recovered_wire == wire && recovered.size() == 3,
+                  ReadDiskChainContext(db.Metadata(), hp, recovered, error) &&
+                  StoredBody(db, db.Metadata()) == wire && recovered.size() == 3,
               "atomic block bytes, history and tip");
         db = DiskStateStore{};
         Check(DiskStateStore::Open(directory, options, {}, db, failure), failure.message);
         Check(db.Root() == expected.Root() && db.Metadata().tip == durable.block_id,
               "reopened complete state");
-        Check(ReadDiskChainContext(db.Metadata(), hp, recovered, recovered_wire, error) &&
-                  recovered_wire == wire && recovered.size() == 3,
+        Check(ReadDiskChainContext(db.Metadata(), hp, recovered, error) &&
+                  StoredBody(db, db.Metadata()) == wire && recovered.size() == 3,
               "reopened authenticated history and exact block bytes");
         Check(db.Disconnect(durable.block_id, failure), failure.message);
         Check(db.Root() == utxo.Root() && db.Metadata() == parent_meta,

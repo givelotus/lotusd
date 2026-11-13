@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -77,6 +78,9 @@ struct DiskStateOptions {
     // Limits retained overlay key/value payload, not total RAM. Map overhead,
     // LevelDB buffers and temporary batch/undo encoding add memory overhead.
     size_t max_pending_bytes{64 << 20}; // Operational limit, not consensus.
+    // Bounds the head metadata (header, monetary state, recent-header
+    // context). Block bodies are not metadata: Commit stores them in the
+    // block files, and the validator's max_block_bytes bounds their size.
     size_t max_metadata_bytes{16 << 20};
     // Optional borrowed Env for embedding/testing; must outlive store/transactions.
     leveldb::Env *env{nullptr};
@@ -286,16 +290,24 @@ public:
     // One sync WriteBatch: changed coins/nodes, head, identity/profile and
     // immutable undo keyed by next.tip. A failed write poisons the store until
     // reopen because a failed sync can have an ambiguous durability outcome.
+    // A non-empty body is the block's exact bytes. It is written once to the
+    // block files under next.tip (kept if already stored there) in the same
+    // batch, never into the head or the undo record, and must start with
+    // next.header (and, with a header, have that header's size).
     bool Commit(const DiskStateMetadata &next, DiskStateError &);
+    bool Commit(const DiskStateMetadata &next, std::span<const uint8_t> body, DiskStateError &);
     // Required in indexed mode; upgrades H and writes A/I atomically with S and
     // coins/nodes/undo. In generic mode binds the header then uses legacy commit.
     bool Commit(const DiskStateMetadata &next, const Header &fully_connected,
                 DiskStateError &);
+    bool Commit(const DiskStateMetadata &next, const Header &fully_connected,
+                std::span<const uint8_t> body, DiskStateError &);
     void Abort();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
-    bool CommitImpl(const DiskStateMetadata &, const Header *, DiskStateError &);
+    bool CommitImpl(const DiskStateMetadata &, const Header *, std::span<const uint8_t>,
+                    DiskStateError &);
     friend class DiskStateStore;
 };
 bool RawDiskStateAccess(const std::string &directory,

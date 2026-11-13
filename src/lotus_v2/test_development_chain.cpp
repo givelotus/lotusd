@@ -155,8 +155,11 @@ void CheckValid(bool burn) {
           "exact persisted genesis header");
     std::vector<Header> history;
     std::vector<uint8_t> body;
-    Check(ReadDiskChainContext(metadata, f.hp, history, body, error) &&
-              history.size() == 1 && body == f.wire,
+    Check(ReadDiskChainContext(metadata, f.hp, history, error) &&
+              history.size() == 1 &&
+              ReadStoredBlockBody(store, metadata, UINT64_MAX, &body, error) ==
+                  StoredBodyStatus::Available &&
+              body == f.wire,
           "exact genesis history/body");
     auto check_coin = [&] {
         DiskStateError failure;
@@ -363,7 +366,7 @@ void DevelopmentDisconnectChecks() {
             genesis.header.assign(f.wire.begin(), f.wire.begin() + HEADER_SIZE);
             const auto money = EncodeMonetaryState(f.money);
             genesis.monetary.assign(money.begin(), money.end());
-            genesis.auxiliary = EncodeDiskChainContext({f.header}, {});
+            genesis.auxiliary = EncodeDiskChainContext({f.header});
             DiskStateOptions options;
             options.identity = f.hp.chain_id;
             options.profile_digest = BlockValidationProfileDigest(
@@ -400,11 +403,11 @@ void DevelopmentDisconnectChecks() {
         checkpoint.tip = id;
         checkpoint.header.assign(body.begin(), body.begin() + HEADER_SIZE);
         checkpoint.monetary = genesis.monetary;
-        checkpoint.auxiliary = EncodeDiskChainContext({child, f.header}, body);
+        checkpoint.auxiliary = EncodeDiskChainContext({child, f.header});
         {
             DiskStateTransaction tx;
             Check(store.Begin(tx, failure) &&
-                      tx.Commit(checkpoint, child, failure),
+                      tx.Commit(checkpoint, child, body, failure),
                   failure.message);
         }
         CheckActiveIndex(store, id, 1, 4, child.time);
@@ -530,10 +533,10 @@ void RetainedBodyChecks() {
     checkpoint.tip = id;
     checkpoint.header.assign(body.begin(), body.begin() + HEADER_SIZE);
     checkpoint.monetary = genesis.monetary;
-    checkpoint.auxiliary = EncodeDiskChainContext({child, f.header}, body);
+    checkpoint.auxiliary = EncodeDiskChainContext({child, f.header});
     {
         DiskStateTransaction tx;
-        Check(store.Begin(tx, failure) && tx.Commit(checkpoint, child, failure),
+        Check(store.Begin(tx, failure) && tx.Commit(checkpoint, child, body, failure),
               failure.message);
     }
     read(genesis.tip, UINT64_MAX, RetainedBodyStatus::Available, f.wire);
@@ -562,7 +565,7 @@ void CorruptRetainedBodies() {
         if (mutation == 0)
             body[body.size() - 2] ^=
                 1; // Branch digest: same canonical framing, wrong TxRoot.
-        corrupted.auxiliary = EncodeDiskChainContext({f.header}, body);
+        corrupted.auxiliary = EncodeDiskChainContext({f.header});
         if (mutation == 3) corrupted.auxiliary.resize(5);
         if (mutation == 4) corrupted.header.pop_back();
         DiskStateOptions options;
@@ -572,8 +575,13 @@ void CorruptRetainedBodies() {
         const auto path = FreshPath();
         DiskStateStore store;
         DiskStateError failure;
-        Check(DiskStateStore::Open(path, options, corrupted, store, failure),
+        Check(DiskStateStore::Open(path, options, {}, store, failure),
               failure.message);
+        {
+            DiskStateTransaction tx;
+            Check(store.Begin(tx, failure) && tx.Commit(corrupted, body, failure),
+                  failure.message);
+        }
         const auto root = store.Root();
         std::vector<uint8_t> out{17};
         std::string error;
@@ -583,8 +591,8 @@ void CorruptRetainedBodies() {
                                     error) == RetainedBodyStatus::StorageError,
               "corrupt retained body was served");
         const char *reason[] = {"transaction root", "monetary target work",
-                                "state commitment", "history framing",
-                                "header encoding"};
+                                "state commitment", "chain history",
+                                "chain history"};
         Check(error.find(reason[mutation]) != std::string::npos,
               "wrong retained corruption rejection: " + error);
         Check(out == std::vector<uint8_t>{17} &&
@@ -781,7 +789,7 @@ void BlankRetry() {
         expected.header.assign(f.wire.begin(), f.wire.begin() + HEADER_SIZE);
         const auto money = EncodeMonetaryState(f.money);
         expected.monetary.assign(money.begin(), money.end());
-        expected.auxiliary = EncodeDiskChainContext({f.header}, f.wire);
+        expected.auxiliary = EncodeDiskChainContext({f.header});
         {
             DiskStateTransaction missing_header;
             Check(blank.Begin(missing_header, failure) &&

@@ -350,7 +350,9 @@ struct Home {
         std::vector<Header> history;
         std::vector<uint8_t> retained;
         std::string error;
-        Check(ReadDiskChainContext(meta, p.header, history, retained, error) &&
+        Check(ReadDiskChainContext(meta, p.header, history, error) &&
+                  ReadStoredBlockBody(store, meta, UINT64_MAX, &retained, error) ==
+                      StoredBodyStatus::Available &&
                   retained == wire,
               "checkpoint exact retained body and authenticated history");
         std::map<Outpoint, std::vector<uint8_t>, OutpointLess> expected, all;

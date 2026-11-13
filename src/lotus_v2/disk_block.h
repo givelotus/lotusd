@@ -9,17 +9,22 @@ namespace lotus::v2 {
 // This is not the network manifest digest or a new consensus hash domain.
 Hash BlockValidationProfileDigest(const HeaderChainProfile &,
     const OrdinaryCandidateProfile &, const MonetaryProfile &, const BlockCostProfile &);
-// Versioned local metadata containing the newest-first header window and exact
-// block bytes. Empty bytes are permitted only for an explicitly trusted initial
-// state supplied by the enclosing genesis initializer; this does not validate it.
-std::vector<uint8_t> EncodeDiskChainContext(const std::vector<Header> &history,
-                                          const std::vector<uint8_t> &block);
-// Authenticates history against meta.tip and checks stored block header/length.
-// Does not revalidate the body transaction root or VM; body bytes remain local
-// previously validated data and must not be advertised as freshly revalidated.
+// Versioned local metadata holding only the newest-first header window. The
+// block body is not metadata: the connector passes it to Commit, which stores
+// it in the block files under the block id (see ReadStoredBlockBody).
+std::vector<uint8_t> EncodeDiskChainContext(const std::vector<Header> &history);
+// Authenticates history against meta.tip and median time.
 bool ReadDiskChainContext(const DiskStateMetadata &, const HeaderChainProfile &,
-                          std::vector<Header> &history, std::vector<uint8_t> &block,
-                          std::string &error);
+                          std::vector<Header> &history, std::string &error);
+// The exact bytes stored for meta.tip, bound to meta.header and to that
+// header's size. Missing means no body was stored (an explicitly trusted
+// initial state). With body == nullptr only presence and binding are checked
+// and nothing is copied. Does not revalidate the transaction root or VM; the
+// bytes are local previously validated data.
+enum class StoredBodyStatus { Available, Missing, CapacityRefused, StorageError };
+StoredBodyStatus ReadStoredBlockBody(const DiskStateStore &, const DiskStateMetadata &,
+                                     uint64_t max_bytes, std::vector<uint8_t> *body,
+                                     std::string &error);
 // Derives height and median time from persisted authenticated header context.
 // Every connector clears the optional failure output before any early return.
 // Invalid alone concerns supplied bytes; only a valid failure token certifies a

@@ -117,7 +117,8 @@ namespace {
             at += expected;
             return value;
         }
-        Bytes Auxiliary(uint64_t body_cap) {
+        // The recent-header window only; block bodies are not metadata.
+        Bytes Auxiliary() {
             const uint64_t n = Number();
             Require(n <= bytes.size() - at && n >= 6,
                     "recovery source auxiliary length");
@@ -126,10 +127,8 @@ namespace {
                 std::equal(prefix.begin(), prefix.end(), bytes.begin() + at) &&
                     bytes[at + 5] && bytes[at + 5] <= 11,
                 "recovery source auxiliary framing");
-            const size_t offset = 6 + size_t(bytes[at + 5]) * HEADER_SIZE;
-            Require(n >= offset && n - offset >= HEADER_SIZE,
-                    "recovery source body length");
-            if (n - offset > body_cap) throw Stop{ReorgResult::CapacityRefused};
+            Require(n == 6 + size_t(bytes[at + 5]) * HEADER_SIZE,
+                    "recovery source auxiliary length");
             Bytes value(bytes.begin() + at, bytes.begin() + at + size_t(n));
             at += size_t(n);
             return value;
@@ -166,12 +165,12 @@ namespace {
         PutBlob(out, metadata.monetary);
         PutBlob(out, metadata.auxiliary);
     }
-    DiskStateMetadata GetMetadata(Reader &r, const ReorgLimits &limits) {
+    DiskStateMetadata GetMetadata(Reader &r, const ReorgLimits &) {
         DiskStateMetadata metadata;
         metadata.tip = r.HashValue();
         metadata.header = r.FixedBlob(HEADER_SIZE);
         metadata.monetary = r.FixedBlob(56);
-        metadata.auxiliary = r.Auxiliary(limits.max_body_bytes);
+        metadata.auxiliary = r.Auxiliary();
         return metadata;
     }
     Bytes Immutable(const Journal &j) {
@@ -280,10 +279,8 @@ namespace {
         Require(j.source_metadata.tip == j.source,
                 "recovery source snapshot identity");
         std::vector<Header> history;
-        Bytes body;
         std::string error;
-        Require(ReadDiskChainContext(j.source_metadata, p.header, history, body,
-                                     error),
+        Require(ReadDiskChainContext(j.source_metadata, p.header, history, error),
                 "recovery source history");
         const auto money = DecodeMonetaryState(j.source_metadata.monetary);
         Require(StateRoot(p.header.chain_id, history.front().height,
@@ -539,11 +536,11 @@ namespace {
         Require(store.Metadata().tip == CurrentTip(j),
                 "recovery journal/current tip mismatch");
         std::vector<Header> history;
-        Bytes body;
         std::string error;
         const auto meta = store.Metadata();
-        Require(ReadDiskChainContext(meta, p.header, history, body, error) &&
-                    !body.empty(),
+        Require(ReadDiskChainContext(meta, p.header, history, error) &&
+                    ReadStoredBlockBody(store, meta, UINT64_MAX, nullptr, error) ==
+                        StoredBodyStatus::Available,
                 "recovery current history/body");
         Require(StateRoot(p.header.chain_id, history.front().height,
                           store.Root(), DecodeMonetaryState(meta.monetary)) ==
@@ -767,7 +764,8 @@ ReorgResult PrepareDevelopmentSwitch(const Hash &source, const Hash &target,
             pinned.undo = *undo;
             AddBounded(total_undo, undo->bytes, limits.max_total_undo_bytes,
                        "source undo total capacity");
-            const auto available = budget.Read(2, [&] {
+            // Retained head (up to two reads), block location and body.
+            const auto available = budget.Read(4, [&] {
                 return ReadRetainedBlockBody(
                     id,
                     std::min(limits.max_body_bytes,
@@ -900,7 +898,8 @@ ReorgResult ReadDevelopmentSwitch(const ReorgLimits &limits,
         }
         const auto journal =
             Decode(*bytes, limits, p, store.CandidatesEnabled());
-        budget.Read(7, [&] {
+        // Seven reads plus the tip body's block location.
+        budget.Read(8, [&] {
             CheckCurrent(journal, p, store);
             return 0;
         });
@@ -931,7 +930,8 @@ ReorgResult StepDevelopmentSwitch(uint64_t now, uint64_t window,
         }
         const Journal old =
             Decode(*bytes, limits, p, store.CandidatesEnabled());
-        budget.Read(7, [&] {
+        // Seven reads plus the tip body's block location.
+        budget.Read(8, [&] {
             CheckCurrent(old, p, store);
             return 0;
         });

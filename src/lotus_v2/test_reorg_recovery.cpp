@@ -400,7 +400,9 @@ struct Home {
         std::vector<Header> history;
         std::vector<uint8_t> retained;
         std::string error;
-        Check(ReadDiskChainContext(meta, p.header, history, retained, error) &&
+        Check(ReadDiskChainContext(meta, p.header, history, error) &&
+                  ReadStoredBlockBody(store, meta, UINT64_MAX, &retained, error) ==
+                      StoredBodyStatus::Available &&
                   retained == wire,
               "checkpoint exact retained body and authenticated history");
         std::map<Outpoint, std::vector<uint8_t>, OutpointLess> expected, all;
@@ -976,8 +978,7 @@ void InconclusiveTargetAttach(bool candidates = false) {
     // Direct typed gate: a host guard failure must issue no deterministic
     // proof.
     std::vector<Header> history;
-    std::vector<uint8_t> wire;
-    Check(ReadDiskChainContext(before, p.header, history, wire, error),
+    Check(ReadDiskChainContext(before, p.header, history, error),
           "host guard parent history");
     FixtureState state;
     for (const auto &encoded : V(10).coins) {

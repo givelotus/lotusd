@@ -982,7 +982,7 @@ bool ImportVerifiedFastSyncPivotToDisk(
     }
     if (!history.empty()) {
         try {
-            meta.auxiliary = EncodeDiskChainContext(history, {});
+            meta.auxiliary = EncodeDiskChainContext(history);
         } catch (const std::exception &e) {
             error = e.what();
             return false;
@@ -1593,7 +1593,7 @@ bool PeelDiskBlockReverse(const std::vector<uint8_t> &block_wire,
     parent_meta.monetary.assign(undo_msg.parent_monetary_state.begin(),
                                 undo_msg.parent_monetary_state.end());
     if (!history.empty()) {
-        parent_meta.auxiliary = EncodeDiskChainContext(history, {});
+        parent_meta.auxiliary = EncodeDiskChainContext(history);
     }
 
     if (!store.PeelBlockStateReverse(meta_h.tip, parent_meta, parent_header,
@@ -1711,7 +1711,7 @@ bool PeelDiskBlockWindowReverse(const std::vector<ReversePeelBlockStep> &steps,
         last_step.undo_msg.parent_monetary_state.end());
     if (!last_step.history.empty()) {
         final_parent_meta.auxiliary =
-            EncodeDiskChainContext(last_step.history, {});
+            EncodeDiskChainContext(last_step.history);
     }
 
     if (!store.PeelBlockStateReverse(meta_h.tip, final_parent_meta,

@@ -32,10 +32,9 @@ namespace {
                          "V2 wallet/chain profile mismatch");
         const auto metadata = store.Metadata();
         std::vector<Header> history;
-        std::vector<uint8_t> body;
-        if (!ReadDiskChainContext(metadata, profile.header, history, body,
-                                  error) ||
-            body.empty())
+        if (!ReadDiskChainContext(metadata, profile.header, history, error) ||
+            ReadStoredBlockBody(store, metadata, UINT64_MAX, nullptr, error) !=
+                StoredBodyStatus::Available)
             return Error(Result::StorageError, error,
                          "authenticated active chain context unavailable");
         const auto &tip = history.front();

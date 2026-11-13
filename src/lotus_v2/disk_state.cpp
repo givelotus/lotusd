@@ -507,93 +507,6 @@ Head ParseHead(BytesView bytes, const DiskStateOptions &options) {
     Copy(result.metadata.header); Copy(result.metadata.monetary); Copy(result.metadata.auxiliary);
     r.End(); CheckMetadata(result.metadata, options.max_metadata_bytes); return result;
 }
-std::optional<Bytes> ExtractBlockBodyFromMetadata(const DiskStateMetadata &meta) {
-    const auto &aux = meta.auxiliary;
-    if (aux.size() >= 6 && aux[0] == 'L' && aux[1] == 'V' && aux[2] == '2' && aux[3] == 'C' &&
-        aux[4] == 1 && aux[5] >= 1 && aux[5] <= 11) {
-        const size_t offset = 6 + size_t(aux[5]) * HEADER_SIZE;
-        if (aux.size() > offset) {
-            return Bytes(reinterpret_cast<const char *>(aux.data() + offset), aux.size() - offset);
-        }
-    }
-    if (!meta.header.empty()) {
-        return Bytes(reinterpret_cast<const char *>(meta.header.data()), meta.header.size());
-    }
-    return std::nullopt;
-}
-std::optional<std::pair<Hash, size_t>> InspectHeadBodyOffset(BytesView head_bytes) {
-    if (head_bytes.size() < 77 + 33 + 32 + 24) return std::nullopt;
-    Reader r{head_bytes, 77};
-    (void)r.Int(1);
-    (void)r.Digest();
-    const Hash tip = r.Digest();
-    (void)r.BlobView();
-    (void)r.BlobView();
-    const size_t aux_len_pos = r.at;
-    const BytesView aux = r.BlobView();
-    if (r.at != head_bytes.size()) return std::nullopt;
-    if (aux.size() >= 6 && aux[0] == 'L' && aux[1] == 'V' && aux[2] == '2' && aux[3] == 'C' &&
-        uint8_t(aux[4]) == 1 && uint8_t(aux[5]) >= 1 && uint8_t(aux[5]) <= 11) {
-        const size_t hdrs_len = 6 + size_t(uint8_t(aux[5])) * HEADER_SIZE;
-        if (aux.size() > hdrs_len) {
-            return std::pair{tip, aux_len_pos};
-        }
-    }
-    return std::nullopt;
-}
-Bytes CompactHeadBytes(BytesView head_bytes, size_t aux_len_pos, const DiskBlockLocation &loc) {
-    Reader r{head_bytes, aux_len_pos};
-    const BytesView aux = r.BlobView();
-    const size_t hdrs_len = 6 + size_t(uint8_t(aux[5])) * HEADER_SIZE;
-    Bytes compact_aux;
-    compact_aux.reserve(hdrs_len + 12);
-    compact_aux.append(aux.data(), hdrs_len);
-    compact_aux[4] = 2;
-    compact_aux += EncodeLocation(loc);
-    Bytes out(head_bytes.substr(0, aux_len_pos));
-    PutBlob(out, compact_aux);
-    return out;
-}
-template <typename ReadFlatFn>
-Bytes ExpandCompactHeadBytes(BytesView stored, ReadFlatFn &&read_flat) {
-    if (stored.size() < 77 + 33 + 32 + 24) return Bytes(stored);
-    size_t at = 77 + 33 + 32;
-    auto skip_blob = [&](BytesView &out_blob, size_t &len_pos) -> bool {
-        if (8 > stored.size() - at) return false;
-        len_pos = at;
-        uint64_t n{};
-        for (unsigned i = 0; i < 8; ++i) n |= uint64_t(uint8_t(stored[at++])) << (8 * i);
-        if (n > stored.size() - at) return false;
-        out_blob = stored.substr(at, static_cast<size_t>(n));
-        at += static_cast<size_t>(n);
-        return true;
-    };
-    BytesView hdr_blob, mon_blob, aux_blob;
-    size_t hdr_pos{}, mon_pos{}, aux_pos{};
-    if (!skip_blob(hdr_blob, hdr_pos) || !skip_blob(mon_blob, mon_pos) ||
-        !skip_blob(aux_blob, aux_pos) || at != stored.size()) {
-        return Bytes(stored);
-    }
-    if (aux_blob.size() >= 6 + 12 && aux_blob[0] == 'L' && aux_blob[1] == 'V' &&
-        aux_blob[2] == '2' && aux_blob[3] == 'C' && uint8_t(aux_blob[4]) == 2 &&
-        uint8_t(aux_blob[5]) >= 1 && uint8_t(aux_blob[5]) <= 11) {
-        const size_t hdrs_len = 6 + size_t(uint8_t(aux_blob[5])) * HEADER_SIZE;
-        if (aux_blob.size() == hdrs_len + 12) {
-            const DiskBlockLocation loc = ParseLocation(aux_blob.substr(hdrs_len, 12));
-            const Bytes body = read_flat(loc);
-            Bytes full_aux;
-            full_aux.reserve(hdrs_len + body.size());
-            full_aux.append(aux_blob.data(), hdrs_len);
-            full_aux[4] = 1;
-            full_aux += body;
-            Bytes out(stored.substr(0, aux_pos));
-            PutBlob(out, full_aux);
-            return out;
-        }
-    }
-    return Bytes(stored);
-}
-
 Bytes StorageSchema(const DiskStateOptions &options) {
     Bytes bytes = Schema(options);
     if (!options.header_index) return bytes;
@@ -1152,14 +1065,6 @@ struct DiskStateStore::Impl {
             query->Decode(loc.length);
             return ReadFlatSegment(false, loc);
         }
-        if (key == "S") {
-            Bytes expanded = ExpandCompactHeadBytes(*raw, [&](const DiskBlockLocation &loc) {
-                return ReadFlatSegment(true, loc);
-            });
-            Require(expanded.size() <= CandidateRecordCap(key), "candidate record creation cap");
-            query->Decode(expanded.size());
-            return expanded;
-        }
         Require(raw->size() <= CandidateRecordCap(key), "candidate record creation cap");
         query->Decode(raw->size());
         return Bytes(raw->data(), raw->size());
@@ -1204,11 +1109,6 @@ struct DiskStateStore::Impl {
         if (key.size() == 33 && key[0] == 'U') {
             const DiskUndoLocation loc = ParseLocation(*raw);
             return ReadFlatSegment(false, loc);
-        }
-        if (key == "S") {
-            return ExpandCompactHeadBytes(*raw, [&](const DiskBlockLocation &loc) {
-                return ReadFlatSegment(true, loc);
-            });
         }
         return Bytes(raw->data(), raw->size());
     }
@@ -1580,19 +1480,8 @@ struct DiskStateStore::Impl {
                 }
                 if (key == "S" && value) {
                     if (fault_env) s_probe_bytes = *value;
-                    Bytes stored_s = *value;
-                    if (const auto inspected = InspectHeadBodyOffset(*value)) {
-                        const auto &[tip, aux_len_pos] = *inspected;
-                        MDBX_val bk{const_cast<uint8_t *>(tip.data()), tip.size()};
-                        MDBX_val bv{};
-                        if (mdbx_get(wtxn, dbi_block_locs, &bk, &bv) == MDBX_SUCCESS) {
-                            const DiskBlockLocation loc = ParseLocation(
-                                BytesView(static_cast<const char *>(bv.iov_base), bv.iov_len));
-                            stored_s = CompactHeadBytes(*value, aux_len_pos, loc);
-                        }
-                    }
                     MDBX_val sk{const_cast<char *>("S"), 1};
-                    MDBX_val sv{ stored_s.data(), stored_s.size() };
+                    MDBX_val sv{const_cast<char *>(value->data()), value->size()};
                     CheckMdbx(mdbx_put(wtxn, dbi_meta, &sk, &sv, MDBX_UPSERT), "mdbx_put(S)");
                     continue;
                 }
@@ -2909,9 +2798,6 @@ bool DiskStateStore::ImportFastSyncPivot(const DiskStateMetadata &pivot_metadata
         const Bytes after = EncodeHead(next_head, impl_->options);
         auto stats = tx.Stats();
         MdbxWriteBatch batch;
-        if (auto body = ExtractBlockBodyFromMetadata(pivot_metadata)) {
-            batch.block_body_write = std::pair{pivot_metadata.tip, std::move(*body)};
-        }
         for (const auto &[key, change] : tx.changes) AddBatch(batch, key, change.after, stats);
         AddBatch(batch, "S", after, stats);
         AddBatch(batch, "V", StorageSchema(impl_->options), stats);
@@ -3008,9 +2894,6 @@ bool DiskStateStore::PeelBlockStateReverse(
         const Bytes after = EncodeHead(next_head, impl_->options);
         auto stats = tx.Stats();
         MdbxWriteBatch batch;
-        if (auto body = ExtractBlockBodyFromMetadata(parent_metadata)) {
-            batch.block_body_write = std::pair{parent_metadata.tip, std::move(*body)};
-        }
         for (const auto &[key, change] : tx.changes) AddBatch(batch, key, change.after, stats);
         AddBatch(batch, "S", after, stats);
         AddBatch(batch, "V", StorageSchema(impl_->options), stats);
@@ -3471,14 +3354,22 @@ bool DiskStateTransaction::Erase(const Outpoint &outpoint, DiskStateError &error
 }
 void DiskStateTransaction::Abort() { impl_.reset(); }
 bool DiskStateTransaction::Commit(const DiskStateMetadata &next, DiskStateError &error) {
-    return CommitImpl(next, nullptr, error);
+    return CommitImpl(next, nullptr, {}, error);
+}
+bool DiskStateTransaction::Commit(const DiskStateMetadata &next, std::span<const uint8_t> body,
+                                  DiskStateError &error) {
+    return CommitImpl(next, nullptr, body, error);
 }
 bool DiskStateTransaction::Commit(const DiskStateMetadata &next, const Header &fully_connected,
                                   DiskStateError &error) {
-    return CommitImpl(next, &fully_connected, error);
+    return CommitImpl(next, &fully_connected, {}, error);
+}
+bool DiskStateTransaction::Commit(const DiskStateMetadata &next, const Header &fully_connected,
+                                  std::span<const uint8_t> body, DiskStateError &error) {
+    return CommitImpl(next, &fully_connected, body, error);
 }
 bool DiskStateTransaction::CommitImpl(const DiskStateMetadata &next, const Header *fully_connected,
-                                      DiskStateError &error) {
+                                      std::span<const uint8_t> body, DiskStateError &error) {
     return Guard(error, [&] {
         if (!impl_) Fail(DiskStateErrorCode::Closed, "closed transaction");
         impl_->Usable();
@@ -3490,6 +3381,13 @@ bool DiskStateTransaction::CommitImpl(const DiskStateMetadata &next, const Heade
             Require(next.tip == impl_->recovery_update->next_tip, "recovery connected tip fence");
         } else store.Ordinary();
         if (next.tip == store.head.metadata.tip) Fail(DiskStateErrorCode::UndoMismatch, "commit must advance tip identity");
+        // The body is stored once, in the block files under next.tip; it must
+        // start with the committed header bytes and match the header's size.
+        if (!body.empty())
+            Require(body.size() >= next.header.size() &&
+                    std::equal(next.header.begin(), next.header.end(), body.begin()) &&
+                    (!fully_connected || fully_connected->size == body.size()),
+                    "block body/header binding");
         if (fully_connected) {
             Hash id;
             Require(HeaderBytes(*fully_connected) == Bytes(next.header.begin(), next.header.end()) &&
@@ -3524,9 +3422,7 @@ bool DiskStateTransaction::CommitImpl(const DiskStateMetadata &next, const Heade
         auto stats = impl_->Stats();
         const uint64_t staged_reads = stats.database_reads;
         MdbxWriteBatch batch;
-        if (auto body = ExtractBlockBodyFromMetadata(next)) {
-            batch.block_body_write = std::pair{next.tip, std::move(*body)};
-        }
+        if (!body.empty()) batch.block_body_write = std::pair{next.tip, Bytes(body.begin(), body.end())};
         for (const auto &[key, change] : impl_->changes) AddBatch(batch, key, change.after, stats);
         AddBatch(batch, "S", after, stats); AddBatch(batch, "V", StorageSchema(store.options), stats);
         if (!prior) AddBatch(batch, undo_key, undo, stats);
@@ -3727,13 +3623,7 @@ bool RawDiskStateSnapshot(const std::string &directory,
                 BytesView sv(static_cast<const char *>(v.iov_base), v.iov_len);
                 if (prefix == 0) {
                     if (sk == "B_cursor" || sk == "U_cursor" || sk == "H_prune") continue;
-                    if (sk == "S") {
-                        out[Bytes(sk)] = ExpandCompactHeadBytes(sv, [&](const DiskBlockLocation &loc) {
-                            return impl.ReadFlatSegment(true, loc);
-                        });
-                    } else {
-                        out[Bytes(sk)] = Bytes(sv);
-                    }
+                    out[Bytes(sk)] = Bytes(sv);
                 } else if (prefix == 'U') {
                     Bytes full_key(1, 'U');
                     full_key.append(sk.data(), sk.size());
