@@ -10086,14 +10086,13 @@ bool Chainstate::LoadChainTip() {
         if (!pivot) return false;
         const auto root = pivot->GetBlockHeader().ToV2Header().state_root;
         if (!std::equal(root.begin(), root.end(), marker->second.begin())) return false;
-        std::vector<lotus::v2::Coin> coins;
+        // The state tree's hashes were computed from its coins when it was
+        // loaded, so its root authenticates them against the header.
+        std::shared_ptr<const lotus::v2::SmtNode> tree;
         lotus::v2::MonetaryState monetary;
-        if (!GetV2BlockStateCoinsAndMonetary(marker->first, pivot->nHeight, coins, monetary))
-            return false;
-        lotus::v2::UtxoSet verified;
-        for (const auto &coin : coins) if (!verified.Insert(coin)) return false;
+        if (!GetV2BlockStateSnapshot(marker->first, tree, monetary)) return false;
         if (lotus::v2::StateRoot(GetActiveV2ChainId(), pivot->nHeight,
-                               verified.Root(), monetary) != root) return false;
+                               lotus::v2::SmtRoot(tree), monetary) != root) return false;
         CBlockIndex *live_tip =
             m_blockman.LookupBlockIndex(coins_cache.GetBestBlock());
         if (!live_tip || live_tip->GetAncestor(pivot->nHeight) != pivot) return false;
@@ -10106,12 +10105,9 @@ bool Chainstate::LoadChainTip() {
         const auto frontier_root = frontier->GetBlockHeader().ToV2Header().state_root;
         if (!std::equal(frontier_root.begin(), frontier_root.end(), progress->second.begin()))
             return false;
-        if (!GetV2BlockStateCoinsAndMonetary(progress->first, frontier->nHeight,
-                                           coins, monetary)) return false;
-        lotus::v2::UtxoSet verified_frontier;
-        for (const auto &coin : coins) if (!verified_frontier.Insert(coin)) return false;
+        if (!GetV2BlockStateSnapshot(progress->first, tree, monetary)) return false;
         if (lotus::v2::StateRoot(GetActiveV2ChainId(), frontier->nHeight,
-                                verified_frontier.Root(), monetary) != frontier_root)
+                                lotus::v2::SmtRoot(tree), monetary) != frontier_root)
             return false;
         m_fast_sync_pivot_base = pivot;
         ActivateFastSyncPivot(frontier->nHeight);
