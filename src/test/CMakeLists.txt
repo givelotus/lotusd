@@ -336,6 +336,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		validation_tests.cpp
 		validationinterface_tests.cpp
 		v2_deferred_block_tests.cpp
+		v2_state_paths_tests.cpp
 		v2_protocol_handler_tests.cpp
 		full_mempool_reconciliation_tests.cpp
 		tx_merklix_tests.cpp

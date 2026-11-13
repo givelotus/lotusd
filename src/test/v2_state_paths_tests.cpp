@@ -1,0 +1,370 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// The node computes V2 state along several paths that must agree:
+//
+//  - forward: ComputeV2BlockStateRoot rebuilds a block's coins and the tree
+//    from the parent snapshot (every block a peer sends);
+//  - overlay: a template the node mines from its mempool takes its root from
+//    the mempool's speculative overlay (ComputeV2StateRootFromOverlay);
+//  - chainstate: ConnectBlock writes the same coins, with their fee share and
+//    expiration height, to the coins database;
+//  - reverse peel: fast sync rebuilds each parent state from the child's
+//    state and a BLOCKUNDO message (Chainstate::PeelFastSyncBlock).
+//
+// One random chain of real V2 payments is driven through all of them. Each
+// check reports what differs rather than stopping at the first difference.
+
+#include <coins.h>
+#include <config.h>
+#include <consensus/validation.h>
+#include <lotus_v2/fast_sync.h>
+#include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/output.h>
+#include <node/miner.h>
+#include <pow/pow.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <primitives/v2_outputs.h>
+#include <random.h>
+#include <test/util/setup_common.h>
+#include <txdb.h>
+#include <txmempool.h>
+#include <validation.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using Bytes = std::vector<uint8_t>;
+const Bytes kOpTrue{0x4e};
+constexpr uint64_t kFund = 200'000;
+
+CTxOut Leaf(uint64_t value) {
+    lotus::v2::Output o;
+    o.value = value;
+    o.branches = {lotus::v2::BranchLeaf(kOpTrue)};
+    o.paths = {{0}};
+    return CTxOut::FromV2Output(o);
+}
+
+CTxIn Spend(const COutPoint &prevout) {
+    CTxIn in(prevout, CScript(), CTxIn::SEQUENCE_FINAL);
+    in.nFlags = 1;
+    in.nPathIndex = 0;
+    lotus::v2::BranchWitness w;
+    w.script = kOpTrue;
+    in.vWitnesses = {w};
+    return in;
+}
+
+lotus::v2::Outpoint V2Outpoint(const COutPoint &o) {
+    lotus::v2::Outpoint out;
+    std::copy_n(o.GetTxId().begin(), 32, out.tx_id.begin());
+    out.index = o.GetN();
+    return out;
+}
+
+COutPoint NodeOutpoint(const lotus::v2::Outpoint &o) {
+    return COutPoint(TxId(uint256(Span<const uint8_t>(o.tx_id.data(), 32))),
+                     o.index);
+}
+
+std::string Describe(const lotus::v2::Outpoint &o) {
+    return NodeOutpoint(o).ToString();
+}
+
+
+struct Unspent {
+    COutPoint outpoint;
+    uint64_t value;
+};
+
+struct StatePaths : TestChain100Setup {
+    FastRandomContext rng{uint256::ONE};
+    std::vector<Unspent> pool;
+    // Blocks mined after funding, in height order.
+    std::vector<CBlock> blocks;
+    size_t payments{}, chained{}, overlay_blocks{};
+
+    StatePaths() : TestChain100Setup(ChainType::REGTEST) {}
+
+    CBlockIndex *Tip() {
+        return WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    }
+
+    void Fund(size_t count) {
+        std::vector<CTxOut> outs(count, Leaf(kFund));
+        const auto coinbase = MineV2Coinbase(outs);
+        for (size_t i = 0; i < count; ++i) {
+            pool.push_back({COutPoint(coinbase->GetId(), uint32_t(i)), kFund});
+        }
+    }
+
+    // A payment of 1-3 coins to 1-4 outputs. The fee varies over four orders
+    // of magnitude, so outputs get different fee shares and lifespans.
+    // Spent pool coins are removed; the outputs are returned, not pooled.
+    std::optional<CMutableTransaction> Pay(std::vector<Unspent> &from,
+                                           std::vector<Unspent> &created) {
+        if (from.empty()) return std::nullopt;
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        tx.nV2Lock = 0;
+        tx.nLockTime = 0;
+        uint64_t total = 0;
+        const size_t inputs = 1 + rng.randrange(std::min<size_t>(3, from.size()));
+        for (size_t i = 0; i < inputs; ++i) {
+            const size_t at = rng.randrange(from.size());
+            tx.vin.push_back(Spend(from[at].outpoint));
+            total += from[at].value;
+            from.erase(from.begin() + at);
+        }
+        const uint64_t fee = std::min<uint64_t>(total / 4, 1000 * (1 + rng.randrange(1000)));
+        const size_t outputs = 1 + rng.randrange(4);
+        uint64_t left = total - fee;
+        for (size_t o = 0; o + 1 < outputs && left >= 4000; ++o) {
+            const uint64_t v = 1000 + rng.randrange(left / 2 - 999);
+            tx.vout.push_back(Leaf(v));
+            left -= v;
+        }
+        tx.vout.push_back(Leaf(left));
+        const TxId id = CTransaction(tx).GetId();
+        for (size_t o = 0; o < tx.vout.size(); ++o) {
+            created.push_back({COutPoint(id, uint32_t(o)), tx.vout[o].ToV2Output().value});
+        }
+        ++payments;
+        return tx;
+    }
+
+    // Payments for one block: some spend the pool, some spend outputs of
+    // earlier payments in the same block.
+    std::vector<CMutableTransaction> Payments(size_t count) {
+        std::vector<CMutableTransaction> txs;
+        std::vector<Unspent> fresh;
+        for (size_t i = 0; i < count; ++i) {
+            const bool chain = !fresh.empty() && rng.randrange(3) == 0;
+            std::vector<Unspent> created;
+            auto tx = Pay(chain ? fresh : pool, created);
+            if (!tx) break;
+            chained += chain;
+            fresh.insert(fresh.end(), created.begin(), created.end());
+            txs.push_back(std::move(*tx));
+        }
+        pool.insert(pool.end(), fresh.begin(), fresh.end());
+        return txs;
+    }
+
+    // The forward path: the block is built outside the mempool and its root
+    // computed by ComputeV2BlockStateRoot.
+    void MineForward(const std::vector<CMutableTransaction> &txs) {
+        const auto before = Tip();
+        const CBlock block = CreateAndProcessBlock(txs, CScript() << OP_TRUE);
+        BOOST_REQUIRE_MESSAGE(Tip() != before && Tip()->GetBlockHash() == block.GetHash(),
+                              "forward block at height " << before->nHeight + 1 << " rejected");
+        blocks.push_back(block);
+    }
+
+    // The overlay path: the payments go through the mempool and the node
+    // mines its own template, whose root the overlay supplies. The same block
+    // is then recomputed along the forward path.
+    void MineOverlay(const std::vector<CMutableTransaction> &txs) {
+        {
+            LOCK(cs_main);
+            for (const auto &tx : txs) {
+                const auto result = m_node.chainman->ProcessTransaction(MakeTransactionRef(tx));
+                BOOST_REQUIRE_MESSAGE(result.m_result_type == MempoolAcceptResult::ResultType::VALID,
+                                      "mempool refused a payment: " << result.m_state.ToString());
+            }
+        }
+        const auto prev = Tip();
+        node::BlockAssembler::Options options;
+        options.coinbase_version = 7;
+        CBlock block = node::BlockAssembler{node::BlockFitter(GetConfig()),
+                                            m_node.chainman->ActiveChainstate(),
+                                            m_node.mempool.get(), options}
+                           .CreateNewBlock(V0LeafOutput(Amount::zero(), CScript() << OP_TRUE))
+                           ->block;
+        BOOST_CHECK_MESSAGE(block.vtx.size() == txs.size() + 1,
+                            "template took " << block.vtx.size() - 1 << " of " << txs.size()
+                                             << " payments");
+        const uint256 forward = ComputeV2BlockStateRoot(
+            block, prev->GetBlockHash(), uint64_t(prev->nHeight + 1),
+            uint64_t(prev->GetMedianTimePast()), false);
+        BOOST_CHECK_MESSAGE(forward == block.hashStateRoot,
+                            "divergence: overlay root " << block.hashStateRoot.ToString()
+                                << " but forward root " << forward.ToString()
+                                << " at height " << prev->nHeight + 1);
+        const auto &params = GetConfig().GetChainParams().GetConsensus();
+        while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) ++block.nNonce;
+        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block),
+                                                       true, true, nullptr));
+        BOOST_REQUIRE_MESSAGE(Tip()->GetBlockHash() == block.GetHash(),
+                              "overlay block at height " << prev->nHeight + 1 << " rejected");
+        blocks.push_back(block);
+        ++overlay_blocks;
+    }
+
+    // The chainstate's coins and the tree's coins at the tip must be the same
+    // set, with the same height, coinbase flag, fee share and expiration.
+    void CompareChainstate() {
+        LOCK(cs_main);
+        auto &cs = m_node.chainman->ActiveChainstate();
+        cs.ForceFlushStateToDisk();
+        const auto *tip = cs.m_chain.Tip();
+        std::vector<lotus::v2::Coin> tree;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, tree,
+                                                      monetary));
+        std::map<COutPoint, Coin> chain;
+        auto cursor = cs.CoinsDB().Cursor();
+        for (; cursor->Valid(); cursor->Next()) {
+            COutPoint key;
+            Coin coin;
+            BOOST_REQUIRE(cursor->GetKey(key) && cursor->GetValue(coin));
+            chain.emplace(key, coin);
+        }
+        size_t differences = 0;
+        for (const auto &coin : tree) {
+            const auto it = chain.find(NodeOutpoint(coin.outpoint));
+            if (it == chain.end()) {
+                BOOST_ERROR("divergence: tree coin " << Describe(coin.outpoint)
+                                                     << " missing from the chainstate");
+                ++differences;
+                continue;
+            }
+            const Coin &c = it->second;
+            const uint64_t expiry = c.GetExpirationHeight();
+            if (!(c.GetTxOut().ToV2Output() == coin.output) || c.GetHeight() != coin.creation_height ||
+                c.IsCoinBase() != coin.coinbase || c.GetFeePerOutput() != coin.fee_per_output ||
+                expiry != lotus::v2::ComputeUtxoExpirationHeight(coin)) {
+                if (++differences <= 5) {
+                    BOOST_ERROR("divergence: coin " << Describe(coin.outpoint) << " chainstate "
+                                << "height=" << c.GetHeight() << " coinbase=" << c.IsCoinBase()
+                                << " fee_share=" << c.GetFeePerOutput() << " expiry=" << expiry
+                                << " tree height=" << coin.creation_height
+                                << " coinbase=" << coin.coinbase
+                                << " fee_share=" << coin.fee_per_output
+                                << " expiry=" << lotus::v2::ComputeUtxoExpirationHeight(coin)
+                                << " outputs equal="
+                                << (c.GetTxOut().ToV2Output() == coin.output));
+                }
+            }
+            chain.erase(it);
+        }
+        for (const auto &[outpoint, coin] : chain) {
+            if (++differences <= 10) {
+                BOOST_ERROR("divergence: chainstate coin " << outpoint.ToString()
+                            << " (height " << coin.GetHeight() << ", legacy " << coin.IsLegacy()
+                            << ") missing from the tree");
+            }
+        }
+        BOOST_CHECK_MESSAGE(differences == 0,
+                            differences << " chainstate/tree differences at height " << tip->nHeight
+                                        << " (" << tree.size() << " tree coins)");
+    }
+
+    // The BLOCKUNDO a serving peer builds for `index` (as
+    // V2PeerProtocolHandler does): prior-block spends in input order, then
+    // the expiry sweep over the parent tree less those spends.
+    lotus::v2::BlockUndoMessage Undo(const CBlockIndex *index, const CBlock &block) {
+        lotus::v2::BlockUndoMessage undo;
+        std::copy_n(index->GetBlockHash().begin(), 32, undo.block_id.begin());
+        std::vector<lotus::v2::Coin> parent_coins;
+        lotus::v2::MonetaryState parent_monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(index->pprev->GetBlockHash(),
+                                                      index->pprev->nHeight, parent_coins,
+                                                      parent_monetary));
+        undo.parent_monetary_state = lotus::v2::EncodeMonetaryState(parent_monetary);
+        std::map<lotus::v2::Outpoint, lotus::v2::Coin, lotus::v2::OutpointLess> parent;
+        for (auto &coin : parent_coins) parent.emplace(coin.outpoint, std::move(coin));
+        std::set<lotus::v2::Outpoint, lotus::v2::OutpointLess> created;
+        for (const auto &tx : block.vtx) {
+            for (size_t i = 0; i < tx->vout.size(); ++i) {
+                created.insert(V2Outpoint(COutPoint(tx->GetId(), uint32_t(i))));
+            }
+        }
+        for (const auto &tx : block.vtx) {
+            if (tx->IsCoinBase()) continue;
+            for (const auto &in : tx->vin) {
+                if (in.nFlags == 3) continue;
+                const auto op = V2Outpoint(in.prevout);
+                if (created.count(op)) continue;
+                const auto it = parent.find(op);
+                BOOST_REQUIRE_MESSAGE(it != parent.end(),
+                                      "spent coin " << Describe(op) << " not in the parent tree");
+                undo.prior_spent_coins.push_back(it->second);
+            }
+        }
+        bool found = false;
+        auto post_spends = GetV2BlockUtxoRoot(index->pprev->GetBlockHash(), &found);
+        BOOST_REQUIRE(found);
+        for (const auto &coin : undo.prior_spent_coins) lotus::v2::SmtErase(post_spends, coin.outpoint);
+        undo.expired_swept_coins = lotus::v2::SmtCollectExpired(post_spends, index->nHeight);
+        return undo;
+    }
+
+    // Fast sync from the tip: activate the tip as a verified pivot, then peel
+    // every block back down to the funding block. Each peel rebuilds the
+    // parent state from the child's and checks it against the parent header.
+    void PeelAll() {
+        LOCK(cs_main);
+        auto &cs = m_node.chainman->ActiveChainstate();
+        auto *tip = cs.m_chain.Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        for (int height = 1; height <= tip->nHeight; ++height) {
+            cs.m_chain[height]->nStatus =
+                cs.m_chain[height]->nStatus.withValidity(BlockValidity::TRANSACTIONS);
+        }
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(tip, coins, monetary, error), error);
+        cs.m_chain.SetTip(*cs.m_chain.Genesis());
+        BOOST_REQUIRE(cs.LoadChainTip());
+        size_t peeled = 0;
+        for (auto block = blocks.rbegin(); block != blocks.rend(); ++block) {
+            auto *index = cs.m_chain[cs.GetEarliestVerifiedHeight()];
+            BOOST_REQUIRE(index->GetBlockHash() == block->GetHash());
+            Chainstate::FastSyncPeelResult result;
+            const auto undo = Undo(index, *block);
+            if (!cs.PeelFastSyncBlock(index->GetBlockHash(), undo, nullptr, result, error)) {
+                BOOST_ERROR("divergence: reverse peel of height " << index->nHeight
+                            << " failed: " << error);
+                return;
+            }
+            ++peeled;
+        }
+        BOOST_TEST_MESSAGE("peeled " << peeled << " blocks");
+    }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(v2_state_paths_tests)
+
+BOOST_FIXTURE_TEST_CASE(forward_overlay_chainstate_and_peel_agree, StatePaths) {
+    Fund(60);
+    for (int i = 0; i < 12; ++i) {
+        const auto txs = Payments(1 + rng.randrange(12));
+        if (i % 2) {
+            MineOverlay(txs);
+        } else {
+            MineForward(txs);
+        }
+        CompareChainstate();
+    }
+    BOOST_TEST_MESSAGE(blocks.size() << " blocks (" << overlay_blocks << " from the overlay), "
+                                     << payments << " payments, " << chained
+                                     << " spending a coin of the same block");
+    PeelAll();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
