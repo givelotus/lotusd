@@ -59,12 +59,39 @@ bool WriteV2StateCheckpoint(const fs::path &dir, const BlockHash &hash,
                             uint64_t &bytes_out,
                             bool (*before_rename)() = nullptr);
 
+/** Blocks between checkpoint heights on the network. */
+static constexpr uint64_t DEFAULT_V2_STATE_CHECKPOINT_BLOCKS{2016};
+
+/**
+ * The checkpoint interval in use: the network default, or
+ * -v2statecheckpointblocks (testing only). Every node takes a checkpoint at
+ * each multiple of it, so peers know which states others keep.
+ */
+uint64_t V2StateCheckpointInterval();
+
+/** The newest checkpoint height at or below `height` (0: none). */
+int V2CheckpointHeightAtOrBelow(int height);
+
+/**
+ * The pivot a fast-sync client asks for to follow `target`'s chain: the
+ * block at the newest checkpoint height at or below `best_header`, when
+ * `target` is on its chain (otherwise at or below `target`). That is the
+ * state honest servers at that tip serve whatever their cache holds (they
+ * serve the newest checkpoint at or below their tip); the client peels back
+ * from it. Null when no checkpoint height is at or below that block.
+ */
+const CBlockIndex *V2FastSyncPivotFor(const CBlockIndex &target, const CBlockIndex *best_header);
+
 struct V2CheckpointPolicy {
-    /** Take a checkpoint at least this often, in blocks. */
-    uint64_t max_blocks{2016};
     /**
-     * Otherwise, once the changes written since the last checkpoint reach
-     * the larger of this and the last checkpoint's size.
+     * Take a checkpoint of the block at each multiple of this height, so
+     * that every node holds the same checkpoints and can serve them.
+     */
+    uint64_t max_blocks{DEFAULT_V2_STATE_CHECKPOINT_BLOCKS};
+    /**
+     * Also checkpoint the tip, for this node's own restarts only, once the
+     * changes written since the last checkpoint reach the larger of this and
+     * the last checkpoint's size.
      */
     uint64_t min_bytes{64ull << 20};
 };
@@ -89,12 +116,16 @@ public:
      * Called with the active tip after the V2 state cache was flushed, under
      * cs_main. The change files written since the last checkpoint are
      * counted as they are written, so this reads no file, except once after
-     * Open to count those already on disk. When a checkpoint is due it takes
-     * a reference to the tip's cached state (an immutable tree, the monetary
-     * record and the header-history frontier) and writes it on a background
-     * thread, so its cost does not depend on the size of the state. At most
-     * one checkpoint is written at a time. Returns false only when a
-     * checkpoint was due and the tip's state was not cached.
+     * Open (and after a checkpoint below the tip) to count those on disk.
+     * A checkpoint is due for the block at the newest multiple of the
+     * interval at or below the tip, once per multiple, or for the tip when
+     * the changes grow large. It takes a reference to the block's cached
+     * state (an immutable tree, the monetary record and the header-history
+     * frontier) and writes it on a background thread, so its cost does not
+     * depend on the size of the state. An interval block whose state was
+     * evicted from the cache is loaded from its files on that thread. At
+     * most one checkpoint is written at a time. Returns false only when the
+     * tip was due and its state was not cached.
      */
     bool AfterFlush(const CBlockIndex &tip);
 
@@ -137,6 +168,8 @@ private:
     bool m_counted{false};
     /** Change files written since the newest complete file. */
     Walk m_since;
+    /** The newest interval height known to have its checkpoint on disk. */
+    int m_interval_height{0};
     bool m_writing{false};
     /** What the checkpoint being written replaces. */
     Walk m_writing_covers;
