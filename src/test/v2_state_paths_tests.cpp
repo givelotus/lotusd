@@ -816,4 +816,84 @@ BOOST_FIXTURE_TEST_CASE(damaged_intermediate_state_is_not_cached, StatePaths) {
     SetV2StatePersistDir("");
 }
 
+BOOST_FIXTURE_TEST_CASE(uncached_loads_of_a_cached_state_return_it, StatePaths) {
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *a = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(a->GetBlockHash(), a->nHeight, coins, monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(a->pprev->GetBlockHash(), a->nHeight);
+    BOOST_REQUIRE(frontier);
+    SetV2StatePersistDir(fs::PathToString(m_path_root / "cached-uncached"));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(a->GetBlockHash(), coins, monetary, *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    std::shared_ptr<const lotus::v2::SmtNode> cached;
+    lotus::v2::MonetaryState cached_monetary;
+    BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(a->GetBlockHash(), cached, cached_monetary));
+    BOOST_REQUIRE(cached);
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    BOOST_CHECK(LoadV2StateCheckpointUncached(a->GetBlockHash(), root, monetary));
+    BOOST_CHECK(lotus::v2::SmtRoot(root) == lotus::v2::SmtRoot(cached));
+    BOOST_CHECK(monetary == cached_monetary);
+    SetV2StatePersistDir("");
+}
+
+BOOST_FIXTURE_TEST_CASE(fast_sync_serves_only_cached_or_checkpointed_pivots, StatePaths) {
+    // A peer's GETUTXOROOTS/GETUTXOSHARD must not make the node replay
+    // change files or push its own states out of the cache. A pivot is
+    // served only if its state is cached or stored as one complete file, and
+    // a state loaded for a peer is not added to the cache.
+    Fund(4);
+    MineForward(Payments(2));
+    MineForward(Payments(2));
+    const auto *b = Tip();
+    const auto *a = b->pprev;
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(a->GetBlockHash(), a->nHeight, coins, monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(a->pprev->GetBlockHash(), a->nHeight);
+    BOOST_REQUIRE(frontier);
+    // A is stored as one complete file, B as a change file on top of it.
+    const auto dir = m_path_root / "served-pivots";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(a->GetBlockHash(), coins, monetary, *frontier));
+    RecordV2BlockState(blocks.back(), b->GetBlockHash(), a->GetBlockHash(), b->nHeight,
+                       WITH_LOCK(cs_main, return a->GetMedianTimePast()));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+
+    auto request = [](const CBlockIndex *index) {
+        lotus::v2::GetUtxoRootsRequest req;
+        std::copy_n(index->GetBlockHash().begin(), 32, req.pivot_block_id.begin());
+        return req;
+    };
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    lotus::v2::UtxoRootsMessage roots;
+    std::string error;
+    const uint64_t files = GetV2StateFilesRead();
+    BOOST_CHECK(!ServeV2UtxoRoots(*m_node.chainman, request(b), roots, error));
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead(), files);
+    BOOST_CHECK(!GetCachedV2BlockStateSnapshot(b->GetBlockHash(), root, monetary));
+
+    BOOST_REQUIRE_MESSAGE(ServeV2UtxoRoots(*m_node.chainman, request(a), roots, error), error);
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead(), files + 1);
+    BOOST_CHECK(!GetCachedV2BlockStateSnapshot(a->GetBlockHash(), root, monetary));
+    // Further requests for the same pivot reuse the state loaded for peers.
+    lotus::v2::GetUtxoShardRequest shard_request;
+    shard_request.pivot_block_id = roots.pivot_block_id;
+    lotus::v2::UtxoShardMessage shard;
+    BOOST_CHECK(ServeV2UtxoRoots(*m_node.chainman, request(a), roots, error));
+    BOOST_CHECK_MESSAGE(ServeV2UtxoShard(*m_node.chainman, shard_request, shard, error), error);
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead(), files + 1);
+
+    // Once the node itself loads B, B is cached and served without a read.
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(b->GetBlockHash(), root, monetary));
+    const uint64_t after_own_load = GetV2StateFilesRead();
+    BOOST_CHECK(ServeV2UtxoRoots(*m_node.chainman, request(b), roots, error));
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead(), after_own_load);
+    SetV2StatePersistDir("");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

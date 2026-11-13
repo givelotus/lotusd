@@ -266,6 +266,21 @@ bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
     lotus::v2::MonetaryState &mon_state_out);
+// Like GetV2BlockStateSnapshot, but never reads a state file: false unless
+// the state is in the cache.
+bool GetCachedV2BlockStateSnapshot(
+    const BlockHash &blockHash,
+    std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+    lotus::v2::MonetaryState &mon_state_out);
+/**
+ * Load a state stored as one complete file (a checkpoint or an imported
+ * pivot) without adding it to the cache, so a peer's request cannot evict
+ * the node's own states; a state already cached is returned from the cache.
+ * False if the state needs more than one file.
+ */
+bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
+                                   std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                                   lotus::v2::MonetaryState &mon_state_out);
 // State files read from disk since startup, for tests and diagnostics.
 uint64_t GetV2StateFilesRead();
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
