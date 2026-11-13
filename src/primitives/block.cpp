@@ -594,7 +594,19 @@ V2StateRootLookup g_v2_state_root_lookup;
  * files are read, and at most `max_cached` of the rebuilt states (the
  * nearest to `blockHash`) enter the cache. When the block's header is known,
  * the rebuilt state must match its state root; a mismatch means the files are
- * damaged, a local storage error, and nothing is cached.
+ * damaged, a local storage error, and nothing is cached. `known_header`, when
+ * given, replaces the lookup (its value may be empty: no check).
+ *
+ * Locks around the state store (g_v2_utxo_mutex, "the state lock"):
+ * - cs_main is never acquired while the state lock is held. This loader
+ *   calls the header lookup, which takes cs_main, with the state lock
+ *   released, and reads files with it released too (under the I/O mutex
+ *   only), abandoning the load if the state directory changed meanwhile.
+ * - The written-file observer (the checkpointer's count of change files)
+ *   is called with the state lock released.
+ * - The checkpointer never holds its own mutex while calling into the
+ *   state store, and its writing thread never takes cs_main: Open waits
+ *   for that thread and runs under cs_main.
  */
 bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
                                     V2BlockStateSnapshot &snap,
