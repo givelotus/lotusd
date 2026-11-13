@@ -40,7 +40,6 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -438,16 +437,17 @@ BOOST_FIXTURE_TEST_CASE(blockundo_cost_does_not_depend_on_coin_count, StatePaths
     Fund(20);
     MineForward(Payments(8));
     const auto *tip = Tip();
+    // The answer reads no state: no state file and no coin of any state.
     auto serve = [&] {
         lotus::v2::BlockUndoMessage msg;
         std::string error;
-        const auto start = std::chrono::steady_clock::now();
-        for (int i = 0; i < 20; ++i) {
-            BOOST_REQUIRE_MESSAGE(ServeV2BlockUndo(*m_node.chainman, tip->GetBlockHash(), msg,
-                                                   error),
-                                  error);
-        }
-        return std::chrono::steady_clock::now() - start;
+        const uint64_t files = GetV2StateFilesRead();
+        const uint64_t coins = GetV2StateCoinsCollected();
+        BOOST_REQUIRE_MESSAGE(ServeV2BlockUndo(*m_node.chainman, tip->GetBlockHash(), msg, error),
+                              error);
+        BOOST_CHECK_EQUAL(GetV2StateFilesRead(), files);
+        BOOST_CHECK_EQUAL(GetV2StateCoinsCollected(), coins);
+        return msg;
     };
     const auto small = serve();
     // Give the parent state 300,000 more coins.
@@ -470,12 +470,7 @@ BOOST_FIXTURE_TEST_CASE(blockundo_cost_does_not_depend_on_coin_count, StatePaths
         *GetV2NextBlockHistoryFrontier(tip->pprev->pprev->GetBlockHash(), tip->pprev->nHeight),
         /*is_tip=*/false));
     const auto large = serve();
-    BOOST_TEST_MESSAGE("20 BLOCKUNDO answers: "
-                       << std::chrono::duration_cast<std::chrono::microseconds>(small).count()
-                       << " us with " << coins.size() - 300'000 << " coins, "
-                       << std::chrono::duration_cast<std::chrono::microseconds>(large).count()
-                       << " us with " << coins.size());
-    BOOST_CHECK(large < small * 3 + std::chrono::milliseconds(20));
+    BOOST_CHECK_EQUAL(large.prior_spent_coins.size(), small.prior_spent_coins.size());
 }
 
 BOOST_FIXTURE_TEST_CASE(utxo_roots_and_shards_served_from_the_state_tree, StatePaths) {
@@ -583,24 +578,19 @@ BOOST_FIXTURE_TEST_CASE(fast_sync_restart_costs_one_state_load, StatePaths) {
         SetV2StatePersistDir("");
         SetV2StatePersistDir(fs::PathToString(dir));
     };
-    using Clock = std::chrono::steady_clock;
     restart();
-    auto start = Clock::now();
     std::shared_ptr<const lotus::v2::SmtNode> root;
     BOOST_REQUIRE(GetV2BlockStateSnapshot(pivot->GetBlockHash(), root, monetary));
-    const auto load = Clock::now() - start;
     restart();
     cs.m_chain.SetTip(*cs.m_chain.Genesis());
-    start = Clock::now();
+    const uint64_t files = GetV2StateFilesRead();
+    const uint64_t coins_copied = GetV2StateCoinsCollected();
     BOOST_REQUIRE(cs.LoadChainTip());
-    const auto load_chain_tip = Clock::now() - start;
     BOOST_CHECK(cs.m_chain.Tip() == pivot);
-    BOOST_TEST_MESSAGE("state load "
-                       << std::chrono::duration_cast<std::chrono::milliseconds>(load).count()
-                       << " ms, LoadChainTip "
-                       << std::chrono::duration_cast<std::chrono::milliseconds>(load_chain_tip).count()
-                       << " ms, " << root->count << " coins");
-    BOOST_CHECK(load_chain_tip < load * 3 / 2 + std::chrono::milliseconds(50));
+    // One file read for the pivot (also the frontier), and no coin copied.
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead() - files, 1U);
+    BOOST_CHECK_EQUAL(GetV2StateCoinsCollected() - coins_copied, 0U);
+    BOOST_CHECK_GT(root->count, 200'000U);
     SetV2StatePersistDir("");
 }
 
