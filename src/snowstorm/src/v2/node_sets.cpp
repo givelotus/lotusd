@@ -241,7 +241,32 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             const bool index = found->tx->spent_inputs().empty();
             if (index && (inputs.size() > limits_.max_inputs_per_body || indexed_inputs_ + inputs.size() > limits_.max_indexed_inputs)) {
                 ++counters_.over_capacity_admissions;
+                // §7.4: the body won't be tracked, so a refused ID's record ends with its item, and
+                // ending a FINAL-in one is a veto exit (§7.5).
+                if (found->cls == BodyClass::active) {
+                    const auto item = items_.find(id);
+                    if (item != items_.end() && item->second.finality == Finality::final_in) abandon_record(id);
+                    else end_record(id, true);
+                }
                 return ApiError::capacity;
+            }
+            // §7.4: like any body, a refused ID's body with a direct conflict against O_{k-1} (row 1),
+            // or one admitted while W is empty (row 2), enters U, and its record is consumed.
+            const bool idle = is_idle();
+            const bool frozen_conflict = !idle && conflicts_frozen(key.txid, inputs, &*found);
+            if (found->cls == BodyClass::active && (idle || frozen_conflict)) {
+                if (frozen_conflict) {
+                    const auto item = items_.find(id);
+                    if (item != items_.end() && item->second.finality == Finality::final_in) anomaly(Anomaly::final_in_frozen_conflict, id, key);
+                }
+                bool changed = false;
+                drop_refused_member(id, changed);
+                local_rejected_.erase(id);
+                (void)insert_body(entry, id);
+                open_set_changed();
+                end_record(id, true);
+                recompute_candidate(changed);
+                return ApiError::ok;
             }
             found->tx = entry.tx;
             found->incarnation = entry.incarnation;

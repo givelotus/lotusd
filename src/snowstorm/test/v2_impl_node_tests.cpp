@@ -4162,8 +4162,9 @@ BOOST_AUTO_TEST_CASE(an_invalid_refetch_ends_a_refused_id) {
     BOOST_CHECK(!std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(body)));
     BOOST_CHECK(std::find(stats.rejected.begin(), stats.rejected.end(), id_of(body)) != stats.rejected.end());
 }
-/** §7.3: a refetched refused ID whose admission never comes is held as before, not ended. */
-BOOST_AUTO_TEST_CASE(a_refused_ids_lapsed_admission_keeps_it_refused) {
+/** §7.5: a refetched refused ID whose admission never comes ends with its item, like any awaiting
+ * record. §7.3 returns it to refused only when the fetch itself fails. */
+BOOST_AUTO_TEST_CASE(a_refused_ids_lapsed_refetch_admission_ends_it) {
     auto node = connected_node(PEERS);
     const auto known = tx(1), body = tx(2);
     node.apply(tip_event({{known, 1}}), 0);
@@ -4182,12 +4183,123 @@ BOOST_AUTO_TEST_CASE(a_refused_ids_lapsed_admission_keeps_it_refused) {
     node.apply(admitted, ++now);
     BOOST_REQUIRE(node.stats().records.at(0).state == RecordState::awaiting_admission);
     BOOST_CHECK_EQUAL(node.stats().refused_ids.size(), 1U);
+    const auto expired = node.stats().counters.awaiting_admission_expired;
     node.apply(TimerFired{}, now + base_config(5).awaiting_admission_limit + 1);
+    // §7.5: an awaiting_admission record ends with its item at the limit. Only a failed fetch
+    // returns a refused ID to refused (§7.3).
     const auto stats = node.stats();
-    BOOST_REQUIRE_EQUAL(stats.records.size(), 1U);
-    BOOST_CHECK(stats.records[0].state == RecordState::refused);
-    BOOST_CHECK_EQUAL(stats.refused_ids.size(), 1U);
-    BOOST_CHECK(std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(body)));
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK_EQUAL(stats.refused_ids.size(), 0U);
+    BOOST_CHECK_EQUAL(stats.counters.awaiting_admission_expired, expired + 1);
+    BOOST_CHECK(!std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(body)));
+}
+/** §7.4 row 2: a refused ID's body admitted while W is empty enters U like any other body. The
+ * record is consumed and its item state discarded. */
+BOOST_AUTO_TEST_CASE(a_refused_ids_body_admitted_while_w_is_empty_enters_u) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), stranger = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = disclose_one(node, 2, stranger, 1, 2);
+    BOOST_REQUIRE(fetch);
+    node.apply(removal(known, 1, 2), 3);
+    node.apply(refused_outcome(*fetch, stranger, RefusalReason::policy), 4);
+    BOOST_REQUIRE_EQUAL(node.stats().refused_ids.size(), 1U);
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(TxAdmitted{{stranger, 9}, 3}, 5);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK(stats.refused_ids.empty());
+    BOOST_CHECK(body_of(stats, stranger).body_class == BodyClass::open);
+    BOOST_CHECK(std::none_of(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(stranger); }));
+}
+/** §7.4 row 1: a refused ID's body with a direct conflict against O_{k-1} enters U, and the record
+ * is consumed. */
+BOOST_AUTO_TEST_CASE(a_refused_ids_body_conflicting_with_o_enters_u) {
+    auto node = connected_node(PEERS);
+    const auto common = tx(1), anchor = tx(3);
+    node.apply(tip_event({{common, 1}}), 0);
+    Time now = 0;
+    bool frozen = false;
+    for (int i = 0; i < 40 && !frozen; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, sorted_ids({common}));
+            const auto actions = node.apply(WireMessage{peer, frame(match)}, now);
+            frozen = frozen || std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+        }
+    }
+    BOOST_REQUIRE(frozen);
+    node.apply(TxAdmitted{{anchor, 5}, 2}, ++now);
+    node.apply(EpochCutRequest{}, ++now);
+    BOOST_REQUIRE(body_of(node.stats(), anchor).body_class == BodyClass::active);
+    BOOST_REQUIRE(!node.stats().idle);
+    // A double spend of the frozen body under its own TxId, so the refused ID has no inputs.
+    const TxHandle rival = std::make_shared<Body>(9, std::vector<OutPointKey>(common->spent_inputs().begin(), common->spent_inputs().end()));
+    const auto fetch = disclose_one(node, 2, rival, 77, ++now);
+    BOOST_REQUIRE(fetch);
+    node.apply(refused_outcome(*fetch, rival, RefusalReason::resource), ++now);
+    BOOST_REQUIRE_EQUAL(node.stats().refused_ids.size(), 1U);
+    node.apply(TxAdmitted{{rival, 11}, 3}, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_CHECK(body_of(stats, rival).body_class == BodyClass::open);
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK(stats.refused_ids.empty());
+}
+/** §7.4: an admission of a refused ID's own body refused for capacity ends its record and item. */
+BOOST_AUTO_TEST_CASE(a_capacity_refused_admission_of_a_refused_ids_body_ends_it) {
+    auto config = base_config(5);
+    config.max_indexed_inputs = 2;
+    config.max_inputs_per_body = 2;
+    SnowstormNode node(config);
+    for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+    const auto known = tx(1);
+    const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{{make_id(70, 3), 0}, {make_id(71, 3), 0}});
+    node.apply(tip_event({{known, 1}}), 0);
+    const auto fetch = disclose_one(node, 2, stranger, 1, 2);
+    BOOST_REQUIRE(fetch);
+    node.apply(refused_outcome(*fetch, stranger, RefusalReason::policy), 3);
+    BOOST_REQUIRE_EQUAL(node.stats().refused_ids.size(), 1U);
+    const auto actions = node.apply(TxAdmitted{{stranger, 9}, 2}, 4);
+    BOOST_CHECK(node.last_error() == ApiError::capacity);
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK(stats.refused_ids.empty());
+    BOOST_CHECK(std::none_of(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(stranger); }));
+    BOOST_CHECK(std::none_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<ProtocolAnomaly>(a); }));
+}
+/** §11.2: a resync that omits a refused ID's refetched body ends its awaiting record with its item. */
+BOOST_AUTO_TEST_CASE(a_resync_without_a_refused_ids_refetched_body_ends_it) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), body = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    Time now = 1;
+    const auto first = disclose_one(node, 2, body, 1, ++now);
+    BOOST_REQUIRE(first);
+    node.apply(refused_outcome(*first, body, RefusalReason::hold_budget), ++now);
+    node.apply(HoldSpaceAvailable{}, ++now);
+    const auto refetch = silent_round(node, now);
+    BOOST_REQUIRE_EQUAL(refetch.size(), 1U);
+    BodyOutcome admitted;
+    admitted.fetch_id = refetch[0].fetch_id;
+    admitted.status = BodyStatus::admitted;
+    admitted.binding = BodyBinding::matched;
+    admitted.body_tx_hash = body->tx_hash();
+    node.apply(admitted, ++now);
+    BOOST_REQUIRE(node.stats().records.at(0).state == RecordState::awaiting_admission);
+    node.apply(JournalOverflowed{tip_context()}, ++now);
+    MempoolResync resync;
+    resync.context = tip_context();
+    resync.seq = 5;
+    resync.entries = {{known, 1}};
+    node.apply(resync, ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.records.empty());
+    BOOST_CHECK(stats.refused_ids.empty());
 }
 /** §7.3: refused IDs count toward M, so a refusal that would pass it ends the record, with no counter. */
 BOOST_AUTO_TEST_CASE(a_refusal_past_m_ends_the_record) {

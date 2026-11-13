@@ -528,13 +528,6 @@ void SnowstormNode::Impl::expire_records() {
         const auto &record = records_.find(id)->second;
         const auto item = items_.find(id);
         const bool final_in = item != items_.end() && item->second.finality == Finality::final_in;
-        if (record.refused) {
-            // §7.3: a refetched refused ID whose admission never came is held as before.
-            auto &held = records_.find(id)->second;
-            clear_deadline(id, held);
-            return_to_refused(held);
-            continue;
-        }
         if (record.state == RecordState::awaiting_admission && !final_in) {
             ++counters_.awaiting_admission_expired;
             end_record(id, true);
