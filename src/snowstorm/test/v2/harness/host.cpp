@@ -135,6 +135,8 @@ public:
         std::map<PeerId, Endpoint> peers;
         std::uint64_t generation{};
         std::uint64_t max_set_size{};
+        /** §12's input limits as configured, 0 for a derived default, which no case's bodies come near. */
+        std::uint64_t max_indexed_inputs{}, max_inputs_per_body{};
         Incarnation next_incarnation{1};
         JournalSeq seq{};
         std::map<FetchId, FetchExpectation> fetches;
@@ -841,6 +843,28 @@ public:
         if (archived || owner.model->live().contains(to_oracle(admitted))) return false;
         return owner.model->live().size() + owner.model->archived_not_live() + extra >= owner.max_set_size;
     }
+    /** §12: "An admission above a limit is a typed `capacity` error with no partial mutation", and its limits include
+     * indexed spent inputs and inputs per body. The journal model counts M only, so the host keeps an admission past a
+     * configured input limit out of it. Tracked bodies are the model's live ones and the archived ones that aren't live;
+     * refused IDs and absent members have no inputs at the core (§3.1). A body already tracked is a readmission. */
+    bool beyond_input_limits(const Node &owner, const TxHandle &tx) const {
+        if (owner.max_indexed_inputs == 0 && owner.max_inputs_per_body == 0) return false;
+        const auto key = key_of(tx);
+        if (owner.model->live().contains(to_oracle(key))) return false;
+        const auto inputs = tx->spent_inputs().size();
+        if (owner.max_inputs_per_body != 0 && inputs > owner.max_inputs_per_body) return true;
+        if (owner.max_indexed_inputs == 0) return false;
+        std::size_t indexed = inputs;
+        for (const auto &[k, body] : owner.model->live()) indexed += body.inputs.size();
+        if (owner.model->archived_not_live() != 0) {
+            for (const auto &b : owner.core->stats().bodies) {
+                if (b.body_class != BodyClass::frozen || b.live) continue;
+                if (b.key == key) return false;
+                if (const auto found = owner.known.find(b.key); found != owner.known.end()) indexed += found->second->spent_inputs().size();
+            }
+        }
+        return indexed > owner.max_indexed_inputs;
+    }
     void feed_model(Node &owner, const Event &event) {
         const auto key = owner.tip.key;
         std::visit(
@@ -849,7 +873,7 @@ public:
                 if constexpr (std::is_same_v<T, TxAdmitted>) {
                     if (e.entry.tx) {
                         owner.known[key_of(e.entry.tx)] = e.entry.tx;
-                        if (!beyond_m_by_n(owner, key_of(e.entry.tx))) owner.model->apply(o::journal::Admitted{to_oracle(e.entry.tx, e.entry.incarnation, key), e.seq});
+                        if (!beyond_input_limits(owner, e.entry.tx) && !beyond_m_by_n(owner, key_of(e.entry.tx))) owner.model->apply(o::journal::Admitted{to_oracle(e.entry.tx, e.entry.incarnation, key), e.seq});
                     }
                 } else if constexpr (std::is_same_v<T, TxRemoved>) {
                     owner.model->apply(o::journal::Removed{to_oracle(e.key), e.incarnation, e.seq});
@@ -1347,6 +1371,8 @@ NodeId Host::add_node(Config config, std::optional<TipSpec> tip) {
     if (!config.commitment) config.commitment = std::make_shared<TestCommitment>();
     p->commitment = std::dynamic_pointer_cast<const TestCommitment>(config.commitment);
     p->max_set_size = config.max_set_size;
+    p->max_indexed_inputs = config.max_indexed_inputs;
+    p->max_inputs_per_body = config.max_inputs_per_body;
     p->core = std::make_unique<SnowstormNode>(std::move(config));
     p->model = std::make_unique<o::journal::LiveSet>(p->max_set_size);
     impl_->nodes.push_back(std::move(p));
