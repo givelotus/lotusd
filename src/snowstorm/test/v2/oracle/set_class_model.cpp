@@ -81,10 +81,13 @@ constraint::Result Model::evaluate() const {
             prefix.push_back(t.body);
         } else {
             outside.push_back(t.body);
-            if (t.cls == Class::retired) context.retired.insert(key);
         }
     }
-    return constraint::evaluate(active, prefix, outside, 16, context);
+    // v5.41 §8.5: candidates go by FINAL-in, margin, the set's incumbent, then the lower incarnation.
+    context.incumbents = incumbents_.keys();
+    auto result = constraint::evaluate(active, prefix, outside, 16, context);
+    incumbents_.update(active, outside, result);
+    return result;
 }
 std::vector<Body> Model::tracked_not_frozen() const {
     std::vector<Body> out;
@@ -516,6 +519,13 @@ std::map<u64, u64> Model::disconnect(u64 peer) {
 CutEffect Model::cut() {
     CutEffect effect;
     if (!idle() || resync_pending_) return effect;
+    // v5.41 §5.4: the return step discards incumbency for every body it returns. At rollover the freeze has
+    // already put them in U, keeping it (§5.5 step 2), so none is returned here.
+    std::set<Key> returned;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::active || t.cls == Class::retired) returned.insert(key);
+    }
+    incumbents_.forget(returned);
     idle_(*this, IdleEvent::return_step, {});
     effect.performed = true;
     std::vector<Body> open, prefix, other;
@@ -528,7 +538,7 @@ CutEffect Model::cut() {
     for (const auto &body : open) {
         if (contested(body.key)) contested_open.insert(body.key);
     }
-    const auto selection = cut::select(open, prefix, other, contested_open);
+    const auto selection = cut::select(open, prefix, other, contested_open, incumbents_.keys());
     effect.selected = selection.selected.size();
     effect.active_out = selection.active_out.size();
     effect.deferred = selection.deferred.size();
@@ -575,6 +585,7 @@ void Model::tip(std::span<const Body> surviving) {
     hold_backoff_.clear();
     donor_backoff_.clear();
     marks_.reset();
+    incumbents_.clear();
     unavailable_.clear();
     batches_.clear();
     epoch_ = 1;
