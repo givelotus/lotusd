@@ -13,6 +13,7 @@
 #include <fstream>
 #include <core_memusage.h>
 #include <hash.h>
+#include <logging.h>
 #include <lotus_v2/candidate_state_key.h>
 #include <stdexcept>
 #include <lotus_v2/commitment.h>
@@ -479,14 +480,46 @@ bool ReadRawDiskSnapshotFile(const std::string &directory, const BlockHash &bloc
     return ReadHistoryFrontierTrailer(in, out);
 }
 
+// State files read by LoadV2BlockStateFromDiskLocked (guarded by g_v2_utxo_mutex).
+uint64_t g_v2_state_files_read{0};
+
+// Where a loaded state's header is looked up (guarded by g_v2_utxo_mutex).
+const void *g_v2_state_root_lookup_owner{nullptr};
+V2StateRootLookup g_v2_state_root_lookup;
+
+/**
+ * Rebuild `blockHash`'s state from its state files. At most `max_files`
+ * files are read, and at most `max_cached` of the rebuilt states (the
+ * nearest to `blockHash`) enter the cache. When the block's header is known,
+ * the rebuilt state must match its state root; a mismatch means the files are
+ * damaged, a local storage error, and nothing is cached.
+ */
 bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
-                                    V2BlockStateSnapshot &snap) {
+                                    V2BlockStateSnapshot &snap,
+                                    size_t max_cached = kMaxCachedV2StateSnapshots,
+                                    size_t max_files = std::numeric_limits<size_t>::max()) {
     const auto generation = g_v2_state_directory_generation;
     std::vector<RawDiskDeltaSnapshot> chain;
     BlockHash cur = blockHash;
     std::shared_ptr<const lotus::v2::SmtNode> base_root{};
+    // The header is looked up without the state lock: the lookup may take
+    // cs_main, which is never acquired while holding the state lock.
+    std::optional<std::pair<uint64_t, uint256>> header;
+    if (g_v2_state_root_lookup) {
+        const auto lookup = g_v2_state_root_lookup;
+        lock.unlock();
+        try {
+            header = lookup(blockHash);
+        } catch (...) {
+            lock.lock();
+            throw;
+        }
+        lock.lock();
+        if (generation != g_v2_state_directory_generation) return false;
+    }
 
     while (!cur.IsNull()) {
+        if (chain.size() >= max_files) return false;
         auto it = g_v2_state_snapshots.find(cur);
         if (it != g_v2_state_snapshots.end()) {
             base_root = it->second.utxo_root;
@@ -506,6 +539,7 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
             throw;
         }
         lock.lock();
+        if (read) ++g_v2_state_files_read;
         // A concurrent network/datadir reset invalidates this load, rather than
         // publishing an old directory's tree into the new cache generation.
         if (generation != g_v2_state_directory_generation) return false;
@@ -532,6 +566,7 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     }
 
     std::shared_ptr<const lotus::v2::SmtNode> running_root = base_root;
+    std::vector<std::pair<BlockHash, V2BlockStateSnapshot>> rebuilt;
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
         if (!it->is_delta) {
             running_root.reset();
@@ -564,11 +599,27 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
         if (it + 1 == chain.rend()) {
             snap = built;
         }
-        if (static_cast<size_t>(chain.rend() - it) <= kMaxCachedV2StateSnapshots &&
-            !CacheV2BlockStateLocked(lock, it->block_hash, std::move(built))) {
+        if (static_cast<size_t>(chain.rend() - it) <= max_cached) {
+            rebuilt.emplace_back(it->block_hash, std::move(built));
+        }
+    }
+    if (header) {
+        const lotus::v2::Hash root = lotus::v2::StateRoot(
+            GetActiveV2ChainId(), header->first, lotus::v2::SmtRoot(snap.utxo_root),
+            snap.mon_state);
+        if (!std::equal(root.begin(), root.end(), header->second.begin())) {
+            LogError("V2 state files for block %s do not match its header: the "
+                     "state directory is damaged\n",
+                     blockHash.ToString());
+            return false;
+        }
+    }
+    for (auto &[hash, state] : rebuilt) {
+        if (!CacheV2BlockStateLocked(lock, hash, std::move(state))) {
             throw V2StateCacheError("Unable to cache reconstructed V2 state");
         }
     }
+    LogInfo("Loaded V2 state %s from %u state files\n", blockHash.ToString(), chain.size());
     return true;
 }
 
@@ -1006,6 +1057,24 @@ void SetV2StatePersistDir(const std::string &dir_path) {
 bool FlushV2BlockStatesToDisk() {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     return FlushV2BlockStatesToDiskLocked(lock);
+}
+
+void SetV2StateRootLookup(const void *owner, V2StateRootLookup lookup) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    g_v2_state_root_lookup_owner = owner;
+    g_v2_state_root_lookup = std::move(lookup);
+}
+
+void ClearV2StateRootLookup(const void *owner) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (g_v2_state_root_lookup_owner != owner) return;
+    g_v2_state_root_lookup_owner = nullptr;
+    g_v2_state_root_lookup = nullptr;
+}
+
+uint64_t GetV2StateFilesRead() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    return g_v2_state_files_read;
 }
 
 bool GetV2BlockStateSnapshot(

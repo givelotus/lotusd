@@ -5,6 +5,8 @@
 #include <node/v2_state_checkpoint.h>
 
 #include <chain.h>
+#include <lotus_v2/header.h>
+#include <validation.h>
 #include <lotus_v2/sparse_state.h>
 #include <primitives/block.h>
 #include <util/fs_helpers.h>
@@ -198,4 +200,22 @@ bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
 V2StateCheckpointer &GetV2StateCheckpointer() {
     static V2StateCheckpointer checkpointer;
     return checkpointer;
+}
+
+void RegisterV2StateRootLookup(ChainstateManager &chainman) {
+    SetV2StateRootLookup(
+        &chainman,
+        [&chainman](const BlockHash &hash) -> std::optional<std::pair<uint64_t, uint256>> {
+            LOCK(cs_main);
+            const CBlockIndex *index = chainman.m_blockman.LookupBlockIndex(hash);
+            if (!index || index->hashStateRoot.IsNull() ||
+                index->nHeaderVersion != lotus::v2::kHeaderVersion) {
+                return std::nullopt;
+            }
+            return std::make_pair(uint64_t(index->nHeight), index->hashStateRoot);
+        });
+}
+
+void UnregisterV2StateRootLookup(const ChainstateManager &chainman) {
+    ClearV2StateRootLookup(&chainman);
 }

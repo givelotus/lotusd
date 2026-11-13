@@ -108,4 +108,14 @@ private:
 /** The node's checkpointer. */
 V2StateCheckpointer &GetV2StateCheckpointer();
 
+class ChainstateManager;
+
+/**
+ * Let loaded V2 states be checked against their blocks' headers in
+ * `chainman`'s block index (blocks with a null state root are not checked).
+ * Unregister before `chainman` is destroyed.
+ */
+void RegisterV2StateRootLookup(ChainstateManager &chainman);
+void UnregisterV2StateRootLookup(const ChainstateManager &chainman);
+
 #endif // BITCOIN_NODE_V2_STATE_CHECKPOINT_H

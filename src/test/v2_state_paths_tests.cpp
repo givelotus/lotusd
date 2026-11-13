@@ -42,6 +42,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <set>
@@ -597,6 +598,58 @@ BOOST_FIXTURE_TEST_CASE(fast_sync_restart_costs_one_state_load, StatePaths) {
                        << std::chrono::duration_cast<std::chrono::milliseconds>(load_chain_tip).count()
                        << " ms, " << root->count << " coins");
     BOOST_CHECK(load_chain_tip < load * 3 / 2 + std::chrono::milliseconds(50));
+    SetV2StatePersistDir("");
+}
+
+BOOST_FIXTURE_TEST_CASE(damaged_state_file_is_a_local_error, StatePaths) {
+    // A state rebuilt from its files must match the state root in its
+    // block's header. A damaged file is the node's own storage failing: the
+    // load fails, and the next block, which is honest, must not be marked
+    // invalid because of it.
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *tip = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                  monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+    BOOST_REQUIRE(frontier);
+    const CBlock next = CreateBlock(Payments(1), CScript() << OP_TRUE,
+                                    m_node.chainman->ActiveChainstate());
+    // Keep the tip's state as one complete file, then flip a bit in the
+    // first coin's transaction id.
+    const auto dir = m_path_root / "damaged-state";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                     *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const auto file = dir / fs::u8path(tip->GetBlockHash().GetHex() + ".bin");
+    {
+        // monetary 56 | marker 8 | parent 32 | erased 4 | inserted 4 | length 4 | coin
+        std::fstream stream(file, std::ios::in | std::ios::out | std::ios::binary);
+        stream.seekg(108);
+        char byte = 0;
+        stream.read(&byte, 1);
+        byte ^= 1;
+        stream.seekp(108);
+        stream.write(&byte, 1);
+    }
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    BOOST_CHECK(!GetV2BlockStateSnapshot(tip->GetBlockHash(), root, monetary));
+
+    bool new_block = false;
+    m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(next), /*force_processing=*/true,
+                                     /*min_pow_checked=*/true, &new_block);
+    {
+        LOCK(cs_main);
+        const auto *index = m_node.chainman->m_blockman.LookupBlockIndex(next.GetHash());
+        BOOST_REQUIRE(index);
+        BOOST_CHECK(!index->nStatus.isInvalid());
+        BOOST_CHECK(m_node.chainman->ActiveTip() == tip);
+    }
     SetV2StatePersistDir("");
 }
 

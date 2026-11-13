@@ -1710,6 +1710,7 @@ public:
     explicit ChainstateManager(const util::SignalInterrupt &interrupt,
                                Options options,
                                node::BlockManager::Options blockman_options);
+    ~ChainstateManager();
 
     //! Function to restart active indexes; set dynamically to avoid a circular
     //! dependency on `base/index.cpp`.
