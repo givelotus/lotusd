@@ -588,7 +588,8 @@ V2StateRootLookup g_v2_state_root_lookup;
 bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const BlockHash &blockHash,
                                     V2BlockStateSnapshot &snap,
                                     size_t max_cached = kMaxCachedV2StateSnapshots,
-                                    size_t max_files = std::numeric_limits<size_t>::max()) {
+                                    size_t max_files = std::numeric_limits<size_t>::max(),
+                                    const std::optional<std::pair<uint64_t, uint256>> *known_header = nullptr) {
     const auto generation = g_v2_state_directory_generation;
     std::vector<RawDiskDeltaSnapshot> chain;
     BlockHash cur = blockHash;
@@ -596,7 +597,9 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     // The header is looked up without the state lock: the lookup may take
     // cs_main, which is never acquired while holding the state lock.
     std::optional<std::pair<uint64_t, uint256>> header;
-    if (g_v2_state_root_lookup) {
+    if (known_header) {
+        header = *known_header;
+    } else if (g_v2_state_root_lookup) {
         const auto lookup = g_v2_state_root_lookup;
         lock.unlock();
         try {
@@ -1207,6 +1210,24 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
     }
     utxo_root_out = loaded.utxo_root;
     mon_state_out = loaded.mon_state;
+    return true;
+}
+
+bool LoadV2BlockStateUncached(const BlockHash &blockHash,
+                              const std::optional<std::pair<uint64_t, uint256>> &header,
+                              std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                              lotus::v2::MonetaryState &mon_state_out,
+                              lotus::v2::HeaderHistoryFrontier &frontier_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (g_v2_state_persist_dir.empty()) return false;
+    V2BlockStateSnapshot loaded{{}, InitialV2MonetaryState(), BlockHash(), {}, {}};
+    if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded, /*max_cached=*/0,
+                                        std::numeric_limits<size_t>::max(), &header)) {
+        return false;
+    }
+    utxo_root_out = loaded.utxo_root;
+    mon_state_out = loaded.mon_state;
+    frontier_out = loaded.history_frontier;
     return true;
 }
 
