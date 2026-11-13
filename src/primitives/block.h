@@ -292,6 +292,8 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
                                    lotus::v2::MonetaryState &mon_state_out);
 // State files read from disk since startup, for tests and diagnostics.
 uint64_t GetV2StateFilesRead();
+// Coins copied out of state trees by GetV2BlockStateCoinsAndMonetary.
+uint64_t GetV2StateCoinsCollected();
 /**
  * How a loaded state finds its block's header: the height and the state root
  * it commits to, or nothing for an unknown block. Called without the state

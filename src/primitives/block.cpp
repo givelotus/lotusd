@@ -560,6 +560,8 @@ bool ReadRawDiskSnapshotFileUnchecked(const std::string &directory, const BlockH
 
 // State files read by LoadV2BlockStateFromDiskLocked (guarded by g_v2_utxo_mutex).
 uint64_t g_v2_state_files_read{0};
+// Coins copied out by GetV2BlockStateCoinsAndMonetary (guarded by g_v2_utxo_mutex).
+uint64_t g_v2_state_coins_collected{0};
 
 // Where a loaded state's header is looked up (guarded by g_v2_utxo_mutex).
 const void *g_v2_state_root_lookup_owner{nullptr};
@@ -1210,6 +1212,11 @@ void ClearV2StateFileWrittenObserver(const void *owner) {
     g_v2_state_written_observer = nullptr;
 }
 
+uint64_t GetV2StateCoinsCollected() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    return g_v2_state_coins_collected;
+}
+
 uint64_t GetV2StateFilesRead() {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     return g_v2_state_files_read;
@@ -1806,6 +1813,7 @@ bool GetV2BlockStateCoinsAndMonetary(
     }
     monetary_out = snapshot.mon_state;
     CollectSmtCoins(snapshot.utxo_root, coins_out);
+    g_v2_state_coins_collected += coins_out.size();
     std::sort(coins_out.begin(), coins_out.end(),
               [](const lotus::v2::Coin &a, const lotus::v2::Coin &b) {
                   if (a.outpoint.tx_id != b.outpoint.tx_id) {
