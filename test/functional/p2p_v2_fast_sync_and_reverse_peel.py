@@ -150,6 +150,9 @@ class FastSyncAndReversePeelTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 3
+        # node2's fast-sync pivot is the newest state checkpoint at or below
+        # its best header: height 104 with a checkpoint every 8 blocks.
+        self.extra_args = [[], [], ["-v2statecheckpointblocks=8"]]
 
     def setup_network(self):
         self.setup_nodes()
