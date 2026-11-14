@@ -18,7 +18,7 @@ from test_framework.avatools import (
     wait_for_proof,
 )
 from test_framework.key import ECKey
-from test_framework.messages import AvalancheProofVoteResponse, AvalancheVote
+from test_framework.messages import XEC, AvalancheProofVoteResponse, AvalancheVote
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -72,7 +72,9 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         def assert_avalancheinfo(expected):
             assert_equal(node.getavalancheinfo(), expected)
 
-        coinbase_amount = Decimal("2500")
+        # Every proof stakes the coinbase of an empty block; they all claim
+        # the same amount.
+        coinbase_amount = Decimal(proof.stakes[0].stake.amount) / XEC
 
         self.log.info("The test node has no proof")
 

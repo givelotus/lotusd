@@ -4,8 +4,9 @@
 """This test reproduces the unittest deterministic chain setup and verifies
 the checkpoints and coinstatindexes."""
 
+from test_framework.blocktools import coinbase_claim
 from test_framework.key import ECKey
-from test_framework.messages import COIN, CBlock, COutPoint, CTransaction, CTxIn, CTxOut
+from test_framework.messages import CBlock, COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.script import OP_CHECKSIG, CScript, CScriptNum, CScriptOp
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -30,9 +31,8 @@ def get_coinbase(height: int, pubkey: bytes) -> CTransaction:
         CTxIn(COutPoint(0, 0xFFFFFFFF), get_coinbase_scriptsig(height), 0xFFFFFFFF)
     )
     coinbaseoutput = CTxOut()
-    coinbaseoutput.nValue = 50 * COIN
-    regtest_halvings = int(height / 150)
-    coinbaseoutput.nValue >>= regtest_halvings
+    # Fitted to the block once it is built.
+    coinbaseoutput.nValue = 0
     coinbaseoutput.scriptPubKey = CScript([pubkey, OP_CHECKSIG])
     coinbase.vout = [coinbaseoutput]
     return coinbase
@@ -49,6 +49,9 @@ def get_empty_block(
     # difficulty retargeting is disabled in REGTEST chainparams
     block.nBits = 0x207FFFFF
     block.vtx.append(get_coinbase(height, coinbase_pubkey))
+    # The flat regtest subsidy less the block's required underclaim, as the
+    # unit tests' block assembler claims it.
+    block.vtx[0].vout[0].nValue = coinbase_claim(block, height)
     block.hashMerkleRoot = block.calc_merkle_root()
     block.solve()
     return block
@@ -85,7 +88,7 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         self.log.info("Reproduce the assertion in the TestChain100Setup constructor.")
         mine_blocks(100)
         assert_equal(
-            tip, "6fbff1287ef913e5ca546e69b32990519d33cf35719368c6c1700567b825d8e3"
+            tip, "58df26761bc8ac318222cf36526d626177a6235925f8161d1d9d5bb8407fe773"
         )
 
         self.log.info("Check m_assumeutxo_data at height 110.")
@@ -94,11 +97,11 @@ class DeterministicChainSetupTest(BitcoinTestFramework):
         assert_equal(info["blocks"], 110)
         assert_equal(
             info["bestblockhash"],
-            "6c758e521be613a8b6a6caba394465dd5b00f8483bc919acdfee4a8fa4d253fb",
+            "6c307de3952371f12b3ef5ea7dbd7d196eb947b463200b70f4e3500938ab6e33",
         )
         assert_equal(
             node.gettxoutsetinfo()["hash_serialized"],
-            "f1fd4d5ad02c9df03d97f7a67d31498dece65e28a5aa640c74bda4f2c1d2c52f",
+            "5ee2c8eafb708b62dfc1362c43d8668aaa85187819685266cb02a49e64117b9d",
         )
 
 

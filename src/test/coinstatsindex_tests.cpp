@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <lotus_v2/mempool_overlay.h>
 #include <chainparams.h>
 #include <config.h>
 #include <dbwrapper.h>
@@ -10,6 +11,7 @@
 #include <logging.h>
 #include <lotus_v2/commitment.h>
 #include <node/blockstorage.h>
+#include <primitives/block.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
@@ -97,6 +99,9 @@ struct CoinStatsIndexTestAccess {
             child->nFile = 0;
         }
         index.StoreStats(parent);
+        // The subsidy comes from the parent's monetary state; give the
+        // synthetic parent the genesis state.
+        SetV2BlockCirculatingSupplyForTest(parent_hash, 0);
         CMutableTransaction cb(*fixture.m_coinbase_txns.at(0));
         cb.vin[0].scriptSig = CScript() << height;
         // Independent expected boundary values: no fee, fee/2 cap, base cap.
@@ -105,7 +110,7 @@ struct CoinStatsIndexTestAccess {
                                                     : 2000;
         BOOST_REQUIRE_EQUAL(lotus::v2::ComputeCleaningCrewBounty(1, fee_atoms),
                             bounty);
-        cb.vout[0].nValue = GetBlockSubsidy(height, Params().GetConsensus()) +
+        cb.vout[0].nValue = GetBlockSubsidy(lotus::v2::GetInitialV2MonetaryState()) +
                             static_cast<int64_t>(fee_atoms + bounty) * SATOSHI;
         CBlock block;
         block.vtx = {MakeTransactionRef(cb)};
