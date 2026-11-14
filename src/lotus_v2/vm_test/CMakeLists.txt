@@ -1,4 +1,4 @@
-# Standalone P03 review target. P05 accounting is deliberately outside this core.
+# Standalone VM review target. Resource-cost accounting is deliberately outside this core.
 cmake_minimum_required(VERSION 3.18)
 project(lotus_v2_vm_core_review LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)

@@ -1,4 +1,4 @@
-"""Offline authenticated runner gate; Python independently signs exact P01 bytes."""
+"""Offline authenticated runner gate; Python independently signs exact transaction bytes."""
 import argparse
 import dataclasses
 import subprocess

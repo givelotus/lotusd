@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the pinned P03 opcode inventory against the native dispatch.
+"""Check the pinned opcode inventory against the native dispatch.
 
 Optional arguments: path to the source opcodes.json snapshot, then native
 lotus_v2_vm_runner. The runner check executes every unsupported assigned byte.
@@ -60,4 +60,4 @@ if len(sys.argv) >= 3:
         assert output == "U", (entry["byte"], output)
 
 from collections import Counter
-print("P03 assigned coverage:", dict(Counter(e["status"] for e in entries)))
+print("Assigned opcode coverage:", dict(Counter(e["status"] for e in entries)))

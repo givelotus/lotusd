@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent Python byte-operation oracle for the native P03 VM runner.
+"""Independent Python byte-operation oracle for the native VM runner.
 
 Usage: python3 differential_bytes.py NATIVE_RUNNER
 Only test data and expected outputs are generated here; no reference VM code

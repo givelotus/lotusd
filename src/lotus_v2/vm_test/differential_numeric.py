@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent integer oracle for the native P03 arithmetic subset.
+"""Independent integer oracle for the native VM arithmetic subset.
 
 Usage: python3 differential_numeric.py NATIVE_RUNNER
 Valid cases compare all sixteen result bytes. Invalid cases append DROP/ONE,

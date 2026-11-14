@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent vectors for P03 b0-b4 (wide/unsigned math) and bd CHECKDATASIG.
+"""Independent vectors for VM opcodes b0-b4 (wide/unsigned math) and bd CHECKDATASIG.
 
 Usage: python3 differential_wide.py NATIVE_RUNNER [PYTHON_REFERENCE_ROOT]
 
@@ -197,7 +197,7 @@ check("MUL128_WIDE", 0xb2, (b"\x00" * 1025, u(1)), None, result_count=2, bigint=
 
 
 def log2_q64(x):
-    """Literal transcription of the P03 LOG2_Q64 recurrence."""
+    """Literal transcription of the LOG2_Q64 recurrence."""
     e = x.bit_length() - 1
     k = max(127, e)
     z = x << (k - e)
