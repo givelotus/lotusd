@@ -287,7 +287,8 @@ BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
         const CScript script = CScript() << ToByteVector(f.coinbaseKey.GetPubKey()) << OP_CHECKSIG;
         // Pay a fee above the fee floor, or no block may hold it.
         const auto tx = f.CreateValidMempoolTransaction(f.m_coinbase_txns[0], 0,
-            1, f.coinbaseKey, script, f.m_coinbase_txns[0]->vout[0].nValue, false);
+            1, f.coinbaseKey, script,
+            f.m_coinbase_txns[0]->vout[0].nValue - 10'000 * SATOSHI, false);
         const auto ref = MakeTransactionRef(tx);
         CBlock compliant = f.CreateBlock({tx}, CScript() << OP_TRUE, chainstate);
         CBlock other = f.CreateBlock({}, CScript() << OP_TRUE, chainstate);
@@ -296,7 +297,9 @@ BOOST_AUTO_TEST_CASE(batch_parking_compliant_sibling_arrival_orders) {
             f.m_node.mempool->ConnectBlockReset(tip->GetBlockHash(),
                 tip->nHeight + 1, tip->GetMedianTimePast());
             TestMemPoolEntryHelper entry;
-            f.m_node.mempool->addUnchecked(entry.Fee(Amount::zero()).FromTx(ref));
+            // The entry's fee is the transaction's real one, which the
+            // mempool's state overlay uses for the block's coin expiry.
+            f.m_node.mempool->addUnchecked(entry.Fee(10'000 * SATOSHI).FromTx(ref));
         }
         MempoolBatchAnnouncement batch;
         batch.prev_block_hash = tip->GetBlockHash();
@@ -847,11 +850,11 @@ BOOST_FIXTURE_TEST_CASE(
         // Each pays a fee above the fee floor, or no block may hold it.
         const CMutableTransaction parentTx = CreateValidMempoolTransaction(
             m_coinbase_txns[0], 0, 1, coinbaseKey, script,
-            m_coinbase_txns[0]->vout[0].nValue, false);
+            m_coinbase_txns[0]->vout[0].nValue - 10'000 * SATOSHI, false);
         const auto parentRef = MakeTransactionRef(parentTx);
         const CMutableTransaction childTx = CreateValidMempoolTransaction(
             parentRef, 0, parentTip->nHeight + 1, coinbaseKey, script,
-            parentTx.vout[0].nValue, false);
+            parentTx.vout[0].nValue - 10'000 * SATOSHI, false);
         const auto childRef = MakeTransactionRef(childTx);
         CBlock olderBlock = CreateBlock({parentTx}, CScript() << OP_TRUE, active_chainstate);
         {
@@ -859,8 +862,8 @@ BOOST_FIXTURE_TEST_CASE(
             TestMemPoolEntryHelper entry;
             m_node.mempool->ConnectBlockReset(parentTip->GetBlockHash(),
                 parentTip->nHeight + 1, parentTip->GetMedianTimePast());
-            m_node.mempool->addUnchecked(entry.Fee(Amount::zero()).FromTx(parentRef));
-            m_node.mempool->addUnchecked(entry.Fee(Amount::zero()).FromTx(childRef));
+            m_node.mempool->addUnchecked(entry.Fee(10'000 * SATOSHI).FromTx(parentRef));
+            m_node.mempool->addUnchecked(entry.Fee(10'000 * SATOSHI).FromTx(childRef));
         }
         MempoolBatchAnnouncement small = peerBatch;
         small.prev_block_hash = parentTip->GetBlockHash();

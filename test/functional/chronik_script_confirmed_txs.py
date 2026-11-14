@@ -10,7 +10,12 @@ from test_framework.address import (
     P2SH_OP_TRUE,
     SCRIPTSIG_OP_TRUE,
 )
-from test_framework.blocktools import GENESIS_CB_PK, create_block, create_coinbase
+from test_framework.blocktools import (
+    GENESIS_CB_PK,
+    coinbase_atoms,
+    create_block,
+    create_coinbase,
+)
 from test_framework.chronik.test_data import GENESIS_NATIVE_OUTPUT
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
@@ -184,7 +189,8 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
         for page_size in page_sizes:
             check_confirmed_txs(txs, page_size=page_size)
 
-        coinvalue = 5000000000
+        # Every coin is the coinbase of an empty block: they claim the same.
+        coinvalue = coinbase_atoms(node, blockhashes[0])
         cointxids = []
         for coinblockhash in blockhashes[:10]:
             coinblock = node.getblock(coinblockhash)

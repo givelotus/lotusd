@@ -3,6 +3,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test fastprune mode."""
 
+from decimal import Decimal
+
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal
@@ -16,7 +18,8 @@ class FeatureFastpruneTest(BitcoinTestFramework):
     def run_test(self):
         self.log.info("ensure that large blocks don't crash or freeze in -fastprune")
         wallet = MiniWallet(self.nodes[0])
-        tx = wallet.create_self_transfer()["tx"]
+        # The fee covers the padded size at the minimum byte fee.
+        tx = wallet.create_self_transfer(fee=Decimal("0.1"))["tx"]
         pad_tx(tx, 0x10001)
         self.generateblock(
             self.nodes[0], output="raw(55)", transactions=[tx.serialize().hex()]

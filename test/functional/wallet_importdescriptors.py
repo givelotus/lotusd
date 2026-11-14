@@ -502,7 +502,10 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         )
 
         test_address(wpriv, address, solvable=True, ismine=True)
-        txid = w0.sendtoaddress(address, 4999.9996)
+        # All of w0's funds, less the fee, in one output: no change.
+        txid = w0.sendtoaddress(
+            address=address, amount=w0.getbalance(), subtractfeefromamount=True
+        )
         self.generatetoaddress(self.nodes[0], 6, w0.getnewaddress())
         tx = wpriv.createrawtransaction(
             [{"txid": txid, "vout": 0}], {w0.getnewaddress(): Decimal("4999.9")}

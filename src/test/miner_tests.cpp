@@ -181,7 +181,9 @@ void MinerTestingSetup::TestPackageSelection(
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vin[0].prevout = COutPoint(txFirst[0]->GetId(), 0);
     tx.vout.resize(1);
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000) * SATOSHI;
+    // The coinbases claim the subsidy less their required underclaim.
+    const Amount first_value = txFirst[0]->vout[0].nValue;
+    tx.vout[0].nValue = first_value - 1000 * SATOSHI;
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
     // This tx has a low fee: 1000 satoshis.
@@ -191,14 +193,14 @@ void MinerTestingSetup::TestPackageSelection(
 
     // This tx has a medium fee: 10000 satoshis.
     tx.vin[0].prevout = COutPoint(txFirst[1]->GetId(), 0);
-    tx.vout[0].nValue = int64_t(5000000000LL - 10000) * SATOSHI;
+    tx.vout[0].nValue = txFirst[1]->vout[0].nValue - 10000 * SATOSHI;
     TxId mediumFeeTxId = tx.GetId();
     AddUnchecked(entry.Fee(10000 * SATOSHI).Time(GetTime()).FromTx(tx));
 
     // This tx has a high fee, but depends on the first transaction.
     tx.vin[0].prevout = COutPoint(parentTxId, 0);
     // 50k satoshi fee.
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000 - 50000) * SATOSHI;
+    tx.vout[0].nValue = first_value - (1000 + 50000) * SATOSHI;
     TxId highFeeTxId = tx.GetId();
     AddUnchecked(entry.Fee(50000 * SATOSHI).Time(GetTime()).FromTx(tx));
 
@@ -216,7 +218,7 @@ void MinerTestingSetup::TestPackageSelection(
     // get included
     tx.vin[0].prevout = COutPoint(highFeeTxId, 0);
     // 0 fee.
-    tx.vout[0].nValue = int64_t(5000000000LL - 1000 - 50000) * SATOSHI;
+    tx.vout[0].nValue = first_value - (1000 + 50000) * SATOSHI;
     TxId freeTxId = tx.GetId();
     AddUnchecked(entry.Fee(Amount::zero()).FromTx(tx));
     BOOST_CHECK(!m_node.mempool->isAvalancheFinalizedPreConsensus(freeTxId));
@@ -226,7 +228,7 @@ void MinerTestingSetup::TestPackageSelection(
 
     tx.vin[0].prevout = COutPoint(freeTxId, 0);
     tx.vout[0].nValue =
-        int64_t(5000000000LL - 1000 - 50000) * SATOSHI - feeToUse;
+        first_value - (1000 + 50000) * SATOSHI - feeToUse;
     TxId highFeeDecendantTxId = tx.GetId();
     AddUnchecked(entry.Fee(feeToUse).FromTx(tx));
     BOOST_CHECK(!m_node.mempool->isAvalancheFinalizedPreConsensus(
@@ -721,7 +723,8 @@ void MinerTestingSetup::TestPrioritisedMining(
     tx.vin[0].prevout = COutPoint{txFirst[0]->GetId(), 0};
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vout.resize(1);
-    // The fixture's coinbases all pay the same.
+    // Each coinbase claims the subsidy less its required underclaim; the
+    // fixture's coinbases are the same size, so they claim the same.
     const int64_t coinbaseValue = txFirst[0]->vout[0].nValue / SATOSHI;
     for (const CTransactionRef &coinbase : txFirst) {
         BOOST_REQUIRE_EQUAL(coinbase->vout[0].nValue / SATOSHI, coinbaseValue);
@@ -1391,7 +1394,7 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
 }
 
 // Lotus V2 pays no miner fund: on mainnet, with no Avalanche payees, the
-// template's coinbase pays the miner alone.
+// template pays everything its coinbase may claim to the miner alone.
 BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
     BOOST_REQUIRE(Params().GetChainType() == ChainType::MAIN);
     const CScript minerScript = CScript() << OP_TRUE;
@@ -1403,6 +1406,45 @@ BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
     const CTransaction &coinbase = *tmpl->block.vtx[0];
     BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
     BOOST_CHECK(CoinbaseOutputPaysScript(coinbase.vout[0], minerScript));
+
+    const CBlockIndex *tip =
+        WITH_LOCK(cs_main, return chainstate.m_chain.Tip());
+    std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+    lotus::v2::MonetaryState parent_mon_state;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(tip->GetBlockHash(),
+                                          parent_utxo_root, parent_mon_state));
+    BOOST_CHECK_EQUAL(coinbase.vout[0].nValue,
+                      V2CoinbaseClaimLimit(coinbase, {}, {},
+                                           tmpl->block.nBits,
+                                           parent_mon_state));
+
+    // With a staking winner and a treasury slate, each takes a quarter of
+    // the share basis R and the miner keeps the other half. The block has no
+    // fees and sweeps nothing, so the claim limit is R itself.
+    node::CoinbasePayees payees;
+    payees.staking = CScript() << OP_2;
+    payees.treasurySlate = {CTxOut(1 * SATOSHI, CScript() << OP_3)};
+    CMutableTransaction shared(coinbase);
+    const node::CoinbaseShares shares = node::PayCoinbaseShares(
+        shared, V0LeafOutput(Amount::zero(), minerScript), payees, {}, {},
+        tmpl->block.nBits, parent_mon_state, 0);
+    const Amount basis = shares.claim.share_basis;
+    BOOST_CHECK_EQUAL(shares.claim.limit, basis);
+    BOOST_CHECK_EQUAL(shares.staking, basis / 4);
+    BOOST_REQUIRE_EQUAL(shares.treasury.size(), 1U);
+    BOOST_CHECK_EQUAL(shares.treasury[0].nValue, basis / 4);
+    BOOST_CHECK_EQUAL(shares.miner, basis - 2 * (basis / 4));
+    BOOST_REQUIRE_EQUAL(shared.vout.size(), 3U);
+    BOOST_CHECK(CoinbaseOutputPaysScript(shared.vout[0], minerScript));
+    BOOST_CHECK_EQUAL(shared.vout[0].nValue, shares.miner);
+    // The coinbase is native, so the payees get native outputs too.
+    BOOST_CHECK(!shared.vout[1].IsLegacy());
+    BOOST_CHECK(CoinbaseOutputPaysScript(shared.vout[1], *payees.staking));
+    BOOST_CHECK_EQUAL(shared.vout[1].nValue, shares.staking);
+    BOOST_CHECK(!shared.vout[2].IsLegacy());
+    BOOST_CHECK(CoinbaseOutputPaysScript(shared.vout[2],
+                                         payees.treasurySlate[0].scriptPubKey));
+    BOOST_CHECK_EQUAL(shared.vout[2].nValue, shares.treasury[0].nValue);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

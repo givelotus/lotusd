@@ -53,8 +53,7 @@ class TransactionOrderingTest(BitcoinTestFramework):
             # We need to have something to spend to fill the block.
             block = create_block(base_block_hash, coinbase, block_time)
         else:
-            # all but one satoshi to fees
-            coinbase.vout[0].nValue += spend.tx.vout[spend.n].nValue - 1
+            # The coinbase claims no fees; each transaction pays one.
             block = create_block(base_block_hash, coinbase, block_time)
 
             # Make sure we have plenty enough to spend going forward.
@@ -70,7 +69,7 @@ class TransactionOrderingTest(BitcoinTestFramework):
                 # consensus fee floor.
                 value = (spend.tx.vout[spend.n].nValue - 1000) // 4
                 for i in range(4):
-                    tx.vout.append(CTxOut(0, CScript([OP_TRUE])))
+                    tx.vout.append(CTxOut(value, CScript([OP_TRUE])))
                     spendable_outputs.append(PreviousSpendableOutput(tx, i))
                 # Put some random data into the transaction in order to randomize ids.
                 # This also ensures that transaction are larger than 100 bytes.

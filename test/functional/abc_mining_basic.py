@@ -15,7 +15,8 @@ from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
-# V2 pays 25% of the coinbase to staking rewards (v2/042).
+# The staker's share of the coinbase share basis. A template with no fees and
+# no swept coins claims exactly its share basis, so that is coinbasevalue.
 STAKING_REWARD_RATIO = 25
 
 
@@ -62,6 +63,10 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         assert "stakingrewards" not in gbt
         assert "minerfund" not in gbt["coinbasetxn"]
         assert "stakingrewards" in gbt["coinbasetxn"]
+        assert_equal(
+            gbt["coinbasetxn"]["stakingrewards"]["minimumvalue"],
+            gbt["coinbasevalue"] * STAKING_REWARD_RATIO // 100,
+        )
 
         self.restart_node(
             0,
@@ -77,13 +82,10 @@ class AbcMiningRPCTest(BitcoinTestFramework):
         assert "stakingrewards" in gbt
         assert "stakingrewards" not in gbt["coinbasetxn"]
 
-        coinbase = node.getblock(node.getbestblockhash(), 2)["tx"][0]
-        block_reward = sum([vout["value"] for vout in coinbase["vout"]])
-
         assert_equal(gbt["stakingrewards"]["script"], SCRIPT_UNSPENDABLE_HEX)
         assert_equal(
             gbt["stakingrewards"]["amount"],
-            block_reward * STAKING_REWARD_RATIO // 100 * XEC,
+            gbt["coinbasevalue"] * STAKING_REWARD_RATIO // 100,
         )
 
     def run_test(self):
