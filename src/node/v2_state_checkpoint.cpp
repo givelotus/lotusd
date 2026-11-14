@@ -294,13 +294,37 @@ bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
     if (!cached && target == &tip) return false;
     std::unique_lock<std::mutex> lock(m_mutex);
     if (m_writing || m_dir != dir) return true;
+    StartLocked(lock, dir, target->GetBlockHash(), target->nHeight, HeaderOf(*target),
+                target == &tip, cached, std::move(root), monetary, std::move(frontier));
+    return true;
+}
+
+bool V2StateCheckpointer::WriteInBackground(const fs::path &dir, const BlockHash &hash,
+                                            int height,
+                                            std::shared_ptr<const lotus::v2::SmtNode> root,
+                                            const lotus::v2::MonetaryState &monetary,
+                                            const lotus::v2::HeaderHistoryFrontier &frontier) {
+    if (dir.empty()) return false;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    StartLocked(lock, dir, hash, height, std::nullopt, /*at_tip=*/false, /*cached=*/true,
+                std::move(root), monetary, frontier);
+    return true;
+}
+
+void V2StateCheckpointer::StartLocked(std::unique_lock<std::mutex> &lock, const fs::path &dir,
+                                      const BlockHash &target_hash, int target_height,
+                                      std::optional<std::pair<uint64_t, uint256>> target_header,
+                                      bool at_tip, bool cached,
+                                      std::shared_ptr<const lotus::v2::SmtNode> root,
+                                      lotus::v2::MonetaryState monetary,
+                                      lotus::v2::HeaderHistoryFrontier frontier) {
     JoinLocked(lock);
     m_writing = true;
-    const bool at_tip = target == &tip;
     m_writing_covers = m_since;
-    m_worker = std::thread([this, dir, hash = target->GetBlockHash(), height = target->nHeight,
-                            header = HeaderOf(*target), at_tip, cached, root = std::move(root), monetary,
-                            frontier = std::move(frontier), before_write = m_before_write,
+    m_worker = std::thread([this, dir, hash = target_hash, height = target_height,
+                            header = std::move(target_header), at_tip, cached,
+                            root = std::move(root), monetary, frontier = std::move(frontier),
+                            before_write = m_before_write,
                             before_rename = m_before_rename]() mutable {
         if (before_write) before_write();
         uint64_t bytes = 0;
@@ -339,7 +363,6 @@ bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
         m_writing = false;
         m_idle.notify_all();
     });
-    return true;
 }
 
 uint64_t V2StateCheckpointInterval() {

@@ -135,6 +135,19 @@ public:
      */
     bool AfterFlush(const CBlockIndex &tip);
 
+    /**
+     * Write `root` as `hash`'s complete state file in `dir` on the
+     * background thread, after any checkpoint being written. For a state
+     * that is not on the active chain's change-file path, such as a
+     * fast-sync peel's parent at a checkpoint height: its change file must
+     * already be on disk, as the checkpoint only replaces it (atomically).
+     * False without a directory.
+     */
+    bool WriteInBackground(const fs::path &dir, const BlockHash &hash, int height,
+                           std::shared_ptr<const lotus::v2::SmtNode> root,
+                           const lotus::v2::MonetaryState &monetary,
+                           const lotus::v2::HeaderHistoryFrontier &frontier);
+
     /** Wait until no checkpoint is being written. */
     void WaitForIdle();
 
@@ -164,6 +177,13 @@ public:
 private:
     Walk WalkLocked(const fs::path &dir, const CBlockIndex &tip) const;
     void JoinLocked(std::unique_lock<std::mutex> &lock);
+    /** Start writing a checkpoint, after the one being written. */
+    void StartLocked(std::unique_lock<std::mutex> &lock, const fs::path &dir,
+                     const BlockHash &hash, int height,
+                     std::optional<std::pair<uint64_t, uint256>> header, bool at_tip,
+                     bool cached, std::shared_ptr<const lotus::v2::SmtNode> root,
+                     lotus::v2::MonetaryState monetary,
+                     lotus::v2::HeaderHistoryFrontier frontier);
     void Written(const BlockHash &hash, uint64_t bytes, bool complete);
 
     mutable std::mutex m_mutex;
