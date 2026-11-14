@@ -562,7 +562,6 @@ void SetupServerArgs(NodeContext &node) {
         "-parkdeepreorg",
         "-automaticunparking",
         "-replayprotectionactivationtime",
-        "-enableminerfund",
         "-chronikallowpause",
         "-chronikcors",
         "-chronikmaxqueuedevents",

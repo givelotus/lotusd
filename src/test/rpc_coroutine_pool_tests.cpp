@@ -8,7 +8,6 @@
 #include <core_io.h>
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
-#include <minerfund.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <rpc/async_waiter.h>
