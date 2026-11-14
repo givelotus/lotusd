@@ -66,6 +66,8 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
     BOOST_CHECK_EQUAL(c.min_fee_per_kb, 1'000U);
     BOOST_CHECK_EQUAL(c.dust_limit, 546U);
     BOOST_CHECK_EQUAL(c.cleaning_crew_reward, 2'000U);
+    BOOST_CHECK_EQUAL(c.stake_dust, 10'000'000'000U);
+    BOOST_CHECK_EQUAL(c.min_quorum_stake, 1'000'000'000'000U);
     BOOST_CHECK(UnsetMonetaryConstants(c).empty());
 
     // Every regtest block pays the flat 5,000 XPI tail.
@@ -77,7 +79,7 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
     BOOST_CHECK(GetBlockSubsidy(genesis) == 5000 * COIN);
 }
 
-// Set A (issuance calibration note) and the owner's fee, dust, E_0,
+// Set A (issuance calibration note) and the owner's fee, dust, stake, E_0,
 // E_min and cleaning-crew values.
 BOOST_AUTO_TEST_CASE(mainnet_and_testnet_use_set_a) {
     for (const NetworkMonetaryConstants *c :
@@ -101,6 +103,8 @@ BOOST_AUTO_TEST_CASE(mainnet_and_testnet_use_set_a) {
         BOOST_CHECK_EQUAL(*c->initial_ema, uint64_t{1} << 34);
         BOOST_CHECK_EQUAL(*c->ema_min, uint64_t{1} << 34);
         BOOST_CHECK_EQUAL(c->cleaning_crew_reward, 2'000U);
+        BOOST_CHECK_EQUAL(c->stake_dust, 100'000'000'000U);
+        BOOST_CHECK_EQUAL(c->min_quorum_stake, 10'000'000'000'000U);
     }
     const auto main = CreateChainParams(ArgsManager{}, ChainType::MAIN);
     const auto test = CreateChainParams(ArgsManager{}, ChainType::TESTNET);

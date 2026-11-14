@@ -98,12 +98,11 @@ void Proof::computeScore() {
 }
 
 uint32_t Proof::amountToScore(Amount amount) {
-    // One score point per PROOF_SCORE_UNIT. A clamped amount's score can pass
-    // the uint32_t range, so it saturates.
-    static_assert(MAX_MONEY / PROOF_SCORE_UNIT >
+    // One score point per PROOF_SCORE_UNIT. Dividing without multiplying
+    // first cannot overflow, and a clamped amount's score fits in uint32_t.
+    static_assert(MAX_MONEY / PROOF_SCORE_UNIT <=
                   std::numeric_limits<uint32_t>::max());
-    return uint32_t(std::min<int64_t>(MoneyClamp(amount) / PROOF_SCORE_UNIT,
-                                      std::numeric_limits<uint32_t>::max()));
+    return MoneyClamp(amount) / PROOF_SCORE_UNIT;
 }
 
 Amount Proof::getStakedAmount() const {
