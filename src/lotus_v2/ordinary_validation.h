@@ -43,10 +43,10 @@ struct OrdinaryCandidateEffects {
     std::vector<Coin> created;
 };
 
-// Checks only this candidate's P01 framing, C04/C14 arithmetic and mint
+// Checks only this candidate's transaction framing, value and fee arithmetic and mint
 // coverage, contextual locks/maturity, selected path execution and explicit
 // byte/token fee floors. This is not a full V2 consensus validity result:
-// transaction-wide P05 L(tx), parabolic block burn, block ordering and state
+// transaction-wide resource cost L(tx), parabolic block burn, block ordering and state
 // commitments require separate checks. On failure both effects and view stay
 // unchanged. Unknown or unsupported VM behavior rejects.
 bool CheckOrdinaryCandidate(const Transaction &tx,
