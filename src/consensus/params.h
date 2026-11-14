@@ -50,9 +50,6 @@ struct Params {
     /** Block height at which CSV (BIP68, BIP112 and BIP113) becomes active */
     int CSVHeight;
 
-    /** Enable or disable the miner fund by default */
-    bool enableMinerFund;
-
     /** Enable or disable the staking rewards by default */
     bool enableStakingRewards;
 

@@ -16,7 +16,6 @@
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
-#include <minerfund.h>
 #include <node/blockfitter.h>
 #include <pow/pow.h>
 #include <policy/policy.h>
@@ -808,18 +807,6 @@ void MinerTestingSetup::TestPrioritisedMining(
 
 // NOTE: These tests rely on CreateNewBlock doing its own self-validation!
 void MinerTestingSetup::CreateNewBlock_validity() {
-    struct RestoreMinerFundArg {
-        bool was_set = gArgs.IsArgSet("-enableminerfund");
-        std::string value = gArgs.GetArg("-enableminerfund", "");
-        ~RestoreMinerFundArg() {
-            if (was_set) {
-                gArgs.ForceSetArg("-enableminerfund", value);
-            } else {
-                gArgs.ClearForcedArg("-enableminerfund");
-            }
-        }
-    } restore_miner_fund;
-    gArgs.ForceSetArg("-enableminerfund", "0");
     // Note that by default, these tests run with size accounting enabled.
     GlobalConfig config;
     const CChainParams &chainparams = config.GetChainParams();
@@ -1129,12 +1116,8 @@ std::string ValidateWithCoinbaseVersion(node::NodeContext &node,
         PrepareBlock(GetConfig(), node, CScript() << OP_TRUE);
     LOCK(cs_main);
     CBlockIndex *tip = node.chainman->ActiveTip();
-    // The same payees: the block pays OP_TRUE and the miner fund.
-    std::vector<CScript> payees{CScript() << OP_TRUE};
-    for (const CTxDestination &dest :
-         GetMinerFundWhitelist(node.chainman->GetConsensus())) {
-        payees.push_back(GetScriptForDestination(dest));
-    }
+    // The same payee: the block pays OP_TRUE.
+    const std::vector<CScript> payees{CScript() << OP_TRUE};
     std::vector<CTxOut> outputs;
     for (const CTxOut &out : block->vtx[0]->vout) {
         const auto payee =
@@ -1368,6 +1351,21 @@ BOOST_FIXTURE_TEST_CASE(CreateNewBlock_1000tx_MerklixOverlay, TestChain100Setup)
         "From-Scratch Roots: %.3f ms (%.1fx speedup)",
         create_new_block_ms, overlay_roots_ms, full_roots_ms,
         overlay_roots_ms > 0.0 ? (full_roots_ms / overlay_roots_ms) : 0.0));
+}
+
+// Lotus V2 pays no miner fund: on mainnet, with no Avalanche payees, the
+// template's coinbase pays the miner alone.
+BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
+    BOOST_REQUIRE(Params().GetChainType() == ChainType::MAIN);
+    const CScript minerScript = CScript() << OP_TRUE;
+    Chainstate &chainstate = m_node.chainman->ActiveChainstate();
+    const auto tmpl =
+        node::BlockAssembler(GetConfig(), chainstate, m_node.mempool.get())
+            .CreateNewBlock(V0LeafOutput(Amount::zero(), minerScript));
+    BOOST_REQUIRE(tmpl);
+    const CTransaction &coinbase = *tmpl->block.vtx[0];
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 1U);
+    BOOST_CHECK(CoinbaseOutputPaysScript(coinbase.vout[0], minerScript));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

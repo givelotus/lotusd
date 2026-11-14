@@ -8,20 +8,16 @@ from decimal import Decimal
 
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.blocktools import create_block, create_coinbase
-from test_framework.cashaddr import decode
 from test_framework.messages import (
     XEC,
     AvalancheTxVoteError,
     AvalancheVoteError,
     CTransaction,
-    CTxOut,
     FromHex,
 )
 from test_framework.p2p import P2PDataStore
-from test_framework.script import OP_EQUAL, OP_HASH160, CScript
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
-from test_framework.txtools import pad_tx
 from test_framework.util import (
     assert_equal,
     assert_recv_all_any_order,
@@ -55,7 +51,6 @@ class ChronikWsTest(BitcoinTestFramework):
             # Observe manual rejection/invalidation without work-based
             # automatic retries reconnecting the parked block.
             "-automaticunparking=0",
-            "-enableminerfund",
             # Disable staking preconsensus to avoid too many votes
             "-avalanchestakingpreconsensus=0",
             # Use a high thresold to avoid stalling transactions
@@ -266,21 +261,9 @@ class ChronikWsTest(BitcoinTestFramework):
         now += 101
         node.setmocktime(now)
 
-        gbt = node.getblocktemplate()
-
-        miner_fund_amount = gbt["coinbasetxn"]["minerfund"]["minimumvalue"]
-        _, _, script_hash = decode(gbt["coinbasetxn"]["minerfund"]["addresses"][0])
-
+        # Lotus V2 pays no miner fund; the framework coinbase claims the
+        # block's reward.
         cb = create_coinbase(node.getblockcount() + 1)
-        cb.vout = cb.vout[:1]
-        cb.vout[0].nValue -= miner_fund_amount
-        cb.vout.append(
-            CTxOut(
-                nValue=miner_fund_amount,
-                scriptPubKey=CScript([OP_HASH160, script_hash, OP_EQUAL]),
-            )
-        )
-        pad_tx(cb)
 
         block = create_block(
             int(node.getbestblockhash(), 16),
