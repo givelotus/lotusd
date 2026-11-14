@@ -424,6 +424,53 @@ BOOST_AUTO_TEST_CASE(flush_survives_a_file_removed_meanwhile) {
     fs::remove_all(dir);
 }
 
+// The fast-sync peel has a complete state file written at each checkpoint
+// height while it holds cs_main. A checkpoint being written then (about
+// 1.4 s at 3 million coins) must not make it wait: its write is queued
+// behind that one.
+BOOST_AUTO_TEST_CASE(background_write_is_queued_behind_one_under_way) {
+    const auto dir = m_path_root / "queued-write";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 1000, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    IndexedChain chain{200, 0x7d80};
+    chain.Extend(2);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    const CBlockIndex &second = chain.Tip();
+    const CBlockIndex &first = *second.pprev;
+    struct State {
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        lotus::v2::HeaderHistoryFrontier frontier;
+    } a, b;
+    BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(first.GetBlockHash(), a.root, a.monetary, &a.frontier));
+    BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(second.GetBlockHash(), b.root, b.monetary, &b.frontier));
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<int> started{0};
+    checkpoints.m_before_write = [&] {
+        if (started++ == 0) released.wait();
+    };
+    BOOST_REQUIRE(checkpoints.WriteInBackground(dir, first.GetBlockHash(), first.nHeight, a.root,
+                                                a.monetary, a.frontier));
+    auto queued = std::async(std::launch::async, [&] {
+        return checkpoints.WriteInBackground(dir, second.GetBlockHash(), second.nHeight, b.root,
+                                             b.monetary, b.frontier);
+    });
+    const bool returned = queued.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+    release.set_value();
+    BOOST_CHECK_MESSAGE(returned, "a background write waited for the one under way");
+    BOOST_CHECK(queued.get());
+    checkpoints.WaitForIdle();
+    checkpoints.m_before_write = nullptr;
+    BOOST_CHECK(InspectV2StateFile(dir, first.GetBlockHash()).complete);
+    BOOST_CHECK(InspectV2StateFile(dir, second.GetBlockHash()).complete);
+    BOOST_CHECK_EQUAL(checkpoints.Written(), 2U);
+    checkpoints.Open({});
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
 // FlushStateToDisk calls AfterFlush under cs_main. Writing a checkpoint
 // encodes every coin of the state, so it must happen on another thread:
 // AfterFlush returns while the write is held back, having read no file.
