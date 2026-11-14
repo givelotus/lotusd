@@ -56,11 +56,14 @@ static bool CheckTransactionCommon(const CTransaction &tx,
                                  "bad-txns-vout-toolarge");
         }
 
-        nValueOut += txout.nValue;
-        if (!MoneyRange(nValueOut)) {
+        // Two amounts in MoneyRange can add past INT64_MAX, so the sum is
+        // checked before it is compared.
+        const std::optional<Amount> sum = nValueOut.CheckedAdd(txout.nValue);
+        if (!sum || !MoneyRange(*sum)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-txouttotal-toolarge");
         }
+        nValueOut = *sum;
     }
 
     return true;
