@@ -62,11 +62,13 @@ Amount TxGetCredit(const CWallet &wallet, const CTransaction &tx,
                    const isminefilter &filter) {
     Amount nCredit = Amount::zero();
     for (const CTxOut &txout : tx.vout) {
-        nCredit += OutputGetCredit(wallet, txout, filter);
-        if (!MoneyRange(nCredit)) {
+        const std::optional<Amount> sum =
+            MoneySum(nCredit, OutputGetCredit(wallet, txout, filter));
+        if (!sum) {
             throw std::runtime_error(std::string(__func__) +
                                      ": value out of range");
         }
+        nCredit = *sum;
     }
 
     return nCredit;
@@ -118,11 +120,13 @@ Amount TxGetChange(const CWallet &wallet, const CTransaction &tx) {
     LOCK(wallet.cs_wallet);
     Amount nChange = Amount::zero();
     for (const CTxOut &txout : tx.vout) {
-        nChange += OutputGetChange(wallet, txout);
-        if (!MoneyRange(nChange)) {
+        const std::optional<Amount> sum =
+            MoneySum(nChange, OutputGetChange(wallet, txout));
+        if (!sum) {
             throw std::runtime_error(std::string(__func__) +
                                      ": value out of range");
         }
+        nChange = *sum;
     }
 
     return nChange;
@@ -249,11 +253,13 @@ Amount CachedTxGetAvailableCredit(const CWallet &wallet, const CWalletTx &wtx,
         if (!wallet.IsSpent(COutPoint(txid, i)) &&
             (allow_used_addresses || !wallet.IsSpentKey(txid, i))) {
             const CTxOut &txout = wtx.tx->vout[i];
-            nCredit += OutputGetCredit(wallet, txout, filter);
-            if (!MoneyRange(nCredit)) {
+            const std::optional<Amount> sum =
+                MoneySum(nCredit, OutputGetCredit(wallet, txout, filter));
+            if (!sum) {
                 throw std::runtime_error(std::string(__func__) +
                                          " : value out of range");
             }
+            nCredit = *sum;
         }
     }
 

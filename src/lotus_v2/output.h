@@ -15,6 +15,9 @@ using Hash32 = std::array<uint8_t, 32>;
 
 // Hard output bounds. Any stricter deployment profile must be checked by its
 // caller.
+// C16a: MAX_MONEY = 2^62. Every amount, native or token, in an output or a
+// mint is in MoneyRange (0..MAX_AMOUNT). Sums are checked wide.
+constexpr uint64_t MAX_AMOUNT = uint64_t{1} << 62;
 constexpr size_t MAX_OUTPUT_BRANCHES = 16;
 constexpr size_t MAX_OUTPUT_PATHS = 16;
 // 812 bytes for the largest stateless output plus a 32-byte state root.

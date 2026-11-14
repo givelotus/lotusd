@@ -98,24 +98,22 @@ void Proof::computeScore() {
 }
 
 uint32_t Proof::amountToScore(Amount amount) {
-    amount = MoneyClamp(amount);
-    // After clamping, (100 * amount) is guaranteed not to overflow int64_t,
-    // and the resulting score fits in uint32_t.
-    static_assert(MAX_MONEY <=
-                  (std::numeric_limits<int64_t>::max() / 100) * SATOSHI);
-    static_assert((100 * MAX_MONEY) / COIN <=
+    // One score point per PROOF_SCORE_UNIT. A clamped amount's score can pass
+    // the uint32_t range, so it saturates.
+    static_assert(MAX_MONEY / PROOF_SCORE_UNIT >
                   std::numeric_limits<uint32_t>::max());
-    return (100 * amount) / COIN;
+    return uint32_t(std::min<int64_t>(MoneyClamp(amount) / PROOF_SCORE_UNIT,
+                                      std::numeric_limits<uint32_t>::max()));
 }
 
 Amount Proof::getStakedAmount() const {
-    // Each add is at most MAX_MONEY + MAX_MONEY, which fits in int64_t.
-    static_assert(MAX_MONEY <=
-                  (std::numeric_limits<int64_t>::max() / 2) * SATOSHI);
+    // Saturate at MAX_MONEY: a running total and a stake, both clamped, can
+    // add to 2^63, one past the signed 64-bit range.
     return std::accumulate(
         stakes.begin(), stakes.end(), Amount::zero(),
         [](Amount total, const SignedStake &ss) {
-            return MoneyClamp(total + MoneyClamp(ss.getStake().getAmount()));
+            const Amount stake = MoneyClamp(ss.getStake().getAmount());
+            return stake >= MAX_MONEY - total ? MAX_MONEY : total + stake;
         });
 }
 
