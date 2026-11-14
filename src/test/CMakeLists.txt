@@ -208,6 +208,7 @@ add_boost_unit_tests_to_suite(bitcoin test_bitcoin
 		native_state_sync_tests.cpp
 		ecash_state_sync_tests.cpp
 		v2_coinbase_pipeline_tests.cpp
+		v2_state_paths_tests.cpp
 		coinscachepair_tests.cpp
 		coinstatsindex_tests.cpp
 		compilerbug_tests.cpp
