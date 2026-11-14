@@ -6,6 +6,7 @@
 import argparse
 import configparser
 import contextlib
+import inspect
 import io
 import json
 import logging
@@ -23,10 +24,11 @@ import unittest
 from enum import Enum
 from typing import AbstractSet, Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from . import coverage, p2p, timeline
+from . import coverage, p2p, timeline, util
 from .address import ADDRESS_ECREG_P2SH_OP_TRUE, ADDRESS_ECREG_UNSPENDABLE
 from .authproxy import JSONRPCException
 from .avatools import get_proof_ids
+from .legacy_coinbase import coinbase_version_for
 from .messages import XEC
 from .p2p import NetworkThread
 from .test_node import TestNode
@@ -544,6 +546,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     def setup(self):
         """Call this method to start up the test framework object with options set."""
         check_json_precision()
+        util.REGTEST_COINBASE_VERSION = coinbase_version_for(
+            inspect.getfile(self.__class__)
+        )
 
         self.options.cachedir = os.path.abspath(self.options.cachedir)
 
