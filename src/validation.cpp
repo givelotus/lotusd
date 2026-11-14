@@ -39,6 +39,7 @@
 #include <node/snapshot.h>
 #include <node/v2_block_undo.h>
 #include <node/v2_state_checkpoint.h>
+#include <node/v2_state_prune.h>
 #include <node/utxo_snapshot.h>
 #include <policy/block/minerfund.h>
 #include <policy/block/parkingpolicy.h>
@@ -4686,6 +4687,8 @@ void Chainstate::InitCoinsDB(size_t cache_size_bytes, bool in_memory,
         in_memory ? std::string{}
                   : fs::PathToString(m_chainman.m_options.datadir / "v2_state"));
     GetV2StateCheckpointer().Open(in_memory ? fs::path{} : m_chainman.m_options.datadir / "v2_state");
+    GetV2StatePruner().Open(in_memory ? fs::path{} : m_chainman.m_options.datadir / "v2_state",
+                            should_wipe);
     const CBlock &genesis = m_chainman.GetParams().GenesisBlock();
     RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
 
@@ -6831,10 +6834,27 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                             "Unable to persist native block states before coins flush");
                     }
                     // Bounds restart work; a failure leaves the files as they were.
-                    if (m_chain.Tip()) GetV2StateCheckpointer().AfterFlush(*m_chain.Tip());
+                    if (m_chain.Tip()) {
+                        GetV2StateCheckpointer().AfterFlush(*m_chain.Tip());
+                    }
                     const auto flush_start{SteadyClock::now()};
                     empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                     full_flush_completed = true;
+                    // Prune only for the block a restart resumes from, now
+                    // that the coins database has reached it.
+                    if (const CBlockIndex *coins_best =
+                            m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock())) {
+                        // A fast-sync peel still loads the states at and
+                        // below its pivot.
+                        int keep_through = -1;
+                        if (const auto pivot = CoinsDB().GetFastSyncSnapshot()) {
+                            const CBlockIndex *at = m_blockman.LookupBlockIndex(pivot->first);
+                            keep_through = at ? at->nHeight : coins_best->nHeight;
+                        }
+                        GetV2StatePruner().AfterFlush(
+                            *coins_best, m_chainman.GetAvalancheFinalizedTip(), keep_through,
+                            m_blockman.m_block_index);
+                    }
                     if (metrics) {
                         metrics->utxo_flush_seconds.RecordDuration(
                             SteadyClock::now() - flush_start,
@@ -7005,6 +7025,10 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
 
     assert(pindexDelete);
     assert(pindexDelete->pprev);
+    // The new tip's V2 state must not have been pruned (every caller).
+    if (const auto refusal = GetV2StatePruner().RefuseReorg(pindexDelete->pprev->nHeight)) {
+        return state.Error(*refusal);
+    }
 
     // Read block from disk.
     std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
@@ -7585,6 +7609,12 @@ bool Chainstate::ActivateBestChainStep(
 
     const CBlockIndex *pindexOldTip = m_chain.Tip();
     const CBlockIndex *pindexFork = m_chain.FindFork(pindexMostWork);
+    if (pindexFork && pindexFork != pindexOldTip) {
+        if (const auto refusal = GetV2StatePruner().RefuseReorg(pindexFork->nHeight)) {
+            FatalError(m_chainman.GetNotifications(), state, *refusal, Untranslated(*refusal));
+            return false;
+        }
+    }
 
     // Disconnect active blocks which are no longer in the best chain.
     bool fBlocksDisconnected = false;
@@ -8061,6 +8091,16 @@ bool Chainstate::UnwindBlock(BlockValidationState &state, CBlockIndex *pindex,
     assert(pindex);
     if (pindex->nHeight == 0) {
         return false;
+    }
+    // Nor can a block whose parent's V2 state was pruned: the tip would
+    // need that state. Refused before anything is disconnected.
+    // Nor one whose removal would make the node switch to a stored chain
+    // forking below the pruned height (a fatal error there).
+    if (const auto refusal = WITH_LOCK(
+            ::cs_main, return m_chain.Contains(pindex)
+                              ? GetV2StatePruner().RefuseUnwind(*pindex, m_blockman.m_block_index)
+                              : std::nullopt)) {
+        return state.Error(*refusal);
     }
 
     CBlockIndex *to_mark_failed_or_parked = pindex;
