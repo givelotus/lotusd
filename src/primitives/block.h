@@ -296,7 +296,8 @@ void ClearV2StateFileWrittenObserver(const void *owner);
 /**
  * Load a state stored as one complete file (a checkpoint or an imported
  * pivot) without adding it to the cache, so a peer's request cannot evict
- * the node's own states. False if the state needs more than one file;
+ * the node's own states; a state already cached is returned from the cache.
+ * False if the state needs more than one file;
  * `damaged`, if given, is then set when it was one complete file that did
  * not load (unreadable, or not matching its block's header).
  */

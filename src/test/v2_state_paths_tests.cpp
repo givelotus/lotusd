@@ -1045,6 +1045,29 @@ BOOST_FIXTURE_TEST_CASE(damaged_intermediate_state_is_not_cached, StatePaths) {
     SetV2StatePersistDir("");
 }
 
+BOOST_FIXTURE_TEST_CASE(uncached_loads_of_a_cached_state_return_it, StatePaths) {
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *a = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(a->GetBlockHash(), a->nHeight, coins, monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(a->pprev->GetBlockHash(), a->nHeight);
+    BOOST_REQUIRE(frontier);
+    SetV2StatePersistDir(fs::PathToString(m_path_root / "cached-uncached"));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(a->GetBlockHash(), coins, monetary, *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    std::shared_ptr<const lotus::v2::SmtNode> cached;
+    lotus::v2::MonetaryState cached_monetary;
+    BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(a->GetBlockHash(), cached, cached_monetary));
+    BOOST_REQUIRE(cached);
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    BOOST_CHECK(LoadV2StateCheckpointUncached(a->GetBlockHash(), root, monetary));
+    BOOST_CHECK(lotus::v2::SmtRoot(root) == lotus::v2::SmtRoot(cached));
+    BOOST_CHECK(monetary == cached_monetary);
+    SetV2StatePersistDir("");
+}
+
 BOOST_FIXTURE_TEST_CASE(fast_sync_serves_only_cached_or_checkpointed_pivots, StatePaths) {
     // A peer's GETUTXOROOTS/GETUTXOSHARD must not make the node replay
     // change files or push its own states out of the cache. A pivot is

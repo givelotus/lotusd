@@ -601,7 +601,8 @@ uint64_t g_v2_state_coins_collected{0};
  * nearest to `blockHash`) enter the cache. When the block's header is known,
  * the rebuilt state must match its state root; a mismatch means the files are
  * damaged, a local storage error, and nothing is cached. `known_header`, when
- * given, replaces the lookup (its value may be empty: no check).
+ * given, replaces the lookup (its value may be empty: no check). A cached
+ * state is returned as it is, with nothing read.
  *
  * Locks around the state store (g_v2_utxo_mutex, "the state lock"):
  * - cs_main is never acquired while the state lock is held, and this
@@ -622,6 +623,14 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
                                     size_t max_cached = kMaxCachedV2StateSnapshots,
                                     size_t max_files = std::numeric_limits<size_t>::max(),
                                     const std::optional<std::pair<uint64_t, uint256>> *known_header = nullptr) {
+    // A caller that does not look in the cache first, or that raced another
+    // thread caching the state, gets the cached state: rebuilding it from
+    // no files would hand back an empty tree.
+    if (const auto cached = g_v2_state_snapshots.find(blockHash);
+        cached != g_v2_state_snapshots.end()) {
+        snap = cached->second;
+        return true;
+    }
     const auto generation = g_v2_state_directory_generation;
     std::vector<RawDiskDeltaSnapshot> chain;
     BlockHash cur = blockHash;
@@ -1271,6 +1280,12 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
                                    lotus::v2::MonetaryState &mon_state_out, bool *damaged) {
     if (damaged) *damaged = false;
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (const auto cached = g_v2_state_snapshots.find(blockHash);
+        cached != g_v2_state_snapshots.end()) {
+        utxo_root_out = cached->second.utxo_root;
+        mon_state_out = cached->second.mon_state;
+        return true;
+    }
     // Refuse a change file before reading it: only its header is looked at.
     if (g_v2_state_persist_dir.empty()) return false;
     {
