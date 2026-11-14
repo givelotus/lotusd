@@ -89,7 +89,7 @@ public:
     }
 
     bool IsExpired(uint64_t nSpendHeight) const {
-        if (nSpendHeight < lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS &&
+        if (nSpendHeight < lotus::v2::UtxoMinLifespanBlocks() &&
             nExpirationHeight == 0) {
             return false;
         }
