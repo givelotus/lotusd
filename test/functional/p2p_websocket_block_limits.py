@@ -10,6 +10,9 @@ from test_framework.util import assert_equal
 
 
 class WebSocketBlockLimitsTest(FullBlockTest):
+    # FullBlockTest runs only with --extended; this test runs in every sweep.
+    extended = False
+
     def set_test_params(self):
         super().set_test_params()
         self.num_nodes = 2
