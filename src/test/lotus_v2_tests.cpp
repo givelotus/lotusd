@@ -7,6 +7,7 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <key.h>
+#include <lotus_v2/block_wire.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/disk_state.h>
 #include <lotus_v2/fast_sync.h>
@@ -2824,6 +2825,57 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         BOOST_CHECK_EQUAL(udecoded.expired_swept_coins[0].expiration_height,
                           281450ULL);
     }
+}
+
+// A block is Header || transaction_count:u32 || Bytes(Tx)[count], where
+// Bytes() is the transaction's shortest CompactSize byte length and its bytes,
+// and the header's size is the exact encoded length. The standalone codec
+// (lotus_v2::DecodeBlockWire) is the reference for the node's CBlock.
+BOOST_AUTO_TEST_CASE(cblock_serializes_in_p04_layout) {
+    // The regtest genesis: mainnet's carries a legacy transaction, which the
+    // standalone codec doesn't decode.
+    const auto regtest = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
+    const CChainParams &params = *regtest;
+    const ScopedV2ChainId scoped_chain_id(params.V2ChainId());
+    const CBlock &genesis = params.GenesisBlock();
+    DataStream stream{};
+    stream << genesis;
+    const std::vector<uint8_t> wire(UCharCast(stream.data()),
+                                    UCharCast(stream.data()) + stream.size());
+    BOOST_CHECK_EQUAL(genesis.GetSize(), wire.size());
+
+    lotus::v2::FramedBlock framed;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(lotus::v2::DecodeBlockWire(
+                              wire, lotus::v2::DefaultTxProfile,
+                              params.V2ChainId(), framed, error),
+                          error);
+    BOOST_CHECK_EQUAL(framed.transactions.size(), genesis.vtx.size());
+    BOOST_CHECK_EQUAL(framed.wire_bytes, wire.size());
+
+    // The count is a u32, then each transaction follows its frame length.
+    const size_t pos = lotus::v2::HEADER_SIZE;
+    BOOST_CHECK_EQUAL(ReadLE32(wire.data() + pos), genesis.vtx.size());
+    const uint64_t cb_size = ::GetSerializeSize(*genesis.vtx[0]);
+    BOOST_REQUIRE(cb_size < 252);
+    BOOST_CHECK_EQUAL(wire[pos + 4], cb_size);
+
+    CBlock decoded;
+    DataStream in{wire};
+    in >> decoded;
+    BOOST_CHECK(in.empty());
+    BOOST_CHECK_EQUAL(decoded.GetHash(), genesis.GetHash());
+    BOOST_REQUIRE_EQUAL(decoded.vtx.size(), genesis.vtx.size());
+    BOOST_CHECK_EQUAL(decoded.vtx[0]->GetId(), genesis.vtx[0]->GetId());
+
+    // A frame longer than its transaction is refused: each transaction must
+    // consume its frame exactly.
+    std::vector<uint8_t> loose(wire);
+    loose[pos + 4] += 1;
+    loose.push_back(0);
+    DataStream loose_in{loose};
+    CBlock rejected;
+    BOOST_CHECK_THROW(loose_in >> rejected, std::ios_base::failure);
 }
 
 static lotus::v2::Coin ExpiryTestCoin(uint32_t n, uint64_t expiration_height) {

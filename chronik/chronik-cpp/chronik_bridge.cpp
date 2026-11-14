@@ -200,8 +200,9 @@ chronik_bridge::BlockTx BridgeBlockTx(bool isCoinbase, const CTransaction &tx,
 
 inline size_t GetFirstBlockTxOffset(const CBlock &block,
                                     const size_t block_data_pos) {
+    // The u32 transaction count precedes the first transaction's frame.
     return block_data_pos + ::GetSerializeSize(CBlockHeader()) +
-           GetSizeOfCompactSize(block.vtx.size());
+           BLOCK_TX_COUNT_SIZE;
 }
 
 inline size_t GetFirstUndoOffset(const CBlock &block,
@@ -238,6 +239,9 @@ chronik_bridge::Block BridgeBlock(const CBlock &block,
     for (size_t tx_idx = 0; tx_idx < block.vtx.size(); ++tx_idx) {
         const bool isCoinbase = tx_idx == 0;
         const CTransaction &tx = *block.vtx[tx_idx];
+        const size_t tx_size = ::GetSerializeSize(tx);
+        // Each transaction's bytes follow its frame length.
+        data_pos += GetSizeOfCompactSize(tx_size);
         if (!isCoinbase && tx_idx - 1 >= block_undo.vtxundo.size()) {
             throw std::runtime_error("Missing undo data for tx");
         }
@@ -248,7 +252,7 @@ chronik_bridge::Block BridgeBlock(const CBlock &block,
             BridgeBlockTx(isCoinbase, tx, spent_coins, data_pos, undo_pos));
 
         // advance data_pos and undo_pos positions
-        data_pos += ::GetSerializeSize(tx);
+        data_pos += tx_size;
         if (!isCoinbase) {
             undo_pos += ::GetSerializeSize(block_undo.vtxundo[tx_idx - 1]);
         }
