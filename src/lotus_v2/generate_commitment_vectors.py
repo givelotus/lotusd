@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent P01/P02 commitment vectors; requires blake3==1.0.11.
+"""Independent transaction and state commitment vectors; requires blake3==1.0.11.
 
 Run with the isolated environment documented in generate_vectors.py.
 """

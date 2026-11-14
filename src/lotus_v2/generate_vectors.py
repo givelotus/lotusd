@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce test_header.cpp's P04 vectors with independent Python BLAKE3.
+"""Reproduce test_header.cpp's header vectors with independent Python BLAKE3.
 
 Install the pinned dependency into an isolated environment:
     python3 -m venv /tmp/lotus-v2-vector-venv
