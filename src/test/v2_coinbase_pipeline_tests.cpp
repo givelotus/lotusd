@@ -268,6 +268,36 @@ BOOST_AUTO_TEST_CASE(pivot_coins_and_pivot_block_give_the_next_root) {
                 lotus::v2::SmtRoot(Tree(next.GetHash())));
 }
 
+// A block the node builds from its mempool overlay commits the same root as
+// the full path recomputes, so connecting it logs no overlay fault.
+BOOST_AUTO_TEST_CASE(overlay_template_root_matches_the_full_path) {
+    const CScript keyScript =
+        GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    CreateValidMempoolTransaction(m_coinbase_txns[0], 0, 0, coinbaseKey,
+                                  keyScript,
+                                  m_coinbase_txns[0]->vout[0].nValue -
+                                      10000 * SATOSHI);
+    node::BlockAssembler::Options options;
+    options.coinbase_version = 7;
+    const auto tmpl =
+        node::BlockAssembler(node::BlockFitter(GetConfig()), Active(),
+                             m_node.mempool.get(), options)
+            .CreateNewBlock(OpTrueOutput(Amount::zero()));
+    BOOST_REQUIRE(tmpl);
+    CBlock block = tmpl->block;
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 2U);
+    const Consensus::Params &params = Params().GetConsensus();
+    while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) {
+        ++block.nNonce;
+    }
+    BOOST_CHECK(block.hashStateRoot ==
+                ComputeV2BlockStateRoot(block, block.hashPrevBlock,
+                                        uint64_t(Tip()->nHeight + 1),
+                                        uint64_t(Tip()->GetMedianTimePast()),
+                                        false));
+    Process(block);
+}
+
 // A coinbase output's lifespan counts from the block that created it, not
 // from the block whose tree it enters: it expires UTXO_MAX_LIFESPAN_BLOCKS
 // after height h, even under the shortest regtest minimum lifespan.
