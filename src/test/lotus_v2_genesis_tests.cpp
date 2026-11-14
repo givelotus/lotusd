@@ -4,6 +4,7 @@
 
 #include <chainparams.h>
 #include <core_io.h>
+#include <lotus_v2/header.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <streams.h>
@@ -220,6 +221,35 @@ BOOST_AUTO_TEST_CASE(parallel_chain_factories_preserve_selected_rpc_identity) {
     // callbacks return owned verdicts; Boost assertions stay on this thread.
     for (auto &worker : workers) BOOST_CHECK(worker.get());
     BOOST_CHECK(GetActiveV2ChainId() == selected);
+}
+
+// A block id commits to its network's chain id. CBlockHeader::GetHash takes
+// the chain id from the active domain (the selected network, or a
+// ScopedV2ChainId), not from the block. So hashing a network's genesis while
+// another network is active gives the right hash only through an explicit
+// chain id. Each network's recorded genesis hash is the explicit one.
+BOOST_AUTO_TEST_CASE(genesis_hash_takes_its_networks_chain_id) {
+    const std::vector<ChainType> types{ChainType::MAIN, ChainType::TESTNET,
+                                       ChainType::REGTEST};
+    std::vector<std::unique_ptr<const CChainParams>> params;
+    for (const ChainType type : types) {
+        params.push_back(CreateChainParams(ArgsManager{}, type));
+    }
+    for (const auto &genesis_net : params) {
+        const CBlock &genesis = genesis_net->GenesisBlock();
+        const BlockHash expected = genesis_net->GetConsensus().hashGenesisBlock;
+        for (const auto &active_net : params) {
+            const ScopedV2ChainId active(active_net->V2ChainId());
+            lotus::v2::Hash id{};
+            BOOST_REQUIRE(lotus::v2::BlockId(genesis_net->V2ChainId(),
+                                             genesis.ToV2Header(), id));
+            BOOST_CHECK(std::equal(id.begin(), id.end(), expected.begin()));
+            // The implicit hash follows the active network.
+            BOOST_CHECK_EQUAL(genesis.GetHash() == expected,
+                              active_net->V2ChainId() ==
+                                  genesis_net->V2ChainId());
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

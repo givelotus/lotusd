@@ -175,12 +175,12 @@ BOOST_AUTO_TEST_CASE(failed_import_is_not_published_and_can_retry) {
     lotus::v2::MonetaryState monetary;
     std::shared_ptr<const lotus::v2::SmtNode> root;
     BOOST_REQUIRE(GetV2BlockStateSnapshot(BlockHash{}, root, monetary));
-    BOOST_CHECK(!AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, true); }));
+    BOOST_CHECK(!AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, {}, true); }));
     BOOST_CHECK(!GetV2BlockStateSnapshot(hash, root, monetary));
     BOOST_CHECK_EQUAL(GetV2BlockCirculatingSupply(BlockHash{}), 777);
     std::filesystem::remove(dir);
     std::filesystem::create_directory(dir);
-    BOOST_REQUIRE(AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, true); }));
+    BOOST_REQUIRE(AttemptStateImport([&] { return ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, lotus::v2::HeaderHistoryFrontier{}, {}, true); }));
     BOOST_CHECK(std::filesystem::exists(dir / (hash.GetHex() + ".bin")));
     SetV2StatePersistDir("");
     SetV2StatePersistDir(dir.string());

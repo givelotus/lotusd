@@ -10,6 +10,7 @@
 #include <coins.h>
 #include <hash.h>
 #include <lotus_v2/sparse_state.h>
+#include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <streams.h>
 #include <util/strencodings.h>
@@ -84,15 +85,15 @@ std::string LegacyBytes(const CMutableTransaction &mtx) {
 BOOST_AUTO_TEST_CASE(regtest_genesis) {
     const auto params = CreateChainParams(*m_node.args, ChainType::REGTEST);
     const CBlock &genesis = params->GenesisBlock();
+    // A block id commits to its network's chain id.
+    const ScopedV2ChainId scoped_chain_id(params->V2ChainId());
     BOOST_TEST_MESSAGE("regtest genesis " << genesis.GetHash().GetHex()
                                           << " merkle "
                                           << genesis.hashMerkleRoot.GetHex());
-    // T1-02: the coinbase is serialized in the v7 grammar instead of the
-    // wrapped form. Its TxId, TxHash and so the merkle root are unchanged,
-    // but the header commits to the block size, which changes; before it was
-    // 078419172a86430dea899ecec3abd6c4ad8b56fbadc617aacd5b71d1a9038cb6.
-    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "f0f3560672ffe45c5ab6e9037cd33333e072631c7bff0474d52e8213863b774a");
-    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "cfa2eb3e15985c0b4597960a2f855da56174f6157af5e6b80d389d2e8cf4f573");
+    // The coinbase is a version 7 transaction whose only output is a burn
+    // over the classic genesis script.
+    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "1974af31d01f0a6fdc73ce1d3cd26074a3581bf5fdb137bcff96739339917afe");
+    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "d86beda111bd93324dfc040250695a631a1f4c58bcfc2b6cfc9e0e63e4cf156b");
 }
 
 BOOST_AUTO_TEST_CASE(pure_v7_identities) {

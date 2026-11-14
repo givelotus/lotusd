@@ -796,6 +796,8 @@ void PopulateMiningTemplate(ChainAndMempoolSnapshot &snap,
                 .value_or(lotus::v2::HeaderHistoryFrontier{});
         tmpl.v2_base_state.height = uint64_t(tmpl.next_height);
         tmpl.v2_base_state.parent_mtp = uint64_t(tmpl.parent_mtp);
+        GetV2BlockPendingCoinbase(tmpl.prev_block_hash,
+                                  tmpl.v2_base_state.parent_pending_coinbase);
         tmpl.roots_ready = true;
     }
 
@@ -951,6 +953,10 @@ void MiningTemplateSnapshot::EnsureRoots() const {
                 .value_or(lotus::v2::HeaderHistoryFrontier{});
             v2_base_state.height = uint64_t(next_height);
             v2_base_state.parent_mtp = uint64_t(parent_mtp);
+            if (next_height > 0) {
+                GetV2BlockPendingCoinbase(prev_block_hash,
+                                          v2_base_state.parent_pending_coinbase);
+            }
             ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root, {});
         } else {
             v2_base_state = BuildV2TemplateBaseState(
@@ -992,6 +998,8 @@ void MiningTemplateSnapshot::EnsureRoots() const {
                         overlay.GetSumNonCbEffectiveCost();
                     v2_base_state.height = uint64_t(next_height);
                     v2_base_state.parent_mtp = uint64_t(parent_mtp);
+                    GetV2BlockPendingCoinbase(
+                        prev_block_hash, v2_base_state.parent_pending_coinbase);
                     ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
                                                non_coinbase_txs);
                 }
@@ -1032,6 +1040,8 @@ void MiningTemplateSnapshot::EnsureRoots() const {
             overlay.GetSumNonCbEffectiveCost();
         v2_base_state.height = uint64_t(next_height);
         v2_base_state.parent_mtp = uint64_t(parent_mtp);
+        GetV2BlockPendingCoinbase(prev_block_hash,
+                                  v2_base_state.parent_pending_coinbase);
         ApplyV2TemplateExpirySweep(v2_base_state, tip_utxo_root,
                                    non_coinbase_txs);
         roots_ready = true;

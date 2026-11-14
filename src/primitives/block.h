@@ -310,7 +310,32 @@ struct V2TemplateBaseState {
     // The block's expiry sweep, already taken out of the tree above
     // (ApplyV2TemplateExpirySweep).
     std::vector<lotus::v2::Coin> expired_sweep;
+    // The parent's coinbase coins, which enter the tree with this block
+    // (V2BlockPendingCoinbase). The template's own coinbase never changes
+    // its UtxoRoot.
+    std::vector<lotus::v2::Coin> parent_pending_coinbase;
 };
+
+/**
+ * A block's coinbase outputs enter the UTXO tree one block late: block h's
+ * tree holds block h-1's spendable coinbase outputs, created at height h-1,
+ * and block h's own enter at h+1. So a block's UtxoRoot follows from its
+ * parent and its ordinary transactions alone, whatever its coinbase pays.
+ * The genesis coinbase's spendable outputs are in the height 0 tree.
+ *
+ * These are block h's coinbase coins, which block h+1 inserts: one per
+ * spendable output, created at nHeight with the block's parent median time
+ * past and the coinbase lifespan. Burn outputs never become coins.
+ */
+std::vector<lotus::v2::Coin> V2CoinbasePendingCoins(const CTransaction &coinbase,
+                                                    uint64_t nHeight,
+                                                    uint64_t nParentMtp);
+/**
+ * The coinbase coins a recorded block state holds for its child. A null hash
+ * has none. False when the block's state is unknown.
+ */
+bool GetV2BlockPendingCoinbase(const BlockHash &blockHash,
+                               std::vector<lotus::v2::Coin> &pending_out);
 
 void SetV2StatePersistDir(const std::string &dir_path);
 // False if a pending native state could not be persisted.
@@ -406,11 +431,15 @@ bool GetV2BlockStateCoinsAndMonetary(
     lotus::v2::MonetaryState &monetary_out);
 // A configured persistence failure leaves the snapshot unpublished and returns
 // false. With no persistence directory this remains an in-memory import.
+// pending_coinbase is the block's own coinbase coins (V2CoinbasePendingCoins),
+// which its tree doesn't hold; the caller authenticates them against the
+// block's TxRoot.
 bool ImportV2BlockStateCoinsAndMonetary(
     const BlockHash &blockHash,
     const std::vector<lotus::v2::Coin> &coins,
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
+    const std::vector<lotus::v2::Coin> &pending_coinbase,
     bool is_tip = true);
 /**
  * The block's monetary transition from its real contents: each ordinary

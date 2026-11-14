@@ -543,7 +543,7 @@ BOOST_AUTO_TEST_CASE(state_file_requires_exactly_one_history_frontier) {
     lotus::v2::MonetaryState monetary{};
     monetary.prev_work = lotus::v2::Hash{2};
     const BlockHash hash{uint256::ONE};
-    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, frontier));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(hash, {}, monetary, frontier, {}));
     BOOST_REQUIRE(FlushV2BlockStatesToDisk());
     const auto path = dir / (hash.GetHex() + ".bin");
     std::vector<uint8_t> good;
