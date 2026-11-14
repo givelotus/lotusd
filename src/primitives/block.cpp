@@ -618,8 +618,8 @@ uint64_t g_v2_state_coins_collected{0};
  *   against comes from the header map (primitives/v2_header_roots.h),
  *   whose mutex is a leaf lock, so a state can be loaded under mempool.cs
  *   or any other lock. It reads files with the state lock released (under
- *   the I/O mutex only), abandoning the load if the state directory
- *   changed meanwhile.
+ *   the I/O mutex only), and rebuilds the trees with it released too,
+ *   abandoning the load if the state directory changed meanwhile.
  * - The written-file observer (the checkpointer's count of change files)
  *   is called with the state lock released.
  * - The checkpointer never holds its own mutex while calling into the
