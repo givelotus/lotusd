@@ -427,8 +427,8 @@ class ProxyTest(BitcoinTestFramework):
         )
         self.nodes[1].extra_args = ["-onlynet=onion", "-listenonion=1"]
         msg = (
-            "Error: -listenonion creates a Tor onion service for plain P2P, so it "
-            "cannot be used with -p2prawlisten=0"
+            "Error: -listenonion creates a Tor onion service for raw P2P, which "
+            "Lotus V2 does not accept"
         )
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 

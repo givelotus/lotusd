@@ -1219,17 +1219,12 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-p2prawlisten",
         strprintf(
-            "When listening, accept raw P2P connections on the P2P port "
-            "(\"raw\" means plain P2P: the ordinary, non-WebSocket "
-            "protocol). With 0, raw P2P connections are closed (the P2P port "
-            "stays bound while -p2pwslisten=1, for WebSocket), -externalip, "
-            "-listenonion, -i2pacceptincoming and onion binds are refused, "
-            "and no address but -externaldomain is advertised. Outbound "
-            "connections are unchanged: add -onlynet=wss to dial WebSocket "
-            "peers only. -listen stays the master switch: -listen=0 accepts "
-            "nothing on any transport; with -listen=1, -p2prawlisten and "
-            "-p2pwslisten select the transports (both 0: no listening socket "
-            "and nothing accepted, with a warning) (default: %d)",
+            "Accept raw P2P connections (\"raw\" means plain P2P: the "
+            "ordinary, non-WebSocket protocol). Lotus V2 accepts P2P only "
+            "over WebSocket, so 1 is refused. Raw P2P connections to the P2P "
+            "port are closed; -externalip, -listenonion, -i2pacceptincoming "
+            "and onion binds are refused; and no address but -externaldomain "
+            "is advertised (default: %d)",
             DEFAULT_P2P_RAW_LISTEN),
         ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg(
