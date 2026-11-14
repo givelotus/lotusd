@@ -136,6 +136,14 @@ MonetaryInteger BlockEffectiveCost(
     return result;
 }
 
+MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
+                                 uint32_t token_outputs,
+                                 const MonetaryProfile &profile) {
+    ValidateProfile(profile);
+    return std::max(Int(ByteFee(serialized_bytes, profile)),
+                    Int(2) * profile.dust_limit * token_outputs);
+}
+
 MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
                                   uint64_t ema, const MonetaryProfile &profile) {
     ValidateProfile(profile);
@@ -226,8 +234,9 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Int tx_fee = tx.native_inputs - tx.native_outputs;
         Int token_burn = Int(2) * profile.dust_limit * tx.token_outputs;
         Range(token_burn, U128, "token burn width");
-        Require(tx_fee >= ByteFee(tx.serialized_bytes, profile) &&
-                tx_fee >= token_burn, "ordinary fee floor");
+        Require(tx_fee >= OrdinaryFeeFloor(tx.serialized_bytes,
+                                           tx.token_outputs, profile),
+                "ordinary fee floor");
         fees.push_back(tx_fee);
         token_burns.push_back(token_burn);
         explicit_burns.push_back(tx.explicit_native_burn);
@@ -239,7 +248,7 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     const size_t capped_swept_count =
         std::min<size_t>(expired_swept_count, MAX_EXPIRY_SWEEPS_PER_BLOCK);
     Int uncapped_bounty =
-        Int(capped_swept_count) * CLEANING_CREW_BASE_REWARD_ATOMS;
+        Int(capped_swept_count) * profile.cleaning_crew_reward;
     Int half_fee = fee / 2;
     Int cleaning_crew_bounty =
         std::min({uncapped_bounty, half_fee, raw_burned_fees});

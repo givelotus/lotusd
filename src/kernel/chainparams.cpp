@@ -97,9 +97,12 @@ static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
  *   is symbolic only.
  */
 static constexpr bool V2_GENESIS_IS_PLACEHOLDER = true;
-// Not mined: the nonces are found once the launch constants are final.
+// Not mined: a node refuses to start on a genesis without valid proof of
+// work. The nonces are found once the launch constants are final.
 static constexpr uint64_t MAINNET_GENESIS_NONCE = 0;
 static constexpr uint64_t TESTNET_GENESIS_NONCE = 0;
+// Set A genesis target (W_g = 1,800,000,641,450,944), pending the owner.
+static constexpr uint32_t V2_GENESIS_BITS = 0x1a280830;
 
 static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
                                         const char *v1GenesisHash,
@@ -248,13 +251,16 @@ public:
             ChainParamsConstants::MAINNET_ASSUMED_CHAINSTATE_SIZE;
 
         m_v2_chain_id = V2_MAINNET_CHAIN_ID;
+        m_v2_monetary = &lotus::v2::MainnetMonetaryConstants;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
+            const lotus::v2::ScopedV2MonetaryNetwork scoped_monetary(
+                *m_v2_monetary);
             // 2026-10-19T00:00:00Z
             genesis = CreateLotusV2GenesisBlock(
                 "19/Oct/2026 Chancellor on brink of second Lotus",
                 "000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470",
-                1792368000, MAINNET_GENESIS_NONCE, 0x1d00ffff);
+                1792368000, MAINNET_GENESIS_NONCE, V2_GENESIS_BITS);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         m_is_placeholder_genesis = V2_GENESIS_IS_PLACEHOLDER;
@@ -346,13 +352,16 @@ public:
             ChainParamsConstants::TESTNET_ASSUMED_CHAINSTATE_SIZE;
 
         m_v2_chain_id = V2_TESTNET_CHAIN_ID;
+        m_v2_monetary = &lotus::v2::TestnetMonetaryConstants;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
+            const lotus::v2::ScopedV2MonetaryNetwork scoped_monetary(
+                *m_v2_monetary);
             // 2026-10-19T00:00:00Z
             genesis = CreateLotusV2GenesisBlock(
                 "19/Oct/2026 testnet: Chancellor on brink of second Lotus",
                 "00000000080a6c9633aae9d24b9acda10d7e6b028e7aa714069798d18ca7bad1",
-                1792368000, TESTNET_GENESIS_NONCE, 0x1d00ffff);
+                1792368000, TESTNET_GENESIS_NONCE, V2_GENESIS_BITS);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         m_is_placeholder_genesis = V2_GENESIS_IS_PLACEHOLDER;
@@ -438,17 +447,20 @@ public:
         m_assumed_chain_state_size = 0;
 
         m_v2_chain_id = V2_REGTEST_CHAIN_ID;
+        m_v2_monetary = &lotus::v2::RegtestMonetaryConstants;
         {
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
-            // Nonce 0 is the first that meets the target.
-            genesis = CreateGenesisBlock(1296688602, 0, 0x207fffff,
+            const lotus::v2::ScopedV2MonetaryNetwork scoped_monetary(
+                *m_v2_monetary);
+            // Nonce 1 is the first that meets the target.
+            genesis = CreateGenesisBlock(1296688602, 1, 0x207fffff,
                                          lotus::v2::kHeaderVersion,
                                          int64_t(5'000'000'000) * SATOSHI);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("0x62806226e2e1431c4880a4896687c0b1446028d9fde2484b663"
-                        "4d8f2e9ccc417"));
+               uint256S("0x277e17de944fb12c7908b04cb1c7013957cdc9dbd0592f9d711"
+                        "f7a88c380fe1d"));
         assert(genesis.hashMerkleRoot ==
                uint256S("0xab7a9a3a45e6decf448edff44e2904ba8531902e11e5bc8a7bf8"
                         "833661220aca"));
@@ -468,21 +480,21 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x86b85b869897e046e566c0127fc4b16c44524d217314465248ddaf83b8691ffe")},
+                 AssumeutxoHash{uint256S("0xe866ffcaa09baa583887bf71c2823af119e13f36f295c741e158c2891a74c9d4")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x7092d5af3927859e80b4c6d0747964b7037a3070cb2e53d8652e8ef1f722b5bb")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
+                 BlockHash{uint256S("0x2f7a0411dee370531072c764e486259d44a21852dba0791f722e1328e425db34")},
+             .native_monetary_state = lotus::v2::MonetaryState{0, 5'000'000'000, lotus::v2::Hash{2}, 58912}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x2794254f4fd2d66ec8015a1ad9fb8583b7c9"
-                                         "e80b27a1e6688550347a6d51820c")},
+                 AssumeutxoHash{uint256S("0xe910c03d99cf8d1698b8d6c7ea92c383467c"
+                                         "21ac0163febd33bfff7d0b494d30")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x686802319d6430ba53bc9c53a209ae6cb671"
-                                    "28b2a6efa60cc88b0fb2b8240edc")},
-             .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
+                 BlockHash{uint256S("0x19c9ac786dc18d7ffc70f557edb68ab0a51b"
+                                    "a4a81b8736d55fcc6e5ff74697d5")},
+             .native_monetary_state = lotus::v2::MonetaryState{0, 5'000'000'000, lotus::v2::Hash{2}, 49064}},
         };
 
         chainTxData = ChainTxData{0, 0, 0};

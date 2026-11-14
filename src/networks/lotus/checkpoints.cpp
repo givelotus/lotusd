@@ -14,8 +14,8 @@ static CCheckpointData testNetCheckpointData = {.mapCheckpoints = {}};
 
 static CCheckpointData regTestCheckpointData = {
     .mapCheckpoints = {
-        {0, *BlockHash::FromHex("62806226e2e1431c4880a4896687c0b1446028d9fde"
-                                "2484b6634d8f2e9ccc417")},
+        {0, *BlockHash::FromHex("277e17de944fb12c7908b04cb1c7013957cdc9dbd05"
+                                "92f9d711f7a88c380fe1d")},
     }};
 
 const CCheckpointData &CheckpointData(const ChainType chain) {
