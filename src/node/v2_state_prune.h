@@ -63,7 +63,9 @@ public:
     /**
      * Called with the active tip after the V2 states were flushed, under
      * cs_main. When the base has risen, records the new height on disk and
-     * removes the files of the blocks below it on a background thread.
+     * removes the files of the blocks below it on a background thread. The
+     * first call after Open also removes, in the same way, any files left
+     * below the recorded height by a crash part way through a removal.
      * `finalized` is the finalized block (or null); `fast_sync_pivot` says
      * whether a fast-sync pivot is installed.
      */
@@ -93,6 +95,8 @@ private:
     V2PrunePolicy m_policy;
     fs::path m_dir;
     int m_pruned_height{0};
+    /** Files below m_pruned_height may remain from a crash (set by Open). */
+    bool m_sweep{false};
     bool m_removing{false};
     uint64_t m_removed{0};
     std::thread m_worker;

@@ -76,6 +76,7 @@ void V2StatePruner::Open(const fs::path &dir, bool reindex) {
         fs::remove(HeightFile(dir), ec);
     }
     m_pruned_height = dir.empty() ? 0 : ReadPrunedHeight(dir);
+    m_sweep = m_pruned_height > 0;
     if (this == &GetV2StatePruner() && gArgs.IsArgSet("-v2statepruneblocks")) {
         m_policy.unfinalized_depth = std::max<int>(1, gArgs.GetIntArg("-v2statepruneblocks", 1));
         m_policy.finalized_margin = std::min(m_policy.finalized_margin, m_policy.unfinalized_depth);
@@ -134,20 +135,29 @@ void V2StatePruner::AfterFlush(const CBlockIndex &tip, const CBlockIndex *finali
         if (at && InspectV2StateFile(m_dir, at->GetBlockHash()).complete) break;
         base -= int(interval);
     }
-    if (base <= m_pruned_height) return;
+    const bool rising = base > m_pruned_height;
+    if (!rising && !m_sweep) return;
+    // After a restart, start from 0: a crash part way through a removal may
+    // have left files below the recorded height.
+    const int from = m_sweep ? 0 : m_pruned_height;
+    const int below = rising ? base : m_pruned_height;
 
     std::vector<BlockHash> doomed;
     for (const auto &[hash, block] : index) {
-        if (block.nHeight >= m_pruned_height && block.nHeight < base) doomed.push_back(hash);
+        if (block.nHeight >= from && block.nHeight < below) doomed.push_back(hash);
     }
-    // Record the height first: a crash part way leaves files below it that
-    // the next prune does not revisit, but never a missing file above it.
-    if (!WritePrunedHeight(m_dir, base)) {
-        LogWarning("Could not record the pruned V2 state height %d\n", base);
-        return;
+    // Record the height first: a crash part way leaves files below it,
+    // which the first prune after a restart removes, but never a missing
+    // file above it.
+    if (rising) {
+        if (!WritePrunedHeight(m_dir, base)) {
+            LogWarning("Could not record the pruned V2 state height %d\n", base);
+            return;
+        }
+        LogInfo("Pruning V2 state files below height %d (%u blocks)\n", base, doomed.size());
+        m_pruned_height = base;
     }
-    LogInfo("Pruning V2 state files below height %d (%u blocks)\n", base, doomed.size());
-    m_pruned_height = base;
+    m_sweep = false;
     JoinLocked(lock);
     m_removing = true;
     m_worker = std::thread([this, dir = m_dir, doomed = std::move(doomed)] {

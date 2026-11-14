@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <filesystem>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -641,9 +642,24 @@ BOOST_AUTO_TEST_CASE(pruning_removes_files_below_the_base) {
     BOOST_CHECK_EQUAL(pruner.PrunedHeight(), 30);
 
     // The height is kept on disk, and the tip still loads.
-    V2StatePruner reopened;
+    V2StatePruner reopened{V2PrunePolicy{.finalized_margin = 5, .unfinalized_depth = 20,
+                                         .interval = 10}};
     reopened.Open(dir);
     BOOST_CHECK_EQUAL(reopened.PrunedHeight(), 30);
+    // A crash part way through a removal leaves files below the height.
+    // After a restart they are removed, though the base has not risen.
+    const BlockHash stray_a = chain.Tip().GetAncestor(3)->GetBlockHash();
+    const BlockHash stray_b = chain.Tip().GetAncestor(25)->GetBlockHash();
+    for (const auto &hash : {stray_a, stray_b}) {
+        std::filesystem::copy_file(dir / fs::u8path(chain.Tip().GetBlockHash().GetHex() + ".bin"),
+                                   dir / fs::u8path(hash.GetHex() + ".bin"));
+    }
+    reopened.AfterFlush(chain.Tip(), nullptr, false, IndexOf(chain));
+    reopened.WaitForIdle();
+    BOOST_CHECK_EQUAL(reopened.PrunedHeight(), 30);
+    BOOST_CHECK(!HasFile(dir, stray_a));
+    BOOST_CHECK(!HasFile(dir, stray_b));
+    BOOST_CHECK(HasFile(dir, chain.Tip().GetAncestor(30)->GetBlockHash()));
     Restart(dir);
     BOOST_CHECK(RootOf(chain.Tip().pprev->GetBlockHash()) == expected);
     SetV2StatePersistDir("");
