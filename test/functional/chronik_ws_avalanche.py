@@ -48,7 +48,6 @@ class ChronikWsTest(BitcoinTestFramework):
             "-avaminquorumstake=0",
             "-avaminavaproofsnodecount=0",
             "-chronik",
-            "-enableminerfund",
         ],
     ]
     supports_cli = False
