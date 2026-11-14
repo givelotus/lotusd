@@ -1,6 +1,6 @@
 # Disk state storage candidate
 
-`DiskStateStore` persists both canonical P02 coin records and the collapsed
+`DiskStateStore` persists both canonical state-commitment coin records and the collapsed
 sparse authenticated tree in Bitcoin ABC's bundled LevelDB. The implementation
 uses that library's API directly to keep the isolated review target independent
 of `CDBWrapper`'s node-wide logging/system dependencies. It introduces no new
@@ -20,9 +20,9 @@ network/profile.
 | `U` + block/tip ID | Predecessor/successor heads and ordered before/after values of changed `C`/`N` keys |
 
 Tree summaries distinguish empty, one leaf, and multiple leaves, with the exact
-P02 digest; no global UTXO count or coin-count limit is required. Branch hashes
+State-commitment digest; no global UTXO count or coin-count limit is required. Branch hashes
 include their absolute depth. Zero/one-leaf collapse, little-endian bit order,
-empty hashing, proof bitmap and deepest-first siblings use the existing P02
+empty hashing, proof bitmap and deepest-first siblings use the existing state-commitment
 helpers. Logical prefix keys keep tree position stable as its hash changes.
 
 A single sync `WriteBatch` writes changed coin/tree keys, head, schema identity
@@ -117,7 +117,7 @@ ctest --test-dir build-disk-state --output-on-failure
 ```
 
 The isolated build exposes the reusable `lotus_v2_disk_state` target (storage
-source plus bundled LevelDB linkage); enclosing targets provide existing P02
+source plus bundled LevelDB linkage); enclosing targets provide existing state-commitment
 primitives. Tests compare roots after every one of 4096 inserts and 512 mixed
 delete/insert operations with `IncrementalUtxoSet`, and compare exact inclusion
 and absence proof structures. The database exceeds the 1 KiB block cache by
