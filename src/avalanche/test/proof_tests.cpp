@@ -210,8 +210,9 @@ BOOST_AUTO_TEST_CASE(deserialization) {
          "eceafee036df9385c73be13b0ab51d7358fcb4145f3587ac82b444cf0bf0",
          ProofId::fromHex("706361c6320d9bae8a2a15c7ade994e64414fda84d32f40d09a8"
                           "3094e2ec2582"),
-         // Stake amounts sum above MAX_MONEY (3280755132); score is saturated.
-         Proof::amountToScore(MAX_MONEY),
+         // The stake amounts sum to about 3.3 * 10^15 atoms, below MAX_MONEY,
+         // so the score isn't saturated.
+         3280755132,
          ProofValidationResult::DUPLICATE_STAKE},
         {"Properly signed 3 UTXO proof",
          "c964aa6fde575e4ce8404581c7be874e21023beefdde700a6bc02036335b4df141c8b"
@@ -999,7 +1000,7 @@ BOOST_AUTO_TEST_CASE(amount_to_score) {
     BOOST_CHECK_EQUAL(Proof::amountToScore(PROOF_DUST_THRESHOLD),
                       MIN_VALID_PROOF_SCORE);
     BOOST_CHECK_EQUAL(Proof::amountToScore(MAX_MONEY),
-                      uint32_t((100 * MAX_MONEY) / COIN));
+                      std::numeric_limits<uint32_t>::max());
     BOOST_CHECK_EQUAL(Proof::amountToScore(MAX_MONEY + SATOSHI),
                       Proof::amountToScore(MAX_MONEY));
 }
