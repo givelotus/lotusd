@@ -399,7 +399,7 @@ class OrphanHandlingTest(BitcoinTestFramework):
         node = self.nodes[0]
         peer = node.add_p2p_connection(PeerTxRelayer())
 
-        parent = self.wallet.create_self_transfer(fee_rate=0)
+        parent = self.wallet.create_self_transfer()
         child = self.wallet.create_self_transfer(utxo_to_spend=parent["new_utxo"])
 
         self.log.info(
