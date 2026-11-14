@@ -118,11 +118,11 @@ BOOST_AUTO_TEST_CASE(treasury_output_sum_is_checked) {
         {CTxOut(MAX_MONEY, script), CTxOut(SATOSHI, script)}));
 }
 
-BOOST_AUTO_TEST_CASE(proof_score_saturates) {
-    // One point per 10^6 atoms; MAX_MONEY's score saturates at uint32_t's max.
-    BOOST_CHECK(avalanche::PROOF_SCORE_UNIT == 1'000'000 * SATOSHI);
+BOOST_AUTO_TEST_CASE(proof_score_covers_max_money) {
+    // One point per 2,000 XPI; MAX_MONEY's score fits in uint32_t.
+    BOOST_CHECK(avalanche::PROOF_SCORE_UNIT == 2000 * COIN);
     BOOST_CHECK_EQUAL(avalanche::Proof::amountToScore(MAX_MONEY),
-                      std::numeric_limits<uint32_t>::max());
+                      2'305'843'009U);
     BOOST_CHECK_EQUAL(avalanche::Proof::amountToScore(INT64_MAX_AMOUNT),
                       avalanche::Proof::amountToScore(MAX_MONEY));
     BOOST_CHECK_EQUAL(avalanche::Proof::amountToScore(
