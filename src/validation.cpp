@@ -6991,6 +6991,10 @@ bool Chainstate::DisconnectTip(BlockValidationState &state,
 
     assert(pindexDelete);
     assert(pindexDelete->pprev);
+    // The new tip's V2 state must not have been pruned (every caller).
+    if (const auto refusal = GetV2StatePruner().RefuseReorg(pindexDelete->pprev->nHeight)) {
+        return state.Error(*refusal);
+    }
 
     // Read block from disk.
     std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
@@ -8053,6 +8057,13 @@ bool Chainstate::UnwindBlock(BlockValidationState &state, CBlockIndex *pindex,
     assert(pindex);
     if (pindex->nHeight == 0) {
         return false;
+    }
+    // Nor can a block whose parent's V2 state was pruned: the tip would
+    // need that state. Refused before anything is disconnected.
+    if (WITH_LOCK(::cs_main, return m_chain.Contains(pindex))) {
+        if (const auto refusal = GetV2StatePruner().RefuseReorg(pindex->nHeight - 1)) {
+            return state.Error(*refusal);
+        }
     }
 
     CBlockIndex *to_mark_failed_or_parked = pindex;

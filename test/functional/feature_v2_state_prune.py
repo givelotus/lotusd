@@ -16,7 +16,7 @@ import os
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import strip_placeholder_genesis_warning
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 ARGS = [
     "-v2statecheckpointblocks=10",
@@ -56,6 +56,21 @@ class V2StatePruneTest(BitcoinTestFramework):
             assert not os.path.exists(self.state_file(node, height)), height
         for height in (20, 21, 39, 40):
             assert os.path.exists(self.state_file(node, height)), height
+
+        self.log.info("Invalidating or parking a block below the base is refused")
+        refusal = (
+            "The V2 state below height 20 was pruned, so the node cannot "
+            "reorganize to a chain that forks at height 14."
+        )
+        for call in (node.invalidateblock, node.parkblock):
+            assert_raises_rpc_error(None, refusal, call, node.getblockhash(15))
+            assert_equal(node.getblockcount(), 40)
+        # At the base itself the parent's state is still there.
+        block_21 = node.getblockhash(21)
+        node.invalidateblock(block_21)
+        assert_equal(node.getblockcount(), 20)
+        node.reconsiderblock(block_21)
+        assert_equal(node.getblockcount(), 40)
 
         self.log.info("A heavier chain forking at genesis is refused")
         other = self.nodes[1]
