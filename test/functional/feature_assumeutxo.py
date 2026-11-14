@@ -190,7 +190,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         self.log.info(
             "  - snapshot file with alternated but parsable UTXO data results in different hash"
         )
-        # C17a Coin records begin with the four-byte XPI2 format marker.
+        # Coin records with lifetime metadata begin with the four-byte XPI2 format marker.
         # The first record is a height247 coinbase; the compressed amount
         # follows its two-byte height/coinbase code.
         assert_equal(valid_snapshot_contents[85:93], bytes.fromhex("58504932826f80a6"))
