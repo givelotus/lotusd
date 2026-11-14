@@ -2169,8 +2169,12 @@ void SetupServerArgs(NodeContext &node) {
     argsman.AddArg(
         "-avaminquorumstake",
         strprintf(
-            "Minimum amount of known stake for a usable quorum (default: %s)",
-            FormatMoney(AVALANCHE_DEFAULT_MIN_QUORUM_STAKE)),
+            "Minimum amount of known stake for a usable quorum (default: %s; "
+            "mainnet and testnet: %s)",
+            FormatMoney(AVALANCHE_DEFAULT_MIN_QUORUM_STAKE),
+            FormatMoney(int64_t(lotus::v2::MainnetMonetaryConstants
+                                    .min_quorum_stake) *
+                        SATOSHI)),
         ArgsManager::ALLOW_ANY, OptionsCategory::AVALANCHE);
     argsman.AddArg(
         "-avaminquorumconnectedstakeratio",
@@ -2254,8 +2258,12 @@ void SetupServerArgs(NodeContext &node) {
         OptionsCategory::HIDDEN);
     argsman.AddArg("-avaproofstakeutxodustthreshold",
                    strprintf("Minimum value each stake utxo must have to be "
-                             "considered valid (default: %s)",
-                             avalanche::PROOF_DUST_THRESHOLD),
+                             "considered valid (default: %s; mainnet and "
+                             "testnet: %s)",
+                             FormatMoney(avalanche::PROOF_DUST_THRESHOLD),
+                             FormatMoney(int64_t(lotus::v2::MainnetMonetaryConstants
+                                                     .stake_dust) *
+                                         SATOSHI)),
                    ArgsManager::ALLOW_ANY, OptionsCategory::HIDDEN);
     argsman.AddArg("-avamasterkey",
                    "Master key associated with the proof. If a proof is "
@@ -2925,7 +2933,7 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
         }
 
         if (!chainparams.IsTestChain() &&
-            amount != avalanche::PROOF_DUST_THRESHOLD) {
+            amount != int64_t(chainparams.V2Monetary().stake_dust) * SATOSHI) {
             return InitError(_("Avalanche stake UTXO dust threshold can "
                                "only be set on test chains."));
         }
