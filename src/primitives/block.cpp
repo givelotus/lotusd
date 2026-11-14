@@ -125,8 +125,8 @@ V2StateFileCommit g_v2_state_file_commit;
 // header, which rejects a torn file. Here the directories are synced, so
 // the renames last, and one full flush of the drive's cache (F_FULLFSYNC on
 // macOS, where a full flush per file made 2,000 files take seconds) makes
-// the whole batch durable at once. It is issued on a directory: a file may
-// be removed meanwhile (by the pruner), and the flush covers the whole
+// the whole batch durable at once. It is issued on a directory, since a
+// file may have been removed meanwhile, and the flush covers the whole
 // drive whatever descriptor it is issued on.
 bool SyncV2StateFilesLocked(std::unique_lock<std::mutex> &lock) {
     if (g_v2_state_unsynced.empty()) return true;

@@ -404,8 +404,8 @@ BOOST_AUTO_TEST_CASE(flush_syncs_every_state_file_it_relies_on) {
     fs::remove_all(dir);
 }
 
-// The pruner can remove a state file while a flush is syncing the batch
-// that wrote it. The flush still succeeds: its full flush of the drive's
+// A state file can be removed while a flush is syncing the batch that
+// wrote it. The flush still succeeds: its full flush of the drive's
 // cache is issued on the directory, not on a file that may be gone.
 BOOST_AUTO_TEST_CASE(flush_survives_a_file_removed_meanwhile) {
     const auto dir = m_path_root / "removed-meanwhile";
@@ -414,7 +414,7 @@ BOOST_AUTO_TEST_CASE(flush_survives_a_file_removed_meanwhile) {
     chain.Extend(3);
     SetV2StateSyncObserverForTest([&](const std::filesystem::path &path) {
         if (fs::PathFromString(path.string()) != dir) return;
-        // As the pruner may, once the directory is synced.
+        // Removed meanwhile, once the directory is synced.
         for (const auto &entry : fs::directory_iterator(dir)) fs::remove(entry.path());
     });
     const bool flushed = FlushV2BlockStatesToDisk();
