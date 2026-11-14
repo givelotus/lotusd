@@ -83,9 +83,10 @@ FUZZ_TARGET_INIT(integer, initialize_integer) {
     if (i64 >= 0) {
         Amount satoshis = i64 * SATOSHI;
         if (satoshis <= MAX_MONEY) {
-            const uint64_t compressed_money_amount = CompressAmount(satoshis);
+            const CompressedAmount compressed_money_amount =
+                CompressAmount(satoshis);
             assert(satoshis == DecompressAmount(compressed_money_amount));
-            static const uint64_t compressed_money_amount_max =
+            static const CompressedAmount compressed_money_amount_max =
                 CompressAmount(MAX_MONEY - 1 * SATOSHI);
             assert(compressed_money_amount <= compressed_money_amount_max);
         } else {
