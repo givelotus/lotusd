@@ -88,7 +88,8 @@ std::string V2StateMemoryReportJson(const BlockHash &tip) {
     std::string per;
     // The change lists hold either copies of the inserted coins or
     // references to coins; a referenced coin no tree holds is counted once.
-    auto vectors = [&](const V2BlockStateSnapshot &s) {
+    // Generic, so that only the branch for the list's element type compiles.
+    auto vectors = [&](const auto &s) {
         using Inserted = typename std::remove_cvref_t<decltype(s.inserted_coins)>::value_type;
         erased += s.erased_outpoints.size();
         erased_bytes += DiagAlloc(s.erased_outpoints.capacity() * sizeof(lotus::v2::Outpoint));
