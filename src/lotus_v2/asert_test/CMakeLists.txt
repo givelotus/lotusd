@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 project(lotus_v2_asert_candidate LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-# Standalone P04 candidate. lotusd does not link this target.
+# Standalone ASERT difficulty candidate. lotusd does not link this target.
 find_path(LOTUS_BOOST_INCLUDE boost/multiprecision/cpp_int.hpp
     PATHS /opt/homebrew/opt/boost/include)
 if(NOT LOTUS_BOOST_INCLUDE)

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 The Lotus developers
-// Standalone P04 candidate checks. This does not start lotusd.
+// Standalone ASERT difficulty candidate checks. This does not start lotusd.
 #include "asert_candidate.h"
 
 #include <cstdint>
