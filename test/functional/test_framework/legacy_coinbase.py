@@ -412,6 +412,10 @@ V2_LEGACY_COINBASE_TESTS = {
         "its proofs stake coinbase outputs, and a proof can't stake a native "
         "output yet: proof verification reads only legacy destinations"
     ),
+    "abc_p2p_avalanche_conflicting_orphans.py": (
+        "its proofs stake coinbase outputs, and a proof can't stake a native "
+        "output yet: proof verification reads only legacy destinations"
+    ),
     "abc_p2p_avalanche_treasury_vote.py": (
         "its proofs stake coinbase outputs, and a proof can't stake a native "
         "output yet: proof verification reads only legacy destinations"
