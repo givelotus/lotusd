@@ -6810,9 +6810,15 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                     // that the coins database has reached it.
                     if (const CBlockIndex *coins_best =
                             m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock())) {
+                        // A fast-sync peel still loads the states at and
+                        // below its pivot.
+                        int keep_through = -1;
+                        if (const auto pivot = CoinsDB().GetFastSyncSnapshot()) {
+                            const CBlockIndex *at = m_blockman.LookupBlockIndex(pivot->first);
+                            keep_through = at ? at->nHeight : coins_best->nHeight;
+                        }
                         GetV2StatePruner().AfterFlush(
-                            *coins_best, m_chainman.GetAvalancheFinalizedTip(),
-                            CoinsDB().GetFastSyncSnapshot().has_value(),
+                            *coins_best, m_chainman.GetAvalancheFinalizedTip(), keep_through,
                             m_blockman.m_block_index);
                     }
                     if (metrics) {
