@@ -54,7 +54,7 @@ namespace {
         size_t end = 0;  // IF: ENDIF
     };
 
-    // Genesis allocation for C_account, byte for byte the P03 registry
+    // Genesis allocation for C_account, byte for byte the opcode registry
     // (docs/lotus-v2/tools/opcodes.json, sha256 recorded in
     // vm_test/opcode_coverage.json): 225 assigned bytes, 31 OP_SUCCESS_N.
     // This is a pre-genesis reallocation (67/68 retired, new bytes added);

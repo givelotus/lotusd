@@ -92,7 +92,7 @@ void Ext2Framing() {
           charged.invocation.status == VmStatus::AutomaticSuccess);
     CHECK(VmExt2(0x12) == 0xff12 && IsVmExt2(VmExt2(0)) && !IsVmExt2(0xff));
 }
-// The P03 registry (docs/lotus-v2/tools/opcodes.json) leaves exactly these
+// The opcode registry (docs/lotus-v2/tools/opcodes.json) leaves exactly these
 // 31 single-byte OP_SUCCESS_N; check_opcode_coverage.py checks the registry
 // itself against vm_test/opcode_coverage.json.
 const std::vector<uint8_t> REGISTRY_SUCCESS_BYTES{
