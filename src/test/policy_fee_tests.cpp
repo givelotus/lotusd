@@ -82,7 +82,7 @@ BOOST_AUTO_TEST_CASE(AdaptiveBlockSizeAndFeeHysteresis) {
     ctrl.RecordMempoolBacklog(0ULL, 7001);
     BOOST_CHECK_EQUAL(ctrl.GetRpcAdmissionRatePerKCu(7001), rate_after_block);
 
-    // Marginal P05 burn fee rate rises with block cost and EMA under tight shifts
+    // Marginal burn fee rate rises with block cost and EMA under tight shifts
     const uint64_t burn_rate_1gb =
         lotus::v2::FeeHysteresisController::ComputeMarginalBurnFeeRatePerKCu(
             1'000'000'000ULL, 1'000'000'000ULL, /*linear_shift=*/24,
