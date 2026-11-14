@@ -728,6 +728,11 @@ void SetupServerArgs(NodeContext &node) {
         "interval (default: 2016)",
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
+        "-v2statepruneblocks=<n>",
+        "Prune V2 state files below the newest checkpoint at least <n> blocks "
+        "below the tip when no block is finalized (default: 2016)",
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg(
         "-reversesynchorizon=<n>",
         "Maximum number of historical blocks to reverse-peel below a SnapSync "
         "pivot for shallow reorg safety (0 to peel all the way to Genesis, "
