@@ -4,8 +4,6 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Native mining must never reinterpret a legacy address as native bytecode."""
 
-from pathlib import Path
-
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.key import ECKey
 from test_framework.messages import (
@@ -32,14 +30,6 @@ class NativePayoutTest(BitcoinTestFramework):
         self.num_nodes = 1
         self.setup_clean_chain = True
         self.extra_args = [["-gbtwithoutpeers=1"]]
-
-    def setup_nodes(self):
-        # Exercise the product default, not the inherited legacy fixture default.
-        config = Path(self.options.tmpdir) / "node0" / "lotusd.conf"
-        text = config.read_text(encoding="utf-8")
-        assert "coinbaseversion=2\n" in text
-        config.write_text(text.replace("coinbaseversion=2\n", ""), encoding="utf-8")
-        super().setup_nodes()
 
     def run_test(self):
         node = self.nodes[0]
