@@ -7,7 +7,7 @@ namespace lotus::v2 {
 // 64 domain bytes per digest, plus base and payload bytes. State update charges
 // conservatively cover 27 collapsed sparse-tree levels per key. Asset lookup uses
 // a conservative quadratic comparison bound; no expected hash-table bound.
-// This is an abstract development schedule, not calibrated/frozen P05 costs.
+// This is an abstract development schedule, not calibrated/frozen resource costs.
 // Oracle view copying/rebuilding and repeated checks of authenticated ancestor
 // headers are bookkeeping outside this model. Their implementation overhead
 // remains an uncalibrated measurement gap, not a resource-safety claim.

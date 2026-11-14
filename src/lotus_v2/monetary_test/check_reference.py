@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential P05/P06/C16 arithmetic against the separate Python reference.
+"""Differential resource-cost, issuance and money-limit arithmetic against the separate Python reference.
 
 Usage: check_reference.py NATIVE_TEST_EXE PATH_TO_lotus-v2-reference
 The reference source is supplied explicitly; no source is copied into this tree.
