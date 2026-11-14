@@ -32,7 +32,7 @@ class MiningCoinbaseVersionTest(BitcoinTestFramework):
         address = node.get_deterministic_priv_key().address
         descriptor = f"addr({address})"
 
-        self.log.info("The framework default is a legacy version 2 coinbase")
+        self.log.info("This test opts out to legacy version 2 coinbases")
         [h] = self.generatetoaddress(node, 1, address)
         cb = self.coinbase_of(h)
         assert_equal(cb["version"], 2)
