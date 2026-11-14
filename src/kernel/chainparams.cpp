@@ -441,6 +441,9 @@ public:
         netMagic[3] = 0xc5;
         nDefaultPort = 12605;
         nPruneAfterHeight = opts.fastprune ? 100 : 1000;
+        if (opts.utxo_min_lifespan_blocks) {
+            m_utxo_min_lifespan_blocks = *opts.utxo_min_lifespan_blocks;
+        }
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
 
