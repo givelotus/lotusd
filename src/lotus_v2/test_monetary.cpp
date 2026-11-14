@@ -71,9 +71,11 @@ void HandCalculated() {
     auto lower = P; lower.tail_min = 180;
     Check(AbsoluteTail(lower, 1) == 180 && AbsoluteTail(lower, 9) == 200,
           "lower clipping recovery");
-    auto wide = P; wide.genesis_tail = UINT64_MAX; wide.tail_max = UINT64_MAX;
+    // The widest tail a profile may set is MAX_MONEY.
+    auto wide = P; wide.genesis_tail = MAX_NATIVE_AMOUNT;
+    wide.tail_max = MAX_NATIVE_AMOUNT;
     wide.genesis_work = Hash{1};
-    Check(AbsoluteTail(wide, (Int(1) << 256) - 1) == UINT64_MAX,
+    Check(AbsoluteTail(wide, (Int(1) << 256) - 1) == MAX_NATIVE_AMOUNT,
           "wide numerator clamps before narrowing");
     auto zero = P; zero.genesis_work = {};
     Reject([&] { AbsoluteTail(zero, 9); }, "zero genesis anchor");
