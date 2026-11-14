@@ -7,6 +7,7 @@
 #define BITCOIN_PRIMITIVES_BLOCK_H
 
 #include <array>
+#include <cstdio>
 #include <lotus_v2/header.h>
 #include <lotus_v2/header_history.h>
 #include <lotus_v2/monetary.h>
@@ -268,6 +269,13 @@ uint64_t GetV2StateDirectoryGeneration();
 uint64_t GetV2StateFullFlushesForTest();
 // Tests only: called with each state file and directory a flush syncs.
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer);
+/**
+ * Tests only: called in place of FileCommitToDevice for each state file the
+ * writer hands to the drive, with the file and the name it is about to be
+ * renamed to; returns whether the file was committed.
+ */
+using V2StateFileCommit = std::function<bool(FILE *, const std::filesystem::path &)>;
+void SetV2StateFileCommitForTest(V2StateFileCommit commit);
 // Tests only: called when a load starts rebuilding trees from the files read.
 void SetV2StateRebuildHookForTest(std::function<void()> hook);
 bool GetV2BlockStateSnapshot(

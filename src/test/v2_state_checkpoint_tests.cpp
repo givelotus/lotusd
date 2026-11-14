@@ -17,6 +17,7 @@
 #include <primitives/v2_state_retention.h>
 #include <test/util/setup_common.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <validation.h>
 
 #include <boost/test/unit_test.hpp>
@@ -359,14 +360,27 @@ BOOST_AUTO_TEST_CASE(flush_syncs_every_state_file_it_relies_on) {
         if (synced_path.extension() == ".bin" && fs::exists(synced_path)) ++renamed_before_sync;
         synced.insert(synced_path);
     });
+    // Each file is handed to the drive by the writer, before its rename.
+    size_t committed = 0;
+    size_t renamed_before_commit = 0;
+    SetV2StateFileCommitForTest([&](FILE *file, const std::filesystem::path &final_path) {
+        ++committed;
+        if (std::filesystem::exists(final_path)) ++renamed_before_commit;
+        return FileCommitToDevice(file);
+    });
     IndexedChain chain{200, 0x7700};
     chain.Extend(5);
     const uint64_t full_flushes = GetV2StateFullFlushesForTest();
     BOOST_REQUIRE(FlushV2BlockStatesToDisk());
     chain.Extend(5);
     BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    SetV2StateFileCommitForTest(nullptr);
     SetV2StateSyncObserverForTest(nullptr);
     BOOST_CHECK_EQUAL(renamed_before_sync, 0U);
+    size_t files = 0;
+    for (const auto &entry : fs::directory_iterator(dir)) files += entry.path().extension() == ".bin";
+    BOOST_CHECK_EQUAL(committed, files);
+    BOOST_CHECK_EQUAL(renamed_before_commit, 0U);
     // Syncing a file hands it to the drive; one full flush of the drive's
     // cache per flush makes them durable (F_FULLFSYNC on macOS).
     BOOST_CHECK_EQUAL(GetV2StateFullFlushesForTest() - full_flushes, 2U);
@@ -386,6 +400,26 @@ BOOST_AUTO_TEST_CASE(flush_syncs_every_state_file_it_relies_on) {
     BOOST_TEST_MESSAGE(lost << " unsynced files dropped, " << synced.size() << " synced");
     SetV2StatePersistDir(fs::PathToString(dir));
     BOOST_CHECK(RootOf(tip) == expected);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// The pruner can remove a state file while a flush is syncing the batch
+// that wrote it. The flush still succeeds: its full flush of the drive's
+// cache is issued on the directory, not on a file that may be gone.
+BOOST_AUTO_TEST_CASE(flush_survives_a_file_removed_meanwhile) {
+    const auto dir = m_path_root / "removed-meanwhile";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    IndexedChain chain{200, 0x7d40};
+    chain.Extend(3);
+    SetV2StateSyncObserverForTest([&](const std::filesystem::path &path) {
+        if (fs::PathFromString(path.string()) != dir) return;
+        // As the pruner may, once the directory is synced.
+        for (const auto &entry : fs::directory_iterator(dir)) fs::remove(entry.path());
+    });
+    const bool flushed = FlushV2BlockStatesToDisk();
+    SetV2StateSyncObserverForTest(nullptr);
+    BOOST_CHECK(flushed);
     SetV2StatePersistDir("");
     fs::remove_all(dir);
 }

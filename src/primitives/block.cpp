@@ -109,44 +109,55 @@ std::set<std::filesystem::path> g_v2_state_unsynced;
 // Full flushes of the drive's cache made by flushes (guarded by g_v2_utxo_mutex).
 uint64_t g_v2_state_full_flushes{0};
 std::function<void(const std::filesystem::path &)> g_v2_state_sync_observer;
+// Replaces the writer's FileCommitToDevice for tests (guarded by g_v2_utxo_mutex).
+V2StateFileCommit g_v2_state_file_commit;
 
-// Make the written state files durable. Each file was handed to the drive by
-// its writer before it was renamed into place, so a crash leaves either the
-// old name or the whole new file. Here the directories are synced, so the
-// renames last, and one full flush of the drive's cache (F_FULLFSYNC on
+// Make the written state files durable. Each file was handed to the drive
+// (fsync) by its writer before it was renamed into place. On macOS that
+// fsync does not flush the drive's own cache, so until this batch's full
+// flush a crash can still leave a renamed file torn. That is safe: the
+// coins database records no block whose state needs the file until this
+// flush has succeeded, and a loaded state is checked against its block's
+// header, which rejects a torn file. Here the directories are synced, so
+// the renames last, and one full flush of the drive's cache (F_FULLFSYNC on
 // macOS, where a full flush per file made 2,000 files take seconds) makes
-// the whole batch durable at once.
+// the whole batch durable at once. It is issued on a directory: a file may
+// be removed meanwhile (by the pruner), and the flush covers the whole
+// drive whatever descriptor it is issued on.
 bool SyncV2StateFilesLocked(std::unique_lock<std::mutex> &lock) {
     if (g_v2_state_unsynced.empty()) return true;
     std::set<std::filesystem::path> files;
     files.swap(g_v2_state_unsynced);
     const auto observer = g_v2_state_sync_observer;
-    bool synced = true;
     std::set<std::filesystem::path> dirs;
-    std::optional<std::filesystem::path> last;
     lock.unlock();
     for (const auto &path : files) {
         std::error_code ec;
         // Replaced or removed since: a later write is in the set itself.
         if (!std::filesystem::exists(path, ec)) continue;
-        last = path;
         dirs.insert(path.parent_path());
     }
     for (const auto &dir : dirs) {
         DirectoryCommit(fs::PathFromString(dir.string()));
         if (observer) observer(dir);
     }
-    bool full_flush = false;
-    if (last) {
-        FILE *file = fsbridge::fopen(fs::PathFromString(last->string()), "r+b");
-        full_flush = file && FileCommit(file);
-        if (file) std::fclose(file);
-        synced = full_flush && synced;
+    bool full_flush = dirs.empty();
+    // Where a directory cannot be opened as a file (Windows), any of the
+    // files still there will do.
+    std::vector<std::filesystem::path> targets(dirs.begin(), dirs.end());
+    targets.insert(targets.end(), files.rbegin(), files.rend());
+    for (const auto &target : targets) {
+        if (full_flush) break;
+        const bool is_dir = dirs.count(target) != 0;
+        FILE *file = fsbridge::fopen(fs::PathFromString(target.string()), is_dir ? "r" : "r+b");
+        if (!file) continue;
+        full_flush = FileCommit(file);
+        std::fclose(file);
     }
     lock.lock();
-    if (full_flush) ++g_v2_state_full_flushes;
-    if (!synced) g_v2_state_unsynced.insert(files.begin(), files.end());
-    return synced;
+    if (full_flush && !dirs.empty()) ++g_v2_state_full_flushes;
+    if (!full_flush) g_v2_state_unsynced.insert(files.begin(), files.end());
+    return full_flush;
 }
 
 bool FlushV2BlockStatesToDiskLocked(std::unique_lock<std::mutex> &lock) {
@@ -252,7 +263,8 @@ lotus::v2::MonetaryState InitialV2MonetaryState() {
 // rename it into place. `synced` is told the final name before the rename.
 bool WriteV2BlockStateFile(const std::string &directory, const BlockHash &blockHash,
                            const V2BlockStateSnapshot &snap,
-                           const std::function<void(const std::filesystem::path &)> &synced) {
+                           const std::function<void(const std::filesystem::path &)> &synced,
+                           const V2StateFileCommit &commit) {
     if (directory.empty()) {
         return false;
     }
@@ -330,7 +342,9 @@ bool WriteV2BlockStateFile(const std::string &directory, const BlockHash &blockH
         lotus::v2::EncodeHeaderHistoryFrontier(snap.history_frontier);
     append_u32_le(static_cast<uint32_t>(frontier_bytes.size()));
     buf.insert(buf.end(), frontier_bytes.begin(), frontier_bytes.end());
-    if (!flush_chunk() || std::fflush(out) != 0 || !FileCommitToDevice(out)) return abandon();
+    if (!flush_chunk() || std::fflush(out) != 0) return abandon();
+    // Hand the file to the drive before the rename (a test may watch).
+    if (!(commit ? commit(out, final_path) : FileCommitToDevice(out))) return abandon();
     if (std::fclose(out) != 0) {
         std::filesystem::remove(tmp_path, ec);
         return false;
@@ -349,6 +363,7 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
     const std::string directory = g_v2_state_persist_dir;
     const auto observer = g_v2_state_written_observer;
     const auto sync_observer = g_v2_state_sync_observer;
+    const auto file_commit = g_v2_state_file_commit;
     if (observer) ++g_v2_state_written_calls;
     const auto observer_done = [&] {
         if (observer && --g_v2_state_written_calls == 0) g_v2_state_written_idle.notify_all();
@@ -358,7 +373,7 @@ bool SaveV2BlockStateToDiskLocked(std::unique_lock<std::mutex> &lock,
     try {
         {
             std::lock_guard<std::mutex> io_lock(g_v2_state_io_mutex);
-            written = WriteV2BlockStateFile(directory, blockHash, snapshot, sync_observer);
+            written = WriteV2BlockStateFile(directory, blockHash, snapshot, sync_observer, file_commit);
         }
         if (written && observer) {
             std::error_code ec;
@@ -1254,6 +1269,11 @@ uint64_t GetV2StateFullFlushesForTest() {
 uint64_t GetV2StateDirectoryGeneration() {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     return g_v2_state_directory_generation;
+}
+
+void SetV2StateFileCommitForTest(V2StateFileCommit commit) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    g_v2_state_file_commit = std::move(commit);
 }
 
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer) {
