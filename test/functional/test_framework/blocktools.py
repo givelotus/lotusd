@@ -6,6 +6,7 @@
 import struct
 import time
 import unittest
+from decimal import Decimal
 from typing import Optional, Union
 
 from .currency import RpcCurrency
@@ -19,6 +20,7 @@ from .messages import (
     CTxOut,
     FromHex,
     ToHex,
+    ser_compact_size,
 )
 from .script import (
     OP_1,
@@ -37,9 +39,9 @@ from .util import assert_equal, satoshi_round
 
 # Genesis block data (regtest)
 TIME_GENESIS_BLOCK = 1296688602
-GENESIS_BLOCK_HASH = "277e17de944fb12c7908b04cb1c7013957cdc9dbd0592f9d711f7a88c380fe1d"
-GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d000001000000000000000200000040010000000000000000000000000000ca0a22613683f87b8abce5112e903185ba04294ef4df8e44cfdee6453a9a7aab59f93977bc549d8581018c8d1ad2b89c0b460f15e6da026ea804d4ba0038c1b3"
-GENESIS_CB_TXID = "d46fb7fb2029d32cd8a6d5555a68afbbb263a525a32c02ee53c3a3d795b94909"
+GENESIS_BLOCK_HASH = "675a8b97633efb3c57ebe220a74dc0240a4ab89ba24c8065412e735bb11d1986"
+GENESIS_BLOCK_HEADER = "0000000000000000000000000000000000000000000000000000000000000000ffff7f20dae5494d00000000000000000000020000004001000000000000000000000000000073f5f48c2e9d380db8e6f57a15f67461a55d852f0a9697450b5c98153eeba2cf59f93977bc549d8581018c8d1ad2b89c0b460f15e6da026ea804d4ba0038c1b3"
+GENESIS_CB_TXID = "ed8403307253dcdced1cb3248fc16e2a7640b8997d76ea8f9b6a630ab46bc391"
 GENESIS_CB_PK = (
     "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38"
     "c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"
@@ -100,6 +102,7 @@ def create_block(
     if txlist:
         block.vtx.extend(txlist)
         make_conform_to_ctor(block)
+    fit_coinbase(block)
     block.hashMerkleRoot = block.calc_merkle_root()
     block.update_size()
     return block
@@ -119,8 +122,95 @@ def script_BIP34_coinbase_height(height: int) -> CScript:
 
 
 def get_block_subsidy(height: int) -> int:
-    """The regtest block subsidy in satoshis (GetBlockSubsidy)."""
-    return (5000 * XEC) >> (height // 150)
+    """The regtest block subsidy in atoms (GetBlockSubsidy): a flat 5,000 XPI
+    tail at every height, with no bootstrap reserve."""
+    return 5000 * XEC
+
+
+# The regtest variant of the development profile (network_profile.h).
+REGTEST_MIN_FEE_PER_KB = 1000
+REGTEST_TX_KNEE_SHIFT = 17
+REGTEST_EMA_MIN = 65536
+REGTEST_LINEAR_SHIFT = 64
+REGTEST_QUAD_SHIFT = 32
+
+
+def byte_fee(nbytes: int) -> int:
+    """MIN_FEE_PER_KB applied to a byte count, rounded up."""
+    return (nbytes * REGTEST_MIN_FEE_PER_KB + 999) // 1000
+
+
+def required_underclaim(
+    block: CBlock, *, ema: int = REGTEST_EMA_MIN, burned_fees: int = 0
+) -> int:
+    """The part of its entitlement a block's coinbase must leave unclaimed:
+    max(K, R - burned fees). K is the byte fee of the coinbase, the header, the
+    transaction count and every frame prefix. R is the block's required burn
+    from its cost (the regtest cost stand-ins) and the parent's EMA, which is
+    the floor E_min unless a test has filled blocks."""
+    raws = [tx.serialize() for tx in block.vtx]
+    prefixes = sum(len(ser_compact_size(len(raw))) for raw in raws)
+    k = byte_fee(len(raws[0]) + 134 + 4 + prefixes)
+    cost = 138 + 64 * len(raws)
+    for tx, raw in zip(block.vtx, raws):
+        linear = len(raw) + 64 * (len(tx.vin) + len(tx.vout))
+        cost += linear + ((linear * linear) >> REGTEST_TX_KNEE_SHIFT)
+    r = ((cost * max(ema, REGTEST_EMA_MIN)) >> REGTEST_LINEAR_SHIFT) + (
+        (cost * cost) >> REGTEST_QUAD_SHIFT
+    )
+    return max(k, r - burned_fees)
+
+
+def coinbase_claim(block: CBlock, height: int) -> int:
+    """The most a coinbase claiming no fees may pay in this block."""
+    return get_block_subsidy(height) - required_underclaim(block)
+
+
+def fit_coinbase(block: CBlock):
+    """Give a framework coinbase (create_coinbase without nValue) the subsidy
+    less the block's required underclaim. Run it once the block's transactions
+    are final; CBlock.solve does. A value the test has changed since is left
+    alone, and a merkle root that matched the old coinbase is recomputed."""
+    if not block.vtx:
+        return
+    coinbase = block.vtx[0]
+    if (
+        getattr(coinbase, "_fit_value", None) is None
+        or not coinbase.vout
+        or coinbase.vout[0].nValue != coinbase._fit_value
+    ):
+        return
+    root_was_current = block.hashMerkleRoot == block.calc_merkle_root()
+    others = sum(out.nValue for out in coinbase.vout[1:])
+    coinbase.vout[0].nValue = coinbase_claim(block, coinbase._height) - others
+    coinbase._fit_value = coinbase.vout[0].nValue
+    if root_was_current:
+        block.hashMerkleRoot = block.calc_merkle_root()
+
+
+def coinbase_reward(node, block=None) -> Decimal:
+    """What a block's coinbase claims, in XPI, as the node reports it: the
+    subsidy and fee share less the block's required underclaim. `block` is a
+    height or a block hash; the default is the tip."""
+    if block is None:
+        block = node.getbestblockhash()
+    elif isinstance(block, int):
+        block = node.getblockhash(block)
+    coinbase = node.getblock(block, 2)["tx"][0]
+    return sum((Decimal(str(out["value"])) for out in coinbase["vout"]), Decimal(0))
+
+
+def coinbase_atoms(node, block=None) -> int:
+    """coinbase_reward, in atoms."""
+    return int(coinbase_reward(node, block) * XEC)
+
+
+def coinbase_rewards(node, first: int, last: int) -> Decimal:
+    """The coinbase rewards of the blocks at heights first..last, in XPI."""
+    return sum(
+        (coinbase_reward(node, height) for height in range(first, last + 1)),
+        Decimal(0),
+    )
 
 
 def create_coinbase(
@@ -128,9 +218,12 @@ def create_coinbase(
     pubkey: Optional[bytes] = None,
     *,
     script_pubkey: Optional[bytes] = None,
-    nValue: int = 5000,
+    nValue: Optional[int] = None,
 ) -> CTransaction:
     """Create a coinbase transaction, assuming no miner fees.
+
+    Without nValue (in XPI) the coinbase claims the subsidy less the required
+    underclaim of the block it ends up in (fit_coinbase).
 
     If pubkey is passed in, the coinbase output will be a P2PK output;
     otherwise an anyone-can-spend output."""
@@ -142,10 +235,10 @@ def create_coinbase(
         )
     )
     coinbaseoutput = CTxOut()
-    coinbaseoutput.nValue = nValue * XEC
-    if nValue == 5000:
-        halvings = int(height / 150)  # regtest
-        coinbaseoutput.nValue >>= halvings
+    if nValue is None:
+        coinbaseoutput.nValue = get_block_subsidy(height)
+    else:
+        coinbaseoutput.nValue = nValue * XEC
     if pubkey is not None:
         coinbaseoutput.scriptPubKey = CScript([pubkey, OP_CHECKSIG])
     elif script_pubkey is not None:
@@ -156,6 +249,13 @@ def create_coinbase(
 
     # Make sure the coinbase is at least 100 bytes
     pad_tx(coinbase)
+    if nValue is None:
+        # On its own; fit_coinbase lowers it again once the block is known.
+        block = CBlock()
+        block.vtx = [coinbase]
+        coinbase.vout[0].nValue = coinbase_claim(block, height)
+        coinbase._fit_value = coinbase.vout[0].nValue
+        coinbase._fit_block = fit_coinbase
 
     return coinbase
 

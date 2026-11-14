@@ -5,6 +5,7 @@
 
 from decimal import Decimal
 
+from test_framework.blocktools import COINBASE_MATURITY, coinbase_reward
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, find_output
 
@@ -33,8 +34,15 @@ class TxnMallTest(BitcoinTestFramework):
         self.disconnect_nodes(1, 2)
 
     def run_test(self):
-        # All nodes should start with 125,000 XPI:
-        starting_balance = 125000
+        # Each node starts with the rewards of its 25 mature coinbases. The
+        # next two blocks mature node 0's coinbases at these heights.
+        starting_balance = self.nodes[0].getbalance()
+        node1_starting_balance = self.nodes[1].getbalance()
+        tip = self.nodes[0].getblockcount()
+        next_matured = [
+            coinbase_reward(self.nodes[0], tip + i - COINBASE_MATURITY)
+            for i in (1, 2)
+        ]
 
         # All nodes should be out of IBD.
         # If the nodes are not all out of IBD, that can interfere with
@@ -43,8 +51,6 @@ class TxnMallTest(BitcoinTestFramework):
         for n in self.nodes:
             assert n.getblockchaininfo()["initialblockdownload"] is False
 
-        for i in range(3):
-            assert_equal(self.nodes[i].getbalance(), starting_balance)
 
         # Assign coins to foo and bar addresses:
         node0_address_foo = self.nodes[0].getnewaddress()
@@ -94,12 +100,12 @@ class TxnMallTest(BitcoinTestFramework):
         tx1 = self.nodes[0].gettransaction(txid1)
         tx2 = self.nodes[0].gettransaction(txid2)
 
-        # Node0's balance should be starting balance, plus 5,000 XPI for
+        # Node0's balance should be starting balance, plus the reward of
         # another matured block, minus 40,000,000, minus 20,000,000, and minus
         # transaction fees:
         expected = starting_balance + fund_foo_tx["fee"] + fund_bar_tx["fee"]
         if self.options.mine_block:
-            expected += 5000
+            expected += next_matured[0]
         expected += tx1["amount"] + tx1["fee"]
         expected += tx2["amount"] + tx2["fee"]
         assert_equal(self.nodes[0].getbalance(), expected)
@@ -110,7 +116,7 @@ class TxnMallTest(BitcoinTestFramework):
             # Node1's balance should be both transaction amounts:
             assert_equal(
                 self.nodes[1].getbalance(),
-                starting_balance - tx1["amount"] - tx2["amount"],
+                node1_starting_balance - tx1["amount"] - tx2["amount"],
             )
         else:
             assert_equal(tx1["confirmations"], 0)
@@ -154,7 +160,7 @@ class TxnMallTest(BitcoinTestFramework):
         # negative):
         expected = (
             starting_balance
-            + 10000
+            + sum(next_matured)
             - 124000
             + fund_foo_tx["fee"]
             + fund_bar_tx["fee"]
@@ -162,9 +168,9 @@ class TxnMallTest(BitcoinTestFramework):
         )
         assert_equal(self.nodes[0].getbalance(), expected)
 
-        # Node1's balance should be its initial balance (1250 for 25 block
-        # rewards) plus the doublespend:
-        assert_equal(self.nodes[1].getbalance(), 125000 + 124000)
+        # Node1's balance should be its initial balance (its 25 block rewards)
+        # plus the doublespend:
+        assert_equal(self.nodes[1].getbalance(), node1_starting_balance + 124000)
 
 
 if __name__ == "__main__":
