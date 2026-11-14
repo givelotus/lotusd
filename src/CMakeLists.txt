@@ -700,6 +700,7 @@ add_library(server
 	node/transaction.cpp
 	node/ui_interface.cpp
 	node/v2_block_undo.cpp
+	node/v2_fast_sync_peel.cpp
 	node/v2_fast_sync_serve.cpp
 	node/v2_state_checkpoint.cpp
 	node/v2_state_prune.cpp
@@ -968,6 +969,7 @@ if(BUILD_CHAINSTATE)
 		node/snapshot.cpp
 		node/utxo_snapshot.cpp
 		node/v2_block_undo.cpp
+		node/v2_fast_sync_peel.cpp
 		node/v2_state_checkpoint.cpp
 		node/v2_state_prune.cpp
 		policy/fees.cpp
