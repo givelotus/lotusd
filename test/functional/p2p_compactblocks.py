@@ -154,7 +154,8 @@ class CompactBlocksTest(BitcoinTestFramework):
         self.generate(self.nodes[0], COINBASE_MATURITY)
 
         total_value = block.vtx[0].vout[0].nValue
-        out_value = total_value // 10
+        # Leave a 1,000-atom fee, above the consensus fee floor.
+        out_value = (total_value - 1000) // 10
         tx = CTransaction()
         tx.vin.append(CTxIn(COutPoint(block.vtx[0].txid_int, 0), b""))
         for _ in range(10):
@@ -528,23 +529,31 @@ class CompactBlocksTest(BitcoinTestFramework):
             assert tx.txid_hex in mempool
 
         # Attempt to add an extra transaction that will not make it into the
-        # mempool because it pays no fee
+        # mempool because it conflicts with one already there. No block may
+        # hold a transaction below the fee floor, so the extra transaction
+        # pays a fee and is turned away by the conflict instead.
         utxo = self.utxos.pop(0)
-        tx_no_fee = CTransaction()
-        tx_no_fee.vin.append(CTxIn(COutPoint(utxo[0], utxo[1]), b""))
-        tx_no_fee.vout.append(CTxOut(utxo[2], CScript([OP_TRUE])))
-        pad_tx(tx_no_fee)
+
+        def spend_utxo(fee):
+            tx = CTransaction()
+            tx.vin.append(CTxIn(COutPoint(utxo[0], utxo[1]), b""))
+            tx.vout.append(CTxOut(utxo[2] - fee, CScript([OP_TRUE])))
+            pad_tx(tx)
+            return tx
+
+        test_node.send_and_ping(msg_tx(spend_utxo(1000)))
+        tx_conflict = spend_utxo(2000)
 
         # Check this doesn't make it into the mempool. The tx should be cached
         # into vExtraTxnForCompact and will not be requested when reconstructing
         # the block.
-        with node.assert_debug_log(["min relay fee not met"]):
-            test_node.send_without_ping(msg_tx(tx_no_fee))
+        with node.assert_debug_log(["txn-mempool-conflict"]):
+            test_node.send_without_ping(msg_tx(tx_conflict))
             test_node.sync_with_ping()
-        assert tx_no_fee.txid_hex not in node.getrawmempool()
+        assert tx_conflict.txid_hex not in node.getrawmempool()
 
         # Add this tx to the block
-        block.vtx.append(tx_no_fee)
+        block.vtx.append(tx_conflict)
         make_conform_to_ctor(block)
         block.hashMerkleRoot = block.calc_merkle_root()
         block.solve()

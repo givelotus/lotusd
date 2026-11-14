@@ -79,7 +79,7 @@ BOOST_FIXTURE_TEST_CASE(stakecontender_computeid, TestChain100Setup) {
     ProofId proofid1 = ProofId::fromHex(
         "979dbc3b1351ee12f91f537e04e61fdf93a73d5ebfc317bccd12643b8be87b02");
     BOOST_CHECK_EQUAL(
-        "53abd9d0329bcf06115d4a7a68775ae1184b82341d607dc4a1e4ceb1825bddea",
+        "77d2217e223cac03f1899f0ecf26c238269dc02476b4f00ab9e8c5641c19afe5",
         StakeContenderId(chaintip->GetAncestor(0)->GetBlockHash(), proofid1)
             .ToString());
 

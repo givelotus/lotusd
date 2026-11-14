@@ -77,9 +77,12 @@ class ConfArgsTest(BitcoinTestFramework):
         )
         with open(inc_conf_file_path, "w", encoding="utf-8") as conf:
             conf.write("acceptnonstdtxn=1\n")
+        # Main refuses to start before it reads acceptnonstdtxn: its consensus
+        # constants are not all set yet.
         self.nodes[0].assert_start_raises_init_error(
             extra_args=[f"-conf={main_conf_file_path}", "-allowignoredconf"],
-            expected_msg="Error: acceptnonstdtxn is not currently supported for main chain",
+            expected_msg="Error: Lotus V2 main can't run yet: its consensus constants",
+            match=ErrorMatch.PARTIAL_REGEX,
         )
 
         with open(inc_conf_file_path, "w", encoding="utf-8") as conf:
