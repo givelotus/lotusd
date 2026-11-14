@@ -6,6 +6,7 @@
 #include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
 #include <primitives/v2_header_roots.h>
+#include <primitives/v2_state_retention.h>
 
 #include <algorithm>
 #include <cassert>
@@ -69,6 +70,8 @@ struct V2BlockStateSnapshot {
     // Set when the parent's frontier could not be found, so no state root can
     // be computed for this block. The other fields are then meaningless.
     bool parent_history_frontier_missing{false};
+    // Charged against the cache budget while cached (set on caching).
+    uint64_t retained_bytes{0};
 };
 
 uint64_t PendingValue(const std::vector<lotus::v2::Coin> &coins) {
@@ -104,6 +107,10 @@ std::map<BlockHash, V2BlockStateSnapshot> g_v2_state_snapshots;
 std::list<BlockHash> g_v2_state_lru;
 std::map<BlockHash, std::list<BlockHash>::iterator> g_v2_state_lru_pos;
 std::array<CandidateV2StateCacheEntry, 8> g_v2_candidate_cache{};
+// The state the fast-sync server keeps for peers (see HoldV2ServedState).
+BlockHash g_v2_served_hash{};
+std::shared_ptr<const SmtNode> g_v2_served_root;
+lotus::v2::MonetaryState g_v2_served_monetary{};
 size_t g_v2_candidate_cache_pos = 0;
 uint64_t g_latest_v2_circulating_supply = 0;
 
@@ -220,8 +227,23 @@ bool CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash
     // oldest state nor permit an unbounded stream of new cached hashes.
     const auto generation = g_v2_state_directory_generation;
     const size_t max_entries = g_v2_state_persist_dir.empty() ? 256 : kMaxCachedV2StateSnapshots;
+    // Also keep the bytes the cached states hold under the budget
+    // (primitives/v2_state_retention.h), evicting the oldest first.
+    // Its pending coinbase coins are copies too, charged as inserted coins.
+    snap.retained_bytes = EstimateV2StateRetainedBytes(
+        snap.erased_outpoints.size(),
+        snap.inserted_coins.size() + snap.pending_coinbase.size(),
+        snap.utxo_root ? snap.utxo_root->count : 0);
+    // Only with a state directory: without one an evicted state is lost.
+    const auto over_budget = [&] {
+        if (g_v2_state_persist_dir.empty() ||
+            g_v2_state_snapshots.size() < MIN_CACHED_V2_STATES) return false;
+        uint64_t bytes = snap.retained_bytes;
+        for (const auto &[hash, cached] : g_v2_state_snapshots) bytes += cached.retained_bytes;
+        return bytes > GetV2StateCacheBudget();
+    };
     while (!g_v2_state_snapshots.count(blockHash) &&
-           g_v2_state_snapshots.size() >= max_entries) {
+           (g_v2_state_snapshots.size() >= max_entries || over_budget())) {
         if (g_v2_state_lru.empty()) return false;
         const BlockHash oldest = g_v2_state_lru.front();
         const auto found = g_v2_state_snapshots.find(oldest);
@@ -1166,6 +1188,24 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         slot.tx_count = block.vtx.size();
         slot.transaction_commitment = transaction_commitment;
         slot.snapshot = state;
+        // The candidates (block templates, blocks being checked) are held
+        // beside the cached states: keep them to a quarter of the budget,
+        // dropping the oldest first but never the newest.
+        slot.snapshot.retained_bytes = EstimateV2StateRetainedBytes(
+            state.erased_outpoints.size(), state.inserted_coins.size(),
+            state.utxo_root ? state.utxo_root->count : 0);
+        const size_t slots = g_v2_candidate_cache.size();
+        for (size_t age = slots - 1; age > 0; --age) {
+            uint64_t bytes = 0;
+            for (const auto &entry : g_v2_candidate_cache) {
+                if (entry.valid) bytes += entry.snapshot.retained_bytes;
+            }
+            if (bytes <= GetV2StateCacheBudget() / 4) break;
+            // The slot written `age` writes before this one.
+            auto &old = g_v2_candidate_cache[(g_v2_candidate_cache_pos - 1 + slots - age) % slots];
+            old.valid = false;
+            old.snapshot = {};
+        }
     }
 
     return state;
@@ -1287,8 +1327,34 @@ void SetV2StatePersistDir(const std::string &dir_path) {
         g_v2_state_lru_pos.clear();
         for (auto &slot : g_v2_candidate_cache) {
             slot.valid = false;
+            slot.snapshot = {};
         }
+        g_v2_served_hash = BlockHash();
+        g_v2_served_root.reset();
     }
+}
+
+void HoldV2ServedState(const BlockHash &blockHash, uint64_t generation,
+                       std::shared_ptr<const lotus::v2::SmtNode> utxo_root,
+                       const lotus::v2::MonetaryState &mon_state) {
+    std::shared_ptr<const lotus::v2::SmtNode> replaced;
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (generation != g_v2_state_directory_generation) return;
+    g_v2_served_hash = blockHash;
+    replaced = std::exchange(g_v2_served_root, std::move(utxo_root));
+    g_v2_served_monetary = mon_state;
+    // The replaced tree is freed after the lock is released.
+    lock.unlock();
+}
+
+bool GetV2ServedState(const BlockHash &blockHash,
+                      std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                      lotus::v2::MonetaryState &mon_state_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (g_v2_served_hash.IsNull() || g_v2_served_hash != blockHash) return false;
+    utxo_root_out = g_v2_served_root;
+    mon_state_out = g_v2_served_monetary;
+    return true;
 }
 
 bool FlushV2BlockStatesToDisk() {
@@ -1401,6 +1467,27 @@ void ClearV2StateFileWrittenObserver(const void *owner) {
     g_v2_state_written_owner = nullptr;
     g_v2_state_written_observer = nullptr;
     g_v2_state_written_idle.wait(lock, [] { return g_v2_state_written_calls == 0; });
+}
+
+uint64_t GetV2StateCacheBytes() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    uint64_t bytes = 0;
+    for (const auto &[hash, cached] : g_v2_state_snapshots) bytes += cached.retained_bytes;
+    return bytes;
+}
+
+uint64_t GetV2CandidateCacheBytes() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    uint64_t bytes = 0;
+    for (const auto &entry : g_v2_candidate_cache) {
+        if (entry.valid) bytes += entry.snapshot.retained_bytes;
+    }
+    return bytes;
+}
+
+size_t GetV2StateCacheEntries() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    return g_v2_state_snapshots.size();
 }
 
 uint64_t GetV2StateCoinsCollected() {
