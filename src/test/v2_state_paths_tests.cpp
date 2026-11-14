@@ -660,10 +660,34 @@ BOOST_FIXTURE_TEST_CASE(peel_cost_does_not_depend_on_coin_count, StatePaths) {
     std::shared_ptr<const lotus::v2::SmtNode> child;
     BOOST_REQUIRE(GetV2BlockStateSnapshot(pivot->GetBlockHash(), child, monetary));
     const uint64_t coins_copied = GetV2StateCoinsCollected();
+    // The peel records its progress durably, naming the parent: the
+    // parent's state file and its directory must be synced before that.
+    const BlockHash parent_hash = pivot->pprev->GetBlockHash();
+    const auto parent_file = dir / (parent_hash.GetHex() + ".bin");
+    CCoinsViewDB &coins_db = cs.CoinsDB();
+    bool parent_file_synced = false;
+    bool directory_synced = false;
+    size_t synced_after_progress = 0;
+    SetV2StateSyncObserverForTest([&](const std::filesystem::path &path) {
+        const auto progress = coins_db.GetFastSyncProgress();
+        if (progress && progress->first == parent_hash) {
+            ++synced_after_progress;
+            return;
+        }
+        const auto synced_path = fs::PathFromString(path.string());
+        if (synced_path == parent_file) parent_file_synced = true;
+        if (synced_path == dir) directory_synced = true;
+    });
     Chainstate::FastSyncPeelResult result;
-    BOOST_REQUIRE_MESSAGE(cs.PeelFastSyncBlock(pivot->GetBlockHash(), undo, nullptr, result, error),
-                          error);
+    const bool peeled = cs.PeelFastSyncBlock(pivot->GetBlockHash(), undo, nullptr, result, error);
+    SetV2StateSyncObserverForTest(nullptr);
+    BOOST_REQUIRE_MESSAGE(peeled, error);
     BOOST_CHECK_EQUAL(GetV2StateCoinsCollected() - coins_copied, 0U);
+    BOOST_CHECK(parent_file_synced);
+    BOOST_CHECK(directory_synced);
+    BOOST_CHECK_EQUAL(synced_after_progress, 0U);
+    BOOST_CHECK(cs.CoinsDB().GetFastSyncProgress()->first == parent_hash);
+    BOOST_CHECK_EQUAL(GetV2StateFilesUnsynced(), 0U);
     std::shared_ptr<const lotus::v2::SmtNode> parent;
     BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(pivot->pprev->GetBlockHash(), parent, monetary));
     BOOST_REQUIRE_GT(parent->count, 200'000U);
