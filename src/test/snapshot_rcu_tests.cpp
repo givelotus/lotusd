@@ -10,7 +10,6 @@
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
 #include <lotus_v2/address.h>
-#include <minerfund.h>
 #include <node/miner.h>
 #include <node/snapshot.h>
 #include <pow/pow.h>
@@ -495,15 +494,6 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_o1_and_submitsealedheader) {
         cached_tmpl->next_height);
     std::vector<CTxOut> coinbase_outputs{
         OpTrueOutput(cached_tmpl->block_reward)};
-    const auto minerFundWhitelist = GetMinerFundWhitelist(consensusParams);
-    if (!minerFundWhitelist.empty()) {
-        const Amount minerFundAmount = GetMinerFundAmount(
-            consensusParams, cached_tmpl->block_reward, nullptr);
-        coinbase_outputs[0].nValue -= minerFundAmount;
-        coinbase_outputs.emplace_back(
-            minerFundAmount,
-            GetScriptForDestination(*minerFundWhitelist.begin()));
-    }
     node::SetCoinbaseOutputs(coinbaseTx, coinbase_outputs);
     node::PadCoinbaseToMinSize(coinbaseTx);
 

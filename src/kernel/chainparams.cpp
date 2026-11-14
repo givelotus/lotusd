@@ -206,9 +206,6 @@ public:
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The miner fund is enabled by default on mainnet.
-        consensus.enableMinerFund = true;
-
         // The staking rewards are enabled by default on mainnet.
         consensus.enableStakingRewards = true;
 
@@ -323,9 +320,6 @@ public:
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
 
-        // The miner fund is disabled by default on testnet.
-        consensus.enableMinerFund = false;
-
         // The staking rewards are disabled by default on testnet.
         consensus.enableStakingRewards = false;
 
@@ -429,9 +423,6 @@ public:
 
         // two days
         consensus.nDAAHalfLife = 2 * 24 * 60 * 60;
-
-        // The miner fund is disabled by default on regtest.
-        consensus.enableMinerFund = false;
 
         // The staking rewards are disabled by default on regtest.
         consensus.enableStakingRewards = false;
