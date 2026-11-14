@@ -1072,10 +1072,11 @@ BOOST_AUTO_TEST_CASE(package_cpfp_tests) {
                                  GetVirtualTransactionSize(*tx_parent_rich)));
             BOOST_CHECK_EQUAL(it_child->second.m_result_type,
                               MempoolAcceptResult::ResultType::INVALID);
+            // Paying nothing, it is below the consensus fee floor.
             BOOST_CHECK_EQUAL(it_child->second.m_state.GetResult(),
-                              TxValidationResult::TX_MEMPOOL_POLICY);
-            BOOST_CHECK(it_child->second.m_state.GetRejectReason() ==
-                        "min relay fee not met");
+                              TxValidationResult::TX_CONSENSUS);
+            BOOST_CHECK_EQUAL(it_child->second.m_state.GetRejectReason(),
+                              "bad-txns-fee-floor");
         }
         expected_pool_size += 1;
         BOOST_CHECK_EQUAL(m_node.mempool->size(), expected_pool_size);

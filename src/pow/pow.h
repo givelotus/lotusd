@@ -7,6 +7,8 @@
 #define BITCOIN_POW_POW_H
 
 #include <cstdint>
+#include <optional>
+#include <string>
 
 class arith_uint256;
 struct BlockHash;
@@ -21,6 +23,13 @@ struct Params;
 uint32_t GetNextWorkRequired(const CBlockIndex *pindexPrev,
                              const CBlockHeader *pblock,
                              const CChainParams &chainParams);
+
+/**
+ * Why a node can't run on this network, if it can't: the network leaves a
+ * consensus constant unset (lotus_v2/network_profile.h), or its genesis block
+ * has not been mined.
+ */
+std::optional<std::string> V2NetworkStartupError(const CChainParams &params);
 
 /**
  * Check whether a block hash satisfies the proof-of-work requirement specified

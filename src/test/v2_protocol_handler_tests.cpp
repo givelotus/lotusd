@@ -3410,15 +3410,17 @@ BOOST_AUTO_TEST_CASE(rejected_transaction_checks_do_not_need_the_chain_lock) {
     const CTransactionRef rejected{MakeNonCoinbaseTx(rng, 0x82)};
     BOOST_REQUIRE(rejected);
     {
-        // Zero fee: refused by policy, which puts it in the rejects filter.
+        // An immature coinbase spend: refused without blame to the peer, which
+        // puts it in the rejects filter. It pays a fee, since a transaction
+        // below the fee floor is consensus-invalid and gets the peer dropped.
         LOCK(cs_main);
         const COutPoint &prevout{rejected->vin[0].prevout};
         chainman.ActiveChainstate().CoinsTip().AddCoin(
             prevout,
-            Coin(CTxOut(rejected->GetValueOut(),
+            Coin(CTxOut(rejected->GetValueOut() + 100'000 * SATOSHI,
                         GetScriptForDestination(ScriptHash(
                             MakeRedeemScriptForAttempt(prevout.GetN())))),
-                 /*nHeightIn=*/1, /*Coinbase=*/false),
+                 /*nHeightIn=*/0, /*Coinbase=*/true),
             /*possible_overwrite=*/true);
     }
     std::atomic<bool> interrupt{false};
