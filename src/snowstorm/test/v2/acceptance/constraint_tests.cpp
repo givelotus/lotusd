@@ -388,10 +388,11 @@ BOOST_AUTO_TEST_CASE(T27_effective_conflict_resolution_and_tiebreaks) {
         BOOST_CHECK_EQUAL(find_item(after, ida)->count_in, 0U);
         BOOST_CHECK_EQUAL(find_item(after, ida)->count_out, 0U);
         BOOST_CHECK_EQUAL(find_item(after, idb)->count_in, 1U);
-        BOOST_CHECK(find_item(after, ida)->preference == Preference::in);
+        // v5.41 §8.5 event 3: b, stored IN with a larger margin, takes the role from a, and "A displaced body is
+        // stored OUT".
+        BOOST_CHECK(find_item(after, ida)->preference == Preference::out);
         BOOST_CHECK(body_of(after, b).effective_in);
         BOOST_CHECK(body_of(after, a).blocked_by_conflict);
-        // v5.41 §8.5: a kept member that strictly outranks the incumbent takes the role.
         BOOST_CHECK(is_incumbent(body_of(after, b)));
         BOOST_CHECK(!is_incumbent(body_of(after, a)));
     }
@@ -1125,7 +1126,8 @@ BOOST_AUTO_TEST_CASE(T27_exhaustive_small_conflict_graphs_against_the_model) {
     BOOST_CHECK_GT(total.won_by_order, 0U);
     BOOST_CHECK_GT(total.final_out, 0U);
     BOOST_CHECK_GT(total.unblocked, 0U);
-    BOOST_CHECK_GT(total.in_run_cleared, 0U);
+    // v5.41 §8.5: here an IN run was cleared only when a tie went to the lower incarnation over a set's incumbent.
+    // Held per direct conflict, the incumbent keeps that tie, so the mixed graphs below reach the rule.
 }
 
 // Mutation: closure stopping early, or a child treated as blocked after its parent returned, moves
@@ -1135,6 +1137,7 @@ BOOST_AUTO_TEST_CASE(T27_exhaustive_small_mixed_graphs_against_the_model, SNOWST
     BOOST_CHECK_GT(total.dependency_blocked, 0U);
     BOOST_CHECK_GT(total.won_by_order, 0U);
     BOOST_CHECK_GT(total.unblocked, 0U);
+    BOOST_CHECK_GT(total.in_run_cleared, 0U);
 }
 
 // Mutation: as above, under graphs and sustained churn no hand-picked case reaches.
