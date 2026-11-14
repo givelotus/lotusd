@@ -79,6 +79,56 @@ void SetCoinbaseScript(CMutableTransaction &coinbase, const CScript &script);
 /** Pad the coinbase input so that the transaction is MIN_TX_SIZE bytes. */
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase);
 
+/**
+ * Half of a block's fees burn, and its coinbase leaves at least max(K,
+ * R - the burned fees) of its entitlement unclaimed. Lower the output at
+ * payee_index by whatever the finished coinbase claims beyond that limit. A
+ * native output's size doesn't depend on its value, so the limit holds after.
+ * Throws std::runtime_error if that output is too small to give way.
+ */
+void FitCoinbaseToClaimLimit(CMutableTransaction &coinbase, size_t payee_index,
+                             std::span<const CTransactionRef> transactions,
+                             std::span<const Amount> tx_fees, uint32_t nBits,
+                             const lotus::v2::MonetaryState &parent_mon_state,
+                             size_t expired_swept_count = 0);
+
+/** The Avalanche payees a coinbase pays, besides the miner. */
+struct CoinbasePayees {
+    /** The staking reward winner's script, if there is a winner. */
+    std::optional<CScript> staking;
+    /** The winning treasury slate's committed outputs, or none. */
+    std::vector<CTxOut> treasurySlate;
+};
+
+/** The shares a coinbase pays, decided by PayCoinbaseShares. */
+struct CoinbaseShares {
+    V2CoinbaseClaim claim;
+    /** The staking output's value, zero when the share stays with the miner. */
+    Amount staking;
+    /** The treasury outputs paid (ScaleTreasuryOutputs). */
+    std::vector<CTxOut> treasury;
+    /** The miner's value: the claim limit less the other shares. */
+    Amount miner;
+};
+
+/**
+ * Fill a coinbase shell (CreateCoinbaseShell) with the block's payouts: the
+ * miner at vout[0], then the staking winner and the treasury slate, each its
+ * share of the finished coinbase's share basis (V2CoinbaseClaim). A share
+ * below the dust limit stays with the miner, who also gets the rest of the
+ * claim limit, including the cleaning-crew bounty for the block's
+ * expired_swept_count swept coins (V2BlockExpiredSweep). The coinbase is
+ * padded to MIN_TX_SIZE. Throws std::runtime_error if no coinbase satisfies
+ * the block.
+ */
+CoinbaseShares PayCoinbaseShares(CMutableTransaction &coinbase,
+                                 const CTxOut &minerPayout,
+                                 const CoinbasePayees &payees,
+                                 std::span<const CTransactionRef> transactions,
+                                 std::span<const Amount> tx_fees, uint32_t nBits,
+                                 const lotus::v2::MonetaryState &parent_mon_state,
+                                 size_t expired_swept_count);
+
 struct CBlockTemplateEntry {
     CTransactionRef tx;
     Amount fees;
@@ -92,6 +142,9 @@ struct CBlockTemplate {
     CBlock block;
 
     std::vector<CBlockTemplateEntry> entries;
+
+    /** How the coinbase's claim is shared (PayCoinbaseShares). */
+    CoinbaseShares coinbaseShares;
 };
 
 /** Generate a new block, without valid proof-of-work */

@@ -13,6 +13,7 @@
 #include <consensus/activation.h>
 #include <consensus/amount.h>
 #include <logging.h>
+#include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
 
 #include <vector>
@@ -36,7 +37,11 @@ bool StakingRewardsPolicy::operator()(BlockPolicyValidationState &state) {
         return true;
     }
 
-    const Amount required = GetStakingRewardsAmount(m_blockReward);
+    const Amount required = GetStakingRewardsAmount(m_shareBasis);
+    if (required < int64_t(NodeV2MonetaryProfile().dust_limit) * SATOSHI) {
+        // No output can carry so little: the share stays with the miner.
+        return true;
+    }
     for (auto &o : m_block.vtx[0]->vout) {
         if (o.nValue < required) {
             // This output doesn't qualify because its amount is too low.
@@ -69,8 +74,8 @@ bool StakingRewardsPolicy::operator()(BlockPolicyValidationState &state) {
                                    m_blockIndex.GetBlockHash().ToString()));
 }
 
-Amount GetStakingRewardsAmount(const Amount &coinbaseValue) {
-    return STAKING_REWARD_RATIO * coinbaseValue / 100;
+Amount GetStakingRewardsAmount(const Amount &shareBasis) {
+    return STAKING_REWARD_RATIO * shareBasis / 100;
 }
 
 bool IsStakingRewardsActivated(const Consensus::Params &params,

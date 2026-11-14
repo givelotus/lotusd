@@ -441,9 +441,17 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
     const std::vector<lotus::v2::Coin> &pending_coinbase,
     bool is_tip = true);
-lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
-    const CBlock &block,
-    const lotus::v2::MonetaryState &parent_mon_state);
+/**
+ * The block's monetary transition from its real contents: each ordinary
+ * transaction's native fee (tx_fees, in block order after the coinbase), size,
+ * token outputs and explicit burn; the coinbase's native outputs, burn and
+ * size; the expired coins swept and the native value they burn. Throws
+ * std::invalid_argument naming the rule the block breaks.
+ */
+lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
+    const CBlock &block, const lotus::v2::MonetaryState &parent_mon_state,
+    std::span<const Amount> tx_fees, size_t expired_swept_count = 0,
+    Amount expired_burned = Amount::zero());
 /**
  * The least fee the transaction may pay in a block: the byte fee of its
  * serialization, and at least the burn of its token outputs.
@@ -461,6 +469,36 @@ std::vector<lotus::v2::Coin>
 V2BlockExpiredSweep(const std::shared_ptr<const lotus::v2::SmtNode> &utxo_root,
                     std::span<const CTransactionRef> transactions,
                     uint64_t nHeight);
+
+/**
+ * What a block's coinbase may pay, given its size and outputs (not their
+ * values): `limit`, the most its native outputs may sum to, is the entitlement
+ * plus the cleaning-crew bounty less the required underclaim, max(K, R -
+ * burned fees); `share_basis` is the same without the bounty, the amount the
+ * miner, staker and treasury shares are taken from.
+ */
+struct V2CoinbaseClaim {
+    Amount limit;
+    Amount share_basis;
+};
+/**
+ * The claim of a coinbase for the given block contents; the bounty counts
+ * expired_swept_count swept coins. Throws std::invalid_argument if no
+ * coinbase can satisfy the block.
+ */
+V2CoinbaseClaim V2CoinbaseClaimOf(const CTransaction &coinbase,
+                                  std::span<const CTransactionRef> transactions,
+                                  std::span<const Amount> tx_fees,
+                                  uint32_t nBits,
+                                  const lotus::v2::MonetaryState &parent_mon_state,
+                                  size_t expired_swept_count = 0);
+/** V2CoinbaseClaimOf(...).limit for a block that sweeps no expired coins. */
+Amount V2CoinbaseClaimLimit(const CTransaction &coinbase,
+                            std::span<const CTransactionRef> transactions,
+                            std::span<const Amount> tx_fees, uint32_t nBits,
+                            const lotus::v2::MonetaryState &parent_mon_state);
+/** The share basis of a block whose monetary transition is known. */
+Amount V2CoinbaseShareBasis(const lotus::v2::MonetaryTransition &transition);
 std::shared_ptr<const lotus::v2::SmtNode>
 GetV2BlockUtxoRoot(const BlockHash &blockHash, bool *found_out = nullptr);
 std::optional<CTxOut>

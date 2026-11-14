@@ -26,6 +26,7 @@ Interesting starting states could be loading a snapshot when the current chain t
 import os
 import time
 from dataclasses import dataclass
+from decimal import Decimal
 from shutil import rmtree
 
 from test_framework.blocktools import create_block, create_coinbase
@@ -190,16 +191,16 @@ class AssumeutxoTest(BitcoinTestFramework):
             "  - snapshot file with alternated but parsable UTXO data results in different hash"
         )
         # Coin records with lifetime metadata begin with the four-byte XPI2 format marker.
-        # The first record is a height85 coinbase; the compressed amount and
-        # script prefix follow its two-byte height/coinbase code.
-        assert_equal(valid_snapshot_contents[85:93], bytes.fromhex("58504932812b3200"))
+        # The first record is a height247 coinbase; the compressed amount
+        # follows its two-byte height/coinbase code.
+        assert_equal(valid_snapshot_contents[85:93], bytes.fromhex("58504932826f80a6"))
         cases = [
             # (content, offset, wrong_hash, custom_message)
             # wrong outpoint hash
             [
                 b"\xff" * 32,
                 0,
-                "5bc91dbd5286d9fb5de585e431b489ef7cb574f0e2361657ddca984b04b0cece",
+                "f711368f4d5d0d7e3f323ac8e73cf2b1e02196e4064b29f8f81ea636a0bb3cb2",
                 None,
             ],
             # wrong txid coins count
@@ -221,22 +222,22 @@ class AssumeutxoTest(BitcoinTestFramework):
             [
                 b"\x01",
                 33,
-                "736a2521482e07ee58628c1d4204a56ad6c6b65d69e9a0f52dd7d40d15997303",
+                "30aaf6337b52fa4d05b6baab5d39dc31d2ec8084527e6e595df55c034146c1a9",
                 None,
             ],
             # wrong coin code VARINT((coinbase ? 1 : 0) | (height << 1))
-            # Flip the first coinbase bit while preserving height85.
+            # Flip the first coinbase bit while preserving height247.
             [
-                b"\x81\x2a",
+                b"\x82\x6e",
                 38,
-                "ed64e1e306e927d6570c76c9fb4de1c5533b53f55ed88f9cc57cc7847fc3a2de",
+                "d9a9286cd6651c60a7ad24502b6159303990dfa08af48834c170ad01de583800",
                 None,
             ],
-            # Change height85 to86, preserving the coinbase bit.
+            # Change height247 to 248, preserving the coinbase bit.
             [
-                b"\x81\x2d",
+                b"\x82\x71",
                 38,
-                "1a4a0cf363d8c03426db2235ac08f14c8c9f57f8c81faf4977b1b484c41af617",
+                "640b19b0c526a3d76f50a736bb156e74e0c8bef26ed064441386497db296a223",
                 None,
             ],
             # wrong coin case with height 364 and coinbase 0
@@ -270,7 +271,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             log_msg = (
                 custom_message
                 if custom_message is not None
-                else f"[snapshot] bad snapshot content hash: expected 5cf5aa41cb9cf097f97ab84e8d3db20bb3de176b6694d6567930c2347c42cf85, got {wrong_hash}"
+                else f"[snapshot] bad snapshot content hash: expected e3592bbdfc2553ff452de159b71ea0b7967f592f743f96abc7112af58da4ec5d, got {wrong_hash}"
             )
             expected_error(log_msg=log_msg)
 
@@ -278,7 +279,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         for node in self.nodes[1:4]:
             msg = (
                 "Unable to load UTXO snapshot: The base block header "
-                "(77da4c6738aec02ca27b0abcd9e03544140c2294fde7be55168bd2699a4e18d8) "
+                "(70b402cfa26aa48c092adf6e46b0cf24864fd291e75c739c0ebc08b682227bd1) "
                 "must appear in the headers chain. Make sure all headers are syncing, "
                 "and call loadtxoutset again."
             )
@@ -533,7 +534,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             assert_equal(node.getblockcount(), height - 1)
             msg = (
                 "Unable to load UTXO snapshot: The base block header "
-                "(77da4c6738aec02ca27b0abcd9e03544140c2294fde7be55168bd2699a4e18d8) "
+                "(70b402cfa26aa48c092adf6e46b0cf24864fd291e75c739c0ebc08b682227bd1) "
                 "is part of an invalid chain."
             )
             assert_raises_rpc_error(-32603, msg, node.loadtxoutset, dump_output_path)
@@ -613,7 +614,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         def check_dump_output(output):
             assert_equal(
                 output["txoutset_hash"],
-                "5cf5aa41cb9cf097f97ab84e8d3db20bb3de176b6694d6567930c2347c42cf85",
+                "e3592bbdfc2553ff452de159b71ea0b7967f592f743f96abc7112af58da4ec5d",
             )
             assert_equal(output["nchaintx"], blocks[SNAPSHOT_BASE_HEIGHT].chain_tx)
 
@@ -648,7 +649,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         dump_output4 = n0.dumptxoutset(path="utxos4.dat", rollback=prev_snap_height)
         assert_equal(
             dump_output4["txoutset_hash"],
-            "bc05ddf13698bda21e9c26033592271f58643d7b707593e51b8fbe002efee970",
+            "30280d19db47c3bbfcec2b1e048668e31b860a374ebbefff877c96eaae49e9bf",
         )
         assert sha256sum_file(dump_output["path"]) != sha256sum_file(
             dump_output4["path"]
@@ -761,7 +762,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         }
         privkey = n0.get_deterministic_priv_key().key
         raw_tx = n1.createrawtransaction(
-            [prevout], {getnewdestination()[2]: 2_500}
+            [prevout], {getnewdestination()[2]: prevout["amount"] - Decimal("0.01")}
         )
         signed_tx = n1.signrawtransactionwithkey(raw_tx, [privkey], [prevout])["hex"]
         signed_txid = FromHex(CTransaction(), signed_tx).txid_hex

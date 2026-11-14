@@ -11,7 +11,7 @@ from test_framework.address import (
     SCRIPTSIG_OP_TRUE,
 )
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
-from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.blocktools import COINBASE_MATURITY, coinbase_atoms
 from test_framework.messages import (
     AvalancheVoteError,
     COutPoint,
@@ -86,7 +86,7 @@ class ChronikAvalancheTest(BitcoinTestFramework):
         self.wait_until(lambda: has_finalized_tip(tip))
 
         # Build tx to finalize in a block
-        coinvalue = 5000000000
+        coinvalue = coinbase_atoms(node, coinblock["hash"])
         tx = CTransaction()
         tx.nVersion = 2
         tx.vin = [

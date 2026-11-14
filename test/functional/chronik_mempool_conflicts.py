@@ -11,7 +11,12 @@ from test_framework.address import (
     P2SH_OP_TRUE,
     SCRIPTSIG_OP_TRUE,
 )
-from test_framework.blocktools import COINBASE_MATURITY, create_block, create_coinbase
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    coinbase_atoms,
+    create_block,
+    create_coinbase,
+)
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
@@ -41,7 +46,7 @@ class ChronikMempoolConflicts(BitcoinTestFramework):
             node, COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE
         )
 
-        coinvalue = 5000000000
+        coinvalue = coinbase_atoms(node, coinblock["hash"])
 
         tx1 = CTransaction()
         tx1.vin = [CTxIn(COutPoint(int(cointx, 16), 0), SCRIPTSIG_OP_TRUE)]
