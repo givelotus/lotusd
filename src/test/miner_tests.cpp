@@ -1447,4 +1447,129 @@ BOOST_FIXTURE_TEST_CASE(mainnet_template_pays_no_miner_fund, TestingSetup) {
     BOOST_CHECK_EQUAL(shared.vout[2].nValue, shares.treasury[0].nValue);
 }
 
+namespace {
+struct ShortLifespanSetup : public TestChain100Setup {
+    ShortLifespanSetup()
+        // -regtest so that init's regtest-only check sees the chain.
+        : TestChain100Setup(ChainType::REGTEST,
+                            {"-regtest", "-utxominlifespan=2"}) {}
+};
+} // namespace
+
+// A block built at the height where a coin expires sweeps it and claims the
+// cleaning bounty for it, on top of the subsidy and its half of the fees.
+BOOST_FIXTURE_TEST_CASE(template_at_expiry_height_claims_the_bounty,
+                        ShortLifespanSetup) {
+    const CScript keyScript =
+        GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    const Amount expiringFee = 400 * SATOSHI;
+    const CMutableTransaction expiring = CreateValidMempoolTransaction(
+        m_coinbase_txns[0], 0, 1, coinbaseKey, keyScript,
+        m_coinbase_txns[0]->vout[0].nValue - expiringFee, /*submit=*/false);
+    CreateAndProcessBlock({expiring}, keyScript);
+
+    Chainstate &chainstate = m_node.chainman->ActiveChainstate();
+    const COutPoint expiringOutpoint(expiring.GetId(), 0);
+    const auto created = WITH_LOCK(
+        cs_main, return chainstate.CoinsTip().GetCoin(expiringOutpoint));
+    BOOST_REQUIRE(created);
+    const uint64_t expiry = created->GetExpirationHeight();
+    // Two blocks of minimum lifespan plus one block per atom of fee.
+    BOOST_CHECK_EQUAL(expiry, created->GetHeight() + 2 + 400);
+
+    const int tipHeight = WITH_LOCK(cs_main, return chainstate.m_chain.Height());
+    mineBlocks(int(expiry) - 1 - tipHeight);
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return chainstate.m_chain.Height()),
+                        int(expiry) - 1);
+    BOOST_CHECK(WITH_LOCK(
+        cs_main, return chainstate.CoinsTip().HaveCoin(expiringOutpoint)));
+
+    // A fee of 10,000 atoms leaves 5,000 for the bounty to draw on, so the
+    // bounty for one coin is the full cleaning-crew reward.
+    const Amount fee = 10000 * SATOSHI;
+    CreateValidMempoolTransaction(m_coinbase_txns[1], 0, 2, coinbaseKey,
+                                  keyScript,
+                                  m_coinbase_txns[1]->vout[0].nValue - fee);
+
+    const auto tmpl =
+        node::BlockAssembler(GetConfig(), chainstate, m_node.mempool.get())
+            .CreateNewBlock(OpTrueOutput(Amount::zero()));
+    BOOST_REQUIRE(tmpl);
+    CBlock block = tmpl->block;
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 2U);
+    BOOST_REQUIRE_EQUAL(tmpl->entries[1].fees, fee);
+
+    std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+    lotus::v2::MonetaryState parent_mon_state;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(block.hashPrevBlock,
+                                          parent_utxo_root, parent_mon_state));
+    const auto transactions = std::span(block.vtx).subspan(1);
+    BOOST_CHECK_EQUAL(
+        V2BlockExpiredSweep(parent_utxo_root, transactions, expiry).size(), 1U);
+    const std::vector<Amount> fees{fee};
+    const Amount unswept = V2CoinbaseClaimLimit(*block.vtx[0], transactions,
+                                                fees, block.nBits,
+                                                parent_mon_state);
+    Amount paid = Amount::zero();
+    for (const CTxOut &out : block.vtx[0]->vout) {
+        paid += out.nValue;
+    }
+    BOOST_CHECK_EQUAL(paid, tmpl->coinbaseShares.claim.limit);
+    BOOST_CHECK_EQUAL(paid, unswept + 2000 * SATOSHI);
+
+    const Consensus::Params &params = Params().GetConsensus();
+    while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) {
+        ++block.nNonce;
+    }
+    BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(
+        std::make_shared<const CBlock>(block), true, true, nullptr));
+    LOCK(cs_main);
+    BOOST_CHECK_EQUAL(chainstate.m_chain.Tip()->GetBlockHash(),
+                      block.GetHash());
+    BOOST_CHECK(!chainstate.CoinsTip().HaveCoin(expiringOutpoint));
+}
+
+// The bounty comes out of the burned half of the fees net of token-output
+// burns, G - floor(G/2), not out of floor(F/2): a token output's burn is
+// neither the miner's nor the cleaning crew's.
+BOOST_FIXTURE_TEST_CASE(bounty_draws_on_fees_net_of_token_burns,
+                        TestChain100Setup) {
+    Chainstate &chainstate = m_node.chainman->ActiveChainstate();
+    const auto tmpl =
+        node::BlockAssembler(GetConfig(), chainstate, m_node.mempool.get())
+            .CreateNewBlock(OpTrueOutput(Amount::zero()));
+    BOOST_REQUIRE(tmpl);
+    std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+    lotus::v2::MonetaryState parent_mon_state;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(tmpl->block.hashPrevBlock,
+                                          parent_utxo_root, parent_mon_state));
+
+    // Only its outputs and fee matter here, not whether it spends anything.
+    CMutableTransaction mtx;
+    mtx.nVersion = 7;
+    CTxIn input(COutPoint(TxId(uint256::ONE), 0));
+    input.nFlags = 1;
+    lotus::v2::BranchWitness witness;
+    witness.script = {0x51};
+    input.vWitnesses = {witness};
+    mtx.vin.push_back(std::move(input));
+    const uint8_t opTrue[1] = {V2_OP_TRUE};
+    lotus::v2::Output token = V0LeafV2Output(1000 * SATOSHI, opTrue);
+    token.flags |= lotus::v2::OUTPUT_FLAG_HAS_TOKEN;
+    token.token_id[0] = 1;
+    mtx.vout = {CTxOut::FromV2Output(token), OpTrueOutput(100000 * SATOSHI)};
+    const std::vector<CTransactionRef> txs{MakeTransactionRef(mtx)};
+    // F = 3000; the token output burns 2 * 546, so G = 1908 and the burned
+    // half of G is 954, below both floor(F/2) = 1500 and the 2000 reward.
+    const std::vector<Amount> fees{3000 * SATOSHI};
+    const CTransaction &coinbase = *tmpl->block.vtx[0];
+    const V2CoinbaseClaim plain = V2CoinbaseClaimOf(
+        coinbase, txs, fees, tmpl->block.nBits, parent_mon_state, 0);
+    const V2CoinbaseClaim swept = V2CoinbaseClaimOf(
+        coinbase, txs, fees, tmpl->block.nBits, parent_mon_state, 1);
+    BOOST_CHECK_EQUAL(plain.limit, plain.share_basis);
+    BOOST_CHECK_EQUAL(swept.share_basis, plain.share_basis);
+    BOOST_CHECK_EQUAL(swept.limit - plain.limit, 954 * SATOSHI);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
