@@ -613,10 +613,13 @@ uint64_t g_v2_state_coins_collected{0};
  * given, replaces the lookup (its value may be empty: no check).
  *
  * Locks around the state store (g_v2_utxo_mutex, "the state lock"):
- * - cs_main is never acquired while the state lock is held. This loader
- *   calls the header lookup, which takes cs_main, with the state lock
- *   released, and reads files with it released too (under the I/O mutex
- *   only), abandoning the load if the state directory changed meanwhile.
+ * - cs_main is never acquired while the state lock is held, and this
+ *   loader never waits for cs_main at all: the header it checks a state
+ *   against comes from the header map (primitives/v2_header_roots.h),
+ *   whose mutex is a leaf lock, so a state can be loaded under mempool.cs
+ *   or any other lock. It reads files with the state lock released (under
+ *   the I/O mutex only), abandoning the load if the state directory
+ *   changed meanwhile.
  * - The written-file observer (the checkpointer's count of change files)
  *   is called with the state lock released.
  * - The checkpointer never holds its own mutex while calling into the
