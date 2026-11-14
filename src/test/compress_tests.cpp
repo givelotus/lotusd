@@ -4,24 +4,27 @@
 
 #include <compressor.h>
 #include <script/standard.h>
+#include <streams.h>
 
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
 
 #include <cstdint>
+#include <limits>
+#include <optional>
 
-// amounts 0.00000001 .. 0.00100000
+// amounts 0.000001 .. 0.1 XPI
 #define NUM_MULTIPLES_UNIT 100000
 
-// amounts 0.01 .. 100.00
+// amounts 0.01 .. 100.00 XPI
 #define NUM_MULTIPLES_CENT 10000
 
-// amounts 1 .. 10000
-#define NUM_MULTIPLES_1BCH 10000
+// amounts 1 .. 10000 XPI
+#define NUM_MULTIPLES_1XPI 10000
 
-// amounts 50 .. 21000000
-#define NUM_MULTIPLES_50BCH 420000
+// amounts 50 .. 21000000 XPI
+#define NUM_MULTIPLES_50XPI 420000
 
 BOOST_FIXTURE_TEST_SUITE(compress_tests, BasicTestingSetup)
 
@@ -54,11 +57,11 @@ BOOST_AUTO_TEST_CASE(compress_amounts) {
         BOOST_CHECK(TestEncode(i * CENT));
     }
 
-    for (int64_t i = 1; i <= NUM_MULTIPLES_1BCH; i++) {
+    for (int64_t i = 1; i <= NUM_MULTIPLES_1XPI; i++) {
         BOOST_CHECK(TestEncode(i * COIN));
     }
 
-    for (int64_t i = 1; i <= NUM_MULTIPLES_50BCH; i++) {
+    for (int64_t i = 1; i <= NUM_MULTIPLES_50XPI; i++) {
         BOOST_CHECK(TestEncode(i * 50 * COIN));
     }
 

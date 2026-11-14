@@ -12,7 +12,11 @@ from enum import Enum
 from io import BytesIO
 from struct import pack, unpack
 
-from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    coinbase_reward,
+    coinbase_rewards,
+)
 from test_framework.messages import BLOCK_HEADER_SIZE
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -94,7 +98,7 @@ class RESTTest(BitcoinTestFramework):
         self.generate(self.nodes[0], 1)
         self.generatetoaddress(self.nodes[1], COINBASE_MATURITY, not_related_address)
 
-        assert_equal(self.nodes[0].getbalance(), 5000)
+        assert_equal(self.nodes[0].getbalance(), coinbase_reward(self.nodes[0], 1))
 
         txid = self.nodes[0].sendtoaddress(self.nodes[1].getnewaddress(), 10)
         self.sync_all()
