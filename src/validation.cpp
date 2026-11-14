@@ -6966,6 +6966,17 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         Ticks<MillisecondsDouble>(m_chainman.time_verify) /
             m_chainman.num_blocks_total);
 
+    // The overlay is a local cache of the state the mempool's transactions
+    // reach. A root from it that disagrees with the block's is a local fault,
+    // not evidence against the block: recompute the root from the parent's
+    // state, and let only that result decide.
+    if (used_overlay_state_root && !block.hashStateRoot.IsNull() &&
+        expectedStateRoot != block.hashStateRoot) {
+        LogPrintf("Local fault: the mempool overlay state root disagrees with "
+                  "block %s; recomputing it from the parent state\n",
+                  pindex->GetBlockHash().ToString());
+        used_overlay_state_root = false;
+    }
     if (!used_overlay_state_root) {
         try {
             expectedStateRoot = ComputeV2BlockStateRoot(
