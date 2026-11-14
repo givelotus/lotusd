@@ -353,7 +353,7 @@ bool GetP2PWebSocketListen(const ArgsManager &args) {
 
 std::optional<bilingual_str>
 CheckP2PListenArgs(const ArgsManager &args,
-                   std::vector<bilingual_str> &warnings) {
+                   std::vector<bilingual_str> & /*warnings*/) {
     if (args.GetBoolArg("-p2prawlisten", DEFAULT_P2P_RAW_LISTEN)) {
         return _("Lotus V2 does not accept raw P2P (-p2prawlisten=1)");
     }
@@ -364,43 +364,29 @@ CheckP2PListenArgs(const ArgsManager &args,
         // Nothing is accepted on any transport.
         return std::nullopt;
     }
-    const bool plain{args.GetBoolArg("-p2prawlisten", DEFAULT_P2P_RAW_LISTEN)};
-    const bool ws{GetP2PWebSocketListen(args)};
-    if (plain) {
-        return std::nullopt;
-    }
+    // Listening, so over WebSocket only. Options that only serve raw P2P are
+    // refused rather than silently ignored.
     for (const std::string &bind : args.GetArgs("-bind")) {
         if (bind.ends_with("=onion")) {
-            return _("-bind=...=onion is the target of a Tor onion service, "
-                     "which carries raw P2P, so it cannot be used with "
-                     "-p2prawlisten=0");
+            return _("-bind=...=onion is the target of a Tor onion service "
+                     "for raw P2P, which Lotus V2 does not accept");
         }
     }
-    if (!ws && (!args.GetArgs("-bind").empty() ||
-                !args.GetArgs("-whitebind").empty())) {
-        return _("-bind and -whitebind open P2P port listeners, which would "
-                 "accept nothing with -p2prawlisten=0 and -p2pwslisten=0");
-    }
     if (!args.GetArgs("-externalip").empty()) {
-        return _("-externalip advertises an address for plain P2P, so it "
-                 "cannot be used with -p2prawlisten=0 (use -externaldomain "
-                 "to advertise a WebSocket endpoint)");
+        return _("-externalip advertises an address for raw P2P, which Lotus "
+                 "V2 does not accept (use -externaldomain to advertise a "
+                 "WebSocket endpoint)");
     }
     // Parameter interaction turned these off unless they were set
     // explicitly.
     if (args.GetBoolArg("-listenonion", false)) {
-        return _("-listenonion creates a Tor onion service for plain P2P, so "
-                 "it cannot be used with -p2prawlisten=0");
+        return _("-listenonion creates a Tor onion service for raw P2P, which "
+                 "Lotus V2 does not accept");
     }
     if (args.IsArgSet("-i2psam") &&
         args.GetBoolArg("-i2pacceptincoming", false)) {
-        return _("-i2pacceptincoming accepts plain P2P over I2P, so it "
-                 "cannot be used with -p2prawlisten=0");
-    }
-    if (!ws) {
-        warnings.push_back(
-            _("-p2prawlisten=0 and -p2pwslisten=0: no inbound P2P "
-              "connections will be accepted, as with -listen=0"));
+        return _("-i2pacceptincoming accepts raw P2P over I2P, which Lotus V2 "
+                 "does not accept");
     }
     return std::nullopt;
 }
