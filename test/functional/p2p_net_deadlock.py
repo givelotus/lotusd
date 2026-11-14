@@ -8,6 +8,7 @@ this does not cause a deadlock.
 See https://github.com/bitcoin/bitcoin/pull/27981
 """
 
+from decimal import Decimal
 import threading
 
 from test_framework.blocktools import create_block
@@ -29,7 +30,11 @@ class NetDeadlockTest(BitcoinTestFramework):
         wallet = MiniWallet(node0)
         wallet.rescan_utxos()
 
-        txs = [wallet.create_self_transfer()["tx"] for _ in range(4)]
+        # Padded to about 1 MB, each pays the consensus fee floor of about
+        # 1 XPI.
+        txs = [
+            wallet.create_self_transfer(fee=Decimal("1.1"))["tx"] for _ in range(4)
+        ]
         for tx in txs:
             pad_tx(tx, 999_990)
 

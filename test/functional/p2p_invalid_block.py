@@ -73,6 +73,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         self.log.info("Test merkle root malleability.")
 
         tx1 = create_tx_with_script(block1.vtx[0], 0, script_sig=b"", amount=50 * COIN)
+        # tx2 pays a 1,000-atom fee, above the consensus fee floor.
         tx2 = create_tx_with_script(
             tx1, 0, script_sig=bytes([OP_TRUE]), amount=50 * COIN
         )

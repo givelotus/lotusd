@@ -7,6 +7,8 @@
 #define BITCOIN_KERNEL_CHAINPARAMS_H
 
 #include <consensus/params.h>
+#include <lotus_v2/network_profile.h>
+#include <lotus_v2/sparse_state.h>
 #include <netaddress.h>
 #include <primitives/block.h>
 #include <protocol.h>
@@ -150,6 +152,10 @@ public:
     const CCheckpointData &Checkpoints() const { return checkpointData; }
     //! Lotus V2 chain id committed by block ids, state roots and PoW.
     const lotus::v2::ChainId &V2ChainId() const { return m_v2_chain_id; }
+    /** Monetary, resource and stake constants (lotus_v2/network_profile.h). */
+    const lotus::v2::NetworkMonetaryConstants &V2Monetary() const {
+        return *m_v2_monetary;
+    }
     //! Whether this network's genesis block is a pre-launch placeholder.
     bool IsPlaceholderGenesis() const { return m_is_placeholder_genesis; }
 
@@ -200,6 +206,8 @@ protected:
     bool m_is_mockable_chain;
     CCheckpointData checkpointData;
     lotus::v2::ChainId m_v2_chain_id{};
+    const lotus::v2::NetworkMonetaryConstants *m_v2_monetary{
+        &lotus::v2::RegtestMonetaryConstants};
     bool m_is_placeholder_genesis{false};
     std::vector<AssumeutxoData> m_assumeutxo_data;
     ChainTxData chainTxData;

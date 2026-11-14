@@ -1932,6 +1932,15 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     TxValidationState &state = ws.m_state;
     const unsigned int nSize = tx.GetTotalSize();
 
+    // No block may hold a transaction paying less than the consensus fee
+    // floor, so the mempool doesn't take one either, whatever its priority.
+    if (const Amount floor{V2OrdinaryFeeFloor(tx)}; ws.m_base_fees < floor) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-fee-floor",
+                             strprintf("%d < %d", ws.m_base_fees / SATOSHI,
+                                       floor / SATOSHI));
+    }
+
     // Set entry_sequence to 0 when bypass_limits is used; this allows txs from
     // a block reorg to be marked earlier than any child txs that were already
     // in the mempool. Transactions that were in the mempool before the reorg
