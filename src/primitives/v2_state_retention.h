@@ -34,14 +34,6 @@ static constexpr size_t MIN_CACHED_V2_STATES{2};
  */
 uint64_t EstimateV2StateRetainedBytes(uint64_t erased, uint64_t inserted, uint64_t coins);
 
-/**
- * Bytes held outside the cache that count against the same budget: the
- * whole tree the fast-sync server keeps for peers (charged as a state of
- * all its coins inserted). The cache then holds less.
- */
-void SetV2StateServedBytes(uint64_t bytes);
-uint64_t GetV2StateServedBytes();
-
 /** The budget (set by -v2statecachebytes; tests set it directly). */
 void SetV2StateCacheBudget(uint64_t bytes);
 uint64_t GetV2StateCacheBudget();

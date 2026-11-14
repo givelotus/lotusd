@@ -302,6 +302,19 @@ using V2StateFileWrittenObserver =
 void SetV2StateFileWrittenObserver(const void *owner, V2StateFileWrittenObserver observer);
 void ClearV2StateFileWrittenObserver(const void *owner);
 /**
+ * The state the fast-sync server keeps for its peers, apart from the cache
+ * and outside its byte budget: at most one, replaced by the next, and
+ * dropped when the state directory is replaced. A state loaded before the
+ * directory was replaced (`generation`, from GetV2StateDirectoryGeneration)
+ * is not held.
+ */
+void HoldV2ServedState(const BlockHash &blockHash, uint64_t generation,
+                       std::shared_ptr<const lotus::v2::SmtNode> utxo_root,
+                       const lotus::v2::MonetaryState &mon_state);
+bool GetV2ServedState(const BlockHash &blockHash,
+                      std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                      lotus::v2::MonetaryState &mon_state_out);
+/**
  * Load a state stored as one complete file (a checkpoint or an imported
  * pivot) without adding it to the cache, so a peer's request cannot evict
  * the node's own states; a state already cached is returned from the cache.

@@ -90,6 +90,10 @@ std::map<BlockHash, V2BlockStateSnapshot> g_v2_state_snapshots;
 std::list<BlockHash> g_v2_state_lru;
 std::map<BlockHash, std::list<BlockHash>::iterator> g_v2_state_lru_pos;
 std::array<CandidateV2StateCacheEntry, 8> g_v2_candidate_cache{};
+// The state the fast-sync server keeps for peers (see HoldV2ServedState).
+BlockHash g_v2_served_hash{};
+std::shared_ptr<const SmtNode> g_v2_served_root;
+lotus::v2::MonetaryState g_v2_served_monetary{};
 size_t g_v2_candidate_cache_pos = 0;
 uint64_t g_latest_v2_circulating_supply = 0;
 
@@ -215,7 +219,7 @@ bool CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash
     const auto over_budget = [&] {
         if (g_v2_state_persist_dir.empty() ||
             g_v2_state_snapshots.size() < MIN_CACHED_V2_STATES) return false;
-        uint64_t bytes = snap.retained_bytes + GetV2StateServedBytes();
+        uint64_t bytes = snap.retained_bytes;
         for (const auto &[hash, cached] : g_v2_state_snapshots) bytes += cached.retained_bytes;
         return bytes > GetV2StateCacheBudget();
     };
@@ -1253,7 +1257,32 @@ void SetV2StatePersistDir(const std::string &dir_path) {
             slot.valid = false;
             slot.snapshot = {};
         }
+        g_v2_served_hash = BlockHash();
+        g_v2_served_root.reset();
     }
+}
+
+void HoldV2ServedState(const BlockHash &blockHash, uint64_t generation,
+                       std::shared_ptr<const lotus::v2::SmtNode> utxo_root,
+                       const lotus::v2::MonetaryState &mon_state) {
+    std::shared_ptr<const lotus::v2::SmtNode> replaced;
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (generation != g_v2_state_directory_generation) return;
+    g_v2_served_hash = blockHash;
+    replaced = std::exchange(g_v2_served_root, std::move(utxo_root));
+    g_v2_served_monetary = mon_state;
+    // The replaced tree is freed after the lock is released.
+    lock.unlock();
+}
+
+bool GetV2ServedState(const BlockHash &blockHash,
+                      std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
+                      lotus::v2::MonetaryState &mon_state_out) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    if (g_v2_served_hash.IsNull() || g_v2_served_hash != blockHash) return false;
+    utxo_root_out = g_v2_served_root;
+    mon_state_out = g_v2_served_monetary;
+    return true;
 }
 
 bool FlushV2BlockStatesToDisk() {

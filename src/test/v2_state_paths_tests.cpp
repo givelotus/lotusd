@@ -1232,10 +1232,10 @@ BOOST_FIXTURE_TEST_CASE(damaged_newest_checkpoint_is_read_once, StatePaths) {
     gArgs.ClearForcedArg("-v2statecheckpointblocks");
 }
 
-// The checkpoint a server keeps for fast-sync peers is a whole tree, held
-// apart from the node's cache. It counts against the same byte budget, so
-// serving peers cannot take the node over its memory limit.
-BOOST_FIXTURE_TEST_CASE(served_checkpoint_counts_against_the_byte_budget, StatePaths) {
+// The checkpoint a server keeps for fast-sync peers is a whole tree read
+// from its file. It is held apart from the cache and outside its byte
+// budget, so serving peers leaves the node's own cache its normal size.
+BOOST_FIXTURE_TEST_CASE(serving_a_checkpoint_leaves_the_cache_its_size, StatePaths) {
     Fund(4);
     MineForward(Payments(2));
     const auto *a = Tip();
@@ -1257,13 +1257,20 @@ BOOST_FIXTURE_TEST_CASE(served_checkpoint_counts_against_the_byte_budget, StateP
     lotus::v2::UtxoRootsMessage roots;
     std::string error;
     BOOST_REQUIRE_MESSAGE(ServeV2UtxoRoots(*m_node.chainman, request, roots, error), error);
-    // A budget the served tree alone fills: the node keeps only the
-    // minimum of its own states.
+    // A budget the served tree alone would fill, were it charged: the
+    // node's own states, much smaller, all stay cached.
     SetV2StateCacheBudget(EstimateV2StateRetainedBytes(0, coins.size(), coins.size()));
     for (int i = 0; i < 6; ++i) MineForward(Payments(1));
-    BOOST_CHECK_LE(GetV2StateCacheEntries(), MIN_CACHED_V2_STATES);
+    BOOST_CHECK_GE(GetV2StateCacheEntries(), 6U);
     SetV2StateCacheBudget(DEFAULT_V2_STATE_CACHE_BYTES);
+    // Replacing the state directory frees the served tree.
+    std::shared_ptr<const lotus::v2::SmtNode> served;
+    BOOST_REQUIRE(GetV2ServedState(a->GetBlockHash(), served, monetary));
+    const std::weak_ptr<const lotus::v2::SmtNode> held = served;
+    served.reset();
+    BOOST_CHECK(!held.expired());
     SetV2StatePersistDir("");
+    BOOST_CHECK(held.expired());
     gArgs.ClearForcedArg("-v2statecheckpointblocks");
 }
 
