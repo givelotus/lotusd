@@ -988,9 +988,8 @@ static RPCHelpMan decodepsbt() {
                     UniValue out(UniValue::VOBJ);
 
                     out.pushKV("amount", txout.nValue);
-                    if (MoneyRange(txout.nValue) &&
-                        MoneyRange(total_in + txout.nValue)) {
-                        total_in += txout.nValue;
+                    if (const auto sum = MoneySum(total_in, txout.nValue)) {
+                        total_in = *sum;
                     } else {
                         // Hack to just not show fee later
                         have_all_utxos = false;
@@ -1112,9 +1111,9 @@ static RPCHelpMan decodepsbt() {
                 outputs.push_back(std::move(out));
 
                 // Fee calculation
-                if (MoneyRange(psbtx.tx->vout[i].nValue) &&
-                    MoneyRange(output_value + psbtx.tx->vout[i].nValue)) {
-                    output_value += psbtx.tx->vout[i].nValue;
+                if (const auto sum =
+                        MoneySum(output_value, psbtx.tx->vout[i].nValue)) {
+                    output_value = *sum;
                 } else {
                     // Hack to just not show fee later
                     have_all_utxos = false;
