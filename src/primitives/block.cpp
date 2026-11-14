@@ -684,6 +684,7 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
 
     std::shared_ptr<const lotus::v2::SmtNode> running_root = base_root;
     std::vector<std::pair<BlockHash, V2BlockStateSnapshot>> rebuilt;
+    V2BlockStateSnapshot result;
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
         if (!it->is_delta) {
             running_root.reset();
@@ -714,28 +715,44 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
         // replaying the whole delta history again for every disconnected tip.
         built.persisted_to_disk = true;
         if (it + 1 == chain.rend()) {
-            snap = built;
+            result = built;
         }
         if (static_cast<size_t>(chain.rend() - it) <= max_cached) {
             rebuilt.emplace_back(it->block_hash, std::move(built));
         }
     }
-    if (header) {
+    const auto matches = [](const V2BlockStateSnapshot &state,
+                            const std::pair<uint64_t, uint256> &committed) {
         const lotus::v2::Hash root = lotus::v2::StateRoot(
-            GetActiveV2ChainId(), header->first, lotus::v2::SmtRoot(snap.utxo_root),
-            snap.mon_state);
-        if (!std::equal(root.begin(), root.end(), header->second.begin())) {
-            LogError("V2 state files for block %s do not match its header: the "
-                     "state directory is damaged\n",
-                     blockHash.ToString());
-            return false;
-        }
+            GetActiveV2ChainId(), committed.first, lotus::v2::SmtRoot(state.utxo_root),
+            state.mon_state);
+        return std::equal(root.begin(), root.end(), committed.second.begin());
+    };
+    if (header && !matches(result, *header)) {
+        // The caller gets nothing of a state that failed its check.
+        LogError("V2 state files for block %s do not match its header: the "
+                 "state directory is damaged\n",
+                 blockHash.ToString());
+        return false;
     }
     for (auto &[hash, state] : rebuilt) {
+        // Each rebuilt state kept in the cache is checked against its own
+        // header too (one hash each): a damaged earlier file can leave the
+        // requested state right and an intermediate one wrong.
+        if (hash != blockHash) {
+            const auto committed = LookupV2HeaderRoot(hash);
+            if (committed && !matches(state, *committed)) {
+                LogError("V2 state files for block %s do not match its header: the "
+                         "state directory is damaged\n",
+                         hash.ToString());
+                continue;
+            }
+        }
         if (!CacheV2BlockStateLocked(lock, hash, std::move(state))) {
             throw V2StateCacheError("Unable to cache reconstructed V2 state");
         }
     }
+    snap = std::move(result);
     LogInfo("Loaded V2 state %s from %u state files\n", blockHash.ToString(), chain.size());
     return true;
 }
