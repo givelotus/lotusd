@@ -45,15 +45,15 @@ class TestP2PConn(P2PInterface):
 class FeeFilterTest(BitcoinTestFramework):
     num_nodes = 2
     noban_tx_relay = True
-    # We lower the various required feerates for this test
-    # to catch a corner-case where feefilter used to slightly undercut
-    # mempool and wallet feerate calculation based on GetFee
+    # We set the various required feerates to the consensus fee floor,
+    # 1 sat/byte, to catch a corner-case where feefilter used to slightly
+    # undercut mempool and wallet feerate calculation based on GetFee
     # rounding down 3 places, leading to stranded transactions.
     # See issue #16499
     extra_args = [
         [
-            "-minrelaytxfee=0.0001",
-            "-mintxfee=0.0001",
+            "-minrelaytxfee=0.001",
+            "-mintxfee=0.001",
         ]
     ] * num_nodes
 
@@ -90,9 +90,9 @@ class FeeFilterTest(BitcoinTestFramework):
 
         conn = self.nodes[0].add_p2p_connection(TestP2PConn())
 
-        self.log.info("Test txs paying 0.2 sat/byte are received by test connection")
+        self.log.info("Test txs paying 2 sat/byte are received by test connection")
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("0.0002"), from_node=node1)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.002"), from_node=node1)[
                 "txid"
             ]
             for _ in range(3)
@@ -100,12 +100,12 @@ class FeeFilterTest(BitcoinTestFramework):
         conn.wait_for_invs_to_match(txids)
         conn.clear_invs()
 
-        # Set a fee filter of 0.15 sat/byte on test connection
-        conn.send_and_ping(msg_feefilter(150))
+        # Set a fee filter of 1.5 sat/byte on test connection
+        conn.send_and_ping(msg_feefilter(1500))
 
-        self.log.info("Test txs paying 0.15 sat/byte are received by test connection")
+        self.log.info("Test txs paying 1.5 sat/byte are received by test connection")
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("0.00015"), from_node=node1)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.0015"), from_node=node1)[
                 "txid"
             ]
             for _ in range(3)
@@ -114,10 +114,10 @@ class FeeFilterTest(BitcoinTestFramework):
         conn.clear_invs()
 
         self.log.info(
-            "Test txs paying 0.1 sat/byte are no longer received by test connection"
+            "Test txs paying 1.1 sat/byte are no longer received by test connection"
         )
         txids = [
-            miniwallet.send_self_transfer(fee_rate=Decimal("0.0001"), from_node=node1)[
+            miniwallet.send_self_transfer(fee_rate=Decimal("0.0011"), from_node=node1)[
                 "txid"
             ]
             for _ in range(3)

@@ -51,7 +51,8 @@ class ChronikShutdown(BitcoinTestFramework):
                 for split_idx in range(32):
                     fan_tx = CTransaction()
                     fan_tx.vin = [CTxIn(COutPoint(split_tx.txid_int, split_idx))]
-                    fan_tx.vout = [CTxOut(1000, CScript([OP_TRUE]))] * 250
+                    # 900-atom outputs leave a fee above the fee floor.
+                    fan_tx.vout = [CTxOut(900, CScript([OP_TRUE]))] * 250
                     txs.append(fan_tx)
                     fan_outpoints.extend(
                         COutPoint(fan_tx.txid_int, k) for k in range(250)

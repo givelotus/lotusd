@@ -3,6 +3,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import time
+from decimal import Decimal
 
 from test_framework.messages import (
     MSG_TX,
@@ -186,15 +187,22 @@ class OrphanHandlingTest(BitcoinTestFramework):
         peer2 = node.add_p2p_connection(PeerTxRelayer())
 
         self.log.info("Test orphan handling when a parent is known to be invalid")
-        parent_low_fee = self.wallet_p2pk.create_self_transfer(fee_rate=0)
+        # A transaction below the fee floor is consensus-invalid and gets the
+        # peer disconnected, so the rejected parent is a mempool conflict.
+        utxo = self.wallet_p2pk.get_utxo()
+        self.wallet_p2pk.send_self_transfer(from_node=node, utxo_to_spend=utxo)
+        parent_conflict = self.wallet_p2pk.create_self_transfer(
+            utxo_to_spend=utxo, fee_rate=Decimal("0.02")
+        )
         parent_other = self.wallet_p2pk.create_self_transfer()
         child = self.wallet_p2pk.create_self_transfer_multi(
-            utxos_to_spend=[parent_other["new_utxo"], parent_low_fee["new_utxo"]]
+            utxos_to_spend=[parent_other["new_utxo"], parent_conflict["new_utxo"]]
         )
 
-        # Relay the parent. It should be rejected because it pays 0 fees.
-        self.relay_transaction(peer1, parent_low_fee["tx"])
-        assert parent_low_fee["txid"] not in node.getrawmempool()
+        # Relay the parent. It should be rejected because it conflicts with a
+        # mempool transaction.
+        self.relay_transaction(peer1, parent_conflict["tx"])
+        assert parent_conflict["txid"] not in node.getrawmempool()
 
         # Relay the child. It should not be accepted because it has missing
         # inputs. Its parent should not be requested because its txid has been
@@ -212,7 +220,7 @@ class OrphanHandlingTest(BitcoinTestFramework):
         self.nodes[0].bumpmocktime(GETDATA_TX_INTERVAL)
         peer1.assert_never_requested(int(parent_other["txid"], 16))
         peer2.assert_never_requested(int(parent_other["txid"], 16))
-        peer2.assert_never_requested(int(parent_low_fee["txid"], 16))
+        peer2.assert_never_requested(int(parent_conflict["txid"], 16))
 
     @cleanup
     def test_orphan_multiple_parents(self):
@@ -391,7 +399,7 @@ class OrphanHandlingTest(BitcoinTestFramework):
         node = self.nodes[0]
         peer = node.add_p2p_connection(PeerTxRelayer())
 
-        parent = self.wallet.create_self_transfer(fee_rate=0)
+        parent = self.wallet.create_self_transfer()
         child = self.wallet.create_self_transfer(utxo_to_spend=parent["new_utxo"])
 
         self.log.info(
