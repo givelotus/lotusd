@@ -319,6 +319,7 @@ enum class ConservationFailure {
     NativeInflation,       // native outputs exceed native inputs
     MintWithoutDelta,      // a mint input whose token has no positive delta
     TokenInflation,        // a positive token delta without a mint input
+    MintTooLarge,          // a mint amount above MAX_AMOUNT (C16a)
 };
 
 // Generic names of the conservation failures (callers may map the code to

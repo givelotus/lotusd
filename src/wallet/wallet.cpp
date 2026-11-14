@@ -1565,11 +1565,13 @@ Amount CWallet::GetDebit(const CTransaction &tx,
                          const isminefilter &filter) const {
     Amount nDebit = Amount::zero();
     for (const CTxIn &txin : tx.vin) {
-        nDebit += GetDebit(txin, filter);
-        if (!MoneyRange(nDebit)) {
+        const std::optional<Amount> sum =
+            MoneySum(nDebit, GetDebit(txin, filter));
+        if (!sum) {
             throw std::runtime_error(std::string(__func__) +
                                      ": value out of range");
         }
+        nDebit = *sum;
     }
 
     return nDebit;
