@@ -424,7 +424,7 @@ lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
     std::span<const Amount> tx_fees, size_t expired_swept_count = 0,
     Amount expired_burned = Amount::zero());
 /**
- * The least fee the transaction may pay in a block (C14b): the byte fee of its
+ * The least fee the transaction may pay in a block: the byte fee of its
  * serialization, and at least the burn of its token outputs.
  */
 Amount V2OrdinaryFeeFloor(const CTransaction &tx);

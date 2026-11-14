@@ -99,7 +99,7 @@ BOOST_AUTO_TEST_CASE(mainnet_and_testnet_use_set_a) {
         BOOST_CHECK_EQUAL(*c->ema_shift, 10U);
         BOOST_CHECK_EQUAL(c->min_fee_per_kb, 1'000U);
         BOOST_CHECK_EQUAL(c->dust_limit, 546U);
-        BOOST_CHECK_EQUAL(2 * c->dust_limit, 1'092U); // C14a token burn
+        BOOST_CHECK_EQUAL(2 * c->dust_limit, 1'092U); // token-output burn
         BOOST_CHECK_EQUAL(*c->initial_ema, uint64_t{1} << 34);
         BOOST_CHECK_EQUAL(*c->ema_min, uint64_t{1} << 34);
         BOOST_CHECK_EQUAL(c->cleaning_crew_reward, 2'000U);
@@ -147,7 +147,7 @@ BOOST_AUTO_TEST_CASE(networks_with_unset_constants_refuse_to_start) {
     BOOST_CHECK_NO_THROW(GetDefaultV2MonetaryProfile());
 }
 
-// C16a: the whole reserve plus T_max in every block for 1,000 years stays
+// The whole reserve plus T_max in every block for 1,000 years stays
 // below MAX_MONEY = 2^62 atoms.
 BOOST_AUTO_TEST_CASE(set_a_is_within_the_issuance_bound) {
     static_assert(MAX_MONEY == int64_t(MAX_NATIVE_AMOUNT) * SATOSHI);

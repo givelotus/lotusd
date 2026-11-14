@@ -18,7 +18,7 @@ namespace lotus::v2 {
  * place a network's values are written down; the node, the mempool and block
  * building all read them from here.
  *
- * Issuance (P06): R_0, k_boot, T_g, T_min, T_max and W_g. Resources (P05):
+ * Issuance: R_0, k_boot, T_g, T_min, T_max and W_g. Resources:
  * S_tx_knee, w, E_0, E_min, S_linear, S_quad, the cu weights and C_envelope.
  *
  * A field that is std::nullopt is a constant the specification hasn't fixed
@@ -42,14 +42,14 @@ struct NetworkMonetaryConstants {
     std::optional<uint32_t> linear_shift;  // S_linear
     std::optional<uint32_t> quad_shift;    // S_quad
 
-    // The P05 cu weights and C_envelope are not fixed for any launch network.
+    // The cu weights and C_envelope are not fixed for any launch network.
     // A development network may instead use these labelled stand-ins:
     // L = serialized bytes + 64 * (inputs + outputs), and
     // C_envelope = 138 + 64 * transaction count.
     bool cost_stand_ins;
 
-    // Fee and dust floors, atoms. MIN_FEE_PER_KB (C14b), DUST_LIMIT (C14c;
-    // doubled, the C14a token-output burn) and the cleaning-crew reward per
+    // Fee and dust floors, atoms. MIN_FEE_PER_KB, DUST_LIMIT (doubled, the
+    // token-output burn) and the cleaning-crew reward per
     // swept expired coin.
     uint64_t min_fee_per_kb;
     uint64_t dust_limit;

@@ -165,8 +165,8 @@ lotus::v2::MonetaryState InitialV2MonetaryState() {
 }
 
 /**
- * Development cost stand-ins (network_profile.h): no launch network has P05
- * cu weights or C_envelope yet, and only a network that allows the stand-ins
+ * Development cost stand-ins (network_profile.h): no launch network has
+ * resource cu weights or C_envelope yet, and only a network that allows the stand-ins
  * can run at all.
  */
 uint64_t StandInLinearCost(const CTransaction &tx) {
