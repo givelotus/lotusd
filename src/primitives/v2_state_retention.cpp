@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <memory>
 
 namespace {
 std::atomic<uint64_t> g_budget{DEFAULT_V2_STATE_CACHE_BYTES};
@@ -20,6 +21,8 @@ constexpr uint64_t kNodeBytes = sizeof(lotus::v2::SmtNode) + 32;
 // A coin's output owns small heap buffers (scripts, branch paths).
 constexpr uint64_t kCoinBytes = sizeof(lotus::v2::Coin) + 32 + 96;
 constexpr uint64_t kOutpointBytes = sizeof(lotus::v2::Outpoint);
+// A change list's reference to a coin its tree holds.
+constexpr uint64_t kCoinRefBytes = sizeof(std::shared_ptr<const lotus::v2::Coin>);
 
 unsigned Log2Ceil(uint64_t n) { return n <= 1 ? 0 : unsigned(std::bit_width(n - 1)); }
 } // namespace
@@ -33,8 +36,10 @@ uint64_t EstimateV2StateRetainedBytes(uint64_t erased, uint64_t inserted, uint64
     const unsigned depth = std::max(Log2Ceil(coins + inserted), 1u);
     const unsigned shared = std::min(Log2Ceil(changes), depth);
     const uint64_t path_nodes = changes * (depth - shared + 1) + (uint64_t(1) << shared);
-    // Each inserted coin is held twice: in its leaf and in the change list.
-    return path_nodes * kNodeBytes + inserted * 2 * kCoinBytes + erased * kOutpointBytes;
+    // Each inserted coin is held once, by its leaf; the change list refers
+    // to it.
+    return path_nodes * kNodeBytes + inserted * (kCoinBytes + kCoinRefBytes) +
+           erased * kOutpointBytes;
 }
 
 void SetV2StateCacheBudget(uint64_t bytes) { g_budget.store(bytes, std::memory_order_relaxed); }
