@@ -536,6 +536,11 @@ def rpc_url(datadir, chain, host, port):
 ################
 
 
+# The coinbase version regtest nodes mine, set for the running test by the
+# framework from legacy_coinbase.py.
+REGTEST_COINBASE_VERSION = 7
+
+
 def initialize_datadir(dirname, n, chain, disable_autoconnect=True):
     datadir = get_datadir_path(dirname, n)
     if not os.path.isdir(datadir):
@@ -570,10 +575,9 @@ def write_config(config_path, *, n, chain, extra_config="", disable_autoconnect=
         # Disable server-side timeouts to avoid intermittent issues
         f.write("rpcservertimeout=99000\n")
         if chain_name_conf_section == "regtest":
-            # The inherited tests mine legacy coinbases and spend them with
-            # legacy transactions. A V2 test passes -coinbaseversion=7 on the
-            # command line, which takes precedence over the config file.
-            f.write("coinbaseversion=2\n")
+            # See legacy_coinbase.py. A -coinbaseversion on the command line
+            # takes precedence over the config file.
+            f.write(f"coinbaseversion={REGTEST_COINBASE_VERSION}\n")
         # Chronik by default is tuned for initial sync, tune it down for regtest
         f.write("chroniktxnumcachebucketsize=100\n")
         # FIXME fix the doc issues and turn this flag on to prevent new doc bugs
