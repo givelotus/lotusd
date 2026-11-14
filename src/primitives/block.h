@@ -153,17 +153,17 @@ public:
 };
 
 /**
- * Decode one transaction that must fill frame exactly (P04 block framing).
+ * Decode one transaction that must fill frame exactly.
  * Throws std::ios_base::failure otherwise.
  */
 CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame);
 
-/** The bytes a framed transaction of tx_size bytes takes in a block (P04). */
+/** The bytes a framed transaction of tx_size bytes takes in a block. */
 inline uint64_t BlockFramedTxSize(uint64_t tx_size) {
     return GetSizeOfCompactSize(tx_size) + tx_size;
 }
 
-/** The size of a block's u32 transaction count (P04). */
+/** The size of a block's u32 transaction count. */
 static constexpr uint64_t BLOCK_TX_COUNT_SIZE = 4;
 
 class CBlock : public CBlockHeader {
@@ -185,7 +185,7 @@ public:
     }
 
     /**
-     * Lotus V2 block layout (P04): Header || transaction_count:u32 ||
+     * Lotus V2 block layout: Header || transaction_count:u32 ||
      * Bytes(Tx)[transaction_count], where Bytes() is the transaction's
      * shortest CompactSize byte length followed by its bytes. Each transaction
      * must consume its frame exactly.

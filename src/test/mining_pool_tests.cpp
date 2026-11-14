@@ -1152,7 +1152,7 @@ BOOST_AUTO_TEST_CASE(pool_number_parameters_are_unambiguous) {
     BOOST_CHECK(refused(fraction));
 }
 
-// P04: block = Header || transaction_count:u32 || Bytes(Tx)[count], where
+// A block is Header || transaction_count:u32 || Bytes(Tx)[count], where
 // Bytes() is a CompactSize length and the bytes, and the header's size is
 // the exact encoded length of the block.
 BOOST_AUTO_TEST_CASE(unsolved_block_uses_p04_framing) {

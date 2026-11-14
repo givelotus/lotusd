@@ -62,7 +62,7 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
         CBlockIndex *pindex = active_tip->GetAncestor(height);
         CBlock block;
         BOOST_CHECK(chainman.m_blockman.ReadBlock(block, *pindex));
-        // The header, the u32 count and the coinbase's frame length (P04).
+        // The header, the u32 count and the coinbase's frame length.
         const uint32_t header_and_count =
             uint32_t(::GetSerializeSize(block.GetBlockHeader()) +
                      BLOCK_TX_COUNT_SIZE +
@@ -113,7 +113,7 @@ BOOST_AUTO_TEST_CASE(read_tx_data_from_disk) {
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
     BOOST_REQUIRE_EQUAL(ptest->GetBlockHash(), testBlock.GetHash());
 
-    // The header and the u32 count (P04); each transaction then follows its
+    // The header and the u32 count; each transaction then follows its
     // frame length.
     const uint32_t header_and_count =
         uint32_t(::GetSerializeSize(testBlock.GetBlockHeader()) +

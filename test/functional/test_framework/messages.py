@@ -1334,7 +1334,7 @@ class CBlock(CBlockHeader):
         super().__init__(header)
         self.vtx: List[CTransaction] = []
 
-    # P04: Header || transaction_count:u32 || Bytes(Tx)[transaction_count],
+    # A block is Header || transaction_count:u32 || Bytes(Tx)[transaction_count],
     # where Bytes() is the shortest CompactSize byte length and the bytes.
     def deserialize(self, f):
         super().deserialize(f)

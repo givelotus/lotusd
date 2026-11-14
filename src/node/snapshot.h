@@ -149,7 +149,7 @@ struct MiningTemplateSnapshot {
     Amount total_fees{Amount::zero()};
     Amount block_reward{Amount::zero()};
     // The bytes the non-coinbase transactions take in the block, each with
-    // its frame length (P04).
+    // its frame length.
     uint64_t non_cb_serialized_size{0};
     uint64_t max_generated_block_size{0};
     int64_t total_sigchecks{0};

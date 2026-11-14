@@ -60,7 +60,7 @@ bool TxIndex::WriteBlock(const CBlock &block, const CBlockIndex *pindex) {
         return true;
     }
 
-    // Each transaction follows the u32 count and its own frame length (P04).
+    // Each transaction follows the u32 count and its own frame length.
     CDiskTxPos pos(WITH_LOCK(::cs_main, return pindex->GetBlockPos()),
                    BLOCK_TX_COUNT_SIZE);
     std::vector<std::pair<TxId, CDiskTxPos>> vPos;

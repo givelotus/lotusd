@@ -522,7 +522,7 @@ NativeBlock bridge_v2_native_block(const CBlock &block,
         block_data_pos = bindex.nDataPos;
     }
     // Same offsets as the core Chronik index: the header and the u32
-    // transaction count precede the first transaction's frame (P04).
+    // transaction count precede the first transaction's frame.
     size_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
                       BLOCK_TX_COUNT_SIZE;
     rust::Vec<NativeTx> transactions;

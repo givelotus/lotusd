@@ -2834,7 +2834,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
     }
 }
 
-// P04: a block is Header || transaction_count:u32 || Bytes(Tx)[count], where
+// A block is Header || transaction_count:u32 || Bytes(Tx)[count], where
 // Bytes() is the transaction's shortest CompactSize byte length and its bytes,
 // and the header's size is the exact encoded length. The standalone codec
 // (lotus_v2::DecodeBlockWire) is the reference for the node's CBlock.

@@ -83,7 +83,7 @@ void BlockFitter::resetBlock() {
     nFees = Amount::zero();
 }
 
-// A block frames each transaction with its CompactSize byte length (P04).
+// A block frames each transaction with its CompactSize byte length.
 static uint64_t FramedSize(uint64_t txSize) {
     return GetSizeOfCompactSize(txSize) + txSize;
 }
