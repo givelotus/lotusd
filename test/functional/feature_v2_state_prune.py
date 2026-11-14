@@ -7,9 +7,12 @@ reorganize below it.
 
 With checkpoints every 10 blocks and pruning 15 blocks below the tip (no
 block is finalized), a node at height 40 removes the state files of the
-blocks below its checkpoint at 20 and keeps the rest. A heavier chain that
-forks at genesis would need those states, so the node stops with an error
-that says to reindex; after -reindex it follows that chain.
+blocks below its checkpoint at 20 and keeps the rest. Invalidating or
+parking a block is refused when the node would then need a pruned state:
+the block's parent's, or that of a stored chain forking below 20 that it
+would switch to. A heavier chain that forks below 20 would need those
+states, so the node stops with an error that says to reindex; after
+-reindex it follows that chain.
 """
 
 import os
@@ -72,12 +75,38 @@ class V2StatePruneTest(BitcoinTestFramework):
         node.reconsiderblock(block_21)
         assert_equal(node.getblockcount(), 40)
 
-        self.log.info("A heavier chain forking at genesis is refused")
+        self.log.info("Unwinding onto a stored chain forking below the base is refused")
+        # The other node builds a branch from height 10 to 30 and the node
+        # stores it: less work than its chain, so it is not followed.
         other = self.nodes[1]
-        self.generate(other, 60, sync_fun=self.no_op)
+        for height in range(1, 11):
+            other.submitblock(node.getblock(node.getblockhash(height), 0))
+        assert_equal(other.getblockcount(), 10)
+        branch = self.generate(other, 20, sync_fun=self.no_op)
+        for block_hash in branch:
+            node.submitblock(other.getblock(block_hash, 0))
+        assert_equal(node.getblockcount(), 40)
+        # Without block 25 the branch has more work than the node's chain:
+        # the node would switch to it, which needs the pruned states.
+        refusal = (
+            "The V2 state below height 20 was pruned, so the node cannot "
+            "reorganize to a chain that forks at height 10."
+        )
+        for call in (node.invalidateblock, node.parkblock):
+            assert_raises_rpc_error(None, refusal, call, node.getblockhash(25))
+            assert_equal(node.getblockcount(), 40)
+        # Without block 35 the node's chain still has more work.
+        block_35 = node.getblockhash(35)
+        node.invalidateblock(block_35)
+        assert_equal(node.getblockcount(), 34)
+        node.reconsiderblock(block_35)
+        assert_equal(node.getblockcount(), 40)
+
+        self.log.info("A heavier chain forking below the base is refused")
+        self.generate(other, 30, sync_fun=self.no_op)
         message = (
             "The V2 state below height 20 was pruned, so the node cannot "
-            "reorganize to a chain that forks at height 0. Restart with "
+            "reorganize to a chain that forks at height 10. Restart with "
             "-reindex to follow that chain."
         )
         with node.assert_debug_log([message], timeout=60):

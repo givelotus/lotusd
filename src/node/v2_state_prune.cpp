@@ -98,6 +98,27 @@ std::optional<std::string> V2StatePruner::RefuseReorg(int fork_height) const {
                      pruned, fork_height);
 }
 
+std::optional<std::string> V2StatePruner::RefuseUnwind(const CBlockIndex &block,
+                                                      const node::BlockMap &index) const {
+    if (auto refusal = RefuseReorg(block.nHeight - 1)) return refusal;
+    const int pruned = PrunedHeight();
+    const CBlockIndex *remaining = block.pprev;
+    if (!remaining || pruned <= 0) return std::nullopt;
+    for (const auto &[hash, other] : index) {
+        // The blocks best-chain selection could pick once `block` is gone.
+        if (!other.IsValid(BlockValidity::TRANSACTIONS) || !other.HaveNumChainTxs() ||
+            other.nStatus.isInvalid() || other.nStatus.isOnParkedChain() ||
+            other.nChainWork < remaining->nChainWork) {
+            continue;
+        }
+        if (other.GetAncestor(block.nHeight) == &block) continue;
+        const CBlockIndex *fork = LastCommonAncestor(&other, remaining);
+        if (!fork) continue;
+        if (auto refusal = RefuseReorg(fork->nHeight)) return refusal;
+    }
+    return std::nullopt;
+}
+
 void V2StatePruner::WaitForIdle() {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_idle.wait(lock, [this] { return !m_removing; });

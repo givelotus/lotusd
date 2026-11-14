@@ -8060,10 +8060,13 @@ bool Chainstate::UnwindBlock(BlockValidationState &state, CBlockIndex *pindex,
     }
     // Nor can a block whose parent's V2 state was pruned: the tip would
     // need that state. Refused before anything is disconnected.
-    if (WITH_LOCK(::cs_main, return m_chain.Contains(pindex))) {
-        if (const auto refusal = GetV2StatePruner().RefuseReorg(pindex->nHeight - 1)) {
-            return state.Error(*refusal);
-        }
+    // Nor one whose removal would make the node switch to a stored chain
+    // forking below the pruned height (a fatal error there).
+    if (const auto refusal = WITH_LOCK(
+            ::cs_main, return m_chain.Contains(pindex)
+                              ? GetV2StatePruner().RefuseUnwind(*pindex, m_blockman.m_block_index)
+                              : std::nullopt)) {
+        return state.Error(*refusal);
     }
 
     CBlockIndex *to_mark_failed_or_parked = pindex;
