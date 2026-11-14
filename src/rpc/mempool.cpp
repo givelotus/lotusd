@@ -1885,7 +1885,7 @@ static RPCHelpMan getfeerateinfo() {
                  "Recommended wallet/SDK fee rate in satoshis per 1,000 CU "
                  "(+5% anti-bounce cushion above Tier 1)"},
                 {RPCResult::Type::NUM, "marginal_burn_feerate_per_kcu",
-                 "Marginal P05 burn fee rate in satoshis per 1,000 CU"},
+                 "Marginal burn fee rate in satoshis per 1,000 CU"},
                 {RPCResult::Type::NUM, "hysteresis_window_ms",
                  "Rolling P2P relay hysteresis window in milliseconds"},
                 {RPCResult::Type::NUM, "hysteresis_discount_permille",
