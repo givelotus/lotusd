@@ -560,6 +560,7 @@ add_library(common
 	policy/policy.cpp
 	primitives/block.cpp
 	primitives/v2_header_roots.cpp
+	primitives/v2_state_retention.cpp
 	protocol.cpp
 	psbt.cpp
 	rpc/rawtransaction_util.cpp
@@ -986,6 +987,7 @@ if(BUILD_CHAINSTATE)
 		pow/pow.cpp
 		primitives/block.cpp
 		primitives/v2_header_roots.cpp
+		primitives/v2_state_retention.cpp
 		primitives/transaction.cpp
 		pubkey.cpp
 		random.cpp

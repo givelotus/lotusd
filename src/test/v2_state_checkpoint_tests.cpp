@@ -13,6 +13,8 @@
 #include <node/v2_state_checkpoint.h>
 #include <node/v2_state_prune.h>
 #include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <primitives/v2_state_retention.h>
 #include <test/util/setup_common.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
@@ -800,6 +802,107 @@ BOOST_AUTO_TEST_CASE(reorganizing_below_the_base_is_refused) {
     const auto refusal = pruner.RefuseReorg(2015);
     BOOST_REQUIRE(refusal);
     BOOST_CHECK(refusal->find("-reindex") != std::string::npos);
+    fs::remove_all(dir);
+}
+
+namespace {
+// A block of `txs` transactions, each spending output 0 of the
+// transaction at the same position in `spends` (if any) and creating one
+// output; returns its hash and sets `ids` to its transactions' ids.
+BlockHash RecordWide(const BlockHash &parent, uint64_t height, uint32_t nonce, size_t txs,
+                     const std::vector<TxId> &spends, std::vector<TxId> &ids) {
+    lotus::v2::Output out;
+    out.value = 1000;
+    out.branches = {lotus::v2::BranchLeaf(std::vector<uint8_t>{0x4e})};
+    out.paths = {{0}};
+    CBlock block;
+    block.nBits = 0x207fffff;
+    block.nHeight = height;
+    block.nNonce = nonce;
+    block.hashPrevBlock = parent;
+    block.vtx.reserve(txs);
+    ids.clear();
+    for (size_t i = 0; i < txs; ++i) {
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        CTxIn in(COutPoint(i < spends.size() ? spends[i] : TxId{}, 0), CScript(),
+                 CTxIn::SEQUENCE_FINAL);
+        in.nFlags = 1;
+        in.nPathIndex = 0;
+        lotus::v2::BranchWitness witness;
+        witness.script = {0x4e};
+        in.vWitnesses = {witness};
+        if (i >= spends.size()) {
+            // Nothing to spend: a distinct missing outpoint per transaction.
+            in.prevout = COutPoint(TxId{ArithToUint256(arith_uint256(nonce) << 32 | i)}, 0);
+        }
+        tx.vin = {in};
+        out.value = 1000 + i;
+        tx.vout = {CTxOut::FromV2Output(out)};
+        block.vtx.push_back(MakeTransactionRef(std::move(tx)));
+        ids.push_back(block.vtx.back()->GetId());
+    }
+    block.hashStateRoot = ComputeV2BlockStateRoot(block, parent, height, 0, false);
+    const auto hash = block.GetHash();
+    RecordV2BlockState(block, hash, parent, height, 0);
+    return hash;
+}
+
+// Tree nodes of `tree` not shared with `base` at the same position.
+uint64_t NodesNotIn(const lotus::v2::SmtNode *tree, const lotus::v2::SmtNode *base) {
+    if (!tree || tree == base) return 0;
+    uint64_t nodes = 1;
+    for (unsigned bit = 0; bit < 2; ++bit) {
+        const auto *other = base && !base->IsLeaf() ? base->child[bit].get() : nullptr;
+        nodes += NodesNotIn(tree->child[bit].get(), other);
+    }
+    return nodes;
+}
+} // namespace
+
+// Counting cached states bounds nothing when blocks are large: each state
+// of a 100,000-transaction block holds about a hundred megabytes beyond its
+// parent. The cache keeps what its states hold under a byte budget,
+// evicting the oldest (written to disk first) but never below two states,
+// and an evicted state still loads.
+BOOST_AUTO_TEST_CASE(cached_states_stay_under_the_byte_budget) {
+    const auto dir = m_path_root / "budget";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    const uint64_t budget = 256ull << 20;
+    SetV2StateCacheBudget(budget);
+    IndexedChain chain{1000, 0x7e00};
+    BlockHash parent = chain.Tip().GetBlockHash();
+    std::vector<BlockHash> hashes;
+    std::vector<TxId> spends, ids;
+    for (uint32_t height = 2; height <= 7; ++height) {
+        parent = RecordWide(parent, height, 0x7e00 + height, 100'000, spends, ids);
+        hashes.push_back(parent);
+        spends = ids;
+        const uint64_t bytes = GetV2StateCacheBytes();
+        BOOST_TEST_MESSAGE("height " << height << ": " << GetV2StateCacheEntries()
+                                     << " states cached, " << (bytes >> 20) << " MiB charged");
+        BOOST_CHECK_MESSAGE(bytes <= budget || GetV2StateCacheEntries() <= MIN_CACHED_V2_STATES,
+                            "height " << height << ": " << bytes << " bytes");
+        // Candidates: a quarter of the budget, or the newest alone.
+        const uint64_t candidates = GetV2CandidateCacheBytes();
+        BOOST_CHECK_MESSAGE(candidates <= budget / 4 || candidates <= (160ull << 20),
+                            "height " << height << ": candidates " << candidates << " bytes");
+    }
+    // The estimate against the nodes the last block's tree really added.
+    std::shared_ptr<const lotus::v2::SmtNode> tip, before;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(hashes[hashes.size() - 1], tip, monetary));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(hashes[hashes.size() - 2], before, monetary));
+    const uint64_t added = NodesNotIn(tip.get(), before.get());
+    const uint64_t estimate = EstimateV2StateRetainedBytes(100'000, 100'000, tip->count);
+    BOOST_TEST_MESSAGE("last block added " << added << " tree nodes; estimate "
+                                           << (estimate >> 20) << " MiB");
+    BOOST_CHECK_GE(estimate, added * sizeof(lotus::v2::SmtNode));
+    // The first block's state was evicted, and still loads from its file.
+    BOOST_CHECK(!GetCachedV2BlockStateSnapshot(hashes.front(), tip, monetary));
+    BOOST_CHECK(GetV2BlockStateSnapshot(hashes.front(), tip, monetary));
+    SetV2StateCacheBudget(DEFAULT_V2_STATE_CACHE_BYTES);
+    SetV2StatePersistDir("");
     fs::remove_all(dir);
 }
 

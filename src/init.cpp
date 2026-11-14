@@ -76,6 +76,7 @@
 #include <node/ui_interface.h>
 #include <policy/block/rtt.h>
 #include <policy/policy.h>
+#include <primitives/v2_state_retention.h>
 #include <policy/settings.h>
 #include <pow/pow.h>
 #include <rpc/blockchain.h>
@@ -726,6 +727,12 @@ void SetupServerArgs(NodeContext &node) {
         "Rewrite the V2 state file of the block at each multiple of <n> as a "
         "complete state, and serve and request fast-sync states by that "
         "interval (default: 2016)",
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg(
+        "-v2statecachemb=<n>",
+        strprintf("Memory for cached V2 block states beyond the tip's, in MiB "
+                  "(default: %u)",
+                  DEFAULT_V2_STATE_CACHE_BYTES >> 20),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
         "-v2statepruneblocks=<n>",
@@ -3495,6 +3502,10 @@ bool AppInitMain(Config &config, RPCServer &rpcServer,
     // cache size calculations
     const auto [index_cache_sizes, kernel_cache_sizes] =
         CalculateCacheSizes(args, g_enabled_filter_types.size());
+    SetV2StateCacheBudget(uint64_t(std::max<int64_t>(
+                              1, args.GetIntArg("-v2statecachemb",
+                                                DEFAULT_V2_STATE_CACHE_BYTES >> 20)))
+                          << 20);
 
     LogInfoEvent(BCLog::ALL, "cache_configuration", "Cache configuration:");
     LogInfoEvent(
