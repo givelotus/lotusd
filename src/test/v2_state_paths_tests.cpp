@@ -30,6 +30,7 @@
 #include <common/args.h>
 #include <config.h>
 #include <consensus/validation.h>
+#include <crypto/sha256.h>
 #include <lotus_v2/block.h>
 #include <lotus_v2/block_transition.h>
 #include <lotus_v2/fast_sync.h>
@@ -1864,6 +1865,100 @@ BOOST_FIXTURE_TEST_CASE(fast_sync_serves_only_the_newest_checkpoint, StatePaths)
     GetV2StateCheckpointer().Open({});
     SetV2StatePersistDir("");
     gArgs.ClearForcedArg("-v2statecheckpointblocks");
+}
+
+// What a node writes for its states (change files, an imported state's
+// complete file, a checkpoint) must not depend on how a cached state holds
+// the coins its block inserted. The digest below was recorded when cached
+// states held their own copies of those coins; any change to the bytes
+// written, or to their order, fails here. Each block's state, loaded back
+// from the files, must also give the state root its header commits to.
+BOOST_FIXTURE_TEST_CASE(state_files_match_the_recorded_digest, StatePaths) {
+    Fund(80);
+    const auto dir = m_path_root / "recorded";
+    {
+        const auto *tip = Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        const auto frontier =
+            GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+        BOOST_REQUIRE(frontier);
+        std::vector<lotus::v2::Coin> pending;
+        BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), pending));
+        SetV2StatePersistDir(fs::PathToString(dir));
+        // One complete file, written from the imported state's coins.
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                         *frontier, pending));
+    }
+    // Under 32 changes a block's coins go into the tree one by one, from 32
+    // on through the parallel batch update; the overlay path takes them from
+    // the mempool.
+    MineForward(Payments(2));
+    MineForward(Payments(40));
+    const auto *checkpointed = Tip();
+    MineOverlay(Payments(3));
+    MineOverlay(Payments(30));
+    MineForward(Payments(5));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    {
+        // A checkpoint, written from the tree, replaces one change file.
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        lotus::v2::HeaderHistoryFrontier frontier;
+        std::vector<lotus::v2::Coin> pending;
+        BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(checkpointed->GetBlockHash(), root, monetary,
+                                                    &frontier, &pending));
+        V2StateCheckpointer checkpoints{
+            V2CheckpointPolicy{.max_blocks = 1000, .min_bytes = 1ull << 40}};
+        checkpoints.Open(dir);
+        BOOST_REQUIRE(checkpoints.WriteInBackground(dir, checkpointed->GetBlockHash(),
+                                                    checkpointed->nHeight, root, monetary,
+                                                    frontier, std::move(pending)));
+        checkpoints.WaitForIdle();
+        checkpoints.Open({});
+        BOOST_REQUIRE(InspectV2StateFile(dir, checkpointed->GetBlockHash()).complete);
+    }
+    std::vector<fs::path> files;
+    for (const auto &entry : fs::directory_iterator(dir)) files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    BOOST_CHECK_EQUAL(files.size(), blocks.size() + 1);
+    CSHA256 all;
+    for (const auto &path : files) {
+        std::ifstream in(path, std::ios::binary);
+        const std::string bytes{std::istreambuf_iterator<char>(in), {}};
+        const std::string name = fs::PathToString(path.filename());
+        uint8_t digest[CSHA256::OUTPUT_SIZE];
+        CSHA256().Write(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size())
+            .Finalize(digest);
+        BOOST_TEST_MESSAGE(name << " " << bytes.size() << " " << HexStr(digest));
+        all.Write(reinterpret_cast<const uint8_t *>(name.data()), name.size());
+        all.Write(digest, sizeof(digest));
+    }
+    uint8_t digest[CSHA256::OUTPUT_SIZE];
+    all.Finalize(digest);
+    BOOST_CHECK_EQUAL(HexStr(digest),
+                      "f1036abe2908de52008b18928acc8a34aa7796ce3d033d79277df3fa12af050a");
+
+    // Loaded back from the files alone, each state gives its header's root.
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    for (const auto &block : blocks) {
+        const auto *index = WITH_LOCK(cs_main, return m_node.chainman->m_blockman.LookupBlockIndex(
+                                                   block.GetHash()));
+        BOOST_REQUIRE(index);
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateSnapshot(block.GetHash(), root, monetary));
+        const lotus::v2::Hash committed = lotus::v2::StateRoot(
+            GetActiveV2ChainId(), uint64_t(index->nHeight), lotus::v2::SmtRoot(root), monetary);
+        BOOST_CHECK_MESSAGE(std::equal(committed.begin(), committed.end(),
+                                       block.hashStateRoot.begin()),
+                            "the state loaded for height " << index->nHeight
+                                                           << " does not match its header");
+    }
+    SetV2StatePersistDir("");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
