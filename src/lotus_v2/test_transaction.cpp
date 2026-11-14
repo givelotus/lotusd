@@ -50,7 +50,7 @@ void Reject(const std::vector<uint8_t> &wire) {
 }
 
 void FixedPayment() {
-    // Literal P01 assembly, also checked by independent Python reference.
+    // Literal transaction assembly, also checked by independent Python reference.
     const auto wire = FromHex(
         "07000000000000000000000001000100"
         "1111111111111111111111111111111111111111111111111111111111111111"
