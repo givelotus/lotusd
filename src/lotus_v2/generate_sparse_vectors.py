@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent P02 collapsed sparse-map vectors; blake3==1.0.11."""
+"""Independent collapsed sparse-map vectors; blake3==1.0.11."""
 import json
 
 import blake3

@@ -380,7 +380,7 @@ bool VerifyAndBuildUtxoShard(const ShardRootEntry &expected_depth8_entry,
     Hash prev_key{};
     for (size_t i = 0; i < shard.coins.size(); ++i) {
         const Coin &coin = shard.coins[i];
-        // Hole 11: Reject burn outputs (C17) and invalid coins.
+        // Reject burn outputs, which never enter the UTXO set, and invalid coins.
         if (coin.output.IsBurn()) {
             error = "utxoshard contains unspendable burn output";
             return false;
@@ -1501,7 +1501,7 @@ bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
         return false;
     }
 
-    // Execute full forward transaction, signature, VM script, and P05/P06 monetary
+    // Execute full forward transaction, signature, VM script, and resource-cost and issuance
     // validation of B_h against the peeled parent state (Hole 12 complete check).
     ordinary_profile.candidate_height = block.header.height;
     ordinary_profile.parent_mtp = *parent_mtp;
