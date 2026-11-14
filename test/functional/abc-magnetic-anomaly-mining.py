@@ -53,10 +53,12 @@ class CTORMiningTest(BitcoinTestFramework):
         # Spend all our coinbases
         while len(unspent):
             inputs = []
+            amounts = []
             # Grab a random number of inputs
             for _ in range(random.randrange(1, 5)):
                 txin = unspent.pop()
-                inputs.append({"txid": txin["txid"], "vout": 0})  # This is a coinbase
+                inputs.append({"txid": txin["txid"], "vout": txin["vout"]})
+                amounts.append(txin["amount"])
                 if len(unspent) == 0:
                     break
 
@@ -69,13 +71,10 @@ class CTORMiningTest(BitcoinTestFramework):
             # numbers are properly following the transactions in the block
             # template metadata
             addr = ""
-            for _ in range(len(inputs)):
+            for amount in amounts:
                 addr = mining_node.getnewaddress()
-                output = {
-                    # 5,000 XPI per coinbase
-                    addr: decimal.Decimal(5000)
-                }
-                outputs.update(output)
+                # Each output passes on one coinbase's whole value.
+                outputs[addr] = amount
 
             # Take the fee off the last output to avoid rounding errors we
             # need the exact fee later for assertions

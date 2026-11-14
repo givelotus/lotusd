@@ -510,26 +510,14 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     const CTxOut fallback = GetFallbackPayoutLocked();
     PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
 
-    const Amount blockReward = tmpl.block_reward;
-
-    std::vector<CScript> stakingRewardsPayoutScripts;
-    Amount stakingRewardsAmount = Amount::zero();
+    bool staking_required = false;
     if (node.avalanche && m_staking_rewards) {
-        if (node.avalanche->getStakingRewardWinners(
-                tmpl.prev_block_hash, stakingRewardsPayoutScripts) &&
-            !stakingRewardsPayoutScripts.empty()) {
-            stakingRewardsAmount = GetStakingRewardsAmount(blockReward);
-        } else {
-            stakingRewardsPayoutScripts.clear();
-        }
+        std::vector<CScript> stakingRewardsPayoutScripts;
+        staking_required = node.avalanche->getStakingRewardWinners(
+                               tmpl.prev_block_hash,
+                               stakingRewardsPayoutScripts) &&
+                           !stakingRewardsPayoutScripts.empty();
     }
-
-    const Amount minerSlice =
-        std::max(Amount::zero(),
-                 blockReward - stakingRewardsAmount);
-
-    const Amount operatorCommission = OperatorCommission(minerSlice, m_operator_fee_bps);
-    const Amount workerReward = minerSlice - operatorCommission;
 
     // Aggregate PPLNS payout weights by native policy in order of appearance
     std::vector<std::pair<CTxOut, double>> pplns_payouts;
@@ -551,10 +539,6 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         total_weight += share.weight;
     }
 
-    // A pool is a mainnet feature: its coinbase is always a V2 coinbase.
-    CMutableTransaction coinbaseTx = ::node::CreateCoinbaseShell(
-        7, tmpl.prev_block_hash, int(tmpl.next_height));
-
     // Required legacy payee policies have no specified native destination.
     // Fail closed instead of translating their scripts into native bytecode.
     bool treasury_required = false;
@@ -563,46 +547,83 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         treasury_required = node.avalanche->getTreasuryRewardWinner(
             tmpl.prev_block_hash, winner_outputs) && !winner_outputs.empty();
     }
-    if (stakingRewardsAmount > Amount::zero() || treasury_required)
+    if (staking_required || treasury_required)
         throw std::runtime_error("Native pool required-payee destination policy is unavailable");
-    auto add_payout = [&](Amount value, CTxOut recipient) {
-        recipient.nValue = value;
-        coinbaseTx.vout.push_back(std::move(recipient));
-    };
-    if (pplns_payouts.empty() || total_weight <= 0.0) {
-        const CTxOut &recipient =
-            worker.is_newsletter_subscriber ? fallback : worker.payout;
-        if (workerReward > Amount::zero()) add_payout(workerReward, recipient);
-    } else {
-        const int64_t total_miner_sats = workerReward / SATOSHI;
-        int64_t allocated_sats = 0;
-        for (size_t i = 0; i < pplns_payouts.size(); ++i) {
-            int64_t sats = 0;
-            if (i + 1 < pplns_payouts.size()) {
-                sats = static_cast<int64_t>(std::llround(
-                    (static_cast<double>(total_miner_sats) *
-                     pplns_payouts[i].second) /
-                    total_weight));
-                sats = std::clamp<int64_t>(
-                    sats, 0, total_miner_sats - allocated_sats);
-            } else {
-                sats = std::max<int64_t>(0, total_miner_sats - allocated_sats);
-            }
-            allocated_sats += sats;
-            if (sats > 0) {
-                add_payout(sats * SATOSHI, pplns_payouts[i].first);
-            }
-        }
-        if (coinbaseTx.vout.empty() && workerReward > Amount::zero()) {
-            add_payout(workerReward, fallback);
-        }
-    }
+    // The block reward is the most the coinbase may claim: the template's
+    // reward less the underclaim the block requires. The commission and the
+    // workers' share are split from it, and a native output's size doesn't
+    // depend on its value, so a second build keeps the limit.
+    Amount blockReward = tmpl.block_reward;
+    Amount operatorCommission, workerReward;
+    CMutableTransaction coinbaseTx;
+    auto build_coinbase = [&](Amount reward) {
+        const Amount minerSlice = std::max(Amount::zero(), reward);
 
-    if (operatorCommission > Amount::zero()) add_payout(operatorCommission, fallback);
-    if (coinbaseTx.vout.empty()) add_payout(Amount::zero(), fallback);
-    ::node::SetCoinbaseOutputs(coinbaseTx, coinbaseTx.vout);
+        operatorCommission = OperatorCommission(minerSlice, m_operator_fee_bps);
+        workerReward = minerSlice - operatorCommission;
+
+        // A pool is a mainnet feature: its coinbase is always a V2 coinbase.
+        coinbaseTx = ::node::CreateCoinbaseShell(
+            7, tmpl.prev_block_hash, int(tmpl.next_height));
+
+        auto add_payout = [&](Amount value, CTxOut recipient) {
+            recipient.nValue = value;
+            coinbaseTx.vout.push_back(std::move(recipient));
+        };
+        if (pplns_payouts.empty() || total_weight <= 0.0) {
+            const CTxOut &recipient =
+                worker.is_newsletter_subscriber ? fallback : worker.payout;
+            if (workerReward > Amount::zero()) add_payout(workerReward, recipient);
+        } else {
+            const int64_t total_miner_sats = workerReward / SATOSHI;
+            int64_t allocated_sats = 0;
+            for (size_t i = 0; i < pplns_payouts.size(); ++i) {
+                int64_t sats = 0;
+                if (i + 1 < pplns_payouts.size()) {
+                    sats = static_cast<int64_t>(std::llround(
+                        (static_cast<double>(total_miner_sats) *
+                         pplns_payouts[i].second) /
+                        total_weight));
+                    sats = std::clamp<int64_t>(
+                        sats, 0, total_miner_sats - allocated_sats);
+                } else {
+                    sats = std::max<int64_t>(0, total_miner_sats - allocated_sats);
+                }
+                allocated_sats += sats;
+                if (sats > 0) {
+                    add_payout(sats * SATOSHI, pplns_payouts[i].first);
+                }
+            }
+            if (coinbaseTx.vout.empty() && workerReward > Amount::zero()) {
+                add_payout(workerReward, fallback);
+            }
+        }
+
+        if (operatorCommission > Amount::zero()) add_payout(operatorCommission, fallback);
+        if (coinbaseTx.vout.empty()) add_payout(Amount::zero(), fallback);
+        ::node::SetCoinbaseOutputs(coinbaseTx, coinbaseTx.vout);
+        ::node::PadCoinbaseToMinSize(coinbaseTx);
+    };
+    build_coinbase(blockReward);
+    Amount limit;
+    try {
+        limit = V2CoinbaseClaimOf(CTransaction(coinbaseTx),
+                                  tmpl.non_coinbase_txs, tmpl.tx_fees, nBits,
+                                  tmpl.tip_mon_state,
+                                  tmpl.v2_base_state.expired_sweep.size())
+                    .limit;
+    } catch (const std::invalid_argument &error) {
+        throw std::runtime_error(strprintf(
+            "No pool coinbase satisfies the block (%s)", error.what()));
+    }
+    if (limit < blockReward) {
+        blockReward = std::max(Amount::zero(), limit);
+        build_coinbase(blockReward);
+    }
+    ::node::FitCoinbaseToClaimLimit(coinbaseTx, 0, tmpl.non_coinbase_txs,
+                                    tmpl.tx_fees, nBits, tmpl.tip_mon_state,
+                                    tmpl.v2_base_state.expired_sweep.size());
     const std::vector<CTxOut> payouts = coinbaseTx.vout;
-    ::node::PadCoinbaseToMinSize(coinbaseTx);
     uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
 
     CTransactionRef coinbaseRef = MakeTransactionRef(std::move(coinbaseTx));
