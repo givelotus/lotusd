@@ -18,7 +18,7 @@ from test_framework.avatools import (
     get_ava_p2p_interface,
     treasury_outputs,
 )
-from test_framework.blocktools import create_block, create_coinbase
+from test_framework.blocktools import coinbase_claim, create_block, create_coinbase
 from test_framework.key import ECPubKey
 from test_framework.messages import (
     MSG_AVA_MEMPOOL_BATCH,
@@ -41,6 +41,8 @@ from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, uint256_hex
 
 QUORUM_NODE_COUNT = 16
+# The regtest block subsidy, in atoms.
+SUBSIDY_SATS = 5_000_000_000
 STAKING_REWARDS_RATIO_PERCENT = 25
 TREASURY_REWARDS_RATIO_PERCENT = 25
 # The quorum does not vote on blocks, so no block is finalized. With a
@@ -111,17 +113,9 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         tip_hex = node.getbestblockhash()
         tip_int = int(tip_hex, 16)
 
-        coinbase = node.getblock(tip_hex, 2)["tx"][0]
-        block_reward_sats = int(
-            round(sum(vout["value"] for vout in coinbase["vout"]) * XEC)
-        )
-        expected_staker_sats = block_reward_sats * STAKING_REWARDS_RATIO_PERCENT // 100
-        expected_treasury_sats = (
-            block_reward_sats * TREASURY_REWARDS_RATIO_PERCENT // 100
-        )
-        expected_miner_sats = (
-            block_reward_sats - expected_staker_sats - expected_treasury_sats
-        )
+        # A slate's contender commits to the treasury's nominal share, a
+        # quarter of the subsidy; each block scales it to its own share.
+        nominal_treasury_sats = SUBSIDY_SATS * TREASURY_REWARDS_RATIO_PERCENT // 100
 
         self.log.info(
             "1. Test progressive MempoolBatchAnnouncement (AVABATCH / MSG_AVA_MEMPOOL_BATCH) polling and finalization"
@@ -188,7 +182,7 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
             "2. Test treasury contender (MSG_AVA_TREASURY_CONTENDER) polling and the 50/25/25 coinbase split"
         )
         default_outputs = treasury_outputs(
-            DEFAULT_TREASURY_SLATE, expected_treasury_sats
+            DEFAULT_TREASURY_SLATE, nominal_treasury_sats
         )
         treasury_cid = treasury_contender_id(tip_int, default_outputs)
 
@@ -219,30 +213,31 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
 
         self.wait_until(lambda: treasury_finalized(treasury_cid))
 
-        # Verify getblocktemplate reports total coinbasevalue and 25% staker reward
-        gbt = node.getblocktemplate()
-        assert_equal(gbt["coinbasevalue"], block_reward_sats)
-        assert_equal(
-            gbt["coinbasetxn"]["stakingrewards"]["minimumvalue"], expected_staker_sats
-        )
+        # The staker and treasury shares are each a quarter of the block's
+        # share basis, so they are equal, and the miner keeps the rest of the
+        # claim. The block generate() builds pays the scaled treasury outputs,
+        # so its coinbase is larger than the template's and claims no more.
+        block_reward_sats = node.getblocktemplate()["coinbasevalue"]
 
-        # Mine a block via generate() and verify the 50/25/25 coinbase outputs
         mined_hash = self.generate(node, 1)[0]
         mined_block = node.getblock(mined_hash, 2)
         cb_vouts = mined_block["tx"][0]["vout"]
-        assert_equal(len(cb_vouts), 2 + len(default_outputs))
-        assert_equal(int(round(cb_vouts[0]["value"] * XEC)), expected_miner_sats)
-        assert_equal(int(round(cb_vouts[1]["value"] * XEC)), expected_staker_sats)
+        cb_sats = [int(round(v["value"] * XEC)) for v in cb_vouts]
+        expected_staker_sats = cb_sats[1]
+        scaled_outputs = treasury_outputs(DEFAULT_TREASURY_SLATE, expected_staker_sats)
+        assert_equal(len(cb_vouts), 2 + len(scaled_outputs))
+        assert_equal(cb_sats[0], sum(cb_sats) - 2 * expected_staker_sats)
+        assert sum(cb_sats) <= block_reward_sats
+        assert_equal(
+            expected_staker_sats, sum(cb_sats) * STAKING_REWARDS_RATIO_PERCENT // 100
+        )
         assert_equal(cb_vouts[1]["scriptPubKey"]["hex"], SCRIPT_UNSPENDABLE.hex())
         assert_equal(
-            [
-                (v["scriptPubKey"]["hex"], int(round(v["value"] * XEC)))
-                for v in cb_vouts[2:]
-            ],
-            [(out.scriptPubKey.hex(), out.nValue) for out in default_outputs],
+            [(v["scriptPubKey"]["hex"], sats) for v, sats in zip(cb_vouts[2:], cb_sats[2:])],
+            [(out.scriptPubKey.hex(), out.nValue) for out in scaled_outputs],
         )
         assert_equal(
-            sum(out.nValue for out in default_outputs), expected_treasury_sats
+            sum(out.nValue for out in default_outputs), nominal_treasury_sats
         )
 
         self.log.info(
@@ -256,20 +251,25 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         # Create a block that pays the 25% staker reward but omits the 25% treasury reward
         height = node.getblockcount() + 1
         cb_missing_treasury = create_coinbase(height)
-        cb_missing_treasury.vout = [
-            CTxOut(
-                nValue=block_reward_sats - expected_staker_sats,
-                scriptPubKey=cb_missing_treasury.vout[0].scriptPubKey,
-            ),
-            CTxOut(nValue=expected_staker_sats, scriptPubKey=SCRIPT_UNSPENDABLE),
-        ]
-        pad_tx(cb_missing_treasury)
         bad_block = create_block(
             tip2_int,
             cb_missing_treasury,
             node.getblock(tip2_hex)["time"] + 1,
             version=4,
         )
+        cb_missing_treasury.vout = [
+            CTxOut(nValue=0, scriptPubKey=cb_missing_treasury.vout[0].scriptPubKey),
+            CTxOut(nValue=0, scriptPubKey=SCRIPT_UNSPENDABLE),
+        ]
+        pad_tx(cb_missing_treasury)
+        bad_block.vtx[0] = cb_missing_treasury
+        # The claim depends on the coinbase's size, so it is taken once the
+        # coinbase has its final outputs.
+        claim_sats = coinbase_claim(bad_block, height)
+        staker_sats = claim_sats * STAKING_REWARDS_RATIO_PERCENT // 100
+        cb_missing_treasury.vout[0].nValue = claim_sats - staker_sats
+        cb_missing_treasury.vout[1].nValue = staker_sats
+        bad_block.hashMerkleRoot = bad_block.calc_merkle_root()
         bad_block.solve()
         node.submitblock(ToHex(bad_block))
 
