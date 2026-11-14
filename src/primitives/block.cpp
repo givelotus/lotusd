@@ -2129,6 +2129,33 @@ bool ImportV2BlockStateCoinsAndMonetary(
     return true;
 }
 
+bool ImportV2BlockStateTree(const BlockHash &blockHash, const BlockHash &base,
+                            std::shared_ptr<const lotus::v2::SmtNode> root,
+                            std::vector<lotus::v2::Outpoint> erased,
+                            std::vector<lotus::v2::Coin> inserted,
+                            const lotus::v2::MonetaryState &monetary_state,
+                            const lotus::v2::HeaderHistoryFrontier &history_frontier,
+                            std::vector<lotus::v2::Coin> pending_coinbase) {
+    if (base.IsNull()) return false;
+    V2BlockStateSnapshot snap{std::move(root), monetary_state, base, std::move(erased),
+                              std::move(inserted)};
+    snap.history_frontier = history_frontier;
+    snap.pending_coinbase = std::move(pending_coinbase);
+    snap.mon_state.history_root =
+        lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), snap.history_frontier);
+    snap.circulating_supply = SnapshotSupply(snap.utxo_root, snap.pending_coinbase);
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    const auto generation = g_v2_state_directory_generation;
+    const bool persist = !g_v2_state_persist_dir.empty();
+    const bool written = !persist || SaveV2BlockStateToDiskLocked(lock, blockHash, snap);
+    if (!written || generation != g_v2_state_directory_generation) return false;
+    snap.persisted_to_disk = persist;
+    const auto supply = snap.circulating_supply;
+    if (!CacheV2BlockStateLocked(lock, blockHash, std::move(snap))) return false;
+    if (g_latest_v2_circulating_supply == 0) g_latest_v2_circulating_supply = supply;
+    return true;
+}
+
 namespace {
 struct V2BlockMonetaryInputs {
     std::vector<lotus::v2::MonetaryOrdinaryTx> transactions;
