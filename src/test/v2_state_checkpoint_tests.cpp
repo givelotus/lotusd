@@ -11,6 +11,7 @@
 #include <common/args.h>
 #include <lotus_v2/commitment.h>
 #include <node/v2_state_checkpoint.h>
+#include <node/v2_state_prune.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
 #include <util/fs.h>
@@ -22,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <filesystem>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -645,6 +647,159 @@ BOOST_AUTO_TEST_CASE(clearing_the_observer_waits_for_a_call_in_flight) {
     flusher.join();
     BOOST_CHECK(cleared);
     SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+namespace {
+// The block index the pruner walks: every block of `chain`, plus `extra`.
+node::BlockMap IndexOf(const IndexedChain &chain,
+                       const std::vector<std::pair<BlockHash, int>> &extra = {}) {
+    node::BlockMap map;
+    for (const auto &block : chain.index) {
+        map[block.GetBlockHash()].nHeight = block.nHeight;
+    }
+    for (const auto &[hash, height] : extra) map[hash].nHeight = height;
+    return map;
+}
+
+bool HasFile(const fs::path &dir, const BlockHash &hash) {
+    return fs::exists(dir / fs::u8path(hash.GetHex() + ".bin"));
+}
+} // namespace
+
+// The files below the base go, on the active chain and on stale branches;
+// the base's complete file and everything above it stay, and the tip still
+// loads after a restart. Without a finalized block the base is the newest
+// checkpoint at least unfinalized_depth below the tip; with one, at or
+// below the finalized height and finalized_margin below the tip.
+BOOST_AUTO_TEST_CASE(pruning_removes_files_below_the_base) {
+    const auto dir = m_path_root / "prune";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 10, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    V2StatePruner pruner{V2PrunePolicy{.finalized_margin = 5, .unfinalized_depth = 20,
+                                       .interval = 10}};
+    pruner.Open(dir);
+    IndexedChain chain{100, 0x7c00};
+    // A stale branch off height 1.
+    const BlockHash stale = RecordChild(chain.hashes.back(), 2, 0x7cff);
+    auto step = [&](const CBlockIndex *finalized) {
+        chain.Extend(1);
+        BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+        BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+        checkpoints.WaitForIdle();
+        pruner.AfterFlush(chain.Tip(), finalized, -1, IndexOf(chain, {{stale, 2}}));
+        pruner.WaitForIdle();
+    };
+    while (chain.Tip().nHeight < 45) step(nullptr);
+    // 45 - 20 = 25: the checkpoint at 20.
+    BOOST_CHECK_EQUAL(pruner.PrunedHeight(), 20);
+    for (const auto &block : chain.index) {
+        if (block.nHeight == 0) continue;
+        BOOST_CHECK_MESSAGE(HasFile(dir, block.GetBlockHash()) == (block.nHeight >= 20),
+                            "height " << block.nHeight);
+    }
+    BOOST_CHECK(!HasFile(dir, stale));
+    BOOST_CHECK(InspectV2StateFile(dir, chain.Tip().GetAncestor(20)->GetBlockHash()).complete);
+
+    // A finalized block at 38: min(38, 46 - 5) = 38, the checkpoint at 30.
+    const CBlockIndex *finalized = chain.Tip().GetAncestor(38);
+    step(finalized);
+    BOOST_CHECK_EQUAL(pruner.PrunedHeight(), 30);
+    BOOST_CHECK(!HasFile(dir, chain.Tip().GetAncestor(29)->GetBlockHash()));
+    BOOST_CHECK(HasFile(dir, chain.Tip().GetAncestor(30)->GetBlockHash()));
+    // A finalized block off the active chain does not count.
+    const auto expected = RootOf(chain.Tip().GetBlockHash());
+    CBlockIndex elsewhere;
+    elsewhere.nHeight = 44;
+    step(&elsewhere);
+    BOOST_CHECK_EQUAL(pruner.PrunedHeight(), 30);
+
+    // The height is kept on disk, and the tip still loads.
+    V2StatePruner reopened{V2PrunePolicy{.finalized_margin = 5, .unfinalized_depth = 20,
+                                         .interval = 10}};
+    reopened.Open(dir);
+    BOOST_CHECK_EQUAL(reopened.PrunedHeight(), 30);
+    // A crash part way through a removal leaves files below the height.
+    // After a restart they are removed, though the base has not risen.
+    const BlockHash stray_a = chain.Tip().GetAncestor(3)->GetBlockHash();
+    const BlockHash stray_b = chain.Tip().GetAncestor(25)->GetBlockHash();
+    for (const auto &hash : {stray_a, stray_b}) {
+        std::filesystem::copy_file(dir / fs::u8path(chain.Tip().GetBlockHash().GetHex() + ".bin"),
+                                   dir / fs::u8path(hash.GetHex() + ".bin"));
+    }
+    reopened.AfterFlush(chain.Tip(), nullptr, -1, IndexOf(chain));
+    reopened.WaitForIdle();
+    BOOST_CHECK_EQUAL(reopened.PrunedHeight(), 30);
+    BOOST_CHECK(!HasFile(dir, stray_a));
+    BOOST_CHECK(!HasFile(dir, stray_b));
+    BOOST_CHECK(HasFile(dir, chain.Tip().GetAncestor(30)->GetBlockHash()));
+    Restart(dir);
+    BOOST_CHECK(RootOf(chain.Tip().pprev->GetBlockHash()) == expected);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+// While a fast-sync pivot is installed its reverse peel still loads the
+// states at and below it (the pivot, the peeled states and the one the peel
+// resumes from), so those files are kept; the states above the pivot are
+// pruned as usual, so a node that fast-synced does not keep every state
+// until its peel reaches genesis. Once the pivot is gone, the next prune
+// removes the kept files below the base too.
+BOOST_AUTO_TEST_CASE(fast_sync_pivot_and_the_states_below_it_are_kept) {
+    const auto dir = m_path_root / "prune-pivot";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 10, .min_bytes = 1ull << 40}};
+    checkpoints.Open(dir);
+    V2StatePruner pruner{V2PrunePolicy{.finalized_margin = 5, .unfinalized_depth = 20,
+                                       .interval = 10}};
+    pruner.Open(dir);
+    IndexedChain chain{100, 0x7d00};
+    const int pivot = 12;
+    while (chain.Tip().nHeight < 45) {
+        chain.Extend(1);
+        BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+        BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+        checkpoints.WaitForIdle();
+        if (chain.Tip().nHeight >= pivot) {
+            pruner.AfterFlush(chain.Tip(), nullptr, pivot, IndexOf(chain));
+            pruner.WaitForIdle();
+        }
+    }
+    BOOST_CHECK_EQUAL(pruner.PrunedHeight(), 20);
+    for (int height = 1; height <= 45; ++height) {
+        const bool kept = height <= pivot || height >= 20;
+        BOOST_CHECK_MESSAGE(HasFile(dir, chain.Tip().GetAncestor(height)->GetBlockHash()) == kept,
+                            "height " << height << (kept ? " removed" : " kept"));
+    }
+    // Fast sync done: no pivot.
+    pruner.AfterFlush(chain.Tip(), nullptr, -1, IndexOf(chain));
+    pruner.WaitForIdle();
+    for (int height = 1; height <= 45; ++height) {
+        BOOST_CHECK_MESSAGE(HasFile(dir, chain.Tip().GetAncestor(height)->GetBlockHash()) ==
+                                (height >= 20),
+                            "height " << height << " after fast sync");
+    }
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
+BOOST_AUTO_TEST_CASE(reorganizing_below_the_base_is_refused) {
+    const auto dir = m_path_root / "prune-refuse";
+    fs::create_directories(dir);
+    {
+        FILE *file = fsbridge::fopen(dir / "pruned_height", "wb");
+        BOOST_REQUIRE(file);
+        std::fputs("2016", file);
+        std::fclose(file);
+    }
+    V2StatePruner pruner;
+    pruner.Open(dir);
+    BOOST_CHECK(!pruner.RefuseReorg(2016));
+    BOOST_CHECK(!pruner.RefuseReorg(3000));
+    const auto refusal = pruner.RefuseReorg(2015);
+    BOOST_REQUIRE(refusal);
+    BOOST_CHECK(refusal->find("-reindex") != std::string::npos);
     fs::remove_all(dir);
 }
 
