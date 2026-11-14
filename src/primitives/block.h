@@ -276,6 +276,8 @@ void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::pat
  */
 using V2StateFileCommit = std::function<bool(FILE *, const std::filesystem::path &)>;
 void SetV2StateFileCommitForTest(V2StateFileCommit commit);
+// Tests only: called when a load starts rebuilding trees from the files read.
+void SetV2StateRebuildHookForTest(std::function<void()> hook);
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
