@@ -11,10 +11,11 @@ from test_framework.blocktools import (
 )
 from test_framework.messages import _lotus_v2_encode_output, lotus_v2_branch_leaf
 
+# The regtest genesis coinbase pays nothing.
 GENESIS_NATIVE_OUTPUT = _lotus_v2_encode_output(
     (
         0,
-        5000000000,
+        0,
         bytes(32),
         [lotus_v2_branch_leaf(bytes(GENESIS_CB_SCRIPT_PUBKEY))],
         [[0]],
@@ -38,7 +39,7 @@ def genesis_cb_tx():
         ],
         outputs=[
             pb.TxOutput(
-                sats=5000000000,
+                sats=0,
                 output_script=GENESIS_NATIVE_OUTPUT,
             )
         ],

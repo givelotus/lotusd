@@ -5,6 +5,7 @@
 Test proof inventory relaying
 """
 
+from decimal import Decimal
 import time
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
@@ -19,6 +20,7 @@ from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.messages import (
     MSG_AVA_PROOF,
     MSG_TYPE_MASK,
+    XEC,
     CInv,
     msg_avaproof,
     msg_getdata,
@@ -337,7 +339,11 @@ class ProofInventoryTest(BitcoinTestFramework):
                     "vout": utxo.n,
                 }
             ],
-            outputs={ADDRESS_ECREG_UNSPENDABLE: 2500 - 0.025},
+            outputs={
+                ADDRESS_ECREG_UNSPENDABLE: Decimal(proof.stakes[0].stake.amount)
+                / XEC
+                - Decimal("0.025")
+            },
         )
         signed_tx = node.signrawtransactionwithkey(
             hexstring=raw_tx,

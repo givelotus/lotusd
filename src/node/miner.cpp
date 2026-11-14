@@ -137,6 +137,131 @@ void SetCoinbaseScript(CMutableTransaction &coinbase, const CScript &script) {
     }
 }
 
+void FitCoinbaseToClaimLimit(CMutableTransaction &coinbase, size_t payee_index,
+                             std::span<const CTransactionRef> transactions,
+                             std::span<const Amount> tx_fees, uint32_t nBits,
+                             const lotus::v2::MonetaryState &parent_mon_state,
+                             size_t expired_swept_count) {
+    Amount limit;
+    try {
+        limit = V2CoinbaseClaimOf(CTransaction(coinbase), transactions,
+                                  tx_fees, nBits, parent_mon_state,
+                                  expired_swept_count)
+                    .limit;
+    } catch (const std::invalid_argument &error) {
+        throw std::runtime_error(strprintf(
+            "%s: no coinbase satisfies the block (%s)", __func__, error.what()));
+    }
+    const Amount claimed = CTransaction(coinbase).GetValueOut();
+    if (claimed <= limit) {
+        return;
+    }
+    const Amount excess = claimed - limit;
+    if (payee_index >= coinbase.vout.size() ||
+        coinbase.vout[payee_index].nValue < excess) {
+        throw std::runtime_error(strprintf(
+            "%s: the coinbase can't leave its required underclaim", __func__));
+    }
+    coinbase.vout[payee_index].nValue -= excess;
+    SetCoinbaseOutputs(coinbase, std::vector<CTxOut>(coinbase.vout));
+}
+
+CoinbaseShares PayCoinbaseShares(CMutableTransaction &coinbase,
+                                 const CTxOut &minerPayout,
+                                 const CoinbasePayees &payees,
+                                 std::span<const CTransactionRef> transactions,
+                                 std::span<const Amount> tx_fees, uint32_t nBits,
+                                 const lotus::v2::MonetaryState &parent_mon_state,
+                                 size_t expired_swept_count) {
+    const CMutableTransaction shell = coinbase;
+    const Amount dust = int64_t(NodeV2MonetaryProfile().dust_limit) * SATOSHI;
+    // Avalanche names payees by script. A native coinbase pays each one the
+    // version 0 leaf output for its script, which the staking and treasury
+    // rules accept (CoinbaseOutputPaysScript).
+    const auto payeeOutput = [&shell](Amount value, const CScript &script) {
+        return shell.nVersion == 7 ? V0LeafOutput(value, script)
+                                   : CTxOut(value, script);
+    };
+
+    // An output's size doesn't depend on its value, so the claim depends only
+    // on which outputs the coinbase has. Start with every payee present and
+    // drop the shares that come out below dust; a smaller coinbase has a
+    // larger basis, so repeat until the outputs settle.
+    bool payStaking = payees.staking.has_value();
+    std::vector<CTxOut> treasuryShape = payees.treasurySlate;
+    CoinbaseShares shares;
+    for (int round = 0;; ++round) {
+        std::vector<CTxOut> outputs{minerPayout};
+        if (payStaking) {
+            outputs.push_back(payeeOutput(dust, *payees.staking));
+        }
+        for (const CTxOut &out : treasuryShape) {
+            outputs.push_back(payeeOutput(dust, out.scriptPubKey));
+        }
+        coinbase = shell;
+        SetCoinbaseOutputs(coinbase, outputs);
+        PadCoinbaseToMinSize(coinbase);
+        try {
+            shares.claim =
+                V2CoinbaseClaimOf(CTransaction(coinbase), transactions,
+                                  tx_fees, nBits, parent_mon_state,
+                                  expired_swept_count);
+        } catch (const std::invalid_argument &error) {
+            throw std::runtime_error(strprintf(
+                "%s: no coinbase satisfies the block (%s)", __func__,
+                error.what()));
+        }
+
+        const Amount staking =
+            GetStakingRewardsAmount(shares.claim.share_basis);
+        const bool stakingFits = payees.staking.has_value() && staking >= dust;
+        std::vector<CTxOut> treasury = avalanche::ScaleTreasuryOutputs(
+            payees.treasurySlate,
+            GetTreasuryRewardsAmount(shares.claim.share_basis), dust);
+        const bool settled =
+            stakingFits == payStaking &&
+            treasury.size() == treasuryShape.size() &&
+            std::equal(treasury.begin(), treasury.end(), treasuryShape.begin(),
+                       [](const CTxOut &a, const CTxOut &b) {
+                           return a.scriptPubKey == b.scriptPubKey;
+                       });
+        if (!settled) {
+            if (round >= 2) {
+                throw std::runtime_error(strprintf(
+                    "%s: the coinbase payouts don't settle", __func__));
+            }
+            payStaking = stakingFits;
+            treasuryShape = std::move(treasury);
+            continue;
+        }
+
+        shares.staking = payStaking ? staking : Amount::zero();
+        shares.treasury = std::move(treasury);
+        Amount paid = shares.staking;
+        for (const CTxOut &out : shares.treasury) {
+            paid += out.nValue;
+        }
+        if (paid > shares.claim.limit) {
+            throw std::runtime_error(
+                strprintf("%s: the shares exceed the claim", __func__));
+        }
+        shares.miner = shares.claim.limit - paid;
+
+        outputs[0].nValue = shares.miner;
+        size_t i = 1;
+        if (payStaking) {
+            outputs[i++].nValue = shares.staking;
+        }
+        for (const CTxOut &out : shares.treasury) {
+            outputs[i++] = payeeOutput(out.nValue, out.scriptPubKey);
+        }
+        coinbase = shell;
+        SetCoinbaseOutputs(coinbase, outputs);
+        PadCoinbaseToMinSize(coinbase);
+        return shares;
+    }
+}
+
 void PadCoinbaseToMinSize(CMutableTransaction &coinbase) {
     const uint64_t size = ::GetSerializeSize(coinbase);
     if (size >= MIN_TX_SIZE) {
@@ -456,7 +581,6 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     m_last_block_size = blockFitter.nBlockSize;
 
     // Create coinbase transaction.
-    const Amount blockSubsidy = GetBlockSubsidy(nHeight, consensusParams);
     if (!IsCoinbaseVersion(coinbase_version) ||
         (coinbase_version != 7 && !consensusParams.allowLegacyCoinbase)) {
         throw std::runtime_error(strprintf(
@@ -465,50 +589,42 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     }
     CMutableTransaction coinbaseTx = CreateCoinbaseShell(
         coinbase_version, pindexPrev->GetBlockHash(), nHeight);
-    coinbaseTx.vout.resize(1);
-    coinbaseTx.vout[0] = payout;
-    coinbaseTx.vout[0].nValue = blockFitter.nFees + blockSubsidy;
 
-    const Amount blockReward = coinbaseTx.vout[0].nValue;
-
+    CoinbasePayees payees;
     if (m_avalanche && m_avalanche->isQuorumEstablished()) {
         std::vector<CScript> stakingRewardsPayoutScripts;
         if (IsStakingRewardsActivated(consensusParams, pindexPrev) &&
             m_avalanche->getStakingRewardWinners(pindexPrev->GetBlockHash(),
-                                                 stakingRewardsPayoutScripts)) {
-            const Amount stakingRewards = GetStakingRewardsAmount(blockSubsidy);
-            coinbaseTx.vout[0].nValue -= stakingRewards;
-            coinbaseTx.vout.emplace_back(stakingRewards,
-                                         stakingRewardsPayoutScripts[0]);
+                                                 stakingRewardsPayoutScripts) &&
+            !stakingRewardsPayoutScripts.empty()) {
+            payees.staking = stakingRewardsPayoutScripts[0];
         }
-
-        std::vector<CTxOut> treasuryOutputs;
-        if (IsTreasuryActivated(consensusParams, pindexPrev) &&
+        if (IsTreasuryActivated(consensusParams, pindexPrev)) {
             m_avalanche->getTreasuryRewardWinner(pindexPrev->GetBlockHash(),
-                                                 treasuryOutputs) &&
-            !treasuryOutputs.empty()) {
-            const Amount treasuryRewards =
-                GetTreasuryRewardsAmount(blockSubsidy);
-            Amount totalTreasuryOut = Amount::zero();
-            for (const auto &out : treasuryOutputs) {
-                totalTreasuryOut += out.nValue;
-            }
-            if (totalTreasuryOut < treasuryRewards) {
-                treasuryOutputs[0].nValue +=
-                    (treasuryRewards - totalTreasuryOut);
-                totalTreasuryOut = treasuryRewards;
-            }
-            coinbaseTx.vout[0].nValue -= totalTreasuryOut;
-            for (const auto &out : treasuryOutputs) {
-                coinbaseTx.vout.push_back(out);
-            }
+                                                 payees.treasurySlate);
         }
     }
 
-    SetCoinbaseOutputs(coinbaseTx, std::vector<CTxOut>(coinbaseTx.vout));
-
-    // Make sure the coinbase is big enough.
-    PadCoinbaseToMinSize(coinbaseTx);
+    {
+        std::vector<Amount> tx_fees;
+        tx_fees.reserve(pblock->vtx.size() - 1);
+        for (size_t i = 1; i < pblocktemplate->entries.size(); ++i) {
+            tx_fees.push_back(pblocktemplate->entries[i].fees);
+        }
+        std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+        lotus::v2::MonetaryState parent_mon_state;
+        if (!GetV2BlockStateSnapshot(pindexPrev->GetBlockHash(),
+                                     parent_utxo_root, parent_mon_state)) {
+            throw std::runtime_error(strprintf(
+                "%s: native state of the parent is unavailable", __func__));
+        }
+        const auto transactions = std::span(pblock->vtx).subspan(1);
+        pblocktemplate->coinbaseShares = PayCoinbaseShares(
+            coinbaseTx, payout, payees, transactions, tx_fees, pblock->nBits,
+            parent_mon_state,
+            V2BlockExpiredSweep(parent_utxo_root, transactions, nHeight)
+                .size());
+    }
 
     pblocktemplate->entries[0].tx = MakeTransactionRef(coinbaseTx);
     pblocktemplate->entries[0].fees = -1 * blockFitter.nFees;
@@ -785,11 +901,12 @@ void BlockAssembler::addFinalizedTxs(const CTxMemPool &mempool) {
     }
 
     mempool.finalizedTxs.forEachLeaf(
-        [this, &mempool](const CTxMemPoolEntryRef &entry) {
+        [this, &mempool, &excluded](const CTxMemPoolEntryRef &entry) {
             // A tx can be added if it exists in the mempool. Otherwise this
             // means that a block connected but is not yet finalized containing
             // this tx.
-            if (mempool.exists(entry->GetTx().GetId())) {
+            if (mempool.exists(entry->GetTx().GetId()) &&
+                !excluded.count(entry->GetTx().GetId())) {
                 AddToBlock(entry);
             }
             return true;

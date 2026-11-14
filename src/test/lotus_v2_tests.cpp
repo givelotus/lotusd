@@ -2,8 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <coins.h>
 #include <consensus/merkle.h>
+#include <crypto/common.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <key.h>
@@ -39,6 +41,7 @@
 #include <test/util/random.h>
 #include <test/util/parallel_range.h>
 #include <test/util/setup_common.h>
+#include <streams.h>
 #include <undo.h>
 #include <util/fs.h>
 #include <util/strencodings.h>
@@ -2705,6 +2708,10 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         // Capped at MAX_EXPIRY_SWEEPS_PER_BLOCK (1,024 * 2,000 = 2,048,000)
         BOOST_CHECK_EQUAL(lotus::v2::ComputeCleaningCrewBounty(5000, 100000000),
                           2048000ULL);
+        // Token-output burns come out of the fees first: the bounty is at most
+        // the burned half of what remains (10,000 - 9,000 = 1,000 -> 500).
+        BOOST_CHECK_EQUAL(lotus::v2::ComputeCleaningCrewBounty(10, 10000, 9000),
+                          500ULL);
 
         const lotus::v2::MonetaryProfile profile{
             2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, lotus::v2::Hash{9}};

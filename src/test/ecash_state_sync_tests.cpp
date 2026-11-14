@@ -7,6 +7,8 @@
 #include <test/util/setup_common.h>
 #include <validation.h>
 #include <txdb.h>
+#include <script/standard.h>
+#include <algorithm>
 #include <boost/test/unit_test.hpp>
 #include <filesystem>
 #include <fstream>
