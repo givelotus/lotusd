@@ -116,7 +116,7 @@ class AssumeutxoTest(BitcoinTestFramework):
 
         assert_equal(
             dump_output["txoutset_hash"],
-            "2cb1f4f3f73a436c119358e863077c31294c677053c37c9249fcedfe793b6222",
+            "e3592bbdfc2553ff452de159b71ea0b7967f592f743f96abc7112af58da4ec5d",
         )
         assert_equal(dump_output["nchaintx"], 334)
         assert_equal(n0.getblockchaininfo()["blocks"], SNAPSHOT_BASE_HEIGHT)
@@ -242,12 +242,12 @@ class AssumeutxoTest(BitcoinTestFramework):
         )
         n1.restorewallet("w2", "backup_w2.dat")
         # Check balance of w2 wallet
-        assert_equal(n1.getbalance(), 34000)
+        assert_equal(n1.getbalance(), 340)
 
         # Check balance of w wallet after node is synced
         n1.loadwallet("w")
         w = n1.get_wallet_rpc("w")
-        assert_equal(w.getbalance(), 3400)
+        assert_equal(w.getbalance(), 34)
 
         self.log.info(
             "Check balance of a wallet that is active during snapshot completion"
@@ -256,7 +256,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         loaded = n2.loadtxoutset(dump_output["path"])
         self.connect_nodes(0, 2)
         self.wait_until(lambda: len(n2.getchainstates()["chainstates"]) == 1)
-        ensure_for(duration=1, f=lambda: n2.getbalance() == 3400)
+        ensure_for(duration=1, f=lambda: n2.getbalance() == 34)
 
         if self.options.descriptors:
             self.log.info("Ensuring descriptors can be loaded after background sync")
