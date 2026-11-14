@@ -71,8 +71,11 @@ struct Params {
     bool allowNullStateRoot{false};
     /**
      * Accept a legacy coinbase (version 1 or 2, BIP34 height in scriptSig)
-     * after genesis. Regtest only: the inherited test suite mines and spends
-     * legacy coinbases. Elsewhere every coinbase after genesis is version 7.
+     * after genesis. Regtest only: the tests inherited from Bitcoin ABC and
+     * eCash mine legacy coinbases and spend them with the node wallet, which
+     * can't yet spend native coins (test_framework/legacy_coinbase.py). It
+     * goes away once the wallet spends native coins. Elsewhere every coinbase
+     * after genesis is version 7.
      */
     bool allowLegacyCoinbase{false};
     bool fPowNoRetargeting;
