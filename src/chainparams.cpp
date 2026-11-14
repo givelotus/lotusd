@@ -15,6 +15,7 @@
 #include <util/chaintype.h>
 
 #include <cassert>
+#include <stdexcept>
 
 static std::unique_ptr<const CChainParams> globalChainParams;
 
@@ -28,6 +29,17 @@ void ReadChainArgs(const ArgsManager &args,
     options.ecash = args.GetBoolArg("-ecash", DEFAULT_ECASH);
     // Only relevant for REGTEST
     options.fastprune = args.GetBoolArg("-fastprune", false);
+    // Only relevant for REGTEST
+    if (const auto blocks{args.GetIntArg("-utxominlifespan")}) {
+        if (*blocks < 2 ||
+            static_cast<uint64_t>(*blocks) >
+                lotus::v2::UTXO_MAX_LIFESPAN_BLOCKS) {
+            throw std::runtime_error(
+                strprintf("-utxominlifespan must be between 2 and %u blocks",
+                          lotus::v2::UTXO_MAX_LIFESPAN_BLOCKS));
+        }
+        options.utxo_min_lifespan_blocks = static_cast<uint64_t>(*blocks);
+    }
 }
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager &args,
@@ -52,4 +64,6 @@ void SelectParams(const ChainType chain) {
     globalChainParams = CreateChainParams(gArgs, chain);
     SetActiveV2ChainId(globalChainParams->V2ChainId());
     lotus::v2::SetActiveV2MonetaryNetwork(globalChainParams->V2Monetary());
+    lotus::v2::SetUtxoMinLifespanBlocks(
+        globalChainParams->UtxoMinLifespanBlocks());
 }
