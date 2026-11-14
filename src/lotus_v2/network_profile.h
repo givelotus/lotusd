@@ -54,6 +54,11 @@ struct NetworkMonetaryConstants {
     uint64_t min_fee_per_kb;
     uint64_t dust_limit;
     uint64_t cleaning_crew_reward;
+
+    // Avalanche policy, not consensus: the smallest stake a proof may hold and
+    // the stake a usable quorum needs, atoms.
+    uint64_t stake_dust;
+    uint64_t min_quorum_stake;
 };
 
 constexpr Hash WorkFromU64(uint64_t work) {
@@ -75,6 +80,7 @@ inline constexpr uint64_t SET_A_TAIL_MAX_MULTIPLE = 32;
  * owner except for the T_max cap above. S_tx_knee = 17 and w = 10 are the
  * specification's candidates. The fee floor and dust limit are the owner's:
  * the specification's original 1000 atoms/kB and 546 atoms, as on regtest.
+ * The stake dust and quorum are the owner's 100,000 and 10,000,000 XPI.
  * E_0 = E_min = 2^34 cu and the 2,000-atom cleaning-crew reward are the
  * owner's. S_linear, S_quad, the cu weights and C_envelope are still unset.
  */
@@ -96,6 +102,8 @@ inline constexpr NetworkMonetaryConstants MainnetMonetaryConstants{
     /*min_fee_per_kb=*/1'000,
     /*dust_limit=*/546,
     /*cleaning_crew_reward=*/2'000,
+    /*stake_dust=*/100'000'000'000,         // 100,000 XPI
+    /*min_quorum_stake=*/10'000'000'000'000, // 10,000,000 XPI
 };
 
 /** Testnet uses Set A unchanged, so it rehearses the launch values. */
@@ -130,6 +138,8 @@ inline constexpr NetworkMonetaryConstants RegtestMonetaryConstants{
     /*min_fee_per_kb=*/1'000,
     /*dust_limit=*/546,
     /*cleaning_crew_reward=*/2'000,
+    /*stake_dust=*/10'000'000'000,         // 10,000 XPI
+    /*min_quorum_stake=*/1'000'000'000'000, // 1,000,000 XPI
 };
 
 /** Names of the consensus constants this network leaves unset. */
