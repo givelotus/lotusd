@@ -1230,8 +1230,6 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     dummyHeader.hashPrevBlock = tip->GetBlockHash();
     dummyHeader.SetBlockTime(tip->GetBlockTime());
     next->next_nBits = GetNextWorkRequired(tip, &dummyHeader, chainparams);
-    next->next_subsidy =
-        GetBlockSubsidy(tip->nHeight + 1, *next->consensus_params);
 
     next->prev_header_received_time.fill(0);
     const CBlockIndex *prev_idx = tip;
@@ -1281,6 +1279,11 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
         next->has_utxo_snapshot = GetV2BlockStateSnapshot(
             tip->GetBlockHash(), next->tip_utxo_root, next->tip_mon_state);
     }
+    // Without the tip's native state the template claims no subsidy; it stays
+    // valid, and the next snapshot has the state.
+    next->next_subsidy = next->has_utxo_snapshot
+                             ? GetBlockSubsidy(next->tip_mon_state)
+                             : Amount::zero();
 
     if (mempool) {
         LOCK(mempool->cs);
