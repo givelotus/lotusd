@@ -181,9 +181,11 @@ std::int64_t margin_of(const Stats &st, ShortId id) {
     return static_cast<std::int64_t>(item->count_in) - static_cast<std::int64_t>(item->count_out);
 }
 /** v5.41: W={c, e} at K=37 with a root run of one and an IN run on e. x, joined, conflicts c, and z, joined, conflicts x and has
- * an open parent q. By §8.5's order z, FINAL-in, is kept first. x, stored IN, outranks c by margin but conflicts z. c, at
- * margin 0, is kept, and closure then takes z out, so a frame naming both leaves W as it was. x alone outranks c and
- * changes W. Margins outside a set are capped at 2 (§8.2), so the round that gives the root run has 23 MATCH, a's count,
+ * an open parent q. z is admitted before x, so it has the lower incarnation and arrives first in a frame naming both (§8.5):
+ * live FINAL-in, it holds x off, so x takes no role, and c keeps its role and its stored IN. By §8.5's order z, FINAL-in, is
+ * kept first. x, stored IN, outranks c by margin but conflicts z. c, at margin 0, is kept, and closure then takes z out, so
+ * a frame naming both leaves W as it was. x alone outranks c and changes W. With `x_spends_c` false, x spends a fresh
+ * outpoint in place of c's, so it conflicts only z, and joined alone it adds to W. Margins outside a set are capped at 2 (§8.2), so the round that gives the root run has 23 MATCH, a's count,
  * and 14 slots asserting e alone: c counts OUT there (23 < t_in) and keeps IN at a tie, and x's item counts OUT too.
  * `w` is an open body for the two-frames case. */
 struct Restore {
@@ -195,9 +197,9 @@ struct Restore {
     const TxHandle &x() const { return jx.twin; }
     const TxHandle &z() const { return jz.twin; }
     static OutPointKey shared(std::uint64_t seed) { return {hash_from_seed(seed), 0}; }
-    Restore(std::uint64_t seed, TxHandle open_w)
+    Restore(std::uint64_t seed, TxHandle open_w, bool x_spends_c = true, bool z_first = true)
         : c(make_body(seed)), e(make_body(seed + 1)), q(make_body(seed + 2)), w(std::move(open_w)),
-          jx(0, seed + 10, {c->spent_inputs()[0], shared(seed + 3)}), jz(1, seed + 20, {shared(seed + 3), output_of(q)}),
+          jx(0, seed + 10, {x_spends_c ? c->spent_inputs()[0] : shared(seed + 4), shared(seed + 3)}), jz(1, seed + 20, {shared(seed + 3), output_of(q)}),
           s(seed, K37, 512, {c, e}, [](Config &config) { config.awaiting_admission_limit = 3600000000; }, long_first_round()), d(s.host, s.node) {
         auto tip = tip_with({c, e}, 1);
         tip.key = snowstorm::v2::test::recovery::COLLISION_KEY;
@@ -246,7 +248,7 @@ struct Restore {
         BOOST_REQUIRE_GT(margin_of(st, jx.id), margin_of(st, idc));
         BOOST_REQUIRE(find_item(st, jz.id)->finality == Finality::final_in);
         d.await(120000000, 0);
-        for (const auto &body : {q, x(), z(), w}) s.host.admit(s.node, body);
+        for (const auto &body : z_first ? std::vector<TxHandle>{q, z(), x(), w} : std::vector<TxHandle>{q, x(), z(), w}) s.host.admit(s.node, body);
         const auto opened = s.host.stats(s.node);
         BOOST_REQUIRE(observed(opened, x()).body_class == BodyClass::open);
         BOOST_REQUIRE(observed(opened, z()).body_class == BodyClass::open);
@@ -458,7 +460,8 @@ BOOST_AUTO_TEST_CASE(T19_frame_row_8_id_is_targeted_then_dormant_after_the_cut) 
 // §§7.1, 8.6: a frame that changes W and restores it leaves both runs. One that leaves W changed clears them. Mutation: a recompute per
 // ID clears the first. No recompute, or a comparison of nothing, leaves the second.
 BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_it_clears_them) {
-    { // v5.41: x displaces c, and z displaces x and leaves by closure, so W is {c, e} at the frame's end.
+    { // v5.41: z arrives first and holds x off, so c keeps its role; z is kept over x and leaves by closure, so W is {c, e} at
+      // the frame's end.
         Restore r(19700, make_body(19705));
         const auto before = r.s.host.stats(r.s.node);
         const auto run = find_item(before, r.ide)->run_length;
@@ -485,6 +488,35 @@ BOOST_AUTO_TEST_CASE(T19_frame_restoring_w_keeps_the_runs_and_one_that_changes_i
         BOOST_CHECK_EQUAL(after.root_run_length, 0U);
         BOOST_CHECK_EQUAL(find_item(after, r.idc)->run_length, 0U);
     }
+}
+
+// v5.41 §8.5: "the activations of one disclosure frame ... arrive in the order the host admitted them, lower incarnation then
+// lower TxKey". With x admitted before z, a frame naming both activates x first: stored IN, not held off, since z isn't yet
+// a live FINAL-in body, it takes the role from c and from the open z (event 2), and c "is stored OUT". z then arrives
+// FINAL-in and takes the role from x, which stays stored IN, since "the body taking the role is FINAL-in". z is kept over x
+// and leaves by closure, and c is no candidate, so W is {e}. Mutation: activating by key or in frame order, z first, holds
+// x off and leaves c IN and in W; a displacement that doesn't store OUT keeps c in W.
+BOOST_AUTO_TEST_CASE(T19_a_frame_activating_x_before_z_stores_c_out_and_z_then_takes_the_role_from_x) {
+    Restore r(19720, make_body(19725), true, false);
+    const auto before = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE_LT(observed(before, r.x()).incarnation, observed(before, r.z()).incarnation);
+    BOOST_REQUIRE(is_incumbent(observed(before, r.c)));
+    const auto root = before.working_root;
+    send_frame(r.d, r.d.polls().front(), {r.idz, r.idx}, Form::diff);
+    const auto after = r.s.host.stats(r.s.node);
+    BOOST_CHECK(observed(after, r.x()).body_class == BodyClass::active);
+    BOOST_CHECK(observed(after, r.z()).body_class == BodyClass::active);
+    BOOST_CHECK(find_item(after, r.idc)->preference == Preference::out);
+    BOOST_CHECK(!is_incumbent(observed(after, r.c)));
+    BOOST_CHECK(is_incumbent(observed(after, r.z())));
+    BOOST_CHECK(!is_incumbent(observed(after, r.x())));
+    BOOST_CHECK(find_item(after, r.idx)->preference == Preference::in);
+    BOOST_CHECK(!observed(after, r.c).effective_in);
+    BOOST_CHECK(!observed(after, r.x()).effective_in);
+    BOOST_CHECK(!observed(after, r.z()).effective_in);
+    BOOST_CHECK(observed(after, r.e).effective_in);
+    BOOST_CHECK(after.working_root != root);
+    BOOST_CHECK_EQUAL(after.root_run_length, 0U);
 }
 
 // §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. v5.41: only a row 2 join can do
@@ -732,7 +764,9 @@ std::optional<std::uint64_t> cells_for_rescue(const std::set<std::uint64_t> &bot
 // §7.1, two frames. A reply's frame and a rescue's in one apply each apply §§8.5 and 8.6 for themselves. Mutation: taking the two as one
 // frame keeps the run in the first part, and takes the nonempty column in the second.
 BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
-    { // v5.41: the reply's frame joins x, which displaces c, and the rescue's joins z, which restores W: the run stays cleared.
+    { // v5.41: the reply's frame joins x, which conflicts only z and adds to W, and the rescue's joins z, which takes the role
+        // from x, is kept over it and leaves by closure, so W is as it was: the run stays cleared. An x spending c's input would
+        // take c's role and store c OUT (§8.5), and W couldn't return.
         // The rescue decodes z and w only with a w whose ID leaves them alone in some cell, so w is searched for first.
         const auto key = snowstorm::v2::test::recovery::COLLISION_KEY;
         const auto idx = snowstorm::v2::test::recovery::GROUND_PAIRS[0].id, idz = snowstorm::v2::test::recovery::GROUND_PAIRS[1].id;
@@ -742,7 +776,7 @@ BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
             if ((cells = cells_for_rescue({idx, idz, idw}, idx))) found = seed;
         }
         BOOST_REQUIRE(found.has_value());
-        Restore r(21000, make_body(*found));
+        Restore r(21000, make_body(*found), false);
         const auto root = r.s.host.stats(r.s.node).working_root;
         const auto polls = r.d.polls();
         IdSet raw(polls[1].a_cap.begin(), polls[1].a_cap.end());
