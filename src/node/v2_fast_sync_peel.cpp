@@ -4,6 +4,10 @@
 
 #include <node/v2_fast_sync_peel.h>
 
+#include <node/v2_state_checkpoint.h>
+#include <primitives/block.h>
+#include <util/fs.h>
+
 #include <algorithm>
 #include <set>
 
@@ -102,4 +106,33 @@ V2CoinbaseCoinsCreatedAt(const std::shared_ptr<const lotus::v2::SmtNode> &root,
         return a.outpoint.index < b.outpoint.index;
     });
     return out;
+}
+
+bool StoreV2PeeledState(const BlockHash &parent, int parent_height, const BlockHash &child,
+                        std::shared_ptr<const lotus::v2::SmtNode> root,
+                        std::vector<lotus::v2::Outpoint> erased,
+                        std::vector<lotus::v2::Coin> inserted,
+                        const lotus::v2::MonetaryState &monetary,
+                        const lotus::v2::HeaderHistoryFrontier &frontier,
+                        std::vector<lotus::v2::Coin> pending) {
+    const auto tree = root;
+    const auto parent_pending = pending;
+    if (!ImportV2BlockStateTree(parent, child, std::move(root), std::move(erased),
+                                std::move(inserted), monetary, frontier, std::move(pending))) {
+        return false;
+    }
+    const std::string dir = GetV2StatePersistDir();
+    if (dir.empty() || parent_height <= 0 ||
+        uint64_t(parent_height) % V2StateCheckpointInterval() != 0) {
+        return true;
+    }
+    auto complete = monetary;
+    complete.history_root = lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), frontier);
+    // The change file just written is the state's durable copy; the
+    // complete file replaces it atomically on the checkpointer's thread, as
+    // writing it (about 1.4 s at 3 million coins) under cs_main would stall
+    // the node.
+    return GetV2StateCheckpointer().WriteInBackground(fs::PathFromString(dir), parent,
+                                                      parent_height, tree, complete, frontier,
+                                                      parent_pending);
 }
