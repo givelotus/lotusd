@@ -39,6 +39,7 @@
 #include <node/snapshot.h>
 #include <node/v2_block_undo.h>
 #include <node/v2_state_checkpoint.h>
+#include <node/v2_state_prune.h>
 #include <node/utxo_snapshot.h>
 #include <policy/block/minerfund.h>
 #include <policy/block/parkingpolicy.h>
@@ -4686,6 +4687,8 @@ void Chainstate::InitCoinsDB(size_t cache_size_bytes, bool in_memory,
         in_memory ? std::string{}
                   : fs::PathToString(m_chainman.m_options.datadir / "v2_state"));
     GetV2StateCheckpointer().Open(in_memory ? fs::path{} : m_chainman.m_options.datadir / "v2_state");
+    GetV2StatePruner().Open(in_memory ? fs::path{} : m_chainman.m_options.datadir / "v2_state",
+                            should_wipe);
     RegisterV2StateRootLookup(m_chainman);
     const CBlock &genesis = m_chainman.GetParams().GenesisBlock();
     RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
@@ -6832,7 +6835,13 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                             "Unable to persist native block states before coins flush");
                     }
                     // Bounds restart work; a failure leaves the files as they were.
-                    if (m_chain.Tip()) GetV2StateCheckpointer().AfterFlush(*m_chain.Tip());
+                    if (m_chain.Tip()) {
+                        GetV2StateCheckpointer().AfterFlush(*m_chain.Tip());
+                        GetV2StatePruner().AfterFlush(
+                            *m_chain.Tip(), m_chainman.GetAvalancheFinalizedTip(),
+                            CoinsDB().GetFastSyncSnapshot().has_value(),
+                            m_blockman.m_block_index);
+                    }
                     const auto flush_start{SteadyClock::now()};
                     empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                     full_flush_completed = true;
@@ -7586,6 +7595,12 @@ bool Chainstate::ActivateBestChainStep(
 
     const CBlockIndex *pindexOldTip = m_chain.Tip();
     const CBlockIndex *pindexFork = m_chain.FindFork(pindexMostWork);
+    if (pindexFork && pindexFork != pindexOldTip) {
+        if (const auto refusal = GetV2StatePruner().RefuseReorg(pindexFork->nHeight)) {
+            FatalError(m_chainman.GetNotifications(), state, *refusal, Untranslated(*refusal));
+            return false;
+        }
+    }
 
     // Disconnect active blocks which are no longer in the best chain.
     bool fBlocksDisconnected = false;
