@@ -155,12 +155,12 @@ BOOST_FIXTURE_TEST_SUITE(v2_coinbase_pipeline_tests, PipelineSetup)
 
 // Block h's coinbase is not in h's tree; it is in h+1's, created at height h.
 BOOST_AUTO_TEST_CASE(coinbase_enters_the_tree_at_the_next_block) {
-    const CBlock block = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock block = Mine({OpTrueOutput(1000 * COIN)});
     const int height = Tip()->nHeight;
     const TxId cb = block.vtx[0]->GetId();
     BOOST_CHECK(!Holds(block.GetHash(), cb, 0));
 
-    const CBlock next = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock next = Mine({OpTrueOutput(1000 * COIN)});
     const auto coin =
         lotus::v2::SmtFind(Tree(next.GetHash()), V2Outpoint(cb, 0));
     BOOST_REQUIRE(coin);
@@ -184,9 +184,9 @@ BOOST_AUTO_TEST_CASE(genesis_coinbase_pays_only_a_burn) {
 
 // A burn output never enters the tree, at h or at h+1.
 BOOST_AUTO_TEST_CASE(coinbase_burn_outputs_never_enter_the_tree) {
-    const CBlock block = Mine({OpTrueOutput(25 * COIN), BurnOutput()});
+    const CBlock block = Mine({OpTrueOutput(1000 * COIN), BurnOutput()});
     const TxId cb = block.vtx[0]->GetId();
-    const CBlock next = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock next = Mine({OpTrueOutput(1000 * COIN)});
     BOOST_CHECK(Holds(next.GetHash(), cb, 0));
     BOOST_CHECK(!Holds(block.GetHash(), cb, 1));
     BOOST_CHECK(!Holds(next.GetHash(), cb, 1));
@@ -196,9 +196,9 @@ BOOST_AUTO_TEST_CASE(coinbase_burn_outputs_never_enter_the_tree) {
 // reach the same UtxoRoot; they differ in TxRoot and MonetaryState only.
 BOOST_AUTO_TEST_CASE(coinbase_payout_does_not_change_the_utxo_root) {
     const CBlockIndex *parent = Tip();
-    const CBlock a = MakeBlock(parent, {OpTrueOutput(25 * COIN)});
-    const CBlock b = MakeBlock(parent, {OpTrueOutput(20 * COIN),
-                                        OpTrueOutput(4 * COIN)});
+    const CBlock a = MakeBlock(parent, {OpTrueOutput(1000 * COIN)});
+    const CBlock b = MakeBlock(parent, {OpTrueOutput(900 * COIN),
+                                        OpTrueOutput(99 * COIN)});
     BOOST_CHECK(a.hashMerkleRoot != b.hashMerkleRoot);
 
     Process(a);
@@ -216,9 +216,9 @@ BOOST_AUTO_TEST_CASE(coinbase_payout_does_not_change_the_utxo_root) {
 
 // Disconnecting h+1 and connecting it again gives the same trees.
 BOOST_AUTO_TEST_CASE(disconnect_and_reconnect_restore_the_pipeline) {
-    const CBlock block = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock block = Mine({OpTrueOutput(1000 * COIN)});
     const lotus::v2::Hash root_h = lotus::v2::SmtRoot(Tree(block.GetHash()));
-    const CBlock next = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock next = Mine({OpTrueOutput(1000 * COIN)});
     const lotus::v2::Hash root_next = lotus::v2::SmtRoot(Tree(next.GetHash()));
     BOOST_CHECK(Holds(next.GetHash(), block.vtx[0]->GetId(), 0));
 
@@ -234,7 +234,7 @@ BOOST_AUTO_TEST_CASE(disconnect_and_reconnect_restore_the_pipeline) {
 // sync or a snapshot load at pivot h, reaches the UtxoRoot of an empty
 // block h+1: the pivot's coins plus the pivot block's coinbase outputs.
 BOOST_AUTO_TEST_CASE(pivot_coins_and_pivot_block_give_the_next_root) {
-    const CBlock pivot = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock pivot = Mine({OpTrueOutput(1000 * COIN)});
     std::vector<lotus::v2::Coin> coins;
     lotus::v2::MonetaryState monetary;
     BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(
@@ -258,7 +258,7 @@ BOOST_AUTO_TEST_CASE(pivot_coins_and_pivot_block_give_the_next_root) {
             coin.creation_height, true, 0);
         lotus::v2::SmtInsert(rebuilt, coin);
     }
-    const CBlock next = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock next = Mine({OpTrueOutput(1000 * COIN)});
     BOOST_CHECK(lotus::v2::SmtRoot(rebuilt) ==
                 lotus::v2::SmtRoot(Tree(next.GetHash())));
 }
@@ -268,9 +268,9 @@ BOOST_AUTO_TEST_CASE(pivot_coins_and_pivot_block_give_the_next_root) {
 // must be exactly the spendable outputs of its coinbase.
 BOOST_AUTO_TEST_CASE(reverse_peel_checks_the_parents_coinbase_coins) {
     const CBlock parent =
-        Mine({OpTrueOutput(12 * COIN), OpTrueOutput(8 * COIN),
-              OpTrueOutput(4 * COIN), BurnOutput()});
-    const CBlock block = Mine({OpTrueOutput(25 * COIN)});
+        Mine({OpTrueOutput(500 * COIN), OpTrueOutput(300 * COIN),
+              OpTrueOutput(199 * COIN), BurnOutput()});
+    const CBlock block = Mine({OpTrueOutput(1000 * COIN)});
     LOCK(cs_main);
     CBlockIndex *index =
         m_node.chainman->m_blockman.LookupBlockIndex(block.GetHash());
@@ -329,7 +329,7 @@ BOOST_AUTO_TEST_CASE(reverse_peel_checks_the_parents_coinbase_coins) {
 // activation needs the pivot block. Without it activation fails and changes
 // nothing; once the block is stored it succeeds.
 BOOST_AUTO_TEST_CASE(pivot_activation_waits_for_the_pivot_block) {
-    const CBlock pivot = Mine({OpTrueOutput(15 * COIN), OpTrueOutput(10 * COIN)});
+    const CBlock pivot = Mine({OpTrueOutput(600 * COIN), OpTrueOutput(400 * COIN)});
     LOCK(cs_main);
     CBlockIndex *index =
         m_node.chainman->m_blockman.LookupBlockIndex(pivot.GetHash());
@@ -365,7 +365,7 @@ BOOST_AUTO_TEST_CASE(pivot_activation_waits_for_the_pivot_block) {
 // A pivot block whose coinbase doesn't match its header's TxRoot is refused,
 // and the pivot isn't activated.
 BOOST_AUTO_TEST_CASE(pivot_block_failing_its_tx_root_is_refused) {
-    const CBlock pivot = Mine({OpTrueOutput(25 * COIN)});
+    const CBlock pivot = Mine({OpTrueOutput(1000 * COIN)});
     LOCK(cs_main);
     CBlockIndex *index =
         m_node.chainman->m_blockman.LookupBlockIndex(pivot.GetHash());
