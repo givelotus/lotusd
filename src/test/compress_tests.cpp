@@ -30,20 +30,21 @@ static bool TestEncode(Amount in) {
 }
 
 static bool TestDecode(uint64_t in) {
-    return in == CompressAmount(DecompressAmount(in));
+    const std::optional<Amount> amount = DecompressAmount(in);
+    return amount && in == CompressAmount(*amount);
 }
 
-static bool TestPair(Amount dec, uint64_t enc) {
+static bool TestPair(Amount dec, CompressedAmount enc) {
     return CompressAmount(dec) == enc && DecompressAmount(enc) == dec;
 }
 
 BOOST_AUTO_TEST_CASE(compress_amounts) {
     BOOST_CHECK(TestPair(Amount::zero(), 0x0));
     BOOST_CHECK(TestPair(SATOSHI, 0x1));
-    BOOST_CHECK(TestPair(CENT, 0x7));
-    BOOST_CHECK(TestPair(COIN, 0x9));
-    BOOST_CHECK(TestPair(50 * COIN, 0x32));
-    BOOST_CHECK(TestPair(21000000 * COIN, 0x1406f40));
+    BOOST_CHECK(TestPair(CENT, 0x5));
+    BOOST_CHECK(TestPair(COIN, 0x7));
+    BOOST_CHECK(TestPair(50 * COIN, 0x30));
+    BOOST_CHECK(TestPair(21000000 * COIN, 0x33450));
 
     for (int64_t i = 1; i <= NUM_MULTIPLES_UNIT; i++) {
         BOOST_CHECK(TestEncode(i * SATOSHI));
@@ -64,6 +65,39 @@ BOOST_AUTO_TEST_CASE(compress_amounts) {
     for (int64_t i = 0; i < 100000; i++) {
         BOOST_CHECK(TestDecode(i));
     }
+}
+
+// MAX_MONEY is 2^62 atoms. An amount without trailing zeros compresses to
+// about nine times itself, so the top of the range needs more than 64 bits.
+BOOST_AUTO_TEST_CASE(compress_amounts_up_to_max_money) {
+    const CompressedAmount max_encoding =
+        (CompressedAmount{2} << 64) | 0x3ffffffffffffffbULL;
+    BOOST_CHECK(TestPair(MAX_MONEY, max_encoding));
+    BOOST_CHECK(TestPair(MAX_MONEY - SATOSHI,
+                         (CompressedAmount{2} << 64) | 0x3ffffffffffffff1ULL));
+    BOOST_CHECK(CompressAmount(MAX_MONEY) > std::numeric_limits<uint64_t>::max());
+    for (int64_t shift = 60; shift <= 62; ++shift) {
+        for (int64_t delta = -12; delta <= 0; ++delta) {
+            BOOST_CHECK(TestEncode(((int64_t{1} << shift) + delta) * SATOSHI));
+        }
+    }
+
+    // Encodings past MAX_MONEY decode to nothing, and so fail to unserialize.
+    BOOST_CHECK(!DecompressAmount(max_encoding + 10));
+    BOOST_CHECK(!DecompressAmount(std::numeric_limits<CompressedAmount>::max()));
+    DataStream ss{};
+    ss << VARINT(max_encoding + 10);
+    Amount amount;
+    BOOST_CHECK_THROW(ss >> Using<AmountCompression>(amount),
+                      std::ios_base::failure);
+
+    // A coin at MAX_MONEY survives the compact serialization.
+    DataStream coin{};
+    const CTxOut out(MAX_MONEY, CScript() << OP_TRUE);
+    coin << Using<TxOutCompression>(out);
+    CTxOut read;
+    coin >> Using<TxOutCompression>(read);
+    BOOST_CHECK(read == out);
 }
 
 BOOST_AUTO_TEST_CASE(compress_script_to_ckey_id) {

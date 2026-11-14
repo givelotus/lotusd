@@ -251,7 +251,9 @@ void InvalidVmAndContext() {
 
 void WideNativeAggregates() {
     Fixture fixture;
-    const uint64_t max = UINT64_MAX;
+    // Each amount is at most MAX_MONEY = 2^62 (C16a); two of them already
+    // pass the signed 64-bit range, so the sums are checked wide.
+    const uint64_t max = uint64_t{1} << 62;
     fixture.view.begin()->second.output.value = max;
     Coin second = fixture.view.begin()->second;
     second.outpoint.tx_id[0] = 0x72;
@@ -505,6 +507,59 @@ void CacheBypassForDeferredRecords() {
     CHECK(result == CandidateCheckResult::Accepted);
 }
 
+// C16a: every output amount, native or token, and every mint amount is in
+// MoneyRange (at most 2^62).
+void AmountLimits() {
+    const uint64_t max_money = uint64_t{1} << 62;
+    const auto profile = Profile();
+    std::string error;
+    {
+        Fixture fixture;
+        fixture.tx.outputs[1].value = max_money;
+        OrdinaryCandidateEffects effects;
+        CHECK(CheckOrdinaryCandidate(fixture.tx, profile, fixture.chain,
+                                     fixture.view, effects, error));
+    }
+    for (const uint64_t value :
+         {max_money + 1, uint64_t(INT64_MAX), ~uint64_t{0}}) {
+        Fixture fixture;
+        fixture.tx.outputs[1].value = value;
+        RejectWithoutMutation(fixture.tx, profile, fixture.view,
+                              fixture.chain);
+    }
+    {
+        // Two outputs of 2^62 each are in range; their mint of 2^63 is not.
+        Fixture fixture;
+        fixture.tx.outputs[1].value = max_money;
+        fixture.tx.outputs.push_back(fixture.tx.outputs[1]);
+        RejectWithoutMutation(fixture.tx, profile, fixture.view,
+                              fixture.chain);
+    }
+    {
+        // A native output above 2^62 is invalid even when inputs cover it.
+        Fixture fixture;
+        for (uint8_t i = 0; i < 2; ++i) {
+            Coin big;
+            big.outpoint.tx_id[0] = 0x80 + i;
+            big.output = Native(max_money);
+            big.creation_height = 90;
+            big.creation_parent_mtp = 49000;
+            CHECK(fixture.view.emplace(big.outpoint, big).second);
+            Input spend = fixture.tx.inputs[0];
+            spend.prev_txid = big.outpoint.tx_id;
+            spend.prev_index = 0;
+            fixture.tx.inputs.push_back(spend);
+        }
+        fixture.tx.outputs[0].value = max_money;
+        OrdinaryCandidateEffects effects;
+        CHECK(CheckOrdinaryCandidate(fixture.tx, profile, fixture.chain,
+                                     fixture.view, effects, error));
+        fixture.tx.outputs[0].value = max_money + 1;
+        RejectWithoutMutation(fixture.tx, profile, fixture.view,
+                              fixture.chain);
+    }
+}
+
 int main() {
     ProfileCountCaps();
     StateOutputPostCheck();
@@ -515,5 +570,6 @@ int main() {
     InvalidVmAndContext();
     WideNativeAggregates();
     CompilerMintAndTransfer();
+    AmountLimits();
     std::cout << "V2 ordinary candidate checks and atomic application pass\n";
 }
