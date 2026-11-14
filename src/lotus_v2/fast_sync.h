@@ -220,7 +220,7 @@ bool BuildBlockUndoMessage(const std::vector<uint8_t> &block_wire,
 // 2. Verifies O_h^net exists in state_at_h with identical canonical bytes and I_h^prior is absent.
 // 3. Peels Merklix tree backwards (erase O_h^net, insert I_h^prior) and verifies
 //    StateRoot(chain_id, h - 1, UtxoRoot'_{h-1}, parent_monetary) == parent_header.state_root.
-// 4. Executes full forward transaction, signature, VM script, and P05/P06 monetary
+// 4. Executes full forward transaction, signature, VM script, and resource-cost and issuance
 //    validation of B_h against the peeled parent state via StageCompleteBlock.
 bool PeelBlockReverse(const std::vector<uint8_t> &block_wire,
                       const BlockUndoMessage &undo_msg,
