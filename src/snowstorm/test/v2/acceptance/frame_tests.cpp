@@ -519,6 +519,44 @@ BOOST_AUTO_TEST_CASE(T19_a_frame_activating_x_before_z_stores_c_out_and_z_then_t
     BOOST_CHECK_EQUAL(after.root_run_length, 0U);
 }
 
+// v5.41 §§7.1, 8.5, two frames in separate replies. As in Restore, z has the lower incarnation, so a frame naming both
+// arrives z first and leaves c IN. Here x's frame comes first: "The open bodies row 2 selects are made active at the
+// frame's end", and z, activated by a later frame, "is still open at an earlier one's arrival and holds nothing off then".
+// So x takes the role from c, which is stored OUT, and x is kept. z's frame then makes z active, FINAL-in, and it takes the
+// role from x, which stays stored IN; z leaves by closure, so W is {e}. Mutation: ordering the two frames' activations by
+// incarnation across both, as one batch, holds x off and leaves c IN and in W.
+BOOST_AUTO_TEST_CASE(T19_a_later_frame_activating_z_finds_x_already_holding_the_role) {
+    Restore r(19740, make_body(19745), true, true);
+    const auto before = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE_GT(observed(before, r.x()).incarnation, observed(before, r.z()).incarnation);
+    BOOST_REQUIRE(is_incumbent(observed(before, r.c)));
+    const auto root = before.working_root;
+    const auto polls = r.d.polls();
+    send_frame(r.d, polls[0], {r.idx}, Form::diff);
+    const auto mid = r.s.host.stats(r.s.node);
+    BOOST_CHECK(observed(mid, r.x()).body_class == BodyClass::active);
+    BOOST_CHECK(observed(mid, r.z()).body_class == BodyClass::open);
+    BOOST_CHECK(is_incumbent(observed(mid, r.x())));
+    BOOST_CHECK(!is_incumbent(observed(mid, r.c)));
+    BOOST_CHECK(find_item(mid, r.idc)->preference == Preference::out);
+    BOOST_CHECK(observed(mid, r.x()).effective_in);
+    BOOST_CHECK(!observed(mid, r.c).effective_in);
+    send_frame(r.d, polls[1], {r.idz}, Form::diff);
+    const auto after = r.s.host.stats(r.s.node);
+    BOOST_CHECK(observed(after, r.z()).body_class == BodyClass::active);
+    BOOST_CHECK(is_incumbent(observed(after, r.z())));
+    BOOST_CHECK(!is_incumbent(observed(after, r.x())));
+    BOOST_CHECK(!is_incumbent(observed(after, r.c)));
+    BOOST_CHECK(find_item(after, r.idc)->preference == Preference::out);
+    BOOST_CHECK(find_item(after, r.idx)->preference == Preference::in);
+    BOOST_CHECK(!observed(after, r.c).effective_in);
+    BOOST_CHECK(!observed(after, r.x()).effective_in);
+    BOOST_CHECK(!observed(after, r.z()).effective_in);
+    BOOST_CHECK(observed(after, r.e).effective_in);
+    BOOST_CHECK(after.working_root != root);
+    BOOST_CHECK_EQUAL(after.root_run_length, 0U);
+}
+
 // §§7.1, 8.6: a frame that blocks a bucket's contributing body changes ρ and clears the root run. v5.41: only a row 2 join can do
 // it. The set {b0, b1, d} has one spender that shares only b0's outpoint: x, the twin of a FINAL-in Pending item under a second
 // colliding ID (GroundJoin), joins it and is kept ahead of the bucket, which isn't FINAL, so b0 is blocked, and closure then
