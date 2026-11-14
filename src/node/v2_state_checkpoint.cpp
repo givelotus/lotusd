@@ -295,52 +295,101 @@ bool V2StateCheckpointer::AfterFlush(const CBlockIndex &tip) {
     if (!cached && target == &tip) return false;
     std::unique_lock<std::mutex> lock(m_mutex);
     if (m_writing || m_dir != dir) return true;
+    StartLocked(lock, Job{.dir = dir,
+                          .hash = target->GetBlockHash(),
+                          .height = target->nHeight,
+                          .header = HeaderOf(*target),
+                          .at_tip = target == &tip,
+                          .cached = cached,
+                          .root = std::move(root),
+                          .monetary = monetary,
+                          .frontier = std::move(frontier)});
+    return true;
+}
+
+bool V2StateCheckpointer::WriteInBackground(const fs::path &dir, const BlockHash &hash,
+                                            int height,
+                                            std::shared_ptr<const lotus::v2::SmtNode> root,
+                                            const lotus::v2::MonetaryState &monetary,
+                                            const lotus::v2::HeaderHistoryFrontier &frontier) {
+    if (dir.empty()) return false;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    // Queued behind a write under way: the peel calls this under cs_main.
+    StartLocked(lock, Job{.dir = dir,
+                          .hash = hash,
+                          .height = height,
+                          .header = std::nullopt,
+                          .at_tip = false,
+                          .cached = true,
+                          .root = std::move(root),
+                          .monetary = monetary,
+                          .frontier = frontier});
+    return true;
+}
+
+void V2StateCheckpointer::StartLocked(std::unique_lock<std::mutex> &lock, Job job) {
+    job.before_write = m_before_write;
+    job.before_rename = m_before_rename;
+    if (m_writing) {
+        m_queue.push_back(std::move(job));
+        return;
+    }
     JoinLocked(lock);
     m_writing = true;
-    const bool at_tip = target == &tip;
     m_writing_covers = m_since;
-    m_worker = std::thread([this, dir, hash = target->GetBlockHash(), height = target->nHeight,
-                            header = HeaderOf(*target), at_tip, cached, root = std::move(root), monetary,
-                            frontier = std::move(frontier), before_write = m_before_write,
-                            before_rename = m_before_rename]() mutable {
-        if (before_write) before_write();
-        uint64_t bytes = 0;
-        // An evicted interval state is rebuilt here, off the caller's
-        // thread, with no lock of ours held. It is checked against the
-        // header fields taken under cs_main by AfterFlush, so this thread
-        // never waits for cs_main: Open and the destructor wait for it, and
-        // Open runs under cs_main.
-        const bool ok =
-            (cached || LoadV2BlockStateUncached(hash, header, root, monetary, frontier)) &&
-            WriteV2StateCheckpoint(dir, hash, root, monetary, frontier, bytes, before_rename);
-        if (ok) {
-            LogInfo("Wrote V2 state checkpoint at height %d (%u coins, %u bytes)\n", height,
-                    root ? root->count : 0, bytes);
-        } else {
-            LogWarning("Could not write V2 state checkpoint at height %d\n", height);
-        }
-        std::lock_guard<std::mutex> guard(m_mutex);
-        if (ok && m_dir == dir) {
-            ++m_written;
-            if (height % int(std::max<uint64_t>(1, m_policy.max_blocks)) == 0) {
-                m_interval_height = std::max(m_interval_height, height);
+    m_worker = std::thread([this, job = std::move(job)]() mutable {
+        for (;;) {
+            uint64_t bytes = 0;
+            const bool ok = WriteJob(job, bytes);
+            std::lock_guard<std::mutex> guard(m_mutex);
+            if (ok && m_dir == job.dir) {
+                ++m_written;
+                if (job.height % int(std::max<uint64_t>(1, m_policy.max_blocks)) == 0) {
+                    m_interval_height = std::max(m_interval_height, job.height);
+                }
+                if (job.at_tip) {
+                    // Change files written meanwhile stay counted.
+                    m_since.blocks -= std::min(m_since.blocks, m_writing_covers.blocks);
+                    m_since.delta_bytes -=
+                        std::min(m_since.delta_bytes, m_writing_covers.delta_bytes);
+                    m_since.reached_complete = true;
+                    m_since.complete_bytes = bytes;
+                } else {
+                    // The files above the checkpoint are counted again next time.
+                    m_counted = false;
+                }
             }
-            if (at_tip) {
-                // Change files written meanwhile stay counted.
-                m_since.blocks -= std::min(m_since.blocks, m_writing_covers.blocks);
-                m_since.delta_bytes -=
-                    std::min(m_since.delta_bytes, m_writing_covers.delta_bytes);
-                m_since.reached_complete = true;
-                m_since.complete_bytes = bytes;
-            } else {
-                // The files above the checkpoint are counted again next time.
-                m_counted = false;
+            if (m_queue.empty()) {
+                m_writing = false;
+                m_idle.notify_all();
+                return;
             }
+            job = std::move(m_queue.front());
+            m_queue.pop_front();
+            m_writing_covers = m_since;
         }
-        m_writing = false;
-        m_idle.notify_all();
     });
-    return true;
+}
+
+bool V2StateCheckpointer::WriteJob(Job &job, uint64_t &bytes) {
+    if (job.before_write) job.before_write();
+    // An evicted interval state is rebuilt here, off the caller's
+    // thread, with no lock of ours held. It is checked against the
+    // header fields taken under cs_main by AfterFlush, so this thread
+    // never waits for cs_main: Open and the destructor wait for it, and
+    // Open runs under cs_main.
+    const bool ok =
+        (job.cached ||
+         LoadV2BlockStateUncached(job.hash, job.header, job.root, job.monetary, job.frontier)) &&
+        WriteV2StateCheckpoint(job.dir, job.hash, job.root, job.monetary, job.frontier, bytes,
+                               job.before_rename);
+    if (ok) {
+        LogInfo("Wrote V2 state checkpoint at height %d (%u coins, %u bytes)\n", job.height,
+                job.root ? job.root->count : 0, bytes);
+    } else {
+        LogWarning("Could not write V2 state checkpoint at height %d\n", job.height);
+    }
+    return ok;
 }
 
 uint64_t V2StateCheckpointInterval() {
