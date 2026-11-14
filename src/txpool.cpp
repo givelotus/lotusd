@@ -158,6 +158,10 @@ unsigned int TxPool::LimitTxs(unsigned int max_txs, FastRandomContext &rng) {
 void TxPool::AddChildrenToWorkSet(const CTransaction &tx) {
     LOCK(m_mutex);
 
+    if (m_pool_txs.empty()) {
+        return;
+    }
+
     for (size_t i = 0; i < tx.vout.size(); i++) {
         const auto it_by_prev =
             m_outpoint_to_tx_it.find(COutPoint(tx.GetId(), i));
