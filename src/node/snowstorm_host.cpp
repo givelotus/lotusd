@@ -94,6 +94,8 @@ constexpr int64_t DEFAULT_FETCH_TIMEOUT_MS{5000};
 //! Marks the host's own body requests for frozen absent members, which have no
 //! core token. The core's fetch ids never reach this bit.
 constexpr uint64_t ABSENT_FETCH_BIT{uint64_t{1} << 63};
+//! Tries of an absent member whose parents all came in during its validation
+constexpr unsigned MAX_ABSENT_ARRIVED_RETRIES{4};
 //! Unanswered polls in a row after which an outbound peer is replaced. A
 //! starting value. A poll is unanswered once the core's longest round has
 //! passed with no reply of any kind; an abstention, for any reason, is one.
@@ -199,6 +201,15 @@ struct AbsentMember {
     bool given_up{false};
     //! Filled in: the overlays have its body.
     bool filled{false};
+    //! Its body, refused for a missing parent that is an absent member still
+    //! being fetched, and the donor it came from. It is tried again once those
+    //! parents are in, and given up if one is.
+    CTransactionRef waiting_body;
+    NodeId waiting_donor{-1};
+    std::set<snowstorm::TxId> waiting_on;
+    //! Tries since a parent was found already in, for the race where it came
+    //! in during the attempt.
+    unsigned arrived_retries{0};
 };
 
 struct PeerState {
@@ -584,6 +595,17 @@ private:
     void AbsentFailed(uint64_t fetch_id, bool give_up) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     void HandleAbsentBody(EvBody &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_inbox_mutex, !m_jobs_mutex, !m_admission_mutex);
     void HandleAbsentVerdict(EvAdmissionDone &ev) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! The absent member of this TxId still being fetched, if any
+    const ss::TxKey *AbsentFetching(const snowstorm::TxId &txid) const;
+    //! After a missing-parent refusal: waits for absent parents being fetched,
+    //! or tries again if they're in. False when a parent is neither.
+    bool WaitForAbsentParents(const ss::TxKey &key) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! Sends an absent member's body to admission under a new request ID.
+    void AdmitAbsentBody(const ss::TxKey &key) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! Absent until the tip, with every member waiting for it.
+    void GiveUpAbsent(const ss::TxKey &key) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
+    //! A filled member's TxId: its waiting children go on.
+    void AbsentParentIn(const snowstorm::TxId &txid) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! Puts a tracked absent member's body into its overlay and every later one.
     void FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) EXCLUSIVE_LOCKS_REQUIRED(!m_jobs_mutex);
     //! Resets a peer's silent count for any reply, an abstention included.
@@ -1033,6 +1055,8 @@ private:
     //! This tip's frozen absent members, and the host's own requests for them
     std::map<ss::TxKey, AbsentMember> m_absent;
     std::map<uint64_t, ss::TxKey> m_absent_by_fetch;
+    //! Absent members waiting for an absent parent, by that parent's TxId
+    std::map<snowstorm::TxId, std::set<ss::TxKey>> m_absent_waiting;
     uint64_t m_absent_seq{0};
     std::set<std::pair<snowstorm::Time, uint64_t>> m_fetch_deadlines;
     std::map<snowstorm::TxId, std::set<uint64_t>> m_waiting_by_parent;
@@ -1182,6 +1206,8 @@ private:
         uint64_t absent_requests{0};
         uint64_t absent_filled{0};
         uint64_t absent_given_up{0};
+        //! Bodies that waited for an absent parent's fetch
+        uint64_t absent_parent_waits{0};
         uint64_t prefix_breaks{0};
         uint64_t misbehaved{0};
         uint64_t penalized{0};
@@ -2777,6 +2803,7 @@ void SnowstormHost::ResetTip(const BlockHash &tip, int height) {
     // Absent until the tip: a late answer to one of these finds nothing.
     m_absent.clear();
     m_absent_by_fetch.clear();
+    m_absent_waiting.clear();
     // The core decides on or off for this tip from the same count.
     UpdateRelayGate();
     {
@@ -3073,8 +3100,7 @@ void SnowstormHost::AskAbsent(const ss::TxKey &key) {
     if (member.to_ask.empty()) {
         // It stays absent, and so its overlay and every later one stay unusable,
         // until the tip.
-        member.given_up = true;
-        ++m_counters.absent_given_up;
+        GiveUpAbsent(key);
         return;
     }
     member.asked = member.to_ask.front();
@@ -3103,11 +3129,98 @@ void SnowstormHost::AbsentFailed(uint64_t fetch_id, bool give_up) {
     member.deadline = 0;
     if (member.filled) return;
     if (give_up) {
-        member.given_up = true;
-        ++m_counters.absent_given_up;
+        GiveUpAbsent(key);
         return;
     }
     AskAbsent(key);
+}
+
+void SnowstormHost::GiveUpAbsent(const ss::TxKey &key) {
+    std::vector<ss::TxKey> next{key};
+    while (!next.empty()) {
+        const ss::TxKey at{next.back()};
+        next.pop_back();
+        AbsentMember &member{m_absent.at(at)};
+        if (member.filled || member.given_up) continue;
+        member.given_up = true;
+        member.waiting_body.reset();
+        member.waiting_on.clear();
+        ++m_counters.absent_given_up;
+        const auto waiting{m_absent_waiting.find(at.txid)};
+        if (waiting == m_absent_waiting.end()) continue;
+        // A body waiting for this one can't be admitted without it.
+        for (const auto &child : waiting->second) next.push_back(child);
+        m_absent_waiting.erase(waiting);
+    }
+}
+
+const ss::TxKey *SnowstormHost::AbsentFetching(const snowstorm::TxId &txid) const {
+    for (auto it{m_absent.lower_bound(ss::TxKey{txid, {}})};
+         it != m_absent.end() && it->first.txid == txid; ++it) {
+        if (!it->second.filled && !it->second.given_up) return &it->first;
+    }
+    return nullptr;
+}
+
+bool SnowstormHost::WaitForAbsentParents(const ss::TxKey &key) {
+    AbsentMember &member{m_absent.at(key)};
+    if (!member.waiting_body) return false;
+    std::set<snowstorm::TxId> missing;
+    for (const CTxIn &in : member.waiting_body->vin) {
+        const auto parent{Bytes32(in.prevout.GetTxId())};
+        if (ShadowHasTxId(parent)) continue;
+        // A parent that's neither in nor being fetched as a frozen member may
+        // never come: the refusal stands, as for any other.
+        if (!AbsentFetching(parent)) return false;
+        missing.insert(parent);
+    }
+    if (missing.empty()) {
+        // Every parent came in while this was being validated.
+        if (++member.arrived_retries > MAX_ABSENT_ARRIVED_RETRIES) return false;
+        AdmitAbsentBody(key);
+        return true;
+    }
+    ++m_counters.absent_parent_waits;
+    member.waiting_on = std::move(missing);
+    for (const auto &parent : member.waiting_on) m_absent_waiting[parent].insert(key);
+    return true;
+}
+
+void SnowstormHost::AdmitAbsentBody(const ss::TxKey &key) {
+    AbsentMember &member{m_absent.at(key)};
+    member.fetch_id = ABSENT_FETCH_BIT | ++m_absent_seq;
+    member.asked = member.waiting_donor;
+    // Validation always reports back, so no deadline runs meanwhile.
+    member.deadline = 0;
+    m_absent_by_fetch.emplace(member.fetch_id, key);
+    bool queued{false};
+    {
+        LOCK(m_admission_mutex);
+        if (m_admission_queue.size() < std::max<size_t>(MIN_ADMISSION_QUEUE, 2 * m_max_set)) {
+            m_admission_queue.push_back(
+                AdmissionWork{member.fetch_id, member.waiting_body, member.waiting_donor, m_tip});
+            queued = true;
+        }
+    }
+    if (!queued) {
+        ++m_counters.admission_queue_full;
+        AbsentFailed(member.fetch_id, /*give_up=*/true);
+        return;
+    }
+    m_admission_cv.notify_one();
+}
+
+void SnowstormHost::AbsentParentIn(const snowstorm::TxId &txid) {
+    const auto waiting{m_absent_waiting.find(txid)};
+    if (waiting == m_absent_waiting.end()) return;
+    const std::set<ss::TxKey> children{std::move(waiting->second)};
+    m_absent_waiting.erase(waiting);
+    for (const auto &child : children) {
+        AbsentMember &member{m_absent.at(child)};
+        if (member.filled || member.given_up || !member.waiting_body) continue;
+        member.waiting_on.erase(txid);
+        if (member.waiting_on.empty()) AdmitAbsentBody(child);
+    }
 }
 
 void SnowstormHost::HandleAbsentBody(EvBody &ev) {
@@ -3143,6 +3256,8 @@ void SnowstormHost::HandleAbsentBody(EvBody &ev) {
         AbsentFailed(ev.body.fetch_id, /*give_up=*/true);
         return;
     }
+    member.waiting_body = ev.body.tx;
+    member.waiting_donor = ev.peer;
     // Validation always reports back, so no deadline runs meanwhile.
     member.deadline = 0;
     m_admission_cv.notify_one();
@@ -3160,6 +3275,19 @@ void SnowstormHost::HandleAbsentVerdict(EvAdmissionDone &ev) {
             // The journal reports the admission, which fills the overlays.
             m_absent_by_fetch.erase(by_fetch);
             return;
+        case AdmissionVerdict::WAIT_FOR_PARENT: {
+            // A chained burst freezes parents and children together, and their
+            // bodies come in any order. A child whose missing parent is an
+            // absent member still being fetched waits for it.
+            const ss::TxKey key{by_fetch->second};
+            m_absent_by_fetch.erase(by_fetch);
+            AbsentMember &member{m_absent.at(key)};
+            member.fetch_id = 0;
+            member.asked = -1;
+            if (WaitForAbsentParents(key)) return;
+            GiveUpAbsent(key);
+            return;
+        }
         case AdmissionVerdict::INVALID:
             // As for any body this host asked for.
             ++m_counters.penalized;
@@ -3176,6 +3304,10 @@ void SnowstormHost::HandleAbsentVerdict(EvAdmissionDone &ev) {
 void SnowstormHost::FillAbsent(const ss::TxKey &key, const ShadowEntry &entry) {
     AbsentMember &member{m_absent.at(key)};
     member.filled = true;
+    member.waiting_body.reset();
+    member.waiting_on.clear();
+    // Members waiting for this one can be admitted now.
+    AbsentParentIn(key.txid);
     if (member.fetch_id != 0) {
         m_absent_by_fetch.erase(member.fetch_id);
         member.fetch_id = 0;
@@ -5231,6 +5363,7 @@ UniValue SnowstormHost::BuildInfo() const {
     frozen_info.pushKV("absent_requests", o.absent_requests);
     frozen_info.pushKV("absent_filled", o.absent_filled);
     frozen_info.pushKV("absent_given_up", o.absent_given_up);
+    frozen_info.pushKV("absent_parent_waits", o.absent_parent_waits);
     frozen_info.pushKV("overlay_size",
                        m_frozen_head ? m_frozen_head->cumulative_size : uint64_t{0});
     frozen_info.pushKV("overlay_root", m_frozen_head ? Hex(m_frozen_head->overlay_root) : "");
