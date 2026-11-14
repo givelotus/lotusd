@@ -206,7 +206,7 @@ bool CacheV2BlockStateLocked(std::unique_lock<std::mutex> &lock, const BlockHash
     const auto over_budget = [&] {
         if (g_v2_state_persist_dir.empty() ||
             g_v2_state_snapshots.size() < MIN_CACHED_V2_STATES) return false;
-        uint64_t bytes = snap.retained_bytes;
+        uint64_t bytes = snap.retained_bytes + GetV2StateServedBytes();
         for (const auto &[hash, cached] : g_v2_state_snapshots) bytes += cached.retained_bytes;
         return bytes > GetV2StateCacheBudget();
     };

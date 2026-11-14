@@ -1174,6 +1174,41 @@ BOOST_FIXTURE_TEST_CASE(damaged_newest_checkpoint_is_read_once, StatePaths) {
     gArgs.ClearForcedArg("-v2statecheckpointblocks");
 }
 
+// The checkpoint a server keeps for fast-sync peers is a whole tree, held
+// apart from the node's cache. It counts against the same byte budget, so
+// serving peers cannot take the node over its memory limit.
+BOOST_FIXTURE_TEST_CASE(served_checkpoint_counts_against_the_byte_budget, StatePaths) {
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *a = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(a->GetBlockHash(), a->nHeight, coins, monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(a->pprev->GetBlockHash(), a->nHeight);
+    BOOST_REQUIRE(frontier);
+    // A's state is the newest checkpoint, one complete file.
+    gArgs.ForceSetArg("-v2statecheckpointblocks", util::ToString(a->nHeight));
+    const auto dir = m_path_root / "served-budget";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(a->GetBlockHash(), coins, monetary, *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    lotus::v2::GetUtxoRootsRequest request;
+    std::copy_n(a->GetBlockHash().begin(), 32, request.pivot_block_id.begin());
+    lotus::v2::UtxoRootsMessage roots;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(ServeV2UtxoRoots(*m_node.chainman, request, roots, error), error);
+    // A budget the served tree alone fills: the node keeps only the
+    // minimum of its own states.
+    SetV2StateCacheBudget(EstimateV2StateRetainedBytes(0, coins.size(), coins.size()));
+    for (int i = 0; i < 6; ++i) MineForward(Payments(1));
+    BOOST_CHECK_LE(GetV2StateCacheEntries(), MIN_CACHED_V2_STATES);
+    SetV2StateCacheBudget(DEFAULT_V2_STATE_CACHE_BYTES);
+    SetV2StatePersistDir("");
+    gArgs.ClearForcedArg("-v2statecheckpointblocks");
+}
+
 BOOST_FIXTURE_TEST_CASE(fast_sync_serves_only_the_newest_checkpoint, StatePaths) {
     // A peer alternating requests between old checkpoints must not make the
     // node read state files: only cached states and the newest checkpoint

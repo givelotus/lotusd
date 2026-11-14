@@ -13,6 +13,7 @@
 
 namespace {
 std::atomic<uint64_t> g_budget{DEFAULT_V2_STATE_CACHE_BYTES};
+std::atomic<uint64_t> g_served{0};
 
 // A tree node or coin as allocated by make_shared: the object, the
 // control block and allocator rounding.
@@ -36,6 +37,10 @@ uint64_t EstimateV2StateRetainedBytes(uint64_t erased, uint64_t inserted, uint64
     // Each inserted coin is held twice: in its leaf and in the change list.
     return path_nodes * kNodeBytes + inserted * 2 * kCoinBytes + erased * kOutpointBytes;
 }
+
+void SetV2StateServedBytes(uint64_t bytes) { g_served.store(bytes, std::memory_order_relaxed); }
+
+uint64_t GetV2StateServedBytes() { return g_served.load(std::memory_order_relaxed); }
 
 void SetV2StateCacheBudget(uint64_t bytes) { g_budget.store(bytes, std::memory_order_relaxed); }
 
