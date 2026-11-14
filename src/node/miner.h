@@ -173,8 +173,9 @@ private:
 
     // Methods for how to add transactions to a block.
 
-    /// Check the transaction for finality, etc before adding to block
-    bool CheckTx(const CTransaction &tx) const;
+    /// Check the transaction for finality and its fee against the consensus
+    /// floor before adding to block
+    bool CheckTx(const CTransaction &tx, Amount fee) const;
     /**
      * Fill the template from the newest usable overlay the mempool's policy
      * gives. A member in neither the live pool nor the held set, or with
