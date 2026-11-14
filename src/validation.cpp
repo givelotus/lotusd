@@ -38,6 +38,7 @@
 #include <node/metrics.h>
 #include <node/snapshot.h>
 #include <node/v2_block_undo.h>
+#include <node/v2_fast_sync_peel.h>
 #include <node/v2_state_checkpoint.h>
 #include <node/v2_state_prune.h>
 #include <node/utxo_snapshot.h>
@@ -4233,20 +4234,13 @@ bool Chainstate::PeelFastSyncBlock(
         return false;
     }
 
-    std::vector<lotus::v2::Coin> current_coins;
+    // The block's state tree is shared, not copied: undoing the block below
+    // copies only the paths to the coins it changed.
+    std::shared_ptr<const lotus::v2::SmtNode> current_root;
     lotus::v2::MonetaryState current_mon_state{};
-    if (!GetV2BlockStateCoinsAndMonetary(
-            block_hash, static_cast<uint64_t>(pindex->nHeight), current_coins,
-            current_mon_state)) {
+    if (!GetV2BlockStateSnapshot(block_hash, current_root, current_mon_state)) {
         err_out = "Current block V2 state not found";
         return false;
-    }
-    lotus::v2::UtxoSet current_utxo;
-    for (const auto &c : current_coins) {
-        if (!current_utxo.Insert(c)) {
-            err_out = "Failed to populate current UTXO set";
-            return false;
-        }
     }
 
     const uint64_t height = static_cast<uint64_t>(pindex->nHeight);
@@ -4374,54 +4368,20 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
 
-    std::map<lotus::v2::Outpoint, lotus::v2::Coin, V2OutpointLess> current_view;
-    for (const auto &c : current_utxo.Coins()) {
-        current_view.emplace(c.outpoint, c);
+    std::vector<lotus::v2::Coin> net_created;
+    for (const auto &[op, coin] : created_coins) {
+        if (intra_spent.count(op) == 0) net_created.push_back(coin);
     }
-    lotus::v2::UtxoSet parent_utxo = current_utxo;
-    for (const auto &intra_op : intra_spent) {
-        if (current_view.count(intra_op) > 0) {
-            err_out = "Intra-block spent coin present in end-of-block UTXO";
-            return false;
-        }
+    std::shared_ptr<const lotus::v2::SmtNode> parent_root;
+    std::vector<lotus::v2::Outpoint> parent_erased;
+    std::vector<lotus::v2::Coin> parent_inserted;
+    if (!UndoV2BlockOnTree(current_root, net_created,
+                           {intra_spent.begin(), intra_spent.end()},
+                           undo_msg.prior_spent_coins, undo_msg.expired_swept_coins,
+                           height, parent_root, parent_erased, parent_inserted, err_out)) {
+        return false;
     }
-    size_t net_outputs_removed = 0;
-    for (const auto &[op, expected_coin] : created_coins) {
-        if (intra_spent.count(op) > 0) {
-            continue;
-        }
-        const auto it_actual = current_view.find(op);
-        std::vector<uint8_t> b1, b2;
-        if (it_actual == current_view.end() ||
-            !lotus::v2::EncodeCoin(it_actual->second, b1) ||
-            !lotus::v2::EncodeCoin(expected_coin, b2) || b1 != b2) {
-            err_out = "Net block output missing or mismatched in UTXO_h";
-            return false;
-        }
-        if (!parent_utxo.Erase(op)) {
-            err_out = "Failed to remove net block output";
-            return false;
-        }
-        ++net_outputs_removed;
-    }
-    for (const auto &coin : undo_msg.prior_spent_coins) {
-        if (current_view.count(coin.outpoint) > 0 ||
-            !parent_utxo.Insert(coin)) {
-            err_out = "Failed to restore prior-block spent coin";
-            return false;
-        }
-    }
-    for (const auto &coin : undo_msg.expired_swept_coins) {
-        std::vector<uint8_t> encoded_coin;
-        if (current_view.count(coin.outpoint) > 0 ||
-            !lotus::v2::EncodeCoin(coin, encoded_coin) ||
-            coin.output.IsBurn() ||
-            !lotus::v2::IsUtxoExpired(coin, height) ||
-            !parent_utxo.Insert(coin)) {
-            err_out = "Failed to restore expired swept coin";
-            return false;
-        }
-    }
+    const size_t net_outputs_removed = net_created.size();
 
     CBlockIndex *parent_index = pindex->pprev;
     const lotus::v2::Header parent_hdr =
@@ -4443,7 +4403,7 @@ bool Chainstate::PeelFastSyncBlock(
         GetActiveV2ChainId(), parent_frontier);
     const lotus::v2::Hash expected_parent_state_root = lotus::v2::StateRoot(
         GetActiveV2ChainId(), static_cast<uint64_t>(parent_index->nHeight),
-        parent_utxo.Root(), parent_mon_state);
+        lotus::v2::SmtRoot(parent_root), parent_mon_state);
     if (expected_parent_state_root != parent_hdr.state_root) {
         err_out = "Peeled parent StateRoot mismatch against parent header";
         return false;
@@ -4603,9 +4563,10 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
 
-    if (!ImportV2BlockStateCoinsAndMonetary(
-            parent_index->GetBlockHash(), parent_utxo.Coins(), parent_mon_state,
-            parent_frontier, /*is_tip=*/false)) {
+    if (!ImportV2BlockStateTree(parent_index->GetBlockHash(), block_hash,
+                                std::move(parent_root), std::move(parent_erased),
+                                std::move(parent_inserted), parent_mon_state,
+                                parent_frontier)) {
         err_out = "Failed to persist authenticated peeled parent state";
         return false;
     }
