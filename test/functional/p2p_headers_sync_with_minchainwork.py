@@ -90,7 +90,7 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
             assert len(chaintips) == 1
             assert {
                 "height": 0,
-                "hash": "7580eec89b0e5fa1642b213cb1af5b1e6d371fafe25008fa5aeea6f8f1eb00bf",
+                "hash": "3fa7795d046315a0513f8536a6d59f84bd7c76055449bddad9fb54953656f2b8",
                 "branchlen": 0,
                 "status": "active",
             } in chaintips
@@ -112,7 +112,7 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
 
         assert {
             "height": 0,
-            "hash": "7580eec89b0e5fa1642b213cb1af5b1e6d371fafe25008fa5aeea6f8f1eb00bf",
+            "hash": "3fa7795d046315a0513f8536a6d59f84bd7c76055449bddad9fb54953656f2b8",
             "branchlen": 0,
             "status": "active",
         } in self.nodes[2].getchaintips()
