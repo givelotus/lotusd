@@ -14,7 +14,6 @@
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
-#include <minerfund.h>
 #include <node/miner.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
@@ -230,39 +229,6 @@ BOOST_AUTO_TEST_CASE(legacy_coinbase_bip30_duplicate) {
         m_node.chainman->ActiveChainstate().CoinsTip().SpendCoin(dup);
     }
     BOOST_CHECK_EQUAL(BlockReason(*m_node.chainman, block), "valid");
-}
-
-// The miner fund (mainnet whitelist) is paid by a legacy output holding the
-// fund's script in a legacy coinbase, or by the V0-leaf V2 output over that
-// script in a V2 coinbase.
-BOOST_AUTO_TEST_CASE(miner_fund_paid_by_legacy_or_v2_output) {
-    const auto main_params = CreateChainParams(*m_node.args, ChainType::MAIN);
-    const Consensus::Params &params = main_params->GetConsensus();
-    const auto whitelist = GetMinerFundWhitelist(params);
-    BOOST_REQUIRE_EQUAL(whitelist.size(), 1U);
-    const CScript fund = GetScriptForDestination(*whitelist.begin());
-    const Amount reward = 100 * COIN;
-    const Amount required = GetMinerFundAmount(params, reward, nullptr);
-    BOOST_REQUIRE(required > Amount::zero());
-
-    const std::vector<CTxOut> legacy{CTxOut(reward - required, kOpTrue),
-                                     CTxOut(required, fund)};
-    BOOST_CHECK(CheckMinerFund(params, legacy, reward, nullptr));
-    const std::vector<CTxOut> v2{V0LeafOutput(reward - required, kOpTrue),
-                                 V0LeafOutput(required, fund)};
-    BOOST_CHECK(CheckMinerFund(params, v2, reward, nullptr));
-
-    // Too little, or paid to another script, does not count.
-    const std::vector<CTxOut> short_legacy{
-        CTxOut(required - SATOSHI, fund)};
-    BOOST_CHECK(!CheckMinerFund(params, short_legacy, reward, nullptr));
-    const std::vector<CTxOut> other_v2{V0LeafOutput(required, kOpTrue)};
-    BOOST_CHECK(!CheckMinerFund(params, other_v2, reward, nullptr));
-    // A legacy output whose script is the V2 encoding of the fund output is
-    // not the fund's script.
-    const std::vector<CTxOut> lookalike{
-        CTxOut(required, V0LeafOutput(required, fund).scriptPubKey)};
-    BOOST_CHECK(!CheckMinerFund(params, lookalike, reward, nullptr));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

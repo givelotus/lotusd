@@ -11,7 +11,6 @@
 #include <kernel/disconnected_transactions.h>
 #include <key_io.h>
 #include <lotus_v2/commitment.h>
-#include <minerfund.h>
 #include <node/snapshot.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
