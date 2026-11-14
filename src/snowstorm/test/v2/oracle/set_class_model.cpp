@@ -69,25 +69,55 @@ bool Model::id_in_prefix(u64 id) const {
 bool Model::id_retired(u64 id) const {
     return std::any_of(bodies_.begin(), bodies_.end(), [&](const auto &e) { return e.second.cls == Class::retired && e.second.body.id == id; });
 }
-constraint::Result Model::evaluate() const {
-    std::vector<constraint::Active> active;
-    std::vector<Body> prefix, outside;
-    constraint::Context context;
+constraint::Standing Model::standing() const {
+    constraint::Standing s;
     for (const auto &[key, t] : bodies_) {
         if (t.cls == Class::active) {
             const auto &item = items_.at(t.body.id);
-            active.push_back({t.body, item.stored_in, item.finality, item.count_in, item.count_out, contested(key)});
+            s.active.push_back({t.body, item.stored_in, item.finality, item.count_in, item.count_out, contested(key)});
         } else if (t.cls == Class::frozen) {
-            prefix.push_back(t.body);
+            s.prefix.push_back(t.body);
         } else {
-            outside.push_back(t.body);
+            s.outside.push_back(t.body);
         }
     }
-    // v5.41 §8.5: candidates go by FINAL-in, margin, the set's incumbent, then the lower incarnation.
+    return s;
+}
+constraint::Result Model::evaluate() const {
+    const auto s = standing();
+    // v5.41 §8.5: candidates go by FINAL-in, margin, the incumbent, then the lower incarnation. A computation of
+    // W reads incumbency and changes none of it.
+    constraint::Context context;
     context.incumbents = incumbents_.keys();
-    auto result = constraint::evaluate(active, prefix, outside, 16, context);
-    incumbents_.update(active, outside, result);
-    return result;
+    return constraint::evaluate(s.active, s.prefix, s.outside, 16, context);
+}
+std::map<Key, Class> Model::classes() const {
+    std::map<Key, Class> out;
+    for (const auto &[key, t] : bodies_) out[key] = t.cls;
+    return out;
+}
+void Model::apply_stored_out(const std::vector<Key> &displaced) {
+    // v5.41 §8.5: "A displaced body is stored OUT".
+    for (const auto &key : displaced) items_.at(bodies_.at(key).body.id).stored_in = false;
+}
+void Model::arrivals_since(const std::map<Key, Class> &before) {
+    // v5.41 §8.5 events 1 and 2: each body tracked, or made active, since `before`.
+    std::vector<Key> arrived;
+    std::set<Key> made_active, newly_tracked;
+    for (const auto &[key, t] : bodies_) {
+        if (t.cls == Class::frozen) continue;
+        const auto was = before.find(key);
+        const bool now_active = t.cls == Class::active;
+        if (was == before.end()) {
+            arrived.push_back(key);
+            newly_tracked.insert(key);
+            if (now_active) made_active.insert(key);
+        } else if (now_active && was->second != Class::active) {
+            arrived.push_back(key);
+            made_active.insert(key);
+        }
+    }
+    if (!arrived.empty()) apply_stored_out(incumbents_.arrive(standing(), arrived, made_active, newly_tracked));
 }
 std::vector<Body> Model::tracked_not_frozen() const {
     std::vector<Body> out;
@@ -125,6 +155,8 @@ std::set<Key> Model::final_or_frozen() const {
 }
 // §8.5's bound needs a set with no frozen or FINAL-in member, so the frozen spenders go in too.
 void Model::round_ended(u64 now) {
+    // v5.41 §8.5 event 3, after the round's tally, which the caller has applied, and before W is computed.
+    apply_stored_out(incumbents_.round_end(standing()));
     marks_.advance_time(now);
     marks_.round_end(all_tracked(), {}, final_or_frozen());
 }
@@ -193,7 +225,9 @@ void Model::register_donor(Record &record, u64 donor) {
     if (record.donors.size() < config_.max_donors) record.donors.push_back(donor);
 }
 AdmitEffect Model::admit(const Body &body) {
+    const auto before = classes();
     const auto effect = admit_body(body);
+    arrivals_since(before);
     const auto it = bodies_.find(body.key);
     if (it != bodies_.end() && it->second.cls != Class::frozen) marks_.admitted(body, tracked_not_frozen());
     return effect;
@@ -272,6 +306,8 @@ bool Model::remove(const Key &key, u64 incarnation) {
     if (it == bodies_.end() || it->second.body.incarnation != incarnation || !it->second.live) return false;
     auto &t = it->second;
     const u64 id = t.body.id;
+    // v5.41 §8.5: an incumbent ends with its body.
+    incumbents_.forget({key});
     switch (t.cls) {
     case Class::open:
         bodies_.erase(it);
@@ -295,6 +331,13 @@ bool Model::remove(const Key &key, u64 incarnation) {
     return true;
 }
 Discovery Model::discover(u64 id, u64 donor, bool over_quota) {
+    const auto before = classes();
+    const auto out = discover_id(id, donor, over_quota);
+    // v5.41 §8.5: a body a disclosure makes active arrives.
+    arrivals_since(before);
+    return out;
+}
+Discovery Model::discover_id(u64 id, u64 donor, bool over_quota) {
     Discovery out;
     const auto own = advertised();
     const auto record = records_.find(id);
@@ -528,6 +571,7 @@ CutEffect Model::cut() {
     incumbents_.forget(returned);
     idle_(*this, IdleEvent::return_step, {});
     effect.performed = true;
+    const auto before_selection = classes();
     std::vector<Body> open, prefix, other;
     for (const auto &[key, t] : bodies_) {
         if (t.cls == Class::open) open.push_back(t.body);
@@ -553,6 +597,8 @@ CutEffect Model::cut() {
         t.cls = Class::active;
         items_.try_emplace(t.body.id, Item{false, 0, 0, Final::none});
     }
+    // v5.41 §8.5: bodies made active by selection arrive.
+    arrivals_since(before_selection);
     due_ = false;
     return effect;
 }
@@ -565,6 +611,8 @@ FreezeEffect Model::freeze() {
         if (batch.contains(key)) t.cls = Class::frozen;
         else if (t.cls == Class::active || t.cls == Class::retired) t.cls = Class::open;
     }
+    // v5.41 §8.5: an incumbent ends "when its body becomes frozen". A freeze keeps every other (§5.5).
+    incumbents_.forget(batch);
     for (auto &[id, record] : records_) record.item.reset();
     items_.clear();
     // §5.5 item 4: contested marks and clocks stay.
@@ -593,6 +641,8 @@ void Model::tip(std::span<const Body> surviving) {
     resync_pending_ = false;
     suspended_ = false;
     for (const auto &body : surviving) bodies_[body.key] = {body, Class::open, true};
+    // v5.41 §8.5: the tip's bodies arrive in one event, lower incarnation then lower TxKey.
+    arrivals_since({});
     if (config_.auto_cut) cut();
 }
 Item *Model::item(u64 id) {

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 The Lotus developers
 // Distributed under the MIT software license; see COPYING.
 //
-// §5.4 selection, from the text: visit open bodies in topological order, "breaking ties by taking a
-// conflict set's incumbent (§8.5) first [v5.41], then by ascending incarnation", and select exactly
+// §5.4 selection, from the text: visit open bodies in topological order, "breaking ties by taking an
+// incumbent (§8.5) first [v5.41], then by ascending incarnation", and select exactly
 // when the rules hold.
 #pragma once
 #include "body_model.h"

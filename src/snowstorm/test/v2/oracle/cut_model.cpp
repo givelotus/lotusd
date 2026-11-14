@@ -24,42 +24,30 @@ Result select(std::span<const Body> open, std::span<const Body> prefix, std::spa
     using Ready = std::tuple<bool, u64, std::size_t>;
     const auto ready_of = [&](std::size_t i) { return Ready{!incumbents.contains(open[i].key), open[i].incarnation, i}; };
     std::priority_queue<Ready, std::vector<Ready>, std::greater<>> ready;
-    // v5.41 §5.4, "A rival waits for its incumbent: a body whose conflict set has an incumbent not yet
-    // visited isn't visited until the incumbent has been, even when the incumbent waits on an open
-    // parent. If the incumbent is never released, because a parent of it is never selected, its rivals
-    // are visited after every other body." Conflict sets are §5.1's components over tracked bodies that
-    // aren't frozen, here the open and the other tracked ones.
-    std::vector<const Body *> tracked;
-    for (const auto &b : open) tracked.push_back(&b);
-    for (const auto &b : other) tracked.push_back(&b);
-    std::vector<std::size_t> component(tracked.size());
-    for (std::size_t i = 0; i < tracked.size(); ++i) component[i] = i;
-    const auto find = [&](std::size_t i) {
-        while (component[i] != i) i = component[i] = component[component[i]];
-        return i;
-    };
-    for (std::size_t i = 0; i < tracked.size(); ++i) {
-        for (std::size_t j = i + 1; j < tracked.size(); ++j) {
-            if (directly_conflict(*tracked[i], *tracked[j])) component[find(i)] = find(j);
-        }
-    }
-    constexpr std::size_t none = SIZE_MAX;
-    std::vector<std::size_t> waits_on(n, none);
+    // v5.41 §5.4, "A rival waits for its incumbent: a body that conflicts directly with an open incumbent not
+    // yet visited isn't visited until that incumbent has been, even when the incumbent waits on an open parent.
+    // If the incumbent is never released, because a parent of it is never selected, its rivals are visited
+    // after every other body." A body can conflict directly with more than one open incumbent, and waits for each.
+    std::vector<std::vector<std::size_t>> waits_on(n);
     for (std::size_t inc = 0; inc < n; ++inc) {
         if (!incumbents.contains(open[inc].key)) continue;
         for (std::size_t i = 0; i < n; ++i) {
-            if (i != inc && find(i) == find(inc)) waits_on[i] = inc;
+            if (i != inc && directly_conflict(open[i], open[inc])) waits_on[i].push_back(inc);
         }
     }
     std::vector<bool> visited(n, false);
     std::map<std::size_t, std::vector<std::size_t>> waiting;  // By incumbent.
     bool released = false;
     const auto offer = [&](std::size_t i) {
-        if (!released && waits_on[i] != none && !visited[waits_on[i]]) {
-            waiting[waits_on[i]].push_back(i);
-        } else {
-            ready.push(ready_of(i));
+        if (!released) {
+            for (const auto inc : waits_on[i]) {
+                if (!visited[inc]) {
+                    waiting[inc].push_back(i);
+                    return;
+                }
+            }
         }
+        ready.push(ready_of(i));
     };
     for (std::size_t i = 0; i < n; ++i) {
         if (indegree[i] == 0) offer(i);
@@ -86,8 +74,9 @@ Result select(std::span<const Body> open, std::span<const Body> prefix, std::spa
         ready.pop();
         visited[index] = true;
         if (const auto held = waiting.find(index); held != waiting.end()) {
-            for (const auto r : held->second) ready.push(ready_of(r));
+            const auto rivals = std::move(held->second);
             waiting.erase(held);
+            for (const auto r : rivals) offer(r);
         }
         const Body &body = open[index];
         result.visit.push_back(body.key);

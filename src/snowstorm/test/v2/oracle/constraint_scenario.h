@@ -73,9 +73,19 @@ public:
      * flat 30 from v5.37. These scenarios run at K=37, the only K (§8.1). */
     Scenario(u32 k, vote::RunLaw law, std::vector<Body> bodies, u32 contested_bound = 30)
         : k_(k), law_(std::move(law)), marks_(contested_bound) {
-        const auto cut = cut::select(bodies, {});
+        // v5.41 §8.5: the bodies are tracked first, lower incarnation then lower TxKey (event 1), so the cut
+        // visits each incumbent ahead of its rivals (§5.4), and the bodies it makes active arrive (events 1, 2).
+        std::vector<Key> all;
+        for (const auto &body : bodies) all.push_back(body.key);
+        {
+            constraint::Standing tracked;
+            tracked.outside = bodies;
+            incumbents_.arrive(tracked, all, {}, std::set<Key>(all.begin(), all.end()));
+        }
+        const auto cut = cut::select(bodies, {}, {}, {}, incumbents_.keys());
         const std::set<Key> selected(cut.selected.begin(), cut.selected.end());
         const std::set<Key> active_out(cut.active_out.begin(), cut.active_out.end());
+        std::vector<Key> made_active;
         for (auto &body : bodies) {
             Entry entry;
             const bool out = active_out.contains(body.key);
@@ -84,9 +94,11 @@ public:
             entry.item.stored_in = !out;
             coverage_.active_out_at_cut += out ? 1 : 0;
             coverage_.deferred_at_cut += entry.cls == Class::open ? 1 : 0;
+            if (entry.cls == Class::active) made_active.push_back(body.key);
             entry.body = std::move(body);
             entries_.push_back(std::move(entry));
         }
+        store_out(incumbents_.arrive(standing(), made_active, std::set<Key>(made_active.begin(), made_active.end())));
         evaluate();
     }
     /** §7.1 row 2 at reply time: an open body with support becomes active stored OUT, before step 2 reads
@@ -102,7 +114,11 @@ public:
             ++coverage_.row_two;
             activated.insert(entry.body.key);
         }
-        if (!activated.empty()) evaluate();
+        if (!activated.empty()) {
+            // v5.41 §8.5: a body a disclosure makes active arrives.
+            store_out(incumbents_.arrive(standing(), std::vector<Key>(activated.begin(), activated.end()), activated));
+            evaluate();
+        }
         return activated;
     }
     /** One round where all K peers reply: `support[id]` of them assert the ID. Returns false if stopped. */
@@ -159,6 +175,8 @@ public:
             final_in.insert(entry.body.key);
             if (!final_before.contains(entry.body.key)) newly_final_in.push_back(entry.body);
         }
+        // v5.41 §8.5 event 3: after the round's tally and before W is computed.
+        store_out(incumbents_.round_end(standing()));
         const auto contested_before = marks_.contested_among(tracked).size();
         marks_.round_end(tracked, newly_final_in, final_in);
         const auto contested_after = marks_.contested_among(tracked).size();
@@ -220,12 +238,11 @@ private:
         ++coverage_.stopped;
         return false;
     }
-    void evaluate() {
-        std::vector<constraint::Active> active;
-        std::vector<Body> outside;
+    constraint::Standing standing() const {
+        constraint::Standing s;
         for (const auto &entry : entries_) {
             if (entry.cls != Class::active) {
-                outside.push_back(entry.body);
+                s.outside.push_back(entry.body);
                 continue;
             }
             constraint::Active value;
@@ -235,14 +252,25 @@ private:
             value.count_in = entry.item.count_in;
             value.count_out = entry.item.count_out;
             value.contested = marks_.contested(entry.body);
-            active.push_back(std::move(value));
+            s.active.push_back(std::move(value));
         }
-        // v5.41 §8.5: the incumbent orders a tie, ahead of the lower incarnation.
+        return s;
+    }
+    /** v5.41 §8.5: "A displaced body is stored OUT". */
+    void store_out(const std::vector<Key> &displaced) {
+        for (auto &entry : entries_) {
+            if (std::find(displaced.begin(), displaced.end(), entry.body.key) != displaced.end()) entry.item.stored_in = false;
+        }
+    }
+    void evaluate() {
+        const auto s = standing();
+        const auto &active = s.active;
+        // v5.41 §8.5: the incumbent orders a tie, ahead of the lower incarnation. A computation of W reads
+        // incumbency and changes none of it.
         constraint::Context context;
         context.incumbents = incumbents_.keys();
         evaluated_with_ = context.incumbents;
-        result_ = constraint::evaluate(active, {}, outside, 16, context);
-        incumbents_.update(active, outside, result_);
+        result_ = constraint::evaluate(active, {}, s.outside, 16, context);
         coverage_.preferred_stored_out += result_.preferred_stored_out.size();
         coverage_.conflict_blocked += result_.blocked_by_conflict.size();
         coverage_.dependency_blocked += result_.blocked_by_dependency.size();
