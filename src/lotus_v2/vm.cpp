@@ -75,7 +75,7 @@ namespace {
         return GenesisAssigned(op);
     }
     // Two-byte `ff xx` opcodes. None is assigned at genesis, so every pair is
-    // OP_SUCCESS_EXT_xx. Assigning one is a soft fork under P03's contract.
+    // OP_SUCCESS_EXT_xx. Assigning one is a soft fork under the VM's upgrade contract.
     bool GenesisAssignedExt(uint8_t) { return false; }
     bool AssignedExt(uint8_t selector) { return GenesisAssignedExt(selector); }
 
