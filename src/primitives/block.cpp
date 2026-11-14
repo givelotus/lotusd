@@ -1240,6 +1240,11 @@ bool FlushV2BlockStatesToDisk() {
     return FlushV2BlockStatesToDiskLocked(lock);
 }
 
+uint64_t GetV2StateDirectoryGeneration() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    return g_v2_state_directory_generation;
+}
+
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     g_v2_state_sync_observer = std::move(observer);

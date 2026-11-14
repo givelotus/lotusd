@@ -262,6 +262,8 @@ std::string GetV2StatePersistDir();
 // False if a pending native state could not be persisted. On success every
 // state file written since the previous flush is synced to disk.
 bool FlushV2BlockStatesToDisk();
+// Incremented whenever the state directory is replaced (SetV2StatePersistDir).
+uint64_t GetV2StateDirectoryGeneration();
 // Tests only: called with each state file and directory a flush syncs.
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer);
 // Tests only: called when a load starts rebuilding trees from the files read.
