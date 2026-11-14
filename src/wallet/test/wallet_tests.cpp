@@ -208,7 +208,7 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup) {
                              ->nSize = MAX_BLOCKFILE_SIZE);
     const CBlock new_block = CreateAndProcessBlock(
         {}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
-    // What each coinbase pays.
+    // Each coinbase claims the subsidy less its required underclaim.
     const Amount old_coinbase_value = m_coinbase_txns.back()->vout[0].nValue;
     const Amount new_coinbase_value = new_block.vtx[0]->vout[0].nValue;
     CBlockIndex *newTip = WITH_LOCK(
