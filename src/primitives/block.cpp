@@ -1505,6 +1505,11 @@ uint64_t GetV2StateFilesRead() {
     return g_v2_state_files_read;
 }
 
+size_t GetV2StateFilesUnsynced() {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    return g_v2_state_unsynced.size();
+}
+
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
