@@ -134,7 +134,7 @@ struct VmCostProfile {
 // configuration before opening chainstate. Does not execute a program.
 bool ValidateVmCostProfile(const VmProfile &, const VmCostProfile &, std::string &);
 
-// SHA-256 of the P03 opcode registry snapshot (opcodes.json) this VM
+// SHA-256 of the opcode registry snapshot (opcodes.json) this VM
 // allocates, as recorded in vm_test/opcode_coverage.json.
 inline constexpr const char *VM_OPCODE_REGISTRY_SHA256 =
     "aa337a17b51d89876bd7fee9b586e2e6a8f6ac5f96f0eacc9a2f8d967715b014";

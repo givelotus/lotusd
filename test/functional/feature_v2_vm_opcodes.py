@@ -35,7 +35,7 @@ from test_framework.v7tx import regtest_native_address
 OP_TRUE = b"\x4e"
 FEE = 10_000
 
-# Opcodes (P03 registry).
+# Opcodes (the opcode registry).
 N0, N1 = b"\x00", b"\x4e"
 DUP, ADD, SUB = b"\x7a", b"\x9e", b"\x9f"
 STATEHASH, INPUTINDEX, UTXOVALUE = b"\xc3", b"\xd0", b"\xd6"
