@@ -675,7 +675,6 @@ add_library(server
 	kernel/mempool_persist.cpp
 	mapport.cpp
 	mempool_args.cpp
-	minerfund.cpp
 	net.cpp
 	net_processing.cpp
 	net_websocket.cpp
@@ -715,7 +714,6 @@ add_library(server
 	node/ui_interface.cpp
 	node/utxo_snapshot.cpp
 	noui.cpp
-	policy/block/minerfund.cpp
 	policy/block/preconsensus.cpp
 	policy/block/rtt.cpp
 	policy/block/stakingrewards.cpp
@@ -1077,7 +1075,6 @@ if(BUILD_CHAINSTATE)
 		common/netif.cpp     # via net.cpp (GetLocalAddresses)
 		dnsseeds.cpp         # via net.cpp (GetRandomizedDNSSeeds)
 		key_io.cpp           # avalanche/processor.cpp uses DecodeSecret
-		minerfund.cpp        # via policy/block/minerfund.cpp
 		net.cpp              # avalanche uses CConnman
 		netaddress.cpp       # via net.cpp
 		netbase.cpp          # via net.cpp
@@ -1086,7 +1083,6 @@ if(BUILD_CHAINSTATE)
 		node/eviction.cpp    # via net.cpp
 		node/connection_types.cpp  # via net.cpp
 		node/ui_interface.cpp  # via net.cpp and banman.cpp
-		policy/block/minerfund.cpp
 		policy/block/preconsensus.cpp
 		policy/block/rtt.cpp
 		policy/block/stakingrewards.cpp

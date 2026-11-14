@@ -30,7 +30,6 @@ class ChronikBroadcastTx(BitcoinTestFramework):
             "-avaminavaproofsnodecount=0",
             "-avalanchepreconsensus=1",
             "-chronik",
-            "-enableminerfund",
             # Disable staking preconsensus to avoid too many votes
             "-avalanchestakingpreconsensus=0",
             # Use a high thresold to avoid stalling transactions
