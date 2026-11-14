@@ -41,7 +41,7 @@ MAX_BLOOM_HASH_FUNCS = 50
 COIN = 1000000
 # 1 XPI in atoms, the unit RPC amounts are in (the name is inherited)
 XEC = 1000000
-# C16a: the largest valid native amount, 2^62 atoms. It limits amounts, not supply.
+# The largest valid native amount, 2^62 atoms. It limits amounts, not supply.
 MAX_MONEY = 1 << 62
 
 # Maximum length of incoming protocol messages

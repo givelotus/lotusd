@@ -151,7 +151,7 @@ public:
 };
 
 static constexpr Amount SATOSHI = Amount::satoshi();
-// One XPI is 1,000,000 atoms (P06).
+// One XPI is 1,000,000 atoms.
 static constexpr Amount COIN = 1000000 * SATOSHI;
 
 struct Currency {
@@ -166,7 +166,7 @@ struct Currency {
 
 /**
  * No single native amount larger than this (in atoms) is valid: 2^62 atoms,
- * about 4.61 trillion XPI (C16a).
+ * about 4.61 trillion XPI.
  *
  * This limits amounts, not supply. Consensus keeps no supply total and never
  * caps issuance; the monetary profile bounds what can be issued instead. Each

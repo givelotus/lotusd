@@ -30,7 +30,7 @@ void ValidateProfile(const MonetaryProfile &p) {
     Require(WorkInteger(p.genesis_work) != 0, "zero genesis work anchor");
     Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
     Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
-    Require(p.min_fee_per_kb > 0, "P05 byte fee rate");
+    Require(p.min_fee_per_kb > 0, "byte fee rate");
     Require(p.tail_max <= MAX_NATIVE_AMOUNT, "tail maximum above MAX_MONEY");
 }
 Int WorkInteger(const Hash &work) {

@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// C16a: MAX_MONEY is 2^62 atoms, and two amounts of MAX_MONEY add to one past
+// MAX_MONEY is 2^62 atoms, and two amounts of MAX_MONEY add to one past
 // INT64_MAX. Every sum of native amounts is checked and rejects rather than
 // wrapping. These cases reach each sum at 2^62 and next to INT64_MAX; the
 // sanitizer builds catch any sum that still overflows.
