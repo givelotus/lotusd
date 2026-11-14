@@ -341,6 +341,8 @@ bool GetV2BlockPendingCoinbase(const BlockHash &blockHash,
                                std::vector<lotus::v2::Coin> &pending_out);
 
 void SetV2StatePersistDir(const std::string &dir_path);
+/** The state directory in use (empty: states are not persisted). */
+std::string GetV2StatePersistDir();
 // False if a pending native state could not be persisted. On success every
 // state file written since the previous flush is synced to disk.
 bool FlushV2BlockStatesToDisk();

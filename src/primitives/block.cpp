@@ -1316,6 +1316,11 @@ void SetActiveV2ChainId(const lotus::v2::ChainId &chain_id) {
     g_active_v2_chain_id = chain_id;
 }
 
+std::string GetV2StatePersistDir() {
+    std::lock_guard<std::mutex> lock(g_v2_utxo_mutex);
+    return g_v2_state_persist_dir;
+}
+
 void SetV2StatePersistDir(const std::string &dir_path) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     if (g_v2_state_persist_dir != dir_path) {
