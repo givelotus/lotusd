@@ -114,10 +114,11 @@ bool IsValidTreasuryOutputs(const std::vector<CTxOut> &outputs,
             out.scriptPubKey.size() > MAX_SCRIPT_SIZE) {
             return false;
         }
-        if (!MoneyRange(sum + out.nValue)) {
+        const std::optional<Amount> next = sum.CheckedAdd(out.nValue);
+        if (!next || !MoneyRange(*next)) {
             return false;
         }
-        sum += out.nValue;
+        sum = *next;
     }
 
     if (expectedTotalReward.has_value() && sum != *expectedTotalReward) {
@@ -636,7 +637,10 @@ bool TreasuryPolicy::operator()(BlockPolicyValidationState &state) {
                     continue;
                 }
                 used[i] = true;
-                matchedValue += coinbaseOutputs[i].nValue;
+                // Policy total: saturate rather than overflow.
+                matchedValue =
+                    matchedValue.CheckedAdd(coinbaseOutputs[i].nValue)
+                        .value_or(MAX_MONEY);
                 found = true;
                 break;
             }

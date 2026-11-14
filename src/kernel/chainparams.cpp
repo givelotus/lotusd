@@ -135,12 +135,13 @@ static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
         CScript() << MessageBytes(
             "Satoshi's genesis coins, spent at last. Returned to sender.");
     returnToSender.vout.resize(1);
-    returnToSender.vout[0].nValue = 50 * COIN;
+    // Bitcoin's 50 BTC, written in atoms rather than in COIN.
+    returnToSender.vout[0].nValue = int64_t(5'000'000'000) * SATOSHI;
     returnToSender.vout[0].scriptPubKey = satoshiGenesisScript;
 
     return CreateGenesisBlock(
         coinbaseScriptSig, satoshiGenesisScript, nTime, nNonce, nBits,
-        lotus::v2::kHeaderVersion, 50 * COIN,
+        lotus::v2::kHeaderVersion, int64_t(5'000'000'000) * SATOSHI,
         {MakeTransactionRef(std::move(returnToSender))});
 }
 
@@ -448,7 +449,8 @@ public:
             const ScopedV2ChainId scoped_chain_id(m_v2_chain_id);
             // Nonce 0 is the first that meets the target.
             genesis = CreateGenesisBlock(1296688602, 0, 0x207fffff,
-                                         lotus::v2::kHeaderVersion, 50 * COIN);
+                                         lotus::v2::kHeaderVersion,
+                                         int64_t(5'000'000'000) * SATOSHI);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==

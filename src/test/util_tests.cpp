@@ -1654,26 +1654,29 @@ BOOST_AUTO_TEST_CASE(util_ReadWriteSettings) {
 
 BOOST_AUTO_TEST_CASE(util_FormatMoney) {
     BOOST_CHECK_EQUAL(FormatMoney(Amount::zero()), "0.00");
-    BOOST_CHECK_EQUAL(FormatMoney(123456789 * (COIN / 10000)), "1234567.89");
-    BOOST_CHECK_EQUAL(FormatMoney(-1 * COIN), "-100.00");
+    BOOST_CHECK_EQUAL(FormatMoney(123456789 * (COIN / 100)), "1234567.89");
+    BOOST_CHECK_EQUAL(FormatMoney(-1 * COIN), "-1.00");
 
-    BOOST_CHECK_EQUAL(FormatMoney(100000000 * COIN), "10000000000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(10000000 * COIN), "1000000000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(1000000 * COIN), "100000000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(100000 * COIN), "10000000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(10000 * COIN), "1000000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(1000 * COIN), "100000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(100 * COIN), "10000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(10 * COIN), "1000.00");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN), "100.00");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 10), "10.00");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 100), "1.00");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 1000), "0.10");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 10000), "0.01");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 100000), "0.001");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 1000000), "0.0001");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 10000000), "0.00001");
-    BOOST_CHECK_EQUAL(FormatMoney(COIN / 100000000), "0.000001");
+    BOOST_CHECK_EQUAL(FormatMoney(int64_t{10000000000} * COIN),
+                      "10000000000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(int64_t{1000000000} * COIN),
+                      "1000000000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(100000000 * COIN), "100000000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(10000000 * COIN), "10000000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(1000000 * COIN), "1000000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(100000 * COIN), "100000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(10000 * COIN), "10000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(1000 * COIN), "1000.00");
+    BOOST_CHECK_EQUAL(FormatMoney(100 * COIN), "100.00");
+    BOOST_CHECK_EQUAL(FormatMoney(10 * COIN), "10.00");
+    BOOST_CHECK_EQUAL(FormatMoney(COIN), "1.00");
+    BOOST_CHECK_EQUAL(FormatMoney(COIN / 10), "0.10");
+    BOOST_CHECK_EQUAL(FormatMoney(COIN / 100), "0.01");
+    BOOST_CHECK_EQUAL(FormatMoney(COIN / 1000), "0.001");
+    BOOST_CHECK_EQUAL(FormatMoney(COIN / 10000), "0.0001");
+    BOOST_CHECK_EQUAL(FormatMoney(COIN / 100000), "0.00001");
+    BOOST_CHECK_EQUAL(FormatMoney(COIN / 1000000), "0.000001");
+    BOOST_CHECK_EQUAL(FormatMoney(MAX_MONEY), "4611686018427.387904");
 
     BOOST_CHECK_EQUAL(
         FormatMoney(std::numeric_limits<int64_t>::max() * SATOSHI),
@@ -1709,9 +1712,6 @@ BOOST_AUTO_TEST_CASE(util_ParseMoney) {
 
     BOOST_CHECK(ParseMoney("123.456789", ret));
     BOOST_CHECK_EQUAL(ret, 123456789 * SATOSHI);
-
-    BOOST_CHECK(ParseMoney("2100000000.00", ret));
-    BOOST_CHECK_EQUAL(ret, MAX_MONEY);
 
     const auto XPI = Currency::get().baseunit;
     BOOST_CHECK(ParseMoney("100000000.00", ret));
