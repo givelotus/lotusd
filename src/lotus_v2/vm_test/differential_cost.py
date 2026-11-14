@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the C++ P05 charge pass with the independent Python size pass.
+"""Compare the C++ resource-cost charge pass with the independent Python size pass.
 
 Usage: python3 differential_cost.py PYTHON_REFERENCE_ROOT NATIVE_RUNNER
 The 1+operand+result coefficients here are illustrative, not network params.
@@ -148,7 +148,7 @@ for index, (script_hex, args, inputs, outputs, wide) in enumerate(cases):
     actual = None if output.endswith(" -") else int(output.split()[1])
     if actual != expected:
         raise SystemExit(f"case {index} {script_hex}: Python {expected}, native {output}")
-print(f"{len(cases)} Python/native P05 static charges agree")
+print(f"{len(cases)} Python/native static resource-cost charges agree")
 
 # Authenticated output record (45-byte native output) and its path field.
 # The runner builds the same shapes and derives sizes; no caller hint is passed.

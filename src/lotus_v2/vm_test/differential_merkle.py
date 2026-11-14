@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent Merkle-fold vectors for P03 c0/c1 native VM operations.
+"""Independent Merkle-fold vectors for the c0/c1 native VM operations.
 
 Usage: python3 differential_merkle.py NATIVE_RUNNER
 """

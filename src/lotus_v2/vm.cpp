@@ -697,7 +697,7 @@ namespace {
         low = (p00 & mask) | (middle << 64);
         high = p11 + (p01 >> 64) + (p10 >> 64) + (middle >> 64);
     }
-    // P03 LOG2_Q64: e=bit_length(x)-1, k=max(127, e), z=x<<(k-e) normalized into
+    // LOG2_Q64: e=bit_length(x)-1, k=max(127, e), z=x<<(k-e) normalized into
     // [2^k, 2^(k+1)), then 64 rounds of squaring recurrence.
     Int Log2Q64(const BigInt &x) {
         if (x.neg || x.IsZero()) throw VmFailure("LOG requires x>0");

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 The Lotus developers
-// Candidate P03 execution core. This is not a consensus validation entrypoint:
-// callers still need authenticated witness context and P05 static accounting.
+// Candidate VM execution core. This is not a consensus validation entrypoint:
+// callers still need authenticated witness context and static resource-cost accounting.
 #ifndef LOTUS_V2_VM_H
 #define LOTUS_V2_VM_H
 
@@ -27,7 +27,7 @@ constexpr VmOpcode VmExt2(uint8_t selector) {
     return VmOpcode(0xff00 | selector);
 }
 constexpr bool IsVmExt2(VmOpcode op) { return op >= 0xff00; }
-// P05's immutable per-item bound; caller profiles may only tighten it.
+// The resource-cost rules' immutable per-item bound; caller profiles may only tighten it.
 constexpr size_t VM_HARD_ELEMENT_BYTES = 8192;
 constexpr size_t VM_MIN_NUMERIC_BYTES = 16;
 constexpr size_t VM_MAX_NUMERIC_BYTES = 1024;
@@ -41,7 +41,7 @@ struct VmProfile {
     size_t max_altstack_items;
     size_t max_vm_bytes;
     size_t max_ast_depth;
-    size_t max_steps; // host-work guard; P05 cost is a separate obligation
+    size_t max_steps; // host-work guard; resource cost is a separate obligation
 };
 
 // Candidate schedule is supplied explicitly. The coefficients must be
@@ -124,7 +124,7 @@ struct VmCostProfile {
     // Costs for two-byte `ff xx` opcodes, indexed by the selector byte. No
     // two-byte opcode is assigned yet, so every entry is currently unused.
     std::array<VmOpcodeCost, 256> ext_opcode{};
-    // P05 field-size hints for db/dc/e6/e7. With an execution context, an
+    // Resource-cost field-size hints for db/dc/e6/e7. With an execution context, an
     // absent vector is the serialized authenticated field; a caller vector
     // may only be larger. Without a context, an absent vector uses
     // MAX_ELEMENT_BYTES.
@@ -249,7 +249,7 @@ VmResult EvaluateVm(std::span<const uint8_t> script,
                     BatchSigCollector *batch_sigs = nullptr);
 
 // This overload authenticates the active script/arguments and selected-branch
-// membership before OP_SUCCESS scanning. It still requires P05 cost gating and
+// membership before OP_SUCCESS scanning. It still requires resource-cost gating and
 // transaction-wide validation by the caller. It prepares a signing snapshot
 // once per invocation, then reuses it for every SIGHASH/CHECKSIG opcode.
 VmResult EvaluateVmWithContext(std::span<const uint8_t> script,
@@ -261,7 +261,7 @@ VmResult EvaluateVmWithContext(std::span<const uint8_t> script,
 // The genesis accounting/enforcement views currently coincide. This entrypoint
 // charges before executing ordinary bytecode and retains structural-only cost
 // for a genesis OP_SUCCESS invocation. It does not charge transaction-wide
-// resolution, hashing, state or monetary work (P05 L(tx) obligations).
+// resolution, hashing, state or monetary work (resource-cost L(tx) obligations).
 VmChargedResult EvaluateVmCharged(std::span<const uint8_t> script,
                                   const std::vector<VmBytes> &arguments,
                                   const VmProfile &profile,

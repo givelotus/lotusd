@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Compare deterministic P03 core scripts with the independent Python VM.
+"""Compare deterministic VM core scripts with the independent Python VM.
 
 Usage: python3 differential.py PYTHON_REFERENCE_ROOT NATIVE_RUNNER
-The selected scripts avoid context-dependent opcodes and P05-only rejection.
+The selected scripts avoid context-dependent opcodes and rejection by resource cost alone.
 """
 import random
 import subprocess
@@ -95,4 +95,4 @@ for index, (script_hex, args, inputs, outputs) in enumerate(fixed):
         text=True).strip()
     if actual != expected:
         raise SystemExit(f"case {index} {script_hex}: Python {expected}, native {actual}")
-print(f"{len(fixed)} Python/native P03 core cases agree")
+print(f"{len(fixed)} Python/native VM core cases agree")
