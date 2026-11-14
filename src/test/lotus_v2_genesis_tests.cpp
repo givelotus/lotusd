@@ -55,7 +55,9 @@ static void CheckPlaceholderGenesis(ChainType type) {
                       "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7a"
                       "fdeda33b");
     BOOST_CHECK_EQUAL(in.prevout.GetN(), 0U);
-    BOOST_CHECK(genesis.vtx[1]->vout[0].nValue == 50 * COIN);
+    // Bitcoin's 50 BTC, as atoms.
+    BOOST_CHECK(genesis.vtx[1]->vout[0].nValue ==
+                int64_t(5'000'000'000) * SATOSHI);
 }
 
 BOOST_AUTO_TEST_CASE(mainnet_placeholder_genesis) {
