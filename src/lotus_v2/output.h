@@ -13,7 +13,7 @@ namespace lotus::v2 {
 
 using Hash32 = std::array<uint8_t, 32>;
 
-// P01 hard bounds. Any stricter deployment profile must be checked by its
+// Hard output bounds. Any stricter deployment profile must be checked by its
 // caller.
 constexpr size_t MAX_OUTPUT_BRANCHES = 16;
 constexpr size_t MAX_OUTPUT_PATHS = 16;

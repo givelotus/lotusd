@@ -10,7 +10,7 @@
 
 namespace lotus::v2 {
 
-// Inputs are canonical serialized P01 components supplied by the transaction
+// Inputs are canonical serialized transaction components supplied by the transaction
 // codec. These functions hash bytes; they do not validate their grammar.
 Hash InputCoreLeaf(std::span<const uint8_t> encoded_input_core);
 Hash InputFullLeaf(std::span<const uint8_t> encoded_input);

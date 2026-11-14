@@ -37,7 +37,7 @@ struct Coin {
     bool coinbase{};
 };
 
-// Coin output grammar is checked by the P01 Output codec. Burn outputs reject.
+// Coin output grammar is checked by the Output codec. Burn outputs reject.
 bool EncodeCoin(const Coin &coin, std::vector<uint8_t> &encoded);
 bool DecodeCoinBytes(std::span<const uint8_t> encoded, Coin &coin);
 Hash OutpointKey(const Outpoint &outpoint);
