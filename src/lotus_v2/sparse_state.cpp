@@ -3,12 +3,15 @@
 #include "tagged_hash.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <stdexcept>
 #include <string>
 
 namespace lotus::v2 {
 namespace {
+std::atomic<uint64_t> g_utxo_min_lifespan_blocks{UTXO_MIN_LIFESPAN_BLOCKS};
+
 template <size_t N> void PutLE(std::array<uint8_t, N> &out, size_t at,
                               uint64_t value, unsigned width) {
     for (unsigned i = 0; i < width; ++i) out[at + i] = static_cast<uint8_t>(value >> (8 * i));
@@ -492,6 +495,17 @@ Hash StateRoot(const ChainId &chain_id, uint64_t height,
     std::copy(monetary.begin(), monetary.end(), input.begin() + 74);
     std::copy(state.history_root.begin(), state.history_root.end(), input.begin() + 130);
     return TaggedHash(HashDomain::State, input);
+}
+
+uint64_t UtxoMinLifespanBlocks() noexcept {
+    return g_utxo_min_lifespan_blocks.load(std::memory_order_relaxed);
+}
+
+void SetUtxoMinLifespanBlocks(uint64_t blocks) {
+    if (blocks < 2 || blocks > UTXO_MAX_LIFESPAN_BLOCKS) {
+        throw std::invalid_argument("UTXO minimum lifespan out of range");
+    }
+    g_utxo_min_lifespan_blocks.store(blocks, std::memory_order_relaxed);
 }
 
 } // namespace lotus::v2
