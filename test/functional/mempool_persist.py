@@ -320,13 +320,13 @@ class MempoolPersistTest(BitcoinTestFramework):
         # For transactions that already existed, priority should be changed
         entry_node01 = self.nodes[1].getmempoolentry(tx_node01["txid"])
         assert_equal(
-            entry_node01["fees"]["base"] + 100, entry_node01["fees"]["modified"]
+            entry_node01["fees"]["base"] + 1, entry_node01["fees"]["modified"]
         )
         # Deltas for not-yet-submitted transactions should be applied as well (prioritisation is stackable).
         self.nodes[1].sendrawtransaction(tx_node01_secret["hex"])
         entry_node01_secret = self.nodes[1].getmempoolentry(tx_node01_secret["txid"])
         assert_equal(
-            entry_node01_secret["fees"]["base"] + 500,
+            entry_node01_secret["fees"]["base"] + 5,
             entry_node01_secret["fees"]["modified"],
         )
         self.stop_nodes()

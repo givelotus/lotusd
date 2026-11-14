@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Chain-equivalent nodes must recover identical adaptive capacity after reorg."""
 
+from decimal import Decimal
+
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.messages import CTxOut, ToHex
 from test_framework.script import OP_RETURN, CScript
@@ -24,7 +26,8 @@ class AdaptiveReorgTest(BitcoinTestFramework):
         now = a.getblockheader(parent)["time"] + 1
         txs = []
         for _ in range(31):
-            tx = wallet.create_self_transfer(fee_rate=0)["tx"]
+            # 1 XPI covers the padded size at the minimum byte fee.
+            tx = wallet.create_self_transfer(fee=Decimal("1"))["tx"]
             tx.vout.extend(
                 CTxOut(0, CScript([OP_RETURN, b"x" * 9990])) for _ in range(90)
             )

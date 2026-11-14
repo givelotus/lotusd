@@ -50,6 +50,7 @@
 #include <lotus_v2/fast_sync.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/node_profile.h>
 #include <lotus_v2/tagged_hash.h>
 #include <lotus_v2/vm.h>
 #include <random.h>
@@ -4167,6 +4168,78 @@ std::vector<std::optional<MempoolAcceptResult>> AcceptToMemoryPoolStaged(
 }
 
 /**
+ * The block's monetary rules, as the transition from its parent state decides
+ * them: each ordinary transaction's fee floors, the fee burn, and the
+ * coinbase's claim, at most the entitlement less max(K, R - burned fees).
+ * Returns the reject reason and the broken rule, or nothing.
+ */
+static std::optional<std::pair<std::string, std::string>>
+CheckBlockMonetary(const CBlock &block,
+                   const lotus::v2::MonetaryState &parent_mon_state,
+                   std::span<const Amount> tx_fees, size_t expired_swept_count,
+                   Amount expired_burned, Amount *share_basis = nullptr,
+                   lotus::v2::MonetaryState *next_state = nullptr) {
+    try {
+        const lotus::v2::MonetaryTransition transition =
+            V2BlockMonetaryTransition(block, parent_mon_state, tx_fees,
+                                      expired_swept_count, expired_burned);
+        if (share_basis) {
+            *share_basis = V2CoinbaseShareBasis(transition);
+        }
+        if (next_state) {
+            *next_state = transition.state;
+        }
+    } catch (const std::invalid_argument &error) {
+        const std::string rule = error.what();
+        if (rule == "ordinary fee floor") {
+            return std::make_pair("bad-txns-fee-floor", rule);
+        }
+        if (rule == "coinbase overclaim") {
+            return std::make_pair("bad-cb-amount", rule);
+        }
+        if (rule == "insufficient entitlement") {
+            return std::make_pair("bad-blk-burn-floor", rule);
+        }
+        return std::make_pair("bad-blk-monetary", rule);
+    }
+    return std::nullopt;
+}
+
+/** The native value the swept expired coins burn. */
+static std::optional<Amount>
+ExpiredBurnedValue(const std::vector<std::pair<COutPoint, Coin>> &swept) {
+    Amount burned = Amount::zero();
+    for (const auto &[outpoint, coin] : swept) {
+        const CTxOut &out = coin.GetTxOut();
+        if ((out.nFlags & 0x01) != 0) {
+            continue;
+        }
+        const std::optional<Amount> sum = burned.CheckedAdd(out.nValue);
+        if (!sum || !MoneyRange(*sum)) {
+            return std::nullopt;
+        }
+        burned = *sum;
+    }
+    return burned;
+}
+
+/** The monetary state its parent block committed to. */
+static lotus::v2::MonetaryState ParentMonetaryState(const CBlockIndex *pprev) {
+    lotus::v2::MonetaryState mon_state{};
+    if (pprev == nullptr) {
+        return lotus::v2::GetInitialV2MonetaryState();
+    }
+    std::shared_ptr<const lotus::v2::SmtNode> utxo_root;
+    if (!GetV2BlockStateSnapshot(pprev->GetBlockHash(), utxo_root,
+                                 mon_state)) {
+        throw V2StateCacheError("Native state of block " +
+                                pprev->GetBlockHash().ToString() +
+                                " is unavailable");
+    }
+    return mon_state;
+}
+
+/**
  * Spend from view the expired coins the block sweeps, taken from the parent's
  * complete UTXO tree parent_root (V2BlockExpiredSweep), never from what the
  * coins cache happens to hold, so every node sweeps the same coins.
@@ -4210,18 +4283,18 @@ SweepBlockExpiredCoins(CCoinsViewCache &view, const CBlock &block,
     return SpendBlockExpiredSweep(view, block, index.nHeight, parent_root);
 }
 
-Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
-    int halvings = nHeight / consensusParams.nSubsidyHalvingInterval;
-    // Force block reward to zero when right shift is undefined.
-    if (halvings >= 64) {
+Amount GetBlockSubsidy(const lotus::v2::MonetaryState &parent_mon_state) {
+    // BlockSubsidy keeps the result within MAX_MONEY, so it fits in int64_t.
+    return int64_t(lotus::v2::BlockSubsidy(NodeV2MonetaryProfile(),
+                                           parent_mon_state)) *
+           SATOSHI;
+}
+
+Amount GetBlockSubsidy(const CBlockIndex *pprev) {
+    if (pprev == nullptr) {
         return Amount::zero();
     }
-
-    // Bitcoin's 50 BTC, written in atoms rather than in COIN.
-    Amount nSubsidy = int64_t(5'000'000'000) * SATOSHI;
-    // Subsidy is cut in half every 210,000 blocks which will occur
-    // approximately every 4 years.
-    return ((nSubsidy / SATOSHI) >> halvings) * SATOSHI;
+    return GetBlockSubsidy(ParentMonetaryState(pprev));
 }
 
 CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
@@ -4765,16 +4838,6 @@ bool Chainstate::PeelFastSyncBlock(
         return false;
     }
 
-    lotus::v2::MonetaryState expected_current_mon =
-        AdvanceV2BlockMonetaryState(block, parent_mon_state);
-    expected_current_mon.history_root = lotus::v2::HeaderHistoryRoot(
-        GetActiveV2ChainId(),
-        lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(), parent_frontier,
-                                          parent_block_hash_v2));
-    if (expected_current_mon != current_mon_state) {
-        err_out = "Forward monetary transition mismatch from parent state";
-        return false;
-    }
 
     // Forward-verify all transaction inputs, sequence locks, fees, scripts,
     // and locally construct CBlockUndo from the StateRoot-authenticated parent
@@ -4833,6 +4896,8 @@ bool Chainstate::PeelFastSyncBlock(
             blockundo.vtxundo.resize(block.vtx.size() - 1);
         }
         Amount nFees = Amount::zero();
+        std::vector<Amount> tx_fees;
+        tx_fees.reserve(block.vtx.size());
         std::vector<int> prevheights;
         size_t tx_undo_idx = 0;
 
@@ -4855,6 +4920,7 @@ bool Chainstate::PeelFastSyncBlock(
                 return false;
             }
             nFees = *fees;
+            tx_fees.push_back(txfee);
 
             prevheights.resize(tx.vin.size());
             for (size_t j = 0; j < tx.vin.size(); ++j) {
@@ -4909,17 +4975,32 @@ bool Chainstate::PeelFastSyncBlock(
         for (auto &[op, coin] : swept_peeled) {
             blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
         }
-        const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
-            swept_peeled.size(),
-            static_cast<uint64_t>(std::max<int64_t>(0, nFees / SATOSHI)));
-        const Amount cleaningBounty =
-            static_cast<int64_t>(bounty_atoms) * SATOSHI;
-
-        const Amount blockReward =
-            nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
-            cleaningBounty;
-        if (!block.vtx.empty() && block.vtx[0]->GetValueOut() > blockReward) {
-            err_out = "Coinbase pays too much in peeled block";
+        const std::optional<Amount> expired_burned =
+            ExpiredBurnedValue(swept_peeled);
+        // The block's full monetary transition from the peeled parent must
+        // reach the state the block committed to going forward.
+        lotus::v2::MonetaryState expected_current_mon{};
+        const auto monetary_error =
+            expired_burned
+                ? CheckBlockMonetary(block, parent_mon_state, tx_fees,
+                                     swept_peeled.size(), *expired_burned,
+                                     nullptr, &expected_current_mon)
+                : std::make_optional(std::make_pair(
+                      std::string("bad-blk-monetary"),
+                      std::string("expired value out of range")));
+        if (monetary_error) {
+            err_out = "Monetary rules fail in peeled block: " +
+                      monetary_error->first + " (" + monetary_error->second +
+                      ")";
+            return false;
+        }
+        expected_current_mon.history_root = lotus::v2::HeaderHistoryRoot(
+            GetActiveV2ChainId(),
+            lotus::v2::AppendHeaderToFrontier(GetActiveV2ChainId(),
+                                              parent_frontier,
+                                              parent_block_hash_v2));
+        if (expected_current_mon != current_mon_state) {
+            err_out = "Forward monetary transition mismatch from parent state";
             return false;
         }
 
@@ -6036,7 +6117,7 @@ static uint32_t GetNextBlockScriptFlags(const CBlockIndex *pindex,
  */
 bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                               CBlockIndex *pindex, CCoinsViewCache &view,
-                              BlockValidationOptions options, Amount *blockFees,
+                              BlockValidationOptions options, Amount *shareBasis,
                               bool fJustCheck) {
     AssertLockHeld(cs_main);
     assert(pindex);
@@ -6442,6 +6523,8 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
 
     size_t txIndex = 0;
+    std::vector<Amount> tx_fees;
+    tx_fees.reserve(block.vtx.size());
     // nSigChecksRet may be accurate (found in cache) or 0 (checks were
     // deferred into Pass 2).
     int nSigChecksRet = 0;
@@ -6533,6 +6616,7 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                 break;
             }
             nFees = *fees;
+            tx_fees.push_back(txfee);
         }
 
         // Check that transaction is BIP68 final. BIP68 lock checks (as
@@ -6607,7 +6691,6 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
              Ticks<MillisecondsDouble>(m_chainman.time_connect) /
                  m_chainman.num_blocks_total);
 
-    Amount cleaningBounty = Amount::zero();
     if (state.IsValid()) {
         std::vector<std::pair<COutPoint, Coin>> swept;
         try {
@@ -6615,28 +6698,29 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
         } catch (const V2StateCacheError &error) {
             return state.Error(error.what());
         }
+        const std::optional<Amount> expired_burned = ExpiredBurnedValue(swept);
         blockundo.vexpired.reserve(swept.size());
         for (auto &[op, coin] : swept) {
             blockundo.vexpired.push_back(ExpiredCoinUndo{op, std::move(coin)});
         }
-        const uint64_t bounty_atoms = lotus::v2::ComputeCleaningCrewBounty(
-            swept.size(),
-            static_cast<uint64_t>(std::max<int64_t>(0, nFees / SATOSHI)));
-        cleaningBounty = static_cast<int64_t>(bounty_atoms) * SATOSHI;
-    }
-
-    const Amount blockReward =
-        nFees + GetBlockSubsidy(pindex->nHeight, consensusParams) +
-        cleaningBounty;
-    if (block.vtx[0]->GetValueOut() > blockReward && state.IsValid()) {
-        state.Invalid(
-            BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
-            strprintf("coinbase pays too much (actual=%d vs limit=%d)",
-                      block.vtx[0]->GetValueOut(), blockReward));
-    }
-
-    if (blockFees) {
-        *blockFees = nFees;
+        lotus::v2::MonetaryState parent_mon_state;
+        try {
+            parent_mon_state = ParentMonetaryState(pindex->pprev);
+        } catch (const V2StateCacheError &error) {
+            return state.Error(error.what());
+        }
+        const auto monetary_error =
+            expired_burned
+                ? CheckBlockMonetary(block, parent_mon_state, tx_fees,
+                                     blockundo.vexpired.size(),
+                                     *expired_burned, shareBasis)
+                : std::make_optional(std::make_pair(
+                      std::string("bad-blk-monetary"),
+                      std::string("expired value out of range")));
+        if (monetary_error) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                          monetary_error->first, monetary_error->second);
+        }
     }
 
     // Pass 2: Static UTXO Dependency-Graph Multi-Core Parallel Script, VM &
@@ -7474,12 +7558,12 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
     LogDebug(BCLog::BENCH, "  - Load block from disk: %.2fms\n",
              Ticks<MillisecondsDouble>(time_2 - time_1));
     {
-        Amount blockFees{Amount::zero()};
+        Amount shareBasis{Amount::zero()};
         CCoinsViewCache &view{*m_coins_views->m_connect_block_view};
         const auto reset_guard{view.CreateResetGuard()};
         bool rv = ConnectBlock(blockConnecting, state, pindexNew, view,
                                BlockValidationOptions(m_chainman.GetConfig()),
-                               &blockFees);
+                               &shareBasis);
         if (auto *metrics{node::GetNodeMetrics()}; metrics && rv) {
             metrics->block_connect_seconds.RecordDuration(SteadyClock::now() -
                                                           time_2);
@@ -7517,10 +7601,6 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
             !m_filterParkingPoliciesApplied.contains(blockhash)) {
             m_filterParkingPoliciesApplied.insert(blockhash);
 
-            const Amount blockSubsidy =
-                GetBlockSubsidy(pindexNew->nHeight, consensusParams);
-            const Amount blockReward = blockFees + blockSubsidy;
-
             std::vector<std::unique_ptr<ParkingPolicy>> parkingPolicies;
 
             if (avalanche) {
@@ -7547,12 +7627,12 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
                     parkingPolicies.emplace_back(
                         std::make_unique<StakingRewardsPolicy>(
                             *avalanche, consensusParams, *pindexNew,
-                            blockConnecting, blockSubsidy));
+                            blockConnecting, shareBasis));
 
                     parkingPolicies.emplace_back(
                         std::make_unique<TreasuryPolicy>(
                             *avalanche, consensusParams, *pindexNew,
-                            blockConnecting, blockSubsidy));
+                            blockConnecting, shareBasis));
 
                     if (m_mempool) {
                         parkingPolicies.emplace_back(

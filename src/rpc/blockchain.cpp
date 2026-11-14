@@ -2423,8 +2423,13 @@ static RPCHelpMan getblockstats() {
             ret_all.pushKV("mintxsize",
                            mintxsize == blockMaxSize ? 0 : mintxsize);
             ret_all.pushKV("outs", outputs);
-            ret_all.pushKV("subsidy", GetBlockSubsidy(pindex.nHeight,
-                                                      chainman.GetConsensus()));
+            Amount subsidy;
+            try {
+                subsidy = GetBlockSubsidy(pindex.pprev);
+            } catch (const V2StateCacheError &error) {
+                throw JSONRPCError(RPC_MISC_ERROR, error.what());
+            }
+            ret_all.pushKV("subsidy", subsidy);
             ret_all.pushKV("time", pindex.GetBlockTime());
             ret_all.pushKV("total_out", total_out);
             ret_all.pushKV("total_size", total_size);

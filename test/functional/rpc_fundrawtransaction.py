@@ -4,6 +4,7 @@
 
 from decimal import Decimal
 
+from test_framework.blocktools import COINBASE_MATURITY, coinbase_reward
 from test_framework.descriptors import descsum_create
 from test_framework.messages import CTransaction, FromHex
 from test_framework.test_framework import BitcoinTestFramework
@@ -98,8 +99,9 @@ class RawTransactionsTest(BitcoinTestFramework):
         """Ensure setting changePosition in fundraw with an exact match is
         handled properly."""
         self.log.info("Test fundrawtxn changePosition option")
+        # Node 2's one mature coinbase, exactly.
         rawmatch = self.nodes[2].createrawtransaction(
-            [], {self.nodes[2].getnewaddress(): 5000}
+            [], {self.nodes[2].getnewaddress(): self.nodes[2].getbalance()}
         )
         rawmatch = self.nodes[2].fundrawtransaction(
             rawmatch, changePosition=1, subtractFeeFromOutputs=[0]
@@ -668,8 +670,12 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.nodes[1].sendrawtransaction(signedTx["hex"])
         self.generate(self.nodes[1], 1)
 
-        # Make sure funds are received at node1.
-        assert_equal(oldBalance + Decimal("5110"), self.nodes[0].getbalance())
+        # Make sure funds are received at node0, along with the coinbase that
+        # matured with the new block.
+        matured = coinbase_reward(
+            self.nodes[0], self.nodes[0].getblockcount() + 1 - COINBASE_MATURITY
+        )
+        assert_equal(oldBalance + matured + 110, self.nodes[0].getbalance())
 
     def test_many_inputs_fee(self):
         """Multiple (~19) inputs tx test | Compare fee."""
@@ -730,9 +736,10 @@ class RawTransactionsTest(BitcoinTestFramework):
         fundedAndSignedTx = self.nodes[1].signrawtransactionwithwallet(fundedTx["hex"])
         self.nodes[1].sendrawtransaction(fundedAndSignedTx["hex"])
         self.generate(self.nodes[1], 1)
-        assert_equal(
-            oldBalance + Decimal("5019"), self.nodes[0].getbalance()
-        )  # 0.19+block reward
+        matured = coinbase_reward(
+            self.nodes[0], self.nodes[0].getblockcount() + 1 - COINBASE_MATURITY
+        )
+        assert_equal(oldBalance + matured + 19, self.nodes[0].getbalance())
 
     def test_op_return(self):
         self.log.info("Test fundrawtxn with OP_RETURN and no vin")

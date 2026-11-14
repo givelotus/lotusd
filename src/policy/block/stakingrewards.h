@@ -5,9 +5,9 @@
 #ifndef BITCOIN_POLICY_BLOCK_STAKINGREWARDS_H
 #define BITCOIN_POLICY_BLOCK_STAKINGREWARDS_H
 
+#include <consensus/amount.h>
 #include <policy/block/parkingpolicy.h>
 
-struct Amount;
 class CBlock;
 class CBlockIndex;
 
@@ -20,15 +20,21 @@ class Processor;
 }
 
 /**
- * Percentage of the block subsidy to be sent to staking rewards (25%).
+ * Percentage of the coinbase share basis (V2CoinbaseClaim) sent to the staking
+ * reward winner (25%).
  */
 static constexpr int STAKING_REWARD_RATIO = 25;
 
+/**
+ * Parks a block whose coinbase doesn't pay a staking reward winner its share:
+ * STAKING_REWARD_RATIO percent of shareBasis (V2CoinbaseClaim). A share below
+ * the dust limit stays with the miner.
+ */
 class StakingRewardsPolicy : public ParkingPolicy {
 private:
     const avalanche::Processor &m_avalanche;
     const CBlock &m_block;
-    const Amount &m_blockReward;
+    const Amount m_shareBasis;
     const Consensus::Params &m_consensusParams;
     const CBlockIndex &m_blockIndex;
 
@@ -36,21 +42,22 @@ public:
     StakingRewardsPolicy(const avalanche::Processor &avalanche,
                          const Consensus::Params &consensusParams,
                          const CBlockIndex &blockIndex, const CBlock &block,
-                         const Amount &blockReward)
-        : m_avalanche(avalanche), m_block(block), m_blockReward(blockReward),
+                         const Amount &shareBasis)
+        : m_avalanche(avalanche), m_block(block), m_shareBasis(shareBasis),
           m_consensusParams(consensusParams), m_blockIndex(blockIndex) {}
 
     StakingRewardsPolicy(const avalanche::Processor &avalanche,
                          const CBlockIndex &blockIndex, const CBlock &block,
                          const Consensus::Params &consensusParams,
-                         const Amount &blockReward)
-        : m_avalanche(avalanche), m_block(block), m_blockReward(blockReward),
+                         const Amount &shareBasis)
+        : m_avalanche(avalanche), m_block(block), m_shareBasis(shareBasis),
           m_consensusParams(consensusParams), m_blockIndex(blockIndex) {}
 
     bool operator()(BlockPolicyValidationState &state) override;
 };
 
-Amount GetStakingRewardsAmount(const Amount &coinbaseValue);
+/** The staking winner's share of a block with the given share basis. */
+Amount GetStakingRewardsAmount(const Amount &shareBasis);
 bool IsStakingRewardsActivated(const Consensus::Params &params,
                                const CBlockIndex *pprev);
 

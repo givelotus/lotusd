@@ -98,12 +98,21 @@ constexpr bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
     return block_height >= ComputeUtxoExpirationHeight(coin);
 }
 
-constexpr uint64_t ComputeCleaningCrewBounty(size_t swept_count,
-                                             uint64_t total_block_fees_atoms) {
+// min(m * reward, floor(F/2), G - floor(G/2)) where F is the block's fees and
+// G = F less its token-output burns: the bounty comes out of the burned half.
+constexpr uint64_t ComputeCleaningCrewBounty(
+    size_t swept_count, uint64_t total_block_fees_atoms,
+    uint64_t token_burn_atoms = 0,
+    uint64_t reward_per_sweep = CLEANING_CREW_BASE_REWARD_ATOMS) {
     const uint64_t capped_count = std::min<uint64_t>(
         static_cast<uint64_t>(swept_count), MAX_EXPIRY_SWEEPS_PER_BLOCK);
-    const uint64_t uncapped = capped_count * CLEANING_CREW_BASE_REWARD_ATOMS;
-    return std::min(uncapped, total_block_fees_atoms / 2);
+    const uint64_t uncapped = capped_count * reward_per_sweep;
+    const uint64_t remaining =
+        total_block_fees_atoms > token_burn_atoms
+            ? total_block_fees_atoms - token_burn_atoms
+            : 0;
+    return std::min({uncapped, total_block_fees_atoms / 2,
+                     remaining - remaining / 2});
 }
 
 // A coin an expiry sweep may take, with its sort key.

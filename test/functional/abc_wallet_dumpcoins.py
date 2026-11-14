@@ -5,8 +5,7 @@
 Test the dumpcoins RPCs call.
 """
 
-from decimal import Decimal
-
+from test_framework.blocktools import coinbase_reward
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -47,7 +46,7 @@ class DumpCoinsTest(BitcoinTestFramework):
                         "txid": coinbases[0],
                         "vout": 0,
                         "depth": 101,
-                        "value": Decimal("5000"),
+                        "value": coinbase_reward(node, 1),
                     }
                 ],
             },
@@ -62,7 +61,7 @@ class DumpCoinsTest(BitcoinTestFramework):
                         "txid": coinbases[0],
                         "vout": 0,
                         "depth": 102,
-                        "value": Decimal("5000"),
+                        "value": coinbase_reward(node, 1),
                     }
                 ],
                 address1: [
@@ -70,7 +69,7 @@ class DumpCoinsTest(BitcoinTestFramework):
                         "txid": coinbases[1],
                         "vout": 0,
                         "depth": 101,
-                        "value": Decimal("5000"),
+                        "value": coinbase_reward(node, 2),
                     }
                 ],
             },
