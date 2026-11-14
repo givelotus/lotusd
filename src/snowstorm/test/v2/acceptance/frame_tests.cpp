@@ -860,4 +860,48 @@ BOOST_AUTO_TEST_CASE(T19_two_frames_in_one_apply_read_w_as_the_first_left_it) {
     }
 }
 
+// v5.41 §§7.1, 8.5, two frames in one apply, where their order moves a role. As T19_two_frames' first part, but x spends c's
+// input. The reply's frame makes x active while z is still open, so x takes the role from c, which "is stored OUT", and the
+// rescue's frame then makes z active, FINAL-in, and it takes the role from x, which stays stored IN; z leaves by closure,
+// so W is {e}. z has the lower incarnation, so one batch of both, by incarnation, would hold x off and leave c IN and in W.
+// Mutation: a rescue applied before the reply's frame, or with it as one frame, leaves c IN.
+BOOST_AUTO_TEST_CASE(T19_a_rescue_after_a_reply_frame_finds_x_holding_the_role_it_took_from_c) {
+    const auto key = snowstorm::v2::test::recovery::COLLISION_KEY;
+    const auto idx = snowstorm::v2::test::recovery::GROUND_PAIRS[0].id, idz = snowstorm::v2::test::recovery::GROUND_PAIRS[1].id;
+    std::optional<std::uint64_t> found, cells;
+    for (std::uint64_t seed = 21405; seed < 21405 + 4096 && !found; ++seed) {
+        const auto idw = o::short_id(key.k0, key.k1, make_body(seed)->tx_hash());
+        if ((cells = cells_for_rescue({idx, idz, idw}, idx))) found = seed;
+    }
+    BOOST_REQUIRE(found.has_value());
+    Restore r(21400, make_body(*found), true);
+    const auto before = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE_GT(observed(before, r.x()).incarnation, observed(before, r.z()).incarnation);
+    BOOST_REQUIRE(is_incumbent(observed(before, r.c)));
+    const auto root = before.working_root;
+    const auto polls = r.d.polls();
+    IdSet raw(polls[1].a_cap.begin(), polls[1].a_cap.end());
+    raw.insert(r.idx);
+    raw.insert(r.idz);
+    raw.insert(r.idw);
+    r.d.send(polls[1], fallback_reply(polls[1].poll, PeerClaim{raw, raw, other_root(polls[1].poll.root)}, *cells));
+    BOOST_REQUIRE(observed(r.s.host.stats(r.s.node), r.z()).body_class == BodyClass::open);
+    r.s.host.run_for(Config{}.rescue_interval);
+    send_frame(r.d, polls[0], {r.idx}, Form::diff);
+    const auto after = r.s.host.stats(r.s.node);
+    BOOST_REQUIRE(observed(after, r.z()).body_class == BodyClass::active); // The rescue ran in this apply.
+    BOOST_CHECK(observed(after, r.x()).body_class == BodyClass::active);
+    BOOST_CHECK(is_incumbent(observed(after, r.z())));
+    BOOST_CHECK(!is_incumbent(observed(after, r.x())));
+    BOOST_CHECK(!is_incumbent(observed(after, r.c)));
+    BOOST_CHECK(find_item(after, r.idc)->preference == Preference::out);
+    BOOST_CHECK(find_item(after, r.idx)->preference == Preference::in);
+    BOOST_CHECK(!observed(after, r.c).effective_in);
+    BOOST_CHECK(!observed(after, r.x()).effective_in);
+    BOOST_CHECK(!observed(after, r.z()).effective_in);
+    BOOST_CHECK(observed(after, r.e).effective_in);
+    BOOST_CHECK(after.working_root != root);
+    BOOST_CHECK_EQUAL(after.root_run_length, 0U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
