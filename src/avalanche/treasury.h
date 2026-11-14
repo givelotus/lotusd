@@ -42,7 +42,8 @@ class Processor;
 static constexpr bool DEFAULT_AVALANCHE_TREASURY = true;
 
 /**
- * Percentage of the block subsidy allocated to the treasury.
+ * Percentage of the coinbase share basis (V2CoinbaseClaim) allocated to the
+ * treasury.
  */
 static constexpr int TREASURY_REWARD_RATIO = 25;
 
@@ -79,6 +80,17 @@ bool IsValidTreasuryOutputs(
 std::vector<CTxOut> ComputeProportionalTreasuryOutputs(
     const std::vector<std::pair<CScript, uint32_t>> &templateEntries,
     Amount totalTreasuryReward);
+
+/**
+ * The treasury outputs a block pays to a winning slate, given the block's
+ * treasury share. The slate's committed outputs fix only the proportions:
+ * output i gets floor(v_i * share / sum v), the rounding remainder goes to the
+ * first output, and an output that ends up below dustLimit is left out, its
+ * amount going to the first output kept. Returns nothing (the share stays
+ * with the miner) if no output reaches dustLimit or the slate is invalid.
+ */
+std::vector<CTxOut> ScaleTreasuryOutputs(const std::vector<CTxOut> &slate,
+                                         Amount share, Amount dustLimit);
 
 /**
  * Parse a single `<addr[:weight]>` or `<hex_script[:weight]>` entry.
@@ -307,11 +319,16 @@ public:
 
 } // namespace avalanche
 
+/**
+ * Parks a block whose coinbase doesn't pay a finalized treasury slate its
+ * share: TREASURY_REWARD_RATIO percent of shareBasis (V2CoinbaseClaim), split
+ * as ScaleTreasuryOutputs splits it.
+ */
 class TreasuryPolicy : public ParkingPolicy {
 private:
     const avalanche::Processor &m_avalanche;
     const CBlock &m_block;
-    const Amount m_blockSubsidy;
+    const Amount m_shareBasis;
     const CBlockIndex &m_blockIndex;
     const Consensus::Params &m_consensusParams;
 
@@ -320,22 +337,22 @@ public:
                    const Consensus::Params &consensusParams,
                    BlockPolicyValidationState &,
                    const CBlockIndex *pindexNew, const CBlock &block,
-                   const Amount &blockSubsidy)
-        : m_avalanche(avalanche), m_block(block), m_blockSubsidy(blockSubsidy),
+                   const Amount &shareBasis)
+        : m_avalanche(avalanche), m_block(block), m_shareBasis(shareBasis),
           m_blockIndex(*pindexNew), m_consensusParams(consensusParams) {}
 
     TreasuryPolicy(const avalanche::Processor &avalanche,
                    const CBlockIndex &blockIndex, const CBlock &block,
                    const Consensus::Params &consensusParams,
-                   const Amount &blockSubsidy)
-        : m_avalanche(avalanche), m_block(block), m_blockSubsidy(blockSubsidy),
+                   const Amount &shareBasis)
+        : m_avalanche(avalanche), m_block(block), m_shareBasis(shareBasis),
           m_blockIndex(blockIndex), m_consensusParams(consensusParams) {}
 
     TreasuryPolicy(const avalanche::Processor &avalanche,
                    const Consensus::Params &consensusParams,
                    const CBlockIndex &blockIndex, const CBlock &block,
-                   const Amount &blockSubsidy)
-        : m_avalanche(avalanche), m_block(block), m_blockSubsidy(blockSubsidy),
+                   const Amount &shareBasis)
+        : m_avalanche(avalanche), m_block(block), m_shareBasis(shareBasis),
           m_blockIndex(blockIndex), m_consensusParams(consensusParams) {}
 
     virtual ~TreasuryPolicy() = default;
@@ -346,6 +363,7 @@ public:
 bool IsTreasuryActivated(const Consensus::Params &params,
                          const CBlockIndex *pprev);
 
-Amount GetTreasuryRewardsAmount(const Amount &coinbaseSubsidy);
+/** The treasury's share of a block whose coinbase share basis is given. */
+Amount GetTreasuryRewardsAmount(const Amount &shareBasis);
 
 #endif // BITCOIN_AVALANCHE_TREASURY_H

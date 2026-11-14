@@ -12,7 +12,7 @@ from test_framework.address import (
     P2SH_OP_TRUE,
     SCRIPTSIG_OP_TRUE,
 )
-from test_framework.blocktools import create_block, create_coinbase
+from test_framework.blocktools import coinbase_atoms, create_block, create_coinbase
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
@@ -46,7 +46,8 @@ class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
         # Generate 110 blocks to some address
         blockhashes = self.generatetoaddress(node, 110, ADDRESS_ECREG_P2SH_OP_TRUE)
 
-        coinvalue = 5000000000
+        # Every coin is the coinbase of an empty block: they claim the same.
+        coinvalue = coinbase_atoms(node, blockhashes[0])
         cointxids = []
         for coinblockhash in blockhashes[:10]:
             coinblock = node.getblock(coinblockhash)
