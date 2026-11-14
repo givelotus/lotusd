@@ -1,0 +1,861 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// The node computes V2 state along several paths that must agree:
+//
+//  - forward: ComputeV2BlockStateRoot rebuilds a block's coins and the tree
+//    from the parent snapshot (every block a peer sends);
+//  - overlay: a template the node mines from its mempool takes its root from
+//    the mempool's speculative overlay (ComputeV2StateRootFromOverlay);
+//  - chainstate: ConnectBlock writes the same coins, with their fee share and
+//    expiration height, to the coins database;
+//  - reverse peel: fast sync rebuilds each parent state from the child's
+//    state and a BLOCKUNDO message (Chainstate::PeelFastSyncBlock).
+//
+// The lotus_v2 library defines the transition the node should implement.
+// The same blocks are replayed through it from the node's parent state:
+//
+//  - ConnectOrdinaryBlock: transactions and state only, no header rules;
+//  - StageCompleteBlock: the whole block, header and costs included.
+//
+// The node has no header-chain or block-cost profile for the library to use.
+// LibraryProfiles builds stand-ins from the node's consensus parameters; each
+// invented value is marked there.
+//
+// One random chain of real V2 payments is driven through all of them. Each
+// check reports what differs rather than stopping at the first difference.
+
+#include <coins.h>
+#include <config.h>
+#include <consensus/validation.h>
+#include <lotus_v2/block.h>
+#include <lotus_v2/block_transition.h>
+#include <lotus_v2/fast_sync.h>
+#include <lotus_v2/node_profile.h>
+#include <lotus_v2/mempool_overlay.h>
+#include <lotus_v2/output.h>
+#include <node/miner.h>
+#include <pow/pow.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <primitives/v2_outputs.h>
+#include <random.h>
+#include <test/util/setup_common.h>
+#include <tinyformat.h>
+#include <txdb.h>
+#include <txmempool.h>
+#include <util/strencodings.h>
+#include <util/string.h>
+#include <validation.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using Bytes = std::vector<uint8_t>;
+const Bytes kOpTrue{0x4e};
+constexpr uint64_t kFund = 200'000;
+
+CTxOut Leaf(uint64_t value) {
+    lotus::v2::Output o;
+    o.value = value;
+    o.branches = {lotus::v2::BranchLeaf(kOpTrue)};
+    o.paths = {{0}};
+    return CTxOut::FromV2Output(o);
+}
+
+CTxIn Spend(const COutPoint &prevout) {
+    CTxIn in(prevout, CScript(), CTxIn::SEQUENCE_FINAL);
+    in.nFlags = 1;
+    in.nPathIndex = 0;
+    lotus::v2::BranchWitness w;
+    w.script = kOpTrue;
+    in.vWitnesses = {w};
+    return in;
+}
+
+lotus::v2::Outpoint V2Outpoint(const COutPoint &o) {
+    lotus::v2::Outpoint out;
+    std::copy_n(o.GetTxId().begin(), 32, out.tx_id.begin());
+    out.index = o.GetN();
+    return out;
+}
+
+COutPoint NodeOutpoint(const lotus::v2::Outpoint &o) {
+    return COutPoint(TxId(uint256(Span<const uint8_t>(o.tx_id.data(), 32))),
+                     o.index);
+}
+
+std::string Describe(const lotus::v2::Outpoint &o) {
+    return NodeOutpoint(o).ToString();
+}
+
+
+// A block-state transaction over an in-memory tree, for StageCompleteBlock.
+class MemoryState final : public lotus::v2::BlockStateTransaction {
+public:
+    lotus::v2::DevelopmentUtxoView view;
+    lotus::v2::UtxoSet tree;
+    explicit MemoryState(const std::vector<lotus::v2::Coin> &coins) {
+        for (const auto &c : coins) {
+            view.emplace(c.outpoint, c);
+            tree.Insert(c);
+        }
+    }
+    lotus::v2::CoinReadResult Read(const lotus::v2::Outpoint &key, lotus::v2::Coin &coin,
+                                   std::string &) override {
+        const auto it = view.find(key);
+        if (it == view.end()) return lotus::v2::CoinReadResult::Missing;
+        coin = it->second;
+        return lotus::v2::CoinReadResult::Found;
+    }
+    bool Insert(const lotus::v2::Coin &coin, std::string &) override {
+        view.emplace(coin.outpoint, coin);
+        return tree.Insert(coin);
+    }
+    bool Erase(const lotus::v2::Outpoint &key, std::string &) override {
+        view.erase(key);
+        return tree.Erase(key);
+    }
+    lotus::v2::Hash Root() const override { return tree.Root(); }
+    void Abort() noexcept override {}
+};
+
+std::string Hex(const lotus::v2::Hash &h) {
+    return HexStr(Span<const uint8_t>(h.data(), h.size()));
+}
+
+std::string Describe(const lotus::v2::MonetaryState &m) {
+    return strprintf("reserve=%d tail=%d ema=%d work=%s history=%s", m.bootstrap_reserve,
+                     m.tail_subsidy, m.ema_block_cost, Hex(m.prev_work), Hex(m.history_root));
+}
+
+// Coins that differ between two sets, by outpoint, with the differing fields.
+// The block cost the EMA averages is the node's stand-in cost until the cost
+// schedule is frozen, so the EMA is compared apart from the other fields.
+bool SameApartFromEma(lotus::v2::MonetaryState a, const lotus::v2::MonetaryState &b) {
+    a.ema_block_cost = b.ema_block_cost;
+    return a == b;
+}
+
+size_t DiffCoins(const std::string &label, const std::vector<lotus::v2::Coin> &node,
+                 const lotus::v2::DevelopmentUtxoView &library, bool compare_mtp = true) {
+    std::map<lotus::v2::Outpoint, lotus::v2::Coin, lotus::v2::OutpointLess> rest(library.begin(),
+                                                                               library.end());
+    size_t differences = 0;
+    for (const auto &coin : node) {
+        const auto it = rest.find(coin.outpoint);
+        if (it == rest.end()) {
+            if (++differences <= 5)
+                BOOST_ERROR("divergence: " << label << ": node coin " << Describe(coin.outpoint)
+                                           << " missing from the library state");
+            continue;
+        }
+        const auto &l = it->second;
+        const bool same = l.output == coin.output && l.creation_height == coin.creation_height &&
+                          (!compare_mtp || l.creation_parent_mtp == coin.creation_parent_mtp) &&
+                          l.coinbase == coin.coinbase && l.fee_per_output == coin.fee_per_output &&
+                          l.expiration_height == coin.expiration_height;
+        if (!same && ++differences <= 5) {
+            BOOST_ERROR("divergence: " << label << ": coin " << Describe(coin.outpoint)
+                        << " node{height=" << coin.creation_height << " mtp="
+                        << coin.creation_parent_mtp << " coinbase=" << coin.coinbase
+                        << " fee_share=" << coin.fee_per_output << " expiry="
+                        << coin.expiration_height << " outputs="
+                        << (coin.output == l.output) << "} library{height=" << l.creation_height
+                        << " mtp=" << l.creation_parent_mtp << " coinbase=" << l.coinbase
+                        << " fee_share=" << l.fee_per_output << " expiry=" << l.expiration_height
+                        << "}");
+        }
+        rest.erase(it);
+    }
+    for (const auto &[outpoint, coin] : rest) {
+        if (++differences <= 10)
+            BOOST_ERROR("divergence: " << label << ": library coin " << Describe(outpoint)
+                                       << " (height " << coin.creation_height
+                                       << ") missing from the node state");
+    }
+    return differences;
+}
+
+// Inputs that spend an output of a transaction placed later in the block.
+// The node orders a block's transactions by id, so a payment can come before
+// the payment whose output it spends.
+size_t ForwardSpends(const CBlock &block) {
+    std::map<TxId, size_t> position;
+    for (size_t i = 0; i < block.vtx.size(); ++i) position.emplace(block.vtx[i]->GetId(), i);
+    size_t forward = 0;
+    for (size_t i = 0; i < block.vtx.size(); ++i) {
+        if (block.vtx[i]->IsCoinBase()) continue;
+        for (const auto &in : block.vtx[i]->vin) {
+            const auto it = position.find(in.prevout.GetTxId());
+            forward += it != position.end() && it->second > i;
+        }
+    }
+    return forward;
+}
+
+lotus::v2::Transaction ordered_txs_coinbase(const CBlock &block) {
+    return block.vtx[0]->ToV2Transaction();
+}
+
+// Native fees of a block's payments, from the parent coins and the block's
+// own outputs.
+uint64_t preview_fees(const CBlock &block, const std::vector<lotus::v2::Coin> &parent) {
+    std::map<lotus::v2::Outpoint, uint64_t, lotus::v2::OutpointLess> value;
+    for (const auto &c : parent) value[c.outpoint] = c.output.value;
+    for (const auto &tx : block.vtx)
+        for (size_t i = 0; i < tx->vout.size(); ++i)
+            value[V2Outpoint(COutPoint(tx->GetId(), uint32_t(i)))] = tx->vout[i].ToV2Output().value;
+    uint64_t fees = 0;
+    for (const auto &tx : block.vtx) {
+        if (tx->IsCoinBase()) continue;
+        uint64_t in = 0, out = 0;
+        for (const auto &i : tx->vin) in += value[V2Outpoint(i.prevout)];
+        for (const auto &o : tx->vout) out += o.ToV2Output().value;
+        fees += in - out;
+    }
+    return fees;
+}
+
+uint64_t WireSize(const std::vector<lotus::v2::Transaction> &txs,
+                  const lotus::v2::TxProfile &profile) {
+    uint64_t size = lotus::v2::HEADER_SIZE + 4;
+    for (const auto &tx : txs) {
+        std::vector<uint8_t> raw;
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(lotus::v2::EncodeTransaction(tx, profile, raw, error), error);
+        size += lotus::v2::CompactSizeWidth(raw.size()) + raw.size();
+    }
+    return size;
+}
+
+struct Unspent {
+    COutPoint outpoint;
+    uint64_t value;
+};
+
+struct StatePaths : TestChain100Setup {
+    FastRandomContext rng{uint256::ONE};
+    std::vector<Unspent> pool;
+    // Blocks mined after funding, in height order.
+    std::vector<CBlock> blocks;
+    size_t payments{}, chained{}, overlay_blocks{};
+
+    StatePaths() : TestChain100Setup(ChainType::REGTEST) {}
+
+    CBlockIndex *Tip() {
+        return WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    }
+
+    void Fund(size_t count) {
+        std::vector<CTxOut> outs(count, Leaf(kFund));
+        const auto coinbase = MineV2Coinbase(outs);
+        for (size_t i = 0; i < count; ++i) {
+            pool.push_back({COutPoint(coinbase->GetId(), uint32_t(i)), kFund});
+        }
+    }
+
+    // A payment of 1-3 coins to 1-4 outputs. The fee varies over four orders
+    // of magnitude, so outputs get different fee shares and lifespans.
+    // Spent pool coins are removed; the outputs are returned, not pooled.
+    std::optional<CMutableTransaction> Pay(std::vector<Unspent> &from,
+                                           std::vector<Unspent> &created) {
+        if (from.empty()) return std::nullopt;
+        CMutableTransaction tx;
+        tx.nVersion = 7;
+        tx.nV2Lock = 0;
+        tx.nLockTime = 0;
+        uint64_t total = 0;
+        const size_t inputs = 1 + rng.randrange(std::min<size_t>(3, from.size()));
+        for (size_t i = 0; i < inputs; ++i) {
+            const size_t at = rng.randrange(from.size());
+            tx.vin.push_back(Spend(from[at].outpoint));
+            total += from[at].value;
+            from.erase(from.begin() + at);
+        }
+        const uint64_t fee = std::min<uint64_t>(total / 4, 1000 * (1 + rng.randrange(1000)));
+        const size_t outputs = 1 + rng.randrange(4);
+        uint64_t left = total - fee;
+        for (size_t o = 0; o + 1 < outputs && left >= 4000; ++o) {
+            const uint64_t v = 1000 + rng.randrange(left / 2 - 999);
+            tx.vout.push_back(Leaf(v));
+            left -= v;
+        }
+        tx.vout.push_back(Leaf(left));
+        const TxId id = CTransaction(tx).GetId();
+        for (size_t o = 0; o < tx.vout.size(); ++o) {
+            created.push_back({COutPoint(id, uint32_t(o)), tx.vout[o].ToV2Output().value});
+        }
+        ++payments;
+        return tx;
+    }
+
+    // Payments for one block: some spend the pool, some spend outputs of
+    // earlier payments in the same block.
+    std::vector<CMutableTransaction> Payments(size_t count) {
+        std::vector<CMutableTransaction> txs;
+        std::vector<Unspent> fresh;
+        for (size_t i = 0; i < count; ++i) {
+            const bool chain = !fresh.empty() && rng.randrange(3) == 0;
+            std::vector<Unspent> created;
+            auto tx = Pay(chain ? fresh : pool, created);
+            if (!tx) break;
+            chained += chain;
+            fresh.insert(fresh.end(), created.begin(), created.end());
+            txs.push_back(std::move(*tx));
+        }
+        pool.insert(pool.end(), fresh.begin(), fresh.end());
+        return txs;
+    }
+
+    // The forward path: the block is built outside the mempool and its root
+    // computed by ComputeV2BlockStateRoot.
+    void MineForward(const std::vector<CMutableTransaction> &txs) {
+        const auto before = Tip();
+        m_coinbase_version = 7;
+        const CBlock block = CreateAndProcessBlock(txs, CScript() << OP_TRUE);
+        BOOST_REQUIRE_MESSAGE(Tip() != before && Tip()->GetBlockHash() == block.GetHash(),
+                              "forward block at height " << before->nHeight + 1 << " rejected");
+        blocks.push_back(block);
+    }
+
+    // The overlay path: the payments go through the mempool and the node
+    // mines its own template, whose root the overlay supplies. The same block
+    // is then recomputed along the forward path.
+    void MineOverlay(const std::vector<CMutableTransaction> &txs) {
+        {
+            LOCK(cs_main);
+            for (const auto &tx : txs) {
+                const auto result = m_node.chainman->ProcessTransaction(MakeTransactionRef(tx));
+                BOOST_REQUIRE_MESSAGE(result.m_result_type == MempoolAcceptResult::ResultType::VALID,
+                                      "mempool refused a payment: " << result.m_state.ToString());
+            }
+        }
+        const auto prev = Tip();
+        node::BlockAssembler::Options options;
+        options.coinbase_version = 7;
+        CBlock block = node::BlockAssembler{node::BlockFitter(GetConfig()),
+                                            m_node.chainman->ActiveChainstate(),
+                                            m_node.mempool.get(), options}
+                           .CreateNewBlock(V0LeafOutput(Amount::zero(), CScript() << OP_TRUE))
+                           ->block;
+        BOOST_CHECK_MESSAGE(block.vtx.size() == txs.size() + 1,
+                            "template took " << block.vtx.size() - 1 << " of " << txs.size()
+                                             << " payments");
+        const uint256 forward = ComputeV2BlockStateRoot(
+            block, prev->GetBlockHash(), uint64_t(prev->nHeight + 1),
+            uint64_t(prev->GetMedianTimePast()), false);
+        BOOST_CHECK_MESSAGE(forward == block.hashStateRoot,
+                            "divergence: overlay root " << block.hashStateRoot.ToString()
+                                << " but forward root " << forward.ToString()
+                                << " at height " << prev->nHeight + 1);
+        const auto &params = GetConfig().GetChainParams().GetConsensus();
+        while (!CheckProofOfWork(block.GetHash(), block.nBits, params)) ++block.nNonce;
+        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block),
+                                                       true, true, nullptr));
+        BOOST_REQUIRE_MESSAGE(Tip()->GetBlockHash() == block.GetHash(),
+                              "overlay block at height " << prev->nHeight + 1 << " rejected");
+        blocks.push_back(block);
+        ++overlay_blocks;
+    }
+
+    // The chainstate's coins and the tree's coins at the tip must be the same
+    // set, with the same height, coinbase flag, fee share and expiration.
+    void CompareChainstate() {
+        LOCK(cs_main);
+        auto &cs = m_node.chainman->ActiveChainstate();
+        cs.ForceFlushStateToDisk();
+        const auto *tip = cs.m_chain.Tip();
+        std::vector<lotus::v2::Coin> tree;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, tree,
+                                                      monetary));
+        // The tip block's coinbase coins are in the chainstate but enter the
+        // tree at the next block.
+        std::vector<lotus::v2::Coin> pending;
+        BOOST_REQUIRE(GetV2BlockPendingCoinbase(tip->GetBlockHash(), pending));
+        tree.insert(tree.end(), pending.begin(), pending.end());
+        std::map<COutPoint, Coin> chain;
+        auto cursor = cs.CoinsDB().Cursor();
+        for (; cursor->Valid(); cursor->Next()) {
+            COutPoint key;
+            Coin coin;
+            BOOST_REQUIRE(cursor->GetKey(key) && cursor->GetValue(coin));
+            chain.emplace(key, coin);
+        }
+        size_t differences = 0;
+        for (const auto &coin : tree) {
+            const auto it = chain.find(NodeOutpoint(coin.outpoint));
+            if (it == chain.end()) {
+                BOOST_ERROR("divergence: tree coin " << Describe(coin.outpoint)
+                                                     << " missing from the chainstate");
+                ++differences;
+                continue;
+            }
+            const Coin &c = it->second;
+            const uint64_t expiry = c.GetExpirationHeight();
+            if (!(c.GetTxOut().ToV2Output() == coin.output) || c.GetHeight() != coin.creation_height ||
+                c.IsCoinBase() != coin.coinbase || c.GetFeePerOutput() != coin.fee_per_output ||
+                expiry != lotus::v2::ComputeUtxoExpirationHeight(coin)) {
+                if (++differences <= 5) {
+                    BOOST_ERROR("divergence: coin " << Describe(coin.outpoint) << " chainstate "
+                                << "height=" << c.GetHeight() << " coinbase=" << c.IsCoinBase()
+                                << " fee_share=" << c.GetFeePerOutput() << " expiry=" << expiry
+                                << " tree height=" << coin.creation_height
+                                << " coinbase=" << coin.coinbase
+                                << " fee_share=" << coin.fee_per_output
+                                << " expiry=" << lotus::v2::ComputeUtxoExpirationHeight(coin)
+                                << " outputs equal="
+                                << (c.GetTxOut().ToV2Output() == coin.output));
+                }
+            }
+            chain.erase(it);
+        }
+        for (const auto &[outpoint, coin] : chain) {
+            if (++differences <= 10) {
+                BOOST_ERROR("divergence: chainstate coin " << outpoint.ToString()
+                            << " (height " << coin.GetHeight() << ", legacy " << coin.IsLegacy()
+                            << ") missing from the tree");
+            }
+        }
+        BOOST_CHECK_MESSAGE(differences == 0,
+                            differences << " chainstate/tree differences at height " << tip->nHeight
+                                        << " (" << tree.size() << " tree coins)");
+    }
+
+    // The BLOCKUNDO a serving peer builds for `index` (as
+    // V2PeerProtocolHandler does): prior-block spends in input order, then
+    // the expiry sweep over the parent tree less those spends.
+    lotus::v2::BlockUndoMessage Undo(const CBlockIndex *index, const CBlock &block) {
+        lotus::v2::BlockUndoMessage undo;
+        std::copy_n(index->GetBlockHash().begin(), 32, undo.block_id.begin());
+        std::vector<lotus::v2::Coin> parent_coins;
+        lotus::v2::MonetaryState parent_monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(index->pprev->GetBlockHash(),
+                                                      index->pprev->nHeight, parent_coins,
+                                                      parent_monetary));
+        undo.parent_monetary_state = lotus::v2::EncodeMonetaryState(parent_monetary);
+        std::map<lotus::v2::Outpoint, lotus::v2::Coin, lotus::v2::OutpointLess> parent;
+        for (auto &coin : parent_coins) parent.emplace(coin.outpoint, std::move(coin));
+        std::set<lotus::v2::Outpoint, lotus::v2::OutpointLess> created;
+        for (const auto &tx : block.vtx) {
+            for (size_t i = 0; i < tx->vout.size(); ++i) {
+                created.insert(V2Outpoint(COutPoint(tx->GetId(), uint32_t(i))));
+            }
+        }
+        for (const auto &tx : block.vtx) {
+            if (tx->IsCoinBase()) continue;
+            for (const auto &in : tx->vin) {
+                if (in.nFlags == 3) continue;
+                const auto op = V2Outpoint(in.prevout);
+                if (created.count(op)) continue;
+                const auto it = parent.find(op);
+                BOOST_REQUIRE_MESSAGE(it != parent.end(),
+                                      "spent coin " << Describe(op) << " not in the parent tree");
+                undo.prior_spent_coins.push_back(it->second);
+            }
+        }
+        bool found = false;
+        auto post_spends = GetV2BlockUtxoRoot(index->pprev->GetBlockHash(), &found);
+        BOOST_REQUIRE(found);
+        for (const auto &coin : undo.prior_spent_coins) lotus::v2::SmtErase(post_spends, coin.outpoint);
+        undo.expired_swept_coins = lotus::v2::SmtCollectExpired(post_spends, index->nHeight);
+        return undo;
+    }
+
+    // Fast sync from the tip: activate the tip as a verified pivot, then peel
+    // every block back down to the funding block. Each peel rebuilds the
+    // parent state from the child's and checks it against the parent header.
+    void PeelAll() {
+        LOCK(cs_main);
+        auto &cs = m_node.chainman->ActiveChainstate();
+        auto *tip = cs.m_chain.Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        for (int height = 1; height <= tip->nHeight; ++height) {
+            cs.m_chain[height]->nStatus =
+                cs.m_chain[height]->nStatus.withValidity(BlockValidity::TRANSACTIONS);
+        }
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(tip, coins, monetary, error), error);
+        cs.m_chain.SetTip(*cs.m_chain.Genesis());
+        BOOST_REQUIRE(cs.LoadChainTip());
+        size_t peeled = 0;
+        for (auto block = blocks.rbegin(); block != blocks.rend(); ++block) {
+            auto *index = cs.m_chain[cs.GetEarliestVerifiedHeight()];
+            BOOST_REQUIRE(index->GetBlockHash() == block->GetHash());
+            Chainstate::FastSyncPeelResult result;
+            const auto undo = Undo(index, *block);
+            if (!cs.PeelFastSyncBlock(index->GetBlockHash(), undo, nullptr, result, error)) {
+                BOOST_ERROR("divergence: reverse peel of height " << index->nHeight
+                            << " failed: " << error);
+                return;
+            }
+            ++peeled;
+        }
+        BOOST_TEST_MESSAGE("peeled " << peeled << " blocks");
+    }
+
+    // Header-chain and block-cost profiles for the library. The node has
+    // neither; these are test-local stand-ins (spec gaps):
+    //  - header: chain id, genesis and limits from the node's regtest
+    //    consensus parameters; version is the parent's header version;
+    //  - block cost: {1, 1, 1, 1}, the value the library's own tests use;
+    //  - ordinary: as rpc/native_psbt.cpp builds it, with no invocation cap;
+    //  - monetary: NodeV2MonetaryProfile(), the profile the node runs.
+    struct LibraryProfiles {
+        lotus::v2::HeaderChainProfile header;
+        lotus::v2::OrdinaryCandidateProfile ordinary;
+        lotus::v2::MonetaryProfile monetary;
+        lotus::v2::BlockCostProfile cost{1, 1, 1, 1};
+    };
+
+    LibraryProfiles Profiles(const CBlockIndex *parent) {
+        const auto &params = GetConfig().GetChainParams().GetConsensus();
+        const CBlockIndex *genesis =
+            WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Genesis());
+        LibraryProfiles p{};
+        p.header.chain_id = GetActiveV2ChainId();
+        p.header.version = parent->GetBlockHeader().nHeaderVersion;
+        p.header.genesis_time = uint64_t(genesis->GetBlockTime());
+        p.header.genesis_bits = genesis->nBits;
+        std::copy_n(params.powLimit.begin(), 32, p.header.pow_limit.begin());
+        p.header.half_life_seconds = params.nDAAHalfLife;
+        p.header.spacing_seconds = params.nPowTargetSpacing;
+        std::copy_n(genesis->GetBlockHash().begin(), 32, p.header.genesis_id.begin());
+        p.ordinary = lotus::v2::OrdinaryCandidateProfile{
+            lotus::v2::DefaultTxProfile, NodeV2VmProfile(), NodeV2VmCost(),
+            uint64_t(parent->nHeight) + 1, uint64_t(parent->GetMedianTimePast()),
+            COINBASE_MATURITY, NodeV2MonetaryProfile().dust_limit,
+            std::numeric_limits<lotus::v2::VmCostUnits>::max()};
+        p.monetary = NodeV2MonetaryProfile();
+        return p;
+    }
+
+    // StageCompleteBlock on the parent's coins, with the header's size set to
+    // the wire and its nonce ground until it meets the target.
+    lotus::v2::CandidateCheckResult Stage(const LibraryProfiles &p,
+                                          const lotus::v2::OrdinaryParentContext &context,
+                                          const std::vector<lotus::v2::Header> &history,
+                                          lotus::v2::Header header,
+                                          const std::vector<lotus::v2::Transaction> &txs,
+                                          const std::vector<lotus::v2::Coin> &parent_coins,
+                                          std::string &error) {
+        header.size = WireSize(txs, p.ordinary.transaction);
+        lotus::v2::Hash target{}, id{};
+        BOOST_REQUIRE(lotus::v2::DecodeTarget(header.bits, p.header.pow_limit, target));
+        while (!lotus::v2::BlockId(GetActiveV2ChainId(), header, id) ||
+               !lotus::v2::MeetsTarget(id, target)) {
+            ++header.nonce;
+        }
+        std::vector<uint8_t> wire;
+        BOOST_REQUIRE_MESSAGE(lotus::v2::EncodeBlockWire(header, txs, p.ordinary.transaction,
+                                                         wire, error),
+                              error);
+        MemoryState state(parent_coins);
+        lotus::v2::StagedBlockTransition staged;
+        return lotus::v2::StageCompleteBlock(wire, context, history, p.header, p.ordinary,
+                                             p.monetary, p.cost, state, staged, error);
+    }
+
+    // Replays each mined block through the library from the node's state
+    // at its parent, and compares the result with the node's state.
+    void ReplayThroughLibrary() {
+        size_t ordinary_ok{}, staged_ok{}, preview_ok{}, size_mismatches{}, order_refusals{},
+            ordinary_coin_diffs{}, ordinary_monetary_diffs{}, preview_coin_diffs{},
+            preview_monetary_diffs{}, tx_root_mismatches{}, root_diffs{},
+            library_staged_ok{}, ema_only_roots{};
+        for (const auto &block : blocks) {
+            const CBlockIndex *index =
+                WITH_LOCK(cs_main, return m_node.chainman->m_blockman.LookupBlockIndex(
+                                       block.GetHash()));
+            BOOST_REQUIRE(index && index->pprev);
+            const CBlockIndex *parent = index->pprev;
+            const auto height = index->nHeight;
+            std::vector<lotus::v2::Coin> parent_coins, child_coins;
+            lotus::v2::MonetaryState parent_monetary, child_monetary;
+            BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(parent->GetBlockHash(), parent->nHeight,
+                                                          parent_coins, parent_monetary));
+            BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(index->GetBlockHash(), height,
+                                                          child_coins, child_monetary));
+            bool found = false;
+            const auto node_root = lotus::v2::SmtRoot(GetV2BlockUtxoRoot(index->GetBlockHash(),
+                                                                         &found));
+            BOOST_REQUIRE(found);
+
+            const auto p = Profiles(parent);
+            lotus::v2::HeaderHistoryFrontier parent_frontier{};
+            if (parent->pprev) {
+                const auto frontier = GetV2NextBlockHistoryFrontier(
+                    parent->pprev->GetBlockHash(), uint64_t(parent->nHeight));
+                BOOST_REQUIRE(frontier);
+                parent_frontier = *frontier;
+            }
+            std::vector<lotus::v2::Coin> parent_pending;
+            BOOST_REQUIRE(GetV2BlockPendingCoinbase(parent->GetBlockHash(), parent_pending));
+            const lotus::v2::OrdinaryParentContext context{
+                parent->GetBlockHeader().ToV2Header(), GetActiveV2ChainId(), parent_monetary,
+                parent_frontier, parent_pending};
+            std::vector<lotus::v2::Header> history;
+            for (const CBlockIndex *h = parent; h && history.size() < 11; h = h->pprev) {
+                history.push_back(h->GetBlockHeader().ToV2Header());
+            }
+            std::vector<lotus::v2::Transaction> txs;
+            for (const auto &tx : block.vtx) txs.push_back(tx->ToV2Transaction());
+
+            {
+                const auto &cb = ordered_txs_coinbase(block);
+                uint64_t claimed = 0;
+                for (const auto &o : cb.outputs) claimed += o.value;
+                BOOST_TEST_MESSAGE("height " << height << " coinbase: inputs=" << cb.inputs.size()
+                    << " flags=" << (cb.inputs.empty() ? -1 : int(cb.inputs[0].flags))
+                    << " names parent=" << (!cb.inputs.empty() && cb.inputs[0].prev_txid ==
+                        context.header.prev_id ? "grandparent?" : "")
+                    << (!cb.inputs.empty() && Hex(cb.inputs[0].prev_txid) ==
+                        HexStr(Span<const uint8_t>(parent->GetBlockHash().begin(), 32)) ? "yes" : "no")
+                    << " index=" << (cb.inputs.empty() ? 0 : cb.inputs[0].prev_index)
+                    << " outputs=" << cb.outputs.size() << " claimed=" << claimed
+                    << " fees=" << (preview_fees(block, parent_coins)));
+            }
+            // Blocks are replayed in the node's id order: outputs are
+            // registered before inputs resolve, so a spend may come before
+            // the transaction it spends.
+            const std::vector<lotus::v2::Transaction> &ordered_txs = txs;
+            if (ForwardSpends(block)) ++order_refusals;
+            // The child's tree doesn't hold this block's coinbase coins; they
+            // enter it at the next block.
+            const auto coinbase_id = V2Outpoint(COutPoint(block.vtx[0]->GetId(), 0)).tx_id;
+            for (const auto &c : child_coins)
+                BOOST_CHECK_MESSAGE(c.outpoint.tx_id != coinbase_id,
+                                    "divergence: block " << height
+                                        << " coinbase coin in its own tree");
+            const auto &child_without_coinbase = child_coins;
+
+            // Transactions and state only.
+            {
+                lotus::v2::DevelopmentUtxoView view;
+                lotus::v2::IncrementalUtxoSet utxo;
+                for (const auto &c : parent_coins) {
+                    view.emplace(c.outpoint, c);
+                    utxo.Insert(c);
+                }
+                const auto &ordinary = p.ordinary;
+                lotus::v2::MonetaryState monetary = parent_monetary;
+                lotus::v2::OrdinaryBlockConnected connected;
+                std::string error;
+                const auto &body = ordered_txs;
+                if (!lotus::v2::ConnectOrdinaryBlock(body, context, ordinary, p.monetary, view,
+                                                     utxo, monetary, connected, error)) {
+                    BOOST_ERROR("divergence: ConnectOrdinaryBlock refused height " << height
+                                << " (" << body.size() << " payments): " << error);
+                } else {
+                    ++ordinary_ok;
+                    ordinary_coin_diffs += DiffCoins("ConnectOrdinaryBlock height " +
+                                                         util::ToString(height),
+                                                     child_without_coinbase, view);
+                    if (!SameApartFromEma(monetary, child_monetary) &&
+                        ++ordinary_monetary_diffs <= 2)
+                        BOOST_ERROR("divergence: ConnectOrdinaryBlock monetary at height "
+                                    << height << " library {" << Describe(monetary)
+                                    << "} node {" << Describe(child_monetary) << "}");
+                }
+            }
+
+            // 1. The node's block, normalized to the library's encoding:
+            // dependency order, the V2 wire size, the library's transaction
+            // root, and a nonce meeting the target under the resulting id.
+            // Each normalization is a divergence; the node's coinbase and
+            // state root are kept, so they are checked.
+            {
+                auto header = block.ToV2Header();
+                if (WireSize(ordered_txs, p.ordinary.transaction) != block.GetSize() &&
+                    ++size_mismatches == 1)
+                    BOOST_ERROR("divergence: header size at height " << height << " is "
+                                << block.GetSize() << " (node serialization) but the V2 wire "
+                                << "is " << WireSize(ordered_txs, p.ordinary.transaction)
+                                << " bytes");
+                lotus::v2::Hash tx_root{};
+                std::string error;
+                BOOST_REQUIRE_MESSAGE(lotus::v2::CompleteTransactionRoot(
+                                          ordered_txs, p.ordinary.transaction,
+                                          GetActiveV2ChainId(), tx_root, error),
+                                      error);
+                if (tx_root != header.tx_root && ++tx_root_mismatches <= 2)
+                    BOOST_ERROR("divergence: transaction root at height " << height << " node "
+                                << Hex(header.tx_root) << " library " << Hex(tx_root)
+);
+                header.tx_root = tx_root;
+                // The library's state root for the node's own transactions.
+                // It may differ from the node's only through the EMA, which
+                // averages the node's stand-in block cost; the UTXO root and
+                // every other monetary field must match.
+                {
+                    MemoryState state(parent_coins);
+                    lotus::v2::BlockPreview preview;
+                    const auto ready = lotus::v2::PreviewBlockTemplate(
+                        ordered_txs, uint64_t(block.GetBlockTime()), {1'000'000, 32'000'000},
+                        context, history, p.header, p.ordinary, p.monetary, p.cost, state,
+                        preview, error);
+                    if (ready != lotus::v2::BlockPreviewResult::Ready) {
+                        BOOST_ERROR("divergence: PreviewBlockTemplate (node coinbase) result "
+                                    << int(ready) << " at height " << height << ": " << error);
+                    } else if (preview.utxo_root != node_root ||
+                               !SameApartFromEma(preview.monetary.state, child_monetary)) {
+                        BOOST_ERROR("divergence: library state at height " << height
+                                    << " utxo root " << Hex(preview.utxo_root) << " node "
+                                    << Hex(node_root) << " monetary {"
+                                    << Describe(preview.monetary.state) << "} node {"
+                                    << Describe(child_monetary) << "}");
+                    } else {
+                        std::vector<lotus::v2::Coin> node_pending;
+                        BOOST_REQUIRE(GetV2BlockPendingCoinbase(index->GetBlockHash(),
+                                                                node_pending));
+                        lotus::v2::DevelopmentUtxoView library_pending;
+                        for (const auto &c : preview.pending_coinbase)
+                            library_pending.emplace(c.outpoint, c);
+                        preview_coin_diffs += DiffCoins("pending coinbase height " +
+                                                            util::ToString(height),
+                                                        node_pending, library_pending);
+                        if (preview.state_root != header.state_root) ++ema_only_roots;
+                        header.state_root = preview.state_root;
+                    }
+                }
+                const auto result = Stage(p, context, history, header, ordered_txs,
+                                          parent_coins, error);
+                if (result != lotus::v2::CandidateCheckResult::Accepted) {
+                    BOOST_ERROR("divergence: StageCompleteBlock refused the node's block at "
+                                << "height " << height << " (result " << int(result)
+                                << ", normalized): " << error);
+                } else {
+                    ++staged_ok;
+                }
+            }
+
+            // 2. The same payments under a coinbase the library accepts: it
+            // names the parent and height and claims nothing (one zero burn
+            // output, which creates no coin). Everything but the coinbase
+            // coin can then be compared.
+            auto library_txs = ordered_txs;
+            {
+                lotus::v2::Transaction cb;
+                lotus::v2::Input in;
+                std::copy_n(parent->GetBlockHash().begin(), 32, in.prev_txid.begin());
+                in.prev_index = uint32_t(height);
+                in.sequence = UINT32_MAX;
+                in.flags = 2;
+                cb.inputs.push_back(in);
+                lotus::v2::Output burn;
+                burn.flags = 2;
+                burn.branches = {lotus::v2::BranchLeaf(kOpTrue)};
+                cb.outputs.push_back(burn);
+                library_txs[0] = cb;
+            }
+            {
+                MemoryState state(parent_coins);
+                lotus::v2::BlockPreview preview;
+                std::string error;
+                const auto result = lotus::v2::PreviewBlockTemplate(
+                    library_txs, uint64_t(block.GetBlockTime()), {1'000'000, 32'000'000},
+                    context, history, p.header, p.ordinary, p.monetary, p.cost, state, preview,
+                    error);
+                if (result != lotus::v2::BlockPreviewResult::Ready) {
+                    BOOST_ERROR("divergence: PreviewBlockTemplate (library coinbase) result "
+                                << int(result) << " at height " << height << ": " << error);
+                    continue;
+                }
+                ++preview_ok;
+                if (!SameApartFromEma(preview.monetary.state, child_monetary) &&
+                    ++preview_monetary_diffs <= 3)
+                    BOOST_ERROR("divergence: monetary state at height " << height
+                                << " library {" << Describe(preview.monetary.state)
+                                << "} node {" << Describe(child_monetary) << "}");
+                preview_coin_diffs += DiffCoins("PreviewBlockTemplate height " +
+                                                    util::ToString(height),
+                                                child_without_coinbase, state.view);
+                // The tree root over the same coins, node tree vs library.
+                lotus::v2::UtxoSet node_set;
+                for (const auto &c : child_without_coinbase) node_set.Insert(c);
+                if (node_set.Root() != preview.utxo_root && ++root_diffs <= 2)
+                    BOOST_ERROR("divergence: utxo root over the same coins at height " << height
+                                << " library " << Hex(preview.utxo_root) << " node coins "
+                                << Hex(node_set.Root()));
+
+                // The library's whole block with its own roots: what is left
+                // is the header rules (target, time, history).
+                auto header = block.ToV2Header();
+                BOOST_REQUIRE_MESSAGE(lotus::v2::CompleteTransactionRoot(
+                                          library_txs, p.ordinary.transaction,
+                                          GetActiveV2ChainId(), header.tx_root, error),
+                                      error);
+                header.state_root = preview.state_root;
+                const auto staged = Stage(p, context, history, header, library_txs,
+                                          parent_coins, error);
+                if (staged != lotus::v2::CandidateCheckResult::Accepted) {
+                    BOOST_ERROR("divergence: StageCompleteBlock refused the library's own block "
+                                << "at height " << height << " (result " << int(staged)
+                                << "): " << error);
+                } else {
+                    ++library_staged_ok;
+                }
+            }
+        }
+        BOOST_TEST_MESSAGE("library replay of " << blocks.size() << " blocks: "
+                           << "StageCompleteBlock accepted " << staged_ok << " node blocks and "
+                           << library_staged_ok << " library-coinbase blocks"
+                           << "; ConnectOrdinaryBlock accepted " << ordinary_ok << " ("
+                           << ordinary_coin_diffs << " coin and " << ordinary_monetary_diffs
+                           << " monetary differences); PreviewBlockTemplate ready " << preview_ok
+                           << " (" << preview_coin_diffs << " coin, " << root_diffs << " root and "
+                           << preview_monetary_diffs << " monetary differences); header size differed in "
+                           << size_mismatches << ", transaction root in " << tx_root_mismatches
+                           << "; " << order_refusals << " blocks spend an output of a later transaction"
+                           << "; the state root differed only through the EMA in "
+                           << ema_only_roots);
+    }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(v2_state_paths_tests)
+
+BOOST_FIXTURE_TEST_CASE(forward_overlay_chainstate_and_peel_agree, StatePaths) {
+    Fund(60);
+    for (int i = 0; i < 12; ++i) {
+        const auto txs = Payments(1 + rng.randrange(12));
+        if (i % 2) {
+            MineOverlay(txs);
+        } else {
+            MineForward(txs);
+        }
+        CompareChainstate();
+    }
+    BOOST_TEST_MESSAGE(blocks.size() << " blocks (" << overlay_blocks << " from the overlay), "
+                                     << payments << " payments, " << chained
+                                     << " spending a coin of the same block");
+    PeelAll();
+}
+
+BOOST_FIXTURE_TEST_CASE(library_transition_agrees_with_node, StatePaths) {
+    Fund(60);
+    for (int i = 0; i < 12; ++i) {
+        const auto txs = Payments(1 + rng.randrange(12));
+        if (i % 2) {
+            MineOverlay(txs);
+        } else {
+            MineForward(txs);
+        }
+    }
+    ReplayThroughLibrary();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
