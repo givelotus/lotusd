@@ -108,8 +108,11 @@ class MiningPoolNativePayoutTest(BitcoinTestFramework):
         assert_equal(len(node.getrawmempool()), count)
         first_job = node.getminingjob(self.identity[0])
         first_coinbase = FromHex(CTransaction(), first_job["coinbase_tx_hex"])
+        # The miner's entitlement grows by half of each fee. The coinbase's
+        # required underclaim grows by the byte fee (1 atom per byte at the
+        # 1,000 atoms/kB floor) of each transaction's one-byte length prefix.
         assert_equal(sum(out.nValue for out in first_coinbase.vout),
-                     empty_reward + count * fee)
+                     empty_reward + count * (fee // 2) - count)
         # Acceptance verifies the job's transaction/state commitments; its saved
         # transaction list must contain the pending set without a GBT warm-up.
         first_block = solve_pool_job(node, first_job, self.identity[0])

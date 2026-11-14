@@ -10,7 +10,7 @@ from test_framework.address import (
     P2SH_OP_TRUE,
     SCRIPTSIG_OP_TRUE,
 )
-from test_framework.blocktools import create_block, create_coinbase
+from test_framework.blocktools import coinbase_atoms, create_block, create_coinbase
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import OP_RETURN, CScript
@@ -65,7 +65,9 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
                     num_inputs=2,
                     num_outputs=3,
                     sum_input_sats=coinvalue,
-                    sum_coinbase_output_sats=coinvalue + 9000,
+                    # The subsidy and half the fee, less the required
+                    # underclaim.
+                    sum_coinbase_output_sats=coinbase_atoms(node, tip_hash),
                     sum_normal_output_sats=coinvalue - 9000,
                     sum_burned_sats=1000,
                 ),
@@ -94,6 +96,7 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
         block.solve()
         peer.send_blocks_and_test([block], node)
         node.syncwithvalidationinterfacequeue()
+        coinbase_value = sum(out.nValue for out in block.vtx[0].vout)
 
         assert_equal(
             chronik.block(block.hash_hex).ok(),
@@ -109,7 +112,7 @@ class ChronikBlockInfoTest(BitcoinTestFramework):
                     num_inputs=3,
                     num_outputs=7,
                     sum_input_sats=coinvalue * 2 - 10000,
-                    sum_coinbase_output_sats=coinvalue,
+                    sum_coinbase_output_sats=coinbase_value,
                     sum_normal_output_sats=coinvalue * 2 - 21000,
                     sum_burned_sats=9000,
                 ),
