@@ -47,17 +47,39 @@ std::vector<std::set<Key>> conflict_sets(std::span<const Body> tracked);
 Result evaluate(std::span<const Active> active, std::span<const Body> prefix,
                 std::span<const Body> tracked_outside = {}, std::size_t brute_subset_limit = 16,
                 const Context &context = {});
-/** v5.41 §8.5, "The incumbent": "When the conflict step keeps a member of a set that has no incumbent,
- * that member becomes the incumbent. Afterwards the incumbent changes only when the step keeps another
- * member and either that member strictly outranks it, FINAL-in where it isn't or, at the same FINAL-in
- * status, a larger count_in - count_out, or the incumbent is stored OUT." A member with no item counts as
- * stored OUT at margin 0. It survives closure, marks, the set leaving W and a freeze, and "ends only with
- * its body or its refused ID, or at tip reset". Merged sets keep their highest-ranked incumbent. A
- * caller forgets the incumbents a cut's return step returns (§5.4) and clears them at a tip. */
+/** What an incumbency event reads: the active bodies with their items, O_{k-1}, and the other tracked
+ * bodies, open or retired. */
+struct Standing {
+    std::vector<Active> active;
+    std::vector<Body> prefix;
+    std::vector<Body> outside;
+};
+/** v5.41 §8.5, "The incumbent". Incumbency is held "per direct conflict: of any two bodies that conflict
+ * directly (§8.1), at most one is an incumbent, and only a body that conflicts directly with an incumbent
+ * can take the role from it." "Twins, bodies of one short ID, aren't rivals for the role." "Incumbency moves
+ * only at three events, and a computation of W reads it and changes none of it": arrival (events 1 and 2,
+ * arrive()) and round end (event 3, round_end()). Each returns the displaced active bodies that "are stored
+ * OUT", which the caller applies: none where the body taking the role is FINAL-in, and a FINAL-out body
+ * isn't active. "It ends with its body or its refused ID, when its body becomes frozen, at tip reset, or at
+ * a cut's return step": the caller calls forget() and clear(). */
 class Incumbents {
 public:
-    /** After an evaluation of `active` with `outside`, which got `result`. */
-    void update(std::span<const Active> active, std::span<const Body> outside, const Result &result);
+    /** Rivals for the role: a direct conflict between two bodies that aren't twins of one short ID. */
+    static bool rivals(const Body &a, const Body &b) { return a.key != b.key && a.id != b.id && directly_conflict(a, b); }
+    /** Events 1 and 2 for the bodies `arrived` in one event, tracked or made active, "lower incarnation
+     * then lower TxKey". `made_active` names those made active, by selection, a disclosure or repair, and
+     * `newly_tracked` those this event tracks. `standing` is the state after the event: until a body of the
+     * batch arrives, a newly tracked one isn't there and one made active is still open. */
+    std::vector<Key> arrive(const Standing &standing, std::span<const Key> arrived, const std::set<Key> &made_active,
+                            const std::set<Key> &newly_tracked = {});
+    /** Event 3, "after the round's tally (§8.3) and before W is computed", repeated until no member moves. */
+    std::vector<Key> round_end(const Standing &standing);
+    /** v5.41 §8.5 event 1, again: "A body that gains outpoints arrives again against the rivals they bring: a refused ID
+     * taking the inputs of a body of its TxId, or receiving its own body (§3.1). If it holds the role and can't take it
+     * from them by event 2, it stops holding it." `standing` is after the gain, and `new_rivals` the rivals it brings. */
+    std::vector<Key> gained_outpoints(const Standing &standing, const Key &key, std::span<const Key> new_rivals);
+    /** §10, v5.41: the bodies that hold "the role against a body it conflicts with directly that isn't frozen". */
+    std::set<Key> reported(const Standing &standing) const;
     void forget(const std::set<Key> &keys) {
         for (const auto &key : keys) keys_.erase(key);
     }

@@ -193,6 +193,11 @@ private:
     bool id_retired(u64 id) const;
     void register_donor(Record &record, u64 donor);
     constraint::Result evaluate() const;
+    constraint::Standing standing() const;
+    std::map<Key, Class> classes() const;
+    void arrivals_since(const std::map<Key, Class> &before);
+    void apply_stored_out(const std::vector<Key> &displaced);
+    Discovery discover_id(u64 id, u64 donor, bool over_quota);
     std::vector<Body> tracked_not_frozen() const;
     std::vector<Body> live_final_in() const;
     std::vector<Body> all_tracked() const;
@@ -204,7 +209,7 @@ private:
     std::map<u64, Record> records_;
     IdSet probation_, rejected_, local_rejected_, hold_backoff_;
     constraint::MarkStore marks_;
-    /** v5.41 §8.5: each conflict set's incumbent, updated at each evaluation. */
+    /** v5.41 §8.5: incumbency, moved only at arrivals and round ends. */
     mutable constraint::Incumbents incumbents_;
     std::set<std::pair<u64, u64>> unavailable_;
     std::set<std::pair<u64, u64>> donor_backoff_;

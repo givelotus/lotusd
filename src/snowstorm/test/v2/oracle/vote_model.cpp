@@ -80,8 +80,10 @@ void ItemState::update_counters(u32 k, u32 yes, u32 no, u32 a, RoundContext cont
         if (count_in > count_out + cap) count_out = count_in - cap;
         if (count_out > count_in + cap) count_in = count_out - cap;
     }
-    if (count_in > count_out) stored_in = true;
-    else if (count_out > count_in) stored_in = false;
+    // v5.41 §8.2, "Both.": "It moves only when a round increments a counter and that counter then exceeds the other". So a
+    // body stored OUT ahead of its counters by a replacement (§8.5) stays OUT until an IN increment makes count_in the larger.
+    if (count == Count::in && count_in > count_out) stored_in = true;
+    if (count == Count::out && count_out > count_in) stored_in = false;
 }
 void ItemState::round(u32 k, u32 yes, u32 no, const RunLaw &law, RoundContext context) {
     if (final_side != Side::none) return; // §8.4: immutable, no further updates.

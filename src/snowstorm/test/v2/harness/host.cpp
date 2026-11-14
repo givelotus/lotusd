@@ -154,11 +154,14 @@ public:
         mutable std::uint64_t evaluation_generation{};
         bool marks_possible{};
         mutable std::optional<o::constraint::Result> evaluation;
-        /** v5.41 §8.5: each conflict set's incumbent, from the model's own kept members, updated at each
-         * evaluation. Where the audit checks invariants only, it loses track, and from then until the tip
-         * W and the cut aren't predicted. */
+        /** v5.41 §8.5: incumbency, moved at the events each audited call shows: arrivals and a round end. Where
+         * the audit checks invariants only, it loses track, and from then until the tip W and the cut aren't
+         * predicted. */
         mutable o::constraint::Incumbents incumbents;
         mutable bool incumbents_known{true};
+        /** The next audited call delivers a tip, so every body it shows arrives. */
+        bool tip_arrivals{false};
+        mutable std::set<o::Key> evaluation_incumbents;
     };
     struct BodyJob {
         std::shared_ptr<std::size_t> activity;
@@ -316,6 +319,95 @@ public:
         }
         return out;
     }
+    /** v5.41 §8.5: what an incumbency event reads, from a call's Stats. Marks aren't reported, so no body is
+     * contested here; with marks possible the audit doesn't predict incumbency. */
+    o::constraint::Standing standing_of(const Node &owner, const Stats &s) const {
+        std::map<ShortId, const ItemObservation *> items;
+        for (const auto &item : s.items) items[item.item] = &item;
+        o::constraint::Standing standing;
+        for (const auto &b : s.bodies) {
+            const auto body = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
+            if (b.body_class == BodyClass::active) {
+                const auto item = items.find(b.item);
+                if (item == items.end()) continue;
+                o::constraint::Active entry{body, item->second->preference == Preference::in, o::constraint::Final::none, item->second->count_in, item->second->count_out};
+                if (item->second->finality == Finality::final_in) entry.finality = o::constraint::Final::in;
+                standing.active.push_back(std::move(entry));
+            } else if (b.body_class == BodyClass::frozen) {
+                standing.prefix.push_back(body);
+            } else {
+                standing.outside.push_back(body);
+            }
+        }
+        return standing;
+    }
+    /** v5.41 §8.5's events in one call, read from its Stats before and after: arrivals (events 1 and 2) and a round
+     * end (event 3). A round ends inside a call before any cut that call performs, and after the disclosures its
+     * replies make. A freeze clears every item, so a round end that freezes moves no role the model can follow,
+     * and every role it could move is a W member's, which the freeze ends. With a cut, the bodies newly tracked
+     * arrive before it (event 1), and it selects by the incumbents then held, which this returns, and then the
+     * bodies it makes active arrive. */
+    std::set<o::Key> advance_incumbents(Node &owner, const Stats &before, const Stats &after, bool froze, bool cut, const std::string &call = {}) const {
+        std::set<o::Key> live;
+        for (const auto &b : after.bodies) {
+            if (b.body_class != BodyClass::frozen) live.insert(to_oracle(b.key));
+        }
+        // "It ends with its body ..., when its body becomes frozen".
+        std::set<o::Key> ended;
+        for (const auto &key : owner.incumbents.keys()) {
+            if (!live.contains(key)) ended.insert(key);
+        }
+        owner.incumbents.forget(ended);
+        std::map<o::Key, BodyClass> was;
+        if (!owner.tip_arrivals) {
+            for (const auto &b : before.bodies) was[to_oracle(b.key)] = b.body_class;
+        }
+        owner.tip_arrivals = false;
+        std::vector<o::Key> arrived, tracked;
+        std::set<o::Key> made_active;
+        for (const auto &b : after.bodies) {
+            if (b.body_class == BodyClass::frozen) continue;
+            const auto key = to_oracle(b.key);
+            const bool active = b.body_class == BodyClass::active;
+            const auto previous = was.find(key);
+            if (previous == was.end()) tracked.push_back(key);
+            // A performed cut returns every active body to U and selects again, so each it leaves active arrives.
+            if (previous == was.end() || (active && (previous->second != BodyClass::active || cut))) {
+                arrived.push_back(key);
+                if (active) made_active.insert(key);
+            }
+        }
+        const bool round_ended = before.round.open && (!after.round.open || after.round.start != before.round.start);
+        const auto standing = standing_of(owner, after);
+        std::vector<o::Key> displaced;
+        const auto take = [&](std::vector<o::Key> more) { displaced.insert(displaced.end(), more.begin(), more.end()); };
+        std::set<o::Key> at_cut;
+        if (cut) {
+            if (round_ended && !froze) take(owner.incumbents.round_end(standing));
+            take(owner.incumbents.arrive(standing, tracked, {}, std::set<o::Key>(tracked.begin(), tracked.end())));
+            at_cut = owner.incumbents.keys();
+            take(owner.incumbents.arrive(standing, std::vector<o::Key>(made_active.begin(), made_active.end()), made_active));
+        } else {
+            take(owner.incumbents.arrive(standing, arrived, made_active, std::set<o::Key>(tracked.begin(), tracked.end())));
+            if (round_ended && !froze) take(owner.incumbents.round_end(standing));
+        }
+        if (!owner.incumbents_known || owner.relaxed) return at_cut;
+        // "A displaced body is stored OUT": the model displaced it from a stored IN the node still reports.
+        for (const auto &key : displaced) {
+            std::string detail = "a displaced incumbent isn't stored OUT (v5.41 §8.5):";
+            const auto describe = [&](const o::Key &k) {
+                for (const auto &b : after.bodies) {
+                    if (to_oracle(b.key) == k) return " inc " + std::to_string(b.incarnation) + " id " + std::to_string(b.item % 1000) + " class " + std::to_string(static_cast<int>(b.body_class));
+                }
+                return std::string(" gone");
+            };
+            detail += describe(key) + "; in " + call + " with arrivals";
+            for (const auto &k : arrived) detail += " [" + describe(k) + (made_active.contains(k) ? " made active" : "") + (std::find(tracked.begin(), tracked.end(), k) != tracked.end() ? " new" : "") + "]";
+            detail += std::string(round_ended ? ", a round end" : "") + (cut ? ", a cut" : "") + (froze ? ", a freeze" : "");
+            require(false, detail.c_str());
+        }
+        return at_cut;
+    }
     void check(NodeId n, const Stats &s) const {
         const auto &owner = node(n);
         require(s.last_error == owner.core->last_error(), "stats and last_error() disagree");
@@ -390,7 +482,7 @@ public:
                 require(item->second->finality != Finality::final_out, "a FINAL-out body is still active");
                 input.emplace_back(b.key, b.incarnation, b.body_class, item->second->preference, item->second->finality, item->second->count_in, item->second->count_out);
             }
-            if (!owner.evaluation || owner.evaluation_generation != owner.generation || owner.evaluation_input != input) {
+            if (!owner.evaluation || owner.evaluation_generation != owner.generation || owner.evaluation_input != input || owner.evaluation_incumbents != owner.incumbents.keys()) {
                 std::vector<o::constraint::Active> active;
                 std::vector<o::Body> prefix, outside;
                 for (const auto &b : s.bodies) {
@@ -406,11 +498,12 @@ public:
                         outside.push_back(body);
                     }
                 }
-                // v5.41 §8.5: candidates go by FINAL-in, margin, the set's incumbent, then the lower incarnation.
+                // v5.41 §8.5: candidates go by FINAL-in, margin, the incumbent, then the lower incarnation. A computation
+                // of W reads incumbency and changes none of it.
                 o::constraint::Context context;
                 context.incumbents = owner.incumbents.keys();
+                owner.evaluation_incumbents = context.incumbents;
                 owner.evaluation = o::constraint::evaluate(active, prefix, outside, 16, context);
-                owner.incumbents.update(active, outside, *owner.evaluation);
                 owner.evaluation_generation = owner.generation;
                 owner.evaluation_input = std::move(input);
             }
@@ -455,16 +548,32 @@ public:
                 for (const auto &b : s.bodies) {
                     if (b.body_class != BodyClass::active) continue;
                     // §10: why a body, stored IN or OUT, is blocked.
-                    require(b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key)), "conflict flag differs from §8.5");
-                    require(b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key)), "dependency flag differs from §8.5");
+                    const bool conflict_same = b.blocked_by_conflict == evaluated.blocked_by_conflict.contains(to_oracle(b.key));
+                    const bool dependency_same = b.blocked_by_dependency == evaluated.blocked_by_dependency.contains(to_oracle(b.key));
+                    if (conflict_same && dependency_same) continue;
+                    std::string detail = std::string(conflict_same ? "dependency" : "conflict") + " flag differs from §8.5:";
+                    for (const auto &o : s.bodies) {
+                        const auto *item = o.body_class == BodyClass::active ? items.at(o.item) : nullptr;
+                        const auto key = to_oracle(o.key);
+                        detail += " [class " + std::to_string(static_cast<int>(o.body_class)) + " id " + std::to_string(o.item % 1000) + " inc " + std::to_string(o.incarnation) +
+                                  " node " + (o.blocked_by_conflict ? "C" : "-") + (o.blocked_by_dependency ? "D" : "-") + " model " + (evaluated.blocked_by_conflict.contains(key) ? "C" : "-") +
+                                  (evaluated.blocked_by_dependency.contains(key) ? "D" : "-") + (owner.incumbents.keys().contains(key) ? " I" : "") + (o.effective_in ? " in" : " out");
+                        if (item) detail += " stored " + std::string(item->preference == Preference::in ? "in" : "out") + " final " + std::to_string(static_cast<int>(item->finality)) + " " + std::to_string(item->count_in) + ":" + std::to_string(item->count_out);
+                        detail += "]";
+                    }
+                    require(false, detail.c_str());
                 }
-                // v5.41 §10: stats() exposes "whether it is its conflict set's incumbent", for every tracked body.
+                // v5.41 §10: stats() exposes, for every body, "whether it holds the role against a body it conflicts
+                // with directly".
+                const auto standing = standing_of(owner, s);
+                const auto reported = owner.incumbents.reported(standing);
+                const auto model_reports = [&](const TxKey &key) { return reported.contains(to_oracle(key)); };
                 const auto check_incumbency = [&](const auto &bodies) {
                     if constexpr (requires { bodies.front().incumbent; }) {
                         bool same = true;
                         for (const auto &b : bodies) {
                             if (b.body_class == BodyClass::frozen) continue;
-                            same = same && static_cast<bool>(b.incumbent) == owner.incumbents.keys().contains(to_oracle(b.key));
+                            same = same && static_cast<bool>(b.incumbent) == model_reports(b.key);
                         }
                         if (!same) {
                             std::string detail = "incumbency differs from §8.5:";
@@ -472,8 +581,14 @@ public:
                                 if (b.body_class == BodyClass::frozen) continue;
                                 const auto *item = b.body_class == BodyClass::active ? items.at(b.item) : nullptr;
                                 detail += " [class " + std::to_string(static_cast<int>(b.body_class)) + " id " + std::to_string(b.item % 1000) + " inc " + std::to_string(b.incarnation) +
-                                          " node " + (b.incumbent ? "I" : "-") + " model " + (owner.incumbents.keys().contains(to_oracle(b.key)) ? "I" : "-") + (b.effective_in ? " in" : " out");
+                                          " node " + (b.incumbent ? "I" : "-") + " model " + (model_reports(b.key) ? "I" : "-") + (b.effective_in ? " in" : " out");
                                 if (item) detail += " stored " + std::string(item->preference == Preference::in ? "in" : "out") + " final " + std::to_string(static_cast<int>(item->finality)) + " " + std::to_string(item->count_in) + ":" + std::to_string(item->count_out);
+                                const auto mine = to_oracle(handle_of(owner, b.key), b.incarnation, owner.tip.key);
+                                std::string rivals;
+                                for (const auto &other : bodies) {
+                                    if (o::constraint::Incumbents::rivals(mine, to_oracle(handle_of(owner, other.key), other.incarnation, owner.tip.key))) rivals += " " + std::to_string(other.item % 1000);
+                                }
+                                if (!rivals.empty()) detail += " rivals" + rivals;
                                 detail += "]";
                             }
                             require(false, detail.c_str());
@@ -820,7 +935,8 @@ public:
                 }
                 owner.incumbents.forget(returned);
             }
-            const auto incumbents_at_cut = owner.incumbents.keys();
+            // The cut chose by the incumbents it saw, before its own selection's arrivals moved any.
+            const auto incumbents_at_cut = advance_incumbents(owner, *before, after, froze, cut, name);
             check(n, after);
             check_decodes(n, after);
             // §8.1 (v5.37): a node off for its tip "performs no cut".
@@ -1568,6 +1684,7 @@ void Host::change_tip(NodeId n, TipSpec tip) {
     owner.marks_possible = false; // §11.3: a tip clears marks and clocks.
     owner.incumbents.clear();     // v5.41 §8.5: an incumbent ends at tip reset.
     owner.incumbents_known = true;
+    owner.tip_arrivals = true;    // v5.41 §8.5: the tip's bodies arrive in one event.
     std::map<TxKey, Impl::LiveBody> next;
     if (tip.surviving) {
         for (const auto &body : *tip.surviving) {
