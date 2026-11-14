@@ -1916,7 +1916,7 @@ BOOST_AUTO_TEST_CASE(quorum_detection) {
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip())
             ->GetBlockTime();
     const COutPoint utxo{TxId(GetRandHash()), 0};
-    const Amount amount = (int64_t(minScore / 4) * COIN) / 100;
+    const Amount amount = int64_t(minScore / 4) * PROOF_SCORE_UNIT;
     const int height = 100;
     const bool isCoinbase = false;
     {
@@ -2031,7 +2031,9 @@ BOOST_AUTO_TEST_CASE(quorum_detection_parameter_validation) {
             // Min stake is out of range
             {"-1", "0", "0", false},
             {"-0.01", "0", "0", false},
-            {"2100000000.000001", "0", "0", false},
+            // ParseMoney takes at most 12 whole digits with 6 decimals, which
+            // is below MAX_MONEY (2^62 atoms), so a larger stake fails to parse.
+            {"1000000000000", "0", "0", false},
 
             // Min connected ratio is out of range
             {"0", "-1", "0", false},

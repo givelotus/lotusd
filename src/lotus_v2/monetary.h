@@ -29,6 +29,12 @@ struct MonetaryProfile {
     Hash genesis_work;
 };
 
+// The largest valid native amount, 2^62 atoms. It limits amounts, not
+// supply; a profile's whole issuance bound must stay below it.
+inline constexpr uint64_t MAX_NATIVE_AMOUNT = uint64_t{1} << 62;
+// Blocks in 1,000 years of 120-second blocks (365.25-day years).
+inline constexpr uint64_t ISSUANCE_BOUND_BLOCKS = 262'980'000;
+
 struct MonetaryOrdinaryTx {
     MonetaryInteger native_inputs{}; // independently resolved u128 aggregate
     MonetaryInteger native_outputs{}; // all native outputs, including IS_BURN
@@ -55,6 +61,11 @@ struct MonetaryTransition {
 
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
 uint64_t AbsoluteTail(const MonetaryProfile &, const MonetaryInteger &work);
+
+// The issuance bound: the whole reserve plus T_max in every block for 1,000
+// years, R_0 + 262,980,000 * T_max, must be below MAX_NATIVE_AMOUNT.
+bool WithinIssuanceBound(const MonetaryProfile &profile,
+                         uint64_t initial_reserve);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
