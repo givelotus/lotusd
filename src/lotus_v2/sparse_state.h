@@ -25,7 +25,7 @@ constexpr size_t MAX_COIN_BYTES = 10085;
 // Deterministic fee-backed UTXO expiry and fee-capped cleaning-crew constants.
 constexpr uint64_t UTXO_MIN_LIFESPAN_BLOCKS = 131400;      // ~3 months at 1-min blocks
 constexpr uint64_t UTXO_MAX_LIFESPAN_BLOCKS = 21024000;    // ~40 years at 1-min blocks (ordinary cap & coinbase lifespan)
-constexpr uint64_t UTXO_RENT_ATOMS_PER_BLOCK = 1;          // 1 atom (10^-8 XPI) per block of lifespan extension
+constexpr uint64_t UTXO_RENT_ATOMS_PER_BLOCK = 1;          // 1 atom (10^-6 XPI) per block of lifespan extension
 constexpr size_t MAX_EXPIRY_SWEEPS_PER_BLOCK = 1024;       // Hard cap on expired UTXO sweeps per block
 constexpr uint64_t CLEANING_CREW_BASE_REWARD_ATOMS = 2000; // 2,000 atoms per swept expired UTXO (capped by block fees)
 
