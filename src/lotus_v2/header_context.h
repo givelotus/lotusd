@@ -1,4 +1,4 @@
-// Deterministic P04 candidate validation; no wall-clock eligibility policy.
+// Deterministic header candidate validation; no wall-clock eligibility policy.
 #ifndef LOTUS_V2_HEADER_CONTEXT_H
 #define LOTUS_V2_HEADER_CONTEXT_H
 #include "header.h"
