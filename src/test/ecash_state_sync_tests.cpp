@@ -274,4 +274,83 @@ BOOST_AUTO_TEST_CASE(reverse_peel_rejects_native_coinbase_context_before_publica
     BOOST_CHECK(!index->nStatus.hasUndo());
     BOOST_CHECK(cs.CoinsDB().GetFastSyncSnapshot().has_value());
 }
+
+namespace {
+struct ShortLifespanSetup : public TestChain100Setup {
+    ShortLifespanSetup()
+        : TestChain100Setup(ChainType::REGTEST,
+                            {"-regtest", "-utxominlifespan=2"}) {}
+};
+const lotus::v2::Coin &FindCoin(const std::vector<lotus::v2::Coin> &coins,
+                                const COutPoint &outpoint) {
+    lotus::v2::Outpoint op{};
+    std::copy_n(outpoint.GetTxId().begin(), 32, op.tx_id.begin());
+    op.index = outpoint.GetN();
+    const auto it = std::find_if(coins.begin(), coins.end(),
+                                 [&](const auto &c) { return c.outpoint == op; });
+    BOOST_REQUIRE(it != coins.end());
+    return *it;
+}
+} // namespace
+
+// The monetary state a block commits to is the same whether the node reaches
+// it connecting forward or verifies it peeling backward, and it is the state
+// of the block's full monetary transition, here for a block with fees and an
+// expiry sweep.
+BOOST_FIXTURE_TEST_CASE(forward_and_peeled_monetary_state_agree,
+                        ShortLifespanSetup) {
+    const CScript keyScript =
+        GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    const CMutableTransaction expiring = CreateValidMempoolTransaction(
+        m_coinbase_txns[0], 0, 1, coinbaseKey, keyScript,
+        m_coinbase_txns[0]->vout[0].nValue - 400 * SATOSHI, /*submit=*/false);
+    CreateAndProcessBlock({expiring}, keyScript);
+    const COutPoint expiringOutpoint(expiring.GetId(), 0);
+
+    auto &cs = m_node.chainman->ActiveChainstate();
+    const uint64_t expiry = WITH_LOCK(
+        cs_main,
+        return cs.CoinsTip().GetCoin(expiringOutpoint)->GetExpirationHeight());
+    mineBlocks(int(expiry) - 1 - WITH_LOCK(cs_main, return cs.m_chain.Height()));
+
+    const Amount fee = 10000 * SATOSHI;
+    const CMutableTransaction paying = CreateValidMempoolTransaction(
+        m_coinbase_txns[1], 0, 2, coinbaseKey, keyScript,
+        m_coinbase_txns[1]->vout[0].nValue - fee, /*submit=*/false);
+    const CBlock block = CreateAndProcessBlock({paying}, keyScript);
+
+    LOCK(cs_main);
+    CBlockIndex *index = cs.m_chain.Tip();
+    BOOST_REQUIRE_EQUAL(index->GetBlockHash(), block.GetHash());
+    BOOST_REQUIRE_EQUAL(uint64_t(index->nHeight), expiry);
+    BOOST_REQUIRE(!cs.CoinsTip().HaveCoin(expiringOutpoint));
+
+    const PivotState parent = ReadState(index->pprev);
+    const PivotState forward = ReadState(index);
+    const lotus::v2::Coin &swept = FindCoin(parent.coins, expiringOutpoint);
+    lotus::v2::MonetaryState full =
+        V2BlockMonetaryTransition(block, parent.monetary, std::vector{fee}, 1,
+                                  int64_t(swept.output.value) * SATOSHI)
+            .state;
+    full.history_root = forward.monetary.history_root;
+    BOOST_CHECK(full == forward.monetary);
+
+    // Peel the block back from a pivot at it.
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(
+                              index, forward.coins, forward.monetary, error),
+                          error);
+    lotus::v2::BlockUndoMessage undo;
+    std::copy_n(index->GetBlockHash().begin(), 32, undo.block_id.begin());
+    undo.parent_monetary_state = lotus::v2::EncodeMonetaryState(parent.monetary);
+    undo.prior_spent_coins.push_back(
+        FindCoin(parent.coins, paying.vin[0].prevout));
+    undo.expired_swept_coins.push_back(swept);
+    Chainstate::FastSyncPeelResult result;
+    BOOST_REQUIRE_MESSAGE(
+        cs.PeelFastSyncBlock(block.GetHash(), undo, &block, result, error),
+        error);
+    BOOST_CHECK_EQUAL(result.prior_spends_restored, 1U);
+    BOOST_CHECK_EQUAL(cs.GetEarliestVerifiedHeight(), index->nHeight - 1);
+}
 BOOST_AUTO_TEST_SUITE_END()
