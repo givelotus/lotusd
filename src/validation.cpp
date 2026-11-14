@@ -6802,14 +6802,19 @@ bool Chainstate::FlushStateToDisk(BlockValidationState &state,
                     // Bounds restart work; a failure leaves the files as they were.
                     if (m_chain.Tip()) {
                         GetV2StateCheckpointer().AfterFlush(*m_chain.Tip());
-                        GetV2StatePruner().AfterFlush(
-                            *m_chain.Tip(), m_chainman.GetAvalancheFinalizedTip(),
-                            CoinsDB().GetFastSyncSnapshot().has_value(),
-                            m_blockman.m_block_index);
                     }
                     const auto flush_start{SteadyClock::now()};
                     empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                     full_flush_completed = true;
+                    // Prune only for the block a restart resumes from, now
+                    // that the coins database has reached it.
+                    if (const CBlockIndex *coins_best =
+                            m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock())) {
+                        GetV2StatePruner().AfterFlush(
+                            *coins_best, m_chainman.GetAvalancheFinalizedTip(),
+                            CoinsDB().GetFastSyncSnapshot().has_value(),
+                            m_blockman.m_block_index);
+                    }
                     if (metrics) {
                         metrics->utxo_flush_seconds.RecordDuration(
                             SteadyClock::now() - flush_start,

@@ -27,6 +27,7 @@
 #include <node/v2_block_undo.h>
 #include <node/v2_fast_sync_serve.h>
 #include <node/v2_state_checkpoint.h>
+#include <node/v2_state_prune.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -854,6 +855,59 @@ BOOST_FIXTURE_TEST_CASE(loading_a_state_never_waits_for_cs_main, StatePaths) {
     holder.join();
     BOOST_CHECK_MESSAGE(finished, "loading a state waited for cs_main");
     BOOST_CHECK(load.get());
+    SetV2StatePersistDir("");
+}
+
+// A restart resumes from the coins database's best block and loads its
+// state. Pruning removes the state files below a deep checkpoint, so it
+// must happen only once the coins database has reached the block it prunes
+// for: had it pruned before the coins flush, a crash or a failed flush
+// would leave the restart's block with its files gone.
+BOOST_FIXTURE_TEST_CASE(state_files_are_pruned_after_the_coins_flush, StatePaths) {
+    Fund(4);
+    {
+        const auto *tip = Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        const auto frontier =
+            GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+        BOOST_REQUIRE(frontier);
+        const auto dir = m_path_root / "prune-order";
+        SetV2StatePersistDir(fs::PathToString(dir));
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                         *frontier));
+        gArgs.ForceSetArg("-v2statecheckpointblocks", "4");
+        gArgs.ForceSetArg("-v2statepruneblocks", "4");
+        GetV2StateCheckpointer().Open(dir);
+        GetV2StatePruner().Open(dir);
+    }
+    auto &cs = m_node.chainman->ActiveChainstate();
+    std::vector<std::pair<int, int>> records; // (base, coins best height)
+    GetV2StatePruner().m_before_record = [&](int base) {
+        AssertLockHeld(cs_main);
+        const auto *best = m_node.chainman->m_blockman.LookupBlockIndex(cs.CoinsDB().GetBestBlock());
+        records.emplace_back(base, best ? best->nHeight : -1);
+        BOOST_CHECK_MESSAGE(best == cs.m_chain.Tip(),
+                            "pruning below " << base << " with the coins database at height "
+                                             << (best ? best->nHeight : -1) << ", tip "
+                                             << cs.m_chain.Height());
+    };
+    for (int i = 0; i < 16; ++i) {
+        MineForward(Payments(1));
+        if (i % 3 == 2) {
+            cs.ForceFlushStateToDisk();
+            GetV2StateCheckpointer().WaitForIdle();
+            GetV2StatePruner().WaitForIdle();
+        }
+    }
+    GetV2StatePruner().m_before_record = nullptr;
+    BOOST_CHECK(!records.empty());
+    GetV2StatePruner().Open({});
+    GetV2StateCheckpointer().Open({});
+    gArgs.ClearForcedArg("-v2statepruneblocks");
+    gArgs.ClearForcedArg("-v2statecheckpointblocks");
     SetV2StatePersistDir("");
 }
 

@@ -150,6 +150,7 @@ void V2StatePruner::AfterFlush(const CBlockIndex &tip, const CBlockIndex *finali
     // which the first prune after a restart removes, but never a missing
     // file above it.
     if (rising) {
+        if (m_before_record) m_before_record(base);
         if (!WritePrunedHeight(m_dir, base)) {
             LogWarning("Could not record the pruned V2 state height %d\n", base);
             return;

@@ -11,6 +11,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -61,9 +62,11 @@ public:
     void Open(const fs::path &dir, bool reindex = false);
 
     /**
-     * Called with the active tip after the V2 states were flushed, under
-     * cs_main. When the base has risen, records the new height on disk and
-     * removes the files of the blocks below it on a background thread. The
+     * Called under cs_main after the V2 states and then the coins were
+     * flushed, with the coins database's best block as `tip`: the block a
+     * restart resumes from, so no file its state needs is removed. When
+     * the base has risen, records the new height on disk and removes the
+     * files of the blocks below it on a background thread. The
      * first call after Open also removes, in the same way, any files left
      * below the recorded height by a crash part way through a removal.
      * `finalized` is the finalized block (or null); `fast_sync_pivot` says
@@ -85,6 +88,9 @@ public:
     void WaitForIdle();
     /** State files removed since Open. */
     uint64_t FilesRemoved() const;
+
+    /** Tests only: called before a new pruned height is recorded. */
+    std::function<void(int base)> m_before_record;
 
 private:
     int BaseCandidate(const CBlockIndex &tip, const CBlockIndex *finalized) const;
