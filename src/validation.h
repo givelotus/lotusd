@@ -31,6 +31,7 @@
 #include <node/blockprefetch.h>
 #include <lotus_v2/deferred_checks.h>
 #include <lotus_v2/header_history.h>
+#include <lotus_v2/monetary.h>
 #include <node/blockstorage.h>
 #include <policy/packages.h>
 #include <script/script_error.h>
@@ -164,7 +165,19 @@ public:
     uint64_t getExcessiveBlockSize() const { return excessiveBlockSize; }
 };
 
-Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams);
+/**
+ * S_n = B_n + T_n, the subsidy of the block whose parent has the given
+ * MonetaryState: the parent reserve's bootstrap payment plus the parent's
+ * cached tail. It doesn't depend on the block itself.
+ */
+Amount GetBlockSubsidy(const lotus::v2::MonetaryState &parent_mon_state);
+
+/**
+ * The subsidy of a block whose parent is pprev. Genesis (pprev == nullptr)
+ * issues nothing. Throws V2StateCacheError if pprev's native state isn't
+ * available.
+ */
+Amount GetBlockSubsidy(const CBlockIndex *pprev);
 
 bool FatalError(kernel::Notifications &notifications,
                 BlockValidationState &state, const std::string &strMessage,
@@ -1420,10 +1433,14 @@ public:
                                      const CBlockIndex *pindex,
                                      CCoinsViewCache &view)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    /**
+     * shareBasis, if given, receives the block's coinbase share basis
+     * (V2CoinbaseClaim), which the payout policies split.
+     */
     bool ConnectBlock(const CBlock &block, BlockValidationState &state,
                       CBlockIndex *pindex, CCoinsViewCache &view,
                       BlockValidationOptions options,
-                      Amount *blockFees = nullptr, bool fJustCheck = false)
+                      Amount *shareBasis = nullptr, bool fJustCheck = false)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     // Apply the effects of a block disconnection on the UTXO set.

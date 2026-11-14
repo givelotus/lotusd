@@ -17,10 +17,9 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
     extra_args = [["-minimumchainwork=0x0"], ["-minimumchainwork=0x0"]]
 
     def skip_test_if_missing_module(self):
-        # The recorded testnet headers were mined on the old testnet genesis,
-        # which no longer exists: the testnet genesis is a placeholder until
-        # its launch constants are final.
-        raise SkipTest("the testnet genesis is a placeholder until launch")
+        # Testnet leaves S_linear, S_quad, the cu weights and C_envelope unset,
+        # and a node refuses to start on it until they are fixed.
+        raise SkipTest("Lotus V2 testnet can't run until its cost constants are set")
 
     def add_options(self, parser):
         parser.add_argument(

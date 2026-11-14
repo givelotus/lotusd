@@ -11,7 +11,7 @@ from decimal import Decimal
 
 from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
-from test_framework.blocktools import create_block
+from test_framework.blocktools import coinbase_claim, create_block
 from test_framework.messages import XEC, AvalancheProofVoteResponse, CTxOut, msg_block
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -25,6 +25,12 @@ from test_framework.util import (
 QUORUM_NODE_COUNT = 16
 # V2 pays 25% of the coinbase to staking rewards (v2/042).
 STAKING_REWARDS_COINBASE_RATIO_PERCENT = 25
+
+
+def staking_share(claim_atoms):
+    """The staking output of a block whose coinbase may claim claim_atoms and
+    which sweeps no expired coins: a quarter of the claim, rounded down."""
+    return claim_atoms * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100
 
 
 class LongpollThread(threading.Thread):
@@ -106,8 +112,6 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
             return node.getblock(blockhash, 2)["tx"][0]
 
         tiphash = node.getbestblockhash()
-        coinbase = get_coinbase(tiphash)
-        block_reward = sum([vout["value"] for vout in coinbase["vout"]])
 
         self.log.info(
             "Staking rewards not ready yet, check getblocktemplate lacks the staking rewards data"
@@ -173,9 +177,7 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
                     "type": "pubkeyhash",
                     "addresses": [ADDRESS_ECREG_UNSPENDABLE],
                 },
-                "minimumvalue": Decimal(
-                    block_reward * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100 * XEC
-                ),
+                "minimumvalue": staking_share(gbt["coinbasevalue"]),
             },
         )
 
@@ -209,7 +211,12 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
         assert_greater_than_or_equal(len(coinbase["vout"]), 2)
         assert_equal(
             coinbase["vout"][-1]["value"],
-            Decimal(block_reward * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100),
+            Decimal(
+                staking_share(
+                    sum(int(vout["value"] * XEC) for vout in coinbase["vout"])
+                )
+            )
+            / XEC,
         )
         assert_equal(
             coinbase["vout"][-1]["scriptPubKey"]["hex"],
@@ -295,9 +302,7 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
                         "ecregtest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqyx0q3yvg0"
                     ],
                 },
-                "minimumvalue": Decimal(
-                    block_reward * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100 * XEC
-                ),
+                "minimumvalue": staking_share(gbt["coinbasevalue"]),
             },
         )
 
@@ -344,9 +349,7 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
                     "type": "pubkeyhash",
                     "addresses": [ADDRESS_ECREG_UNSPENDABLE],
                 },
-                "minimumvalue": Decimal(
-                    block_reward * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100 * XEC
-                ),
+                "minimumvalue": staking_share(gbt["coinbasevalue"]),
             },
         )
 
@@ -356,15 +359,17 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
 
         for _ in range(50):
             block = create_block(tmpl=gbt)
-            staking_reward_amount = int(
-                block_reward * STAKING_REWARDS_COINBASE_RATIO_PERCENT // 100 * XEC
-            )
-            block.vtx[0].vout[0].nValue -= staking_reward_amount
+            staking_reward_amount = staking_share(gbt["coinbasevalue"])
             block.vtx[0].vout.append(
                 CTxOut(
                     staking_reward_amount,
                     bytes.fromhex("76a914000000000000000000000000000000000000000088ac"),
                 )
+            )
+            # This coinbase is not the template's: claim what its own size
+            # allows.
+            block.vtx[0].vout[0].nValue = (
+                coinbase_claim(block, gbt["height"]) - staking_reward_amount
             )
             block.hashMerkleRoot = block.calc_merkle_root()
             block.solve()
@@ -395,11 +400,8 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
                         "type": "pubkeyhash",
                         "addresses": [ADDRESS_ECREG_UNSPENDABLE],
                     },
-                    "minimumvalue": Decimal(
-                        block_reward
-                        * STAKING_REWARDS_COINBASE_RATIO_PERCENT
-                        // 100
-                        * XEC
+                    "minimumvalue": staking_share(
+                        thr.longpoll_template["coinbasevalue"]
                     ),
                 },
             )

@@ -11,13 +11,13 @@ from test_framework.blocktools import (
 )
 from test_framework.messages import _lotus_v2_encode_output, lotus_v2_branch_leaf
 
-# The regtest genesis coinbase pays nothing spendable: its one output is a burn
-# whose branch is the leaf over the genesis script, so no coin enters the UTXO
-# tree. A burn output's script is its V2 encoding after 0x6a.
+# The regtest genesis coinbase pays nothing: its one output is a burn whose
+# branch is the leaf over the genesis script, so no coin enters the UTXO tree.
+# A burn output's script is its V2 encoding after 0x6a.
 GENESIS_NATIVE_OUTPUT = b"\x6a" + _lotus_v2_encode_output(
     (
         2,
-        5000000000,
+        0,
         bytes(32),
         [lotus_v2_branch_leaf(bytes(GENESIS_CB_SCRIPT_PUBKEY))],
         [],
@@ -41,7 +41,7 @@ def genesis_cb_tx():
         ],
         outputs=[
             pb.TxOutput(
-                sats=5000000000,
+                sats=0,
                 output_script=GENESIS_NATIVE_OUTPUT,
             )
         ],

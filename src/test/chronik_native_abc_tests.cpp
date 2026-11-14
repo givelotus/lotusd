@@ -298,7 +298,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
         .coin = cn::Coin{},
     }};
     expectedGenesisTx.outputs = {{
-        .sats = 5000000000,
+        .sats = genesisBlock.vtx[0]->vout[0].nValue / SATOSHI,
         .script = ToBytes(genesisBlock.vtx[0]->vout[0].scriptPubKey),
     }};
     expectedGenesisTx.locktime = 0;
@@ -359,7 +359,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                                               &chainman.ActiveChainstate());
     mineBlocks(100);
 
-    // The coinbase's value, in atoms.
+    // The coinbase claims the subsidy less its required underclaim.
     const int64_t coins_sats = coinsBlock.vtx[0]->vout[0].nValue / SATOSHI;
     CScript scriptPad = CScript() << OP_RETURN << std::vector<uint8_t>(100);
     CMutableTransaction tx1;
@@ -408,7 +408,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .coin = cn::Coin{}, // null coin
     }};
     expectedTestTx0.outputs = {{
-        .sats = 2500000000,
+        .sats = testBlock.vtx[0]->vout[0].nValue / SATOSHI,
         .script = kV2Outputs
                       ? ToBytes(storedTestBlock.vtx[0]->vout[0].scriptPubKey)
                       : cn::Bytes{0x52},
@@ -423,7 +423,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
         .prev_out = {.txid = ToHash(coinsBlock.vtx[0]->GetId()), .out_idx = 0},
         .script = {},
         .sequence = 0xffff'ffff,
-        .coin = cn::Coin{.output = {5000000000,
+        .coin = cn::Coin{.output = {coins_sats,
                                     kV2Outputs
                                         ? ExpectedScript(testBlockUndo
                                                              ->vtxundo[0]
@@ -434,7 +434,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                          .is_coinbase = true},
     }};
     expectedTestTx1.outputs = {
-        {4999990000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
+        {coins_sats - 10000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
     expectedTestTx1.locktime = 123;
     expectedTestTx1.wire_size = uint32_t(::GetSerializeSize(CTransaction(tx1)));
 
@@ -446,7 +446,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
             .prev_out = {.txid = ToHash(tx1.GetId()), .out_idx = 0},
             .script = {},
             .sequence = 0xffff'ffff,
-            .coin = cn::Coin{.output = {4999990000, {0x53}},
+            .coin = cn::Coin{.output = {coins_sats - 10000, {0x53}},
                              .height = 202,
                              .is_coinbase = false},
         },
@@ -459,7 +459,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                              .is_coinbase = false},
         },
     };
-    expectedTestTx2.outputs = {{4999970000, {0x55}}, {0, ToBytes(scriptPad)}};
+    expectedTestTx2.outputs = {{coins_sats - 30000, {0x55}}, {0, ToBytes(scriptPad)}};
     expectedTestTx2.locktime = tx2.nLockTime;
     expectedTestTx2.wire_size = uint32_t(::GetSerializeSize(CTransaction(tx2)));
 

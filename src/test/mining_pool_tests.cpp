@@ -13,6 +13,7 @@
 #include <config.h>
 #include <consensus/amount.h>
 #include <core_io.h>
+#include <crypto/common.h>
 #include <key.h>
 #include <key_io.h>
 #include <lotus_v2/header.h>
@@ -681,7 +682,9 @@ BOOST_AUTO_TEST_CASE(pplns_multi_worker_coinbase_splitting_and_block_discovery) 
     }
     BOOST_CHECK_GT(satsA, 0);
     BOOST_CHECK_GT(satsB, 0);
-    BOOST_CHECK_EQUAL(satsA, 3 * satsB);
+    // The reward leaves the block's required underclaim, so it need not split
+    // exactly 3:1; the split rounds to the atom.
+    BOOST_CHECK_LE(std::llabs(satsA - 3 * satsB), 3);
     BOOST_CHECK_EQUAL(satsA + satsB, totalPayout);
 
     // 5. Full block discovery: solve a network-target nonce on split_job and submit

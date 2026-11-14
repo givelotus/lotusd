@@ -6,6 +6,7 @@
 from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
+from test_framework.blocktools import coinbase_reward
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -357,7 +358,10 @@ class WalletSendTest(BitcoinTestFramework):
         )
         assert res["complete"]
         utxo1 = w0.listunspent()[0]
-        assert_equal(utxo1["amount"], 5000)
+        assert_equal(
+            utxo1["amount"],
+            coinbase_reward(self.nodes[0], w0.gettransaction(utxo1["txid"])["blockhash"]),
+        )
         self.test_send(
             from_wallet=w0,
             to_wallet=w1,

@@ -34,6 +34,8 @@ static void CheckPlaceholderGenesis(ChainType type) {
     BOOST_CHECK_EQUAL(genesis.nBits, 0x1a280830U);
     BOOST_CHECK_EQUAL(genesis.nNonce, 0U);
     BOOST_CHECK(V2NetworkStartupError(*params).has_value());
+    // It issues nothing.
+    BOOST_CHECK(genesis.vtx[0]->GetValueOut() == Amount::zero());
 
     DataStream stream{};
     stream << genesis;
@@ -74,6 +76,8 @@ BOOST_AUTO_TEST_CASE(regtest_genesis_is_not_placeholder) {
     const auto params = CreateChainParams(ArgsManager{}, ChainType::REGTEST);
     BOOST_CHECK(!params->IsPlaceholderGenesis());
     BOOST_CHECK_EQUAL(params->GenesisBlock().vtx.size(), 1U);
+    BOOST_CHECK(params->GenesisBlock().vtx[0]->GetValueOut() ==
+                Amount::zero());
     BOOST_CHECK(!V2NetworkStartupError(*params).has_value());
 }
 

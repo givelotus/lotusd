@@ -67,6 +67,14 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
     BOOST_CHECK_EQUAL(c.dust_limit, 546U);
     BOOST_CHECK_EQUAL(c.cleaning_crew_reward, 2'000U);
     BOOST_CHECK(UnsetMonetaryConstants(c).empty());
+
+    // Every regtest block pays the flat 5,000 XPI tail.
+    const MonetaryProfile profile = ResolveMonetaryProfile(c);
+    const MonetaryState genesis =
+        InitializeMonetaryGenesis(profile, GenesisMonetaryState(c), 0);
+    BOOST_CHECK_EQUAL(BlockSubsidy(profile, genesis), 5'000'000'000U);
+    const ScopedV2MonetaryNetwork scoped(RegtestMonetaryConstants);
+    BOOST_CHECK(GetBlockSubsidy(genesis) == 5000 * COIN);
 }
 
 // Set A (issuance calibration note) and the owner's fee, dust, E_0,
@@ -162,6 +170,106 @@ BOOST_AUTO_TEST_CASE(set_a_is_within_the_issuance_bound) {
     genesis.prev_work = c.genesis_work;
     BOOST_CHECK_THROW(InitializeMonetaryGenesis(profile, genesis, 0),
                       std::invalid_argument);
+}
+
+// Each row was computed by the reference package (tools/lotus-v2-reference,
+// monetary.advance on calibration.RECOMMENDED.profile()) from Set A's
+// genesis state, one block per row with the given work: the bootstrap paid,
+// S_n, and the reserve and tail left afterwards.
+BOOST_AUTO_TEST_CASE(set_a_issuance_matches_the_reference) {
+    const NetworkMonetaryConstants &c = MainnetMonetaryConstants;
+    // S_linear and S_quad are unset, and don't affect issuance; the
+    // reference uses these for its issuance tables.
+    const MonetaryProfile profile{c.boot_shift, *c.tx_knee_shift,
+                                  *c.ema_shift, *c.ema_min, 64, 64,
+                                  c.tail_min, c.tail_max, c.dust_limit,
+                                  c.min_fee_per_kb, c.genesis_tail,
+                                  c.genesis_work, c.cleaning_crew_reward};
+    struct Row {
+        uint64_t work, bootstrap, subsidy, reserve, tail;
+    };
+    const Row rows[] = {
+        {1800000641450944, 150000000000, 150378000000, 157286250000000000, 378000000},
+        {1800000641450944, 149999856948, 150377856948, 157286100000143052, 378000000},
+        {28800010263215104, 149999713897, 150377713897, 157285950000429155, 1512000000},
+        {112500040090684, 149999570846, 151511570846, 157285800000858309, 94500000},
+        {56250020045342, 149999427796, 150093927796, 157285650001430513, 94500000},
+        {1843200656845766656, 149999284745, 150093784745, 157285500002145768, 12096000000},
+        {3686401313691533312, 149999141695, 162095141695, 157285350003004073, 12096000000},
+        {1, 149998998644, 162094998644, 157285200004005429, 94500000},
+        {1800000641450944, 149998855594, 150093355594, 157285050005149835, 378000000},
+    };
+    MonetaryState state =
+        InitializeMonetaryGenesis(profile, GenesisMonetaryState(c), 0);
+    for (const Row &row : rows) {
+        BOOST_CHECK_EQUAL(BlockSubsidy(profile, state), row.subsidy);
+        const MonetaryTransition t = AdvanceMonetary(
+            profile, state, row.work, {}, 0, 0, 0, 0, 0, 0);
+        BOOST_CHECK_EQUAL(t.bootstrap_issued, row.bootstrap);
+        BOOST_CHECK_EQUAL(t.subsidy, row.subsidy);
+        BOOST_CHECK_EQUAL(t.state.bootstrap_reserve, row.reserve);
+        BOOST_CHECK_EQUAL(t.state.tail_subsidy, row.tail);
+        state = t.state;
+    }
+
+    // One year (262,980 blocks) at genesis work: the reserve left, the total
+    // issued and the last block's subsidy, from the same reference.
+    state = InitializeMonetaryGenesis(profile, GenesisMonetaryState(c), 0);
+    MonetaryInteger issued = 0;
+    uint64_t last = 0;
+    const MonetaryInteger work = Work(c.genesis_work);
+    for (int n = 0; n < 262'980; ++n) {
+        const MonetaryTransition t =
+            AdvanceMonetary(profile, state, work, {}, 0, 0, 0, 0, 0, 0);
+        issued += t.subsidy;
+        last = t.subsidy;
+        state = t.state;
+    }
+    BOOST_CHECK_EQUAL(state.bootstrap_reserve, 122'397'134'152'063'278ULL);
+    BOOST_CHECK(issued == MonetaryInteger(34'988'672'287'936'722ULL));
+    BOOST_CHECK_EQUAL(last, 117'105'114'562ULL);
+}
+
+// The node computes a block's monetary transition, and so its state root,
+// from the active network's profile, not from one built into the node.
+// Mainnet's cost constants are unset, so it borrows regtest's stand-ins here.
+BOOST_AUTO_TEST_CASE(node_monetary_state_follows_the_active_network) {
+    NetworkMonetaryConstants mainnet = MainnetMonetaryConstants;
+    mainnet.linear_shift = RegtestMonetaryConstants.linear_shift;
+    mainnet.quad_shift = RegtestMonetaryConstants.quad_shift;
+    mainnet.cost_stand_ins = true;
+
+    CMutableTransaction coinbase =
+        ::node::CreateCoinbaseShell(7, BlockHash(), /*height=*/1);
+    coinbase.vout = {OpTrueOutput(Amount::zero())};
+    CBlock block;
+    block.nBits = 0x207fffff;
+    block.vtx = {MakeTransactionRef(coinbase)};
+
+    MonetaryTransition results[2];
+    const NetworkMonetaryConstants *networks[2] = {&RegtestMonetaryConstants,
+                                                   &mainnet};
+    for (size_t i = 0; i < 2; ++i) {
+        const ScopedV2MonetaryNetwork scoped(*networks[i]);
+        const MonetaryProfile profile = ResolveMonetaryProfile(*networks[i]);
+        const MonetaryState parent = GetInitialV2MonetaryState();
+        BOOST_CHECK_EQUAL(parent.bootstrap_reserve,
+                          networks[i]->bootstrap_reserve);
+        results[i] = V2BlockMonetaryTransition(block, parent, {}, 0,
+                                               Amount::zero());
+        BOOST_CHECK_EQUAL(results[i].subsidy, BlockSubsidy(profile, parent));
+        BOOST_CHECK_EQUAL(results[i].state.bootstrap_reserve,
+                          parent.bootstrap_reserve -
+                              results[i].bootstrap_issued);
+    }
+    // Regtest pays its flat 5,000 XPI tail from no reserve; Set A pays the
+    // first block of its reference table, drawing on its reserve.
+    BOOST_CHECK_EQUAL(results[0].subsidy, 5'000'000'000U);
+    BOOST_CHECK_EQUAL(results[0].state.bootstrap_reserve, 0U);
+    BOOST_CHECK_EQUAL(results[1].subsidy, 150'378'000'000U);
+    BOOST_CHECK_EQUAL(results[1].bootstrap_issued, 150'000'000'000U);
+    BOOST_CHECK(results[0].state.ema_block_cost !=
+                results[1].state.ema_block_cost);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

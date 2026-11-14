@@ -9,6 +9,7 @@
 #include <config.h>
 #include <consensus/merkle.h>
 #include <key_io.h>
+#include <lotus_v2/node_profile.h>
 #include <net.h>
 #include <node/blockfitter.h>
 #include <node/miner.h>
@@ -93,6 +94,35 @@ getExcessiveBlockSizeSig(uint64_t nExcessiveBlockSize) {
     return vec;
 }
 
+void FitCoinbaseToFeeFloors(CMutableTransaction &coinbase, size_t payee_index,
+                            const CBlock &block, const BlockHash &parent) {
+    const lotus::v2::MonetaryProfile &profile = NodeV2MonetaryProfile();
+    std::vector<Amount> floor_fees;
+    floor_fees.reserve(block.vtx.size() - 1);
+    for (size_t i = 1; i < block.vtx.size(); ++i) {
+        const CTransaction &tx = *block.vtx[i];
+        uint64_t tokens = 0;
+        for (const CTxOut &out : tx.vout) {
+            tokens += (out.nFlags & 0x01) != 0;
+        }
+        const uint64_t byte_fee =
+            (::GetSerializeSize(tx) * profile.min_fee_per_kb + 999) / 1000;
+        const uint64_t token_burn = 2 * profile.dust_limit * tokens;
+        floor_fees.push_back(int64_t(std::max(byte_fee, token_burn)) * SATOSHI);
+    }
+    std::shared_ptr<const lotus::v2::SmtNode> parent_utxo_root;
+    lotus::v2::MonetaryState parent_mon_state;
+    if (!GetV2BlockStateSnapshot(parent, parent_utxo_root, parent_mon_state)) {
+        // A parent that was never connected, such as a block on a side branch
+        // a test builds, has no monetary state yet. Its child can't be fitted
+        // and keeps its coinbase; it is only valid if it never connects.
+        return;
+    }
+    node::FitCoinbaseToClaimLimit(coinbase, payee_index,
+                                  std::span(block.vtx).subspan(1), floor_fees,
+                                  block.nBits, parent_mon_state);
+}
+
 void createCoinbaseAndMerkleRoot(CBlock *pblock, const CBlockIndex *pindexPrev,
                                  uint64_t nExcessiveBlockSize) {
     static uint256 hashPrevBlock;
@@ -115,6 +145,9 @@ void createCoinbaseAndMerkleRoot(CBlock *pblock, const CBlockIndex *pindexPrev,
     assert(node::GetCoinbaseScript(tx_coinbase).size() <=
            MAX_COINBASE_SCRIPTSIG_SIZE);
     assert(::GetSerializeSize(tx_coinbase) >= MIN_TX_SIZE);
+
+    // The new coinbase input changes the required underclaim.
+    FitCoinbaseToFeeFloors(tx_coinbase, 0, *pblock, pindexPrev->GetBlockHash());
 
     pblock->vtx[0] = MakeTransactionRef(std::move(tx_coinbase));
     pblock->nHeaderVersion = 2;

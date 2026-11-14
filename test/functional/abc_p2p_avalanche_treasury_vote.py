@@ -187,10 +187,18 @@ class AvalancheTreasuryVoteTest(BitcoinTestFramework):
             (v["scriptPubKey"]["hex"], int(round(v["value"] * XEC)))
             for v in node.getblock(mined, 2)["tx"][0]["vout"]
         ]
-        for out in winner_outputs:
-            assert (out.scriptPubKey.hex(), out.nValue) in paid, (
-                f"{out} not in coinbase {paid}"
-            )
+        # The coinbase pays the winning slate scaled to its treasury share of
+        # the block, which the vote's nominal outputs don't know.
+        winner_scripts = [out.scriptPubKey.hex() for out in winner_outputs]
+        paid_to_winner = [(s, v) for s, v in paid if s in winner_scripts]
+        share = sum(v for _, v in paid_to_winner)
+        assert_equal(
+            sorted(paid_to_winner),
+            sorted(
+                (out.scriptPubKey.hex(), out.nValue)
+                for out in treasury_outputs(winning_slate, share)
+            ),
+        )
         for slate in other_slates:
             for script, _ in slate:
                 assert script not in [s for s, _ in paid], (
