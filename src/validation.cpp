@@ -4655,7 +4655,6 @@ void Chainstate::InitCoinsDB(size_t cache_size_bytes, bool in_memory,
     GetV2StateCheckpointer().Open(in_memory ? fs::path{} : m_chainman.m_options.datadir / "v2_state");
     GetV2StatePruner().Open(in_memory ? fs::path{} : m_chainman.m_options.datadir / "v2_state",
                             should_wipe);
-    RegisterV2StateRootLookup(m_chainman);
     const CBlock &genesis = m_chainman.GetParams().GenesisBlock();
     RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
 
@@ -12011,10 +12010,6 @@ ChainstateManager::ChainstateManager(
               .threads = size_t(std::clamp(m_options.block_prefetch_threads, 0,
                                            node::MAX_BLOCK_PREFETCH_THREADS)),
           })} {}
-
-ChainstateManager::~ChainstateManager() {
-    UnregisterV2StateRootLookup(*this);
-}
 
 void ChainstateManager::PrefetchBlockCoins(
     const std::shared_ptr<const CBlock> &block) {

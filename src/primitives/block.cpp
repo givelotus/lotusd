@@ -5,6 +5,7 @@
 
 #include <lotus_v2/node_profile.h>
 #include <primitives/block.h>
+#include <primitives/v2_header_roots.h>
 #include <primitives/v2_state_retention.h>
 
 #include <algorithm>
@@ -601,10 +602,6 @@ uint64_t g_v2_state_files_read{0};
 // Coins copied out by GetV2BlockStateCoinsAndMonetary (guarded by g_v2_utxo_mutex).
 uint64_t g_v2_state_coins_collected{0};
 
-// Where a loaded state's header is looked up (guarded by g_v2_utxo_mutex).
-const void *g_v2_state_root_lookup_owner{nullptr};
-V2StateRootLookup g_v2_state_root_lookup;
-
 /**
  * Rebuild `blockHash`'s state from its state files. At most `max_files`
  * files are read, and at most `max_cached` of the rebuilt states (the
@@ -633,23 +630,10 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     std::vector<RawDiskDeltaSnapshot> chain;
     BlockHash cur = blockHash;
     std::shared_ptr<const lotus::v2::SmtNode> base_root{};
-    // The header is looked up without the state lock: the lookup may take
-    // cs_main, which is never acquired while holding the state lock.
-    std::optional<std::pair<uint64_t, uint256>> header;
-    if (known_header) {
-        header = *known_header;
-    } else if (g_v2_state_root_lookup) {
-        const auto lookup = g_v2_state_root_lookup;
-        lock.unlock();
-        try {
-            header = lookup(blockHash);
-        } catch (...) {
-            lock.lock();
-            throw;
-        }
-        lock.lock();
-        if (generation != g_v2_state_directory_generation) return false;
-    }
+    // The header map's mutex is a leaf lock: this never waits for cs_main,
+    // whatever locks the caller holds.
+    const std::optional<std::pair<uint64_t, uint256>> header =
+        known_header ? *known_header : LookupV2HeaderRoot(blockHash);
 
     while (!cur.IsNull()) {
         if (chain.size() >= max_files) return false;
@@ -1214,19 +1198,6 @@ void SetV2StatePersistDir(const std::string &dir_path) {
 bool FlushV2BlockStatesToDisk() {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     return FlushV2BlockStatesToDiskLocked(lock);
-}
-
-void SetV2StateRootLookup(const void *owner, V2StateRootLookup lookup) {
-    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-    g_v2_state_root_lookup_owner = owner;
-    g_v2_state_root_lookup = std::move(lookup);
-}
-
-void ClearV2StateRootLookup(const void *owner) {
-    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
-    if (g_v2_state_root_lookup_owner != owner) return;
-    g_v2_state_root_lookup_owner = nullptr;
-    g_v2_state_root_lookup = nullptr;
 }
 
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer) {

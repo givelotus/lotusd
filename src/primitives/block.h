@@ -320,16 +320,6 @@ uint64_t GetV2StateFilesRead();
 size_t GetV2StateFilesUnsynced();
 // Coins copied out of state trees by GetV2BlockStateCoinsAndMonetary.
 uint64_t GetV2StateCoinsCollected();
-/**
- * How a loaded state finds its block's header: the height and the state root
- * it commits to, or nothing for an unknown block. Called without the state
- * lock held; it may take cs_main. `owner` identifies the registration so that
- * only its owner clears it.
- */
-using V2StateRootLookup =
-    std::function<std::optional<std::pair<uint64_t, uint256>>(const BlockHash &)>;
-void SetV2StateRootLookup(const void *owner, V2StateRootLookup lookup);
-void ClearV2StateRootLookup(const void *owner);
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
                                 const BlockHash &hashPrevBlock,
                                 uint64_t nHeight,

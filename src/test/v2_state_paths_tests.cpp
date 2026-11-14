@@ -42,10 +42,12 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <set>
@@ -804,6 +806,54 @@ BOOST_FIXTURE_TEST_CASE(damaged_state_file_is_a_local_error, StatePaths) {
         BOOST_CHECK(!index->nStatus.isInvalid());
         BOOST_CHECK(m_node.chainman->ActiveTip() == tip);
     }
+    SetV2StatePersistDir("");
+}
+
+// Loading a state from its files checks it against its block's header. That
+// check must not take cs_main: states are loaded under mempool.cs (the
+// mempool's overlay following a tip) and other locks the node takes after
+// cs_main, so waiting for cs_main there inverts the lock order and can
+// deadlock with block connection, which takes cs_main and then mempool.cs.
+BOOST_FIXTURE_TEST_CASE(loading_a_state_never_waits_for_cs_main, StatePaths) {
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *tip = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                  monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+    BOOST_REQUIRE(frontier);
+    const auto dir = m_path_root / "lock-order";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                     *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    // Drop the cached states: the next lookup reads the file.
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    // The node's order (a DEBUG_LOCKORDER build reports the inversion).
+    { LOCK2(cs_main, m_node.mempool->cs); }
+    std::promise<void> holding;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    std::thread holder([&] {
+        LOCK(cs_main);
+        holding.set_value();
+        released.wait();
+    });
+    holding.get_future().wait();
+    auto load = std::async(std::launch::async, [&] {
+        LOCK(m_node.mempool->cs);
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState loaded;
+        return GetV2BlockStateSnapshot(tip->GetBlockHash(), root, loaded);
+    });
+    const bool finished = load.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+    release.set_value();
+    holder.join();
+    BOOST_CHECK_MESSAGE(finished, "loading a state waited for cs_main");
+    BOOST_CHECK(load.get());
     SetV2StatePersistDir("");
 }
 
