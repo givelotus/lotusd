@@ -28,7 +28,6 @@
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <node/snapshot.h>
-#include <minerfund.h>
 #include <net.h>
 #include <node/context.h>
 #include <node/miner.h>
@@ -1127,25 +1126,6 @@ static RPCHelpMan getblocktemplate() {
                      "information for coinbase transaction",
                      {
                          {RPCResult::Type::OBJ,
-                          "minerfund",
-                          "information related to the coinbase miner fund."
-                          "This will NOT be set if -simplegbt is enabled",
-                          {
-
-                              {RPCResult::Type::ARR,
-                               "addresses",
-                               "List of valid addresses for the miner fund "
-                               "output",
-                               {
-                                   {RPCResult::Type::ELISION, "", ""},
-                               }},
-
-                              {RPCResult::Type::STR_AMOUNT, "minimumvalue",
-                               "The minimum value the miner fund output must "
-                               "pay"},
-
-                          }},
-                         {RPCResult::Type::OBJ,
                           "stakingrewards",
                           "information related to the coinbase staking reward "
                           "output, only set if the -avalanchestakingrewards "
@@ -1229,19 +1209,6 @@ static RPCHelpMan getblocktemplate() {
                           "The node local time in " + UNIX_EPOCH_TIME},
                          {RPCResult::Type::STR_HEX, "nexttarget",
                           "The real-time target in compact format"},
-                     }},
-                    {RPCResult::Type::OBJ,
-                     "minerfund",
-                     "information related to the coinbase miner fund."
-                     "This will ONLY be set if -simplegbt is enabled",
-                     {
-                         {RPCResult::Type::STR_HEX, "script",
-                          "The scriptpubkey for the miner fund output in "
-                          "hex format"},
-                         {RPCResult::Type::STR_AMOUNT, "amount",
-                          "The minimum value the miner fund output must "
-                          "pay in satoshis"},
-
                      }},
                     {RPCResult::Type::OBJ,
                      "stakingrewards",
@@ -1549,22 +1516,6 @@ static RPCHelpMan getblocktemplate() {
                 coinbaseTx.vout[0] = coinbase_output;
                 coinbaseTx.vout[0].nValue = coinbasevalue;
 
-                const auto minerFundWhitelist =
-                    GetMinerFundWhitelist(consensusParams);
-                const Amount minerFundAmount =
-                    !minerFundWhitelist.empty()
-                        ? GetMinerFundAmount(consensusParams, coinbasevalue,
-                                             nullptr)
-                        : Amount::zero();
-                const int64_t minerFundMinValue =
-                    int64_t(minerFundAmount / SATOSHI);
-                if (!minerFundWhitelist.empty()) {
-                    coinbaseTx.vout[0].nValue -= minerFundAmount;
-                    coinbaseTx.vout.emplace_back(
-                        minerFundAmount,
-                        GetScriptForDestination(*minerFundWhitelist.begin()));
-                }
-
                 std::vector<CScript> stakingRewardsPayoutScripts;
                 const Amount stakingRewardsAmountVal =
                     GetStakingRewardsAmount(coinbasevalue);
@@ -1713,15 +1664,6 @@ static RPCHelpMan getblocktemplate() {
                 UniValue coinbasetxn(UniValue::VOBJ);
 
                 if (simplifyGbt) {
-                    UniValue minerFund(UniValue::VOBJ);
-                    if (!minerFundWhitelist.empty()) {
-                        minerFund.pushKV("script",
-                                         HexStr(GetScriptForDestination(
-                                             *minerFundWhitelist.begin())));
-                        minerFund.pushKV("amount", minerFundMinValue);
-                    }
-                    result.pushKV("minerfund", std::move(minerFund));
-
                     if (!stakingRewardsPayoutScripts.empty()) {
                         UniValue stakingRewards(UniValue::VOBJ);
                         stakingRewards.pushKV(
@@ -1731,16 +1673,6 @@ static RPCHelpMan getblocktemplate() {
                                       std::move(stakingRewards));
                     }
                 } else {
-                    UniValue minerFund(UniValue::VOBJ);
-                    UniValue minerFundList(UniValue::VARR);
-                    for (const auto &fundDestination : minerFundWhitelist) {
-                        minerFundList.push_back(
-                            EncodeDestination(fundDestination, config));
-                    }
-                    minerFund.pushKV("addresses", std::move(minerFundList));
-                    minerFund.pushKV("minimumvalue", minerFundMinValue);
-                    coinbasetxn.pushKV("minerfund", std::move(minerFund));
-
                     if (!stakingRewardsPayoutScripts.empty()) {
                         UniValue stakingRewards(UniValue::VOBJ);
                         UniValue stakingRewardsPayoutScriptObj(UniValue::VOBJ);
@@ -1958,14 +1890,6 @@ static RPCHelpMan getblocktemplate() {
             UniValue aux(UniValue::VOBJ);
             UniValue coinbasetxn(UniValue::VOBJ);
 
-            // Compute the miner fund parameters
-            const auto minerFundWhitelist =
-                GetMinerFundWhitelist(consensusParams);
-            int64_t minerFundMinValue =
-                int64_t(GetMinerFundAmount(consensusParams, coinbasevalue,
-                                           pindexPrev) /
-                        SATOSHI);
-
             // Compute the staking reward parameters
             std::vector<CScript> stakingRewardsPayoutScripts;
             int64_t stakingRewardsAmount =
@@ -1980,15 +1904,6 @@ static RPCHelpMan getblocktemplate() {
             }
 
             if (simplifyGbt) {
-                UniValue minerFund(UniValue::VOBJ);
-                if (!minerFundWhitelist.empty()) {
-                    minerFund.pushKV("script",
-                                     HexStr(GetScriptForDestination(
-                                         *minerFundWhitelist.begin())));
-                    minerFund.pushKV("amount", minerFundMinValue);
-                }
-                result.pushKV("minerfund", std::move(minerFund));
-
                 if (!stakingRewardsPayoutScripts.empty()) {
                     UniValue stakingRewards(UniValue::VOBJ);
                     stakingRewards.pushKV(
@@ -1997,18 +1912,6 @@ static RPCHelpMan getblocktemplate() {
                     result.pushKV("stakingrewards", std::move(stakingRewards));
                 }
             } else {
-                UniValue minerFund(UniValue::VOBJ);
-                UniValue minerFundList(UniValue::VARR);
-                for (const auto &fundDestination : minerFundWhitelist) {
-                    minerFundList.push_back(
-                        EncodeDestination(fundDestination, config));
-                }
-
-                minerFund.pushKV("addresses", std::move(minerFundList));
-                minerFund.pushKV("minimumvalue", minerFundMinValue);
-
-                coinbasetxn.pushKV("minerfund", std::move(minerFund));
-
                 if (!stakingRewardsPayoutScripts.empty()) {
                     UniValue stakingRewards(UniValue::VOBJ);
                     UniValue stakingRewardsPayoutScriptObj(UniValue::VOBJ);
