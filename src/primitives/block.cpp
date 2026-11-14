@@ -18,6 +18,7 @@
 #include <hash.h>
 #include <functional>
 #include <util/fs.h>
+#include <util/parallel_range.h>
 #include <util/fs_helpers.h>
 #include <logging.h>
 #include <lotus_v2/candidate_state_key.h>
@@ -55,12 +56,50 @@ using lotus::v2::SmtKeyBit;
 using lotus::v2::SmtNode;
 using lotus::v2::SmtRoot;
 
+// The coins a block inserted, in the block's order. Each is the coin held
+// by a leaf of the block's own tree, shared rather than copied: a copy per
+// cached state doubled the memory of every coin a recent block created.
+using V2InsertedCoins = std::vector<std::shared_ptr<const lotus::v2::Coin>>;
+
+// The coin `root`'s leaf holds for `outpoint`, or none. `root` stays owned
+// by the caller, so the walk takes no reference until the leaf.
+std::shared_ptr<const lotus::v2::Coin> HeldCoin(const SmtNode *node,
+                                                const lotus::v2::Outpoint &outpoint) {
+    const lotus::v2::Hash key = lotus::v2::OutpointKey(outpoint);
+    while (node) {
+        if (node->IsLeaf()) {
+            return node->key == key && node->coin && node->coin->outpoint == outpoint
+                       ? node->coin
+                       : nullptr;
+        }
+        node = node->child[SmtKeyBit(key, node->depth)].get();
+    }
+    return nullptr;
+}
+
+// `inserted` as `root`'s leaves hold them, in the same order. A coin `root`
+// does not hold, as when the block's expiry sweep has already removed it, is
+// copied, so a change file written from the result is the same either way.
+// Large lists (a fan-out block inserts hundreds of thousands of coins) are
+// looked up on the shared worker pool.
+V2InsertedCoins ShareInsertedCoins(const std::shared_ptr<const SmtNode> &root,
+                                   std::span<const lotus::v2::Coin> inserted) {
+    V2InsertedCoins out(inserted.size());
+    util::GetParallelRangeExecutor().Run(inserted.size(), 4096, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            out[i] = HeldCoin(root.get(), inserted[i].outpoint);
+            if (!out[i]) out[i] = std::make_shared<const lotus::v2::Coin>(inserted[i]);
+        }
+    });
+    return out;
+}
+
 struct V2BlockStateSnapshot {
     std::shared_ptr<const SmtNode> utxo_root;
     lotus::v2::MonetaryState mon_state;
     BlockHash parent_hash{};
     std::vector<lotus::v2::Outpoint> erased_outpoints;
-    std::vector<lotus::v2::Coin> inserted_coins;
+    V2InsertedCoins inserted_coins;
     uint64_t circulating_supply{0};
     bool persisted_to_disk{false};
     lotus::v2::HeaderHistoryFrontier history_frontier{};
@@ -377,7 +416,7 @@ bool WriteV2BlockStateFile(const std::string &directory, const BlockHash &blockH
     encoded.reserve(128);
     for (const auto &coin : snap.inserted_coins) {
         encoded.clear();
-        if (!lotus::v2::EncodeCoin(coin, encoded)) return abandon();
+        if (!lotus::v2::EncodeCoin(*coin, encoded)) return abandon();
         append_u32_le(static_cast<uint32_t>(encoded.size()));
         buf.insert(buf.end(), encoded.begin(), encoded.end());
         if (buf.size() >= kStreamChunkBytes && !flush_chunk()) return abandon();
@@ -825,7 +864,6 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
             built.history_frontier = it->history_frontier;
             built.parent_hash = it->parent_hash;
             built.erased_outpoints = std::move(it->erased_outpoints);
-            built.inserted_coins = std::move(it->inserted_coins);
             built.pending_coinbase = std::move(it->pending_coinbase);
             built.circulating_supply =
                 SnapshotSupply(running_root, built.pending_coinbase);
@@ -834,10 +872,15 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
             // deep rewind can then reuse its reconstructed parents instead of
             // replaying the whole delta history again for every disconnected tip.
             built.persisted_to_disk = true;
+            const bool kept = static_cast<size_t>(chain.rend() - it) <= max_cached;
+            if (it + 1 == chain.rend() || kept) {
+                built.inserted_coins = ShareInsertedCoins(running_root, it->inserted_coins);
+            }
+            it->inserted_coins = {};
             if (it + 1 == chain.rend()) {
                 result = built;
             }
-            if (static_cast<size_t>(chain.rend() - it) <= max_cached) {
+            if (kept) {
                 rebuilt.emplace_back(it->block_hash, std::move(built));
             }
         }
@@ -962,10 +1005,9 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
         // and genesis has no parent to pass them through. (The genesis blocks
         // pay only a burn output, so this tree is empty.)
         if (!block.vtx.empty()) {
-            for (auto &coin : V2CoinbasePendingCoins(*block.vtx[0], 0, nParentMtp)) {
-                SmtInsert(state.utxo_root, coin);
-                state.inserted_coins.push_back(std::move(coin));
-            }
+            const auto coins = V2CoinbasePendingCoins(*block.vtx[0], 0, nParentMtp);
+            for (const auto &coin : coins) SmtInsert(state.utxo_root, coin);
+            state.inserted_coins = ShareInsertedCoins(state.utxo_root, coins);
         }
         state.circulating_supply = SnapshotSupply(state.utxo_root, {});
         return state;
@@ -1156,26 +1198,29 @@ V2BlockStateSnapshot BuildNextV2BlockState(const CBlock &block,
             state.erased_outpoints.push_back(op);
         }
     }
+    std::vector<lotus::v2::Coin> inserted;
     for (auto &coin : parent_pending) {
-        state.inserted_coins.push_back(std::move(coin));
+        inserted.push_back(std::move(coin));
     }
     for (auto &coin : ordered_created) {
         if (block_spent.find(coin.outpoint) == block_spent.end()) {
-            state.inserted_coins.push_back(std::move(coin));
+            inserted.push_back(std::move(coin));
         }
     }
-    if (state.erased_outpoints.size() + state.inserted_coins.size() >= 32) {
+    if (state.erased_outpoints.size() + inserted.size() >= 32) {
         lotus::v2::SmtBatchUpdateParallel(state.utxo_root,
                                           state.erased_outpoints,
-                                          state.inserted_coins);
+                                          inserted);
     } else {
         for (const auto &op : state.erased_outpoints) {
             SmtErase(state.utxo_root, op);
         }
-        for (const auto &coin : state.inserted_coins) {
+        for (const auto &coin : inserted) {
             SmtInsert(state.utxo_root, coin);
         }
     }
+    // Before the expiry sweep, which may remove some of them again.
+    state.inserted_coins = ShareInsertedCoins(state.utxo_root, inserted);
 
     // The block's expiry sweep, after its own spends.
     for (const auto &exp_coin :
@@ -1768,10 +1813,11 @@ uint256 ComputeV2StateRootFromOverlay(
         for (const auto &coin : swept) {
             next_state.erased_outpoints.push_back(coin.outpoint);
         }
-        next_state.inserted_coins = overlay.GetNetInsertedCoins();
+        std::vector<lotus::v2::Coin> inserted = overlay.GetNetInsertedCoins();
         for (auto &c : parent_pending) {
-            next_state.inserted_coins.push_back(std::move(c));
+            inserted.push_back(std::move(c));
         }
+        next_state.inserted_coins = ShareInsertedCoins(next_state.utxo_root, inserted);
         next_state.pending_coinbase =
             V2CoinbasePendingCoins(coinbase_tx, nHeight, nParentMtp);
         next_state.circulating_supply = SnapshotSupply(
@@ -2137,17 +2183,15 @@ bool ImportV2BlockStateCoinsAndMonetary(
     snap.pending_coinbase = pending_coinbase;
     snap.mon_state.history_root = lotus::v2::HeaderHistoryRoot(
         GetActiveV2ChainId(), snap.history_frontier);
-    snap.inserted_coins.reserve(coins.size());
     if (coins.size() >= 32) {
         std::vector<lotus::v2::Outpoint> empty_erased;
         SmtBatchUpdateParallel(snap.utxo_root, empty_erased, coins);
-        snap.inserted_coins = coins;
     } else {
         for (const auto &coin : coins) {
             SmtInsert(snap.utxo_root, coin);
-            snap.inserted_coins.push_back(coin);
         }
     }
+    snap.inserted_coins = ShareInsertedCoins(snap.utxo_root, coins);
     snap.circulating_supply =
         SnapshotSupply(snap.utxo_root, snap.pending_coinbase);
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
@@ -2172,8 +2216,8 @@ bool ImportV2BlockStateTree(const BlockHash &blockHash, const BlockHash &base,
                             const lotus::v2::HeaderHistoryFrontier &history_frontier,
                             std::vector<lotus::v2::Coin> pending_coinbase) {
     if (base.IsNull()) return false;
-    V2BlockStateSnapshot snap{std::move(root), monetary_state, base, std::move(erased),
-                              std::move(inserted)};
+    V2BlockStateSnapshot snap{std::move(root), monetary_state, base, std::move(erased), {}};
+    snap.inserted_coins = ShareInsertedCoins(snap.utxo_root, inserted);
     snap.history_frontier = history_frontier;
     snap.pending_coinbase = std::move(pending_coinbase);
     snap.mon_state.history_root =
