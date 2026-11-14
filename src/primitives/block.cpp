@@ -1267,7 +1267,8 @@ bool GetCachedV2BlockStateSnapshot(
 
 bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
                                    std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
-                                   lotus::v2::MonetaryState &mon_state_out) {
+                                   lotus::v2::MonetaryState &mon_state_out, bool *damaged) {
+    if (damaged) *damaged = false;
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     // Refuse a change file before reading it: only its header is looked at.
     if (g_v2_state_persist_dir.empty()) return false;
@@ -1285,6 +1286,7 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
     V2BlockStateSnapshot loaded{{}, InitialV2MonetaryState(), BlockHash(), {}, {}};
     if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded, /*max_cached=*/0,
                                         /*max_files=*/1)) {
+        if (damaged) *damaged = true;
         return false;
     }
     utxo_root_out = loaded.utxo_root;

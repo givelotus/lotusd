@@ -1129,6 +1129,51 @@ BOOST_FIXTURE_TEST_CASE(client_pivot_is_served_under_the_byte_budget, StatePaths
     SetV2StatePersistDir("");
 }
 
+// A damaged newest checkpoint fails its header check after a full read.
+// The server remembers that, rather than reading the whole file again for
+// every peer request until the next checkpoint height.
+BOOST_FIXTURE_TEST_CASE(damaged_newest_checkpoint_is_read_once, StatePaths) {
+    Fund(4);
+    MineForward(Payments(2));
+    const auto *a = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(a->GetBlockHash(), a->nHeight, coins, monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(a->pprev->GetBlockHash(), a->nHeight);
+    BOOST_REQUIRE(frontier);
+    gArgs.ForceSetArg("-v2statecheckpointblocks", util::ToString(a->nHeight));
+    const auto dir = m_path_root / "damaged-checkpoint";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(a->GetBlockHash(), coins, monetary, *frontier));
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    {
+        // monetary 56 | marker 8 | parent 32 | erased 4 | inserted 4 | length 4 | coin
+        std::fstream stream(dir / fs::u8path(a->GetBlockHash().GetHex() + ".bin"),
+                            std::ios::in | std::ios::out | std::ios::binary);
+        stream.seekg(108);
+        char byte = 0;
+        stream.read(&byte, 1);
+        byte ^= 1;
+        stream.seekp(108);
+        stream.write(&byte, 1);
+    }
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    lotus::v2::GetUtxoRootsRequest request;
+    std::copy_n(a->GetBlockHash().begin(), 32, request.pivot_block_id.begin());
+    lotus::v2::UtxoRootsMessage roots;
+    std::string error;
+    const uint64_t files = GetV2StateFilesRead();
+    BOOST_CHECK(!ServeV2UtxoRoots(*m_node.chainman, request, roots, error));
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead(), files + 1);
+    for (int i = 0; i < 3; ++i) {
+        BOOST_CHECK(!ServeV2UtxoRoots(*m_node.chainman, request, roots, error));
+    }
+    BOOST_CHECK_EQUAL(GetV2StateFilesRead(), files + 1);
+    SetV2StatePersistDir("");
+    gArgs.ClearForcedArg("-v2statecheckpointblocks");
+}
+
 BOOST_FIXTURE_TEST_CASE(fast_sync_serves_only_the_newest_checkpoint, StatePaths) {
     // A peer alternating requests between old checkpoints must not make the
     // node read state files: only cached states and the newest checkpoint

@@ -292,11 +292,14 @@ void ClearV2StateFileWrittenObserver(const void *owner);
 /**
  * Load a state stored as one complete file (a checkpoint or an imported
  * pivot) without adding it to the cache, so a peer's request cannot evict
- * the node's own states. False if the state needs more than one file.
+ * the node's own states. False if the state needs more than one file;
+ * `damaged`, if given, is then set when it was one complete file that did
+ * not load (unreadable, or not matching its block's header).
  */
 bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
                                    std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
-                                   lotus::v2::MonetaryState &mon_state_out);
+                                   lotus::v2::MonetaryState &mon_state_out,
+                                   bool *damaged = nullptr);
 /**
  * Load a state from its state files, however many it takes, without adding
  * it or the states rebuilt on the way to the cache, and check it against

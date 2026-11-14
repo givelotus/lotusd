@@ -62,12 +62,25 @@ bool LoadPivotState(ChainstateManager &chainman, const lotus::v2::Hash &pivot_id
     static BlockHash served_hash GUARDED_BY(served_mutex);
     static std::shared_ptr<const lotus::v2::SmtNode> served_root GUARDED_BY(served_mutex);
     static lotus::v2::MonetaryState served_monetary GUARDED_BY(served_mutex);
+    // A newest checkpoint that failed to load as a complete file: not read
+    // again for every request, only once the next one is newest.
+    static BlockHash damaged_hash GUARDED_BY(served_mutex);
     LOCK(served_mutex);
+    if (hash == damaged_hash) {
+        error = "newest checkpoint is damaged";
+        return false;
+    }
     if (served_hash != hash) {
         std::shared_ptr<const lotus::v2::SmtNode> root;
         lotus::v2::MonetaryState monetary;
-        if (!LoadV2StateCheckpointUncached(hash, root, monetary)) {
-            error = "newest checkpoint not stored yet";
+        bool damaged = false;
+        if (!LoadV2StateCheckpointUncached(hash, root, monetary, &damaged)) {
+            if (damaged) {
+                damaged_hash = hash;
+                error = "newest checkpoint is damaged";
+            } else {
+                error = "newest checkpoint not stored yet";
+            }
             return false;
         }
         served_hash = hash;
