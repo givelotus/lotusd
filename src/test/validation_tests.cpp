@@ -33,10 +33,10 @@
 
 BOOST_FIXTURE_TEST_SUITE(validation_tests, TestingSetup)
 
-// The P06 subsidy follows the parent's MonetaryState, not the height; regtest
+// The subsidy follows the parent's MonetaryState, not the height; regtest
 // pays a flat 5,000 XPI and has no bootstrap reserve. Set A's issuance is
 // checked against the reference in lotus_v2_network_profile_tests, and the
-// C16a bound replaces a supply cap.
+// 2^62-atom issuance bound replaces a supply cap.
 BOOST_FIXTURE_TEST_CASE(block_subsidy_test, RegTestingSetup) {
     BOOST_CHECK(GetBlockSubsidy(nullptr) == Amount::zero());
     const CBlockIndex *tip =

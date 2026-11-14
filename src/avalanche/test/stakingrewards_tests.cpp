@@ -246,7 +246,7 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
     gArgs.ClearForcedArg("-coinbaseversion");
 }
 
-// P06: the staker and the treasury each get 25% of the net claimable reward
+// The staker and the treasury each get 25% of the net claimable reward
 // R = S_n + floor(G/2) - U_required, and the miner the rest. With fees in the
 // block, R differs from the subsidy.
 BOOST_FIXTURE_TEST_CASE(coinbase_split_is_of_the_net_claimable_reward,

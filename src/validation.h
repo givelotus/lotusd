@@ -166,7 +166,7 @@ public:
 };
 
 /**
- * S_n = B_n + T_n (P06), the subsidy of the block whose parent has the given
+ * S_n = B_n + T_n, the subsidy of the block whose parent has the given
  * MonetaryState: the parent reserve's bootstrap payment plus the parent's
  * cached tail. It doesn't depend on the block itself.
  */
