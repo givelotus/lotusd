@@ -575,7 +575,8 @@ BOOST_FIXTURE_TEST_CASE(checkinputs_test, TestChain100Setup) {
     CCoinsViewCache legacy_coins(&legacy_base);
     CMutableTransaction legacy_coinbase(*m_coinbase_txns[0]);
     legacy_coinbase.nVersion = 1;
-    legacy_coinbase.vout[0] = CTxOut(50 * COIN, p2pk_scriptPubKey);
+    legacy_coinbase.vout[0] =
+        CTxOut(m_coinbase_txns[0]->vout[0].nValue, p2pk_scriptPubKey);
     const auto legacy_parent = MakeTransactionRef(legacy_coinbase);
     BOOST_REQUIRE(legacy_parent->GetId() != m_coinbase_txns[0]->GetId());
     AddCoins(legacy_coins, *legacy_parent, 1);
@@ -591,7 +592,7 @@ BOOST_FIXTURE_TEST_CASE(checkinputs_test, TestChain100Setup) {
         funding_tx.vin.resize(1);
         funding_tx.vin[0].prevout = COutPoint(legacy_parent->GetId(), 0);
         funding_tx.vout.resize(1);
-        funding_tx.vout[0].nValue = 50 * COIN;
+        funding_tx.vout[0].nValue = m_coinbase_txns[0]->vout[0].nValue;
 
         noppyScriptPubKey << OP_IF << OP_NOP10 << OP_ENDIF << OP_1;
         funding_tx.vout[0].scriptPubKey = noppyScriptPubKey;
