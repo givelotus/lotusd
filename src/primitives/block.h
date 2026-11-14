@@ -445,6 +445,11 @@ lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     const CBlock &block,
     const lotus::v2::MonetaryState &parent_mon_state);
 /**
+ * The least fee the transaction may pay in a block: the byte fee of its
+ * serialization, and at least the burn of its token outputs.
+ */
+Amount V2OrdinaryFeeFloor(const CTransaction &tx);
+/**
  * The expired coins the block at nHeight sweeps, in sweep order: the coins of
  * the UTXO tree `utxo_root` due at nHeight that the block's transactions
  * don't spend, at most MAX_EXPIRY_SWEEPS_PER_BLOCK (SelectExpiredSweep).

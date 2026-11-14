@@ -15,6 +15,7 @@ import time
 from collections import deque
 
 from test_framework.blocktools import (
+    byte_fee,
     create_block,
     create_coinbase,
     make_conform_to_ctor,
@@ -76,8 +77,8 @@ class FullBlockTest(BitcoinTestFramework):
             assert_equal(block_size, 0)
             block = create_block(base_block_hash, coinbase, block_time)
         else:
-            # all but one satoshi to fees
-            coinbase.vout[0].nValue += spend.tx.vout[spend.n].nValue - 1
+            # The spent value pays each transaction's fee floor; what is left
+            # stays unspent in the last outputs. The coinbase claims no fees.
             block = create_block(base_block_hash, coinbase, block_time)
 
             # Make sure we have plenty engough to spend going forward.
@@ -93,9 +94,18 @@ class FullBlockTest(BitcoinTestFramework):
                 for i in range(4):
                     tx.vout.append(CTxOut(0, CScript([OP_TRUE])))
                     spendable_outputs.append(PreviousSpendableOutput(tx, i))
-                return tx
+                return tx, spend.tx.vout[spend.n].nValue
 
-            tx = get_base_transaction()
+            def fund(tx, value):
+                # Once the transaction is complete, pay its fee floor and share
+                # the rest of the spent value between its spendable outputs.
+                rest = value - sum(out.nValue for out in tx.vout[4:])
+                rest -= byte_fee(len(tx.serialize()))
+                assert rest >= 0, "not enough value to fill the block"
+                for out in tx.vout[:4]:
+                    out.nValue = rest // 4
+
+            tx, value = get_base_transaction()
 
             # Make it the same format as transaction added for padding and save the size.
             # It's missing the padding output, so we add a constant to account
@@ -109,6 +119,7 @@ class FullBlockTest(BitcoinTestFramework):
             # Put some random data into the first transaction of the chain to
             # randomize ids.
             tx.vout.append(CTxOut(0, CScript([random.randint(0, 256), OP_RETURN])))
+            fund(tx, value)
 
             # Add the transaction to the block
             self.add_transactions_to_block(block, [tx])
@@ -121,7 +132,7 @@ class FullBlockTest(BitcoinTestFramework):
                 # each transaction is preceded by its length.
 
                 # Create the new transaction
-                tx = get_base_transaction()
+                tx, value = get_base_transaction()
 
                 # Add padding to fill the block, leaving room for the new
                 # transaction's length prefix.
@@ -138,6 +149,7 @@ class FullBlockTest(BitcoinTestFramework):
                 script_pad_len = script_length
                 script_output = CScript([b"\x00" * script_pad_len])
                 tx.vout.append(CTxOut(0, script_output))
+                fund(tx, value)
 
                 # Add the tx to the list of transactions to be included
                 # in the block.

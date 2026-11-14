@@ -76,6 +76,7 @@
 #include <policy/block/rtt.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
+#include <pow/pow.h>
 #include <rpc/blockchain.h>
 #include <rpc/register.h>
 #include <rpc/server.h>
@@ -2997,6 +2998,13 @@ static bool LockDataDirectory(bool probeOnly) {
 }
 
 bool AppInitSanityChecks(const kernel::Context &kernel) {
+    // A Lotus V2 network without its consensus constants or a mined genesis
+    // block can't run. Unit tests skip this step, and so can still run nodes
+    // on such a network's chain parameters.
+    if (const auto error{V2NetworkStartupError(Params())}) {
+        return InitError(Untranslated(*error));
+    }
+
     // Step 4: sanity checks
     auto result{kernel::SanityChecks(kernel)};
     if (!result) {

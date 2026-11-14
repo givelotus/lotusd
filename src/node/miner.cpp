@@ -219,7 +219,7 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                     if (fitter.isBelowBlockMinFeeRate(CFeeRate(
                             held->fee, tx->GetTotalSize())) ||
                         !fitter.testTxFits(tx->GetTotalSize(), held->sig_checks) ||
-                        !CheckTx(*tx)) {
+                        !CheckTx(*tx, held->fee)) {
                         usable = false;
                         break;
                     }
@@ -232,7 +232,7 @@ bool BlockAssembler::addPolicyOverlay(const CTxMemPool &mempool,
                     (*it)->GetTx().GetHash() != tx->GetHash() ||
                     fitter.isBelowBlockMinFeeRate((*it)->GetModifiedFeeRate()) ||
                     !fitter.testTxFits(tx->GetTotalSize(), (*it)->GetSigChecks()) ||
-                    !CheckTx(*tx)) {
+                    !CheckTx(*tx, (*it)->GetFee())) {
                     usable = false;
                     break;
                 }
@@ -367,7 +367,7 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
                         (*entry)->GetModifiedFeeRate()) ||
                     !overlay_fitter.testTxFits(tx->GetTotalSize(),
                                               oentry.sigchecks) ||
-                    !CheckTx(*tx)) {
+                    !CheckTx(*tx, (*entry)->GetFee())) {
                     return false;
                 }
                 overlay_fitter.addTx(tx->GetTotalSize(), oentry.sigchecks,
@@ -611,7 +611,12 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntryRef &entry) {
     }
 }
 
-bool BlockAssembler::CheckTx(const CTransaction &tx) const {
+bool BlockAssembler::CheckTx(const CTransaction &tx, Amount fee) const {
+    // The mempool refuses a transaction below the consensus fee floor, but one
+    // that reaches the template by another path must not make it invalid.
+    if (fee < V2OrdinaryFeeFloor(tx)) {
+        return false;
+    }
     TxValidationState state;
     return ContextualCheckTransaction(chainParams.GetConsensus(), tx, state,
                                       nHeight, m_lock_time_cutoff);
@@ -716,7 +721,7 @@ void BlockAssembler::addTxs(const CTxMemPool &mempool, bool avoid_policy_inputs)
         }
 
         // Test transaction finality (locktime)
-        if (!CheckTx(entry->GetTx())) {
+        if (!CheckTx(entry->GetTx(), entry->GetFee())) {
             continue;
         }
 
@@ -761,6 +766,32 @@ void BlockAssembler::addTxs(const CTxMemPool &mempool, bool avoid_policy_inputs)
  */
 void BlockAssembler::addFinalizedTxs(const CTxMemPool &mempool) {
     AssertLockHeld(mempool.cs);
+
+    // A finalized transaction below the consensus fee floor stays out, and so
+    // do its finalized descendants.
+    std::unordered_set<TxId, SaltedTxIdHasher> excluded;
+    mempool.finalizedTxs.forEachLeaf([&](const CTxMemPoolEntryRef &entry) {
+        if (entry->GetFee() < V2OrdinaryFeeFloor(entry->GetTx())) {
+            excluded.insert(entry->GetTx().GetId());
+        }
+        return true;
+    });
+    for (bool grew = !excluded.empty(); grew;) {
+        grew = false;
+        mempool.finalizedTxs.forEachLeaf([&](const CTxMemPoolEntryRef &entry) {
+            if (excluded.count(entry->GetTx().GetId())) {
+                return true;
+            }
+            for (const CTxIn &in : entry->GetTx().vin) {
+                if (excluded.count(in.prevout.GetTxId())) {
+                    excluded.insert(entry->GetTx().GetId());
+                    grew = true;
+                    break;
+                }
+            }
+            return true;
+        });
+    }
 
     mempool.finalizedTxs.forEachLeaf(
         [this, &mempool](const CTxMemPoolEntryRef &entry) {
