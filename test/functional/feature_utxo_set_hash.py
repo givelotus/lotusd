@@ -76,7 +76,7 @@ class UTXOSetHashTest(BitcoinTestFramework):
 
                     data = COutPoint(tx.txid_int, n).serialize()
                     data += (height * 2 + coinbase).to_bytes(4, "little", signed=True)
-                    # Canonical LegacyCoinWire and C17a lifetime metadata,
+                    # Canonical LegacyCoinWire and expiry lifetime metadata,
                     # calculated from this fixture's real input/output values.
                     assert tx.nVersion in (1, 2)
                     coin_wire = b"\x80" + tx_out.serialize()
