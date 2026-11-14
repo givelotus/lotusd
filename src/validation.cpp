@@ -4986,6 +4986,12 @@ bool Chainstate::PeelFastSyncBlock(
         return false;
     }
     m_blockman.WriteBlockIndexDB();
+    // The progress record names the parent, whose state a restart loads:
+    // its state file must be on disk first.
+    if (!FlushV2BlockStatesToDisk()) {
+        err_out = "Failed to sync peeled parent state";
+        return false;
+    }
     if (parent_index->nHeight > 0) {
         uint256 root;
         const auto parent_root = parent_index->GetBlockHeader().ToV2Header().state_root;
