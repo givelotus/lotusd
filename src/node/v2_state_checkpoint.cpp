@@ -379,14 +379,13 @@ int V2CheckpointHeightAtOrBelow(int height) {
 
 const CBlockIndex *V2FastSyncPivotFor(const CBlockIndex &target,
                                       const CBlockIndex *best_header) {
-    if (best_header && best_header->nHeight >= target.nHeight &&
-        best_header->nHeight - target.nHeight < V2_FAST_SYNC_RECENT_PIVOT_DEPTH &&
-        best_header->GetAncestor(target.nHeight) == &target) {
-        return &target;
-    }
-    const int height = V2CheckpointHeightAtOrBelow(target.nHeight);
+    const CBlockIndex *tip = best_header && best_header->nHeight >= target.nHeight &&
+                                     best_header->GetAncestor(target.nHeight) == &target
+                                 ? best_header
+                                 : &target;
+    const int height = V2CheckpointHeightAtOrBelow(tip->nHeight);
     if (height <= 0) return nullptr;
-    return target.GetAncestor(height);
+    return tip->GetAncestor(height);
 }
 
 V2StateCheckpointer &GetV2StateCheckpointer() {

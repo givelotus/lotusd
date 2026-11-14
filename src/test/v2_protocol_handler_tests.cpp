@@ -55,6 +55,14 @@
 using namespace lotus::v2::net;
 
 namespace {
+/**
+ * A state checkpoint every 2 blocks, so that a fast-sync client's pivot (the
+ * newest checkpoint at or below its best header) is these short chains' tip.
+ */
+struct CheckpointEveryTwoBlocks {
+    CheckpointEveryTwoBlocks() { gArgs.ForceSetArg("-v2statecheckpointblocks", "2"); }
+    ~CheckpointEveryTwoBlocks() { gArgs.ClearForcedArg("-v2statecheckpointblocks"); }
+};
 
 /** Mock the transaction relay tick clock for the duration of a test */
 struct MockRelayTick {
@@ -2504,6 +2512,7 @@ BOOST_AUTO_TEST_CASE(inventory_broadcast_constants) {
 
 
 BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
+    const CheckpointEveryTwoBlocks checkpoints;
     gArgs.ForceSetArg("-reversesynchorizon", "0");
     LOCK(NetEventsInterface::g_msgproc_mutex);
 
@@ -4229,6 +4238,7 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_the_blocks_swept_coins) {
 
 BOOST_AUTO_TEST_CASE(
     fast_sync_swarm_multi_peer_fault_injection_and_forward_mining) {
+    const CheckpointEveryTwoBlocks checkpoints;
     LOCK(NetEventsInterface::g_msgproc_mutex);
 
     const Config &config = m_node.chainman->GetConfig();

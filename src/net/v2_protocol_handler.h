@@ -528,8 +528,8 @@ public:
     /**
      * Start an autonomous multi-peer Fast-Sync UTXO Shard Swarm session
      * across peer_ids (or all connected peers if peer_ids is empty). The pivot
-     * is pivot_hash if it is recent, otherwise its ancestor at the newest
-     * state checkpoint height (see V2FastSyncPivotFor).
+     * is the block at the newest state checkpoint height at or below the best
+     * header, on pivot_hash's chain (see V2FastSyncPivotFor).
      */
     bool StartFastSyncSwarm(const BlockHash &pivot_hash,
                             const std::vector<NodeId> &peer_ids,

@@ -492,8 +492,8 @@ BOOST_AUTO_TEST_CASE(interval_checkpoint_of_an_evicted_state) {
 }
 
 // A fast-sync client asks for a recent block as given and otherwise for the
-// newest checkpoint at or below the block it wants, which honest servers
-// hold, rather than a state no server keeps.
+// newest checkpoint at or below its best header, which honest servers at
+// that tip hold, rather than a state no server keeps.
 BOOST_AUTO_TEST_CASE(fast_sync_client_asks_for_a_checkpoint) {
     std::deque<BlockHash> hashes;
     std::deque<CBlockIndex> index;
@@ -507,20 +507,21 @@ BOOST_AUTO_TEST_CASE(fast_sync_client_asks_for_a_checkpoint) {
     }
     const CBlockIndex &best = index.back();
     BOOST_REQUIRE_EQUAL(V2StateCheckpointInterval(), DEFAULT_V2_STATE_CHECKPOINT_BLOCKS);
-    // Recent: as given.
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4990], &best), &index[4990]);
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(best, &best), &best);
-    // Older: the checkpoint at or below it.
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4900], &best), &index[4032]);
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4032], &best), &index[4032]);
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4031], &best), &index[2016]);
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4990], nullptr), &index[4032]);
+    // Any block of the best header's chain: the newest checkpoint at or
+    // below the best header, the one honest servers at that tip serve. The
+    // peel then goes back from there.
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4990], &best), &index[4032]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(best, &best), &index[4032]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4031], &best), &index[4032]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[100], &best), &index[4032]);
+    // Without a best header, the block's own chain.
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4031], nullptr), &index[2016]);
     // No checkpoint below the first interval.
-    BOOST_CHECK(V2FastSyncPivotFor(index[2015], &best) == nullptr);
+    BOOST_CHECK(V2FastSyncPivotFor(index[2015], &index[2015]) == nullptr);
     // The interval set for testing applies.
     gArgs.ForceSetArg("-v2statecheckpointblocks", "10");
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4900], &best), &index[4900]);
-    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4899], &best), &index[4890]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4900], &best), &index[5000]);
+    BOOST_CHECK_EQUAL(V2FastSyncPivotFor(index[4899], &index[4999]), &index[4990]);
     gArgs.ClearForcedArg("-v2statecheckpointblocks");
 }
 

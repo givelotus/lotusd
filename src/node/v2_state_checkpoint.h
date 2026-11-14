@@ -73,18 +73,12 @@ uint64_t V2StateCheckpointInterval();
 int V2CheckpointHeightAtOrBelow(int height);
 
 /**
- * Blocks below the best header within which a fast-sync pivot is used as
- * given: honest servers at the tip still hold those states in their cache
- * (they keep the newest 64), so no checkpoint is needed.
- */
-static constexpr int V2_FAST_SYNC_RECENT_PIVOT_DEPTH{32};
-
-/**
- * The pivot a fast-sync client asks for when it wants `target`'s state:
- * `target` itself when it is a recent block on `best_header`'s chain,
- * otherwise its ancestor at the newest checkpoint height, the only older
- * state honest servers serve. Null when no checkpoint height is at or
- * below `target`.
+ * The pivot a fast-sync client asks for to follow `target`'s chain: the
+ * block at the newest checkpoint height at or below `best_header`, when
+ * `target` is on its chain (otherwise at or below `target`). That is the
+ * state honest servers at that tip serve whatever their cache holds (they
+ * serve the newest checkpoint at or below their tip); the client peels back
+ * from it. Null when no checkpoint height is at or below that block.
  */
 const CBlockIndex *V2FastSyncPivotFor(const CBlockIndex &target, const CBlockIndex *best_header);
 

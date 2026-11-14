@@ -2358,8 +2358,8 @@ bool V2PeerProtocolHandler::StartFastSyncSwarm(
             err = "pivot height must be > 0";
             return false;
         }
-        // Ask for a state honest servers hold: the target if it is recent,
-        // otherwise the newest checkpoint at or below it.
+        // Ask for a state honest servers hold: the newest checkpoint at or
+        // below the best header.
         const CBlockIndex *pindex = V2FastSyncPivotFor(*target, m_chainman.m_best_header);
         if (!pindex) {
             err = "no state checkpoint at or below the pivot block";
