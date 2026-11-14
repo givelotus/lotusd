@@ -44,6 +44,7 @@
 #include <kernel/caches.h>
 #include <logging/values.h>
 #include <lotus_v2/fee_hysteresis.h>
+#include <lotus_v2/sparse_state.h>
 #include <mapport.h>
 #include <mempool_args.h>
 #include <net.h>
@@ -579,6 +580,14 @@ void SetupServerArgs(NodeContext &node) {
                    "Specify directory to hold blocks subdirectory for *.dat "
                    "files (default: <datadir>)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg(
+        "-utxominlifespan=<n>",
+        strprintf("Minimum lifespan of an ordinary UTXO in blocks, so that "
+                  "tests can reach expiry (regtest only, 2 to %u, default: %u)",
+                  lotus::v2::UTXO_MAX_LIFESPAN_BLOCKS,
+                  lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS),
+        ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
+        OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-fastprune",
                    "Use smaller block files and lower minimum prune height for "
                    "testing purposes",
@@ -2647,6 +2656,10 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
              std::numeric_limits<int>::max())) {
         return InitError(Untranslated(
             "-testblockconnectpauseheight requires regtest and a positive block height."));
+    }
+    if (args.IsArgSet("-utxominlifespan") && chain != ChainType::REGTEST) {
+        return InitError(
+            Untranslated("-utxominlifespan is only supported on regtest."));
     }
     bilingual_str errors;
     for (const auto &arg : args.GetUnsuitableSectionOnlyArgs()) {
