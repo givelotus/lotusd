@@ -27,6 +27,8 @@ struct MonetaryProfile {
     uint64_t min_fee_per_kb;
     uint64_t genesis_tail;
     Hash genesis_work;
+    // Paid per swept expired coin, within the block's fee limits.
+    uint64_t cleaning_crew_reward = CLEANING_CREW_BASE_REWARD_ATOMS;
 };
 
 // The largest valid native amount, 2^62 atoms. It limits amounts, not
@@ -82,6 +84,11 @@ MonetaryInteger BlockEffectiveCost(
     const MonetaryProfile &profile);
 MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
                                   uint64_t ema, const MonetaryProfile &profile);
+// The least fee an ordinary transaction may pay: the byte fee of its
+// serialization, and at least the burn of its token outputs.
+MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
+                                 uint32_t token_outputs,
+                                 const MonetaryProfile &profile);
 
 // This adapter derives output counts and explicit burn values from the native
 // transaction. effects must come from a successful CheckOrdinaryCandidate;

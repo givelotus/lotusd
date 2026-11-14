@@ -191,7 +191,9 @@ class MempoolLimitTest(BitcoinTestFramework):
         # to modified fees, another is below the mempool minimum feerate but
         # bumped by the child.
         tx_poor = miniwallet.create_self_transfer(fee_rate=relayfee)
-        tx_rich = miniwallet.create_self_transfer(fee=0, fee_rate=0)
+        # Both parents pay the consensus fee floor (the relay fee rate); a
+        # priority raises the rich one's modified fee only.
+        tx_rich = miniwallet.create_self_transfer(fee_rate=relayfee)
         # Enough to clear the mempool minimum on its own: how far filling the
         # mempool raised it depends on how many transactions fit.
         rich_fee_atoms = max(
@@ -240,12 +242,14 @@ class MempoolLimitTest(BitcoinTestFramework):
         assert_fee_amount(
             poor_parent_result["fees"]["base"], tx_poor["tx"].billable_size(), relayfee
         )
-        assert_equal(rich_parent_result["fees"]["base"], 0)
+        assert_fee_amount(
+            rich_parent_result["fees"]["base"], tx_rich["tx"].billable_size(), relayfee
+        )
         assert_equal(child_result["fees"]["base"], Decimal(child_fee_sats) / XEC)
         # The "rich" parent does not require CPFP so its effective feerate is
         # just its individual feerate.
         assert_fee_amount(
-            Decimal(rich_fee_atoms) / XEC,
+            rich_parent_result["fees"]["base"] + Decimal(rich_fee_atoms) / XEC,
             tx_rich["tx"].billable_size(),
             rich_parent_result["fees"]["effective-feerate"],
         )

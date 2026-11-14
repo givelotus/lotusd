@@ -66,7 +66,9 @@ class TransactionOrderingTest(BitcoinTestFramework):
                 # Spend from one of the spendable outputs
                 spend = spendable_outputs.popleft()
                 tx.vin.append(CTxIn(COutPoint(spend.tx.txid_int, spend.n)))
-                # Add spendable outputs
+                # Add spendable outputs, leaving a 1,000-atom fee, above the
+                # consensus fee floor.
+                value = (spend.tx.vout[spend.n].nValue - 1000) // 4
                 for i in range(4):
                     tx.vout.append(CTxOut(0, CScript([OP_TRUE])))
                     spendable_outputs.append(PreviousSpendableOutput(tx, i))

@@ -20,8 +20,35 @@ namespace lotus::v2 {
 
 namespace {
 
-constexpr MonetaryProfile kDefaultMonetaryProfile{
-    2, 16, 2, 4, 32, 60, 2, 2000, 3, 1000, 200, Hash{2}};
+// The selected network, its profile when every constant is set, and its
+// genesis state, resolved once when the network is selected.
+struct ActiveMonetaryNetwork {
+    const NetworkMonetaryConstants *constants;
+    std::optional<MonetaryProfile> profile;
+    MonetaryState genesis_state;
+};
+
+ActiveMonetaryNetwork MakeActiveMonetaryNetwork(
+    const NetworkMonetaryConstants &constants) {
+    ActiveMonetaryNetwork active{&constants, std::nullopt,
+                                 GenesisMonetaryState(constants)};
+    if (UnsetMonetaryConstants(constants).empty()) {
+        active.profile = ResolveMonetaryProfile(constants);
+        active.genesis_state =
+            InitializeMonetaryGenesis(*active.profile, active.genesis_state, 0);
+    }
+    return active;
+}
+
+ActiveMonetaryNetwork g_active_monetary_network =
+    MakeActiveMonetaryNetwork(RegtestMonetaryConstants);
+// Parameter construction may run on several threads; each scope is its own.
+thread_local const ActiveMonetaryNetwork *g_scoped_monetary_network = nullptr;
+
+const ActiveMonetaryNetwork &CurrentMonetaryNetwork() noexcept {
+    return g_scoped_monetary_network ? *g_scoped_monetary_network
+                                     : g_active_monetary_network;
+}
 
 /**
  * Reserve room for `extra` more elements while keeping amortized growth.
@@ -561,17 +588,38 @@ Hash EmptyTxRoot() {
     return kEmpty;
 }
 
-const MonetaryProfile &GetDefaultV2MonetaryProfile() noexcept {
-    return kDefaultMonetaryProfile;
+const NetworkMonetaryConstants &ActiveV2MonetaryNetwork() noexcept {
+    return *CurrentMonetaryNetwork().constants;
+}
+
+void SetActiveV2MonetaryNetwork(const NetworkMonetaryConstants &constants) {
+    g_active_monetary_network = MakeActiveMonetaryNetwork(constants);
+}
+
+ScopedV2MonetaryNetwork::ScopedV2MonetaryNetwork(
+    const NetworkMonetaryConstants &constants)
+    : m_previous(g_scoped_monetary_network) {
+    g_scoped_monetary_network =
+        new ActiveMonetaryNetwork(MakeActiveMonetaryNetwork(constants));
+}
+
+ScopedV2MonetaryNetwork::~ScopedV2MonetaryNetwork() noexcept {
+    delete g_scoped_monetary_network;
+    g_scoped_monetary_network =
+        static_cast<const ActiveMonetaryNetwork *>(m_previous);
+}
+
+const MonetaryProfile &GetDefaultV2MonetaryProfile() {
+    const ActiveMonetaryNetwork &active = CurrentMonetaryNetwork();
+    if (!active.profile) {
+        // Throws, naming the constants the network leaves unset.
+        ResolveMonetaryProfile(*active.constants);
+    }
+    return *active.profile;
 }
 
 MonetaryState GetInitialV2MonetaryState() {
-    MonetaryState state{};
-    state.bootstrap_reserve = 9;
-    state.tail_subsidy = 200;
-    state.prev_work[0] = 2;
-    state.ema_block_cost = 4;
-    return InitializeMonetaryGenesis(kDefaultMonetaryProfile, state, 0);
+    return CurrentMonetaryNetwork().genesis_state;
 }
 
 // ============================================================================
@@ -1861,7 +1909,7 @@ bool MempoolOverlayLayer::AddTransaction(
     }
 
     const uint64_t eff_cost =
-        TransactionEffectiveCost(linear_cost, kDefaultMonetaryProfile);
+        TransactionEffectiveCost(linear_cost, GetDefaultV2MonetaryProfile());
 
     tx_tree_.Insert(tx_id, tx_hash, tx_ref, payload_bytes);
     sum_non_cb_effective_cost_ += eff_cost;
@@ -1926,7 +1974,7 @@ size_t MempoolOverlayLayer::AddTransactionBatch(
                             entry.payload_bytes);
         }
         entry.effective_cost =
-            TransactionEffectiveCost(entry.linear_cost, kDefaultMonetaryProfile);
+            TransactionEffectiveCost(entry.linear_cost, GetDefaultV2MonetaryProfile());
         sum_non_cb_effective_cost_ += entry.effective_cost;
 
         for (const auto &op : entry.spent_outpoints) {
