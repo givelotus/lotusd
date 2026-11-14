@@ -410,6 +410,22 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
         peer.send_blocks_and_test(
             [conflicting_block],
             node,
+            success=False,
+            reject_reason="finalized-tx-conflict",
+        )
+
+        # The tx is still finalized as the block is rejected
+        assert node.isfinaltransaction(txid)
+        assert txid in node.getrawmempool()
+
+        # The block is accepted if we remove the offending transaction
+        conflicting_block.vtx.remove(conflicting_tx)
+        conflicting_block.hashMerkleRoot = conflicting_block.calc_merkle_root()
+        conflicting_block.solve()
+
+        peer.send_blocks_and_test(
+            [conflicting_block],
+            node,
         )
 
         self.log.info("Check the node stores the conflicting txs")
