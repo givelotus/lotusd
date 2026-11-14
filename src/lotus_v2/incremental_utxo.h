@@ -9,7 +9,7 @@
 
 namespace lotus::v2 {
 
-// In-memory path-local version of P02's collapsed sparse tree. The scalar
+// In-memory path-local version of the state commitment's collapsed sparse tree. The scalar
 // UtxoSet remains the independent oracle. No disk or block undo is implied.
 class IncrementalUtxoSet {
 public:
