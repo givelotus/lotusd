@@ -201,9 +201,10 @@ public:
      * A legacy output (of a version 1 or 2 transaction) has only nValue and
      * scriptPubKey. A V2 output (of a version 7 transaction) has at least one
      * branch; its scriptPubKey is not part of the output but its V2 wire
-     * encoding (V2ScriptPubKey), kept for display and indexing.
+     * encoding (V2ScriptPubKey), kept for display and indexing. A V2 burn
+     * output has no branches; its flags still mark it as a V2 output.
      */
-    bool IsLegacy() const { return vBranches.empty(); }
+    bool IsLegacy() const { return vBranches.empty() && nFlags == 0; }
 
     /**
      * The scriptPubKey a V2 output carries: its V2 wire encoding (0x6a
