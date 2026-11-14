@@ -688,6 +688,56 @@ BOOST_FIXTURE_TEST_CASE(peel_cost_does_not_depend_on_coin_count, StatePaths) {
     SetV2StatePersistDir("");
 }
 
+// A peel stores each parent's state as its child's minus the block, so the
+// states below a fast-sync pivot form a chain of change files leading up to
+// the pivot. At each checkpoint height the peel writes the complete state,
+// as forward sync does: a restart part way through a long peel then loads
+// the earliest peeled state from at most one interval of change files.
+BOOST_FIXTURE_TEST_CASE(peel_writes_complete_states_at_checkpoint_heights, StatePaths) {
+    Fund(8);
+    for (int i = 0; i < 8; ++i) MineForward(Payments(1 + i % 3));
+    gArgs.ForceSetArg("-v2statecheckpointblocks", "3");
+    const auto *tip = Tip();
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                  monetary));
+    const auto frontier = GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+    BOOST_REQUIRE(frontier);
+    std::map<BlockHash, lotus::v2::BlockUndoMessage> undos;
+    for (const auto &block : blocks) {
+        const auto *index = WITH_LOCK(cs_main, return m_node.chainman->m_blockman.LookupBlockIndex(
+                                                   block.GetHash()));
+        undos.emplace(block.GetHash(), Undo(index, block));
+    }
+    const auto dir = m_path_root / "peel-checkpoints";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                     *frontier));
+    PeelAll([&](const CBlockIndex *, const CBlock &block) { return undos.at(block.GetHash()); });
+    const int earliest =
+        WITH_LOCK(cs_main, return m_node.chainman->ActiveChainstate().GetEarliestVerifiedHeight());
+    BOOST_REQUIRE_LE(earliest, tip->nHeight - 8);
+    const auto *lowest = tip;
+    for (const auto *index = tip->pprev; index->nHeight >= std::max(earliest, 1);
+         index = index->pprev) {
+        const auto info = InspectV2StateFile(dir, index->GetBlockHash());
+        BOOST_REQUIRE_MESSAGE(info.exists, "no state file at height " << index->nHeight);
+        BOOST_CHECK_MESSAGE(info.complete == (index->nHeight % 3 == 0),
+                            "height " << index->nHeight << " complete: " << info.complete);
+        lowest = index;
+    }
+    // A cold load of the lowest peeled state stops at the next checkpoint.
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    const uint64_t files = GetV2StateFilesRead();
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(lowest->GetBlockHash(), root, monetary));
+    BOOST_CHECK_LE(GetV2StateFilesRead() - files, 3U);
+    SetV2StatePersistDir("");
+    gArgs.ClearForcedArg("-v2statecheckpointblocks");
+}
+
 BOOST_FIXTURE_TEST_CASE(damaged_state_file_is_a_local_error, StatePaths) {
     // A state rebuilt from its files must match the state root in its
     // block's header. A damaged file is the node's own storage failing: the

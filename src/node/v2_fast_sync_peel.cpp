@@ -4,6 +4,10 @@
 
 #include <node/v2_fast_sync_peel.h>
 
+#include <node/v2_state_checkpoint.h>
+#include <primitives/block.h>
+#include <util/fs.h>
+
 #include <set>
 
 namespace {
@@ -67,4 +71,27 @@ bool UndoV2BlockOnTree(const std::shared_ptr<const lotus::v2::SmtNode> &child,
         for (const auto &coin : inserted) lotus::v2::SmtInsert(parent, coin);
     }
     return true;
+}
+
+bool StoreV2PeeledState(const BlockHash &parent, int parent_height, const BlockHash &child,
+                        std::shared_ptr<const lotus::v2::SmtNode> root,
+                        std::vector<lotus::v2::Outpoint> erased,
+                        std::vector<lotus::v2::Coin> inserted,
+                        const lotus::v2::MonetaryState &monetary,
+                        const lotus::v2::HeaderHistoryFrontier &frontier) {
+    const auto tree = root;
+    if (!ImportV2BlockStateTree(parent, child, std::move(root), std::move(erased),
+                                std::move(inserted), monetary, frontier)) {
+        return false;
+    }
+    const std::string dir = GetV2StatePersistDir();
+    if (dir.empty() || parent_height <= 0 ||
+        uint64_t(parent_height) % V2StateCheckpointInterval() != 0) {
+        return true;
+    }
+    auto complete = monetary;
+    complete.history_root = lotus::v2::HeaderHistoryRoot(GetActiveV2ChainId(), frontier);
+    uint64_t bytes = 0;
+    return WriteV2StateCheckpoint(fs::PathFromString(dir), parent, tree, complete, frontier,
+                                  bytes);
 }
