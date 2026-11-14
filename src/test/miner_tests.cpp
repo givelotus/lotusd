@@ -1039,6 +1039,26 @@ BOOST_FIXTURE_TEST_CASE(native_coinbase_requires_explicit_output_policies,
     BOOST_CHECK(old->block.vtx[0]->vout[0].IsLegacy());
 }
 
+// A burn output has no branches, but it is a native output: a native coinbase
+// may carry one, and it keeps its V2 form.
+BOOST_AUTO_TEST_CASE(native_coinbase_accepts_burn_outputs) {
+    lotus::v2::Output burn;
+    burn.value = 7;
+    burn.flags = lotus::v2::OUTPUT_FLAG_IS_BURN;
+    const CTxOut out = CTxOut::FromV2Output(burn);
+    BOOST_CHECK(!out.IsLegacy());
+    BOOST_CHECK(out.ToV2Output().IsBurn());
+    BOOST_CHECK(!out.ToV2Output().legacy_script);
+
+    CMutableTransaction coinbase = node::CreateCoinbaseShell(7, BlockHash{}, 1);
+    BOOST_CHECK_NO_THROW(
+        node::SetCoinbaseOutputs(coinbase, {OpTrueOutput(5 * SATOSHI), out}));
+    BOOST_REQUIRE_EQUAL(coinbase.vout.size(), 2U);
+    BOOST_CHECK(!coinbase.vout[1].IsLegacy());
+    BOOST_CHECK(coinbase.vout[1].ToV2Output().IsBurn());
+    BOOST_CHECK_EQUAL(coinbase.vout[1].nValue, 7 * SATOSHI);
+}
+
 BOOST_FIXTURE_TEST_CASE(template_root_is_checked_from_selected_transactions, TestChain100Setup) {
     node::BlockAssembler::Options options;
     options.test_block_validity = false;
