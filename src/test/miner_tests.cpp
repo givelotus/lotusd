@@ -722,24 +722,41 @@ void MinerTestingSetup::TestPrioritisedMining(
     tx.vin[0].prevout = COutPoint{txFirst[0]->GetId(), 0};
     tx.vin[0].scriptSig = (CScript() << OP_TRUE);
     tx.vout.resize(1);
-    const int64_t fiveBillion = 5000000000;
+    // The fixture's coinbases all pay the same.
+    const int64_t coinbaseValue = txFirst[0]->vout[0].nValue / SATOSHI;
+    for (const CTransactionRef &coinbase : txFirst) {
+        BOOST_REQUIRE_EQUAL(coinbase->vout[0].nValue / SATOSHI, coinbaseValue);
+    }
+    // A block may not hold a transaction paying less than the consensus floor
+    // of one atom per byte, so the "free" transactions below pay exactly that,
+    // and these cases raise the block minimum above it. The size doesn't
+    // depend on the output value.
+    struct RestoreBlockMinFeeRate {
+        CFeeRate saved = blockMinFeeRate;
+        ~RestoreBlockMinFeeRate() { blockMinFeeRate = saved; }
+    } restore_block_min_fee_rate;
+    blockMinFeeRate = CFeeRate(2 * DEFAULT_BLOCK_MIN_TX_FEE_PER_KB);
+    const auto pay_fee_floor = [](CMutableTransaction &t, Amount input) {
+        const Amount floor_fee = int64_t(::GetSerializeSize(t)) * SATOSHI;
+        t.vout[0].nValue = input - floor_fee;
+        return floor_fee;
+    };
     tx.vout.emplace_back(Amount::zero(),
                          CScript() << OP_RETURN << std::vector<uint8_t>(80));
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
-    const TxId hashFreePrioritisedTx =
-        finalizePrioritizedTx(tx, Amount::zero(), 5 * COIN);
+    // The fee floor only
+    Amount floor_fee = pay_fee_floor(tx, coinbaseValue * SATOSHI);
+    const TxId hashFreePrioritisedTx = finalizePrioritizedTx(tx, floor_fee, 5 * COIN);
 
     // This tx has a low fee: 1000 satoshis
     tx.vin[0].prevout = COutPoint{txFirst[1]->GetId(), 0};
-    tx.vout[0].nValue = (fiveBillion - 1000) * SATOSHI;
+    tx.vout[0].nValue = (coinbaseValue - 1000) * SATOSHI;
     // save this txid for later use
     const TxId hashParentTx =
         finalizePrioritizedTx(tx, 1000 * SATOSHI, Amount::zero());
 
     // This tx has a medium fee: 10000 satoshis
     tx.vin[0].prevout = COutPoint{txFirst[2]->GetId(), 0};
-    tx.vout[0].nValue = (fiveBillion - 10000) * SATOSHI;
+    tx.vout[0].nValue = (coinbaseValue - 10000) * SATOSHI;
     const TxId hashMediumFeeTx =
         finalizePrioritizedTx(tx, 10000 * SATOSHI, -5 * COIN);
     BOOST_CHECK(
@@ -748,7 +765,7 @@ void MinerTestingSetup::TestPrioritisedMining(
     // This tx also has a low fee, but is prioritised
     tx.vin[0].prevout = COutPoint{hashParentTx, 0};
     // 1000 satoshi fee
-    tx.vout[0].nValue = (fiveBillion - 1000 - 1000) * SATOSHI;
+    tx.vout[0].nValue = (coinbaseValue - 1000 - 1000) * SATOSHI;
     const TxId hashPrioritisedChild =
         finalizePrioritizedTx(tx, 1000 * SATOSHI, 2 * COIN);
 
@@ -761,42 +778,46 @@ void MinerTestingSetup::TestPrioritisedMining(
     // When FreeChild is included, FreeChild's prioritisation should also not be
     // included.
     tx.vin[0].prevout = COutPoint{txFirst[3]->GetId(), 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
-    const TxId hashFreeParent =
-        finalizePrioritizedTx(tx, Amount::zero(), 10 * COIN);
+    // The fee floor only
+    floor_fee = pay_fee_floor(tx, coinbaseValue * SATOSHI);
+    const TxId hashFreeParent = finalizePrioritizedTx(tx, floor_fee, 10 * COIN);
 
     tx.vin[0].prevout = COutPoint{hashFreeParent, 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
-    const TxId hashFreeChild =
-        finalizePrioritizedTx(tx, Amount::zero(), 1 * COIN);
+    // The fee floor only
+    floor_fee = pay_fee_floor(tx, tx.vout[0].nValue);
+    const TxId hashFreeChild = finalizePrioritizedTx(tx, floor_fee, 1 * COIN);
 
     tx.vin[0].prevout = COutPoint{hashFreeChild, 0};
-    // 0 fee
-    tx.vout[0].nValue = fiveBillion * SATOSHI;
+    // The fee floor only
+    floor_fee = pay_fee_floor(tx, tx.vout[0].nValue);
     const TxId hashFreeGrandchild =
-        finalizePrioritizedTx(tx, Amount::zero(), Amount::zero());
-    BOOST_CHECK(
-        !m_node.mempool->isAvalancheFinalizedPreConsensus(hashFreeGrandchild));
+        finalizePrioritizedTx(tx, floor_fee, Amount::zero());
+    // Preconsensus finalization applies the mempool's own block minimum,
+    // which is the consensus floor the grandchild pays, so there it is
+    // finalized and mined.
+    BOOST_CHECK_EQUAL(
+        m_node.mempool->isAvalancheFinalizedPreConsensus(hashFreeGrandchild),
+        m_preconsensus);
 
     auto pblocktemplate =
         AssemblerForTest(chainparams).CreateNewBlock(scriptPubKey);
-    BOOST_REQUIRE_EQUAL(pblocktemplate->block.vtx.size(), 6U);
     std::vector<TxId> txids = {hashFreeParent, hashFreePrioritisedTx,
                                hashFreeChild, hashParentTx,
                                hashPrioritisedChild};
+    if (m_preconsensus) {
+        txids.push_back(hashFreeGrandchild);
+    }
     std::sort(txids.begin(), txids.end());
-    BOOST_CHECK(pblocktemplate->block.vtx[1]->GetId() == txids[0]);
-    BOOST_CHECK(pblocktemplate->block.vtx[2]->GetId() == txids[1]);
-    BOOST_CHECK(pblocktemplate->block.vtx[3]->GetId() == txids[2]);
-    BOOST_CHECK(pblocktemplate->block.vtx[4]->GetId() == txids[3]);
-    BOOST_CHECK(pblocktemplate->block.vtx[5]->GetId() == txids[4]);
+    BOOST_REQUIRE_EQUAL(pblocktemplate->block.vtx.size(), txids.size() + 1);
+    for (size_t i = 0; i < txids.size(); ++i) {
+        BOOST_CHECK(pblocktemplate->block.vtx[i + 1]->GetId() == txids[i]);
+    }
     for (size_t i = 0; i < pblocktemplate->block.vtx.size(); ++i) {
         // The FreeParent and FreeChild's prioritisations should not impact the
         // child.
-        BOOST_CHECK(pblocktemplate->block.vtx[i]->GetId() !=
-                    hashFreeGrandchild);
+        BOOST_CHECK(m_preconsensus ||
+                    pblocktemplate->block.vtx[i]->GetId() !=
+                        hashFreeGrandchild);
         // De-prioritised transaction should not be included.
         BOOST_CHECK(pblocktemplate->block.vtx[i]->GetId() != hashMediumFeeTx);
     }
