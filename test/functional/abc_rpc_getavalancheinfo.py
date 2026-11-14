@@ -46,7 +46,10 @@ class GetAvalancheInfoTest(BitcoinTestFramework):
         [
             f"-avalancheconflictingproofcooldown={conflicting_proof_cooldown}",
             "-avacooldown=0",
-            "-avaminquorumstake=25000",
+            # Quorum counts score, one point per whole 2,000 XPI staked. A
+            # proof of one coinbase, a little under 5,000 XPI, scores 2: ten
+            # proofs make the 20 points of 40,000 XPI.
+            "-avaminquorumstake=40000",
             "-avaminquorumconnectedstakeratio=0.9",
             "-avaproofstakeutxodustthreshold=100",
             "-avaminavaproofsnodecount=0",
