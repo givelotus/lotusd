@@ -2,7 +2,7 @@
 //!
 //! Wire order is the native byte order: hashes are never reversed. The output
 //! codec follows `src/lotus_v2/output.{h,cpp}` at `5aa296b7c` (C05/C09).
-//! Transaction fields follow `transaction.h` (C10/C11); no transaction codec,
+//! Transaction fields follow `transaction.h`; no transaction codec,
 //! identity computation, contextual validation or ownership inference is implied.
 
 use crate::ser::BitcoinSer;
