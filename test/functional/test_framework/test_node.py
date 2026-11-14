@@ -32,8 +32,10 @@ from .currency import RpcCurrency
 from .descriptors import descsum_create
 from .jsonrpctools import ChronikElectrumClient
 from .log_messages import assert_no_drops, has_message, read_records
-from .messages import CTransaction, FromHex
+from .messages import CTransaction, FromHex, lotus_v2_branch_leaf
+from . import util
 from .p2p import P2P_SUBVERSION
+from .v7tx import V2_OP_TRUE, regtest_native_address
 from .util import (
     EncodeDecimal,
     PortSeed,
@@ -377,6 +379,7 @@ class TestNode:
     ):
         """Start the node."""
         extra_args = self.start_args(extra_args)
+        self.started_args = list(extra_args)
 
         # Preserve caller args across restarts. The generic JSON sidecar keeps
         # machine-readable records even when a test exercises a different primary
@@ -542,13 +545,30 @@ class TestNode:
             f"Unable to retrieve cookie credentials after {self.rpc_timeout}s"
         )
 
+    def mines_native_coinbases(self):
+        """Whether the node mines version 7 coinbases (legacy_coinbase.py)."""
+        if self.chain != "regtest":
+            return True
+        version = util.REGTEST_COINBASE_VERSION
+        for arg in getattr(self, "started_args", None) or self.extra_args or []:
+            if arg.startswith("-coinbaseversion="):
+                version = int(arg.split("=", 1)[1])
+        return version == 7
+
     def generate(self, nblocks, maxtries=1000000, **kwargs):
         self.log.debug(
             "TestNode.generate() dispatches `generate` call to `generatetoaddress`"
         )
+        # A version 7 coinbase pays a native address: the V2 OP_TRUE branch,
+        # which MiniWalletV7 spends.
+        address = (
+            regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE))
+            if self.mines_native_coinbases()
+            else self.get_deterministic_priv_key().address
+        )
         return self.generatetoaddress(
             nblocks=nblocks,
-            address=self.get_deterministic_priv_key().address,
+            address=address,
             maxtries=maxtries,
             **kwargs,
         )
