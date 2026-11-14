@@ -350,15 +350,26 @@ BOOST_AUTO_TEST_CASE(flush_syncs_every_state_file_it_relies_on) {
     const auto dir = m_path_root / "durable";
     SetV2StatePersistDir(fs::PathToString(dir));
     std::set<fs::path> synced;
-    SetV2StateSyncObserverForTest([&synced](const std::filesystem::path &path) {
-        synced.insert(fs::PathFromString(path.string()));
+    // A file is synced under its temporary name, then renamed: a crash can
+    // then leave the old file or the whole new one, never a renamed file
+    // whose contents had not reached the disk.
+    size_t renamed_before_sync = 0;
+    SetV2StateSyncObserverForTest([&](const std::filesystem::path &path) {
+        const auto synced_path = fs::PathFromString(path.string());
+        if (synced_path.extension() == ".bin" && fs::exists(synced_path)) ++renamed_before_sync;
+        synced.insert(synced_path);
     });
     IndexedChain chain{200, 0x7700};
     chain.Extend(5);
+    const uint64_t full_flushes = GetV2StateFullFlushesForTest();
     BOOST_REQUIRE(FlushV2BlockStatesToDisk());
     chain.Extend(5);
     BOOST_REQUIRE(FlushV2BlockStatesToDisk());
     SetV2StateSyncObserverForTest(nullptr);
+    BOOST_CHECK_EQUAL(renamed_before_sync, 0U);
+    // Syncing a file hands it to the drive; one full flush of the drive's
+    // cache per flush makes them durable (F_FULLFSYNC on macOS).
+    BOOST_CHECK_EQUAL(GetV2StateFullFlushesForTest() - full_flushes, 2U);
     const BlockHash tip = chain.Tip().GetBlockHash();
     const auto expected = RootOf(tip);
 

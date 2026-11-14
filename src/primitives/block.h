@@ -264,6 +264,8 @@ std::string GetV2StatePersistDir();
 bool FlushV2BlockStatesToDisk();
 // Incremented whenever the state directory is replaced (SetV2StatePersistDir).
 uint64_t GetV2StateDirectoryGeneration();
+// Tests only: the full flushes of the drive's cache flushes have made.
+uint64_t GetV2StateFullFlushesForTest();
 // Tests only: called with each state file and directory a flush syncs.
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer);
 // Tests only: called when a load starts rebuilding trees from the files read.
