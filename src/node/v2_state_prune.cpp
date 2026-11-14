@@ -77,6 +77,7 @@ void V2StatePruner::Open(const fs::path &dir, bool reindex) {
     }
     m_pruned_height = dir.empty() ? 0 : ReadPrunedHeight(dir);
     m_sweep = m_pruned_height > 0;
+    m_kept_through = -1;
     if (this == &GetV2StatePruner() && gArgs.IsArgSet("-v2statepruneblocks")) {
         m_policy.unfinalized_depth = std::max<int>(1, gArgs.GetIntArg("-v2statepruneblocks", 1));
         m_policy.finalized_margin = std::min(m_policy.finalized_margin, m_policy.unfinalized_depth);
@@ -120,10 +121,12 @@ int V2StatePruner::BaseCandidate(const CBlockIndex &tip, const CBlockIndex *fina
 }
 
 void V2StatePruner::AfterFlush(const CBlockIndex &tip, const CBlockIndex *finalized,
-                               bool fast_sync_pivot, const node::BlockMap &index) {
-    if (fast_sync_pivot) return;
+                               int keep_through, const node::BlockMap &index) {
     std::unique_lock<std::mutex> lock(m_mutex);
     if (m_dir.empty() || m_removing) return;
+    // The files a fast-sync pivot kept below the base go once it is gone.
+    if (keep_through < m_kept_through) m_sweep = true;
+    m_kept_through = keep_through;
     // The newest checkpoint at or below the candidate height: a node that
     // flushes rarely may have skipped some interval heights, and the newest
     // may still be being written. Only a complete file can stand alone.
@@ -139,7 +142,7 @@ void V2StatePruner::AfterFlush(const CBlockIndex &tip, const CBlockIndex *finali
     if (!rising && !m_sweep) return;
     // After a restart, start from 0: a crash part way through a removal may
     // have left files below the recorded height.
-    const int from = m_sweep ? 0 : m_pruned_height;
+    const int from = std::max(m_sweep ? 0 : m_pruned_height, keep_through + 1);
     const int below = rising ? base : m_pruned_height;
 
     std::vector<BlockHash> doomed;

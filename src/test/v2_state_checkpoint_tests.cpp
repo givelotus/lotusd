@@ -599,7 +599,7 @@ BOOST_AUTO_TEST_CASE(pruning_removes_files_below_the_base) {
         BOOST_REQUIRE(FlushV2BlockStatesToDisk());
         BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
         checkpoints.WaitForIdle();
-        pruner.AfterFlush(chain.Tip(), finalized, false, IndexOf(chain, {{stale, 2}}));
+        pruner.AfterFlush(chain.Tip(), finalized, -1, IndexOf(chain, {{stale, 2}}));
         pruner.WaitForIdle();
     };
     while (chain.Tip().nHeight < 45) step(nullptr);
@@ -639,7 +639,7 @@ BOOST_AUTO_TEST_CASE(pruning_removes_files_below_the_base) {
         std::filesystem::copy_file(dir / fs::u8path(chain.Tip().GetBlockHash().GetHex() + ".bin"),
                                    dir / fs::u8path(hash.GetHex() + ".bin"));
     }
-    reopened.AfterFlush(chain.Tip(), nullptr, false, IndexOf(chain));
+    reopened.AfterFlush(chain.Tip(), nullptr, -1, IndexOf(chain));
     reopened.WaitForIdle();
     BOOST_CHECK_EQUAL(reopened.PrunedHeight(), 30);
     BOOST_CHECK(!HasFile(dir, stray_a));
@@ -651,9 +651,13 @@ BOOST_AUTO_TEST_CASE(pruning_removes_files_below_the_base) {
     fs::remove_all(dir);
 }
 
-// While a fast-sync pivot is installed its reverse peel still loads older
-// states, so nothing is pruned.
-BOOST_AUTO_TEST_CASE(no_pruning_with_a_fast_sync_pivot) {
+// While a fast-sync pivot is installed its reverse peel still loads the
+// states at and below it (the pivot, the peeled states and the one the peel
+// resumes from), so those files are kept; the states above the pivot are
+// pruned as usual, so a node that fast-synced does not keep every state
+// until its peel reaches genesis. Once the pivot is gone, the next prune
+// removes the kept files below the base too.
+BOOST_AUTO_TEST_CASE(fast_sync_pivot_and_the_states_below_it_are_kept) {
     const auto dir = m_path_root / "prune-pivot";
     SetV2StatePersistDir(fs::PathToString(dir));
     V2StateCheckpointer checkpoints{V2CheckpointPolicy{.max_blocks = 10, .min_bytes = 1ull << 40}};
@@ -662,17 +666,31 @@ BOOST_AUTO_TEST_CASE(no_pruning_with_a_fast_sync_pivot) {
                                        .interval = 10}};
     pruner.Open(dir);
     IndexedChain chain{100, 0x7d00};
+    const int pivot = 12;
     while (chain.Tip().nHeight < 45) {
         chain.Extend(1);
         BOOST_REQUIRE(FlushV2BlockStatesToDisk());
         BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
         checkpoints.WaitForIdle();
-        pruner.AfterFlush(chain.Tip(), nullptr, true, IndexOf(chain));
-        pruner.WaitForIdle();
+        if (chain.Tip().nHeight >= pivot) {
+            pruner.AfterFlush(chain.Tip(), nullptr, pivot, IndexOf(chain));
+            pruner.WaitForIdle();
+        }
     }
-    BOOST_CHECK_EQUAL(pruner.PrunedHeight(), 0);
-    BOOST_CHECK_EQUAL(pruner.FilesRemoved(), 0U);
-    BOOST_CHECK(HasFile(dir, chain.Tip().GetAncestor(2)->GetBlockHash()));
+    BOOST_CHECK_EQUAL(pruner.PrunedHeight(), 20);
+    for (int height = 1; height <= 45; ++height) {
+        const bool kept = height <= pivot || height >= 20;
+        BOOST_CHECK_MESSAGE(HasFile(dir, chain.Tip().GetAncestor(height)->GetBlockHash()) == kept,
+                            "height " << height << (kept ? " removed" : " kept"));
+    }
+    // Fast sync done: no pivot.
+    pruner.AfterFlush(chain.Tip(), nullptr, -1, IndexOf(chain));
+    pruner.WaitForIdle();
+    for (int height = 1; height <= 45; ++height) {
+        BOOST_CHECK_MESSAGE(HasFile(dir, chain.Tip().GetAncestor(height)->GetBlockHash()) ==
+                                (height >= 20),
+                            "height " << height << " after fast sync");
+    }
     SetV2StatePersistDir("");
     fs::remove_all(dir);
 }

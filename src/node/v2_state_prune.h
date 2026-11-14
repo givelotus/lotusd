@@ -33,9 +33,10 @@ class CBlockIndex;
  * The base is the newest checkpoint height (a multiple of the checkpoint
  * interval) at or below min(finalized height, tip - finalized_margin), or
  * at or below tip - unfinalized_depth when no block on the active chain is
- * finalized, and its file must be complete. Nothing is pruned while a
- * fast-sync pivot is installed (its reverse peel still loads older states).
- * A reorganization to a fork below the base is refused: it needs -reindex.
+ * finalized, and its file must be complete. While a fast-sync pivot is
+ * installed, the files at and below its height are kept: its reverse peel
+ * still loads those states. A reorganization to a fork below the base is
+ * refused: it needs -reindex.
  */
 struct V2PrunePolicy {
     /** Blocks the base stays below the tip when a block is finalized. */
@@ -69,11 +70,13 @@ public:
      * files of the blocks below it on a background thread. The
      * first call after Open also removes, in the same way, any files left
      * below the recorded height by a crash part way through a removal.
-     * `finalized` is the finalized block (or null); `fast_sync_pivot` says
-     * whether a fast-sync pivot is installed.
+     * `finalized` is the finalized block (or null). `keep_through` is the
+     * height of an installed fast-sync pivot, whose files at and below it
+     * are kept, or -1; the first call after the pivot is gone removes the
+     * files it kept below the base.
      */
-    void AfterFlush(const CBlockIndex &tip, const CBlockIndex *finalized,
-                    bool fast_sync_pivot, const node::BlockMap &index);
+    void AfterFlush(const CBlockIndex &tip, const CBlockIndex *finalized, int keep_through,
+                    const node::BlockMap &index);
 
     /** The files of blocks below this height may be gone (0: none). */
     int PrunedHeight() const;
@@ -103,6 +106,8 @@ private:
     int m_pruned_height{0};
     /** Files below m_pruned_height may remain from a crash (set by Open). */
     bool m_sweep{false};
+    /** The last call's keep_through. */
+    int m_kept_through{-1};
     bool m_removing{false};
     uint64_t m_removed{0};
     std::thread m_worker;
