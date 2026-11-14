@@ -3756,6 +3756,11 @@ void PeerManagerImpl::BlockConnected(
     }
     m_mempool.withOrphanage([&pblock](TxOrphanage &orphanage) {
         orphanage.EraseForBlock(*pblock);
+
+        for (const CTransactionRef &ptx : pblock->vtx) {
+            // Reconsider potential child transactions.
+            orphanage.AddChildrenToWorkSet(*ptx);
+        }
     });
     m_mempool.withConflicting([&pblock](TxConflicting &conflicting) {
         conflicting.EraseForBlock(*pblock);
