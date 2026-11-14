@@ -1,5 +1,5 @@
 // Copyright (c) 2026 The Lotus developers
-// Parameterized P05/P06/C16 arithmetic review model; not block validation.
+// Parameterized resource-cost, issuance and money-limit arithmetic; not block validation.
 #ifndef LOTUS_V2_MONETARY_H
 #define LOTUS_V2_MONETARY_H
 

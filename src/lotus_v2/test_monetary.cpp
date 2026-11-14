@@ -98,7 +98,7 @@ void HandCalculated() {
     Check(TransactionEffectiveCost(3, P) == 4 &&
           TransactionEffectiveCost(4, P) == 6 &&
           BlockEffectiveCost(5, {3, 4}, P) == 15 &&
-          RequiredBlockBurn(8, 4, P) == 6, "P05 parabolic algebra");
+          RequiredBlockBurn(8, 4, P) == 6, "parabolic burn algebra");
     auto base = Step(State(9, 200, 9, 8), {}, 0, 0, 8, 8);
     auto strict = Step(State(9, 200, 9, 8), {}, 0, 0, 8, 64);
     Check(base.state.ema_block_cost == 8 && strict.state.ema_block_cost == 8 &&
