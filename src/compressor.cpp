@@ -147,8 +147,8 @@ bool DecompressScript(CScript &script, unsigned int nSize,
 // * if e==9, we only know the resulting number is not zero, so output 1 + 10*(n
 // - 1) + 9
 // (this is decodable, as d is in [1-9] and e is in [0-9])
-uint64_t CompressAmount(Amount amt) {
-    uint64_t n = amt / SATOSHI;
+CompressedAmount CompressAmount(Amount amt) {
+    CompressedAmount n = amt / SATOSHI;
     if (n == 0) {
         return 0;
     }
@@ -167,7 +167,7 @@ uint64_t CompressAmount(Amount amt) {
     }
 }
 
-Amount DecompressAmount(uint64_t x) {
+std::optional<Amount> DecompressAmount(CompressedAmount x) {
     // x = 0  OR  x = 1+10*(9*n + d - 1) + e  OR  x = 1+10*(n - 1) + 9
     if (x == 0) {
         return Amount::zero();
@@ -176,19 +176,32 @@ Amount DecompressAmount(uint64_t x) {
     // x = 10*(9*n + d - 1) + e
     int e = x % 10;
     x /= 10;
-    uint64_t n = 0;
+    CompressedAmount n = 0;
+    constexpr CompressedAmount max = MAX_MONEY / SATOSHI;
     if (e < 9) {
         // x = 9*n + d - 1
         int d = (x % 9) + 1;
         x /= 9;
         // x = n
+        if (x > max / 10) {
+            return std::nullopt;
+        }
         n = x * 10 + d;
     } else {
+        if (x >= max) {
+            return std::nullopt;
+        }
         n = x + 1;
     }
     while (e) {
+        if (n > max / 10) {
+            return std::nullopt;
+        }
         n *= 10;
         e--;
+    }
+    if (n > max) {
+        return std::nullopt;
     }
     return int64_t(n) * SATOSHI;
 }

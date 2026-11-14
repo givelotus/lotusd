@@ -30,7 +30,8 @@ void ValidateProfile(const MonetaryProfile &p) {
     Require(WorkInteger(p.genesis_work) != 0, "zero genesis work anchor");
     Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
     Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
-    Require(p.min_fee_per_kb == 1000, "P05 byte fee rate");
+    Require(p.min_fee_per_kb > 0, "byte fee rate");
+    Require(p.tail_max <= MAX_NATIVE_AMOUNT, "tail maximum above MAX_MONEY");
 }
 Int WorkInteger(const Hash &work) {
     Int value = 0;
@@ -91,12 +92,21 @@ uint64_t AbsoluteTail(const MonetaryProfile &profile, const MonetaryInteger &wor
     return AsU64(std::min(Int(profile.tail_max), std::max(Int(profile.tail_min), raw)), "tail width");
 }
 
+bool WithinIssuanceBound(const MonetaryProfile &profile,
+                         uint64_t initial_reserve) {
+    return Int(initial_reserve) +
+               Int(ISSUANCE_BOUND_BLOCKS) * profile.tail_max <
+           MAX_NATIVE_AMOUNT;
+}
+
 MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value) {
     ValidateProfile(profile);
     ValidateState(initial);
     Require(coinbase_native_value == 0, "genesis native issuance");
+    Require(WithinIssuanceBound(profile, initial.bootstrap_reserve),
+            "issuance bound reaches MAX_MONEY");
     Require(initial.tail_subsidy >= profile.tail_min &&
             initial.tail_subsidy <= profile.tail_max, "initial tail bounds");
     Require(initial.tail_subsidy == profile.genesis_tail && initial.prev_work == profile.genesis_work, "genesis anchor mismatch");

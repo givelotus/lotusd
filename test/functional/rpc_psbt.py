@@ -530,8 +530,9 @@ class PSBTTest(BitcoinTestFramework):
         self.log.info(
             "PSBT with invalid values should have error message and Creator as next"
         )
+        # Its input's value is 2^62 + 1 atoms, one more than MAX_MONEY.
         analysis = self.nodes[0].analyzepsbt(
-            "cHNidP8BAHECAAAAAfA00BFgAm6tp86RowwH6BMImQNL5zXUcTT97XoLGz0BAAAAAAD/////AgD5ApUAAAAAFgAUKNw0x8HRctAgmvoevm4u1SbN7XL87QKVAAAAABYAFPck4gF7iL4NL4wtfRAKgQbghiTUAAAAAAABAB8AgIFq49AHABYAFJUDtxf2PHo641HEOBOAIvFMNTr2AAAA"
+            "cHNidP8BAHECAAAAAfA00BFgAm6tp86RowwH6BMImQNL5zXUcTT97XoLGz0BAAAAAAD/////AgD5ApUAAAAAFgAUKNw0x8HRctAgmvoevm4u1SbN7XL87QKVAAAAABYAFPck4gF7iL4NL4wtfRAKgQbghiTUAAAAAAABAB8BAAAAAAAAQBYAFJUDtxf2PHo641HEOBOAIvFMNTr2AAAA"
         )
         assert_equal(analysis["next"], "creator")
         assert_equal(analysis["error"], "PSBT is not valid. Input 0 has invalid value")
@@ -542,8 +543,9 @@ class PSBTTest(BitcoinTestFramework):
         analysis = self.nodes[0].analyzepsbt(finalizers[0]["finalize"])
         assert_equal(analysis["next"], "finalizer")
 
+        # Its first output's value is 2^62 + 1 atoms, one more than MAX_MONEY.
         analysis = self.nodes[0].analyzepsbt(
-            "cHNidP8BAHECAAAAAfA00BFgAm6tp86RowwH6BMImQNL5zXUcTT97XoLGz0BAAAAAAD/////AgCAgWrj0AcAFgAUKNw0x8HRctAgmvoevm4u1SbN7XL87QKVAAAAABYAFPck4gF7iL4NL4wtfRAKgQbghiTUAAAAAAABAB8A8gUqAQAAABYAFJUDtxf2PHo641HEOBOAIvFMNTr2AAAA"
+            "cHNidP8BAHECAAAAAfA00BFgAm6tp86RowwH6BMImQNL5zXUcTT97XoLGz0BAAAAAAD/////AgEAAAAAAABAFgAUKNw0x8HRctAgmvoevm4u1SbN7XL87QKVAAAAABYAFPck4gF7iL4NL4wtfRAKgQbghiTUAAAAAAABAB8A8gUqAQAAABYAFJUDtxf2PHo641HEOBOAIvFMNTr2AAAA"
         )
         assert_equal(analysis["next"], "creator")
         assert_equal(analysis["error"], "PSBT is not valid. Output amount invalid")

@@ -33,7 +33,7 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx) {
         // Check for a UTXO
         CTxOut utxo;
         if (psbtx.GetInputUTXO(utxo, i)) {
-            if (!MoneyRange(utxo.nValue) || !MoneyRange(in_amt + utxo.nValue)) {
+            if (!MoneySum(in_amt, utxo.nValue)) {
                 result.SetInvalid(strprintf(
                     "PSBT is not valid. Input %u has invalid value", i));
                 return result;
@@ -99,11 +99,8 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx) {
         Amount out_amt =
             std::accumulate(psbtx.tx->vout.begin(), psbtx.tx->vout.end(),
                             Amount::zero(), [](Amount a, const CTxOut &b) {
-                                if (!MoneyRange(a) || !MoneyRange(b.nValue) ||
-                                    !MoneyRange(a + b.nValue)) {
-                                    return -1 * SATOSHI;
-                                }
-                                return a += b.nValue;
+                                return MoneySum(a, b.nValue)
+                                    .value_or(-1 * SATOSHI);
                             });
         if (!MoneyRange(out_amt)) {
             result.SetInvalid(
