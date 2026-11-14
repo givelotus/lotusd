@@ -30,6 +30,7 @@
 #include <node/snapshot.h>
 #include <net.h>
 #include <node/context.h>
+#include <lotus_v2/node_profile.h>
 #include <node/miner.h>
 #include <node/mining_pool.h>
 #include <policy/block/rtt.h>
@@ -1496,20 +1497,12 @@ static RPCHelpMan getblocktemplate() {
                         snap->time + 2 * consensusParams.nPowTargetSpacing) {
                     nBits = UintToArith256(consensusParams.powLimit).GetCompact();
                 }
-                const Amount coinbasevalue = tmpl.block_reward;
-
                 CMutableTransaction coinbaseTx = node::CreateCoinbaseShell(
                     gbt_options.coinbase_version, tmpl.prev_block_hash,
                     int(tmpl.next_height));
-                coinbaseTx.vout.resize(1);
-                coinbaseTx.vout[0] = coinbase_output;
-                coinbaseTx.vout[0].nValue = coinbasevalue;
 
                 std::vector<CScript> stakingRewardsPayoutScripts;
-                const Amount stakingRewardsAmountVal =
-                    GetStakingRewardsAmount(coinbasevalue);
-                const int64_t stakingRewardsAmount =
-                    stakingRewardsAmountVal / SATOSHI;
+                node::CoinbasePayees payees;
                 if (node.avalanche &&
                     gArgs.GetBoolArg("-avalanchestakingrewards",
                                      consensusParams.enableStakingRewards)) {
@@ -1517,24 +1510,29 @@ static RPCHelpMan getblocktemplate() {
                             tmpl.prev_block_hash,
                             stakingRewardsPayoutScripts) &&
                         !stakingRewardsPayoutScripts.empty()) {
-                        coinbaseTx.vout[0].nValue -= stakingRewardsAmountVal;
-                        coinbaseTx.vout.emplace_back(
-                            stakingRewardsAmountVal,
-                            stakingRewardsPayoutScripts[0]);
+                        payees.staking = stakingRewardsPayoutScripts[0];
                     } else {
                         stakingRewardsPayoutScripts.clear();
                     }
                 }
 
-                node::SetCoinbaseOutputs(coinbaseTx,
-                                         std::vector<CTxOut>(coinbaseTx.vout));
-                node::PadCoinbaseToMinSize(coinbaseTx);
+                // The roots give the block's expiry sweep, whose bounty the
+                // coinbase may claim.
+                tmpl.EnsureRoots();
+                const node::CoinbaseShares shares = node::PayCoinbaseShares(
+                    coinbaseTx, coinbase_output, payees, tmpl.non_coinbase_txs,
+                    tmpl.tx_fees, nBits, tmpl.tip_mon_state,
+                    tmpl.v2_base_state.expired_sweep.size());
+                const int64_t stakingRewardsAmount = shares.staking / SATOSHI;
+                if (shares.staking == Amount::zero()) {
+                    stakingRewardsPayoutScripts.clear();
+                }
+                Amount coinbasevalue = CTransaction(coinbaseTx).GetValueOut();
                 const uint64_t coinbaseSize = ::GetSerializeSize(coinbaseTx);
                 const CTransaction coinbaseConst(coinbaseTx);
 
                 // Compute merkle root in 2 BLAKE3 hashes from pre-computed
-                // Subtree A root (resolved lazily on the snapshot if needed).
-                tmpl.EnsureRoots();
+                // Subtree A root.
                 lotus::v2::TxIdentityPair cb_pair{};
                 const uint256 cb_hash = coinbaseConst.GetHash();
                 const TxId cb_id = coinbaseConst.GetId();
@@ -1874,7 +1872,8 @@ static RPCHelpMan getblocktemplate() {
                 IsStakingRewardsActivated(consensusParams, pindexPrev)) {
                 if (!node.avalanche->getStakingRewardWinners(
                         pindexPrev->GetBlockHash(),
-                        stakingRewardsPayoutScripts)) {
+                        stakingRewardsPayoutScripts) ||
+                    stakingRewardsAmount == 0) {
                     stakingRewardsPayoutScripts.clear();
                 }
             }

@@ -14,7 +14,9 @@
 #include <config.h>
 #include <consensus/validation.h>
 #include <net_processing.h>
+#include <lotus_v2/monetary.h>
 #include <node/miner.h>
+#include <primitives/block.h>
 #include <policy/block/parkingpolicy.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
@@ -79,7 +81,7 @@ BOOST_FIXTURE_TEST_CASE(stakecontender_computeid, TestChain100Setup) {
     ProofId proofid1 = ProofId::fromHex(
         "979dbc3b1351ee12f91f537e04e61fdf93a73d5ebfc317bccd12643b8be87b02");
     BOOST_CHECK_EQUAL(
-        "cb1085c5496d3a652f501d80b146229bc64d78b5fe4eaa0ba508c8b5ce2051b1",
+        "ce2ec3a16a8465fe5460ce3a55d30920557e251ba560bc790dde2a54b7bc6a1d",
         StakeContenderId(chaintip->GetAncestor(0)->GetBlockHash(), proofid1)
             .ToString());
 
@@ -130,21 +132,19 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
                                              << OP_EQUALVERIFY << OP_CHECKSIG;
 
     const Amount blockSubsidy =
-        GetBlockSubsidy(chaintip->nHeight + 1, consensusParams);
-    const Amount expectedStakerShare = GetStakingRewardsAmount(blockSubsidy);
-    const Amount expectedTreasuryShare = GetTreasuryRewardsAmount(blockSubsidy);
-    BOOST_CHECK_EQUAL(expectedStakerShare, (25 * blockSubsidy) / 100);
-    BOOST_CHECK_EQUAL(expectedTreasuryShare, (25 * blockSubsidy) / 100);
+        GetBlockSubsidy(chaintip);
 
-    // Set staker and treasury winners for chaintip
+    // Set staker and treasury winners for chaintip. The slate's committed
+    // value fixes only its proportions.
     BOOST_CHECK(m_node.avalanche->setStakingRewardWinners(
         chaintip, std::vector<CScript>{stakerScript}));
     BOOST_CHECK(m_node.avalanche->setTreasuryRewardWinner(
         chaintip,
-        std::vector<CTxOut>{CTxOut(expectedTreasuryShare, treasuryScript)}));
+        std::vector<CTxOut>{
+            CTxOut(GetTreasuryRewardsAmount(blockSubsidy), treasuryScript)}));
 
     // 1. Before quorum is established:
-    // - CreateNewBlock gives 100% of blockSubsidy to miner
+    // - CreateNewBlock gives the miner all the coinbase may claim
     // - StakingRewardsPolicy passes without enforcing staker output
     BOOST_CHECK(!m_node.avalanche->isQuorumEstablished());
     const BlockHash dummyBlockHash(uint256S("01"));
@@ -156,15 +156,17 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
         BOOST_REQUIRE(ptemplate != nullptr);
         const CTransaction &cb = *ptemplate->block.vtx[0];
         BOOST_CHECK_EQUAL(cb.vout.size(), 1U);
-        BOOST_CHECK_EQUAL(cb.vout[0].nValue, blockSubsidy);
+        BOOST_CHECK_EQUAL(cb.vout[0].nValue,
+                          ptemplate->coinbaseShares.claim.limit);
 
         CBlockIndex blockIdx;
         blockIdx.phashBlock = &dummyBlockHash;
         blockIdx.nHeight = chaintip->nHeight + 1;
         blockIdx.pprev = chaintip;
         BlockPolicyValidationState policyState;
-        StakingRewardsPolicy policy(*m_node.avalanche, consensusParams,
-                                    blockIdx, ptemplate->block, blockSubsidy);
+        StakingRewardsPolicy policy(
+            *m_node.avalanche, consensusParams, blockIdx, ptemplate->block,
+            ptemplate->coinbaseShares.claim.share_basis);
         BOOST_CHECK(policy(policyState));
         BOOST_CHECK(policyState.IsValid());
     }
@@ -181,7 +183,9 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
     BOOST_CHECK(m_node.avalanche->isQuorumEstablished());
 
     // 3. With quorum established:
-    // - CreateNewBlock splits coinbase 50% miner / 25% staker / 25% treasury
+    // - CreateNewBlock splits the coinbase's share basis R 50% miner / 25%
+    //   staker / 25% treasury. A coinbase-only block leaves K unclaimed, so
+    //   R < S and the treasury gets exactly floor(25 R / 100).
     std::unique_ptr<node::CBlockTemplate> validTemplate;
     {
         validTemplate =
@@ -189,11 +193,14 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
                                  m_node.mempool.get(), m_node.avalanche.get())
                 .CreateNewBlock(CTxOut(Amount::zero(), minerScript));
         BOOST_REQUIRE(validTemplate != nullptr);
+        const Amount R = validTemplate->coinbaseShares.claim.share_basis;
+        BOOST_CHECK(R < blockSubsidy);
+        const Amount expectedStakerShare = (25 * R) / 100;
+        const Amount expectedTreasuryShare = (25 * R) / 100;
         const CTransaction &cb = *validTemplate->block.vtx[0];
         BOOST_REQUIRE_EQUAL(cb.vout.size(), 3U);
         BOOST_CHECK_EQUAL(cb.vout[0].nValue,
-                          blockSubsidy - expectedStakerShare -
-                              expectedTreasuryShare);
+                          R - expectedStakerShare - expectedTreasuryShare);
         BOOST_CHECK(CoinbaseOutputPaysScript(cb.vout[0], minerScript));
         BOOST_CHECK_EQUAL(cb.vout[1].nValue, expectedStakerShare);
         BOOST_CHECK(CoinbaseOutputPaysScript(cb.vout[1], stakerScript));
@@ -206,8 +213,7 @@ BOOST_FIXTURE_TEST_CASE(staking_rewards_policy_and_coinbase_split,
         blockIdx.pprev = chaintip;
         BlockPolicyValidationState policyState;
         StakingRewardsPolicy stakerPolicy(*m_node.avalanche, consensusParams,
-                                          blockIdx, validTemplate->block,
-                                          blockSubsidy);
+                                          blockIdx, validTemplate->block, R);
         BOOST_CHECK(stakerPolicy(policyState));
         BOOST_CHECK(policyState.IsValid());
     }

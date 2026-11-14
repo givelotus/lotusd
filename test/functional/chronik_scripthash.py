@@ -18,7 +18,7 @@ from test_framework.blocktools import (
 )
 from test_framework.chronik.test_data import GENESIS_NATIVE_OUTPUT
 from test_framework.hash import hex_be_sha256
-from test_framework.messages import XEC, CTransaction, FromHex, ToHex
+from test_framework.messages import CTransaction, FromHex, ToHex
 from test_framework.p2p import P2PDataStore
 from test_framework.script import CScript
 from test_framework.test_framework import BitcoinTestFramework
@@ -134,7 +134,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
                         ),
                         block_height=0,
                         is_coinbase=True,
-                        sats=5000 * XEC,
+                        sats=0,
                         is_final=False,
                     )
                 ],

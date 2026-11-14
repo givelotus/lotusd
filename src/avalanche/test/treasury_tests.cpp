@@ -18,6 +18,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <protocol.h>
+#include <random.h>
 #include <script/script.h>
 #include <validation.h>
 
@@ -136,7 +137,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_policy_and_voting,
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
 
     const Amount blockSubsidy =
-        GetBlockSubsidy(chaintip->nHeight + 1, consensusParams);
+        GetBlockSubsidy(chaintip);
     const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
     BOOST_CHECK_EQUAL(treasuryReward, (25 * blockSubsidy) / 100);
 
@@ -487,7 +488,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_stake_tally, AvalancheTestChain100Setup) {
         WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip());
     const BlockHash tipHash = chaintip->GetBlockHash();
     const Amount reward = GetTreasuryRewardsAmount(
-        GetBlockSubsidy(chaintip->nHeight + 1, params));
+        GetBlockSubsidy(chaintip));
 
     const CScript scriptA = CScript() << OP_DUP << OP_HASH160
                                       << std::vector<uint8_t>(20, 0xaa)
@@ -602,7 +603,7 @@ BOOST_FIXTURE_TEST_CASE(treasury_proportional_outputs,
     BOOST_REQUIRE(chaintip != nullptr);
 
     const Amount blockSubsidy =
-        GetBlockSubsidy(chaintip->nHeight + 1, consensusParams);
+        GetBlockSubsidy(chaintip);
     const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
 
     const CScript scriptA = CScript() << OP_DUP << OP_HASH160
