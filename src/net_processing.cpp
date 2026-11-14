@@ -4487,6 +4487,9 @@ void PeerManagerImpl::DrainRelayQueue() {
     // Relay peers (handshake complete, accepting transactions), and for
     // each whether it lacks each queued transaction: not in its known
     // filter, or stalled in avalanche for it. One lock per peer per tick.
+    // A transaction stalled for any peer is being re-relayed so the quorum
+    // can poll it again, so it goes to every peer that lacks it.
+    std::vector<bool> stalled(batch.size());
     struct Target {
         NodeId id;
         Peer::TxRelay *relay;
@@ -4513,9 +4516,14 @@ void PeerManagerImpl::DrainRelayQueue() {
             Target target{id, relay, std::vector<bool>(batch.size()), {}};
             for (size_t i = 0; i < batch.size(); ++i) {
                 const TxId &txid = batch[i].txid;
+                const bool is_stalled{
+                    relay->m_avalanche_stalled_txids.count(txid) > 0};
+                if (is_stalled) {
+                    stalled[i] = true;
+                }
                 target.lacks[i] =
                     !relay->m_tx_inventory_known_filter.contains(txid) ||
-                    relay->m_avalanche_stalled_txids.count(txid) > 0;
+                    is_stalled;
             }
             peers.push_back(peer);
             targets.push_back(std::move(target));
@@ -4592,7 +4600,7 @@ void PeerManagerImpl::DrainRelayQueue() {
             }
         }
         std::fill(chosen.begin(), chosen.end(), false);
-        if (batch[i].local || candidates.size() <= fanout) {
+        if (batch[i].local || stalled[i] || candidates.size() <= fanout) {
             for (const size_t t : candidates) {
                 chosen[t] = true;
             }
@@ -6026,7 +6034,8 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
                              "Force relaying tx {txid} from peer={peer_id}")
                     .Field(BCLog::LogField::TxId, tx.GetId())
                     .Field(BCLog::LogField::PeerId, pfrom.GetId());
-                RelayTransaction(tx.GetId());
+                // Forced relay goes to every peer, like a local transaction.
+                RelayTransactionBatch({&ptx, 1}, /*is_local=*/true);
             }
         }
 

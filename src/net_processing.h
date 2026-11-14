@@ -97,7 +97,9 @@ NextRelayTick(std::chrono::microseconds now,
  * announced to clamp(max(min, ceil(pct x relay peers)), min, max) peers,
  * picked uniformly among those not known to have it (-txrelayfanoutmin,
  * -txrelayfanoutpct, -txrelayfanoutmax). Transactions this node
- * originated (wallet, RPC) go to every relay peer.
+ * originated (wallet, RPC), transactions re-relayed after an Avalanche
+ * stall and transactions force-relayed for a forcerelay peer go to every
+ * relay peer.
  */
 static constexpr size_t DEFAULT_TXRELAY_FANOUT_MIN{8};
 static constexpr double DEFAULT_TXRELAY_FANOUT_PCT{0.25};
@@ -280,7 +282,8 @@ public:
 
     /**
      * Queue a transaction for relay. At the next relay tick it is announced
-     * to a fan-out of peers (to every peer if this node originated it).
+     * to a fan-out of peers (to every peer if this node originated it or it
+     * stalled in Avalanche).
      */
     virtual void RelayTransaction(const TxId &txid) = 0;
 
