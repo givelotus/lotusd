@@ -14,6 +14,7 @@ from test_framework.address import (
 from test_framework.blocktools import (
     COINBASE_MATURITY,
     GENESIS_CB_PK,
+    coinbase_atoms,
     create_block,
     create_coinbase,
 )
@@ -79,7 +80,6 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         from test_framework.chronik.client import pb
 
         # Test Genesis pubkey UTXO
-        coinvalue = 5000000000
         genesis_utxos = pb.ScriptUtxos(
             script=bytes.fromhex(f"41{GENESIS_CB_PK}ac"),
             # Genesis is a native output; this legacy P2PK has no UTXOs.
@@ -97,6 +97,7 @@ class ChronikScriptUtxosTest(BitcoinTestFramework):
         coinblockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_P2SH_OP_TRUE)[0]
         coinblock = node.getblock(coinblockhash)
         cointx = coinblock["tx"][0]
+        coinvalue = coinbase_atoms(node, coinblockhash)
 
         assert_equal(
             chronik.script(script_type, p2sh_op_true_payload_hex).utxos().ok(),
