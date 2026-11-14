@@ -5,7 +5,11 @@
 
 from decimal import Decimal
 
-from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    coinbase_reward,
+    coinbase_rewards,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -14,11 +18,10 @@ from test_framework.util import (
     get_auth_cookie,
 )
 
-# The block reward of coinbaseoutput.nValue (5,000 XPI) per block matures after
-# COINBASE_MATURITY (100) blocks. Therefore, after mining 101 blocks we expect
-# node 0 to have a balance of (BLOCKS - COINBASE_MATURITY) * 5,000 XPI per block.
+# A block reward matures after COINBASE_MATURITY (100) blocks. Therefore, after
+# mining 101 blocks we expect node 0 to hold the rewards of the first
+# BLOCKS - COINBASE_MATURITY blocks.
 BLOCKS = COINBASE_MATURITY + 1
-BALANCE = (BLOCKS - 100) * 5000
 
 JSON_PARSING_ERROR = "error: Error parsing JSON: foo"
 BLOCKS_VALUE_OF_ZERO = (
@@ -39,6 +42,7 @@ class TestBitcoinCli(BitcoinTestFramework):
     def run_test(self):
         """Main test logic"""
         self.generate(self.nodes[0], BLOCKS)
+        BALANCE = coinbase_rewards(self.nodes[0], 1, BLOCKS - COINBASE_MATURITY)
 
         self.log.info(
             "Compare responses from getblockchaininfo RPC and `bitcoin-cli"
@@ -190,7 +194,7 @@ class TestBitcoinCli(BitcoinTestFramework):
             # wallets.
             wallets = [self.default_wallet_name, "Encrypted", "secret"]
             amounts = [
-                BALANCE + Decimal("999.99955"),
+                None,
                 Decimal(900),
                 Decimal(3100),
             ]
@@ -203,12 +207,22 @@ class TestBitcoinCli(BitcoinTestFramework):
             rpcwallet3 = f"-rpcwallet={wallets[2]}"
             w1.walletpassphrase(password, self.rpc_timeout)
             w2.encryptwallet(password)
-            w1.sendtoaddress(w2.getnewaddress(), amounts[1])
-            w1.sendtoaddress(w3.getnewaddress(), amounts[2])
+            sends = [
+                w1.sendtoaddress(w2.getnewaddress(), amounts[1]),
+                w1.sendtoaddress(w3.getnewaddress(), amounts[2]),
+            ]
+            fees = sum(w1.gettransaction(txid)["fee"] for txid in sends)
 
-            # Mine a block to confirm; adds a block reward (50 BTC) to the
+            # Mine a block to confirm; one more coinbase matures in the
             # default wallet.
             self.generate(self.nodes[0], 1)
+            amounts[0] = (
+                BALANCE
+                + coinbase_reward(self.nodes[0], BLOCKS + 1 - COINBASE_MATURITY)
+                - amounts[1]
+                - amounts[2]
+                + fees
+            )
 
             self.log.info(
                 "Test -getinfo with multiple wallets and -rpcwallet returns specified"

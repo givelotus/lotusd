@@ -1719,59 +1719,102 @@ bool ImportV2BlockStateCoinsAndMonetary(
     return true;
 }
 
-lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
-    const CBlock &block,
-    const lotus::v2::MonetaryState &parent_mon_state) {
-    std::vector<uint64_t> tx_linear_costs;
-    tx_linear_costs.reserve(block.vtx.size());
-    for (const auto &ptx : block.vtx) {
-        const CTransaction &tx = *ptx;
-        const uint64_t linear_cost =
-            ::GetSerializeSize(tx) +
-            uint64_t(tx.vin.size() * 64 + tx.vout.size() * 64);
-        tx_linear_costs.push_back(linear_cost);
-    }
-    lotus::v2::Hash pow_limit{};
-    pow_limit.fill(0xff);
-    lotus::v2::Hash target_hash{};
-    lotus::v2::MonetaryInteger work = 2;
-    if (lotus::v2::DecodeTarget(block.nBits, pow_limit, target_hash)) {
-        lotus::v2::MonetaryInteger target_int = 0;
-        for (size_t i = target_hash.size(); i > 0; --i) {
-            target_int <<= 8;
-            target_int += target_hash[i - 1];
-        }
-        work = (lotus::v2::MonetaryInteger(1) << 256) / (target_int + 1);
-        if (work == 0) {
-            work = 1;
-        }
-    }
-    const lotus::v2::MonetaryInteger envelope_cost =
-        138 + uint64_t(block.vtx.size()) * 64;
-    const lotus::v2::MonetaryInteger block_cost = lotus::v2::BlockEffectiveCost(
-        envelope_cost, tx_linear_costs, NodeV2MonetaryProfile());
-    const lotus::v2::MonetaryInteger capped_cost =
-        (lotus::v2::RequiredBlockBurn(block_cost,
-                                      parent_mon_state.ema_block_cost,
-                                      NodeV2MonetaryProfile()) >
-         parent_mon_state.tail_subsidy)
-            ? lotus::v2::MonetaryInteger(NodeV2MonetaryProfile().ema_min)
-            : block_cost;
-    const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        NodeV2MonetaryProfile(), parent_mon_state, work, {},
-        /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
-        /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, capped_cost,
-        capped_cost);
-    return transition.state;
-}
+namespace {
+struct V2BlockMonetaryInputs {
+    std::vector<lotus::v2::MonetaryOrdinaryTx> transactions;
+    lotus::v2::MonetaryInteger coinbase_outputs{0};
+    lotus::v2::MonetaryInteger coinbase_burn{0};
+    uint64_t coinbase_bytes{0};
+    uint64_t frame_prefix_bytes{0};
+    lotus::v2::MonetaryInteger block_cost{0};
+};
 
-Amount V2OrdinaryFeeFloor(const CTransaction &tx) {
-    uint32_t tokens = 0;
+// Native output value and explicit burn of a transaction. Token outputs carry
+// token amounts, not native value, and are counted instead.
+void NativeOutputs(const CTransaction &tx,
+                   lotus::v2::MonetaryInteger &outputs,
+                   lotus::v2::MonetaryInteger &burn, uint32_t &tokens) {
+    outputs = 0;
+    burn = 0;
+    tokens = 0;
     for (const CTxOut &out : tx.vout) {
         if ((out.nFlags & 0x01) != 0) {
             ++tokens;
+            continue;
+        }
+        outputs += out.nValue / SATOSHI;
+        if ((out.nFlags & 0x02) != 0) {
+            burn += out.nValue / SATOSHI;
         }
     }
+}
+
+V2BlockMonetaryInputs
+CollectV2BlockMonetaryInputs(const CTransaction &coinbase,
+                             std::span<const CTransactionRef> transactions,
+                             std::span<const Amount> tx_fees) {
+    if (tx_fees.size() != transactions.size()) {
+        throw std::invalid_argument("block fee records");
+    }
+    V2BlockMonetaryInputs inputs;
+    inputs.transactions.reserve(transactions.size());
+    std::vector<uint64_t> linear_costs;
+    linear_costs.reserve(transactions.size() + 1);
+    for (size_t i = 0; i <= transactions.size(); ++i) {
+        const CTransaction &tx = i == 0 ? coinbase : *transactions[i - 1];
+        const uint64_t size = ::GetSerializeSize(tx);
+        inputs.frame_prefix_bytes += GetSizeOfCompactSize(size);
+        linear_costs.push_back(StandInLinearCost(tx));
+        lotus::v2::MonetaryInteger outputs, burn;
+        uint32_t tokens;
+        NativeOutputs(tx, outputs, burn, tokens);
+        if (i == 0) {
+            inputs.coinbase_outputs = outputs;
+            inputs.coinbase_burn = burn;
+            inputs.coinbase_bytes = size;
+            continue;
+        }
+        const Amount fee = tx_fees[i - 1];
+        if (fee < Amount::zero() || tokens > 65535) {
+            throw std::invalid_argument("ordinary fee record");
+        }
+        lotus::v2::MonetaryOrdinaryTx record;
+        record.native_outputs = outputs;
+        record.native_inputs = outputs + fee / SATOSHI;
+        record.serialized_bytes = size;
+        record.token_outputs = static_cast<uint16_t>(tokens);
+        record.explicit_native_burn = burn;
+        inputs.transactions.push_back(std::move(record));
+    }
+    inputs.block_cost = V2BlockCost(linear_costs);
+    return inputs;
+}
+} // namespace
+
+lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
+    const CBlock &block, const lotus::v2::MonetaryState &parent_mon_state,
+    std::span<const Amount> tx_fees, size_t expired_swept_count,
+    Amount expired_burned) {
+    if (block.vtx.empty()) {
+        throw std::invalid_argument("block without coinbase");
+    }
+    const V2BlockMonetaryInputs inputs = CollectV2BlockMonetaryInputs(
+        *block.vtx[0], std::span(block.vtx).subspan(1), tx_fees);
+    if (expired_burned < Amount::zero()) {
+        throw std::invalid_argument("expired burned atoms width");
+    }
+    return lotus::v2::AdvanceMonetary(
+        NodeV2MonetaryProfile(), parent_mon_state, V2WorkFromBits(block.nBits),
+        inputs.transactions, inputs.coinbase_outputs, inputs.coinbase_burn,
+        inputs.coinbase_bytes, inputs.frame_prefix_bytes, inputs.block_cost,
+        inputs.block_cost, expired_swept_count,
+        lotus::v2::MonetaryInteger(expired_burned / SATOSHI));
+}
+
+Amount V2OrdinaryFeeFloor(const CTransaction &tx) {
+    lotus::v2::MonetaryInteger outputs, burn;
+    uint32_t tokens;
+    NativeOutputs(tx, outputs, burn, tokens);
     const lotus::v2::MonetaryInteger floor = lotus::v2::OrdinaryFeeFloor(
         ::GetSerializeSize(tx), tokens, NodeV2MonetaryProfile());
     if (floor > lotus::v2::MonetaryInteger(MAX_MONEY / SATOSHI)) {
@@ -1806,6 +1849,49 @@ V2BlockExpiredSweep(const std::shared_ptr<const SmtNode> &utxo_root,
         utxo_root, nHeight, lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK,
         /*leaf_visits=*/nullptr,
         [&](const lotus::v2::Outpoint &op) { return spent.count(op) > 0; });
+}
+
+static Amount ClaimAmount(const lotus::v2::MonetaryInteger &atoms,
+                          const char *what) {
+    if (atoms < 0 || atoms > lotus::v2::MonetaryInteger(MAX_MONEY / SATOSHI)) {
+        throw std::invalid_argument(what);
+    }
+    return atoms.convert_to<int64_t>() * SATOSHI;
+}
+
+V2CoinbaseClaim V2CoinbaseClaimOf(const CTransaction &coinbase,
+                                  std::span<const CTransactionRef> transactions,
+                                  std::span<const Amount> tx_fees,
+                                  uint32_t nBits,
+                                  const lotus::v2::MonetaryState &parent_mon_state,
+                                  size_t expired_swept_count) {
+    const V2BlockMonetaryInputs inputs =
+        CollectV2BlockMonetaryInputs(coinbase, transactions, tx_fees);
+    // With nothing claimed the whole entitlement is underclaimed, which every
+    // rule but the claim itself allows.
+    const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
+        NodeV2MonetaryProfile(), parent_mon_state, V2WorkFromBits(nBits),
+        inputs.transactions, /*coinbase_native_outputs=*/0,
+        /*coinbase_native_burn=*/0, inputs.coinbase_bytes,
+        inputs.frame_prefix_bytes, inputs.block_cost, inputs.block_cost,
+        expired_swept_count);
+    return {ClaimAmount(lotus::v2::CoinbaseClaimLimit(transition),
+                        "coinbase entitlement width"),
+            V2CoinbaseShareBasis(transition)};
+}
+
+Amount V2CoinbaseClaimLimit(const CTransaction &coinbase,
+                            std::span<const CTransactionRef> transactions,
+                            std::span<const Amount> tx_fees, uint32_t nBits,
+                            const lotus::v2::MonetaryState &parent_mon_state) {
+    return V2CoinbaseClaimOf(coinbase, transactions, tx_fees, nBits,
+                             parent_mon_state)
+        .limit;
+}
+
+Amount V2CoinbaseShareBasis(const lotus::v2::MonetaryTransition &transition) {
+    return ClaimAmount(lotus::v2::CoinbaseShareBasis(transition),
+                       "coinbase share basis width");
 }
 
 std::vector<lotus::v2::Coin> V2CoinbasePendingCoins(const CTransaction &coinbase,

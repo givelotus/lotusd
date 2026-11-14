@@ -1879,8 +1879,16 @@ bool Processor::computeTreasuryWinner(const CBlockIndex *pprev) {
         cs_peerManager, return peerManager->getTreasuryVotes(pprev));
 
     const Consensus::Params &params = chainman.GetConsensus();
-    const Amount treasuryReward = GetTreasuryRewardsAmount(
-        GetBlockSubsidy(pprev->nHeight + 1, params));
+    Amount blockSubsidy;
+    try {
+        blockSubsidy = GetBlockSubsidy(pprev);
+    } catch (const V2StateCacheError &) {
+        return false;
+    }
+    // A slate's committed outputs fix only its proportions: a block scales
+    // them to its own treasury share (ScaleTreasuryOutputs), which depends on
+    // the block's fees and coinbase. The subsidy's share is the nominal amount.
+    const Amount treasuryReward = GetTreasuryRewardsAmount(blockSubsidy);
 
     // Sum the eligible stake behind each distinct slate. Two votes are for
     // the same slate when they pay the same outputs.

@@ -14,6 +14,7 @@
 #include <consensus/params.h>
 #include <key_io.h>
 #include <logging.h>
+#include <lotus_v2/node_profile.h>
 #include <lotus_v2/vendor/blake3/blake3.h>
 #include <primitives/block.h>
 #include <script/script.h>
@@ -171,6 +172,46 @@ std::vector<CTxOut> ComputeProportionalTreasuryOutputs(
         return {};
     }
     return outputs;
+}
+
+std::vector<CTxOut> ScaleTreasuryOutputs(const std::vector<CTxOut> &slate,
+                                         Amount share, Amount dustLimit) {
+    if (!IsValidTreasuryOutputs(slate) || !MoneyRange(share) ||
+        share <= Amount::zero()) {
+        return {};
+    }
+    // A valid slate's values are positive and sum within MAX_MONEY.
+    __uint128_t total = 0;
+    for (const CTxOut &out : slate) {
+        total += static_cast<uint64_t>(out.nValue / SATOSHI);
+    }
+    const auto shareAtoms = static_cast<__uint128_t>(share / SATOSHI);
+
+    std::vector<CTxOut> scaled;
+    scaled.reserve(slate.size());
+    int64_t allocated = 0;
+    for (const CTxOut &out : slate) {
+        const auto atoms = static_cast<int64_t>(
+            shareAtoms * static_cast<uint64_t>(out.nValue / SATOSHI) / total);
+        allocated += atoms;
+        scaled.emplace_back(atoms * SATOSHI, out.scriptPubKey);
+    }
+    scaled[0].nValue += share - allocated * SATOSHI;
+
+    std::vector<CTxOut> kept;
+    Amount folded = Amount::zero();
+    for (CTxOut &out : scaled) {
+        if (out.nValue < dustLimit) {
+            folded += out.nValue;
+        } else {
+            kept.push_back(std::move(out));
+        }
+    }
+    if (kept.empty()) {
+        return {};
+    }
+    kept[0].nValue += folded;
+    return kept;
 }
 
 bool ParseTreasuryAddressEntry(const std::string &entry, CScript &scriptOut,
@@ -623,9 +664,17 @@ bool TreasuryPolicy::operator()(BlockPolicyValidationState &state) {
         return true;
     }
 
-    const Amount minTreasuryReward = GetTreasuryRewardsAmount(m_blockSubsidy);
+    const Amount treasuryShare = GetTreasuryRewardsAmount(m_shareBasis);
+    const Amount dustLimit =
+        int64_t(NodeV2MonetaryProfile().dust_limit) * SATOSHI;
     const auto &coinbaseOutputs = m_block.vtx[0]->vout;
-    auto paysWinner = [&](const std::vector<CTxOut> &winnerOutputs) {
+    auto paysWinner = [&](const std::vector<CTxOut> &slate) {
+        const std::vector<CTxOut> winnerOutputs =
+            avalanche::ScaleTreasuryOutputs(slate, treasuryShare, dustLimit);
+        if (winnerOutputs.empty()) {
+            // The share is too small for any output: it stays with the miner.
+            return true;
+        }
         Amount matchedValue = Amount::zero();
         std::vector<bool> used(coinbaseOutputs.size(), false);
         for (const CTxOut &expected : winnerOutputs) {
@@ -648,7 +697,7 @@ bool TreasuryPolicy::operator()(BlockPolicyValidationState &state) {
                 return false;
             }
         }
-        return matchedValue >= minTreasuryReward;
+        return matchedValue >= treasuryShare;
     };
 
     for (size_t i = 0; i < winners.size(); ++i) {
@@ -687,6 +736,6 @@ bool IsTreasuryActivated(const Consensus::Params &params,
     return avalanche::DEFAULT_AVALANCHE_TREASURY;
 }
 
-Amount GetTreasuryRewardsAmount(const Amount &coinbaseSubsidy) {
-    return avalanche::TREASURY_REWARD_RATIO * coinbaseSubsidy / 100;
+Amount GetTreasuryRewardsAmount(const Amount &shareBasis) {
+    return avalanche::TREASURY_REWARD_RATIO * shareBasis / 100;
 }

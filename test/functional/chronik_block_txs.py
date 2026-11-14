@@ -136,7 +136,7 @@ class ChronikBlockTxsTest(BitcoinTestFramework):
             outputs=[
                 pb.TxOutput(
                     is_legacy=True,
-                    sats=coinvalue,
+                    sats=tx_coinbase.vout[0].nValue,
                     output_script=bytes(tx_coinbase.vout[0].scriptPubKey),
                 ),
                 pb.TxOutput(

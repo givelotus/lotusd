@@ -75,7 +75,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
         tx1 = create_tx_with_script(block1.vtx[0], 0, script_sig=b"", amount=50 * COIN)
         # tx2 pays a 1,000-atom fee, above the consensus fee floor.
         tx2 = create_tx_with_script(
-            tx1, 0, script_sig=bytes([OP_TRUE]), amount=50 * COIN
+            tx1, 0, script_sig=bytes([OP_TRUE]), amount=50 * COIN - 1000
         )
         block2 = create_block(
             tip, create_coinbase(height), block_time, txlist=[tx1, tx2]
