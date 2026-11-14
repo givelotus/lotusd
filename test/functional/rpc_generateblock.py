@@ -70,9 +70,13 @@ class GenerateBlockTest(BitcoinTestFramework):
         assert_equal(block["tx"][1], txid)
 
         self.log.info("Generate block with raw tx")
-        utxos = node.listunspent(addresses=[address])
+        # Spend a coin worth more than the output, so the transaction pays its
+        # fee floor. The 100 XPI output above would leave no fee at all.
+        utxo = next(
+            u for u in node.listunspent(addresses=[address]) if u["amount"] > 101
+        )
         raw = node.createrawtransaction(
-            [{"txid": utxos[0]["txid"], "vout": utxos[0]["vout"]}], [{address: 100}]
+            [{"txid": utxo["txid"], "vout": utxo["vout"]}], [{address: 100}]
         )
         signed_raw = node.signrawtransactionwithwallet(raw)["hex"]
         blockhash = self.generateblock(node, address, [signed_raw])["hash"]
