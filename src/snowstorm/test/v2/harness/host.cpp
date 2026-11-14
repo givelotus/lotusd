@@ -162,6 +162,8 @@ public:
         /** The next audited call delivers a tip, so every body it shows arrives. */
         bool tip_arrivals{false};
         mutable std::set<o::Key> evaluation_incumbents;
+        /** §6.7: each peer's last REPLY cells, raw as received, for an independent peel of a rescue. */
+        std::map<PeerId, std::vector<oracle_wire::Cell>> reply_cells;
     };
     struct BodyJob {
         std::shared_ptr<std::size_t> activity;
@@ -341,13 +343,92 @@ public:
         }
         return standing;
     }
+    /** v5.41 §7.1, "Two frames in one apply": "A reply's frame and then a rescue's (§6.7) are separate frames." Splits
+     * the call's decodes into the event's own and a rescue's, and returns the rescue's committed positives, empty when
+     * the call retried nothing. §6.7: the retry comes "at the end of an apply", and "each call makes at most one
+     * retry", so it is the trailing run of reply decodes, from one peer. A REPLY's own attempt is the leading run of its
+     * sender's decodes, up to where they equal an independent peel of its cells minus the encoding of `Ref` before the
+     * call. The rescue's decodes must equal an independent peel of that peer's retained cells against `Ref` as the first
+     * frame left it, which is `Ref` after the call less the rescue's positives, since a positive is outside `Ref` and its
+     * frame changes `Ref` only at its positives (§7.1). Any disagreement fails the call: the two frames are never merged.
+     * With a cut the return step changes `Ref` and the cut's own arrivals supersede the frames', so no split is made. */
+    std::set<ShortId> rescue_frame(const Node &owner, const std::optional<PeerId> &sender, const oracle_wire::Parsed *message,
+                                   const Stats &before, const Stats &after, bool cut) const {
+        std::vector<const DecodeObservation *> decodes;
+        for (const auto &d : after.last_call.decodes) {
+            if (!d.inbound) decodes.push_back(&d);
+        }
+        if (decodes.empty() || cut) return {};
+        using Peeled = o::capture::Peeled;
+        const auto add = [](Peeled &into, const DecodeObservation &d) {
+            for (unsigned i = 0; i < d.decode.decoded.size; ++i) {
+                const auto &item = d.decode.decoded.items[i];
+                (item.sign == Sign::positive ? into.positive : into.negative).insert(item.item);
+            }
+        };
+        const auto equal = [](const Peeled &a, const Peeled &b) { return a.positive == b.positive && a.negative == b.negative; };
+        const auto independent = [](const std::vector<oracle_wire::Cell> &raw, const std::set<std::uint64_t> &ref, bool &contradiction) {
+            const auto encoded = snowstorm_oracle::encode(ref, 0, raw.size());
+            std::vector<oracle_wire::Cell> residual;
+            std::vector<std::uint64_t> indices;
+            for (std::size_t i = 0; i < raw.size(); ++i) {
+                residual.push_back(snowstorm_oracle::subtract(raw[i], encoded[i]));
+                indices.push_back(i);
+            }
+            const auto outcome = o::capture::peel(residual, indices, ref);
+            contradiction = outcome.contradiction;
+            return outcome.complete ? *outcome.complete : outcome.partial;
+        };
+        const auto *reply = message && message->message ? std::get_if<oracle_wire::Reply>(&*message->message) : nullptr;
+        std::size_t first = 0;
+        if (reply && sender) {
+            std::size_t lead = 0;
+            while (lead < decodes.size() && decodes[lead]->peer == *sender) ++lead;
+            if (lead != 0) {
+                bool contradiction = false;
+                const auto expected = independent(reply->cells, std::set<std::uint64_t>(before.reference.begin(), before.reference.end()), contradiction);
+                Peeled seen;
+                std::optional<std::size_t> match;
+                for (std::size_t i = 0; i < lead && !match; ++i) {
+                    add(seen, *decodes[i]);
+                    if (equal(seen, expected)) match = i + 1;
+                }
+                if (!match) {
+                    // No second frame shows past the sender's decodes, so there is nothing to split.
+                    require(lead == decodes.size(),
+                            "v5.41 §7.1 two frames: the reply's decodes disagree with an independent peel, so the rescue's frame can't be split from it");
+                    return {};
+                }
+                (void)contradiction;
+                first = *match;
+            }
+        }
+        if (first == decodes.size()) return {};
+        const PeerId rescued = decodes[first]->peer;
+        Peeled seen;
+        for (std::size_t i = first; i < decodes.size(); ++i) {
+            require(decodes[i]->peer == rescued, "v5.41 §7.1 two frames: a call's decodes come from more than one retry (§6.7: at most one per call)");
+            add(seen, *decodes[i]);
+        }
+        const auto cells = owner.reply_cells.find(rescued);
+        require(cells != owner.reply_cells.end(), "v5.41 §7.1 two frames: a rescue decoded a reply this host never delivered");
+        std::set<std::uint64_t> ref(after.reference.begin(), after.reference.end());
+        for (const auto id : seen.positive) ref.erase(id);
+        bool contradiction = false;
+        const auto expected = independent(cells->second, ref, contradiction);
+        require(!contradiction && equal(seen, expected),
+                "v5.41 §7.1 two frames: a rescue's decodes disagree with an independent peel of the retained reply");
+        return std::set<ShortId>(seen.positive.begin(), seen.positive.end());
+    }
     /** v5.41 §8.5's events in one call, read from its Stats before and after: arrivals (events 1 and 2) and a round
      * end (event 3). A round ends inside a call before any cut that call performs, and after the disclosures its
      * replies make. A freeze clears every item, so a round end that freezes moves no role the model can follow,
      * and every role it could move is a W member's, which the freeze ends. With a cut, the bodies newly tracked
      * arrive before it (event 1), and it selects by the incumbents then held, which this returns, and then the
-     * bodies it makes active arrive. */
-    std::set<o::Key> advance_incumbents(Node &owner, const Stats &before, const Stats &after, bool froze, bool cut, const std::string &call = {}) const {
+     * bodies it makes active arrive. v5.41 §7.1, "Two frames in one apply": with no cut, the bodies a rescue's frame
+     * makes active (`rescued`, its IDs) arrive after the rest of the call's, which see them still open. */
+    std::set<o::Key> advance_incumbents(Node &owner, const Stats &before, const Stats &after, bool froze, bool cut, const std::string &call = {},
+                                        const std::set<ShortId> &rescued = {}) const {
         std::set<o::Key> live;
         for (const auto &b : after.bodies) {
             if (b.body_class != BodyClass::frozen) live.insert(to_oracle(b.key));
@@ -363,8 +444,8 @@ public:
             for (const auto &b : before.bodies) was[to_oracle(b.key)] = b.body_class;
         }
         owner.tip_arrivals = false;
-        std::vector<o::Key> arrived, tracked;
-        std::set<o::Key> made_active;
+        std::vector<o::Key> arrived, tracked, later;
+        std::set<o::Key> made_active, later_active;
         for (const auto &b : after.bodies) {
             if (b.body_class == BodyClass::frozen) continue;
             const auto key = to_oracle(b.key);
@@ -373,6 +454,12 @@ public:
             if (previous == was.end()) tracked.push_back(key);
             // A performed cut returns every active body to U and selects again, so each it leaves active arrives.
             if (previous == was.end() || (active && (previous->second != BodyClass::active || cut))) {
+                // §7.1: a rescue's frame is "made active at the frame's end", after the call's first frame.
+                if (!cut && active && previous != was.end() && rescued.contains(b.item)) {
+                    later.push_back(key);
+                    later_active.insert(key);
+                    continue;
+                }
                 arrived.push_back(key);
                 if (active) made_active.insert(key);
             }
@@ -387,8 +474,20 @@ public:
             take(owner.incumbents.arrive(standing, tracked, {}, std::set<o::Key>(tracked.begin(), tracked.end())));
             at_cut = owner.incumbents.keys();
             take(owner.incumbents.arrive(standing, std::vector<o::Key>(made_active.begin(), made_active.end()), made_active));
-        } else {
+        } else if (later.empty()) {
             take(owner.incumbents.arrive(standing, arrived, made_active, std::set<o::Key>(tracked.begin(), tracked.end())));
+            if (round_ended && !froze) take(owner.incumbents.round_end(standing));
+        } else {
+            // The first frame's arrivals read the rescue's bodies as still open: "a body the frame activates later is
+            // still open at an earlier one's arrival and holds nothing off then" (§8.5).
+            auto first = standing;
+            first.active.clear();
+            for (const auto &a : standing.active) {
+                if (later_active.contains(a.body.key)) first.outside.push_back(a.body);
+                else first.active.push_back(a);
+            }
+            take(owner.incumbents.arrive(first, arrived, made_active, std::set<o::Key>(tracked.begin(), tracked.end())));
+            take(owner.incumbents.arrive(standing, later, later_active));
             if (round_ended && !froze) take(owner.incumbents.round_end(standing));
         }
         if (!owner.incumbents_known || owner.relaxed) return at_cut;
@@ -403,6 +502,7 @@ public:
             };
             detail += describe(key) + "; in " + call + " with arrivals";
             for (const auto &k : arrived) detail += " [" + describe(k) + (made_active.contains(k) ? " made active" : "") + (std::find(tracked.begin(), tracked.end(), k) != tracked.end() ? " new" : "") + "]";
+            for (const auto &k : later) detail += " [" + describe(k) + " made active by a rescue]";
             detail += std::string(round_ended ? ", a round end" : "") + (cut ? ", a cut" : "") + (froze ? ", a freeze" : "");
             require(false, detail.c_str());
         }
@@ -901,16 +1001,21 @@ public:
         auto &owner = node(n);
         const Time time = now();
         if (options.retain_transcript) transcript.input(n, time, event);
-        std::optional<oracle_wire::Parsed> inbound;
+        std::optional<oracle_wire::Parsed> inbound, inbound_reply;
+        std::optional<PeerId> sender;
         if (const auto *wire_message = std::get_if<WireMessage>(&event)) {
             auto parsed = oracle_wire::parse(wire_message->bytes);
+            sender = wire_message->peer;
             if (parsed.verdict == oracle_wire::Verdict::ok && (std::holds_alternative<oracle_wire::Poll>(*parsed.message) || std::holds_alternative<oracle_wire::RepairReq>(*parsed.message))) inbound = std::move(parsed);
+            else if (parsed.verdict == oracle_wire::Verdict::ok && std::holds_alternative<oracle_wire::Reply>(*parsed.message)) inbound_reply = std::move(parsed);
         }
         std::optional<Stats> before;
         if (full_observation()) before = owner.core->stats();
         // Keep the journal model in step, before the call, as a separate reading of the stream.
         feed_model(owner, event);
         Actions actions = owner.core->apply(event, time);
+        // §6.7: a reply the node may retain, kept raw for the independent peel of a later rescue.
+        if (inbound_reply) owner.reply_cells[*sender] = std::get<oracle_wire::Reply>(*inbound_reply->message).cells;
         owner.ledger.errors.push_back(owner.core->last_error());
         ++traffic.calls;
         if (full_observation()) {
@@ -935,8 +1040,10 @@ public:
                 }
                 owner.incumbents.forget(returned);
             }
+            // v5.41 §7.1: a rescue in this call is a second frame, split from the first by independent peels.
+            const auto rescued = rescue_frame(owner, sender, inbound_reply ? &*inbound_reply : nullptr, *before, after, cut);
             // The cut chose by the incumbents it saw, before its own selection's arrivals moved any.
-            const auto incumbents_at_cut = advance_incumbents(owner, *before, after, froze, cut, name);
+            const auto incumbents_at_cut = advance_incumbents(owner, *before, after, froze, cut, name, rescued);
             check(n, after);
             check_decodes(n, after);
             // §8.1 (v5.37): a node off for its tip "performs no cut".
