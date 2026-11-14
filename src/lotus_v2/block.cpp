@@ -609,7 +609,7 @@ bool ConnectCompleteBlock(const std::vector<uint8_t> &wire,
         error = failure.what();
         return false;
     }
-    // Derive work from accepted candidate bits; P06 reward is parent-work
+    // Derive work from accepted candidate bits; the issuance reward is parent-work
     // fixed, while this work updates the NEXT tail and prev_work record.
     const MonetaryInteger child_work =
         (MonetaryInteger(1) << 256) / (WorkOf(child_target) + 1);
