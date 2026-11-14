@@ -313,6 +313,12 @@ bool LoadV2BlockStateUncached(const BlockHash &blockHash,
                               std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
                               lotus::v2::MonetaryState &mon_state_out,
                               lotus::v2::HeaderHistoryFrontier &frontier_out);
+// The bytes the cached V2 states are charged against the cache budget, and
+// how many are cached, for tests and diagnostics.
+uint64_t GetV2StateCacheBytes();
+size_t GetV2StateCacheEntries();
+// The same for the candidate states (block templates, blocks being checked).
+uint64_t GetV2CandidateCacheBytes();
 // State files read from disk since startup, for tests and diagnostics.
 uint64_t GetV2StateFilesRead();
 // Coins copied out of state trees by GetV2BlockStateCoinsAndMonetary.
