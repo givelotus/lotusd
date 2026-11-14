@@ -1223,6 +1223,12 @@ private:
                                  g_msgproc_mutex, cs_main);
 
     /**
+     * Queue the orphans spending tx for reconsideration, and remove tx from
+     * the orphanage. Call when tx enters the mempool.
+     */
+    void ReconsiderOrphansSpending(const CTransaction &tx);
+
+    /**
      * Handle a transaction whose result was
      * MempoolAcceptResult::ResultType::VALID. Updates m_txrequest and
      * m_orphanage. Also queues the tx for relay (or appends to relay_batch).
@@ -5913,6 +5919,17 @@ void PeerManagerImpl::ProcessInvalidTx(NodeId nodeid,
     }
 }
 
+void PeerManagerImpl::ReconsiderOrphansSpending(const CTransaction &tx) {
+    if (m_mempool.HasOrphans()) {
+        m_mempool.withOrphanage([&tx](TxOrphanage &orphanage) {
+            orphanage.AddChildrenToWorkSet(tx);
+            // If it came from the orphanage, remove it. No-op if the tx is not in
+            // txorphanage.
+            orphanage.EraseTx(tx.GetId());
+        });
+    }
+}
+
 void PeerManagerImpl::ProcessValidTx(
     NodeId nodeid, const CTransactionRef &tx,
     std::vector<CTransactionRef> *relay_batch) {
@@ -5926,14 +5943,7 @@ void PeerManagerImpl::ProcessValidTx(
         ForgetShortIdRequests(tx->GetId());
     }
 
-    if (m_mempool.HasOrphans()) {
-        m_mempool.withOrphanage([&tx](TxOrphanage &orphanage) {
-            orphanage.AddChildrenToWorkSet(*tx);
-            // If it came from the orphanage, remove it. No-op if the tx is not in
-            // txorphanage.
-            orphanage.EraseTx(tx->GetId());
-        });
-    }
+    ReconsiderOrphansSpending(*tx);
 
     LogDebug(
         BCLog::MEMPOOL,
@@ -9399,6 +9409,11 @@ void PeerManagerImpl::ProcessMessage(
                     logVoteUpdate(u, "tx", txid);
                 }
 
+                // Conflicting txs moved into the mempool below. Their orphan
+                // children are reconsidered once the locks are released, as
+                // for any transaction entering the mempool.
+                std::vector<CTransactionRef> entered_mempool;
+
                 switch (status) {
                     case avalanche::VoteStatus::Invalid: // Fallthrough
                     case avalanche::VoteStatus::Rejected: {
@@ -9441,7 +9456,10 @@ void PeerManagerImpl::ProcessMessage(
                                 // they can be re-downloaded if needed.
                                 auto result = m_chainman.ProcessTransaction(
                                     conflictingTxs[0]);
-                                if (!result.m_state.IsValid()) {
+                                if (result.m_state.IsValid()) {
+                                    entered_mempool.push_back(
+                                        conflictingTxs[0]);
+                                } else {
                                     LogDebug(
                                         BCLog::AVALANCHE,
                                         "Attempting to pull a now invalid "
@@ -9523,6 +9541,7 @@ void PeerManagerImpl::ProcessMessage(
                                              result.m_state.ToString());
                                     break;
                                 }
+                                entered_mempool.push_back(tx);
 
                                 m_mempool.withConflicting(
                                     [&txid, &mempool_conflicting_txs](
@@ -9646,6 +9665,10 @@ void PeerManagerImpl::ProcessMessage(
 
                         break;
                     }
+                }
+
+                for (const CTransactionRef &entered : entered_mempool) {
+                    ReconsiderOrphansSpending(*entered);
                 }
             }
         }
