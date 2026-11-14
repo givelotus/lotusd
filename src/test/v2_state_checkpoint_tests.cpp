@@ -502,6 +502,43 @@ BOOST_AUTO_TEST_CASE(interval_checkpoint_of_an_evicted_state) {
     fs::remove_all(dir);
 }
 
+// Rebuilding a large state from its files takes seconds. It must not hold
+// the state lock meanwhile: block connection, the mempool and the fast-sync
+// server all need that lock.
+BOOST_AUTO_TEST_CASE(rebuilding_a_state_does_not_hold_the_state_lock) {
+    const auto dir = m_path_root / "rebuild-unlocked";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    IndexedChain chain{1000, 0x7e00};
+    chain.Extend(3);
+    BOOST_REQUIRE(FlushV2BlockStatesToDisk());
+    Restart(dir);
+    std::promise<void> rebuilding;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    bool signalled = false;
+    SetV2StateRebuildHookForTest([&] {
+        if (signalled) return;
+        signalled = true;
+        rebuilding.set_value();
+        released.wait();
+    });
+    auto load = std::async(std::launch::async, [&] {
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary;
+        return GetV2BlockStateSnapshot(chain.Tip().GetBlockHash(), root, monetary);
+    });
+    rebuilding.get_future().wait();
+    auto other = std::async(std::launch::async, [] { return GetV2StateCacheEntries(); });
+    const bool free = other.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+    release.set_value();
+    BOOST_CHECK_MESSAGE(free, "the state lock was held while rebuilding");
+    BOOST_CHECK(load.get());
+    other.get();
+    SetV2StateRebuildHookForTest(nullptr);
+    SetV2StatePersistDir("");
+    fs::remove_all(dir);
+}
+
 // A fast-sync client asks for a recent block as given and otherwise for the
 // newest checkpoint at or below its best header, which honest servers at
 // that tip hold, rather than a state no server keeps.
