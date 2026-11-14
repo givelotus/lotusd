@@ -445,6 +445,8 @@ const char *ConservationFailureName(ConservationFailure failure) {
         return "mint-without-positive-delta";
     case ConservationFailure::TokenInflation:
         return "token-inflation";
+    case ConservationFailure::MintTooLarge:
+        return "mint-amount-toolarge";
     }
     return "conservation-unknown";
 }
@@ -473,15 +475,24 @@ bool TokenConservation::AddOutput(const Hash32 &token, __uint128_t value) {
 }
 ConservationFailure TokenConservation::Check() const {
     std::set<Hash32> positive;
-    for (const auto &[token, totals] : totals_)
-        if (totals.outputs > totals.inputs) positive.insert(token);
+    bool too_large = false;
+    for (const auto &[token, totals] : totals_) {
+        if (totals.outputs > totals.inputs) {
+            positive.insert(token);
+            // The mint amount is the positive delta; like every amount it
+            // is at most MAX_AMOUNT (C16a). Supply across mints is not
+            // limited.
+            too_large |= totals.outputs - totals.inputs > MAX_AMOUNT;
+        }
+    }
     // Mint inputs in transaction order; a second mint of one token finds
     // its delta already taken.
     for (const Hash32 &token : mints_)
         if (positive.erase(token) != 1)
             return ConservationFailure::MintWithoutDelta;
-    return positive.empty() ? ConservationFailure::None
-                            : ConservationFailure::TokenInflation;
+    if (!positive.empty()) return ConservationFailure::TokenInflation;
+    return too_large ? ConservationFailure::MintTooLarge
+                     : ConservationFailure::None;
 }
 
 } // namespace lotus::v2

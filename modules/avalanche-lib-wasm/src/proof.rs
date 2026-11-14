@@ -27,7 +27,11 @@ const MAX_PROOF_STAKES: usize = 1000;
 /// Most payouts a proof's treasury vote can name.
 pub const MAX_PROOF_TREASURY_PAYOUTS: usize = 8;
 
-/// Dust threshold for proof stakes (100M XEC = 10,000,000,000 satoshis)
+/// Atoms in one XPI.
+const ATOMS_PER_XPI: f64 = 1_000_000.0;
+
+/// Dust threshold for proof stakes: 10,000 XPI (10,000,000,000 atoms), the
+/// node's regtest stake dust. Mainnet and testnet set their own.
 const PROOF_DUST_THRESHOLD: u64 = 10_000_000_000;
 
 /// One weighted payout of a proof's treasury vote. The treasury share of a
@@ -303,8 +307,8 @@ impl Proof {
                 return Some(format!(
                     "Proof validation failed: Stake amount below dust \
                      threshold ({:.2} < {:.2})",
-                    stake.amount() as f64 / 100.0,
-                    PROOF_DUST_THRESHOLD as f64 / 100.0
+                    stake.amount() as f64 / ATOMS_PER_XPI,
+                    PROOF_DUST_THRESHOLD as f64 / ATOMS_PER_XPI
                 ));
             }
 
