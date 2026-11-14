@@ -323,6 +323,8 @@ size_t GetV2StateCacheEntries();
 uint64_t GetV2CandidateCacheBytes();
 // State files read from disk since startup, for tests and diagnostics.
 uint64_t GetV2StateFilesRead();
+// State files written but not yet synced to disk, for tests.
+size_t GetV2StateFilesUnsynced();
 // Coins copied out of state trees by GetV2BlockStateCoinsAndMonetary.
 uint64_t GetV2StateCoinsCollected();
 uint256 ComputeV2BlockStateRoot(const CBlock &block,
