@@ -19,6 +19,7 @@
 #include <script/standard.h>
 #include <test/util/random.h>
 #include <test/util/script.h>
+#include <test/util/mining.h>
 #include <test/util/setup_common.h>
 #include <util/time.h>
 #include <validation.h>
@@ -150,7 +151,7 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const Config &config,
     txCoinbase.vout[0].scriptPubKey = unique_script;
     txCoinbase.vout[1].scriptPubKey = P2SH_OP_TRUE;
     txCoinbase.vout[1].nValue =
-        GetBlockSubsidy(height, config.GetChainParams().GetConsensus());
+        GetBlockSubsidy(lotus::v2::GetInitialV2MonetaryState());
     txCoinbase.vout[0].nValue = Amount::zero();
     node::PadCoinbaseToMinSize(txCoinbase);
     assert(::GetSerializeSize(txCoinbase) >= MIN_TX_SIZE);
@@ -164,6 +165,10 @@ MinerTestingSetup::FinalizeBlock(const Consensus::Params &params,
                                  std::shared_ptr<CBlock> pblock) {
     pblock->nHeaderVersion = 2;
     pblock->nHeight = uint64_t(m_block_heights.at(pblock->hashPrevBlock) + 1);
+    // Block() claims the whole subsidy; leave the required underclaim.
+    CMutableTransaction coinbase{*pblock->vtx[0]};
+    FitCoinbaseToFeeFloors(coinbase, 1, *pblock, pblock->hashPrevBlock);
+    pblock->vtx[0] = MakeTransactionRef(std::move(coinbase));
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
     const uint64_t parent_mtp = GetParentMedianTimePast(pblock->hashPrevBlock);
     pblock->hashStateRoot = ComputeV2BlockStateRoot(

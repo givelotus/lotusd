@@ -11,7 +11,10 @@ RPCs tested are:
 
 from collections import defaultdict
 
-from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    coinbase_reward,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet_util import test_address
@@ -40,7 +43,8 @@ class WalletLabelsTest(BitcoinTestFramework):
             nblocks=COINBASE_MATURITY + 1,
             address=node.getnewaddress(label="coinbase"),
         )
-        assert_equal(node.getbalance(), 10000)
+        rewards = [coinbase_reward(node, 1), coinbase_reward(node, 2)]
+        assert_equal(node.getbalance(), sum(rewards))
 
         # there should be 2 address groups
         # each with 1 address with a balance of 50 Bitcoins
@@ -52,14 +56,14 @@ class WalletLabelsTest(BitcoinTestFramework):
         for address_group in address_groups:
             assert_equal(len(address_group), 1)
             assert_equal(len(address_group[0]), 3)
-            assert_equal(address_group[0][1], 5000)
+            assert address_group[0][1] in rewards
             assert_equal(address_group[0][2], "coinbase")
             linked_addresses.add(address_group[0][0])
 
         # send 50 from each address to a third address not in this wallet
         common_address = "msf4WtN1YQKXvNtvdFYt9JBnUD2FB41kjr"
         node.sendmany(
-            amounts={common_address: 10000},
+            amounts={common_address: sum(rewards)},
             subtractfeefrom=[common_address],
             minconf=1,
         )
