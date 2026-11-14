@@ -58,11 +58,10 @@ bool LoadPivotState(ChainstateManager &chainman, const lotus::v2::Hash &pivot_id
         error = "state not cached and not the newest checkpoint";
         return false;
     }
+    // One load at a time; the state is held by the state store
+    // (HoldV2ServedState), outside the cache's byte budget, and dropped when
+    // the state directory is replaced.
     static Mutex served_mutex;
-    static BlockHash served_hash GUARDED_BY(served_mutex);
-    static std::shared_ptr<const lotus::v2::SmtNode> served_root GUARDED_BY(served_mutex);
-    static lotus::v2::MonetaryState served_monetary GUARDED_BY(served_mutex);
-    static uint64_t served_generation GUARDED_BY(served_mutex){0};
     // A newest checkpoint that failed to load as a complete file: not read
     // again for every request, only once the next one is newest (or the
     // state directory is replaced).
@@ -74,8 +73,7 @@ bool LoadPivotState(ChainstateManager &chainman, const lotus::v2::Hash &pivot_id
         error = "newest checkpoint is damaged";
         return false;
     }
-    // A state read from a replaced state directory is not served.
-    if (served_hash != hash || served_generation != generation) {
+    if (!GetV2ServedState(hash, out.root, out.monetary)) {
         std::shared_ptr<const lotus::v2::SmtNode> root;
         lotus::v2::MonetaryState monetary;
         bool damaged = false;
@@ -89,13 +87,11 @@ bool LoadPivotState(ChainstateManager &chainman, const lotus::v2::Hash &pivot_id
             }
             return false;
         }
-        served_hash = hash;
-        served_generation = generation;
-        served_root = std::move(root);
-        served_monetary = monetary;
+        // A state read from a directory replaced meanwhile is not held.
+        HoldV2ServedState(hash, generation, root, monetary);
+        out.root = std::move(root);
+        out.monetary = monetary;
     }
-    out.root = served_root;
-    out.monetary = served_monetary;
     return true;
 }
 
