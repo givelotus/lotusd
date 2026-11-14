@@ -1345,12 +1345,21 @@ private:
      * admission: relay, orphans, reject filters, conflicting pool, package
      * reconsideration and misbehavior, all driven by `result`.
      */
+    /**
+     * @param[in] reconsidered  The verdict is from admitting the transaction
+     *                          again because its missing inputs had become
+     *                          available; do not admit it again.
+     */
     void FinishTxAdmission(CNode &pfrom, Peer &peer, const CTransactionRef &ptx,
                            const MempoolAcceptResult &result,
-                           std::vector<CTransactionRef> *relay_batch = nullptr)
+                           std::vector<CTransactionRef> *relay_batch = nullptr,
+                           bool reconsidered = false)
         EXCLUSIVE_LOCKS_REQUIRED(!m_recent_rejects_mutex, !cs_txrequest, !m_peer_mutex,
                                  !m_recent_confirmed_transactions_mutex,
                                  g_msgproc_mutex, cs_main);
+    /** Whether every input of tx is now in the mempool or the coins tip. */
+    bool InputsAvailable(const CTransaction &tx)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     void ProcessTxBatch(CNode &pfrom, Peer &peer,
                         const std::vector<CTransactionRef> &ptxs)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_txrequest, !m_recent_rejects_mutex, !m_peer_mutex,
@@ -3497,6 +3506,9 @@ void PeerManagerImpl::ThreadTxAdmission() {
         std::vector<std::optional<MempoolAcceptResult>> results;
         if (!txs.empty()) {
             results = AcceptToMemoryPoolStaged(m_chainman, txs, options);
+            if (m_opts.tx_admission_verdict_hook) {
+                m_opts.tx_admission_verdict_hook(txs);
+            }
         }
         {
             LOCK(m_tx_admission_done_mutex);
@@ -6033,10 +6045,20 @@ bool PeerManagerImpl::PrepareTxAdmission(CNode &pfrom,
     return true;
 }
 
+bool PeerManagerImpl::InputsAvailable(const CTransaction &tx) {
+    AssertLockHeld(cs_main);
+    LOCK(m_mempool.cs);
+    const CCoinsViewMemPool view{&m_chainman.ActiveChainstate().CoinsTip(),
+                                 m_mempool};
+    return std::all_of(tx.vin.begin(), tx.vin.end(), [&](const CTxIn &txin) {
+        return view.GetCoin(txin.prevout).has_value();
+    });
+}
+
 void PeerManagerImpl::FinishTxAdmission(
     CNode &pfrom, Peer &peer, const CTransactionRef &ptx,
     const MempoolAcceptResult &result,
-    std::vector<CTransactionRef> *relay_batch) {
+    std::vector<CTransactionRef> *relay_batch, bool reconsidered) {
     AssertLockHeld(g_msgproc_mutex);
     AssertLockHeld(cs_main);
     const CTransaction &tx = *ptx;
@@ -6046,6 +6068,16 @@ void PeerManagerImpl::FinishTxAdmission(
     if (result.m_result_type == MempoolAcceptResult::ResultType::VALID) {
         ProcessValidTx(pfrom.GetId(), ptx, relay_batch);
         pfrom.m_last_tx_time = GetTime<std::chrono::seconds>();
+    } else if (state.GetResult() == TxValidationResult::TX_MISSING_INPUTS &&
+               !reconsidered && InputsAvailable(tx)) {
+        // With parallel admission, the missing inputs can arrive (from the
+        // mempool or a block) between this verdict and now: admit it again
+        // instead of keeping it as an orphan.
+        if (!AlreadyHaveTx(txid, /*include_reconsiderable=*/true)) {
+            const MempoolAcceptResult again{m_chainman.ProcessTransaction(ptx)};
+            FinishTxAdmission(pfrom, peer, ptx, again, relay_batch,
+                              /*reconsidered=*/true);
+        }
     } else if (state.GetResult() == TxValidationResult::TX_MISSING_INPUTS) {
         bool fRejectedParents = false;
 
@@ -6104,6 +6136,23 @@ void PeerManagerImpl::FinishTxAdmission(
                 LogEvent(BCLog::TXPACKAGES, "relay_orphan_overflow",
                          "orphanage overflow, removed {count} tx")
                     .Field(BCLog::LogField::Count, nEvicted);
+            }
+
+            // Window covered here: a parent that becomes available after the
+            // InputsAvailable check above and before this orphan is stored,
+            // and whose scan for orphan children ran in between. Both steps
+            // run on the message thread holding cs_main and g_msgproc_mutex;
+            // mempool admission (Phase C of staged admission, ATMP) and block
+            // connection take cs_main, and the scans (ProcessValidTx,
+            // BlockConnected) run after the parent's admission, so no such
+            // interleaving is known and no test can construct one. Kept as a
+            // guard should a future path admit a parent without cs_main.
+            for (const TxId &parent_txid : unique_parents) {
+                if (const CTransactionRef parent{m_mempool.get(parent_txid)}) {
+                    m_mempool.withOrphanage([&parent](TxOrphanage &orphanage) {
+                        orphanage.AddChildrenToWorkSet(*parent);
+                    });
+                }
             }
 
             if (TxRequestSize() > 0) {

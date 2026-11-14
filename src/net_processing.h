@@ -10,6 +10,7 @@
 #include <net.h>
 #include <primitives/transaction.h>
 
+#include <functional>
 #include <span>
 #include <sync.h>
 #include <validationinterface.h>
@@ -222,6 +223,11 @@ public:
         //! Threads verifying scripts for parallel admission, counting the
         //! admission thread itself (0: one per core).
         int parallel_admission_threads{0};
+        //! Tests only: called on the admission thread with each admitted
+        //! batch after its verdicts are computed and before the message
+        //! thread can see them.
+        std::function<void(const std::vector<CTransactionRef> &)>
+            tx_admission_verdict_hook{};
     };
 
     static std::unique_ptr<PeerManager>
