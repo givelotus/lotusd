@@ -599,6 +599,8 @@ bool ReadRawDiskSnapshotFileUnchecked(const std::string &directory, const BlockH
 
 // State files read by LoadV2BlockStateFromDiskLocked (guarded by g_v2_utxo_mutex).
 uint64_t g_v2_state_files_read{0};
+// Tests only (guarded by g_v2_utxo_mutex): see SetV2StateRebuildHookForTest.
+std::function<void()> g_v2_state_rebuild_hook;
 // Coins copied out by GetV2BlockStateCoinsAndMonetary (guarded by g_v2_utxo_mutex).
 uint64_t g_v2_state_coins_collected{0};
 
@@ -682,45 +684,14 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
         cur = next_parent;
     }
 
+    // Rebuild without the state lock: a large state takes seconds, and the
+    // trees are immutable and shared. The result is installed under the
+    // lock unless the state directory changed meanwhile.
+    const auto hook = g_v2_state_rebuild_hook;
+    lock.unlock();
     std::shared_ptr<const lotus::v2::SmtNode> running_root = base_root;
     std::vector<std::pair<BlockHash, V2BlockStateSnapshot>> rebuilt;
     V2BlockStateSnapshot result;
-    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        if (!it->is_delta) {
-            running_root.reset();
-        }
-        if (it->erased_outpoints.size() + it->inserted_coins.size() >= 32) {
-            lotus::v2::SmtBatchUpdateParallel(
-                running_root, it->erased_outpoints, it->inserted_coins);
-        } else {
-            for (const auto &op : it->erased_outpoints) {
-                SmtErase(running_root, op);
-            }
-            for (const auto &coin : it->inserted_coins) {
-                SmtInsert(running_root, coin);
-            }
-        }
-        V2BlockStateSnapshot built;
-        built.utxo_root = running_root;
-        built.mon_state = it->mon_state;
-        built.history_frontier = it->history_frontier;
-        built.parent_hash = it->parent_hash;
-        built.erased_outpoints = std::move(it->erased_outpoints);
-        built.inserted_coins = std::move(it->inserted_coins);
-        built.circulating_supply =
-            running_root ? running_root->total_value : 0;
-        // These states came from complete files, so their cache eviction does
-        // not need to rewrite them. Keep only the nearest bounded window: a
-        // deep rewind can then reuse its reconstructed parents instead of
-        // replaying the whole delta history again for every disconnected tip.
-        built.persisted_to_disk = true;
-        if (it + 1 == chain.rend()) {
-            result = built;
-        }
-        if (static_cast<size_t>(chain.rend() - it) <= max_cached) {
-            rebuilt.emplace_back(it->block_hash, std::move(built));
-        }
-    }
     const auto matches = [](const V2BlockStateSnapshot &state,
                             const std::pair<uint64_t, uint256> &committed) {
         const lotus::v2::Hash root = lotus::v2::StateRoot(
@@ -728,7 +699,68 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
             state.mon_state);
         return std::equal(root.begin(), root.end(), committed.second.begin());
     };
-    if (header && !matches(result, *header)) {
+    bool damaged = false;
+    try {
+        if (hook) hook();
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            if (!it->is_delta) {
+                running_root.reset();
+            }
+            if (it->erased_outpoints.size() + it->inserted_coins.size() >= 32) {
+                lotus::v2::SmtBatchUpdateParallel(
+                    running_root, it->erased_outpoints, it->inserted_coins);
+            } else {
+                for (const auto &op : it->erased_outpoints) {
+                    SmtErase(running_root, op);
+                }
+                for (const auto &coin : it->inserted_coins) {
+                    SmtInsert(running_root, coin);
+                }
+            }
+            V2BlockStateSnapshot built;
+            built.utxo_root = running_root;
+            built.mon_state = it->mon_state;
+            built.history_frontier = it->history_frontier;
+            built.parent_hash = it->parent_hash;
+            built.erased_outpoints = std::move(it->erased_outpoints);
+            built.inserted_coins = std::move(it->inserted_coins);
+            built.circulating_supply =
+                running_root ? running_root->total_value : 0;
+            // These states came from complete files, so their cache eviction does
+            // not need to rewrite them. Keep only the nearest bounded window: a
+            // deep rewind can then reuse its reconstructed parents instead of
+            // replaying the whole delta history again for every disconnected tip.
+            built.persisted_to_disk = true;
+            if (it + 1 == chain.rend()) {
+                result = built;
+            }
+            if (static_cast<size_t>(chain.rend() - it) <= max_cached) {
+                rebuilt.emplace_back(it->block_hash, std::move(built));
+            }
+        }
+        damaged = header && !matches(result, *header);
+        // Each rebuilt state kept in the cache is checked against its own
+        // header too (one hash each): a damaged earlier file can leave the
+        // requested state right and an intermediate one wrong.
+        for (auto it = rebuilt.begin(); !damaged && it != rebuilt.end();) {
+            const auto committed =
+                it->first == blockHash ? std::nullopt : LookupV2HeaderRoot(it->first);
+            if (committed && !matches(it->second, *committed)) {
+                LogError("V2 state files for block %s do not match its header: the "
+                         "state directory is damaged\n",
+                         it->first.ToString());
+                it = rebuilt.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    } catch (...) {
+        lock.lock();
+        throw;
+    }
+    lock.lock();
+    if (generation != g_v2_state_directory_generation) return false;
+    if (damaged) {
         // The caller gets nothing of a state that failed its check.
         LogError("V2 state files for block %s do not match its header: the "
                  "state directory is damaged\n",
@@ -736,18 +768,6 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
         return false;
     }
     for (auto &[hash, state] : rebuilt) {
-        // Each rebuilt state kept in the cache is checked against its own
-        // header too (one hash each): a damaged earlier file can leave the
-        // requested state right and an intermediate one wrong.
-        if (hash != blockHash) {
-            const auto committed = LookupV2HeaderRoot(hash);
-            if (committed && !matches(state, *committed)) {
-                LogError("V2 state files for block %s do not match its header: the "
-                         "state directory is damaged\n",
-                         hash.ToString());
-                continue;
-            }
-        }
         if (!CacheV2BlockStateLocked(lock, hash, std::move(state))) {
             throw V2StateCacheError("Unable to cache reconstructed V2 state");
         }
@@ -1220,6 +1240,11 @@ bool FlushV2BlockStatesToDisk() {
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer) {
     std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
     g_v2_state_sync_observer = std::move(observer);
+}
+
+void SetV2StateRebuildHookForTest(std::function<void()> hook) {
+    std::unique_lock<std::mutex> lock(g_v2_utxo_mutex);
+    g_v2_state_rebuild_hook = std::move(hook);
 }
 
 bool GetCachedV2BlockStateSnapshot(

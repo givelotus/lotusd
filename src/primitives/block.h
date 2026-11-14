@@ -264,6 +264,8 @@ std::string GetV2StatePersistDir();
 bool FlushV2BlockStatesToDisk();
 // Tests only: called with each state file and directory a flush syncs.
 void SetV2StateSyncObserverForTest(std::function<void(const std::filesystem::path &)> observer);
+// Tests only: called when a load starts rebuilding trees from the files read.
+void SetV2StateRebuildHookForTest(std::function<void()> hook);
 bool GetV2BlockStateSnapshot(
     const BlockHash &blockHash,
     std::shared_ptr<const lotus::v2::SmtNode> &utxo_root_out,
