@@ -4210,7 +4210,8 @@ Amount GetBlockSubsidy(int nHeight, const Consensus::Params &consensusParams) {
         return Amount::zero();
     }
 
-    Amount nSubsidy = 50 * COIN;
+    // Bitcoin's 50 BTC, written in atoms rather than in COIN.
+    Amount nSubsidy = int64_t(5'000'000'000) * SATOSHI;
     // Subsidy is cut in half every 210,000 blocks which will occur
     // approximately every 4 years.
     return ((nSubsidy / SATOSHI) >> halvings) * SATOSHI;
@@ -4841,11 +4842,12 @@ bool Chainstate::PeelFastSyncBlock(
                           tx_state.ToString();
                 return false;
             }
-            nFees += txfee;
-            if (!MoneyRange(nFees)) {
+            const std::optional<Amount> fees = nFees.CheckedAdd(txfee);
+            if (!fees || !MoneyRange(*fees)) {
                 err_out = "Accumulated fee out of range in peeled block";
                 return false;
             }
+            nFees = *fees;
 
             prevheights.resize(tx.vin.size());
             for (size_t j = 0; j < tx.vin.size(); ++j) {
@@ -6514,14 +6516,16 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
                                                fee_per_output, exp_height);
                 }
             }
-            nFees += txfee;
-        }
-
-        if (!MoneyRange(nFees)) {
-            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                          "bad-txns-accumulated-fee-outofrange",
-                          "accumulated fee in the block out of range");
-            break;
+            // Fees in MoneyRange can add past INT64_MAX; an overflowing sum
+            // rejects the block rather than wrapping.
+            const std::optional<Amount> fees = nFees.CheckedAdd(txfee);
+            if (!fees || !MoneyRange(*fees)) {
+                state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                              "bad-txns-accumulated-fee-outofrange",
+                              "accumulated fee in the block out of range");
+                break;
+            }
+            nFees = *fees;
         }
 
         // Check that transaction is BIP68 final. BIP68 lock checks (as
