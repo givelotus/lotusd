@@ -484,6 +484,12 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
 
     //! Freezes `present`, with `absent` as a member this node lacks.
     void FreezeWithAbsent(const CTransactionRef &present, const CTransactionRef &absent) {
+        FreezeWithAbsent(present, std::vector<CTransactionRef>{absent});
+    }
+
+    //! Freezes `present`, with each of `absent` as a member this node lacks.
+    void FreezeWithAbsent(const CTransactionRef &present,
+                          const std::vector<CTransactionRef> &absent) {
         ss::Frozen frozen;
         frozen.prefix_root = lotus::v2::MakeSnowstormCommitment()->empty()->root();
         frozen.overlay_root[0] = 1;
@@ -491,10 +497,12 @@ struct OrderSetup : public WithSnowstormPolicy, public TestChain100Setup {
         have.key = ss::TxKey{Bytes32(present->GetId()), Bytes32(present->GetHash())};
         have.incarnation = 1;
         have.tx = std::make_shared<const lotus::v2::SnowstormTxBody>(present);
-        ss::FrozenEntry lack;
-        lack.key = ss::TxKey{Bytes32(absent->GetId()), Bytes32(absent->GetHash())};
         frozen.batch.push_back(std::move(have));
-        frozen.batch.push_back(std::move(lack));
+        for (const auto &tx : absent) {
+            ss::FrozenEntry lack;
+            lack.key = ss::TxKey{Bytes32(tx->GetId()), Bytes32(tx->GetHash())};
+            frozen.batch.push_back(std::move(lack));
+        }
         std::sort(frozen.batch.begin(), frozen.batch.end(),
                   [](const auto &a, const auto &b) { return a.key < b.key; });
         {
@@ -4013,6 +4021,73 @@ BOOST_AUTO_TEST_CASE(a_frozen_absent_member_nobody_serves_stays_absent) {
     Settle();
     BOOST_CHECK(!InMempool(absent));
     BOOST_CHECK_EQUAL(FrozenCounter("absent_filled"), 0);
+}
+
+// A chained burst can freeze a parent and its child that this node both lacks.
+// Each is asked for at once, and the child's body can come first, its parent
+// still missing. The child waits for that fetch rather than being given up, and
+// once the parent is admitted so is the child, and the batch is whole.
+BOOST_AUTO_TEST_CASE(an_absent_child_waits_for_its_absent_parent) {
+    StartHost();
+    const auto present{NewTx()};
+    AdmitDirectly(present);
+    const auto parent{NewTx()};
+    const auto child{admission_test::SignedChild(wallet, parent, 0, true)};
+    Settle();
+    FreezeWithAbsent(present, {parent, child});
+    BOOST_CHECK_EQUAL(FrozenCounter("absent"), 2);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_requests"), 2);
+    // Both are asked of the first peer, in key order.
+    const bool parent_first{ss::TxKey{Bytes32(parent->GetId()), Bytes32(parent->GetHash())} <
+                            ss::TxKey{Bytes32(child->GetId()), Bytes32(child->GetHash())}};
+    const uint64_t parent_request{ABSENT_REQUEST | (parent_first ? 1U : 2U)};
+    const uint64_t child_request{ABSENT_REQUEST | (parent_first ? 2U : 1U)};
+    SendBody(PEER_A, child_request, child);
+    BOOST_REQUIRE(MempoolReaches([&] { return FrozenCounter("absent_parent_waits") == 1; }));
+    BOOST_CHECK(!InMempool(child));
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 0);
+    SendBody(PEER_A, parent_request, parent);
+    BOOST_REQUIRE(MempoolReaches([&] { return InMempool(parent) && InMempool(child); }));
+    BOOST_REQUIRE(state->WaitFor([&] {
+        size_t admitted{0};
+        for (const auto &e : state->events) {
+            if (const auto *a{std::get_if<ss::TxAdmitted>(&e)};
+                a && (a->entry.tx->tx_hash() == Bytes32(parent->GetHash()) ||
+                      a->entry.tx->tx_hash() == Bytes32(child->GetHash()))) {
+                ++admitted;
+            }
+        }
+        return admitted == 2;
+    }));
+    Settle();
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_filled"), 2);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 0);
+    // Every member is in place, so the overlay, with the frozen root, is usable.
+    const auto overlay{Overlay()};
+    BOOST_REQUIRE(overlay);
+    BOOST_CHECK_EQUAL(overlay->batch.size(), 3U);
+    BOOST_CHECK_EQUAL(Info()["frozen"]["overlay_root"].get_str(), std::string(62, '0') + "01");
+}
+
+// A child whose absent parent is given up is given up with it.
+BOOST_AUTO_TEST_CASE(an_absent_child_is_given_up_with_its_parent) {
+    StartHost();
+    const auto present{NewTx()};
+    AdmitDirectly(present);
+    const auto parent{NewTx()};
+    const auto child{admission_test::SignedChild(wallet, parent, 0, true)};
+    Settle();
+    FreezeWithAbsent(present, {parent, child});
+    const bool parent_first{ss::TxKey{Bytes32(parent->GetId()), Bytes32(parent->GetHash())} <
+                            ss::TxKey{Bytes32(child->GetId()), Bytes32(child->GetHash())}};
+    SendBody(PEER_A, ABSENT_REQUEST | (parent_first ? 2U : 1U), child);
+    BOOST_REQUIRE(MempoolReaches([&] { return FrozenCounter("absent_parent_waits") == 1; }));
+    // Nobody has the parent: the first request, then one per remaining peer.
+    SendNotFound(PEER_A, ABSENT_REQUEST | (parent_first ? 1U : 2U));
+    for (uint64_t i{3}; i <= 10; ++i) SendNotFound(PEER_A + NodeId(i) - 2, ABSENT_REQUEST | i);
+    BOOST_CHECK_EQUAL(FrozenCounter("absent_given_up"), 2);
+    BOOST_CHECK(!InMempool(child));
+    BOOST_CHECK(!Overlay());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
