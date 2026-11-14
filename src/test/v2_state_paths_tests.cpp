@@ -32,6 +32,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <primitives/v2_outputs.h>
+#include <primitives/v2_state_retention.h>
 #include <random.h>
 #include <test/util/mining.h>
 #include <test/util/setup_common.h>
@@ -1080,6 +1081,52 @@ BOOST_FIXTURE_TEST_CASE(fast_sync_serves_only_cached_or_checkpointed_pivots, Sta
     BOOST_CHECK_EQUAL(GetV2StateFilesRead(), after_own_load);
     SetV2StatePersistDir("");
     gArgs.ClearForcedArg("-v2statecheckpointblocks");
+}
+
+// The pivot a fast-sync client asks for is one an honest server serves
+// even when its byte budget has pushed every state but the newest out of its
+// cache: the newest checkpoint at or below the tip, not a recent block.
+BOOST_FIXTURE_TEST_CASE(client_pivot_is_served_under_the_byte_budget, StatePaths) {
+    Fund(4);
+    {
+        const auto *tip = Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        const auto frontier =
+            GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight);
+        BOOST_REQUIRE(frontier);
+        SetV2StatePersistDir(fs::PathToString(m_path_root / "budget-pivot"));
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), coins, monetary,
+                                                         *frontier));
+    }
+    const auto dir = m_path_root / "budget-pivot";
+    gArgs.ForceSetArg("-v2statecheckpointblocks", "4");
+    GetV2StateCheckpointer().Open(dir);
+    // Room for the minimum number of states only.
+    SetV2StateCacheBudget(1);
+    auto &cs = m_node.chainman->ActiveChainstate();
+    for (int i = 0; i < 10; ++i) {
+        MineForward(Payments(1));
+        cs.ForceFlushStateToDisk();
+        GetV2StateCheckpointer().WaitForIdle();
+    }
+    const auto *tip = Tip();
+    const auto *target = tip->pprev->pprev;
+    const CBlockIndex *pivot = V2FastSyncPivotFor(*target, tip);
+    BOOST_REQUIRE(pivot);
+    lotus::v2::GetUtxoRootsRequest request;
+    std::copy_n(pivot->GetBlockHash().begin(), 32, request.pivot_block_id.begin());
+    lotus::v2::UtxoRootsMessage roots;
+    std::string error;
+    BOOST_CHECK_MESSAGE(ServeV2UtxoRoots(*m_node.chainman, request, roots, error),
+                        "pivot at height " << pivot->nHeight << " (tip " << tip->nHeight
+                                           << ") not served: " << error);
+    SetV2StateCacheBudget(DEFAULT_V2_STATE_CACHE_BYTES);
+    GetV2StateCheckpointer().Open({});
+    gArgs.ClearForcedArg("-v2statecheckpointblocks");
+    SetV2StatePersistDir("");
 }
 
 BOOST_FIXTURE_TEST_CASE(fast_sync_serves_only_the_newest_checkpoint, StatePaths) {
