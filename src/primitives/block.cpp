@@ -1027,6 +1027,15 @@ void CollectSmtCoins(const std::shared_ptr<const SmtNode> &node,
 }
 } // namespace
 
+CTransactionRef UnserializeFramedTransaction(Span<const uint8_t> frame) {
+    SpanReader reader{frame};
+    CTransactionRef tx = SharedPtrDeserializer<CTransaction>::Make(reader);
+    if (!reader.empty()) {
+        throw std::ios_base::failure("block transaction frame not consumed");
+    }
+    return tx;
+}
+
 const lotus::v2::MonetaryProfile &NodeV2MonetaryProfile() {
     return kDefaultMonetaryProfile;
 }
