@@ -11,7 +11,7 @@ import json
 import os
 
 from test_framework.authproxy import JSONRPCException
-from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.blocktools import COINBASE_MATURITY, coinbase_rewards
 from test_framework.descriptors import descsum_create, drop_origins
 from test_framework.key import ECKey, ECPubKey
 from test_framework.test_framework import BitcoinTestFramework
@@ -128,7 +128,13 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
 
         height = node0.getblockchaininfo()["blocks"]
         assert 150 < height < 350
-        total = 149 * 5000 + (height - 149 - 100) * 2500
+        # The mature coinbases, less every fee paid: half of each fee is
+        # burned, and the other half is already in a coinbase.
+        fees = sum(
+            node0.getblockstats(h, ["totalfee"])["totalfee"]
+            for h in range(1, height + 1)
+        )
+        total = coinbase_rewards(node0, 1, height - COINBASE_MATURITY) - fees
         assert bal1 == 0
         assert bal2 == self.moved
         assert bal0 + bal1 + bal2 == total
