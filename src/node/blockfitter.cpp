@@ -9,6 +9,7 @@
 #include <consensus/consensus.h>
 #include <lotus_v2/fee_hysteresis.h>
 #include <policy/policy.h>
+#include <serialize.h>
 #include <util/moneystr.h>
 
 #include <algorithm>
@@ -82,8 +83,13 @@ void BlockFitter::resetBlock() {
     nFees = Amount::zero();
 }
 
+// A block frames each transaction with its CompactSize byte length.
+static uint64_t FramedSize(uint64_t txSize) {
+    return GetSizeOfCompactSize(txSize) + txSize;
+}
+
 void BlockFitter::addTx(size_t txSize, int64_t txSigChecks, Amount txFee) {
-    nBlockSize += txSize;
+    nBlockSize += FramedSize(txSize);
     ++nBlockTx;
     nBlockSigChecks += txSigChecks;
     nFees += txFee;
@@ -91,14 +97,14 @@ void BlockFitter::addTx(size_t txSize, int64_t txSigChecks, Amount txFee) {
 
 void BlockFitter::removeTxUnchecked(size_t txSize, int64_t txSigChecks,
                                     Amount txFee) {
-    nBlockSize -= txSize;
+    nBlockSize -= FramedSize(txSize);
     nBlockSigChecks -= txSigChecks;
     nFees -= txFee;
     --nBlockTx;
 }
 
 bool BlockFitter::testTxFits(uint64_t txSize, int64_t txSigChecks) const {
-    if (nBlockSize + txSize >= nMaxGeneratedBlockSize) {
+    if (nBlockSize + FramedSize(txSize) >= nMaxGeneratedBlockSize) {
         return false;
     }
 
