@@ -149,6 +149,11 @@ struct PipelineSetup : public TestChain100Setup {
     }
 };
 
+struct ShortLifespanPipelineSetup : public PipelineSetup {
+    ShortLifespanPipelineSetup()
+        : PipelineSetup({"-regtest", "-utxominlifespan=2"}) {}
+};
+
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(v2_coinbase_pipeline_tests, PipelineSetup)
@@ -261,6 +266,24 @@ BOOST_AUTO_TEST_CASE(pivot_coins_and_pivot_block_give_the_next_root) {
     const CBlock next = Mine({OpTrueOutput(1000 * COIN)});
     BOOST_CHECK(lotus::v2::SmtRoot(rebuilt) ==
                 lotus::v2::SmtRoot(Tree(next.GetHash())));
+}
+
+// A coinbase output's lifespan counts from the block that created it, not
+// from the block whose tree it enters: it expires UTXO_MAX_LIFESPAN_BLOCKS
+// after height h, even under the shortest regtest minimum lifespan.
+BOOST_FIXTURE_TEST_CASE(pipelined_coinbase_lifespan_counts_from_its_block,
+                        ShortLifespanPipelineSetup) {
+    const CBlock block = Mine({OpTrueOutput(1000 * COIN)});
+    const uint64_t height = uint64_t(Tip()->nHeight);
+    const TxId cb = block.vtx[0]->GetId();
+    BOOST_CHECK(!Holds(block.GetHash(), cb, 0));
+    const CBlock next = Mine({OpTrueOutput(1000 * COIN)});
+    const auto coin =
+        lotus::v2::SmtFind(Tree(next.GetHash()), V2Outpoint(cb, 0));
+    BOOST_REQUIRE(coin);
+    BOOST_CHECK_EQUAL(coin->creation_height, height);
+    BOOST_CHECK_EQUAL(coin->expiration_height,
+                      height + lotus::v2::UTXO_MAX_LIFESPAN_BLOCKS);
 }
 
 // Going back from h to h-1, the coins of UTXO_h with coinbase set and creation

@@ -153,6 +153,7 @@ public:
     //! Lotus V2 chain id committed by block ids, state roots and PoW.
     const lotus::v2::ChainId &V2ChainId() const { return m_v2_chain_id; }
     /** Monetary, resource and stake constants (lotus_v2/network_profile.h). */
+    uint64_t UtxoMinLifespanBlocks() const { return m_utxo_min_lifespan_blocks; }
     const lotus::v2::NetworkMonetaryConstants &V2Monetary() const {
         return *m_v2_monetary;
     }
@@ -175,6 +176,8 @@ public:
     struct ChainOptions {
         bool ecash{true};
         bool fastprune{false};
+        //! Regtest only: shorter minimum UTXO lifespan, in blocks.
+        std::optional<uint64_t> utxo_min_lifespan_blocks;
     };
 
     static std::unique_ptr<const CChainParams>
@@ -206,6 +209,7 @@ protected:
     bool m_is_mockable_chain;
     CCheckpointData checkpointData;
     lotus::v2::ChainId m_v2_chain_id{};
+    uint64_t m_utxo_min_lifespan_blocks{lotus::v2::UTXO_MIN_LIFESPAN_BLOCKS};
     const lotus::v2::NetworkMonetaryConstants *m_v2_monetary{
         &lotus::v2::RegtestMonetaryConstants};
     bool m_is_placeholder_genesis{false};
