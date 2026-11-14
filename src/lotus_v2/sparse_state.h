@@ -22,7 +22,7 @@ constexpr uint8_t COIN_ENCODING_VERSION = 2;
 constexpr size_t COIN_METADATA_BYTES = 34;
 constexpr size_t MAX_COIN_BYTES = 10085;
 
-// C17a Deterministic Fee-Backed UTXO Expiry & Fee-Capped Cleaning Crew constants.
+// Deterministic fee-backed UTXO expiry and fee-capped cleaning-crew constants.
 constexpr uint64_t UTXO_MIN_LIFESPAN_BLOCKS = 131400;      // ~3 months at 1-min blocks
 constexpr uint64_t UTXO_MAX_LIFESPAN_BLOCKS = 21024000;    // ~40 years at 1-min blocks (ordinary cap & coinbase lifespan)
 constexpr uint64_t UTXO_RENT_ATOMS_PER_BLOCK = 1;          // 1 atom (10^-6 XPI) per block of lifespan extension
@@ -130,7 +130,7 @@ struct ExpiryCandidate {
     Coin coin;
 };
 
-// The C17a sweep selection, independent of how the UTXO set is stored: the
+// The expiry sweep selection, independent of how the UTXO set is stored: the
 // coins due at block_height (expiration_height <= block_height), in
 // (expiration_height, OutpointKey) order, at most max_sweeps of them.
 //

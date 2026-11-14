@@ -38,7 +38,7 @@ class Coin {
     uint32_t nHeightAndIsCoinBase;
 
 public:
-    //! C17a fee per spendable output paid by the creating transaction (atoms/sats).
+    //! Fee per spendable output paid by the creating transaction (atoms/sats).
     uint64_t nFeePerOutput{0};
     //! Explicit expiration height override (0 = derived from height/coinbase/fee).
     uint64_t nExpirationHeight{0};
@@ -543,7 +543,7 @@ public:
     bool SpendCoin(const COutPoint &outpoint, Coin *moveto = nullptr);
 
     /**
-     * Update the C17a fee-backed lifespan metadata on an existing unspent coin
+     * Update the fee-backed lifespan metadata on an existing unspent coin
      * in this cache.
      */
     void UpdateCoinFeeLifespan(const COutPoint &outpoint,
