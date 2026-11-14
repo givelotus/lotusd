@@ -836,12 +836,14 @@ Amount CTransaction::GetValueOut() const {
         if ((tx_out.nFlags & 1) != 0) {
             continue;
         }
-        if (!MoneyRange(tx_out.nValue) ||
-            !MoneyRange(nValueOut + tx_out.nValue)) {
+        const std::optional<Amount> sum =
+            MoneyRange(tx_out.nValue) ? nValueOut.CheckedAdd(tx_out.nValue)
+                                      : std::nullopt;
+        if (!sum || !MoneyRange(*sum)) {
             throw std::runtime_error(std::string(__func__) +
                                      ": value out of range");
         }
-        nValueOut += tx_out.nValue;
+        nValueOut = *sum;
     }
     assert(MoneyRange(nValueOut));
     return nValueOut;
