@@ -402,10 +402,11 @@ class AvaAddrTest(BitcoinTestFramework):
             0,
             extra_args=self.extra_args[0]
             + [
-                # Each proof stakes one coinbase, a little under 5,000 XPI. The
-                # quorum is sized to fall between 16 proofs (about 80,000 XPI),
-                # which stay below it, and 20 (about 100,000 XPI), which reach it.
-                "-avaminquorumstake=90000",
+                # Each proof stakes one coinbase, a little under 5,000 XPI, and
+                # scores 2, one point per whole 2,000 XPI. The quorum's 35
+                # points are sized to fall between 16 proofs (32 points), which
+                # stay below it, and 20 (40 points), which reach it.
+                "-avaminquorumstake=70000",
                 "-avaminquorumconnectedstakeratio=0.8",
             ],
         )
