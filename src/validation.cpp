@@ -4563,10 +4563,9 @@ bool Chainstate::PeelFastSyncBlock(
         }
     }
 
-    if (!ImportV2BlockStateTree(parent_index->GetBlockHash(), block_hash,
-                                std::move(parent_root), std::move(parent_erased),
-                                std::move(parent_inserted), parent_mon_state,
-                                parent_frontier)) {
+    if (!StoreV2PeeledState(parent_index->GetBlockHash(), parent_index->nHeight, block_hash,
+                            std::move(parent_root), std::move(parent_erased),
+                            std::move(parent_inserted), parent_mon_state, parent_frontier)) {
         err_out = "Failed to persist authenticated peeled parent state";
         return false;
     }
