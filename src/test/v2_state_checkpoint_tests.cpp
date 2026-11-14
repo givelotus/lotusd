@@ -483,11 +483,22 @@ BOOST_AUTO_TEST_CASE(interval_checkpoint_of_an_evicted_state) {
     std::shared_future<void> released = release.get_future().share();
     checkpoints.m_before_write = [released] { released.wait(); };
     BOOST_REQUIRE(checkpoints.AfterFlush(chain.Tip()));
+    bool written_under_cs_main = false;
     {
         LOCK(cs_main);
         release.set_value();
-        checkpoints.Open(dir); // Waits for the write, as InitCoinsDB does.
+        // The write finishes while cs_main is held. Bounded, so that a write
+        // that waited for cs_main fails the test (once cs_main is released
+        // below) instead of deadlocking it in Open.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        while (!(written_under_cs_main = InspectV2StateFile(dir, at->GetBlockHash()).complete) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        if (written_under_cs_main) checkpoints.Open(dir); // As InitCoinsDB does.
     }
+    BOOST_CHECK_MESSAGE(written_under_cs_main, "the checkpoint write waited for cs_main");
+    checkpoints.Open(dir);
     checkpoints.m_before_write = nullptr;
     BOOST_CHECK(InspectV2StateFile(dir, at->GetBlockHash()).complete);
     // Taken once per interval height: after the reopen, it is found on disk.
@@ -539,9 +550,9 @@ BOOST_AUTO_TEST_CASE(rebuilding_a_state_does_not_hold_the_state_lock) {
     fs::remove_all(dir);
 }
 
-// A fast-sync client asks for a recent block as given and otherwise for the
-// newest checkpoint at or below its best header, which honest servers at
-// that tip hold, rather than a state no server keeps.
+// A fast-sync client asks for the newest checkpoint at or below its best
+// header, which honest servers at that tip hold whatever their caches keep,
+// rather than a state no server keeps.
 BOOST_AUTO_TEST_CASE(fast_sync_client_asks_for_a_checkpoint) {
     std::deque<BlockHash> hashes;
     std::deque<CBlockIndex> index;

@@ -1045,6 +1045,11 @@ BOOST_FIXTURE_TEST_CASE(damaged_intermediate_state_is_not_cached, StatePaths) {
     SetV2StatePersistDir("");
 }
 
+// A state already in the cache is returned by the loads that do not look
+// there first (the fast-sync server's checkpoint load, the checkpointer's
+// load of an interval state), never rebuilt from no files: that gave an
+// empty tree, which the checkpointer would have written over the block's
+// state, and a false header mismatch, which the server took for damage.
 BOOST_FIXTURE_TEST_CASE(uncached_loads_of_a_cached_state_return_it, StatePaths) {
     Fund(4);
     MineForward(Payments(2));
@@ -1062,7 +1067,14 @@ BOOST_FIXTURE_TEST_CASE(uncached_loads_of_a_cached_state_return_it, StatePaths) 
     BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(a->GetBlockHash(), cached, cached_monetary));
     BOOST_REQUIRE(cached);
     std::shared_ptr<const lotus::v2::SmtNode> root;
-    BOOST_CHECK(LoadV2StateCheckpointUncached(a->GetBlockHash(), root, monetary));
+    bool damaged = true;
+    BOOST_CHECK(LoadV2StateCheckpointUncached(a->GetBlockHash(), root, monetary, &damaged));
+    BOOST_CHECK(!damaged);
+    BOOST_CHECK(lotus::v2::SmtRoot(root) == lotus::v2::SmtRoot(cached));
+    root.reset();
+    lotus::v2::HeaderHistoryFrontier loaded_frontier;
+    BOOST_CHECK(LoadV2BlockStateUncached(a->GetBlockHash(), std::nullopt, root, monetary,
+                                         loaded_frontier));
     BOOST_CHECK(lotus::v2::SmtRoot(root) == lotus::v2::SmtRoot(cached));
     BOOST_CHECK(monetary == cached_monetary);
     SetV2StatePersistDir("");

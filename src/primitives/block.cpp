@@ -602,7 +602,10 @@ uint64_t g_v2_state_coins_collected{0};
  * the rebuilt state must match its state root; a mismatch means the files are
  * damaged, a local storage error, and nothing is cached. `known_header`, when
  * given, replaces the lookup (its value may be empty: no check). A cached
- * state is returned as it is, with nothing read.
+ * state is returned as it is, with nothing read. `damaged_out`, when given,
+ * is set only when the rebuilt state failed that check: any other failure
+ * (a missing or unreadable file, a directory replaced meanwhile) is not
+ * damage.
  *
  * Locks around the state store (g_v2_utxo_mutex, "the state lock"):
  * - cs_main is never acquired while the state lock is held, and this
@@ -622,7 +625,9 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
                                     V2BlockStateSnapshot &snap,
                                     size_t max_cached = kMaxCachedV2StateSnapshots,
                                     size_t max_files = std::numeric_limits<size_t>::max(),
-                                    const std::optional<std::pair<uint64_t, uint256>> *known_header = nullptr) {
+                                    const std::optional<std::pair<uint64_t, uint256>> *known_header = nullptr,
+                                    bool *damaged_out = nullptr) {
+    if (damaged_out) *damaged_out = false;
     // A caller that does not look in the cache first, or that raced another
     // thread caching the state, gets the cached state: rebuilding it from
     // no files would hand back an empty tree.
@@ -765,6 +770,7 @@ bool LoadV2BlockStateFromDiskLocked(std::unique_lock<std::mutex> &lock, const Bl
     if (generation != g_v2_state_directory_generation) return false;
     if (damaged) {
         // The caller gets nothing of a state that failed its check.
+        if (damaged_out) *damaged_out = true;
         LogError("V2 state files for block %s do not match its header: the "
                  "state directory is damaged\n",
                  blockHash.ToString());
@@ -1301,8 +1307,7 @@ bool LoadV2StateCheckpointUncached(const BlockHash &blockHash,
     }
     V2BlockStateSnapshot loaded{{}, InitialV2MonetaryState(), BlockHash(), {}, {}};
     if (!LoadV2BlockStateFromDiskLocked(lock, blockHash, loaded, /*max_cached=*/0,
-                                        /*max_files=*/1)) {
-        if (damaged) *damaged = true;
+                                        /*max_files=*/1, /*known_header=*/nullptr, damaged)) {
         return false;
     }
     utxo_root_out = loaded.utxo_root;
