@@ -392,11 +392,15 @@ bool CheckTxInputs(const CTransaction &tx, TxValidationState &state,
         }
 
         // Check for negative or overflow input values
-        nValueIn += prev_txout.nValue;
-        if (!MoneyRange(prev_txout.nValue) || !MoneyRange(nValueIn)) {
+        const std::optional<Amount> value_in =
+            MoneyRange(prev_txout.nValue)
+                ? nValueIn.CheckedAdd(prev_txout.nValue)
+                : std::nullopt;
+        if (!value_in || !MoneyRange(*value_in)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-inputvalues-outofrange");
         }
+        nValueIn = *value_in;
         native.AddInput(uint64_t(prev_txout.nValue / SATOSHI));
     }
 
@@ -474,11 +478,15 @@ bool CheckTxInputsFromSpentCoins(const CTransaction &tx,
         }
 
         // Check for negative or overflow input values
-        nValueIn += prev_txout.nValue;
-        if (!MoneyRange(prev_txout.nValue) || !MoneyRange(nValueIn)) {
+        const std::optional<Amount> value_in =
+            MoneyRange(prev_txout.nValue)
+                ? nValueIn.CheckedAdd(prev_txout.nValue)
+                : std::nullopt;
+        if (!value_in || !MoneyRange(*value_in)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-inputvalues-outofrange");
         }
+        nValueIn = *value_in;
         native.AddInput(uint64_t(prev_txout.nValue / SATOSHI));
     }
 
