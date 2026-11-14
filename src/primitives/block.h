@@ -530,6 +530,21 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const std::vector<lotus::v2::Coin> &pending_coinbase,
     bool is_tip = true);
 /**
+ * Store `blockHash`'s state given as a tree that is `base`'s state with the
+ * `erased` outpoints removed and the `inserted` coins added, and with
+ * `pending_coinbase`, the block's own coinbase coins, which its tree doesn't
+ * hold. Its state file holds those changes and names `base`, which need not
+ * be its parent: a fast-sync peel stores a parent's state as its child's
+ * minus the block. False if persisting it failed.
+ */
+bool ImportV2BlockStateTree(const BlockHash &blockHash, const BlockHash &base,
+                            std::shared_ptr<const lotus::v2::SmtNode> root,
+                            std::vector<lotus::v2::Outpoint> erased,
+                            std::vector<lotus::v2::Coin> inserted,
+                            const lotus::v2::MonetaryState &monetary_state,
+                            const lotus::v2::HeaderHistoryFrontier &history_frontier,
+                            std::vector<lotus::v2::Coin> pending_coinbase);
+/**
  * The block's monetary transition from its real contents: each ordinary
  * transaction's native fee (tx_fees, in block order after the coinbase), size,
  * token outputs and explicit burn; the coinbase's native outputs, burn and
