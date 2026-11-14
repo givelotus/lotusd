@@ -27,7 +27,6 @@
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/header.h>
 #include <lotus_v2/address.h>
-#include <minerfund.h>
 #include <node/context.h>
 #include <node/miner.h>
 #include <node/snapshot.h>
@@ -485,11 +484,6 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
     PoolWorker &worker = GetOrCreateWorkerLocked(worker_id, config);
 
     const Amount blockReward = tmpl.block_reward;
-    const auto minerFundWhitelist = GetMinerFundWhitelist(consensusParams);
-    const Amount minerFundAmount =
-        !minerFundWhitelist.empty()
-            ? GetMinerFundAmount(consensusParams, blockReward, nullptr)
-            : Amount::zero();
 
     std::vector<CScript> stakingRewardsPayoutScripts;
     Amount stakingRewardsAmount = Amount::zero();
@@ -505,7 +499,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
 
     const Amount minerSlice =
         std::max(Amount::zero(),
-                 blockReward - minerFundAmount - stakingRewardsAmount);
+                 blockReward - stakingRewardsAmount);
 
     const Amount operatorCommission = OperatorCommission(minerSlice, m_operator_fee_bps);
     const Amount workerReward = minerSlice - operatorCommission;
@@ -542,8 +536,7 @@ UniValue MiningPoolManager::GetMiningJobJSON(const Config &config,
         treasury_required = node.avalanche->getTreasuryRewardWinner(
             tmpl.prev_block_hash, winner_outputs) && !winner_outputs.empty();
     }
-    if (minerFundAmount > Amount::zero() || stakingRewardsAmount > Amount::zero() ||
-        treasury_required)
+    if (stakingRewardsAmount > Amount::zero() || treasury_required)
         throw std::runtime_error("Native pool required-payee destination policy is unavailable");
     auto add_payout = [&](Amount value, CTxOut recipient) {
         recipient.nValue = value;

@@ -24,7 +24,7 @@
 #include <feerate.h>
 #include <logging.h>
 #include <logging/values.h>
-#include <minerfund.h>
+#include <lotus_v2/node_profile.h>
 #include <policy/block/stakingrewards.h>
 #include <policy/block/treasury.h>
 #include <policy/policy.h>
@@ -474,15 +474,6 @@ BlockAssembler::CreateNewBlock(const CTxOut &payout) {
     coinbaseTx.vout[0].nValue = blockFitter.nFees + blockSubsidy;
 
     const Amount blockReward = coinbaseTx.vout[0].nValue;
-
-    const auto whitelisted = GetMinerFundWhitelist(consensusParams);
-    if (!whitelisted.empty()) {
-        const Amount fund =
-            GetMinerFundAmount(consensusParams, blockReward, pindexPrev);
-        coinbaseTx.vout[0].nValue -= fund;
-        coinbaseTx.vout.emplace_back(
-            fund, GetScriptForDestination(*whitelisted.begin()));
-    }
 
     if (m_avalanche && m_avalanche->isQuorumEstablished()) {
         std::vector<CScript> stakingRewardsPayoutScripts;

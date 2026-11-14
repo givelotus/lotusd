@@ -29,7 +29,6 @@ class AvalancheCooldownTest(BitcoinTestFramework):
     noban_tx_relay = True
     extra_args = [
         [
-            "-enableminerfund",
             "-avaproofstakeutxodustthreshold=100",
             "-avaproofstakeutxoconfirmations=1",
             "-avaminquorumstake=0",
