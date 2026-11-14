@@ -246,12 +246,13 @@ class AssumeutxoTest(BitcoinTestFramework):
                 None,
                 "[snapshot] bad snapshot data after deserializing 0 coins",
             ],
-            # Amount exceeds MAX_MONEY
+            # Amount exceeds MAX_MONEY. Amount decompression rejects it, so the
+            # coin doesn't deserialize.
             [
-                b"\xca\xd2\x8f\x5a\x00",
+                bytes.fromhex("80aae59ce11e"),
                 40,
                 None,
-                "[snapshot] bad snapshot data after deserializing 0 coins - bad tx out value",
+                "[snapshot] bad snapshot format or truncated snapshot after deserializing 0 coins",
             ],
         ]
 
