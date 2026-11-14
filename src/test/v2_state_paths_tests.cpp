@@ -594,6 +594,100 @@ BOOST_FIXTURE_TEST_CASE(fast_sync_restart_costs_one_state_load, StatePaths) {
     SetV2StatePersistDir("");
 }
 
+// Peeling a block in fast sync turns the block's state into its parent's
+// by undoing that block: its new coins come out, the coins it spent go
+// back. The parent's tree must be the child's with those paths copied, not
+// a tree rebuilt from every coin, and its file must hold those changes
+// only, so that a peel's cost depends on the block, not on the coin count.
+BOOST_FIXTURE_TEST_CASE(peel_cost_does_not_depend_on_coin_count, StatePaths) {
+    Fund(8);
+    MineForward(Payments(2));
+    {
+        // 200,000 more coins in the tip's state; the next headers commit to it.
+        const auto *tip = Tip();
+        std::vector<lotus::v2::Coin> coins;
+        lotus::v2::MonetaryState monetary;
+        BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(tip->GetBlockHash(), tip->nHeight, coins,
+                                                      monetary));
+        for (uint32_t i = 0; i < 200'000; ++i) {
+            lotus::v2::Coin coin;
+            coin.outpoint.tx_id[0] = 0xee;
+            std::memcpy(coin.outpoint.tx_id.data() + 1, &i, sizeof(i));
+            coin.output = Leaf(1000).ToV2Output();
+            coin.creation_height = 1;
+            coin.fee_per_output = 0;
+            coin.expiration_height = lotus::v2::ComputeUtxoExpirationHeight(coin);
+            coins.push_back(coin);
+        }
+        BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(
+            tip->GetBlockHash(), coins, monetary,
+            *GetV2NextBlockHistoryFrontier(tip->pprev->GetBlockHash(), tip->nHeight)));
+    }
+    MineForward(Payments(2));
+    MineForward(Payments(3));
+    LOCK(cs_main);
+    auto &cs = m_node.chainman->ActiveChainstate();
+    auto *pivot = cs.m_chain.Tip();
+    const auto undo = Undo(pivot, blocks.back());
+    std::vector<lotus::v2::Coin> coins;
+    lotus::v2::MonetaryState monetary;
+    BOOST_REQUIRE(GetV2BlockStateCoinsAndMonetary(pivot->GetBlockHash(), pivot->nHeight, coins,
+                                                  monetary));
+    const auto frontier =
+        GetV2NextBlockHistoryFrontier(pivot->pprev->GetBlockHash(), pivot->nHeight);
+    BOOST_REQUIRE(frontier);
+    const auto dir = m_path_root / "peel-states";
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(ImportV2BlockStateCoinsAndMonetary(pivot->GetBlockHash(), coins, monetary,
+                                                     *frontier));
+    for (int height = 1; height <= pivot->nHeight; ++height) {
+        cs.m_chain[height]->nStatus =
+            cs.m_chain[height]->nStatus.withValidity(BlockValidity::TRANSACTIONS);
+    }
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(cs.ActivateVerifiedFastSyncPivot(pivot, coins, monetary, error), error);
+    cs.m_chain.SetTip(*cs.m_chain.Genesis());
+    BOOST_REQUIRE(cs.LoadChainTip());
+    BOOST_REQUIRE_EQUAL(cs.GetEarliestVerifiedHeight(), pivot->nHeight);
+
+    std::shared_ptr<const lotus::v2::SmtNode> child;
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(pivot->GetBlockHash(), child, monetary));
+    const uint64_t coins_copied = GetV2StateCoinsCollected();
+    Chainstate::FastSyncPeelResult result;
+    BOOST_REQUIRE_MESSAGE(cs.PeelFastSyncBlock(pivot->GetBlockHash(), undo, nullptr, result, error),
+                          error);
+    BOOST_CHECK_EQUAL(GetV2StateCoinsCollected() - coins_copied, 0U);
+    std::shared_ptr<const lotus::v2::SmtNode> parent;
+    BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(pivot->pprev->GetBlockHash(), parent, monetary));
+    BOOST_REQUIRE_GT(parent->count, 200'000U);
+    // Nodes of the parent's tree that are not the child's own.
+    std::function<uint64_t(const lotus::v2::SmtNode *, const lotus::v2::SmtNode *)> fresh =
+        [&](const lotus::v2::SmtNode *tree, const lotus::v2::SmtNode *base) -> uint64_t {
+        if (!tree || tree == base) return 0;
+        uint64_t nodes = 1;
+        for (unsigned bit = 0; bit < 2; ++bit) {
+            nodes += fresh(tree->child[bit].get(),
+                           base && !base->IsLeaf() ? base->child[bit].get() : nullptr);
+        }
+        return nodes;
+    };
+    const uint64_t copied = fresh(parent.get(), child.get());
+    BOOST_TEST_MESSAGE("parent tree: " << parent->count << " coins, " << copied
+                                       << " nodes not shared with the child");
+    BOOST_CHECK_LT(copied, 1000U);
+    // The parent's file holds the block's changes, not every coin.
+    const auto file = dir / fs::u8path(pivot->pprev->GetBlockHash().GetHex() + ".bin");
+    BOOST_REQUIRE(fs::exists(file));
+    BOOST_CHECK_LT(fs::file_size(file), 64U * 1024);
+    // And it loads again, checked against the parent's header.
+    const auto expected = lotus::v2::SmtRoot(parent);
+    SetV2StatePersistDir("");
+    SetV2StatePersistDir(fs::PathToString(dir));
+    BOOST_REQUIRE(GetV2BlockStateSnapshot(pivot->pprev->GetBlockHash(), parent, monetary));
+    BOOST_CHECK(lotus::v2::SmtRoot(parent) == expected);
+    SetV2StatePersistDir("");
+}
+
 BOOST_FIXTURE_TEST_CASE(damaged_state_file_is_a_local_error, StatePaths) {
     // A state rebuilt from its files must match the state root in its
     // block's header. A damaged file is the node's own storage failing: the
