@@ -60,19 +60,27 @@ constexpr uint64_t ComputeTxFeePerSpendableOutput(uint64_t total_fee_atoms,
                : total_fee_atoms / static_cast<uint64_t>(spendable_output_count);
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
-                                             uint64_t fee_per_output = 0) {
+// The minimum lifespan in force. It is UTXO_MIN_LIFESPAN_BLOCKS on every
+// network; regtest may shorten it with -utxominlifespan so that tests can
+// reach expiry without mining three months of blocks.
+uint64_t UtxoMinLifespanBlocks() noexcept;
+// Accepts 2..UTXO_MAX_LIFESPAN_BLOCKS; throws std::invalid_argument otherwise.
+void SetUtxoMinLifespanBlocks(uint64_t blocks);
+
+inline uint64_t ComputeUtxoLifespanBlocks(bool coinbase,
+                                          uint64_t fee_per_output = 0) {
     if (coinbase) {
         return UTXO_MAX_LIFESPAN_BLOCKS;
     }
+    const uint64_t min_lifespan = UtxoMinLifespanBlocks();
     const uint64_t extension = fee_per_output / UTXO_RENT_ATOMS_PER_BLOCK;
-    if (extension >= UTXO_MAX_LIFESPAN_BLOCKS - UTXO_MIN_LIFESPAN_BLOCKS) {
+    if (extension >= UTXO_MAX_LIFESPAN_BLOCKS - min_lifespan) {
         return UTXO_MAX_LIFESPAN_BLOCKS;
     }
-    return UTXO_MIN_LIFESPAN_BLOCKS + extension;
+    return min_lifespan + extension;
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
+inline uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
                                                bool coinbase,
                                                uint64_t fee_per_output = 0) {
     const uint64_t lifespan = ComputeUtxoLifespanBlocks(coinbase, fee_per_output);
@@ -82,11 +90,11 @@ constexpr uint64_t ComputeUtxoExpirationHeight(uint64_t creation_height,
     return creation_height + lifespan;
 }
 
-constexpr uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
+inline uint64_t ComputeUtxoLifespanBlocks(const Coin &coin) {
     return ComputeUtxoLifespanBlocks(coin.coinbase, coin.fee_per_output);
 }
 
-constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
+inline uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
     if (coin.expiration_height != 0) {
         return coin.expiration_height;
     }
@@ -94,7 +102,7 @@ constexpr uint64_t ComputeUtxoExpirationHeight(const Coin &coin) {
                                        coin.fee_per_output);
 }
 
-constexpr bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
+inline bool IsUtxoExpired(const Coin &coin, uint64_t block_height) {
     return block_height >= ComputeUtxoExpirationHeight(coin);
 }
 
