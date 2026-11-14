@@ -659,6 +659,9 @@ BOOST_FIXTURE_TEST_CASE(peel_cost_does_not_depend_on_coin_count, StatePaths) {
     BOOST_REQUIRE_MESSAGE(cs.PeelFastSyncBlock(pivot->GetBlockHash(), undo, nullptr, result, error),
                           error);
     BOOST_CHECK_EQUAL(GetV2StateCoinsCollected() - coins_copied, 0U);
+    // The peel records its progress durably, naming the parent: the
+    // parent's state file must be on disk by then.
+    BOOST_CHECK_EQUAL(GetV2StateFilesUnsynced(), 0U);
     std::shared_ptr<const lotus::v2::SmtNode> parent;
     BOOST_REQUIRE(GetCachedV2BlockStateSnapshot(pivot->pprev->GetBlockHash(), parent, monetary));
     BOOST_REQUIRE_GT(parent->count, 200'000U);
