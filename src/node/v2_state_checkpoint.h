@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -131,7 +132,8 @@ public:
 
     /**
      * Write `root` as `hash`'s complete state file in `dir` on the
-     * background thread, after any checkpoint being written. For a state
+     * background thread, after any checkpoint being written: queued behind
+     * it, never waited for (the peel calls this under cs_main). For a state
      * that is not on the active chain's change-file path, such as a
      * fast-sync peel's parent at a checkpoint height: its change file must
      * already be on disk, as the checkpoint only replaces it (atomically).
@@ -171,13 +173,28 @@ public:
 private:
     Walk WalkLocked(const fs::path &dir, const CBlockIndex &tip) const;
     void JoinLocked(std::unique_lock<std::mutex> &lock);
-    /** Start writing a checkpoint, after the one being written. */
-    void StartLocked(std::unique_lock<std::mutex> &lock, const fs::path &dir,
-                     const BlockHash &hash, int height,
-                     std::optional<std::pair<uint64_t, uint256>> header, bool at_tip,
-                     bool cached, std::shared_ptr<const lotus::v2::SmtNode> root,
-                     lotus::v2::MonetaryState monetary,
-                     lotus::v2::HeaderHistoryFrontier frontier);
+    struct Job {
+        fs::path dir;
+        BlockHash hash;
+        int height{0};
+        std::optional<std::pair<uint64_t, uint256>> header;
+        bool at_tip{false};
+        bool cached{false};
+        std::shared_ptr<const lotus::v2::SmtNode> root;
+        lotus::v2::MonetaryState monetary{};
+        lotus::v2::HeaderHistoryFrontier frontier{};
+        // The test hooks as they were when the job was started or queued.
+        std::function<void()> before_write;
+        bool (*before_rename)(){nullptr};
+    };
+    /**
+     * Start writing a checkpoint, or queue it behind the one being written:
+     * callers may hold cs_main, and a write at 3 million coins takes about
+     * 1.4 s, so they never wait for one.
+     */
+    void StartLocked(std::unique_lock<std::mutex> &lock, Job job);
+    /** Write one checkpoint (on the writing thread, no lock held). */
+    static bool WriteJob(Job &job, uint64_t &bytes);
     void Written(const BlockHash &hash, uint64_t bytes, bool complete);
 
     mutable std::mutex m_mutex;
@@ -190,7 +207,10 @@ private:
     Walk m_since;
     /** The newest interval height known to have its checkpoint on disk. */
     int m_interval_height{0};
+    /** A write is under way or queued. */
     bool m_writing{false};
+    /** Queued behind the write under way (WriteInBackground). */
+    std::deque<Job> m_queue;
     /** What the checkpoint being written replaces. */
     Walk m_writing_covers;
     uint64_t m_written{0};
