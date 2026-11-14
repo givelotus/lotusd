@@ -90,13 +90,14 @@ class ParallelAdmissionTest(BitcoinTestFramework):
         utxo = self.wallet.get_utxo()
         first = self.spend(utxo_to_spend=utxo)
         second = self.spend(utxo_to_spend=utxo, fee_rate=currency.from_atoms(600_000))
-        low_fee = self.spend(fee_rate=0)
+        # No zero-fee transaction: one below the fee floor is consensus-invalid
+        # and gets the sending peer disconnected.
         sequence = (
             independent[:20]
             + chain
             + [orphan_child, first]
             + independent[20:]
-            + [second, orphan_parent, low_fee, independent[0]]
+            + [second, orphan_parent, independent[0]]
         )
         for node in (node0, node1):
             peer = node.add_p2p_connection(P2PInterface())
