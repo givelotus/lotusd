@@ -8,6 +8,7 @@
 #include <lotus_v2/fast_sync_tree.h>
 #include <node/v2_state_checkpoint.h>
 #include <primitives/block.h>
+#include <primitives/v2_state_retention.h>
 #include <validation.h>
 
 #include <sync.h>
@@ -93,6 +94,9 @@ bool LoadPivotState(ChainstateManager &chainman, const lotus::v2::Hash &pivot_id
         served_generation = generation;
         served_root = std::move(root);
         served_monetary = monetary;
+        // The tree is held apart from the cache: charge it to the budget.
+        const uint64_t coins = served_root ? served_root->count : 0;
+        SetV2StateServedBytes(EstimateV2StateRetainedBytes(0, coins, coins));
     }
     out.root = served_root;
     out.monetary = served_monetary;
