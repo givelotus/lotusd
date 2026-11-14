@@ -4,6 +4,7 @@
 // T18: the epoch cut of §5.4, checked against the independent selection model over random graphs
 // and by hand on the named cases. Cases depending on the return step and on idle disclosure [D9,D10]
 // carry the simulation label.
+#include "../oracle/constraint_model.h"
 #include "../oracle/cut_model.h"
 #include "fixture_v2.h"
 #include <algorithm>
@@ -128,7 +129,15 @@ BOOST_AUTO_TEST_CASE(T18_selection_matches_model_over_random_dags_and_conflicts)
                 open.push_back(to_model(host, 0, body, by_key[body.key]));
             }
             std::sort(open.begin(), open.end(), [](const auto &a, const auto &b) { return a.incarnation < b.incarnation; });
-            const auto expected = o::cut::select(open, {});
+            // v5.41 §8.5 event 1: each admission arrives, in incarnation order, and takes the role where no rival holds
+            // it. §5.4: the cut then visits each incumbent ahead of its rivals.
+            o::constraint::Incumbents held;
+            o::constraint::Standing tracked;
+            for (const auto &body : open) {
+                tracked.outside.push_back(body);
+                held.arrive(tracked, std::vector<o::Key>{body.key}, {}, {body.key});
+            }
+            const auto expected = o::cut::select(open, {}, {}, {}, held.keys());
             BOOST_CHECK(o::cut::postconditions_hold(open, {}, expected));
             std::set<o::Key> selected(expected.selected.begin(), expected.selected.end());
             selected.insert(expected.active_out.begin(), expected.active_out.end());
