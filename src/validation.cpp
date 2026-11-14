@@ -33,12 +33,10 @@
 #include <logging.h>
 #include <logging/timer.h>
 #include <logging/values.h>
-#include <minerfund.h>
 #include <node/blockstorage.h>
 #include <node/metrics.h>
 #include <node/snapshot.h>
 #include <node/utxo_snapshot.h>
-#include <policy/block/minerfund.h>
 #include <policy/block/parkingpolicy.h>
 #include <policy/block/preconsensus.h>
 #include <policy/block/rtt.h>
@@ -8259,8 +8257,6 @@ bool Chainstate::ConnectTip(BlockValidationState &state,
             const Amount blockReward = blockFees + blockSubsidy;
 
             std::vector<std::unique_ptr<ParkingPolicy>> parkingPolicies;
-            parkingPolicies.emplace_back(std::make_unique<MinerFundPolicy>(
-                consensusParams, *pindexNew, blockConnecting, blockReward));
 
             if (avalanche) {
                 // Only enable the RTT policy if the node already finalized a
