@@ -26,7 +26,7 @@ inline constexpr uint64_t kFastSyncMinBuriedBlocks = 100;
 inline constexpr size_t kFastSyncMinNetgroupConfirmations = 3;
 inline constexpr uint64_t kFastSyncPivotSafetyCushion = 10;
 
-// Cardinality tag for P02 single-leaf collapse verification (Hole 11 defense):
+// Cardinality tag for single-leaf collapse verification:
 // 0 = Empty (subtree_root == EmptyUtxoRoot())
 // 1 = SingleLeaf (subtree_root == UtxoLeaf(coin), collapsed without UtxoNode hashing)
 // 2 = InteriorNode (>= 2 leaves, subtree_root == UtxoNode(depth, left, right))
@@ -85,7 +85,7 @@ uint16_t OutpointPrefixBits(const Hash &outpoint_key, uint8_t prefix_depth);
 
 bool IsValidShardRootEntry(const ShardRootEntry &entry);
 
-// Folds two sibling subtrees at parent `depth` using exact P02 single-leaf collapse rules.
+// Folds two sibling subtrees at parent `depth` using the exact single-leaf collapse rules.
 bool FoldShardPair(uint8_t depth, const ShardRootEntry &left,
                    const ShardRootEntry &right, ShardRootEntry &out);
 
