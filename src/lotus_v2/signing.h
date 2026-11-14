@@ -1,5 +1,5 @@
 // Copyright (c) 2026 The Lotus developers
-// Candidate P01 identity/signing bytes; no VM or full transaction validity.
+// Candidate transaction identity/signing bytes; no VM or full transaction validity.
 #ifndef LOTUS_V2_SIGNING_H
 #define LOTUS_V2_SIGNING_H
 
