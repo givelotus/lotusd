@@ -151,7 +151,8 @@ public:
 };
 
 static constexpr Amount SATOSHI = Amount::satoshi();
-static constexpr Amount COIN = 100000000 * SATOSHI;
+// One XPI is 1,000,000 atoms.
+static constexpr Amount COIN = 1000000 * SATOSHI;
 
 struct Currency {
     Amount baseunit;
@@ -164,18 +165,33 @@ struct Currency {
 };
 
 /**
- * No amount larger than this (in satoshi) is valid.
+ * No single native amount larger than this (in atoms) is valid: 2^62 atoms,
+ * about 4.61 trillion XPI.
  *
- * Note that this constant is *not* the total money supply, which in eCash
- * currently happens to be less than 21,000,000 COIN for various reasons,
- * but rather a sanity check. As this sanity check is used by consensus-critical
- * validation code, the exact value of the MAX_MONEY constant is consensus
- * critical; in unusual circumstances like a(nother) overflow bug that allowed
- * for the creation of coins out of thin air modification could lead to a fork.
+ * This limits amounts, not supply. Consensus keeps no supply total and never
+ * caps issuance; the monetary profile bounds what can be issued instead. Each
+ * output value, fee and stake amount must be in MoneyRange. Two amounts of
+ * MAX_MONEY already add to one past the signed 64-bit range, so every sum of
+ * amounts uses checked arithmetic and rejects on overflow.
  */
-static constexpr Amount MAX_MONEY = 21000000 * COIN;
+static constexpr Amount MAX_MONEY = (int64_t{1} << 62) * SATOSHI;
 inline bool MoneyRange(const Amount nValue) {
     return nValue >= Amount::zero() && nValue <= MAX_MONEY;
+}
+
+/**
+ * a + b, if a, b and their sum are all in MoneyRange. The addition is checked:
+ * two amounts in MoneyRange can add past INT64_MAX.
+ */
+inline std::optional<Amount> MoneySum(const Amount a, const Amount b) {
+    if (!MoneyRange(a) || !MoneyRange(b)) {
+        return std::nullopt;
+    }
+    const std::optional<Amount> sum = a.CheckedAdd(b);
+    if (!sum || !MoneyRange(*sum)) {
+        return std::nullopt;
+    }
+    return sum;
 }
 
 inline Amount MoneyClamp(const Amount nValue) {

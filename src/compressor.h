@@ -11,19 +11,30 @@
 #include <serialize.h>
 #include <span.h>
 
+#include <ios>
+#include <optional>
+
 bool CompressScript(const CScript &script, std::vector<uint8_t> &out);
 unsigned int GetSpecialScriptSize(unsigned int nSize);
 bool DecompressScript(CScript &script, unsigned int nSize,
                       const std::vector<uint8_t> &out);
 
 /**
+ * A compressed amount. The encoding stores about nine times an amount with no
+ * trailing zeros, so amounts near MAX_MONEY = 2^62 compress to more than 64
+ * bits. Below 2^64 the value and its VARINT are the same as before.
+ */
+using CompressedAmount = unsigned __int128;
+
+/**
  * Compress amount.
  *
  * @pre Function defined only for 0 <= nAmount <= MAX_MONEY.
  */
-uint64_t CompressAmount(Amount nAmount);
+CompressedAmount CompressAmount(Amount nAmount);
 
-Amount DecompressAmount(uint64_t nAmount);
+/** The amount, or std::nullopt if it would exceed MAX_MONEY. */
+std::optional<Amount> DecompressAmount(CompressedAmount nAmount);
 
 /**
  * Compact serializer for scripts.
@@ -84,9 +95,13 @@ struct AmountCompression {
         s << VARINT(CompressAmount(val));
     }
     template <typename Stream, typename I> void Unser(Stream &s, I &val) {
-        uint64_t v;
+        CompressedAmount v;
         s >> VARINT(v);
-        val = DecompressAmount(v);
+        const std::optional<Amount> amount = DecompressAmount(v);
+        if (!amount) {
+            throw std::ios_base::failure("compressed amount out of range");
+        }
+        val = *amount;
     }
 };
 
