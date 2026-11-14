@@ -407,6 +407,19 @@ bool ImportV2BlockStateCoinsAndMonetary(
     const lotus::v2::MonetaryState &monetary_state,
     const lotus::v2::HeaderHistoryFrontier &history_frontier,
     bool is_tip = true);
+/**
+ * Store `blockHash`'s state given as a tree that is `base`'s state with the
+ * `erased` outpoints removed and the `inserted` coins added. Its state file
+ * holds those changes and names `base`, which need not be its parent: a
+ * fast-sync peel stores a parent's state as its child's minus the block.
+ * False if persisting it failed.
+ */
+bool ImportV2BlockStateTree(const BlockHash &blockHash, const BlockHash &base,
+                            std::shared_ptr<const lotus::v2::SmtNode> root,
+                            std::vector<lotus::v2::Outpoint> erased,
+                            std::vector<lotus::v2::Coin> inserted,
+                            const lotus::v2::MonetaryState &monetary_state,
+                            const lotus::v2::HeaderHistoryFrontier &history_frontier);
 lotus::v2::MonetaryState AdvanceV2BlockMonetaryState(
     const CBlock &block,
     const lotus::v2::MonetaryState &parent_mon_state);
