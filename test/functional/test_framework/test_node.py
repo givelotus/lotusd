@@ -163,6 +163,10 @@ class TestNode:
             "-debug",
             "-debugexclude=libevent",
             "-debugexclude=leveldb",
+            # 16 MiB per logging thread, not the node's 1 MiB default: with
+            # -debug and trace logging, one thread's burst can outrun the
+            # logger thread while other tests run (doc/logging-test-framework.md).
+            "-logthreadbuffer=16384",
             "-uacomment=" + self.name,
         ]
 

@@ -44,3 +44,11 @@ or nonzero summary still fails. An absent notice after an abrupt crash does not
 prove that no logging was lost. Debug/info floods may drop in production; the
 framework treats that as insufficient evidence for a passing functional test.
 Warnings and errors retain their separate full-ring delivery guarantee.
+
+Test nodes start with `-logthreadbuffer=16384`: 16 MiB per logging thread
+instead of the node's 1 MiB default. With `-debug` and `-loglevel=trace`, one
+thread can log faster than the logger thread writes while other tests share the
+machine, for example a 500-block reorganization (validation, bench), message
+handling (net, netdebug), or a trace line for every avalanche stake contender
+of every block. A smaller ring makes such tests fail on dropped lines under
+`test_runner.py --jobs=4`, though they pass alone.
