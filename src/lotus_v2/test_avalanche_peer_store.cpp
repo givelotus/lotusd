@@ -23,8 +23,7 @@ int main() {
     Profile profile; profile.chain_id[0]=1;profile.genesis_id[0]=2;profile.validation_digest[0]=3;
     CKey key;key.MakeNewKey(true); ::avalanche::ProofBuilder builder(1,2000,key,CScript()<<OP_RETURN);
     BOOST_REQUIRE(builder.addUTXO(COutPoint(TxId(uint256::ONE),0),::avalanche::PROOF_DUST_THRESHOLD,3,false,key));
-    std::vector<uint8_t> lock{32};auto pub=key.GetPubKey();lock.insert(lock.end(),pub.begin()+1,pub.end());lock.insert(lock.end(),{0xbc,0x4e});
-    PersistedPeer peer{{builder.build(),{lock}},true,123,456};
+    PersistedPeer peer{{builder.build()},true,123,456};
     PeerStore store(path,profile);std::vector<PersistedPeer> loaded;
     BOOST_CHECK(store.Load(loaded).code==PeerStoreCode::Missing);
     // Parent traversal rejects symlinks, including a pathname replaced after
@@ -40,7 +39,7 @@ int main() {
     BOOST_CHECK(!std::filesystem::exists(cleanup.p/"original"/"peers"));
     BOOST_REQUIRE(bool(store.Save({peer})));
     PeerStore restarted(path,profile);BOOST_REQUIRE(bool(restarted.Load(loaded)));BOOST_REQUIRE_EQUAL(loaded.size(),1U);
-    BOOST_CHECK(loaded[0].envelope.proof->getId()==peer.envelope.proof->getId());BOOST_CHECK(loaded[0].envelope.payment_locks==peer.envelope.payment_locks);
+    BOOST_CHECK(loaded[0].envelope.proof->getId()==peer.envelope.proof->getId());
     BOOST_CHECK(loaded[0].finalized);BOOST_CHECK_EQUAL(loaded[0].registration_time,123);BOOST_CHECK_EQUAL(loaded[0].next_conflict_time,456);
     BOOST_CHECK(store.Save({},PeerStore::Fault::BeforeReplace).code==PeerStoreCode::Io);BOOST_REQUIRE(bool(restarted.Load(loaded)));BOOST_CHECK_EQUAL(loaded.size(),1U);
     auto foreign=profile;foreign.validation_digest[0]++;PeerStore other(path,foreign);BOOST_CHECK(other.Load(loaded).code==PeerStoreCode::ForeignProfile);BOOST_CHECK(loaded.empty());
@@ -57,7 +56,7 @@ int main() {
       bytes.at(stake_count)=252;
       CSHA256().Write(bytes.data(),bytes.size()-32).Finalize(bytes.data()+bytes.size()-32);
       std::ofstream output(path,std::ios::binary|std::ios::trunc); output.write(reinterpret_cast<const char*>(bytes.data()),bytes.size()); }
-    PeerStoreLimits proof_caps; proof_caps.locks_per_proof=1; PeerStore proof_capped(path,profile,proof_caps);
+    PeerStoreLimits proof_caps; proof_caps.stakes_per_proof=1; PeerStore proof_capped(path,profile,proof_caps);
     BOOST_CHECK(proof_capped.Load(loaded).code==PeerStoreCode::Corrupt);BOOST_CHECK(loaded.empty());
     BOOST_REQUIRE(bool(fresh.Save({peer})));std::filesystem::resize_file(path,141);BOOST_CHECK(fresh.Load(loaded).code==PeerStoreCode::Corrupt);
 }

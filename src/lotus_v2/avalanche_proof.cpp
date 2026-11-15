@@ -1,5 +1,6 @@
 // Copyright (c) 2026 The Lotus developers
 #include "avalanche_proof.h"
+#include "address.h"
 #include "commitment.h"
 #include <avalanche/validation.h>
 #include <algorithm>
@@ -31,7 +32,6 @@ bool AdmitProof(const Profile &p, const ChainSnapshot &snapshot, const CoinLooku
     const auto expiry = env.proof->getExpirationTime();
     if (expiry > 0 && snapshot.median_time_past >= uint64_t(expiry)) return fail("expired-proof");
     const auto &stakes = env.proof->getStakes();
-    if (env.payment_locks.size() != stakes.size()) return fail("payment-lock-count");
     for (size_t i = 0; i < stakes.size(); ++i) {
         const auto &stake = stakes[i].getStake();
         const auto &native = stake.getUTXO();
@@ -49,16 +49,17 @@ bool AdmitProof(const Profile &p, const ChainSnapshot &snapshot, const CoinLooku
         if (coin->creation_height > snapshot.height ||
             snapshot.height - coin->creation_height < uint64_t(p.stake_confirmations - 1))
             return fail("immature-utxo");
-        const auto &lock = env.payment_locks[i];
+        // A stake can only lock a plain native coin whose sole branch is the
+        // keyhash leaf of the stake key: the lock of that key's type-1 address.
         const auto &key = stake.getPubkey();
-        if (!key.IsFullyValid() || !key.IsCompressed() || lock.size() != 35 || lock[0] != 0x20 ||
-            lock[33] != 0xbc || lock[34] != 0x4e ||
-            !std::equal(lock.begin() + 1, lock.begin() + 33, key.begin() + 1))
-            return fail("payment-lock-key-mismatch");
+        if (!key.IsFullyValid() || !key.IsCompressed()) return fail("stake-key-not-compressed");
+        const std::span<const uint8_t, 32> xonly(key.begin() + 1, 32);
         const auto &output = coin->output;
-        if (output.flags != 0 || output.token_id != Hash32{} ||
+        if (output.legacy_script || output.flags != 0 || output.token_id != Hash32{} ||
+            output.state_root != Hash32{} ||
             output.paths != std::vector<std::vector<uint8_t>>{{0}} ||
-            output.branches != std::vector<Hash32>{BranchLeaf(lock)}) return fail("payment-lock-mismatch");
+            output.branches != std::vector<Hash32>{KeyHashRoot(NativeKeyHash(xonly))})
+            return fail("stake-lock-mismatch");
     }
     if (read() != snapshot) return fail("stale-chain-snapshot");
     out = {env, snapshot}; error.clear(); return true;
