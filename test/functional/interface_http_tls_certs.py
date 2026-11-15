@@ -49,9 +49,14 @@ class HTTPTLSCertsTest(BitcoinTestFramework):
         return out.split("commonName", 1)[1].split("=", 1)[1].strip()
 
     def days_left(self, pem):
+        # -checkend N passes a certificate whose notAfter is exactly now + N,
+        # as it is when the check runs in the second the certificate was made.
+        # One second more counts that certificate as expiring within N.
         for days in range(0, 400):
             try:
-                self.ossl("x509", "-noout", "-checkend", str(days * 86400), stdin=pem)
+                self.ossl(
+                    "x509", "-noout", "-checkend", str(days * 86400 + 1), stdin=pem
+                )
             except subprocess.CalledProcessError:
                 return days
         return 400
