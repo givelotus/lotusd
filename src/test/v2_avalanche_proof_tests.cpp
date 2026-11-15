@@ -1,4 +1,5 @@
 // Copyright (c) 2026 The Lotus developers
+#include <lotus_v2/address.h>
 #include <lotus_v2/avalanche_proof.h>
 #include <lotus_v2/avalanche_protocol.h>
 #include <lotus_v2/commitment.h>
@@ -17,12 +18,11 @@ BOOST_AUTO_TEST_CASE(native_coin_and_epoch_binding) {
     ::avalanche::ProofBuilder builder(1, 2000, key, CScript() << OP_RETURN);
     const Amount amount = ::avalanche::PROOF_DUST_THRESHOLD;
     BOOST_REQUIRE(builder.addUTXO(COutPoint(TxId(uint256::ONE), 0), amount, 3, false, key));
-    ProofEnvelope env{builder.build(), {}};
-    std::vector<uint8_t> lock{0x20};
-    auto pub = key.GetPubKey(); lock.insert(lock.end(), pub.begin()+1, pub.end());
-    lock.insert(lock.end(), {0xbc,0x4e}); env.payment_locks.push_back(lock);
+    ProofEnvelope env{builder.build()};
+    auto pub = key.GetPubKey();
+    const Hash32 stake_lock = KeyHashRoot(NativeKeyHash(std::span<const uint8_t, 32>(pub.begin()+1, 32)));
     lotus::v2::Coin coin{}; coin.outpoint.tx_id[0]=1; coin.creation_height=3;
-    coin.output.value=amount/SATOSHI; coin.output.branches={BranchLeaf(lock)};
+    coin.output.value=amount/SATOSHI; coin.output.branches={stake_lock};
     coin.output.paths={{0}};
     Profile profile; profile.chain_id[0]=1; profile.genesis_id[0]=2; profile.validation_digest[0]=3;
     ChainSnapshot snapshot{}; snapshot.height=2018; snapshot.median_time_past=1999;
@@ -65,7 +65,17 @@ BOOST_AUTO_TEST_CASE(native_coin_and_epoch_binding) {
     coin.output.value=std::numeric_limits<uint64_t>::max(); BOOST_CHECK(!admit()); coin=saved;
     coin.creation_height++; BOOST_CHECK(!admit()); coin=saved;
     coin.coinbase=true; BOOST_CHECK(!admit()); coin=saved;
-    env.payment_locks[0][1]^=1; BOOST_CHECK(!admit()); env.payment_locks[0]=lock;
+    // Only the stake key's keyhash leaf is stakeable: not the old bare-key
+    // leaf, not a legacy script, and not another key's keyhash leaf.
+    std::vector<uint8_t> bare_key{0x20}; bare_key.insert(bare_key.end(), pub.begin()+1, pub.end());
+    bare_key.insert(bare_key.end(), {0xbc,0x4e});
+    coin.output.branches={BranchLeaf(bare_key)}; BOOST_CHECK(!admit()); BOOST_CHECK_EQUAL(error,"stake-lock-mismatch"); coin=saved;
+    coin.output.legacy_script=std::vector<uint8_t>{0x76,0xa9}; BOOST_CHECK(!admit()); BOOST_CHECK_EQUAL(error,"stake-lock-mismatch"); coin=saved;
+    coin.output.flags=OUTPUT_FLAG_HAS_STATE; coin.output.state_root[0]=1; BOOST_CHECK(!admit()); coin=saved;
+    { CKey other; other.MakeNewKey(true); auto other_pub=other.GetPubKey();
+      coin.output.branches={KeyHashRoot(NativeKeyHash(std::span<const uint8_t, 32>(other_pub.begin()+1, 32)))};
+      BOOST_CHECK(!admit()); BOOST_CHECK_EQUAL(error,"stake-lock-mismatch"); coin=saved; }
+    BOOST_REQUIRE(admit());
     missing=true; BOOST_CHECK(!admit()); missing=false;
     snapshot.height=2017; live=snapshot; BOOST_CHECK(!admit()); snapshot.height=2018;live=snapshot;
     snapshot.median_time_past=2000; live=snapshot; BOOST_CHECK(!admit()); snapshot.median_time_past=1999;live=snapshot;
