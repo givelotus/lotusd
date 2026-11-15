@@ -159,8 +159,11 @@ class P2PWebSocketP2PPortTest(BitcoinTestFramework):
         self.nodes[1].addnode(f"127.0.0.1:{port}", "onetry")
         self.nodes[2].addnode(f"ws://127.0.0.1:{port}/p2p/ws", "onetry")
         self.nodes[3].addnode(f"wss://127.0.0.1:{port}/p2p/ws", "onetry")
-        self.wait_until(lambda: len(self.peers()) == 3)
-        assert_equal(sorted(p["transport"] for p in self.peers()), ["tcp", "ws", "wss"])
+        # Wait for the transports, not a count: the raw node a WebSocket peer
+        # first takes is still listed until its HTTP or TLS bytes arrive.
+        self.wait_until(
+            lambda: sorted(p["transport"] for p in self.peers()) == ["tcp", "ws", "wss"]
+        )
         # With raw P2P on, a WebSocket peer on the P2P port is first a raw
         # P2P node, dropped when its first bytes are HTTP or TLS: it takes
         # a second node id.
