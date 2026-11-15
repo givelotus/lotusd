@@ -14,6 +14,7 @@ import http.client
 import socket
 import time
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.messages import CAddress, msg_getaddr
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
@@ -90,7 +91,13 @@ class P2PListenOptionsTest(BitcoinTestFramework):
     def disconnect_all(self):
         for n in range(self.num_nodes):
             for p in self.nodes[n].getpeerinfo():
-                self.nodes[n].disconnectnode(nodeid=p["id"])
+                # Disconnecting one side of a link can drop the other side
+                # before we reach it.
+                try:
+                    self.nodes[n].disconnectnode(nodeid=p["id"])
+                except JSONRPCException as e:
+                    if e.error["code"] != -29:
+                        raise
         for n in range(self.num_nodes):
             self.wait_until(lambda n=n: len(self.nodes[n].getpeerinfo()) == 0)
 
