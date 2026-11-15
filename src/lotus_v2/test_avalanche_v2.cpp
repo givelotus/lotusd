@@ -1,4 +1,5 @@
 // Copyright (c) 2026 The Lotus developers
+#include "address.h"
 #include "avalanche_poll.h"
 #include "commitment.h"
 #include <avalanche/proofbuilder.h>
@@ -20,16 +21,16 @@ int main() {
   Quorum quorum(profile); PollEngine engine(profile); std::string error;
   constexpr int64_t wall_seconds=1900000000;
   CKey key; key.MakeNewKey(true); auto pub=key.GetPubKey();
-  std::vector<uint8_t> lock{0x20}; lock.insert(lock.end(),pub.begin()+1,pub.end()); lock.push_back(0xbc); lock.push_back(0x4e);
-  Coin coin; coin.outpoint.tx_id[0]=9; coin.creation_height=1; coin.output.value=1000000000000ULL; coin.output.branches={BranchLeaf(lock)}; coin.output.paths={{0}};
+  const Hash32 stake_lock=KeyHashRoot(NativeKeyHash(std::span<const uint8_t,32>(pub.begin()+1,32)));
+  Coin coin; coin.outpoint.tx_id[0]=9; coin.creation_height=1; coin.output.value=1000000000000ULL; coin.output.branches={stake_lock}; coin.output.paths={{0}};
   uint256 tx; std::copy(coin.outpoint.tx_id.begin(),coin.outpoint.tx_id.end(),tx.begin());
   ::avalanche::ProofBuilder builder(1,0,key,CScript{} << OP_DUP << OP_HASH160 << std::vector<uint8_t>(20,1) << OP_EQUALVERIFY << OP_CHECKSIG);
   CHECK(builder.addUTXO(COutPoint(TxId(tx),0),int64_t(coin.output.value)*SATOSHI,1,false,key));
-  ProofEnvelope envelope{builder.build(),{lock}};
+  ProofEnvelope envelope{builder.build()};
   auto read=[&]{return snapshot;};
   CoinLookup lookup=[&](const Outpoint &point,std::optional<Coin> &out,std::string &){out=point==coin.outpoint?std::optional<Coin>(coin):std::nullopt;return true;};
-  auto forged=envelope; forged.payment_locks[0][1]^=1;
-  CHECK(!quorum.Register(forged,snapshot,lookup,0,read,error));
+  // A coin that is not locked to the stake key's keyhash leaf cannot be staked.
+  coin.output.branches[0][0]^=1; CHECK(!quorum.Register(envelope,snapshot,lookup,0,read,error)); CHECK(error=="stake-lock-mismatch"); coin.output.branches[0][0]^=1;
   if(!quorum.Register(envelope,snapshot,lookup,0,read,error)) throw std::runtime_error(error);
   auto saved=quorum.ExportPeers(); CHECK(saved.size()==1);
   Quorum restored(profile); CHECK(restored.RestorePeers(saved,snapshot,lookup,read,error));
@@ -40,8 +41,9 @@ int main() {
   bool committed_invalid_batch=false; proof_batch.emplace_back(::avalanche::ProofId{},Status::Accepted);
   CHECK(!restored.ApplyProofVotes(proof_batch,1,[&](std::string &){committed_invalid_batch=true;return true;},error));
   CHECK(!committed_invalid_batch); CHECK(restored.Vote(envelope.proof->getId())==0);
-  auto poisoned=saved; poisoned[0].envelope.payment_locks[0][1]^=1;
-  Quorum rejected_restore(profile); CHECK(!rejected_restore.RestorePeers(poisoned,snapshot,lookup,read,error)); CHECK(rejected_restore.Proofs().empty());
+  coin.output.branches[0][0]^=1;
+  Quorum rejected_restore(profile); CHECK(!rejected_restore.RestorePeers(saved,snapshot,lookup,read,error)); CHECK(rejected_restore.Proofs().empty());
+  coin.output.branches[0][0]^=1;
   Quorum young(profile); snapshot.height=1;
   CHECK(!young.Register(envelope,snapshot,lookup,0,read,error)); CHECK(error=="immature-utxo");
   CHECK(young.Vote(envelope.proof->getId())==2); CHECK(!young.Pollable(envelope.proof->getId()));
@@ -56,7 +58,7 @@ int main() {
   ::avalanche::ProofBuilder replacement_builder(2,0,key,CScript{} << OP_DUP << OP_HASH160 << std::vector<uint8_t>(20,1) << OP_EQUALVERIFY << OP_CHECKSIG);
   CHECK(replacement_builder.addUTXO(COutPoint(TxId(tx),0),int64_t(coin.output.value)*SATOSHI,1,false,key));
   CHECK(replacement_builder.addUTXO(COutPoint(TxId(recent_tx),0),int64_t(recent.output.value)*SATOSHI,2500,false,key));
-  ProofEnvelope replacement{replacement_builder.build(),{lock,lock}};
+  ProofEnvelope replacement{replacement_builder.build()};
   CoinLookup mixed=[&](const Outpoint &point,std::optional<Coin> &out,std::string &){out=point==coin.outpoint?std::optional<Coin>(coin):point==recent.outpoint?std::optional<Coin>(recent):std::nullopt;return true;};
   CHECK(!cooldown.Register(replacement,snapshot,mixed,101,read,error)); CHECK(error=="immature-utxo");
   CHECK(cooldown.Vote(replacement.proof->getId())==2);
@@ -64,7 +66,7 @@ int main() {
   ::avalanche::ProofBuilder preferred_builder(3,0,key,CScript{} << OP_DUP << OP_HASH160 << std::vector<uint8_t>(20,1) << OP_EQUALVERIFY << OP_CHECKSIG);
   CHECK(preferred_builder.addUTXO(COutPoint(TxId(tx),0),int64_t(coin.output.value)*SATOSHI,1,false,key));
   CHECK(preferred_builder.addUTXO(COutPoint(TxId(recent_tx),0),int64_t(recent.output.value)*SATOSHI,2500,false,key));
-  ProofEnvelope preferred{preferred_builder.build(),{lock,lock}};
+  ProofEnvelope preferred{preferred_builder.build()};
   CHECK(!immature_preference.Register(preferred,snapshot,mixed,101,read,error));
   CHECK(immature_preference.Vote(replacement.proof->getId())==uint32_t(-1)); CHECK(immature_preference.Vote(preferred.proof->getId())==2);
   snapshot.height=5000; CHECK(cooldown.Revalidate(snapshot,mixed,102,read,error));
