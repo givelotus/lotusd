@@ -7,7 +7,7 @@ namespace lotus::v2::ava {
 enum class PeerStoreCode { Ok, Missing, Resource, Corrupt, ForeignProfile, Io, Ambiguous, Poisoned };
 struct PeerStoreResult { PeerStoreCode code{PeerStoreCode::Ok}; std::string message; explicit operator bool() const { return code == PeerStoreCode::Ok; } };
 struct PeerStoreLimits {
-    uint64_t payload_bytes{16 << 20}, records{10000}, proof_bytes{256 << 10}, locks_per_proof{1000}, payout_bytes{10000};
+    uint64_t payload_bytes{16 << 20}, records{10000}, proof_bytes{256 << 10}, stakes_per_proof{1000}, payout_bytes{10000};
 };
 // Paths must have real directory ancestors (including /private/tmp on macOS);
 // symlink ancestors and parent traversal are rejected. Use one serialized owner.
