@@ -31,9 +31,9 @@ using SnapshotReader = std::function<ChainSnapshot()>;
 using CoinLookup = std::function<bool(const Outpoint &, std::optional<Coin> &, std::string &)>;
 struct ProofEnvelope {
     ::avalanche::ProofRef proof;
-    // Ordered with signed stakes. Each must be exactly PUSH32 x-only-key
-    // followed by bytes 0xbc,0x4e (35 bytes), and match the coin's sole branch leaf.
-    std::vector<std::vector<uint8_t>> payment_locks;
+    // Each stake's coin must be locked to the keyhash leaf of its stake key
+    // (see AdmitProof). The lock follows from the key, so nothing else
+    // travels with the proof.
 };
 struct AdmittedProof { ProofEnvelope envelope; ChainSnapshot validated_at; };
 bool ValidateProfile(const Profile &, std::string &);

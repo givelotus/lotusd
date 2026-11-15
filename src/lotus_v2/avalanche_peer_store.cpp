@@ -40,7 +40,7 @@ struct ScopedFd { int fd; ~ScopedFd(){if(fd>=0)close(fd);} };
 
 void scanProof(const Bytes &b,const PeerStoreLimits &l) {
     Reader r{b}; r.skip(16); auto key=r.compact(); if(key>65)throw std::runtime_error("master key bound"); r.skip(key);
-    auto count=r.compact(); if(count>l.locks_per_proof || count>AVALANCHE_MAX_PROOF_STAKES)throw std::runtime_error("stake bound");
+    auto count=r.compact(); if(count>l.stakes_per_proof || count>AVALANCHE_MAX_PROOF_STAKES)throw std::runtime_error("stake bound");
     for(uint64_t i=0;i<count;++i) { r.skip(48); key=r.compact(); if(key>65)throw std::runtime_error("stake key bound"); r.skip(key); r.skip(64); }
     auto payout=r.compact(); if(payout>l.payout_bytes)throw std::runtime_error("payout bound"); r.skip(payout);
     auto treasury=r.compact(); if(treasury>::AVALANCHE_MAX_PROOF_TREASURY_PAYOUTS)throw std::runtime_error("treasury payout bound");
@@ -50,7 +50,7 @@ void scanProof(const Bytes &b,const PeerStoreLimits &l) {
 }
 PeerStore::PeerStore(std::filesystem::path p,Profile profile,PeerStoreLimits limits):path_(std::move(p)),profile_(std::move(profile)),limits_(limits) {}
 PeerStoreResult PeerStore::Load(std::vector<PersistedPeer> &out) const {
-    out.clear(); if(poisoned_)return fail(PeerStoreCode::Poisoned,"peer store requires reopen"); if(limits_.payload_bytes>(1ULL<<30)||limits_.records>1000000||limits_.proof_bytes>(1ULL<<30)||limits_.locks_per_proof>AVALANCHE_MAX_PROOF_STAKES)return fail(PeerStoreCode::Resource,"invalid store limits"); ScopedFd parent{openParent(path_)}; if(parent.fd<0)return fail(PeerStoreCode::Io,"open peer directory"); int fd=::openat(parent.fd,path_.filename().c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC); if(fd<0)return fail(errno==ENOENT?PeerStoreCode::Missing:PeerStoreCode::Io,"open peer store");
+    out.clear(); if(poisoned_)return fail(PeerStoreCode::Poisoned,"peer store requires reopen"); if(limits_.payload_bytes>(1ULL<<30)||limits_.records>1000000||limits_.proof_bytes>(1ULL<<30)||limits_.stakes_per_proof>AVALANCHE_MAX_PROOF_STAKES)return fail(PeerStoreCode::Resource,"invalid store limits"); ScopedFd parent{openParent(path_)}; if(parent.fd<0)return fail(PeerStoreCode::Io,"open peer directory"); int fd=::openat(parent.fd,path_.filename().c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC); if(fd<0)return fail(errno==ENOENT?PeerStoreCode::Missing:PeerStoreCode::Io,"open peer store");
     struct stat st{}; if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<140||uint64_t(st.st_size)>limits_.payload_bytes+140) { close(fd); return fail(PeerStoreCode::Resource,"peer store file bound"); }
     Bytes b; try { b.resize(st.st_size); } catch(const std::exception &) { close(fd);return fail(PeerStoreCode::Resource,"peer store allocation"); } size_t off=0; while(off<b.size()) { auto n=read(fd,b.data()+off,b.size()-off); if(n<=0) { close(fd);return fail(PeerStoreCode::Io,"read peer store"); } off+=n; } close(fd);
     try {
@@ -62,8 +62,7 @@ PeerStoreResult PeerStore::Load(std::vector<PersistedPeer> &out) const {
         for(uint64_t i=0;i<count;++i) {
             auto size=r.number(4); if(size>limits_.proof_bytes||size>body.size()-r.p)throw std::runtime_error("proof size bound"); Bytes proof(body.begin()+r.p,body.begin()+r.p+size); r.skip(size); scanProof(proof,limits_);
             DataStream stream{proof}; ::avalanche::ProofRef ref; stream>>ref; if(!stream.empty()||!ids.insert(ref->getId()).second)throw std::runtime_error("duplicate proof");
-            PersistedPeer peer; peer.envelope.proof=ref; auto locks=r.number(4); if(locks>limits_.locks_per_proof||locks!=ref->getStakes().size())throw std::runtime_error("lock count bound");
-            for(uint64_t j=0;j<locks;++j) { if(body.size()-r.p<35)throw std::runtime_error("lock truncated"); Bytes lock(body.begin()+r.p,body.begin()+r.p+35); r.skip(35); if(lock[0]!=32||lock[33]!=0xbc||lock[34]!=0x4e)throw std::runtime_error("lock encoding"); peer.envelope.payment_locks.push_back(std::move(lock)); }
+            PersistedPeer peer; peer.envelope.proof=ref;
             auto flag=r.number(1); if(flag>1)throw std::runtime_error("finalized flag"); peer.finalized=flag; peer.registration_time=int64_t(r.number(8)); peer.next_conflict_time=int64_t(r.number(8)); records.push_back(std::move(peer));
         }
         if(r.p!=body.size())throw std::runtime_error("trailing bytes"); out=std::move(records); return {};
@@ -71,7 +70,7 @@ PeerStoreResult PeerStore::Load(std::vector<PersistedPeer> &out) const {
 }
 PeerStoreResult PeerStore::Save(const std::vector<PersistedPeer> &peers,Fault fault) {
     if(poisoned_)return fail(PeerStoreCode::Poisoned,"peer store requires reopen");
-    if(limits_.payload_bytes>(1ULL<<30)||limits_.records>1000000||limits_.proof_bytes>(1ULL<<30)||limits_.locks_per_proof>AVALANCHE_MAX_PROOF_STAKES)return fail(PeerStoreCode::Resource,"invalid store limits");
+    if(limits_.payload_bytes>(1ULL<<30)||limits_.records>1000000||limits_.proof_bytes>(1ULL<<30)||limits_.stakes_per_proof>AVALANCHE_MAX_PROOF_STAKES)return fail(PeerStoreCode::Resource,"invalid store limits");
     if(peers.size()>limits_.records)return fail(PeerStoreCode::Resource,"peer count bound");
     try {
     Bytes b; put(b,0x41505632,4);put(b,1,4);append(b,profile_.chain_id);append(b,profile_.genesis_id);append(b,profile_.validation_digest);put(b,peers.size(),4);
@@ -80,11 +79,9 @@ PeerStoreResult PeerStore::Save(const std::vector<PersistedPeer> &peers,Fault fa
         for(const auto &p:peers) {
             if(!p.envelope.proof||!ids.insert(p.envelope.proof->getId()).second)throw std::runtime_error("null or duplicate proof");
             const auto &proof=*p.envelope.proof;
-            if(proof.getStakes().size()>limits_.locks_per_proof||proof.getPayoutScript().size()>limits_.payout_bytes||GetSerializeSize(proof)>limits_.proof_bytes)throw std::runtime_error("proof bound");
-            if(p.envelope.payment_locks.size()!=proof.getStakes().size())throw std::runtime_error("lock count");
-            auto size=GetSerializeSize(proof); if(size+4+4+35*p.envelope.payment_locks.size()+17>limits_.payload_bytes || b.size()>limits_.payload_bytes-(size+4+4+35*p.envelope.payment_locks.size()+17))throw std::runtime_error("payload bound");
-            DataStream stream; stream<<proof; put(b,size,4); b.insert(b.end(),reinterpret_cast<const uint8_t*>(stream.data()),reinterpret_cast<const uint8_t*>(stream.data())+stream.size()); put(b,p.envelope.payment_locks.size(),4);
-            for(const auto &lock:p.envelope.payment_locks) { if(lock.size()!=35||lock[0]!=32||lock[33]!=0xbc||lock[34]!=0x4e)throw std::runtime_error("lock encoding"); append(b,lock); }
+            if(proof.getStakes().size()>limits_.stakes_per_proof||proof.getPayoutScript().size()>limits_.payout_bytes||GetSerializeSize(proof)>limits_.proof_bytes)throw std::runtime_error("proof bound");
+            auto size=GetSerializeSize(proof); if(size+4+17>limits_.payload_bytes || b.size()>limits_.payload_bytes-(size+4+17))throw std::runtime_error("payload bound");
+            DataStream stream; stream<<proof; put(b,size,4); b.insert(b.end(),reinterpret_cast<const uint8_t*>(stream.data()),reinterpret_cast<const uint8_t*>(stream.data())+stream.size());
             put(b,p.finalized,1);put(b,uint64_t(p.registration_time),8);put(b,uint64_t(p.next_conflict_time),8);
         }
     } catch(const std::exception &e) {return {PeerStoreCode::Resource,e.what()};}
