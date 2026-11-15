@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Lotus developers
-#include "avalanche_proof.h"
-#include "avalanche_protocol.h"
-#include "commitment.h"
+#include <lotus_v2/avalanche_proof.h>
+#include <lotus_v2/avalanche_protocol.h>
+#include <lotus_v2/commitment.h>
 #include <avalanche/proofbuilder.h>
 #include <avalanche/delegationbuilder.h>
 #include <avalanche/validation.h>
@@ -11,7 +11,7 @@
 #include <limits>
 using namespace lotus::v2;
 using namespace lotus::v2::ava;
-BOOST_FIXTURE_TEST_SUITE(v2_avalanche_proof, BasicTestingSetup)
+BOOST_FIXTURE_TEST_SUITE(v2_avalanche_proof_tests, BasicTestingSetup)
 BOOST_AUTO_TEST_CASE(native_coin_and_epoch_binding) {
     CKey key; key.MakeNewKey(true);
     ::avalanche::ProofBuilder builder(1, 2000, key, CScript() << OP_RETURN);
@@ -28,7 +28,7 @@ BOOST_AUTO_TEST_CASE(native_coin_and_epoch_binding) {
     ChainSnapshot snapshot{}; snapshot.height=2018; snapshot.median_time_past=1999;
     auto live=snapshot;
     bool missing=false, change=false;
-    CoinLookup lookup=[&](const Outpoint &point, std::optional<lotus::v2::Coin> &out, std::string &) {
+    lotus::v2::ava::CoinLookup lookup=[&](const Outpoint &point, std::optional<lotus::v2::Coin> &out, std::string &) {
         BOOST_CHECK(point == coin.outpoint);
         out=missing ? std::nullopt : std::optional<lotus::v2::Coin>{coin};
         if(change) ++live.generation;
