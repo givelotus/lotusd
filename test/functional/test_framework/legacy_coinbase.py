@@ -9,9 +9,10 @@ Regtest also accepts a legacy coinbase (version 1 or 2) so that the tests
 inherited from Bitcoin ABC and eCash keep working: they mine to wallet
 addresses and spend those coinbases with the node wallet, which can't yet
 spend native coins. Every test listed here opts out of version 7 coinbases
-for that reason, and so does create_cache.py, because those tests share its
-cached chain. Every other test mines version 7 coinbases. The list, and
-regtest's allowLegacyCoinbase, go away once the wallet spends native coins.
+for that reason and shares a cached chain of legacy coinbases. Every other
+test mines version 7 coinbases and shares a cached chain of those
+(create_cache.py builds both). The list, and regtest's allowLegacyCoinbase,
+go away once no test needs them.
 """
 
 import os
@@ -23,7 +24,6 @@ REASON = (
 
 LEGACY_COINBASE_TESTS = frozenset(
     {
-        "create_cache.py",
         "abc-cmdline.py",
         "abc-get-invalid-block.py",
         "abc-invalid-chains.py",
@@ -133,7 +133,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "chronik_ws_ping.py",
         "chronik_ws_script.py",
         "combine_logs.py",
-        "create_cache.py",
         "example_test.py",
         "feature_abortnode.py",
         "feature_adaptive_reorg.py",

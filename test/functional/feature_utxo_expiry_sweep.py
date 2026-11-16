@@ -23,7 +23,7 @@ from test_framework.messages import XEC, CBlock, CBlockHeader, CTransaction, Fro
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 from test_framework.xpiaddr import encode
 
 MIN_LIFESPAN = 2
@@ -103,7 +103,7 @@ class UtxoExpirySweepTest(BitcoinTestFramework):
 
     def run_test(self):
         node, peer = self.nodes
-        self.wallet = MiniWallet(node)
+        self.wallet = NativeMiniWallet(node)
 
         self.log.info("Create three coins that expire at successive heights")
         coins = []
