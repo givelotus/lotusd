@@ -116,6 +116,24 @@ def regtest_native_address(root):
     return "rxpi1" + "".join(charset[s] for s in [0] + payload + checksum)
 
 
+# Regtest native addresses to mine to when the payout doesn't matter: the
+# native OP_TRUE address that NativeMiniWallet spends, and the address of a
+# leaf whose script is OP_RETURN, which nothing can spend.
+ADDRESS_NATIVE_OP_TRUE = regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE))
+ADDRESS_NATIVE_UNSPENDABLE = regtest_native_address(lotus_v2_branch_leaf(b"\x6a"))
+
+
+def native_keyhash_address(priv_key):
+    """The regtest keyhash address of a WIF private key's x-only key."""
+    from .address import base58_to_byte
+
+    payload, _ = base58_to_byte(priv_key)
+    key = ECKey()
+    key.set(payload[:32], True)
+    xonly = key.get_pubkey().get_bytes()[1:]
+    return regtest_native_address(lotus_v2_branch_leaf(keyhash_program(xonly)))
+
+
 def keyhash_program(xonly_key):
     """DUP BLAKE3 PUSH32 BLAKE3(key) EQUALVERIFY CHECKSIG: the lock of the
     type 1 (keyhash) address of a 32-byte x-only key."""
