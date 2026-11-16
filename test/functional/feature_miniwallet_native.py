@@ -45,11 +45,11 @@ class NativeMiniWalletTest(BitcoinTestFramework):
         currency = RpcCurrency.from_node(node)
         wallet = NativeMiniWallet(node)
         if self.options.cached_chain:
-            # Cached funding belongs to the inherited legacy wallet. Native
-            # ownership must stay separate until native outputs are generated.
+            # The native cached chain pays the native OP_TRUE address, and
+            # none of it to the legacy MiniWallet.
             legacy = MiniWallet(node)
-            assert_greater_than(len(legacy.get_utxos(mark_as_spent=False)), 0)
-            assert_equal(len(wallet.get_utxos(mark_as_spent=False)), 0)
+            assert_equal(len(legacy.get_utxos(mark_as_spent=False)), 0)
+            assert_greater_than(len(wallet.get_utxos(mark_as_spent=False)), 0)
         wallet.generate(140)
         assert_greater_than(len(wallet.get_utxos(mark_as_spent=False)), 0)
         transfer = wallet.create_self_transfer(sequence=0xFFFFFFFF)
