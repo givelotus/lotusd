@@ -39,6 +39,7 @@ from test_framework.messages import (
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal, uint256_hex
+from test_framework.v7tx import coinbase_output_pays_script
 
 QUORUM_NODE_COUNT = 16
 # The regtest block subsidy, in atoms.
@@ -231,11 +232,14 @@ class AvalancheBatchAndTreasuryTest(BitcoinTestFramework):
         assert_equal(
             expected_staker_sats, sum(cb_sats) * STAKING_REWARDS_RATIO_PERCENT // 100
         )
-        assert_equal(cb_vouts[1]["scriptPubKey"]["hex"], SCRIPT_UNSPENDABLE.hex())
-        assert_equal(
-            [(v["scriptPubKey"]["hex"], sats) for v, sats in zip(cb_vouts[2:], cb_sats[2:])],
-            [(out.scriptPubKey.hex(), out.nValue) for out in scaled_outputs],
+        assert coinbase_output_pays_script(
+            cb_vouts[1]["scriptPubKey"]["hex"], cb_sats[1], SCRIPT_UNSPENDABLE
         )
+        assert_equal(cb_sats[2:], [out.nValue for out in scaled_outputs])
+        for v, out in zip(cb_vouts[2:], scaled_outputs):
+            assert coinbase_output_pays_script(
+                v["scriptPubKey"]["hex"], out.nValue, out.scriptPubKey
+            )
         assert_equal(
             sum(out.nValue for out in default_outputs), nominal_treasury_sats
         )

@@ -32,6 +32,7 @@ from test_framework.messages import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, uint256_hex
+from test_framework.v7tx import coinbase_output_pays_script
 
 TREASURY_REWARDS_RATIO_PERCENT = 25
 
@@ -189,8 +190,22 @@ class AvalancheTreasuryVoteTest(BitcoinTestFramework):
         ]
         # The coinbase pays the winning slate scaled to its treasury share of
         # the block, which the vote's nominal outputs don't know.
+        def payee(out_hex, value, scripts):
+            return next(
+                (
+                    s
+                    for s in scripts
+                    if coinbase_output_pays_script(out_hex, value, bytes.fromhex(s))
+                ),
+                None,
+            )
+
         winner_scripts = [out.scriptPubKey.hex() for out in winner_outputs]
-        paid_to_winner = [(s, v) for s, v in paid if s in winner_scripts]
+        paid_to_winner = [
+            (payee(h, v, winner_scripts), v)
+            for h, v in paid
+            if payee(h, v, winner_scripts)
+        ]
         share = sum(v for _, v in paid_to_winner)
         assert_equal(
             sorted(paid_to_winner),
@@ -201,7 +216,7 @@ class AvalancheTreasuryVoteTest(BitcoinTestFramework):
         )
         for slate in other_slates:
             for script, _ in slate:
-                assert script not in [s for s, _ in paid], (
+                assert not any(payee(h, v, [script]) for h, v in paid), (
                     f"losing slate paid in {paid}"
                 )
 
