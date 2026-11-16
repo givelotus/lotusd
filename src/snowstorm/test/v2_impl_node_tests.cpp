@@ -6189,5 +6189,160 @@ BOOST_AUTO_TEST_CASE(an_open_body_that_loses_the_role_leaves_its_ids_item) {
     BOOST_CHECK(item_of(stats, id_of(x1)).preference == Preference::in);
     BOOST_CHECK(body_of(stats, x1).effective_in);
 }
+namespace {
+/** A body with a chosen hash, for IDs that collide under COLLISION_KEY. */
+class Hashed final : public TxBody {
+public:
+    Hashed(std::uint64_t name, TxHash hash, std::vector<OutPointKey> inputs) : txid_(make_id(name, 1)), hash_(hash), inputs_(std::move(inputs)) {}
+    TxId txid() const noexcept override { return txid_; }
+    TxHash tx_hash() const noexcept override { return hash_; }
+    std::span<const OutPointKey> spent_inputs() const noexcept override { return inputs_; }
+private:
+    TxId txid_;
+    TxHash hash_;
+    std::vector<OutPointKey> inputs_;
+};
+/** Two pairs of hashes whose short IDs collide under COLLISION_KEY: LE64(prefix) || tag || 23 zero bytes. */
+constexpr ShortIdKey COLLISION_KEY{0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL};
+struct HashPair {
+    std::uint64_t first, second;
+    Byte tag;
+};
+constexpr std::array<HashPair, 2> HASH_PAIRS{{{0x7cdeac2be20507d4ULL, 0xe6bade24d27157ddULL, 2}, {0x84339551e8832254ULL, 0x7907556b29779519ULL, 1}}};
+TxHash pair_hash(std::uint64_t prefix, Byte tag) {
+    TxHash hash{};
+    for (int b = 0; b < 8; ++b) hash[b] = static_cast<Byte>(prefix >> (8 * b));
+    hash[8] = tag;
+    return hash;
+}
+} // namespace
+/** §8.5 (v5.41): a frame's activations happen in admission order, each body arriving as it is made active,
+ * so the batch moves the roles the same activations one at a time would. X and Z are IDs whose pending
+ * bodies are awaiting admission outside Ref, with their items voted: X stored IN short of a run, Z FINAL-in.
+ * Their twins x2 and z2 are admitted open, x2 first: x2 spends c's outpoint and one z2 spends. A frame naming
+ * both makes x2 active first, while z2 is open and so holds nothing off: x2 takes the role from c, which is
+ * stored OUT. z2, FINAL-in, then takes it from x2, which stays stored IN. Activating both before either
+ * arrives lets the FINAL-in z2 hold x2 off, and c keeps the role and its stored IN. */
+BOOST_AUTO_TEST_CASE(a_frames_activations_happen_in_admission_order) {
+    auto node = connected_node(PEERS);
+    const OutPointKey p{make_id(60, 3), 0}, q{make_id(61, 3), 0};
+    const auto c = spender(1, p);
+    const TxHandle x1 = std::make_shared<Hashed>(10, pair_hash(HASH_PAIRS[0].first, HASH_PAIRS[0].tag), std::vector<OutPointKey>{{make_id(62, 3), 0}});
+    const TxHandle x2 = std::make_shared<Hashed>(11, pair_hash(HASH_PAIRS[0].second, HASH_PAIRS[0].tag), std::vector<OutPointKey>{p, q});
+    const TxHandle z1 = std::make_shared<Hashed>(20, pair_hash(HASH_PAIRS[1].first, HASH_PAIRS[1].tag), std::vector<OutPointKey>{{make_id(63, 3), 0}});
+    const TxHandle z2 = std::make_shared<Hashed>(21, pair_hash(HASH_PAIRS[1].second, HASH_PAIRS[1].tag), std::vector<OutPointKey>{q});
+    const auto sid = [](const TxHandle &body) { return short_id(COLLISION_KEY, body->tx_hash()); };
+    const auto idc = sid(c), idx = sid(x1), idz = sid(z1);
+    BOOST_REQUIRE_EQUAL(idx, sid(x2));
+    BOOST_REQUIRE_EQUAL(idz, sid(z2));
+    auto tip = tip_event({{c, 1}});
+    tip.key = COLLISION_KEY;
+    node.apply(tip, 0);
+    Time now = 0;
+    std::map<ShortId, TxHandle> pending{{idx, x1}, {idz, z1}};
+    std::set<ShortId> failed;
+    // The first fetch of each ID finds nothing, which puts it on probation; the next is admitted unnotified.
+    std::function<void(const Actions &)> answer = [&](const Actions &actions) {
+        for (const auto &action : actions) {
+            const auto *fetch = std::get_if<FetchBody>(&action);
+            if (fetch == nullptr || pending.count(fetch->short_id) == 0) continue;
+            BodyOutcome outcome;
+            outcome.fetch_id = fetch->fetch_id;
+            if (failed.insert(fetch->short_id).second) {
+                outcome.status = BodyStatus::not_found;
+            } else {
+                outcome.status = BodyStatus::admitted;
+                outcome.binding = BodyBinding::matched;
+                outcome.body_tx_hash = pending.at(fetch->short_id)->tx_hash();
+            }
+            answer(node.apply(outcome, now));
+        }
+    };
+    // 26 of 37 assert c and X, under the FINAL-in gate of 31, and every peer asserts Z.
+    const auto round = [&] {
+        const auto opened = node.apply(TimerFired{}, ++now);
+        const auto stats = node.stats();
+        BOOST_REQUIRE(stats.round.open);
+        std::size_t index = 0;
+        for (const auto &action : opened) {
+            const auto *send = std::get_if<Send>(&action);
+            if (send == nullptr) continue;
+            auto asserted = index++ < 26 ? std::vector<ShortId>{idc, idx, idz} : std::vector<ShortId>{idz};
+            std::sort(asserted.begin(), asserted.end());
+            const auto poll = std::get<Poll>(*parse(send->bytes).message);
+            ReplyDiff diff;
+            diff.header = poll.header;
+            diff.root_vote.fill(0x77);
+            diff.set_size = asserted.size();
+            diff.basis_check = basis_check(poll.nonce, asserted);
+            const auto &a_cap = stats.advertised_ids;
+            std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+            std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+            answer(node.apply(WireMessage{send->peer, frame(diff)}, now));
+        }
+        BOOST_REQUIRE_EQUAL(index, PEERS);
+        BOOST_REQUIRE(!node.stats().round.open);
+    };
+    const auto waiting = [&](const Stats &stats, ShortId id) {
+        const auto record = std::find_if(stats.records.begin(), stats.records.end(), [&](const auto &r) { return r.item == id; });
+        return record != stats.records.end() && record->state == RecordState::awaiting_admission && std::find(stats.probation.begin(), stats.probation.end(), id) != stats.probation.end();
+    };
+    const auto final_in = [&](const Stats &stats) {
+        const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == idz; });
+        return found != stats.items.end() && found->finality == Finality::final_in;
+    };
+    for (int i = 0; i < 40; ++i) {
+        const auto stats = node.stats();
+        if (final_in(stats) && waiting(stats, idx) && waiting(stats, idz)) break;
+        round();
+    }
+    auto stats = node.stats();
+    BOOST_REQUIRE(final_in(stats));
+    BOOST_REQUIRE(waiting(stats, idx));
+    BOOST_REQUIRE(waiting(stats, idz));
+    BOOST_REQUIRE(item_of(stats, idx).preference == Preference::in);
+    BOOST_REQUIRE(item_of(stats, idx).finality == Finality::none);
+    BOOST_REQUIRE(item_of(stats, idc).preference == Preference::in);
+    BOOST_REQUIRE(item_of(stats, idc).finality == Finality::none);
+    node.apply(TxAdmitted{{x2, 10}, 2}, now);
+    node.apply(TxAdmitted{{z2, 11}, 3}, now);
+    stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, x2).body_class == BodyClass::open);
+    BOOST_REQUIRE(body_of(stats, z2).body_class == BodyClass::open);
+    BOOST_REQUIRE(body_of(stats, c).incumbent);
+    BOOST_REQUIRE(!stats.idle);
+    // One reply naming X and Z, inside an open round.
+    const auto opened = node.apply(TimerFired{}, ++now);
+    stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    bool sent = false;
+    for (const auto &action : opened) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr || sent) continue;
+        sent = true;
+        auto asserted = std::vector<ShortId>{idc, idx, idz};
+        std::sort(asserted.begin(), asserted.end());
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        ReplyDiff diff;
+        diff.header = poll.header;
+        diff.root_vote.fill(0x77);
+        diff.set_size = asserted.size();
+        diff.basis_check = basis_check(poll.nonce, asserted);
+        const auto &a_cap = stats.advertised_ids;
+        std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+        std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+        BOOST_REQUIRE_EQUAL(diff.missing.size(), 2U);
+        node.apply(WireMessage{send->peer, frame(diff)}, now);
+    }
+    BOOST_REQUIRE(sent);
+    stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, x2).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(stats, z2).body_class == BodyClass::active);
+    BOOST_CHECK(item_of(stats, idc).preference == Preference::out);
+    BOOST_CHECK(!body_of(stats, c).incumbent);
+    BOOST_CHECK(body_of(stats, z2).incumbent);
+    BOOST_CHECK(!body_of(stats, x2).incumbent);
+    BOOST_CHECK(item_of(stats, idx).preference == Preference::in);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

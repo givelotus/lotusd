@@ -66,43 +66,79 @@ void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted)
  * go in ascending order because rows 3 and 6 read quotas and suspension, which fill as the frame goes. */
 void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
     std::sort(ids.begin(), ids.end());
-    // §8.5 [v5.41]: the frame's activations arrive at its end in admission order, lower incarnation then
-    // lower key, as a tip's or a resync's do, and not in the ShortId order the rows go in.
-    std::vector<TxKey> arrivals;
+    // §8.5 [v5.41]: the rows go in ShortId order, but the open bodies row 2 selects are made active at the
+    // frame's end in admission order, lower incarnation then lower key, each arriving as it is made active,
+    // as the same activations one at a time would, and not in the ShortId order, which a sender can grind
+    // per tip. A body made active another way during the frame arrives in that order too.
+    std::vector<TxKey> arrivals, arrived;
+    std::vector<std::pair<ShortId, std::vector<TxKey>>> activations;
     frame_arrivals_ = &arrivals;
+    frame_activations_ = &activations;
     const auto arrive_all = [&] {
         frame_arrivals_ = nullptr;
-        std::vector<BodyPtr> bodies;
-        for (const auto &key : arrivals) {
-            if (const auto found = bodies_.find(key); found != bodies_.end()) bodies.push_back(&*found);
+        frame_activations_ = nullptr;
+        // Taken out first, so a second call after a throw finds nothing left to do.
+        const auto batch = std::move(activations);
+        const auto others = std::move(arrivals);
+        activations.clear();
+        arrivals.clear();
+        constexpr auto ARRIVAL = static_cast<std::size_t>(-1);
+        std::vector<std::pair<BodyPtr, std::size_t>> order;
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            for (const auto &key : batch[i].second) {
+                if (const auto found = bodies_.find(key); found != bodies_.end()) order.emplace_back(&*found, i);
+            }
         }
-        arrive_in_order(std::move(bodies));
+        for (const auto &key : others) {
+            if (const auto found = bodies_.find(key); found != bodies_.end()) order.emplace_back(&*found, ARRIVAL);
+        }
+        std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
+            if (a.first->incarnation != b.first->incarnation) return a.first->incarnation < b.first->incarnation;
+            return a.first->key() < b.first->key();
+        });
+        std::vector<std::vector<BodyPtr>> made(batch.size());
+        for (const auto &[body, index] : order) {
+            if (index == ARRIVAL) {
+                arrive(body);
+            } else if (body->cls == BodyClass::open) {
+                make_active(body, Preference::out);
+                made[index].push_back(body);
+            } else {
+                continue;  // An ID the frame named twice.
+            }
+            arrived.push_back(body->key());
+        }
+        // A body updates alone only as the frame's one activation: any other is active and not yet walked.
+        const bool alone = std::count_if(made.begin(), made.end(), [](const auto &bodies) { return !bodies.empty(); }) == 1;
+        for (std::size_t i = 0; i < made.size(); ++i) {
+            if (!made[i].empty()) finish_activation(batch[i].first, made[i], alone);
+        }
     };
     if (detail::discover_batch_disabled.load(std::memory_order_relaxed)) {
         try {
             for (const auto id : ids) discover(id, donor);
+            arrive_all();
         } catch (...) {
-            // The bodies activated so far are active, so they arrive before the throw goes on.
+            // The bodies selected so far are made active and arrive before the throw goes on.
             arrive_all();
             throw;
         }
-        arrive_all();
-        // Each discovery walked as it went, so the roles that moved at the end need one more.
-        if (!arrivals.empty()) recompute_candidate();
+        // Each activation walked on its own, so one more walk follows every body that arrived.
+        if (!arrived.empty()) recompute_candidate();
         return;
     }
     defer_recompute_ = discovering_ = true;
     conflict_sets_fresh_ = false;
     try {
         for (const auto id : ids) discover(id, donor);
+        arrive_all();
     } catch (...) {
-        // The bodies activated so far are active, so they arrive before the throw goes on. The next walk
+        // The bodies selected so far are made active and arrive before the throw goes on. The next walk
         // is a full one.
         arrive_all();
         defer_recompute_ = discovering_ = recompute_requested_ = false;
         throw;
     }
-    arrive_all();
     defer_recompute_ = discovering_ = false;
     if (recompute_requested_) {
         recompute_requested_ = false;
@@ -143,22 +179,14 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         }
         if (others) idle_disclosure();
         if (opened.empty()) return;
-        bool conflicting = false;
-        for (const auto body : opened) {
-            make_active(body, Preference::out);
-            conflicting = conflicting || conflicts_tracked(body) || has_tracked_parent(body);
+        if (frame_activations_ != nullptr) {
+            // §8.5 [v5.41]: made active at the frame's end, in admission order.
+            auto &keys = frame_activations_->emplace_back(id, std::vector<TxKey>{}).second;
+            for (const auto body : opened) keys.push_back(body->key());
+            return;
         }
-        last_call_.reclassified_open_to_active.push_back(id);
-        // §8.5: a membership event. An existing Pending item can already prefer IN, a tracked rival
-        // makes a conflict set whose flags change even while every member is stored OUT, a bucket can
-        // change which body stands, and closure can block a child at once.
-        const auto &item = items_.find(id)->second;
-        // A FINAL-in member lifts its set's no-record state, which `contested` reads.
-        if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
-        if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) {
-            if (opened.size() == 1 && can_update_alone(opened.front())) update_alone(opened.front());
-            else recompute_candidate();
-        }
+        for (const auto body : opened) make_active(body, Preference::out);
+        finish_activation(id, opened, true);
         return;
     }
     // Row 3.
@@ -198,6 +226,22 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
     if (record != records_.end()) return;  // Unreachable: a live target outside probation is in Ref.
     if (idle) idle_disclosure();
     create_record(id, donor, !idle);
+}
+/** §7.1 row 2: what follows the activation of an ID's selected open bodies, once all the frame's are active. */
+void SnowstormNode::Impl::finish_activation(ShortId id, const std::vector<BodyPtr> &opened, bool alone) {
+    bool conflicting = false;
+    for (const auto body : opened) conflicting = conflicting || conflicts_tracked(body) || has_tracked_parent(body);
+    last_call_.reclassified_open_to_active.push_back(id);
+    // §8.5: a membership event. An existing Pending item can already prefer IN, a tracked rival
+    // makes a conflict set whose flags change even while every member is stored OUT, a bucket can
+    // change which body stands, and closure can block a child at once.
+    const auto &item = items_.find(id)->second;
+    // A FINAL-in member lifts its set's no-record state, which `contested` reads.
+    if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
+    if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) {
+        if (alone && opened.size() == 1 && can_update_alone(opened.front())) update_alone(opened.front());
+        else recompute_candidate();
+    }
 }
 void SnowstormNode::Impl::set_deadline(ShortId id, Record &record, Time at) {
     clear_deadline(id, record);

@@ -323,6 +323,9 @@ private:
     /** §8.5 [v5.41]: while a disclosure frame runs, the keys of the bodies it activates, which arrive
      * together at its end in admission order. */
     std::vector<TxKey> *frame_arrivals_{};
+    /** §7.1 row 2 [v5.41]: the open bodies a frame selects, by ID, to be made active at its end. */
+    std::vector<std::pair<ShortId, std::vector<TxKey>>> *frame_activations_{};
+    void finish_activation(ShortId id, const std::vector<BodyPtr> &opened, bool alone);
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
     void report_double_final(BodyPtr body, bool reached);
