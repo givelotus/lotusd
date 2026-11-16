@@ -1111,6 +1111,78 @@ BOOST_AUTO_TEST_CASE(bounded_worker_block_policy_waits_for_space) {
     queue.Stop();
 }
 
+BOOST_AUTO_TEST_CASE(bounded_worker_stats_count_waits_depth_and_task_time) {
+    using namespace std::chrono_literals;
+    BoundedTaskQueueStats stats;
+    std::atomic<unsigned> fatal{0}, ran{0};
+    std::promise<void> started, release;
+    auto released = release.get_future().share();
+    BoundedTaskQueue queue(
+        1000, 3, [&] { ++fatal; }, BoundedTaskQueue::Overflow::BLOCK,
+        /*thread_name=*/{}, &stats);
+    // The first task stalls the worker for a known time; two more fill the
+    // queue (the limit counts the running task).
+    BOOST_REQUIRE(queue.Enqueue(1, [&] {
+        started.set_value();
+        released.wait();
+        ++ran;
+    }));
+    started.get_future().wait();
+    BOOST_REQUIRE(queue.Enqueue(1, [&] { ++ran; }));
+    BOOST_REQUIRE(queue.Enqueue(1, [&] { ++ran; }));
+    BOOST_CHECK_EQUAL(stats.depth.load(), 3);
+    BOOST_CHECK_EQUAL(stats.full_waits.load(), 0);
+    auto producer = std::async(
+        std::launch::async, [&] { return queue.Enqueue(1, [&] { ++ran; }); });
+    BOOST_CHECK(producer.wait_for(50ms) == std::future_status::timeout);
+    release.set_value();
+    BOOST_REQUIRE(producer.wait_for(10s) == std::future_status::ready);
+    BOOST_CHECK(producer.get());
+    queue.Sync();
+    BOOST_CHECK_EQUAL(ran.load(), 4);
+    BOOST_CHECK_EQUAL(stats.enqueued.load(), 4);
+    BOOST_CHECK_EQUAL(stats.full_waits.load(), 1);
+    // The producer waited while the first task held the worker.
+    BOOST_CHECK_GE(stats.full_wait_ns.load(), 50'000'000);
+    BOOST_CHECK_EQUAL(stats.depth_peak.load(), 3);
+    // Depths after each acceptance: 1, 2, 3, then 1 to 3 for the producer
+    // (depending on how far the worker got after being released).
+    BOOST_CHECK_GE(stats.depth_sum.load(), 1 + 2 + 3 + 1);
+    BOOST_CHECK_LE(stats.depth_sum.load(), 1 + 2 + 3 + 3);
+    BOOST_CHECK_EQUAL(stats.tasks_run.load(), 4);
+    BOOST_CHECK_GE(stats.task_ns.load(), 50'000'000);
+    BOOST_CHECK_EQUAL(stats.depth.load(), 0);
+    BOOST_CHECK_EQUAL(fatal.load(), 0);
+    queue.Stop();
+}
+
+BOOST_AUTO_TEST_CASE(bounded_worker_stats_count_lock_waits) {
+    // Producers on several threads contend for the queue's lock; the time
+    // they wait for it is counted, and every task is counted once.
+    BoundedTaskQueueStats stats;
+    BoundedTaskQueue queue(
+        1 << 20, 1 << 16, [] {}, BoundedTaskQueue::Overflow::BLOCK,
+        /*thread_name=*/{}, &stats);
+    constexpr unsigned THREADS{4}, PER_THREAD{20'000};
+    std::vector<std::thread> producers;
+    for (unsigned t = 0; t < THREADS; ++t) {
+        producers.emplace_back([&] {
+            for (unsigned i = 0; i < PER_THREAD; ++i) {
+                queue.Enqueue(1, [] {});
+            }
+        });
+    }
+    for (auto &t : producers) {
+        t.join();
+    }
+    queue.Sync();
+    BOOST_CHECK_EQUAL(stats.enqueued.load(), THREADS * PER_THREAD);
+    BOOST_CHECK_EQUAL(stats.tasks_run.load(), THREADS * PER_THREAD);
+    BOOST_CHECK_GT(stats.lock_wait_ns.load(), 0);
+    BOOST_CHECK_EQUAL(stats.depth.load(), 0);
+    queue.Stop();
+}
+
 BOOST_AUTO_TEST_CASE(bounded_worker_block_policy_admits_oversized_when_empty) {
     using namespace std::chrono_literals;
     std::atomic<unsigned> fatal{0}, completed{0};
