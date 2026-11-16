@@ -13,7 +13,7 @@ from datetime import timedelta
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 DEFAULT_MEMPOOL_EXPIRY_HOURS = 336  # hours
 CUSTOM_MEMPOOL_EXPIRY = 10  # hours
@@ -111,7 +111,7 @@ class MempoolExpiryTest(BitcoinTestFramework):
 
         self.restart_node(0, extra_args=self.extra_args[0])
 
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = NativeMiniWallet(self.nodes[0])
 
         self.log.info(
             f"Test default mempool expiry timeout of {DEFAULT_MEMPOOL_EXPIRY_HOURS} hours."

@@ -6,7 +6,7 @@
 from test_framework.p2p import P2PTxInvStore
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, satoshi_round
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 MAX_ANCESTORS = 50
 
@@ -17,7 +17,7 @@ class MempoolPackagesTest(BitcoinTestFramework):
     extra_args = [["-maxorphantx=1000"]] * num_nodes
 
     def run_test(self):
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = NativeMiniWallet(self.nodes[0])
         self.wallet.rescan_utxos()
 
         peer_inv_store = self.nodes[0].add_p2p_connection(P2PTxInvStore())
