@@ -68,7 +68,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "chronik_tx.py",
         "chronik_tx_removal_order.py",
         "chronik_unconfirmed_txs.py",
-        "chronik_ws.py",
         "chronik_ws_avalanche.py",
         "chronik_ws_ordering.py",
         "chronik_ws_script.py",
