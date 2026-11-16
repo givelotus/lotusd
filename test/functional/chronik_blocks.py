@@ -5,7 +5,6 @@
 Test Chronik's /blocks/:start_height/:end_height endpoint.
 """
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.blocktools import (
     GENESIS_BLOCK_HASH,
     TIME_GENESIS_BLOCK,
@@ -13,6 +12,7 @@ from test_framework.blocktools import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 
 
 class ChronikBlockRangeTest(BitcoinTestFramework):
@@ -72,7 +72,7 @@ class ChronikBlockRangeTest(BitcoinTestFramework):
         assert_equal(chronik.blocks(2**31 - 500, 2**31 - 1).ok(), pb.Blocks(blocks=[]))
 
         block_hashes = [GENESIS_BLOCK_HASH]
-        block_hashes += self.generatetoaddress(node, 12, ADDRESS_ECREG_UNSPENDABLE)
+        block_hashes += self.generatetoaddress(node, 12, ADDRESS_NATIVE_UNSPENDABLE)
 
         assert_equal(
             chronik.blocks(8, 12).ok(),
