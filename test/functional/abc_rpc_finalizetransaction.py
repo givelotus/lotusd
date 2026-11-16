@@ -9,7 +9,7 @@ from test_framework.avatools import can_find_inv_in_poll, get_ava_p2p_interface
 from test_framework.messages import AvalancheTxVoteError
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 QUORUM_NODE_COUNT = 16
 
@@ -55,7 +55,7 @@ class AvalancheFinalizeTransactionTest(BitcoinTestFramework):
 
         self.wait_until(finalize_tip)
 
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
 
         # Add some non finalized txs to the mempool
         txids = [wallet.send_self_transfer(from_node=node)["txid"] for _ in range(5)]
