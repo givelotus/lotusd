@@ -23,7 +23,7 @@ class HeaderTimeLoggingTest(BitcoinTestFramework):
         self.stop_node(0)  # A genesis-only chain cannot provide twenty headers.
         self.start_node(0)
         tip = self.generatetoaddress(
-            node, 20, node.get_deterministic_priv_key().address
+            node, 20, node.get_deterministic_native_address()
         )[-1]
         assert_equal(node.getblockcount(), 20)
         self.stop_node(0)
