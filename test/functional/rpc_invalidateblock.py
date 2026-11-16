@@ -3,10 +3,10 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the invalidateblock RPC."""
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE_DESCRIPTOR
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 
 
 class InvalidateTest(BitcoinTestFramework):
@@ -21,12 +21,22 @@ class InvalidateTest(BitcoinTestFramework):
             "Make sure we repopulate setBlockIndexCandidates after InvalidateBlock:"
         )
         self.log.info("Mine 4 blocks on Node 0")
-        self.generate(self.nodes[0], 4, sync_fun=self.no_op)
+        self.generatetoaddress(
+            self.nodes[0],
+            4,
+            self.nodes[0].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )
         assert_equal(self.nodes[0].getblockcount(), 4)
         besthash_n0 = self.nodes[0].getbestblockhash()
 
         self.log.info("Mine competing 6 blocks on Node 1")
-        self.generate(self.nodes[1], 6, sync_fun=self.no_op)
+        self.generatetoaddress(
+            self.nodes[1],
+            6,
+            self.nodes[1].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )
         assert_equal(self.nodes[1].getblockcount(), 6)
 
         self.log.info("Connect nodes to force a reorg")
@@ -99,15 +109,20 @@ class InvalidateTest(BitcoinTestFramework):
         self.nodes[2].invalidateblock(self.nodes[2].getblockhash(3))
         assert_equal(self.nodes[2].getblockcount(), 2)
         self.log.info("..and then mine a block")
-        self.generate(self.nodes[2], 1, sync_fun=self.no_op)
+        self.generatetoaddress(
+            self.nodes[2],
+            1,
+            self.nodes[2].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )
         self.log.info("Verify all nodes are at the right height")
         self.wait_until(lambda: self.nodes[2].getblockcount() == 3, timeout=5)
         self.wait_until(lambda: self.nodes[0].getblockcount() == 4, timeout=5)
         self.wait_until(lambda: self.nodes[1].getblockcount() == 4, timeout=5)
 
         self.log.info("Verify that we reconsider all ancestors as well")
-        blocks = self.generatetodescriptor(
-            self.nodes[1], 10, ADDRESS_ECREG_UNSPENDABLE_DESCRIPTOR, sync_fun=self.no_op
+        blocks = self.generatetoaddress(
+            self.nodes[1], 10, ADDRESS_NATIVE_UNSPENDABLE, sync_fun=self.no_op
         )
         assert_equal(self.nodes[1].getbestblockhash(), blocks[-1])
         # Invalidate the two blocks at the tip
@@ -120,8 +135,8 @@ class InvalidateTest(BitcoinTestFramework):
         assert_equal(self.nodes[1].getbestblockhash(), blocks[-1])
 
         self.log.info("Verify that we reconsider all descendants")
-        blocks = self.generatetodescriptor(
-            self.nodes[1], 10, ADDRESS_ECREG_UNSPENDABLE_DESCRIPTOR, sync_fun=self.no_op
+        blocks = self.generatetoaddress(
+            self.nodes[1], 10, ADDRESS_NATIVE_UNSPENDABLE, sync_fun=self.no_op
         )
         assert_equal(self.nodes[1].getbestblockhash(), blocks[-1])
         # Invalidate the two blocks at the tip
