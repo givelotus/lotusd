@@ -10,6 +10,7 @@
 #include <metrics/process.h>
 #include <protocol.h>
 #include <tinyformat.h>
+#include <util/bounded_task_queue.h>
 #include <util/time.h>
 #include <util/translation.h>
 
@@ -300,6 +301,11 @@ namespace {
         return reg.Add(std::make_unique<T>(std::forward<Args>(args)...));
     }
 } // namespace
+
+BoundedTaskQueueStats &ChronikQueueStats() noexcept {
+    static BoundedTaskQueueStats stats;
+    return stats;
+}
 
 size_t MetricDatabaseIndex(const std::string &path) noexcept {
     const auto has{[&](std::string_view part) {
@@ -1075,6 +1081,55 @@ NodeMetrics::NodeMetrics(std::vector<std::string> rpc_methods)
         MetricName("log_journal_failures_total"),
         "Journal sends that failed and fell back to stderr.",
         [] { return LogInstance().JournalFailures(); }));
+    {
+        const BoundedTaskQueueStats &q{ChronikQueueStats()};
+        const auto counter{[&](std::string_view name, std::string help,
+                               const std::atomic<uint64_t> &value,
+                               double divisor = 1) {
+            registry.Add(std::make_unique<metrics::FunctionCounter>(
+                MetricName(name), std::move(help),
+                [&value] { return value.load(std::memory_order_relaxed); },
+                divisor));
+        }};
+        counter("chronik_queue_events_total",
+                "Events (transactions, blocks, finalizations) Chronik's queue "
+                "accepted from the validation event thread.",
+                q.enqueued);
+        counter("chronik_queue_lock_wait_seconds_total",
+                "Time the validation event thread waited for the lock of "
+                "Chronik's queue.",
+                q.lock_wait_ns, 1e9);
+        counter("chronik_queue_full_waits_total",
+                "Events that found Chronik's queue full, so that the "
+                "validation event thread waited for Chronik.",
+                q.full_waits);
+        counter("chronik_queue_full_wait_seconds_total",
+                "Time the validation event thread waited for room in "
+                "Chronik's full queue.",
+                q.full_wait_ns, 1e9);
+        counter("chronik_queue_depth_at_enqueue_total",
+                "Sum over accepted events of the queue depth just after each "
+                "(itself included); divided by chronik_queue_events_total, the "
+                "average depth.",
+                q.depth_sum);
+        counter("chronik_queue_tasks_total",
+                "Events Chronik finished indexing.", q.tasks_run);
+        counter("chronik_queue_task_seconds_total",
+                "Time Chronik's worker spent indexing events; divided by "
+                "chronik_queue_tasks_total, the time per event.",
+                q.task_ns, 1e9);
+        auto &depth{Add<Gauge>(registry, MetricName("chronik_queue_depth"),
+                               "Events in Chronik's queue, waiting or being "
+                               "indexed, at scrape time.")};
+        auto &depth_peak{Add<Gauge>(
+            registry, MetricName("chronik_queue_depth_peak"),
+            "Largest number of events Chronik's queue held at once.")};
+        registry.AddCollector([&q, &depth, &depth_peak] {
+            depth.Set(double(q.depth.load(std::memory_order_relaxed)));
+            depth_peak.Set(
+                double(q.depth_peak.load(std::memory_order_relaxed)));
+        });
+    }
     initial_block_download.Set(1);
     registry.AddCollector([this] {
         const auto process{metrics::ReadProcessStats()};
