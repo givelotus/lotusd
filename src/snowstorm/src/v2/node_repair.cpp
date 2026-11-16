@@ -363,6 +363,7 @@ bool SnowstormNode::Impl::repair_admission(const AdmittedEntry &entry, ShortId i
     ++active_bodies_;
     ++counters_.repair_bodies;
     report_double_final(body, false);
+    arrive(body);
     recompute_candidate();
     return true;
 }

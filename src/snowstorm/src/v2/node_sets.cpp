@@ -18,7 +18,7 @@ bool SnowstormNode::Impl::valid_entry(const AdmittedEntry &entry) noexcept {
     if (inputs.empty()) return false;
     return std::adjacent_find(inputs.begin(), inputs.end(), [](const auto &a, const auto &b) { return !(a < b); }) == inputs.end();
 }
-SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntry &entry, ShortId id) {
+SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntry &entry, ShortId id, bool arrives) {
     const auto [it, inserted] = bodies_.emplace(entry.tx, id, entry.incarnation);
     (void)inserted;
     BodyPtr body = &*it;
@@ -33,6 +33,7 @@ SnowstormNode::Impl::BodyPtr SnowstormNode::Impl::insert_body(const AdmittedEntr
     if (!spends_alone(body) || has_active_child(body) || bare_members_ != 0) walk_stale_ = true;
     lift_denial_marks(body);
     adopt_inputs(body);
+    if (arrives) arrive(body);
     return body;
 }
 void SnowstormNode::Impl::erase_body(BodyPtr body) {
@@ -112,6 +113,7 @@ void SnowstormNode::Impl::make_active(BodyPtr body, Preference fresh_preference)
     --open_bodies_;
     ++active_bodies_;
     report_double_final(body, false);
+    arrive(body);
 }
 /** §8.5: `conflict_double_final_in` once per unordered pair. A pair exists from the moment its later
  * body is active with its item FINAL-in, and that moment happens once, so nothing is stored. Runs when
@@ -364,6 +366,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             sync_ref(id, before);
             last_call_.associated_on_admission.push_back(id);
             report_double_final(body, false);
+            arrive(body);
             // §8.5: a membership event. Any tracked rival makes a conflict set, a bucket can change its body,
             // and a parent stored OUT unmeets an active child's requirement, which can take the child out of W.
             if (item.preference == Preference::in || item.active_bodies > 1 || conflicts_tracked(body) || has_tracked_parent(body) ||
@@ -840,6 +843,151 @@ void SnowstormNode::Impl::update_alone(BodyPtr body) {
     defer_recompute_ = deferring;
     detail::note_reference_check(state() == before);
 }
+/** §8.5 [v5.41]: a member's rank, FINAL-in then `count_in - count_out`. A body with no item, open or
+ * just returned, ranks as neither FINAL-in nor ahead. */
+std::pair<bool, __int128> SnowstormNode::Impl::conflict_rank(BodyPtr body) const {
+    const auto item = items_.find(body->id);
+    if (item == items_.end()) return {false, 0};
+    return {item->second.finality == Finality::final_in, static_cast<__int128>(item->second.count_in) - item->second.count_out};
+}
+/** §8.5 [v5.41]: the candidate order: FINAL-in, larger margin, the incumbent, then the body admitted
+ * first. A refused ID has no incarnation: a body comes first, and two refused IDs go by key. */
+bool SnowstormNode::Impl::ranks_before(BodyPtr a, BodyPtr b) const {
+    const auto ra = conflict_rank(a), rb = conflict_rank(b);
+    if (ra.first != rb.first) return ra.first;
+    if (ra.second != rb.second) return ra.second > rb.second;
+    if (a->incumbent != b->incumbent) return a->incumbent;
+    if (a->key_only() != b->key_only()) return !a->key_only();
+    if (!a->key_only() && a->incarnation != b->incarnation) return a->incarnation < b->incarnation;
+    return a->key() < b->key();
+}
+/** §8.5 [v5.41]: whether a frozen body or another live FINAL-in body conflicts with `body`. That holds it
+ * out of the conflict step whatever the step keeps. */
+bool SnowstormNode::Impl::held_off(BodyPtr body) const {
+    const auto holds = [&](BodyPtr other) {
+        if (other->cls == BodyClass::frozen) return true;
+        if (other->cls != BodyClass::active) return false;
+        const auto item = items_.find(other->id);
+        return item != items_.end() && item->second.finality == Finality::final_in;
+    };
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto range = spent_.equal_range(input);
+        for (auto it = range.first; it != range.second; ++it) if (it->second != body && holds(it->second)) return true;
+    }
+    return txid_rival(body, holds);
+}
+/** §8.5 [v5.41]: the bodies `body` conflicts with directly: another spender of one of its outpoints, or
+ * another key of its TxId where one side has no inputs. The simulator's conflicts are pairs
+ * (`conflict_partner`, one per slot); a direct conflict is that pair here, so a body spending two
+ * outpoints has a pair on each, and three spenders of one outpoint are three pairs. A twin of its ID
+ * isn't one: twins share an item, and the bucket's one-body rule chooses between them. */
+std::vector<SnowstormNode::Impl::BodyPtr> SnowstormNode::Impl::direct_rivals(BodyPtr body) const {
+    std::vector<BodyPtr> out;
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto range = spent_.equal_range(input);
+        for (auto it = range.first; it != range.second; ++it) if (it->second->id != body->id) out.push_back(it->second);
+    }
+    (void)txid_rival(body, [&](BodyPtr other) {
+        if (other->id != body->id) out.push_back(other);
+        return false;
+    });
+    std::sort(out.begin(), out.end(), [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); });
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+/** §8.5 [v5.41]: stored IN for the role: its item prefers IN and isn't FINAL-out. No item, an open body's,
+ * counts as stored OUT at margin 0. */
+bool SnowstormNode::Impl::holds_in(BodyPtr body) const {
+    const auto item = items_.find(body->id);
+    return item != items_.end() && item->second.preference == Preference::in && item->second.finality != Finality::final_out;
+}
+bool SnowstormNode::Impl::final_in_of(BodyPtr body) const {
+    const auto item = items_.find(body->id);
+    return item != items_.end() && item->second.finality == Finality::final_in;
+}
+/** §8.5 [v5.41]: the simulator's replacement (sim 4729-4760). `body` takes the role from each incumbent
+ * in `held`, and each of those is stored OUT (sim 4754), unless it is FINAL-out or `body` is FINAL-in. */
+void SnowstormNode::Impl::displace(BodyPtr body, const std::vector<BodyPtr> &held) {
+    const bool winner_final_in = final_in_of(body);
+    for (const auto other : held) {
+        other->incumbent = false;
+        const auto item = items_.find(other->id);
+        if (!winner_final_in && item != items_.end() && item->second.finality != Finality::final_out) item->second.preference = Preference::out;
+    }
+    body->incumbent = true;
+}
+/** §8.5 [v5.41]: the simulator's body arrival, for a body tracked or made active. With no incumbent among
+ * the bodies it conflicts with directly, it takes the role (sim 6563-6566). An active one stored IN that
+ * nothing holds off takes it from those incumbents where none is FINAL-in (sim 6603-6610). */
+void SnowstormNode::Impl::arrive(BodyPtr body) {
+    if (body->incumbent || body->cls == BodyClass::frozen) return;
+    std::vector<BodyPtr> held;
+    for (const auto other : direct_rivals(body)) if (other->incumbent) held.push_back(other);
+    if (held.empty()) {
+        body->incumbent = true;
+        return;
+    }
+    if (body->cls != BodyClass::active || !holds_in(body) || held_off(body)) return;
+    for (const auto other : held) if (final_in_of(other)) return;
+    displace(body, held);
+}
+/** §8.5 [v5.41]: bodies that arrive in one event arrive in the order the host admitted them, lower
+ * incarnation then lower key, so the first seen holds the role as in the simulator. */
+void SnowstormNode::Impl::arrive_in_order(std::vector<BodyPtr> bodies) {
+    std::sort(bodies.begin(), bodies.end(), [](BodyPtr a, BodyPtr b) {
+        if (a->incarnation != b->incarnation) return a->incarnation < b->incarnation;
+        return a->key() < b->key();
+    });
+    for (const auto body : bodies) arrive(body);
+}
+/** §8.5 [v5.41]: the simulator's round-end replacement condition (sim 8750-8765). An active member stored
+ * IN that nothing holds off takes the role from the incumbents it conflicts with directly, where none is
+ * FINAL-in and each is stored OUT or has a smaller margin, which stands in for the simulator's `d_in`, and
+ * takes it where none of its direct rivals holds it. `held` gets the incumbents it would displace. */
+bool SnowstormNode::Impl::takes_role(BodyPtr body, std::vector<BodyPtr> &held) const {
+    held.clear();
+    if (body->cls != BodyClass::active || body->incumbent || !holds_in(body) || held_off(body)) return false;
+    for (const auto other : direct_rivals(body)) if (other->incumbent) held.push_back(other);
+    const auto mine = conflict_rank(body).second;
+    return std::none_of(held.begin(), held.end(), [&](BodyPtr other) {
+        return final_in_of(other) || (holds_in(other) && !(mine > conflict_rank(other).second));
+    });
+}
+/** §8.5 [v5.41]: the order the round end's replacement takes members in: the candidate order without the
+ * incumbent, as nothing in it changes while roles move. */
+bool SnowstormNode::Impl::takes_before(BodyPtr a, BodyPtr b) const {
+    const auto ra = conflict_rank(a), rb = conflict_rank(b);
+    if (ra.first != rb.first) return ra.first;
+    if (ra.second != rb.second) return ra.second > rb.second;
+    if (a->key_only() != b->key_only()) return !a->key_only();
+    if (!a->key_only() && a->incarnation != b->incarnation) return a->incarnation < b->incarnation;
+    return a->key() < b->key();
+}
+/** §8.5 [v5.41]: the simulator's round-end replacement, after the tally and before `W`. Members go in the
+ * order above, and a move puts the direct rivals of the new incumbent and of each body it displaced back
+ * in, until no member takes the role. So the roles that move depend only on the members that could take
+ * one when it starts, not on which other bodies were passed in. Returns every body whose role moved. */
+std::vector<SnowstormNode::Impl::BodyPtr> SnowstormNode::Impl::replace_incumbents(std::vector<BodyPtr> candidates) {
+    const auto order = [this](BodyPtr a, BodyPtr b) { return takes_before(a, b); };
+    std::set<BodyPtr, decltype(order)> work(candidates.begin(), candidates.end(), order);
+    std::vector<BodyPtr> moved, held;
+    while (!work.empty()) {
+        const auto body = *work.begin();
+        work.erase(work.begin());
+        if (!takes_role(body, held)) continue;
+        if (held.empty()) body->incumbent = true;
+        else displace(body, held);
+        moved.push_back(body);
+        for (const auto rival : direct_rivals(body)) work.insert(rival);
+        for (const auto other : held) {
+            moved.push_back(other);
+            for (const auto rival : direct_rivals(other)) work.insert(rival);
+        }
+    }
+    std::sort(moved.begin(), moved.end(), [](BodyPtr a, BodyPtr b) { return a->key() < b->key(); });
+    moved.erase(std::unique(moved.begin(), moved.end()), moved.end());
+    return moved;
+}
 /** §8.5: W from stored preferences and the derived constraints. It fabricates no FINAL-out and
  * overwrites no terminal decision. The result does not depend on any traversal order. */
 void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
@@ -859,23 +1007,13 @@ void SnowstormNode::Impl::recompute_candidate(bool already_changed) {
         body.blocked_conflict = false;
         body.blocked_dependency = false;
         if (!body.contributes || body.contested) continue;
-        const bool in = items_.find(body.id)->second.preference == Preference::in;
-        // A conflict set keeps a preferred member even when every side is stored OUT.
-        if (in || (body.in_conflict_set && !body.set_has_retired)) stored_in.push_back(&body);
+        // §8.5 [v5.41]: a stored-OUT member is never a candidate, so a set all stored OUT has none in W.
+        if (items_.find(body.id)->second.preference == Preference::in) stored_in.push_back(&body);
     }
     const auto &items = items_;
     const auto item_of = [&](BodyPtr body) -> const Item & { return items.find(body->id)->second; };
     const auto final_in = [&](BodyPtr body) { return item_of(body).finality == Finality::final_in; };
-    std::sort(stored_in.begin(), stored_in.end(), [&](BodyPtr a, BodyPtr b) {
-        const auto &ia = item_of(a);
-        const auto &ib = item_of(b);
-        const bool fa = ia.finality == Finality::final_in, fb = ib.finality == Finality::final_in;
-        if (fa != fb) return fa;
-        const auto da = static_cast<__int128>(ia.count_in) - ia.count_out;
-        const auto db = static_cast<__int128>(ib.count_in) - ib.count_out;
-        if (da != db) return da > db;
-        return a->key() < b->key();
-    });
+    std::sort(stored_in.begin(), stored_in.end(), [&](BodyPtr a, BodyPtr b) { return ranks_before(a, b); });
     for (const auto body : stored_in) {
         // §8.5: keep each that conflicts with none already kept and with no other live FINAL-in body,
         // kept or not. So two conflicting FINAL-in bodies keep neither, and a third member stays out.
@@ -1021,7 +1159,9 @@ void SnowstormNode::Impl::perform_cut() {
  * is deferred is never released, which has the same result as visiting it to defer it. */
 void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint64_t &deferred) {
     // Ties use the body's key, so a host that repeats an incarnation can't make order depend on addresses.
+    // §§5.4, 5.5 [v5.41]: a conflict set's incumbent first, so the rollover selects it IN ahead of incarnation.
     const auto later = [](BodyPtr a, BodyPtr b) {
+        if (a->incumbent != b->incumbent) return b->incumbent;
         return a->incarnation != b->incarnation ? a->incarnation > b->incarnation : b->key() < a->key();
     };
     std::priority_queue<BodyPtr, std::vector<BodyPtr>, decltype(later)> ready(later);
@@ -1045,10 +1185,33 @@ void SnowstormNode::Impl::select_open_bodies(std::uint64_t &selected, std::uint6
         body.waiting_parents = waiting;
         if (waiting == 0) ready.push(&body);
     }
+    // §5.4 [v5.41]: a rival waits until each open incumbent it conflicts with directly has been visited.
+    // An incumbent never released leaves its rivals for after every other body.
+    std::map<BodyPtr, std::vector<BodyPtr>> waiting_for_incumbent;
+    for (const auto &body : bodies_) {
+        if (body.cls == BodyClass::open && body.incumbent) waiting_for_incumbent.try_emplace(&body);
+    }
     std::vector<BodyPtr> chosen, second_sides, children;
-    while (!ready.empty()) {
+    for (;;) {
+        if (ready.empty()) {
+            if (waiting_for_incumbent.empty()) break;
+            for (auto &[held, rivals] : waiting_for_incumbent) for (const auto rival : rivals) ready.push(rival);
+            waiting_for_incumbent.clear();
+            continue;
+        }
         const auto body = ready.top();
         ready.pop();
+        if (const auto held = waiting_for_incumbent.find(body); held != waiting_for_incumbent.end()) {
+            for (const auto rival : held->second) ready.push(rival);
+            waiting_for_incumbent.erase(held);
+        } else if (!body->incumbent && !waiting_for_incumbent.empty()) {
+            const auto rivals = direct_rivals(body);
+            const auto first = std::find_if(rivals.begin(), rivals.end(), [&](BodyPtr rival) { return waiting_for_incumbent.count(rival) != 0; });
+            if (first != rivals.end()) {
+                waiting_for_incumbent[*first].push_back(body);
+                continue;
+            }
+        }
         if (body->contested) continue;  // §5.4 condition 3.
         if (conflicts_frozen(body->tx->txid(), body->tx->spent_inputs(), body)) continue;
         bool blocked = false;
@@ -1126,6 +1289,8 @@ void SnowstormNode::Impl::freeze() {
         if (body.in_w) {
             drop_adopted_inputs(&body);
             body.cls = BodyClass::frozen;
+            // §5.4 [v5.41]: a rollover keeps each incumbent that isn't frozen, so a frozen body holds no role.
+            body.incumbent = false;
             --active_bodies_;
             ++frozen_bodies_;
         } else if (body.cls == BodyClass::active) {

@@ -272,6 +272,12 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     // 2. Counters, preferences, runs and FINAL for captured live items.
     refresh_conflict_sets();
     score_items();
+    // §8.5 [v5.41]: the simulator's round-end replacement, after the tally and before W (sim 8750-8765).
+    {
+        std::vector<BodyPtr> candidates;
+        for (const auto &body : bodies_) if (body.cls == BodyClass::active) candidates.push_back(&body);
+        (void)replace_incumbents(std::move(candidates));
+    }
     // 3. Anomalies are published inside the computation of the current W, after clocks advance.
     advance_conflict_clocks(logical_end);
     update_bucket_adoption();

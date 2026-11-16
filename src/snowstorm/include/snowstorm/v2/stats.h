@@ -22,6 +22,8 @@ struct BodyObservation {
     /** §8.5: why a body, stored IN or OUT, is blocked. A contested body isn't. */
     bool blocked_by_conflict{};
     bool blocked_by_dependency{};
+    /** §8.5 [v5.41]: it holds the role, the simulator's held body, against a body it conflicts with directly. */
+    bool incumbent{};
 };
 /** §10: one item lifetime. */
 struct ItemObservation {

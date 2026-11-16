@@ -124,6 +124,9 @@ struct Net {
     Time now{};
     std::uint64_t order{};
     Time latency{100};
+    /** One node whose links are faster, so it runs more rounds than the others in the same time. */
+    std::optional<std::size_t> fast_node;
+    Time fast_latency{10};
     std::uint64_t next_incarnation{1};
     std::size_t links{};
     explicit Net(std::size_t count, std::uint64_t seed = 1, std::function<void(Config &)> tune = {}) {
@@ -163,7 +166,8 @@ struct Net {
             if (auto *send = std::get_if<Send>(&action)) {
                 const auto link = (send->peer - 1) / nodes.size();
                 const auto to = (send->peer - 1) % nodes.size();
-                wire.push({now + latency, order++, to, static_cast<PeerId>(link * nodes.size() + index + 1), std::move(send->bytes)});
+                const auto delay = (fast_node && (*fast_node == index || *fast_node == to)) ? fast_latency : latency;
+                wire.push({now + delay, order++, to, static_cast<PeerId>(link * nodes.size() + index + 1), std::move(send->bytes)});
             } else if (const auto *fetch = std::get_if<FetchBody>(&action)) {
                 fetches[index][fetch->fetch_id] = {fetch->peer, fetch->short_id};
             } else if (const auto *timer = std::get_if<ScheduleTimer>(&action)) {
@@ -1465,8 +1469,11 @@ BOOST_AUTO_TEST_CASE(hold_limit_outcome) {
     node.apply(EpochCutRequest{}, 6);
     BOOST_CHECK(node.stats().records.empty());
     BOOST_CHECK(claim(7));
-    // An admission that gives the outpoint two tracked spenders lifts the denial bit, and it's a pair again.
+    // An admission that gives the outpoint two tracked spenders lifts the denial bit, and it's a pair
+    // again: no longer contested, so a cut selects one of them.
     node.apply(TxAdmitted{{stranger, 9}, 2}, 8);
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(EpochCutRequest{}, 9);
     stats = node.stats();
     BOOST_CHECK(body_of(stats, known).effective_in || body_of(stats, stranger).effective_in);
 }
@@ -1696,6 +1703,26 @@ std::optional<Send> repair_request_in(const Actions &actions) {
     return std::nullopt;
 }
 } // namespace
+/** §8.5 (v5.41): twins of one ID share an item, and the bucket's one-body rule chooses between them, not
+ * the role, so twins that also spend one outpoint aren't rivals for it. A twin taking the role from the
+ * other would store their shared item OUT, which the acceptance suite's T49 found: neither in W. */
+BOOST_AUTO_TEST_CASE(twins_on_one_outpoint_are_not_rivals_for_the_role) {
+    const OutPointKey twinned{make_id(52, 3), 0};
+    const TxHandle twin_a = std::make_shared<Colliding>(8, COLLIDING_A, std::vector<OutPointKey>{twinned});
+    const TxHandle twin_b = std::make_shared<Colliding>(9, COLLIDING_B, std::vector<OutPointKey>{twinned});
+    const auto anchor = tx(3);
+    BOOST_REQUIRE_EQUAL(id_of(twin_a), id_of(twin_b));
+    auto node = connected_node(PEERS);
+    node.apply(tip_event({{anchor, 1}, {twin_a, 2}, {twin_b, 3}}), 0);
+    const auto stats = node.stats();
+    const auto &lower = twin_a->txid() < twin_b->txid() ? twin_a : twin_b;
+    BOOST_REQUIRE(body_of(stats, twin_a).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(stats, twin_b).body_class == BodyClass::active);
+    BOOST_CHECK(item_of(stats, id_of(twin_a)).preference == Preference::in);
+    BOOST_CHECK(body_of(stats, lower).effective_in);
+    BOOST_CHECK(stats.exclusions.empty());
+    BOOST_CHECK(stats.working_root == root_of({anchor, lower}));
+}
 /** §8.5: one body per bucket. The other stays active, its ID stays out of X, and a root that `a`
  * replies report moves the bucket to the body that makes it. */
 BOOST_AUTO_TEST_CASE(one_body_per_bucket_and_adoption) {
@@ -1936,7 +1963,8 @@ BOOST_AUTO_TEST_CASE(final_in_lifts_a_mark) {
     BOOST_CHECK(body_of(stats, left).effective_in);
     BOOST_CHECK(!body_of(stats, right).effective_in);
 }
-/** §8.5: a conflict set counts every tracked body, so an open body coming or going moves W at once. */
+/** §8.5 (v5.41): a conflict set counts every tracked body, but a stored-OUT member is never a candidate,
+ * so an open rival coming or going doesn't put it in W. */
 BOOST_AUTO_TEST_CASE(open_body_forms_and_ends_a_conflict_set) {
     auto node = connected_node(PEERS);
     const auto keeper = tx(9);
@@ -1951,9 +1979,11 @@ BOOST_AUTO_TEST_CASE(open_body_forms_and_ends_a_conflict_set) {
     node.apply(TxAdmitted{{theirs, 3}, 2}, now);
     stats = node.stats();
     BOOST_CHECK(body_of(stats, theirs).body_class == BodyClass::open);
-    BOOST_CHECK(body_of(stats, mine).effective_in);
+    BOOST_CHECK(!body_of(stats, mine).effective_in);
+    BOOST_CHECK(body_of(stats, mine).blocked_by_conflict);
     node.apply(TxRemoved{{theirs->txid(), theirs->tx_hash()}, 3, RemovalReason::other, 3}, now);
     BOOST_CHECK(!body_of(node.stats(), mine).effective_in);
+    BOOST_CHECK(!body_of(node.stats(), mine).blocked_by_conflict);
 }
 /** §§3.1,8.5: a parent that arrives open holds its active child out of W until it leaves again. */
 BOOST_AUTO_TEST_CASE(open_parent_holds_an_active_child) {
@@ -2250,11 +2280,13 @@ BOOST_AUTO_TEST_CASE(stored_out_member_not_kept_is_blocked) {
     BOOST_CHECK_EQUAL(item_of(stats, id_of(member)).run_length, 1U);
     BOOST_CHECK(item_of(stats, id_of(member)).run_side == Preference::in);
 }
-/** §8.5: a disclosure earlier in the round blocks a member before step 2 reads it. */
-BOOST_AUTO_TEST_CASE(disclosure_blocks_before_the_round_scores) {
+/** §8.5 (v5.41): a rival activated stored OUT is no candidate, so at level margins it doesn't displace the
+ * member in W, whatever the keys. Votes move it IN, and at equal margins the incumbent stays. */
+BOOST_AUTO_TEST_CASE(a_disclosed_rival_doesnt_displace_the_member_in_w) {
     auto node = connected_node(PEERS);
     const OutPointKey shared{make_id(50, 3), 0};
     const auto lower = spender(1, shared), higher = spender(2, shared), anchor = tx(3);
+    BOOST_REQUIRE(lower->txid() < higher->txid());
     node.apply(tip_event({{higher, 2}, {anchor, 3}}), 0);
     node.apply(TxAdmitted{{lower, 1}, 2}, 0);
     BOOST_CHECK(body_of(node.stats(), higher).effective_in);
@@ -2265,17 +2297,101 @@ BOOST_AUTO_TEST_CASE(disclosure_blocks_before_the_round_scores) {
         node.apply(WireMessage{round.polls[i].first, frame(diff_for(round.polls[i].second, round.advertised, asserted))}, now);
         if (i != 0) continue;
         const auto stats = node.stats();
-        BOOST_CHECK(body_of(stats, lower).effective_in);
-        BOOST_CHECK(!body_of(stats, higher).effective_in);
-        BOOST_CHECK(body_of(stats, higher).blocked_by_conflict);
+        BOOST_REQUIRE(body_of(stats, lower).body_class == BodyClass::active);
+        BOOST_CHECK(item_of(stats, id_of(lower)).preference == Preference::out);
+        BOOST_CHECK(body_of(stats, higher).effective_in);
+        BOOST_CHECK(!body_of(stats, lower).effective_in);
+        BOOST_CHECK(body_of(stats, lower).blocked_by_conflict);
     }
     BOOST_REQUIRE(!node.stats().round.open);
+    // The rival wasn't captured, so it had no vote. Unanimous YES on both: it moves IN, a round behind.
+    diff_round(node, now, asserted);
+    BOOST_CHECK(body_of(node.stats(), higher).effective_in);
+    // 19 YES on the rival alone and 18 on both, the rest abstaining: only the rival's counters move,
+    // so both are stored IN at the same margin.
+    {
+        const auto partial = open_round(node, now);
+        for (std::size_t i = 0; i < partial.polls.size(); ++i) {
+            const auto &[peer, poll] = partial.polls[i];
+            if (i < 18) node.apply(WireMessage{peer, frame(diff_for(poll, partial.advertised, asserted))}, now);
+            else if (i == 18) node.apply(WireMessage{peer, frame(diff_for(poll, partial.advertised, sorted_ids({lower, anchor})))}, now);
+            else node.apply(WireMessage{peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    }
     const auto stats = node.stats();
-    // Unanimous YES, read as blocked: the counters moved and there is no IN run.
-    BOOST_CHECK_GT(item_of(stats, id_of(higher)).count_in, 0U);
-    BOOST_CHECK_EQUAL(item_of(stats, id_of(higher)).run_length, 0U);
+    // At equal margins the incumbent keeps W, though the rival has the lower key.
+    BOOST_REQUIRE(item_of(stats, id_of(lower)).preference == Preference::in);
+    BOOST_REQUIRE(item_of(stats, id_of(higher)).preference == Preference::in);
+    BOOST_REQUIRE_EQUAL(item_of(stats, id_of(lower)).count_in - item_of(stats, id_of(lower)).count_out,
+                        item_of(stats, id_of(higher)).count_in - item_of(stats, id_of(higher)).count_out);
+    BOOST_CHECK(body_of(stats, higher).effective_in);
+    BOOST_CHECK(!body_of(stats, lower).effective_in);
+    BOOST_CHECK_EQUAL(item_of(stats, id_of(lower)).run_length, 0U);
 }
-/** §8.5: an open rival makes a conflict set, so a body activated beside one is a candidate at once. */
+/** §8.5 (v5.41): a set whose members are all stored OUT has none in W; no member is kept by key. */
+BOOST_AUTO_TEST_CASE(a_set_whose_members_are_all_stored_out_has_none_in_w) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto lower = spender(1, shared), higher = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{higher, 2}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{lower, 1}, 2}, 0);
+    Time now = 0;
+    diff_round(node, now, sorted_ids({lower, higher, anchor}));
+    for (int i = 0; i < 2; ++i) diff_round(node, now, sorted_ids({anchor}));
+    const auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, lower).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(stats, higher).body_class == BodyClass::active);
+    BOOST_REQUIRE(item_of(stats, id_of(lower)).preference == Preference::out);
+    BOOST_REQUIRE(item_of(stats, id_of(higher)).preference == Preference::out);
+    BOOST_CHECK(!body_of(stats, lower).effective_in);
+    BOOST_CHECK(!body_of(stats, higher).effective_in);
+    BOOST_CHECK(body_of(stats, anchor).effective_in);
+    BOOST_CHECK(stats.working_root == root_of({anchor}));
+}
+/** §§5.5, 8.5 (v5.41): the incumbent moves only to a member that strictly outranks it, survives the set
+ * leaving W and the freeze, and the rollover's cut selects it IN ahead of incarnation. */
+BOOST_AUTO_TEST_CASE(the_incumbent_survives_the_freeze_and_rollover_selects_it_in) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto mine = spender(1, shared), theirs = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{mine, 1}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{theirs, 4}, 2}, 0);
+    Time now = 0;
+    // Disclosed: theirs is OUT beside mine. Then rounds for theirs alone give it the larger margin.
+    diff_round(node, now, sorted_ids({mine, theirs, anchor}));
+    for (int i = 0; i < 3; ++i) diff_round(node, now, sorted_ids({theirs, anchor}));
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, theirs).effective_in);
+    BOOST_REQUIRE(!body_of(stats, mine).effective_in);
+    // Both voted OUT: the set leaves W, and only the anchor is left to freeze.
+    for (int i = 0; i < 12 && item_of(node.stats(), id_of(theirs)).preference == Preference::in; ++i) diff_round(node, now, sorted_ids({anchor}));
+    stats = node.stats();
+    BOOST_REQUIRE(!body_of(stats, theirs).effective_in);
+    BOOST_REQUIRE(stats.working_root == root_of({anchor}));
+    bool frozen = false;
+    for (int i = 0; i < 40 && !frozen; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, sorted_ids({anchor}));
+            const auto actions = node.apply(WireMessage{peer, frame(match)}, now);
+            frozen = frozen || std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+        }
+    }
+    BOOST_REQUIRE(frozen);
+    stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, anchor).body_class == BodyClass::frozen);
+    // The rollover's cut: theirs, the incumbent, is selected IN although mine has the lower incarnation.
+    BOOST_CHECK(body_of(stats, theirs).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, mine).body_class == BodyClass::active);
+    BOOST_CHECK(item_of(stats, id_of(theirs)).preference == Preference::in);
+    BOOST_CHECK(item_of(stats, id_of(mine)).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, theirs).effective_in);
+}
+/** §8.5: an open rival makes a conflict set, so a body activated beside one is walked at once: stored
+ * OUT it's no candidate (v5.41), and it's blocked by the conflict step. */
 BOOST_AUTO_TEST_CASE(activation_beside_an_open_rival_recomputes) {
     const OutPointKey shared{make_id(50, 3), 0};
     const auto first = spender(1, shared), second = spender(2, shared), anchor = tx(3);
@@ -2290,7 +2406,8 @@ BOOST_AUTO_TEST_CASE(activation_beside_an_open_rival_recomputes) {
         node.apply(WireMessage{round.polls[0].first, frame(diff_for(round.polls[0].second, round.advertised, asserted))}, now);
         const auto stats = node.stats();
         BOOST_REQUIRE(body_of(stats, second).body_class == BodyClass::active);
-        BOOST_CHECK(body_of(stats, second).effective_in);
+        BOOST_CHECK(!body_of(stats, second).effective_in);
+        BOOST_CHECK(body_of(stats, second).blocked_by_conflict);
     }
     {   // §7.4 row 1, TxAdmitted with a live target.
         auto node = connected_node(PEERS);
@@ -2306,7 +2423,8 @@ BOOST_AUTO_TEST_CASE(activation_beside_an_open_rival_recomputes) {
         node.apply(TxAdmitted{{second, 2}, 3}, 3);
         const auto stats = node.stats();
         BOOST_REQUIRE(body_of(stats, second).body_class == BodyClass::active);
-        BOOST_CHECK(body_of(stats, second).effective_in);
+        BOOST_CHECK(!body_of(stats, second).effective_in);
+        BOOST_CHECK(body_of(stats, second).blocked_by_conflict);
     }
 }
 /** §6.7: at most one retry per rescue_interval, and a deferred one is counted per apply. */
@@ -2602,13 +2720,42 @@ void vote_round(SnowstormNode &node, Time &now, const std::vector<std::vector<Sh
     BOOST_REQUIRE(!node.stats().round.open);
 }
 } // namespace
-/** §8.5: closure removing a kept member clears its IN run at that round's end, even stored OUT, and
- * it gains none until unblocked. Its counters go on moving. */
-BOOST_AUTO_TEST_CASE(closure_clears_a_stored_out_members_run) {
+/** §8.5 (v5.41): a FINAL-out incumbent is stored OUT, so the role moves to the kept member even where the
+ * member doesn't outrank it by margin. An item made FINAL-out can still have more IN than OUT counts. */
+BOOST_AUTO_TEST_CASE(a_final_out_incumbent_yields_to_the_kept_member) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto held = spender(1, shared), rival = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{held, 1}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{rival, 2}, 2}, 0);
+    Time now = 0;
+    // A majority of K for it, short of the FINAL-in gate: counters move IN, and no IN run starts.
+    for (int i = 0; i < 6; ++i) vote_round(node, now, std::vector<std::vector<ShortId>>(20, sorted_ids({held, anchor})));
+    BOOST_REQUIRE(item_of(node.stats(), id_of(held)).finality == Finality::none);
+    BOOST_REQUIRE(body_of(node.stats(), held).incumbent);
+    BOOST_REQUIRE(body_of(node.stats(), rival).body_class == BodyClass::open);
+    // The rival is disclosed, then every peer prefers it.
+    for (int i = 0; i < 8 && body_of(node.stats(), held).body_class != BodyClass::retired; ++i) diff_round(node, now, sorted_ids({rival, anchor}));
+    const auto stats = node.stats();
+    const auto margin = [&](const TxHandle &body) {
+        const auto &item = item_of(stats, id_of(body));
+        return static_cast<std::int64_t>(item.count_in) - static_cast<std::int64_t>(item.count_out);
+    };
+    BOOST_REQUIRE(body_of(stats, held).body_class == BodyClass::retired);
+    BOOST_REQUIRE(item_of(stats, id_of(held)).finality == Finality::final_out);
+    BOOST_REQUIRE(item_of(stats, id_of(rival)).preference == Preference::in);
+    BOOST_REQUIRE(body_of(stats, rival).effective_in);
+    BOOST_TEST_MESSAGE("held " << margin(held) << ", rival " << margin(rival));
+    BOOST_REQUIRE_LE(margin(rival), margin(held));
+    BOOST_CHECK(body_of(stats, rival).incumbent);
+    BOOST_CHECK(!body_of(stats, held).incumbent);
+}
+/** §8.5 (v5.41): in a set whose members are all stored OUT, none is kept, so a member gains no IN run
+ * however strong its votes, and its counters go on moving. */
+BOOST_AUTO_TEST_CASE(a_stored_out_member_of_an_all_out_set_gains_no_run) {
     auto node = connected_node(PEERS);
     const OutPointKey shared{make_id(50, 3), 0};
     const TxHandle parent = tx(5), anchor = tx(6);
-    // The lower key, so the preferred member while both are stored OUT at level margins.
     const TxHandle member = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}, shared});
     const TxHandle rival = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
     node.apply(tip_event({{parent, 1}, {anchor, 2}, {member, 3}, {rival, 4}}), 0);
@@ -2620,31 +2767,155 @@ BOOST_AUTO_TEST_CASE(closure_clears_a_stored_out_members_run) {
     auto stats = node.stats();
     BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
     BOOST_REQUIRE(item_of(stats, id_of(rival)).preference == Preference::out);
-    BOOST_CHECK(body_of(stats, member).effective_in);
-    // 31 YES, at the FINAL-in gate, while kept: an IN run while stored OUT. The parent is at 1:0.
+    BOOST_CHECK(!body_of(stats, member).effective_in);
+    BOOST_CHECK(!body_of(stats, rival).effective_in);
+    const auto count_in = item_of(stats, id).count_in;
+    // 31 YES, at the FINAL-in gate: still stored OUT, so blocked, with no run.
     vote_round(node, now, std::vector<std::vector<ShortId>>(31, sorted_ids({parent, anchor, member})));
     stats = node.stats();
     BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
-    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 1U);
-    BOOST_CHECK(item_of(stats, id).run_side == Preference::in);
-    // The parent's NO votes tie it, then take it OUT at step 2, and closure removes the member at step 3.
-    const std::vector<std::vector<ShortId>> without_parent(31, sorted_ids({anchor, member}));
-    vote_round(node, now, without_parent);
-    BOOST_CHECK_EQUAL(item_of(node.stats(), id).run_length, 2U);
-    BOOST_CHECK(body_of(node.stats(), member).effective_in);
-    vote_round(node, now, without_parent);
-    stats = node.stats();
-    BOOST_REQUIRE(item_of(stats, id).preference == Preference::out);
-    BOOST_CHECK(body_of(stats, member).blocked_by_dependency);
+    BOOST_CHECK_GT(item_of(stats, id).count_in, count_in);
+    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
     BOOST_CHECK(!body_of(stats, member).effective_in);
-    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
-    BOOST_CHECK_EQUAL(item_of(stats, id).run_score, 0U);
-    BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 3U);
-    // Still blocked: more YES moves the counters and gives no run.
-    vote_round(node, now, without_parent);
+    BOOST_CHECK(body_of(stats, member).blocked_by_conflict);
+}
+namespace {
+/** Match rounds on exactly `w` until a freeze. */
+bool freeze_on(SnowstormNode &node, Time &now, const std::vector<ShortId> &w) {
+    for (int i = 0; i < 40; ++i) {
+        const auto round = open_round(node, now);
+        bool frozen = false;
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, w);
+            const auto actions = node.apply(WireMessage{peer, frame(match)}, now);
+            frozen = frozen || std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+        }
+        if (frozen) return true;
+    }
+    return false;
+}
+/** A rival `rival` selected at the tip, and a child `child` of `parent` on the same outpoint that votes
+ * make the incumbent while closure keeps it out of W, since its parent is voted OUT. */
+struct ClosedIncumbent {
+    SnowstormNode node = connected_node(PEERS);
+    OutPointKey shared{make_id(50, 3), 0};
+    TxHandle anchor = tx(6), parent = tx(5);
+    TxHandle rival = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+    TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}, shared});
+    Time now = 0;
+    ClosedIncumbent() {
+        // Incarnations put the rival ahead of the parent, so Kahn's queue meets the rival first.
+        node.apply(tip_event({{anchor, 1}, {rival, 2}, {parent, 3}, {child, 4}}), 0);
+        const auto stats = node.stats();
+        BOOST_REQUIRE(body_of(stats, rival).effective_in);
+        BOOST_REQUIRE(body_of(stats, rival).incumbent);
+        BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::active);
+        // Every peer: YES to the anchor and the child, NO to the parent and the rival.
+        diff_round(node, now, sorted_ids({anchor, child}));
+    }
+};
+} // namespace
+/** §8.5 (v5.41): the incumbent keeps the role through closure: a kept member that strictly outranks the
+ * old incumbent takes it even when closure then keeps it out of W. */
+BOOST_AUTO_TEST_CASE(an_incumbent_keeps_the_role_through_closure) {
+    ClosedIncumbent s;
+    auto stats = s.node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(s.child)).preference == Preference::in);
+    BOOST_REQUIRE(item_of(stats, id_of(s.parent)).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, s.child).incumbent);
+    BOOST_CHECK(!body_of(stats, s.rival).incumbent);
+    BOOST_CHECK(body_of(stats, s.child).blocked_by_dependency);
+    BOOST_CHECK(!body_of(stats, s.child).effective_in);
+    // More votes the same way: still out of W by closure, still the incumbent.
+    diff_round(s.node, s.now, sorted_ids({s.anchor, s.child}));
+    stats = s.node.stats();
+    BOOST_CHECK(body_of(stats, s.child).incumbent);
+    BOOST_CHECK(!body_of(stats, s.child).effective_in);
+}
+/** §5.4 (v5.41): at rollover a rival waits until its set's incumbent has been visited, so an incumbent
+ * whose parent is still open is selected IN once the parent is, and the rival goes OUT. */
+BOOST_AUTO_TEST_CASE(an_incumbent_whose_parent_is_open_at_rollover_is_selected_in) {
+    ClosedIncumbent s;
+    BOOST_REQUIRE(body_of(s.node.stats(), s.child).incumbent);
+    BOOST_REQUIRE(s.node.stats().working_root == root_of({s.anchor}));
+    BOOST_REQUIRE(freeze_on(s.node, s.now, sorted_ids({s.anchor})));
+    const auto stats = s.node.stats();
+    BOOST_REQUIRE(body_of(stats, s.anchor).body_class == BodyClass::frozen);
+    BOOST_REQUIRE(body_of(stats, s.parent).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, s.child).body_class == BodyClass::active);
+    BOOST_CHECK(item_of(stats, id_of(s.child)).preference == Preference::in);
+    BOOST_CHECK(item_of(stats, id_of(s.rival)).preference == Preference::out);
+    BOOST_CHECK(body_of(stats, s.child).effective_in);
+    BOOST_CHECK(body_of(stats, s.child).incumbent);
+}
+/** §§5.4, 8.5 (v5.41): an incumbent the rollover never visits, since its parent conflicts with O, has no
+ * item, so it counts as stored OUT, and the rival kept IN at margin 0 takes the role. The next selection,
+ * once the parent has gone, then takes the rival IN rather than the old incumbent. */
+BOOST_AUTO_TEST_CASE(an_out_incumbent_yields_to_a_kept_rival) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0}, contested{make_id(51, 3), 0};
+    const TxHandle anchor = std::make_shared<Body>(6, std::vector<OutPointKey>{contested});
+    const TxHandle parent = std::make_shared<Body>(5, std::vector<OutPointKey>{contested});
+    const TxHandle rival = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+    const TxHandle child = std::make_shared<Body>(1, std::vector<OutPointKey>{{parent->txid(), 0}, shared});
+    node.apply(tip_event({{anchor, 1}, {rival, 2}, {parent, 3}, {child, 4}}), 0);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, anchor).effective_in);
+    BOOST_REQUIRE(body_of(stats, parent).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::open);
+    Time now = 0;
+    // The child is disclosed and activated OUT, then votes make it the incumbent while closure keeps it out.
+    diff_round(node, now, sorted_ids({anchor, rival, child}));
+    diff_round(node, now, sorted_ids({anchor, child}));
     stats = node.stats();
-    BOOST_CHECK_EQUAL(item_of(stats, id).count_in, 4U);
-    BOOST_CHECK_EQUAL(item_of(stats, id).run_length, 0U);
+    BOOST_REQUIRE(body_of(stats, child).incumbent);
+    BOOST_REQUIRE(!body_of(stats, child).effective_in);
+    BOOST_REQUIRE(stats.working_root == root_of({anchor}));
+    BOOST_REQUIRE(freeze_on(node, now, sorted_ids({anchor})));
+    stats = node.stats();
+    // The parent conflicts with O, so the child is never released. The rival is selected IN at 0/0.
+    BOOST_REQUIRE(body_of(stats, child).body_class == BodyClass::open);
+    BOOST_REQUIRE(body_of(stats, rival).effective_in);
+    BOOST_CHECK(body_of(stats, rival).incumbent);
+    BOOST_CHECK(!body_of(stats, child).incumbent);
+    // The parent goes, and the rival is voted OUT, so W empties and a cut selects again.
+    // This idle cut stands in for a second rollover. It depends on the return step held open in §5.4
+    // (whether a return clears incumbency): revisit once the owner chooses C or A.
+    node.apply(TxRemoved{{parent->txid(), parent->tx_hash()}, 3, RemovalReason::other, 9}, now);
+    for (int i = 0; i < 4 && !node.stats().idle; ++i) diff_round(node, now, {});
+    BOOST_REQUIRE(node.stats().idle);
+    node.apply(EpochCutRequest{}, ++now);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, rival).effective_in);
+    BOOST_CHECK(!body_of(stats, child).effective_in);
+}
+/** §8.5 (v5.41): the role is held per direct conflict, so sets that merge keep both incumbents. FIRST and
+ * SECOND don't conflict directly, and the simulator's conflicts are pairs: a bridge spending both
+ * outpoints takes neither role, as both are held. */
+BOOST_AUTO_TEST_CASE(merged_sets_keep_both_incumbents) {
+    auto node = connected_node(PEERS);
+    const OutPointKey left{make_id(50, 3), 0}, right{make_id(51, 3), 0};
+    const TxHandle first = std::make_shared<Body>(1, std::vector<OutPointKey>{left});
+    const TxHandle second = std::make_shared<Body>(2, std::vector<OutPointKey>{right});
+    const TxHandle left_rival = std::make_shared<Body>(3, std::vector<OutPointKey>{left});
+    const TxHandle right_rival = std::make_shared<Body>(4, std::vector<OutPointKey>{right});
+    const TxHandle bridge = std::make_shared<Body>(5, std::vector<OutPointKey>{left, right});
+    node.apply(tip_event({{first, 1}, {second, 2}}), 0);
+    node.apply(TxAdmitted{{left_rival, 3}, 2}, 0);
+    node.apply(TxAdmitted{{right_rival, 4}, 3}, 0);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, first).incumbent);
+    BOOST_REQUIRE(body_of(stats, second).incumbent);
+    // One body spending both outpoints joins the sets. Neither incumbent conflicts with the other.
+    node.apply(TxAdmitted{{bridge, 5}, 4}, 0);
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, first).incumbent);
+    BOOST_CHECK(body_of(stats, second).incumbent);
+    BOOST_CHECK(!body_of(stats, bridge).incumbent);
+    BOOST_CHECK(body_of(stats, first).effective_in);
+    BOOST_CHECK(body_of(stats, second).effective_in);
 }
 /** §8.5: a stored-OUT child in no conflict set, whose parent leaves W, loses its IN run at that
  * round's step 3 and gains none. */
@@ -4412,8 +4683,8 @@ BOOST_AUTO_TEST_CASE(two_bare_refused_keys_of_one_txid_conflict) {
     }
     const auto stats = node.stats();
     BOOST_CHECK_EQUAL(stats.refused_ids.size(), 2U);
-    // Exactly one of the two keys is in W, so in the root.
-    BOOST_CHECK(stats.working_root == root_of({known, first}) || stats.working_root == root_of({known, second}));
+    // Both stored OUT, so neither is a candidate (v5.41): the root holds neither key, and never both.
+    BOOST_CHECK(stats.working_root == root_of({known}));
     BOOST_CHECK_EQUAL(stats.counters.contested_sets, 0U);
 }
 /** §§5.5, 8.5: a variant of a frozen absent member conflicts with O, though no body of their TxId was
@@ -5496,6 +5767,220 @@ BOOST_AUTO_TEST_CASE(a_rollover_withdraws_each_named_body_it_returns) {
     BOOST_CHECK_LT(last_withdrawal, frozen_at);
     BOOST_CHECK(body_of(node.stats(), lost).body_class == BodyClass::active);
     BOOST_CHECK(body_of(node.stats(), other).body_class == BodyClass::active);
+}
+
+/** §8.5 (v5.41), host probe f4-2: a node that polls faster sees unanimous NO on a fresh conflict member
+ * and makes it FINAL-out, while its peers haven't yet captured it. When the rival reaches the peers, both
+ * members are stored OUT there. No member may then enter W by rank, since the network never voted one
+ * IN: every node freezes the same batch, and the member is in none. */
+BOOST_AUTO_TEST_CASE(a_member_no_node_voted_in_stays_out_of_every_batch) {
+    Net net(9, 3);
+    net.fast_node = 0;
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto member = spender(1, shared), rival = spender(2, shared), anchor = tx(7);
+    BOOST_REQUIRE(member->txid() < rival->txid());
+    net.tip(0, {anchor, member});
+    for (std::size_t i = 1; i < 8; ++i) net.tip(i, {anchor});
+    const auto item = [&](std::size_t i) -> std::optional<ItemObservation> {
+        const auto stats = net.nodes[i].stats();
+        for (const auto &it : stats.items) if (it.item == id_of(member)) return it;
+        return std::nullopt;
+    };
+    BOOST_REQUIRE(net.run(60000000, [&] { const auto it = item(0); return it && it->finality == Finality::final_out; }));
+    for (std::size_t i = 1; i < 8; ++i) {
+        const auto it = item(i);
+        BOOST_REQUIRE(!it || it->finality == Finality::none);
+    }
+    // The rival arrives with the last node, and the peers learn of it from its polls.
+    net.tip(8, {anchor, rival});
+    BOOST_REQUIRE(net.run(120000000, [&] { return std::all_of(net.frozen.begin(), net.frozen.end(), [](const auto &list) { return !list.empty(); }); }));
+    for (std::size_t i = 0; i < net.nodes.size(); ++i) {
+        const auto &batch = net.frozen[i].front();
+        BOOST_CHECK_EQUAL(batch.epoch, 1U);
+        BOOST_CHECK(batch.overlay_root == net.frozen[0].front().overlay_root);
+        BOOST_CHECK(std::none_of(batch.batch.begin(), batch.batch.end(), [&](const auto &entry) { return entry.key.tx_hash == member->tx_hash(); }));
+    }
+    BOOST_CHECK(net.anomalies.empty());
+}
+
+/** §5.4: a body that freezes is no longer its set's incumbent, so stats never shows a frozen incumbent. */
+BOOST_AUTO_TEST_CASE(a_frozen_incumbent_loses_the_role) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto mine = spender(1, shared), theirs = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{mine, 1}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{theirs, 4}, 2}, 0);
+    Time now = 0;
+    diff_round(node, now, sorted_ids({mine, theirs, anchor}));
+    BOOST_REQUIRE(body_of(node.stats(), mine).incumbent);
+    bool frozen = false;
+    for (int i = 0; i < 40 && !frozen; ++i) {
+        const auto round = open_round(node, now);
+        for (const auto &[peer, poll] : round.polls) {
+            ReplyMatch match;
+            match.header = poll.header;
+            match.proof = candidate_proof(poll.nonce, sorted_ids({mine, anchor}));
+            const auto actions = node.apply(WireMessage{peer, frame(match)}, now);
+            frozen = frozen || std::any_of(actions.begin(), actions.end(), [](const Action &a) { return std::holds_alternative<Frozen>(a); });
+        }
+    }
+    BOOST_REQUIRE(frozen);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, mine).body_class == BodyClass::frozen);
+    BOOST_CHECK(!body_of(stats, mine).incumbent);
+}
+
+/** §8.5 (v5.41): a walk with nothing changed since the last leaves `W`, the root and the incumbents as
+ * they are, so a node holds the same root however many walks it runs. Lower and higher are level, higher
+ * the incumbent; A is ahead. D bridges A's outpoint with theirs, and as A conflicts with neither member it
+ * takes no role from them, so higher keeps W, and the next walk keeps the same. */
+BOOST_AUTO_TEST_CASE(a_second_walk_with_nothing_changed_keeps_w_the_root_and_the_incumbents) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0}, apart{make_id(51, 3), 0};
+    const auto lower = spender(1, shared), higher = spender(2, shared), a = spender(3, apart);
+    const TxHandle bridge = std::make_shared<Body>(4, std::vector<OutPointKey>{shared, apart});
+    // A parent and its child in no conflict set: the parent's removal walks, as its child is active, and
+    // changes nothing in the set.
+    const auto spare = tx(6);
+    const TxHandle kid = std::make_shared<Body>(7, std::vector<OutPointKey>{{spare->txid(), 0}});
+    node.apply(tip_event({{higher, 2}, {a, 3}, {spare, 6}, {kid, 7}}), 0);
+    node.apply(TxAdmitted{{lower, 1}, 2}, 0);
+    Time now = 0;
+    const auto asserted = sorted_ids({lower, higher, a, spare, kid});
+    diff_round(node, now, asserted);
+    diff_round(node, now, asserted);
+    {
+        // 19 YES on the rival, 18 on the incumbent: the two members end level.
+        const auto partial = open_round(node, now);
+        for (std::size_t i = 0; i < partial.polls.size(); ++i) {
+            const auto &[peer, poll] = partial.polls[i];
+            if (i < 18) node.apply(WireMessage{peer, frame(diff_for(poll, partial.advertised, asserted))}, now);
+            else if (i == 18) node.apply(WireMessage{peer, frame(diff_for(poll, partial.advertised, sorted_ids({lower, a, spare, kid})))}, now);
+            else node.apply(WireMessage{peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    }
+    // NO on both members: they stay level and IN, and A, alone, moves ahead.
+    diff_round(node, now, sorted_ids({a, spare, kid}));
+    auto stats = node.stats();
+    const auto margin = [&](const TxHandle &t) {
+        const auto &item = item_of(stats, id_of(t));
+        return static_cast<std::int64_t>(item.count_in) - static_cast<std::int64_t>(item.count_out);
+    };
+    BOOST_REQUIRE_EQUAL(margin(lower), margin(higher));
+    BOOST_REQUIRE_GT(margin(a), margin(higher));
+    BOOST_REQUIRE(body_of(stats, higher).incumbent);
+    BOOST_REQUIRE(body_of(stats, higher).effective_in);
+    node.apply(TxAdmitted{{bridge, 5}, 3}, now);
+    const auto first = node.stats();
+    // Nothing in the set changes, and the removal walks.
+    node.apply(removal(spare, 6, 4), now);
+    const auto second = node.stats();
+    for (const auto &body : {lower, higher, a, bridge}) {
+        BOOST_CHECK_EQUAL(body_of(first, body).effective_in, body_of(second, body).effective_in);
+        BOOST_CHECK_EQUAL(body_of(first, body).incumbent, body_of(second, body).incumbent);
+    }
+    // D conflicts with A and with higher, and with neither as a stored-IN body, so it moves no role: higher
+    // stays the incumbent of its conflict with lower and keeps W at the tie.
+    BOOST_CHECK(first.working_root == root_of({a, higher, spare, kid}));
+    BOOST_CHECK(second.working_root == root_of({a, higher, kid}));
+    BOOST_CHECK(body_of(second, higher).incumbent);
+    BOOST_CHECK(!body_of(second, lower).incumbent);
+    BOOST_CHECK(body_of(second, higher).effective_in);
+    BOOST_CHECK(!body_of(second, lower).effective_in);
+}
+
+/** §8.5 (v5.41): the simulator's replacement sets the displaced body's preference OUT (sim 4754). L's
+ * votes move it ahead of the incumbent I, which no majority moves, and L takes the role at the round end.
+ * Then L is voted OUT, and I, still without a majority, stays OUT as the replacement left it: neither is
+ * in W. */
+BOOST_AUTO_TEST_CASE(a_displaced_incumbent_is_stored_out) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto incumbent = spender(1, shared), later = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{incumbent, 1}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{later, 2}, 2}, 0);
+    Time now = 0;
+    // 18 replies YES on I and 18 NO on it, a tie that moves nothing; 36 YES on L once it's captured.
+    const auto split = [&](const std::vector<ShortId> &both, const std::vector<ShortId> &one) {
+        std::vector<std::vector<ShortId>> votes(18, both);
+        votes.insert(votes.end(), 18, one);
+        return votes;
+    };
+    vote_round(node, now, split(sorted_ids({incumbent, later, anchor}), sorted_ids({later, anchor})));
+    BOOST_REQUIRE(body_of(node.stats(), later).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(node.stats(), incumbent).incumbent);
+    vote_round(node, now, split(sorted_ids({incumbent, later, anchor}), sorted_ids({later, anchor})));
+    auto stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(later)).preference == Preference::in);
+    BOOST_CHECK(body_of(stats, later).incumbent);
+    BOOST_CHECK(!body_of(stats, incumbent).incumbent);
+    BOOST_CHECK(body_of(stats, later).effective_in);
+    BOOST_CHECK(item_of(stats, id_of(incumbent)).preference == Preference::out);
+    // 36 NO on L, I tied again: L is stored OUT after two rounds.
+    for (int i = 0; i < 2; ++i) vote_round(node, now, split(sorted_ids({incumbent, anchor}), sorted_ids({anchor})));
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(later)).preference == Preference::out);
+    BOOST_CHECK(item_of(stats, id_of(incumbent)).preference == Preference::out);
+    BOOST_CHECK(!body_of(stats, incumbent).effective_in);
+    BOOST_CHECK(!body_of(stats, later).effective_in);
+    BOOST_CHECK(stats.working_root == root_of({anchor}));
+}
+/** §8.5 (v5.41): incumbency moves only at the simulator's events, here two body arrivals, so a batch
+ * of them reaches the W one at a time reaches. M and N are Pending, both stored IN at one margin, and
+ * spend I's outpoint. Admitted one by one, or in one resync whose walk runs once at its end, in admission
+ * order, each arrival takes the role from the one before (sim 6603-6610), and M, the later, ends in W.
+ * M has the lower key, so a resync taking its bodies by key would give N the role. A frame can't
+ * carry two such joins here: row 2 needs a body of another hash under a Pending ID, and the fixtures
+ * have one colliding pair. A resync batches walks as a frame does. */
+BOOST_AUTO_TEST_CASE(a_batch_of_arrivals_reaches_the_w_they_reach_one_at_a_time) {
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto held = spender(1, shared), m = spender(4, shared), n = spender(5, shared), anchor = tx(3);
+    BOOST_REQUIRE(m->txid() < n->txid());
+    const auto run = [&](bool batched) {
+        auto node = connected_node(PEERS);
+        node.apply(tip_event({{held, 1}, {anchor, 3}}), 0);
+        Time now = 0;
+        // Peers hold M and N, so they're disclosed, fetched and voted on as Pending.
+        const auto stored_in = [&](const Stats &stats, const TxHandle &t) {
+            const auto found = std::find_if(stats.items.begin(), stats.items.end(), [&](const auto &item) { return item.item == id_of(t); });
+            return found != stats.items.end() && found->preference == Preference::in;
+        };
+        for (int i = 0; i < 6; ++i) {
+            diff_round(node, now, sorted_ids({m, n, anchor}));
+            const auto stats = node.stats();
+            if (stored_in(stats, m) && stored_in(stats, n)) break;
+        }
+        const auto before = node.stats();
+        BOOST_REQUIRE(item_of(before, id_of(m)).preference == Preference::in);
+        BOOST_REQUIRE(item_of(before, id_of(n)).preference == Preference::in);
+        BOOST_REQUIRE_EQUAL(item_of(before, id_of(m)).count_in, item_of(before, id_of(n)).count_in);
+        BOOST_REQUIRE_EQUAL(item_of(before, id_of(m)).count_out, item_of(before, id_of(n)).count_out);
+        // N has the lower incarnation, so a walk choosing between level members takes it.
+        if (batched) {
+            MempoolResync resync;
+            resync.context = tip_context();
+            resync.seq = 4;
+            resync.entries = {{held, 1}, {anchor, 3}, {m, 7}, {n, 6}};
+            node.apply(resync, now);
+        } else {
+            node.apply(TxAdmitted{{n, 6}, 2}, now);
+            node.apply(TxAdmitted{{m, 7}, 3}, now);
+        }
+        const auto stats = node.stats();
+        BOOST_REQUIRE(body_of(stats, m).body_class == BodyClass::active);
+        BOOST_REQUIRE(body_of(stats, n).body_class == BodyClass::active);
+        return stats;
+    };
+    const auto single = run(false), batched = run(true);
+    for (const auto &body : {held, m, n}) {
+        BOOST_CHECK_EQUAL(body_of(single, body).effective_in, body_of(batched, body).effective_in);
+        BOOST_CHECK_EQUAL(body_of(single, body).incumbent, body_of(batched, body).incumbent);
+    }
+    BOOST_CHECK(single.working_root == batched.working_root);
+    BOOST_CHECK(body_of(single, m).effective_in);
+    BOOST_CHECK(body_of(single, m).incumbent);
+    BOOST_CHECK(item_of(single, id_of(n)).preference == Preference::out);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -83,6 +83,10 @@ struct BodyRec {
     /** §10: the admitting event's time: its TxAdmitted, the resync or the tip that tracked it. */
     mutable Time admitted{};
     mutable bool kept{};           // Working flag of the §8.5 computation.
+    /** §8.5 [v5.41]: the simulator's held body. At most one of any two bodies that conflict directly holds
+     * it. It moves only at a body's arrival and at a round end's replacement, never in a recomputation of `W`,
+     * which reads it, and ends with the body, a freeze making it frozen, a cut's return step or tip reset. */
+    mutable bool incumbent{};
     mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
     // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
     static constexpr std::uint64_t NO_CLOCK{UINT64_MAX};
@@ -312,7 +316,8 @@ private:
     // --- node_sets.cpp.
     static bool valid_entry(const AdmittedEntry &entry) noexcept;
     ApiError admit(const AdmittedEntry &entry);
-    BodyPtr insert_body(const AdmittedEntry &entry, ShortId id);
+    BodyPtr insert_body(const AdmittedEntry &entry, ShortId id, bool arrives = true);
+    void arrive_in_order(std::vector<BodyPtr> bodies);
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
     void report_double_final(BodyPtr body, bool reached);
@@ -357,6 +362,17 @@ private:
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
     void recompute_candidate(bool already_changed = false);
+    std::pair<bool, __int128> conflict_rank(BodyPtr body) const;
+    bool ranks_before(BodyPtr a, BodyPtr b) const;
+    bool held_off(BodyPtr body) const;
+    std::vector<BodyPtr> direct_rivals(BodyPtr body) const;
+    bool holds_in(BodyPtr body) const;
+    bool final_in_of(BodyPtr body) const;
+    void displace(BodyPtr body, const std::vector<BodyPtr> &held);
+    void arrive(BodyPtr body);
+    bool takes_role(BodyPtr body, std::vector<BodyPtr> &held) const;
+    bool takes_before(BodyPtr a, BodyPtr b) const;
+    std::vector<BodyPtr> replace_incumbents(std::vector<BodyPtr> candidates);
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
     void clear_root_run();

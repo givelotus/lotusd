@@ -106,10 +106,18 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
     }
     defer_recompute_ = true;
     for (const auto body : gone) remove_tracked(body);
+    // §8.5 [v5.41]: in admission order, lower incarnation then lower key, so roles go as they would to the
+    // same bodies admitted one at a time.
+    std::vector<const SortedEntry *> admissions;
     for (const auto &entry : entries) {
         const auto found = bodies_.find(entry.key);
-        if (found == bodies_.end() || !found->live) (void)admit(*entry.entry);
+        if (found == bodies_.end() || !found->live) admissions.push_back(&entry);
     }
+    std::sort(admissions.begin(), admissions.end(), [](const SortedEntry *a, const SortedEntry *b) {
+        if (a->entry->incarnation != b->entry->incarnation) return a->entry->incarnation < b->entry->incarnation;
+        return a->key < b->key;
+    });
+    for (const auto *entry : admissions) (void)admit(*entry->entry);
     defer_recompute_ = false;
     if (recompute_requested_) {
         recompute_requested_ = false;
@@ -203,7 +211,10 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     walk_stale_ = true;
     open_bodies_ = active_bodies_ = retired_bodies_ = frozen_bodies_ = w_bodies_ = indexed_inputs_ = candidate_ids_ = bare_members_ = 0;
     if (track) {
-        for (const auto &entry : event.surviving) insert_body(entry, short_id(key_, entry.tx->tx_hash()));
+        std::vector<BodyPtr> arrived;
+        arrived.reserve(event.surviving.size());
+        for (const auto &entry : event.surviving) arrived.push_back(insert_body(entry, short_id(key_, entry.tx->tx_hash()), false));
+        arrive_in_order(std::move(arrived));
         cut_due_ = !event.surviving.empty();
     }
     sizing_policy_->on_tip_reset(previous_size, track ? event.surviving.size() : 0);
