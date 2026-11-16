@@ -17,6 +17,7 @@
 #include <functional>
 #include <iterator>
 #include <set>
+#include <sstream>
 #include <snowstorm/peeler.h>
 #include <snowstorm/schedule.h>
 #include "../src/claim_index.h"
@@ -3986,7 +3987,8 @@ BOOST_AUTO_TEST_CASE(a_child_on_a_marked_outpoint_takes_the_walk) {
     BOOST_CHECK_EQUAL(detail::alone_updates.load(), updates);
 }
 /** §8.5: a conflict between two open bodies starts its clock at the next walk. Skipping that walk would
- * move the clock's start, so such an admission makes the next activation walk, unrelated as it is. */
+ * move the clock's start, so such an admission makes the next activation walk, unrelated as it is: over the
+ * activation's region and the conflict's, which stays pending until then. */
 BOOST_AUTO_TEST_CASE(an_open_conflict_makes_the_next_activation_walk) {
     auto node = timed_node(5, 2000000);
     const OutPointKey shared{make_id(50, 3), 0};
@@ -4005,11 +4007,11 @@ BOOST_AUTO_TEST_CASE(an_open_conflict_makes_the_next_activation_walk) {
     auto ids = node.stats().advertised_ids;
     ids.insert(std::lower_bound(ids.begin(), ids.end(), id_of(child)), id_of(child));
     const auto updates = detail::alone_updates.load();
-    const auto walks = detail::conflict_refreshes.load();
+    const auto walks = detail::conflict_refreshes.load() + detail::region_walks.load();
     node.apply(WireMessage{1, disclosing_poll(node.stats(), ids, 1)}, ++now);
     BOOST_CHECK(body_of(node.stats(), child).body_class == BodyClass::active);
     BOOST_CHECK_EQUAL(detail::alone_updates.load(), updates);
-    BOOST_CHECK_GT(detail::conflict_refreshes.load(), walks);
+    BOOST_CHECK_GT(detail::conflict_refreshes.load() + detail::region_walks.load(), walks);
 }
 /** §8.5: O ∪ W stays dependency-closed. A parent fetched and admitted after its child entered W is
  * stored OUT and not kept, so the child leaves W in that same call, not at the next walk. */
@@ -5803,6 +5805,307 @@ BOOST_AUTO_TEST_CASE(a_member_no_node_voted_in_stays_out_of_every_batch) {
     BOOST_CHECK(net.anomalies.empty());
 }
 
+/** §8.5: an admission or removal walks the event's conflict set and its descendants, not the node. Plain
+ * admissions and removals walk nothing, and a set of 256 costs the same beside 100,000 unrelated bodies as
+ * beside none, with no full walk. */
+BOOST_AUTO_TEST_CASE(an_event_walks_its_conflict_set_not_the_node) {
+    struct Walked {
+        std::uint64_t plain_admissions{}, plain_removals{}, rivals{}, removals{}, full{};
+    };
+    const auto measure = [](std::uint64_t unrelated) {
+        SnowstormNode node(base_config(5, 131072));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+        const OutPointKey shared{make_id(50, 3), 0};
+        std::vector<AdmittedEntry> entries{{spender(1, shared), 1}, {tx(9999999), 2}};
+        for (std::uint64_t i = 0; i < 256; ++i) entries.push_back({tx(10000000 + i), 100 + i});
+        for (std::uint64_t i = 0; i < unrelated; ++i) entries.push_back({tx(20000000 + i), 1000 + i});
+        node.apply(tip_event(std::move(entries)), 0);
+        const auto walked = [] { return detail::candidate_walked_bodies.load(); };
+        const auto full = detail::candidate_walks.load();
+        Walked out;
+        JournalSeq seq = 1;
+        auto before = walked();
+        for (std::uint64_t i = 0; i < 256; ++i) node.apply(TxAdmitted{{tx(30000000 + i), 400000 + i}, ++seq}, 0);
+        out.plain_admissions = walked() - before;
+        before = walked();
+        for (std::uint64_t i = 0; i < 256; ++i) node.apply(removal(tx(30000000 + i), 400000 + i, ++seq), 0);
+        for (std::uint64_t i = 0; i < 256; ++i) node.apply(removal(tx(10000000 + i), 100 + i, ++seq), 0);
+        out.plain_removals = walked() - before;
+        before = walked();
+        for (std::uint64_t i = 2; i <= 256; ++i) node.apply(TxAdmitted{{spender(i, shared), 500000 + i}, ++seq}, 0);
+        out.rivals = walked() - before;
+        before = walked();
+        for (std::uint64_t i = 2; i <= 256; ++i) node.apply(removal(spender(i, shared), 500000 + i, ++seq), 0);
+        out.removals = walked() - before;
+        out.full = detail::candidate_walks.load() - full;
+        BOOST_TEST_MESSAGE("unrelated " << unrelated << ": plain admissions " << out.plain_admissions << ", plain removals "
+                           << out.plain_removals << ", 255 rivals " << out.rivals << ", 255 removals " << out.removals
+                           << ", full walks " << out.full);
+        return out;
+    };
+    const auto small = measure(0), large = measure(100000);
+    BOOST_CHECK_EQUAL(large.plain_admissions, small.plain_admissions);
+    BOOST_CHECK_EQUAL(large.plain_removals, small.plain_removals);
+    BOOST_CHECK_EQUAL(large.rivals, small.rivals);
+    BOOST_CHECK_EQUAL(large.removals, small.removals);
+    BOOST_CHECK_EQUAL(large.full, 0U);
+    BOOST_CHECK_EQUAL(small.full, 0U);
+}
+
+/** §8.5: a walk over an event's region leaves exactly what the full walk would, through sets that join and
+ * split, buckets, children and grandchildren, admissions and removals. */
+BOOST_AUTO_TEST_CASE(a_region_walk_matches_the_full_walk) {
+    detail::reference_cache_check = true;
+    const auto checks = detail::reference_checks.load(), mismatches = detail::reference_mismatches.load();
+    const auto regions = detail::region_walks.load();
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0}, other{make_id(51, 3), 0}, twinned{make_id(52, 3), 0};
+    const auto a = spender(1, shared), b = spender(2, shared), anchor = tx(3), c = spender(7, other);
+    const TxHandle child = std::make_shared<Body>(4, std::vector<OutPointKey>{{a->txid(), 0}});
+    const TxHandle grandchild = std::make_shared<Body>(5, std::vector<OutPointKey>{{child->txid(), 0}});
+    // Spends from both sets, so it joins them while it's there.
+    const TxHandle bridge = std::make_shared<Body>(6, std::vector<OutPointKey>{shared, other});
+    // Two bodies of one ID that also spend one outpoint.
+    const TxHandle twin_a = std::make_shared<Colliding>(8, COLLIDING_A, std::vector<OutPointKey>{twinned});
+    const TxHandle twin_b = std::make_shared<Colliding>(9, COLLIDING_B, std::vector<OutPointKey>{twinned});
+    node.apply(tip_event({{a, 1}, {anchor, 2}, {child, 3}, {grandchild, 4}, {c, 5}, {twin_a, 6}}), 0);
+    Time now = 0;
+    JournalSeq seq = 1;
+    node.apply(TxAdmitted{{b, 10}, ++seq}, now);
+    node.apply(TxAdmitted{{bridge, 11}, ++seq}, now);
+    node.apply(TxAdmitted{{twin_b, 12}, ++seq}, now);
+    diff_round(node, now, sorted_ids({b, anchor, c, twin_b, bridge}));
+    diff_round(node, now, sorted_ids({b, anchor, c, twin_b}));
+    node.apply(removal(bridge, 11, ++seq), now);
+    node.apply(removal(b, 10, ++seq), now);
+    node.apply(TxAdmitted{{b, 13}, ++seq}, now);
+    node.apply(removal(twin_b, 12, ++seq), now);
+    node.apply(removal(child, 3, ++seq), now);
+    node.apply(TxAdmitted{{child, 14}, ++seq}, now);
+    node.apply(removal(grandchild, 4, ++seq), now);
+    detail::reference_cache_check = false;
+    BOOST_CHECK_GT(detail::region_walks.load(), regions);
+    BOOST_CHECK_GT(detail::reference_checks.load(), checks);
+    BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
+}
+
+/** §§7.1, 8.7: a round end walks the sets of the items its votes changed, and a disclosure the regions of
+ * the bodies it activates, not the node. 100,000 unrelated bodies waiting in U add nothing to either, and
+ * no round walks all of W. */
+BOOST_AUTO_TEST_CASE(a_round_walks_what_its_votes_changed_not_the_node) {
+    struct Walked {
+        std::uint64_t rounds{}, full{};
+    };
+    const auto measure = [](std::uint64_t unrelated) {
+        SnowstormNode node(base_config(5, 131072));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+        const OutPointKey shared{make_id(50, 3), 0};
+        const auto member = spender(1, shared), rival = spender(2, shared), anchor = tx(3);
+        std::vector<AdmittedEntry> entries{{member, 1}, {anchor, 2}};
+        std::vector<TxHandle> voted_out, disclosed;
+        for (std::uint64_t i = 0; i < 8; ++i) {
+            voted_out.push_back(tx(10000000 + i));
+            entries.push_back({voted_out.back(), 100 + i});
+        }
+        node.apply(tip_event(std::move(entries)), 0);
+        Time now = 0;
+        JournalSeq seq = 1;
+        node.apply(TxAdmitted{{rival, 50}, ++seq}, now);
+        for (std::uint64_t i = 0; i < 8; ++i) {
+            disclosed.push_back(tx(11000000 + i));
+            node.apply(TxAdmitted{{disclosed.back(), 200 + i}, ++seq}, now);
+        }
+        for (std::uint64_t i = 0; i < unrelated; ++i) node.apply(TxAdmitted{{tx(20000000 + i), 1000 + i}, ++seq}, now);
+        // Every peer holds the anchor, the rival and the disclosed bodies, and none the rest.
+        auto asserted = sorted_ids({anchor, rival});
+        for (const auto &body : disclosed) asserted.push_back(id_of(body));
+        std::sort(asserted.begin(), asserted.end());
+        const auto full = detail::candidate_walks.load();
+        const auto before = detail::candidate_walked_bodies.load();
+        for (int round = 0; round < 6; ++round) diff_round(node, now, asserted);
+        Walked out;
+        out.rounds = detail::candidate_walked_bodies.load() - before;
+        out.full = detail::candidate_walks.load() - full;
+        const auto stats = node.stats();
+        BOOST_REQUIRE_EQUAL(stats.bodies.size(), 19 + unrelated);
+        for (const auto &body : voted_out) BOOST_CHECK(item_of(stats, id_of(body)).preference == Preference::out);
+        for (const auto &body : disclosed) BOOST_CHECK(body_of(stats, body).effective_in);
+        BOOST_CHECK(!body_of(stats, member).effective_in);
+        BOOST_CHECK(body_of(stats, rival).effective_in);
+        BOOST_TEST_MESSAGE("unrelated " << unrelated << ": 6 rounds walked " << out.rounds << " bodies, full walks " << out.full);
+        return out;
+    };
+    const auto small = measure(0), large = measure(100000);
+    BOOST_CHECK_EQUAL(large.rounds, small.rounds);
+    BOOST_CHECK_EQUAL(large.full, 0U);
+    BOOST_CHECK_EQUAL(small.full, 0U);
+}
+
+/** §8.4: a refused ID voted FINAL-out loses its key-only member at the round end that decides it, and that
+ * round's walk reads no body the round erased. Run with MallocScribble=1, a read of the erased member faults. */
+BOOST_AUTO_TEST_CASE(a_refused_id_voted_final_out_leaves_no_body_behind) {
+    auto node = connected_node(PEERS);
+    const auto known = tx(1), body = tx(2);
+    node.apply(tip_event({{known, 1}}), 0);
+    Time now = 1;
+    const auto fetch = disclose_one(node, 2, body, 1, ++now);
+    BOOST_REQUIRE(fetch);
+    node.apply(refused_outcome(*fetch, body, RefusalReason::policy), ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    BOOST_REQUIRE(node.stats().refused_ids == std::vector<ShortId>{id_of(body)});
+    const auto regions = detail::region_walks.load();
+    for (int round = 0; round < 40 && !node.stats().refused_ids.empty(); ++round) diff_round(node, now, sorted_ids({known}));
+    const auto stats = node.stats();
+    BOOST_CHECK(stats.refused_ids.empty());
+    BOOST_CHECK(!std::binary_search(stats.advertised_ids.begin(), stats.advertised_ids.end(), id_of(body)));
+    BOOST_CHECK(body_of(stats, known).effective_in);
+    BOOST_CHECK_GT(detail::region_walks.load(), regions);
+}
+
+namespace {
+/** What a node decides, as stats show it: W, each body's class and flags, and each item's state. */
+std::vector<std::string> decided(const Stats &stats) {
+    std::vector<std::string> out;
+    std::ostringstream root;
+    for (const auto byte : stats.working_root) root << int(byte) << '.';
+    out.push_back(root.str());
+    for (const auto &b : stats.bodies) {
+        std::ostringstream line;
+        line << b.item << ' ' << int(b.body_class) << b.live << b.effective_in << b.blocked_by_conflict << b.blocked_by_dependency << b.incumbent;
+        out.push_back(line.str());
+    }
+    for (const auto &i : stats.items) {
+        std::ostringstream line;
+        line << i.item << ' ' << int(i.preference) << ' ' << i.count_in << ' ' << i.count_out << ' ' << i.run_length << ' ' << i.run_score << ' ' << int(i.finality);
+        out.push_back(line.str());
+    }
+    return out;
+}
+} // namespace
+/** The reference check compares and changes nothing: with it on, a node decides and counts the same. */
+BOOST_AUTO_TEST_CASE(the_reference_check_changes_nothing_it_checks) {
+    struct Run {
+        std::vector<std::string> stats;
+        std::uint64_t full{}, walked{}, refreshes{}, regions{};
+    };
+    const auto run = [](bool check) {
+        detail::reference_cache_check = check;
+        const auto full = detail::candidate_walks.load(), walked = detail::candidate_walked_bodies.load();
+        const auto refreshes = detail::conflict_refreshes.load(), regions = detail::region_walks.load();
+        auto node = connected_node(PEERS);
+        const OutPointKey shared{make_id(50, 3), 0};
+        const auto held = spender(1, shared), rival = spender(2, shared), anchor = tx(3);
+        const TxHandle child = std::make_shared<Body>(4, std::vector<OutPointKey>{{held->txid(), 0}});
+        node.apply(tip_event({{held, 1}, {anchor, 2}, {child, 3}}), 0);
+        Time now = 0;
+        JournalSeq seq = 1;
+        node.apply(TxAdmitted{{rival, 10}, ++seq}, now);
+        for (int round = 0; round < 6; ++round) diff_round(node, now, sorted_ids({rival, anchor}));
+        node.apply(removal(child, 3, ++seq), now);
+        detail::reference_cache_check = false;
+        Run out;
+        out.stats = decided(node.stats());
+        out.full = detail::candidate_walks.load() - full;
+        out.walked = detail::candidate_walked_bodies.load() - walked;
+        out.refreshes = detail::conflict_refreshes.load() - refreshes;
+        out.regions = detail::region_walks.load() - regions;
+        return out;
+    };
+    const auto mismatches = detail::reference_mismatches.load(), checks = detail::reference_checks.load();
+    const auto off = run(false), on = run(true);
+    BOOST_CHECK_GT(detail::reference_checks.load(), checks);
+    BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
+    BOOST_CHECK(off.stats == on.stats);
+    BOOST_CHECK_EQUAL(off.full, on.full);
+    BOOST_CHECK_EQUAL(off.walked, on.walked);
+    BOOST_CHECK_EQUAL(off.refreshes, on.refreshes);
+    BOOST_CHECK_EQUAL(off.regions, on.regions);
+}
+/** A throw inside a region walk, after it took the pending regions, leaves the next walk a full one, so
+ * nothing the lost walk owed is skipped for good. */
+BOOST_AUTO_TEST_CASE(a_throw_inside_a_region_walk_leaves_the_next_walk_full) {
+    detail::reference_cache_check = true;
+    const auto mismatches = detail::reference_mismatches.load();
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0}, other{make_id(51, 3), 0};
+    const auto held = spender(1, shared), rival = spender(2, shared), anchor = tx(3);
+    const auto other_held = spender(4, other), other_rival = spender(5, other);
+    node.apply(tip_event({{held, 1}, {anchor, 2}, {other_held, 3}}), 0);
+    JournalSeq seq = 1;
+    detail::throw_in_region_walk = true;
+    node.apply(TxAdmitted{{rival, 10}, ++seq}, 0);
+    BOOST_CHECK(node.last_error() == ApiError::capacity);
+    BOOST_CHECK(!detail::throw_in_region_walk);
+    const auto full = detail::candidate_walks.load();
+    node.apply(TxAdmitted{{other_rival, 11}, ++seq}, 0);
+    BOOST_CHECK(node.last_error() == ApiError::ok);
+    detail::reference_cache_check = false;
+    BOOST_CHECK_GT(detail::candidate_walks.load(), full);
+    BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
+}
+/** §§7.3, 7.4, 8.5: a refusal for a full H, the refused ID's member and the admission of its body that
+ * lifts the denial bit walk their region, not the node: 100,000 unrelated bodies add nothing. */
+BOOST_AUTO_TEST_CASE(a_refusal_and_its_key_only_member_walk_their_region) {
+    struct Walked {
+        std::uint64_t walked{}, full{};
+    };
+    const auto measure = [](std::uint64_t unrelated) {
+        SnowstormNode node(base_config(5, 131072));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+        const OutPointKey shared{make_id(50, 3), 0};
+        const TxHandle known = std::make_shared<Body>(1, std::vector<OutPointKey>{shared});
+        const TxHandle stranger = std::make_shared<Body>(2, std::vector<OutPointKey>{shared});
+        node.apply(tip_event({{known, 1}}), 0);
+        JournalSeq seq = 1;
+        for (std::uint64_t i = 0; i < unrelated; ++i) node.apply(TxAdmitted{{tx(20000000 + i), 1000 + i}, ++seq}, 0);
+        const auto full = detail::candidate_walks.load(), walked = detail::candidate_walked_bodies.load();
+        const auto fetch = fetch_stranger(node, known, stranger, 2, 1);
+        auto outcome = refused_outcome(fetch, stranger, RefusalReason::hold_limit);
+        outcome.conflict_outpoints = {shared};
+        node.apply(outcome, 2);
+        BOOST_REQUIRE(node.last_error() == ApiError::ok);
+        BOOST_REQUIRE(node.stats().refused_ids == std::vector<ShortId>{id_of(stranger)});
+        node.apply(TxAdmitted{{stranger, 7}, ++seq}, 3);
+        BOOST_REQUIRE(node.last_error() == ApiError::ok);
+        const auto stats = node.stats();
+        BOOST_CHECK(stats.refused_ids.empty());
+        BOOST_CHECK(body_of(stats, stranger).live);
+        Walked out;
+        out.walked = detail::candidate_walked_bodies.load() - walked;
+        out.full = detail::candidate_walks.load() - full;
+        BOOST_TEST_MESSAGE("unrelated " << unrelated << ": walked " << out.walked << " bodies, full walks " << out.full);
+        return out;
+    };
+    const auto small = measure(0), large = measure(100000);
+    BOOST_CHECK_EQUAL(large.walked, small.walked);
+    BOOST_CHECK_EQUAL(large.full, 0U);
+    BOOST_CHECK_EQUAL(small.full, 0U);
+}
+/** §8.5: a round end reads the marks and clocks a change can make due, not every record: 5,000 open
+ * conflict pairs with running clocks cost a round nothing until their bound comes near. */
+BOOST_AUTO_TEST_CASE(a_round_end_reads_due_clocks_not_every_mark) {
+    const auto measure = [](std::uint64_t pairs) {
+        SnowstormNode node(base_config(5, 131072));
+        for (PeerId peer = 1; peer <= PEERS; ++peer) node.apply(PeerConnected{peer, {WIRE_VERSION, 100, true}}, 0);
+        const auto anchor = tx(3);
+        node.apply(tip_event({{anchor, 1}}), 0);
+        Time now = 0;
+        JournalSeq seq = 1;
+        for (std::uint64_t i = 0; i < pairs; ++i) {
+            const OutPointKey shared{make_id(100000 + i, 3), 0};
+            node.apply(TxAdmitted{{spender(2 * i + 10, shared), 1000 + 2 * i}, ++seq}, now);
+            node.apply(TxAdmitted{{spender(2 * i + 11, shared), 1001 + 2 * i}, ++seq}, now);
+        }
+        // The first round end starts the clocks. Five more stay under the bound.
+        diff_round(node, now, sorted_ids({anchor}));
+        const auto scans = detail::round_end_scans.load();
+        for (int round = 0; round < 5; ++round) diff_round(node, now, sorted_ids({anchor}));
+        const auto out = detail::round_end_scans.load() - scans;
+        BOOST_TEST_MESSAGE(pairs << " pairs: 5 round ends visited " << out);
+        return out;
+    };
+    BOOST_CHECK_EQUAL(measure(5000), measure(10));
+}
 /** §5.4: a body that freezes is no longer its set's incumbent, so stats never shows a frozen incumbent. */
 BOOST_AUTO_TEST_CASE(a_frozen_incumbent_loses_the_role) {
     auto node = connected_node(PEERS);
@@ -5830,11 +6133,64 @@ BOOST_AUTO_TEST_CASE(a_frozen_incumbent_loses_the_role) {
     BOOST_CHECK(!body_of(stats, mine).incumbent);
 }
 
+/** The check compares a region walk with the full walk from the state the region walk started in. A joins
+ * the set of two level members when D bridges them, and outranks the incumbent without conflicting with it. */
+BOOST_AUTO_TEST_CASE(the_check_walks_in_full_from_where_the_region_walk_started) {
+    detail::reference_cache_check = true;
+    const auto checks = detail::reference_checks.load(), mismatches = detail::reference_mismatches.load();
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0}, apart{make_id(51, 3), 0};
+    const auto lower = spender(1, shared), higher = spender(2, shared), a = spender(3, apart);
+    const TxHandle bridge = std::make_shared<Body>(4, std::vector<OutPointKey>{shared, apart});
+    node.apply(tip_event({{higher, 2}, {a, 3}}), 0);
+    node.apply(TxAdmitted{{lower, 1}, 2}, 0);
+    Time now = 0;
+    const auto asserted = sorted_ids({lower, higher, a});
+    diff_round(node, now, asserted);
+    diff_round(node, now, asserted);
+    {
+        // 19 YES on the rival, 18 on the incumbent: the two members end level.
+        const auto partial = open_round(node, now);
+        for (std::size_t i = 0; i < partial.polls.size(); ++i) {
+            const auto &[peer, poll] = partial.polls[i];
+            if (i < 18) node.apply(WireMessage{peer, frame(diff_for(poll, partial.advertised, asserted))}, now);
+            else if (i == 18) node.apply(WireMessage{peer, frame(diff_for(poll, partial.advertised, sorted_ids({lower, a})))}, now);
+            else node.apply(WireMessage{peer, frame(ReplyAbstain{poll.header, AbstainReason::resource_limited})}, now);
+        }
+        BOOST_REQUIRE(!node.stats().round.open);
+    }
+    // NO on both members, YES on A: the members stay level and IN, and A, alone, moves ahead.
+    diff_round(node, now, sorted_ids({a}));
+    auto stats = node.stats();
+    const auto margin = [&](const TxHandle &t) {
+        const auto &item = item_of(stats, id_of(t));
+        return static_cast<std::int64_t>(item.count_in) - static_cast<std::int64_t>(item.count_out);
+    };
+    BOOST_REQUIRE_EQUAL(margin(lower), margin(higher));
+    BOOST_REQUIRE_GT(margin(a), margin(higher));
+    BOOST_REQUIRE(body_of(stats, higher).incumbent);
+    BOOST_REQUIRE(body_of(stats, higher).effective_in);
+    const auto before = detail::reference_checks.load();
+    node.apply(TxAdmitted{{bridge, 5}, 3}, now);
+    stats = node.stats();
+    detail::reference_cache_check = false;
+    BOOST_REQUIRE_GT(detail::reference_checks.load(), before);
+    // A doesn't conflict with higher, so it can't take higher's role: higher keeps it, and W, at the tie.
+    BOOST_CHECK(body_of(stats, higher).effective_in);
+    BOOST_CHECK(!body_of(stats, lower).effective_in);
+    BOOST_CHECK(body_of(stats, higher).incumbent);
+    BOOST_CHECK_GT(detail::reference_checks.load(), checks);
+    BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
+}
+
 /** §8.5 (v5.41): a walk with nothing changed since the last leaves `W`, the root and the incumbents as
  * they are, so a node holds the same root however many walks it runs. Lower and higher are level, higher
  * the incumbent; A is ahead. D bridges A's outpoint with theirs, and as A conflicts with neither member it
  * takes no role from them, so higher keeps W, and the next walk keeps the same. */
 BOOST_AUTO_TEST_CASE(a_second_walk_with_nothing_changed_keeps_w_the_root_and_the_incumbents) {
+    // And the check finds every walk a fixed point.
+    detail::reference_cache_check = true;
+    const auto mismatches = detail::reference_mismatches.load();
     auto node = connected_node(PEERS);
     const OutPointKey shared{make_id(50, 3), 0}, apart{make_id(51, 3), 0};
     const auto lower = spender(1, shared), higher = spender(2, shared), a = spender(3, apart);
@@ -5873,8 +6229,12 @@ BOOST_AUTO_TEST_CASE(a_second_walk_with_nothing_changed_keeps_w_the_root_and_the
     BOOST_REQUIRE(body_of(stats, higher).effective_in);
     node.apply(TxAdmitted{{bridge, 5}, 3}, now);
     const auto first = node.stats();
-    // Nothing in the set changes, and the removal walks.
+    // Nothing in the set changes. A full walk, not the child's region, so it takes the set in.
+    detail::region_walk_disabled = true;
+    const auto walks = detail::candidate_walks.load();
     node.apply(removal(spare, 6, 4), now);
+    detail::region_walk_disabled = false;
+    BOOST_REQUIRE_GT(detail::candidate_walks.load(), walks);
     const auto second = node.stats();
     for (const auto &body : {lower, higher, a, bridge}) {
         BOOST_CHECK_EQUAL(body_of(first, body).effective_in, body_of(second, body).effective_in);
@@ -5888,6 +6248,8 @@ BOOST_AUTO_TEST_CASE(a_second_walk_with_nothing_changed_keeps_w_the_root_and_the
     BOOST_CHECK(!body_of(second, lower).incumbent);
     BOOST_CHECK(body_of(second, higher).effective_in);
     BOOST_CHECK(!body_of(second, lower).effective_in);
+    detail::reference_cache_check = false;
+    BOOST_CHECK_EQUAL(detail::reference_mismatches.load(), mismatches);
 }
 
 /** §8.5 (v5.41): the simulator's replacement sets the displaced body's preference OUT (sim 4754). L's
@@ -6188,6 +6550,56 @@ BOOST_AUTO_TEST_CASE(an_open_body_that_loses_the_role_leaves_its_ids_item) {
     BOOST_REQUIRE(body_of(stats, x2).body_class == BodyClass::open);
     BOOST_CHECK(item_of(stats, id_of(x1)).preference == Preference::in);
     BOOST_CHECK(body_of(stats, x1).effective_in);
+}
+/** §8.5 (v5.41): bodies a frame activated before a throw still arrive. With frames taken one discovery at
+ * a time, the walk after M's activation throws. M is active, and it takes the role it would have taken,
+ * since none of its rivals holds it. */
+BOOST_AUTO_TEST_CASE(a_frame_that_throws_still_arrives_its_activations) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto first = spender(1, shared), m = spender(4, shared), n = spender(5, shared), anchor = tx(3);
+    node.apply(tip_event({{anchor, 1}}), 0);
+    Time now = 0;
+    node.apply(TxAdmitted{{first, 2}, 2}, now);
+    node.apply(TxAdmitted{{m, 3}, 3}, now);
+    node.apply(TxAdmitted{{n, 4}, 4}, now);
+    node.apply(removal(first, 2, 5), now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, m).body_class == BodyClass::open);
+    BOOST_REQUIRE(!body_of(stats, m).incumbent);
+    BOOST_REQUIRE(!body_of(stats, n).incumbent);
+    const auto actions = node.apply(TimerFired{}, ++now);
+    stats = node.stats();
+    BOOST_REQUIRE(stats.round.open);
+    const auto &a_cap = stats.advertised_ids;
+    const auto asserted = sorted_ids({anchor, m});
+    bool thrown = false;
+    for (const auto &action : actions) {
+        const auto *send = std::get_if<Send>(&action);
+        if (send == nullptr) continue;
+        const auto poll = std::get<Poll>(*parse(send->bytes).message);
+        ReplyDiff diff;
+        diff.header = poll.header;
+        diff.root_vote.fill(0x77);
+        diff.set_size = asserted.size();
+        diff.basis_check = basis_check(poll.nonce, asserted);
+        std::set_difference(a_cap.begin(), a_cap.end(), asserted.begin(), asserted.end(), std::back_inserter(diff.wanted));
+        std::set_difference(asserted.begin(), asserted.end(), a_cap.begin(), a_cap.end(), std::back_inserter(diff.missing));
+        if (!thrown) {
+            detail::discover_batch_disabled = true;
+            detail::throw_in_region_walk = true;
+        }
+        node.apply(WireMessage{send->peer, frame(diff)}, now);
+        if (!thrown) {
+            detail::discover_batch_disabled = false;
+            BOOST_REQUIRE(!detail::throw_in_region_walk);
+            BOOST_REQUIRE(body_of(node.stats(), m).body_class == BodyClass::active);
+            thrown = true;
+        }
+    }
+    stats = node.stats();
+    BOOST_CHECK(body_of(stats, m).incumbent);
+    BOOST_CHECK(!body_of(stats, n).incumbent);
 }
 namespace {
 /** A body with a chosen hash, for IDs that collide under COLLISION_KEY. */

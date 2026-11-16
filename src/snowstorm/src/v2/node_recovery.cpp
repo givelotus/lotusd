@@ -109,6 +109,10 @@ void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
             arrived.push_back(body->key());
         }
         // A body updates alone only as the frame's one activation: any other is active and not yet walked.
+        // A walk that isn't deferred takes every activation's region in, for the same reason.
+        if (!defer_recompute_) {
+            for (const auto &bodies : made) for (const auto body : bodies) note_pending(body);
+        }
         const bool alone = std::count_if(made.begin(), made.end(), [](const auto &bodies) { return !bodies.empty(); }) == 1;
         for (std::size_t i = 0; i < made.size(); ++i) {
             if (!made[i].empty()) finish_activation(batch[i].first, made[i], alone);
@@ -124,7 +128,7 @@ void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
             throw;
         }
         // Each activation walked on its own, so one more walk follows every body that arrived.
-        if (!arrived.empty()) recompute_candidate();
+        if (!arrived.empty()) recompute_around(live_bodies(arrived), false);
         return;
     }
     defer_recompute_ = discovering_ = true;
@@ -136,13 +140,16 @@ void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
         // The bodies selected so far are made active and arrive before the throw goes on. The next walk
         // is a full one.
         arrive_all();
-        defer_recompute_ = discovering_ = recompute_requested_ = false;
+        defer_recompute_ = discovering_ = recompute_requested_ = deferred_full_ = false;
+        walk_stale_ = true;
         throw;
     }
     defer_recompute_ = discovering_ = false;
     if (recompute_requested_) {
         recompute_requested_ = false;
-        recompute_candidate();
+        // The frame's activations are pending, so one walk over their regions follows them all.
+        if (deferred_full_) recompute_candidate();
+        else recompute_around({}, false);
     }
 }
 void SnowstormNode::Impl::discover_positives(std::span<const SignedItem> items, PeerId donor) {
@@ -231,6 +238,8 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
 void SnowstormNode::Impl::finish_activation(ShortId id, const std::vector<BodyPtr> &opened, bool alone) {
     bool conflicting = false;
     for (const auto body : opened) conflicting = conflicting || conflicts_tracked(body) || has_tracked_parent(body);
+        // With no walk below, a region walk may still read these bodies as children.
+        for (const auto body : opened) body->contributes = choose_bucket_contributor(*body);
     last_call_.reclassified_open_to_active.push_back(id);
     // §8.5: a membership event. An existing Pending item can already prefer IN, a tracked rival
     // makes a conflict set whose flags change even while every member is stored OUT, a bucket can
@@ -240,7 +249,7 @@ void SnowstormNode::Impl::finish_activation(ShortId id, const std::vector<BodyPt
     if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
     if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) {
         if (alone && opened.size() == 1 && can_update_alone(opened.front())) update_alone(opened.front());
-        else recompute_candidate();
+        else recompute_around(opened, false);
     }
 }
 void SnowstormNode::Impl::set_deadline(ShortId id, Record &record, Time at) {
@@ -260,7 +269,8 @@ void SnowstormNode::Impl::end_record(ShortId id, bool end_item) {
     if (found->second.refused && refused_member(id) != nullptr) {
         bool changed = false;
         drop_refused_member(id, changed);
-        recompute_candidate(changed);
+        // Its erasure left its neighbours pending, and alone it moved nothing else.
+        recompute_around({}, false, changed);
     }
     with_ref(id, [&] {
         auto &record = found->second;
@@ -372,7 +382,7 @@ void SnowstormNode::Impl::make_refused(ShortId id, Record &record, const TxKey &
         const auto body = insert_body({std::make_shared<detail::KeyOnlyBody>(key, inputs), 0}, id);
         body->live = false;
         make_active(body, Preference::out);
-        recompute_candidate();
+        recompute_around({body}, false);
     }
     return_to_refused(record);
 }
@@ -392,7 +402,11 @@ void SnowstormNode::Impl::drop_refused_member(ShortId id, bool &changed) {
     --active_bodies_;
     with_ref(id, [&] {
         auto &item = items_.find(id)->second;
-        if (--item.active_bodies == 0) (void)sketch_.remove(id);
+        if (--item.active_bodies == 0) {
+            (void)sketch_.remove(id);
+            // With no active body it is blocked by nothing, as a walk would find, and no region holds it now.
+            item.blocked = false;
+        }
     });
     erase_body(body);
 }
@@ -452,7 +466,7 @@ void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const T
     if (live_record(id, record)) make_refused(id, record, key);
     else end_record(id, true);
     apply_hold_limit_marks(outpoints);
-    recompute_candidate();
+    recompute_around(spenders_of(outpoints), false);
 }
 /** §7.3: a transient limit. The ID backs off, and the pair stays in ordinary voting. */
 void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const TxKey &key, PeerId donor, HoldScope scope) {

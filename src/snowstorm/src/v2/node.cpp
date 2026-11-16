@@ -143,6 +143,10 @@ Actions SnowstormNode::Impl::apply(const Event &event, Time now) {
         ensure_working_view();
     } catch (const std::bad_alloc &) {
         error_ = ApiError::capacity;
+        // A walk cut short, or a round's changes never walked, leaves W and the sets behind what the region
+        // walks assume. The next walk is a full one, and no deferral outlives the call.
+        walk_stale_ = true;
+        defer_recompute_ = discovering_ = recompute_requested_ = deferred_full_ = false;
     }
     Actions result;
     result.swap(out_);

@@ -150,6 +150,8 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     next_shape_.reset();
     prefix_cells_ = 0;
     bodies_.clear();
+    pending_seeds_.clear();
+    role_orphans_.clear();
     by_id_.clear();
     spent_.clear();
     items_.clear();
