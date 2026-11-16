@@ -26,7 +26,6 @@ LEGACY_COINBASE_TESTS = frozenset(
     {
         "abc-invalid-message.py",
         "abc_mining_avalanche_preconsensus.py",
-        "abc_mining_stakingrewards.py",
         "abc_p2p_avalanche_contender_voting.py",
         "abc_p2p_avalanche_remote_proofs.py",
         "abc_p2p_avalanche_transaction_finalization.py",
