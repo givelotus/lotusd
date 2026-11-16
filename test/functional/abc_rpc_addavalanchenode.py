@@ -3,7 +3,11 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the addavalanchenode RPC"""
 
-from test_framework.avatools import avalanche_proof_from_hex, create_coinbase_stakes
+from test_framework.avatools import (
+    avalanche_proof_from_hex,
+    create_coinbase_stakes,
+    generate_stake_blocks,
+)
 from test_framework.key import ECKey
 from test_framework.messages import (
     AvalancheDelegation,
@@ -41,9 +45,7 @@ class AddAvalancheNodeTest(BitcoinTestFramework):
         node = self.nodes[0]
 
         addrkey0 = node.get_deterministic_priv_key()
-        blockhashes = self.generatetoaddress(
-            node, 2, addrkey0.address, sync_fun=self.no_op
-        )
+        blockhashes = generate_stake_blocks(self, node, 2, sync_fun=self.no_op)
         stakes = create_coinbase_stakes(node, [blockhashes[0]], addrkey0.key)
 
         privkey = ECKey()
