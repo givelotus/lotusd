@@ -13,7 +13,7 @@ import time
 from test_framework.metrics import m, scrape
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class TierMetricsTest(BitcoinTestFramework):
@@ -35,7 +35,7 @@ class TierMetricsTest(BitcoinTestFramework):
 
     def run_test(self):
         node, peer = self.nodes
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
 
         s = scrape(node)
         self.log.info("Every label set is present")
