@@ -48,8 +48,8 @@ from .v7tx import (
     bip340_sign,
     coin_of,
     keyhash_program,
+    native_keyhash_address,
     new_v7_tx,
-    regtest_native_address,
     signing_message,
     v2_op_true_txout,
     v2_txout,
@@ -65,11 +65,7 @@ def avalanche_proof_from_hex(proof_hex: str) -> AvalancheProof:
 def native_stake_address(priv_key: str) -> str:
     """The regtest address of the only lock a stake signed by priv_key (WIF)
     can name: the keyhash leaf of its x-only public key."""
-    payload, _ = base58_to_byte(priv_key)
-    key = ECKey()
-    key.set(payload[:32], True)
-    xonly = key.get_pubkey().get_bytes()[1:]
-    return regtest_native_address(lotus_v2_branch_leaf(keyhash_program(xonly)))
+    return native_keyhash_address(priv_key)
 
 
 def generate_stake_blocks(
