@@ -10,7 +10,7 @@ from test_framework.messages import MSG_TX, AvalancheTxVoteError, CInv, msg_getd
 from test_framework.p2p import P2PDataStore, P2PTxInvStore, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 QUORUM_NODE_COUNT = 16
 
@@ -39,7 +39,7 @@ class P2PLeakTxTest(BitcoinTestFramework):
     def run_test(self):
         # The block and tx generating node
         self.gen_node = self.nodes[0]
-        self.miniwallet = MiniWallet(self.gen_node)
+        self.miniwallet = NativeMiniWallet(self.gen_node)
 
         self.test_last_inv_sequence()
 

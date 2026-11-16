@@ -27,7 +27,7 @@ from test_framework.messages import (
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class ShortIdPeer(P2PInterface):
@@ -70,7 +70,7 @@ class TxRelayInvShortTest(BitcoinTestFramework):
 
     def test_negotiation(self):
         node = self.nodes[0]
-        self.wallet = MiniWallet(node)
+        self.wallet = NativeMiniWallet(node)
         self.wallet.rescan_utxos()
         self.log.info("Short ids only to peers that negotiate them")
         stock = node.add_p2p_connection(ShortIdPeer(offer=False))
@@ -139,7 +139,7 @@ class TxRelayInvShortTest(BitcoinTestFramework):
         self.connect_nodes(4, 5)
         self.connect_nodes(4, 0)
         self.sync_blocks()
-        wallet = MiniWallet(a)
+        wallet = NativeMiniWallet(a)
         wallet.rescan_utxos()
         for _ in range(30):
             wallet.send_self_transfer(from_node=a)

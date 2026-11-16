@@ -17,7 +17,7 @@ from test_framework.messages import msg_tx
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 FANOUT = 3
 OBSERVERS = 12
@@ -60,7 +60,7 @@ class TxRelayFanoutTest(BitcoinTestFramework):
 
     def test_fanout_count(self):
         node = self.nodes[0]
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
         wallet.rescan_utxos()
         sender = node.add_p2p_connection(P2PInterface())
         observers = [node.add_p2p_connection(InvObserver()) for _ in range(OBSERVERS)]
@@ -96,7 +96,7 @@ class TxRelayFanoutTest(BitcoinTestFramework):
         for a, b in ring_and_chords(self.num_nodes, 8, seed=7):
             self.connect_nodes(a, b)
         self.sync_blocks()
-        wallet = MiniWallet(self.nodes[0])
+        wallet = NativeMiniWallet(self.nodes[0])
         wallet.rescan_utxos()
         # Confirmed coins for every transaction below
         wallet.send_self_transfer_multi(from_node=self.nodes[0], num_outputs=40)
