@@ -304,12 +304,8 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
     }
     FillV2StateRoots(out);
     out.locktime = tx.nLockTime;
+    out.wire_size = uint32_t(::GetSerializeSize(tx));
     if constexpr (kV2Outputs<CTxOut>) {
-        // Lotus V2: the Rust Chronik reports the size of the legacy-shaped
-        // serialization of the converted tx (TxMut::ser_len over the
-        // native-frame output scripts and V2 input scripts), not that of the
-        // native V2 wire; keep its value.
-        out.wire_size = uint32_t(SerializeLegacyTx(out).size());
         // The legacy-shaped serialization of a converted native tx is not
         // its wire form, so keep the node's bytes for /raw-tx of a mempool
         // tx, which has no block file to load them from.
@@ -319,8 +315,6 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
             const auto bytes = MakeUCharSpan(wire);
             out.raw.assign(bytes.begin(), bytes.end());
         }
-    } else {
-        out.wire_size = uint32_t(::GetSerializeSize(tx));
     }
     return out;
 }
@@ -635,7 +629,6 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
                 in.sequence = input.nSequence;
                 tx.inputs.push_back(std::move(in));
             }
-            tx.wire_size = uint32_t(SerializeLegacyTx(tx).size());
             tx.raw = std::move(out.tx.raw);
             out.tx = std::move(tx);
             return out;

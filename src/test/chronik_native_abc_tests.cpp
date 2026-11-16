@@ -132,18 +132,6 @@ template <typename TxOutT> cn::Bytes ExpectedScript(const TxOutT &output) {
     return cn::Bytes(output.scriptPubKey.begin(), output.scriptPubKey.end());
 }
 
-/**
- * Expected Tx::wire_size: the node's serialization size, except on V2 where
- * the adapter keeps the Rust Chronik's size of the legacy-shaped
- * serialization of the converted tx.
- */
-uint32_t ExpectedWireSize(const CTransaction &tx, const cn::Tx &expected) {
-    if constexpr (kV2Outputs) {
-        return uint32_t(cn::SerializeLegacyTx(expected).size());
-    }
-    return uint32_t(::GetSerializeSize(tx));
-}
-
 CBlock AsStored(const BlockManager &blockman, const CBlockIndex &index,
                 const CBlock &block) {
     if constexpr (!kV2Outputs) {
@@ -315,7 +303,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
     }};
     expectedGenesisTx.locktime = 0;
     expectedGenesisTx.wire_size =
-        ExpectedWireSize(*genesisBlock.vtx[0], expectedGenesisTx);
+        uint32_t(::GetSerializeSize(*genesisBlock.vtx[0]));
 
     // 8 magic bytes in block file, +header, +4-byte transaction count, +the
     // coinbase's CompactSize frame length
@@ -426,8 +414,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
                       : cn::Bytes{0x52},
     }};
     expectedTestTx0.locktime = 0;
-    expectedTestTx0.wire_size =
-        ExpectedWireSize(*testBlock.vtx[0], expectedTestTx0);
+    expectedTestTx0.wire_size = uint32_t(::GetSerializeSize(*testBlock.vtx[0]));
 
     cn::Tx expectedTestTx1;
     expectedTestTx1.txid = ToHash(tx1.GetId());
@@ -449,7 +436,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     expectedTestTx1.outputs = {
         {coins_sats - 10000, {0x53}}, {1000, {0x54}}, {0, ToBytes(scriptPad)}};
     expectedTestTx1.locktime = 123;
-    expectedTestTx1.wire_size = ExpectedWireSize(CTransaction(tx1), expectedTestTx1);
+    expectedTestTx1.wire_size = uint32_t(::GetSerializeSize(CTransaction(tx1)));
 
     cn::Tx expectedTestTx2;
     expectedTestTx2.txid = ToHash(tx2.GetId());
@@ -474,7 +461,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_detailled, TestChain100Setup) {
     };
     expectedTestTx2.outputs = {{coins_sats - 30000, {0x55}}, {0, ToBytes(scriptPad)}};
     expectedTestTx2.locktime = tx2.nLockTime;
-    expectedTestTx2.wire_size = ExpectedWireSize(CTransaction(tx2), expectedTestTx2);
+    expectedTestTx2.wire_size = uint32_t(::GetSerializeSize(CTransaction(tx2)));
 
     const uint32_t expectedDataPos =
         WITH_LOCK(::cs_main, return tip.nDataPos);
