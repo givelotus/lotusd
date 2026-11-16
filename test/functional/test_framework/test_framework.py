@@ -1367,13 +1367,11 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             # A native cache pays the keyhash addresses of the same keys and
             # the native OP_TRUE address, which NativeMiniWallet spends.
             if native:
-                from .avatools import native_stake_address
-                from .messages import lotus_v2_branch_leaf
-                from .v7tx import V2_OP_TRUE, regtest_native_address
+                from .v7tx import ADDRESS_NATIVE_OP_TRUE, native_keyhash_address
 
                 gen_addresses = [
-                    native_stake_address(k.key) for k in TestNode.PRIV_KEYS
-                ][:3] + [regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE))]
+                    native_keyhash_address(k.key) for k in TestNode.PRIV_KEYS
+                ][:3] + [ADDRESS_NATIVE_OP_TRUE]
             else:
                 gen_addresses = [k.address for k in TestNode.PRIV_KEYS][:3] + [
                     ADDRESS_ECREG_P2SH_OP_TRUE

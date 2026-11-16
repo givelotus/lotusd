@@ -301,6 +301,13 @@ class TestNode:
         )
         return self.PRIV_KEYS[self.index]
 
+    def get_deterministic_native_address(self):
+        """The native keyhash address of get_deterministic_priv_key(), which
+        the node's wallet owns once the framework has imported that key."""
+        from .v7tx import native_keyhash_address
+
+        return native_keyhash_address(self.get_deterministic_priv_key().key)
+
     def _node_msg(self, msg: str) -> str:
         """Return a modified msg that identifies this node by its index as a debugging aid."""
         return f"[node {self.index}] {msg}"
