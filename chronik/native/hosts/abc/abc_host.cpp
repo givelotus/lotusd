@@ -263,14 +263,17 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
         out.outputs.push_back(ConvertOutput(output));
     }
     out.locktime = tx.nLockTime;
+    out.wire_size = uint32_t(::GetSerializeSize(tx));
     if constexpr (kV2Outputs<CTxOut>) {
-        // Lotus V2: the Rust Chronik reports the size of the legacy-shaped
-        // serialization of the converted tx (TxMut::ser_len over the
-        // native-frame output scripts and V2 input scripts), not that of the
-        // native V2 wire; keep its value.
-        out.wire_size = uint32_t(SerializeLegacyTx(out).size());
-    } else {
-        out.wire_size = uint32_t(::GetSerializeSize(tx));
+        // The legacy-shaped serialization of a converted native tx is not
+        // its wire form, so keep the node's bytes for /raw-tx of a mempool
+        // tx, which has no block file to load them from.
+        if (tx.nVersion == 7) {
+            DataStream wire{};
+            wire << tx;
+            const auto bytes = MakeUCharSpan(wire);
+            out.raw.assign(bytes.begin(), bytes.end());
+        }
     }
     return out;
 }
