@@ -12,8 +12,7 @@ are kept in the mempool and frozen again on the new tip.
 """
 import time
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
-from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, PAYOUT_ADDRESS, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -292,7 +291,7 @@ class SnowstormBlockTest(SnowstormMesh, BitcoinTestFramework):
         short_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
         assert txid in node0.getblock(short_hash, 1)["tx"]
         # The framework has keys for the first nodes only.
-        long_hashes = self.generatetoaddress(other_side, 2, ADDRESS_ECREG_UNSPENDABLE,
+        long_hashes = self.generatetoaddress(other_side, 2, PAYOUT_ADDRESS,
                                              sync_fun=self.no_op)
         self.connect_mesh(range(MESH))
         self.wait_until(lambda: all(n.getbestblockhash() == long_hashes[-1]

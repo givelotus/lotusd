@@ -18,11 +18,10 @@ clears everything.
 import threading
 import time
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.authproxy import JSONRPCException
 from test_framework.messages import NODE_NETWORK, NODE_TXRELAY_SHORTIDS
 from test_framework.p2p import P2PInterface
-from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, SnowstormMesh
+from test_framework.snowstorm import MESH_ARGS, MESH_SIZE, PAYOUT_ADDRESS, SnowstormMesh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -199,7 +198,7 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         self.wait_until(lambda: off.getbestblockhash() == block, timeout=60)
         assert_equal(off.getrawmempool(), [])
         # The framework has keys for the first nodes only.
-        block = self.generatetoaddress(off, 1, ADDRESS_ECREG_UNSPENDABLE,
+        block = self.generatetoaddress(off, 1, PAYOUT_ADDRESS,
                                        sync_fun=self.no_op)[0]
         self.wait_until(lambda: all(
             n.getbestblockhash() == block for n in self.nodes), timeout=60)
@@ -255,7 +254,7 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         self.log_state("after-arrival")
 
         self.log.info("A block leaving them unconfirmed puts it back in step")
-        self.generateblock(self.nodes[0], output=ADDRESS_ECREG_UNSPENDABLE,
+        self.generateblock(self.nodes[0], output=PAYOUT_ADDRESS,
                            transactions=[], sync_fun=self.no_op)
         tip = self.nodes[0].getbestblockhash()
         self.wait_until(lambda: all(
@@ -364,7 +363,7 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         if not {one["txid"], two["txid"]} & set(self.nodes[0].getblock(block)["tx"]):
             self.log.info("A block made by ordinary selection settles it")
             block = self.generateblock(
-                self.nodes[0], output=ADDRESS_ECREG_UNSPENDABLE,
+                self.nodes[0], output=PAYOUT_ADDRESS,
                 transactions=[one["hex"]], sync_fun=self.no_op)["hash"]
             self.wait_until(lambda: all(
                 n.getbestblockhash() == block and self.info(n)["tip"] == block
@@ -406,7 +405,7 @@ class SnowstormScenariosTest(SnowstormMesh, BitcoinTestFramework):
         parked_node.disconnect_p2ps()
 
         competing = self.generateblock(
-            parked_node, output=ADDRESS_ECREG_UNSPENDABLE, transactions=[],
+            parked_node, output=PAYOUT_ADDRESS, transactions=[],
             sync_fun=self.no_op)["hash"]
         assert_equal(parked_node.getbestblockhash(), competing)
         self.wait_until(

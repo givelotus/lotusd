@@ -21,9 +21,9 @@ import os
 import struct
 import time
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.snowstorm import (
     MESH_ARGS,
+    PAYOUT_ADDRESS,
     SAMPLE_SIZE,
     SnowstormMesh,
     SnowstormPeer,
@@ -243,7 +243,7 @@ class SnowstormHostileTest(SnowstormMesh, BitcoinTestFramework):
         victim = self.nodes[self.victim]
         if empty:
             block_hash = self.generateblock(
-                self.nodes[0], output=ADDRESS_ECREG_UNSPENDABLE, transactions=[],
+                self.nodes[0], output=PAYOUT_ADDRESS, transactions=[],
                 sync_fun=self.no_op)["hash"]
         else:
             block_hash = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]

@@ -18,15 +18,19 @@ from concurrent.futures import ThreadPoolExecutor
 
 from test_framework import p2p
 from test_framework.authproxy import JSONRPCException
-from test_framework.messages import msg_sendinvshort
+from test_framework.messages import lotus_v2_branch_leaf, msg_sendinvshort
 from test_framework.p2p import NetworkThread, P2PInterface
 from test_framework.util import assert_equal
+from test_framework.v7tx import regtest_native_address
 
 #: The core polls this many peers a round, and needs that many outbound ones.
 SAMPLE_SIZE = 37
 #: The smallest network where every node can have that many.
 MESH_SIZE = SAMPLE_SIZE + 1
 TXRELAY_SNOWSTORM = 1 << 16
+#: A coinbase payout for nodes the framework holds no key for. A V2 coinbase must
+#: pay a native address; this one pays the OP_TRUE branch leaf.
+PAYOUT_ADDRESS = regtest_native_address(lotus_v2_branch_leaf(b"\x4e"))
 #: ssstate flags: past initial block download, and wanting no announcements.
 STATE_READY = 1 << 0
 STATE_EXCLUSIVE = 1 << 1
