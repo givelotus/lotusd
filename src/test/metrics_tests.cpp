@@ -11,6 +11,7 @@
 #include <protocol.h>
 #include <script/script.h>
 #include <txmempool.h>
+#include <util/bounded_task_queue.h>
 #include <util/fs.h>
 
 #include <test/util/setup_common.h>
@@ -287,6 +288,54 @@ BOOST_AUTO_TEST_CASE(constant_labels) {
     // The registry's own metric takes its prefix and the labels too
     BOOST_CHECK(r.find("\nns_metrics_dropped_samples_total{client=\"d\",q="
                        "\"a\\\"b\"} 0\n") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(function_counter_divisor) {
+    Registry reg;
+    std::atomic<uint64_t> nanos{1'500'000'000}, count{7};
+    reg.Add(std::make_unique<FunctionCounter>(
+        "wait_seconds_total", "W.", [&] { return nanos.load(); }, 1e9));
+    reg.Add(std::make_unique<FunctionCounter>("events_total", "E.",
+                                              [&] { return count.load(); }));
+    const std::string r{reg.Render()};
+    BOOST_CHECK(r.find("\nwait_seconds_total 1.5\n") != std::string::npos);
+    BOOST_CHECK(r.find("\nevents_total 7\n") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(chronik_queue_metrics) {
+    // Chronik's queue counters, as /metrics shows them.
+    BoundedTaskQueueStats &q{node::ChronikQueueStats()};
+    q.enqueued = 10;
+    q.lock_wait_ns = 250'000'000;
+    q.full_waits = 2;
+    q.full_wait_ns = 3'000'000'000;
+    q.depth = 4;
+    q.depth_peak = 9;
+    q.depth_sum = 35;
+    q.tasks_run = 6;
+    q.task_ns = 1'200'000'000;
+    node::NodeMetrics m{{}};
+    const std::string r{m.registry.Render()};
+    const auto has{[&](const std::string &name, const std::string &value) {
+        BOOST_CHECK_MESSAGE(r.find("\n" + node::MetricName(name) + " " + value +
+                                   "\n") != std::string::npos,
+                            name);
+    }};
+    has("chronik_queue_events_total", "10");
+    has("chronik_queue_lock_wait_seconds_total", "0.25");
+    has("chronik_queue_full_waits_total", "2");
+    has("chronik_queue_full_wait_seconds_total", "3");
+    has("chronik_queue_depth", "4");
+    has("chronik_queue_depth_peak", "9");
+    has("chronik_queue_depth_at_enqueue_total", "35");
+    has("chronik_queue_tasks_total", "6");
+    has("chronik_queue_task_seconds_total", "1.2");
+    // Leave the process-wide counters as other tests expect them
+    for (auto *c :
+         {&q.enqueued, &q.lock_wait_ns, &q.full_waits, &q.full_wait_ns,
+          &q.depth, &q.depth_peak, &q.depth_sum, &q.tasks_run, &q.task_ns}) {
+        c->store(0);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(node_metric_names_and_labels) {
