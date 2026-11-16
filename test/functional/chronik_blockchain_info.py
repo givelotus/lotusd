@@ -5,10 +5,10 @@
 Test Chronik's /blockchain-info endpoint.
 """
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.blocktools import GENESIS_BLOCK_HASH
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 
 
 class ChronikBlockchainInfoTest(BitcoinTestFramework):
@@ -32,7 +32,7 @@ class ChronikBlockchainInfoTest(BitcoinTestFramework):
             ),
         )
 
-        block_hashes = self.generatetoaddress(node, 12, ADDRESS_ECREG_UNSPENDABLE)
+        block_hashes = self.generatetoaddress(node, 12, ADDRESS_NATIVE_UNSPENDABLE)
 
         assert_equal(
             chronik.blockchain_info().ok(),
