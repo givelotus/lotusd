@@ -1293,18 +1293,26 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """Initialize a pre-mined blockchain for use by the test.
 
         Create a cache of a 199-block-long chain
-        Afterward, create num_nodes copies from the cache."""
+        Afterward, create num_nodes copies from the cache.
+
+        Tests that mine version 7 coinbases share a cache of version 7
+        coinbases, in the native subdirectory of the cache directory; the
+        tests on the legacy coinbase list share one of legacy coinbases."""
 
         # Use node 0 to create the cache for all other nodes
         CACHE_NODE_ID = 0
-        cache_node_dir = get_datadir_path(self.options.cachedir, CACHE_NODE_ID)
+        native = util.REGTEST_COINBASE_VERSION == 7
+        cache_dir = self.options.cachedir
+        if native:
+            cache_dir = os.path.join(cache_dir, "native")
+        cache_node_dir = get_datadir_path(cache_dir, CACHE_NODE_ID)
         assert self.num_nodes <= MAX_NODES
 
         if not os.path.isdir(cache_node_dir):
             self.log.debug(f"Creating cache directory {cache_node_dir}")
 
             initialize_datadir(
-                self.options.cachedir,
+                cache_dir,
                 CACHE_NODE_ID,
                 self.chain,
                 self.disable_autoconnect,
@@ -1356,9 +1364,20 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             # old tip age).
             # This is needed so that we are out of IBD when the test starts,
             # see the tip age check in IsInitialBlockDownload().
-            gen_addresses = [k.address for k in TestNode.PRIV_KEYS][:3] + [
-                ADDRESS_ECREG_P2SH_OP_TRUE
-            ]
+            # A native cache pays the keyhash addresses of the same keys and
+            # the native OP_TRUE address, which NativeMiniWallet spends.
+            if native:
+                from .avatools import native_stake_address
+                from .messages import lotus_v2_branch_leaf
+                from .v7tx import V2_OP_TRUE, regtest_native_address
+
+                gen_addresses = [
+                    native_stake_address(k.key) for k in TestNode.PRIV_KEYS
+                ][:3] + [regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE))]
+            else:
+                gen_addresses = [k.address for k in TestNode.PRIV_KEYS][:3] + [
+                    ADDRESS_ECREG_P2SH_OP_TRUE
+                ]
             assert_equal(len(gen_addresses), 4)
             for i in range(8):
                 self.generatetoaddress(
