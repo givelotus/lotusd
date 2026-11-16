@@ -5,7 +5,6 @@
 Test Chronik's /block endpoint.
 """
 
-from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE, ADDRESS_ECREG_UNSPENDABLE
 from test_framework.blocktools import (
     COINBASE_MATURITY,
     GENESIS_BLOCK_HASH,
@@ -14,6 +13,7 @@ from test_framework.blocktools import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.v7tx import ADDRESS_NATIVE_OP_TRUE, ADDRESS_NATIVE_UNSPENDABLE
 
 
 class ChronikBlockTest(BitcoinTestFramework):
@@ -76,7 +76,7 @@ class ChronikBlockTest(BitcoinTestFramework):
 
         # Generate 100 blocks, verify they form a chain
         block_hashes = [GENESIS_BLOCK_HASH] + self.generatetoaddress(
-            node, COINBASE_MATURITY, ADDRESS_ECREG_P2SH_OP_TRUE
+            node, COINBASE_MATURITY, ADDRESS_NATIVE_OP_TRUE
         )
 
         expected_proto_blocks = []
@@ -123,7 +123,7 @@ class ChronikBlockTest(BitcoinTestFramework):
             chronik.block(block_hashes[i]).ok()
 
         # Mine fork block and check it connects
-        fork_hash = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[0]
+        fork_hash = self.generatetoaddress(node, 1, ADDRESS_NATIVE_UNSPENDABLE)[0]
 
         proto_block = chronik.block(50).ok()
         assert_equal(
