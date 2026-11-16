@@ -10,7 +10,6 @@ use std::{
 use abc_rust_error::{Report, Result};
 use bitcoinsuite_core::{
     block::BlockHash,
-    ser::BitcoinSer,
     tx::{OutPoint, SpentBy, Tx, TxId},
 };
 use chronik_db::groups::decode_v2_output_script;
@@ -169,7 +168,7 @@ pub(crate) fn make_tx_proto(params: MakeTxProtoParams<'_>) -> proto::Tx {
             None => proto::TokenStatus::NonToken as _,
         },
         time_first_seen: params.time_first_seen,
-        size: tx.ser_len() as u32,
+        size: tx.wire_size(),
         is_coinbase: params.is_coinbase,
         is_final: params.is_final_preconsensus
             || params.block.is_some_and(|block| {

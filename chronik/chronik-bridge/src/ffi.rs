@@ -111,6 +111,8 @@ mod ffi_inner {
         pub outputs: Vec<TxOutput>,
         /// Locktime of the tx.
         pub locktime: u32,
+        /// Serialized size of the tx, as the node serializes it.
+        pub wire_size: u32,
     }
 
     /// COutPoint, pointing to a coin being spent.

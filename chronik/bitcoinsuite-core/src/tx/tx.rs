@@ -41,6 +41,9 @@ use crate::{
 pub struct Tx {
     txid: TxId,
     tx: TxMut,
+    /// The node's serialized size of a native tx, whose projection in `tx`
+    /// serializes to other bytes.
+    native_wire_size: Option<u32>,
 }
 
 /// Bitcoin transaction. Mutable version of [`Tx`], like CMutableTransaction.
@@ -158,7 +161,24 @@ impl Tx {
         if tx.version == 7 {
             tx.native_txid = Some(txid);
         }
-        Tx { txid, tx }
+        Tx {
+            txid,
+            tx,
+            native_wire_size: None,
+        }
+    }
+
+    /// Set the node's serialized size of a native tx.
+    pub fn with_native_wire_size(mut self, size: u32) -> Self {
+        self.native_wire_size = Some(size);
+        self
+    }
+
+    /// Serialized size of the tx: the node's size for a native tx, or else
+    /// the size of its serialization.
+    pub fn wire_size(&self) -> u32 {
+        self.native_wire_size
+            .unwrap_or_else(|| self.tx.ser_len() as u32)
     }
 
     /// [`TxId`] of this [`Tx`].
