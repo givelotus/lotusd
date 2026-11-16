@@ -21,6 +21,7 @@ from test_framework.util import (
     get_rpc_proxy,
     uint256_hex,
 )
+from test_framework.v7tx import coinbase_output_pays_script
 
 QUORUM_NODE_COUNT = 16
 # V2 pays 25% of the coinbase to staking rewards (v2/042).
@@ -218,9 +219,10 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
             )
             / XEC,
         )
-        assert_equal(
+        assert coinbase_output_pays_script(
             coinbase["vout"][-1]["scriptPubKey"]["hex"],
-            "76a914000000000000000000000000000000000000000088ac",
+            int(coinbase["vout"][-1]["value"] * XEC),
+            bytes.fromhex("76a914000000000000000000000000000000000000000088ac"),
         )
 
         self.log.info("Override the staking reward via RPC")
@@ -359,18 +361,18 @@ class AbcMiningStakingRewardsTest(BitcoinTestFramework):
 
         for _ in range(50):
             block = create_block(tmpl=gbt)
-            staking_reward_amount = staking_share(gbt["coinbasevalue"])
             block.vtx[0].vout.append(
                 CTxOut(
-                    staking_reward_amount,
+                    0,
                     bytes.fromhex("76a914000000000000000000000000000000000000000088ac"),
                 )
             )
             # This coinbase is not the template's: claim what its own size
-            # allows.
-            block.vtx[0].vout[0].nValue = (
-                coinbase_claim(block, gbt["height"]) - staking_reward_amount
-            )
+            # allows, and pay the staking share of that claim.
+            claim = coinbase_claim(block, gbt["height"])
+            staking_reward_amount = staking_share(claim)
+            block.vtx[0].vout[-1].nValue = staking_reward_amount
+            block.vtx[0].vout[0].nValue = claim - staking_reward_amount
             block.hashMerkleRoot = block.calc_merkle_root()
             block.solve()
 
