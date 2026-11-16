@@ -12,6 +12,7 @@ from test_framework.messages import (
     XEC,
     AvalancheTxVoteError,
     AvalancheVoteError,
+    CBlock,
     CTransaction,
     FromHex,
 )
@@ -27,7 +28,7 @@ from test_framework.util import (
     chronik_sub_txid,
     uint256_hex,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 QUORUM_NODE_COUNT = 16
 
@@ -162,7 +163,14 @@ class ChronikWsTest(BitcoinTestFramework):
 
         def coinbase_data_from_block(blockhash):
             coinbase = node.getblock(blockhash, 2)["tx"][0]
-            coinbase_scriptsig = bytes.fromhex(coinbase["vin"][0]["coinbase"])
+            # Chronik shows a version 7 coinbase input's coinbase data, which
+            # getblock's "coinbase" field (the input's empty scriptSig) omits.
+            raw = FromHex(CBlock(), node.getblock(blockhash, 0)).vtx[0].vin[0]
+            coinbase_scriptsig = bytes(
+                raw.vCoinbaseData
+                if coinbase["version"] == 7
+                else bytes.fromhex(coinbase["vin"][0]["coinbase"])
+            )
             coinbase_outputs = [
                 {
                     "sats": int(txout["value"] * XEC),
@@ -196,8 +204,12 @@ class ChronikWsTest(BitcoinTestFramework):
 
         self.log.info("Testing the subscription to a txid")
 
-        # Mature some coinbase outputs
-        wallet = MiniWallet(node)
+        # Mature some coinbase outputs. The wallet's address is the one the
+        # invalidated tip paid, so move the clock on: an identical block would
+        # be the invalid one.
+        wallet = NativeMiniWallet(node)
+        now += 1
+        node.setmocktime(now)
         tip = self.generate(wallet, 101)[-1]
         self.wait_until(lambda: has_finalized_tip(tip))
 
