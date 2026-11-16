@@ -140,6 +140,32 @@ def v2_op_true_txout(value):
     return v2_txout(value, lotus_v2_branch_leaf(V2_OP_TRUE))
 
 
+def v0_leaf_txout(value, script):
+    """The V2 output a version 7 coinbase pays a payee named by script (the
+    node's V0LeafOutput): one version 0 leaf over the script, unspendable
+    with no paths when the script starts with OP_RETURN."""
+    script = bytes(script)
+    burn = script[:1] == b"\x6a"
+    txout = v2_txout(value, lotus_v2_branch_leaf(script))
+    if burn:
+        txout.nFlags = 2
+        txout.vPaths = []
+        txout.scriptPubKey = _lotus_v2_encode_output(
+            (2, value, b"\x00" * 32, txout.vBranches, [])
+        )
+    return txout
+
+
+def coinbase_output_pays_script(script_hex, value, script):
+    """Whether a coinbase output, given as its scriptPubKey hex and value in
+    satoshis, pays script: a legacy output holds the script itself, a V2
+    output is its version 0 leaf output (CoinbaseOutputPaysScript)."""
+    return script_hex in (
+        bytes(script).hex(),
+        v0_leaf_txout(value, script).scriptPubKey.hex(),
+    )
+
+
 def v7_input(prevout, script=b"", arguments=None, sequence=SEQUENCE_FINAL):
     """A version 7 spend input with one witness and no siblings."""
     txin = CTxIn(prevout, b"", sequence)
