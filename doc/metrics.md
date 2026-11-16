@@ -260,6 +260,21 @@ The MinHash series describe an unauthenticated similarity hint only.
 | `fullnode_chronik_ws_subscriptions` | gauge | | 1 | Active WebSocket subscriptions over all connections. |
 | `fullnode_chronik_indexed_height` | gauge | | 1 | Height of the last block Chronik indexed (0 without Chronik). |
 | `fullnode_chronik_lag_blocks` | gauge | | 1 | Blocks the index is behind the chain tip, at scrape time. |
+| `fullnode_chronik_queue_events_total` | counter | | 1 | Events (transactions, blocks, finalizations) Chronik's queue accepted from the validation event thread. |
+| `fullnode_chronik_queue_lock_wait_seconds_total` | counter | | 1 | Time that thread waited for the queue's lock. |
+| `fullnode_chronik_queue_full_waits_total` | counter | | 1 | Events that found the queue full, so that the thread waited for Chronik. |
+| `fullnode_chronik_queue_full_wait_seconds_total` | counter | | 1 | Time that thread waited for room in the full queue. |
+| `fullnode_chronik_queue_depth` | gauge | | 1 | Events in the queue, waiting or being indexed, at scrape time. |
+| `fullnode_chronik_queue_depth_peak` | gauge | | 1 | Most events the queue held at once. |
+| `fullnode_chronik_queue_depth_at_enqueue_total` | counter | | 1 | Sum of the depth just after each accepted event; over `events_total`, the average depth. |
+| `fullnode_chronik_queue_tasks_total` | counter | | 1 | Events Chronik finished indexing. |
+| `fullnode_chronik_queue_task_seconds_total` | counter | | 1 | Time Chronik's worker spent indexing them; over `tasks_total`, the time per event. |
+
+The queue counters separate the cost of handing events to Chronik (lock and
+full-queue waits on the validation event thread) from the cost of indexing
+them (task time on Chronik's worker). They are relaxed atomics that the queue
+updates where it already holds its lock or runs a task, and the lock wait reads
+the clock only when the lock was contended.
 
 
 ### Native Chronik observation boundaries
