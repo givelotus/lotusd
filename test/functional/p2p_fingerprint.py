@@ -66,7 +66,7 @@ class P2PFingerprintTest(BitcoinTestFramework):
 
         # Generating a chain of 10 blocks
         block_hashes = self.generatetoaddress(
-            self.nodes[0], 10, self.nodes[0].get_deterministic_priv_key().address
+            self.nodes[0], 10, self.nodes[0].get_deterministic_native_address()
         )
 
         # Create longer chain starting 2 blocks before current tip
@@ -99,7 +99,7 @@ class P2PFingerprintTest(BitcoinTestFramework):
         self.nodes[0].setmocktime(0)
         block_hash = int(
             self.generatetoaddress(
-                self.nodes[0], 1, self.nodes[0].get_deterministic_priv_key().address
+                self.nodes[0], 1, self.nodes[0].get_deterministic_native_address()
             )[-1],
             16,
         )
