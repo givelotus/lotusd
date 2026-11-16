@@ -5,12 +5,12 @@
 Test Chronik's /header and /headers endpoints.
 """
 
-from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE, ADDRESS_ECREG_UNSPENDABLE
 from test_framework.blocktools import GENESIS_BLOCK_HASH, GENESIS_BLOCK_HEADER
 from test_framework.merkle import merkle_root_and_branch
 from test_framework.messages import CBlockHeader, FromHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, hex_to_be_bytes
+from test_framework.v7tx import ADDRESS_NATIVE_OP_TRUE, ADDRESS_NATIVE_UNSPENDABLE
 
 NUM_HEADERS = 10
 
@@ -109,7 +109,7 @@ class ChronikHeaderTest(BitcoinTestFramework):
         self.log.info("Mine blocks and test the endpoints")
         # Generate blocks, verify they form a chain
         block_hashes = [GENESIS_BLOCK_HASH] + self.generatetoaddress(
-            node, NUM_HEADERS, ADDRESS_ECREG_P2SH_OP_TRUE
+            node, NUM_HEADERS, ADDRESS_NATIVE_OP_TRUE
         )
 
         # Get the headers via RPC and compare them to the ones returned by chronik
@@ -228,7 +228,7 @@ class ChronikHeaderTest(BitcoinTestFramework):
         )
 
         self.log.info("Mine a fork block and check it connects")
-        fork_hash = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[0]
+        fork_hash = self.generatetoaddress(node, 1, ADDRESS_NATIVE_UNSPENDABLE)[0]
         assert fork_hash != block_hashes[NUM_HEADERS // 2]
 
         proto_header = chronik.block_header(NUM_HEADERS // 2).ok()
@@ -248,7 +248,7 @@ class ChronikHeaderTest(BitcoinTestFramework):
         block_hashes = (
             block_hashes[: NUM_HEADERS // 2]
             + [fork_hash]
-            + self.generatetoaddress(node, NUM_HEADERS, ADDRESS_ECREG_P2SH_OP_TRUE)
+            + self.generatetoaddress(node, NUM_HEADERS, ADDRESS_NATIVE_OP_TRUE)
         )
         block_hashes_bytes = [hex_to_be_bytes(h) for h in block_hashes]
         new_num_headers = len(block_hashes_bytes)
