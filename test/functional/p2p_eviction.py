@@ -33,7 +33,7 @@ from test_framework.p2p import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 from test_framework.wallet_util import bytes_to_wif
 
 
@@ -78,7 +78,7 @@ class P2PEvict(BitcoinTestFramework):
         protected_peers = set()
         current_peer = -1
         node = self.nodes[0]
-        self.wallet = MiniWallet(node)
+        self.wallet = NativeMiniWallet(node)
 
         self.log.info(
             "Create 4 peers and protect them from eviction by sending us a block"
