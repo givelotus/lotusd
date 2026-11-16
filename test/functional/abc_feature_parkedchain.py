@@ -166,13 +166,15 @@ class ParkedChainTest(BitcoinTestFramework):
             self.generatetoaddress(
                 parking_node,
                 nblocks=depth - 1,
-                address=parking_node.getnewaddress(label="coinbase"),
+                address=parking_node.getnewaddress(
+                    label="coinbase", address_type="native"
+                ),
                 sync_fun=self.no_op,
             )
             self.generatetoaddress(
                 node,
                 nblocks=depth,
-                address=node.getnewaddress(label="coinbase"),
+                address=node.getnewaddress(label="coinbase", address_type="native"),
                 sync_fun=self.no_op,
             )
             # extra block should now find themselves parked
@@ -207,7 +209,11 @@ class ParkedChainTest(BitcoinTestFramework):
             with parking_node.assert_debug_log(["Park block"]):
                 # Also waits for chain sync
                 self.generatetoaddress(
-                    node, nblocks=20, address=node.getnewaddress(label="coinbase")
+                    node,
+                    nblocks=20,
+                    address=node.getnewaddress(
+                        label="coinbase", address_type="native"
+                    ),
                 )
         except AssertionError as exc:
             # good, we want an absence of "Park block" messages
@@ -222,7 +228,7 @@ class ParkedChainTest(BitcoinTestFramework):
         self.generatetoaddress(
             node,
             nblocks=5,
-            address=node.getnewaddress(label="coinbase"),
+            address=node.getnewaddress(label="coinbase", address_type="native"),
             sync_fun=self.no_op,
         )
         wait_for_parked_block(node.getbestblockhash())
