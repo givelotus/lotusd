@@ -5983,5 +5983,189 @@ BOOST_AUTO_TEST_CASE(a_batch_of_arrivals_reaches_the_w_they_reach_one_at_a_time)
     BOOST_CHECK(item_of(single, id_of(n)).preference == Preference::out);
 }
 
+/** §8.2 (v5.41): the simulator changes a preference only when a counter is incremented and then exceeds
+ * the other (sim 1445-1451). I leads at 1/0 when L takes the role and stores it OUT (sim 4754). A tally
+ * with no IN increment leaves it OUT, so when L is voted OUT neither is in W, as in the simulator. */
+BOOST_AUTO_TEST_CASE(a_displaced_incumbent_stays_out_while_its_counters_lead) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto incumbent = spender(1, shared), later = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{incumbent, 1}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{later, 2}, 2}, 0);
+    Time now = 0;
+    const auto split = [&](const std::vector<ShortId> &both, const std::vector<ShortId> &one) {
+        std::vector<std::vector<ShortId>> votes(18, both);
+        votes.insert(votes.end(), 18, one);
+        return votes;
+    };
+    vote_round(node, now, std::vector<std::vector<ShortId>>(36, sorted_ids({incumbent, later, anchor})));
+    for (int i = 0; i < 6 && !body_of(node.stats(), later).incumbent; ++i) {
+        vote_round(node, now, split(sorted_ids({incumbent, later, anchor}), sorted_ids({later, anchor})));
+    }
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, later).incumbent);
+    BOOST_REQUIRE_GT(item_of(stats, id_of(incumbent)).count_in, item_of(stats, id_of(incumbent)).count_out);
+    BOOST_REQUIRE(item_of(stats, id_of(incumbent)).preference == Preference::out);
+    BOOST_REQUIRE(item_of(stats, id_of(later)).finality == Finality::none);
+    // I tied again, a tally with no increment, and L voted NO.
+    vote_round(node, now, split(sorted_ids({incumbent, anchor}), sorted_ids({anchor})));
+    stats = node.stats();
+    BOOST_CHECK(item_of(stats, id_of(incumbent)).preference == Preference::out);
+    BOOST_CHECK(!body_of(stats, incumbent).effective_in);
+    // L voted OUT, I tied.
+    for (int i = 0; i < 20 && item_of(node.stats(), id_of(later)).preference == Preference::in; ++i) {
+        vote_round(node, now, split(sorted_ids({incumbent, anchor}), sorted_ids({anchor})));
+    }
+    stats = node.stats();
+    BOOST_REQUIRE(item_of(stats, id_of(later)).preference == Preference::out);
+    BOOST_CHECK(item_of(stats, id_of(incumbent)).preference == Preference::out);
+    BOOST_CHECK(!body_of(stats, incumbent).effective_in);
+    BOOST_CHECK(!body_of(stats, later).effective_in);
+    BOOST_CHECK(stats.working_root == root_of({anchor}));
+}
+/** §8.2 (v5.41): the same rule outside a conflict. I is displaced at 2/0, L leaves, and a tally that
+ * increments only I's OUT counter, to 2/1, leaves I stored OUT: no increment overtook. */
+BOOST_AUTO_TEST_CASE(a_displaced_body_stays_out_after_its_rival_leaves) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto incumbent = spender(1, shared), later = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{incumbent, 1}, {anchor, 3}}), 0);
+    node.apply(TxAdmitted{{later, 2}, 2}, 0);
+    Time now = 0;
+    const auto split = [&](const std::vector<ShortId> &both, const std::vector<ShortId> &one) {
+        std::vector<std::vector<ShortId>> votes(18, both);
+        votes.insert(votes.end(), 18, one);
+        return votes;
+    };
+    for (int i = 0; i < 2; ++i) vote_round(node, now, std::vector<std::vector<ShortId>>(36, sorted_ids({incumbent, later, anchor})));
+    for (int i = 0; i < 6 && !body_of(node.stats(), later).incumbent; ++i) {
+        vote_round(node, now, split(sorted_ids({incumbent, later, anchor}), sorted_ids({later, anchor})));
+    }
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, later).incumbent);
+    BOOST_REQUIRE(item_of(stats, id_of(incumbent)).preference == Preference::out);
+    const auto in_before = item_of(stats, id_of(incumbent)).count_in, out_before = item_of(stats, id_of(incumbent)).count_out;
+    BOOST_REQUIRE_GT(in_before, out_before + 1);
+    node.apply(removal(later, 2, 3), now);
+    vote_round(node, now, std::vector<std::vector<ShortId>>(36, sorted_ids({anchor})));
+    stats = node.stats();
+    BOOST_REQUIRE_EQUAL(item_of(stats, id_of(incumbent)).count_in, in_before);
+    BOOST_REQUIRE_EQUAL(item_of(stats, id_of(incumbent)).count_out, out_before + 1);
+    BOOST_CHECK(item_of(stats, id_of(incumbent)).preference == Preference::out);
+    BOOST_CHECK(!body_of(stats, incumbent).effective_in);
+    BOOST_CHECK(stats.working_root == root_of({anchor}));
+}
+/** §8.5 (v5.41): a refused ID R that takes the inputs of a body B of its TxId (§3.1) gains rivals with no
+ * arrival of its own. It arrives against them then: R, active and FINAL-in, takes the role from S, the
+ * open incumbent on that outpoint, so two direct rivals never both hold it. */
+BOOST_AUTO_TEST_CASE(a_refused_id_that_takes_inputs_arrives_against_its_new_rivals) {
+    auto node = connected_node(PEERS);
+    const auto common = tx(1), stranger = tx(2);
+    const std::vector<OutPointKey> inputs(stranger->spent_inputs().begin(), stranger->spent_inputs().end());
+    const TxHandle variant = std::make_shared<Body>(2, inputs, 1);
+    const TxHandle rival = std::make_shared<Body>(9, inputs);
+    BOOST_REQUIRE(variant->txid() == stranger->txid());
+    node.apply(tip_event({{common, 1}}), 0);
+    Time now = 0;
+    const auto fetch = final_in_stranger(node, now, common, stranger);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::policy), ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    node.apply(TxAdmitted{{rival, 5}, 2}, ++now);
+    // S holds the role internally; Stats shows it once S has a rival.
+    BOOST_REQUIRE(body_of(node.stats(), rival).body_class == BodyClass::open);
+    node.apply(TxAdmitted{{variant, 6}, 3}, ++now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.refused_ids == std::vector<ShortId>{id_of(stranger)});
+    BOOST_CHECK(!body_of(stats, rival).incumbent);
+    BOOST_CHECK(!body_of(stats, variant).incumbent);
+}
+/** §8.5 (v5.41): a refused ID's own body brings its inputs, and with them rivals, to the member it
+ * replaces. The member, FINAL-in, arrives against them and takes the role from the open incumbent S. */
+BOOST_AUTO_TEST_CASE(a_refused_ids_body_arrives_against_the_rivals_it_brings) {
+    auto node = connected_node(PEERS);
+    const auto common = tx(1), stranger = tx(2);
+    const std::vector<OutPointKey> inputs(stranger->spent_inputs().begin(), stranger->spent_inputs().end());
+    const TxHandle rival = std::make_shared<Body>(9, inputs);
+    node.apply(tip_event({{common, 1}}), 0);
+    Time now = 0;
+    const auto fetch = final_in_stranger(node, now, common, stranger);
+    node.apply(refused_outcome(fetch, stranger, RefusalReason::policy), ++now);
+    BOOST_REQUIRE(node.last_error() == ApiError::ok);
+    node.apply(TxAdmitted{{rival, 5}, 2}, ++now);
+    BOOST_REQUIRE(body_of(node.stats(), rival).body_class == BodyClass::open);
+    node.apply(TxAdmitted{{stranger, 7}, 3}, ++now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(stats.refused_ids.empty());
+    BOOST_REQUIRE(body_of(stats, stranger).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, stranger).incumbent);
+    BOOST_CHECK(!body_of(stats, rival).incumbent);
+}
+/** §8.5 (v5.41): bodies one disclosure frame activates arrive in admission order, lower incarnation then
+ * lower key, not by ShortId, which a sender can grind per tip. M has the higher ShortId and was admitted
+ * first: with no incumbent left on the outpoint, it takes the role. */
+BOOST_AUTO_TEST_CASE(a_frames_activations_arrive_in_admission_order) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto first = spender(1, shared), anchor = tx(3);
+    auto m = spender(4, shared), n = spender(5, shared);
+    if (id_of(m) < id_of(n)) std::swap(m, n);
+    node.apply(tip_event({{anchor, 1}}), 0);
+    Time now = 0;
+    node.apply(TxAdmitted{{first, 2}, 2}, now);
+    node.apply(TxAdmitted{{m, 3}, 3}, now);
+    node.apply(TxAdmitted{{n, 4}, 4}, now);
+    BOOST_REQUIRE(body_of(node.stats(), first).incumbent);
+    node.apply(removal(first, 2, 5), now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, m).body_class == BodyClass::open);
+    BOOST_REQUIRE(!body_of(stats, m).incumbent);
+    BOOST_REQUIRE(!body_of(stats, n).incumbent);
+    diff_round(node, now, sorted_ids({anchor, m, n}));
+    stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, m).body_class == BodyClass::active);
+    BOOST_REQUIRE(body_of(stats, n).body_class == BodyClass::active);
+    BOOST_CHECK(body_of(stats, m).incumbent);
+    BOOST_CHECK(!body_of(stats, n).incumbent);
+}
+/** §8.5 (v5.41): a body that isn't active isn't voted on in the epoch, so for the role it counts as stored
+ * OUT at margin 0, whatever its ID's item says. X2, an open twin of the active X1, holds the role on its
+ * outpoint, and X's item leads Y's throughout. Y, voted IN, takes the role at a round end. */
+BOOST_AUTO_TEST_CASE(an_open_incumbent_counts_as_stored_out) {
+    auto node = connected_node(PEERS);
+    const OutPointKey twinned{make_id(52, 3), 0};
+    const auto x1 = colliding(1, COLLIDING_A);
+    const TxHandle x2 = std::make_shared<Colliding>(9, COLLIDING_B, std::vector<OutPointKey>{twinned});
+    const auto y = spender(4, twinned), anchor = tx(3);
+    BOOST_REQUIRE_EQUAL(id_of(x1), id_of(x2));
+    node.apply(tip_event({{x1, 1}, {anchor, 2}}), 0);
+    Time now = 0;
+    node.apply(TxAdmitted{{x2, 3}, 2}, now);
+    node.apply(TxAdmitted{{y, 4}, 3}, now);
+    auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, x2).body_class == BodyClass::open);
+    BOOST_REQUIRE(body_of(stats, x2).incumbent);
+    for (int i = 0; i < 8 && !body_of(node.stats(), y).incumbent; ++i) diff_round(node, now, sorted_ids({x1, y, anchor}));
+    stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, y).body_class == BodyClass::active);
+    BOOST_REQUIRE(item_of(stats, id_of(y)).preference == Preference::in);
+    BOOST_REQUIRE(body_of(stats, x2).body_class == BodyClass::open);
+    BOOST_CHECK(body_of(stats, y).incumbent);
+    BOOST_CHECK(!body_of(stats, x2).incumbent);
+}
+/** §8.5 (v5.41): Stats reports the role against a rival that can contest it, as the round end's seeding
+ * does: a role held only against frozen rivals isn't reported. */
+BOOST_AUTO_TEST_CASE(a_role_against_frozen_rivals_alone_is_not_reported) {
+    auto node = connected_node(PEERS);
+    const OutPointKey shared{make_id(50, 3), 0};
+    const auto frozen = spender(1, shared), later = spender(2, shared), anchor = tx(3);
+    node.apply(tip_event({{frozen, 1}, {anchor, 2}}), 0);
+    Time now = 0;
+    BOOST_REQUIRE(freeze_on(node, now, sorted_ids({frozen, anchor})));
+    BOOST_REQUIRE(body_of(node.stats(), frozen).body_class == BodyClass::frozen);
+    node.apply(TxAdmitted{{later, 3}, 2}, now);
+    const auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, later).body_class == BodyClass::open);
+    BOOST_CHECK(!body_of(stats, later).incumbent);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2

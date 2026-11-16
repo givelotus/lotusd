@@ -318,6 +318,11 @@ private:
     ApiError admit(const AdmittedEntry &entry);
     BodyPtr insert_body(const AdmittedEntry &entry, ShortId id, bool arrives = true);
     void arrive_in_order(std::vector<BodyPtr> bodies);
+    bool contests_role(BodyPtr body) const;
+    void gain_outpoints(BodyPtr body);
+    /** §8.5 [v5.41]: while a disclosure frame runs, the keys of the bodies it activates, which arrive
+     * together at its end in admission order. */
+    std::vector<TxKey> *frame_arrivals_{};
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
     void report_double_final(BodyPtr body, bool reached);

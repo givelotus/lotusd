@@ -113,7 +113,8 @@ void SnowstormNode::Impl::make_active(BodyPtr body, Preference fresh_preference)
     --open_bodies_;
     ++active_bodies_;
     report_double_final(body, false);
-    arrive(body);
+    if (frame_arrivals_ != nullptr) frame_arrivals_->push_back(body->key());
+    else arrive(body);
 }
 /** §8.5: `conflict_double_final_in` once per unordered pair. A pair exists from the moment its later
  * body is active with its item FINAL-in, and that moment happens once, so nothing is stored. Runs when
@@ -194,6 +195,7 @@ void SnowstormNode::Impl::adopt_inputs(BodyPtr body) {
         --bare_members_;
         walk_stale_ = true;
         lift_denial_marks(&*it);
+        gain_outpoints(&*it);
     }
 }
 /** §§3.1, 5.5: a refused ID that freezes as an absent member gives back the inputs it took, so it
@@ -315,6 +317,7 @@ ApiError SnowstormNode::Impl::admit(const AdmittedEntry &entry) {
             }
             if (index) {
                 lift_denial_marks(&*found);
+                gain_outpoints(&*found);
                 adopt_inputs(&*found);
                 recompute_candidate();
             }
@@ -843,9 +846,11 @@ void SnowstormNode::Impl::update_alone(BodyPtr body) {
     defer_recompute_ = deferring;
     detail::note_reference_check(state() == before);
 }
-/** §8.5 [v5.41]: a member's rank, FINAL-in then `count_in - count_out`. A body with no item, open or
- * just returned, ranks as neither FINAL-in nor ahead. */
+/** §8.5 [v5.41]: a member's rank, FINAL-in then `count_in - count_out`. A body that isn't active isn't
+ * voted on in the epoch, and the simulator resets a body's state as it enters U (sim 6386-6388), so it
+ * ranks as neither FINAL-in nor ahead, whatever its ID's item holds. */
 std::pair<bool, __int128> SnowstormNode::Impl::conflict_rank(BodyPtr body) const {
+    if (body->cls != BodyClass::active) return {false, 0};
     const auto item = items_.find(body->id);
     if (item == items_.end()) return {false, 0};
     return {item->second.finality == Finality::final_in, static_cast<__int128>(item->second.count_in) - item->second.count_out};
@@ -895,13 +900,44 @@ std::vector<SnowstormNode::Impl::BodyPtr> SnowstormNode::Impl::direct_rivals(Bod
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
-/** §8.5 [v5.41]: stored IN for the role: its item prefers IN and isn't FINAL-out. No item, an open body's,
- * counts as stored OUT at margin 0. */
+/** §8.5 [v5.41]: whether a body conflicts directly with one that can contest a role: one that isn't frozen.
+ * Stats reports a role only then, and only then can its counters move it at a round end. */
+bool SnowstormNode::Impl::contests_role(BodyPtr body) const {
+    const auto live = [&](BodyPtr other) { return other->id != body->id && other->cls != BodyClass::frozen; };
+    for (const auto &input : body->tx->spent_inputs()) {
+        const auto range = spent_.equal_range(input);
+        for (auto it = range.first; it != range.second; ++it) if (live(it->second)) return true;
+    }
+    return txid_rival(body, live);
+}
+/** §8.5 [v5.41]: a body that gains outpoints, a refused ID taking the inputs of a body of its TxId or
+ * receiving its own body (§3.1), gains direct rivals with no arrival. It arrives against them then, as
+ * event 2: it takes the role from incumbent rivals where it could on arrival, and otherwise doesn't hold
+ * it against them. */
+void SnowstormNode::Impl::gain_outpoints(BodyPtr body) {
+    if (body->cls == BodyClass::frozen) return;
+    if (!body->incumbent) {
+        arrive(body);
+        return;
+    }
+    std::vector<BodyPtr> held;
+    for (const auto other : direct_rivals(body)) if (other->incumbent) held.push_back(other);
+    if (held.empty()) return;
+    if (body->cls == BodyClass::active && holds_in(body) && !held_off(body) && std::none_of(held.begin(), held.end(), [&](BodyPtr other) { return final_in_of(other); })) {
+        displace(body, held);
+        return;
+    }
+    body->incumbent = false;
+}
+/** §8.5 [v5.41]: stored IN for the role: an active body whose item prefers IN and isn't FINAL-out. A body
+ * that isn't active counts as stored OUT at margin 0, as `conflict_rank` says. */
 bool SnowstormNode::Impl::holds_in(BodyPtr body) const {
+    if (body->cls != BodyClass::active) return false;
     const auto item = items_.find(body->id);
     return item != items_.end() && item->second.preference == Preference::in && item->second.finality != Finality::final_out;
 }
 bool SnowstormNode::Impl::final_in_of(BodyPtr body) const {
+    if (body->cls != BodyClass::active) return false;
     const auto item = items_.find(body->id);
     return item != items_.end() && item->second.finality == Finality::final_in;
 }

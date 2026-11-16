@@ -298,7 +298,7 @@ Stats SnowstormNode::Impl::stats() const {
             continue;
         }
         s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency,
-                             body.incumbent && !direct_rivals(&body).empty()});
+                             body.incumbent && contests_role(&body)});
         if (body.cls == BodyClass::open && body.live) {
             ++s.open_backlog;
             if (!s.oldest_open_admitted || body.admitted < *s.oldest_open_admitted) s.oldest_open_admitted = body.admitted;

@@ -66,8 +66,28 @@ void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted)
  * go in ascending order because rows 3 and 6 read quotas and suspension, which fill as the frame goes. */
 void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
     std::sort(ids.begin(), ids.end());
+    // §8.5 [v5.41]: the frame's activations arrive at its end in admission order, lower incarnation then
+    // lower key, as a tip's or a resync's do, and not in the ShortId order the rows go in.
+    std::vector<TxKey> arrivals;
+    frame_arrivals_ = &arrivals;
+    const auto arrive_all = [&] {
+        frame_arrivals_ = nullptr;
+        std::vector<BodyPtr> bodies;
+        for (const auto &key : arrivals) {
+            if (const auto found = bodies_.find(key); found != bodies_.end()) bodies.push_back(&*found);
+        }
+        arrive_in_order(std::move(bodies));
+    };
     if (detail::discover_batch_disabled.load(std::memory_order_relaxed)) {
-        for (const auto id : ids) discover(id, donor);
+        try {
+            for (const auto id : ids) discover(id, donor);
+        } catch (...) {
+            frame_arrivals_ = nullptr;
+            throw;
+        }
+        arrive_all();
+        // Each discovery walked as it went, so the roles that moved at the end need one more.
+        if (!arrivals.empty()) recompute_candidate();
         return;
     }
     defer_recompute_ = discovering_ = true;
@@ -75,9 +95,11 @@ void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
     try {
         for (const auto id : ids) discover(id, donor);
     } catch (...) {
+        frame_arrivals_ = nullptr;
         defer_recompute_ = discovering_ = recompute_requested_ = false;
         throw;
     }
+    arrive_all();
     defer_recompute_ = discovering_ = false;
     if (recompute_requested_) {
         recompute_requested_ = false;
