@@ -310,6 +310,15 @@ Tx ConvertTx(bool is_coinbase, const CTransaction &tx,
         // native-frame output scripts and V2 input scripts), not that of the
         // native V2 wire; keep its value.
         out.wire_size = uint32_t(SerializeLegacyTx(out).size());
+        // The legacy-shaped serialization of a converted native tx is not
+        // its wire form, so keep the node's bytes for /raw-tx of a mempool
+        // tx, which has no block file to load them from.
+        if (tx.nVersion == 7) {
+            DataStream wire{};
+            wire << tx;
+            const auto bytes = MakeUCharSpan(wire);
+            out.raw.assign(bytes.begin(), bytes.end());
+        }
     } else {
         out.wire_size = uint32_t(::GetSerializeSize(tx));
     }
