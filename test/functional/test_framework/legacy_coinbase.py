@@ -113,7 +113,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "interface_usdt_validation.py",
         "lotus_v2_loopback_tps_stress.py",
         "mempool_accept.py",
-        "mempool_reorg.py",
         "mempool_unbroadcast.py",
         "mempool_updatefromblock.py",
         "mining_basic.py",
