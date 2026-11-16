@@ -83,16 +83,13 @@ LEGACY_COINBASE_TESTS = frozenset(
         "chronik_ws_script.py",
         "combine_logs.py",
         "feature_abortnode.py",
-        "feature_assumeutxo.py",
         "feature_bind_extra.py",
         "feature_bind_port_discover.py",
         "feature_bind_port_externalip.py",
-        "feature_bip68_sequence.py",
         "feature_block.py",
         "feature_blocksdir.py",
         "feature_coinstatsindex.py",
         "feature_dbcrash.py",
-        "feature_fastprune.py",
         "feature_index_prune.py",
         "feature_logging_chain_tip.py",
         "feature_logging_header_times.py",
@@ -117,7 +114,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "mempool_updatefromblock.py",
         "mining_basic.py",
         "mining_pow_descriptor.py",
-        "mining_prioritisetransaction.py",
         "p2p_blockfilters.py",
         "p2p_blocksonly.py",
         "p2p_compactblocks.py",
@@ -128,7 +124,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "p2p_invalid_block.py",
         "p2p_invalid_locator.py",
         "p2p_invalid_tx.py",
-        "p2p_net_deadlock.py",
         "p2p_opportunistic_1p1c.py",
         "p2p_orphan_handling.py",
         "p2p_permissions.py",
@@ -158,7 +153,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "tool_wallet.py",
         "wallet_abandonconflict.py",
         "wallet_address_types.py",
-        "wallet_assumeutxo.py",
         "wallet_avoidreuse.py",
         "wallet_backup.py",
         "wallet_balance.py",
@@ -192,6 +186,28 @@ LEGACY_COINBASE_TESTS = frozenset(
     }
 )
 
+ASSUMEUTXO = (
+    "regtest's assumeutxo parameters commit to the UTXO set of the legacy "
+    "cached chain"
+)
+LARGE_TRANSACTIONS = (
+    "it pads transactions to tens of kilobytes or more with OP_RETURN outputs, "
+    "and a native transaction's at most 256 outputs can't reach that size"
+)
+
+# Inherited tests that need legacy coins for a reason of their own.
+LEGACY_SHAPE_TESTS = {
+    "feature_assumeutxo.py": ASSUMEUTXO,
+    "feature_bip68_sequence.py": (
+        "it tests BIP68 sequence locks, which only legacy transactions have; a "
+        "native input's sequence selects its relative lock"
+    ),
+    "feature_fastprune.py": LARGE_TRANSACTIONS,
+    "mining_prioritisetransaction.py": LARGE_TRANSACTIONS,
+    "p2p_net_deadlock.py": LARGE_TRANSACTIONS,
+    "wallet_assumeutxo.py": ASSUMEUTXO,
+}
+
 # Lotus V2 tests that still mine legacy coinbases, each with its reason.
 V2_LEGACY_COINBASE_TESTS = {
     "feature_wallet_transaction_families.py": REASON,
@@ -209,6 +225,10 @@ V2_LEGACY_COINBASE_TESTS = {
 def coinbase_version_for(script_path):
     """The -coinbaseversion a test's regtest nodes start with."""
     name = os.path.basename(script_path)
-    if name in LEGACY_COINBASE_TESTS or name in V2_LEGACY_COINBASE_TESTS:
+    if (
+        name in LEGACY_COINBASE_TESTS
+        or name in LEGACY_SHAPE_TESTS
+        or name in V2_LEGACY_COINBASE_TESTS
+    ):
         return 2
     return 7
