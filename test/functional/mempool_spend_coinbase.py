@@ -13,14 +13,14 @@ but less mature coinbase spends are NOT.
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class MempoolSpendCoinbaseTest(BitcoinTestFramework):
     num_nodes = 1
 
     def run_test(self):
-        wallet = MiniWallet(self.nodes[0])
+        wallet = NativeMiniWallet(self.nodes[0])
 
         # Invalidate two blocks, so that miniwallet has access to a coin that
         # will mature in the next block
