@@ -67,7 +67,7 @@ class InvalidTxRequestTest(BitcoinTestFramework):
         self.generatetoaddress(
             self.nodes[0],
             COINBASE_MATURITY,
-            self.nodes[0].get_deterministic_priv_key().address,
+            self.nodes[0].get_deterministic_native_address(),
         )
 
         # Iterate through a list of known invalid transaction types, ensuring each is

@@ -203,7 +203,7 @@ class SendHeadersTest(BitcoinTestFramework):
         # Clear out block announcements from each p2p listener
         [x.clear_block_announcements() for x in self.nodes[0].p2ps]
         self.generatetoaddress(
-            self.nodes[0], count, self.nodes[0].get_deterministic_priv_key().address
+            self.nodes[0], count, self.nodes[0].get_deterministic_native_address()
         )
         return int(self.nodes[0].getbestblockhash(), 16)
 
@@ -216,7 +216,7 @@ class SendHeadersTest(BitcoinTestFramework):
 
         # make sure all invalidated blocks are node0's
         self.generatetoaddress(
-            self.nodes[0], length, self.nodes[0].get_deterministic_priv_key().address
+            self.nodes[0], length, self.nodes[0].get_deterministic_native_address()
         )
         for x in self.nodes[0].p2ps:
             x.wait_for_block_announcement(int(self.nodes[0].getbestblockhash(), 16))
@@ -229,7 +229,7 @@ class SendHeadersTest(BitcoinTestFramework):
         all_hashes = self.generatetoaddress(
             self.nodes[1],
             length + 1,
-            self.nodes[1].get_deterministic_priv_key().address,
+            self.nodes[1].get_deterministic_native_address(),
         )
         return [int(x, 16) for x in all_hashes]
 
@@ -246,7 +246,7 @@ class SendHeadersTest(BitcoinTestFramework):
     def test_null_locators(self, test_node, inv_node):
         tip = self.nodes[0].getblockheader(
             self.generatetoaddress(
-                self.nodes[0], 1, self.nodes[0].get_deterministic_priv_key().address
+                self.nodes[0], 1, self.nodes[0].get_deterministic_native_address()
             )[0]
         )
         tip_hash = int(tip["hash"], 16)
