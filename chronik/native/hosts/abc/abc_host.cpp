@@ -582,7 +582,6 @@ DecodedTx AbcHost::DecodeRawTx(std::span<const uint8_t> raw) const {
                 in.sequence = input.nSequence;
                 tx.inputs.push_back(std::move(in));
             }
-            tx.wire_size = uint32_t(SerializeLegacyTx(tx).size());
             tx.raw = std::move(out.tx.raw);
             out.tx = std::move(tx);
             return out;
