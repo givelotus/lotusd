@@ -542,6 +542,7 @@ void SetupServerArgs(NodeContext &node) {
     std::vector<std::string> hidden_args = {
         "-dbcrashratio",
         "-testblockconnectpauseheight",
+        "-snowstormtestadmitdelayms",
         "-forcecompactdb",
         "-maxaddrtosend",
         "-parkdeepreorg",
@@ -2714,6 +2715,13 @@ bool AppInitParameterInteraction(Config &config, const ArgsManager &args) {
     if (args.IsArgSet("-utxominlifespan") && chain != ChainType::REGTEST) {
         return InitError(
             Untranslated("-utxominlifespan is only supported on regtest."));
+    }
+    if (args.IsArgSet("-snowstormtestadmitdelayms") &&
+        (chain != ChainType::REGTEST ||
+         args.GetIntArg("-snowstormtestadmitdelayms", 0) < 0 ||
+         args.GetIntArg("-snowstormtestadmitdelayms", 0) > 60'000)) {
+        return InitError(Untranslated("-snowstormtestadmitdelayms requires regtest and "
+                                      "a delay of 0 to 60000 ms."));
     }
     bilingual_str errors;
     for (const auto &arg : args.GetUnsuitableSectionOnlyArgs()) {
