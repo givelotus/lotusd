@@ -14,7 +14,7 @@ from test_framework.avatools import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import get_rpc_proxy
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 QUORUM_NODE_COUNT = 16
 
@@ -73,7 +73,7 @@ class GetBlockTemplateLPTest(BitcoinTestFramework):
         thr.join(5)
         assert thr.is_alive()
 
-        miniwallets = [MiniWallet(node) for node in self.nodes]
+        miniwallets = [NativeMiniWallet(node) for node in self.nodes]
         self.log.info(
             "Test that longpoll will terminate if another node generates a block"
         )

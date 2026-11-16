@@ -6,7 +6,7 @@
 from test_framework.messages import CMerkleBlock, FromHex, ToHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, sync_txindex
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class MerkleBlockTest(BitcoinTestFramework):
@@ -17,7 +17,7 @@ class MerkleBlockTest(BitcoinTestFramework):
     ]
 
     def run_test(self):
-        miniwallet = MiniWallet(self.nodes[0])
+        miniwallet = NativeMiniWallet(self.nodes[0])
 
         chain_height = self.nodes[1].getblockcount()
         assert_equal(chain_height, 200)
