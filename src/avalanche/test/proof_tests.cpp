@@ -8,6 +8,7 @@
 #include <avalanche/test/util.h>
 #include <avalanche/validation.h>
 #include <coins.h>
+#include <lotus_v2/address.h>
 #include <lotus_v2/output.h>
 #include <script/standard.h>
 #include <util/strencodings.h>
@@ -691,6 +692,29 @@ BOOST_AUTO_TEST_CASE(verify) {
     coins.AddCoin(branches_outpoint, Coin(branches_output, height, false),
                   false);
 
+    // Each other field of a plain keyhash lock, changed on its own.
+    const auto addVariant = [&](auto change) {
+        COutPoint outpoint(TxId(m_rng.rand256()), m_rng.rand32());
+        CTxOut output = pkh_output;
+        change(output);
+        coins.AddCoin(outpoint, Coin(output, height, false), false);
+        return outpoint;
+    };
+    const COutPoint token_id_outpoint =
+        addVariant([&](CTxOut &out) { out.tokenId = m_rng.rand256(); });
+    const COutPoint state_root_outpoint =
+        addVariant([&](CTxOut &out) { out.stateRoot = m_rng.rand256(); });
+    const COutPoint paths_outpoint =
+        addVariant([](CTxOut &out) { out.vPaths = {{0}, {0}}; });
+
+    // A coin locked to the keyhash of an uncompressed key's x-coordinate.
+    const CKey uncompressed_key = CKey::MakeUncompressedKey();
+    const COutPoint uncompressed_outpoint = addVariant([&](CTxOut &out) {
+        const CPubKey pub = uncompressed_key.GetPubKey();
+        out.vBranches = {lotus::v2::KeyHashRoot(lotus::v2::NativeKeyHash(
+            std::span<const uint8_t, 32>(pub.data() + 1, 32)))};
+    });
+
     COutPoint p2sh_outpoint(TxId(m_rng.rand256()), m_rng.rand32());
     CTxOut p2sh_output(value,
                        GetScriptForDestination(ScriptHash(m_rng.rand160())));
@@ -777,6 +801,14 @@ BOOST_AUTO_TEST_CASE(verify) {
              value, height, false, key);
     runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED,
              branches_outpoint, value, height, false, key);
+    for (const COutPoint &o :
+         {token_id_outpoint, state_root_outpoint, paths_outpoint}) {
+        runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED, o, value,
+                 height, false, key);
+    }
+    // The keyhash lock names a compressed key only.
+    runCheck(ProofValidationResult::DESTINATION_NOT_SUPPORTED,
+             uncompressed_outpoint, value, height, false, uncompressed_key);
 
     // Mismatching key
     {
