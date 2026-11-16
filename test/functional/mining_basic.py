@@ -37,7 +37,7 @@ class MiningTest(BitcoinTestFramework):
     def mine_chain(self):
         self.log.info("Create some old blocks")
         node = self.nodes[0]
-        address = node.get_deterministic_priv_key().address
+        address = node.get_deterministic_native_address()
         for t in range(TIME_GENESIS_BLOCK, TIME_GENESIS_BLOCK + 200 * 600, 600):
             node.setmocktime(t)
             self.generatetoaddress(node, 1, address, sync_fun=self.no_op)
@@ -85,7 +85,7 @@ class MiningTest(BitcoinTestFramework):
         assert_equal(mining_info["pooledtx"], 0)
 
         # Mine a block to leave initial block download
-        self.generatetoaddress(node, 1, node.get_deterministic_priv_key().address)
+        self.generatetoaddress(node, 1, node.get_deterministic_native_address())
         tmpl = node.getblocktemplate()
         self.log.info("getblocktemplate: Test capability advertised")
         assert "proposal" in tmpl["capabilities"]
@@ -301,7 +301,7 @@ class MiningTest(BitcoinTestFramework):
         )
 
         # Building a few blocks should give the same results
-        self.generatetoaddress(node, 10, node.get_deterministic_priv_key().address)
+        self.generatetoaddress(node, 10, node.get_deterministic_native_address())
         assert_raises_rpc_error(
             -25,
             "time-too-old",
@@ -323,7 +323,7 @@ class MiningTest(BitcoinTestFramework):
 
         # Sanity check that maxtries supports large integers
         self.generatetoaddress(
-            node, 1, node.get_deterministic_priv_key().address, pow(2, 32)
+            node, 1, node.get_deterministic_native_address(), pow(2, 32)
         )
 
 
