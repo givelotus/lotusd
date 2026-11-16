@@ -84,6 +84,10 @@ bool TemplateFor(const NativeSpendInfo &info,
                               policy.threshold, signers.size());
             return false;
         }
+    } else if (info.held.size() >= policy.threshold) {
+        // A leaf of keys the wallet holds, so that it can sign alone.
+        signers.assign(info.held.begin(),
+                       info.held.begin() + policy.threshold);
     } else {
         signers = lotus::v2::DefaultMultisigSigners(policy);
     }
@@ -179,6 +183,14 @@ std::optional<NativeSpendInfo> GetNativeSpendInfo(const CWallet &wallet,
             !lotus::v2::MultisigRoot(policy, root, error) ||
             !SameRoot(root, info.root)) {
             return std::nullopt;
+        }
+        for (const auto &key : policy.keys) {
+            for (ScriptPubKeyMan *spk_man : wallet.GetAllScriptPubKeyMans()) {
+                if (spk_man->HaveNativeKey(key)) {
+                    info.held.push_back(key);
+                    break;
+                }
+            }
         }
         info.multisig = std::move(policy);
         return info;

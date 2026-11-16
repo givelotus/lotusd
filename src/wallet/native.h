@@ -34,6 +34,8 @@ struct NativeSpendInfo {
     lotus::v2::Hash32 root{};
     std::optional<lotus::v2::XOnlyKey> key;
     std::optional<lotus::v2::MultisigPolicy> multisig;
+    /** The multisig keys whose private keys the wallet holds, ascending. */
+    std::vector<lotus::v2::XOnlyKey> held;
 };
 
 /** The policy of a native output this wallet can spend, or nullopt. */
@@ -70,8 +72,9 @@ size_t NativeInputSize(const CTxIn &in);
  * Fill `in` as a spend of an output with policy `info`: flags 1, path 0 and
  * the canonical witness (script and membership proof). For a multisig the
  * leaf is the subset of `signers` that belong to the policy (its first
- * `threshold` keys in ascending order); nullopt or no match means the
- * default (first `threshold` policy keys). With `dummy_signatures` every
+ * `threshold` keys in ascending order). With nullopt it is the first
+ * `threshold` keys the wallet holds, or the first `threshold` policy keys
+ * when it holds fewer (a PSBT for other signers). With `dummy_signatures` every
  * signature slot holds 64 zero bytes (exact size for mode 0); otherwise
  * slots are empty. The outpoint and sequence are left unchanged.
  */
