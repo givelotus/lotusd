@@ -23,7 +23,7 @@ from test_framework.util import (
     assert_raises_rpc_error,
     p2p_port,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 from test_framework.wallet_util import bytes_to_wif
 
 PING_SIZE = 8 + p2p.P2P_MSG_OVERHEAD
@@ -93,7 +93,7 @@ class NetTest(BitcoinTestFramework):
 
         # Create a few getpeerinfo last_block/last_transaction/last_proof
         # values.
-        wallet = MiniWallet(self.nodes[0])
+        wallet = NativeMiniWallet(self.nodes[0])
         self.generate(wallet, 1)
         # Make a transaction so we can see it in the getpeerinfo results
         wallet.send_self_transfer(from_node=self.nodes[0])
