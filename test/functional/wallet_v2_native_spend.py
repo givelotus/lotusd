@@ -14,13 +14,21 @@ the independent Python reference in test_framework/xpimulti.py.
 from base64 import b64encode
 from decimal import Decimal
 
-from test_framework.messages import XEC, ser_compact_size, ser_string
+from test_framework.key import ECKey
+from test_framework.messages import (
+    XEC,
+    CTransaction,
+    FromHex,
+    ser_compact_size,
+    ser_string,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
     assert_greater_than,
     assert_raises_rpc_error,
 )
+from test_framework.wallet_util import bytes_to_wif
 from test_framework.xpiaddr import encode
 from test_framework.xpimulti import policy as reference_policy
 
@@ -191,6 +199,12 @@ class NativeSpendTest(BitcoinTestFramework):
         self.mine(1, miner)
 
         self.test_multisig(node, other, wallet, miner, recipient)
+        # test_multisig restarts the node, which renews its RPC credentials
+        # and drops its peer.
+        wallet = node.get_wallet_rpc(self.default_wallet_name)
+        self.connect_nodes(0, 1)
+        self.test_held_keys(node, wallet, miner, recipient)
+        self.test_mixed_inputs(node, wallet, recipient)
 
     def test_multisig(self, node, other, wallet, miner, recipient):
         self.log.info("createmultisig native matches the independent reference")
@@ -389,6 +403,43 @@ class NativeSpendTest(BitcoinTestFramework):
             },
         )
 
+        self.log.info("A preset input's own leaf must match the funded one")
+        coin = next(
+            c
+            for c in treasury.listunspent(1, 9999999, [multi["address"]], True)
+            if c["amount"] > 2
+        )
+        # Funding uses the first two ascending keys; preset a leaf of the
+        # other two, whose program and proof have their own size.
+        ordered = sorted(xonly)
+        script, siblings = reference["spends"][tuple(ordered[1:])]
+        raw = FromHex(
+            CTransaction(),
+            treasury.createrawtransaction(
+                [{"txid": coin["txid"], "vout": coin["vout"]}], {recipient: 1}
+            ),
+        )
+        raw.vin[0].scriptSig = script
+        raw.vin[0].vWitnesses = [(script, siblings, [])]
+        assert_raises_rpc_error(
+            -4,
+            "leaf differs",
+            treasury.fundrawtransaction,
+            raw.serialize().hex(),
+            {"include_watching": True, "change_address": multi["address"]},
+        )
+        # Naming the preset leaf's signers funds it with that leaf's size.
+        funded = treasury.fundrawtransaction(
+            raw.serialize().hex(),
+            {
+                "include_watching": True,
+                "change_address": multi["address"],
+                "native_signers": [k.hex() for k in ordered[1:]],
+            },
+        )
+        tx = FromHex(CTransaction(), funded["hex"])
+        assert_equal(tx.vin[0].vWitnesses[0][:2], (script, siblings))
+
         self.log.info("The imported policy survives a restart")
         self.restart_node(0)
         if "treasury" not in node.listwallets():
@@ -397,6 +448,77 @@ class NativeSpendTest(BitcoinTestFramework):
         assert_equal(treasury.getaddressinfo(multi["address"])["solvable"], True)
         assert_greater_than(
             len(treasury.listunspent(1, 9999999, [multi["address"]], True)), 0
+        )
+
+    def test_held_keys(self, node, wallet, miner, recipient):
+        keys = []
+        for _ in range(3):
+            key = ECKey()
+            key.generate()
+            keys.append(key)
+        # Order the keys A < B < C by x-only key, as the policy sorts them.
+        keys.sort(key=lambda k: k.get_pubkey().get_bytes()[1:])
+        pubs = [k.get_pubkey().get_bytes().hex() for k in keys]
+        wifs = [bytes_to_wif(k.get_bytes()) for k in keys]
+        address = node.createmultisig(2, pubs, "native")["address"]
+
+        def policy_wallet(name, held):
+            node.createwallet(name, blank=True, descriptors=True)
+            w = node.get_wallet_rpc(name)
+            parts = [wifs[i] if i in held else pubs[i] for i in range(3)]
+            desc = f"xpimulti(2,{','.join(parts)})"
+            desc += "#" + node.getdescriptorinfo(desc)["checksum"]
+            result = w.importdescriptors([{"desc": desc, "timestamp": "now"}])
+            assert_equal(result[0]["success"], True)
+            return w
+
+        holder = policy_wallet("holds_b_c", {1, 2})
+        partial = policy_wallet("holds_a", {0})
+        wallet.sendtoaddress(address, 10)
+        self.mine(1, miner)
+
+        self.log.info("A wallet that holds B and C of {A,B,C} spends alone")
+        assert_equal(holder.getbalances()["mine"]["trusted"], 10)
+        # Its only addresses are the policy's own, so change returns there.
+        result = holder.send({recipient: 1}, options={"change_address": address})
+        assert_equal(result["complete"], True)
+        self.check_fee_floor(holder, result["txid"])
+        self.mine(1, miner)
+
+        self.log.info("A wallet that holds one of two needed keys cannot spend")
+        [coin] = partial.listunspent(1, 9999999, [address], True)
+        assert_equal(coin["spendable"], False)
+        balances = partial.getbalances()
+        # Its balance matches what it can spend: none of the coins are its own.
+        assert_equal(balances["mine"]["trusted"], 0)
+        assert_equal(partial.getbalance(), 0)
+        assert_raises_rpc_error(
+            None,
+            "Insufficient funds",
+            partial.send,
+            {recipient: 1},
+            options={"change_address": address},
+        )
+
+    def test_mixed_inputs(self, node, wallet, recipient):
+        self.log.info("A native transaction cannot spend a preset legacy coin")
+        # Regtest still mines legacy coinbases on request.
+        self.restart_node(1, extra_args=["-coinbaseversion=2"])
+        self.connect_nodes(0, 1)
+        legacy = wallet.getnewaddress("legacy coin", "legacy")
+        other_miner = self.nodes[1].get_deterministic_priv_key().address
+        self.generatetoaddress(self.nodes[1], 1, legacy)
+        self.generatetoaddress(self.nodes[1], 100, other_miner)
+        [coin] = wallet.listunspent(1, 9999999, [legacy])
+        raw = wallet.createrawtransaction(
+            [{"txid": coin["txid"], "vout": coin["vout"]}], {recipient: 1}
+        )
+        assert_equal(node.decoderawtransaction(raw)["version"], 7)
+        assert_raises_rpc_error(
+            -4,
+            "cannot mix native and legacy coins",
+            wallet.fundrawtransaction,
+            raw,
         )
 
 
