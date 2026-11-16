@@ -21,7 +21,7 @@ class ChainTipLoggingTest(BitcoinTestFramework):
         node = self.nodes[0]
         with node.assert_debug_log([{"event": "chain_tip_updated", "height": 1}]):
             block_hash = self.generatetoaddress(
-                node, 1, node.get_deterministic_priv_key().address
+                node, 1, node.get_deterministic_native_address()
             )[0]
         with node.assert_debug_log(
             [{"event": "chain_verification_completed", "verification_depth": 1}]
