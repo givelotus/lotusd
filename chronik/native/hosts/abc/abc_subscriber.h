@@ -22,7 +22,7 @@ class AbcHost;
 /**
  * Register the validation-interface subscriber feeding `service`. Port of
  * chronik_validationinterface.cpp: events run on the dedicated worker thread
- * (BoundedTaskQueue, fail-closed on overflow).
+ * (BoundedTaskQueue; a full queue makes the event producer wait).
  */
 void StartSubscriber(const node::NodeContext &node, const AbcHost &host,
                      std::shared_ptr<Service> service);

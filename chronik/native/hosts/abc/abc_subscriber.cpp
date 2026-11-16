@@ -35,12 +35,25 @@ public:
                                      const AbcHost &host,
                                      std::shared_ptr<Service> service)
         : m_node(node), m_host(host), m_service(std::move(service)),
-          m_queue(MAX_QUEUE_BYTES, MAX_QUEUE_SIZE, [] {
-              LogPrintf("FATAL: Chronik worker queue overflow or worker "
-                        "failure; stopping node. "
-                        "Restart to resync Chronik from block files.\n");
-              StartShutdown();
-          }) {}
+          // A full queue makes the thread that delivers validation events
+          // wait until Chronik has room: Chronik misses no event and the
+          // node does not stop, but it is held back until Chronik catches up.
+          //
+          // TODO: let Chronik fall behind instead of holding back the node.
+          // Waiting here also delays validation and every other subscriber
+          // that shares the validation event thread. Instead, when the queue
+          // is full, Chronik should stop taking live events, let the node
+          // carry on, then catch up by indexing the blocks it missed from the
+          // chain and the transactions from the mempool, and take live
+          // events again from there.
+          m_queue(
+              MAX_QUEUE_BYTES, MAX_QUEUE_SIZE,
+              [] {
+                  LogPrintf("FATAL: Chronik worker failure; stopping node. "
+                            "Restart to resync Chronik from block files.\n");
+                  StartShutdown();
+              },
+              BoundedTaskQueue::Overflow::BLOCK) {}
 
     ~NativeChronikValidationInterface() { StopWorker(); }
 
@@ -82,8 +95,7 @@ private:
     BoundedTaskQueue m_queue;
 
     void Enqueue(std::function<void()> task, size_t bytes = 0) {
-        // Overflow is fatal: never block the shared ValidationSignals
-        // scheduler.
+        // Waits while the queue is full (see the constructor).
         m_queue.Enqueue(TASK_OVERHEAD + bytes, std::move(task));
     }
 
