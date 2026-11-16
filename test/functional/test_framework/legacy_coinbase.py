@@ -406,15 +406,8 @@ LEGACY_COINBASE_TESTS = frozenset(
     }
 )
 
-NATIVE_PAYEES = (
-    "it matches the coinbase's staking reward and treasury outputs against "
-    "their legacy scripts, and a version 7 coinbase pays them as native outputs"
-)
-
 # Lotus V2 tests that still mine legacy coinbases, each with its reason.
 V2_LEGACY_COINBASE_TESTS = {
-    "abc_p2p_avalanche_batch_and_treasury.py": NATIVE_PAYEES,
-    "abc_p2p_avalanche_treasury_vote.py": NATIVE_PAYEES,
     "feature_wallet_transaction_families.py": REASON,
     "mining_coinbase_version.py": (
         "it checks the legacy coinbase form against version 7, so it starts "
