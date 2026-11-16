@@ -53,7 +53,12 @@ class CompactFiltersTest(BitcoinTestFramework):
         peer_1 = self.nodes[1].add_p2p_connection(FiltersClient())
 
         # Nodes 0 & 1 share the same first 999 blocks in the chain.
-        self.generate(self.nodes[0], 999, sync_fun=self.no_op)
+        self.generatetoaddress(
+            self.nodes[0],
+            999,
+            self.nodes[0].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )
         # Sync the blocks. Since they are numerous, bump the timeout so it
         # doesn't fail on slow machines.
         self.sync_blocks(timeout=360)
@@ -61,11 +66,21 @@ class CompactFiltersTest(BitcoinTestFramework):
         # Stale blocks by disconnecting nodes 0 & 1, mining, then reconnecting
         self.disconnect_nodes(0, 1)
 
-        stale_block_hash = self.generate(self.nodes[0], 1, sync_fun=self.no_op)[0]
+        stale_block_hash = self.generatetoaddress(
+            self.nodes[0],
+            1,
+            self.nodes[0].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )[0]
         self.nodes[0].syncwithvalidationinterfacequeue()
         assert_equal(self.nodes[0].getblockcount(), 1000)
 
-        self.generate(self.nodes[1], 1001, sync_fun=self.no_op)
+        self.generatetoaddress(
+            self.nodes[1],
+            1001,
+            self.nodes[1].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )
         assert_equal(self.nodes[1].getblockcount(), 2000)
 
         # Check that nodes have signalled NODE_COMPACT_FILTERS correctly.
