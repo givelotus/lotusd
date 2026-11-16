@@ -9,7 +9,7 @@ from test_framework.messages import MSG_TX, msg_feefilter
 from test_framework.p2p import P2PInterface, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, uint256_hex
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class FeefilterConn(P2PInterface):
@@ -86,7 +86,7 @@ class FeeFilterTest(BitcoinTestFramework):
     def test_feefilter(self):
         node1 = self.nodes[1]
         node0 = self.nodes[0]
-        miniwallet = MiniWallet(node1)
+        miniwallet = NativeMiniWallet(node1)
 
         conn = self.nodes[0].add_p2p_connection(TestP2PConn())
 
