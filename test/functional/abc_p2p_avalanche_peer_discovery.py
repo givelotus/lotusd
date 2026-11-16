@@ -9,7 +9,6 @@ proof exchange.
 
 import time
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.avatools import (
     AvaP2PInterface,
     avalanche_proof_from_hex,
@@ -32,6 +31,7 @@ from test_framework.messages import (
 from test_framework.p2p import P2PInterface, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, uint256_hex
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 from test_framework.wallet_util import bytes_to_wif
 
 UNCONDITIONAL_RELAY_DELAY = 2 * 60
@@ -366,7 +366,7 @@ class AvalanchePeerDiscoveryTest(BitcoinTestFramework):
         # to the one we just invalidated. Can be generate(1) after D9694 or
         # D9697 is landed.
         forked_tip = self.generatetoaddress(
-            node, 1, ADDRESS_ECREG_UNSPENDABLE, sync_fun=self.no_op
+            node, 1, ADDRESS_NATIVE_UNSPENDABLE, sync_fun=self.no_op
         )[0]
 
         self.wait_until(lambda: len(node.getavalanchepeerinfo()) == 1)
