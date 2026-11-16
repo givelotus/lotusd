@@ -551,6 +551,7 @@ void SetupServerArgs(NodeContext &node) {
         "-replayprotectionactivationtime",
         "-chronikallowpause",
         "-chronikcors",
+        "-chronikmaxqueuedevents",
         // GUI args. These will be overwritten by SetupUIArgs for the GUI
         "-allowselfsignedrootcertificates",
         "-choosedatadir",
