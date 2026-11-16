@@ -17,7 +17,7 @@ import time
 from test_framework.metrics import m, scrape
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 NODES = 6
 SILENT = 3
@@ -56,7 +56,7 @@ class TxReconciliationTest(BitcoinTestFramework):
         for node in self.nodes:
             for _ in range(SILENT):
                 node.add_p2p_connection(SilentPeer())
-        wallet = MiniWallet(self.nodes[0])
+        wallet = NativeMiniWallet(self.nodes[0])
         wallet.rescan_utxos()
         wallet.send_self_transfer_multi(from_node=self.nodes[0], num_outputs=TXS)
         self.generate(self.nodes[0], 1)
