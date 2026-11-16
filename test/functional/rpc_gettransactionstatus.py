@@ -3,11 +3,13 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the gettransactionstatus RPCs."""
 
+from decimal import Decimal
+
 from test_framework.messages import CTransaction, FromHex
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, sync_txindex
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class GetTransactionStatusTest(BitcoinTestFramework):
@@ -17,7 +19,7 @@ class GetTransactionStatusTest(BitcoinTestFramework):
         node = self.nodes[0]
         peer = node.add_p2p_connection(P2PDataStore())
 
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
 
         self.generate(wallet, 2)
 
@@ -29,15 +31,14 @@ class GetTransactionStatusTest(BitcoinTestFramework):
 
         self.log.info("Tx is in the memory pool")
         utxo = wallet.get_utxo()
-        # Pad the transaction with different sizes of OP_RETURN data to create
-        # conflicting transactions.
-        mempool_tx = wallet.create_self_transfer(utxo_to_spend=utxo, target_size=178)
+        # Two spends of the same coin that differ only in their fee conflict.
+        mempool_tx = wallet.create_self_transfer(utxo_to_spend=utxo)
         peer.send_txs_and_test([from_wallet_tx(mempool_tx)], node, success=True)
         assert_equal(node.gettransactionstatus(mempool_tx["txid"])["pool"], "mempool")
 
         self.log.info("Tx is in the conflicting pool")
         conflicting_tx = wallet.create_self_transfer(
-            utxo_to_spend=utxo, target_size=179
+            utxo_to_spend=utxo, fee=mempool_tx["fee"] + Decimal("0.01")
         )
         peer.send_txs_and_test(
             [from_wallet_tx(conflicting_tx)],
