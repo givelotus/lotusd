@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Bitcoin developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""
+Chronik's event queue holds back the node when it is full.
+
+Chronik indexes node events on its own worker thread, through a queue of
+bounded size. This test stalls the worker (by pausing indexing) and sends more
+transactions than the queue can hold. The thread that delivers the events must
+then wait for space: the node keeps running and serving RPCs, and once
+indexing resumes, Chronik indexes every transaction, in order, and the blocks
+that follow.
+"""
+
+import time
+
+from test_framework.address import (
+    ADDRESS_ECREG_UNSPENDABLE,
+    P2SH_OP_TRUE,
+    SCRIPTSIG_OP_TRUE,
+)
+from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
+from test_framework.p2p import P2PDataStore
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.txtools import pad_tx
+from test_framework.util import assert_equal
+
+QUEUE_LIMIT = 4
+NUM_TXS = 5 * QUEUE_LIMIT
+
+
+class ChronikQueueBackpressureTest(BitcoinTestFramework):
+    setup_clean_chain = True
+    num_nodes = 1
+    extra_args = [["-chronik", "-chronikallowpause"]]
+    rpc_timeout = 240
+
+    requires = {"chronik"}
+
+    def run_test(self):
+        node = self.nodes[0]
+        cointx, coinvalue = self.mine_mature_coin(node)
+
+        self.log.info(f"Restart with room for {QUEUE_LIMIT} events in the queue")
+        self.restart_node(
+            0, self.extra_args[0] + [f"-chronikmaxqueuedevents={QUEUE_LIMIT}"]
+        )
+        chronik = node.get_chronik_client()
+        peer = node.add_p2p_connection(P2PDataStore())
+
+        # A chain of transactions, each spending the previous one
+        txs = []
+        prev_txid, value = int(cointx, 16), coinvalue
+        for _ in range(NUM_TXS):
+            value -= 10_000
+            tx = CTransaction()
+            tx.vin = [CTxIn(COutPoint(prev_txid, 0), SCRIPTSIG_OP_TRUE)]
+            tx.vout = [CTxOut(value, P2SH_OP_TRUE)]
+            pad_tx(tx)
+            txs.append(tx)
+            prev_txid = tx.txid_int
+
+        self.log.info("Stall the Chronik worker")
+        chronik.pause().ok()
+
+        self.log.info(
+            f"Send {NUM_TXS} transactions while the queue holds {QUEUE_LIMIT}"
+        )
+        # sendrawtransaction waits for the subscribers, so use P2P instead
+        peer.send_txs_and_test(txs, node)
+
+        self.log.info("The node keeps running and answering")
+        time.sleep(1)
+        assert node.process.poll() is None, "the node stopped"
+        assert_equal(node.getblockcount(), 101)
+        assert_equal(node.getmempoolinfo()["size"], NUM_TXS)
+        chronik.tx(txs[-1].txid_hex).err(404)
+
+        self.log.info("Resume: Chronik indexes every transaction")
+        chronik.resume().ok()
+        node.syncwithvalidationinterfacequeue()
+        unconfirmed = chronik.unconfirmed_txs().ok()
+        assert_equal(
+            sorted(tx.txid[::-1].hex() for tx in unconfirmed.txs),
+            sorted(tx.txid_hex for tx in txs),
+        )
+        for tx in txs:
+            chronik.tx(tx.txid_hex).ok()
+
+        self.log.info("Blocks are indexed after the stall")
+        blockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[0]
+        node.syncwithvalidationinterfacequeue()
+        assert_equal(chronik.block(blockhash).ok().block_info.num_txs, NUM_TXS + 1)
+        assert_equal(len(chronik.unconfirmed_txs().ok().txs), 0)
+        assert_equal(chronik.blockchain_info().ok().tip_height, 102)
+
+
+if __name__ == "__main__":
+    ChronikQueueBackpressureTest().main()

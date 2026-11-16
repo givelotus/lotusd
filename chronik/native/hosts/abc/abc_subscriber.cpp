@@ -12,6 +12,7 @@
 #include <hosts/abc/abc_host.h>
 
 #include <blockindex.h>
+#include <common/args.h>
 #include <kernel/chain.h>
 #include <logging.h>
 #include <node/context.h>
@@ -23,6 +24,7 @@
 #include <util/validation_queue_memory.h>
 #include <validationinterface.h>
 
+#include <algorithm>
 #include <functional>
 
 namespace chronik::native::abc {
@@ -47,7 +49,7 @@ public:
           // chain and the transactions from the mempool, and take live
           // events again from there.
           m_queue(
-              MAX_QUEUE_BYTES, MAX_QUEUE_SIZE,
+              MAX_QUEUE_BYTES, MaxQueuedEvents(node),
               [] {
                   LogPrintf("FATAL: Chronik worker failure; stopping node. "
                             "Restart to resync Chronik from block files.\n");
@@ -88,6 +90,16 @@ private:
     static constexpr size_t MAX_QUEUE_SIZE = 65536;
     static constexpr size_t MAX_QUEUE_BYTES = 256 * 1024 * 1024;
     static constexpr size_t TASK_OVERHEAD = 256;
+
+    /** The hidden test option -chronikmaxqueuedevents can lower the event
+     * limit, so that a test can fill the queue with a few transactions. */
+    static size_t MaxQueuedEvents(const node::NodeContext &node) {
+        const int64_t limit =
+            node.args ? node.args->GetIntArg("-chronikmaxqueuedevents",
+                                             MAX_QUEUE_SIZE)
+                      : MAX_QUEUE_SIZE;
+        return size_t(std::clamp<int64_t>(limit, 1, MAX_QUEUE_SIZE));
+    }
 
     const node::NodeContext &m_node;
     const AbcHost &m_host;
