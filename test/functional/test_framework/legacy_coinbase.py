@@ -35,27 +35,13 @@ LEGACY_COINBASE_TESTS = frozenset(
         "abc_rpc_isfinal.py",
         "abc_wallet_dumpcoins.py",
         "abc_wallet_standardness.py",
-        "chronik_avalanche.py",
-        "chronik_block_info.py",
-        "chronik_block_txs.py",
         "chronik_disable_token_index.py",
         "chronik_electrum_basic.py",
         "chronik_electrum_blockchain.py",
-        "chronik_lokad_id_group.py",
-        "chronik_mempool_conflicts.py",
-        "chronik_mempool_disconnectpool.py",
-        "chronik_pause.py",
         "chronik_plugin_groups.py",
         "chronik_plugins.py",
         "chronik_plugins_setup.py",
-        "chronik_raw_tx.py",
         "chronik_script_batch_summary.py",
-        "chronik_script_confirmed_txs.py",
-        "chronik_script_history.py",
-        "chronik_script_unconfirmed_txs.py",
-        "chronik_script_utxos.py",
-        "chronik_scripthash.py",
-        "chronik_spent_by.py",
         "chronik_token_alp.py",
         "chronik_token_broadcast_txs.py",
         "chronik_token_burn.py",
@@ -65,12 +51,7 @@ LEGACY_COINBASE_TESTS = frozenset(
         "chronik_token_slp_fungible.py",
         "chronik_token_slp_mint_vault.py",
         "chronik_token_slp_nft1.py",
-        "chronik_tx.py",
-        "chronik_tx_removal_order.py",
-        "chronik_unconfirmed_txs.py",
         "chronik_ws_avalanche.py",
-        "chronik_ws_ordering.py",
-        "chronik_ws_script.py",
         "combine_logs.py",
         "feature_abortnode.py",
         "feature_bind_extra.py",
@@ -83,7 +64,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "feature_maxuploadtarget.py",
         "feature_notifications.py",
         "feature_pruning.py",
-        "feature_reindex_readonly.py",
         "feature_utxo_set_hash.py",
         "interface_bitcoin_cli.py",
         "interface_http2.py",
@@ -174,14 +154,42 @@ LARGE_TRANSACTIONS = (
     "and a native transaction's at most 256 outputs can't reach that size"
 )
 
+CHRONIK_LEGACY_TRANSACTIONS = (
+    "it checks how Chronik reports legacy transactions that it builds by hand "
+    "from legacy OP_TRUE coins; native transactions need checks of their own"
+)
+
 # Inherited tests that need legacy coins for a reason of their own.
 LEGACY_SHAPE_TESTS = {
+    "chronik_avalanche.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_block_info.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_block_txs.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_lokad_id_group.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_mempool_conflicts.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_mempool_disconnectpool.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_pause.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_raw_tx.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_script_confirmed_txs.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_script_history.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_script_unconfirmed_txs.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_script_utxos.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_scripthash.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_spent_by.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_tx.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_tx_removal_order.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_unconfirmed_txs.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_ws_ordering.py": CHRONIK_LEGACY_TRANSACTIONS,
+    "chronik_ws_script.py": CHRONIK_LEGACY_TRANSACTIONS,
     "feature_assumeutxo.py": ASSUMEUTXO,
     "feature_bip68_sequence.py": (
         "it tests BIP68 sequence locks, which only legacy transactions have; a "
         "native input's sequence selects its relative lock"
     ),
     "feature_fastprune.py": LARGE_TRANSACTIONS,
+    "feature_reindex_readonly.py": (
+        "it mines a coinbase output with 64 KB of OP_RETURN data to start a "
+        "second block file, and a native output commits to its script by hash"
+    ),
     "mining_prioritisetransaction.py": LARGE_TRANSACTIONS,
     "p2p_net_deadlock.py": LARGE_TRANSACTIONS,
     "wallet_assumeutxo.py": ASSUMEUTXO,
