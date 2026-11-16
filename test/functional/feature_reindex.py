@@ -22,7 +22,7 @@ class ReindexTest(BitcoinTestFramework):
 
     def reindex(self, justchainstate=False):
         self.generatetoaddress(
-            self.nodes[0], 3, self.nodes[0].get_deterministic_priv_key().address
+            self.nodes[0], 3, self.nodes[0].get_deterministic_native_address()
         )
         blockcount = self.nodes[0].getblockcount()
         self.stop_nodes()
