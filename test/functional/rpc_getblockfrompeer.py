@@ -24,11 +24,21 @@ class GetBlockFromPeerTest(BitcoinTestFramework):
 
     def run_test(self):
         self.log.info("Mine 4 blocks on Node 0")
-        self.generate(self.nodes[0], 4, sync_fun=self.no_op)
+        self.generatetoaddress(
+            self.nodes[0],
+            4,
+            self.nodes[0].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )
         assert_equal(self.nodes[0].getblockcount(), 204)
 
         self.log.info("Mine competing 3 blocks on Node 1")
-        self.generate(self.nodes[1], 3, sync_fun=self.no_op)
+        self.generatetoaddress(
+            self.nodes[1],
+            3,
+            self.nodes[1].get_deterministic_native_address(),
+            sync_fun=self.no_op,
+        )
         assert_equal(self.nodes[1].getblockcount(), 203)
         short_tip = self.nodes[1].getbestblockhash()
 
