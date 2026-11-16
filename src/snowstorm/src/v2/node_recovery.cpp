@@ -82,7 +82,8 @@ void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
         try {
             for (const auto id : ids) discover(id, donor);
         } catch (...) {
-            frame_arrivals_ = nullptr;
+            // The bodies activated so far are active, so they arrive before the throw goes on.
+            arrive_all();
             throw;
         }
         arrive_all();
@@ -95,7 +96,9 @@ void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
     try {
         for (const auto id : ids) discover(id, donor);
     } catch (...) {
-        frame_arrivals_ = nullptr;
+        // The bodies activated so far are active, so they arrive before the throw goes on. The next walk
+        // is a full one.
+        arrive_all();
         defer_recompute_ = discovering_ = recompute_requested_ = false;
         throw;
     }

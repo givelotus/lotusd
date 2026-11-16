@@ -942,13 +942,15 @@ bool SnowstormNode::Impl::final_in_of(BodyPtr body) const {
     return item != items_.end() && item->second.finality == Finality::final_in;
 }
 /** §8.5 [v5.41]: the simulator's replacement (sim 4729-4760). `body` takes the role from each incumbent
- * in `held`, and each of those is stored OUT (sim 4754), unless it is FINAL-out or `body` is FINAL-in. */
+ * in `held`, and each of those that is active is stored OUT (sim 4754), unless it is FINAL-out or `body` is
+ * FINAL-in. The simulator's displaced body is always active; one that isn't has no item of its own here, so
+ * an open twin's loss doesn't move the item its active twin holds. */
 void SnowstormNode::Impl::displace(BodyPtr body, const std::vector<BodyPtr> &held) {
     const bool winner_final_in = final_in_of(body);
     for (const auto other : held) {
         other->incumbent = false;
         const auto item = items_.find(other->id);
-        if (!winner_final_in && item != items_.end() && item->second.finality != Finality::final_out) item->second.preference = Preference::out;
+        if (!winner_final_in && other->cls == BodyClass::active && item != items_.end() && item->second.finality != Finality::final_out) item->second.preference = Preference::out;
     }
     body->incumbent = true;
 }

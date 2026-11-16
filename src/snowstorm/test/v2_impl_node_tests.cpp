@@ -6167,5 +6167,27 @@ BOOST_AUTO_TEST_CASE(a_role_against_frozen_rivals_alone_is_not_reported) {
     BOOST_REQUIRE(body_of(stats, later).body_class == BodyClass::open);
     BOOST_CHECK(!body_of(stats, later).incumbent);
 }
+/** §8.5 (v5.41): only an active body is stored OUT when it loses the role, as the simulator's displaced
+ * body always is (sim 4754). X2, an open twin of the active X1, loses the role on its outpoint to Y. The
+ * item X1 and X2 share stays IN, so X1 stays in W with no vote against it. */
+BOOST_AUTO_TEST_CASE(an_open_body_that_loses_the_role_leaves_its_ids_item) {
+    auto node = connected_node(PEERS);
+    const OutPointKey twinned{make_id(52, 3), 0};
+    const auto x1 = colliding(1, COLLIDING_A);
+    const TxHandle x2 = std::make_shared<Colliding>(9, COLLIDING_B, std::vector<OutPointKey>{twinned});
+    const auto y = spender(4, twinned), anchor = tx(3);
+    BOOST_REQUIRE_EQUAL(id_of(x1), id_of(x2));
+    node.apply(tip_event({{x1, 1}, {anchor, 2}}), 0);
+    Time now = 0;
+    node.apply(TxAdmitted{{x2, 3}, 2}, now);
+    node.apply(TxAdmitted{{y, 4}, 3}, now);
+    BOOST_REQUIRE(body_of(node.stats(), x2).incumbent);
+    for (int i = 0; i < 8 && !body_of(node.stats(), y).incumbent; ++i) diff_round(node, now, sorted_ids({x1, y, anchor}));
+    const auto stats = node.stats();
+    BOOST_REQUIRE(body_of(stats, y).incumbent);
+    BOOST_REQUIRE(body_of(stats, x2).body_class == BodyClass::open);
+    BOOST_CHECK(item_of(stats, id_of(x1)).preference == Preference::in);
+    BOOST_CHECK(body_of(stats, x1).effective_in);
+}
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace snowstorm::v2
