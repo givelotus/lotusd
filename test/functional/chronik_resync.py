@@ -5,10 +5,10 @@
 import os
 import shutil
 
-from test_framework.address import ADDRESS_ECREG_P2SH_OP_TRUE, ADDRESS_ECREG_UNSPENDABLE
 from test_framework.blocktools import GENESIS_BLOCK_HASH
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, get_datadir_path
+from test_framework.v7tx import ADDRESS_NATIVE_OP_TRUE, ADDRESS_NATIVE_UNSPENDABLE
 
 
 class ChronikResyncTest(BitcoinTestFramework):
@@ -24,7 +24,7 @@ class ChronikResyncTest(BitcoinTestFramework):
 
         # Mine 100 blocks, that Chronik doesn't index
         block_hashes = [GENESIS_BLOCK_HASH] + self.generatetoaddress(
-            node, 100, ADDRESS_ECREG_P2SH_OP_TRUE
+            node, 100, ADDRESS_NATIVE_OP_TRUE
         )
 
         # Restart with Chronik: syncs blocks from genesis
@@ -59,7 +59,7 @@ class ChronikResyncTest(BitcoinTestFramework):
         )
 
         # Restore height 100 so the following deep-reorg case stays unchanged
-        block_hashes[100] = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[
+        block_hashes[100] = self.generatetoaddress(node, 1, ADDRESS_NATIVE_UNSPENDABLE)[
             0
         ]
         node.syncwithvalidationinterfacequeue()
@@ -71,7 +71,7 @@ class ChronikResyncTest(BitcoinTestFramework):
         node.invalidateblock(block_hashes[50])
         chronik_hash = block_hashes[100]
         del block_hashes[50:]
-        block_hashes += self.generatetoaddress(node, 100, ADDRESS_ECREG_UNSPENDABLE)
+        block_hashes += self.generatetoaddress(node, 100, ADDRESS_NATIVE_UNSPENDABLE)
 
         # Restart with Chronik: Undoes last 50 blocks, then adds node's next 100
         with node.assert_debug_log(
@@ -122,7 +122,7 @@ class ChronikResyncTest(BitcoinTestFramework):
 
         # Generate 100 blocks without chronik
         self.restart_node(0, [])
-        tip = self.generatetoaddress(node, 100, ADDRESS_ECREG_P2SH_OP_TRUE)[-1]
+        tip = self.generatetoaddress(node, 100, ADDRESS_NATIVE_OP_TRUE)[-1]
 
         # Reindexing indexes 100 blocks
         self.restart_node(0, ["-chronik", "-reindex"])
