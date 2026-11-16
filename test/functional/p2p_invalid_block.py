@@ -55,7 +55,7 @@ class InvalidBlockRequestTest(BitcoinTestFramework):
 
         self.log.info("Mature the block.")
         self.generatetoaddress(
-            node, COINBASE_MATURITY, node.get_deterministic_priv_key().address
+            node, COINBASE_MATURITY, node.get_deterministic_native_address()
         )
 
         best_block = node.getblock(node.getbestblockhash())
