@@ -12,7 +12,6 @@ from test_framework.messages import (
     XEC,
     AvalancheTxVoteError,
     AvalancheVoteError,
-    CBlock,
     CTransaction,
     FromHex,
 )
@@ -163,14 +162,7 @@ class ChronikWsTest(BitcoinTestFramework):
 
         def coinbase_data_from_block(blockhash):
             coinbase = node.getblock(blockhash, 2)["tx"][0]
-            # Chronik shows a version 7 coinbase input's coinbase data, which
-            # getblock's "coinbase" field (the input's empty scriptSig) omits.
-            raw = FromHex(CBlock(), node.getblock(blockhash, 0)).vtx[0].vin[0]
-            coinbase_scriptsig = bytes(
-                raw.vCoinbaseData
-                if coinbase["version"] == 7
-                else bytes.fromhex(coinbase["vin"][0]["coinbase"])
-            )
+            coinbase_scriptsig = bytes.fromhex(coinbase["vin"][0]["coinbase"])
             coinbase_outputs = [
                 {
                     "sats": int(txout["value"] * XEC),
