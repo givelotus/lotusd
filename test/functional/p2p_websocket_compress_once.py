@@ -19,7 +19,7 @@ from test_framework.metrics import CONSTANT_LABELS, parse
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, rpc_port
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class BlockCollector(P2PInterface):
@@ -84,7 +84,7 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
         node = self.nodes[0]
 
         self.log.info("Mine a block larger than -p2pcompressoncethreshold")
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
         for _ in range(40):
             wallet.send_self_transfer_multi(from_node=node, num_outputs=100)
         blockhash = self.generate(node, 1, sync_fun=self.no_op)[0]
