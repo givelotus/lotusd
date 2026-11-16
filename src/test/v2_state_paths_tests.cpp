@@ -1255,6 +1255,9 @@ BOOST_FIXTURE_TEST_CASE(damaged_genesis_state_does_not_reject_block_one, Regtest
     BOOST_CHECK(ComputeV2BlockStateRoot(*block, genesis.GetHash(), 1, uint64_t(parent_mtp)) ==
                 block->hashStateRoot);
 
+    // Connecting block 1 also needs genesis's monetary record, which the
+    // damaged file cannot give: that stops as a local error, and block 1
+    // stays valid.
     m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true,
                                      nullptr);
     {
@@ -1262,8 +1265,14 @@ BOOST_FIXTURE_TEST_CASE(damaged_genesis_state_does_not_reject_block_one, Regtest
         const auto *index = m_node.chainman->m_blockman.LookupBlockIndex(block->GetHash());
         BOOST_REQUIRE(index);
         BOOST_CHECK(!index->nStatus.isInvalid());
-        BOOST_CHECK_EQUAL(m_node.chainman->ActiveHeight(), 1);
+        BOOST_CHECK_EQUAL(m_node.chainman->ActiveHeight(), 0);
     }
+    // Once genesis's state is recorded again, as startup does, block 1
+    // connects.
+    RecordV2BlockState(genesis, genesis.GetHash(), BlockHash(), 0, 0);
+    BlockValidationState state;
+    BOOST_CHECK(m_node.chainman->ActiveChainstate().ActivateBestChain(state));
+    BOOST_CHECK_EQUAL(WITH_LOCK(cs_main, return m_node.chainman->ActiveHeight()), 1);
     SetV2StatePersistDir("");
 }
 
