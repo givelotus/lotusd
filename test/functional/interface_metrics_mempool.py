@@ -14,7 +14,7 @@ from test_framework.metrics import m, scrape
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 EXPIRY_HOURS = 1
 
@@ -32,7 +32,7 @@ class MempoolMetricsTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
         self.generate(wallet, 10)
 
         before = self.fresh_scrape()
