@@ -25,7 +25,6 @@ REASON = (
 LEGACY_COINBASE_TESTS = frozenset(
     {
         "abc-invalid-message.py",
-        "abc_feature_parkedchain.py",
         "abc_mining_avalanche_preconsensus.py",
         "abc_mining_stakingrewards.py",
         "abc_p2p_avalanche_contender_voting.py",
@@ -107,7 +106,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "mempool_accept.py",
         "mempool_unbroadcast.py",
         "mempool_updatefromblock.py",
-        "mining_basic.py",
         "mining_pow_descriptor.py",
         "p2p_blockfilters.py",
         "p2p_blocksonly.py",
@@ -115,12 +113,9 @@ LEGACY_COINBASE_TESTS = frozenset(
         "p2p_dos_header_tree.py",
         "p2p_filter.py",
         "p2p_inv_download.py",
-        "p2p_invalid_block.py",
-        "p2p_invalid_tx.py",
         "p2p_opportunistic_1p1c.py",
         "p2p_orphan_handling.py",
         "p2p_permissions.py",
-        "p2p_sendheaders.py",
         "p2p_websocket_http2.py",
         "p2p_webtransport_basic.py",
         "p2p_webtransport_browser_cert.py",
