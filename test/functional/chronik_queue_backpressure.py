@@ -10,7 +10,7 @@ bounded size. This test stalls the worker (by pausing indexing) and sends more
 transactions than the queue can hold. The thread that delivers the events must
 then wait for space: the node keeps running and serving RPCs, and once
 indexing resumes, Chronik indexes every transaction, in order, and the blocks
-that follow.
+that follow. The queue's counters at /metrics show the wait and the depth.
 """
 
 import time
@@ -20,6 +20,7 @@ from test_framework.address import (
     P2SH_OP_TRUE,
     SCRIPTSIG_OP_TRUE,
 )
+from test_framework.metrics import m, scrape
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
@@ -33,10 +34,16 @@ NUM_TXS = 5 * QUEUE_LIMIT
 class ChronikQueueBackpressureTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 1
-    extra_args = [["-chronik", "-chronikallowpause"]]
+    extra_args = [["-chronik", "-chronikallowpause", "-metrics"]]
+    supports_cli = False
     rpc_timeout = 240
 
     requires = {"chronik"}
+
+    def fresh_scrape(self):
+        """A scrape past the one-second rendering cache"""
+        time.sleep(1.05)
+        return scrape(self.nodes[0])
 
     def run_test(self):
         node = self.nodes[0]
@@ -61,6 +68,11 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
             txs.append(tx)
             prev_txid = tx.txid_int
 
+        node.syncwithvalidationinterfacequeue()
+        before = self.fresh_scrape()
+        assert_equal(before.value(m("chronik_queue_full_waits_total")), 0)
+        assert_equal(before.value(m("chronik_queue_depth")), 0)
+
         self.log.info("Stall the Chronik worker")
         chronik.pause().ok()
 
@@ -77,6 +89,16 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         assert_equal(node.getmempoolinfo()["size"], NUM_TXS)
         chronik.tx(txs[-1].txid_hex).err(404)
 
+        self.log.info("The metrics show the full queue and the waiting thread")
+        s = self.fresh_scrape()
+        assert_equal(s.value(m("chronik_queue_depth")), QUEUE_LIMIT)
+        assert_equal(s.value(m("chronik_queue_depth_peak")), QUEUE_LIMIT)
+        assert_equal(
+            s.value(m("chronik_queue_events_total"))
+            - before.value(m("chronik_queue_events_total")),
+            QUEUE_LIMIT,
+        )
+
         self.log.info("Resume: Chronik indexes every transaction")
         chronik.resume().ok()
         node.syncwithvalidationinterfacequeue()
@@ -87,6 +109,31 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         )
         for tx in txs:
             chronik.tx(tx.txid_hex).ok()
+
+        self.log.info("Every event that waited is counted, with its wait")
+        s = self.fresh_scrape()
+        # At least the first event past the limit found the queue full (the
+        # wait is counted when it ends); later ones may find room
+        full_waits = s.value(m("chronik_queue_full_waits_total"))
+        assert 1 <= full_waits <= NUM_TXS - QUEUE_LIMIT, full_waits
+        # The first of them waited from its arrival until the resume
+        assert s.value(m("chronik_queue_full_wait_seconds_total")) > 1
+        assert_equal(
+            s.value(m("chronik_queue_events_total"))
+            - before.value(m("chronik_queue_events_total")),
+            NUM_TXS,
+        )
+        assert_equal(
+            s.value(m("chronik_queue_tasks_total")),
+            s.value(m("chronik_queue_events_total")),
+        )
+        assert s.value(m("chronik_queue_task_seconds_total")) > 1
+        assert_equal(s.value(m("chronik_queue_depth")), 0)
+        assert_equal(s.value(m("chronik_queue_depth_peak")), QUEUE_LIMIT)
+        avg_depth = s.value(m("chronik_queue_depth_at_enqueue_total")) / s.value(
+            m("chronik_queue_events_total")
+        )
+        assert 1 <= avg_depth <= QUEUE_LIMIT, avg_depth
 
         self.log.info("Blocks are indexed after the stall")
         blockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[0]

@@ -49,7 +49,8 @@ public:
                             "Restart to resync Chronik from block files.\n");
                   StartShutdown();
               },
-              BoundedTaskQueue::Overflow::BLOCK) {}
+              BoundedTaskQueue::Overflow::BLOCK, /*thread_name=*/{},
+              &node::ChronikQueueStats()) {}
 
     ~ChronikValidationInterface() { StopWorker(); }
 
