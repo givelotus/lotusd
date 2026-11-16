@@ -63,6 +63,8 @@ public:
     std::span<const OutPointKey> spent_inputs() const noexcept override { return inputs_; }
     /** A bare member takes its TxId's inputs once a body of that TxId is tracked. */
     void adopt(std::span<const OutPointKey> inputs) const { inputs_.assign(inputs.begin(), inputs.end()); }
+    /** §3.1: a frozen absent member has none. */
+    void drop() const { std::vector<OutPointKey>{}.swap(inputs_); }
 private:
     TxKey key_;
     mutable std::vector<OutPointKey> inputs_;
@@ -81,6 +83,10 @@ struct BodyRec {
     /** §10: the admitting event's time: its TxAdmitted, the resync or the tip that tracked it. */
     mutable Time admitted{};
     mutable bool kept{};           // Working flag of the §8.5 computation.
+    /** §8.5 [v5.41]: the simulator's held body. At most one of any two bodies that conflict directly holds
+     * it. It moves only at a body's arrival and at a round end's replacement, never in a recomputation of `W`,
+     * which reads it, and ends with the body, a freeze making it frozen, a cut's return step or tip reset. */
+    mutable bool incumbent{};
     mutable std::uint32_t waiting_parents{}; // Working field of the §5.4 selection.
     // §8.5: working fields of the conflict rule. Clocks and marks live per outpoint, in marks_.
     static constexpr std::uint64_t NO_CLOCK{UINT64_MAX};
@@ -91,6 +97,7 @@ struct BodyRec {
     mutable bool in_conflict_set{};    // Refreshed: a component of two or more unfrozen bodies.
     mutable bool set_has_retired{};    // Refreshed: stored-OUT members stop being candidates.
     mutable bool contributes{};        // Working flag: this body stands for its bucket.
+    mutable bool selected{};           // Working flag: kept by §8.5's conflict step, before closure.
     mutable const BodyRec *set_parent{}; // Working field of the conflict component search.
     mutable bool named_evictable{};    // §8.7: returned as HeldEvictable and not since withdrawn.
     BodyRec(TxHandle handle, ShortId short_id, Incarnation inc) : tx(std::move(handle)), id(short_id), incarnation(inc) {}
@@ -310,7 +317,16 @@ private:
     // --- node_sets.cpp.
     static bool valid_entry(const AdmittedEntry &entry) noexcept;
     ApiError admit(const AdmittedEntry &entry);
-    BodyPtr insert_body(const AdmittedEntry &entry, ShortId id);
+    BodyPtr insert_body(const AdmittedEntry &entry, ShortId id, bool arrives = true);
+    void arrive_in_order(std::vector<BodyPtr> bodies);
+    bool contests_role(BodyPtr body) const;
+    void gain_outpoints(BodyPtr body);
+    /** §8.5 [v5.41]: while a disclosure frame runs, the keys of the bodies it activates, which arrive
+     * together at its end in admission order. */
+    std::vector<TxKey> *frame_arrivals_{};
+    /** §7.1 row 2 [v5.41]: the open bodies a frame selects, by ID, to be made active at its end. */
+    std::vector<std::pair<ShortId, std::vector<TxKey>>> *frame_activations_{};
+    void finish_activation(ShortId id, const std::vector<BodyPtr> &opened, bool alone);
     void erase_body(BodyPtr body);
     void make_active(BodyPtr body, Preference fresh_preference);
     void report_double_final(BodyPtr body, bool reached);
@@ -319,6 +335,8 @@ private:
     bool conflicts_frozen(const TxId &txid, std::span<const OutPointKey> inputs, BodyPtr self) const;
     template <typename F> bool txid_rival(BodyPtr body, F &&rival) const;
     void adopt_inputs(BodyPtr body);
+    void drop_adopted_inputs(BodyPtr body);
+    std::uint64_t lent_inputs(const TxId &txid, std::size_t count, BodyPtr self) const;
     bool conflicts_active(BodyPtr body) const;
     bool conflicts_tracked(BodyPtr body) const;
     bool has_tracked_parent(BodyPtr body) const;
@@ -339,9 +357,10 @@ private:
     }
     static BodyPtr conflict_root(BodyPtr body);
     void refresh_conflict_sets();
-    void advance_conflict_clocks(Time logical_end);
+    void refresh_sets_in(const std::vector<BodyPtr> *region);
+    void advance_conflict_clocks(Time logical_end, std::vector<TxKey> &seeds);
     void clear_conflict_marks();
-    void lift_marks_on_final_in();
+    void lift_marks_on_final_in(std::vector<TxKey> &seeds);
     void lift_denial_marks(BodyPtr admitted);
     bool outpoint_marked(const OutPointKey &outpoint) const;
     bool spent_by_final_in(const OutPointKey &outpoint) const;
@@ -349,10 +368,44 @@ private:
     void apply_hold_limit_marks(std::span<const OutPointKey> outpoints);
     bool valid_conflict_outpoints(const BodyOutcome &event) const;
     static bool valid_body_txid(const BodyOutcome &event);
-    void update_bucket_adoption();
+    void update_bucket_adoption(std::vector<TxKey> &seeds);
     bool body_eligible(BodyPtr body) const;
     void choose_bucket_contributors();
+    bool choose_bucket_contributor(const detail::BodyRec &body) const;
     void recompute_candidate(bool already_changed = false);
+    void keep_candidates(std::vector<BodyPtr> &stored_in);
+    void close_dependencies(std::vector<BodyPtr> work);
+    std::vector<BodyPtr> event_region(std::vector<BodyPtr> seeds) const;
+    std::vector<BodyPtr> region_neighbours(BodyPtr body) const;
+    void note_pending(BodyPtr body);
+    std::vector<BodyPtr> take_pending();
+    std::vector<BodyPtr> live_bodies(const std::vector<TxKey> &keys) const;
+    void refresh_sets_around(std::vector<TxKey> seeds);
+    bool walk_check() const;
+    /** Everything a walk or a refresh can write, so a reference check can start from it and put it back. */
+    struct WalkSnapshot;
+    std::shared_ptr<const WalkSnapshot> snapshot_walk() const;
+    void restore_walk(const WalkSnapshot &snapshot);
+    std::vector<std::uint64_t> full_walk_state(const WalkSnapshot &start, bool already_changed = false);
+    std::vector<std::uint64_t> full_refresh_state(const WalkSnapshot &start);
+    void check_fixed_point();
+    bool checking_walk_{};  // A reference check's own walk is running, which checks nothing itself.
+    std::vector<OutPointKey> due_by_scan(Time logical_end, std::uint64_t bound);
+    std::vector<BodyPtr> spenders_of(std::span<const OutPointKey> outpoints) const;
+    void recompute_around(std::vector<BodyPtr> seeds, bool stale, bool already_changed = false);
+    std::vector<std::uint64_t> walk_state() const;
+    std::pair<bool, __int128> conflict_rank(BodyPtr body) const;
+    bool ranks_before(BodyPtr a, BodyPtr b) const;
+    bool held_off(BodyPtr body) const;
+    std::vector<BodyPtr> direct_rivals(BodyPtr body) const;
+    bool holds_in(BodyPtr body) const;
+    bool final_in_of(BodyPtr body) const;
+    void displace(BodyPtr body, const std::vector<BodyPtr> &held);
+    void arrive(BodyPtr body);
+    bool takes_role(BodyPtr body, std::vector<BodyPtr> &held) const;
+    bool takes_before(BodyPtr a, BodyPtr b) const;
+    std::vector<BodyPtr> replace_incumbents(std::vector<BodyPtr> candidates);
+    bool holds_contested_role(ShortId id) const;
     void set_in_w(BodyPtr body, bool value, bool &changed);
     void candidate_changed();
     void clear_root_run();
@@ -474,7 +527,7 @@ private:
     bool can_open_round() const noexcept;
     void open_round();
     void end_round(Time logical_end);
-    void score_items();
+    void score_items(std::vector<TxKey> &seeds);
     void apply_final_out(ShortId id);
     void evaluate_freeze();
     void release_round();
@@ -531,8 +584,21 @@ private:
     bool suspended_{};
     bool defer_recompute_{};
     bool recompute_requested_{};
-    /** A change a walk hasn't seen could move W or the conflict sets, so an activation can't skip the walk. */
+    /** A change a walk hasn't seen could move W or the conflict sets anywhere, so the next walk is a full one. */
     bool walk_stale_{true};
+    /** Bodies whose regions a change touched with no walk since, so the next walk takes their regions in.
+     * Held by key: a body erased since resolves to nothing, and its own change left its neighbours here. */
+    std::set<TxKey> pending_seeds_;
+    /** §8.5 [v5.41]: the direct rivals of erased bodies, for the next round end's replacement. An erased
+     * incumbent, or a FINAL-in body that held a rival off, can leave a rival free to take the role. */
+    std::vector<TxKey> role_orphans_;
+    /** §8.5: sets whose clock reaches the bound at a round, by a body of the set, as refreshes left them.
+     * A round end reads these instead of every mark. A set changes only through a walk, which refreshes it. */
+    std::set<std::pair<std::uint64_t, TxKey>> due_sets_;
+    /** §8.5: bodies a refresh found active, contested and FINAL-in, whose marks the next round end lifts. */
+    std::set<TxKey> lift_candidates_;
+    /** Inside a deferred stretch, a walk that has to be full, as against regions already in pending_seeds_. */
+    bool deferred_full_{};
     /** Inside discover_all: the conflict sets are current and an idle discover needn't walk them. */
     bool discovering_{}, conflict_sets_fresh_{};
     CommitmentViewRef prefix_view_;

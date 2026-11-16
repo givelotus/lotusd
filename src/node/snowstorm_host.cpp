@@ -5125,7 +5125,7 @@ UniValue SnowstormHost::BuildInfo() const {
     info.pushKV("last_error", ApiErrorName(m_counters.last_error));
     info.pushKV("max_set", m_max_set);
 
-    uint64_t open{0}, active{0}, retired{0}, frozen{0};
+    uint64_t open{0}, active{0}, retired{0}, frozen{0}, incumbent{0};
     for (const auto &body : stats.bodies) {
         switch (body.body_class) {
             case ss::BodyClass::open: ++open; break;
@@ -5133,6 +5133,7 @@ UniValue SnowstormHost::BuildInfo() const {
             case ss::BodyClass::retired: ++retired; break;
             case ss::BodyClass::frozen: ++frozen; break;
         }
+        incumbent += body.incumbent;
     }
     UniValue bodies{UniValue::VOBJ};
     bodies.pushKV("total", uint64_t(stats.bodies.size()));
@@ -5140,6 +5141,7 @@ UniValue SnowstormHost::BuildInfo() const {
     bodies.pushKV("active", active);
     bodies.pushKV("retired", retired);
     bodies.pushKV("frozen", frozen);
+    bodies.pushKV("incumbent", incumbent);
     info.pushKV("bodies", std::move(bodies));
 
     UniValue core{UniValue::VOBJ};

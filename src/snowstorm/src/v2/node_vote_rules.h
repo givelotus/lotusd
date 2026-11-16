@@ -45,26 +45,30 @@ constexpr std::uint32_t plurality_floor(std::uint32_t configured, std::uint32_t 
 }
 /** §8.2 [SIM]: outside a conflict set, reversed hysteresis: the bar to stay IN is above the bar to
  * come in. Inside one, a strict majority of K, then the plurality if `y+n` reaches `floor`, which
- * `plurality_floor` gives. Preference follows the larger counter and keeps value on a tie. */
+ * `plurality_floor` gives. [v5.41] A preference moves only when a counter is incremented and then exceeds
+ * the other, as the simulator's tally does (sim 1445-1451), so a stored OUT a replacement set stays until
+ * an IN increment overtakes. */
 constexpr Majority update_majority(Majority now, std::uint32_t yes, std::uint32_t no, std::uint32_t k, std::uint32_t a,
                                    VoteThresholds bars, bool in_conflict, std::uint32_t floor) noexcept {
+    bool up_in = false, up_out = false;
     if (in_conflict) {
-        if (2 * std::uint64_t{yes} > k) ++now.count_in;
-        else if (2 * std::uint64_t{no} > k) ++now.count_out;
+        if (2 * std::uint64_t{yes} > k) up_in = true;
+        else if (2 * std::uint64_t{no} > k) up_out = true;
         else if (std::uint64_t{yes} + no >= floor) {
             // §8.2: with no majority of K, enough answers still move on the plurality. A tie moves nothing.
-            if (yes > no) ++now.count_in;
-            else if (no > yes) ++now.count_out;
+            if (yes > no) up_in = true;
+            else if (no > yes) up_out = true;
         }
-        cap_counters(now, CONFLICT_COUNTER_CAP);
     } else {
         if (std::uint64_t{yes} + no < a) return now;
         const auto bar = now.preference == Preference::in ? bars.t_in : bars.t_out;
-        if (yes >= bar) ++now.count_in; else ++now.count_out;
-        cap_counters(now, VOTE_COUNTER_CAP);
+        if (yes >= bar) up_in = true; else up_out = true;
     }
-    if (now.count_in > now.count_out) now.preference = Preference::in;
-    else if (now.count_out > now.count_in) now.preference = Preference::out;
+    if (up_in) ++now.count_in;
+    if (up_out) ++now.count_out;
+    cap_counters(now, in_conflict ? CONFLICT_COUNTER_CAP : VOTE_COUNTER_CAP);
+    if (up_in && now.count_in > now.count_out) now.preference = Preference::in;
+    else if (up_out && now.count_out > now.count_in) now.preference = Preference::out;
     return now;
 }
 

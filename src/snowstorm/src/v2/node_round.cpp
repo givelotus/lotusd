@@ -157,7 +157,7 @@ void SnowstormNode::Impl::open_round() {
     }
 }
 /** §§8.2-8.4. Terminal outcomes are staged so traversal order cannot pick a winner. */
-void SnowstormNode::Impl::score_items() {
+void SnowstormNode::Impl::score_items(std::vector<TxKey> &seeds) {
     const auto k = round_.k;
     const auto a = round_.threshold;
     const auto top = table_->max_run_length(k, RunScope::item_side);
@@ -171,6 +171,11 @@ void SnowstormNode::Impl::score_items() {
         if (item.finality != Finality::none) continue;
         if (record.yes != 0 || record.no != 0) last_call_.round_votes_applied.push_back(record.id);
         const auto majority = rules::update_majority({item.count_in, item.count_out, item.preference}, record.yes, record.no, k, a, bars, item.in_conflict, floor);
+        // §8.5: W reads a stored preference, and a conflict set its members' margins as well.
+        if (majority.preference != item.preference ||
+            ((item.in_conflict || holds_contested_role(record.id)) && (majority.count_in != item.count_in || majority.count_out != item.count_out))) {
+            for (auto it = by_id_.lower_bound(record.id); it != by_id_.end() && it->first == record.id; ++it) seeds.push_back(it->second->key());
+        }
         item.count_in = majority.count_in;
         item.count_out = majority.count_out;
         item.preference = majority.preference;
@@ -193,6 +198,12 @@ void SnowstormNode::Impl::score_items() {
         if (rules::final_gate(run_qualifies(*table_, k, RunScope::item_side, item.run_length, item.run_score), side)) staged.emplace_back(record.id, side);
     }
     for (const auto &[id, side] : staged) {
+        // By key: FINAL-out erases a refused ID's member before the walk that reads these.
+        for (auto it = by_id_.lower_bound(id); it != by_id_.end() && it->first == id; ++it) {
+            seeds.push_back(it->second->key());
+            // §8.5: its marks lift at this round end if it's contested.
+            if (side == detail::RunSide::in) lift_candidates_.insert(it->second->key());
+        }
         if (side == detail::RunSide::in) {
             auto &item = items_.find(id)->second;
             item.finality = Finality::final_in;
@@ -269,13 +280,45 @@ void SnowstormNode::Impl::end_round(Time logical_end) {
     scheduled_at_.reset();  // §8.7 step 8: this call always schedules what comes next.
     clear_cut_window();
     const auto changes_before = counters_.root_changes;
-    // 2. Counters, preferences, runs and FINAL for captured live items.
-    refresh_conflict_sets();
-    score_items();
+    // 2. Counters, preferences, runs and FINAL for captured live items. The sets are current except where a
+    // change is still pending, and the walk below takes in the sets of the items whose votes moved W's inputs.
+    const bool regional = !walk_stale_ && !detail::region_walk_disabled.load(std::memory_order_relaxed);
+    // The regional refresh against the full one from the same state.
+    const auto start = regional && walk_check() ? snapshot_walk() : nullptr;
+    if (regional) refresh_sets_around({});
+    else refresh_conflict_sets();
+    if (start) detail::note_reference_check(full_refresh_state(*start) == walk_state());
+    // Nothing since the last walk moved W, so the full walk leaves everything as it is.
+    check_fixed_point();
+    std::vector<TxKey> seeds;
+    score_items(seeds);
+    // §8.5 [v5.41]: the simulator's round-end replacement, after the tally and before W (sim 8750-8765).
+    // The members that can take a role are the seeds, their direct rivals, as an incumbent's votes can be
+    // what lets a rival take over, and the rivals of bodies erased since the last round end.
+    {
+        std::vector<BodyPtr> candidates = live_bodies(role_orphans_);
+        role_orphans_.clear();
+        for (const auto body : live_bodies(seeds)) {
+            candidates.push_back(body);
+            for (const auto rival : direct_rivals(body)) candidates.push_back(rival);
+        }
+        for (const auto body : replace_incumbents(std::move(candidates))) seeds.push_back(body->key());
+        // Checked: no active body is left that could take a role, as after a round end over all of them.
+        if (walk_check()) {
+            std::vector<BodyPtr> held;
+            detail::note_reference_check(std::none_of(bodies_.begin(), bodies_.end(), [&](const detail::BodyRec &body) { return takes_role(&body, held); }));
+            // And no two direct rivals both hold it.
+            detail::note_reference_check(std::none_of(bodies_.begin(), bodies_.end(), [&](const detail::BodyRec &body) {
+                if (!body.incumbent) return false;
+                const auto rivals = direct_rivals(&body);
+                return std::any_of(rivals.begin(), rivals.end(), [](BodyPtr rival) { return rival->incumbent; });
+            }));
+        }
+    }
     // 3. Anomalies are published inside the computation of the current W, after clocks advance.
-    advance_conflict_clocks(logical_end);
-    update_bucket_adoption();
-    recompute_candidate();
+    advance_conflict_clocks(logical_end, seeds);
+    update_bucket_adoption(seeds);
+    recompute_around(live_bodies(seeds), false);
     for (const auto &evictable : evictable_) out_.emplace_back(evictable);
     evictable_.clear();
     // 4. A changed W has already cleared the run. Otherwise score the round's root matches.

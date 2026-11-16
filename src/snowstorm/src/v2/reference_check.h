@@ -34,6 +34,16 @@ inline std::atomic<int> claim_reservation_mode{0};
 inline std::atomic<std::uint64_t> claim_reservation_regrowths{0};
 /** Full walks of the conflict sets, which is what a frame's cost has to bound. */
 inline std::atomic<std::uint64_t> conflict_refreshes{0};
+/** Full walks of W, walks limited to an event's region, and the bodies either kind visited. */
+inline std::atomic<std::uint64_t> candidate_walks{0};
+inline std::atomic<std::uint64_t> region_walks{0};
+inline std::atomic<std::uint64_t> candidate_walked_bodies{0};
+/** Disabling makes every event walk all of W, as it once did. */
+inline std::atomic<bool> region_walk_disabled{false};
+/** Set, the next region walk throws std::bad_alloc once it has taken the pending regions. */
+inline std::atomic<bool> throw_in_region_walk{false};
+/** Entries a round end's contested step visits: marks, clocks and the bodies it reads for them. */
+inline std::atomic<std::uint64_t> round_end_scans{0};
 inline void note_reference_check(bool equal) noexcept {
     reference_checks.fetch_add(1, std::memory_order_relaxed);
     if (equal) return;

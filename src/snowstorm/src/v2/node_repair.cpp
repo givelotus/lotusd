@@ -330,7 +330,7 @@ bool SnowstormNode::Impl::repair_outcome(const BodyOutcome &event) {
     }
     if (event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_limit) {
         apply_hold_limit_marks(event.conflict_outpoints);
-        recompute_candidate();
+        recompute_around(spenders_of(event.conflict_outpoints), false);
     }
     if (event.status == BodyStatus::refused && event.refusal == RefusalReason::hold_budget) ++counters_.hold_budget_refusals;
     if (event.status == BodyStatus::admitted || event.status == BodyStatus::held) {
@@ -363,7 +363,8 @@ bool SnowstormNode::Impl::repair_admission(const AdmittedEntry &entry, ShortId i
     ++active_bodies_;
     ++counters_.repair_bodies;
     report_double_final(body, false);
-    recompute_candidate();
+    arrive(body);
+    recompute_around({body}, false);
     return true;
 }
 void SnowstormNode::Impl::clear_repairs() {

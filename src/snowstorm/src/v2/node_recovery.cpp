@@ -66,22 +66,90 @@ void SnowstormNode::Impl::create_record(ShortId id, PeerId donor, bool targeted)
  * go in ascending order because rows 3 and 6 read quotas and suspension, which fill as the frame goes. */
 void SnowstormNode::Impl::discover_all(std::vector<ShortId> ids, PeerId donor) {
     std::sort(ids.begin(), ids.end());
+    // §8.5 [v5.41]: the rows go in ShortId order, but the open bodies row 2 selects are made active at the
+    // frame's end in admission order, lower incarnation then lower key, each arriving as it is made active,
+    // as the same activations one at a time would, and not in the ShortId order, which a sender can grind
+    // per tip. A body made active another way during the frame arrives in that order too.
+    std::vector<TxKey> arrivals, arrived;
+    std::vector<std::pair<ShortId, std::vector<TxKey>>> activations;
+    frame_arrivals_ = &arrivals;
+    frame_activations_ = &activations;
+    const auto arrive_all = [&] {
+        frame_arrivals_ = nullptr;
+        frame_activations_ = nullptr;
+        // Taken out first, so a second call after a throw finds nothing left to do.
+        const auto batch = std::move(activations);
+        const auto others = std::move(arrivals);
+        activations.clear();
+        arrivals.clear();
+        constexpr auto ARRIVAL = static_cast<std::size_t>(-1);
+        std::vector<std::pair<BodyPtr, std::size_t>> order;
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            for (const auto &key : batch[i].second) {
+                if (const auto found = bodies_.find(key); found != bodies_.end()) order.emplace_back(&*found, i);
+            }
+        }
+        for (const auto &key : others) {
+            if (const auto found = bodies_.find(key); found != bodies_.end()) order.emplace_back(&*found, ARRIVAL);
+        }
+        std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
+            if (a.first->incarnation != b.first->incarnation) return a.first->incarnation < b.first->incarnation;
+            return a.first->key() < b.first->key();
+        });
+        std::vector<std::vector<BodyPtr>> made(batch.size());
+        for (const auto &[body, index] : order) {
+            if (index == ARRIVAL) {
+                arrive(body);
+            } else if (body->cls == BodyClass::open) {
+                make_active(body, Preference::out);
+                made[index].push_back(body);
+            } else {
+                continue;  // An ID the frame named twice.
+            }
+            arrived.push_back(body->key());
+        }
+        // A body updates alone only as the frame's one activation: any other is active and not yet walked.
+        // A walk that isn't deferred takes every activation's region in, for the same reason.
+        if (!defer_recompute_) {
+            for (const auto &bodies : made) for (const auto body : bodies) note_pending(body);
+        }
+        const bool alone = std::count_if(made.begin(), made.end(), [](const auto &bodies) { return !bodies.empty(); }) == 1;
+        for (std::size_t i = 0; i < made.size(); ++i) {
+            if (!made[i].empty()) finish_activation(batch[i].first, made[i], alone);
+        }
+    };
     if (detail::discover_batch_disabled.load(std::memory_order_relaxed)) {
-        for (const auto id : ids) discover(id, donor);
+        try {
+            for (const auto id : ids) discover(id, donor);
+            arrive_all();
+        } catch (...) {
+            // The bodies selected so far are made active and arrive before the throw goes on.
+            arrive_all();
+            throw;
+        }
+        // Each activation walked on its own, so one more walk follows every body that arrived.
+        if (!arrived.empty()) recompute_around(live_bodies(arrived), false);
         return;
     }
     defer_recompute_ = discovering_ = true;
     conflict_sets_fresh_ = false;
     try {
         for (const auto id : ids) discover(id, donor);
+        arrive_all();
     } catch (...) {
-        defer_recompute_ = discovering_ = recompute_requested_ = false;
+        // The bodies selected so far are made active and arrive before the throw goes on. The next walk
+        // is a full one.
+        arrive_all();
+        defer_recompute_ = discovering_ = recompute_requested_ = deferred_full_ = false;
+        walk_stale_ = true;
         throw;
     }
     defer_recompute_ = discovering_ = false;
     if (recompute_requested_) {
         recompute_requested_ = false;
-        recompute_candidate();
+        // The frame's activations are pending, so one walk over their regions follows them all.
+        if (deferred_full_) recompute_candidate();
+        else recompute_around({}, false);
     }
 }
 void SnowstormNode::Impl::discover_positives(std::span<const SignedItem> items, PeerId donor) {
@@ -118,22 +186,14 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
         }
         if (others) idle_disclosure();
         if (opened.empty()) return;
-        bool conflicting = false;
-        for (const auto body : opened) {
-            make_active(body, Preference::out);
-            conflicting = conflicting || conflicts_tracked(body) || has_tracked_parent(body);
+        if (frame_activations_ != nullptr) {
+            // §8.5 [v5.41]: made active at the frame's end, in admission order.
+            auto &keys = frame_activations_->emplace_back(id, std::vector<TxKey>{}).second;
+            for (const auto body : opened) keys.push_back(body->key());
+            return;
         }
-        last_call_.reclassified_open_to_active.push_back(id);
-        // §8.5: a membership event. An existing Pending item can already prefer IN, a conflict set
-        // has a preferred member even when stored OUT, a bucket can change which body stands, and
-        // closure can block a child at once.
-        const auto &item = items_.find(id)->second;
-        // A FINAL-in member lifts its set's no-record state, which `contested` reads.
-        if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
-        if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) {
-            if (opened.size() == 1 && can_update_alone(opened.front())) update_alone(opened.front());
-            else recompute_candidate();
-        }
+        for (const auto body : opened) make_active(body, Preference::out);
+        finish_activation(id, opened, true);
         return;
     }
     // Row 3.
@@ -174,6 +234,24 @@ void SnowstormNode::Impl::discover(ShortId id, PeerId donor) {
     if (idle) idle_disclosure();
     create_record(id, donor, !idle);
 }
+/** §7.1 row 2: what follows the activation of an ID's selected open bodies, once all the frame's are active. */
+void SnowstormNode::Impl::finish_activation(ShortId id, const std::vector<BodyPtr> &opened, bool alone) {
+    bool conflicting = false;
+    for (const auto body : opened) conflicting = conflicting || conflicts_tracked(body) || has_tracked_parent(body);
+        // With no walk below, a region walk may still read these bodies as children.
+        for (const auto body : opened) body->contributes = choose_bucket_contributor(*body);
+    last_call_.reclassified_open_to_active.push_back(id);
+    // §8.5: a membership event. An existing Pending item can already prefer IN, a tracked rival
+    // makes a conflict set whose flags change even while every member is stored OUT, a bucket can
+    // change which body stands, and closure can block a child at once.
+    const auto &item = items_.find(id)->second;
+    // A FINAL-in member lifts its set's no-record state, which `contested` reads.
+    if (item.finality == Finality::final_in) conflict_sets_fresh_ = false;
+    if (conflicting || item.preference == Preference::in || item.active_bodies > opened.size()) {
+        if (alone && opened.size() == 1 && can_update_alone(opened.front())) update_alone(opened.front());
+        else recompute_around(opened, false);
+    }
+}
 void SnowstormNode::Impl::set_deadline(ShortId id, Record &record, Time at) {
     clear_deadline(id, record);
     record.deadline = at;
@@ -191,7 +269,8 @@ void SnowstormNode::Impl::end_record(ShortId id, bool end_item) {
     if (found->second.refused && refused_member(id) != nullptr) {
         bool changed = false;
         drop_refused_member(id, changed);
-        recompute_candidate(changed);
+        // Its erasure left its neighbours pending, and alone it moved nothing else.
+        recompute_around({}, false, changed);
     }
     with_ref(id, [&] {
         auto &record = found->second;
@@ -276,10 +355,10 @@ bool SnowstormNode::Impl::add_mark(detail::TSet<ShortId> &table, ShortId id, Pee
     if (table.size() + shared >= limits_.max_failure_marks) suspended_ = true;
     return true;
 }
-/** §7.3: a record that can hold a refused ID: a current-epoch target with its item. A dormant or
- * idle record has none, so a refusal still ends it. */
+/** §7.3: a record that can hold a refused ID: a current-epoch target with its item, whether or not
+ * W is empty now. A dormant record, or one created while idle, has none, so a refusal ends it. */
 bool SnowstormNode::Impl::live_record(ShortId id, const Record &record) const {
-    return record.recovery_epoch == epoch_ && !is_idle() && items_.count(id) != 0;
+    return record.recovery_epoch == epoch_ && items_.count(id) != 0;
 }
 /** §7.3: the ID moves from P to N. Its hash, donors and item stay, FINAL-in included, so it votes
  * on as before; it never waits and never vetoes. It is held as its key, an active member of its
@@ -303,7 +382,7 @@ void SnowstormNode::Impl::make_refused(ShortId id, Record &record, const TxKey &
         const auto body = insert_body({std::make_shared<detail::KeyOnlyBody>(key, inputs), 0}, id);
         body->live = false;
         make_active(body, Preference::out);
-        recompute_candidate();
+        recompute_around({body}, false);
     }
     return_to_refused(record);
 }
@@ -323,7 +402,11 @@ void SnowstormNode::Impl::drop_refused_member(ShortId id, bool &changed) {
     --active_bodies_;
     with_ref(id, [&] {
         auto &item = items_.find(id)->second;
-        if (--item.active_bodies == 0) (void)sketch_.remove(id);
+        if (--item.active_bodies == 0) {
+            (void)sketch_.remove(id);
+            // With no active body it is blocked by nothing, as a walk would find, and no region holds it now.
+            item.blocked = false;
+        }
     });
     erase_body(body);
 }
@@ -383,7 +466,7 @@ void SnowstormNode::Impl::outcome_hold_limit(ShortId id, Record &record, const T
     if (live_record(id, record)) make_refused(id, record, key);
     else end_record(id, true);
     apply_hold_limit_marks(outpoints);
-    recompute_candidate();
+    recompute_around(spenders_of(outpoints), false);
 }
 /** §7.3: a transient limit. The ID backs off, and the pair stays in ordinary voting. */
 void SnowstormNode::Impl::outcome_hold_budget(ShortId id, Record &record, const TxKey &key, PeerId donor, HoldScope scope) {
@@ -528,13 +611,6 @@ void SnowstormNode::Impl::expire_records() {
         const auto &record = records_.find(id)->second;
         const auto item = items_.find(id);
         const bool final_in = item != items_.end() && item->second.finality == Finality::final_in;
-        if (record.refused) {
-            // §7.3: a refetched refused ID whose admission never came is held as before.
-            auto &held = records_.find(id)->second;
-            clear_deadline(id, held);
-            return_to_refused(held);
-            continue;
-        }
         if (record.state == RecordState::awaiting_admission && !final_in) {
             ++counters_.awaiting_admission_expired;
             end_record(id, true);
