@@ -5,6 +5,7 @@
 #include <blockindex.h>
 #include <chronik-cpp/util/hash.h>
 #include <chronik_lib/src/ffi.rs.h>
+#include <common/args.h>
 #include <kernel/chain.h>
 #include <logging.h>
 #include <node/context.h>
@@ -17,6 +18,7 @@
 #include <shutdown.h>
 #include <util/bounded_task_queue.h>
 
+#include <algorithm>
 #include <functional>
 
 namespace chronik {
@@ -41,7 +43,7 @@ public:
           // chain and the transactions from the mempool, and take live
           // events again from there.
           m_queue(
-              MAX_QUEUE_BYTES, MAX_QUEUE_SIZE,
+              MAX_QUEUE_BYTES, MaxQueuedEvents(node),
               [] {
                   LogPrintf("FATAL: Chronik worker failure; stopping node. "
                             "Restart to resync Chronik from block files.\n");
@@ -85,6 +87,16 @@ private:
     static constexpr size_t MAX_QUEUE_SIZE = 65536;
     static constexpr size_t MAX_QUEUE_BYTES = 256 * 1024 * 1024;
     static constexpr size_t TASK_OVERHEAD = 256;
+
+    /** The hidden test option -chronikmaxqueuedevents can lower the event
+     * limit, so that a test can fill the queue with a few transactions. */
+    static size_t MaxQueuedEvents(const node::NodeContext &node) {
+        const int64_t limit =
+            node.args ? node.args->GetIntArg("-chronikmaxqueuedevents",
+                                             MAX_QUEUE_SIZE)
+                      : MAX_QUEUE_SIZE;
+        return size_t(std::clamp<int64_t>(limit, 1, MAX_QUEUE_SIZE));
+    }
 
     rust::Box<chronik_bridge::Chronik> m_chronik;
     const node::NodeContext &m_node;
