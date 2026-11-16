@@ -480,9 +480,9 @@ class NativeMiniWallet:
         else:
             raise AssertionError(f"Unsupported MiniWalletMode {mode}")
 
-        # The default cached chain pays legacy MiniWallet outputs. Native
-        # callers must fund native outputs explicitly with generate() or a
-        # bridge transaction before spending them.
+        # The native cached chain pays the native OP_TRUE address, so an
+        # ADDRESS_OP_TRUE wallet starts with mature coins there. On a clean
+        # chain, or in RAW_P2PK mode, fund it with generate() first.
         self.rescan_utxos()
 
     def _create_utxo(self, *, txid, vout, value, height, coinbase, confirmations):
