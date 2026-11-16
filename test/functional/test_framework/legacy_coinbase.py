@@ -147,7 +147,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "rpc_fundrawtransaction.py",
         "rpc_generateblock.py",
         "rpc_getblockfrompeer.py",
-        "rpc_gettransactionstatus.py",
         "rpc_invalidateblock.py",
         "rpc_packages.py",
         "rpc_preciousblock.py",
