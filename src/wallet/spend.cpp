@@ -1268,6 +1268,19 @@ bool FundTransaction(CWallet &wallet, CMutableTransaction &tx, Amount &nFeeRet,
                     const uint32_t sequence = original.nSequence;
                     original = txin;
                     original.nSequence = sequence;
+                } else if (original.vWitnesses.size() != 1 ||
+                           txin.vWitnesses.size() != 1 ||
+                           original.vWitnesses[0].script !=
+                               txin.vWitnesses[0].script ||
+                           original.vWitnesses[0].siblings !=
+                               txin.vWitnesses[0].siblings) {
+                    // The fee was estimated for the template's program and
+                    // proof; a preset input keeps its own, which can be
+                    // larger and then pay less than the fee floor.
+                    error = _("A preset native input's leaf differs from the "
+                              "one the fee was estimated for; name its "
+                              "signers with native_signers");
+                    return false;
                 }
             }
         }
