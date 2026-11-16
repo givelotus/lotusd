@@ -655,15 +655,9 @@ class NativeMiniWallet:
         # MiniWallet coins are V2 outputs, which only a version 7 coinbase
         # pays (regtest nodes default to legacy coinbases).
         kwargs.setdefault("coinbase_version", 7)
-        # Explicit native payouts commit the actual VM program. A raw legacy
-        # descriptor is intentionally rejected for version-7 coinbases.
-        from test_framework.xpiaddr import encode
-
-        hrp = {"main": "xpi", "test": "txpi", "regtest": "rxpi"}[
-            self._test_node.getblockchaininfo()["chain"]
-        ]
-        address = encode(hrp, lotus_v2_branch_leaf(self._scriptPubKey))
-        blocks = self._test_node.generatetoaddress(num_blocks, address, **kwargs)
+        blocks = self._test_node.generatetoaddress(
+            num_blocks, self.get_address(), **kwargs
+        )
         # Calling rescan_utxos here makes sure that after a generate the utxo
         # set is in a clean state. For example, the wallet will update
         # - if the caller consumed utxos, but never used them
@@ -673,6 +667,16 @@ class NativeMiniWallet:
         # - However, the wallet will not consider remaining mempool txs
         self.rescan_utxos()
         return blocks
+
+    def get_address(self):
+        """The native address of the wallet's script, for a coinbase to pay.
+        A version 7 coinbase pays an address, not a raw legacy descriptor."""
+        from test_framework.xpiaddr import encode
+
+        hrp = {"main": "xpi", "test": "txpi", "regtest": "rxpi"}[
+            self._test_node.getblockchaininfo()["chain"]
+        ]
+        return encode(hrp, lotus_v2_branch_leaf(self._scriptPubKey))
 
     def get_descriptor(self):
         return self._test_node.getdescriptorinfo(f"raw({self._scriptPubKey.hex()})")[
