@@ -19,7 +19,7 @@ class MinerTemplateLoggingTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         blockhash = self.generatetoaddress(
-            node, 1, node.get_deterministic_priv_key().address
+            node, 1, node.get_deterministic_native_address()
         )[0]
         serialized_bytes = len(node.getblock(blockhash, 0)) // 2
         assert_equal(node.getblockcount(), 1)
