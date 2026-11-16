@@ -84,6 +84,7 @@ class ChronikNativeTest(BitcoinTestFramework):
         )
         assert_equal(cb.block.hash, bytes.fromhex(block_hash)[::-1])
         assert_equal(cb.block.height, rpc_block["height"])
+        assert_equal(cb.size, rpc_cb["size"])
 
     def run_test(self):
         from test_framework.chronik.client import pb
@@ -110,6 +111,7 @@ class ChronikNativeTest(BitcoinTestFramework):
         raw = bytes.fromhex(spend["hex"])
         txid = spend["txid"]
         decoded = node.decoderawtransaction(spend["hex"])
+        assert_equal(decoded["size"], len(raw))
 
         def check_spend(tx):
             assert_equal(tx.txid, bytes.fromhex(txid)[::-1])
@@ -122,6 +124,9 @@ class ChronikNativeTest(BitcoinTestFramework):
             assert_equal(txin.is_legacy, False)
             assert_equal(txin.sats, coin_sats)
             assert_equal(txin.output_script, coin_script)
+            # Chronik reports a tx's serialized size, the size of its wire
+            # form as the node reports it.
+            assert_equal(tx.size, decoded["size"])
             assert_equal(
                 [(o.sats, o.output_script, o.is_legacy) for o in tx.outputs],
                 [
