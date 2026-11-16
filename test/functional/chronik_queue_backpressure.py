@@ -15,24 +15,18 @@ that follow. The queue's counters at /metrics show the wait and the depth.
 
 import time
 
-from test_framework.address import (
-    ADDRESS_ECREG_UNSPENDABLE,
-    P2SH_OP_TRUE,
-    SCRIPTSIG_OP_TRUE,
-)
 from test_framework.metrics import m, scrape
-from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.txtools import pad_tx
 from test_framework.util import assert_equal
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
+from test_framework.wallet import NativeMiniWallet
 
 QUEUE_LIMIT = 4
 NUM_TXS = 5 * QUEUE_LIMIT
 
 
 class ChronikQueueBackpressureTest(BitcoinTestFramework):
-    setup_clean_chain = True
     num_nodes = 1
     extra_args = [["-chronik", "-chronikallowpause", "-metrics"]]
     supports_cli = False
@@ -47,7 +41,7 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        cointx, coinvalue = self.mine_mature_coin(node)
+        height = node.getblockcount()
 
         self.log.info(f"Restart with room for {QUEUE_LIMIT} events in the queue")
         self.restart_node(
@@ -56,17 +50,15 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         chronik = node.get_chronik_client()
         peer = node.add_p2p_connection(P2PDataStore())
 
-        # A chain of transactions, each spending the previous one
-        txs = []
-        prev_txid, value = int(cointx, 16), coinvalue
-        for _ in range(NUM_TXS):
-            value -= 10_000
-            tx = CTransaction()
-            tx.vin = [CTxIn(COutPoint(prev_txid, 0), SCRIPTSIG_OP_TRUE)]
-            tx.vout = [CTxOut(value, P2SH_OP_TRUE)]
-            pad_tx(tx)
-            txs.append(tx)
-            prev_txid = tx.txid_int
+        # A chain of native transactions, each spending the previous one
+        wallet = NativeMiniWallet(node)
+        txs = [
+            t["tx"]
+            for t in wallet.create_self_transfer_chain(
+                chain_length=NUM_TXS,
+                utxo_to_spend=wallet.get_utxo(confirmed_only=True),
+            )
+        ]
 
         node.syncwithvalidationinterfacequeue()
         before = self.fresh_scrape()
@@ -85,7 +77,7 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         self.log.info("The node keeps running and answering")
         time.sleep(1)
         assert node.process.poll() is None, "the node stopped"
-        assert_equal(node.getblockcount(), 101)
+        assert_equal(node.getblockcount(), height)
         assert_equal(node.getmempoolinfo()["size"], NUM_TXS)
         chronik.tx(txs[-1].txid_hex).err(404)
 
@@ -136,11 +128,11 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         assert 1 <= avg_depth <= QUEUE_LIMIT, avg_depth
 
         self.log.info("Blocks are indexed after the stall")
-        blockhash = self.generatetoaddress(node, 1, ADDRESS_ECREG_UNSPENDABLE)[0]
+        blockhash = self.generatetoaddress(node, 1, ADDRESS_NATIVE_UNSPENDABLE)[0]
         node.syncwithvalidationinterfacequeue()
         assert_equal(chronik.block(blockhash).ok().block_info.num_txs, NUM_TXS + 1)
         assert_equal(len(chronik.unconfirmed_txs().ok().txs), 0)
-        assert_equal(chronik.blockchain_info().ok().tip_height, 102)
+        assert_equal(chronik.blockchain_info().ok().tip_height, height + 1)
 
 
 if __name__ == "__main__":
