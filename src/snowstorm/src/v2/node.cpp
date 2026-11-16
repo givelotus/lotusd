@@ -143,6 +143,10 @@ Actions SnowstormNode::Impl::apply(const Event &event, Time now) {
         ensure_working_view();
     } catch (const std::bad_alloc &) {
         error_ = ApiError::capacity;
+        // A walk cut short, or a round's changes never walked, leaves W and the sets behind what the region
+        // walks assume. The next walk is a full one, and no deferral outlives the call.
+        walk_stale_ = true;
+        defer_recompute_ = discovering_ = recompute_requested_ = deferred_full_ = false;
     }
     Actions result;
     result.swap(out_);
@@ -297,7 +301,8 @@ Stats SnowstormNode::Impl::stats() const {
             if (body.cls == BodyClass::frozen) s.frozen_absent_members.push_back(body.key());
             continue;
         }
-        s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency});
+        s.bodies.push_back({body.key(), body.id, body.incarnation, body.cls, body.live, body.in_w, body.blocked_conflict, body.blocked_dependency,
+                             body.incumbent && contests_role(&body)});
         if (body.cls == BodyClass::open && body.live) {
             ++s.open_backlog;
             if (!s.oldest_open_admitted || body.admitted < *s.oldest_open_admitted) s.oldest_open_admitted = body.admitted;

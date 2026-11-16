@@ -90,6 +90,15 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
         }
         if (body.live && (entry == nullptr || entry->incarnation != body.incarnation)) gone.push_back(&body);
     }
+    // §§8.5, 12: the first body of a TxId lends its inputs to that TxId's refused IDs with none.
+    if (bare_members_ != 0) {
+        std::map<TxId, std::size_t> first;
+        for (const auto &entry : entries) {
+            const auto &tx = *entry.entry->tx;
+            if (bodies_.count(TxKey{tx.txid(), tx.tx_hash()}) == 0) first.try_emplace(tx.txid(), tx.spent_inputs().size());
+        }
+        for (const auto &[txid, count] : first) inputs_after += lent_inputs(txid, count, nullptr);
+    }
     if (tracked_after > limits_.max_set_size || inputs_after > limits_.max_indexed_inputs) {
         ++counters_.over_capacity_admissions;
         error_ = ApiError::capacity;
@@ -97,10 +106,18 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
     }
     defer_recompute_ = true;
     for (const auto body : gone) remove_tracked(body);
+    // §8.5 [v5.41]: in admission order, lower incarnation then lower key, so roles go as they would to the
+    // same bodies admitted one at a time.
+    std::vector<const SortedEntry *> admissions;
     for (const auto &entry : entries) {
         const auto found = bodies_.find(entry.key);
-        if (found == bodies_.end() || !found->live) (void)admit(*entry.entry);
+        if (found == bodies_.end() || !found->live) admissions.push_back(&entry);
     }
+    std::sort(admissions.begin(), admissions.end(), [](const SortedEntry *a, const SortedEntry *b) {
+        if (a->entry->incarnation != b->entry->incarnation) return a->entry->incarnation < b->entry->incarnation;
+        return a->key < b->key;
+    });
+    for (const auto *entry : admissions) (void)admit(*entry->entry);
     defer_recompute_ = false;
     if (recompute_requested_) {
         recompute_requested_ = false;
@@ -118,16 +135,7 @@ void SnowstormNode::Impl::handle(const MempoolResync &event) {
         }
         if (!present) absent.push_back(id);
     }
-    for (const auto id : absent) {
-        auto &record = records_.find(id)->second;
-        // §7.3: a refetched refused ID is held as before.
-        if (record.refused) {
-            clear_deadline(id, record);
-            return_to_refused(record);
-        } else {
-            end_record(id, true);
-        }
-    }
+    for (const auto id : absent) end_record(id, true);
     resync_pending_ = false;
     last_seq_ = event.seq;
     ++counters_.resyncs;
@@ -142,6 +150,8 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     next_shape_.reset();
     prefix_cells_ = 0;
     bodies_.clear();
+    pending_seeds_.clear();
+    role_orphans_.clear();
     by_id_.clear();
     spent_.clear();
     items_.clear();
@@ -203,7 +213,10 @@ void SnowstormNode::Impl::reset_for_tip(const TipChanged &event, bool track) {
     walk_stale_ = true;
     open_bodies_ = active_bodies_ = retired_bodies_ = frozen_bodies_ = w_bodies_ = indexed_inputs_ = candidate_ids_ = bare_members_ = 0;
     if (track) {
-        for (const auto &entry : event.surviving) insert_body(entry, short_id(key_, entry.tx->tx_hash()));
+        std::vector<BodyPtr> arrived;
+        arrived.reserve(event.surviving.size());
+        for (const auto &entry : event.surviving) arrived.push_back(insert_body(entry, short_id(key_, entry.tx->tx_hash()), false));
+        arrive_in_order(std::move(arrived));
         cut_due_ = !event.surviving.empty();
     }
     sizing_policy_->on_tip_reset(previous_size, track ? event.surviving.size() : 0);

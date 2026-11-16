@@ -103,6 +103,8 @@ void SnowstormNode::Impl::return_step() {
         else continue;
         body.cls = BodyClass::open;
         body.in_w = false;
+        // §5.4 [v5.41]: pending the owner's choice of (C) or (A), a returned body loses incumbency with its item.
+        body.incumbent = false;
         body.blocked_conflict = false;
         body.blocked_dependency = false;
         ++open_bodies_;
