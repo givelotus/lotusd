@@ -10,6 +10,7 @@ from test_framework.avatools import (
     avalanche_proof_from_hex,
     create_coinbase_stakes,
     gen_proof,
+    generate_stake_blocks,
     wait_for_proof,
 )
 from test_framework.key import ECPubKey
@@ -106,7 +107,7 @@ class InvalidateAvalancheProofTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "no-stake", node.reconsideravalancheproof, no_stake)
 
         # If the proof is known but not valid (conflicting or immature) reconsider returns false
-        self.generate(node, 1)
+        generate_stake_blocks(self, node, 1)
         stakes = create_coinbase_stakes(
             node, [node.getbestblockhash()], node.get_deterministic_priv_key().key
         )
