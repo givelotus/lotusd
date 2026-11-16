@@ -5,7 +5,7 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class MempoolCoinbaseTest(BitcoinTestFramework):
@@ -13,7 +13,7 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
 
         # Spend block 1/2/3's coinbase transactions
         # Mine a block
