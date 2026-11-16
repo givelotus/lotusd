@@ -12,20 +12,20 @@ from test_framework.avatools import (
     get_ava_p2p_interface,
 )
 from test_framework.key import ECPubKey
-from test_framework.messages import AvalancheHello, AvalancheVote, AvalancheVoteError
+from test_framework.messages import (
+    AvalancheHello,
+    AvalancheVote,
+    AvalancheVoteError,
+    lotus_v2_branch_leaf,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, uint256_hex
+from test_framework.v7tx import regtest_native_address
 
 QUORUM_NODE_COUNT = 16
 
-ADDRS = [
-    "ecregtest:pqv2r67sgz3qumufap3h2uuj0zfmnzuv8v38gtrh5v",
-    "ecregtest:qqca3gh95tnjxqja7dt4kfdryyp0d2uss55p4myvzk",
-    "ecregtest:qqzkkywqd9xyqgal27hc2wweu47392xywqz0pes57w",
-    "ecregtest:qz7xgksy86wnenxf9t4hqc3lyvpjf6tpycfzk2wjml",
-    "ecregtest:qq7dt5j42hvj8txm3jc66mp7x029txwp5cmuu4wmxq",
-    "ecregtest:qrf5yf3t05hjlax0vl475t5nru29rwtegvzna37wyh",
-]
+# Distinct native addresses, so that blocks mined to them differ.
+ADDRS = [regtest_native_address(lotus_v2_branch_leaf(bytes([i]))) for i in range(6)]
 
 
 class AvalancheTest(BitcoinTestFramework):
