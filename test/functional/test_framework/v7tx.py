@@ -38,6 +38,7 @@ from .messages import (
     CTxOut,
     _lotus_v2_encode_output,
     _lotus_v2_to_output,
+    blake3_single_chunk,
     lotus_v2_branch_leaf,
     lotus_v2_compute_tx_identities,
     lotus_v2_indexed_tree_root,
@@ -113,6 +114,12 @@ def regtest_native_address(root):
     mod = _address_polymod([0] + payload + [0] * 8) ^ 0x8172B45D63
     checksum = [mod >> (5 * (7 - i)) & 31 for i in range(8)]
     return "rxpi1" + "".join(charset[s] for s in [0] + payload + checksum)
+
+
+def keyhash_program(xonly_key):
+    """DUP BLAKE3 PUSH32 BLAKE3(key) EQUALVERIFY CHECKSIG: the lock of the
+    type 1 (keyhash) address of a 32-byte x-only key."""
+    return b"\x7a\xba\x20" + blake3_single_chunk(xonly_key) + b"\x92\xbb"
 
 
 def v2_txout(value, branch_leaf):
