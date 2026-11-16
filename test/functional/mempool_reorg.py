@@ -12,7 +12,7 @@ from test_framework.messages import MSG_TX, CInv, msg_getdata
 from test_framework.p2p import P2PTxInvStore, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 
 class TxServedStore(P2PTxInvStore):
@@ -106,7 +106,7 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
         )
 
     def run_test(self):
-        self.wallet = MiniWallet(self.nodes[0])
+        self.wallet = NativeMiniWallet(self.nodes[0])
         wallet = self.wallet
 
         # Start with a 200 block chain
@@ -140,9 +140,11 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
             " future"
         )
         utxo = wallet.get_utxo(txid=coinbase_txids[0])
+        # A native lock names the first height that may include the
+        # transaction, so this one is final only three blocks from now.
         timelock_tx = wallet.create_self_transfer(
             utxo_to_spend=utxo,
-            locktime=self.nodes[0].getblockcount() + 2,
+            locktime=self.nodes[0].getblockcount() + 3,
         )["hex"]
 
         self.log.info("Check that the time-locked transaction is too immature to spend")
