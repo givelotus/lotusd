@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+struct BoundedTaskQueueStats;
+
 //! Serve /metrics (to -rpcallowip clients, without authentication)
 static constexpr bool DEFAULT_METRICS{false};
 //! Repeated scrapes within this interval get the previous rendering
@@ -570,6 +572,15 @@ inline void SetChronikIndexedHeight(int height) noexcept {
         m->chronik_indexed_height_known.store(true, std::memory_order_relaxed);
     }
 }
+
+/**
+ * Counters of Chronik's event queue: how long the validation event thread
+ * waits to hand events to Chronik, how deep the queue gets and how long
+ * Chronik takes per event. Chronik's queue updates them (with relaxed atomics)
+ * and /metrics reads them. They live as long as the process, so they are
+ * zero without Chronik and stay valid while Chronik stops.
+ */
+BoundedTaskQueueStats &ChronikQueueStats() noexcept;
 
 /** Count a transaction pool's (orphans, conflicting) removals */
 void RecordTxPoolRemovals(std::string_view pool_kind, unsigned expired,
