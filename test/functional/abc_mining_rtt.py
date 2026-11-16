@@ -18,7 +18,7 @@ from test_framework.util import (
     assert_greater_than_or_equal,
     get_rpc_proxy,
 )
-from test_framework.wallet import MiniWallet
+from test_framework.wallet import NativeMiniWallet
 
 QUORUM_NODE_COUNT = 16
 
@@ -160,7 +160,7 @@ class AbcMiningHeartbeatTest(BitcoinTestFramework):
 
         now = node.gettime()["adjusted"]
 
-        wallet = MiniWallet(node)
+        wallet = NativeMiniWallet(node)
         self.generate(wallet, 1)
 
         # Note that get_ava_p2p_interface mines a block to generate the proof
