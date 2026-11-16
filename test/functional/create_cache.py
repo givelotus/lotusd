@@ -8,6 +8,7 @@ multiple functional tests. This helper script is executed by test_runner when mu
 tests are being run in parallel.
 """
 
+from test_framework import util
 from test_framework.test_framework import BitcoinTestFramework
 
 
@@ -16,6 +17,13 @@ class CreateCache(BitcoinTestFramework):
 
     def set_test_params(self):
         self.num_nodes = 0
+
+    def setup_chain(self):
+        # Both caches: legacy coinbases for the tests on the legacy coinbase
+        # list, version 7 coinbases for every other test.
+        for version in (2, 7):
+            util.REGTEST_COINBASE_VERSION = version
+            self._initialize_chain()
 
     def setup_network(self):
         pass
