@@ -7,7 +7,6 @@ from decimal import Decimal
 
 import random
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE
 from test_framework.authproxy import JSONRPCException
 from test_framework.avatools import AvaP2PInterface, can_find_inv_in_poll
 from test_framework.blocktools import COINBASE_MATURITY, create_block, create_coinbase
@@ -19,6 +18,7 @@ from test_framework.util import (
     sync_txindex,
     uint256_hex,
 )
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 
 QUORUM_NODE_COUNT = 16
 
@@ -26,6 +26,7 @@ QUORUM_NODE_COUNT = 16
 class AvalancheIsFinalTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 1
+    generate_pays_wallet = True
     extra_args = [
         [
             "-avaproofstakeutxodustthreshold=100",
@@ -98,7 +99,7 @@ class AvalancheIsFinalTest(BitcoinTestFramework):
             self.log.info("Check mempool transactions are not finalized")
             # Mature some utxos
             tip = self.generate(node, COINBASE_MATURITY, sync_fun=self.no_op)[-1]
-            wallet_txid = node.sendtoaddress(ADDRESS_ECREG_UNSPENDABLE, 100)
+            wallet_txid = node.sendtoaddress(ADDRESS_NATIVE_UNSPENDABLE, 100)
             assert wallet_txid in node.getrawmempool()
             assert_raises_rpc_error(
                 -5,
@@ -164,7 +165,7 @@ class AvalancheIsFinalTest(BitcoinTestFramework):
             self.wait_until(lambda: is_finalblock(tip))
             assert node.isfinaltransaction(wallet_txid)
 
-            wallet_txid = node.sendtoaddress(ADDRESS_ECREG_UNSPENDABLE, 100)
+            wallet_txid = node.sendtoaddress(ADDRESS_NATIVE_UNSPENDABLE, 100)
             assert wallet_txid in node.getrawmempool()
             assert not node.isfinaltransaction(wallet_txid)
 
