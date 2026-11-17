@@ -7,10 +7,11 @@
 import os
 import platform
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE, keyhash_to_p2pkh
+from test_framework.address import keyhash_to_p2pkh
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 
 FORK_WARNING_MESSAGE = "Warning: Large-work fork detected, forking after block {}"
 
@@ -28,6 +29,7 @@ def notify_outputname(walletname, txid):
 
 class NotificationsTest(BitcoinTestFramework):
     num_nodes = 2
+    generate_pays_wallet = True
     setup_clean_chain = True
     noban_tx_relay = True
 
@@ -74,7 +76,7 @@ class NotificationsTest(BitcoinTestFramework):
             self.import_deterministic_coinbase_privkeys()
             address = self.nodes[1].getnewaddress()
         else:
-            address = ADDRESS_ECREG_UNSPENDABLE
+            address = ADDRESS_NATIVE_UNSPENDABLE
 
         blocks = self.generatetoaddress(
             self.nodes[1],
@@ -141,13 +143,13 @@ class NotificationsTest(BitcoinTestFramework):
                 )
             self.nodes[0].rescanblockchain()
             self.generatetoaddress(
-                self.nodes[0], COINBASE_MATURITY, ADDRESS_ECREG_UNSPENDABLE
+                self.nodes[0], COINBASE_MATURITY, ADDRESS_NATIVE_UNSPENDABLE
             )
 
             # Generate transaction on node 0, sync mempools, and check for
             # notification on node 1.
             tx1 = self.nodes[0].sendtoaddress(
-                address=ADDRESS_ECREG_UNSPENDABLE, amount=100
+                address=ADDRESS_NATIVE_UNSPENDABLE, amount=100
             )
             assert_equal(tx1 in self.nodes[0].getrawmempool(), True)
             self.sync_mempools()
@@ -156,7 +158,7 @@ class NotificationsTest(BitcoinTestFramework):
             # Add tx1 transaction to new block, checking for a notification
             # and the correct number of confirmations.
             blockhash1 = self.generatetoaddress(
-                self.nodes[0], 1, ADDRESS_ECREG_UNSPENDABLE
+                self.nodes[0], 1, ADDRESS_NATIVE_UNSPENDABLE
             )[0]
             blockheight1 = self.nodes[0].getblockcount()
             self.sync_blocks()
@@ -170,10 +172,10 @@ class NotificationsTest(BitcoinTestFramework):
             balance = self.nodes[0].getbalance()
             self.disconnect_nodes(0, 1)
             tx2_node0 = self.nodes[0].sendtoaddress(
-                address=ADDRESS_ECREG_UNSPENDABLE, amount=balance - 200
+                address=ADDRESS_NATIVE_UNSPENDABLE, amount=balance - 200
             )
             tx2_node1 = self.nodes[1].sendtoaddress(
-                address=ADDRESS_ECREG_UNSPENDABLE, amount=balance - 210
+                address=ADDRESS_NATIVE_UNSPENDABLE, amount=balance - 210
             )
             assert tx2_node0 != tx2_node1
             self.expect_wallet_notify([(tx2_node1, -1, UNCONFIRMED_HASH_STRING)])
@@ -183,7 +185,7 @@ class NotificationsTest(BitcoinTestFramework):
             # Mine a block on node0, reconnect the nodes, check that tx2_node1
             # has a conflicting tx after syncing with node0.
             blockhash2 = self.generatetoaddress(
-                self.nodes[0], 1, ADDRESS_ECREG_UNSPENDABLE, sync_fun=self.no_op
+                self.nodes[0], 1, ADDRESS_NATIVE_UNSPENDABLE, sync_fun=self.no_op
             )[0]
             blockheight2 = self.nodes[0].getblockcount()
             self.connect_nodes(0, 1)
@@ -232,9 +234,9 @@ class NotificationsTest(BitcoinTestFramework):
         # Create an invalid chain and ensure the node warns.
         self.log.info("test -alertnotify for forked chain")
         fork_block = self.nodes[0].getbestblockhash()
-        self.generatetoaddress(self.nodes[0], 1, ADDRESS_ECREG_UNSPENDABLE)
+        self.generatetoaddress(self.nodes[0], 1, ADDRESS_NATIVE_UNSPENDABLE)
         invalid_block = self.nodes[0].getbestblockhash()
-        self.generatetoaddress(self.nodes[0], 7, ADDRESS_ECREG_UNSPENDABLE)
+        self.generatetoaddress(self.nodes[0], 7, ADDRESS_NATIVE_UNSPENDABLE)
 
         # Invalidate a large branch, which should trigger an alert.
         self.nodes[0].invalidateblock(invalid_block)

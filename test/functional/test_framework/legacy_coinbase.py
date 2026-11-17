@@ -60,7 +60,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "feature_dbcrash.py",
         "feature_index_prune.py",
         "feature_maxuploadtarget.py",
-        "feature_notifications.py",
         "feature_pruning.py",
         "feature_utxo_set_hash.py",
         "interface_http2.py",
