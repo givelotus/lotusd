@@ -69,6 +69,37 @@ CTransactionRef MakeSpendTx(const COutPoint &prevout, uint32_t salt,
 
 } // namespace
 
+BOOST_AUTO_TEST_CASE(replacing_a_coin_replaces_only_its_leaf) {
+    // An interior node's key is the key of its first leaf. Replacing the coin
+    // with that key must replace the leaf, not the node above it, both in the
+    // shared tree and in an overlay arena over it.
+    using namespace lotus::v2;
+    std::vector<lotus::v2::Coin> coins(16);
+    std::shared_ptr<const SmtNode> tree;
+    for (size_t i = 0; i < coins.size(); ++i) {
+        coins[i].outpoint.tx_id[0] = static_cast<uint8_t>(i);
+        coins[i].output.value = 100 + i;
+        coins[i].output.legacy_script = std::vector<uint8_t>{OP_TRUE};
+        SmtInsert(tree, coins[i]);
+    }
+    for (const auto &coin : coins) {
+        auto changed = coin;
+        changed.output.value += 1000;
+        std::shared_ptr<const SmtNode> fresh;
+        for (const auto &other : coins) {
+            SmtInsert(fresh, other.outpoint == coin.outpoint ? changed : other);
+        }
+        auto updated = tree;
+        SmtInsert(updated, changed);
+        BOOST_CHECK(SmtRoot(updated) == SmtRoot(fresh));
+        BOOST_CHECK_EQUAL(updated->count, coins.size());
+        UtxoOverlayArena arena(tree);
+        arena.InsertCoin(changed);
+        BOOST_CHECK(SmtRoot(arena.GetSmtRoot()) == SmtRoot(fresh));
+        BOOST_CHECK_EQUAL(arena.GetSmtRoot()->count, coins.size());
+    }
+}
+
 BOOST_AUTO_TEST_CASE(utxo_arena_reuses_imported_subtrees_and_invalidates_mutations) {
     using namespace lotus::v2;
     std::vector<lotus::v2::Coin> coins(64);

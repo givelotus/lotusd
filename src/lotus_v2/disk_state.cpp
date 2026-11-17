@@ -1942,7 +1942,10 @@ struct DiskStateTransaction::Impl {
         if (!summary.kind) return SetNode(added);
         const Hash &key = added.coin_outpoint_key;
         const unsigned split = FirstDifferentBit(key, summary.prefix);
-        if (split == 256) Fail(DiskStateErrorCode::Duplicate, "occupied outpoint key");
+        // A node's prefix has zero bits from its depth on, so a key can equal
+        // it and still belong below; only a leaf's key is occupied.
+        if (split == 256 && summary.kind == 1)
+            Fail(DiskStateErrorCode::Duplicate, "occupied outpoint key");
         if (split < summary.depth) {
             // The new key leaves this subtree's prefix: a node splits above
             // it. The existing record stays where it is.

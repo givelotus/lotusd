@@ -218,8 +218,10 @@ SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
     if (!node) {
         return MakeSmtLeaf(coin, key, leaf_hash);
     }
+    // An interior node's key is one of its leaves' keys, so only a leaf can
+    // hold `key` itself; an interior node with the same key is descended.
     const unsigned split = FirstDifferentBit(key, node->key);
-    if (split == 256) {
+    if (split == 256 && node->IsLeaf()) {
         // Same key: the tree holds one entry per key. Keep an identical leaf.
         const uint64_t coin_exp = ComputeUtxoExpirationHeight(coin);
         if (node->digest == leaf_hash && node->min_expiration_height == coin_exp) {
@@ -1131,7 +1133,7 @@ public:
         }
         const unsigned depth = Get(node_idx).depth;
         const unsigned split = FirstDifferentBit(key, Get(node_idx).key);
-        if (split == 256) {
+        if (split == 256 && Get(node_idx).is_leaf) {
             if (Get(node_idx).digest == leaf_hash) {
                 return node_idx;
             }
@@ -1469,7 +1471,7 @@ uint32_t UtxoOverlayArena::InsertAt(uint32_t node_idx, const Coin &coin,
         return MakeLeaf(coin, key, leaf_hash);
     }
     const unsigned split = FirstDifferentBit(key, nodes_[node_idx].key);
-    if (split == 256) {
+    if (split == 256 && nodes_[node_idx].is_leaf) {
         if (nodes_[node_idx].digest == leaf_hash) {
             return node_idx;
         }
