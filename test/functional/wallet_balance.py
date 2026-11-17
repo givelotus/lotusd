@@ -5,14 +5,22 @@
 
 from decimal import Decimal
 
-from test_framework.address import ADDRESS_ECREG_UNSPENDABLE as ADDRESS_WATCHONLY
 from test_framework.blocktools import (
     COINBASE_MATURITY,
     coinbase_reward,
     coinbase_rewards,
 )
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.key import ECKey
 from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.v7tx import native_keyhash_address
+from test_framework.wallet_util import bytes_to_wif
+
+# A key that no wallet holds. Node 0 watches its native address.
+WATCHONLY_SECRET = bytes(range(1, 33))
+WATCHONLY_KEY = ECKey()
+WATCHONLY_KEY.set(WATCHONLY_SECRET, True)
+ADDRESS_WATCHONLY = native_keyhash_address(bytes_to_wif(WATCHONLY_SECRET))
 
 
 def create_transactions(node, address, amt, fees):
@@ -50,6 +58,7 @@ class WalletTest(BitcoinTestFramework):
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 2
+    generate_pays_wallet = True
     setup_clean_chain = True
     noban_tx_relay = True
 
@@ -59,7 +68,7 @@ class WalletTest(BitcoinTestFramework):
         if not self.options.descriptors:
             # Tests legacy watchonly behavior which is not present (and does
             # not need to be tested) in descriptor wallets
-            self.nodes[0].importaddress(ADDRESS_WATCHONLY)
+            self.nodes[0].importpubkey(WATCHONLY_KEY.get_pubkey().get_bytes().hex())
             # Check that nodes don't own any UTXOs
             assert_equal(len(self.nodes[0].listunspent()), 0)
             assert_equal(len(self.nodes[1].listunspent()), 0)
