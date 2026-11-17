@@ -88,9 +88,9 @@ Other commands:
 
 ### Memory allocator
 
-Jemalloc is enabled by default, including native macOS builds. CMake prefers
-`libjemalloc_pic.a` or `libjemalloc.a` when installed; macOS system libraries
-remain dynamically linked. Set `-DJemalloc_USE_STATIC_LIBS=OFF` to prefer the
-platform's normal library search order, or `-DUSE_JEMALLOC=OFF` to use the
-system allocator. Sanitizer builds use the system allocator automatically.
-The depends build already provides pinned, static-only jemalloc archives.
+macOS builds use the system allocator, and CMake disables jemalloc on macOS
+even when `-DUSE_JEMALLOC=ON` is passed. macOS system libraries allocate from
+the system malloc zone, and the program frees some of that memory itself; a
+jemalloc that replaces `malloc` and `free` in the executable would release
+pointers it never allocated and corrupt its heap. Other platforms keep jemalloc
+as the default allocator.
