@@ -642,6 +642,12 @@ void SmallCases(const std::string &directory) {
         CoinProof proof; Ok(tx.Prove(MakeCoin(id).outpoint, proof, error), error, "staged proof");
         SameProof(proof, oracle.Prove(MakeCoin(id).outpoint), MakeCoin(id).outpoint, oracle.Root());
         Check(!tx.Insert(MakeCoin(id), error) && error.code == DiskStateErrorCode::Duplicate, "duplicate");
+        // Outpoint (T', index ^ 1), T' being T with byte 28 ^ 1, has the same key.
+        Coin colliding = MakeCoin(id); colliding.outpoint.tx_id[28] ^= 1; colliding.outpoint.index ^= 1;
+        Check(OutpointKey(colliding.outpoint) == OutpointKey(MakeCoin(id).outpoint), "colliding key");
+        Check(!tx.Insert(colliding, error) && error.code == DiskStateErrorCode::Duplicate, "occupied outpoint key");
+        Check(!tx.Erase(colliding.outpoint, error) && error.code == DiskStateErrorCode::Missing, "erase beside occupied key");
+        Check(!oracle.Insert(colliding), "oracle occupied key");
         Check(!tx.Erase(MakeCoin(999).outpoint, error) && error.code == DiskStateErrorCode::Missing, "missing erase");
         Coin invalid = MakeCoin(999); invalid.output.flags = 2; invalid.output.paths.clear();
         Check(!tx.Insert(invalid, error) && error.code == DiskStateErrorCode::InvalidCoin, "burn coin");

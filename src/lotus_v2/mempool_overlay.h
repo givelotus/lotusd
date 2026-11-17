@@ -49,7 +49,9 @@ struct SmtNode {
 };
 
 bool SmtKeyBit(const Hash &key, unsigned depth) noexcept;
-void SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin);
+// False, leaving `root` unchanged, for an invalid coin or one whose key a
+// different outpoint holds. A coin with the same outpoint is replaced.
+bool SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin);
 void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint);
 /**
  * 16-shard MonadDB-style parallel Sparse Merkle Tree batch update.
@@ -188,7 +190,8 @@ public:
     void Reset(std::shared_ptr<const SmtNode> base_root = nullptr);
     void Reserve(size_t capacity);
 
-    void InsertCoin(const Coin &coin);
+    // False, leaving the tree unchanged, as SmtInsert.
+    bool InsertCoin(const Coin &coin);
     void EraseOutpoint(const Outpoint &outpoint);
 
     /**
@@ -223,8 +226,9 @@ private:
     uint32_t MakeLeaf(const Coin &coin, const Hash &key, const Hash &leaf_hash);
     uint32_t SplitAbove(uint32_t existing_idx, uint32_t added_idx, unsigned split);
     uint32_t EnsureChildLoaded(uint32_t node_idx, unsigned bit);
+    // Sets *rejected when a different outpoint holds `key`.
     uint32_t InsertAt(uint32_t node_idx, const Coin &coin, const Hash &key,
-                      const Hash &leaf_hash);
+                      const Hash &leaf_hash, bool *rejected = nullptr);
     uint32_t EraseAt(uint32_t node_idx, const Outpoint &outpoint,
                      const Hash &key);
     UtxoSubtree ChildSubtree(const UtxoOverlayNode &node, unsigned bit) const;

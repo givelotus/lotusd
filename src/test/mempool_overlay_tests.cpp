@@ -100,6 +100,196 @@ BOOST_AUTO_TEST_CASE(replacing_a_coin_replaces_only_its_leaf) {
     }
 }
 
+namespace {
+// A native coin whose outpoint is (`tx_id`, `index`).
+lotus::v2::Coin OneBranchCoin(const lotus::v2::Hash &tx_id, uint32_t index,
+                              uint64_t value) {
+    lotus::v2::Coin coin;
+    coin.outpoint.tx_id = tx_id;
+    coin.outpoint.index = index;
+    coin.output.value = value;
+    lotus::v2::Hash32 branch{};
+    branch.fill(0x11);
+    coin.output.branches = {branch};
+    coin.output.paths = {{0}};
+    return coin;
+}
+
+// The root of `coins` from the scalar reference model, which rebuilds the
+// tree from the complete set.
+lotus::v2::Hash ModelRoot(const std::vector<lotus::v2::Coin> &coins) {
+    lotus::v2::UtxoSet model;
+    for (const auto &coin : coins) BOOST_REQUIRE(model.Insert(coin));
+    return model.Root();
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(replacing_a_coin_through_every_update_path) {
+    // Replacing one coin through each update path gives the model's root.
+    // Where the keys share their low four bits the root splits at depth 4 or
+    // below, so a parallel shard worker imports the replaced leaf beneath a
+    // node of the shared tree.
+    using namespace lotus::v2;
+    using lotus::v2::Coin;
+    using lotus::v2::Hash;
+    for (const unsigned shift : {0u, 4u}) {
+        std::vector<Coin> coins;
+        std::shared_ptr<const SmtNode> tree;
+        for (unsigned i = 0; i < 16; ++i) {
+            Hash tx_id{};
+            tx_id[0] = static_cast<uint8_t>(i << shift);
+            coins.push_back(OneBranchCoin(tx_id, 0, 100 + i));
+            SmtInsert(tree, coins.back());
+        }
+        BOOST_REQUIRE(SmtRoot(tree) == ModelRoot(coins));
+        for (size_t i = 0; i < coins.size(); ++i) {
+            auto expected_coins = coins;
+            expected_coins[i].output.value += 1000;
+            const Coin changed = expected_coins[i];
+            const Hash expected = ModelRoot(expected_coins);
+            const std::vector<Coin> one{changed};
+
+            auto serial = tree;
+            SmtInsert(serial, changed);
+            BOOST_CHECK(SmtRoot(serial) == expected);
+            auto batched = tree;
+            SmtBatchUpdateParallel(batched, {}, one);
+            BOOST_CHECK(SmtRoot(batched) == expected);
+            BOOST_CHECK_EQUAL(batched->count, coins.size());
+
+            UtxoOverlayArena arena(tree);
+            arena.InsertCoin(changed);
+            BOOST_CHECK(arena.RootDigest() == expected);
+            BOOST_CHECK(SmtRoot(arena.GetSmtRoot()) == expected);
+            UtxoOverlayArena parallel(tree);
+            parallel.BatchUpdateParallel({}, one);
+            BOOST_CHECK(parallel.RootDigest() == expected);
+            BOOST_CHECK(SmtRoot(parallel.GetSmtRoot()) == expected);
+            BOOST_CHECK_EQUAL(parallel.GetSmtRoot()->count, coins.size());
+            UtxoOverlayArena extra(tree);
+            BOOST_CHECK(extra.RootDigestWithExtraCoins(one) == expected);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(parallel_updates_match_the_model_with_replacements) {
+    // Random batches of erasures, insertions and replacements of existing
+    // coins, applied serially, through both parallel paths, and as extra
+    // coins, all give the model's root.
+    using namespace lotus::v2;
+    using lotus::v2::Coin;
+    using lotus::v2::Hash;
+    FastRandomContext rng(/*fDeterministic=*/true);
+    for (int round = 0; round < 40; ++round) {
+        std::vector<Coin> coins;
+        std::shared_ptr<const SmtNode> tree;
+        const size_t n = 1 + rng.randrange(48);
+        for (size_t i = 0; i < n; ++i) {
+            Hash tx_id{};
+            const uint256 r = rng.rand256();
+            std::copy(r.begin(), r.end(), tx_id.begin());
+            // Few distinct low nibbles, so most shards hold several coins.
+            tx_id[0] = static_cast<uint8_t>((tx_id[0] & 0xF0) | rng.randrange(3));
+            coins.push_back(OneBranchCoin(tx_id, 0, 100 + i));
+            SmtInsert(tree, coins.back());
+        }
+        std::vector<Outpoint> erased;
+        std::vector<Coin> inserted;
+        std::vector<Coin> after;
+        for (const auto &coin : coins) {
+            switch (rng.randrange(4)) {
+            case 0:
+                erased.push_back(coin.outpoint);
+                break;
+            case 1: {
+                Coin changed = coin;
+                changed.output.value += 1 + rng.randrange(1000);
+                inserted.push_back(changed);
+                after.push_back(changed);
+                break;
+            }
+            default:
+                after.push_back(coin);
+            }
+        }
+        for (size_t i = rng.randrange(8); i > 0; --i) {
+            Hash tx_id{};
+            const uint256 r = rng.rand256();
+            std::copy(r.begin(), r.end(), tx_id.begin());
+            tx_id[0] = static_cast<uint8_t>((tx_id[0] & 0xF0) | rng.randrange(3));
+            inserted.push_back(OneBranchCoin(tx_id, 1, 7));
+            after.push_back(inserted.back());
+        }
+        const Hash expected = ModelRoot(after);
+
+        auto serial = tree;
+        for (const auto &op : erased) SmtErase(serial, op);
+        for (const auto &coin : inserted) SmtInsert(serial, coin);
+        BOOST_CHECK(SmtRoot(serial) == expected);
+        auto batched = tree;
+        SmtBatchUpdateParallel(batched, erased, inserted);
+        BOOST_CHECK(SmtRoot(batched) == expected);
+        UtxoOverlayArena arena(tree);
+        for (const auto &op : erased) arena.EraseOutpoint(op);
+        for (const auto &coin : inserted) arena.InsertCoin(coin);
+        BOOST_CHECK(arena.RootDigest() == expected);
+        UtxoOverlayArena parallel(tree);
+        parallel.BatchUpdateParallel(erased, inserted);
+        BOOST_CHECK(parallel.RootDigest() == expected);
+        BOOST_CHECK(SmtRoot(parallel.GetSmtRoot()) == expected);
+        if (erased.empty()) {
+            UtxoOverlayArena extra(tree);
+            BOOST_CHECK(extra.RootDigestWithExtraCoins(inserted) == expected);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_different_outpoint_at_an_occupied_key_is_rejected) {
+    // Outpoint (T, 0) and (T', 1), where T' differs from T by 1 in byte 28,
+    // share one key. Inserting the second over the first changes nothing.
+    using namespace lotus::v2;
+    using lotus::v2::Coin;
+    using lotus::v2::Hash;
+    Hash tx_id{};
+    tx_id[0] = 0x10;
+    Hash other_id = tx_id;
+    other_id[28] ^= 1;
+    const Coin present = OneBranchCoin(tx_id, 0, 100);
+    const Coin colliding = OneBranchCoin(other_id, 1, 200);
+    BOOST_REQUIRE(OutpointKey(present.outpoint) == OutpointKey(colliding.outpoint));
+    std::vector<Coin> coins{present};
+    for (unsigned i = 2; i < 5; ++i) {
+        Hash id{};
+        id[0] = static_cast<uint8_t>(i << 4);
+        coins.push_back(OneBranchCoin(id, 0, 100 + i));
+    }
+    std::shared_ptr<const SmtNode> tree;
+    for (const auto &coin : coins) BOOST_REQUIRE(SmtInsert(tree, coin));
+    const Hash root = SmtRoot(tree);
+    BOOST_CHECK(root == ModelRoot(coins));
+    UtxoSet model;
+    for (const auto &coin : coins) BOOST_REQUIRE(model.Insert(coin));
+    BOOST_CHECK(!model.Insert(colliding));
+
+    const std::vector<Coin> one{colliding};
+    auto serial = tree;
+    BOOST_CHECK(!SmtInsert(serial, colliding));
+    BOOST_CHECK(SmtRoot(serial) == root);
+    BOOST_REQUIRE(SmtFind(serial, present.outpoint));
+    BOOST_CHECK(!SmtFind(serial, colliding.outpoint));
+    auto batched = tree;
+    SmtBatchUpdateParallel(batched, {}, one);
+    BOOST_CHECK(SmtRoot(batched) == root);
+    UtxoOverlayArena arena(tree);
+    BOOST_CHECK(!arena.InsertCoin(colliding));
+    BOOST_CHECK(arena.RootDigest() == root);
+    UtxoOverlayArena parallel(tree);
+    parallel.BatchUpdateParallel({}, one);
+    BOOST_CHECK(parallel.RootDigest() == root);
+    UtxoOverlayArena extra(tree);
+    BOOST_CHECK(extra.RootDigestWithExtraCoins(one) == root);
+}
+
 BOOST_AUTO_TEST_CASE(utxo_arena_reuses_imported_subtrees_and_invalidates_mutations) {
     using namespace lotus::v2;
     std::vector<lotus::v2::Coin> coins(64);

@@ -211,10 +211,12 @@ SplitSmtAbove(const std::shared_ptr<const SmtNode> &existing,
 }
 
 // The subtree `node` with `coin` inserted. An interior node is copied along
-// the path; a dirty (unhashed) batch node is updated in place.
+// the path; a dirty (unhashed) batch node is updated in place. A different
+// outpoint at `key` leaves `node` unchanged and sets *rejected.
 std::shared_ptr<const SmtNode>
 SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
-              const Hash &key, const Hash &leaf_hash, bool batch) {
+              const Hash &key, const Hash &leaf_hash, bool batch,
+              bool *rejected = nullptr) {
     if (!node) {
         return MakeSmtLeaf(coin, key, leaf_hash);
     }
@@ -222,7 +224,13 @@ SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
     // hold `key` itself; an interior node with the same key is descended.
     const unsigned split = FirstDifferentBit(key, node->key);
     if (split == 256 && node->IsLeaf()) {
-        // Same key: the tree holds one entry per key. Keep an identical leaf.
+        // Same key: the tree holds one entry per key. A different outpoint
+        // there is rejected; the same outpoint's coin is replaced, and an
+        // identical leaf is kept.
+        if (node->coin->outpoint != coin.outpoint) {
+            if (rejected) *rejected = true;
+            return node;
+        }
         const uint64_t coin_exp = ComputeUtxoExpirationHeight(coin);
         if (node->digest == leaf_hash && node->min_expiration_height == coin_exp) {
             return node;
@@ -234,7 +242,7 @@ SmtInsertInto(const std::shared_ptr<const SmtNode> &node, const Coin &coin,
     }
     const unsigned bit = SmtKeyBit(key, node->depth);
     const auto &old_child = node->child[bit];
-    auto new_child = SmtInsertInto(old_child, coin, key, leaf_hash, batch);
+    auto new_child = SmtInsertInto(old_child, coin, key, leaf_hash, batch, rejected);
     const bool child_dirty =
         new_child != old_child ||
         (batch && !new_child->IsLeaf() && new_child->digest == Hash{});
@@ -366,13 +374,15 @@ bool SmtKeyBit(const Hash &key, unsigned depth) noexcept {
     return (key[depth / 8] >> (depth % 8)) & 1;
 }
 
-void SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin) {
+bool SmtInsert(std::shared_ptr<const SmtNode> &root, const Coin &coin) {
     Hash leaf_hash{};
     if (!UtxoLeaf(coin, leaf_hash)) {
-        return;
+        return false;
     }
     const Hash key = OutpointKey(coin.outpoint);
-    root = SmtInsertInto(root, coin, key, leaf_hash, false);
+    bool rejected = false;
+    root = SmtInsertInto(root, coin, key, leaf_hash, false, &rejected);
+    return !rejected;
 }
 
 void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint) {
@@ -1134,14 +1144,11 @@ public:
         const unsigned depth = Get(node_idx).depth;
         const unsigned split = FirstDifferentBit(key, Get(node_idx).key);
         if (split == 256 && Get(node_idx).is_leaf) {
-            if (Get(node_idx).digest == leaf_hash) {
-                return node_idx;
-            }
-            if (node_idx & kLocalBit) {
-                UtxoOverlayNode &mut = loc[node_idx & ~kLocalBit];
-                mut.digest = leaf_hash;
-                mut.coin = std::make_shared<const Coin>(coin);
-                mut.base_self.reset();
+            // A different outpoint at the key is rejected. A replaced coin
+            // gets a new leaf, so the parent sees its child change.
+            const UtxoOverlayNode &leaf = Get(node_idx);
+            if (!leaf.coin || leaf.coin->outpoint != coin.outpoint ||
+                leaf.digest == leaf_hash) {
                 return node_idx;
             }
             return MakeLeaf(coin, key, leaf_hash);
@@ -1466,12 +1473,18 @@ uint32_t UtxoOverlayArena::SplitAbove(uint32_t existing_idx, uint32_t added_idx,
 }
 
 uint32_t UtxoOverlayArena::InsertAt(uint32_t node_idx, const Coin &coin,
-                                    const Hash &key, const Hash &leaf_hash) {
+                                    const Hash &key, const Hash &leaf_hash,
+                                    bool *rejected) {
     if (node_idx == kNullIdx) {
         return MakeLeaf(coin, key, leaf_hash);
     }
     const unsigned split = FirstDifferentBit(key, nodes_[node_idx].key);
     if (split == 256 && nodes_[node_idx].is_leaf) {
+        // A different outpoint at the key is rejected.
+        if (!nodes_[node_idx].coin || nodes_[node_idx].coin->outpoint != coin.outpoint) {
+            if (rejected) *rejected = true;
+            return node_idx;
+        }
         if (nodes_[node_idx].digest == leaf_hash) {
             return node_idx;
         }
@@ -1483,7 +1496,7 @@ uint32_t UtxoOverlayArena::InsertAt(uint32_t node_idx, const Coin &coin,
     }
     const unsigned bit = SmtKeyBit(key, nodes_[node_idx].depth);
     const uint32_t old_child = EnsureChildLoaded(node_idx, bit);
-    const uint32_t new_child = InsertAt(old_child, coin, key, leaf_hash);
+    const uint32_t new_child = InsertAt(old_child, coin, key, leaf_hash, rejected);
     if (new_child == old_child && !nodes_[new_child].digest_dirty) {
         return node_idx;
     }
@@ -1530,18 +1543,20 @@ uint32_t UtxoOverlayArena::EraseAt(uint32_t node_idx, const Outpoint &outpoint,
     return node_idx;
 }
 
-void UtxoOverlayArena::InsertCoin(const Coin &coin) {
+bool UtxoOverlayArena::InsertCoin(const Coin &coin) {
     Hash leaf_hash{};
     if (!UtxoLeaf(coin, leaf_hash)) {
-        return;
+        return false;
     }
     if (nodes_.capacity() < nodes_.size() + 32) {
         nodes_.reserve(std::max<size_t>(nodes_.capacity() * 2, 1024));
     }
     const Hash key = OutpointKey(coin.outpoint);
-    root_idx_ = InsertAt(root_idx_, coin, key, leaf_hash);
+    bool rejected = false;
+    root_idx_ = InsertAt(root_idx_, coin, key, leaf_hash, &rejected);
     // [Optimization — Rolls into Patch 020]: Defer SmtNode export until GetSmtRoot()
     smt_root_dirty_ = true;
+    return !rejected;
 }
 
 void UtxoOverlayArena::EraseOutpoint(const Outpoint &outpoint) {

@@ -1924,12 +1924,9 @@ struct DiskStateTransaction::Impl {
             if (summary.kind == 1) {
                 const auto coin = ReadView(CoinKey(node.coin->outpoint));
                 Require(coin && BytesView(*coin) == node.coin_bytes, "coin/tree proof disagreement");
-                if (node.coin->outpoint == outpoint) {
-                    out_present = true;
-                } else {
-                    Require(node.coin_outpoint_key != key, "generated proof mismatch");
-                    out_present = false;
-                }
+                // A different outpoint holding the key is not this coin; an
+                // insert of it then fails in InsertAt as a duplicate.
+                out_present = node.coin->outpoint == outpoint;
                 return;
             }
             // A key leaving the node's prefix is in none of its subtrees.

@@ -235,9 +235,9 @@ Hash UtxoSubtreeRoot(unsigned depth, const UtxoSubtree &subtree);
 // The tree root given its top subtree; nullptr for the empty tree.
 Hash UtxoTopRoot(const UtxoSubtree *top);
 // Terminal of an absence proof whose query key leaves `node`'s prefix at
-// bit `bit` (< node.depth). `left` and `right` are node's children. Fills
-// presence, the terminal and, for a sibling it implies, bitmap and siblings;
-// call it before recording the siblings of node's ancestors.
+// bit `bit` (< node.depth). `left` and `right` are node's children. Sets
+// presence, clears the coin and fills the terminal node (its depth, prefix
+// and both child digests); the bitmap and siblings are the caller's.
 void UtxoDivergence(CoinProof &proof, unsigned bit, const UtxoSubtree &node,
                     const UtxoSubtree &left, const UtxoSubtree &right);
 
