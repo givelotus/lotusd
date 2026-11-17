@@ -109,7 +109,7 @@ FUZZ_TARGET_INIT(key, initialize_key) {
         assert(pubkey.IsValid());
         assert(pubkey.IsFullyValid());
         assert(HexToPubKey(HexStr(pubkey)) == pubkey);
-        assert(GetAllDestinationsForKey(pubkey).size() == 1);
+        assert(GetAllDestinationsForKey(pubkey).size() == 2);
     }
 
     {

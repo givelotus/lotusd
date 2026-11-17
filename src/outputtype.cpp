@@ -5,6 +5,8 @@
 
 #include <outputtype.h>
 
+#include <key_io.h>
+
 #include <pubkey.h>
 #include <script/script.h>
 #include <script/sign.h>
@@ -43,7 +45,12 @@ CTxDestination GetDestinationForKey(const CPubKey &key, OutputType type) {
 std::vector<CTxDestination> GetAllDestinationsForKey(const CPubKey &key) {
     PKHash keyid(key);
     CTxDestination p2pkh{keyid};
-    return Vector(std::move(p2pkh));
+    if (!key.IsFullyValid() || !key.IsCompressed()) {
+        return Vector(std::move(p2pkh));
+    }
+    // A compressed key also has a native keyhash address.
+    CTxDestination native{NativeKeyHashDestination(key)};
+    return Vector(std::move(p2pkh), std::move(native));
 }
 
 CTxDestination AddAndGetDestinationForScript(FillableSigningProvider &keystore,

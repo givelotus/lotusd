@@ -689,7 +689,11 @@ RPCHelpMan importpubkey() {
 
                 std::set<CScript> script_pub_keys;
                 for (const auto &dest : GetAllDestinationsForKey(pubKey)) {
-                    script_pub_keys.insert(GetScriptForDestination(dest));
+                    // The wallet recognises a native keyhash coin from the
+                    // public key itself; it has no legacy script to import.
+                    if (!std::holds_alternative<NativeDestination>(dest)) {
+                        script_pub_keys.insert(GetScriptForDestination(dest));
+                    }
                 }
 
                 pwallet->MarkDirty();
