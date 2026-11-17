@@ -688,10 +688,14 @@ RPCHelpMan importpubkey() {
                 LOCK(pwallet->cs_wallet);
 
                 std::set<CScript> script_pub_keys;
+                std::vector<CTxDestination> native_dests;
                 for (const auto &dest : GetAllDestinationsForKey(pubKey)) {
                     // The wallet recognises a native keyhash coin from the
-                    // public key itself; it has no legacy script to import.
-                    if (!std::holds_alternative<NativeDestination>(dest)) {
+                    // public key itself; it has no legacy script to import,
+                    // only the label below.
+                    if (std::holds_alternative<NativeDestination>(dest)) {
+                        native_dests.push_back(dest);
+                    } else {
                         script_pub_keys.insert(GetScriptForDestination(dest));
                     }
                 }
@@ -706,6 +710,11 @@ RPCHelpMan importpubkey() {
                     {pubKey.GetID()}, {{pubKey.GetID(), pubKey}},
                     {} /* key_origins */, false /* add_keypool */,
                     false /* internal */, 1 /* timestamp */);
+                // Label the native address as ImportScriptPubKeys labels the
+                // legacy one.
+                for (const auto &dest : native_dests) {
+                    pwallet->SetAddressBook(dest, strLabel, "receive");
+                }
             }
             if (fRescan) {
                 RescanWallet(*pwallet, reserver);

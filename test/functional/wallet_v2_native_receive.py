@@ -177,6 +177,7 @@ class NativeReceiveTest(BitcoinTestFramework):
         assert_equal(watch.getaddressinfo(address)["iswatchonly"], True)
         assert_equal(watch.getaddressinfo(address)["known_policy"], True)
         assert_equal(watch.getaddressinfo(address)["spendable"], False)
+        assert_equal(watch.getaddressinfo(address)["labels"], ["watch"])
         node.createwallet("descriptor", descriptors=True)
         descriptor = node.get_wallet_rpc("descriptor")
         descriptor_address = descriptor.getnewaddress("descriptor native", "native")
