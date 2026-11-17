@@ -4152,6 +4152,25 @@ RPCHelpMan getaddressinfo() {
                 } else if (known_policy) {
                     ret.pushKV("pubkey", HexStr(pubkey));
                     ret.pushKV("iscompressed", true);
+                    // A keyhash address pays one wallet key: report when and
+                    // where the wallet made that key.
+                    if (const ScriptPubKeyMan *spk_man =
+                            pwallet->GetScriptPubKeyMan(owner_script)) {
+                        if (const std::unique_ptr<CKeyMetadata> meta =
+                                spk_man->GetMetadata(owner)) {
+                            ret.pushKV("timestamp", meta->nCreateTime);
+                            if (meta->has_key_origin) {
+                                ret.pushKV(
+                                    "hdkeypath",
+                                    WriteHDKeypath(meta->key_origin.path));
+                                ret.pushKV("hdseedid",
+                                           meta->hd_seed_id.GetHex());
+                                ret.pushKV(
+                                    "hdmasterfingerprint",
+                                    HexStr(meta->key_origin.fingerprint));
+                            }
+                        }
+                    }
                 }
                 UniValue labels(UniValue::VARR);
                 if (const auto *entry = pwallet->FindAddressBookEntry(dest))

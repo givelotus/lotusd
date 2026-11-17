@@ -46,6 +46,18 @@ class NativeDefaultAddressTest(BitcoinTestFramework):
         change = wallet.getrawchangeaddress()
         self.check_native(wallet, change, change=True)
 
+        # A native address reports the HD origin of the key it pays.
+        receive_info = wallet.getaddressinfo(receive)
+        change_info = wallet.getaddressinfo(change)
+        assert receive_info["timestamp"] > 0
+        assert receive_info["hdkeypath"].startswith("m/")
+        assert change_info["hdkeypath"].startswith("m/")
+        assert receive_info["hdkeypath"] != change_info["hdkeypath"]
+        assert_equal(
+            receive_info["hdmasterfingerprint"],
+            change_info["hdmasterfingerprint"],
+        )
+
         # A legacy address is still available by name.
         legacy = wallet.getnewaddress("", "legacy")
         assert "native" not in wallet.validateaddress(legacy)
