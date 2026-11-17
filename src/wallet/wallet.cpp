@@ -3803,6 +3803,11 @@ CWallet::AddWalletDescriptor(WalletDescriptor &desc,
         CTxDestination dest;
         if (!internal && ExtractDestination(script_pub_keys.at(0), dest)) {
             SetAddressBook(dest, label, "receive");
+            // A compressed key also receives at its native keyhash address.
+            if (const auto native =
+                    NativeDestinationForWalletKey(*this, dest)) {
+                SetAddressBook(*native, label, "receive");
+            }
         }
     }
 

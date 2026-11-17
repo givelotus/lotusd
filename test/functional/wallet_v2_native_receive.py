@@ -5,6 +5,7 @@
 """Receive genuine native keyhash coins; wallet_v2_native_spend.py spends them."""
 
 from test_framework.address import base58_to_byte, key_to_p2pkh
+from test_framework.descriptors import descsum_create
 from test_framework.messages import (
     COutPoint,
     CTransaction,
@@ -178,6 +179,20 @@ class NativeReceiveTest(BitcoinTestFramework):
         assert_equal(watch.getaddressinfo(address)["known_policy"], True)
         assert_equal(watch.getaddressinfo(address)["spendable"], False)
         assert_equal(watch.getaddressinfo(address)["labels"], ["watch"])
+        # A descriptor import labels the key's native address too.
+        node.createwallet("dwatch", descriptors=True, disable_private_keys=True)
+        dwatch = node.get_wallet_rpc("dwatch")
+        result = dwatch.importdescriptors(
+            [
+                {
+                    "desc": descsum_create(f"pkh({pubkey.hex()})"),
+                    "timestamp": "now",
+                    "label": "dwatch",
+                }
+            ]
+        )
+        assert_equal(result[0]["success"], True)
+        assert_equal(dwatch.getaddressinfo(address)["labels"], ["dwatch"])
         node.createwallet("descriptor", descriptors=True)
         descriptor = node.get_wallet_rpc("descriptor")
         descriptor_address = descriptor.getnewaddress("descriptor native", "native")
