@@ -422,19 +422,21 @@ bool SignNativeTransaction(const CWallet &wallet, CMutableTransaction &tx,
         for (size_t position = 0; position < tmpl.signers.size(); ++position) {
             auto &slot = arguments[tmpl.slots[position]];
             const auto &key = tmpl.signers[position];
-            if (!slot.empty()) {
-                if (lotus::v2::VerifyBip340Signature(key, slot, message,
-                                                     false) !=
+            if (!slot.empty() &&
+                lotus::v2::VerifyBip340Signature(key, slot, message, false) ==
                     lotus::v2::SignatureStatus::Valid) {
-                    input_errors[i] = "Native signature does not verify";
-                    complete = false;
-                }
                 continue;
             }
+            // An empty slot, or a stale signature (one made before the
+            // transaction changed): sign it if the wallet holds the key.
+            const bool stale = !slot.empty();
             std::vector<uint8_t> signature;
             if (SignWithWallet(wallet, key, message, 0, signature)) {
                 slot = std::move(signature);
             } else {
+                if (stale) {
+                    input_errors[i] = "Native signature does not verify";
+                }
                 complete = false;
             }
         }

@@ -179,6 +179,15 @@ class NativeSpendTest(BitcoinTestFramework):
         signed = wallet.signrawtransactionwithwallet(funded["hex"])
         assert_equal(signed["complete"], True)
         assert node.testmempoolaccept([signed["hex"]])[0]["allowed"]
+        # Changing a signed spend leaves a stale signature, which signing
+        # again replaces, as it does for a legacy spend.
+        one = (10**6).to_bytes(8, "little").hex()
+        assert_equal(signed["hex"].count(one), 1)
+        changed = signed["hex"].replace(one, (10**6 - 1000).to_bytes(8, "little").hex())
+        assert not node.testmempoolaccept([changed])[0]["allowed"]
+        resigned = wallet.signrawtransactionwithwallet(changed)
+        assert_equal(resigned["complete"], True)
+        assert node.testmempoolaccept([resigned["hex"]])[0]["allowed"]
 
         self.log.info("Locked encrypted wallets refuse; unlocked ones spend")
         node.createwallet("locked", passphrase="pass")
