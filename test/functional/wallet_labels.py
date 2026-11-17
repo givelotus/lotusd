@@ -17,6 +17,7 @@ from test_framework.blocktools import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 from test_framework.wallet_util import test_address
 
 
@@ -25,6 +26,7 @@ class WalletLabelsTest(BitcoinTestFramework):
 
     setup_clean_chain = True
     num_nodes = 1
+    generate_pays_wallet = True
 
     requires = {"wallet"}
 
@@ -61,7 +63,7 @@ class WalletLabelsTest(BitcoinTestFramework):
             linked_addresses.add(address_group[0][0])
 
         # send 50 from each address to a third address not in this wallet
-        common_address = "msf4WtN1YQKXvNtvdFYt9JBnUD2FB41kjr"
+        common_address = ADDRESS_NATIVE_UNSPENDABLE
         node.sendmany(
             amounts={common_address: sum(rewards)},
             subtractfeefrom=[common_address],
@@ -128,12 +130,13 @@ class WalletLabelsTest(BitcoinTestFramework):
                 -11, "No addresses with label", node.getaddressesbylabel, ""
             )
 
-        # Check that addmultisigaddress can assign labels.
+        # Check that addmultisigaddress can assign labels. It makes a legacy
+        # P2SH multisig address, from the keys of legacy addresses.
         if not self.options.descriptors:
             for label in labels:
                 addresses = []
                 for _ in range(10):
-                    addresses.append(node.getnewaddress())
+                    addresses.append(node.getnewaddress("", "legacy"))
                 multisig_address = node.addmultisigaddress(5, addresses, label.name)[
                     "address"
                 ]
