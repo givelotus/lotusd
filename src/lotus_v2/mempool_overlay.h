@@ -26,8 +26,12 @@
 namespace lotus::v2 {
 
 /**
- * Persistent Sparse Merkle Tree node for UTXO state commitments.
- * Shared across historical block snapshots and mempool overlay layers.
+ * Persistent node of the UTXO state tree, shared across historical block
+ * snapshots and mempool overlay layers. A leaf holds one coin; an interior
+ * node splits at `depth` into two non-empty children. `key` is the leaf's key,
+ * or for an interior node a key in its subtree (its bits below `depth` are
+ * the subtree's common prefix). An interior node's `digest` is its own hash;
+ * SmtRoot() gives the tree root.
  */
 struct SmtNode {
     Hash digest{};
@@ -37,12 +41,11 @@ struct SmtNode {
     Hash key{};
     std::shared_ptr<const Coin> coin;
     std::array<std::shared_ptr<const SmtNode>, 2> child;
+    uint16_t depth{UTXO_LEAF_DEPTH};
 
     bool IsLeaf() const noexcept { return coin != nullptr; }
-    Hash ChildHash(unsigned bit) const {
-        return child[bit] ? child[bit]->digest : EmptyUtxoRoot();
-    }
-    void Refresh(unsigned depth);
+    UtxoSubtree Subtree() const noexcept { return {digest, key, depth}; }
+    void Refresh();
 };
 
 bool SmtKeyBit(const Hash &key, unsigned depth) noexcept;
@@ -160,6 +163,7 @@ struct UtxoOverlayNode {
     std::shared_ptr<const SmtNode> base_self{nullptr};
     Hash key{};
     std::shared_ptr<const Coin> coin;
+    uint16_t depth{UTXO_LEAF_DEPTH}; // Split depth of an interior node.
     bool is_leaf{false};
     bool digest_dirty{false};
 };
@@ -217,17 +221,17 @@ private:
     uint32_t ImportSmtNode(const std::shared_ptr<const SmtNode> &smt_node);
     std::shared_ptr<const SmtNode> ExportSmtNode(uint32_t node_idx) const;
     uint32_t MakeLeaf(const Coin &coin, const Hash &key, const Hash &leaf_hash);
-    uint32_t JoinLeaves(uint32_t existing_idx, uint32_t added_idx,
-                        unsigned depth);
+    uint32_t SplitAbove(uint32_t existing_idx, uint32_t added_idx, unsigned split);
     uint32_t EnsureChildLoaded(uint32_t node_idx, unsigned bit);
     uint32_t InsertAt(uint32_t node_idx, const Coin &coin, const Hash &key,
-                      const Hash &leaf_hash, unsigned depth);
+                      const Hash &leaf_hash);
     uint32_t EraseAt(uint32_t node_idx, const Outpoint &outpoint,
-                     const Hash &key, unsigned depth);
-    Hash ChildHash(const UtxoOverlayNode &node, unsigned bit) const;
+                     const Hash &key);
+    UtxoSubtree ChildSubtree(const UtxoOverlayNode &node, unsigned bit) const;
     uint32_t ChildCount(const UtxoOverlayNode &node, unsigned bit) const;
-    void RefreshNode(uint32_t idx, unsigned depth) const;
-    void EnsureDigest(uint32_t idx, unsigned depth) const;
+    void RefreshNode(uint32_t idx) const;
+    // `top`: hash the 16 prefix subtrees in parallel when the tree is large.
+    void EnsureDigest(uint32_t idx, bool top) const;
 };
 
 Hash EmptyTxRoot();

@@ -116,6 +116,15 @@ UniValue ContextResponse(Chain &chain, const UniValue &request) {
             coin = UniValue(HexStr(encoded));
         }
         proof.pushKV("coin", coin);
+        UniValue node;
+        if (actual.node) {
+            node.setObject();
+            node.pushKV("depth", unsigned(actual.node->depth));
+            node.pushKV("prefix", HexStr(actual.node->prefix));
+            node.pushKV("left", HexStr(actual.node->left));
+            node.pushKV("right", HexStr(actual.node->right));
+        }
+        proof.pushKV("node", node);
         proof.pushKV("bitmap", HexStr(actual.bitmap));
         UniValue siblings(UniValue::VARR);
         for (const auto &hash : actual.siblings)

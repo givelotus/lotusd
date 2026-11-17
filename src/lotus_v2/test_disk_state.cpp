@@ -242,6 +242,16 @@ std::string RawRead(const std::string &directory, const std::string &key) {
     Check(RawDiskStateAccess(directory, key, &value, {}, &err) && value.has_value(), "raw read value: " + err);
     return *value;
 }
+// The node table key of the tree's top record, from the root summary in the
+// head (77 schema bytes, then kind, digest, depth_u16le and prefix).
+std::string RootKey(const std::string &directory) {
+    const std::string head = RawRead(directory, "S");
+    Check(head.size() >= 77 + 67 && head[77] != 0, "non-empty head fixture");
+    std::string key(1, 'N');
+    for (size_t i = 0; i < 32; ++i) key.push_back(static_cast<char>(ReverseByte(uint8_t(head[112 + i]))));
+    key.append(head, 110, 2);
+    return key;
+}
 struct UndoTestRow {
     std::string key;
     std::optional<std::string> before, after;
@@ -309,8 +319,10 @@ void UndoBeforeCorruption(const std::string &directory) {
     const std::string canonical = RawRead(directory, undo_key);
     const UndoTestRecord original = ParseTestUndo(canonical);
     Check(EncodeTestUndo(original) == canonical, "independent undo framing roundtrip");
+    // The predecessor's two coins split at bit 0: its top node is at the root location.
     std::string root_key(1, 'N'); root_key.append(34, '\0');
-    const std::string original_head = RawRead(directory, "S"), original_root = RawRead(directory, root_key);
+    const std::string successor_key = RootKey(directory);
+    const std::string original_head = RawRead(directory, "S"), original_root = RawRead(directory, successor_key);
     for (unsigned variant = 0; variant < 8; ++variant) {
         auto altered = original; bool changed{};
         for (auto &row : altered.rows) {
@@ -323,8 +335,8 @@ void UndoBeforeCorruption(const std::string &directory) {
                 (*row.before)[1] ^= 1; changed = true; // Old leaf hash disagrees with its coin/parent.
             }
             if (variant == 3 && row.key == root_key) {
-                Check(row.before && row.before->size() == 99, "undo branch fixture");
-                const size_t child_kind = 33 + 33 * !removed_bit;
+                Check(row.before && row.before->size() == 201, "undo branch fixture");
+                const size_t child_kind = 67 + 67 * !removed_bit; // Summary: kind, digest, depth, prefix.
                 Check((*row.before)[child_kind] == 1, "undo singleton sibling fixture");
                 (*row.before)[child_kind] = 2; changed = true; // Digests unchanged.
             }
@@ -352,7 +364,7 @@ void UndoBeforeCorruption(const std::string &directory) {
         Ok(store.ReadCoin(removed.outpoint, coin, error), error, "failed undo removed absence"); Check(!coin, "failed undo does not restore coin");
         Ok(store.ReadCoin(survivor.outpoint, coin, error), error, "failed undo survivor"); Check(coin.has_value(), "failed undo survivor unchanged");
         store = {};
-        Check(RawRead(directory, "S") == original_head && RawRead(directory, root_key) == original_root,
+        Check(RawRead(directory, "S") == original_head && RawRead(directory, successor_key) == original_root,
               "tampered undo publishes no predecessor head/node writes");
     }
     RawChange(directory, undo_key, canonical);
@@ -376,7 +388,7 @@ void UndoMetadataCallbacks(const std::string &directory) {
     Ok(tx.Insert(MakeCoin(2), error), error, "callback successor coin");
     Ok(tx.Commit(Meta(2), error), error, "callback successor commit"); tx.Abort();
     const Hash successor = store.Root(); store = {};
-    std::string root_key(1, 'N'); root_key.append(34, '\0');
+    const std::string root_key = RootKey(directory);
     const auto raw_head = RawRead(directory, "S"), raw_root = RawRead(directory, root_key);
     Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "callback fixture reopen");
     for (unsigned variant = 0; variant < 7; ++variant) {
@@ -586,29 +598,57 @@ void SiblingKindCorruption(const std::string &directory) {
     const Hash original_root = store.Root(); store = {};
     std::string root_key(1, 'N'); root_key.append(34, '\0');
     const std::string canonical = RawRead(directory, root_key);
-    Check(canonical.size() == 99 && canonical[0] == 2, "two-leaf root branch fixture");
+    Check(canonical.size() == 201 && canonical[0] == 2, "two-leaf root branch fixture");
     std::string altered = canonical;
-    const size_t sibling_kind_at = 33 + 33 * !removed_bit;
+    const size_t sibling_kind_at = 67 + 67 * !removed_bit;
     Check(altered[sibling_kind_at] == 1, "sibling originally singleton");
     // Summary.kind is storage metadata; UtxoNode hashes only child digests.
-    // Changing this byte leaves both authenticated leaf/root digests unchanged.
+    // Changing this byte leaves both authenticated leaf/root digests unchanged,
+    // but a node summary at leaf depth is not well formed.
     altered[sibling_kind_at] = 2;
     RawChange(directory, root_key, altered);
-    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "kind corruption lazy reopen");
-    Check(store.Root() == original_root, "tamper preserves root digest");
-    std::optional<Coin> coin;
-    Ok(store.ReadCoin(removed.outpoint, coin, error), error, "unaffected deletion path still authenticates");
-    Check(coin.has_value(), "deletion input exists before collapse");
-    Ok(store.Begin(tx, error), error, "kind deletion begin");
-    Check(!tx.Erase(removed.outpoint, error) && error.code == DiskStateErrorCode::Corruption,
-          "forged sibling cardinality cannot suppress singleton collapse");
-    Check(!tx.Commit(Meta(2), error) && error.code == DiskStateErrorCode::TransactionAborted,
-          "corrupted collapse cannot publish new root");
-    tx.Abort();
-    Check(store.Root() == original_root && store.Metadata() == Meta(1), "corrupt collapse leaves committed state");
-    store = {};
+    Check(!DiskStateStore::Open(directory, options, Meta(0), store, error) &&
+              error.code == DiskStateErrorCode::Corruption,
+          "a root with a malformed child summary does not open");
     Check(RawRead(directory, root_key) == altered && RawRead(directory, Key(removed.outpoint)) == Encoded(removed),
-          "failed collapse performs no disk writes");
+          "failed open performs no disk writes");
+    store = {};
+    // A node's hash covers its own depth and prefix but not its children's,
+    // so a forged child summary that is well formed and keeps the child's
+    // digest still opens. Every step that relies on that summary reads the
+    // child's record at the recorded location and finds none.
+    altered = canonical;
+    const size_t sibling_at = 67 + 67 * !removed_bit;
+    const Hash forged_prefix = KeyPrefix(OutpointKey(survivor.outpoint), 255);
+    altered[sibling_at] = 2;
+    altered[sibling_at + 33] = char(255);
+    altered[sibling_at + 34] = 0;
+    for (size_t i = 0; i < 32; ++i) altered[sibling_at + 35 + i] = char(forged_prefix[i]);
+    RawChange(directory, root_key, altered);
+    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "forged location reopen");
+    Check(store.Root() == original_root, "forged child location keeps the root digest");
+    {
+        std::optional<Coin> coin;
+        Ok(store.ReadCoin(removed.outpoint, coin, error), error, "path beside the forged child reads");
+        Check(coin.has_value(), "removed coin present before erase");
+        Check(!store.ReadCoin(survivor.outpoint, coin, error) && error.code == DiskStateErrorCode::Corruption,
+              "read through a forged child location fails");
+        Ok(store.Begin(tx, error), error, "forged erase begin");
+        Check(!tx.Erase(removed.outpoint, error) && error.code == DiskStateErrorCode::Corruption,
+              "a forged sibling cannot be promoted");
+        tx.Abort();
+        Coin neighbour;
+        for (uint32_t id = 1000;; ++id) {
+            neighbour = MakeCoin(id);
+            if ((OutpointKey(neighbour.outpoint)[0] & 1) != removed_bit) break;
+        }
+        Ok(store.Begin(tx, error), error, "forged insert begin");
+        Check(!tx.Insert(neighbour, error) && error.code == DiskStateErrorCode::Corruption,
+              "no node splits above a forged child");
+        tx.Abort();
+    }
+    store = {};
+    Check(RawRead(directory, Key(removed.outpoint)) == Encoded(removed), "forged cases perform no disk writes");
     RawChange(directory, root_key, canonical);
     Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "kind canonical restore");
     Ok(store.Begin(tx, error), error, "kind valid erase begin");
@@ -810,7 +850,7 @@ void CorruptionCases(const std::string &directory) {
     std::optional<Coin> out;
     Check(!store.ReadCoin(orphan.outpoint, out, error) && error.code == DiskStateErrorCode::Corruption, "orphan row rejected");
     store = {}; RawChange(directory, Key(orphan.outpoint), std::nullopt);
-    std::string root_key(1, 'N'); root_key.append(34, '\0');
+    const std::string root_key = RootKey(directory);
     RawChange(directory, root_key, std::nullopt);
     Check(!DiskStateStore::Open(directory, options, Meta(0), store, error) && error.code == DiskStateErrorCode::Corruption,
           "reopen detects missing authenticated root");

@@ -60,6 +60,50 @@ from lotus_v2_reference.monetary import Profile, MonetaryState, advance, block_c
 from lotus_v2_reference.encoding import encode_compact_size
 from lotus_v2_reference.vm import VMProfile, ASSIGNED
 
+# The vendored files are byte-for-byte copies of the reference's
+# lotus_v2_reference/utxo_tree.py and coin.py (sha256 pinned below), loaded
+# into the reference package so their relative imports resolve there.
+import importlib.util
+
+HERE = pathlib.Path(__file__).with_name("testdata") / "utxo_tree_reference"
+VENDORED = {
+    "coin.py": "1c3ff9534b305bc1c69c3e85a4b87249cc789d36e6b763d4b3c74bcbae129191",
+    "utxo_tree.py": "4890e61339233f4747369acd25bb5ca5a763aa94a1704501140e8edd7cdd13c5",
+}
+for name, digest in VENDORED.items():
+    assert hashlib.sha256((HERE / name).read_bytes()).hexdigest() == digest, name
+
+
+def _load(module: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location("lotus_v2_reference." + module, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_load("coin", HERE / "coin.py")
+utxo_tree = _load("utxo_tree", HERE / "utxo_tree.py")
+
+# The shared C vectors (P02; test_sparse_state.cpp, tests/test_utxo_*.py).
+from lotus_v2_reference.coin import CoinRecord
+from lotus_v2_reference.encoding import Output
+
+_out = Output(0, 1000, None, (b"\x11" * 32,), ((0,),))
+_mk = lambda i, **kw: CoinRecord(bytes(range(32)), i, _out, 7, 1234, kw.get("cb", True), kw.get("fee", 0)).encode()
+assert utxo_tree.root([_mk(0), _mk(48), _mk(1)]).hex() == \
+    "10cacfc00bcc3e3e3fce5f6cfac823b2a2aac5c5100907fd10d050ae49038fe2"
+assert utxo_tree.leaf_hash(_mk(5, cb=False, fee=250000)).hex() == \
+    "2fd68aeaeea74d4a0be91d2efc702dcf69e0a008e358c04a635ca19115f144b3"
+_forty = [CoinRecord(bytes([i, 0x5A]) + bytes(30), 0, Output(0, 1000 + i, None, (b"\x11" * 32,), ((0,),)),
+                     7, 1234, True, 0).encode() for i in range(40)]
+assert utxo_tree.root(_forty).hex() == \
+    "ae0b64b01c51be326ab018f8f8c86d7713c6e4b554a4917d3b13ef1e88354f22"
+
+b.utxo_root = lambda coins: utxo_tree.root(c.encode() for c in coins.values())
+b.empty_utxo_root = lambda: utxo_tree.EMPTY_ROOT
+
+
 pat = r'\{"([a-z0-9-]+)",\s*"([0-9a-f]*)",\s*"([0-9a-f]*)",\s*"([0-9a-f]*)",\s*"([0-9a-f]*)",\s*\{([^}]*)\}\}'
 rows = manifest["original_vectors"]
 genesis = parse_header(bytes.fromhex(manifest["genesis_wire"])[:134])
