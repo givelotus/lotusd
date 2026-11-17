@@ -9,6 +9,7 @@ import shutil
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.v7tx import native_keyhash_address
 
 
 class WalletHDTest(BitcoinTestFramework):
@@ -16,6 +17,7 @@ class WalletHDTest(BitcoinTestFramework):
 
     setup_clean_chain = True
     num_nodes = 2
+    generate_pays_wallet = True
     extra_args = [[], ["-keypool=0"]]
     noban_tx_relay = True
 
@@ -40,8 +42,8 @@ class WalletHDTest(BitcoinTestFramework):
             assert_equal(change_addrV["hdkeypath"], "m/0'/1'/0'")
 
         # Import a non-HD private key in the HD wallet
-        non_hd_add = "ecregtest:qr09jgufyeae4s97nqp6mv0tv6eymfunygeyv0llfe"
         non_hd_key = "cS9umN9w6cDMuRVYdbkfE4c7YUFLJRoXMfhQ569uY4odiQbVN8Rt"
+        non_hd_add = native_keyhash_address(non_hd_key)
         self.nodes[1].importprivkey(non_hd_key)
 
         # This should be enough to keep the master key and the non-HD key
@@ -151,13 +153,10 @@ class WalletHDTest(BitcoinTestFramework):
         # send a tx and make sure its using the internal chain for the
         # changeoutput
         txid = self.nodes[1].sendtoaddress(self.nodes[0].getnewaddress(), 100)
-        outs = self.nodes[1].gettransaction(txid=txid, verbose=True)["decoded"]["vout"]
-        keypath = ""
-        for out in outs:
-            if out["value"] != 100:
-                keypath = self.nodes[1].getaddressinfo(
-                    out["scriptPubKey"]["addresses"][0]
-                )["hdkeypath"]
+        # The payment leaves node 1's wallet, so its only new coin is the
+        # change.
+        (change,) = [u for u in self.nodes[1].listunspent(0) if u["txid"] == txid]
+        keypath = self.nodes[1].getaddressinfo(change["address"])["hdkeypath"]
 
         if self.options.descriptors:
             assert_equal(keypath[0:14], "m/44'/1'/0'/1/")
