@@ -124,14 +124,17 @@ ADDRESS_NATIVE_UNSPENDABLE = regtest_native_address(lotus_v2_branch_leaf(b"\x6a"
 
 
 def native_keyhash_address(priv_key):
-    """The regtest keyhash address of a WIF private key's x-only key."""
+    """The regtest keyhash (type 1) address of a WIF private key's x-only key,
+    as the wallet names it. It pays the same branch root as the type 0
+    address of the key's keyhash leaf."""
     from .address import base58_to_byte
+    from .xpiaddr import encode
 
     payload, _ = base58_to_byte(priv_key)
     key = ECKey()
     key.set(payload[:32], True)
     xonly = key.get_pubkey().get_bytes()[1:]
-    return regtest_native_address(lotus_v2_branch_leaf(keyhash_program(xonly)))
+    return encode("rxpi", blake3_single_chunk(xonly), 1)
 
 
 def keyhash_program(xonly_key):
