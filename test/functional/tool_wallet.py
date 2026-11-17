@@ -19,6 +19,7 @@ class ToolWalletTest(BitcoinTestFramework):
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 1
+    generate_pays_wallet = True
     setup_clean_chain = True
     rpc_timeout = 120
 
@@ -127,6 +128,8 @@ class ToolWalletTest(BitcoinTestFramework):
         # shasum_before = self.wallet_shasum()
         timestamp_before = self.wallet_timestamp()
         self.log.debug(f"Wallet file timestamp before calling info: {timestamp_before}")
+        # The address book holds the labelled legacy and native addresses of
+        # the imported deterministic key.
         out = textwrap.dedent(
             """\
             Wallet info
@@ -135,7 +138,7 @@ class ToolWalletTest(BitcoinTestFramework):
             HD (hd seed available): yes
             Keypool Size: 2
             Transactions: 0
-            Address Book: 1
+            Address Book: 2
         """
         )
         self.assert_tool_output(out, f"-wallet={self.default_wallet_name}", "info")
@@ -179,7 +182,7 @@ class ToolWalletTest(BitcoinTestFramework):
             HD (hd seed available): yes
             Keypool Size: 2
             Transactions: 1
-            Address Book: 1
+            Address Book: 2
         """
         )
         self.assert_tool_output(out, f"-wallet={self.default_wallet_name}", "info")

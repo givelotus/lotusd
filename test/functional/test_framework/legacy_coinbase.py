@@ -95,7 +95,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "rpc_scantxoutset.py",
         "rpc_signrawtransaction.py",
         "test_runner.py",
-        "tool_wallet.py",
         "wallet_address_types.py",
         "wallet_backup.py",
         "wallet_create_tx.py",
