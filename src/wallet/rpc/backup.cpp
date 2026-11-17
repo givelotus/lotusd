@@ -1128,8 +1128,17 @@ RPCHelpMan dumpwallet() {
                     } else {
                         file << "change=1";
                     }
+                    // A compressed key also receives at a native keyhash
+                    // address; name it so a backup shows which key pays it.
+                    const CPubKey pubkey = key.GetPubKey();
+                    const std::string native =
+                        pubkey.IsCompressed()
+                            ? " native=" +
+                                  EncodeDestination(
+                                      NativeKeyHashDestination(pubkey), config)
+                            : "";
                     file << strprintf(
-                        " # addr=%s%s\n", strAddr,
+                        " # addr=%s%s%s\n", strAddr, native,
                         (spk_man.mapKeyMetadata[keyid].has_key_origin
                              ? " hdkeypath=" +
                                    WriteHDKeypath(spk_man.mapKeyMetadata[keyid]
