@@ -4134,7 +4134,8 @@ RPCHelpMan getaddressinfo() {
                                             spend_info.has_value() &&
                                             can_sign && !public_only);
                 ret.pushKV("solvable", known_policy && spend_info.has_value());
-                ret.pushKV("ischange", false);
+                ret.pushKV("ischange", known_policy && bool(mine) &&
+                                           OutputIsChange(*pwallet, txout));
                 ret.pushKV("isscript", native->type == 0);
                 if (known_policy && spend_info && spend_info->multisig) {
                     ret.pushKV("threshold",

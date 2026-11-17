@@ -111,6 +111,10 @@ class NativeSpendTest(BitcoinTestFramework):
         assert_equal(decoded["version"], 7)
         self.mine(1, miner)
         assert_equal(recipient_wallet.getreceivedbyaddress(recipient), 10)
+        # The change went to a native address that the wallet made for change.
+        [change] = [c for c in wallet.listunspent() if c["txid"] == txid]
+        assert_equal(wallet.getaddressinfo(change["address"])["ischange"], True)
+        assert_equal(wallet.getaddressinfo(miner)["ischange"], False)
 
         self.log.info("sendmany pays several native addresses with native change")
         second = recipient_wallet.getnewaddress("pay2", "native")
