@@ -86,11 +86,9 @@ LEGACY_COINBASE_TESTS = frozenset(
         "p2p_webtransport_tls.py",
         "rpc_bind.py",
         "rpc_blockchain.py",
-        "rpc_createmultisig.py",
         "rpc_dumptxoutset.py",
         "rpc_fundrawtransaction.py",
         "rpc_packages.py",
-        "rpc_psbt.py",
         "rpc_rawtransaction.py",
         "rpc_scantxoutset.py",
         "rpc_signrawtransaction.py",
@@ -99,7 +97,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "wallet_backup.py",
         "wallet_create_tx.py",
         "wallet_descriptor.py",
-        "wallet_importdescriptors.py",
         "wallet_pruning.py",
         "wallet_send.py",
         "wallet_timelock.py",
@@ -158,10 +155,24 @@ LEGACY_SHAPE_TESTS = {
     ),
     "mining_prioritisetransaction.py": LARGE_TRANSACTIONS,
     "p2p_net_deadlock.py": LARGE_TRANSACTIONS,
+    "rpc_createmultisig.py": (
+        "it checks legacy P2SH multisig addresses, which native coins cannot "
+        "pay; wallet_v2_native_spend checks native m-of-n policies"
+    ),
+    "rpc_psbt.py": (
+        "it checks BIP 174 PSBTs of legacy transactions, including P2SH "
+        "multisig; native transactions have their own PSBT format, which "
+        "wallet_v2_native_spend checks"
+    ),
     "wallet_assumeutxo.py": ASSUMEUTXO,
     "wallet_import_rescan.py": (
         "most of its variants import with importaddress or importmulti, which "
         "import legacy scripts, and native coins can only pay native addresses"
+    ),
+    "wallet_importdescriptors.py": (
+        "it imports and activates legacy script descriptors such as sh(pkh()) "
+        "and multi(), which have no native form, and native coins can only pay "
+        "native addresses"
     ),
     "wallet_importmulti.py": (
         "importmulti imports legacy scripts, and native coins can only pay "
