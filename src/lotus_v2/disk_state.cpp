@@ -518,7 +518,7 @@ Node ParseNode(BytesView bytes, const Path &path, const Summary &expected) {
 }
 struct Head { Summary root; DiskStateMetadata metadata; };
 Bytes Schema(const DiskStateOptions &options) {
-    Bytes bytes("LotusV2State\6", 13);
+    Bytes bytes("LotusV2State\5", 13);
     PutHash(bytes, options.identity); PutHash(bytes, options.profile_digest); return bytes;
 }
 void CheckMetadata(const DiskStateMetadata &metadata, size_t cap) {
@@ -768,7 +768,8 @@ void CheckUndoCreationSize(const DiskStateOptions &options, const Head &before, 
         size += n;
     };
     auto HeadSize = [&](const Head &head) {
-        Add(166); Add(head.metadata.header.size()); Add(head.metadata.monetary.size()); Add(head.metadata.auxiliary.size());
+        // Schema, root summary, tip and the three metadata lengths.
+        Add(77 + SUMMARY_BYTES + 32 + 24); Add(head.metadata.header.size()); Add(head.metadata.monetary.size()); Add(head.metadata.auxiliary.size());
     };
     Add(24); HeadSize(before); HeadSize(after);
     for (const auto &[key, change] : changes) {

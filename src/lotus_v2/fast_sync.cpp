@@ -444,7 +444,7 @@ bool VerifyAndBuildUtxoShard(const ShardRootEntry &expected_depth8_entry,
         cur = next;
     }
 
-    if (cur.subtree_root != expected_depth8_entry.subtree_root) {
+    if (cur != expected_depth8_entry) {
         error = "utxoshard folded depth-8 entry does not match authenticated ShardRootEntry";
         return false;
     }
@@ -892,7 +892,7 @@ bool AssembleAndVerifyFastSyncPivot(
                   });
         ShardRootEntry combined_depth8{};
         if (!ComputeSubtreeEntry(shard_coins, combined_depth8) ||
-            combined_depth8.subtree_root != expected.subtree_root) {
+            combined_depth8 != expected) {
             error = "incomplete subshard coverage for depth-8 shard " +
                     std::to_string(s);
             return false;

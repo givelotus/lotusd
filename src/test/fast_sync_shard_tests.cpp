@@ -194,12 +194,22 @@ BOOST_AUTO_TEST_CASE(adversarial_hole_11_13_14_15_defenses) {
     BOOST_REQUIRE(ExportUtxoRoots(utxo, chain_id, pivot_header, monetary,
                                   roots_msg, error));
 
-    // Hole 11a: Spoofing cardinality_tag (1 -> 2) on single-leaf shard 0x01 must fail header verification.
+    // Hole 11a: the cardinality tag is not part of the state root, so a
+    // spoofed tag (1 -> 2) on single-leaf shard 0x01 passes header
+    // verification. It is refused when the shard's coins are checked against
+    // it, as the coins fix the tag.
     {
         UtxoRootsMessage spoofed = roots_msg;
         spoofed.shards[0x01].cardinality_tag = 2;
-        BOOST_CHECK(!VerifyUtxoRootsAgainstHeader(pivot_header, chain_id,
-                                                  spoofed, error));
+        BOOST_CHECK(VerifyUtxoRootsAgainstHeader(pivot_header, chain_id,
+                                                 spoofed, error));
+        UtxoShardMessage shard_s1{};
+        BOOST_REQUIRE(ExportUtxoShard(utxo, roots_msg.pivot_block_id, 8, 0x01,
+                                      shard_s1, error));
+        BOOST_CHECK(VerifyAndBuildUtxoShard(roots_msg.shards[0x01], pivot_height,
+                                            shard_s1, nullptr, error));
+        BOOST_CHECK(!VerifyAndBuildUtxoShard(spoofed.shards[0x01], pivot_height,
+                                             shard_s1, nullptr, error));
     }
 
     UtxoShardMessage shard_s2{};
