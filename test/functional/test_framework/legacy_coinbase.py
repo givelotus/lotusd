@@ -115,7 +115,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "wallet_pruning.py",
         "wallet_send.py",
         "wallet_timelock.py",
-        "wallet_txn_clone.py",
         "wallet_watchonly.py",
     }
 )
@@ -168,6 +167,11 @@ LEGACY_SHAPE_TESTS = {
     "mining_prioritisetransaction.py": LARGE_TRANSACTIONS,
     "p2p_net_deadlock.py": LARGE_TRANSACTIONS,
     "wallet_assumeutxo.py": ASSUMEUTXO,
+    "wallet_txn_clone.py": (
+        "it checks the accounting of a clone malleated by signing again with "
+        "another sighash type, and a native transaction's signatures are "
+        "outside its TxID"
+    ),
 }
 
 # Lotus V2 tests that still mine legacy coinbases, each with its reason.
