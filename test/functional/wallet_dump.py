@@ -45,6 +45,10 @@ def read_dump(file_name, addrs, script_addrs, hd_master_addr_old):
 
                 addr_keypath = comment.split(" addr=")[1]
                 addr = addr_keypath.split(" ")[0]
+                # A compressed key's line also names its native address.
+                key_addrs = {addr}
+                if " native=" in addr_keypath:
+                    key_addrs.add(addr_keypath.split(" native=")[1].split(" ")[0])
                 keypath = None
                 if keytype == "inactivehdseed=1":
                     # ensure the old master is still available
@@ -62,7 +66,7 @@ def read_dump(file_name, addrs, script_addrs, hd_master_addr_old):
                 # count key types
                 for addrObj in addrs:
                     if (
-                        addrObj["address"] == addr
+                        addrObj["address"] in key_addrs
                         and addrObj["hdkeypath"] == keypath
                         and keytype == "label="
                     ):
@@ -93,6 +97,7 @@ def read_dump(file_name, addrs, script_addrs, hd_master_addr_old):
 
 class WalletDumpTest(BitcoinTestFramework):
     num_nodes = 1
+    generate_pays_wallet = True
     extra_args = [["-keypool=90"]]
     rpc_timeout = 120
 
@@ -121,7 +126,8 @@ class WalletDumpTest(BitcoinTestFramework):
         self.nodes[0].keypoolrefill()
 
         # Test scripts dump by adding a 1-of-1 multisig address
-        multisig_addr = self.nodes[0].addmultisigaddress(1, [addrs[0]["address"]])[
+        # (named by its key: a native address is not a legacy key's address)
+        multisig_addr = self.nodes[0].addmultisigaddress(1, [addrs[0]["pubkey"]])[
             "address"
         ]
 
