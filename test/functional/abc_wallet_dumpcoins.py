@@ -12,6 +12,7 @@ from test_framework.util import assert_equal
 
 class DumpCoinsTest(BitcoinTestFramework):
     num_nodes = 1
+    generate_pays_wallet = True
     setup_clean_chain = True
 
     requires = {"wallet"}

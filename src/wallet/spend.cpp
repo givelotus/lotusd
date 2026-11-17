@@ -291,9 +291,8 @@ ListCoins(const CWallet &wallet) {
         if ((coin.fSpendable ||
              (wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
               coin.fSolvable)) &&
-            ExtractDestination(
-                FindNonChangeParentOutput(wallet, *coin.tx->tx, coin.i)
-                    .scriptPubKey,
+            wallet.GetDestinationForOutput(
+                FindNonChangeParentOutput(wallet, *coin.tx->tx, coin.i),
                 address)) {
             result[address].emplace_back(std::move(coin));
         }
@@ -315,11 +314,10 @@ ListCoins(const CWallet &wallet) {
                 wallet.IsMine(it->second.tx->vout[output.GetN()]) ==
                     is_mine_filter) {
                 CTxDestination address;
-                if (ExtractDestination(FindNonChangeParentOutput(wallet,
-                                                                 *it->second.tx,
-                                                                 output.GetN())
-                                           .scriptPubKey,
-                                       address)) {
+                if (wallet.GetDestinationForOutput(
+                        FindNonChangeParentOutput(wallet, *it->second.tx,
+                                                  output.GetN()),
+                        address)) {
                     result[address].emplace_back(
                         wallet, it->second, output.GetN(), depth,
                         true /* spendable */, true /* solvable */,

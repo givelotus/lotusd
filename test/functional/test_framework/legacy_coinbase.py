@@ -32,7 +32,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "abc_p2p_avalanche_transaction_voting.py",
         "abc_p2p_compactblocks.py",
         "abc_p2p_fullblocktest.py",
-        "abc_wallet_dumpcoins.py",
         "abc_wallet_standardness.py",
         "chronik_disable_token_index.py",
         "chronik_electrum_basic.py",
