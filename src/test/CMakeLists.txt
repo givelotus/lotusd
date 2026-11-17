@@ -186,6 +186,7 @@ add_boost_unit_tests_to_suite(bitcoin test_lotus
 		checkdatasig_tests.cpp
 		checkpoints_tests.cpp
 		checkqueue_tests.cpp
+		coinbase_height_tests.cpp
 		coins_tests.cpp
 		rpc_batch_snapshot_tests.cpp
 		ecash_state_sync_tests.cpp
