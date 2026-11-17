@@ -65,7 +65,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "interface_http2.py",
         "interface_http2_limits.py",
         "interface_http2_websocket.py",
-        "interface_rest.py",
         "interface_usdt_net.py",
         "interface_usdt_utxocache.py",
         "interface_usdt_validation.py",

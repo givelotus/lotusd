@@ -24,6 +24,7 @@ from test_framework.util import (
     assert_greater_than,
     assert_greater_than_or_equal,
 )
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 
 
 class ReqType(Enum):
@@ -47,6 +48,7 @@ def filter_output_indices_by_value(vouts, value):
 class RESTTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 2
+    generate_pays_wallet = True
     extra_args = [["-rest", "-blockfilterindex=1"], []]
     noban_tx_relay = True
     supports_cli = False
@@ -93,7 +95,7 @@ class RESTTest(BitcoinTestFramework):
         self.log.info("Mine blocks and send Bitcoin Cash to node 1")
 
         # Random address so node1's balance doesn't increase
-        not_related_address = "2MxqoHEdNQTyYeX1mHcbrrpzgojbosTpCvJ"
+        not_related_address = ADDRESS_NATIVE_UNSPENDABLE
 
         self.generate(self.nodes[0], 1)
         self.generatetoaddress(self.nodes[1], COINBASE_MATURITY, not_related_address)
