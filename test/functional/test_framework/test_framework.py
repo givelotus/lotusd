@@ -206,6 +206,11 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     # wallet creation is skipped. If list is truncated, wallet creation is
     # skipped and keys are not imported.
     wallet_names: Optional[List[Optional[str]]] = None
+    # Whether generate() pays version 7 coinbases to each node's wallet (the
+    # native keyhash address of the key the framework imports) rather than to
+    # the native OP_TRUE address that MiniWalletV7 spends. A legacy coinbase
+    # always pays the node's wallet.
+    generate_pays_wallet: bool = False
     # Disable ThreadOpenConnections by default, so that adding entries to
     # addrman will not result in automatic connections to them.
     disable_autoconnect: bool = True
@@ -922,6 +927,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     descriptors=self.options.descriptors,
                 )
             )
+            self.nodes[-1].generate_pays_wallet = self.generate_pays_wallet
 
             self.nodes[i].timings = self._node_timings
             if self.options.mengeractivation:

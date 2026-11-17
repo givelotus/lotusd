@@ -135,6 +135,7 @@ class TestP2PConn(P2PInterface):
 class CompactBlocksTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 1
+    generate_pays_wallet = True
     extra_args = [["-acceptnonstdtxn=1"]]
     utxos = []
 

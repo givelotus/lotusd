@@ -13,6 +13,7 @@ from test_framework.util import assert_array_result
 
 class CoinbaseCategoryTest(BitcoinTestFramework):
     num_nodes = 1
+    generate_pays_wallet = True
 
     requires = {"wallet"}
 

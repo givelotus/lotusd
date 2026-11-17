@@ -148,6 +148,7 @@ class TestNode:
         self.coverage_dir = coverage_dir
         self.cwd = cwd
         self.descriptors = descriptors
+        self.generate_pays_wallet = False
         self.has_explicit_bind = False
         # Start and stop durations, for the test framework's phase timing.
         self.timings = []
@@ -567,12 +568,14 @@ class TestNode:
             "TestNode.generate() dispatches `generate` call to `generatetoaddress`"
         )
         # A version 7 coinbase pays a native address: the V2 OP_TRUE branch,
-        # which MiniWalletV7 spends.
-        address = (
-            regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE))
-            if self.mines_native_coinbases()
-            else self.get_deterministic_priv_key().address
-        )
+        # which MiniWalletV7 spends, or the node's wallet when the test asks
+        # for that (BitcoinTestFramework.generate_pays_wallet).
+        if not self.mines_native_coinbases():
+            address = self.get_deterministic_priv_key().address
+        elif self.generate_pays_wallet:
+            address = self.get_deterministic_native_address()
+        else:
+            address = regtest_native_address(lotus_v2_branch_leaf(V2_OP_TRUE))
         return self.generatetoaddress(
             nblocks=nblocks,
             address=address,

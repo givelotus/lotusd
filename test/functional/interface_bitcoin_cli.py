@@ -36,6 +36,7 @@ WALLET_NOT_SPECIFIED = "Wallet file not specified"
 class TestBitcoinCli(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 1
+    generate_pays_wallet = True
 
     requires = {"cli"}
 
