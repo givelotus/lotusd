@@ -613,6 +613,42 @@ void SiblingKindCorruption(const std::string &directory) {
     Check(RawRead(directory, root_key) == altered && RawRead(directory, Key(removed.outpoint)) == Encoded(removed),
           "failed open performs no disk writes");
     store = {};
+    // A node's hash covers its own depth and prefix but not its children's,
+    // so a forged child summary that is well formed and keeps the child's
+    // digest still opens. Every step that relies on that summary reads the
+    // child's record at the recorded location and finds none.
+    altered = canonical;
+    const size_t sibling_at = 67 + 67 * !removed_bit;
+    const Hash forged_prefix = KeyPrefix(OutpointKey(survivor.outpoint), 255);
+    altered[sibling_at] = 2;
+    altered[sibling_at + 33] = char(255);
+    altered[sibling_at + 34] = 0;
+    for (size_t i = 0; i < 32; ++i) altered[sibling_at + 35 + i] = char(forged_prefix[i]);
+    RawChange(directory, root_key, altered);
+    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "forged location reopen");
+    Check(store.Root() == original_root, "forged child location keeps the root digest");
+    {
+        std::optional<Coin> coin;
+        Ok(store.ReadCoin(removed.outpoint, coin, error), error, "path beside the forged child reads");
+        Check(coin.has_value(), "removed coin present before erase");
+        Check(!store.ReadCoin(survivor.outpoint, coin, error) && error.code == DiskStateErrorCode::Corruption,
+              "read through a forged child location fails");
+        Ok(store.Begin(tx, error), error, "forged erase begin");
+        Check(!tx.Erase(removed.outpoint, error) && error.code == DiskStateErrorCode::Corruption,
+              "a forged sibling cannot be promoted");
+        tx.Abort();
+        Coin neighbour;
+        for (uint32_t id = 1000;; ++id) {
+            neighbour = MakeCoin(id);
+            if ((OutpointKey(neighbour.outpoint)[0] & 1) != removed_bit) break;
+        }
+        Ok(store.Begin(tx, error), error, "forged insert begin");
+        Check(!tx.Insert(neighbour, error) && error.code == DiskStateErrorCode::Corruption,
+              "no node splits above a forged child");
+        tx.Abort();
+    }
+    store = {};
+    Check(RawRead(directory, Key(removed.outpoint)) == Encoded(removed), "forged cases perform no disk writes");
     RawChange(directory, root_key, canonical);
     Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "kind canonical restore");
     Ok(store.Begin(tx, error), error, "kind valid erase begin");
