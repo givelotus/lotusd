@@ -3,9 +3,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the listsinceblock RPC."""
 
-from test_framework import cashaddr
 from test_framework.blocktools import COINBASE_MATURITY
-from test_framework.hash import hash160
 from test_framework.key import ECKey
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -13,6 +11,7 @@ from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
 )
+from test_framework.v7tx import native_keyhash_address
 from test_framework.wallet_util import bytes_to_wif
 
 
@@ -20,6 +19,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 4
+    generate_pays_wallet = True
     setup_clean_chain = True
     extra_args = [["-noparkdeepreorg"], ["-noparkdeepreorg"], [], []]
     noban_tx_relay = True
@@ -214,9 +214,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
         eckey = ECKey()
         eckey.generate()
         privkey = bytes_to_wif(eckey.get_bytes())
-        address = cashaddr.encode_full(
-            "ecregtest", cashaddr.PUBKEY_TYPE, hash160(eckey.get_pubkey().get_bytes())
-        )
+        address = native_keyhash_address(privkey)
         self.nodes[2].sendtoaddress(address, 1000)
         self.generate(self.nodes[2], 6)
         self.nodes[2].importprivkey(privkey)
