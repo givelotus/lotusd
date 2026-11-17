@@ -5,11 +5,11 @@
 
 from decimal import Decimal
 
-from test_framework.address import key_to_p2pkh
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.key import ECKey
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.v7tx import native_keyhash_address
 from test_framework.wallet_util import bytes_to_wif
 
 
@@ -18,6 +18,7 @@ class ImportPrunedFundsTest(BitcoinTestFramework):
 
     setup_clean_chain = True
     num_nodes = 2
+    generate_pays_wallet = True
 
     requires = {"wallet"}
 
@@ -33,7 +34,7 @@ class ImportPrunedFundsTest(BitcoinTestFramework):
         eckey = ECKey()
         eckey.generate()
         address3_privkey = bytes_to_wif(eckey.get_bytes())
-        address3 = key_to_p2pkh(eckey.get_pubkey().get_bytes())
+        address3 = native_keyhash_address(address3_privkey)
         self.nodes[0].importprivkey(address3_privkey)
 
         # Check only one address
@@ -87,7 +88,10 @@ class ImportPrunedFundsTest(BitcoinTestFramework):
         # Import with affiliated address with no rescan
         self.nodes[1].createwallet("wwatch", disable_private_keys=True)
         wwatch = self.nodes[1].get_wallet_rpc("wwatch")
-        wwatch.importaddress(address=address2, rescan=False)
+        # A native address is watched through its key.
+        wwatch.importpubkey(
+            self.nodes[0].getaddressinfo(address2)["pubkey"], rescan=False
+        )
         wwatch.importprunedfunds(rawtransaction=rawtxn2, txoutproof=proof2)
         assert [
             tx
@@ -107,13 +111,11 @@ class ImportPrunedFundsTest(BitcoinTestFramework):
         address_info = w1.getaddressinfo(address1)
         assert_equal(address_info["iswatchonly"], False)
         assert_equal(address_info["ismine"], False)
+        # A wallet without private keys watches a native address, whatever
+        # the wallet kind.
         address_info = wwatch.getaddressinfo(address2)
-        if self.options.descriptors:
-            assert_equal(address_info["iswatchonly"], False)
-            assert_equal(address_info["ismine"], True)
-        else:
-            assert_equal(address_info["iswatchonly"], True)
-            assert_equal(address_info["ismine"], False)
+        assert_equal(address_info["iswatchonly"], True)
+        assert_equal(address_info["ismine"], False)
         address_info = w1.getaddressinfo(address3)
         assert_equal(address_info["iswatchonly"], False)
         assert_equal(address_info["ismine"], True)
