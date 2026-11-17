@@ -59,9 +59,10 @@ void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint);
  * mutations across the 16 independent subtrees at depth 4 (`key[0] & 0x0F`),
  * updates all 16 subtrees in parallel with zero lock contention, and zips the
  * 16 depth-4 roots through depths 3 -> 2 -> 1 -> 0.
- * Guaranteed 100% bit-identical to serial SmtErase + SmtInsert.
+ * Guaranteed 100% bit-identical to serial SmtErase + SmtInsert. Returns the
+ * number of inserted coins left out, as SmtInsert would reject them.
  */
-void SmtBatchUpdateParallel(
+size_t SmtBatchUpdateParallel(
     std::shared_ptr<const SmtNode> &root,
     std::span<const Outpoint> erased,
     std::span<const Coin> inserted);
@@ -197,9 +198,10 @@ public:
     /**
      * 16-shard MonadDB-style parallel batch update on the contiguous UTXO
      * overlay arena. Guaranteed 100% bit-identical to serial EraseOutpoint +
-     * InsertCoin.
+     * InsertCoin. Returns the number of inserted coins left out, as
+     * InsertCoin would reject them.
      */
-    void BatchUpdateParallel(
+    size_t BatchUpdateParallel(
         std::span<const Outpoint> erased,
         std::span<const Coin> inserted);
 

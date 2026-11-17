@@ -390,12 +390,12 @@ void SmtErase(std::shared_ptr<const SmtNode> &root, const Outpoint &outpoint) {
     root = SmtEraseFrom(root, outpoint, key, false);
 }
 
-void SmtBatchUpdateParallel(
+size_t SmtBatchUpdateParallel(
     std::shared_ptr<const SmtNode> &root,
     std::span<const Outpoint> erased,
     std::span<const Coin> inserted) {
     if (erased.empty() && inserted.empty()) {
-        return;
+        return 0;
     }
 
     std::vector<Hash> erased_keys(erased.size());
@@ -436,6 +436,7 @@ void SmtBatchUpdateParallel(
 
     std::array<std::shared_ptr<const SmtNode>, 16> shards{};
     UnzipSmtToDepth4(root, shards);
+    std::array<size_t, 16> shard_rejected{};
 
     ParallelFor16Shards(active_shards, [&](unsigned s) {
         auto cur = shards[s];
@@ -443,14 +444,20 @@ void SmtBatchUpdateParallel(
             cur = SmtEraseFrom(cur, erased[idx], erased_keys[idx], true);
         }
         for (size_t idx : shard_inserted[s]) {
+            bool rejected = false;
             cur = SmtInsertInto(cur, inserted[idx], inserted_keys[idx],
-                                inserted_leaf_hashes[idx], true);
+                                inserted_leaf_hashes[idx], true, &rejected);
+            shard_rejected[s] += rejected;
         }
         FinalizeSmtBatch(cur);
         shards[s] = std::move(cur);
     });
 
     root = ZipSmtFromDepth4(0, 0, shards);
+    size_t left_out = 0;
+    for (size_t i = 0; i < inserted.size(); ++i) left_out += !inserted_valid[i];
+    for (size_t n : shard_rejected) left_out += n;
+    return left_out;
 }
 
 const Coin *SmtFindBorrowed(const SmtNode *root,
@@ -953,6 +960,11 @@ uint32_t TxOverlayArena::InsertBatchParallel(
                     if (cur_ref.tx_hash == tx_hash) {
                         return node_idx;
                     }
+                    // In place is safe only because a local node was made in
+                    // this batch: local interior nodes keep a zero (dirty)
+                    // digest until finalize_local, and the tx arena never
+                    // imports clean nodes from the shared arena. Its parent is
+                    // therefore already dirty and is rehashed.
                     if (node_idx & kLocalBit) {
                         TxOverlayNode &mut = loc[node_idx & ~kLocalBit];
                         mut.tx_hash = tx_hash;
@@ -1137,7 +1149,7 @@ public:
     }
 
     uint32_t Insert(uint32_t node_idx, const Coin &coin, const Hash &key,
-                    const Hash &leaf_hash) {
+                    const Hash &leaf_hash, bool *rejected = nullptr) {
         if (node_idx == UtxoOverlayArena::kNullIdx) {
             return MakeLeaf(coin, key, leaf_hash);
         }
@@ -1147,8 +1159,11 @@ public:
             // A different outpoint at the key is rejected. A replaced coin
             // gets a new leaf, so the parent sees its child change.
             const UtxoOverlayNode &leaf = Get(node_idx);
-            if (!leaf.coin || leaf.coin->outpoint != coin.outpoint ||
-                leaf.digest == leaf_hash) {
+            if (!leaf.coin || leaf.coin->outpoint != coin.outpoint) {
+                if (rejected) *rejected = true;
+                return node_idx;
+            }
+            if (leaf.digest == leaf_hash) {
                 return node_idx;
             }
             return MakeLeaf(coin, key, leaf_hash);
@@ -1158,7 +1173,7 @@ public:
         }
         const unsigned bit = SmtKeyBit(key, depth);
         const uint32_t old_child = EnsureChild(node_idx, bit);
-        const uint32_t new_child = Insert(old_child, coin, key, leaf_hash);
+        const uint32_t new_child = Insert(old_child, coin, key, leaf_hash, rejected);
         return Replace(node_idx, bit, old_child, new_child);
     }
 
@@ -1569,11 +1584,11 @@ void UtxoOverlayArena::EraseOutpoint(const Outpoint &outpoint) {
     smt_root_dirty_ = true;
 }
 
-void UtxoOverlayArena::BatchUpdateParallel(
+size_t UtxoOverlayArena::BatchUpdateParallel(
     std::span<const Outpoint> erased,
     std::span<const Coin> inserted) {
     if (erased.empty() && inserted.empty()) {
-        return;
+        return 0;
     }
     EnsureDigest(root_idx_, true);
     const size_t needed = nodes_.size() + (erased.size() + inserted.size()) * 4 + 64;
@@ -1642,6 +1657,7 @@ void UtxoOverlayArena::BatchUpdateParallel(
             nodes_, active_shards[s] ? (shard_erased[s].size() + shard_inserted[s].size()) * 3 : 0);
     }
 
+    std::array<size_t, 16> shard_rejected{};
     ParallelFor16Shards(active_shards, [&](unsigned s) {
         LocalUtxoOverlay &overlay = *local[s];
         uint32_t cur_root = shard_roots[s];
@@ -1649,8 +1665,10 @@ void UtxoOverlayArena::BatchUpdateParallel(
             cur_root = overlay.Erase(cur_root, erased[idx], erased_keys[idx]);
         }
         for (size_t idx : shard_inserted[s]) {
+            bool rejected = false;
             cur_root = overlay.Insert(cur_root, inserted[idx], inserted_keys[idx],
-                                      inserted_leaf_hashes[idx]);
+                                      inserted_leaf_hashes[idx], &rejected);
+            shard_rejected[s] += rejected;
         }
         overlay.Finalize(cur_root);
         shard_roots[s] = cur_root;
@@ -1705,6 +1723,10 @@ void UtxoOverlayArena::BatchUpdateParallel(
 
     root_idx_ = zip_utxo(zip_utxo, 0, 0);
     smt_root_dirty_ = true;
+    size_t left_out = 0;
+    for (size_t i = 0; i < inserted.size(); ++i) left_out += !inserted_valid[i];
+    for (size_t n : shard_rejected) left_out += n;
+    return left_out;
 }
 
 const std::shared_ptr<const SmtNode> &UtxoOverlayArena::GetSmtRoot() const {

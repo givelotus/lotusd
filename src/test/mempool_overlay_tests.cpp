@@ -153,7 +153,7 @@ BOOST_AUTO_TEST_CASE(replacing_a_coin_through_every_update_path) {
             SmtInsert(serial, changed);
             BOOST_CHECK(SmtRoot(serial) == expected);
             auto batched = tree;
-            SmtBatchUpdateParallel(batched, {}, one);
+            BOOST_CHECK_EQUAL(SmtBatchUpdateParallel(batched, {}, one), 0U);
             BOOST_CHECK(SmtRoot(batched) == expected);
             BOOST_CHECK_EQUAL(batched->count, coins.size());
 
@@ -162,7 +162,7 @@ BOOST_AUTO_TEST_CASE(replacing_a_coin_through_every_update_path) {
             BOOST_CHECK(arena.RootDigest() == expected);
             BOOST_CHECK(SmtRoot(arena.GetSmtRoot()) == expected);
             UtxoOverlayArena parallel(tree);
-            parallel.BatchUpdateParallel({}, one);
+            BOOST_CHECK_EQUAL(parallel.BatchUpdateParallel({}, one), 0U);
             BOOST_CHECK(parallel.RootDigest() == expected);
             BOOST_CHECK(SmtRoot(parallel.GetSmtRoot()) == expected);
             BOOST_CHECK_EQUAL(parallel.GetSmtRoot()->count, coins.size());
@@ -227,14 +227,14 @@ BOOST_AUTO_TEST_CASE(parallel_updates_match_the_model_with_replacements) {
         for (const auto &coin : inserted) SmtInsert(serial, coin);
         BOOST_CHECK(SmtRoot(serial) == expected);
         auto batched = tree;
-        SmtBatchUpdateParallel(batched, erased, inserted);
+        BOOST_CHECK_EQUAL(SmtBatchUpdateParallel(batched, erased, inserted), 0U);
         BOOST_CHECK(SmtRoot(batched) == expected);
         UtxoOverlayArena arena(tree);
         for (const auto &op : erased) arena.EraseOutpoint(op);
         for (const auto &coin : inserted) arena.InsertCoin(coin);
         BOOST_CHECK(arena.RootDigest() == expected);
         UtxoOverlayArena parallel(tree);
-        parallel.BatchUpdateParallel(erased, inserted);
+        BOOST_CHECK_EQUAL(parallel.BatchUpdateParallel(erased, inserted), 0U);
         BOOST_CHECK(parallel.RootDigest() == expected);
         BOOST_CHECK(SmtRoot(parallel.GetSmtRoot()) == expected);
         if (erased.empty()) {
@@ -278,13 +278,13 @@ BOOST_AUTO_TEST_CASE(a_different_outpoint_at_an_occupied_key_is_rejected) {
     BOOST_REQUIRE(SmtFind(serial, present.outpoint));
     BOOST_CHECK(!SmtFind(serial, colliding.outpoint));
     auto batched = tree;
-    SmtBatchUpdateParallel(batched, {}, one);
+    BOOST_CHECK_EQUAL(SmtBatchUpdateParallel(batched, {}, one), 1U);
     BOOST_CHECK(SmtRoot(batched) == root);
     UtxoOverlayArena arena(tree);
     BOOST_CHECK(!arena.InsertCoin(colliding));
     BOOST_CHECK(arena.RootDigest() == root);
     UtxoOverlayArena parallel(tree);
-    parallel.BatchUpdateParallel({}, one);
+    BOOST_CHECK_EQUAL(parallel.BatchUpdateParallel({}, one), 1U);
     BOOST_CHECK(parallel.RootDigest() == root);
     UtxoOverlayArena extra(tree);
     BOOST_CHECK(extra.RootDigestWithExtraCoins(one) == root);
