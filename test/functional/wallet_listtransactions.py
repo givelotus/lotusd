@@ -13,6 +13,7 @@ class ListTransactionsTest(BitcoinTestFramework):
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 2
+    generate_pays_wallet = True
     noban_tx_relay = True
 
     requires = {"wallet"}
@@ -125,14 +126,10 @@ class ListTransactionsTest(BitcoinTestFramework):
         if not self.options.descriptors:
             # include_watchonly is a legacy wallet feature, so don't test it
             # for descriptor wallets
-            pubkey = self.nodes[1].getaddressinfo(self.nodes[1].getnewaddress())[
-                "pubkey"
-            ]
-            multisig = self.nodes[1].createmultisig(1, [pubkey])
-            self.nodes[0].importaddress(
-                multisig["redeemScript"], "watchonly", False, True
-            )
-            txid = self.nodes[1].sendtoaddress(multisig["address"], 10)
+            address = self.nodes[1].getnewaddress()
+            pubkey = self.nodes[1].getaddressinfo(address)["pubkey"]
+            self.nodes[0].importpubkey(pubkey, "watchonly", False)
+            txid = self.nodes[1].sendtoaddress(address, 10)
             self.generate(self.nodes[1], 1)
             assert_equal(
                 len(
