@@ -386,6 +386,13 @@ GroupOutputs(const CWallet &wallet, const std::vector<COutput> &outputs,
 
         CInputCoin input_coin = output.GetInputCoin();
         CScript spk = input_coin.txout.scriptPubKey;
+        if (!input_coin.txout.IsLegacy()) {
+            // A native output's script encodes its value too: group the
+            // coins of one native policy whatever their amounts.
+            lotus::v2::Output policy = input_coin.txout.ToV2Output();
+            policy.value = 0;
+            spk = CTxOut::V2ScriptPubKey(policy);
+        }
 
         std::vector<OutputGroup> &groups = spk_to_groups_map[spk];
 

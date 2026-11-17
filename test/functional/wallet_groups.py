@@ -14,17 +14,18 @@ from test_framework.util import assert_approx, assert_equal
 class WalletGroupTest(BitcoinTestFramework):
     setup_clean_chain = True
     num_nodes = 5
+    generate_pays_wallet = True
     noban_tx_relay = True
     extra_args = [
         [],
         [],
         ["-avoidpartialspends"],
-        # 0.000293 XPI is the threshold that causes a node to prefer a
+        # 0.000361 XPI is the threshold that causes a node to prefer a
         # non-grouped tx (3 inputs, 2 outputs) to a grouped tx (5 inputs,
-        # 2 outputs). The fee for the grouped tx is 294 sats higher than
-        # the fee for the non-grouped tx. See tx5 below.
-        ["-maxapsfee=0.000293"],
-        ["-maxapsfee=0.000294"],
+        # 2 outputs). The fee for the grouped native tx is 362 sats higher
+        # than the fee for the non-grouped tx. See tx5 below.
+        ["-maxapsfee=0.000361"],
+        ["-maxapsfee=0.000362"],
     ]
 
     rpc_timeout = 480
@@ -113,7 +114,7 @@ class WalletGroupTest(BitcoinTestFramework):
         self.nodes[0].sendtoaddress(addr_aps, 100)
         self.generate(self.nodes[0], 1)
         with self.nodes[3].assert_debug_log(
-            ["Fee non-grouped = 225, grouped = 372, using grouped"]
+            ["Fee non-grouped = 287, grouped = 468, using grouped"]
         ):
             txid4 = self.nodes[3].sendtoaddress(self.nodes[0].getnewaddress(), 10)
         tx4 = self.nodes[3].getrawtransaction(txid4, True)
@@ -126,7 +127,7 @@ class WalletGroupTest(BitcoinTestFramework):
         [self.nodes[0].sendtoaddress(addr_aps2, 100) for _ in range(5)]
         self.generate(self.nodes[0], 1)
         with self.nodes[3].assert_debug_log(
-            ["Fee non-grouped = 519, grouped = 813, using non-grouped"]
+            ["Fee non-grouped = 649, grouped = 1011, using non-grouped"]
         ):
             txid5 = self.nodes[3].sendtoaddress(
                 self.nodes[0].getnewaddress(), 295
@@ -142,7 +143,7 @@ class WalletGroupTest(BitcoinTestFramework):
         [self.nodes[0].sendtoaddress(addr_aps3, 100) for _ in range(5)]
         self.generate(self.nodes[0], 1)
         with self.nodes[4].assert_debug_log(
-            ["Fee non-grouped = 519, grouped = 813, using grouped"]
+            ["Fee non-grouped = 649, grouped = 1011, using grouped"]
         ):
             txid6 = self.nodes[4].sendtoaddress(
                 self.nodes[0].getnewaddress(), 295
@@ -164,13 +165,15 @@ class WalletGroupTest(BitcoinTestFramework):
         # Fill node2's wallet with 10000 outputs corresponding to the same
         # scriptPubKey (a transaction has at most 256 outputs)
         for _ in range(5):
-            raw_tx = self.nodes[0].createrawtransaction(
-                [{"txid": "0" * 64, "vout": 0}], [{addr2[0]: 5}]
-            )
-            tx = FromHex(CTransaction(), raw_tx)
-            tx.vin = []
-            tx.vout = [tx.vout[0]] * 250
             for _ in range(8):
+                # A native transaction has at least one input, so start from
+                # one of node 0's coins and let funding add the rest.
+                coin = self.nodes[0].listunspent()[0]
+                raw_tx = self.nodes[0].createrawtransaction(
+                    [{"txid": coin["txid"], "vout": coin["vout"]}], [{addr2[0]: 5}]
+                )
+                tx = FromHex(CTransaction(), raw_tx)
+                tx.vout = [tx.vout[0]] * 250
                 funded_tx = self.nodes[0].fundrawtransaction(ToHex(tx))
                 signed_tx = self.nodes[0].signrawtransactionwithwallet(funded_tx["hex"])
                 self.nodes[0].sendrawtransaction(signed_tx["hex"])
