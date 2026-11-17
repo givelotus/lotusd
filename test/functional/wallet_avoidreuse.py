@@ -80,6 +80,7 @@ class AvoidReuseTest(BitcoinTestFramework):
     variants = {"default": {}, "descriptors": {"descriptors": True}}
 
     num_nodes = 2
+    generate_pays_wallet = True
     noban_tx_relay = True
 
     requires = {"wallet"}

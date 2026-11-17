@@ -983,8 +983,10 @@ void CWallet::SetSpentKeyState(WalletBatch &batch, const TxId &txid,
         return;
     }
 
+    // A native keyhash coin's reuse is its key's: GetScriptForOutput gives
+    // the key's legacy script, as for its other wallet queries.
     CTxDestination dst;
-    if (ExtractDestination(srctx->tx->vout[n].scriptPubKey, dst)) {
+    if (ExtractDestination(GetScriptForOutput(srctx->tx->vout[n]), dst)) {
         if (IsMine(dst)) {
             if (used && !GetDestData(dst, "used", nullptr)) {
                 // p for "present", opposite of absent (null)
@@ -1003,8 +1005,9 @@ bool CWallet::IsSpentKey(const TxId &txid, unsigned int n) const {
     const CWalletTx *srctx = GetWalletTx(txid);
     if (srctx) {
         assert(srctx->tx->vout.size() > n);
+        const CScript script = GetScriptForOutput(srctx->tx->vout[n]);
         CTxDestination dest;
-        if (!ExtractDestination(srctx->tx->vout[n].scriptPubKey, dest)) {
+        if (!ExtractDestination(script, dest)) {
             return false;
         }
         if (GetDestData(dest, "used", nullptr)) {
@@ -1013,8 +1016,7 @@ bool CWallet::IsSpentKey(const TxId &txid, unsigned int n) const {
         if (IsLegacy()) {
             LegacyScriptPubKeyMan *spk_man = GetLegacyScriptPubKeyMan();
             assert(spk_man != nullptr);
-            for (const auto &keyid :
-                 GetAffectedKeys(srctx->tx->vout[n].scriptPubKey, *spk_man)) {
+            for (const auto &keyid : GetAffectedKeys(script, *spk_man)) {
                 PKHash pkh_dest(keyid);
                 if (GetDestData(pkh_dest, "used", nullptr)) {
                     return true;
@@ -2627,7 +2629,7 @@ void CWallet::MarkDestinationsDirty(
         for (size_t i = 0; i < wtx.tx->vout.size(); i++) {
             CTxDestination dst;
 
-            if (ExtractDestination(wtx.tx->vout[i].scriptPubKey, dst) &&
+            if (ExtractDestination(GetScriptForOutput(wtx.tx->vout[i]), dst) &&
                 destinations.count(dst)) {
                 wtx.MarkDirty();
                 break;
