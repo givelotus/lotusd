@@ -305,6 +305,15 @@ if(USE_JEMALLOC)
 	# sanitizers (asan, lsan, msan) but not only.
 	if(ENABLE_SANITIZERS)
 		message(WARNING "Jemalloc is incompatible with the sanitizers and has been disabled.")
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+		# macOS system libraries allocate from the system malloc zone, and the
+		# program frees some of that memory with its own free(). A jemalloc
+		# linked into the executable replaces that free() and then releases
+		# pointers it never allocated, which corrupts its heap. Registering
+		# jemalloc as the system zone avoids that only if it happens before any
+		# such allocation, and nothing orders the initialisers to guarantee it.
+		# See https://github.com/Bitcoin-ABC/bitcoin-abc/issues/401.
+		message(WARNING "Jemalloc cannot safely replace the macOS system allocator and has been disabled.")
 	else()
 		find_package(Jemalloc 3.6.0 REQUIRED)
 		# Install the allocator into executables, not embeddable shared libraries.

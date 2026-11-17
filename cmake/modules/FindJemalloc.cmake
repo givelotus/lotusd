@@ -92,18 +92,6 @@ if(Jemalloc_INCLUDE_DIR)
 	# jemalloc might be built with or without libdl support. Check if the link
 	# succeeds without -ldl, and add the flag otherwise.
 	if(TARGET Jemalloc::jemalloc)
-		if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND Jemalloc_jemalloc_LIBRARY MATCHES "\\.a$")
-			# The archive's otherwise-unreferenced zone constructor must run so
-			# allocations crossing dylib/libc++ boundaries use the same allocator.
-			# Merely resolving malloc from the archive leaves libSystem's default
-			# zone active and can crash when the other allocator frees a pointer.
-			set_property(TARGET Jemalloc::jemalloc APPEND PROPERTY
-				INTERFACE_LINK_OPTIONS "LINKER:-force_load,${Jemalloc_jemalloc_LIBRARY}")
-			# Whole-archive linking also retains the C++ new/delete overrides.
-			set_property(TARGET Jemalloc::jemalloc APPEND PROPERTY
-				INTERFACE_LINK_LIBRARIES c++)
-		endif()
-
 		try_compile(_Jemalloc_BUILD_WITHOUT_DL
 			${CMAKE_BINARY_DIR}
 			"${CMAKE_SOURCE_DIR}/cmake/utils/CheckJemallocBuilds.c"
