@@ -502,14 +502,24 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
 
         assert_equal(node.getmempoolinfo()["bytes"], 1000 * num_finalized_txs)
 
-        # Time to fill up our mempool with high feerate txs
-        while node.getmempoolinfo()["usage"] + big_tx_size < max_mempool:
+        # Time to fill up our mempool with high feerate txs. A big tx adds
+        # more than its size to the mempool's memory usage, by an amount that
+        # depends on how the node stores transactions, so measure it on the
+        # first one: the loop must stop while one more still fits, or the
+        # last tx it sends is itself evicted as "mempool full".
+        usage = node.getmempoolinfo()["usage"]
+        self.wallet.send_self_transfer(
+            from_node=node, target_size=big_tx_size, fee_rate=high_feerate
+        )
+        big_tx_usage = node.getmempoolinfo()["usage"] - usage
+        assert_greater_than_or_equal(big_tx_usage, big_tx_size)
+        while node.getmempoolinfo()["usage"] + big_tx_usage < max_mempool:
             self.wallet.send_self_transfer(
                 from_node=node, target_size=big_tx_size, fee_rate=high_feerate
             )
 
         assert_greater_than_or_equal(
-            node.getmempoolinfo()["usage"], max_mempool - big_tx_size
+            node.getmempoolinfo()["usage"], max_mempool - big_tx_usage
         )
 
         # The next big tx will overflow the mempool and trigger eviction
@@ -525,7 +535,7 @@ class AvalancheTransactionFinalizationTest(BitcoinTestFramework):
 
         assert_greater_than_or_equal(node.getmempoolinfo()["size"], mempool_num_txs)
         assert_greater_than_or_equal(
-            node.getmempoolinfo()["usage"], max_mempool - big_tx_size
+            node.getmempoolinfo()["usage"], max_mempool - big_tx_usage
         )
 
         raw_mempool = node.getrawmempool()
