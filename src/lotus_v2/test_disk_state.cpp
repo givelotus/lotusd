@@ -236,6 +236,12 @@ void RawChange(const std::string &directory, const std::string &key, const std::
     std::string err;
     Check(RawDiskStateAccess(directory, std::nullopt, nullptr, {{key, value}}, &err), "raw mutation: " + err);
 }
+std::optional<std::string> RawValue(const std::string &directory, const std::string &key) {
+    std::optional<std::string> value;
+    std::string err;
+    Check(RawDiskStateAccess(directory, key, &value, {}, &err), "raw read: " + err);
+    return value;
+}
 std::string RawRead(const std::string &directory, const std::string &key) {
     std::optional<std::string> value;
     std::string err;
@@ -613,6 +619,61 @@ void SiblingKindCorruption(const std::string &directory) {
     Check(RawRead(directory, root_key) == altered && RawRead(directory, Key(removed.outpoint)) == Encoded(removed),
           "failed open performs no disk writes");
     store = {};
+    // A node's hash covers its own depth and prefix but not its children's,
+    // so a forged child summary that is well formed and keeps the child's
+    // digest still opens. Every step that relies on that summary reads the
+    // child's record at the recorded location and finds none.
+    altered = canonical;
+    const size_t sibling_at = 67 + 67 * !removed_bit;
+    const Hash forged_prefix = KeyPrefix(OutpointKey(survivor.outpoint), 255);
+    altered[sibling_at] = 2;
+    altered[sibling_at + 33] = char(255);
+    altered[sibling_at + 34] = 0;
+    for (size_t i = 0; i < 32; ++i) altered[sibling_at + 35 + i] = char(forged_prefix[i]);
+    RawChange(directory, root_key, altered);
+    const std::string head_before = RawRead(directory, "S");
+    // The forged child's record key: its prefix, bit-reversed per byte, and depth.
+    std::string forged_key(1, 'N');
+    for (size_t i = 0; i < 32; ++i) forged_key.push_back(static_cast<char>(ReverseByte(forged_prefix[i])));
+    forged_key.push_back(char(255)); forged_key.push_back('\0');
+    std::string real_key(1, 'N');
+    for (size_t i = 0; i < 32; ++i) real_key.push_back(static_cast<char>(ReverseByte(uint8_t(canonical[sibling_at + 35 + i]))));
+    real_key.append(canonical, sibling_at + 33, 2);
+    Check(RawValue(directory, real_key).has_value() && !RawValue(directory, forged_key),
+          "a record at the child's real location and none at the forged one");
+    Coin neighbour;
+    for (uint32_t id = 1000;; ++id) {
+        neighbour = MakeCoin(id);
+        if ((OutpointKey(neighbour.outpoint)[0] & 1) != removed_bit) break;
+    }
+    Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "forged location reopen");
+    Check(store.Root() == original_root, "forged child location keeps the root digest");
+    {
+        std::optional<Coin> coin;
+        Ok(store.ReadCoin(removed.outpoint, coin, error), error, "path beside the forged child reads");
+        Check(coin.has_value(), "removed coin present before erase");
+        Check(!store.ReadCoin(survivor.outpoint, coin, error) && error.code == DiskStateErrorCode::Corruption,
+              "read through a forged child location fails");
+        Ok(store.Begin(tx, error), error, "forged erase begin");
+        Check(!tx.Erase(removed.outpoint, error) && error.code == DiskStateErrorCode::Corruption,
+              "a forged sibling cannot be promoted");
+        tx.Abort();
+        Ok(store.Begin(tx, error), error, "forged insert begin");
+        Check(!tx.Insert(neighbour, error) && error.code == DiskStateErrorCode::Corruption,
+              "no node splits above a forged child");
+        tx.Abort();
+    }
+    store = {};
+    // None of the forged cases reached disk: the head and the altered root
+    // record are as written, both coins' records are unchanged, and neither
+    // the neighbour's coin nor a record at the forged location exists.
+    Check(RawRead(directory, "S") == head_before && RawRead(directory, root_key) == altered,
+          "forged cases leave the head and root record");
+    Check(RawRead(directory, Key(removed.outpoint)) == Encoded(removed) &&
+              RawRead(directory, Key(survivor.outpoint)) == Encoded(survivor),
+          "forged cases leave both coin records");
+    Check(!RawValue(directory, Key(neighbour.outpoint)) && !RawValue(directory, forged_key),
+          "forged cases write no coin or node record");
     RawChange(directory, root_key, canonical);
     Ok(DiskStateStore::Open(directory, options, Meta(0), store, error), error, "kind canonical restore");
     Ok(store.Begin(tx, error), error, "kind valid erase begin");
