@@ -32,7 +32,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "abc_p2p_avalanche_transaction_voting.py",
         "abc_p2p_compactblocks.py",
         "abc_p2p_fullblocktest.py",
-        "abc_wallet_standardness.py",
         "chronik_disable_token_index.py",
         "chronik_electrum_basic.py",
         "chronik_electrum_blockchain.py",
@@ -101,9 +100,7 @@ LEGACY_COINBASE_TESTS = frozenset(
         "wallet_backup.py",
         "wallet_create_tx.py",
         "wallet_descriptor.py",
-        "wallet_import_rescan.py",
         "wallet_importdescriptors.py",
-        "wallet_importmulti.py",
         "wallet_pruning.py",
         "wallet_send.py",
         "wallet_timelock.py",
@@ -127,6 +124,10 @@ CHRONIK_LEGACY_TRANSACTIONS = (
 
 # Inherited tests that need legacy coins for a reason of their own.
 LEGACY_SHAPE_TESTS = {
+    "abc_wallet_standardness.py": (
+        "it checks which legacy script types the wallet recognises and spends, "
+        "and native coins can only pay native addresses"
+    ),
     "chronik_avalanche.py": CHRONIK_LEGACY_TRANSACTIONS,
     "chronik_block_info.py": CHRONIK_LEGACY_TRANSACTIONS,
     "chronik_block_txs.py": CHRONIK_LEGACY_TRANSACTIONS,
@@ -159,6 +160,14 @@ LEGACY_SHAPE_TESTS = {
     "mining_prioritisetransaction.py": LARGE_TRANSACTIONS,
     "p2p_net_deadlock.py": LARGE_TRANSACTIONS,
     "wallet_assumeutxo.py": ASSUMEUTXO,
+    "wallet_import_rescan.py": (
+        "most of its variants import with importaddress or importmulti, which "
+        "import legacy scripts, and native coins can only pay native addresses"
+    ),
+    "wallet_importmulti.py": (
+        "importmulti imports legacy scripts, and native coins can only pay "
+        "native addresses"
+    ),
     "wallet_txn_clone.py": (
         "it checks the accounting of a clone malleated by signing again with "
         "another sighash type, and a native transaction's signatures are "
