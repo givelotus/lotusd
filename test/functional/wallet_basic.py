@@ -22,6 +22,7 @@ class WalletTest(BitcoinTestFramework):
     # FIXME: a "descriptors" variant (--descriptors) fails.
 
     num_nodes = 4
+    generate_pays_wallet = True
     noban_tx_relay = True
     setup_clean_chain = True
     extra_args = [
@@ -519,8 +520,11 @@ class WalletTest(BitcoinTestFramework):
         txid = self.nodes[0].sendtoaddress(address_to_import, 100)
         self.generate(self.nodes[0], 1, sync_fun=lambda: self.sync_all(self.nodes[0:3]))
 
-        # 2. Import address from node2 to node1
-        self.nodes[1].importaddress(address_to_import)
+        # 2. Import address from node2 to node1 (a native address is watched
+        # through its key)
+        self.nodes[1].importpubkey(
+            self.nodes[2].getaddressinfo(address_to_import)["pubkey"]
+        )
 
         # 3. Validate that the imported address is watch-only on node1
         assert self.nodes[1].getaddressinfo(address_to_import)["iswatchonly"]
@@ -638,8 +642,15 @@ class WalletTest(BitcoinTestFramework):
         txid = self.nodes[0].sendtoaddress(destination, Decimal("12.3"))
         tx = self.nodes[0].gettransaction(txid=txid, verbose=True)["decoded"]
         assert len(tx["vout"]) > 1
+        # A decoded native output names its policy root, not the address, so
+        # take the change's address from node 0's unspent coins.
+        (change_coin,) = [u for u in self.nodes[0].listunspent(0) if u["txid"] == txid]
         for vout in tx["vout"]:
-            address = vout["scriptPubKey"]["addresses"][0]
+            address = (
+                change_coin["address"]
+                if vout["n"] == change_coin["vout"]
+                else destination
+            )
             ischange = self.nodes[0].getaddressinfo(address)["ischange"]
             assert_equal(ischange, address != destination)
             if ischange:
