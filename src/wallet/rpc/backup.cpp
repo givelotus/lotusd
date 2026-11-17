@@ -94,6 +94,28 @@ GetWalletAddressesForKey(const Config &config, LegacyScriptPubKeyMan *spk_man,
     return fLabelFound;
 }
 
+/**
+ * The key behind a native keyhash address, if this wallet holds it. A native
+ * root or m-of-n address names a policy rather than one key, so it has none.
+ */
+static CKeyID NativeKeyIDForDestination(const LegacyScriptPubKeyMan &spk_man,
+                                        const NativeDestination &dest) {
+    // Type 1 is the keyhash address; its root commits to one x-only key.
+    if (dest.type != 1) {
+        return {};
+    }
+    const auto root = NativeDestinationRoot(dest);
+    uint256 branch;
+    std::copy(root.begin(), root.end(), branch.begin());
+    const auto script = spk_man.GetScriptForV2Branch(branch);
+    CTxDestination legacy;
+    if (!script || !ExtractDestination(*script, legacy)) {
+        return {};
+    }
+    const auto *pkhash = std::get_if<PKHash>(&legacy);
+    return pkhash ? ToKeyID(*pkhash) : CKeyID{};
+}
+
 static const int64_t TIMESTAMP_MIN = 0;
 
 static void RescanWallet(CWallet &wallet, const WalletRescanReserver &reserver,
@@ -907,6 +929,8 @@ RPCHelpMan dumpprivkey() {
         "dumpprivkey",
         "Reveals the private key corresponding to 'address'.\n"
         "Then the importprivkey can be used with this output\n"
+        "A native keyhash address reveals the key it pays; a native m-of-n "
+        "address names several keys and has no single one.\n"
         "Note: This command is only compatible with legacy wallets.\n",
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO,
@@ -940,6 +964,9 @@ RPCHelpMan dumpprivkey() {
                                    "Invalid Bitcoin address");
             }
             auto keyid = GetKeyForDestination(spk_man, dest);
+            if (const auto *native = std::get_if<NativeDestination>(&dest)) {
+                keyid = NativeKeyIDForDestination(spk_man, *native);
+            }
             if (keyid.IsNull()) {
                 throw JSONRPCError(RPC_TYPE_ERROR,
                                    "Address does not refer to a key");
