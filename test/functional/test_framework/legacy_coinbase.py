@@ -105,7 +105,6 @@ LEGACY_COINBASE_TESTS = frozenset(
         "wallet_basic.py",
         "wallet_create_tx.py",
         "wallet_descriptor.py",
-        "wallet_disable.py",
         "wallet_dump.py",
         "wallet_groups.py",
         "wallet_hd.py",

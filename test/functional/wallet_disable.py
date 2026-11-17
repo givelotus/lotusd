@@ -9,6 +9,7 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_raises_rpc_error
+from test_framework.v7tx import ADDRESS_NATIVE_UNSPENDABLE
 
 
 class DisableWalletTest(BitcoinTestFramework):
@@ -26,11 +27,12 @@ class DisableWalletTest(BitcoinTestFramework):
         assert x["isvalid"] is True
 
         # Checking mining to an address without a wallet. Generating to a valid address should succeed
-        # but generating to an invalid address will fail.
-        self.generatetoaddress(self.nodes[0], 1, "mneYUmWYsuk7kySiURxCi3AGxrAqZxLgPZ")
+        # but generating to an invalid address will fail. A version 7
+        # coinbase pays a native address.
+        self.generatetoaddress(self.nodes[0], 1, ADDRESS_NATIVE_UNSPENDABLE)
         assert_raises_rpc_error(
             -5,
-            "Invalid legacy address",
+            "Native coinbase requires a native address",
             self.generatetoaddress,
             self.nodes[0],
             1,
