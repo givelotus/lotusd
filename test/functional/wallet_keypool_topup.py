@@ -23,6 +23,7 @@ class KeypoolRestoreTest(BitcoinTestFramework):
 
     setup_clean_chain = True
     num_nodes = 2
+    generate_pays_wallet = True
     extra_args = [[], ["-keypool=100"]]
 
     requires = {"wallet"}
