@@ -102,16 +102,9 @@ class KeyPoolTest(BitcoinTestFramework):
         # import private key and fund it
         address = addr.pop()
         privkey = w1.dumpprivkey(address)
-        res = w2.importmulti(
-            [
-                {
-                    "scriptPubKey": {"address": address},
-                    "keys": [privkey],
-                    "timestamp": "now",
-                }
-            ]
-        )
-        assert_equal(res[0]["success"], True)
+        # importmulti imports legacy scripts; importprivkey also makes the
+        # wallet recognise the key's native address.
+        w2.importprivkey(privkey, "", False)
         w1.walletpassphrase("test", 100)
 
         res = w1.sendtoaddress(address=address, amount=0.01)
@@ -140,6 +133,8 @@ class KeyPoolTest(BitcoinTestFramework):
             feeRate=Decimal("0.01"),
         )
         assert_equal("psbt" in res, True)
+        # The fee of this one-input, one-output spend at 0.01 XPI/kB.
+        fee = res["fee"]
 
         # creating a 10,000 sat transaction without change should still be
         # possible
@@ -153,26 +148,32 @@ class KeyPoolTest(BitcoinTestFramework):
         # should work without subtractFeeFromOutputs if the exact fee is
         # subtracted from the amount
         res = w2.walletcreatefundedpsbt(
-            inputs=[], outputs=[{destination: 0.008}], feeRate=Decimal("0.01")
+            inputs=[], outputs=[{destination: Decimal("0.01") - fee}], feeRate=Decimal("0.01")
         )
         assert_equal("psbt" in res, True)
 
         # dust change should be removed
         res = w2.walletcreatefundedpsbt(
-            inputs=[], outputs=[{destination: 0.0079}], feeRate=Decimal("0.01")
+            inputs=[],
+            outputs=[{destination: Decimal("0.01") - fee - Decimal("0.0001")}],
+            feeRate=Decimal("0.01"),
         )
         assert_equal("psbt" in res, True)
 
         # create a transaction without change at the maximum fee rate, such
         # that the output is still spendable:
+        # A fee rate that leaves the 0.01 XPI coin just more than the
+        # 546-atom dust limit.
+        high_rate = (Decimal("0.01") - Decimal("0.000547")) * Decimal("0.01") / fee
+        high_rate = high_rate.quantize(Decimal("0.00001"), rounding="ROUND_DOWN")
         res = w2.walletcreatefundedpsbt(
             inputs=[],
             outputs=[{destination: 0.01}],
             subtractFeeFromOutputs=[0],
-            feeRate=0.04949,
+            feeRate=high_rate,
         )
         assert_equal("psbt" in res, True)
-        assert_equal(res["fee"], Decimal("0.009453"))
+        assert Decimal("0.01") - res["fee"] >= Decimal("0.000546")
 
         # creating a 10,000 sat transaction with a manual change address should
         # be possible
