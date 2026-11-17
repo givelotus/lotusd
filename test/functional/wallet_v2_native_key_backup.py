@@ -47,6 +47,15 @@ class NativeKeyBackupTest(BitcoinTestFramework):
         assert_raises_rpc_error(
             -3, "does not refer to a key", origin.dumpprivkey, multi
         )
+        # A keyhash address names one key, which this wallet does not hold.
+        node.createwallet("stranger", descriptors=False)
+        stranger = node.get_wallet_rpc("stranger").getnewaddress("", "native")
+        assert_raises_rpc_error(
+            -4,
+            f"Private key for address {stranger} is not known",
+            origin.dumpprivkey,
+            stranger,
+        )
 
         self.log.info("dumpwallet lists the native address next to its key")
         dump = os.path.join(self.options.tmpdir, "origin.dump")

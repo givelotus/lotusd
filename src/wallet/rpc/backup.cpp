@@ -977,8 +977,16 @@ RPCHelpMan dumpprivkey() {
                                    "Invalid Bitcoin address");
             }
             auto keyid = GetKeyForDestination(spk_man, dest);
-            if (const auto *native = std::get_if<NativeDestination>(&dest)) {
+            const auto *native = std::get_if<NativeDestination>(&dest);
+            if (native) {
                 keyid = NativeKeyIDForDestination(spk_man, *native);
+            }
+            // A native keyhash address names one key, known to this wallet
+            // or not; any other native address names a policy.
+            if (keyid.IsNull() && native && native->type == 1) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                                   "Private key for address " + strAddress +
+                                       " is not known");
             }
             if (keyid.IsNull()) {
                 throw JSONRPCError(RPC_TYPE_ERROR,
