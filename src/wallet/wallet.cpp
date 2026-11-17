@@ -2593,6 +2593,19 @@ CWallet::GetNewChangeDestination(const OutputType type) {
     return dest;
 }
 
+util::Result<CTxDestination> CWallet::GetNewNativeChangeDestination() {
+    LOCK(cs_wallet);
+    auto legacy = GetNewChangeDestination(OutputType::LEGACY);
+    if (!legacy) {
+        return util::Error{util::ErrorString(legacy)};
+    }
+    const auto native = NativeDestinationForWalletKey(*this, *legacy);
+    if (!native) {
+        return util::Error{_("Native change requires a compressed wallet key")};
+    }
+    return *native;
+}
+
 int64_t CWallet::GetOldestKeyPoolTime() const {
     LOCK(cs_wallet);
     int64_t oldestKey = std::numeric_limits<int64_t>::max();

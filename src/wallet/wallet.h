@@ -813,6 +813,9 @@ public:
      * entry. */
     util::Result<CTxDestination>
     GetNewNativeDestination(const std::string &label);
+    /** A native keyhash change address: a new internal key's keyhash
+     * template, with no address book entry. */
+    util::Result<CTxDestination> GetNewNativeChangeDestination();
     /** Resolve the destination of canonical output bytes, without rewriting
      * them. */
     bool GetDestinationForOutput(const CTxOut &out, CTxDestination &dest) const

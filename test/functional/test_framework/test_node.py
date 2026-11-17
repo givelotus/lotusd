@@ -1344,6 +1344,31 @@ class RPCOverloadWrapper:
     def __getattr__(self, name):
         return getattr(self.rpc, name)
 
+    @staticmethod
+    def _wallet_address_type(address_type):
+        # The wallet's addresses are native by default. A test that still
+        # mines legacy coinbases (legacy_coinbase.py) pays and spends legacy
+        # coins, so it asks for legacy addresses unless it names a type.
+        if address_type is None and util.REGTEST_COINBASE_VERSION != 7:
+            return "legacy"
+        return address_type
+
+    def getnewaddress(self, label=None, address_type=None):
+        address_type = self._wallet_address_type(address_type)
+        if address_type is None:
+            if label is None:
+                return self.__getattr__("getnewaddress")()
+            return self.__getattr__("getnewaddress")(label)
+        return self.__getattr__("getnewaddress")(
+            "" if label is None else label, address_type
+        )
+
+    def getrawchangeaddress(self, address_type=None):
+        address_type = self._wallet_address_type(address_type)
+        if address_type is None:
+            return self.__getattr__("getrawchangeaddress")()
+        return self.__getattr__("getrawchangeaddress")(address_type)
+
     def createwallet(
         self,
         wallet_name,

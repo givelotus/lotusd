@@ -109,9 +109,8 @@ static RPCHelpMan getnewaddress() {
              "string \"\" to represent the default label. The label does not "
              "need to exist, it will be created if there is no label by the "
              "given name."},
-            {"address_type", RPCArg::Type::STR, RPCArg::Default{"legacy"},
-             "Address policy: legacy or native. Native is an explicit Lotus V2 "
-             "keyhash policy."},
+            {"address_type", RPCArg::Type::STR, RPCArg::Default{"native"},
+             "Address policy: native (a Lotus V2 keyhash policy) or legacy."},
         },
         RPCResult{RPCResult::Type::STR, "address", "The new receiving address"},
         RPCExamples{HelpExampleCli("getnewaddress", "") +
@@ -139,12 +138,12 @@ static RPCHelpMan getnewaddress() {
             }
 
             const std::string kind = request.params[1].isNull()
-                                         ? "legacy"
+                                         ? "native"
                                          : request.params[1].get_str();
             if (kind != "legacy" && kind != "native") {
                 throw JSONRPCError(
                     RPC_INVALID_PARAMETER,
-                    "Unknown address_type; use legacy or native");
+                    "Unknown address_type; use native or legacy");
             }
             auto op_dest =
                 kind == "native"
@@ -163,9 +162,12 @@ static RPCHelpMan getnewaddress() {
 static RPCHelpMan getrawchangeaddress() {
     return RPCHelpMan{
         "getrawchangeaddress",
-        "Returns a new Bitcoin address, for receiving change.\n"
+        "Returns a new address, for receiving change.\n"
         "This is for use with raw transactions, NOT normal use.\n",
-        {},
+        {
+            {"address_type", RPCArg::Type::STR, RPCArg::Default{"native"},
+             "Address policy: native (a Lotus V2 keyhash policy) or legacy."},
+        },
         RPCResult{RPCResult::Type::STR, "address", "The address"},
         RPCExamples{HelpExampleCli("getrawchangeaddress", "") +
                     HelpExampleRpc("getrawchangeaddress", "")},
@@ -185,18 +187,20 @@ static RPCHelpMan getrawchangeaddress() {
                                    "Error: This wallet has no available keys");
             }
 
+            const std::string kind = request.params[0].isNull()
+                                         ? "native"
+                                         : request.params[0].get_str();
             OutputType output_type = pwallet->m_default_change_type.value_or(
                 pwallet->m_default_address_type);
-            if (!request.params[0].isNull()) {
-                if (!ParseOutputType(request.params[0].get_str(),
-                                     output_type)) {
-                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
-                                       strprintf("Unknown address type '%s'",
-                                                 request.params[0].get_str()));
-                }
+            if (kind != "native" && !ParseOutputType(kind, output_type)) {
+                throw JSONRPCError(
+                    RPC_INVALID_ADDRESS_OR_KEY,
+                    strprintf("Unknown address type '%s'", kind));
             }
 
-            auto op_dest = pwallet->GetNewChangeDestination(output_type);
+            auto op_dest = kind == "native"
+                               ? pwallet->GetNewNativeChangeDestination()
+                               : pwallet->GetNewChangeDestination(output_type);
             if (!op_dest) {
                 throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT,
                                    util::ErrorString(op_dest).original);

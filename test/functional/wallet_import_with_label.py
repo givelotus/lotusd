@@ -30,10 +30,12 @@ class ImportWithLabel(BitcoinTestFramework):
 
     def run_test(self):
         """Main test logic"""
+        # importaddress and importmulti import legacy scripts, so the test
+        # labels legacy addresses.
 
         self.log.info("Test importaddress with label and importprivkey without label.")
         self.log.info("Import a watch-only address with a label.")
-        address = self.nodes[0].getnewaddress()
+        address = self.nodes[0].getnewaddress("", "legacy")
         label = "Test Label"
         self.nodes[1].importaddress(address, label)
         test_address(
@@ -50,7 +52,7 @@ class ImportWithLabel(BitcoinTestFramework):
 
         self.log.info("Test importaddress without label and importprivkey with label.")
         self.log.info("Import a watch-only address without a label.")
-        address2 = self.nodes[0].getnewaddress()
+        address2 = self.nodes[0].getnewaddress("", "legacy")
         self.nodes[1].importaddress(address2)
         test_address(
             self.nodes[1], address2, iswatchonly=True, ismine=False, labels=[""]
@@ -68,7 +70,7 @@ class ImportWithLabel(BitcoinTestFramework):
 
         self.log.info("Test importaddress with label and importprivkey with label.")
         self.log.info("Import a watch-only address with a label.")
-        address3 = self.nodes[0].getnewaddress()
+        address3 = self.nodes[0].getnewaddress("", "legacy")
         label3_addr = "Test Label 3 for importaddress"
         self.nodes[1].importaddress(address3, label3_addr)
         test_address(
@@ -94,7 +96,7 @@ class ImportWithLabel(BitcoinTestFramework):
             "label as others labeled dests for the same key."
         )
         self.log.info("Import a watch-only legacy address with a label.")
-        address4 = self.nodes[0].getnewaddress()
+        address4 = self.nodes[0].getnewaddress("", "legacy")
         label4_addr = "Test Label 4 for importaddress"
         self.nodes[1].importaddress(address4, label4_addr)
         test_address(
