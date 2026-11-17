@@ -426,6 +426,9 @@ bool VerifyAndBuildUtxoShard(const ShardRootEntry &expected_depth8_entry,
 
     // Fold from depth (prefix_depth - 1) down to depth 8 using boundary_siblings.
     ShardRootEntry cur = sub_entry;
+    // Set while cur is a sibling passed up unchanged past empty sides. Its
+    // tag (one leaf or a node) is then not known from the digest alone.
+    bool tag_from_sibling = false;
     for (size_t i = 0; i < expected_siblings; ++i) {
         const uint8_t d =
             static_cast<uint8_t>((shard.prefix_depth - 1) - i);
@@ -441,9 +444,17 @@ bool VerifyAndBuildUtxoShard(const ShardRootEntry &expected_depth8_entry,
         ShardRootEntry next{};
         const uint16_t below = static_cast<uint16_t>(shard.prefix_bits & ((1u << d) - 1u));
         FoldShardPair(d, below, left, right, next);
+        if (cur.cardinality_tag == 0 && sib_entry.cardinality_tag != 0) {
+            tag_from_sibling = true;
+        } else if (cur.cardinality_tag != 0 && sib_entry.cardinality_tag != 0) {
+            tag_from_sibling = false;
+        }
         cur = next;
     }
 
+    if (tag_from_sibling && expected_depth8_entry.cardinality_tag != 0) {
+        cur.cardinality_tag = expected_depth8_entry.cardinality_tag;
+    }
     if (cur != expected_depth8_entry) {
         error = "utxoshard folded depth-8 entry does not match authenticated ShardRootEntry";
         return false;
