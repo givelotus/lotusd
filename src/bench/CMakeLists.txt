@@ -126,4 +126,11 @@ if(UNIX)
 	# Fixture and load tool for contrib/bench/snowstorm-sustained.
 	add_executable(snowstorm-sustained snowstorm_sustained.cpp)
 	target_link_libraries(snowstorm-sustained server)
+
+	# Synthetic Snowstorm peers for contrib/bench/snowstorm-sustained/peers.py.
+	# It reads per-thread CPU and RSS through Mach, so it is macOS-only.
+	if(APPLE)
+		add_executable(snowstorm-peers snowstorm_peers.cpp)
+		target_link_libraries(snowstorm-peers server)
+	endif()
 endif()

@@ -39,6 +39,11 @@ a node with millions of coins.
   38 nodes) with the test framework's `MESH_ARGS`.
 - `summarize.py` prints one JSON summary per `run.py` result, over the window
   from 10 s after the load starts until the feed ends.
+- `peers.py` with `src/bench/snowstorm_peers.cpp` (target `snowstorm-peers`,
+  macOS only) runs one real node against 37 synthetic Snowstorm peers:
+  unchanged Snowstorm core instances behind a minimal host loop in one
+  process. It stands in for a 38-node mesh when the machine cannot hold 38
+  full nodes at the target load.
 
 ## Reproducing
 
@@ -71,6 +76,35 @@ chain. Between blocks the mempool holds chains about
 deep unconfirmed chains, so pick a fixture large enough to keep chains short.
 The feed reports `exhausted` if the stream ends before `--seconds`.
 
+## One node against synthetic peers
+
+`peers.py` offers signed payments from a `fixture.py` fixture to one node
+whose 37 outbound Snowstorm peers are the tool's. `--cores` sets how many core
+instances stand behind the 37 peer identities (fewer cores than peers means
+fewer independent views); `--model key=value` sets the tool's delay, miss and
+drop model (see `Run()` in `snowstorm_peers.cpp`).
+
+```
+B=<build>; S=<scratch>
+cmake --build $B --target lotusd snowstorm-sustained snowstorm-peers
+contrib/bench/snowstorm-sustained/fixture.py --configfile=$B/test/config.ini \
+    --tmpdir=$S/fx-build --tool=$B/src/bench/snowstorm-sustained \
+    --shape=payments --coins=4096 --out=$S/fx-pay-small
+contrib/bench/snowstorm-sustained/peers.py --configfile=$B/test/config.ini \
+    --tmpdir=$S/run-d1 --tool=$B/src/bench/snowstorm-peers \
+    --fixture=$S/fx-pay-small --rates=1000:20 --peers=37 --cores=4 \
+    --workers=4 --gen-threads=2 --feed-conns=4 --fee=2000 --maxset=65536 \
+    --block-interval=2 --dbcache=300 --maxmempool=300 --shape=pay \
+    --stream=$S/pay-20k.bin --sign-tool=$B/src/bench/snowstorm-sustained \
+    --json=$S/d1.json
+```
+
+The result's `summary` gives what was offered, what the node mined or holds,
+CPU per second of the node and of the tool, the node's RSS, admit-to-freeze
+over the per-second samples, and freezes per second. Without `--stream` the
+tool builds its own V2 OP_TRUE chains instead, over a fixture made by
+`peers.py --build-fixture`, so script checks cost next to nothing.
+
 ## What the numbers are, and are not
 
 - Transactions are version 7 spends of the native BIP340 program
@@ -96,3 +130,6 @@ The feed reports `exhausted` if the stream ends before `--seconds`.
   single-node runs use the 3M fixture.
 - Any per-node core count at a rate that was not run is a projection from
   measured CPU per transaction, and is labelled as one.
+- The synthetic peers of `peers.py` run the real core, but their delays,
+  misses and drops are a model, and they all share one process and machine
+  with the node.
