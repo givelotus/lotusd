@@ -37,6 +37,8 @@ a node with millions of coins.
   `--seconds`, and a block is mined on node 0 every `--block-interval`. With
   `--snowstorm=1` the nodes form the full Snowstorm mesh (`SnowstormMesh`,
   38 nodes) with the test framework's `MESH_ARGS`.
+- `summarize.py` prints one JSON summary per `run.py` result, over the window
+  from 10 s after the load starts until the feed ends.
 
 ## Reproducing
 
@@ -51,6 +53,7 @@ contrib/bench/snowstorm-sustained/run.py --configfile=$B/test/config.ini \
     --fixture=$S/fx-64k --nodes=38 --snowstorm=1 --rate=2000 --seconds=300 \
     --entries=8 --per-entry=2 --block-interval=30 --maxmempool=300 \
     --json=$S/a-2000.json
+contrib/bench/snowstorm-sustained/summarize.py $S/a-*.json
 ```
 
 A single node at a high rate on a large UTXO set:
