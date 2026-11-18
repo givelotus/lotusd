@@ -75,6 +75,8 @@ const std::unordered_map<std::string_view, StreamClass> &MessageClasses() {
         {"merklixsync", StreamClass::TX_ANNOUNCE},
         {"getmerklixbuck", StreamClass::TX_ANNOUNCE},
         {"merklixbuck", StreamClass::TX_ANNOUNCE},
+        {"sendinvshort", StreamClass::TX_ANNOUNCE},
+        {"invshort", StreamClass::TX_ANNOUNCE},
         {"mempool", StreamClass::TX_ANNOUNCE},
         // Transaction bodies.
         {"tx", StreamClass::TX_BODY},
