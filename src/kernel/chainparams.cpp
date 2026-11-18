@@ -491,12 +491,12 @@ public:
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x42b66a5c89979fa3994914bf7c1a3b563a1d"
-                                         "1944c55afd548ac7ab7f7297ca7b")},
+                 AssumeutxoHash{uint256S("0xc6f63b1b8b1f4cd3897e923e67624efbc106"
+                                         "76054a070f31066801b641dc3db5")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x7fa49277ce1927a5adee2efdcbce6d846da6"
-                                    "1d9ee64d3846507c24cfbca37c3a")},
+                 BlockHash{uint256S("0x3cec08c497ea46889afd6350b32226268dd6"
+                                    "dc66718b87b094c83c5130829367")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 583}},
         };
 
