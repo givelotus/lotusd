@@ -15,6 +15,7 @@ import http.client
 import time
 
 from test_framework.messages import MSG_BLOCK, CInv, msg_getdata, msg_ping
+from test_framework.metrics import CONSTANT_LABELS, parse
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, rpc_port
@@ -49,12 +50,18 @@ class P2PWebSocketCompressOnceTest(BitcoinTestFramework):
         res = conn.getresponse()
         assert_equal(res.status, 200)
         values = {}
-        for line in res.read().decode().splitlines():
-            if line.startswith("fullnode_p2p_compress_once") or line.startswith(
-                "fullnode_p2p_websocket_independent"
+        samples, _ = parse(res.read().decode())
+        for (name, labels), value in samples.items():
+            if name.startswith(
+                (
+                    "fullnode_p2p_compress_once",
+                    "fullnode_p2p_websocket_independent",
+                )
             ):
-                name, value = line.rsplit(" ", 1)
-                values[name] = float(value)
+                # Named with its own labels, without the constant ones.
+                own = [(k, v) for k, v in labels if k not in CONSTANT_LABELS]
+                rendered = ",".join(f'{k}="{v}"' for k, v in own)
+                values[name + (f"{{{rendered}}}" if own else "")] = value
         conn.close()
         return values
 
