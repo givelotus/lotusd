@@ -123,7 +123,7 @@ if(UNIX)
 	add_executable(p2p-load p2p_load.cpp)
 	target_link_libraries(p2p-load server)
 
-	# Fixture tool for contrib/bench/snowstorm-sustained.
+	# Fixture and load tool for contrib/bench/snowstorm-sustained.
 	add_executable(snowstorm-sustained snowstorm_sustained.cpp)
 	target_link_libraries(snowstorm-sustained server)
 endif()
