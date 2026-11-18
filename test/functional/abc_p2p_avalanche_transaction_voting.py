@@ -396,7 +396,7 @@ class AvalancheTransactionVotingTest(BitcoinTestFramework):
         blocktime = node.getblock(blockhash, 2)["time"]
         conflicting_block = create_block(
             int(blockhash, 16),
-            create_coinbase(node.getblockcount() - 1),
+            create_coinbase(node.getblockcount() + 1),
             ntime=blocktime,
         )
         conflicting_tx = wallet.create_self_transfer(utxo_to_spend=utxo)["tx"]
