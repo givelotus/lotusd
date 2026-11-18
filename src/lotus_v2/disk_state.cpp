@@ -1844,7 +1844,7 @@ struct DiskStateTransaction::Impl {
             bool existing = false;
             AuthCheckCoin(outpoint, erased_keys[i], existing);
             if (!existing) Fail(DiskStateErrorCode::Missing, "missing coin");
-            head.root = EraseAt(Path{}, head.root, outpoint, erased_keys[i]);
+            head.root = EraseAt(head.root, outpoint, erased_keys[i]);
             Set(CoinKey(outpoint), std::nullopt);
         }
         for (size_t i = 0; i < total_inserted; ++i) {
@@ -1856,7 +1856,7 @@ struct DiskStateTransaction::Impl {
             AuthCheckCoin(outpoint, leaf.coin_outpoint_key, existing);
             if (existing) Fail(DiskStateErrorCode::Duplicate, "duplicate coin");
             Bytes bytes = leaf.coin_bytes;
-            head.root = InsertAt(Path{}, head.root, leaf);
+            head.root = InsertAt(head.root, leaf);
             Set(CoinKey(outpoint), std::move(bytes));
         }
     }
