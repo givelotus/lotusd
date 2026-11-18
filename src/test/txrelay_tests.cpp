@@ -1787,7 +1787,14 @@ BOOST_AUTO_TEST_CASE(txrelay_index_add_batch_matches_single_adds) {
     }
 }
 
+/** -txreconfull is off by default; these cases exercise it. */
+struct ForceFullReconciliation {
+    ForceFullReconciliation() { gArgs.ForceSetArg("-txreconfull", "1"); }
+    ~ForceFullReconciliation() { gArgs.ClearForcedArg("-txreconfull"); }
+};
+
 BOOST_AUTO_TEST_CASE(full_reconciliation_negotiation_preserves_old_peer) {
+    ForceFullReconciliation force_full_reconciliation;
     LOCK(NetEventsInterface::g_msgproc_mutex);
     auto &chainman{static_cast<TestChainstateManager &>(*m_node.chainman)};
     chainman.JumpOutOfIbd();
