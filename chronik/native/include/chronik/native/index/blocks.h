@@ -46,7 +46,7 @@ struct DbBlock {
      * Location in the flat file where the first byte of the block is stored,
      * starting at the header.
      */
-    uint32_t data_pos{};
+    uint64_t data_pos{};
 
     bool operator==(const DbBlock &) const = default;
 };
@@ -57,7 +57,7 @@ struct SerBlock {
     uint32_t n_bits{};
     int64_t timestamp{};
     uint32_t file_num{};
-    uint32_t data_pos{};
+    uint64_t data_pos{};
 
     bool operator==(const SerBlock &) const = default;
 };
