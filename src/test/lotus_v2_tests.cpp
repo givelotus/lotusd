@@ -2837,10 +2837,10 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
         std::vector<uint8_t> ubytes;
         std::string uerr;
         BOOST_REQUIRE_MESSAGE(
-            lotus::v2::EncodeBlockUndoMessage(umsg, ubytes, uerr), uerr);
+            lotus::v2::EncodeBlockUndoMessage(umsg, umsg.prior_spent_coins.size(), ubytes, uerr), uerr);
         lotus::v2::BlockUndoMessage udecoded{};
         BOOST_REQUIRE_MESSAGE(
-            lotus::v2::DecodeBlockUndoMessage(ubytes, udecoded, uerr), uerr);
+            lotus::v2::DecodeBlockUndoMessage(ubytes, UINT64_MAX, udecoded, uerr), uerr);
         BOOST_REQUIRE_EQUAL(udecoded.expired_swept_coins.size(), 1U);
         BOOST_CHECK(udecoded.expired_swept_coins[0].outpoint ==
                     v2_exp_coin.outpoint);

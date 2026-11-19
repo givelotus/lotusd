@@ -1203,9 +1203,11 @@ bool DecodeGetBlockUndoRequest(const std::vector<uint8_t> &bytes,
 }
 
 bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
+                            uint64_t max_prior_spent_coins,
                             std::vector<uint8_t> &out,
                             std::string &error) {
-    if (msg.prior_spent_coins.size() > kMaxBlockUndoCoins) {
+    if (msg.prior_spent_coins.size() > kMaxBlockUndoCoins ||
+        msg.prior_spent_coins.size() > max_prior_spent_coins) {
         error = "blockundo prior_spent_coins exceeds limit";
         return false;
     }
@@ -1248,6 +1250,7 @@ bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
 }
 
 bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
+                            uint64_t max_prior_spent_coins,
                             BlockUndoMessage &out,
                             std::string &error, size_t monetary_bytes) {
     if (!IsMonetaryRecordSize(monetary_bytes) ||
@@ -1261,7 +1264,10 @@ bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
         std::span<const uint8_t>(bytes.data() + 32, monetary_bytes));
     size_t offset = 32 + monetary_bytes;
     uint64_t count = 0;
-    if (!ReadCompactSize(bytes, offset, kMaxBlockUndoCoins, count)) {
+    if (!ReadCompactSize(bytes, offset,
+                         std::min<uint64_t>(kMaxBlockUndoCoins,
+                                            max_prior_spent_coins),
+                         count)) {
         error = "invalid blockundo coin count";
         return false;
     }

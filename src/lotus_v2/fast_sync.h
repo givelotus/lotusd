@@ -204,12 +204,17 @@ bool DecodeGetBlockUndoRequest(const std::vector<uint8_t> &bytes,
                                GetBlockUndoRequest &out,
                                std::string &error);
 
+// max_prior_spent_coins bounds the spent coins: the caller derives it from
+// the block the undo is for (the coins its inputs spend when its body is at
+// hand, otherwise what its committed size can hold).
 bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
+                            uint64_t max_prior_spent_coins,
                             std::vector<uint8_t> &out,
                             std::string &error);
 // monetary_bytes is the core record size of the chain's monetary profile
 // (MonetaryRecordBytes): the message has no length field for it.
 bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
+                            uint64_t max_prior_spent_coins,
                             BlockUndoMessage &out,
                             std::string &error,
                             size_t monetary_bytes = FIXED_REFERENCE_MONETARY_BYTES);

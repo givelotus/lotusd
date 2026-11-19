@@ -3344,7 +3344,7 @@ BOOST_AUTO_TEST_CASE(reply_bounds_match_the_encoders) {
 
     lotus::v2::BlockUndoMessage undo;
     out.clear();
-    BOOST_REQUIRE_MESSAGE(lotus::v2::EncodeBlockUndoMessage(undo, out, error),
+    BOOST_REQUIRE_MESSAGE(lotus::v2::EncodeBlockUndoMessage(undo, undo.prior_spent_coins.size(), out, error),
                           error);
     // One-byte spent count; the swept count is left out when there are
     // none, and nine bytes at most otherwise.

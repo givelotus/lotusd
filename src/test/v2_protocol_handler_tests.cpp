@@ -1827,7 +1827,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                                                                u_span.end());
                             std::string dec_err;
                             decoded_undo = lotus::v2::DecodeBlockUndoMessage(
-                                u_bytes, valid_undo_msg, dec_err);
+                                u_bytes, UINT64_MAX, valid_undo_msg, dec_err);
                         }
                     }
                 }
@@ -1846,7 +1846,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             std::vector<uint8_t> encoded_forged_undo;
             std::string enc_err;
             BOOST_REQUIRE(lotus::v2::EncodeBlockUndoMessage(
-                forged_undo, encoded_forged_undo, enc_err));
+                forged_undo, forged_undo.prior_spent_coins.size(), encoded_forged_undo, enc_err));
             DataStream bad_ss{encoded_forged_undo};
             cur_time += 100us;
             peerman->ProcessMessage(config, peer_bad2, NetMsgType::BLOCKUNDO,
@@ -1871,7 +1871,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             std::vector<uint8_t> encoded_ok_undo;
             std::string enc_err;
             BOOST_REQUIRE(lotus::v2::EncodeBlockUndoMessage(
-                valid_undo_msg, encoded_ok_undo, enc_err));
+                valid_undo_msg, valid_undo_msg.prior_spent_coins.size(), encoded_ok_undo, enc_err));
             DataStream ok_ss{encoded_ok_undo};
             cur_time += 100us;
             peerman->ProcessMessage(config, peer_honest, NetMsgType::BLOCKUNDO,
@@ -3142,7 +3142,7 @@ BOOST_AUTO_TEST_CASE(getblockundo_exports_expired_parent_coins) {
     lotus::v2::BlockUndoMessage undo;
     std::string error;
     BOOST_REQUIRE(lotus::v2::DecodeBlockUndoMessage(
-        std::vector<uint8_t>(bytes.begin(), bytes.end()), undo, error));
+        std::vector<uint8_t>(bytes.begin(), bytes.end()), UINT64_MAX, undo, error));
     BOOST_REQUIRE_EQUAL(undo.expired_swept_coins.size(), 1U);
     std::vector<uint8_t> expected, actual;
     BOOST_REQUIRE(lotus::v2::EncodeCoin(swept, expected));
