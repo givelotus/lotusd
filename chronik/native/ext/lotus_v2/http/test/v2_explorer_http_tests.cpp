@@ -165,6 +165,77 @@ BOOST_AUTO_TEST_CASE(every_route_serves_schema_and_exact_native_facts) {
                       "36893488147419103230");
 }
 
+BOOST_AUTO_TEST_CASE(confirmed_records_require_explicit_finality) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->node_anchor = FixedAnchor(Stamp(4, 2, child.anchor));
+    const Router app = f.MakeRouter();
+
+    const JsonNode blocks = Value(Get(app, "/blocks"));
+    BOOST_CHECK(!Bool(At(blocks, "data", "items", 0, "is_final")));
+    BOOST_CHECK(!Bool(At(blocks, "data", "items", 1, "is_final")));
+
+    const JsonNode genesis = Value(Get(app, "/blocks/by-height/0"));
+    BOOST_CHECK_EQUAL(Str(At(genesis, "data", "confirmations")), "2");
+    BOOST_CHECK(!Bool(At(genesis, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(genesis, "data", "finality")), "unknown");
+    const JsonNode tx = Value(Get(app, "/transactions/by-id/" + HexFill(4)));
+    BOOST_CHECK_EQUAL(Str(At(tx, "data", "confirmations")), "2");
+    BOOST_CHECK(!Bool(At(tx, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(tx, "data", "finality")), "unknown");
+}
+
+BOOST_AUTO_TEST_CASE(finality_is_bounded_by_the_same_confirmed_chain) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    const CommittedBlock tip =
+        TestBlock(child.anchor, 11, 22, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->db->db.Connect(tip);
+    f.state->node_anchor = FixedAnchor(Stamp(6, 3, tip.anchor));
+    const Router app = f.MakeRouter();
+
+    ChainFinality observation{tip.anchor, 1};
+    f.state->chain_finality = [&] { return observation; };
+    BOOST_CHECK(Bool(At(Value(Get(app, "/status")), "capabilities", "finality")));
+    const JsonNode blocks = Value(Get(app, "/blocks"));
+    BOOST_CHECK(!Bool(At(blocks, "data", "items", 0, "is_final")));
+    BOOST_CHECK(Bool(At(blocks, "data", "items", 1, "is_final")));
+    BOOST_CHECK(Bool(At(blocks, "data", "items", 2, "is_final")));
+    const JsonNode block = Value(Get(app, "/blocks/" + HexFill(10)));
+    BOOST_CHECK(Bool(At(block, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(block, "data", "finality")), "finalized");
+    const JsonNode transactions =
+        Value(Get(app, "/blocks/" + HexFill(10) + "/transactions"));
+    BOOST_CHECK(Bool(At(transactions, "data", "items", 0, "is_final")));
+    const std::string tx_path = "/transactions/by-id/" + HexFill(20);
+    const JsonNode tx = Value(Get(app, tx_path));
+    BOOST_CHECK(Bool(At(tx, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(tx, "data", "finality")), "finalized");
+    BOOST_CHECK(Bool(At(Value(Get(app, "/transactions/by-hash/" + HexFill(21))),
+                        "data", "is_final")));
+    BOOST_CHECK(!Bool(At(Value(Get(app, "/transactions/by-id/" + HexFill(22))),
+                         "data", "is_final")));
+
+    observation.tip.block_id = B32(99);
+    BOOST_CHECK(!Bool(At(Value(Get(app, tx_path)), "data", "is_final")));
+    observation = {tip.anchor, tip.anchor.height + 1};
+    BOOST_CHECK(!Bool(At(Value(Get(app, tx_path)), "data", "is_final")));
+    observation = {tip.anchor, std::nullopt};
+    BOOST_CHECK(!Bool(At(Value(Get(app, tx_path)), "data", "is_final")));
+
+    int observations = 0;
+    f.state->chain_finality = [&] {
+        return ChainFinality{tip.anchor,
+                             observations++ == 0 ? std::optional<uint64_t>(1)
+                                                 : std::nullopt};
+    };
+    BOOST_CHECK_EQUAL(Get(app, tx_path).status, 503);
+}
+
 BOOST_AUTO_TEST_CASE(output_fields_expose_state_roots) {
     for (const bool state : {false, true}) {
         Fixture f(2, false, state);

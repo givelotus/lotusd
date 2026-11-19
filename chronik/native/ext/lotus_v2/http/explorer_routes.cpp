@@ -175,11 +175,25 @@ Json AnchorJson(const Anchor &a) {
                          {"height", std::to_string(a.height)}});
 }
 
+std::optional<uint64_t> FinalizedHeight(const V2HttpState &s,
+                                        const Anchor &tip) {
+    if (!s.chain_finality) {
+        return std::nullopt;
+    }
+    const auto finality = s.chain_finality();
+    if (!finality || finality->tip != tip || !finality->finalized_height ||
+        *finality->finalized_height > tip.height) {
+        return std::nullopt;
+    }
+    return finality->finalized_height;
+}
+
 struct Context {
     AuthoritativeState stamp;
     std::array<uint8_t, 16> epoch{};
     Binding binding;
     Anchor anchor;
+    std::optional<uint64_t> finalized_height;
 
     Json Snapshot() const {
         return Json::Object({{"chain_id", Hex(binding.chain_id)},
@@ -231,6 +245,9 @@ struct Context {
             throw Unavailable();
         }
         return std::to_string(anchor.height - height + 1);
+    }
+    bool IsFinal(uint64_t height) const {
+        return finalized_height && height <= *finalized_height;
     }
 };
 
@@ -606,6 +623,7 @@ Json TxSummary(const TxMeta &t, const Context &c) {
                         {"tx_index", std::to_string(t.location.tx_index)}})},
          {"status", "confirmed"},
          {"confirmations", c.Confirmations(t.location.height)},
+         {"is_final", c.IsFinal(t.location.height)},
          {"input_count", std::to_string(t.input_count)},
          {"output_count", std::to_string(t.output_count)},
          {"wire_size", std::to_string(t.wire_size)}});
@@ -625,6 +643,7 @@ std::string HexRange(const HeaderWire &w, size_t from, size_t to) {
 
 Json BlockSummary(const BlockMeta &b, const Context &c, bool detail) {
     const HeaderWire &w = b.header_wire;
+    const bool is_final = c.IsFinal(b.anchor.height);
     Json v = Json::Object(
         {{"block_id", Hex(b.anchor.block_id)},
          {"prev_id", HexRange(w, 0, 32)},
@@ -633,11 +652,12 @@ Json BlockSummary(const BlockMeta &b, const Context &c, bool detail) {
          {"size", std::to_string(ReadLe(w, 54, 62))},
          {"tx_count", std::to_string(b.tx_count)},
          {"status", "confirmed"},
-         {"confirmations", c.Confirmations(b.anchor.height)}});
+         {"confirmations", c.Confirmations(b.anchor.height)},
+         {"is_final", is_final}});
     if (detail) {
         v.Set("header_wire", Hex(w));
         v.Set("body_availability", "complete");
-        v.Set("finality", "unknown");
+        v.Set("finality", is_final ? "finalized" : "unknown");
         v.Set("header",
               Json::Object({{"prev_id", HexRange(w, 0, 32)},
                             {"bits", std::to_string(ReadLe(w, 32, 36))},
@@ -1358,7 +1378,7 @@ Json Dispatch(std::string_view path, Params params, const Bytes &body,
              {"core_available", true},
              {"witness_available", true},
              {"wire_available", true},
-             {"finality", "unknown"},
+             {"finality", c.IsFinal(t->location.height) ? "finalized" : "unknown"},
              {"accounting", Json::Object({{"availability", "unknown"}})}}));
         return value;
     }
@@ -1681,7 +1701,7 @@ HttpResponse StatusRoute(const V2HttpState &s,
                                         {"branches", true},
                                         {"accepted_pool", false},
                                         {"detached_history", false},
-                                        {"finality", false}})},
+                                        {"finality", bool(s.chain_finality)}})},
          {"limits",
           Json::Object({{"request_bytes", std::to_string(REQUEST_CAP)},
                         {"response_bytes", std::to_string(JSON_CAP)},
@@ -1770,7 +1790,9 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
     if (Observe(s) != stamp || stamp.anchor != view->anchor) {
         return Failure(Unavailable(), nullptr);
     }
-    const Context context{stamp, s.service_epoch, view->binding, view->anchor};
+    const auto finalized_height = FinalizedHeight(s, view->anchor);
+    const Context context{stamp, s.service_epoch, view->binding, view->anchor,
+                          finalized_height};
     HttpResponse result;
     try {
         const Json value = context.Envelope(Dispatch(
@@ -1781,7 +1803,8 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
     } catch (const Error &e) {
         result = Failure(e, &context);
     }
-    if (!index_error() && Observe(s) == stamp) {
+    if (!index_error() && Observe(s) == stamp &&
+        FinalizedHeight(s, view->anchor) == finalized_height) {
         return result;
     }
     return Failure(Unavailable(), nullptr);

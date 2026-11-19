@@ -32,7 +32,8 @@
  *        assets/:token_id/{events,outputs}}
  *   POST /v2/explorer/v1/branches/{outputs,utxos}
  *
- * Responses are byte-identical to Rust's serde_json output.
+ * Block and transaction summaries report is_final from the host's Avalanche
+ * view at the same confirmed tip. Confirmation depth does not set this flag.
  */
 namespace chronik::native::lotus_v2 {
 struct SharedV2Db;
@@ -40,6 +41,11 @@ class V2Service;
 } // namespace chronik::native::lotus_v2
 
 namespace chronik::native::lotus_v2::http {
+
+struct ChainFinality {
+    Anchor tip;
+    std::optional<uint64_t> finalized_height;
+};
 
 /** chronik_http::v2::V2HttpState */
 struct V2HttpState {
@@ -53,6 +59,8 @@ struct V2HttpState {
     std::function<AuthoritativeState()> node_anchor;
     /** Host SHA-256 (branch filter and explorer cursor digests). */
     query_branches::Sha256Fn sha256;
+    /** Lock-free host observation, empty when the chain snapshot is unavailable. */
+    std::function<std::optional<ChainFinality>()> chain_finality;
 };
 
 /** The state of an open service (chronik-lib v2.rs http_state). */
