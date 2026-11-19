@@ -67,7 +67,7 @@ WebSocketSock::WebSocketSock(Sock &&sock, WebSocketCodec::Role role,
                              std::unique_ptr<WebSocketByteLayer> layer,
                              std::vector<uint8_t> initial_wire_bytes)
     : Sock{std::move(sock)}, m_info{std::move(info)}, m_layer{std::move(layer)},
-      m_codec{role, m_info->compression},
+      m_codec{role, m_info->compression, m_info->receive_budget},
       m_rx_wire{std::move(initial_wire_bytes)} {
     // Never block a CConnman thread: MSG_DONTWAIT may be unavailable (it is
     // then defined as 0 by compat.h), so make the socket itself
@@ -191,7 +191,7 @@ void WebSocketSock::QueueLocked(Span<const uint8_t> bytes) const {
             const uint64_t total{HEADER + m_out_body_left};
             const size_t threshold{g_p2p_compress_once_threshold.load()};
             if (!split && threshold != 0 && total >= threshold &&
-                total <= GetP2PWebSocketMessageSizeLimit() &&
+                total <= GetP2PMessageFramingLimit() &&
                 std::memcmp(m_out_header.data() +
                                 CMessageHeader::MESSAGE_START_SIZE,
                             BLOCK_COMMAND, sizeof(BLOCK_COMMAND)) == 0) {
