@@ -217,27 +217,20 @@ class FullBlockTest(BitcoinTestFramework):
             block(n, spend=out[i], block_size=n * ONE_MEGABYTE)
             peer.send_blocks_and_test([self.tip], node)
 
-        # block of maximal size
+        # A block of -excessiveblocksize bytes
         block(17, spend=out[16], block_size=self.excessive_block_size)
         peer.send_blocks_and_test([self.tip], node)
 
-        # A block one byte over the limit claims that size in its header. The
-        # node rejects that header, so it never asks for the block; sent
-        # unsolicited, the block fails the same header check: bad-blk-size.
+        # Lotus V2 has no block size limit, and -excessiveblocksize is not a
+        # validity rule: a block one byte larger is valid.
         block(18, spend=out[17], block_size=self.excessive_block_size + 1)
-        peer.send_blocks_and_test(
-            [self.tip],
-            node,
-            success=False,
-            force_send=True,
-            reject_reason="bad-blk-size",
-            timeout=360,
-        )
+        peer.send_blocks_and_test([self.tip], node, timeout=360)
 
-        # Reject way oversized blocks that don't pass the message header check.
-        # Their block header is rejected too, so send the block unsolicited.
+        # A block message larger than the node accepts unsolicited disconnects
+        # the peer, before the block is read. That is a transport bound, not a
+        # validity rule.
         overrsize = self.excessive_block_size + 256 * 1024 + 1
-        block(19, spend=out[17], block_size=overrsize)
+        block(19, spend=out[18], block_size=overrsize)
         with node.assert_debug_log(
             expected_msgs=[f"Header error: Size too large (block, {overrsize} bytes)"]
         ):
@@ -254,11 +247,11 @@ class FullBlockTest(BitcoinTestFramework):
         # large block, which could cause a timeout during the test shutdown.
         node.disconnect_p2ps()
 
-        # Rewind bad blocks.
-        self.tip = self.blocks[17]
+        # Rewind the rejected block.
+        self.tip = self.blocks[18]
 
         # Submit a very large block via RPC
-        large_block = block(33, spend=out[17], block_size=self.excessive_block_size)
+        large_block = block(33, spend=out[18], block_size=self.excessive_block_size)
         assert_equal(node.submitblock(ToHex(large_block)), None)
 
 
