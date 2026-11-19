@@ -1691,8 +1691,10 @@ void V2PeerProtocolHandler::BlockDataReceived(const BlockHash &hash) {
             return;
         }
         std::string err;
-        if (!lotus::v2::EncodeBlockUndoMessage(*m_swarm.pending_undo_for_block,
-                                               payload, err)) {
+        if (!lotus::v2::EncodeBlockUndoMessage(
+                *m_swarm.pending_undo_for_block,
+                m_swarm.pending_undo_for_block->prior_spent_coins.size(),
+                payload, err)) {
             return;
         }
         undo_peer = m_swarm.pending_undo_peer;
@@ -2685,7 +2687,18 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         }
     }
     std::vector<uint8_t> payload;
-    if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, payload, err)) {
+    if (!lotus::v2::EncodeBlockUndoMessage(
+            undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {
+        return;
+    }
+    if (payload.size() > MAX_SOLICITED_PAYLOAD_LENGTH) {
+        // Its coins are larger than the smallest, and together they do not
+        // fit one message: not served, as a block no frame can carry is not.
+        // TODO: send such an undo in pieces, as planned for blocks.
+        LogDebug(BCLog::NET,
+                 "blockundo for %s of %u bytes is too large for one message, "
+                 "not sent to peer=%d\n",
+                 block_hash.ToString(), payload.size(), pfrom.GetId());
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
@@ -2700,11 +2713,25 @@ void V2PeerProtocolHandler::HandleBlockUndo(
     const std::vector<uint8_t> bytes(span.begin(), span.end());
     vRecv.ignore(vRecv.size());
 
+    // An undo for the block in flight is bounded by that block: the coins
+    // its inputs spend if its body is at hand, else what its committed size
+    // can hold. Any other undo is bounded by its bytes alone (and ignored).
+    uint64_t max_spent{std::numeric_limits<uint64_t>::max()};
+    if (bytes.size() >= 32) {
+        uint256 id;
+        std::copy_n(bytes.begin(), 32, id.begin());
+        LOCK(m_mutex);
+        if (m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
+            BlockHash{id} == m_swarm.undo_in_flight_hash) {
+            max_spent = m_swarm.undo_in_flight_spent.value_or(
+                m_swarm.undo_in_flight_size / MIN_SPENDING_INPUT_BYTES);
+        }
+    }
     lotus::v2::BlockUndoMessage undo_msg{};
     std::string err;
     const bool decoded =
         lotus::v2::DecodeBlockUndoMessage(
-            bytes, undo_msg, err,
+            bytes, max_spent, undo_msg, err,
             lotus::v2::MonetaryRecordBytes(
                 lotus::v2::GetDefaultV2MonetaryProfile()));
 
