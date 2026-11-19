@@ -109,6 +109,17 @@ class NativeSpendTest(BitcoinTestFramework):
         tx = self.check_fee_floor(wallet, txid)
         decoded = node.decoderawtransaction(tx["hex"])
         assert_equal(decoded["version"], 7)
+        # A native output is typed by its V2 kind (consensus C14c), not as a
+        # script, and its opaque branch root has no address.
+        for out in decoded["vout"]:
+            assert_equal(out["scriptPubKey"]["type"], "native")
+            assert "address" not in out["scriptPubKey"]
+        verbose = node.getrawtransaction(txid, True)
+        assert_equal(
+            [out["scriptPubKey"]["type"] for out in verbose["vout"]],
+            ["native"] * len(verbose["vout"]),
+        )
+        assert_equal(node.gettxout(txid, 0)["scriptPubKey"]["type"], "native")
         self.mine(1, miner)
         assert_equal(recipient_wallet.getreceivedbyaddress(recipient), 10)
         # The change went to a native address that the wallet made for change.
