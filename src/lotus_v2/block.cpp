@@ -184,6 +184,10 @@ namespace {
         if (!CheckCoinbaseContext(tx, parent_id, profile.candidate_height,
                                   error))
             return false;
+        if (AnyBelowNativeMinimum(tx.outputs, profile.dust_limit)) {
+            error = "native output below dust limit";
+            return false;
+        }
         uint64_t wire_size = 0;
         if (precomputed_wire_bytes != nullptr) {
             wire_size = *precomputed_wire_bytes;

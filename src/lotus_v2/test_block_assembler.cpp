@@ -8,12 +8,12 @@
 using namespace lotus::v2;
 using namespace assembler_fixture;
 namespace {
-std::vector<Transaction> ZeroTransactions(Home &home,
+std::vector<Transaction> DustClaimTransactions(Home &home,
                                           const LocalBlockRequest &request) {
     Header parent;
     const auto metadata = home.store.Metadata();
     Check(ParseHeader(metadata.header.data(), metadata.header.size(), parent),
-          "zero quote parent");
+          "dust quote parent");
     Transaction coinbase;
     Input input;
     input.flags = 2;
@@ -25,8 +25,10 @@ std::vector<Transaction> ZeroTransactions(Home &home,
         input.coinbase_data = *request.coinbase_data;
     }
     coinbase.inputs = {input};
+    // The quote claims DUST_LIMIT, the least a spendable coinbase output
+    // holds (C14c).
     auto destination = request.coinbase_destination;
-    destination.value = 0;
+    destination.value = home.p.ordinary.dust_limit;
     coinbase.outputs = {destination};
     std::vector<Transaction> transactions{coinbase};
     transactions.insert(transactions.end(), request.ordinary.begin(),
@@ -37,10 +39,10 @@ BlockPreview Quote(Home &home, const LocalBlockRequest &request) {
     BlockPreview quote;
     std::string error;
     Check(PreviewStoredBlockTemplate(
-              ZeroTransactions(home, request), request.time, {17, 1 << 20},
+              DustClaimTransactions(home, request), request.time, {17, 1 << 20},
               home.p.header, home.p.ordinary, home.p.monetary, home.p.cost,
               home.store, quote, error) == BlockPreviewResult::Ready,
-          "independent zero-claim preview: " + error);
+          "independent dust-claim preview: " + error);
     return quote;
 }
 void Abortable(Home &home) {
@@ -175,7 +177,8 @@ void SignedMatureParentChild() {
     Check(available >= 0 && available <= MonetaryInteger(UINT64_MAX),
           "real profile quote fits unsigned claim");
     Check(decoded.transactions[0].outputs[0].value ==
-                  available.convert_to<uint64_t>() &&
+                  available.convert_to<uint64_t>() +
+                      home.p.ordinary.dust_limit &&
               built.preview.monetary.actual_underclaim ==
                   quote.monetary.required_underclaim,
           "u64 maximum request claims exact authoritative entitlement minus "
@@ -190,21 +193,35 @@ void SignedMatureParentChild() {
               built.preview.monetary.total_fees == 10000,
           "fixed-width final claim preserves both preview cost quotes and "
           "monetary recurrence");
-    Check(Raw(home) == before, "zero preview plus final construction leave "
+    Check(Raw(home) == before, "dust preview plus final construction leave "
                                "every raw state key unchanged");
     auto capped = request;
     capped.max_claim = 100000;
     const auto limited = Build(home, capped);
     Check(Decode(limited, home.p).transactions[0].outputs[0].value == 100000,
           "explicit maximum claim cap");
-    auto zero = request;
-    zero.max_claim = 0;
-    const auto zero_built = Build(home, zero);
-    Check(Decode(zero_built, home.p).transactions[0].outputs[0].value == 0 &&
-              zero_built.preview.monetary.actual_underclaim ==
+    auto least = request;
+    least.max_claim = home.p.ordinary.dust_limit;
+    const auto least_built = Build(home, least);
+    Check(Decode(least_built, home.p).transactions[0].outputs[0].value ==
+                  home.p.ordinary.dust_limit &&
+              least_built.preview.monetary.actual_underclaim ==
                   quote.monetary.actual_underclaim,
-          "zero claim is a canonical spendable zero coinbase with full "
-          "underclaim");
+          "a DUST_LIMIT claim is the least spendable coinbase, with the "
+          "quote's underclaim");
+    {
+        // No spendable coinbase output may hold less (C14c).
+        auto below = request;
+        below.max_claim = home.p.ordinary.dust_limit - 1;
+        LocalBlockTemplate out;
+        std::string below_error;
+        Check(BuildLocalDiskBlockTemplate(
+                  below, Limits(), home.p.header, home.p.ordinary,
+                  home.p.monetary, home.p.cost, home.store, out,
+                  below_error) == LocalBlockBuildResult::InvalidTransactions &&
+                  below_error == "local coinbase claim below dust limit",
+              "a claim below DUST_LIMIT is refused: " + below_error);
+    }
     LocalBlockTemplate untouched;
     untouched.wire = {0x77};
     auto reversed = request;
@@ -242,7 +259,7 @@ void SignedMatureParentChild() {
 void InsufficientAndResourceRefusals() {
     Home bare(true);
     const auto request = Request(bare);
-    const auto transactions = ZeroTransactions(bare, request);
+    const auto transactions = DustClaimTransactions(bare, request);
     std::string error;
     std::vector<uint8_t> encoded;
     Check(EncodeTransaction(transactions[0], bare.p.ordinary.transaction,
@@ -335,7 +352,7 @@ void BuilderExceptionsAreClassified() {
 }
 void NonceBoundaries() {
     Home home;
-    auto block = Build(home, Request(home, 0));
+    auto block = Build(home, Request(home, home.p.ordinary.dust_limit));
     auto hard = block;
     hard.preview.header.bits =
         0x01010000; // Canonical target1, nonce-only fixture.
