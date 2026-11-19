@@ -61,6 +61,11 @@ void ValidateState(const MonetaryState &s) {
 uint64_t ShiftU64(uint64_t value, uint32_t shift) {
     return shift >= 64 ? 0 : value >> shift;
 }
+uint64_t CheckedSubsidy(uint64_t reserve, uint32_t shift, uint64_t tail) {
+    const Int subsidy = Int(BootstrapPayment(reserve, shift)) + tail;
+    Require(subsidy <= MAX_NATIVE_AMOUNT, "subsidy above MAX_MONEY");
+    return subsidy.convert_to<uint64_t>();
+}
 MonetaryState NextMonetaryRecord(const MonetaryProfile &profile,
                                  const MonetaryState &parent, const Int &work,
                                  const Int &account_block_cost,
@@ -160,14 +165,51 @@ uint64_t BlockSubsidy(const MonetaryProfile &profile,
     const uint64_t paid_tail =
         AbsoluteTail(profile, WorkInteger(parent.prev_work));
     Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
-    const uint64_t bootstrap =
-        parent.bootstrap_reserve == 0
-            ? 0
-            : std::max<uint64_t>(
-                  1, ShiftU64(parent.bootstrap_reserve, profile.boot_shift));
-    const Int subsidy = Int(bootstrap) + paid_tail;
-    Require(subsidy <= MAX_NATIVE_AMOUNT, "subsidy above MAX_MONEY");
-    return subsidy.convert_to<uint64_t>();
+    return CheckedSubsidy(parent.bootstrap_reserve, profile.boot_shift,
+                          paid_tail);
+}
+
+uint64_t BootstrapPayment(uint64_t reserve, uint32_t boot_shift) {
+    return reserve == 0 ? 0
+                        : std::max<uint64_t>(1, ShiftU64(reserve, boot_shift));
+}
+
+uint64_t BootstrapReserveAfter(uint64_t reserve, uint32_t boot_shift,
+                               uint64_t block_count) {
+    while (reserve != 0 && block_count != 0) {
+        const uint64_t payment = BootstrapPayment(reserve, boot_shift);
+        if (payment == 1) {
+            return reserve - std::min(reserve, block_count);
+        }
+        // For payment >= 2, a shift of fewer than 64 bits produced the
+        // payment. The reserve can pay it until that quotient changes.
+        const uint64_t band_start = payment << boot_shift;
+        const uint64_t run = (reserve - band_start) / payment + 1;
+        const uint64_t steps = std::min(run, block_count);
+        reserve -= steps * payment;
+        block_count -= steps;
+    }
+    return reserve;
+}
+
+uint64_t FeeIndexAncestorHeight(uint64_t candidate_height,
+                                uint64_t coinbase_maturity) {
+    Require(candidate_height != 0, "genesis has no ordinary transactions");
+    return candidate_height > coinbase_maturity
+               ? candidate_height - coinbase_maturity - 1
+               : 0;
+}
+
+FeeIndex SubsidyFeeIndex(const MonetaryProfile &profile,
+                         const MonetaryState &parent) {
+    return {BlockSubsidy(profile, parent), parent.prev_work};
+}
+
+FeeIndex SubsidyFeeIndex(const MonetaryProfile &profile,
+                         uint64_t bootstrap_reserve, const Hash &parent_work) {
+    const uint64_t tail = AbsoluteTail(profile, WorkInteger(parent_work));
+    return {CheckedSubsidy(bootstrap_reserve, profile.boot_shift, tail),
+            parent_work};
 }
 
 MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
