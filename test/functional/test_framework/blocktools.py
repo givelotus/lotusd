@@ -129,7 +129,7 @@ def get_block_subsidy(height: int) -> int:
 
 # The regtest variant of the development profile (network_profile.h).
 REGTEST_MIN_FEE_PER_KB = 1000
-REGTEST_TX_KNEE_SHIFT = 17
+REGTEST_TX_KNEE_SHIFT = 18
 REGTEST_EMA_MIN = 65536
 REGTEST_LINEAR_SHIFT = 64
 REGTEST_QUAD_SHIFT = 32
