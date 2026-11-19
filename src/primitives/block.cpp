@@ -1794,6 +1794,14 @@ lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
     if (block.vtx.empty()) {
         throw std::invalid_argument("block without coinbase");
     }
+    // C14c, for the coinbase and every ordinary transaction. Only the
+    // block's own transition checks it: the claim quotes build a coinbase
+    // shell whose values are not yet set.
+    for (const CTransactionRef &tx : block.vtx) {
+        if (V2NativeOutputBelowMinimum(*tx)) {
+            throw std::invalid_argument("native output below dust limit");
+        }
+    }
     const V2BlockMonetaryInputs inputs = CollectV2BlockMonetaryInputs(
         *block.vtx[0], std::span(block.vtx).subspan(1), tx_fees);
     if (expired_burned < Amount::zero()) {
@@ -1805,6 +1813,17 @@ lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
         inputs.coinbase_bytes, inputs.frame_prefix_bytes, inputs.block_cost,
         inputs.block_cost, expired_swept_count,
         lotus::v2::MonetaryInteger(expired_burned / SATOSHI));
+}
+
+bool V2NativeOutputBelowMinimum(const CTransaction &tx) {
+    if (tx.nVersion != 7) {
+        return false;
+    }
+    const uint64_t dust_limit = NodeV2MonetaryProfile().dust_limit;
+    return std::any_of(tx.vout.begin(), tx.vout.end(), [&](const CTxOut &out) {
+        return (out.nFlags & 0x03) == 0 &&
+               uint64_t(out.nValue / SATOSHI) < dust_limit;
+    });
 }
 
 Amount V2OrdinaryFeeFloor(const CTransaction &tx) {
