@@ -383,6 +383,11 @@ public:
     /** Requested historical bodies must be accepted by ABC before undo replay. */
     bool IsFastSyncBlockRequested(const BlockHash &hash) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** A peer answered notfound for this block's undo: it cannot send it
+     * in one message. If it is the undo in flight from that peer, ask the
+     * next peer at once, with no penalty. */
+    void BlockUndoNotFound(CNode &pfrom, const BlockHash &hash)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void BlockDataReceived(const BlockHash &hash)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** Called by the normal peer send loop, including while no reply arrives. */
@@ -592,6 +597,10 @@ private:
         uint64_t undo_in_flight_size{0};
         std::optional<uint64_t> undo_in_flight_spent;
         NodeId undo_in_flight_peer{-1};
+        //! Peers that answered notfound for the undo of undo_missed_hash:
+        //! not asked for it again, and not at fault.
+        BlockHash undo_missed_hash{};
+        std::set<NodeId> undo_missed_peers;
         std::optional<lotus::v2::BlockUndoMessage> pending_undo_for_block{};
         NodeId pending_undo_peer{-1};
         bool need_peel_block{false};

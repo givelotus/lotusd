@@ -10113,6 +10113,11 @@ void PeerManagerImpl::ProcessMessage(
                     tx_invs.emplace_back(inv.hash);
                     continue;
                 }
+                if (inv.IsMsgBlockUndo()) {
+                    m_v2_protocol_handler.BlockUndoNotFound(
+                        pfrom, BlockHash{inv.hash});
+                    continue;
+                }
                 if (inv.IsMsgProof()) {
                     if (!m_avalanche) {
                         continue;
