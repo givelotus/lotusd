@@ -20,6 +20,7 @@
 #include <lotus_v2/transaction.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
+#include <node/snapshot.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <sync.h>
@@ -517,16 +518,38 @@ void AbcV2ServiceExtension::SetService(
 void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
     // Each request takes the current service: while it is closed every route
     // answers index_unavailable.
+    const bool avalanche_enabled = bool(m_node.avalanche);
     lotus_v2::http::RegisterV2Routes(
-        router, [this]() -> std::optional<lotus_v2::http::V2HttpState> {
+        router,
+        [this,
+         avalanche_enabled]() -> std::optional<lotus_v2::http::V2HttpState> {
             std::shared_ptr<lotus_v2::V2Service> service = Service();
             if (!service) {
                 return std::nullopt;
             }
-            return lotus_v2::http::MakeV2HttpState(
+            auto state = lotus_v2::http::MakeV2HttpState(
                 *service, [this](ByteView data, uint8_t out[32]) {
                     m_host.Sha256(data, out);
                 });
+            if (avalanche_enabled && m_node.snapshot_publisher) {
+                state.chain_finality =
+                    [publisher = m_node.snapshot_publisher,
+                     chainman = m_node.chainman.get()]()
+                    -> std::optional<lotus_v2::http::ChainFinality> {
+                    const auto snapshot = publisher->Load();
+                    if (!snapshot || !snapshot->chain_valid ||
+                        snapshot->chainman_ptr != chainman ||
+                        snapshot->height < 0) {
+                        return std::nullopt;
+                    }
+                    return lotus_v2::http::ChainFinality{
+                        .tip = {HashArray(snapshot->best_block_hash),
+                                uint64_t(snapshot->height)},
+                        .finalized_height = snapshot->avalanche_finalized_height,
+                    };
+                };
+            }
+            return state;
         });
 }
 
