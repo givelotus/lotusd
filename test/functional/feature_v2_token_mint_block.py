@@ -9,7 +9,8 @@ input. The test mines a transaction that spends a native coin and mints a
 token, then checks that the node stays up, that the block and its undo are
 written, that invalidating the block restores the spent coin and removes
 the token output, that reconnecting it restores the token output, and that
-the node reads the block back after a restart.
+the node reads the block back after a restart. getblock and gettxout show
+each output's V2 fields, with its value in atoms as an integer.
 """
 
 import struct
@@ -93,6 +94,27 @@ class V2TokenMintBlockTest(BitcoinTestFramework):
         assert mint_txid in node.getblock(block_hash)["tx"]
         assert node.gettxout(mint_txid, 1) is not None
         assert node.gettxout(cb_txid, 0) is None
+
+        self.log.info("getblock and gettxout show each V2 output's fields")
+        tx2 = [t for t in node.getblock(block_hash, 2)["tx"] if t["txid"] == mint_txid][0]
+        native = {
+            "flags": 0,
+            "value": value - FEE,
+            "has_token": False,
+            "is_burn": False,
+            "has_state": False,
+            "branches": [root.hex()],
+            "paths": [[0]],
+        }
+        token = dict(
+            native, flags=1, value=MINT_AMOUNT, has_token=True, token_id=token_id.hex()
+        )
+        assert_equal(tx2["vout"][0]["v2"], native)
+        assert_equal(tx2["vout"][1]["v2"], token)
+        assert_equal(node.gettxout(mint_txid, 0)["v2"], native)
+        assert_equal(node.gettxout(mint_txid, 1)["v2"], token)
+        # Atoms are JSON integers, never floats.
+        assert isinstance(node.gettxout(mint_txid, 1)["v2"]["value"], int)
 
         self.log.info("Reports read the undo: a mint input has no prevout")
         block = node.getblock(block_hash, 3)
