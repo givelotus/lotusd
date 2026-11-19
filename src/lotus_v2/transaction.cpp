@@ -500,7 +500,11 @@ bool ComputeTransactionIdentities(const Transaction &tx,
         if (n_in != 1 || tx.inputs[0].flags != 2 || tx.lock != 0 ||
             tx.outputs.empty() ||
             std::any_of(tx.outputs.begin(), tx.outputs.end(),
-                        [](const Output &o) { return o.HasToken(); })) {
+                        [](const Output &o) {
+                            // A coinbase runs no script: it can neither
+                            // mint a token nor authorize a state root.
+                            return o.HasToken() || o.HasState();
+                        })) {
             error = "coinbase shape";
             return false;
         }
