@@ -148,15 +148,15 @@ void BenchStreamDecompress(benchmark::Bench &bench, size_t bytes) {
 
 /**
  * p2p-zstd-v1: the WebSocket bridge's receive decode (PumpWebSocketToLocal):
- * the message arrives in reads of MAX_BRIDGE_CHUNK, each decoded in 64-byte
- * slices (DECOMPRESS_SLICE) whose output is collected and written in turn.
+ * the message arrives in reads of MAX_BRIDGE_CHUNK, each decoded whole, one
+ * ZSTD_DStreamOutSize() output buffer per step, written in turn.
  */
 void BenchBridgeDecompress(benchmark::Bench &bench, size_t bytes) {
     const auto &f{GetFixture(bytes)};
     std::vector<uint8_t> wire;
     P2PZstdSession{true}.CompressFrame(f.message, wire);
     Setup(bench, f);
-    std::vector<uint8_t> plain;
+    std::vector<uint8_t> plain(ZSTD_DStreamOutSize());
     bench.run([&] {
         P2PZstdSession session{true};
         const Span<const uint8_t> all{wire};
@@ -164,16 +164,12 @@ void BenchBridgeDecompress(benchmark::Bench &bench, size_t bytes) {
         for (size_t at{0}; at < all.size(); at += MAX_BRIDGE_CHUNK) {
             const auto got{
                 all.subspan(at, std::min(MAX_BRIDGE_CHUNK, all.size() - at))};
-            for (size_t off{0}; off < got.size();) {
-                const size_t take{std::min<size_t>(64, got.size() - off)};
-                plain.clear();
-                session.DecompressFrame(got.subspan(off, take),
-                                        [&](Span<const uint8_t> c) {
-                                            plain.insert(plain.end(),
-                                                         c.begin(), c.end());
-                                        });
-                total += plain.size();
-                off += take;
+            ZSTD_inBuffer input{got.data(), got.size(), 0};
+            bool done{false};
+            while (!done) {
+                size_t produced{0};
+                done = session.DecompressStep(input, plain, produced);
+                total += produced;
             }
         }
         assert(total == f.message.size());
