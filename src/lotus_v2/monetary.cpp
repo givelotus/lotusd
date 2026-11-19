@@ -95,6 +95,47 @@ Int Isqrt(const Int &n) {
         x = std::move(next);
     }
 }
+
+enum class FeeRounding { Down, Up };
+
+Int RoundPowerOfTwo(const Int &value, uint32_t shift, FeeRounding rounding) {
+    // Checking the least significant set bit avoids constructing 2^shift.
+    const bool increment = rounding == FeeRounding::Up && value != 0 &&
+                           boost::multiprecision::lsb(value) < shift;
+    return (value >> shift) + increment;
+}
+
+Int IndexedLinear(const Int &value, const FeeIndex &index,
+                  const MonetaryProfile &profile, FeeRounding rounding) {
+    const Int work = WorkInteger(index.parent_work);
+    Require(work != 0, "zero fee index work");
+    // The price shifts in the specified profile keep this numerator in
+    // u384. A caller with a different profile must still meet that bound.
+    const Int numerator =
+        value * value * index.subsidy * WorkInteger(profile.genesis_work);
+    Range(numerator, U384, "fee index numerator width");
+    const Int radicand = numerator / work / profile.genesis_tail;
+    const Int root = Isqrt(radicand);
+    return root + (rounding == FeeRounding::Up && root * root < radicand);
+}
+
+Int Concentration(const Int &cost, uint64_t subsidy,
+                  const MonetaryProfile &profile, FeeRounding rounding) {
+    const Int fixed = RoundPowerOfTwo(cost * cost, profile.quad_shift, rounding);
+    if (cost <= profile.ema_min) return fixed;
+
+    const Int excess = cost - profile.ema_min;
+    const Int numerator = Int(subsidy) * excess * excess;
+    const Int denominator = Int(profile.ema_min) * profile.ema_min;
+    const Int subsidy_floor = numerator / denominator;
+    const Int subsidy_component = subsidy_floor +
+        (rounding == FeeRounding::Up && subsidy_floor * denominator < numerator);
+    return std::max(fixed, subsidy_component);
+}
+
+Int TokenBurn(uint64_t dust_limit, uint32_t token_outputs) {
+    return Int(2) * dust_limit * token_outputs;
+}
 } // namespace
 
 uint64_t AbsoluteTail(const MonetaryProfile &profile, const MonetaryInteger &work) {
@@ -183,6 +224,38 @@ MonetaryInteger RequiredBlockBurn(const MonetaryInteger &block_cost,
     Range(block_cost, U128, "block cost width");
     return ((block_cost * std::max(ema, profile.ema_min)) >> profile.linear_shift) +
            ((block_cost * block_cost) >> profile.quad_shift);
+}
+
+uint64_t IndexedByteFee(uint64_t serialized_bytes, const FeeIndex &byte_index,
+                        const MonetaryProfile &profile) {
+    ValidateProfile(profile);
+    return AsU64(IndexedLinear(ByteFee(serialized_bytes, profile), byte_index,
+                               profile, FeeRounding::Up),
+                 "indexed byte fee width");
+}
+
+MonetaryInteger IndexedOrdinaryFeeFloor(uint64_t serialized_bytes,
+                                       uint32_t token_outputs,
+                                       const FeeIndex &byte_index,
+                                       const MonetaryProfile &profile) {
+    return std::max(Int(IndexedByteFee(serialized_bytes, byte_index, profile)),
+                    TokenBurn(profile.dust_limit, token_outputs));
+}
+
+MonetaryInteger IndexedRequiredBlockBurn(
+    const MonetaryInteger &own_cost, const MonetaryInteger &block_cost,
+    uint64_t ema, const FeeIndex &cu_index, const MonetaryProfile &profile) {
+    ValidateProfile(profile);
+    Require(profile.ema_min > 0, "zero minimum EMA");
+    Range(block_cost, U64, "indexed block cost width");
+    Range(own_cost, block_cost, "own cost exceeds block cost");
+    const uint64_t price = std::max(ema, profile.ema_min);
+    const Int own_linear = (own_cost * price) >> profile.linear_shift;
+    const Int ordinary_linear =
+        ((block_cost - own_cost) * price) >> profile.linear_shift;
+    return own_linear +
+           IndexedLinear(ordinary_linear, cu_index, profile, FeeRounding::Down) +
+           Concentration(block_cost, cu_index.subsidy, profile, FeeRounding::Down);
 }
 
 MonetaryOrdinaryTx AccountValidatedOrdinary(
