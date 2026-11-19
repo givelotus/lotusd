@@ -130,7 +130,7 @@ BOOST_AUTO_TEST_CASE(every_route_serves_schema_and_exact_native_facts) {
             BOOST_CHECK_EQUAL(Str(At(v, "snapshot", "genesis")), HexFill(2));
             BOOST_CHECK_EQUAL(Str(At(v, "snapshot", "height")), "0");
             BOOST_CHECK(Bool(At(v, "coverage", "complete")));
-            BOOST_CHECK_EQUAL(Str(At(v, "snapshot_token")).size(), 322u);
+            BOOST_CHECK_EQUAL(Str(At(v, "snapshot_token")).size(), 340u);
         }
     }
     for (const std::string kind : {"outputs", "utxos"}) {
@@ -163,6 +163,122 @@ BOOST_AUTO_TEST_CASE(every_route_serves_schema_and_exact_native_facts) {
     // u64::MAX * 2 as u128
     BOOST_CHECK_EQUAL(Str(At(asset, "data", "items", 0, "output_units")),
                       "36893488147419103230");
+}
+
+BOOST_AUTO_TEST_CASE(confirmed_records_require_explicit_finality) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->node_anchor = FixedAnchor(Stamp(4, 2, child.anchor));
+    const Router app = f.MakeRouter();
+
+    const JsonNode blocks = Value(Get(app, "/blocks"));
+    BOOST_CHECK(!Bool(At(blocks, "data", "items", 0, "is_final")));
+    BOOST_CHECK(!Bool(At(blocks, "data", "items", 1, "is_final")));
+
+    const JsonNode genesis = Value(Get(app, "/blocks/by-height/0"));
+    BOOST_CHECK_EQUAL(Str(At(genesis, "data", "confirmations")), "2");
+    BOOST_CHECK(!Bool(At(genesis, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(genesis, "data", "finality")), "unknown");
+    const JsonNode tx = Value(Get(app, "/transactions/by-id/" + HexFill(4)));
+    BOOST_CHECK_EQUAL(Str(At(tx, "data", "confirmations")), "2");
+    BOOST_CHECK(!Bool(At(tx, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(tx, "data", "finality")), "unknown");
+}
+
+BOOST_AUTO_TEST_CASE(finality_is_bounded_by_the_same_confirmed_chain) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    const CommittedBlock tip =
+        TestBlock(child.anchor, 11, 22, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->db->db.Connect(tip);
+    f.state->node_anchor = FixedAnchor(Stamp(6, 3, tip.anchor));
+    const Router app = f.MakeRouter();
+
+    ChainFinality observation{tip.anchor, 1};
+    f.state->chain_finality = [&] { return observation; };
+    BOOST_CHECK(Bool(At(Value(Get(app, "/status")), "capabilities", "finality")));
+    const JsonNode blocks = Value(Get(app, "/blocks"));
+    BOOST_CHECK(!Bool(At(blocks, "data", "items", 0, "is_final")));
+    BOOST_CHECK(Bool(At(blocks, "data", "items", 1, "is_final")));
+    BOOST_CHECK(Bool(At(blocks, "data", "items", 2, "is_final")));
+    const JsonNode block = Value(Get(app, "/blocks/" + HexFill(10)));
+    BOOST_CHECK(Bool(At(block, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(block, "data", "finality")), "finalized");
+    const JsonNode transactions =
+        Value(Get(app, "/blocks/" + HexFill(10) + "/transactions"));
+    BOOST_CHECK(Bool(At(transactions, "data", "items", 0, "is_final")));
+    const std::string tx_path = "/transactions/by-id/" + HexFill(20);
+    const JsonNode tx = Value(Get(app, tx_path));
+    BOOST_CHECK(Bool(At(tx, "data", "is_final")));
+    BOOST_CHECK_EQUAL(Str(At(tx, "data", "finality")), "finalized");
+    BOOST_CHECK(Bool(At(Value(Get(app, "/transactions/by-hash/" + HexFill(21))),
+                        "data", "is_final")));
+    BOOST_CHECK(!Bool(At(Value(Get(app, "/transactions/by-id/" + HexFill(22))),
+                         "data", "is_final")));
+
+    observation.tip.block_id = B32(99);
+    BOOST_CHECK(!Bool(At(Value(Get(app, tx_path)), "data", "is_final")));
+    observation = {tip.anchor, tip.anchor.height + 1};
+    BOOST_CHECK(!Bool(At(Value(Get(app, tx_path)), "data", "is_final")));
+    observation = {tip.anchor, std::nullopt};
+    BOOST_CHECK(!Bool(At(Value(Get(app, tx_path)), "data", "is_final")));
+
+    int observations = 0;
+    f.state->chain_finality = [&] {
+        return ChainFinality{tip.anchor,
+                             observations++ == 0 ? std::optional<uint64_t>(1)
+                                                 : std::nullopt};
+    };
+    BOOST_CHECK_EQUAL(Get(app, tx_path).status, 503);
+}
+
+BOOST_AUTO_TEST_CASE(same_tip_finality_changes_invalidate_pins) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->node_anchor = FixedAnchor(Stamp(4, 2, child.anchor));
+    ChainFinality observation{child.anchor, std::nullopt};
+    f.state->chain_finality = [&] { return observation; };
+    const Router app = f.MakeRouter();
+    const std::string detail_path = "/blocks/by-height/0";
+
+    const JsonNode before = Value(Get(app, "/blocks?page_size=1"));
+    const std::string old_token = Str(At(before, "snapshot_token"));
+    const std::string cursor = Str(At(before, "data", "next_cursor"));
+    const HttpResponse pinned_before =
+        Get(app, detail_path + "?snapshot_token=" + old_token);
+    BOOST_REQUIRE_EQUAL(pinned_before.status, 200);
+    BOOST_CHECK(!Bool(At(Value(pinned_before), "data", "is_final")));
+
+    observation.finalized_height = 0;
+    const HttpResponse stale_detail =
+        Get(app, detail_path + "?snapshot_token=" + old_token);
+    BOOST_CHECK_EQUAL(stale_detail.status, 409);
+    BOOST_CHECK_EQUAL(Code(stale_detail), "stale_snapshot");
+    const HttpResponse stale_page = Get(app, "/blocks?cursor=" + cursor);
+    BOOST_CHECK_EQUAL(stale_page.status, 409);
+    BOOST_CHECK_EQUAL(Code(stale_page), "stale_cursor");
+
+    const JsonNode current = Value(Get(app, detail_path));
+    const std::string new_token = Str(At(current, "snapshot_token"));
+    BOOST_CHECK_NE(new_token, old_token);
+    BOOST_CHECK(Bool(At(current, "data", "is_final")));
+    const HttpResponse current_pin =
+        Get(app, detail_path + "?snapshot_token=" + new_token);
+    BOOST_REQUIRE_EQUAL(current_pin.status, 200);
+    BOOST_CHECK(Bool(At(Value(current_pin), "data", "is_final")));
+
+    observation.finalized_height.reset();
+    const HttpResponse cleared =
+        Get(app, detail_path + "?snapshot_token=" + new_token);
+    BOOST_CHECK_EQUAL(cleared.status, 409);
+    BOOST_CHECK_EQUAL(Code(cleared), "stale_snapshot");
+    BOOST_CHECK(!Bool(At(Value(Get(app, detail_path)), "data", "is_final")));
 }
 
 BOOST_AUTO_TEST_CASE(output_fields_expose_state_roots) {
@@ -443,14 +559,23 @@ BOOST_AUTO_TEST_CASE(status_bytes_and_snapshot_token_layout) {
             "\"request_bytes\":\"32768\",\"response_bytes\":\"262144\","
             "\"wire_chunk_bytes\":\"32768\"},\"ready\":true,\"reason\":"
             "\"ready\",\"service_epoch\":\"06060606060606060606060606060606\"}");
-    // version, epoch, generation BE, chain, genesis, profile, tip, height BE
+    // Version, epoch, generation BE, chain, genesis, profile, tip, height BE,
+    // finality presence and height BE.
+    const std::string common = "06060606060606060606060606060606"
+                               "0000000000000001" +
+                               HexFill(1) + HexFill(2) + HexFill(3) +
+                               HexFill(2) + "0000000000000000";
     const std::string token =
         Str(At(Value(Get(app, "/blocks")), "snapshot_token"));
-    BOOST_CHECK_EQUAL(token, "01"
-                             "06060606060606060606060606060606"
-                             "0000000000000001" +
-                                 HexFill(1) + HexFill(2) + HexFill(3) +
-                                 HexFill(2) + "0000000000000000");
+    BOOST_CHECK_EQUAL(token, "02" + common + "000000000000000000");
+    const HttpResponse legacy_pin =
+        Get(app, "/blocks?snapshot_token=01" + common);
+    BOOST_CHECK_EQUAL(legacy_pin.status, 409);
+    BOOST_CHECK_EQUAL(Code(legacy_pin), "stale_snapshot");
+    BOOST_CHECK_EQUAL(
+        Get(app, "/blocks?snapshot_token=02" + common + "000000000000000001")
+            .status,
+        400);
     // Unknown authority and missing service.
     f.state->node_anchor = nullptr;
     const JsonNode unknown = Value(Get(app, "/status"));
