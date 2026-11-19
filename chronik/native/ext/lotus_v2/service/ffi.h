@@ -93,7 +93,7 @@ struct NativeTx {
     /** Block file number (blkNNNNN.dat) holding the transaction. */
     uint32_t file_num = 0;
     /** Byte offset of the serialized transaction in that file. */
-    uint32_t data_pos = 0;
+    uint64_t data_pos = 0;
 };
 
 struct NativeBlock {

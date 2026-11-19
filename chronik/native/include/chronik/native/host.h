@@ -85,9 +85,9 @@ public:
      * CompactSize(n_tx), witness-aware sizes).
      */
     virtual Block LoadBlock(const BlockInfo &) const = 0;
-    virtual Tx LoadTx(uint32_t file_num, uint32_t data_pos,
-                      uint32_t undo_pos) const = 0;
-    virtual Bytes LoadRawTx(uint32_t file_num, uint32_t data_pos) const = 0;
+    virtual Tx LoadTx(uint32_t file_num, uint64_t data_pos,
+                      uint64_t undo_pos) const = 0;
+    virtual Bytes LoadRawTx(uint32_t file_num, uint64_t data_pos) const = 0;
 
     // ---- mempool / relay ----
     /** Accepts trailing bytes, like Rust TxMut::deser */
