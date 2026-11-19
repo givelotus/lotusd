@@ -1958,6 +1958,12 @@ bool MemPoolAccept::FinalizeDeferredPreChecks(ATMPArgs &args, Workspace &ws) {
     TxValidationState &state = ws.m_state;
     const unsigned int nSize = tx.GetTotalSize();
 
+    // No block may hold a spendable native output below DUST_LIMIT (C14c).
+    if (V2NativeOutputBelowMinimum(tx)) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-vout-dust");
+    }
+
     // No block may hold a transaction paying less than the consensus fee
     // floor, so the mempool doesn't take one either, whatever its priority.
     if (const Amount floor{V2OrdinaryFeeFloor(tx)}; ws.m_base_fees < floor) {
@@ -4220,6 +4226,9 @@ CheckBlockMonetary(const CBlock &block,
         const std::string rule = error.what();
         if (rule == "ordinary fee floor") {
             return std::make_pair("bad-txns-fee-floor", rule);
+        }
+        if (rule == "native output below dust limit") {
+            return std::make_pair("bad-txns-vout-dust", rule);
         }
         if (rule == "coinbase overclaim") {
             return std::make_pair("bad-cb-amount", rule);

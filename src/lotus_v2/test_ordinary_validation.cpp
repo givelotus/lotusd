@@ -560,6 +560,43 @@ void AmountLimits() {
     }
 }
 
+// C14c: every spendable native output holds at least DUST_LIMIT. Burn
+// outputs, whose value is destroyed, and token outputs (C14a) are exempt.
+void NativeOutputMinimum() {
+    const auto profile = Profile();
+    std::string error;
+    for (const uint64_t value : {uint64_t{0}, uint64_t{1}, profile.dust_limit - 1}) {
+        Fixture fixture;
+        fixture.tx.outputs[0].value = value;
+        OrdinaryCandidateEffects effects;
+        CHECK(!CheckOrdinaryCandidate(fixture.tx, profile, fixture.chain,
+                                      fixture.view, effects, error));
+        CHECK(error == "native output below dust limit");
+        RejectWithoutMutation(fixture.tx, profile, fixture.view, fixture.chain);
+    }
+    {
+        Fixture fixture;
+        fixture.tx.outputs[0].value = profile.dust_limit;
+        OrdinaryCandidateEffects effects;
+        if (!CheckOrdinaryCandidate(fixture.tx, profile, fixture.chain,
+                                    fixture.view, effects, error))
+            throw std::runtime_error("output of DUST_LIMIT: " + error);
+    }
+    {
+        // A zero-value burn and a one-atom token output are valid.
+        Fixture fixture;
+        Output burn = Native(0);
+        burn.flags = 2;
+        burn.paths.clear();
+        fixture.tx.outputs.push_back(burn);
+        fixture.tx.outputs[1].value = 1;
+        OrdinaryCandidateEffects effects;
+        if (!CheckOrdinaryCandidate(fixture.tx, profile, fixture.chain,
+                                    fixture.view, effects, error))
+            throw std::runtime_error("zero burn, one-atom token: " + error);
+    }
+}
+
 int main() {
     ProfileCountCaps();
     StateOutputPostCheck();
@@ -571,5 +608,6 @@ int main() {
     WideNativeAggregates();
     CompilerMintAndTransfer();
     AmountLimits();
+    NativeOutputMinimum();
     std::cout << "V2 ordinary candidate checks and atomic application pass\n";
 }
