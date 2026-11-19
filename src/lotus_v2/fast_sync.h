@@ -218,10 +218,15 @@ bool DecodeGetBlockUndoRequest(const std::vector<uint8_t> &bytes,
                                GetBlockUndoRequest &out,
                                std::string &error);
 
+// max_prior_spent_coins bounds the spent coins: the caller derives it from
+// the block the undo is for (the coins its inputs spend when its body is at
+// hand, otherwise what its committed size can hold).
 bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
+                            uint64_t max_prior_spent_coins,
                             std::vector<uint8_t> &out,
                             std::string &error);
 bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
+                            uint64_t max_prior_spent_coins,
                             BlockUndoMessage &out,
                             std::string &error);
 
