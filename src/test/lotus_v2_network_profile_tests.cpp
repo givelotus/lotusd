@@ -55,7 +55,8 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
     BOOST_CHECK_EQUAL(c.genesis_tail, 5'000'000'000U);
     BOOST_CHECK(Work(c.genesis_work) == WorkForBits(0x207fffff));
     BOOST_CHECK(Work(c.genesis_work) == 2);
-    BOOST_CHECK_EQUAL(*c.tx_knee_shift, 17U);
+    // The development profile's knee (revision of 2026-11-18), as on Set A.
+    BOOST_CHECK_EQUAL(*c.tx_knee_shift, 18U);
     BOOST_CHECK_EQUAL(*c.ema_shift, 10U);
     BOOST_CHECK_EQUAL(*c.initial_ema, 65'536U);
     BOOST_CHECK_EQUAL(*c.ema_min, 65'536U);
@@ -92,7 +93,8 @@ BOOST_AUTO_TEST_CASE(mainnet_and_testnet_use_set_a) {
         BOOST_CHECK_EQUAL(c->genesis_tail, 378 * uint64_t(COIN / SATOSHI));
         BOOST_CHECK(Work(c->genesis_work) == WorkForBits(0x1a280830));
         BOOST_CHECK(Work(c->genesis_work) == 1'800'000'641'450'944);
-        BOOST_CHECK_EQUAL(*c->tx_knee_shift, 17U);
+        // The approved knee (P05): 2^18 = 262,144 cu.
+        BOOST_CHECK_EQUAL(*c->tx_knee_shift, 18U);
         BOOST_CHECK_EQUAL(*c->ema_shift, 10U);
         BOOST_CHECK_EQUAL(c->min_fee_per_kb, 1'000U);
         BOOST_CHECK_EQUAL(c->dust_limit, 546U);
@@ -229,6 +231,18 @@ BOOST_AUTO_TEST_CASE(set_a_tail_follows_work_without_a_clip) {
     // 32 times the genesis tail at 1024 W_g, 64 times at 4096 W_g.
     BOOST_CHECK_EQUAL(AbsoluteTail(profile, 1024 * w_g), 12'096'000'000U);
     BOOST_CHECK_EQUAL(AbsoluteTail(profile, 4096 * w_g), 24'192'000'000U);
+}
+
+// C24: C_tx = L + ((L * L) >> S_tx_knee). At the approved knee of 18 a
+// transaction of L = 2^18 cu pays twice its linear cost, and L = 2^22 pays
+// 17 times (the constants audit's example).
+BOOST_AUTO_TEST_CASE(set_a_transaction_cost_uses_knee_18) {
+    const MonetaryProfile profile = SetAIssuanceProfile();
+    BOOST_CHECK_EQUAL(TransactionEffectiveCost(uint64_t{1} << 18, profile),
+                      uint64_t{1} << 19);
+    BOOST_CHECK_EQUAL(TransactionEffectiveCost(uint64_t{1} << 22, profile),
+                      17 * (uint64_t{1} << 22));
+    BOOST_CHECK_EQUAL(TransactionEffectiveCost(1000, profile), 1003U);
 }
 
 // TODO(constants audit X16): the specification does not yet say what happens
