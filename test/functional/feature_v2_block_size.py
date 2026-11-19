@@ -10,6 +10,8 @@ than any `-excessiveblocksize` setting, is valid.
 """
 
 from decimal import Decimal
+import http.client
+import urllib.parse
 
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.messages import CTxOut, ToHex
@@ -65,6 +67,24 @@ class V2BlockSizeTest(BitcoinTestFramework):
         assert len(block.serialize()) > 2_000_000
         assert_equal(node.submitblock(ToHex(block)), None)
         assert_equal(node.getbestblockhash(), block.hash_hex)
+
+        self.log.info("submitblock takes a block above every size setting")
+        # The HTTP body limit followed -excessiveblocksize (32 MiB plus twice
+        # the setting): this block's hex was refused with 413.
+        block = self.mine(node, [padded_tx(wallet, 90) for _ in range(37)])
+        hex_block = ToHex(block)
+        assert len(hex_block) > 0x02000000 + 2 * 2_000_000
+        assert_equal(node.submitblock(hex_block), None)
+        assert_equal(node.getbestblockhash(), block.hash_hex)
+
+        self.log.info("Without credentials the body limit stays 32 MiB")
+        url = urllib.parse.urlparse(node.url)
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=60)
+        conn.putrequest("POST", "/")
+        conn.putheader("Content-Length", str(0x02000000 + 1))
+        conn.endheaders()
+        assert_equal(conn.getresponse().status, 413)
+        conn.close()
 
         self.log.info("-reindex reads the large blocks back from the block files")
         tip = node.getbestblockhash()
