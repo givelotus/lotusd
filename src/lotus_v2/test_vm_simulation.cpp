@@ -338,7 +338,7 @@ void AssumedSignatures() {
     script.insert(script.end(), {0x00, 0xbd}); // CHECKDATASIG, BIP-340
     const auto draft = Draft({script});
     const auto verify = EvaluateVmSimulated(draft, {});
-    CHECK(verify.invocations[0].error == "CHECKSIG NULLFAIL" &&
+    CHECK(verify.invocations[0].error == "CHECKSIGVERIFY false" &&
           verify.signing_requests.empty());
     SimOptions assume;
     assume.signatures = SimSignatures::AssumeValid;
