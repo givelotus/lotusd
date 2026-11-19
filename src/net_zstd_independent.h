@@ -61,6 +61,15 @@ std::vector<uint8_t> CompressP2PIndependent(Span<const uint8_t> header,
                                             Span<const uint8_t> payload);
 
 /**
+ * Whether a zstd frame (magic first) declares a window of at most
+ * 2^P2P_ZSTD_MAX_WINDOW_LOG. libzstd may skip its window allocation for a
+ * complete single-segment frame, so decoders check the declared window
+ * before allocating any output, as well as limiting the decoder
+ * (ZSTD_d_windowLogMax). False for a frame too short for its header.
+ */
+bool P2PZstdFrameWindowWithinLimit(Span<const uint8_t> zstd_frame);
+
+/**
  * Decode an independent frame, appending the P2P bytes to `out`. Rejects
  * (std::runtime_error) unknown format/dictionary versions, frames without a
  * content size or whose content size exceeds `maximum`, windows above
