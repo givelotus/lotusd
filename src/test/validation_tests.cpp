@@ -106,7 +106,7 @@ BOOST_AUTO_TEST_CASE(validation_load_external_block_file) {
     const CChainParams &chainparams = m_node.chainman->GetParams();
 
     // serialization format is:
-    // message start magic, size of block, block
+    // message start magic, u64 size of block, block
 
     size_t nwritten = fwrite(std::begin(chainparams.DiskMagic()),
                              CMessageHeader::MESSAGE_START_SIZE, 1, fp);
@@ -122,7 +122,7 @@ BOOST_AUTO_TEST_CASE(validation_load_external_block_file) {
 
     BOOST_CHECK(GetSerializeSize(block) > 2 * MAX_TX_SIZE);
 
-    unsigned int size = GetSerializeSize(block);
+    const uint64_t size = GetSerializeSize(block);
     AutoFile outs{fp};
     outs << size;
     outs << block;
