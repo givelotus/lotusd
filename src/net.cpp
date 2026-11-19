@@ -1607,8 +1607,9 @@ Span<const SolicitedReplyKind> ReplyKindsOf(const std::string &msg_type) {
 // The fast-sync messages' structure (fast_sync.h; their encoders are
 // EncodeUtxoShardMessage and EncodeBlockUndoMessage).
 constexpr uint64_t HASH_BYTES{sizeof(lotus::v2::Hash)};
-constexpr uint64_t MONETARY_STATE_BYTES{std::tuple_size_v<
-    decltype(lotus::v2::BlockUndoMessage::parent_monetary_state)>};
+//! The longest parent monetary record a blockundo carries.
+constexpr uint64_t MONETARY_STATE_BYTES{
+    lotus::v2::MOVING_REFERENCE_MONETARY_BYTES};
 constexpr uint64_t SHARD_PREFIX_BYTES{
     sizeof(decltype(lotus::v2::UtxoShardMessage::prefix_depth)) +
     sizeof(decltype(lotus::v2::UtxoShardMessage::prefix_bits))};
@@ -1649,13 +1650,22 @@ uint64_t MaxUtxoShardReplyBytes() {
 }
 
 uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins) {
-    // id, parent monetary state, the spent coins and the swept coins.
-    spent_coins = std::min<uint64_t>(spent_coins, lotus::v2::kMaxBlockUndoCoins);
-    const uint64_t bytes{
+    // id, parent monetary state, the spent coins and the swept coins. Only
+    // the frame caps it (a count that large saturates first).
+    const uint64_t fixed{
         HASH_BYTES + MONETARY_STATE_BYTES + MAX_COMPACT_SIZE_BYTES +
-        CoinsBytes(spent_coins) + MAX_COMPACT_SIZE_BYTES +
+        MAX_COMPACT_SIZE_BYTES +
         SweptCoinsBytes(lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK)};
-    return std::min(bytes, MAX_SOLICITED_PAYLOAD_LENGTH);
+    if (spent_coins > MAX_SOLICITED_PAYLOAD_LENGTH / CoinsBytes(1)) {
+        return MAX_SOLICITED_PAYLOAD_LENGTH;
+    }
+    return std::min(fixed + CoinsBytes(spent_coins),
+                    MAX_SOLICITED_PAYLOAD_LENGTH);
+}
+
+bool CanFrameBlockUndo(uint64_t prior_spent_coins) {
+    return lotus::v2::MinBlockUndoMessageBytes(prior_spent_coins) <=
+           MAX_SOLICITED_PAYLOAD_LENGTH;
 }
 
 uint64_t MaxBlockUndoReplyBytes(uint64_t block_size) {
