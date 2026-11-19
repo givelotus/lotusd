@@ -140,7 +140,7 @@ BOOST_AUTO_TEST_CASE(every_route_serves_schema_and_exact_native_facts) {
         if (path != "/status") {
             BOOST_CHECK_EQUAL(Str(At(jv, "snapshot", "height")), "0");
             BOOST_CHECK(Bool(At(jv, "coverage", "complete")));
-            BOOST_CHECK_EQUAL(Str(At(jv, "snapshot_token")).size(), 322u);
+            BOOST_CHECK_EQUAL(Str(At(jv, "snapshot_token")).size(), 340u);
         }
     }
 
@@ -493,15 +493,29 @@ BOOST_AUTO_TEST_CASE(status_fields_and_snapshot_token_layout) {
     BOOST_CHECK_EQUAL(st.limits().request_bytes(), 32768u);
     BOOST_CHECK_EQUAL(st.limits().response_bytes(), 262144u);
 
-    // version, epoch, generation BE, chain, genesis, profile, tip, height BE
+    // Without a finality source the capability is off.
+    BOOST_CHECK(!st.capabilities().finality());
+
+    // Version, epoch, generation BE, chain, genesis, profile, tip, height BE,
+    // then whether a block is finalized and through which height BE.
+    const std::string common = "06060606060606060606060606060606"
+                               "0000000000000001" +
+                               HexFill(1) + HexFill(2) + HexFill(3) +
+                               HexFill(2) + "0000000000000000";
     const std::string token =
         DecodeProto<proto::LotusBlocksResponse>(Get(app, "/explorer/blocks"))
             .snapshot_token();
-    BOOST_CHECK_EQUAL(token, "01"
-                             "06060606060606060606060606060606"
-                             "0000000000000001" +
-                                 HexFill(1) + HexFill(2) + HexFill(3) +
-                                 HexFill(2) + "0000000000000000");
+    BOOST_CHECK_EQUAL(token, "02" + common + "000000000000000000");
+    // A token of the earlier layout is stale, not malformed.
+    const HttpResponse earlier_pin =
+        Get(app, "/explorer/blocks?snapshot_token=01" + common);
+    BOOST_CHECK_EQUAL(earlier_pin.status, 409);
+    BOOST_CHECK_EQUAL(Code(earlier_pin), "stale_snapshot");
+    // No finalized block, yet a height: malformed.
+    BOOST_CHECK_EQUAL(Get(app, "/explorer/blocks?snapshot_token=02" + common +
+                                   "000000000000000001")
+                          .status,
+                      400);
 
     // Unknown authority and missing service.
     f.state->node_anchor = nullptr;
@@ -516,6 +530,136 @@ BOOST_AUTO_TEST_CASE(status_fields_and_snapshot_token_layout) {
     BOOST_CHECK_EQUAL(closed_err.code(), "index_unavailable");
     BOOST_CHECK(!closed_err.has_snapshot());
     BOOST_CHECK(!closed_err.has_coverage());
+}
+
+std::string BlockFinality(const HttpResponse &r) {
+    return DecodeProto<proto::LotusBlockResponse>(r).block().finality();
+}
+
+std::string TxFinality(const HttpResponse &r) {
+    return DecodeProto<proto::LotusTxResponse>(r).tx().finality();
+}
+
+BOOST_AUTO_TEST_CASE(confirmations_alone_do_not_finalize) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->node_anchor = FixedAnchor(Stamp(4, 2, child.anchor));
+    const Router app = f.MakeRouter();
+
+    const auto genesis = DecodeProto<proto::LotusBlockResponse>(
+        Get(app, "/explorer/blocks/by-height/0"));
+    BOOST_CHECK_EQUAL(genesis.block().summary().confirmations(), 2u);
+    BOOST_CHECK_EQUAL(genesis.block().finality(), "unknown");
+    const auto tx = DecodeProto<proto::LotusTxResponse>(
+        Get(app, "/explorer/transactions/by-id/" + HexFill(4)));
+    BOOST_CHECK_EQUAL(tx.tx().summary().confirmations(), 2u);
+    BOOST_CHECK_EQUAL(tx.tx().finality(), "unknown");
+}
+
+BOOST_AUTO_TEST_CASE(finality_is_bounded_by_the_same_confirmed_chain) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    const CommittedBlock tip =
+        TestBlock(child.anchor, 11, 22, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->db->db.Connect(tip);
+    f.state->node_anchor = FixedAnchor(Stamp(6, 3, tip.anchor));
+    const Router app = f.MakeRouter();
+
+    ChainFinality observation{tip.anchor, 1};
+    f.state->node.chain_finality = [&] {
+        return std::optional<ChainFinality>(observation);
+    };
+    BOOST_CHECK(DecodeProto<proto::LotusStatusResponse>(Get(app, "/status"))
+                    .capabilities()
+                    .finality());
+    // Blocks 0 and 1 are finalized, the tip (height 2) is not.
+    BOOST_CHECK_EQUAL(BlockFinality(Get(app, "/explorer/blocks/by-height/0")),
+                      "finalized");
+    BOOST_CHECK_EQUAL(BlockFinality(Get(app, "/explorer/blocks/" + HexFill(10))),
+                      "finalized");
+    BOOST_CHECK_EQUAL(BlockFinality(Get(app, "/explorer/blocks/" + HexFill(11))),
+                      "unknown");
+    const std::string tx_path = "/explorer/transactions/by-id/" + HexFill(20);
+    BOOST_CHECK_EQUAL(TxFinality(Get(app, tx_path)), "finalized");
+    BOOST_CHECK_EQUAL(
+        TxFinality(Get(app, "/explorer/transactions/by-hash/" + HexFill(21))),
+        "finalized");
+    BOOST_CHECK_EQUAL(
+        TxFinality(Get(app, "/explorer/transactions/by-id/" + HexFill(22))),
+        "unknown");
+
+    // The node's view is of another tip, claims a boundary above the tip, or
+    // has finalized nothing: nothing is reported final.
+    observation.tip.block_id = B32(99);
+    BOOST_CHECK_EQUAL(TxFinality(Get(app, tx_path)), "unknown");
+    observation = {tip.anchor, tip.anchor.height + 1};
+    BOOST_CHECK_EQUAL(TxFinality(Get(app, tx_path)), "unknown");
+    observation = {tip.anchor, std::nullopt};
+    BOOST_CHECK_EQUAL(TxFinality(Get(app, tx_path)), "unknown");
+
+    // The boundary moves while the response is built: the caller retries.
+    int observations = 0;
+    f.state->node.chain_finality = [&] {
+        return std::optional<ChainFinality>(ChainFinality{
+            tip.anchor,
+            observations++ == 0 ? std::optional<uint64_t>(1) : std::nullopt});
+    };
+    BOOST_CHECK_EQUAL(Get(app, tx_path).status, 503);
+}
+
+BOOST_AUTO_TEST_CASE(a_finality_change_on_the_same_tip_invalidates_pins) {
+    Fixture f;
+    const CommittedBlock child =
+        TestBlock(kAnchor, 10, 20, {TestOutput(8, false)}, {});
+    f.state->db->db.Connect(child);
+    f.state->node_anchor = FixedAnchor(Stamp(4, 2, child.anchor));
+    ChainFinality observation{child.anchor, std::nullopt};
+    f.state->node.chain_finality = [&] {
+        return std::optional<ChainFinality>(observation);
+    };
+    const Router app = f.MakeRouter();
+    const std::string detail_path = "/explorer/blocks/by-height/0";
+
+    const auto before = DecodeProto<proto::LotusBlocksResponse>(
+        Get(app, "/explorer/blocks?page_size=1"));
+    const std::string old_token = before.snapshot_token();
+    const std::string cursor = before.next_cursor();
+    BOOST_REQUIRE(!cursor.empty());
+    const HttpResponse pinned_before =
+        Get(app, detail_path + "?snapshot_token=" + old_token);
+    BOOST_REQUIRE_EQUAL(pinned_before.status, 200);
+    BOOST_CHECK_EQUAL(BlockFinality(pinned_before), "unknown");
+
+    observation.finalized_height = 0;
+    const HttpResponse stale_detail =
+        Get(app, detail_path + "?snapshot_token=" + old_token);
+    BOOST_CHECK_EQUAL(stale_detail.status, 409);
+    BOOST_CHECK_EQUAL(Code(stale_detail), "stale_snapshot");
+    const HttpResponse stale_page =
+        Get(app, "/explorer/blocks?cursor=" + cursor);
+    BOOST_CHECK_EQUAL(stale_page.status, 409);
+    BOOST_CHECK_EQUAL(Code(stale_page), "stale_cursor");
+
+    const auto current =
+        DecodeProto<proto::LotusBlockResponse>(Get(app, detail_path));
+    const std::string new_token = current.snapshot_token();
+    BOOST_CHECK_NE(new_token, old_token);
+    BOOST_CHECK_EQUAL(current.block().finality(), "finalized");
+    const HttpResponse current_pin =
+        Get(app, detail_path + "?snapshot_token=" + new_token);
+    BOOST_REQUIRE_EQUAL(current_pin.status, 200);
+    BOOST_CHECK_EQUAL(BlockFinality(current_pin), "finalized");
+
+    observation.finalized_height.reset();
+    const HttpResponse cleared =
+        Get(app, detail_path + "?snapshot_token=" + new_token);
+    BOOST_CHECK_EQUAL(cleared.status, 409);
+    BOOST_CHECK_EQUAL(Code(cleared), "stale_snapshot");
+    BOOST_CHECK_EQUAL(BlockFinality(Get(app, detail_path)), "unknown");
 }
 
 BOOST_AUTO_TEST_CASE(cursor_tampering_and_list_pages) {
