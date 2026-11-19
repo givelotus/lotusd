@@ -290,8 +290,12 @@ bool EncodeOutput(const Output &output, std::vector<uint8_t> &result,
 }
 
 namespace {
+// P01 "Spending a legacy coin": native value in MoneyRange (C16a), no
+// flags, token, state, branches or paths, and a script of at most 10,000
+// bytes.
 bool ValidLegacyCoin(const Output &coin, std::string &error) {
-    if (coin.legacy_script->size() > MAX_LEGACY_COIN_SCRIPT_BYTES ||
+    if (coin.value > MAX_MONEY_ATOMS ||
+        coin.legacy_script->size() > MAX_LEGACY_COIN_SCRIPT_BYTES ||
         coin.flags || coin.token_id != Hash32{} ||
         coin.state_root != Hash32{} || !coin.branches.empty() ||
         !coin.paths.empty()) {
@@ -347,6 +351,10 @@ bool DecodeCoinOutput(const std::vector<uint8_t> &frame, Output &result,
     uint64_t value = 0;
     for (size_t i = 0; i < 8; ++i) {
         value |= uint64_t(frame[1 + i]) << (8 * i);
+    }
+    if (value > MAX_MONEY_ATOMS) {
+        error = "legacy coin value";
+        return false;
     }
     size_t offset = 9;
     uint64_t n = frame[offset++];
