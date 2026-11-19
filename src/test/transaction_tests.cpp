@@ -17,11 +17,13 @@
 #include <core_memusage.h>
 #include <key.h>
 #include <lotus_v2/commitment.h>
+#include <lotus_v2/header.h>
 #include <lotus_v2/output.h>
 #include <lotus_v2/tagged_hash.h>
 #include <lotus_v2/transaction.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
+#include <primitives/block.h>
 #include <primitives/v2_outputs.h>
 #include <script/script.h>
 #include <script/script_error.h>
@@ -30,6 +32,7 @@
 #include <script/signingprovider.h>
 #include <script/standard.h>
 #include <streams.h>
+#include <util/fs.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <validation.h>
@@ -2095,6 +2098,111 @@ BOOST_AUTO_TEST_CASE(v7_without_structural_identity_does_not_construct) {
         BOOST_CHECK_THROW(CTransaction(deserialize, ss),
                           std::ios_base::failure);
     }
+}
+
+// V2 consensus has no transaction byte cap: the parabolic transaction cost
+// prices size. A transaction above 1,000,000 bytes that is otherwise well
+// formed passes the context-free checks, in both grammars.
+BOOST_AUTO_TEST_CASE(v2_transaction_above_one_megabyte_is_not_oversize) {
+    constexpr uint64_t ONE_MB{1'000'000};
+    const size_t arg_bytes{lotus::v2::DefaultTxProfile.max_argument_bytes};
+
+    lotus::v2::Transaction native;
+    lotus::v2::Input in;
+    in.prev_txid.fill(0x11);
+    in.sequence = CTxIn::SEQUENCE_FINAL;
+    in.flags = 1;
+    in.witnesses.push_back({{0x51}, {}, {}});
+    in.witnesses[0].arguments.assign(ONE_MB / arg_bytes + 2,
+                                     std::vector<uint8_t>(arg_bytes, 0xab));
+    native.inputs.push_back(in);
+    lotus::v2::Output out;
+    out.value = 1000;
+    out.branches.push_back(lotus::v2::Hash32{});
+    out.branches[0].fill(0x33);
+    out.paths.push_back({0});
+    native.outputs.push_back(out);
+    const CTransaction native_tx{CMutableTransaction::FromV2Transaction(native)};
+    BOOST_REQUIRE_GT(native_tx.GetTotalSize(), ONE_MB);
+    TxValidationState native_state;
+    BOOST_CHECK_MESSAGE(CheckRegularTransaction(native_tx, native_state),
+                        native_state.GetRejectReason());
+
+    CMutableTransaction legacy;
+    legacy.vin.emplace_back(COutPoint(TxId(uint256S("11")), 3),
+                            CScript() << OP_1);
+    const std::vector<uint8_t> data(9'990, 0x42);
+    for (int i = 0; i < 110; ++i) {
+        legacy.vout.emplace_back(Amount::zero(), CScript() << OP_RETURN << data);
+    }
+    const CTransaction legacy_tx{legacy};
+    BOOST_REQUIRE_GT(legacy_tx.GetTotalSize(), ONE_MB);
+    TxValidationState legacy_state;
+    BOOST_CHECK_MESSAGE(CheckRegularTransaction(legacy_tx, legacy_state),
+                        legacy_state.GetRejectReason());
+}
+
+// A block frames each transaction with a compact-size length. That length must
+// not inherit the 32 MiB serialization MAX_SIZE, or a transaction above 32 MiB
+// could be valid yet never read back from a block, by a peer or from disk.
+BOOST_AUTO_TEST_CASE(block_frames_a_transaction_above_32_mib) {
+    constexpr uint64_t FORTY_MIB{uint64_t{40} << 20};
+    const size_t arg_bytes{lotus::v2::DefaultTxProfile.max_argument_bytes};
+    lotus::v2::Transaction native;
+    lotus::v2::Input in;
+    in.prev_txid.fill(0x11);
+    in.sequence = CTxIn::SEQUENCE_FINAL;
+    in.flags = 1;
+    in.witnesses.push_back({{0x51}, {}, {}});
+    in.witnesses[0].arguments.assign(FORTY_MIB / arg_bytes,
+                                     std::vector<uint8_t>(arg_bytes, 0xab));
+    native.inputs.push_back(in);
+    lotus::v2::Output out;
+    out.value = 1000;
+    out.branches.push_back(lotus::v2::Hash32{});
+    out.branches[0].fill(0x33);
+    out.paths.push_back({0});
+    native.outputs.push_back(out);
+
+    CBlock block;
+    block.nHeaderVersion = lotus::v2::kHeaderVersion;
+    block.vtx.push_back(
+        MakeTransactionRef(CMutableTransaction::FromV2Transaction(native)));
+    BOOST_REQUIRE_GT(block.vtx[0]->GetTotalSize(), MAX_SIZE);
+
+    // From memory, as a peer's message is read.
+    DataStream ss{};
+    ss << block;
+    CBlock from_memory;
+    BOOST_REQUIRE_NO_THROW(ss >> from_memory);
+    BOOST_REQUIRE_EQUAL(from_memory.vtx.size(), 1U);
+    BOOST_CHECK(from_memory.vtx[0]->GetHash() == block.vtx[0]->GetHash());
+
+    // From a file, through a stream that is not contiguous in memory.
+    const fs::path path{m_path_root / "large_tx_block.dat"};
+    {
+        AutoFile file{fsbridge::fopen(path, "wb")};
+        file << block;
+    }
+    AutoFile file{fsbridge::fopen(path, "rb")};
+    CBlock from_file;
+    BOOST_REQUIRE_NO_THROW(file >> from_file);
+    BOOST_REQUIRE_EQUAL(from_file.vtx.size(), 1U);
+    BOOST_CHECK(from_file.vtx[0]->GetHash() == block.vtx[0]->GetHash());
+
+    // A frame length past the end of a file still fails, without first
+    // allocating that length.
+    {
+        DataStream bad{};
+        bad << AsBase<CBlockHeader>(block);
+        ser_writedata32(bad, 1);
+        WriteCompactSize(bad, uint64_t{1} << 40);
+        AutoFile out_file{fsbridge::fopen(path, "wb")};
+        out_file << Span{bad};
+    }
+    AutoFile bad_file{fsbridge::fopen(path, "rb")};
+    CBlock bad_block;
+    BOOST_CHECK_THROW(bad_file >> bad_block, std::ios_base::failure);
 }
 
 // The version selects the grammar; any version other than 1, 2 or 7 (including
