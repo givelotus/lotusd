@@ -18,7 +18,7 @@ FlatFileSeq::FlatFileSeq(fs::path dir, const char *prefix, size_t chunk_size)
 }
 
 std::string FlatFilePos::ToString() const {
-    return strprintf("FlatFilePos(nFile=%i, nPos=%i)", nFile, nPos);
+    return strprintf("FlatFilePos(nFile=%i, nPos=%u)", nFile, nPos);
 }
 
 fs::path FlatFileSeq::FileName(const FlatFilePos &pos) const {
