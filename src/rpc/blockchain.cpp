@@ -31,6 +31,7 @@
 #include <node/utxo_snapshot.h>
 #include <primitives/transaction.h>
 #include <rpc/async_waiter.h>
+#include <rpc/rawtransaction_util.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
@@ -1356,6 +1357,7 @@ RPCHelpMan gettxout() {
                      }},
                     {RPCResult::Type::STR_HEX, "stateRoot", /*optional=*/true,
                      "V2 HAS_STATE output state root (only if present)"},
+                    V2OutputDoc(/*optional=*/false),
                     {RPCResult::Type::BOOL, "coinbase", "Coinbase or not"},
                 }},
         },
@@ -1437,6 +1439,7 @@ RPCHelpMan gettxout() {
                     v2out.HasState()) {
                     ret.pushKV("stateRoot", HexStr(v2out.state_root));
                 }
+                ret.pushKV("v2", V2OutputToUniv(snap_coin->GetTxOut()));
                 ret.pushKV("coinbase", snap_coin->IsCoinBase());
                 return ret;
             }
@@ -1479,6 +1482,7 @@ RPCHelpMan gettxout() {
                 v2out.HasState()) {
                 ret.pushKV("stateRoot", HexStr(v2out.state_root));
             }
+            ret.pushKV("v2", V2OutputToUniv(coin->GetTxOut()));
             ret.pushKV("coinbase", coin->IsCoinBase());
 
             return ret;
