@@ -222,11 +222,55 @@ void FillAnchor(const Anchor &a, proto::LotusAnchor *out) {
     out->set_height(a.height);
 }
 
+// A snapshot token: version, epoch, generation, chain id, genesis, profile,
+// tip and height; version 2 adds whether a block is finalized and through
+// which height.
+constexpr size_t TOKEN_V1_HEX_SIZE = 2 * (1 + 16 + 8 + 4 * 32 + 8);
+constexpr size_t TOKEN_HEX_SIZE = TOKEN_V1_HEX_SIZE + 2 * (1 + 8);
+
+bool IsSnapshotToken(std::string_view token) {
+    // A version 1 token is still well formed, so a caller holding one is
+    // told it is stale and asks again, instead of being told it is invalid.
+    if (token.size() == TOKEN_V1_HEX_SIZE && token.starts_with("01")) {
+        return IsLowerHex(token);
+    }
+    if (token.size() != TOKEN_HEX_SIZE || !token.starts_with("02") ||
+        !IsLowerHex(token)) {
+        return false;
+    }
+    const std::string_view finality = token.substr(TOKEN_V1_HEX_SIZE);
+    return finality.starts_with("01") || finality == "000000000000000000";
+}
+
+/**
+ * The height through which the node reports blocks finalized by Avalanche,
+ * when its view is of the same tip as the index's anchor. A block is final
+ * by vote only: confirmation depth never makes it so.
+ */
+std::optional<uint64_t> FinalizedHeight(const V2HttpState &s,
+                                        const Anchor &tip) {
+    if (!s.node.chain_finality) {
+        return std::nullopt;
+    }
+    const std::optional<ChainFinality> finality = s.node.chain_finality();
+    if (!finality || finality->tip != tip || !finality->finalized_height ||
+        *finality->finalized_height > tip.height) {
+        return std::nullopt;
+    }
+    return finality->finalized_height;
+}
+
 struct Context {
     AuthoritativeState stamp;
     std::array<uint8_t, 16> epoch{};
     Binding binding;
     Anchor anchor;
+    std::optional<uint64_t> finalized_height;
+
+    const char *Finality(uint64_t height) const {
+        return finalized_height && height <= *finalized_height ? "finalized"
+                                                               : "unknown";
+    }
 
     void FillSnapshot(proto::LotusSnapshot *out) const {
         out->set_chain_id(BytesStr(binding.chain_id));
@@ -246,7 +290,7 @@ struct Context {
     }
 
     std::string Token() const {
-        Bytes b{1};
+        Bytes b{2};
         b.insert(b.end(), epoch.begin(), epoch.end());
         for (int i = 7; i >= 0; --i) {
             b.push_back(uint8_t(stamp.generation >> (8 * i)));
@@ -258,11 +302,17 @@ struct Context {
         for (int i = 7; i >= 0; --i) {
             b.push_back(uint8_t(anchor.height >> (8 * i)));
         }
+        // A token pins the finality boundary too: a response read under it
+        // must not report a different one.
+        b.push_back(finalized_height.has_value() ? 1 : 0);
+        for (int i = 7; i >= 0; --i) {
+            b.push_back(uint8_t(finalized_height.value_or(0) >> (8 * i)));
+        }
         return Hex(b);
     }
 
     void CheckToken(std::string_view s) const {
-        if (s.size() != 322 || !IsLowerHex(s)) {
+        if (!IsSnapshotToken(s)) {
             throw Invalid();
         }
         if (s != Token()) {
@@ -403,7 +453,7 @@ Cursor CursorDecode(std::string_view s, const qb::Sha256Fn &sha256) {
         throw InvalidCursor();
     }
     if (c.version != 1 || c.last.size() > 348 || c.route.size() > 192 ||
-        c.params.size() > 8 || c.token.size() != 322) {
+        c.params.size() > 8 || !IsSnapshotToken(c.token)) {
         throw InvalidCursor();
     }
     if (c.filter_digest != FilterDigest(c.route, c.params, sha256)) {
@@ -762,7 +812,7 @@ void FillBlockDetail(const BlockMeta &b, const Context &c,
     FillBlockSummary(b, c, pb->mutable_summary());
     pb->set_header_wire(BytesStr(w));
     pb->set_body_availability("complete");
-    pb->set_finality("unknown");
+    pb->set_finality(c.Finality(b.anchor.height));
     auto *hdr = pb->mutable_header();
     hdr->set_prev_id(BytesRange(w, 0, 32));
     hdr->set_bits(uint32_t(ReadLe(w, 32, 36)));
@@ -851,7 +901,7 @@ void ValidateAssetKey(const std::optional<Bytes> &key,
 }
 
 void ValidateToken(std::string_view s) {
-    if (s.size() != 322 || !s.starts_with("01") || !IsLowerHex(s)) {
+    if (!IsSnapshotToken(s)) {
         throw Invalid();
     }
 }
@@ -1461,7 +1511,7 @@ Dispatch(std::string_view path, Params params, const HttpRequest &req,
         tx->set_core_available(true);
         tx->set_witness_available(true);
         tx->set_wire_available(true);
-        tx->set_finality("unknown");
+        tx->set_finality(c.Finality(t->location.height));
         tx->set_accounting_availability("unknown");
         return resp;
     }
@@ -1784,7 +1834,7 @@ HttpResponse StatusRoute(const V2HttpState &s,
     caps->set_branches(true);
     caps->set_accepted_pool(false);
     caps->set_detached_history(false);
-    caps->set_finality(false);
+    caps->set_finality(bool(s.node.chain_finality));
     auto *lims = resp.mutable_limits();
     lims->set_request_bytes(REQUEST_CAP);
     lims->set_response_bytes(RESPONSE_CAP);
@@ -1910,7 +1960,10 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
     if (Observe(s) != stamp || stamp.anchor != view->anchor) {
         return Failure(Unavailable(), nullptr, format);
     }
-    const Context context{stamp, s.service_epoch, view->binding, view->anchor};
+    const std::optional<uint64_t> finalized_height =
+        FinalizedHeight(s, view->anchor);
+    const Context context{stamp, s.service_epoch, view->binding, view->anchor,
+                          finalized_height};
     std::unique_ptr<google::protobuf::Message> msg;
     HttpResponse result;
     try {
@@ -1922,7 +1975,10 @@ HttpResponse Handle(const std::optional<V2HttpState> &state,
         msg.reset();
         result = Failure(e, &context, format);
     }
-    if (index_error() || Observe(s) != stamp) {
+    // A boundary that moved while the response was built would describe two
+    // finality states; the caller retries.
+    if (index_error() || Observe(s) != stamp ||
+        FinalizedHeight(s, view->anchor) != finalized_height) {
         return Failure(Unavailable(), nullptr, format);
     }
     if (!msg) {

@@ -86,6 +86,14 @@ struct CoinLifespan {
     uint64_t max_blocks = 0;
 };
 
+/** The node's Avalanche finality boundary on its active chain. */
+struct ChainFinality {
+    /** The tip of the chain the boundary was read on. */
+    Anchor tip;
+    /** Height of the last finalized block; nullopt when none is. */
+    std::optional<uint64_t> finalized_height;
+};
+
 /**
  * What the node tells Chronik beyond the index. Every member may be empty;
  * all are called without the database lock, because the node answers under
@@ -111,6 +119,13 @@ struct NodeSources {
     std::function<std::vector<std::optional<uint64_t>>(
         const std::vector<OutPoint> &)>
         coin_expiry_heights;
+    /**
+     * The Avalanche finality boundary; empty when the node does not run
+     * Avalanche, a nullopt answer when it has no chain view. Unlike the
+     * others it takes no lock, and is read while the database is held so a
+     * response describes one boundary.
+     */
+    std::function<std::optional<ChainFinality>()> chain_finality;
 };
 
 /** Confirmed-index HTTP state shared across requests. */
