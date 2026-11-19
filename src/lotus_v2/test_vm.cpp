@@ -1970,10 +1970,12 @@ void AuthenticatedPayment() {
     const auto nullfail_res =
         EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                               context);
+    // The failing signature pushes false, which leaves an unclean stack.
     CHECK(nullfail_res.status == VmStatus::Invalid &&
-          nullfail_res.error == "CHECKSIG NULLFAIL");
-    // Deferred BatchSigCollector collects the signature during VM execution
-    // and rejects the corrupted signature in VerifyAll() / FirstFailingIndex().
+          nullfail_res.error == "unclean final stack");
+    // A CHECKSIG that is the last instruction is deferred to the batch
+    // collector, which rejects the corrupted signature in VerifyAll() /
+    // FirstFailingIndex().
     BatchSigCollector bad_batch;
     CHECK(EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                                 context, &bad_batch)
@@ -1986,7 +1988,8 @@ void AuthenticatedPayment() {
                                 context, &good_batch)
               .status == VmStatus::Success);
     CHECK(good_batch.Size() == 1 && good_batch.VerifyAll());
-    // Empty signature pushes false (Number(0)) without triggering NULLFAIL.
+    // An empty signature is a script error (P01 has no empty-signature
+    // case), and a correctly sized failing signature pushes false.
     const auto original_script = witness.script;
     witness.script =
         Hex("20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bb9c");
@@ -1994,20 +1997,18 @@ void AuthenticatedPayment() {
     resolved[0]->branches[0] = BranchLeaf(witness.script);
     CHECK(EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                                 context)
-              .status == VmStatus::Success);
-    // Non-empty invalid signature still triggers NULLFAIL even before OP_NOT.
+              .error == "CHECKSIG wire encoding");
     witness.arguments = wrong_args;
     CHECK(EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                                 context)
-              .error == "CHECKSIG NULLFAIL");
-    // Empty signature on CHECKSIGVERIFY fails with CHECKSIGVERIFY false.
+              .status == VmStatus::Success);
     witness.script =
         Hex("20f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9bc4e");
     witness.arguments = {VmBytes{}};
     resolved[0]->branches[0] = BranchLeaf(witness.script);
     CHECK(EvaluateVmWithContext(witness.script, witness.arguments, PROFILE,
                                 context)
-              .error == "CHECKSIGVERIFY false");
+              .error == "CHECKSIG wire encoding");
     witness.script = original_script;
     witness.arguments = original_args;
     resolved[0]->branches[0] = BranchLeaf(witness.script);
@@ -2100,6 +2101,161 @@ void AuthenticatedPayment() {
     CHECK(EvaluateVmWithContext(mint.witnesses[0].script, {}, underfunded,
                                 mint_context)
               .status == VmStatus::Invalid);
+}
+// P01 "Exact CHECKSIG message" and validation.md "Signature-operand cases":
+// the signature operand is exactly 64 bytes, or 65 bytes ending in mode 01
+// or 02; every other length (including empty) and every other mode byte is a
+// script error. A correctly framed signature that does not verify pushes
+// false, and CHECKSIGVERIFY rejects that false. A batch collector must not
+// change what a script observes.
+void ChecksigOperandCases() {
+    const auto wire =
+        Hex("07000000000000000000000001000100"
+            "1111111111111111111111111111111111111111111111111111111111111111"
+            "00000000ffffffff0100012220f9308a019258c31049344f85f89d5229b531c845"
+            "836f99b08601f113bce036f9bb000140"
+            "170c710899dd02f994fe139b507662b88c0701019174aafa87329af0b65a9c0b84"
+            "9c421cd740417ddeb4c6f70f4c1f50609b58c00fe8e41f9955a1091d5754aa"
+            "00e80300000000000001d0c0707d9e50c9c3aedc8409e2df04bb920a3d9f669e80"
+            "a36d2f68ea1e3f0d2a010100");
+    const auto coin_wire = Hex("00d00700000000000001d0c0707d9e50c9c3aedc8409e2d"
+                               "f04bb920a3d9f669e80a36d2f68ea1e3f0d2a010100");
+    const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
+    Transaction tx;
+    Output coin;
+    std::string error;
+    CHECK(DecodeTransaction(wire, tx_profile, tx, error));
+    CHECK(DecodeOutput(coin_wire, coin, error));
+    ResolvedCoins resolved{coin};
+    ChainId chain{};
+    for (size_t i = 0; i < 32; ++i)
+        chain[i] = uint8_t(i);
+    VmExecutionContext context{tx, tx_profile, chain,       resolved,
+                               0,  0,          std::nullopt};
+    auto &witness = tx.inputs[0].witnesses[0];
+    auto run = [&](const VmBytes &script, const VmBytes &signature,
+                   BatchSigCollector *batch = nullptr) {
+        witness.script = script;
+        witness.arguments = {signature};
+        resolved[0]->branches[0] = BranchLeaf(script);
+        return EvaluateVmWithContext(witness.script, witness.arguments,
+                                     PROFILE, context, batch);
+    };
+    const std::string key =
+        "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+    // A 32-byte x coordinate with no point on the curve (BIP340 vectors).
+    const std::string off_curve =
+        "eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34";
+    const VmBytes checksig_not = Hex("20" + key + "bb9c");
+    const VmBytes checksig_verify = Hex("20" + key + "bc4e");
+    const VmBytes bad_key_not = Hex("20" + off_curve + "bb9c");
+    const VmBytes short_key_not = Hex("1f" + key.substr(2) + "bb9c");
+
+    auto sized = [](size_t n, uint8_t fill, std::optional<uint8_t> last = {}) {
+        VmBytes out(n, fill);
+        if (last) out.back() = *last;
+        return out;
+    };
+    // Script errors: CHECKSIG NOT cannot turn them into success.
+    const std::vector<VmBytes> malformed{
+        VmBytes{},          sized(1, 0x11),     sized(63, 0x11),
+        sized(66, 0x11),    sized(65, 0x11, 0), sized(65, 0x11, 3),
+        sized(65, 0x11, 0xff), sized(128, 0x11)};
+    for (const auto &signature : malformed) {
+        const auto result = run(checksig_not, signature);
+        CHECK(result.status == VmStatus::Invalid);
+        CHECK(result.error == "CHECKSIG wire encoding");
+        const auto verify = run(checksig_verify, signature);
+        CHECK(verify.status == VmStatus::Invalid);
+        CHECK(verify.error == "CHECKSIG wire encoding");
+    }
+    // A correctly sized signature that fails BIP340 (a wrong signature,
+    // r >= p, s >= n, all zero) pushes false; NOT makes the script succeed.
+    std::vector<VmBytes> failing{sized(64, 0x00), sized(64, 0xff),
+                                 sized(64, 0x11), sized(65, 0x11, 1),
+                                 sized(65, 0x11, 2), sized(65, 0xff, 1)};
+    for (const auto &signature : failing) {
+        const auto result = run(checksig_not, signature);
+        CHECK(result.status == VmStatus::Success);
+        BatchSigCollector batch;
+        CHECK(run(checksig_not, signature, &batch).status ==
+              VmStatus::Success);
+        CHECK(batch.VerifyAll());
+        const auto verify = run(checksig_verify, signature);
+        CHECK(verify.status == VmStatus::Invalid);
+        CHECK(verify.error == "CHECKSIGVERIFY false");
+    }
+    // An invalid key is a script error even with a well-framed signature.
+    for (const auto &script : {bad_key_not, short_key_not}) {
+        CHECK(run(script, sized(64, 0x11)).error == "CHECKSIG wire encoding");
+        CHECK(run(script, VmBytes{}).error == "CHECKSIG wire encoding");
+    }
+    // A valid signature on a CHECKSIG that is not the last instruction:
+    // with and without a batch collector the script sees true.
+    std::array<uint8_t, 32> secret{};
+    secret[31] = 1; // secret key 1: the x-only key is the generator's x
+    const VmBytes gen_not_not =
+        Hex("2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            "bb9c9c");
+    witness.script = gen_not_not;
+    resolved[0]->branches[0] = BranchLeaf(gen_not_not);
+    Hash message;
+    CHECK(SigningMessage(tx, tx_profile, chain, resolved, 0, 0, 0,
+                         std::nullopt, message, error));
+    std::vector<uint8_t> signature;
+    CHECK(SignBip340Message(secret, message, 0, {}, signature, error));
+    CHECK(run(gen_not_not, signature).status == VmStatus::Success);
+    BatchSigCollector batch;
+    CHECK(run(gen_not_not, signature, &batch).status == VmStatus::Success);
+    CHECK(batch.VerifyAll());
+    auto flipped = signature;
+    flipped[10] ^= 1;
+    CHECK(run(gen_not_not, flipped).status == VmStatus::Invalid);
+    BatchSigCollector flipped_batch;
+    CHECK(run(gen_not_not, flipped, &flipped_batch).status ==
+          VmStatus::Invalid);
+
+    // A 2-of-3 whose abstaining signer supplies 64 zero bytes: a correctly
+    // sized signature that fails, so its CHECKSIG pushes false (no NULLFAIL)
+    // and the two valid signatures satisfy the threshold. An empty operand
+    // in that slot is a script error.
+    //   <k1> CHECKSIG SWAP <k2> CHECKSIG ADD SWAP <k3> CHECKSIG ADD 2 NUMEQUAL
+    const std::string k1 =
+        "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const std::string k2 =
+        "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const VmBytes two_of_three = Hex("20" + k1 + "bb80" + "20" + k2 + "bb9e80" +
+                                     "20" + key + "bb9e4fa6");
+    witness.script = two_of_three;
+    resolved[0]->branches[0] = BranchLeaf(two_of_three);
+    CHECK(SigningMessage(tx, tx_profile, chain, resolved, 0, 0, 0,
+                         std::nullopt, message, error));
+    auto sign = [&](uint8_t secret_byte) {
+        std::array<uint8_t, 32> sk{};
+        sk[31] = secret_byte;
+        std::vector<uint8_t> sig;
+        CHECK(SignBip340Message(sk, message, 0, {}, sig, error));
+        return sig;
+    };
+    const VmBytes s1 = sign(1), s3 = sign(3), abstain(64, 0x00);
+    auto multisig = [&](const VmBytes &a, const VmBytes &b, const VmBytes &c,
+                        BatchSigCollector *batch = nullptr) {
+        // The first CHECKSIG takes the top argument: k1's signature.
+        witness.arguments = {c, b, a};
+        return EvaluateVmWithContext(witness.script, witness.arguments,
+                                     PROFILE, context, batch);
+    };
+    CHECK(multisig(s1, abstain, s3).status == VmStatus::Success);
+    {
+        BatchSigCollector multisig_batch;
+        CHECK(multisig(s1, abstain, s3, &multisig_batch).status ==
+              VmStatus::Success);
+        CHECK(multisig_batch.VerifyAll());
+    }
+    CHECK(multisig(abstain, abstain, s3).status != VmStatus::Success);
+    const auto empty_slot = multisig(s1, VmBytes{}, s3);
+    CHECK(empty_slot.status == VmStatus::Invalid &&
+          empty_slot.error == "CHECKSIG wire encoding");
 }
 void AuthenticatedFieldSizeHints() {
     const TxProfile tx_profile{32, 32, 8, 8192, 16, 8192, 64};
@@ -2629,6 +2785,7 @@ int main() {
     EnumerateIdiom();
     BreakAndCondBreak();
     AuthenticatedPayment();
+    ChecksigOperandCases();
     AuthenticatedFieldSizeHints();
     PreparedTransactionOwnership();
     PreparedTransactionMoveOwnership();

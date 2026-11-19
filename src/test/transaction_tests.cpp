@@ -2374,11 +2374,12 @@ BOOST_AUTO_TEST_CASE(v2_state_root_round_trip) {
         TxValidationState cb_state;
         BOOST_CHECK(CheckCoinbase(CTransaction(cb), cb_state));
         cb.vout.push_back(CTxOut::FromV2Output(stateful));
-        BOOST_CHECK(!CheckCoinbase(CTransaction(cb), cb_state));
-        BOOST_CHECK_EQUAL(cb_state.GetRejectReason(), "bad-cb-state-output");
+        // Such a coinbase has no transaction identity (coinbase shape), as
+        // one with a token output has none, so it is never a transaction.
+        BOOST_CHECK_THROW(CTransaction{cb}, std::ios_base::failure);
         // The wire decoder refuses a state-carrying coinbase output too.
         DataStream ss{};
-        ss << CTransaction(cb);
+        ss << cb;
         CMutableTransaction back;
         BOOST_CHECK_THROW(ss >> back, std::ios_base::failure);
     }
