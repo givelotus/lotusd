@@ -164,12 +164,12 @@ private:
      * size of the serialized CBlock, but also the size of separator fields
      * (BLOCK_SERIALIZATION_HEADER_SIZE).
      */
-    [[nodiscard]] FlatFilePos FindNextBlockPos(unsigned int nAddSize,
+    [[nodiscard]] FlatFilePos FindNextBlockPos(uint64_t nAddSize,
                                                unsigned int nHeight,
                                                uint64_t nTime);
     [[nodiscard]] bool FlushChainstateBlockFile(int tip_height);
     bool FindUndoPos(BlockValidationState &state, int nFile, FlatFilePos &pos,
-                     unsigned int nAddSize);
+                     uint64_t nAddSize);
 
     FlatFileSeq BlockFileSeq() const;
     FlatFileSeq UndoFileSeq() const;
