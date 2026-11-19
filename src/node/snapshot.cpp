@@ -109,6 +109,7 @@ CloneChainStateOnly(const ChainAndMempoolSnapshot *prev) {
     next->headers_height = prev->headers_height;
     next->best_block_hash = prev->best_block_hash;
     next->finalized_block_hash = prev->finalized_block_hash;
+    next->avalanche_finalized_height = prev->avalanche_finalized_height;
     next->difficulty = prev->difficulty;
     next->time = prev->time;
     next->mediantime = prev->mediantime;
@@ -1192,6 +1193,11 @@ void PublishChainTipSnapshot(ChainstateManager &chainman,
     next->finalized_block_hash =
         avalanche_finalized_tip ? avalanche_finalized_tip->GetBlockHash()
                                 : chainparams.GenesisBlock().GetHash();
+    next->avalanche_finalized_height.reset();
+    if (avalanche_finalized_tip &&
+        active_chainstate.m_chain.Contains(avalanche_finalized_tip)) {
+        next->avalanche_finalized_height = avalanche_finalized_tip->nHeight;
+    }
     next->difficulty = ComputeDifficultyFromBits(tip->nBits);
     next->time = tip->GetBlockTime();
     next->mediantime = tip->GetMedianTimePast();
