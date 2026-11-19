@@ -347,6 +347,60 @@ void IndexedFees() {
            "profile must respect the u384 radicand bound");
 }
 
+void IndexedTransition() {
+    auto profile = P;
+    profile.cleaning_crew_reward = 3;
+    const auto parent = State(9, 400, 36, 512);
+    const FeeIndex lagged{200, Hash{36}}; // I = 1/4.
+    const FeeIndex raised{450, Hash{9}}; // I = 9/4.
+    const MonetaryOrdinaryTx tx{300, 90, 300, 1, 2};
+    auto advance = [&](Int payout, Int own, const FeeIndex &byte_index,
+                       Int work = 9, size_t swept = 0, Int expired = 0) {
+        return AdvanceIndexedMonetary(profile, parent, work, {tx}, payout,
+                                      /*coinbase_native_burn=*/1,
+                                      /*coinbase_bytes=*/1,
+                                      /*tx_frame_prefix_bytes=*/4,
+                                      /*account_block_cost=*/4,
+                                      /*enforce_block_cost=*/7, own,
+                                      byte_index, swept, expired);
+    };
+
+    // The lagged byte floor is 150, below the fee of 210. Old pricing
+    // demands 300, and a raised index demands 450. The current block uses
+    // its parent's work and subsidy 402, giving I = 402/800. With M = 512,
+    // the own and ordinary linear terms are 192 and floor(sqrt(256^2 * I))
+    // = 181. Q is floor(402 * (7 - 4)^2 / 4^2) = 226.
+    Check(IndexedOrdinaryFeeFloor(300, 1, lagged, profile) == 150,
+          "lagged index below dust-independent legacy byte floor");
+    const auto result = advance(7, 3, lagged);
+    Check(result.subsidy == 402 && result.total_fees == 210 &&
+          result.token_burn == 6 && result.burned_fees == 102 &&
+          result.required_underclaim == 497 && result.actual_underclaim == 497 &&
+          result.burned_total == 111 && CoinbaseClaimLimit(result) == 7,
+          "indexed fee floor and split burn determine exact coinbase claim");
+    Check(result.state == State(7, 200, 9, 385),
+          "frozen accounting cost drives EMA and current work drives next tail");
+    const auto different_work = advance(7, 3, lagged, 36);
+    Check(different_work.required_underclaim == result.required_underclaim &&
+          different_work.state == State(7, 400, 36, 385),
+          "candidate work changes next state without repricing the same block");
+    Reject([&] { advance(7, 3, raised); }, "lagged index rejects low ordinary fee");
+    Reject([&] { advance(8, 3, lagged); }, "indexed coinbase overclaim");
+    Reject([&] { advance(7, 8, lagged); }, "indexed own cost exceeds total");
+
+    const auto swept = advance(7, 3, lagged, 9, 1, 10);
+    Check(swept.cleaning_crew_bounty == 3 && swept.burned_fees == 99 &&
+          swept.expired_burned_atoms == 10 && swept.required_underclaim == 500 &&
+          swept.burned_total == 118 && CoinbaseClaimLimit(swept) == 7,
+          "indexed pricing preserves sweep bounty and expired burn accounting");
+
+    const auto coinbase_only = AdvanceIndexedMonetary(
+        profile, State(9, 200, 9, 4), 9, {}, 62, 0, 1, 1, 4, 4, 4, raised);
+    Check(coinbase_only.required_underclaim == 140 &&
+          CoinbaseClaimLimit(coinbase_only) == 62,
+          "coinbase-only liveness keeps the byte deduction unindexed");
+}
+
 void IndexedFeeVectors() {
     MonetaryProfile profile{};
     Int genesis_work;
@@ -420,6 +474,7 @@ int main(int argc, char **argv) {
         NativeTransactionAdapter();
         MixedTokenBurnAdapter();
         IndexedFees();
+        IndexedTransition();
         std::cout << "monetary arithmetic checks passed\n";
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

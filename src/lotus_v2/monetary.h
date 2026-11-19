@@ -149,6 +149,21 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     size_t expired_swept_count = 0,
     const MonetaryInteger &expired_burned_atoms = 0);
 
+// As above, with the indexed ordinary fee floor and split block burn. The
+// verifier supplies the lagged byte fee index from the candidate's ancestry
+// and the enforcement cost of a block containing only this coinbase.
+// The block burn index comes from the subsidy and work committed by its parent.
+MonetaryTransition AdvanceIndexedMonetary(const MonetaryProfile &profile,
+    const MonetaryState &parent, const MonetaryInteger &work,
+    const std::vector<MonetaryOrdinaryTx> &transactions,
+    const MonetaryInteger &coinbase_native_outputs,
+    const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
+    uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
+    const MonetaryInteger &enforce_block_cost,
+    const MonetaryInteger &enforce_own_cost, const FeeIndex &byte_fee_index,
+    size_t expired_swept_count = 0,
+    const MonetaryInteger &expired_burned_atoms = 0);
+
 // The most a block's coinbase may claim: its entitlement S_n + floor(G/2)
 // plus the cleaning-crew bounty, less the required underclaim.
 MonetaryInteger CoinbaseClaimLimit(const MonetaryTransition &transition);
