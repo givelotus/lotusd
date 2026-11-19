@@ -341,6 +341,10 @@ CandidateCheckResult VerifyOrdinaryUncached(
             if (!contribute(output, false))
                 return CandidateCheckResult::Invalid;
         }
+        if (AnyBelowNativeMinimum(tx.outputs, profile.dust_limit)) {
+            error = "native output below dust limit";
+            return CandidateCheckResult::Invalid;
+        }
         if (native_conservation.Check() != ConservationFailure::None) {
             error = "native inflation";
             return CandidateCheckResult::Invalid;

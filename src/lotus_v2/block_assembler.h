@@ -27,8 +27,10 @@ struct LocalBlockTemplate {
 enum class LocalBlockBuildResult {
     Ready, InvalidTransactions, CapacityRefused, StaleParent, Inconclusive, StorageError
 };
-// Two independently aborted previews: claim zero quotes the authoritative
-// monetary entitlement/deduction; final fixed-width claim computes exact roots.
+// Two independently aborted previews: a claim of DUST_LIMIT (the least a
+// spendable coinbase output holds, C14c) quotes the authoritative monetary
+// entitlement/deduction; final fixed-width claim computes exact roots. A
+// max_claim below DUST_LIMIT is InvalidTransactions.
 // Never publishes state, admits a header, emits a failure proof, or scans UTXOs.
 // Caller serializes store access. Failure leaves out unchanged.
 // Allocation failures are CapacityRefused (retry with smaller limits); unexpected
