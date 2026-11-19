@@ -61,9 +61,6 @@ public:
 
     std::string GetMessageType() const;
     bool IsMessageTypeValid() const;
-    bool IsOversized(const Config &config) const;
-    static uint64_t GetMaxPayloadSize(const Config &config,
-                                      const std::string &msg_type);
 
     SERIALIZE_METHODS(CMessageHeader, obj) {
         READWRITE(obj.pchMessageStart, obj.m_msg_type, obj.nMessageSize,
@@ -410,12 +407,6 @@ extern const char *GETBLOCKUNDO;
  */
 extern const char *BLOCKUNDO;
 
-/**
- * Indicate if the message is used to transmit the content of a block.
- * These messages can be significantly larger than usual messages and therefore
- * may need to be processed differently.
- */
-bool IsBlockLike(const std::string &strCommand);
 }; // namespace NetMsgType
 
 /** Get a vector of all valid message types (see above) */
