@@ -982,8 +982,8 @@ BOOST_FIXTURE_TEST_CASE(test_get_block_info, TestChain100Setup) {
         .n_bits = tip.nBits,
         .timestamp = tip.GetBlockTime(),
         .file_num = uint32_t(tip_file),
-        .data_pos = tip_data_pos,
-        .undo_pos = tip_undo_pos,
+        .data_pos = uint32_t(tip_data_pos),
+        .undo_pos = uint32_t(tip_undo_pos),
         .size = 0,
     };
     CheckBlockInfosEqual(cn::abc::ConvertBlockInfo(tip), expected_tip_info);
