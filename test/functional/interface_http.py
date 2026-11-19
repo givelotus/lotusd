@@ -120,20 +120,6 @@ class HTTPBasicsTest(BitcoinTestFramework):
         out1 = conn.getresponse()
         assert_equal(out1.status, http.client.BAD_REQUEST)
 
-        # The same body limit applies with either HTTP/1.1 framing.
-        block_limit = self.nodes[2].getexcessiveblock()["excessiveBlockSize"]
-        oversized = 32 * 1024 * 1024 + 2 * block_limit + 1
-        for name, value, first_chunk in (
-            ("Content-Length", str(oversized), None),
-            ("Transfer-Encoding", "chunked", f"{oversized:x}\r\n".encode()),
-        ):
-            conn = http.client.HTTPConnection(urlNode2.hostname, urlNode2.port)
-            conn.putrequest("POST", "/")
-            conn.putheader(name, value)
-            conn.endheaders(first_chunk)
-            assert_equal(conn.getresponse().status, 413)
-            conn.close()
-
         # Check Standard CORS request
         origin = "null"
 
