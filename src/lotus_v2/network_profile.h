@@ -197,6 +197,9 @@ inline MonetaryState GenesisMonetaryState(const NetworkMonetaryConstants &c) {
 const NetworkMonetaryConstants &ActiveV2MonetaryNetwork() noexcept;
 void SetActiveV2MonetaryNetwork(const NetworkMonetaryConstants &constants);
 
+// Reconstruct the bootstrap reserve committed at an indexed height.
+uint64_t GetV2BootstrapReserveAtHeight(int32_t height);
+
 class ScopedV2MonetaryNetwork final {
 public:
     explicit ScopedV2MonetaryNetwork(const NetworkMonetaryConstants &constants);

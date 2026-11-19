@@ -2,12 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <blockindex.h>
 #include <chainparams.h>
 #include <consensus/amount.h>
 #include <lotus_v2/mempool_overlay.h>
 #include <lotus_v2/monetary.h>
 #include <lotus_v2/network_profile.h>
 #include <node/miner.h>
+#include <node/v2_fee_context.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <primitives/v2_outputs.h>
@@ -18,6 +20,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <array>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -216,6 +219,86 @@ MonetaryProfile SetAIssuanceProfile() {
     return ResolveMonetaryProfile(c);
 }
 } // namespace
+
+BOOST_AUTO_TEST_CASE(fee_index_follows_header_ancestry_after_maturity_lag) {
+    NetworkMonetaryConstants constants = RegtestMonetaryConstants;
+    constants.boot_shift = 2;
+    constants.bootstrap_reserve = 20;
+    constants.genesis_tail = 100;
+    const ScopedV2MonetaryNetwork scoped(constants);
+    CBlockIndex genesis;
+    genesis.nBits = 0x207fffff; // Work 2.
+
+    // Reconstruct two indexed branches from headers without block data or
+    // old state snapshots. Only their first post-genesis target differs.
+    std::array<CBlockIndex, 3> first;
+    std::array<CBlockIndex, 3> fork;
+    const auto link = [&](auto &branch, uint32_t first_bits) {
+        CBlockIndex *previous = &genesis;
+        for (auto &block : branch) {
+            block.pprev = previous;
+            block.nHeight = previous->nHeight + 1;
+            block.nBits = block.nHeight == 1 ? first_bits : genesis.nBits;
+            block.BuildSkip();
+            previous = &block;
+        }
+    };
+    link(first, 0x203fffff); // Work 4, tail floor(sqrt(20,000)) = 141.
+    link(fork, 0x201fffff);  // Work 8, tail 200.
+
+    // Reserve sequence starts 20, 15, 12, 9; maturity 2 keeps block 3
+    // on the genesis anchor and first advances the lagged index at block 4.
+    const MonetaryState second{12, 100, WorkFromU64(2), 7};
+    const auto early = ::node::GetV2FeeContext(first[1], second, 2);
+    BOOST_CHECK_EQUAL(early.byte_fee_state_height, 0U);
+    BOOST_CHECK_EQUAL(early.byte_index.subsidy, 105U);
+    BOOST_CHECK(early.byte_index.parent_work == WorkFromU64(2));
+    BOOST_CHECK_EQUAL(early.candidate_index.subsidy, 103U);
+    BOOST_CHECK_EQUAL(early.ema_block_cost, 7U);
+
+    const MonetaryState third{9, 100, WorkFromU64(2), 8};
+    const auto current = ::node::GetV2FeeContext(first[2], third, 2);
+    const auto alternate = ::node::GetV2FeeContext(fork[2], third, 2);
+    BOOST_CHECK_EQUAL(current.byte_fee_state_height, 1U);
+    BOOST_CHECK_EQUAL(alternate.byte_fee_state_height, 1U);
+    BOOST_CHECK_EQUAL(current.byte_index.subsidy, 144U);
+    BOOST_CHECK(current.byte_index.parent_work == WorkFromU64(4));
+    BOOST_CHECK_EQUAL(alternate.byte_index.subsidy, 203U);
+    BOOST_CHECK(alternate.byte_index.parent_work == WorkFromU64(8));
+    BOOST_CHECK_EQUAL(current.candidate_index.subsidy, 102U);
+    BOOST_CHECK_EQUAL(alternate.candidate_index.subsidy, 102U);
+
+    auto mismatch = third;
+    mismatch.prev_work = WorkFromU64(4);
+    mismatch.tail_subsidy = 141;
+    BOOST_CHECK_THROW(::node::GetV2FeeContext(first[2], mismatch, 2),
+                      V2StateCacheError);
+    const auto unlagged = ::node::GetV2FeeContext(first[2], third, 0);
+    BOOST_CHECK_EQUAL(unlagged.byte_fee_state_height, 3U);
+    BOOST_CHECK_EQUAL(unlagged.byte_index.subsidy, 102U);
+    BOOST_CHECK(unlagged.byte_index.parent_work == WorkFromU64(2));
+}
+
+BOOST_AUTO_TEST_CASE(bootstrap_reserve_is_reconstructed_from_the_profile) {
+    NetworkMonetaryConstants constants = MainnetMonetaryConstants;
+    constants.linear_shift = RegtestMonetaryConstants.linear_shift;
+    constants.quad_shift = RegtestMonetaryConstants.quad_shift;
+    constants.cost_stand_ins = true;
+    const ScopedV2MonetaryNetwork scoped(constants);
+
+    BOOST_CHECK_EQUAL(GetV2BootstrapReserveAtHeight(0),
+                      constants.bootstrap_reserve);
+    BOOST_CHECK_EQUAL(GetV2BootstrapReserveAtHeight(262'980),
+                      122'397'134'152'063'278ULL);
+    BOOST_CHECK_EQUAL(
+        GetV2BootstrapReserveAtHeight(std::numeric_limits<int32_t>::max()), 0U);
+    {
+        const ScopedV2MonetaryNetwork regtest(RegtestMonetaryConstants);
+        BOOST_CHECK_EQUAL(GetV2BootstrapReserveAtHeight(262'980), 0U);
+    }
+    BOOST_CHECK_EQUAL(GetV2BootstrapReserveAtHeight(262'980),
+                      122'397'134'152'063'278ULL);
+}
 
 // P06: the tail has no floor and no ceiling. It is T = isqrt(floor(T_g^2 *
 // W / W_g)) at any work; the values are that formula's, worked by hand.

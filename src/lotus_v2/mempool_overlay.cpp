@@ -12,13 +12,18 @@
 #include <atomic>
 #include <cassert>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <queue>
+#include <stdexcept>
 #include <thread>
 
 namespace lotus::v2 {
 
 namespace {
+
+constexpr uint64_t BOOTSTRAP_CHECKPOINT_INTERVAL = 1024;
+constexpr uint64_t LAST_INDEXED_HEIGHT = std::numeric_limits<int32_t>::max();
 
 // The selected network, its profile when every constant is set, and its
 // genesis state, resolved once when the network is selected.
@@ -26,16 +31,31 @@ struct ActiveMonetaryNetwork {
     const NetworkMonetaryConstants *constants;
     std::optional<MonetaryProfile> profile;
     MonetaryState genesis_state;
+    std::vector<uint64_t> bootstrap_checkpoints;
 };
 
 ActiveMonetaryNetwork MakeActiveMonetaryNetwork(
     const NetworkMonetaryConstants &constants) {
-    ActiveMonetaryNetwork active{&constants, std::nullopt,
-                                 GenesisMonetaryState(constants)};
+    ActiveMonetaryNetwork active{&constants,
+                                 std::nullopt,
+                                 GenesisMonetaryState(constants),
+                                 {constants.bootstrap_reserve}};
     if (UnsetMonetaryConstants(constants).empty()) {
         active.profile = ResolveMonetaryProfile(constants);
         active.genesis_state =
             InitializeMonetaryGenesis(*active.profile, active.genesis_state, 0);
+        // Precompute during profile selection. Readers replay at most one
+        // interval or jump directly across the one-atom tail.
+        const uint32_t shift = active.profile->boot_shift;
+        uint64_t reserve = active.genesis_state.bootstrap_reserve;
+        for (uint64_t height = BOOTSTRAP_CHECKPOINT_INTERVAL;
+             height <= LAST_INDEXED_HEIGHT &&
+             BootstrapPayment(reserve, shift) > 1;
+             height += BOOTSTRAP_CHECKPOINT_INTERVAL) {
+            reserve = BootstrapReserveAfter(reserve, shift,
+                                            BOOTSTRAP_CHECKPOINT_INTERVAL);
+            active.bootstrap_checkpoints.push_back(reserve);
+        }
     }
     return active;
 }
@@ -620,6 +640,19 @@ const MonetaryProfile &GetDefaultV2MonetaryProfile() {
 
 MonetaryState GetInitialV2MonetaryState() {
     return CurrentMonetaryNetwork().genesis_state;
+}
+
+uint64_t GetV2BootstrapReserveAtHeight(int32_t height) {
+    if (height < 0) {
+        throw std::invalid_argument("negative indexed reserve height");
+    }
+    const auto &checkpoints = CurrentMonetaryNetwork().bootstrap_checkpoints;
+    const uint32_t shift = GetDefaultV2MonetaryProfile().boot_shift;
+    const uint64_t index =
+        std::min<uint64_t>(uint64_t(height) / BOOTSTRAP_CHECKPOINT_INTERVAL,
+                           checkpoints.size() - 1);
+    const uint64_t steps = uint64_t(height) - index * BOOTSTRAP_CHECKPOINT_INTERVAL;
+    return BootstrapReserveAfter(checkpoints[index], shift, steps);
 }
 
 // ============================================================================
