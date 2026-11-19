@@ -219,8 +219,7 @@ struct Scenarios : TestChain100Setup {
     std::vector<std::string> Run() {
         Fund();
         const std::string script_false =
-            "mandatory-script-verify-flag-failed (Script evaluated without "
-            "error but finished with a false/empty top stack element)";
+            "mandatory-script-verify-flag-failed (Witness program failed)";
         std::vector<std::string> out;
         // Each scenario is validated repeatedly: with script threads the
         // order inputs complete in varies between runs.
