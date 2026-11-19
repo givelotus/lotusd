@@ -289,7 +289,8 @@ BOOST_AUTO_TEST_CASE(node_monetary_state_follows_the_active_network) {
 
     CMutableTransaction coinbase =
         ::node::CreateCoinbaseShell(7, BlockHash(), /*height=*/1);
-    coinbase.vout = {OpTrueOutput(Amount::zero())};
+    // The least a spendable coinbase output may hold (C14c).
+    coinbase.vout = {OpTrueOutput(546 * SATOSHI)};
     CBlock block;
     block.nBits = 0x207fffff;
     block.vtx = {MakeTransactionRef(coinbase)};
