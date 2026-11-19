@@ -295,6 +295,56 @@ void StateOnlyRecurrence() {
            "state-only recurrence rejects inconsistent authenticated parent");
 }
 
+void IndexedFees() {
+    const FeeIndex raised{450, Hash{9}}; // I = 9/4.
+    const FeeIndex reduced{200, Hash{36}}; // I = 1/4.
+    const FeeIndex anchor{200, Hash{9}};
+    // The 3-atom fee has radicand floor(9 * 9/4) = 20.
+    Check(IndexedByteFee(3, raised, P) == 5, "indexed byte fee rounds up");
+    // Floor the radicand before rounding its square root.
+    Check(IndexedByteFee(1, reduced, P) == 0 &&
+          IndexedByteFee(2, reduced, P) == 1,
+          "indexed byte fee undershoots and perfect squares");
+    Check(IndexedOrdinaryFeeFloor(3, 1, raised, P) == 6 &&
+          IndexedOrdinaryFeeFloor(12, 1, raised, P) == 18,
+          "ordinary indexed byte fee and token burn are separate floors");
+
+    // M=8, L_own=5, X=7, L_tx=floor(sqrt(110))=10. The subsidy
+    // branch of Q binds: floor(450 * 8^2 / 4^2)=1800.
+    Check(IndexedRequiredBlockBurn(5, 12, 8, raised, P) == 1815,
+          "indexed cost split and subsidy concentration floor");
+    // Without a subsidy, Q's fixed square term still prices the block.
+    Check(IndexedRequiredBlockBurn(5, 8, 4, {0, Hash{9}}, P) == 4,
+          "fixed concentration floor");
+    Check(IndexedRequiredBlockBurn(4, 4, 4, raised, P) == 2,
+          "coinbase-only linear burn is unindexed");
+
+    const uint64_t last = std::numeric_limits<uint64_t>::max();
+    Check(IndexedByteFee(last, anchor, P) == last, "last representable byte fee");
+    Reject([&] { IndexedByteFee(last, raised, P); }, "indexed byte fee overflow");
+    Reject([&] { IndexedByteFee(0, {1, {}}, P); }, "zero fee-index work");
+    Reject([&] { IndexedRequiredBlockBurn(5, 4, 0, anchor, P); },
+           "own cost above total block cost");
+    Reject([&] { IndexedRequiredBlockBurn(0, Int(last) + 1, 0, anchor, P); },
+           "block cost at 2^64 cannot be paid");
+    auto zero_ema = P;
+    zero_ema.ema_min = 0;
+    Reject([&] { IndexedRequiredBlockBurn(0, 0, 0, anchor, zero_ema); },
+           "concentration denominator must be positive");
+
+    auto wide = P;
+    wide.genesis_work = State(0, 0, (Int(1) << 128) - 1, 0).prev_work;
+    wide.genesis_tail = 1;
+    wide.linear_shift = 32;
+    wide.ema_min = last;
+    const FeeIndex huge{last, Hash{1}};
+    Check(IndexedRequiredBlockBurn(0, last, last, huge, wide) > last,
+          "wide radicand and block fee do not narrow");
+    wide.linear_shift = 0;
+    Reject([&] { IndexedRequiredBlockBurn(0, last, last, huge, wide); },
+           "profile must respect the u384 radicand bound");
+}
+
 void Vectors() {
     uint64_t r, t, w, e, work, fee, bytes, tokens, burn, payout, cb_burn;
     uint64_t cb_bytes, prefix, account, enforce;
@@ -333,6 +383,7 @@ int main(int argc, char **argv) {
         NativeTransactionAdapter();
         MixedTokenBurnAdapter();
         StateOnlyRecurrence();
+        IndexedFees();
         std::cout << "monetary arithmetic checks passed\n";
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
