@@ -2100,6 +2100,48 @@ BOOST_AUTO_TEST_CASE(v7_without_structural_identity_does_not_construct) {
     }
 }
 
+// V2 consensus has no transaction byte cap: the parabolic transaction cost
+// prices size. A transaction above 1,000,000 bytes that is otherwise well
+// formed passes the context-free checks, in both grammars.
+BOOST_AUTO_TEST_CASE(v2_transaction_above_one_megabyte_is_not_oversize) {
+    constexpr uint64_t ONE_MB{1'000'000};
+    const size_t arg_bytes{lotus::v2::DefaultTxProfile.max_argument_bytes};
+
+    lotus::v2::Transaction native;
+    lotus::v2::Input in;
+    in.prev_txid.fill(0x11);
+    in.sequence = CTxIn::SEQUENCE_FINAL;
+    in.flags = 1;
+    in.witnesses.push_back({{0x51}, {}, {}});
+    in.witnesses[0].arguments.assign(ONE_MB / arg_bytes + 2,
+                                     std::vector<uint8_t>(arg_bytes, 0xab));
+    native.inputs.push_back(in);
+    lotus::v2::Output out;
+    out.value = 1000;
+    out.branches.push_back(lotus::v2::Hash32{});
+    out.branches[0].fill(0x33);
+    out.paths.push_back({0});
+    native.outputs.push_back(out);
+    const CTransaction native_tx{CMutableTransaction::FromV2Transaction(native)};
+    BOOST_REQUIRE_GT(native_tx.GetTotalSize(), ONE_MB);
+    TxValidationState native_state;
+    BOOST_CHECK_MESSAGE(CheckRegularTransaction(native_tx, native_state),
+                        native_state.GetRejectReason());
+
+    CMutableTransaction legacy;
+    legacy.vin.emplace_back(COutPoint(TxId(uint256S("11")), 3),
+                            CScript() << OP_1);
+    const std::vector<uint8_t> data(9'990, 0x42);
+    for (int i = 0; i < 110; ++i) {
+        legacy.vout.emplace_back(Amount::zero(), CScript() << OP_RETURN << data);
+    }
+    const CTransaction legacy_tx{legacy};
+    BOOST_REQUIRE_GT(legacy_tx.GetTotalSize(), ONE_MB);
+    TxValidationState legacy_state;
+    BOOST_CHECK_MESSAGE(CheckRegularTransaction(legacy_tx, legacy_state),
+                        legacy_state.GetRejectReason());
+}
+
 // A block frames each transaction with a compact-size length. That length must
 // not inherit the 32 MiB serialization MAX_SIZE, or a transaction above 32 MiB
 // could be valid yet never read back from a block, by a peer or from disk.
