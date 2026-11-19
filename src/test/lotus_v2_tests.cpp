@@ -2714,7 +2714,7 @@ BOOST_AUTO_TEST_CASE(c17a_fee_backed_utxo_expiry_and_cleaning_crew) {
                           500ULL);
 
         const lotus::v2::MonetaryProfile profile{
-            2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, lotus::v2::Hash{9}};
+            2, 3, 2, 4, 3, 5, 3, 1000, 200, lotus::v2::Hash{9}};
         const lotus::v2::MonetaryState parent =
             lotus::v2::InitializeMonetaryGenesis(
                 profile, lotus::v2::MonetaryState{9, 200, lotus::v2::Hash{9}, 4},
