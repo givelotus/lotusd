@@ -1784,9 +1784,13 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     }};
     const auto peer_extra{make_peer(963, 0xa0b0c063)};
     const auto peer_short{make_peer(964, 0xa0b0c064)};
+    // A third swarm peer, so that one may miss an undo (notfound) and the
+    // peel still has two others.
+    const auto peer_spare{make_peer(965, 0xa0b0c065)};
 
     BOOST_REQUIRE(v2_handler->StartReversePeelSwarm(
-        {peer_bad2.GetId(), peer_honest.GetId()}, swarm_err));
+        {peer_bad2.GetId(), peer_honest.GetId(), peer_spare->GetId()},
+        swarm_err));
 
     // Pump GETBLOCKUNDO / BLOCKUNDO until earliest_verified_height reaches 0
     bool injected_forged_undo = false;
@@ -1812,9 +1816,14 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
                 peer_bad2.m_solicited.KnownBlockSize(peel_hash)};
             const auto noted_honest{
                 peer_honest.m_solicited.KnownBlockSize(peel_hash)};
-            BOOST_CHECK_EQUAL(
-                noted_bad.value_or(noted_honest.value_or(0)),
-                cur_pindex->nSize);
+            const auto noted_spare{
+                peer_spare->m_solicited.KnownBlockSize(peel_hash)};
+            BOOST_CHECK_EQUAL(noted_bad.value_or(noted_honest.value_or(
+                                  noted_spare.value_or(0))),
+                              cur_pindex->nSize);
+        }
+
+        // A peer that cannot frame an undo answers notfound for it: an
         }
 
         // Build the authentic BlockUndoMessage for cur_pindex using HandleGetBlockUndo
@@ -1972,6 +1981,7 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
     peerman->FinalizeNode(config, peer_bad2);
     peerman->FinalizeNode(config, *peer_extra);
     peerman->FinalizeNode(config, *peer_short);
+    peerman->FinalizeNode(config, *peer_spare);
     peerman->FinalizeNode(config, peer_honest);
     // Disconnected peers must not remain eligible through the fallback node map.
     BOOST_CHECK(!v2_handler->StartFastSyncSwarm(
