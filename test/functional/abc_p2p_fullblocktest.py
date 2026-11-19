@@ -214,17 +214,19 @@ class FullBlockTest(BitcoinTestFramework):
         block(18, spend=out[17], block_size=self.excessive_block_size + 1)
         peer.send_blocks_and_test([self.tip], node, timeout=360)
 
-        # A block message larger than the node accepts unsolicited disconnects
-        # the peer, before the block is read. That is a transport bound, not a
-        # validity rule.
-        overrsize = self.excessive_block_size + 256 * 1024 + 1
-        block(19, spend=out[18], block_size=overrsize)
-        with node.assert_debug_log(
-            expected_msgs=[f"Header error: Size too large (block, {overrsize} bytes)"]
-        ):
-            peer.send_blocks_and_test(
-                [self.tip], node, success=False, timeout=360, expect_disconnect=True
-            )
+        # A block message above the unsolicited bound (2 MiB) that the node
+        # did not ask for disconnects the peer before the block is read. That
+        # is a transport bound, not a validity rule; a WebSocket transport may
+        # refuse it before the P2P header.
+        block(19, spend=out[18], block_size=self.excessive_block_size)
+        peer.send_blocks_and_test(
+            [self.tip],
+            node,
+            success=False,
+            force_send=True,
+            timeout=360,
+            expect_disconnect=True,
+        )
 
         # Disconnect all the peers now so our node doesn't try to relay the next
         # large block, which could cause a timeout during the test shutdown.
