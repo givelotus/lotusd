@@ -286,6 +286,7 @@ void Stop() {
 } // namespace chronik
 
 #include <chronik-cpp/util/hash.h>
+#include <chronik-cpp/util/position.h>
 
 namespace chronik_v2 {
 
@@ -519,7 +520,7 @@ NativeBlock bridge_v2_native_block(const CBlock &block,
     }
 
     uint32_t file_num{0};
-    uint32_t block_data_pos{0};
+    uint64_t block_data_pos{0};
     {
         LOCK(::cs_main);
         file_num = uint32_t(bindex.nFile);
@@ -536,7 +537,9 @@ NativeBlock bridge_v2_native_block(const CBlock &block,
         const size_t tx_size = ::GetSerializeSize(ctx);
         data_pos += GetSizeOfCompactSize(tx_size);
         transactions.push_back(BridgeV2NativeTx(ctx, n == 0, uint32_t(n),
-                                                file_num, uint32_t(data_pos)));
+                                                file_num,
+                                                chronik::util::RustIndexPosition(
+                                                    data_pos)));
         data_pos += tx_size;
     }
 
