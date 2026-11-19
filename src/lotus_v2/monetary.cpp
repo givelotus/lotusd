@@ -366,7 +366,13 @@ MonetaryOrdinaryTx AccountValidatedOrdinary(
             static_cast<uint16_t>(tokens), explicit_burn};
 }
 
-MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
+namespace {
+struct IndexedMonetaryRules {
+    const Int &enforce_own_cost;
+    const FeeIndex &byte_fee_index;
+};
+
+MonetaryTransition ApplyMonetaryTransition(const MonetaryProfile &profile,
     const MonetaryState &parent, const MonetaryInteger &work,
     const std::vector<MonetaryOrdinaryTx> &transactions,
     const MonetaryInteger &coinbase_native_outputs,
@@ -374,7 +380,8 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
     const MonetaryInteger &enforce_block_cost,
     size_t expired_swept_count,
-    const MonetaryInteger &expired_burned_atoms) {
+    const MonetaryInteger &expired_burned_atoms,
+    const IndexedMonetaryRules *indexed) {
     ValidateProfile(profile);
     ValidateState(parent);
     Range(work, U256, "work width");
@@ -401,9 +408,11 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         Int tx_fee = tx.native_inputs - tx.native_outputs;
         Int token_burn = Int(2) * profile.dust_limit * tx.token_outputs;
         Range(token_burn, U128, "token burn width");
-        Require(tx_fee >= OrdinaryFeeFloor(tx.serialized_bytes,
-                                           tx.token_outputs, profile),
-                "ordinary fee floor");
+        const Int floor = indexed
+            ? IndexedOrdinaryFeeFloor(tx.serialized_bytes, tx.token_outputs,
+                                      indexed->byte_fee_index, profile)
+            : OrdinaryFeeFloor(tx.serialized_bytes, tx.token_outputs, profile);
+        Require(tx_fee >= floor, "ordinary fee floor");
         fees.push_back(tx_fee);
         token_burns.push_back(token_burn);
         explicit_burns.push_back(tx.explicit_native_burn);
@@ -426,7 +435,11 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
     uint64_t charged_bytes = AsU64(Int(coinbase_bytes) + overhead, "coinbase charge bytes");
     Int k = ByteFee(charged_bytes, profile);
-    Int floor = RequiredBlockBurn(enforce_block_cost, parent.ema_block_cost, profile);
+    Int floor = indexed
+        ? IndexedRequiredBlockBurn(indexed->enforce_own_cost, enforce_block_cost,
+                                  parent.ema_block_cost, {subsidy, parent.prev_work},
+                                  profile)
+        : RequiredBlockBurn(enforce_block_cost, parent.ema_block_cost, profile);
     Int burn_shortfall = floor - burned_fees;
     Int required = std::max(k, std::max(Int(0), burn_shortfall));
     Require(required <= entitlement, "insufficient entitlement");
@@ -457,6 +470,39 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             expired_burned_atoms,
             cleaning_crew_bounty,
             burned_total};
+}
+} // namespace
+
+MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
+    const MonetaryState &parent, const MonetaryInteger &work,
+    const std::vector<MonetaryOrdinaryTx> &transactions,
+    const MonetaryInteger &coinbase_native_outputs,
+    const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
+    uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
+    const MonetaryInteger &enforce_block_cost, size_t expired_swept_count,
+    const MonetaryInteger &expired_burned_atoms) {
+    return ApplyMonetaryTransition(
+        profile, parent, work, transactions, coinbase_native_outputs,
+        coinbase_native_burn, coinbase_bytes, tx_frame_prefix_bytes,
+        account_block_cost, enforce_block_cost, expired_swept_count,
+        expired_burned_atoms, nullptr);
+}
+
+MonetaryTransition AdvanceIndexedMonetary(const MonetaryProfile &profile,
+    const MonetaryState &parent, const MonetaryInteger &work,
+    const std::vector<MonetaryOrdinaryTx> &transactions,
+    const MonetaryInteger &coinbase_native_outputs,
+    const MonetaryInteger &coinbase_native_burn, uint64_t coinbase_bytes,
+    uint64_t tx_frame_prefix_bytes, const MonetaryInteger &account_block_cost,
+    const MonetaryInteger &enforce_block_cost,
+    const MonetaryInteger &enforce_own_cost, const FeeIndex &byte_fee_index,
+    size_t expired_swept_count, const MonetaryInteger &expired_burned_atoms) {
+    const IndexedMonetaryRules indexed{enforce_own_cost, byte_fee_index};
+    return ApplyMonetaryTransition(
+        profile, parent, work, transactions, coinbase_native_outputs,
+        coinbase_native_burn, coinbase_bytes, tx_frame_prefix_bytes,
+        account_block_cost, enforce_block_cost, expired_swept_count,
+        expired_burned_atoms, &indexed);
 }
 
 MonetaryState AdvanceMonetaryRecord(
