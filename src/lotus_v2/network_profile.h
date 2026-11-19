@@ -70,8 +70,10 @@ constexpr Hash WorkFromU64(uint64_t work) {
 /**
  * Set A, the launch issuance (issuance calibration note), approved by the
  * owner. The tail follows work with no clip: there is no T_min or T_max.
- * S_tx_knee = 17 and w = 10 are the specification's candidates. The fee floor and dust limit are the owner's:
- * the specification's original 1000 atoms/kB and 546 atoms, as on regtest.
+ * S_tx_knee = 18 is the approved knee (P05, constants audit): 2^18 =
+ * 262,144 cu. w = 10 is the specification's candidate. The fee floor and
+ * dust limit are the owner's: the specification's original 1000 atoms/kB
+ * and 546 atoms, as on regtest.
  * The stake dust and quorum are the owner's 100,000 and 10,000,000 XPI.
  * E_0 = E_min = 2^34 cu and the 2,000-atom cleaning-crew reward are the
  * owner's. S_linear, S_quad, the cu weights and C_envelope are still unset.
@@ -82,7 +84,7 @@ inline constexpr NetworkMonetaryConstants MainnetMonetaryConstants{
     /*boot_shift=*/20,
     /*genesis_tail=*/378'000'000,                 // 378 XPI
     /*genesis_work=*/WorkFromU64(1'800'000'641'450'944), // bits 0x1a280830
-    /*tx_knee_shift=*/17, // candidate
+    /*tx_knee_shift=*/18, // approved (P05)
     /*ema_shift=*/10,     // candidate
     /*initial_ema=*/uint64_t{1} << 34, // 17,179,869,184 cu
     /*ema_min=*/uint64_t{1} << 34,
@@ -118,7 +120,7 @@ inline constexpr NetworkMonetaryConstants RegtestMonetaryConstants{
     /*boot_shift=*/20,
     /*genesis_tail=*/5'000'000'000,
     /*genesis_work=*/WorkFromU64(2), // bits 0x207fffff
-    /*tx_knee_shift=*/17,
+    /*tx_knee_shift=*/18,
     /*ema_shift=*/10,
     /*initial_ema=*/65'536,
     /*ema_min=*/65'536,
