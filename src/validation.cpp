@@ -5327,9 +5327,18 @@ void Chainstate::InvalidChainFound(CBlockIndex *pindexNew) {
 
     // If the invalid chain found is supposed to be finalized, we need to move
     // back the finalization point.
-    if (IsBlockAvalancheFinalized(pindexNew)) {
+    bool finality_retreated = false;
+    {
         LOCK(cs_avalancheFinalizedBlockIndex);
-        m_avalancheFinalizedBlockIndex = pindexNew->pprev;
+        const CBlockIndex *finalized = m_avalancheFinalizedBlockIndex;
+        if (finalized &&
+            finalized->GetAncestor(pindexNew->nHeight) == pindexNew) {
+            m_avalancheFinalizedBlockIndex = pindexNew->pprev;
+            finality_retreated = true;
+        }
+    }
+    if (finality_retreated && &m_chainman.ActiveChainstate() == this) {
+        node::PublishChainTipSnapshot(m_chainman, m_mempool);
     }
 
     LogInfoEvent(BCLog::ALL, "chain_invalid_block",
