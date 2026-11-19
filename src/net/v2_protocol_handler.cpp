@@ -1610,14 +1610,24 @@ uint64_t PriorSpentCoins(const CBlock &block) {
 }
 } // namespace
 
-std::optional<uint64_t>
-V2PeerProtocolHandler::SpentCoinsOf(const CBlockIndex &pindex) {
+FlatFilePos V2PeerProtocolHandler::StoredBlockPos(const CBlockIndex *pindex) {
     AssertLockHeld(cs_main);
-    if (!pindex.nStatus.hasData()) {
+    return pindex && pindex->nStatus.hasData() ? pindex->GetBlockPos()
+                                               : FlatFilePos{};
+}
+
+std::optional<uint64_t>
+V2PeerProtocolHandler::SpentCoinsAt(const FlatFilePos &pos,
+                                    const BlockHash &hash) const {
+    AssertLockNotHeld(cs_main);
+    if (pos.IsNull()) {
         return std::nullopt;
     }
     CBlock block;
-    if (!m_chainman.m_blockman.ReadBlock(block, pindex)) {
+    // Pruned meanwhile, or another block there now: no count, and the size
+    // bounds the undo instead.
+    if (!m_chainman.m_blockman.ReadBlock(block, pos) ||
+        block.GetHash() != hash) {
         return std::nullopt;
     }
     return PriorSpentCoins(block);
@@ -2007,7 +2017,7 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
     int target_height = 0;
     bool need_block = false;
     uint64_t target_size = 0;
-    std::optional<uint64_t> target_spent;
+    FlatFilePos target_pos;
     {
         LOCK(cs_main);
         Chainstate &cs = m_chainman.ActiveChainstate();
@@ -2028,8 +2038,10 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
         target_height = pindex->nHeight;
         need_block = !pindex->nStatus.hasData();
         target_size = pindex->nSize;
-        target_spent = SpentCoinsOf(*pindex);
+        target_pos = StoredBlockPos(pindex);
     }
+    const std::optional<uint64_t> target_spent{
+        SpentCoinsAt(target_pos, target_hash)};
 
     std::vector<NodeId> connman_any_peers;
     if (peer_ids.empty()) {
@@ -2742,7 +2754,7 @@ void V2PeerProtocolHandler::HandleBlockUndo(
     bool peeled = false;
     bool next_need_block = false;
     uint64_t next_size = 0;
-    std::optional<uint64_t> next_spent;
+    FlatFilePos next_pos;
     {
         LOCK(cs_main);
         peeled = m_chainman.ActiveChainstate().PeelFastSyncBlock(
@@ -2753,9 +2765,11 @@ void V2PeerProtocolHandler::HandleBlockUndo(
                 m_chainman.m_blockman.LookupBlockIndex(peel_res.parent_blockhash);
             next_need_block = (pnext && !pnext->nStatus.hasData());
             next_size = pnext ? pnext->nSize : 0;
-            next_spent = pnext ? SpentCoinsOf(*pnext) : std::nullopt;
+            next_pos = StoredBlockPos(pnext);
         }
     }
+    const std::optional<uint64_t> next_spent{
+        SpentCoinsAt(next_pos, peel_res.parent_blockhash)};
 
     bool peel_failed_discourage = false;
     {
@@ -2824,7 +2838,7 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
     bool peeled = false;
     bool next_need_block = false;
     uint64_t next_size = 0;
-    std::optional<uint64_t> next_spent;
+    FlatFilePos next_pos;
     {
         LOCK(cs_main);
         peeled = m_chainman.ActiveChainstate().PeelFastSyncBlock(
@@ -2835,9 +2849,11 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
                 m_chainman.m_blockman.LookupBlockIndex(peel_res.parent_blockhash);
             next_need_block = (pnext && !pnext->nStatus.hasData());
             next_size = pnext ? pnext->nSize : 0;
-            next_spent = pnext ? SpentCoinsOf(*pnext) : std::nullopt;
+            next_pos = StoredBlockPos(pnext);
         }
     }
+    const std::optional<uint64_t> next_spent{
+        SpentCoinsAt(next_pos, peel_res.parent_blockhash)};
 
     bool peel_failed_discourage = false;
     {

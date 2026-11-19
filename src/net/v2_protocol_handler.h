@@ -6,6 +6,7 @@
 #define BITCOIN_NET_V2_PROTOCOL_HANDLER_H
 
 #include <blockencodings.h>
+#include <flatfile.h>
 #include <lotus_v2/commitment.h>
 #include <lotus_v2/fast_sync.h>
 #include <net.h>
@@ -620,10 +621,16 @@ private:
                              uint64_t size,
                              std::optional<uint64_t> spent_coins = std::nullopt)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    /** The earlier coins a stored block's inputs spend, exactly the count
-     * its undo carries, or nothing if it cannot be read. */
-    std::optional<uint64_t> SpentCoinsOf(const CBlockIndex &pindex)
+    /** Where a block's body is stored, if it is (null otherwise). */
+    static FlatFilePos StoredBlockPos(const CBlockIndex *pindex)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** The earlier coins the inputs of the block stored at pos spend,
+     * exactly the count its undo carries, or nothing if it cannot be read
+     * (or is not that block). Reads and deserializes the block, so never
+     * under cs_main. */
+    std::optional<uint64_t> SpentCoinsAt(const FlatFilePos &pos,
+                                         const BlockHash &hash) const
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
 
     ChainstateManager &m_chainman;
     CTxMemPool &m_mempool;
