@@ -118,13 +118,14 @@ namespace {
         return w.script.size() == 1 && w.script[0] == 0x4e;
     }
 
+    // P01 signature operands: 64 bytes is mode 00, 65 bytes ending in 01 or
+    // 02 is that mode, and anything else (a 65-byte operand ending in 00
+    // included) is a script error that needs no signing message.
     bool WitnessIsPureMode0Checksig(const BranchWitness &w) noexcept {
         if (WitnessIsAutomaticSuccess(w)) return true;
         return w.script.size() == 34 && w.script[0] == 0x20 &&
                (w.script[33] == 0xbb || w.script[33] == 0xbc) &&
-               w.arguments.size() == 1 &&
-               (w.arguments[0].size() == 64 ||
-                (w.arguments[0].size() == 65 && w.arguments[0][64] == 0));
+               w.arguments.size() == 1 && w.arguments[0].size() == 64;
     }
 
     bool WitnessIsMode0Or1Checksig(const BranchWitness &w) noexcept {
@@ -133,7 +134,7 @@ namespace {
                (w.script[33] == 0xbb || w.script[33] == 0xbc) &&
                w.arguments.size() == 1 &&
                (w.arguments[0].size() == 64 ||
-                (w.arguments[0].size() == 65 && w.arguments[0][64] <= 1));
+                (w.arguments[0].size() == 65 && w.arguments[0][64] == 1));
     }
 
     bool InputIsPureMode0Checksig(const Input &input) noexcept {
