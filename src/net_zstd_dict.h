@@ -140,25 +140,39 @@ public:
     }
 
     /**
+     * One step of decoding the incoming stream: decode from `input`, whose
+     * position advances, into `out`, at most out.size() bytes, setting
+     * `produced` to the bytes written. Returns whether the step is the last
+     * for this input: it is all consumed and `out` was not filled, so the
+     * decoder holds no more output. Otherwise call again with the same
+     * input. The output, not the input, bounds each step, so a step never
+     * makes more than `out` whatever the compression ratio.
+     * Throws std::runtime_error on corrupt input.
+     */
+    bool DecompressStep(ZSTD_inBuffer &input, Span<uint8_t> out,
+                        size_t &produced) {
+        ZSTD_outBuffer output{out.data(), out.size(), 0};
+        Check(ZSTD_decompressStream(m_dctx.get(), &output, &input));
+        produced = output.pos;
+        return input.pos == input.size && output.pos < output.size;
+    }
+
+    /**
      * Feed the next chunk of the incoming stream. Calls `sink(Span)` with
      * decompressed bytes as they are produced, at most `max_chunk` at a time.
      * Throws std::runtime_error on corrupt input.
      */
     template <typename Sink>
     void DecompressFrame(Span<const uint8_t> in, Sink &&sink,
-                         size_t max_chunk = 128 * 1024) {
+                         size_t max_chunk = ZSTD_DStreamOutSize()) {
         ZSTD_inBuffer input{in.data(), in.size(), 0};
         m_dbuf.resize(max_chunk);
-        while (true) {
-            ZSTD_outBuffer output{m_dbuf.data(), m_dbuf.size(), 0};
-            Check(ZSTD_decompressStream(m_dctx.get(), &output, &input));
-            if (output.pos > 0) {
-                sink(Span<const uint8_t>{m_dbuf.data(), output.pos});
-            }
-            // Done once the input is consumed and the output buffer was not
-            // filled (so no more data is buffered inside the decoder).
-            if (input.pos == input.size && output.pos < output.size) {
-                break;
+        bool done{false};
+        while (!done) {
+            size_t produced{0};
+            done = DecompressStep(input, m_dbuf, produced);
+            if (produced > 0) {
+                sink(Span<const uint8_t>{m_dbuf.data(), produced});
             }
         }
     }
