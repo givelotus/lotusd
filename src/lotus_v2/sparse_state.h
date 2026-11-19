@@ -22,6 +22,12 @@ namespace lotus::v2 {
 constexpr uint8_t COIN_ENCODING_VERSION = 2;
 constexpr size_t COIN_METADATA_BYTES = 34;
 constexpr size_t MAX_COIN_BYTES = 10085;
+// A coin's outpoint: its transaction id and u32 output index.
+constexpr size_t OUTPOINT_BYTES = sizeof(Hash) + sizeof(uint32_t);
+// Bytes of the CompactSize encoding of n.
+constexpr size_t CompactSizeLength(uint64_t n) {
+    return n < 253 ? 1 : n <= 0xffff ? 3 : n <= 0xffffffff ? 5 : 9;
+}
 
 // A coin's lifespan, per network. An ordinary coin lives min_blocks plus one
 // block for every rent_atoms_per_block atoms of its creating transaction's
