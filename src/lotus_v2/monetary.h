@@ -21,8 +21,6 @@ struct MonetaryProfile {
     uint64_t ema_min;
     uint32_t linear_shift;
     uint32_t quad_shift;
-    uint64_t tail_min;
-    uint64_t tail_max;
     uint64_t dust_limit;
     uint64_t min_fee_per_kb;
     uint64_t genesis_tail;
@@ -32,10 +30,8 @@ struct MonetaryProfile {
 };
 
 // The largest valid native amount, 2^62 atoms. It limits amounts, not
-// supply; a profile's whole issuance bound must stay below it.
+// supply.
 inline constexpr uint64_t MAX_NATIVE_AMOUNT = uint64_t{1} << 62;
-// Blocks in 1,000 years of 120-second blocks (365.25-day years).
-inline constexpr uint64_t ISSUANCE_BOUND_BLOCKS = 262'980'000;
 
 struct MonetaryOrdinaryTx {
     MonetaryInteger native_inputs{}; // independently resolved u128 aggregate
@@ -62,6 +58,9 @@ struct MonetaryTransition {
 };
 
 inline constexpr uint64_t ABSOLUTE_TAIL_FORMULA_VERSION = 1;
+// T(W) = isqrt(floor(T_g^2 * W / W_g)), with no clip (C13). Throws
+// std::invalid_argument for a tail that does not fit a u64; see the TODO in
+// monetary.cpp.
 uint64_t AbsoluteTail(const MonetaryProfile &, const MonetaryInteger &work);
 
 // S_n = B_n + T_n for the block after the one whose state is parent: the
@@ -69,11 +68,6 @@ uint64_t AbsoluteTail(const MonetaryProfile &, const MonetaryInteger &work);
 // Throws std::invalid_argument for an invalid profile or parent state.
 uint64_t BlockSubsidy(const MonetaryProfile &profile,
                       const MonetaryState &parent);
-
-// The issuance bound: the whole reserve plus T_max in every block for 1,000
-// years, R_0 + 262,980,000 * T_max, must be below MAX_NATIVE_AMOUNT.
-bool WithinIssuanceBound(const MonetaryProfile &profile,
-                         uint64_t initial_reserve);
 
 // Throws std::invalid_argument for an invalid profile, state, range or rule.
 // Genesis records the initial state without running an issuance step.
