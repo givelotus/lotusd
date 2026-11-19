@@ -69,7 +69,6 @@ struct Chain {
         profile.monetary = {.boot_shift = 1, .tx_knee_shift = 1,
                             .ema_shift = 1000, .ema_min = 1,
                             .linear_shift = 1, .quad_shift = 1,
-                            .tail_min = 1, .tail_max = 10000000,
                             .dust_limit = 10000000, .min_fee_per_kb = 1000,
                             .genesis_tail = money.tail_subsidy,
                             .genesis_work = {}};
