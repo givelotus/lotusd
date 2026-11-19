@@ -5,6 +5,7 @@
 #ifndef BITCOIN_NET_WEBSOCKET_CODEC_H
 #define BITCOIN_NET_WEBSOCKET_CODEC_H
 
+#include <net_receive_budget.h>
 #include <net_websocket.h>
 #include <net_zstd_dict.h>
 #include <random.h>
@@ -31,15 +32,22 @@ class WebSocketCodec {
 public:
     enum class Role { CLIENT, SERVER };
 
-    //! Bound wire bytes without reserving them; follows current P2P config.
+    //! Bound wire bytes without reserving them; follows the peer's budget.
     uint64_t MaxWireMessageSize() const;
+    //! Largest decoded message the peer may send now (its budget).
+    uint64_t PlainMessageLimit() const;
     //! P2P_V2: smaller messages (pings, acks) go raw: compressing them costs
     //! time and saves next to nothing
     static constexpr size_t V2_COMPRESS_MIN = 64;
     //! P2P_V2: size of the length prefix of messages in the decoded stream
     static constexpr size_t V2_LENGTH_SIZE = 4;
 
-    WebSocketCodec(Role role, P2PWebSocketCompression compression);
+    /**
+     * `budget` bounds what the peer may send; without one the peer is held
+     * to MAX_PROTOCOL_MESSAGE_LENGTH.
+     */
+    WebSocketCodec(Role role, P2PWebSocketCompression compression,
+                   std::shared_ptr<const P2PReceiveBudget> budget = nullptr);
 
     bool IndependentFrames() const { return m_independent; }
 
@@ -91,6 +99,7 @@ public:
     uint64_t IndependentFramesSent() const { return m_independent_sent; }
 
 private:
+    std::shared_ptr<const P2PReceiveBudget> m_budget;
     void AppendFrame(uint8_t opcode, Span<const uint8_t> payload,
                      std::vector<uint8_t> &out, uint8_t rsv = 0);
     std::optional<std::string> FinishMessage(std::vector<uint8_t> &plain);
