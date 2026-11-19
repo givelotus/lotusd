@@ -2613,6 +2613,9 @@ void PeerManagerImpl::FindNextBlocks(std::vector<const CBlockIndex *> &vBlocks,
                 if (activeChain && pindex->HaveNumChainTxs()) {
                     state->pindexLastCommonBlock = pindex;
                 }
+            } else if (!CanFrameBlock(pindex->nSize)) {
+                // No peer can send it (large-block transfer design 8).
+                continue;
             } else if (!IsBlockRequested(pindex->GetBlockHash())) {
                 // The block is not already downloaded, and not yet in flight.
                 if (pindex->nHeight > nWindowEnd) {
@@ -3294,6 +3297,10 @@ PeerManagerImpl::FetchBlock(const Config &config, NodeId peer_id,
     CNodeState *state = State(peer_id);
     if (state == nullptr) {
         return "Peer does not exist";
+    }
+
+    if (!CanFrameBlock(block_index.nSize)) {
+        return "Block too large for one message";
     }
 
     // Forget about all prior requests
@@ -5387,7 +5394,8 @@ void PeerManagerImpl::HeadersDirectFetchBlocks(const Config &config,
         while (pindexWalk && !m_chainman.ActiveChain().Contains(pindexWalk) &&
                vToFetch.size() <= MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
             if (!pindexWalk->nStatus.hasData() &&
-                !IsBlockRequested(pindexWalk->GetBlockHash())) {
+                !IsBlockRequested(pindexWalk->GetBlockHash()) &&
+                CanFrameBlock(pindexWalk->nSize)) {
                 // We don't have this block, and it's not yet in flight.
                 vToFetch.push_back(pindexWalk);
             }
