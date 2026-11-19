@@ -33,6 +33,7 @@ constexpr std::string_view TagView(HashDomain domain) noexcept {
     case HashDomain::SimPlaceholder: return "Lotus/v2/sim/placeholder";
     case HashDomain::VmProfile: return "Lotus/v2/vmprofile";
     case HashDomain::TxIdFallback: return "Lotus/v2/txid/nonstructural";
+    case HashDomain::ReconSipKey: return "Lotus/v2/recon/sipkey";
     }
     std::abort();
 }
