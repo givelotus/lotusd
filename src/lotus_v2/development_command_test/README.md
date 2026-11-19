@@ -44,9 +44,10 @@ as serialized, not display-reversed Bitcoin hashes.
   result_byte]`; assigned opcode bases must be positive.
 - `field_sizes`: array of `[opcode, [sizes...]]` entries, without duplicate
   opcodes; the execution engine validates allowed hints and bounds.
-- `monetary`: twelve values in MonetaryProfile order: boot shift, transaction knee
-  shift, EMA shift, EMA minimum, linear shift, quadratic shift, tail minimum,
-  tail maximum, dust, minimum fee per kB, genesis tail, genesis work (32-byte little-endian hex).
+- `monetary`: ten values in MonetaryProfile order: boot shift, transaction knee
+  shift, EMA shift, EMA minimum, linear shift, quadratic shift, dust, minimum
+  fee per kB, genesis tail, genesis work (32-byte little-endian hex). The tail
+  has no minimum or maximum.
 - `outer_costs`: hash base, hash byte, resolved byte, asset comparison.
 - `initial_monetary`: canonical 56-byte hex. `genesis`: full block hex.
 - `coinbase_maturity`, `dust_limit`: explicit ordinary profile inputs; dust must
@@ -79,4 +80,4 @@ checks malformed manifests. Both generation and test directories must be new;
 failures and exact command output remain available for review. A proposal tested
 this way is not an adopted network profile or publication authorization.
 
-Absolute tail migration (2026-10-15): manifests now require `schema:2` and `tail_formula_version:1`. The monetary array has twelve entries: the original ten, followed by explicit `genesis_tail` (u64 JSON number) and `genesis_work` (32-byte little-endian hex). The initial state must match these anchors. Schema 1 and incompatible existing home identities fail without reset. The conversion tool requires `tail_formula_version:1`, `genesis_tail` and `genesis_work` in the source parameters and checks their equality to explicit initial values; it never infers an anchor from an arbitrary parent state.
+Absolute tail migration (2026-10-15): manifests now require `schema:2` and `tail_formula_version:1`. The monetary array has twelve entries: the original ten, followed by explicit `genesis_tail` (u64 JSON number) and `genesis_work` (32-byte little-endian hex). Removing the tail minimum and maximum (constants audit) later made it ten. The initial state must match these anchors. Schema 1 and incompatible existing home identities fail without reset. The conversion tool requires `tail_formula_version:1`, `genesis_tail` and `genesis_work` in the source parameters and checks their equality to explicit initial values; it never infers an anchor from an arbitrary parent state.

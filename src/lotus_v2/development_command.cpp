@@ -134,10 +134,10 @@ DevelopmentManifest Load(const std::string &path) {
         auto &sizes = m.op.vm_cost.field_sizes[opcode];
         for (const auto &size : row[1].getValues()) sizes.push_back(size_t(Number(size, sizeof(size_t) * 8)));
     }
-    const auto &p = Array(v["monetary"],12);
+    const auto &p = Array(v["monetary"],10);
     m.mp = {uint32_t(Number(p[0],32)),uint32_t(Number(p[1],32)),uint32_t(Number(p[2],32)),uint64_t(Number(p[3])),
             uint32_t(Number(p[4],32)),uint32_t(Number(p[5],32)),uint64_t(Number(p[6])),uint64_t(Number(p[7])),
-            uint64_t(Number(p[8])),uint64_t(Number(p[9])),uint64_t(Number(p[10])),HashValue(p[11])};
+            uint64_t(Number(p[8])),HashValue(p[9])};
     const auto &cost = Array(v["outer_costs"],4);
     m.cp = {uint64_t(Number(cost[0])),uint64_t(Number(cost[1])),uint64_t(Number(cost[2])),uint64_t(Number(cost[3]))};
     m.initial = DecodeMonetaryState(Bytes(v["initial_monetary"])); m.genesis = Bytes(v["genesis"]);
