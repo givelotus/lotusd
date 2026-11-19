@@ -2168,6 +2168,36 @@ BOOST_AUTO_TEST_CASE(p2p_zstd_session_warm_window_and_dict) {
     BOOST_CHECK(failed || out != inv);
 }
 
+// The bridge feeds each read whole: however well the input compresses (here
+// runs of zero, a few bytes for each 128 KiB zstd block), a step never makes
+// more than its output buffer, and the steps make the whole message.
+BOOST_AUTO_TEST_CASE(p2p_zstd_decode_steps_are_bounded_by_their_output) {
+    FastRandomContext rng{/*fDeterministic=*/true};
+    std::vector<uint8_t> in(16 << 20, 0);
+    const auto noise{rng.randbytes<uint8_t>(1000)};
+    std::copy(noise.begin(), noise.end(), in.begin() + (5 << 20));
+    P2PZstdSession sender{true}, receiver{true};
+    std::vector<uint8_t> wire;
+    sender.CompressFrame(in, wire);
+    BOOST_CHECK_LT(wire.size(), in.size() / 1000);
+
+    std::vector<uint8_t> buf(ZSTD_DStreamOutSize());
+    std::vector<uint8_t> out;
+    ZSTD_inBuffer input{wire.data(), wire.size(), 0};
+    size_t steps{0};
+    bool done{false};
+    while (!done) {
+        size_t produced{0};
+        done = receiver.DecompressStep(input, buf, produced);
+        BOOST_REQUIRE_LE(produced, buf.size());
+        out.insert(out.end(), buf.begin(), buf.begin() + produced);
+        ++steps;
+    }
+    BOOST_CHECK(out == in);
+    BOOST_CHECK_EQUAL(input.pos, input.size);
+    BOOST_CHECK_GE(steps, in.size() / buf.size());
+}
+
 BOOST_AUTO_TEST_CASE(p2p_zstd_session_rejects_garbage) {
     P2PZstdSession session{true};
     std::vector<uint8_t> out;

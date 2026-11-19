@@ -229,17 +229,11 @@ template <typename WS>
 asio::awaitable<void>
 PumpWebSocketToLocal(WS &ws, LocalSocket &local, P2PZstdSession *zstd,
                      WebSocketTransportInfo &info, bool masked) {
-    // Compressed input is decoded in slices, and each slice's output written
-    // before the next is decoded. A zstd block (at most ZSTD_BLOCKSIZE_MAX
-    // out) takes at least its 3-byte header and a byte in, so a slice this
-    // size never expands past what any peer may send unasked.
-    constexpr size_t ZSTD_MIN_BLOCK_BYTES{3 + 1};
-    constexpr size_t DECOMPRESS_SLICE{
-        MAX_PROTOCOL_MESSAGE_LENGTH / ZSTD_BLOCKSIZE_MAX * ZSTD_MIN_BLOCK_BYTES};
-    static_assert(DECOMPRESS_SLICE / ZSTD_MIN_BLOCK_BYTES * ZSTD_BLOCKSIZE_MAX <=
-                  MAX_PROTOCOL_MESSAGE_LENGTH);
+    // Each read is decoded whole, one output buffer at a time, and each
+    // buffer written before the next is decoded: memory is one buffer
+    // (ZSTD_DStreamOutSize()) whatever the compression ratio.
     std::vector<uint8_t> in(MAX_BRIDGE_CHUNK);
-    std::vector<uint8_t> plain;
+    std::vector<uint8_t> plain(zstd ? ZSTD_DStreamOutSize() : 0);
     bool message_start{true};
     uint64_t plain_limit{0};
     uint64_t wire_limit{0};
@@ -265,20 +259,13 @@ PumpWebSocketToLocal(WS &ws, LocalSocket &local, P2PZstdSession *zstd,
         }
         const Span<const uint8_t> got{in.data(), n};
         if (zstd) {
-            for (size_t off{0}; off < n;) {
-                const size_t take{std::min(DECOMPRESS_SLICE, n - off)};
-                plain.clear();
+            ZSTD_inBuffer input{got.data(), got.size(), 0};
+            bool done{false};
+            while (!done) {
+                size_t produced{0};
                 bool bad{false};
                 try {
-                    zstd->DecompressFrame(
-                        got.subspan(off, take), [&](Span<const uint8_t> c) {
-                            if (c.size() > plain_limit - payload_size) {
-                                throw std::runtime_error(
-                                    "decompressed message too large");
-                            }
-                            payload_size += c.size();
-                            plain.insert(plain.end(), c.begin(), c.end());
-                        });
+                    done = zstd->DecompressStep(input, plain, produced);
                 } catch (const std::exception &e) {
                     LogDebug(BCLog::NET, "P2P WebSocket zstd error: %s\n",
                              e.what());
@@ -287,10 +274,15 @@ PumpWebSocketToLocal(WS &ws, LocalSocket &local, P2PZstdSession *zstd,
                 if (bad) {
                     co_return;
                 }
-                off += take;
-                if (!plain.empty()) {
+                if (produced > plain_limit - payload_size) {
+                    LogDebug(BCLog::NET, "P2P WebSocket zstd error: "
+                                         "decompressed message too large\n");
+                    co_return;
+                }
+                payload_size += produced;
+                if (produced > 0) {
                     auto [wec, wn] = co_await asio::async_write(
-                        local, asio::buffer(plain),
+                        local, asio::buffer(plain.data(), produced),
                         asio::as_tuple(asio::use_awaitable));
                     if (wec) {
                         co_return;
