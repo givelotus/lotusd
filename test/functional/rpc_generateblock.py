@@ -6,7 +6,11 @@
 from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+    hash_numeric_sort_key,
+)
 
 
 class GenerateBlockTest(BitcoinTestFramework):
@@ -97,7 +101,7 @@ class GenerateBlockTest(BitcoinTestFramework):
         signed_raw2 = node.signrawtransactionwithwallet(raw2)["hex"]
         txid2 = node.sendrawtransaction(signed_raw2)
         # Reversed CTOR
-        txids = sorted([txid1, txid2], reverse=True)
+        txids = sorted([txid1, txid2], key=hash_numeric_sort_key, reverse=True)
         assert_raises_rpc_error(
             -25,
             "TestBlockValidity failed: tx-ordering",
