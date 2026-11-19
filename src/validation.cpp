@@ -11967,7 +11967,8 @@ void ChainstateManager::LoadExternalBlockFile(
             nRewind++;
             // Remove former limit.
             blkdat.SetLimit();
-            unsigned int nSize = 0;
+            // The record length is a u64 (see BLOCK_SERIALIZATION_HEADER_SIZE).
+            uint64_t nSize = 0;
             try {
                 // Locate a header.
                 uint8_t buf[CMessageHeader::MESSAGE_START_SIZE];
@@ -11981,7 +11982,9 @@ void ChainstateManager::LoadExternalBlockFile(
 
                 // Read size.
                 blkdat >> nSize;
-                if (nSize < lotus::v2::HEADER_SIZE) {
+                if (nSize < lotus::v2::HEADER_SIZE ||
+                    nSize > std::numeric_limits<uint64_t>::max() -
+                                blkdat.GetPos()) {
                     continue;
                 }
             } catch (const std::exception &) {

@@ -67,9 +67,9 @@ BOOST_AUTO_TEST_CASE(read_raw_block_record_boundaries) {
     // Use a separate file from the fixture's mined blocks.
     AutoFile file{blockman.OpenBlockFile({file_number, 0})};
     BOOST_REQUIRE(!file.IsNull());
-    file << disk_magic << static_cast<uint32_t>(first.size());
+    file << disk_magic << uint64_t{first.size()};
     file.write(MakeByteSpan(first));
-    file << disk_magic << static_cast<uint32_t>(second.size());
+    file << disk_magic << uint64_t{second.size()};
     file.write(MakeByteSpan(second));
     BOOST_REQUIRE_EQUAL(file.fclose(), 0);
 

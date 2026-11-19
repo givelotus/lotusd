@@ -67,12 +67,16 @@ static const unsigned int UNDOFILE_CHUNK_SIZE = 0x100000; // 1 MiB
 /** The maximum size of a blk?????.dat file (since 0.8) */
 static const unsigned int MAX_BLOCKFILE_SIZE = 0x8000000; // 128 MiB
 
-/** Size of header written by WriteBlock before a serialized CBlock */
+/**
+ * Size of header written by WriteBlock before a serialized CBlock (and by
+ * WriteBlockUndo before undo data): the disk magic and a little-endian u64
+ * record length, so a block of 4 GiB or more has a representable record.
+ */
 static constexpr size_t BLOCK_SERIALIZATION_HEADER_SIZE{
-    CMessageHeader::MESSAGE_START_SIZE + sizeof(unsigned int)};
+    CMessageHeader::MESSAGE_START_SIZE + sizeof(uint64_t)};
 
 /**
- * Total overhead when writing undo data: header (8 bytes) plus checksum (32
+ * Total overhead when writing undo data: header (12 bytes) plus checksum (32
  * bytes)
  */
 static constexpr size_t UNDO_DATA_DISK_OVERHEAD{
@@ -289,7 +293,7 @@ private:
     mutable int m_cached_undo_file GUARDED_BY(m_undo_write_mutex){-1};
     mutable FILE *m_cached_undo_fp GUARDED_BY(m_undo_write_mutex){nullptr};
     mutable std::vector<char> m_cached_undo_buf GUARDED_BY(m_undo_write_mutex);
-    mutable unsigned int m_cached_undo_pos GUARDED_BY(m_undo_write_mutex){0};
+    mutable uint64_t m_cached_undo_pos GUARDED_BY(m_undo_write_mutex){0};
     bool FlushCachedUndoFile(int file_num = -1, bool close_file = true) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_undo_write_mutex);
 
@@ -487,6 +491,14 @@ public:
 
     /** Translation to a filesystem path. */
     fs::path GetBlockPosFilename(const FlatFilePos &pos) const;
+
+    /**
+     * Whether the first block file holds records with the old 8-byte header
+     * (disk magic, u32 length) instead of BLOCK_SERIALIZATION_HEADER_SIZE.
+     * There is no reader for them (V2 is unreleased), so a node finding one
+     * stops rather than skip every block.
+     */
+    bool HasOldBlockRecords() const;
     /** Path of the undo file (rev?????.dat) of a position. */
     fs::path GetUndoPosFilename(const FlatFilePos &pos) const;
 
