@@ -305,7 +305,21 @@ void Coinbase() {
     tx.outputs[0].state_root[0] = 1;
     CHECK(!EncodeTransaction(tx, PROFILE, maximum, error) &&
           error == "coinbase shape");
+    // Identity computation enforces the same coinbase shape as encoding.
+    Hash32 chain_id{}, txid{}, txhash{};
+    CHECK(!ComputeTransactionIdentities(tx, PROFILE, chain_id, txid, txhash,
+                                        error) &&
+          error == "coinbase shape");
+    tx.outputs[0].flags = 1;
+    tx.outputs[0].state_root = Hash32{};
+    tx.outputs[0].token_id[0] = 1;
+    CHECK(!ComputeTransactionIdentities(tx, PROFILE, chain_id, txid, txhash,
+                                        error) &&
+          error == "coinbase shape");
+    tx.outputs[0].token_id = Hash32{};
     tx.outputs[0].flags = 0;
+    CHECK(ComputeTransactionIdentities(tx, PROFILE, chain_id, txid, txhash,
+                                       error));
     tx.outputs[0].state_root = Hash32{};
     CHECK(EncodeTransaction(tx, PROFILE, maximum, error));
 }
