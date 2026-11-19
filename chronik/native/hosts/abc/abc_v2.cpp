@@ -122,7 +122,7 @@ ffi::Binding GetV2Binding() {
 
 ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx, bool coinbase,
                                 uint32_t n, uint32_t file_num,
-                                uint32_t data_pos) {
+                                uint64_t data_pos) {
     std::vector<uint8_t> fact_wire;
     std::vector<lotus::v2::ChronikFullInput> fact_inputs;
     std::vector<std::vector<uint8_t>> output_wires;
@@ -241,7 +241,7 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     out.header_wire = header_wire;
 
     uint32_t file_num = 0;
-    uint32_t block_data_pos = 0;
+    uint64_t block_data_pos = 0;
     {
         LOCK(::cs_main);
         file_num = uint32_t(bindex.nFile);
@@ -249,7 +249,7 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
     }
     // Same offsets as the core Chronik index: the header and the u32
     // transaction count precede the first transaction's frame.
-    size_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
+    uint64_t data_pos = block_data_pos + ::GetSerializeSize(CBlockHeader()) +
                       BLOCK_TX_COUNT_SIZE;
     out.transactions.reserve(block.vtx.size());
     for (size_t n = 0; n < block.vtx.size(); ++n) {
@@ -257,7 +257,7 @@ ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
         const size_t tx_size = ::GetSerializeSize(ctx);
         data_pos += GetSizeOfCompactSize(tx_size);
         out.transactions.push_back(ConvertV2NativeTx(
-            ctx, n == 0, uint32_t(n), file_num, uint32_t(data_pos)));
+            ctx, n == 0, uint32_t(n), file_num, data_pos));
         data_pos += tx_size;
     }
     return out;
