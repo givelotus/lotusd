@@ -82,15 +82,31 @@ std::vector<uint8_t> CompressP2PIndependent(Span<const uint8_t> header,
     return frame;
 }
 
-void DecompressP2PIndependent(Span<const uint8_t> frame,
-                              std::vector<uint8_t> &out, size_t maximum) {
-    DecompressP2PIndependent(
-        frame, out, [maximum](Span<const uint8_t>) { return maximum; });
+bool P2PZstdFrameWindowWithinLimit(Span<const uint8_t> frame) {
+    if (frame.size() < 6 || ReadLE32(frame.data()) != ZSTD_MAGICNUMBER) {
+        return false;
+    }
+    const unsigned long long size{
+        ZSTD_getFrameContentSize(frame.data(), frame.size())};
+    // Frame header descriptor bit 5 is single-segment (window = content
+    // size); otherwise the next byte is the window descriptor:
+    // 2^(10 + exponent) plus mantissa eighths.
+    const uint64_t window_limit{uint64_t{1} << P2P_ZSTD_MAX_WINDOW_LOG};
+    const bool single_segment{(frame[4] & 0x20) != 0};
+    uint64_t window_size{size};
+    if (single_segment && (size == ZSTD_CONTENTSIZE_ERROR ||
+                           size == ZSTD_CONTENTSIZE_UNKNOWN)) {
+        return false;
+    }
+    if (!single_segment) {
+        const uint64_t base{uint64_t{1} << (10 + (frame[5] >> 3))};
+        window_size = base + (base / 8) * (frame[5] & 7);
+    }
+    return window_size <= window_limit;
 }
 
-void DecompressP2PIndependent(
-    Span<const uint8_t> frame, std::vector<uint8_t> &out,
-    const std::function<uint64_t(Span<const uint8_t>)> &maximum_for) {
+void DecompressP2PIndependent(Span<const uint8_t> frame,
+                              std::vector<uint8_t> &out, size_t maximum) {
     if (frame.size() < P2P_INDEPENDENT_ENVELOPE ||
         frame[0] != P2P_INDEPENDENT_FORMAT ||
         ReadLE32(frame.data() + 1) != P2P_INDEPENDENT_DICT_VERSION) {
@@ -109,22 +125,11 @@ void DecompressP2PIndependent(
     }
     const unsigned long long size{
         ZSTD_getFrameContentSize(frame.data(), frame.size())};
-    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN) {
+    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN ||
+        size > maximum) {
         throw std::runtime_error("invalid independent frame content size");
     }
-    // libzstd may skip its window allocation for a complete single-segment
-    // frame, so check the declared window before allocating any output, as
-    // well as limiting the decoder. Frame header descriptor bit 5 is
-    // single-segment (window = content size); otherwise the next byte is the
-    // window descriptor: 2^(10 + exponent) plus mantissa eighths.
-    const uint64_t window_limit{uint64_t{1} << P2P_ZSTD_MAX_WINDOW_LOG};
-    const bool single_segment{(frame[4] & 0x20) != 0};
-    uint64_t window_size{size};
-    if (!single_segment) {
-        const uint64_t base{uint64_t{1} << (10 + (frame[5] >> 3))};
-        window_size = base + (base / 8) * (frame[5] & 7);
-    }
-    if (window_size > window_limit) {
+    if (!P2PZstdFrameWindowWithinLimit(frame)) {
         throw std::runtime_error("independent frame window exceeds limit");
     }
     DCtxPtr ctx{ZSTD_createDCtx(), &ZSTD_freeDCtx};
@@ -134,60 +139,42 @@ void DecompressP2PIndependent(
     Check(ZSTD_DCtx_refDDict(ctx.get(), GetP2PZstdDDict()));
     Check(ZSTD_DCtx_setParameter(ctx.get(), ZSTD_d_windowLogMax,
                                  P2P_ZSTD_MAX_WINDOW_LOG));
-    // Decode the first bytes alone: they say what the content is, and so how
-    // large it may be, before anything is allocated for the rest.
-    std::array<uint8_t, P2P_INDEPENDENT_PREFIX> prefix;
-    const size_t prefix_size{
-        size_t(std::min<unsigned long long>(size, prefix.size()))};
-    ZSTD_inBuffer input{frame.data(), frame.size(), 0};
-    size_t remaining{1};
-    {
-        ZSTD_outBuffer head{prefix.data(), prefix_size, 0};
-        while (remaining && head.pos < head.size) {
-            const size_t in_before{input.pos};
-            const size_t out_before{head.pos};
-            remaining = Check(ZSTD_decompressStream(ctx.get(), &head, &input));
-            if (remaining && head.pos < head.size &&
-                input.pos == in_before && head.pos == out_before) {
-                throw std::runtime_error("incomplete independent frame");
-            }
-        }
-        if (head.pos != prefix_size) {
-            throw std::runtime_error("independent frame length mismatch");
-        }
-    }
-    if (size > maximum_for(Span<const uint8_t>{prefix.data(), prefix_size})) {
-        throw std::runtime_error("invalid independent frame content size");
-    }
     const size_t start{out.size()};
-    // One spare byte detects content beyond the declared size.
-    out.resize(start + size + 1);
-    std::copy_n(prefix.begin(), prefix_size, out.begin() + start);
+    // Grow the output as zstd produces it: a frame that declares a large
+    // content size but carries few bytes allocates only what it decodes to.
+    // One byte past the declared size detects content beyond it.
+    // Output grows by a zstd block at a time.
+    constexpr size_t STEP{ZSTD_BLOCKSIZE_MAX};
     try {
-        ZSTD_outBuffer output{out.data() + start, size_t(size) + 1,
-                              prefix_size};
+        ZSTD_inBuffer input{frame.data(), frame.size(), 0};
+        size_t produced{0};
+        size_t remaining{1};
         while (remaining) {
+            const size_t room{
+                std::min<size_t>(STEP, size_t(size) + 1 - produced)};
+            out.resize(start + produced + room);
+            ZSTD_outBuffer output{out.data() + start + produced, room, 0};
             const size_t in_before{input.pos};
-            const size_t out_before{output.pos};
             remaining =
                 Check(ZSTD_decompressStream(ctx.get(), &output, &input));
-            // The decoder may hold input it has read but not yet written
-            // out, so only a call that moves nothing means the frame is cut
-            // short.
-            if (remaining &&
-                (output.pos == output.size ||
-                 (input.pos == in_before && output.pos == out_before))) {
+            produced += output.pos;
+            if (produced > size) {
+                throw std::runtime_error("independent frame length mismatch");
+            }
+            if (remaining && output.pos < room &&
+                (input.pos == input.size ||
+                 (input.pos == in_before && output.pos == 0))) {
                 throw std::runtime_error("incomplete independent frame");
             }
         }
-        if (input.pos != input.size || output.pos != size) {
+        if (input.pos != input.size || produced != size) {
             throw std::runtime_error("independent frame length mismatch");
         }
     } catch (...) {
         out.resize(start);
         throw;
     }
-    out.resize(start + size);
+    out.resize(start + size_t(size));
 }
 
 bool P2PIndependentFrameCache::Key::operator<(const Key &o) const {
