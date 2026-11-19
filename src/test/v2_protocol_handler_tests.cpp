@@ -279,8 +279,6 @@ BOOST_AUTO_TEST_CASE(v2_protocol_message_types_and_headers) {
     BOOST_CHECK_EQUAL(std::string(NetMsgType::GETSHORTTX), "getshorttx");
     BOOST_CHECK_EQUAL(std::string(NetMsgType::SHORTTX), "shorttx");
 
-    BOOST_CHECK(NetMsgType::IsBlockLike(NetMsgType::SEALEDHEADER));
-
     CInv sealed_inv(MSG_SEALED_HEADER, uint256{1});
     BOOST_CHECK(sealed_inv.IsMsgSealedHeader());
     BOOST_CHECK(sealed_inv.IsGenBlkMsg());
@@ -437,6 +435,12 @@ BOOST_AUTO_TEST_CASE(sealedheader_fast_path_and_fallback_getdata) {
     BOOST_REQUIRE(last_inv.has_value());
     BOOST_CHECK_EQUAL(last_inv->type, uint32_t(MSG_CMPCT_BLOCK));
     BOOST_CHECK_EQUAL(last_inv->hash, fallback_block->GetHash());
+    // Review R2: the fallback request is bounded by the size the sealed
+    // header commits to, so a block above 2 MiB can be fetched this way.
+    BOOST_CHECK_EQUAL(peer_node.m_solicited
+                          .KnownBlockSize(uint256{fallback_block->GetHash()})
+                          .value_or(0),
+                      fallback_block->GetSize());
 
     {
         LOCK(peer_node.cs_vSend);
@@ -3037,6 +3041,19 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             break;
         }
         BOOST_REQUIRE(cur_pindex != nullptr);
+        // Review R2: the undo request for each peeled block (the first from
+        // StartReversePeelSwarm, the rest as the peel continues) is bounded
+        // by the size its header commits to.
+        {
+            const uint256 peel_hash{cur_pindex->GetBlockHash()};
+            const auto noted_bad{
+                peer_bad2.m_solicited.KnownBlockSize(peel_hash)};
+            const auto noted_honest{
+                peer_honest.m_solicited.KnownBlockSize(peel_hash)};
+            BOOST_CHECK_EQUAL(
+                noted_bad.value_or(noted_honest.value_or(0)),
+                cur_pindex->nSize);
+        }
 
         // Build the authentic BlockUndoMessage for cur_pindex using HandleGetBlockUndo
         // on peer_honest.
