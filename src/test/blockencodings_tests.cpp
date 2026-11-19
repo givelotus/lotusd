@@ -773,4 +773,43 @@ BOOST_AUTO_TEST_CASE(SealedHeaderRoundTripTest) {
     BOOST_CHECK(!invalid_sealed.IsValid());
 }
 
+// The number of transactions a compact block may announce follows from its
+// header's committed size, as in CheckBlock, never from -excessiveblocksize
+// (constants audit X1). A node configured for 2 MB blocks still takes a
+// compact block of more than 2,000,000 / MIN_TRANSACTION_SIZE transactions.
+BOOST_AUTO_TEST_CASE(compact_block_count_ignores_the_node_block_size) {
+    CTxMemPool &pool = *Assert(m_node.mempool);
+    auto rand_ctx(FastRandomContext(uint256{43}));
+    CBlock block(BuildBlockTestCase(rand_ctx));
+    GlobalConfig config;
+    BOOST_REQUIRE(config.SetMaxBlockSize(2'000'000));
+    const size_t count{2'000'000 / MIN_TRANSACTION_SIZE + 1};
+
+    TestHeaderAndShortIDs shortIDs(block, rand_ctx);
+    shortIDs.prefilledtxn.clear();
+    shortIDs.shorttxids.clear();
+    for (size_t i = 0; i < count; ++i) {
+        shortIDs.shorttxids.push_back(i + 1);
+    }
+    shortIDs.header.SetSize(count * MIN_TRANSACTION_SIZE);
+    DataStream stream{};
+    stream << shortIDs;
+    CBlockHeaderAndShortTxIDs announced;
+    stream >> announced;
+
+    LOCK2(cs_main, pool.cs);
+    PartiallyDownloadedBlock partial(config, &pool);
+    BOOST_CHECK(partial.InitData(announced, empty_extra_txn) == READ_STATUS_OK);
+
+    // A header too small for its transaction count is invalid on any node.
+    shortIDs.header.SetSize(count * MIN_TRANSACTION_SIZE - 1);
+    DataStream small{};
+    small << shortIDs;
+    CBlockHeaderAndShortTxIDs too_many;
+    small >> too_many;
+    PartiallyDownloadedBlock rejected(config, &pool);
+    BOOST_CHECK(rejected.InitData(too_many, empty_extra_txn) ==
+                READ_STATUS_INVALID);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

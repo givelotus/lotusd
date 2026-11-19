@@ -702,8 +702,9 @@ void SetupServerArgs(NodeContext &node) {
         OptionsCategory::DEBUG_TEST);
     argsman.AddArg(
         "-adaptiveblocksize",
-        "Scale max generated and excessive block size elastically with "
-        "EMA block size and mempool backlog up to 1 GB (default: 1)",
+        "Scale the max generated block size elastically with EMA block "
+        "size and mempool backlog up to 1 GB (default: 1). Not a validity "
+        "rule",
         ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg(
         "-snapsync",
@@ -1673,8 +1674,9 @@ void SetupServerArgs(NodeContext &node) {
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::NODE_RELAY);
     argsman.AddArg("-excessiveblocksize=<n>",
-                   strprintf("Do not accept blocks larger than this limit, in "
-                             "bytes (default: %d)",
+                   strprintf("Upper bound for -blockmaxsize, in bytes "
+                             "(default: %d). Not a validity rule: Lotus V2 "
+                             "has no block size limit",
                              DEFAULT_MAX_BLOCK_SIZE),
                    ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
                    OptionsCategory::NODE_RELAY);

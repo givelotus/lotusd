@@ -5264,8 +5264,9 @@ bool Chainstate::PeelFastSyncBlock(
             GetNextBlockScriptFlags(parent_index, m_chainman);
         const bool fEnforceSigCheck =
             (script_flags & SCRIPT_ENFORCE_SIGCHECKS) != 0;
+        // No block-level signature-check limit in V2, as in ConnectBlock.
         CheckInputsLimiter sigchecks_block_limiter(
-            GetMaxBlockSigChecksCount(DEFAULT_MAX_BLOCK_SIZE));
+            std::numeric_limits<int64_t>::max());
 
         CBlockUndo blockundo;
         if (!block.vtx.empty()) {
@@ -6803,14 +6804,12 @@ bool Chainstate::ConnectBlock(const CBlock &block, BlockValidationState &state,
     }
     int nInputs = 0;
 
-    // Limit the total executed signature operations in the block, a consensus
-    // rule. Tracking during the CPU-consuming part (validation of uncached
-    // inputs) is per-input atomic and validation in each thread stops very
-    // quickly after the limit is exceeded, so an adversary cannot cause us to
-    // exceed the limit by much at all.
-    const int64_t max_block_sigchecks =
-        GetMaxBlockSigChecksCount(options.getExcessiveBlockSize());
-    CheckInputsLimiter nSigChecksBlockLimiter(max_block_sigchecks);
+    // Lotus V2 has no block-level signature-check limit. The inherited one was
+    // derived from the node's -excessiveblocksize setting, so it was
+    // node-local; signature checks are priced by the transaction cost and the
+    // fee-burn floor instead (P05). The per-transaction limit still applies.
+    CheckInputsLimiter nSigChecksBlockLimiter(
+        std::numeric_limits<int64_t>::max());
 
     std::vector<TxSigCheckLimiter> nSigChecksTxLimiters;
     nSigChecksTxLimiters.resize(block.vtx.size() - 1);
@@ -10134,15 +10133,9 @@ static bool CheckBlockHeader(const CBlockHeader &block,
                              "bad-blk-version", "block version must be 2");
     }
 
-    // Check if claimed size is excessive
-    if (block.GetSize() > validationOptions.getExcessiveBlockSize()) {
-        LogPrintf(
-            "ERROR: block has excessive size %u, which is above the limit %u\n",
-            block.GetSize(), validationOptions.getExcessiveBlockSize());
-        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                             "bad-blk-size",
-                             "block header has excessive claimed size");
-    }
+    // Lotus V2 has no block size limit (C25, P04): the transaction cost and
+    // the fee-burn floor price size. A node-local size setting must never make
+    // a block invalid, since nodes with different settings would split.
 
     return true;
 }
@@ -10231,17 +10224,9 @@ bool CheckBlock(const CBlock &block, BlockValidationState &state,
                              "bad-cb-missing", "first tx is not coinbase");
     }
 
-    // Size limits.
-    auto nMaxBlockSize = validationOptions.getExcessiveBlockSize();
-    if (!block.IsNull() && nMaxBlockSize >= DEFAULT_MAX_BLOCK_SIZE &&
-        !gArgs.IsArgSet("-excessiveblocksize") &&
-        gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        nMaxBlockSize = std::max(
-            nMaxBlockSize, lotus::v2::DEFAULT_ADAPTIVE_MAX_BLOCK_CEILING);
-    }
-
-    // Bail early if there is no way this block is of reasonable size.
-    if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > nMaxBlockSize) {
+    // Bail early if the block cannot have the size its header claims. There
+    // is no other size limit: see CheckBlockHeader.
+    if ((block.vtx.size() * MIN_TRANSACTION_SIZE) > block.GetSize()) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-size-mismatch", "size limits failed");
     }
