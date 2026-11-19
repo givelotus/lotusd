@@ -32,7 +32,7 @@ static void LoadExternalBlockFile(benchmark::Bench &bench) {
     DataStream ss{};
     auto params{testing_setup->m_node.chainman->GetParams()};
     ss << params.DiskMagic();
-    ss << static_cast<uint32_t>(benchmark::data::block413567.size());
+    ss << static_cast<uint64_t>(benchmark::data::block413567.size());
     // We can't use the streaming serialization
     // (ss << benchmark::data::block413567)
     // because that first writes a compact size.
