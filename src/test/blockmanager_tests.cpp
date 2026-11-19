@@ -7,7 +7,11 @@
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
+#include <lotus_v2/header.h>
+#include <lotus_v2/transaction.h>
+#include <pow/pow.h>
 #include <primitives/block.h>
+#include <primitives/transaction.h>
 #include <script/solver.h>
 #include <util/chaintype.h>
 #include <validation.h>
@@ -59,6 +63,96 @@ BOOST_AUTO_TEST_CASE(blockmanager_find_block_pos) {
                       BLOCK_SERIALIZATION_HEADER_SIZE +
                           ::GetSerializeSize(params->GenesisBlock()) +
                           BLOCK_SERIALIZATION_HEADER_SIZE);
+}
+
+namespace {
+/**
+ * A block whose serialization is at least min_bytes long: V2 spends of about
+ * 16 MiB each, whose witnesses carry max-size arguments. Storage does not
+ * validate, so only the encoding and the proof of work have to be right.
+ */
+CBlock MakeLargeBlock(const CChainParams &params, uint64_t min_bytes) {
+    // Transactions of about 16 MiB each, so the block is large without any
+    // one transaction being large.
+    const size_t arg_bytes = lotus::v2::DefaultTxProfile.max_argument_bytes;
+    const uint64_t tx_bytes{uint64_t{16} << 20};
+    CBlock block;
+    for (uint64_t total = 0; total < min_bytes; total += tx_bytes) {
+        lotus::v2::Transaction tx;
+        lotus::v2::Input in;
+        in.prev_txid.fill(0x11);
+        in.prev_txid[0] = uint8_t(block.vtx.size());
+        in.sequence = CTxIn::SEQUENCE_FINAL;
+        in.flags = 1;
+        in.witnesses.push_back({{0x51}, {}, {}});
+        in.witnesses[0].arguments.assign(
+            tx_bytes / arg_bytes, std::vector<uint8_t>(arg_bytes, 0xab));
+        tx.inputs.push_back(in);
+        lotus::v2::Output out;
+        out.value = 1000;
+        out.branches.push_back(lotus::v2::Hash32{});
+        out.branches[0].fill(0x33);
+        out.paths.push_back({0});
+        tx.outputs.push_back(out);
+        block.vtx.push_back(
+            MakeTransactionRef(CMutableTransaction::FromV2Transaction(tx)));
+    }
+
+    block.nHeaderVersion = lotus::v2::kHeaderVersion;
+    block.nSize = ::GetSerializeSize(block);
+    block.nBits =
+        UintToArith256(params.GetConsensus().powLimit).GetCompact();
+    while (!CheckProofOfWork(block.GetHash(), block.nBits,
+                             params.GetConsensus())) {
+        ++block.nNonce;
+    }
+    return block;
+}
+} // namespace
+
+// A block of 128 MiB or more is valid in V2 (no consensus size cap), so the
+// block store must write it and read it back instead of aborting.
+BOOST_AUTO_TEST_CASE(blockmanager_large_block_round_trip) {
+    const auto params{CreateChainParams(*m_node.args, ChainType::REGTEST)};
+    KernelNotifications notifications{m_node.exit_status};
+    const BlockManager::Options blockman_opts{
+        .chainparams = *params,
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+    };
+    BlockManager blockman{m_node.kernel->interrupt, blockman_opts};
+
+    // A small block first, so the large one cannot fit the current file.
+    const FlatFilePos small_pos{blockman.WriteBlock(params->GenesisBlock(), 0)};
+    BOOST_CHECK_EQUAL(small_pos.nFile, 0);
+
+    const CBlock large{MakeLargeBlock(*params, MAX_BLOCKFILE_SIZE + 1)};
+    const uint64_t large_size{::GetSerializeSize(large)};
+    BOOST_REQUIRE_GT(large_size, MAX_BLOCKFILE_SIZE);
+
+    const FlatFilePos large_pos{blockman.WriteBlock(large, 1)};
+    BOOST_REQUIRE(!large_pos.IsNull());
+    // It starts a file of its own.
+    BOOST_CHECK_EQUAL(large_pos.nFile, 1);
+    BOOST_CHECK_EQUAL(large_pos.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+
+    // The next block goes to a new file again.
+    const FlatFilePos next_pos{blockman.WriteBlock(params->GenesisBlock(), 2)};
+    BOOST_CHECK_EQUAL(next_pos.nFile, 2);
+
+    CBlock read_back;
+    BOOST_REQUIRE(blockman.ReadBlock(read_back, large_pos));
+    BOOST_CHECK_EQUAL(read_back.GetHash(), large.GetHash());
+    BOOST_REQUIRE_EQUAL(read_back.vtx.size(), large.vtx.size());
+    for (size_t i = 0; i < large.vtx.size(); ++i) {
+        BOOST_CHECK(read_back.vtx[i]->GetHash() == large.vtx[i]->GetHash());
+    }
+    BOOST_CHECK_EQUAL(::GetSerializeSize(read_back), large_size);
+
+    CBlock small_back;
+    BOOST_REQUIRE(blockman.ReadBlock(small_back, small_pos));
+    BOOST_CHECK_EQUAL(small_back.GetHash(),
+                      params->GenesisBlock().GetHash());
 }
 
 BOOST_FIXTURE_TEST_CASE(blockmanager_unlink_files_callback,
