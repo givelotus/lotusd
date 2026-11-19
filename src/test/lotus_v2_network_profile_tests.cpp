@@ -18,6 +18,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -52,8 +53,6 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
     const NetworkMonetaryConstants &c = RegtestMonetaryConstants;
     BOOST_CHECK_EQUAL(c.bootstrap_reserve, 0U);
     BOOST_CHECK_EQUAL(c.genesis_tail, 5'000'000'000U);
-    BOOST_CHECK_EQUAL(c.tail_min, 5'000'000'000U);
-    BOOST_CHECK_EQUAL(c.tail_max, 5'000'000'000U);
     BOOST_CHECK(Work(c.genesis_work) == WorkForBits(0x207fffff));
     BOOST_CHECK(Work(c.genesis_work) == 2);
     BOOST_CHECK_EQUAL(*c.tx_knee_shift, 17U);
@@ -70,7 +69,8 @@ BOOST_AUTO_TEST_CASE(regtest_profile_is_the_documented_regtest_variant) {
     BOOST_CHECK_EQUAL(c.min_quorum_stake, 1'000'000'000'000U);
     BOOST_CHECK(UnsetMonetaryConstants(c).empty());
 
-    // Every regtest block pays the flat 5,000 XPI tail.
+    // Regtest does not retarget, so its work stays at the genesis anchor and
+    // every block pays the 5,000 XPI tail.
     const MonetaryProfile profile = ResolveMonetaryProfile(c);
     const MonetaryState genesis =
         InitializeMonetaryGenesis(profile, GenesisMonetaryState(c), 0);
@@ -90,9 +90,6 @@ BOOST_AUTO_TEST_CASE(mainnet_and_testnet_use_set_a) {
         BOOST_CHECK_EQUAL(c->bootstrap_reserve,
                           uint64_t(157'286'400'000) * uint64_t(COIN / SATOSHI));
         BOOST_CHECK_EQUAL(c->genesis_tail, 378 * uint64_t(COIN / SATOSHI));
-        BOOST_CHECK_EQUAL(c->tail_min, c->genesis_tail / 4);
-        BOOST_CHECK_EQUAL(SET_A_TAIL_MAX_MULTIPLE, 32U);
-        BOOST_CHECK_EQUAL(c->tail_max, 32 * c->genesis_tail);
         BOOST_CHECK(Work(c->genesis_work) == WorkForBits(0x1a280830));
         BOOST_CHECK(Work(c->genesis_work) == 1'800'000'641'450'944);
         BOOST_CHECK_EQUAL(*c->tx_knee_shift, 17U);
@@ -147,48 +144,20 @@ BOOST_AUTO_TEST_CASE(networks_with_unset_constants_refuse_to_start) {
     BOOST_CHECK_NO_THROW(GetDefaultV2MonetaryProfile());
 }
 
-// The whole reserve plus T_max in every block for 1,000 years stays
-// below MAX_MONEY = 2^62 atoms.
-BOOST_AUTO_TEST_CASE(set_a_is_within_the_issuance_bound) {
-    static_assert(MAX_MONEY == int64_t(MAX_NATIVE_AMOUNT) * SATOSHI);
-    const NetworkMonetaryConstants &c = MainnetMonetaryConstants;
-    const MonetaryInteger worst =
-        MonetaryInteger(c.bootstrap_reserve) +
-        MonetaryInteger(262'980'000) * c.tail_max;
-    BOOST_CHECK(worst == MonetaryInteger(3'338'292'480'000'000'000ULL));
-    BOOST_CHECK(worst < MonetaryInteger(MAX_NATIVE_AMOUNT));
-
-    MonetaryProfile profile = ResolveMonetaryProfile(RegtestMonetaryConstants);
-    profile.tail_min = c.tail_min;
-    profile.tail_max = c.tail_max;
-    profile.genesis_tail = c.genesis_tail;
-    profile.genesis_work = c.genesis_work;
-    BOOST_CHECK(WithinIssuanceBound(profile, c.bootstrap_reserve));
-
-    // A T_max that crosses the bound fails at genesis.
-    profile.tail_max = (MAX_NATIVE_AMOUNT - c.bootstrap_reserve) / 262'980'000 + 1;
-    BOOST_CHECK(!WithinIssuanceBound(profile, c.bootstrap_reserve));
-    MonetaryState genesis{};
-    genesis.bootstrap_reserve = c.bootstrap_reserve;
-    genesis.tail_subsidy = c.genesis_tail;
-    genesis.prev_work = c.genesis_work;
-    BOOST_CHECK_THROW(InitializeMonetaryGenesis(profile, genesis, 0),
-                      std::invalid_argument);
-}
-
-// Each row was computed by the reference package (tools/lotus-v2-reference,
-// monetary.advance on calibration.RECOMMENDED.profile()) from Set A's
-// genesis state, one block per row with the given work: the bootstrap paid,
-// S_n, and the reserve and tail left afterwards.
+// Each row is one block from Set A's genesis state with the given work: the
+// bootstrap paid, S_n, and the reserve and tail left afterwards. The tail is
+// P06's T = isqrt(floor(T_g^2 * W / W_g)) with no clip, computed from that
+// formula alone; the rows where the old T_min/T_max clip did not bind equal
+// the reference package's values (tools/lotus-v2-reference, monetary.advance).
 BOOST_AUTO_TEST_CASE(set_a_issuance_matches_the_reference) {
     const NetworkMonetaryConstants &c = MainnetMonetaryConstants;
     // S_linear and S_quad are unset, and don't affect issuance; the
     // reference uses these for its issuance tables.
     const MonetaryProfile profile{c.boot_shift, *c.tx_knee_shift,
                                   *c.ema_shift, *c.ema_min, 64, 64,
-                                  c.tail_min, c.tail_max, c.dust_limit,
-                                  c.min_fee_per_kb, c.genesis_tail,
-                                  c.genesis_work, c.cleaning_crew_reward};
+                                  c.dust_limit, c.min_fee_per_kb,
+                                  c.genesis_tail, c.genesis_work,
+                                  c.cleaning_crew_reward};
     struct Row {
         uint64_t work, bootstrap, subsidy, reserve, tail;
     };
@@ -197,11 +166,11 @@ BOOST_AUTO_TEST_CASE(set_a_issuance_matches_the_reference) {
         {1800000641450944, 149999856948, 150377856948, 157286100000143052, 378000000},
         {28800010263215104, 149999713897, 150377713897, 157285950000429155, 1512000000},
         {112500040090684, 149999570846, 151511570846, 157285800000858309, 94500000},
-        {56250020045342, 149999427796, 150093927796, 157285650001430513, 94500000},
-        {1843200656845766656, 149999284745, 150093784745, 157285500002145768, 12096000000},
-        {3686401313691533312, 149999141695, 162095141695, 157285350003004073, 12096000000},
-        {1, 149998998644, 162094998644, 157285200004005429, 94500000},
-        {1800000641450944, 149998855594, 150093355594, 157285050005149835, 378000000},
+        {56250020045342, 149999427796, 150093927796, 157285650001430513, 66821590},
+        {1843200656845766656, 149999284745, 150066106335, 157285500002145768, 12096000000},
+        {3686401313691533312, 149999141695, 162095141695, 157285350003004073, 17106327250},
+        {1, 149998998644, 167105325894, 157285200004005429, 8},
+        {1800000641450944, 149998855594, 149998855602, 157285050005149835, 378000000},
     };
     MonetaryState state =
         InitializeMonetaryGenesis(profile, GenesisMonetaryState(c), 0);
@@ -232,6 +201,67 @@ BOOST_AUTO_TEST_CASE(set_a_issuance_matches_the_reference) {
     BOOST_CHECK_EQUAL(state.bootstrap_reserve, 122'397'134'152'063'278ULL);
     BOOST_CHECK(issued == MonetaryInteger(34'988'672'287'936'722ULL));
     BOOST_CHECK_EQUAL(last, 117'105'114'562ULL);
+}
+
+namespace {
+MonetaryProfile SetAIssuanceProfile() {
+    // S_linear, S_quad and the cu weights are unset on mainnet and don't
+    // affect issuance.
+    NetworkMonetaryConstants c = MainnetMonetaryConstants;
+    c.linear_shift = 64;
+    c.quad_shift = 64;
+    c.cost_stand_ins = true;
+    return ResolveMonetaryProfile(c);
+}
+} // namespace
+
+// P06: the tail has no floor and no ceiling. It is T = isqrt(floor(T_g^2 *
+// W / W_g)) at any work; the values are that formula's, worked by hand.
+BOOST_AUTO_TEST_CASE(set_a_tail_follows_work_without_a_clip) {
+    const MonetaryProfile profile = SetAIssuanceProfile();
+    const MonetaryInteger w_g = Work(MainnetMonetaryConstants.genesis_work);
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, w_g), 378'000'000U);
+    // A quarter of the genesis tail at W_g / 16, an eighth at W_g / 64.
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, w_g / 16), 94'500'000U);
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, w_g / 64), 47'250'000U);
+    // One hash per block: floor(378e6^2 / 1,800,000,641,450,944) = 79.
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, 1), 8U);
+    // 32 times the genesis tail at 1024 W_g, 64 times at 4096 W_g.
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, 1024 * w_g), 12'096'000'000U);
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, 4096 * w_g), 24'192'000'000U);
+}
+
+// TODO(constants audit X16): the specification does not yet say what happens
+// when the tail no longer fits u64, or when S_n passes MAX_MONEY. This test
+// documents the current behaviour, which is not a rule: the tail is exact up
+// to 2^64 - 1 and the computation throws beyond it, and a subsidy above
+// MAX_MONEY throws. The boundary works are the smallest for which
+// isqrt(floor(T_g^2 * W / W_g)) passes each limit.
+BOOST_AUTO_TEST_CASE(set_a_tail_beyond_u64_is_unspecified) {
+    const MonetaryProfile profile = SetAIssuanceProfile();
+    const MonetaryInteger past_money(
+        "267922090092371575233256635273719803");
+    const MonetaryInteger past_u64(
+        "4286753441477945201873023206715476494");
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, past_money - 1),
+                      MAX_NATIVE_AMOUNT);
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, past_money),
+                      MAX_NATIVE_AMOUNT + 1);
+    BOOST_CHECK_EQUAL(AbsoluteTail(profile, past_u64 - 1),
+                      std::numeric_limits<uint64_t>::max());
+    BOOST_CHECK_THROW(AbsoluteTail(profile, past_u64), std::invalid_argument);
+
+    // A parent whose tail is above MAX_MONEY: S_n cannot be paid today.
+    MonetaryState parent{};
+    parent.bootstrap_reserve = 0;
+    parent.tail_subsidy = AbsoluteTail(profile, past_money);
+    MonetaryInteger work = past_money;
+    for (auto &byte : parent.prev_work) {
+        byte = static_cast<uint8_t>((work & 0xff).convert_to<unsigned>());
+        work >>= 8;
+    }
+    parent.ema_block_cost = uint64_t{1} << 34;
+    BOOST_CHECK_THROW(BlockSubsidy(profile, parent), std::invalid_argument);
 }
 
 // The node computes a block's monetary transition, and so its state root,
