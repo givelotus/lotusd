@@ -468,6 +468,11 @@ lotus::v2::MonetaryTransition V2BlockMonetaryTransition(
  */
 Amount V2OrdinaryFeeFloor(const CTransaction &tx);
 /**
+ * Whether a version 7 transaction (ordinary or coinbase) has a spendable
+ * native output below DUST_LIMIT (C14c). Burn and token outputs are exempt.
+ */
+bool V2NativeOutputBelowMinimum(const CTransaction &tx);
+/**
  * The expired coins the block at nHeight sweeps, in sweep order: the coins of
  * the UTXO tree `utxo_root` due at nHeight that the block's transactions
  * don't spend, at most MAX_EXPIRY_SWEEPS_PER_BLOCK (SelectExpiredSweep).
