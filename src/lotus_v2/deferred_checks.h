@@ -333,7 +333,7 @@ const char *ConservationFailureName(ConservationFailure failure);
 // integer on every implementation. The limit is per transaction and per
 // asset. Totals over a block or over the chain (fees of a block, supply) are
 // not limited by it and are held in wider integers.
-inline constexpr __uint128_t MAX_ASSET_TOTAL_ATOMS = __uint128_t{1} << 62;
+inline constexpr __uint128_t MAX_ASSET_TOTAL_ATOMS = MAX_MONEY_ATOMS;
 
 // Native conservation: one counter per transaction. Inputs add, outputs
 // (including burns) subtract; the remainder is the fee and must be >= 0.
