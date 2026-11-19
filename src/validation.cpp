@@ -11988,12 +11988,11 @@ void ChainstateManager::LoadExternalBlockFile(
                 CBlockHeader header;
                 blkdat >> header;
                 const BlockHash hash{header.GetHash()};
-                // Skip the rest of this block (this may read from disk
-                // into memory); position to the marker before the next block,
-                // but it's still possible to rewind to the start of the
-                // current block (without a disk read).
+                // The marker before the next block. A block may be larger
+                // than the buffer, so the decision to read it is made while
+                // its start is still buffered; otherwise it is skipped
+                // (which may read from disk into memory).
                 nRewind = nBlockPos + nSize;
-                blkdat.SkipTo(nRewind);
 
                 // needs to remain available after the cs_main lock is released
                 // to avoid duplicate reads from disk
@@ -12015,6 +12014,7 @@ void ChainstateManager::LoadExternalBlockFile(
                             blocks_with_unknown_parent->emplace(
                                 header.hashPrevBlock, *dbp);
                         }
+                        blkdat.SkipTo(nRewind);
                         continue;
                     }
 
@@ -12023,8 +12023,14 @@ void ChainstateManager::LoadExternalBlockFile(
                         m_blockman.LookupBlockIndex(hash);
                     if (!pindex || !pindex->nStatus.hasData()) {
                         // This block can be processed immediately; rewind to
-                        // its start, read and deserialize it.
-                        blkdat.SetPos(nBlockPos);
+                        // its start (only its header has been read past it),
+                        // read and deserialize it.
+                        if (!blkdat.SetPos(nBlockPos)) {
+                            LogError("%s: cannot rewind to block %s at %u\n",
+                                     __func__, hash.ToString(), nBlockPos);
+                            blkdat.SkipTo(nRewind);
+                            continue;
+                        }
                         pblock = std::make_shared<CBlock>();
                         blkdat >> *pblock;
                         nRewind = blkdat.GetPos();
@@ -12037,13 +12043,18 @@ void ChainstateManager::LoadExternalBlockFile(
                         if (state.IsError()) {
                             break;
                         }
-                    } else if (hash != params.GetConsensus().hashGenesisBlock &&
-                               pindex->nHeight % 1000 == 0) {
-                        LogEvent(
-                            BCLog::REINDEX, "block_import_already_had_block",
-                            "Block Import: already had block {block_hash} at height {height}")
-                            .Field(BCLog::LogField::BlockHash, hash)
-                            .Field(BCLog::LogField::Height, pindex->nHeight);
+                    } else {
+                        if (hash != params.GetConsensus().hashGenesisBlock &&
+                            pindex->nHeight % 1000 == 0) {
+                            LogEvent(
+                                BCLog::REINDEX,
+                                "block_import_already_had_block",
+                                "Block Import: already had block {block_hash} at height {height}")
+                                .Field(BCLog::LogField::BlockHash, hash)
+                                .Field(BCLog::LogField::Height,
+                                       pindex->nHeight);
+                        }
+                        blkdat.SkipTo(nRewind);
                     }
                 }
 
