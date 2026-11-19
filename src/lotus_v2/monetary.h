@@ -98,6 +98,13 @@ struct FeeIndex {
     Hash parent_work{};
 };
 
+struct WalletFeeQuote {
+    uint64_t byte_fee{};
+    MonetaryInteger token_burn{};
+    MonetaryInteger cu_share{};
+    MonetaryInteger required_fee{};
+};
+
 // Round up the square root after flooring the radicand.
 uint64_t IndexedByteFee(uint64_t serialized_bytes, const FeeIndex &byte_index,
                         const MonetaryProfile &profile);
@@ -111,6 +118,16 @@ MonetaryInteger IndexedOrdinaryFeeFloor(uint64_t serialized_bytes,
 MonetaryInteger IndexedRequiredBlockBurn(
     const MonetaryInteger &own_cost, const MonetaryInteger &block_cost,
     uint64_t ema, const FeeIndex &cu_index, const MonetaryProfile &profile);
+
+// Relay and wallet policy. transaction_cost includes its knee surcharge.
+// base_cost is the cost already selected for the block. The quote prices the
+// transaction's effective cost without the per-transaction envelope.
+// Fee totals remain wide so an unaffordable quote cannot wrap.
+WalletFeeQuote QuoteIndexedWalletFee(
+    uint64_t serialized_bytes, uint32_t token_outputs,
+    uint64_t transaction_cost, uint64_t base_cost, uint64_t ema,
+    const FeeIndex &byte_index, const FeeIndex &cu_index,
+    const MonetaryProfile &profile);
 
 // This adapter derives output counts and explicit burn values from the native
 // transaction. effects must come from a successful CheckOrdinaryCandidate;
