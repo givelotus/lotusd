@@ -22,6 +22,23 @@ inline constexpr size_t kFastSyncShardCount = 256;
 inline constexpr uint8_t kMinUtxoShardPrefixDepth = 8;
 inline constexpr uint8_t kMaxUtxoShardPrefixDepth = 16;
 inline constexpr size_t kMaxUtxoShardLeaves = 4096;
+// The smallest coin record a blockundo message can hold: a one-byte length
+// and the shortest coin its framing admits (an outpoint, an output length
+// of zero, and the metadata suffix). A declared count is checked
+// against it before anything is allocated.
+inline constexpr size_t kMinBlockUndoCoinRecordBytes =
+    1 + OUTPOINT_BYTES + 1 + COIN_METADATA_BYTES;
+// The smallest blockundo message that spends this many coins: its id, the
+// shortest parent monetary record, the count and the coins (saturating).
+constexpr uint64_t MinBlockUndoMessageBytes(uint64_t prior_spent_coins) {
+    constexpr uint64_t fixed{sizeof(Hash) + FIXED_REFERENCE_MONETARY_BYTES};
+    const uint64_t count{CompactSizeLength(prior_spent_coins)};
+    const uint64_t max{std::numeric_limits<uint64_t>::max()};
+    if (prior_spent_coins > (max - fixed - count) / kMinBlockUndoCoinRecordBytes) {
+        return max;
+    }
+    return fixed + count + prior_spent_coins * kMinBlockUndoCoinRecordBytes;
+}
 inline constexpr uint64_t kFastSyncMinBuriedBlocks = 100;
 inline constexpr size_t kFastSyncMinNetgroupConfirmations = 3;
 inline constexpr uint64_t kFastSyncPivotSafetyCushion = 10;

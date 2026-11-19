@@ -22,6 +22,7 @@ from test_framework.messages import (
     msg_ping,
     msg_version,
     ser_string,
+    uint256_from_compact,
 )
 from test_framework.p2p import P2PDataStore, P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
@@ -358,9 +359,12 @@ class InvalidMessagesTest(BitcoinTestFramework):
         self.restart_node(0)
 
     def test_oversized_block_msg(self):
-        self.log.info("Test that block messages are limited to 2 * excessiveblocksize")
+        self.log.info(
+            "Test that an unsolicited block message has the fixed message "
+            "bound, whatever the block size settings"
+        )
 
-        def test_oversized_block_msg(size):
+        def test_oversized_block_msg(size, check_log=True):
             msg = msg_unrecognized(str_data="b" * (size - 5))
             msg.msgtype = b"block"
             assert len(msg.serialize()) == size
@@ -375,33 +379,19 @@ class InvalidMessagesTest(BitcoinTestFramework):
                 conn.wait_for_disconnect()
             self.nodes[0].disconnect_p2ps()
 
-        # Test default
-        test_oversized_block_msg(DEFAULT_MAX_BLOCK_SIZE + 256 * 1024 + 1)
-        self.test_not_oversized_msg(b"block", DEFAULT_MAX_BLOCK_SIZE + 256 * 1024)
+        # Large replies come only when solicited: nothing was asked for here.
+        test_oversized_block_msg(MAX_PROTOCOL_MESSAGE_LENGTH + 1)
+        # A WebSocket transport may refuse this one before the P2P header is
+        # read; either way the peer is disconnected.
+        test_oversized_block_msg(DEFAULT_MAX_BLOCK_SIZE + 256 * 1024, check_log=False)
+        self.test_not_oversized_msg(b"block", MAX_PROTOCOL_MESSAGE_LENGTH)
 
-        # Test largest block that is smaller than max protocol message size
-        size = int(MAX_PROTOCOL_MESSAGE_LENGTH / 2 - 1)
-        self.restart_node(
-            0,
-            extra_args=self.extra_args[0]
-            # blockmaxsize must be lowered for the node to start
-            + [f"-excessiveblocksize={size}", f"-blockmaxsize={size}"],
-        )
-        test_oversized_block_msg(size + 256 * 1024 + 1)
-        self.test_not_oversized_msg(b"block", size + 256 * 1024)
-
-        # Test barely larger than minimum block size
-        size = int(LEGACY_MAX_BLOCK_SIZE + 1)
-        self.restart_node(
-            0,
-            extra_args=self.extra_args[0]
-            # blockmaxsize must be lowered for the node to start
-            + [f"-excessiveblocksize={size}", f"-blockmaxsize={size}"],
-        )
-        test_oversized_block_msg(size + 256 * 1024 + 1)
-        self.test_not_oversized_msg(b"block", size + 256 * 1024)
-
-        self.restart_node(0)
+        # The block size settings don't move the bound.
+        size = 4 * DEFAULT_MAX_BLOCK_SIZE
+        self.restart_node(0, extra_args=self.extra_args[0] + [f"-excessiveblocksize={size}"])
+        test_oversized_block_msg(MAX_PROTOCOL_MESSAGE_LENGTH + 1)
+        self.test_not_oversized_msg(b"block", MAX_PROTOCOL_MESSAGE_LENGTH)
+        self.restart_node(0, extra_args=self.extra_args[0])
 
     def test_invalid_pow_headers_msg(self):
         self.log.info(
@@ -419,7 +409,9 @@ class InvalidMessagesTest(BitcoinTestFramework):
         blockheader.nTime = int(time.time())
         blockheader.nBits = blockheader_tip.nBits
         blockheader.nHeight = blockheader_tip.nHeight + 1
-        while not blockheader.hash_hex.startswith("0"):
+        # Proof of work reads the block hash as a number.
+        target = uint256_from_compact(blockheader.nBits)
+        while blockheader.pow_int > target:
             blockheader.nNonce += 1
         peer = self.nodes[0].add_p2p_connection(P2PInterface())
         peer.send_and_ping(msg_headers([blockheader]))
@@ -429,7 +421,7 @@ class InvalidMessagesTest(BitcoinTestFramework):
         assert_equal(chaintips[0]["hash"], blockheader.hash_hex)
 
         # invalidate PoW
-        while not blockheader.hash_hex.startswith("f"):
+        while blockheader.pow_int <= target:
             blockheader.nNonce += 1
         with self.nodes[0].assert_debug_log(
             ["Misbehaving", "header with invalid proof of work"]

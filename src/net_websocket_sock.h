@@ -93,6 +93,9 @@ public:
     Event PendingEvents() const override;
     bool FlushPending() const override;
 
+    std::shared_ptr<P2PReceiveBudget> ReceiveBudget() const override {
+        return m_info->receive_budget;
+    }
     const std::shared_ptr<WebSocketTransportInfo> &Info() const {
         return m_info;
     }
