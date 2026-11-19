@@ -183,4 +183,18 @@ BOOST_AUTO_TEST_CASE(
     BOOST_CHECK(ThrowsCorrupt([&] { ValidateWitnessFact(bad, 20); }));
 }
 
+// The explorer's block-file positions are u64, as the node's are.
+BOOST_AUTO_TEST_CASE(tx_position_above_u32_roundtrip) {
+    CommittedBlock block = Fixture();
+    const uint64_t pos = (uint64_t{1} << 35) + 128;
+    block.transactions[0].pos.data_pos = pos;
+    const std::vector<std::pair<Bytes, Bytes>> entries =
+        PlanExplorerBlock(block);
+    const Bytes key = TxKey(block.transactions[0].location.txid);
+    const auto it = std::find_if(entries.begin(), entries.end(),
+                                 [&](const auto &kv) { return kv.first == key; });
+    BOOST_REQUIRE(it != entries.end());
+    BOOST_CHECK_EQUAL(DecodeRecord<TxMeta>(it->second).data_pos, pos);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

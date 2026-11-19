@@ -90,11 +90,11 @@ public:
     Block LoadBlock(const BlockInfo &info) const override {
         return m_fake.LoadBlock(info);
     }
-    Tx LoadTx(uint32_t file_num, uint32_t data_pos,
-              uint32_t undo_pos) const override {
+    Tx LoadTx(uint32_t file_num, uint64_t data_pos,
+              uint64_t undo_pos) const override {
         return m_fake.LoadTx(file_num, data_pos, undo_pos);
     }
-    Bytes LoadRawTx(uint32_t file_num, uint32_t data_pos) const override {
+    Bytes LoadRawTx(uint32_t file_num, uint64_t data_pos) const override {
         return SerializeLegacyTx(m_fake.LoadTx(file_num, data_pos, 0));
     }
     DecodedTx DecodeRawTx(std::span<const uint8_t> raw) const override {
