@@ -194,7 +194,15 @@ CScript ParseScript(const std::string &s) {
 }
 
 bool DecodeHexTx(CMutableTransaction &tx, const std::string &strHexTx) {
+    std::string error;
+    return DecodeHexTx(tx, strHexTx, error);
+}
+
+bool DecodeHexTx(CMutableTransaction &tx, const std::string &strHexTx,
+                 std::string &error) {
+    error.clear();
     if (!IsHex(strHexTx)) {
+        error = "not hex";
         return false;
     }
 
@@ -206,8 +214,9 @@ bool DecodeHexTx(CMutableTransaction &tx, const std::string &strHexTx) {
         if (ssData.eof()) {
             return true;
         }
+        error = "trailing bytes";
     } catch (const std::exception &e) {
-        // Fall through.
+        error = e.what();
     }
 
     return false;
