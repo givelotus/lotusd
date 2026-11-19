@@ -659,13 +659,9 @@ lotus::v2::MonetaryState
 AdvanceV2MonetaryStateForBlock(const lotus::v2::MonetaryState &parent_mon_state,
                                uint32_t nBits,
                                const lotus::v2::MonetaryInteger &block_cost) {
-    // The next state depends only on the parent, the work and the block cost.
-    const lotus::v2::MonetaryTransition transition = lotus::v2::AdvanceMonetary(
-        NodeV2MonetaryProfile(), parent_mon_state, V2WorkFromBits(nBits), {},
-        /*coinbase_native_outputs=*/0, /*coinbase_native_burn=*/0,
-        /*coinbase_bytes=*/0, /*tx_frame_prefix_bytes=*/0, block_cost,
+    return lotus::v2::AdvanceMonetaryRecord(
+        NodeV2MonetaryProfile(), parent_mon_state, V2WorkFromBits(nBits),
         block_cost);
-    return transition.state;
 }
 
 bool MonetaryStatesEqual(const lotus::v2::MonetaryState &a,
