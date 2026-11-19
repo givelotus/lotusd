@@ -6,6 +6,7 @@
 
 #include <addresstype.h>
 #include <clientversion.h>
+#include <consensus/consensus.h>
 #include <streams.h>
 #include <test/util/poolresourcetester.h>
 #include <txdb.h>
@@ -1412,6 +1413,36 @@ BOOST_AUTO_TEST_CASE(ccoins_side_effect_free_lookup) {
     // Missing coin returns false without mutating child_cache.
     BOOST_CHECK(!child_cache.HaveCoinSideEffectFree(missing_outpoint));
     BOOST_CHECK(!child_cache.ReadCoinSideEffectFree(missing_outpoint, out));
+}
+
+namespace {
+//! A view that holds no coins and counts the outpoints asked for.
+class CountingCoinsView : public CCoinsView {
+public:
+    mutable size_t lookups{0};
+    std::optional<Coin> GetCoin(const COutPoint &) const override {
+        ++lookups;
+        return std::nullopt;
+    }
+};
+} // namespace
+
+// A transaction has at most MAX_V2_TX_OUTPUTS outputs (C06), whatever its
+// size, so AccessByTxid probes exactly that many outpoints. It used to probe
+// MAX_TX_SIZE / 9 = 111,111, a bound from the removed transaction size limit.
+BOOST_AUTO_TEST_CASE(access_by_txid_probes_the_output_cap) {
+    CountingCoinsView base;
+    CCoinsViewCache cache{&base};
+    const TxId txid{m_rng.rand256()};
+    BOOST_CHECK(AccessByTxid(cache, txid).IsSpent());
+    BOOST_CHECK_EQUAL(base.lookups, MAX_V2_TX_OUTPUTS);
+
+    // The last output a transaction can have is found.
+    CCoinsViewCache with_last{&base};
+    with_last.AddCoin(COutPoint{txid, uint32_t(MAX_V2_TX_OUTPUTS - 1)},
+                      Coin{CTxOut{SATOSHI, CScript{} << OP_TRUE}, 1, false},
+                      false);
+    BOOST_CHECK(!AccessByTxid(with_last, txid).IsSpent());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
