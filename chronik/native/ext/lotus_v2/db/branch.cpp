@@ -59,7 +59,7 @@ constexpr size_t MAX_COIN_BYTES = 96;
 struct ReceiptTx {
     TxLocation location;
     uint32_t file_num = 0;
-    uint32_t data_pos = 0;
+    uint64_t data_pos = 0;
     uint64_t wire_size = 0;
     uint64_t wire_checksum = 0;
 };
@@ -109,14 +109,14 @@ void Read(Reader &r, Coin &v) {
 void Write(Writer &w, const ReceiptTx &v) {
     codec::Write(w, v.location);
     w.U32(v.file_num);
-    w.U32(v.data_pos);
+    w.U64(v.data_pos);
     w.U64(v.wire_size);
     w.U64(v.wire_checksum);
 }
 void Read(Reader &r, ReceiptTx &v) {
     codec::Read(r, v.location);
     v.file_num = r.U32();
-    v.data_pos = r.U32();
+    v.data_pos = r.U64();
     v.wire_size = r.U64();
     v.wire_checksum = r.U64();
 }
