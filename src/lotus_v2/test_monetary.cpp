@@ -18,7 +18,7 @@ void Reject(const std::function<void()> &fn, const char *message) {
     try { fn(); } catch (const std::invalid_argument &) { return; }
     throw std::runtime_error(message);
 }
-const MonetaryProfile P{2, 3, 2, 4, 3, 5, 2, 2000, 3, 1000, 200, Hash{9}};
+const MonetaryProfile P{2, 3, 2, 4, 3, 5, 3, 1000, 200, Hash{9}};
 MonetaryState State(uint64_t reserve, uint64_t tail, Int work, uint64_t ema) {
     Hash bytes{};
     for (auto &byte : bytes) {
@@ -61,40 +61,64 @@ void HandCalculated() {
           "tail low rounding");
     Check(Step(state, {}, 0, 0, 4, 4, 18).state.tail_subsidy == 282,
           "tail isqrt rounding");
-    Check(Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1)
-              .state.tail_subsidy == 2000, "tail maximum clamp");
+    // No T_max: the tail follows work. One past u64 has no child (X16).
+    Check(Step(state, {}, 0, 0, 4, 4, 36).state.tail_subsidy == 400,
+          "tail doubles with four times the work");
+    Reject([&] { Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1); },
+           "tail beyond u64");
     Check(AbsoluteTail(P, 10) == 210 && AbsoluteTail(P, 9) == 200,
           "absolute rounding returns to anchor");
-    auto upper = P; upper.tail_max = 300;
-    Check(AbsoluteTail(upper, 36) == 300 && AbsoluteTail(upper, 9) == 200,
-          "upper clipping recovery");
-    auto lower = P; lower.tail_min = 180;
-    Check(AbsoluteTail(lower, 1) == 180 && AbsoluteTail(lower, 9) == 200,
-          "lower clipping recovery");
-    // The widest tail a profile may set is MAX_MONEY.
+    // No clip on either side (C13).
+    Check(AbsoluteTail(P, 36) == 400 && AbsoluteTail(P, 1) == 66,
+          "unclipped tail above and below the anchor");
+    // The widest anchors are T_g = MAX_MONEY and W_g = 2^128 - 1. At the
+    // anchor work the tail is T_g exactly; at the largest work the numerator
+    // T_g^2 * W needs 380 bits, must not narrow before the division, and the
+    // tail (about 2^126) does not fit u64 (X16).
     auto wide = P; wide.genesis_tail = MAX_NATIVE_AMOUNT;
-    wide.tail_max = MAX_NATIVE_AMOUNT;
-    wide.genesis_work = Hash{1};
-    Check(AbsoluteTail(wide, (Int(1) << 256) - 1) == MAX_NATIVE_AMOUNT,
-          "wide numerator clamps before narrowing");
+    for (size_t i = 0; i < 16; ++i) wide.genesis_work[i] = 0xff;
+    Check(AbsoluteTail(wide, (Int(1) << 128) - 1) == MAX_NATIVE_AMOUNT,
+          "widest anchors at the anchor work");
+    Reject([&] { AbsoluteTail(wide, (Int(1) << 256) - 1); },
+           "wide numerator: tail above u64");
     auto zero = P; zero.genesis_work = {};
     Reject([&] { AbsoluteTail(zero, 9); }, "zero genesis anchor");
     zero = P; zero.genesis_tail = 0;
     Reject([&] { AbsoluteTail(zero, 9); }, "zero genesis tail");
-    zero = P; zero.tail_min = 0;
-    Reject([&] { AbsoluteTail(zero, 9); }, "zero tail lower bound");
-    zero.genesis_tail = 0;
-    Reject([&] { AbsoluteTail(zero, 9); }, "zero lower bound and anchor");
-    auto smallest = P; smallest.tail_min = 1; smallest.genesis_tail = 1;
+    auto smallest = P; smallest.genesis_tail = 1;
     smallest.genesis_work = Hash{1};
     Check(AbsoluteTail(smallest, 1) == 1, "positive minimum anchor accepted");
     Reject([&] { Step(State(9, 199, 9, 4)); }, "tampered cached tail");
     Reject([&] { InitializeMonetaryGenesis(P, State(9, 201, 9, 4), 0); },
            "initial anchor mismatch");
-    auto saturated = Step(state, {}, 0, 0, 4, 4, (Int(1) << 256) - 1);
-    auto returned = Step(saturated.state);
-    Check(returned.subsidy == 2001 && returned.state.tail_subsidy == 200,
-          "lag and return from saturation");
+    // P06: 0 < W_g < 2^128, so the subsidy-index radicands fit u384.
+    auto anchor128 = P;
+    anchor128.genesis_work = Hash{};
+    anchor128.genesis_work[16] = 1; // 2^128
+    Reject([&] { AbsoluteTail(anchor128, 9); }, "genesis work at 2^128");
+    anchor128.genesis_work[16] = 0;
+    for (size_t i = 0; i < 16; ++i) anchor128.genesis_work[i] = 0xff; // 2^128 - 1
+    Check(AbsoluteTail(anchor128, 9) == 0, "genesis work below 2^128 accepted");
+    // P06 (C16a): max(1, R_0 >> k_boot) + T_g <= MAX_MONEY, so block 1's
+    // subsidy is in MoneyRange.
+    auto rich = P;
+    rich.genesis_tail = MAX_NATIVE_AMOUNT;
+    Reject([&] { InitializeMonetaryGenesis(rich, State(0, MAX_NATIVE_AMOUNT, 9, 4), 0); },
+           "genesis tail plus minimum bootstrap above MAX_MONEY");
+    rich.genesis_tail = MAX_NATIVE_AMOUNT - 1;
+    InitializeMonetaryGenesis(rich, State(0, MAX_NATIVE_AMOUNT - 1, 9, 4), 0);
+    InitializeMonetaryGenesis(rich, State(7, MAX_NATIVE_AMOUNT - 1, 9, 4), 0);
+    rich.genesis_tail = MAX_NATIVE_AMOUNT - 2;
+    Reject([&] {
+        InitializeMonetaryGenesis(
+            rich, State(uint64_t{3} << rich.boot_shift, MAX_NATIVE_AMOUNT - 2, 9, 4), 0);
+    }, "genesis bootstrap plus tail above MAX_MONEY");
+    InitializeMonetaryGenesis(
+        rich, State(uint64_t{2} << rich.boot_shift, MAX_NATIVE_AMOUNT - 2, 9, 4), 0);
+    auto raised = Step(state, {}, 0, 0, 4, 4, 36);
+    auto returned = Step(raised.state);
+    Check(returned.subsidy == 401 && returned.state.tail_subsidy == 200,
+          "lag and return to the anchor");
     Check(TransactionEffectiveCost(3, P) == 4 &&
           TransactionEffectiveCost(4, P) == 6 &&
           BlockEffectiveCost(5, {3, 4}, P) == 15 &&
