@@ -461,8 +461,7 @@ uint64_t MaxBlockUndoReplyBytes(uint64_t block_size);
  * Whether the undo of a block whose inputs spend this many earlier coins can
  * be sent at all: even its smallest encoding must fit the u32 message
  * length. Like CanFrameBlock, the requester decides from the block alone and
- * does not ask for it, and the server does not send an undo that does not
- * fit; neither is the peer's fault.
+ * does not ask for it. The server skips an undo that does not fit.
  * TODO: split such an undo into pieces, as planned for blocks.
  */
 bool CanFrameBlockUndo(uint64_t prior_spent_coins);
