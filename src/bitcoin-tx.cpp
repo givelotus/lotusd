@@ -282,8 +282,8 @@ static void MutateTxAddInput(CMutableTransaction &tx,
         throw std::runtime_error("invalid TX input txid");
     }
 
-    static const unsigned int minTxOutSz = 9;
-    static const unsigned int maxVout = MAX_TX_SIZE / minTxOutSz;
+    // Every transaction has at most MAX_V2_TX_OUTPUTS outputs (C06).
+    static const unsigned int maxVout = MAX_V2_TX_OUTPUTS - 1;
 
     // extract and validate vout
     const std::string &strVout = vStrInputParts[1];
