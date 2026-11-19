@@ -34,11 +34,9 @@ static bool CheckTransactionCommon(const CTransaction &tx,
                              "bad-txns-v2-too-many-outputs");
     }
 
-    // Size limit
-    if (::GetSerializeSize(tx) > MAX_TX_SIZE) {
-        return state.Invalid(TxValidationResult::TX_CONSENSUS,
-                             "bad-txns-oversize");
-    }
+    // No size limit: Lotus V2 prices size through the transaction cost and
+    // the fee-burn floor (constants audit X2). The input and output caps
+    // above, and the per-input witness bounds, bound a transaction's shape.
 
     // Check for negative or overflow output values (see CVE-2010-5139)
     Amount nValueOut = Amount::zero();
