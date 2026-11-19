@@ -247,6 +247,28 @@ MonetaryInteger IndexedRequiredBlockBurn(
            Concentration(block_cost, cu_index.subsidy, profile, FeeRounding::Down);
 }
 
+WalletFeeQuote QuoteIndexedWalletFee(
+    uint64_t serialized_bytes, uint32_t token_outputs,
+    uint64_t transaction_cost, uint64_t base_cost, uint64_t ema,
+    const FeeIndex &byte_index, const FeeIndex &cu_index,
+    const MonetaryProfile &profile) {
+    const uint64_t byte_fee = IndexedByteFee(serialized_bytes, byte_index, profile);
+    Require(profile.ema_min > 0, "zero minimum EMA");
+    const Int block_cost = Int(base_cost) + transaction_cost;
+    Range(block_cost, U64, "indexed block cost width");
+    const uint64_t price = std::max(ema, profile.ema_min);
+    const Int linear = RoundPowerOfTwo(Int(transaction_cost) * price,
+                                     profile.linear_shift, FeeRounding::Up);
+    const Int indexed = IndexedLinear(linear, cu_index, profile, FeeRounding::Up);
+    const Int marginal =
+        Concentration(block_cost, cu_index.subsidy, profile, FeeRounding::Up) -
+        Concentration(base_cost, cu_index.subsidy, profile, FeeRounding::Down);
+    const Int cu_share = 2 * (indexed + marginal);
+    const Int token_burn = TokenBurn(profile.dust_limit, token_outputs);
+    const Int fee = token_burn + cu_share;
+    return {byte_fee, token_burn, cu_share, std::max(Int(byte_fee), fee)};
+}
+
 MonetaryOrdinaryTx AccountValidatedOrdinary(
     const Transaction &tx, const OrdinaryCandidateEffects &effects,
     const TxProfile &tx_profile, const MonetaryProfile &profile,

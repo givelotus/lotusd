@@ -298,6 +298,23 @@ void IndexedFees() {
     Check(IndexedRequiredBlockBurn(4, 4, 4, raised, P) == 2,
           "coinbase-only linear burn is unindexed");
 
+    // Lagged byte index gives ceil(sqrt(floor(9/4)))=2. The live
+    // wallet X rounds up to 2, its indexed square root is 3, and
+    // Q_up(4+3)-Q_floor(4)=254. The 6-atom token burn adds to cu share.
+    const auto quote = QuoteIndexedWalletFee(3, 1, 3, 4, 0, reduced, raised, P);
+    Check(quote.byte_fee == 2 && quote.token_burn == 6 &&
+          quote.cu_share == 514 && quote.required_fee == 520,
+          "wallet quote prices two indices with marginal rounding");
+    // Above E_min, the subsidy part of Q is rounded down for the base
+    // and up after adding the transaction: 450 - 253, plus 2 indexed CU.
+    Check(QuoteIndexedWalletFee(1, 0, 1, 7, 0, anchor, raised, P).cu_share == 398,
+          "marginal subsidy concentration subtracts the floored base");
+    // Both lanes retain their own rounding when the byte floor dominates.
+    const auto byte_bound = QuoteIndexedWalletFee(9, 0, 0, 0, 0,
+                                                   raised, reduced, P);
+    Check(byte_bound.byte_fee == 14 && byte_bound.cu_share == 0 &&
+          byte_bound.required_fee == 14, "wallet quote honors indexed byte floor");
+
     const uint64_t last = std::numeric_limits<uint64_t>::max();
     Check(IndexedByteFee(last, anchor, P) == last, "last representable byte fee");
     Reject([&] { IndexedByteFee(last, raised, P); }, "indexed byte fee overflow");
@@ -306,6 +323,8 @@ void IndexedFees() {
            "own cost above total block cost");
     Reject([&] { IndexedRequiredBlockBurn(0, Int(last) + 1, 0, anchor, P); },
            "block cost at 2^64 cannot be paid");
+    Reject([&] { QuoteIndexedWalletFee(1, 0, 1, last, 0, anchor, anchor, P); },
+           "selected block plus transaction cost cannot overflow");
     auto zero_ema = P;
     zero_ema.ema_min = 0;
     Reject([&] { IndexedRequiredBlockBurn(0, 0, 0, anchor, zero_ema); },
@@ -319,9 +338,44 @@ void IndexedFees() {
     const FeeIndex huge{last, Hash{1}};
     Check(IndexedRequiredBlockBurn(0, last, last, huge, wide) > last,
           "wide radicand and block fee do not narrow");
+    const auto wide_quote = QuoteIndexedWalletFee(0, 0, last, 0, last,
+                                                   huge, huge, wide);
+    Check(wide_quote.required_fee == wide_quote.cu_share &&
+          wide_quote.cu_share > last, "unaffordable fee quote does not wrap");
     wide.linear_shift = 0;
     Reject([&] { IndexedRequiredBlockBurn(0, last, last, huge, wide); },
            "profile must respect the u384 radicand bound");
+}
+
+void IndexedFeeVectors() {
+    MonetaryProfile profile{};
+    Int genesis_work;
+    Check(bool(std::cin >> profile.boot_shift >> profile.tx_knee_shift >>
+               profile.ema_shift >> profile.ema_min >> profile.linear_shift >>
+               profile.quad_shift >> profile.dust_limit >> profile.min_fee_per_kb >>
+               profile.genesis_tail >> genesis_work), "indexed fee vector profile");
+    profile.genesis_work = State(0, 0, genesis_work, 0).prev_work;
+    uint64_t size, linear, base, ema, byte_subsidy, cu_subsidy;
+    uint32_t tokens;
+    Int byte_work, cu_work, own_cost, block_cost;
+    while (std::cin >> size >> linear >> base >> ema >> tokens >>
+           byte_subsidy >> byte_work >> cu_subsidy >> cu_work >> own_cost >>
+           block_cost) {
+        const FeeIndex byte_index{byte_subsidy, State(0, 0, byte_work, 0).prev_work};
+        const FeeIndex cu_index{cu_subsidy, State(0, 0, cu_work, 0).prev_work};
+        const auto cost = TransactionEffectiveCost(linear, profile);
+        const auto quote =
+            QuoteIndexedWalletFee(size, tokens, cost, base, ema, byte_index,
+                                  cu_index, profile);
+        std::cout << cost << ' ' << quote.byte_fee << ' ' << quote.token_burn
+                  << ' ' << IndexedOrdinaryFeeFloor(size, tokens, byte_index, profile)
+                  << ' ' << quote.cu_share << ' ' << quote.required_fee
+                  << ' ' << IndexedRequiredBlockBurn(own_cost, block_cost, ema,
+                                                      cu_index, profile)
+                  << ' ' << IndexedRequiredBlockBurn(own_cost, own_cost, ema,
+                                                      cu_index, profile)
+                  << '\n';
+    }
 }
 
 void Vectors() {
@@ -355,6 +409,10 @@ int main(int argc, char **argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--vectors") {
             Vectors();
+            return EXIT_SUCCESS;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--indexed-fees") {
+            IndexedFeeVectors();
             return EXIT_SUCCESS;
         }
         HandCalculated();
