@@ -43,6 +43,9 @@ enum class HashDomain {
     // Name of a transaction that is not a well-formed V2 structure: the
     // chain ID and its complete serialization (never a valid identity).
     TxIdFallback,
+    // Non-consensus per-epoch SipHash key of mempool set reconciliation
+    // (DeriveEpochSipHashKey).
+    ReconSipKey,
 };
 
 // Hardware-accelerated BIP-340 style tagged SHA-256:
