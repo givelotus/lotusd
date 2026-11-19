@@ -473,10 +473,10 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x97d8d819da168bf3b83ef18ff7e072997dd2329ec90f6688799e8260ee3327e9")},
+                 AssumeutxoHash{uint256S("0xa679cb7e387047b4ca7c05bc69b7d23e91b7b125a8ac9bd9b69175f810a913e4")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x26f4c7502147e57a996d8279aa54e253ade8a242661c4fab59a03ac64325236f")},
+                 BlockHash{uint256S("0x2d7eeb44dfede00e28f77d93889e1e62bff0ba6d61dcad827159a8a54fb85bcd")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 200, lotus::v2::Hash{2}, 436}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
