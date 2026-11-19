@@ -707,6 +707,7 @@ add_library(server
 	node/transaction.cpp
 	node/ui_interface.cpp
 	node/utxo_snapshot.cpp
+	node/v2_fee_context.cpp
 	noui.cpp
 	policy/block/preconsensus.cpp
 	policy/block/rtt.cpp
