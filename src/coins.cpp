@@ -590,12 +590,9 @@ void CCoinsViewCache::SanityCheck() const {
     assert(recomputed_usage == cachedCoinsUsage);
 }
 
-// TODO: merge with similar definition in undo.h.
-static const size_t MAX_OUTPUTS_PER_TX =
-    MAX_TX_SIZE / ::GetSerializeSize(CTxOut{});
-
 const Coin &AccessByTxid(const CCoinsViewCache &view, const TxId &txid) {
-    for (uint32_t n = 0; n < MAX_OUTPUTS_PER_TX; n++) {
+    // Every transaction has at most MAX_V2_TX_OUTPUTS outputs (C06).
+    for (uint32_t n = 0; n < MAX_V2_TX_OUTPUTS; n++) {
         const Coin &alternate = view.AccessCoin(COutPoint(txid, n));
         if (!alternate.IsSpent()) {
             return alternate;
