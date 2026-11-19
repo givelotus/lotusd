@@ -349,13 +349,16 @@ BOOST_AUTO_TEST_CASE(smt_borrowed_lookup_matches_owned_lookup) {
     BOOST_CHECK(SmtFindBorrowed(nullptr, Outpoint{}) == nullptr);
     for (size_t i = 0; i < coins.size(); ++i) {
         auto &coin = coins[i];
-        coin.outpoint.tx_id[0] = static_cast<uint8_t>(i);
+        // Every key has bits 0 and 1 set to 0 and 1, so the root splits at
+        // depth 2: a lookup must follow each node's own split depth.
+        coin.outpoint.tx_id[0] = static_cast<uint8_t>(i * 4 + 2);
         coin.output.value = 1000 + i;
         coin.output.legacy_script = std::vector<uint8_t>{OP_TRUE};
         coin.creation_height = 10;
         coin.expiration_height = 100010;
     }
     SmtBatchUpdateParallel(root, {}, coins);
+    BOOST_REQUIRE_EQUAL(root->depth, 2U);
     for (const auto &coin : coins) {
         const auto owned = SmtFind(root, coin.outpoint);
         BOOST_REQUIRE(owned);

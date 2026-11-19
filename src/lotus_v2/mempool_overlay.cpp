@@ -440,8 +440,7 @@ const Coin *SmtFindBorrowed(const SmtNode *root,
     }
     const Hash key = OutpointKey(outpoint);
     const SmtNode *curr = root;
-    unsigned depth = 0;
-    while (curr && depth < 256) {
+    while (curr) {
         if (curr->IsLeaf()) {
             if (curr->key == key && curr->coin &&
                 curr->coin->outpoint == outpoint) {
@@ -449,9 +448,7 @@ const Coin *SmtFindBorrowed(const SmtNode *root,
             }
             return nullptr;
         }
-        const unsigned bit = SmtKeyBit(key, depth);
-        curr = curr->child[bit].get();
-        ++depth;
+        curr = curr->child[SmtKeyBit(key, curr->depth)].get();
     }
     return nullptr;
 }
