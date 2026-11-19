@@ -45,13 +45,16 @@ static bool CheckTransactionCommon(const CTransaction &tx,
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-vout-negative");
         }
-        if ((txout.nFlags & 1) != 0) {
-            continue;
-        }
-
+        // C16a: every amount, native or token, spendable or IS_BURN, is in
+        // MoneyRange.
         if (txout.nValue > MAX_MONEY) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-vout-toolarge");
+        }
+        // Token amounts are not native value; conservation sums them per
+        // token, wide.
+        if ((txout.nFlags & 1) != 0) {
+            continue;
         }
 
         // Two amounts in MoneyRange can add past INT64_MAX, so the sum is
