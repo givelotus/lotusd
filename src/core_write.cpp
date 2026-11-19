@@ -236,6 +236,43 @@ void ScriptPubKeyToUniv(const CTxOut &txout, UniValue &out, bool fIncludeHex) {
                                          : "native");
 }
 
+UniValue V2OutputToUniv(const CTxOut &txout) {
+    const lotus::v2::Output out = txout.ToV2Output();
+    UniValue v2(UniValue::VOBJ);
+    if (out.legacy_script) {
+        v2.pushKV("is_legacy", true);
+        v2.pushKV("value", out.value);
+        v2.pushKV("legacy_script", HexStr(*out.legacy_script));
+        return v2;
+    }
+    v2.pushKV("flags", uint64_t(out.flags));
+    v2.pushKV("value", out.value);
+    v2.pushKV("has_token", out.HasToken());
+    if (out.HasToken()) {
+        v2.pushKV("token_id", HexStr(out.token_id));
+    }
+    v2.pushKV("is_burn", out.IsBurn());
+    v2.pushKV("has_state", out.HasState());
+    if (out.HasState()) {
+        v2.pushKV("state_root", HexStr(out.state_root));
+    }
+    UniValue branches(UniValue::VARR);
+    for (const auto &branch : out.branches) {
+        branches.push_back(HexStr(branch));
+    }
+    v2.pushKV("branches", std::move(branches));
+    UniValue paths(UniValue::VARR);
+    for (const auto &path : out.paths) {
+        UniValue indices(UniValue::VARR);
+        for (const uint8_t index : path) {
+            indices.push_back(uint64_t(index));
+        }
+        paths.push_back(std::move(indices));
+    }
+    v2.pushKV("paths", std::move(paths));
+    return v2;
+}
+
 void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
               UniValue &entry, bool include_hex, const CTxUndo *txundo,
               TxVerbosity verbosity,
@@ -321,6 +358,7 @@ void TxToUniv(const CTransaction &tx, const BlockHash &hashBlock,
             if (v2out.HasState()) {
                 out.pushKV("stateRoot", HexStr(v2out.state_root));
             }
+            out.pushKV("v2", V2OutputToUniv(txout));
         }
 
         if (is_change_func && is_change_func(txout)) {
