@@ -455,7 +455,7 @@ BOOST_AUTO_TEST_CASE(snapshot_template_rejects_unchecked_invalid_native_script) 
         const auto rejected = m_node.chainman->ProcessTransaction(MakeTransactionRef(bad));
         BOOST_REQUIRE(rejected.m_result_type == MempoolAcceptResult::ResultType::INVALID);
         BOOST_CHECK_EQUAL(rejected.m_state.GetRejectReason(),
-            "mandatory-script-verify-flag-failed (Script evaluated without error but finished with a false/empty top stack element)");
+            "mandatory-script-verify-flag-failed (Witness program failed)");
     }
     { LOCK2(cs_main, m_node.mempool->cs);
       m_node.mempool->addUnchecked(TestMemPoolEntryHelper().Fee(2000 * SATOSHI).FromTx(bad));
