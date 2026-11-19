@@ -7,6 +7,7 @@
 #include <common/args.h>
 #include <config.h>
 #include <crypto/hmac_sha256.h>
+#include <http_limits.h>
 #include <logging.h>
 #include <node/context.h>
 #include <node/mining_pool.h>
@@ -36,10 +37,11 @@ using util::SplitString;
 using util::TrimStringView;
 
 /** WWW-Authenticate to present with 401 Unauthorized response */
-static const char *WWW_AUTH_HEADER_DATA = "Basic realm=\"jsonrpc\"";
+static const char *WWW_AUTH_HEADER_DATA = HTTP_RPC_AUTH_CHALLENGE;
 
-/** RPC auth failure delay to make brute-forcing expensive */
-static const int64_t RPC_AUTH_BRUTE_FORCE_DELAY = 250;
+/** RPC auth failure delay to make brute-forcing expensive (the HTTP server
+ * delays the answers to a request's header by as much) */
+static constexpr auto RPC_AUTH_BRUTE_FORCE_DELAY{HTTP_AUTH_FAILURE_DELAY};
 
 /**
  * Simple one-shot callback timer to be used by the RPC mechanism to e.g.
@@ -176,6 +178,19 @@ static bool RPCAuthorized(const std::string &strAuth,
     }
     strUserPass.assign(userpass_data->begin(), userpass_data->end());
     return CheckRPCCredentials(strUserPass, strAuthUsernameOut);
+}
+
+/**
+ * The request's RPC user, from its credentials (checked once per request:
+ * the server may have checked them to bound the body).
+ */
+static bool AuthorizedAs(HTTPRequest *req, std::string &user_out) {
+    auto user{req->AuthorizedUser()};
+    if (!user) {
+        return false;
+    }
+    user_out = std::move(*user);
+    return true;
 }
 
 /**
@@ -337,7 +352,7 @@ bool HTTPRPCRequestProcessor::ProcessHTTPRequest(HTTPRequest *req) {
             return false;
         }
         jreq.authUser = std::move(*user);
-    } else if (!RPCAuthorized(authHeader.second, jreq.authUser)) {
+    } else if (!AuthorizedAs(req, jreq.authUser)) {
         LogInfoEvent(BCLog::ALL, "rpc_authentication_failed",
                      "ThreadRPCServer incorrect password attempt from {addr}")
             .Field(BCLog::LogField::Addr, jreq.peerAddr);
@@ -348,7 +363,7 @@ bool HTTPRPCRequestProcessor::ProcessHTTPRequest(HTTPRequest *req) {
          * port exposed.
          */
         UninterruptibleSleep(
-            std::chrono::milliseconds{RPC_AUTH_BRUTE_FORCE_DELAY});
+            RPC_AUTH_BRUTE_FORCE_DELAY);
 
         req->WriteHeader("WWW-Authenticate", WWW_AUTH_HEADER_DATA);
         req->WriteReply(HTTP_UNAUTHORIZED);
@@ -462,13 +477,13 @@ HTTPRPCRequestProcessor::ProcessHTTPRequestAsync(
             co_return false;
         }
         jreq.authUser = std::move(*user);
-    } else if (!RPCAuthorized(authHeader.second, jreq.authUser)) {
+    } else if (!AuthorizedAs(req, jreq.authUser)) {
         LogInfoEvent(BCLog::ALL, "rpc_authentication_failed",
                      "ThreadRPCServer incorrect password attempt from {addr}")
             .Field(BCLog::LogField::Addr, jreq.peerAddr);
 
         boost::asio::steady_timer delay_timer(
-            executor, std::chrono::milliseconds{RPC_AUTH_BRUTE_FORCE_DELAY});
+            executor, RPC_AUTH_BRUTE_FORCE_DELAY);
         boost::system::error_code ec;
         co_await delay_timer.async_wait(
             boost::asio::redirect_error(boost::asio::use_awaitable, ec));
@@ -967,6 +982,16 @@ bool StartHTTPRPC(HTTPRPCRequestProcessor &httpRPCRequestProcessor) {
         return false;
     }
 
+    // Credentials allow a request body as large as a block can be.
+    SetHTTPBodyAuthorizer(
+        [](const std::string &authorization) -> std::optional<std::string> {
+            std::string user;
+            if (!RPCAuthorized(authorization, user)) {
+                return std::nullopt;
+            }
+            return user;
+        });
+
     HTTPAsyncRequestHandler rpcFunction =
         [&httpRPCRequestProcessor](
             Config &, HTTPRequest *req, const std::string &,
@@ -1023,6 +1048,7 @@ void InterruptHTTPRPC() {
 
 void StopHTTPRPC() {
     LogEvent(BCLog::RPC, "rpc_http_stopping", "Stopping HTTP RPC server");
+    SetHTTPBodyAuthorizer(nullptr);
     UnregisterHTTPHandler("/", true);
     if (g_wallet_init_interface.HasWalletSupport()) {
         UnregisterHTTPHandler("/wallet/", false);
