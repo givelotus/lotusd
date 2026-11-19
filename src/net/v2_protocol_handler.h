@@ -862,9 +862,10 @@ private:
     /** Where a block's body is stored, if it is (null otherwise). */
     static FlatFilePos StoredBlockPos(const CBlockIndex *pindex)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-    /** An upper bound on the undo count from the non-coinbase inputs,
-     * or nothing if the block cannot be read or does not match. Reads
-     * and deserializes the block, so never under cs_main. */
+    /** The earlier coins the inputs of the block stored at pos spend,
+     * exactly the count its undo carries, or nothing if it cannot be read
+     * (or is not that block). Reads and deserializes the block, so never
+     * under cs_main. */
     std::optional<uint64_t> SpentCoinsAt(const FlatFilePos &pos,
                                          const BlockHash &hash) const
         EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
