@@ -5,6 +5,7 @@
 #include <util/parallel_range.h>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
