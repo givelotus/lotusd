@@ -8,6 +8,7 @@
 #include <chronik-cpp/chronik_bridge.h>
 #include <chronik-cpp/util/collection.h>
 #include <chronik-cpp/util/hash.h>
+#include <chronik-cpp/util/position.h>
 #include <clientversion.h>
 #include <common/messages.h>
 #include <compressor.h>
@@ -194,8 +195,9 @@ chronik_bridge::BlockTx BridgeBlockTx(bool isCoinbase, const CTransaction &tx,
                                       const std::vector<Coin> &spent_coins,
                                       size_t data_pos, size_t undo_pos) {
     return {.tx = BridgeTx(isCoinbase, tx, spent_coins),
-            .data_pos = uint32_t(data_pos),
-            .undo_pos = uint32_t(isCoinbase ? 0 : undo_pos)};
+            .data_pos = chronik::util::RustIndexPosition(data_pos),
+            .undo_pos =
+                chronik::util::RustIndexPosition(isCoinbase ? 0 : undo_pos)};
 }
 
 inline size_t GetFirstBlockTxOffset(const CBlock &block,
@@ -218,8 +220,8 @@ chronik_bridge::Block BridgeBlock(const CBlock &block,
     AssertLockNotHeld(::cs_main);
 
     uint32_t block_file_num{0};
-    uint32_t block_data_pos{0};
-    uint32_t block_undo_pos{0};
+    uint64_t block_data_pos{0};
+    uint64_t block_undo_pos{0};
     {
         LOCK(::cs_main);
         block_file_num = uint32_t(bindex.nFile);
