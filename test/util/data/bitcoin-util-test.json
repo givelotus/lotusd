@@ -137,6 +137,14 @@
   { "exec": "./lotus-tx",
     "args":
     ["-create",
+     "in=5897de6bd6027a475eadd57019d4e6872c396d0716c4875a5f1a6fcfdf385c1f:256"],
+    "return_code": 1,
+    "error_txt": "error: invalid TX input vout",
+    "description": "Tests that an input names one of at most 256 outputs (MAX_V2_TX_OUTPUTS)"
+  },
+  { "exec": "./bitcoin-tx",
+    "args":
+    ["-create",
      "outaddr=1"],
     "return_code": 1,
     "error_txt": "error: TX output missing or too many separators",
