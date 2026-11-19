@@ -13,11 +13,15 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/solver.h>
+#include <protocol.h>
 #include <streams.h>
+#include <util/fs.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
 #include <arith_uint256.h>
+
+#include <cstdio>
 
 #include <boost/test/unit_test.hpp>
 #include <test/util/logging.h>
@@ -45,20 +49,19 @@ BOOST_AUTO_TEST_CASE(blockmanager_find_block_pos) {
     BOOST_CHECK_EQUAL(blockman.WriteBlock(params->GenesisBlock(), 0).nPos,
                       BLOCK_SERIALIZATION_HEADER_SIZE);
     // simulate what happens during reindex
-    // simulate a well-formed genesis block being found at offset 8 in the
-    // blk00000.dat file the block is found at offset 8 because there is an 8
-    // byte serialization header consisting of 4 magic bytes + 4 length bytes
+    // simulate a well-formed genesis block being found at offset 12 in the
+    // blk00000.dat file the block is found at offset 12 because there is a 12
+    // byte serialization header consisting of 4 magic bytes + 8 length bytes
     // before each block in a well-formed blk file.
     const FlatFilePos pos{0, BLOCK_SERIALIZATION_HEADER_SIZE};
     blockman.UpdateBlockInfo(params->GenesisBlock(), 0, pos);
     // now simulate what happens after reindex for the first new block processed
     // the actual block contents don't matter, just that it's a block.
-    // verify that the write position is at offset 0x12d.
-    // this is a check to make sure that
-    // https://github.com/bitcoin/bitcoin/issues/21379 does not recur 8 bytes
-    // (for serialization header) + 285 (for serialized genesis block) = 293 add
-    // another 8 bytes for the second block's serialization header and we get
-    // 293 + 8 = 301
+    // verify that the write position is just past the first record and the
+    // second record's header. This is a check to make sure that
+    // https://github.com/bitcoin/bitcoin/issues/21379 does not recur: one
+    // serialization header, the serialized genesis block, then another
+    // serialization header for the second block.
     FlatFilePos actual{blockman.WriteBlock(params->GenesisBlock(), 1)};
     BOOST_CHECK_EQUAL(actual.nPos,
                       BLOCK_SERIALIZATION_HEADER_SIZE +
@@ -150,6 +153,17 @@ BOOST_AUTO_TEST_CASE(blockmanager_large_block_round_trip) {
     }
     BOOST_CHECK_EQUAL(::GetSerializeSize(read_back), large_size);
 
+    // The P2P serving path reads the record raw, bounded by its length.
+    std::vector<uint8_t> raw;
+    BOOST_REQUIRE(blockman.ReadRawBlock(raw, large_pos));
+    BOOST_CHECK_EQUAL(raw.size(), large_size);
+    {
+        DataStream ss{};
+        ss << large;
+        BOOST_CHECK(std::equal(raw.begin(), raw.end(),
+                               UCharCast(ss.data())));
+    }
+
     CBlock small_back;
     BOOST_REQUIRE(blockman.ReadBlock(small_back, small_pos));
     BOOST_CHECK_EQUAL(small_back.GetHash(),
@@ -206,6 +220,96 @@ BOOST_AUTO_TEST_CASE(blockmanager_positions_past_u32) {
         BOOST_CHECK_EQUAL(uint64_t{decoded.GetUndoPos().nPos},
                           (uint64_t{6} << 30) + 7);
     }
+}
+
+// The length of a block record is 64-bit, so a block of 4 GiB or more has a
+// representable record. A length whose high half is set must be read as such:
+// here it claims more than the file holds, so the read fails instead of
+// returning the bytes its low half would select.
+BOOST_AUTO_TEST_CASE(blockmanager_record_length_u64) {
+    const auto params{CreateChainParams(*m_node.args, ChainType::REGTEST)};
+    KernelNotifications notifications{m_node.exit_status};
+    const BlockManager::Options blockman_opts{
+        .chainparams = *params,
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+    };
+    BlockManager blockman{m_node.kernel->interrupt, blockman_opts};
+    const CBlock &genesis{params->GenesisBlock()};
+    const uint64_t genesis_size{::GetSerializeSize(genesis)};
+
+    const FlatFilePos pos{blockman.WriteBlock(genesis, 0)};
+    // WriteBlock closes the file, so its bytes are on disk.
+    BOOST_REQUIRE(!pos.IsNull());
+
+    // The record is the disk magic and a little-endian u64 length.
+    const fs::path path{blockman.GetBlockPosFilename(pos)};
+    {
+        AutoFile file{fsbridge::fopen(path, "rb")};
+        BOOST_REQUIRE(!file.IsNull());
+        CMessageHeader::MessageMagic magic;
+        uint64_t length;
+        file >> magic >> length;
+        BOOST_CHECK(magic == params->DiskMagic());
+        BOOST_CHECK_EQUAL(length, genesis_size);
+    }
+    CBlock read_back;
+    BOOST_REQUIRE(blockman.ReadBlock(read_back, pos));
+
+    // Set the length's high half: 4 GiB more than the file holds.
+    {
+        AutoFile file{fsbridge::fopen(path, "rb+")};
+        BOOST_REQUIRE(!file.IsNull());
+        BOOST_REQUIRE_EQUAL(
+            std::fseek(file.Get(), CMessageHeader::MESSAGE_START_SIZE,
+                       SEEK_SET),
+            0);
+        file << uint64_t{genesis_size + (uint64_t{1} << 32)};
+    }
+    std::vector<uint8_t> raw;
+    BOOST_CHECK(!blockman.ReadRawBlock(raw, pos));
+}
+
+// A block directory written with the old 8-byte record header (magic, u32
+// length) is detected, so the node stops instead of reading every record
+// wrong.
+BOOST_AUTO_TEST_CASE(blockmanager_detects_old_record_header) {
+    const auto params{CreateChainParams(*m_node.args, ChainType::REGTEST)};
+    KernelNotifications notifications{m_node.exit_status};
+    const BlockManager::Options blockman_opts{
+        .chainparams = *params,
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+    };
+    BlockManager blockman{m_node.kernel->interrupt, blockman_opts};
+    const CBlock &genesis{params->GenesisBlock()};
+
+    // Current records, one block and then two.
+    const FlatFilePos pos{blockman.WriteBlock(genesis, 0)};
+    BOOST_REQUIRE(!pos.IsNull());
+    BOOST_CHECK(!blockman.HasOldBlockRecords());
+    BOOST_REQUIRE(!blockman.WriteBlock(genesis, 1).IsNull());
+    BOOST_CHECK(!blockman.HasOldBlockRecords());
+
+    // The same blocks with the old header.
+    DataStream block{};
+    block << genesis;
+    const fs::path path{blockman.GetBlockPosFilename(pos)};
+    {
+        AutoFile file{fsbridge::fopen(path, "wb")};
+        BOOST_REQUIRE(!file.IsNull());
+        for (int i = 0; i < 2; ++i) {
+            file << params->DiskMagic() << uint32_t(block.size());
+            file.write(MakeByteSpan(block));
+        }
+    }
+    BOOST_CHECK(blockman.HasOldBlockRecords());
+    // Followed by zero-filled preallocation.
+    {
+        AutoFile file{fsbridge::fopen(path, "ab")};
+        file.write(MakeByteSpan(std::vector<uint8_t>(4096, 0)));
+    }
+    BOOST_CHECK(blockman.HasOldBlockRecords());
 }
 
 BOOST_FIXTURE_TEST_CASE(blockmanager_unlink_files_callback,
