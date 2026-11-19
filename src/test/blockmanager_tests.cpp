@@ -13,6 +13,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/solver.h>
+#include <streams.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
@@ -153,6 +154,58 @@ BOOST_AUTO_TEST_CASE(blockmanager_large_block_round_trip) {
     BOOST_REQUIRE(blockman.ReadBlock(small_back, small_pos));
     BOOST_CHECK_EQUAL(small_back.GetHash(),
                       params->GenesisBlock().GetHash());
+}
+
+// Block file sizes and positions are 64-bit: a file holding one block of 4 GiB
+// or more must not wrap its recorded size, or the next block would be written
+// over it.
+BOOST_AUTO_TEST_CASE(blockmanager_positions_past_u32) {
+    const auto params{CreateChainParams(*m_node.args, ChainType::REGTEST)};
+    KernelNotifications notifications{m_node.exit_status};
+    const BlockManager::Options blockman_opts{
+        .chainparams = *params,
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+    };
+    BlockManager blockman{m_node.kernel->interrupt, blockman_opts};
+    const CBlock &genesis{params->GenesisBlock()};
+    const uint64_t genesis_size{::GetSerializeSize(genesis)};
+
+    // As after writing a block that ends just past 4 GiB in file 0.
+    FlatFilePos far{};
+    far.nFile = 0;
+    far.nPos = uint64_t{0xffffff00};
+    blockman.UpdateBlockInfo(genesis, 0, far);
+    BOOST_CHECK_EQUAL(uint64_t{blockman.GetBlockFileInfo(0)->nSize},
+                      uint64_t{0xffffff00} + genesis_size);
+
+    // The file is full, so the next block starts file 1.
+    const FlatFilePos next{blockman.WriteBlock(genesis, 1)};
+    BOOST_CHECK_EQUAL(next.nFile, 1);
+    BOOST_CHECK_EQUAL(next.nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
+
+    // Positions past 4 GiB survive the block index's disk encoding.
+    CBlockIndex index{genesis};
+    const BlockHash hash{genesis.GetHash()};
+    index.phashBlock = &hash;
+    {
+        LOCK(::cs_main);
+        index.nFile = 3;
+        index.nDataPos = uint64_t{5} << 30;
+        index.nUndoPos = (uint64_t{6} << 30) + 7;
+        index.nStatus = index.nStatus.withData().withUndo();
+    }
+    DataStream ss{};
+    ss << CDiskBlockIndex{&index};
+    CDiskBlockIndex decoded;
+    ss >> decoded;
+    {
+        LOCK(::cs_main);
+        BOOST_CHECK_EQUAL(uint64_t{decoded.GetBlockPos().nPos},
+                          uint64_t{5} << 30);
+        BOOST_CHECK_EQUAL(uint64_t{decoded.GetUndoPos().nPos},
+                          (uint64_t{6} << 30) + 7);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(blockmanager_unlink_files_callback,
