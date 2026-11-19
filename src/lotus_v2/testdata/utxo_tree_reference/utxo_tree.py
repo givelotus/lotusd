@@ -18,7 +18,7 @@ from typing import Iterable, Optional, Sequence
 
 import blake3
 
-from .coin import MAX_COIN_BYTES_WITH_STATE, decode_coin
+from .coin import MAX_NATIVE_COIN_BYTES, decode_coin
 from .encoding import DecodeError, Reader
 
 TAG = b"Lotus/v2/utxo\0"
@@ -222,7 +222,7 @@ def decode_proof(wire: bytes) -> Proof:
     presence = r.integer(1)
     coin = node = None
     if presence in (1, 2):
-        coin = r.bytes_field(max_length=MAX_COIN_BYTES_WITH_STATE)
+        coin = r.bytes_field(max_length=MAX_NATIVE_COIN_BYTES)
         decode_coin(coin)
     elif presence == 3:
         depth = r.integer(2)
