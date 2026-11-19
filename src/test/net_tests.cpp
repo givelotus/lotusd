@@ -3316,10 +3316,31 @@ BOOST_AUTO_TEST_CASE(undo_bound_uses_known_spent_coins) {
     BOOST_CHECK_EQUAL(*replies.KnownSpentCoins(id), 10U);
     replies.SetBlockSize(id, size + 1);
     BOOST_CHECK(!replies.KnownSpentCoins(id));
-    // The count saturates at the undo codec's limit.
+    // Only the frame caps the bound, which saturates without overflow.
+    BOOST_CHECK_LT(MaxBlockUndoReplyBytesForCoins(1000),
+                   MaxBlockUndoReplyBytesForCoins(1001));
     BOOST_CHECK_EQUAL(
         MaxBlockUndoReplyBytesForCoins(std::numeric_limits<uint64_t>::max()),
-        MaxBlockUndoReplyBytesForCoins(lotus::v2::kMaxBlockUndoCoins));
+        MAX_SOLICITED_PAYLOAD_LENGTH);
+}
+
+// An undo is requested only if one message can carry it: its smallest
+// encoding for the coins the block spends must fit the u32 frame.
+BOOST_AUTO_TEST_CASE(only_frameable_block_undos_are_requested) {
+    using lotus::v2::kMinBlockUndoCoinRecordBytes;
+    using lotus::v2::MinBlockUndoMessageBytes;
+    BOOST_CHECK(CanFrameBlockUndo(0));
+    BOOST_CHECK(CanFrameBlockUndo(1'000'001));
+    // The largest count whose smallest undo fits (a five-byte count).
+    const uint64_t most{(MAX_SOLICITED_PAYLOAD_LENGTH - 32 - 56 - 5) /
+                        kMinBlockUndoCoinRecordBytes};
+    BOOST_CHECK_LE(MinBlockUndoMessageBytes(most),
+                   MAX_SOLICITED_PAYLOAD_LENGTH);
+    BOOST_CHECK_GT(MinBlockUndoMessageBytes(most + 1),
+                   MAX_SOLICITED_PAYLOAD_LENGTH);
+    BOOST_CHECK(CanFrameBlockUndo(most));
+    BOOST_CHECK(!CanFrameBlockUndo(most + 1));
+    BOOST_CHECK(!CanFrameBlockUndo(std::numeric_limits<uint64_t>::max()));
 }
 
 // Final pass constants: the bounds' fixed parts are what the encoders write

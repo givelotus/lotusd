@@ -620,8 +620,8 @@ private:
                              uint64_t size,
                              std::optional<uint64_t> spent_coins = std::nullopt)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    /** The coins a stored block's inputs spend (an upper bound: every
-     * non-coinbase input), or nothing if it cannot be read. */
+    /** The earlier coins a stored block's inputs spend, exactly the count
+     * its undo carries, or nothing if it cannot be read. */
     std::optional<uint64_t> SpentCoinsOf(const CBlockIndex &pindex)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 

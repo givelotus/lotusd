@@ -454,10 +454,18 @@ uint64_t MaxBlockUndoReplyBytesForCoins(uint64_t spent_coins);
 /**
  * Largest blockundo reply for a block whose header commits to this size,
  * when its body is not at hand: a spent coin per input, each input at least
- * MIN_SPENDING_INPUT_BYTES, and at most kMaxBlockUndoCoins (the undo codec's
- * own limit).
+ * MIN_SPENDING_INPUT_BYTES. Only the u32 frame caps it.
  */
 uint64_t MaxBlockUndoReplyBytes(uint64_t block_size);
+/**
+ * Whether the undo of a block whose inputs spend this many earlier coins can
+ * be sent at all: even its smallest encoding must fit the u32 message
+ * length. Like CanFrameBlock, the requester decides from the block alone and
+ * does not ask for it, and the server does not send an undo that does not
+ * fit; neither is the peer's fault.
+ * TODO: split such an undo into pieces, as planned for blocks.
+ */
+bool CanFrameBlockUndo(uint64_t prior_spent_coins);
 
 //! The kinds of reply a request to a peer can grant.
 enum class SolicitedReplyKind : uint8_t {

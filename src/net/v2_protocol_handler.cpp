@@ -1577,6 +1577,39 @@ void V2PeerProtocolHandler::NoteBlockSizeLocked(
     }
 }
 
+namespace {
+/**
+ * The coins a block's undo carries: its inputs that spend coins created
+ * before it, in the partition the peel checks (PeelFastSyncBlock), so
+ * neither coinbase inputs, nor inputs flagged 3, nor inputs spending an
+ * output of a later transaction of the same block.
+ */
+uint64_t PriorSpentCoins(const CBlock &block) {
+    std::set<COutPoint> created;
+    for (size_t i = 1; i < block.vtx.size(); ++i) {
+        const CTransaction &tx{*block.vtx[i]};
+        for (size_t j = 0; j < tx.vout.size(); ++j) {
+            if (!tx.vout[j].scriptPubKey.IsUnspendable() &&
+                !tx.vout[j].ToV2Output().IsBurn()) {
+                created.emplace(tx.GetId(), static_cast<uint32_t>(j));
+            }
+        }
+    }
+    uint64_t prior{0};
+    for (const auto &tx : block.vtx) {
+        if (tx->IsCoinBase()) {
+            continue;
+        }
+        for (const CTxIn &txin : tx->vin) {
+            if (txin.nFlags != 3 && !created.contains(txin.prevout)) {
+                ++prior;
+            }
+        }
+    }
+    return prior;
+}
+} // namespace
+
 std::optional<uint64_t>
 V2PeerProtocolHandler::SpentCoinsOf(const CBlockIndex &pindex) {
     AssertLockHeld(cs_main);
@@ -1587,13 +1620,7 @@ V2PeerProtocolHandler::SpentCoinsOf(const CBlockIndex &pindex) {
     if (!m_chainman.m_blockman.ReadBlock(block, pindex)) {
         return std::nullopt;
     }
-    uint64_t spent{0};
-    for (const auto &tx : block.vtx) {
-        if (!tx->IsCoinBase()) {
-            spent += tx->vin.size();
-        }
-    }
-    return spent;
+    return PriorSpentCoins(block);
 }
 
 bool V2PeerProtocolHandler::IsFastSyncBlockRequested(const BlockHash &hash) const {
@@ -1761,8 +1788,12 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
 
     m_swarm.pending_peel_block.reset();
     m_swarm.pending_peel_undo.reset();
-    if (m_swarm.need_peel_block && !CanFrameBlock(target_size)) {
-        // No peer can send the body: the peel cannot go on.
+    if ((m_swarm.need_peel_block && !CanFrameBlock(target_size)) ||
+        (spent_coins && !CanFrameBlockUndo(*spent_coins))) {
+        // No peer can send the body, or its undo: the peel cannot go on, and
+        // no peer is at fault.
+        // TODO: fetch such an undo in pieces
+        // (docs/lotus-v2/research/plans/lotus-v2-large-block-transfer.md).
         m_swarm.undo_in_flight_hash = BlockHash{};
         m_swarm.undo_in_flight_peer = -1;
         m_swarm.state = FastSyncSwarmState::FAILED;
@@ -2556,13 +2587,6 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
         }
     }
 
-    // The coins the block's inputs spend bound its undo.
-    uint64_t block_spends{0};
-    for (const auto &ptx : block.vtx) {
-        if (!ptx->IsCoinBase()) {
-            block_spends += ptx->vin.size();
-        }
-    }
     lotus::v2::BlockUndoMessage undo_msg{};
     undo_msg.block_id = req.block_id;
     undo_msg.parent_monetary_state =
@@ -2590,6 +2614,10 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
             undo_msg.prior_spent_coins.push_back(it->second);
         }
     }
+    if (!CanFrameBlockUndo(undo_msg.prior_spent_coins.size())) {
+        // The requester does not ask for it (CanFrameBlockUndo).
+        return;
+    }
     // Expiry removals are not transaction inputs. Reuse the canonical sweep
     // selector on the immutable parent snapshot after removing spent inputs.
     // Only this local CoW root changes; the published parent remains intact.
@@ -2604,8 +2632,18 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     undo_msg.expired_swept_coins = lotus::v2::SmtCollectExpired(
         post_spends, block.nHeight);
     std::vector<uint8_t> payload;
-    if (!lotus::v2::EncodeBlockUndoMessage(undo_msg, block_spends, payload,
-                                           err)) {
+    if (!lotus::v2::EncodeBlockUndoMessage(
+            undo_msg, undo_msg.prior_spent_coins.size(), payload, err)) {
+        return;
+    }
+    if (payload.size() > MAX_SOLICITED_PAYLOAD_LENGTH) {
+        // Its coins are larger than the smallest, and together they do not
+        // fit one message: not served, as a block no frame can carry is not.
+        // TODO: send such an undo in pieces, as planned for blocks.
+        LogDebug(BCLog::NET,
+                 "blockundo for %s of %u bytes is too large for one message, "
+                 "not sent to peer=%d\n",
+                 block_hash.ToString(), payload.size(), pfrom.GetId());
         return;
     }
     m_connman.PushMessage(&pfrom,

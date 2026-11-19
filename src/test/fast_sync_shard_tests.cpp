@@ -1060,9 +1060,8 @@ BOOST_AUTO_TEST_CASE(fast_sync_wire_and_validation_edge_cases) {
             BlockUndoMessage big_udecoded{};
             BOOST_REQUIRE(DecodeBlockUndoMessage(big_ubytes, UINT64_MAX, big_udecoded, error));
             BOOST_CHECK_EQUAL(big_udecoded.prior_spent_coins.size(), 65536U);
-            // Exceed kMaxBlockUndoCoins (1,000,000) in EncodeBlockUndoMessage (lines 1196-1198) & DecodeBlockUndoMessage (lines 1232-1234)
-            big_umsg.prior_spent_coins.resize(1000001);
-            BOOST_CHECK(!EncodeBlockUndoMessage(big_umsg, big_umsg.prior_spent_coins.size(), big_ubytes, error));
+            // More coins than the caller's bound.
+            BOOST_CHECK(!EncodeBlockUndoMessage(big_umsg, 65535, big_ubytes, error));
             std::vector<uint8_t> bad_count_ubytes(88, 0);
             bad_count_ubytes.insert(bad_count_ubytes.end(), {255, 0, 0, 0, 0, 1, 0, 0, 0});
             BOOST_CHECK(!DecodeBlockUndoMessage(bad_count_ubytes, UINT64_MAX, big_udecoded, error));
@@ -1307,6 +1306,63 @@ BOOST_AUTO_TEST_CASE(parallel_smt_batch_import_and_circulating_supply) {
         BOOST_REQUIRE(reconstructed.Insert(c));
     }
     BOOST_CHECK(reconstructed.Root() == utxo.Root());
+}
+
+// A block undo is bounded by the block it is for (the count its caller
+// derives from the block) and by its own bytes, not by a fixed count.
+// A block spending more than a million coins: its undo round-trips under
+// the block's own count, and a count above the block's is refused.
+BOOST_AUTO_TEST_CASE(undo_of_a_block_spending_over_a_million_coins) {
+    std::string error;
+    const lotus::v2::Coin coin = MakeCoinWithIndex(0x01, 1, 1000, 10);
+    {
+        const uint64_t spent{1'000'001};
+        BlockUndoMessage undo{};
+        undo.prior_spent_coins.assign(spent, coin);
+        undo.prior_spent_coins.back().outpoint.index = 7;
+        std::vector<uint8_t> wire;
+        BOOST_REQUIRE_MESSAGE(EncodeBlockUndoMessage(undo, spent, wire, error),
+                              error);
+        BlockUndoMessage decoded{};
+        BOOST_REQUIRE_MESSAGE(
+            DecodeBlockUndoMessage(wire, spent, decoded, error), error);
+        BOOST_CHECK_EQUAL(decoded.prior_spent_coins.size(), spent);
+        BOOST_CHECK(decoded.prior_spent_coins.back().outpoint.index == 7);
+        BOOST_CHECK(!DecodeBlockUndoMessage(wire, spent - 1, decoded, error));
+        BOOST_CHECK(!EncodeBlockUndoMessage(undo, spent - 1, wire, error));
+    }
+
+}
+
+// A declared count the payload cannot hold is refused before anything is
+// allocated for it, whatever bound the caller gives.
+BOOST_AUTO_TEST_CASE(undo_count_beyond_its_payload_is_refused) {
+    std::string error;
+    for (const std::vector<uint8_t> &count :
+         {std::vector<uint8_t>{254, 0xff, 0xff, 0xff, 0xff},
+          std::vector<uint8_t>{254, 0x40, 0x42, 0x0f, 0x00},
+          std::vector<uint8_t>{2}}) {
+        std::vector<uint8_t> wire(32 + FIXED_REFERENCE_MONETARY_BYTES, 0);
+        wire.insert(wire.end(), count.begin(), count.end());
+        // One coin record's worth, short of a second.
+        wire.resize(wire.size() + kMinBlockUndoCoinRecordBytes, 0);
+        BlockUndoMessage decoded{};
+        BOOST_CHECK(!DecodeBlockUndoMessage(
+            wire, std::numeric_limits<uint64_t>::max(), decoded, error));
+        BOOST_CHECK_EQUAL(error, "blockundo coin count exceeds its payload");
+    }
+
+}
+
+BOOST_AUTO_TEST_CASE(smallest_undo_sizes) {
+    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(0),
+                      32U + FIXED_REFERENCE_MONETARY_BYTES + 1);
+    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(253),
+                      32U + FIXED_REFERENCE_MONETARY_BYTES + 3 +
+                          253 * kMinBlockUndoCoinRecordBytes);
+    BOOST_CHECK_EQUAL(MinBlockUndoMessageBytes(
+                          std::numeric_limits<uint64_t>::max()),
+                      std::numeric_limits<uint64_t>::max());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
