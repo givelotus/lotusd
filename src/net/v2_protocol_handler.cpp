@@ -24,6 +24,7 @@
 #include <cstring>
 #include <exception>
 #include <mutex>
+#include <numeric>
 #include <unordered_set>
 
 
@@ -795,6 +796,13 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         return;
     }
 
+    // No peer can send a block the u32 frame cannot carry: do not ask.
+    if (!CanFrameBlock(sealed.header.GetSize())) {
+        node::CountSealedHeader(node::SealedHeaderOutcome::REJECTED);
+        LOCK(m_mutex);
+        ++m_stats.sealedheader_rejected;
+        return;
+    }
     // Fast-path candidate overlay missed: fall back to requesting
     // MSG_CMPCT_BLOCK via getdata from pfrom without penalizing the peer.
     const CInv fallback_inv(MSG_CMPCT_BLOCK, block_hash);
@@ -804,6 +812,9 @@ void V2PeerProtocolHandler::HandleSealedHeader(
         ++m_stats.sealedheader_fallback_getdata;
         m_last_fallback_inv = fallback_inv;
     }
+    // The header in hand bounds the reply.
+    pfrom.m_solicited.SetBlockSize(uint256{block_hash},
+                                   sealed.header.GetSize());
     m_connman.PushMessage(
         &pfrom, NetMsg::Make(NetMsgType::GETDATA,
                              std::vector<CInv>{fallback_inv}));
@@ -1732,6 +1743,7 @@ void V2PeerProtocolHandler::HandleGetShortTx(
             resp.scope = req.scope;
             resp.context_id = req.context_id;
             resp.txs = std::move(resolved);
+            FitShortTxReply(resp);
             m_connman.PushMessage(&pfrom,
                                   NetMsg::Make(NetMsgType::SHORTTX, resp));
         }
@@ -1764,8 +1776,46 @@ void V2PeerProtocolHandler::HandleGetShortTx(
         resp.scope = req.scope;
         resp.context_id = req.context_id;
         resp.txs = std::move(resolved);
+        FitShortTxReply(resp);
         m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::SHORTTX, resp));
     }
+}
+
+void FitShortTxReply(ShortTxResponse &resp) {
+    const uint64_t limit{MAX_PROTOCOL_MESSAGE_LENGTH};
+    uint64_t size{::GetSerializeSize(resp)};
+    if (size <= limit) {
+        return;
+    }
+    // Each transaction's bytes as the reply encodes it (compressed): a
+    // reply with it alone, less the empty reply. Fewer transactions only
+    // shorten the count.
+    ShortTxResponse one;
+    const uint64_t empty{::GetSerializeSize(one)};
+    std::vector<uint64_t> bytes(resp.txs.size());
+    for (size_t i = 0; i < resp.txs.size(); ++i) {
+        one.txs.assign(1, resp.txs[i]);
+        bytes[i] = ::GetSerializeSize(one) - empty;
+    }
+    std::vector<size_t> by_size(resp.txs.size());
+    std::iota(by_size.begin(), by_size.end(), size_t{0});
+    std::sort(by_size.begin(), by_size.end(),
+              [&](size_t a, size_t b) { return bytes[a] > bytes[b]; });
+    std::vector<bool> drop(resp.txs.size(), false);
+    for (const size_t i : by_size) {
+        if (size <= limit) {
+            break;
+        }
+        drop[i] = true;
+        size -= bytes[i];
+    }
+    std::vector<CTransactionRef> kept;
+    for (size_t i = 0; i < resp.txs.size(); ++i) {
+        if (!drop[i]) {
+            kept.push_back(std::move(resp.txs[i]));
+        }
+    }
+    resp.txs = std::move(kept);
 }
 
 ShortTxResponse DecodeShortTxResponse(DataStream &stream) {
@@ -2080,6 +2130,44 @@ bool V2PeerProtocolHandler::SendRawPayloadToPeerLocked(
     return sent;
 }
 
+void V2PeerProtocolHandler::NoteBlockSizeLocked(
+    NodeId peer_id, const BlockHash &hash, uint64_t size,
+    std::optional<uint64_t> spent_coins) {
+    AssertLockHeld(m_mutex);
+    if (size == 0) {
+        return;
+    }
+    if (!m_connman.ForNode(peer_id, [&](CNode *pnode) {
+            pnode->m_solicited.SetBlockSize(uint256{hash}, size, spent_coins);
+            return true;
+        })) {
+        auto it = m_peer_nodes.find(peer_id);
+        if (it != m_peer_nodes.end() && it->second != nullptr) {
+            it->second->m_solicited.SetBlockSize(uint256{hash}, size,
+                                                 spent_coins);
+        }
+    }
+}
+
+std::optional<uint64_t>
+V2PeerProtocolHandler::SpentCoinsOf(const CBlockIndex &pindex) {
+    AssertLockHeld(cs_main);
+    if (!pindex.nStatus.hasData()) {
+        return std::nullopt;
+    }
+    CBlock block;
+    if (!m_chainman.m_blockman.ReadBlock(block, pindex)) {
+        return std::nullopt;
+    }
+    uint64_t spent{0};
+    for (const auto &tx : block.vtx) {
+        if (!tx->IsCoinBase()) {
+            spent += tx->vin.size();
+        }
+    }
+    return spent;
+}
+
 bool V2PeerProtocolHandler::IsFastSyncBlockRequested(const BlockHash &hash) const {
     LOCK(m_mutex);
     return (m_swarm.state == FastSyncSwarmState::PIVOT_ACTIVE_PEELING &&
@@ -2090,11 +2178,18 @@ bool V2PeerProtocolHandler::IsFastSyncBlockRequested(const BlockHash &hash) cons
 
 bool V2PeerProtocolHandler::RequestPivotBlockLocked() {
     AssertLockHeld(m_mutex);
+    if (!CanFrameBlock(m_swarm.pivot_header.size)) {
+        // No peer can send it.
+        m_swarm.state = FastSyncSwarmState::FAILED;
+        return false;
+    }
     const std::vector<CInv> request{CInv(MSG_BLOCK, m_swarm.pivot_hash)};
     while (!m_swarm.healthy_peers.empty()) {
         const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
         const NodeId peer_id = m_swarm.healthy_peers[idx];
         ++m_swarm.rr_cursor;
+        NoteBlockSizeLocked(peer_id, m_swarm.pivot_hash,
+                            m_swarm.pivot_header.size);
         bool sent = m_connman.ForNode(peer_id, [&](CNode *pnode) {
             m_connman.PushMessage(pnode,
                                   NetMsg::Make(NetMsgType::GETDATA, request));
@@ -2161,7 +2256,9 @@ void V2PeerProtocolHandler::ActivateAssembledPivot(
         m_swarm.need_peel_block = false;
         m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
         RequestNextReversePeelBlockLocked(m_swarm.pivot_height,
-                                          m_swarm.pivot_hash);
+                                          m_swarm.pivot_hash,
+                                          m_swarm.pivot_header.size,
+                                          std::nullopt);
     } else {
         m_swarm.state = FastSyncSwarmState::COMPLETED;
     }
@@ -2252,6 +2349,12 @@ bool V2PeerProtocolHandler::RequestSwarmRootsLocked() {
 
 void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
     AssertLockHeld(m_mutex);
+    // At most MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER requests to each peer (its
+    // shard grants are capped there); the rest wait for replies.
+    std::map<NodeId, size_t> in_flight;
+    for (const auto &[key, peer] : m_swarm.in_flight_shards) {
+        ++in_flight[peer];
+    }
     while (!m_swarm.pending_shards.empty() && !m_swarm.healthy_peers.empty()) {
         const ShardKey key = m_swarm.pending_shards.front();
         m_swarm.pending_shards.pop_front();
@@ -2268,15 +2371,22 @@ void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
         }
 
         bool dispatched = false;
-        while (!m_swarm.healthy_peers.empty()) {
+        size_t full = 0;
+        while (!m_swarm.healthy_peers.empty() &&
+               full < m_swarm.healthy_peers.size()) {
             const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
             const NodeId peer_id = m_swarm.healthy_peers[idx];
             ++m_swarm.rr_cursor;
+            if (in_flight[peer_id] >= MAX_UTXO_SHARDS_IN_FLIGHT_PER_PEER) {
+                ++full;
+                continue;
+            }
             if (SendRawPayloadToPeerLocked(peer_id, NetMsgType::GETUTXOSHARD,
                                            Span{payload})) {
                 m_swarm.request_deadlines[peer_id] =
                     GetTime<std::chrono::microseconds>() + 30s;
                 m_swarm.in_flight_shards[key] = peer_id;
+                ++in_flight[peer_id];
                 dispatched = true;
                 break;
             }
@@ -2296,7 +2406,8 @@ void V2PeerProtocolHandler::DispatchPendingSwarmShardsLocked() {
 }
 
 bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
-    int target_height, const BlockHash &target_hash) {
+    int target_height, const BlockHash &target_hash, uint64_t target_size,
+    std::optional<uint64_t> spent_coins) {
     AssertLockHeld(m_mutex);
     if (target_height <= 0 || target_hash.IsNull() ||
         (m_swarm.max_peel_blocks > 0 &&
@@ -2312,6 +2423,13 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
 
     m_swarm.pending_peel_block.reset();
     m_swarm.pending_peel_undo.reset();
+    if (m_swarm.need_peel_block && !CanFrameBlock(target_size)) {
+        // No peer can send the body: the peel cannot go on.
+        m_swarm.undo_in_flight_hash = BlockHash{};
+        m_swarm.undo_in_flight_peer = -1;
+        m_swarm.state = FastSyncSwarmState::FAILED;
+        return false;
+    }
 
     lotus::v2::GetBlockUndoRequest req{};
     std::memcpy(req.block_id.data(), target_hash.begin(), 32);
@@ -2321,6 +2439,7 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
         const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
         const NodeId peer_id = m_swarm.healthy_peers[idx];
         ++m_swarm.rr_cursor;
+        NoteBlockSizeLocked(peer_id, target_hash, target_size, spent_coins);
         if (SendRawPayloadToPeerLocked(peer_id, NetMsgType::GETBLOCKUNDO,
                                        Span{payload})) {
             if (m_swarm.need_peel_block) {
@@ -2341,6 +2460,8 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
             m_swarm.request_deadlines[peer_id] =
                 GetTime<std::chrono::microseconds>() + 30s;
             m_swarm.undo_in_flight_hash = target_hash;
+            m_swarm.undo_in_flight_size = target_size;
+            m_swarm.undo_in_flight_spent = spent_coins;
             m_swarm.undo_in_flight_peer = peer_id;
             return true;
         }
@@ -2431,7 +2552,9 @@ void V2PeerProtocolHandler::HandleSwarmPeerFailureLocked(
             const BlockHash retry_hash = m_swarm.undo_in_flight_hash;
             // A corrupt undo does not invalidate a body already available
             // locally. Retain the existing body requirement on failover.
-            RequestNextReversePeelBlockLocked(/*target_height=*/1, retry_hash);
+            RequestNextReversePeelBlockLocked(/*target_height=*/1, retry_hash,
+                                              m_swarm.undo_in_flight_size,
+                                              m_swarm.undo_in_flight_spent);
         }
     } else if (m_swarm.state == FastSyncSwarmState::FETCHING_PIVOT_BLOCK) {
         if (m_swarm.pivot_block_peer == peer_id) {
@@ -2519,6 +2642,8 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
     BlockHash target_hash{};
     int target_height = 0;
     bool need_block = false;
+    uint64_t target_size = 0;
+    std::optional<uint64_t> target_spent;
     {
         LOCK(cs_main);
         Chainstate &cs = m_chainman.ActiveChainstate();
@@ -2538,6 +2663,8 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
         target_hash = pindex->GetBlockHash();
         target_height = pindex->nHeight;
         need_block = !pindex->nStatus.hasData();
+        target_size = pindex->nSize;
+        target_spent = SpentCoinsOf(*pindex);
     }
 
     std::vector<NodeId> connman_any_peers;
@@ -2564,7 +2691,8 @@ bool V2PeerProtocolHandler::StartReversePeelSwarm(
     m_swarm.auto_peel = true;
     m_swarm.need_peel_block = need_block;
     m_swarm.state = FastSyncSwarmState::PIVOT_ACTIVE_PEELING;
-    if (!RequestNextReversePeelBlockLocked(target_height, target_hash)) {
+    if (!RequestNextReversePeelBlockLocked(target_height, target_hash,
+                                           target_size, target_spent)) {
         err = "failed to send GETBLOCKUNDO to any swarm peer";
         return false;
     }
@@ -3157,6 +3285,10 @@ void V2PeerProtocolHandler::HandleBlockUndo(
                 if (body_missing && !m_swarm.need_peel_block && !m_swarm.pending_peel_block) {
                     m_swarm.need_peel_block = true;
                     const std::vector<CInv> request{CInv(MSG_BLOCK, block_hash)};
+                    if (m_swarm.undo_in_flight_size > 0) {
+                        pfrom.m_solicited.SetBlockSize(
+                            uint256{block_hash}, m_swarm.undo_in_flight_size);
+                    }
                     m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::GETDATA, request));
                 }
                 if (m_swarm.need_peel_block && !m_swarm.pending_peel_block) {
@@ -3183,6 +3315,8 @@ void V2PeerProtocolHandler::HandleBlockUndo(
     std::string peel_err;
     bool peeled = false;
     bool next_need_block = false;
+    uint64_t next_size = 0;
+    std::optional<uint64_t> next_spent;
     {
         LOCK(cs_main);
         peeled = m_chainman.ActiveChainstate().PeelFastSyncBlock(
@@ -3192,6 +3326,8 @@ void V2PeerProtocolHandler::HandleBlockUndo(
             const CBlockIndex *pnext =
                 m_chainman.m_blockman.LookupBlockIndex(peel_res.parent_blockhash);
             next_need_block = (pnext && !pnext->nStatus.hasData());
+            next_size = pnext ? pnext->nSize : 0;
+            next_spent = pnext ? SpentCoinsOf(*pnext) : std::nullopt;
         }
     }
 
@@ -3219,7 +3355,7 @@ void V2PeerProtocolHandler::HandleBlockUndo(
                 m_swarm.need_peel_block = next_need_block;
                 RequestNextReversePeelBlockLocked(
                     peel_res.earliest_verified_height,
-                    peel_res.parent_blockhash);
+                    peel_res.parent_blockhash, next_size, next_spent);
             }
         }
     }
@@ -3278,6 +3414,8 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
     std::string peel_err;
     bool peeled = false;
     bool next_need_block = false;
+    uint64_t next_size = 0;
+    std::optional<uint64_t> next_spent;
     {
         LOCK(cs_main);
         peeled = m_chainman.ActiveChainstate().PeelFastSyncBlock(
@@ -3287,6 +3425,8 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
             const CBlockIndex *pnext =
                 m_chainman.m_blockman.LookupBlockIndex(peel_res.parent_blockhash);
             next_need_block = (pnext && !pnext->nStatus.hasData());
+            next_size = pnext ? pnext->nSize : 0;
+            next_spent = pnext ? SpentCoinsOf(*pnext) : std::nullopt;
         }
     }
 
@@ -3316,7 +3456,7 @@ void V2PeerProtocolHandler::NotifyReversePeelBlockReceived(
                 m_swarm.need_peel_block = next_need_block;
                 RequestNextReversePeelBlockLocked(
                     peel_res.earliest_verified_height,
-                    peel_res.parent_blockhash);
+                    peel_res.parent_blockhash, next_size, next_spent);
             }
         }
     }

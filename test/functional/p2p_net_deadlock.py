@@ -12,7 +12,7 @@ from decimal import Decimal
 import threading
 
 from test_framework.blocktools import create_block
-from test_framework.messages import ToHex
+from test_framework.messages import MAX_PROTOCOL_MESSAGE_LENGTH, ToHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_greater_than
@@ -31,9 +31,10 @@ class NetDeadlockTest(BitcoinTestFramework):
         wallet.rescan_utxos()
 
         # Padded to about 1 MB, each pays the consensus fee floor of about
-        # 1 XPI.
+        # 1 XPI. The block is sent unsolicited, so it stays within
+        # MAX_PROTOCOL_MESSAGE_LENGTH, still far above the socket buffers.
         txs = [
-            wallet.create_self_transfer(fee=Decimal("1.1"))["tx"] for _ in range(4)
+            wallet.create_self_transfer(fee=Decimal("1.1"))["tx"] for _ in range(2)
         ]
         for tx in txs:
             pad_tx(tx, 999_990)
@@ -41,7 +42,8 @@ class NetDeadlockTest(BitcoinTestFramework):
         block = create_block(tmpl=node0.getblocktemplate(), txlist=txs)
         block.solve()
         hex_block = ToHex(block)
-        assert_greater_than(len(hex_block) // 2, 4_000_000)
+        assert_greater_than(len(hex_block) // 2, 1_500_000)
+        assert_greater_than(MAX_PROTOCOL_MESSAGE_LENGTH, len(hex_block) // 2)
 
         self.log.info("Simultaneously send a large message on both sides")
 
