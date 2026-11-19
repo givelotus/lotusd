@@ -92,6 +92,18 @@ boost::asio::awaitable<void> WaitForRpcValidationQueues(
 }
 } // namespace
 
+/**
+ * A V2 output amount from 2^63 cannot be decoded, but it is above MAX_MONEY
+ * (C16a) like any amount from 2^62 + 1: report it with the same range
+ * rejection the mempool gives those.
+ */
+static void ThrowIfAmountOutOfRange(const std::string &decode_error) {
+    // std::ios_base::failure may append a platform description.
+    if (decode_error.starts_with(V2_OUTPUT_AMOUNT_RANGE_ERROR)) {
+        throw JSONRPCError(RPC_VERIFY_REJECTED, "bad-txns-vout-toolarge");
+    }
+}
+
 static RPCHelpMan sendrawtransaction() {
     return RPCHelpMan{
         "sendrawtransaction",
@@ -133,7 +145,10 @@ static RPCHelpMan sendrawtransaction() {
             -> boost::asio::awaitable<UniValue> {
             // parse hex string from parameter
             CMutableTransaction mtx;
-            if (!DecodeHexTx(mtx, request.params[0].get_str())) {
+            std::string decode_error;
+            if (!DecodeHexTx(mtx, request.params[0].get_str(),
+                             decode_error)) {
+                ThrowIfAmountOutOfRange(decode_error);
                 throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
                                    "TX decode failed");
             }
@@ -328,7 +343,9 @@ static RPCHelpMan testmempoolaccept() {
             txns.reserve(raw_transactions.size());
             for (const auto &rawtx : raw_transactions.getValues()) {
                 CMutableTransaction mtx;
-                if (!DecodeHexTx(mtx, rawtx.get_str())) {
+                std::string decode_error;
+                if (!DecodeHexTx(mtx, rawtx.get_str(), decode_error)) {
+                    ThrowIfAmountOutOfRange(decode_error);
                     throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
                                        "TX decode failed: " + rawtx.get_str());
                 }
