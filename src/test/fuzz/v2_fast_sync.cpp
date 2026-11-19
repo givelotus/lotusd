@@ -78,10 +78,10 @@ void FuzzFastSyncCodecs(FuzzedDataProvider &fuzzed_data_provider) {
     {
         lotus::v2::BlockUndoMessage msg{};
         std::string err;
-        if (lotus::v2::DecodeBlockUndoMessage(raw, msg, err)) {
+        if (lotus::v2::DecodeBlockUndoMessage(raw, UINT64_MAX, msg, err)) {
             std::vector<uint8_t> reencoded;
             std::string enc_err;
-            if (lotus::v2::EncodeBlockUndoMessage(msg, reencoded, enc_err)) {
+            if (lotus::v2::EncodeBlockUndoMessage(msg, msg.prior_spent_coins.size(), reencoded, enc_err)) {
                 Assert(reencoded == raw);
             }
         }
