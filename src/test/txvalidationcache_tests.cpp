@@ -391,15 +391,14 @@ BOOST_FIXTURE_TEST_CASE(native_bip340_execution_cache,
     BOOST_REQUIRE(!invalid_checks[0]().has_value());
     const auto invalid_result = invalid_checks[1]();
     BOOST_REQUIRE(invalid_result.has_value());
-    BOOST_CHECK(invalid_result->first == ScriptError::EVAL_FALSE);
+    BOOST_CHECK(invalid_result->first == ScriptError::WITNESS_FAILED);
 
     TxValidationState invalid_state;
     BOOST_CHECK(!CheckInputScripts(invalid, invalid_state, view, flags, true, true,
                                    invalid_data, cache, checked_sigchecks, nullptr));
     BOOST_CHECK(invalid_state.GetResult() == TxValidationResult::TX_CONSENSUS);
     BOOST_CHECK_EQUAL(invalid_state.GetRejectReason(),
-        "mandatory-script-verify-flag-failed (Script evaluated without error but "
-        "finished with a false/empty top stack element)");
+        "mandatory-script-verify-flag-failed (Witness program failed)");
     std::vector<CScriptCheck> not_cached;
     BOOST_REQUIRE(CheckInputScripts(invalid, state, view, flags, true, true,
                                      invalid_data, cache, checked_sigchecks,

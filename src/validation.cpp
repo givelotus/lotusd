@@ -101,6 +101,21 @@ using node::BlockManager;
 using node::BlockMap;
 using node::SnapshotMetadata;
 
+namespace {
+/**
+ * The details of a failed witness program: which witness of the input, and
+ * the VM's own error, as testv2transaction reports it.
+ */
+std::string WitnessFailure(size_t witness,
+                           const lotus::v2::VmChargedResult &result) {
+    const std::string &error = result.invocation.error;
+    return strprintf(", witness %u: %s", witness,
+                     !error.empty() ? error
+                     : !result.charged ? "invocation cost unavailable"
+                                       : "failed");
+}
+} // namespace
+
 /**
  * Time window to wait between writing blocks/block index and chainstate to
  * disk.
@@ -6058,8 +6073,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                      vm_res.invocation.status !=
                          lotus::v2::VmStatus::AutomaticSuccess) ||
                     !vm_res.charged) {
-                    return std::make_pair(ScriptError::EVAL_FALSE,
-                                          make_debug_str());
+                    return std::make_pair(ScriptError::WITNESS_FAILED,
+                                          make_debug_str() +
+                                              WitnessFailure(j, vm_res));
                 }
             }
             return std::nullopt;
@@ -6103,7 +6119,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
              vm_res.invocation.status !=
                  lotus::v2::VmStatus::AutomaticSuccess) ||
             !vm_res.charged) {
-            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+            return std::make_pair(ScriptError::WITNESS_FAILED,
+                                  make_debug_str() +
+                                      WitnessFailure(0, vm_res));
         }
         return std::nullopt;
     }
