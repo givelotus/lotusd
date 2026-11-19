@@ -20,7 +20,26 @@ namespace lotus::v2 {
 // Versioned coin provenance includes the fee share and effective expiry.
 constexpr uint8_t COIN_ENCODING_VERSION = 2;
 constexpr size_t COIN_METADATA_BYTES = 34;
+// P02's bound over all coins, including those holding a legacy output.
 constexpr size_t MAX_COIN_BYTES = 10085;
+// A coin's outpoint: its transaction id and u32 output index.
+constexpr size_t OUTPOINT_BYTES = sizeof(Hash) + sizeof(uint32_t);
+// Bytes of the CompactSize encoding of n.
+constexpr size_t CompactSizeLength(uint64_t n) {
+    return n < 253 ? 1 : n <= 0xffff ? 3 : n <= 0xffffffff ? 5 : 9;
+}
+// P05's bound over native coins: outpoint, the largest output with its
+// CompactSize length, and the metadata suffix. A bound that covers native
+// coins alone uses it; one that may include a legacy coin (any spent or
+// stored coin: V2 accepts legacy transaction versions) uses MAX_COIN_BYTES.
+constexpr size_t MAX_NATIVE_COIN_BYTES = OUTPOINT_BYTES +
+                                         CompactSizeLength(MAX_OUTPUT_BYTES) +
+                                         MAX_OUTPUT_BYTES + COIN_METADATA_BYTES;
+// The same without a state root (P05: 885).
+constexpr size_t MAX_NATIVE_STATELESS_COIN_BYTES =
+    MAX_NATIVE_COIN_BYTES - sizeof(Hash);
+static_assert(MAX_NATIVE_COIN_BYTES == 917);
+static_assert(MAX_NATIVE_COIN_BYTES <= MAX_COIN_BYTES);
 
 // Deterministic fee-backed UTXO expiry and fee-capped cleaning-crew constants.
 constexpr uint64_t UTXO_MIN_LIFESPAN_BLOCKS = 131400;      // ~3 months at 1-min blocks
