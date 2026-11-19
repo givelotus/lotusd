@@ -5125,6 +5125,16 @@ void PeerManagerImpl::SendBlockTransactions(
         }
         resp.txn[i] = block.vtx[req.indices[i]];
     }
+    if (!CanFrameBlock(block.GetSize()) ||
+        !CanFrameBlock(::GetSerializeSize(resp))) {
+        // A block not served whole (its header commits to an unframeable
+        // size; the stored path checks the same before reading it), or
+        // transactions that do not fit one message: say so rather than drop
+        // the reply (the requester would stall on it).
+        MakeAndPushMessage(pfrom, NetMsgType::NOTFOUND,
+                           std::vector<CInv>{CInv{MSG_BLOCK, req.blockhash}});
+        return;
+    }
     LOCK(cs_main);
     MakeAndPushMessage(pfrom, NetMsgType::BLOCKTXN, resp);
 }
@@ -7835,6 +7845,21 @@ void PeerManagerImpl::ProcessMessage(
                     pfrom.GetId());
                 return;
             }
+
+            if (!CanFrameBlock(pindex->nSize)) {
+                // As for getdata: its compact form cannot be completed by
+                // blocktxn, which no peer asks for (and the block is not
+                // served whole either).
+                LogDebug(BCLog::NET,
+                         "getblocktxn for block %s of %u bytes, too large for "
+                         "one message: notfound to peer=%d\n",
+                         req.blockhash.ToString(), pindex->nSize,
+                         pfrom.GetId());
+                MakeAndPushMessage(
+                    pfrom, NetMsgType::NOTFOUND,
+                    std::vector<CInv>{CInv{MSG_BLOCK, req.blockhash}});
+                return;
+            }
         }
 
         // If an old block is requested, send a block response instead of a
@@ -8146,10 +8171,15 @@ void PeerManagerImpl::ProcessMessage(
             // We want to be a bit conservative just to be extra careful about
             // DoS possibilities in compact block processing...
             if (pindex->nHeight <= m_chainman.ActiveChain().Height() + 2) {
-                if ((already_in_flight < MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK &&
-                     nodestate->vBlocksInFlight.size() <
-                         MAX_BLOCKS_IN_TRANSIT_PER_PEER) ||
-                    requested_block_from_this_peer) {
+                // A block no frame can carry is never requested, here as
+                // anywhere (CanFrameBlock): neither its missing transactions
+                // nor its body. It may still be rebuilt from the mempool
+                // below, with no round trip.
+                if (CanFrameBlock(pindex->nSize) &&
+                    ((already_in_flight < MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK &&
+                      nodestate->vBlocksInFlight.size() <
+                          MAX_BLOCKS_IN_TRANSIT_PER_PEER) ||
+                     requested_block_from_this_peer)) {
                     std::list<QueuedBlock>::iterator *queuedBlockIt = nullptr;
                     if (!BlockRequested(config, pfrom.GetId(), *pindex,
                                         &queuedBlockIt)) {
