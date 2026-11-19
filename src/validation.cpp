@@ -6146,8 +6146,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
                      vm_res.invocation.status !=
                          lotus::v2::VmStatus::AutomaticSuccess) ||
                     !vm_res.charged) {
-                    return std::make_pair(ScriptError::EVAL_FALSE,
-                                          make_debug_str());
+                    return std::make_pair(ScriptError::WITNESS_FAILED,
+                                          make_debug_str() +
+                                              WitnessFailure(j, vm_res));
                 }
             }
             return std::nullopt;
@@ -6191,7 +6192,9 @@ CScriptCheck::CheckInput(lotus::v2::DeferredRecords &records) {
              vm_res.invocation.status !=
                  lotus::v2::VmStatus::AutomaticSuccess) ||
             !vm_res.charged) {
-            return std::make_pair(ScriptError::EVAL_FALSE, make_debug_str());
+            return std::make_pair(ScriptError::WITNESS_FAILED,
+                                  make_debug_str() +
+                                      WitnessFailure(0, vm_res));
         }
         return std::nullopt;
     }
