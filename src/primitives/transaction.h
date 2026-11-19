@@ -250,6 +250,14 @@ void CheckLegacyTransactionFields(const CMutableTransaction &tx);
 void CheckV7TransactionFields(const CMutableTransaction &tx);
 
 /**
+ * The decode error of a V2 output amount from 2^63, which no signed amount
+ * holds. Every amount is at most MAX_MONEY (C16a), so callers may report it
+ * as the range rejection bad-txns-vout-toolarge.
+ */
+inline constexpr const char *V2_OUTPUT_AMOUNT_RANGE_ERROR =
+    "V2 output amount above MAX_MONEY";
+
+/**
  * Transaction serialization. The version selects the grammar: 1 or 2 is the
  * legacy (eCash) grammar, 7 the V2 grammar. Any other version does not
  * decode (bad-txns-version).
@@ -428,9 +436,11 @@ inline void UnserializeTransaction(TxType &tx, Stream &s) {
             if ((out.flags & 0xf8) || (out.HasState() && out.IsBurn())) {
                 throw std::ios_base::failure("invalid V2 output flags");
             }
-            // CTxOut holds the value as a signed amount.
+            // CTxOut holds the value as a signed amount, so a value from 2^63
+            // cannot be decoded. Every amount is at most MAX_MONEY = 2^62
+            // (C16a), so such a value is out of range; the error says so.
             if (out.value > uint64_t(std::numeric_limits<int64_t>::max())) {
-                throw std::ios_base::failure("invalid V2 output value");
+                throw std::ios_base::failure(V2_OUTPUT_AMOUNT_RANGE_ERROR);
             }
             if (out.HasToken()) {
                 if (has_coinbase) {
