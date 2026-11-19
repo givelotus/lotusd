@@ -215,8 +215,6 @@ Hash BlockValidationProfileDigest(const HeaderChainProfile &hp,
     put(mp.ema_min);
     put(mp.linear_shift);
     put(mp.quad_shift);
-    put(mp.tail_min);
-    put(mp.tail_max);
     put(mp.dust_limit);
     put(mp.min_fee_per_kb);
     put(ABSOLUTE_TAIL_FORMULA_VERSION);
@@ -846,9 +844,7 @@ BlockPreviewResult PreviewBlockTemplate(
             error = "preview parent storage or monetary work mismatch";
             return Result::StorageError;
         }
-        if (parent.monetary.tail_subsidy < mp.tail_min ||
-            parent.monetary.tail_subsidy > mp.tail_max ||
-            parent.monetary.tail_subsidy != AbsoluteTail(mp, Integer(parent.monetary.prev_work)) || time > MAX_TIME ||
+        if (parent.monetary.tail_subsidy != AbsoluteTail(mp, Integer(parent.monetary.prev_work)) || time > MAX_TIME ||
             time <= *mtp) {
             error = "preview monetary tail or candidate time context";
             return Result::Inconclusive;
@@ -1042,9 +1038,7 @@ CandidateCheckResult StageCompleteBlock(
         }
         // Invalid parent monetary state is a local-context problem. Validation
         // of a child must never certify an invalid-root fact from it.
-        if (parent.monetary.tail_subsidy < mp.tail_min ||
-            parent.monetary.tail_subsidy > mp.tail_max ||
-            parent.monetary.tail_subsidy != AbsoluteTail(mp, parent_work)) {
+        if (parent.monetary.tail_subsidy != AbsoluteTail(mp, parent_work)) {
             error = "parent monetary tail context";
             return Result::Inconclusive;
         }
