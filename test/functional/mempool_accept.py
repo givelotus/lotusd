@@ -300,12 +300,14 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
         tx = FromHex(CTransaction(), raw_tx_reference)
         # A large output: too many inputs would hit the input cap first.
         tx.vout[0].scriptPubKey = CScript([OP_RETURN, b"\x00" * MAX_BLOCK_BASE_SIZE])
+        # Lotus V2 has no consensus transaction size limit (constants audit
+        # X2); relay policy still refuses a nonstandard size.
         self.check_mempool_result(
             result_expected=[
                 {
                     "txid": tx.txid_hex,
                     "allowed": False,
-                    "reject-reason": "bad-txns-oversize",
+                    "reject-reason": "tx-size",
                 }
             ],
             rawtxs=[ToHex(tx)],
