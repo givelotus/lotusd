@@ -548,6 +548,24 @@ void ConservationKinds() {
         CHECK(token.Check() == ConservationFailure::MintWithoutDelta &&
               !token.Final(error) && error == "mint-without-positive-delta");
     }
+    {
+        // C16a: a mint amount is in MoneyRange (at most 2^62), whatever the
+        // per-output amounts. Supply across mints is not limited.
+        const uint64_t max_money = uint64_t{1} << 62;
+        TokenConservation token;
+        CHECK(token.AddOutput(a, max_money));
+        token.AddMint(a);
+        CHECK(token.Check() == ConservationFailure::None);
+        CHECK(token.AddOutput(a, 1));
+        CHECK(token.Check() != ConservationFailure::None && !token.Final(error));
+        // Inputs offset outputs: 2^63 out of 2^62 + 1 in mints 2^62 - 1.
+        TokenConservation transfer;
+        CHECK(transfer.AddInput(b, max_money) && transfer.AddInput(b, 1) &&
+              transfer.AddOutput(b, max_money) &&
+              transfer.AddOutput(b, max_money));
+        transfer.AddMint(b);
+        CHECK(transfer.Check() == ConservationFailure::None);
+    }
 }
 
 class CountingHook final : public DeferredBlockHook {

@@ -333,6 +333,11 @@ CandidateCheckResult VerifyOrdinaryUncached(
         size_t token_output_count = 0;
         for (const Output &output : tx.outputs) {
             token_output_count += output.HasToken();
+            // C16a: every output amount, native or token, is in MoneyRange.
+            if (output.value > MAX_AMOUNT) {
+                error = "output amount above MAX_MONEY";
+                return CandidateCheckResult::Invalid;
+            }
             if (!contribute(output, false))
                 return CandidateCheckResult::Invalid;
         }
@@ -366,6 +371,9 @@ CandidateCheckResult VerifyOrdinaryUncached(
             break;
         case ConservationFailure::MintWithoutDelta:
             error = "mint without matching positive token delta";
+            return CandidateCheckResult::Invalid;
+        case ConservationFailure::MintTooLarge:
+            error = "mint amount above MAX_MONEY";
             return CandidateCheckResult::Invalid;
         default:
             error = "positive token delta lacks mint input";

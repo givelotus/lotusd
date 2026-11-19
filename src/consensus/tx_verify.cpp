@@ -239,6 +239,9 @@ bool FinishTxConservation(const CTransaction &tx,
         case lotus::v2::ConservationFailure::MintWithoutDelta:
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-mint-without-positive-delta");
+        case lotus::v2::ConservationFailure::MintTooLarge:
+            return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                                 "bad-txns-mint-toolarge");
         default:
             return state.Invalid(TxValidationResult::TX_CONSENSUS,
                                  "bad-txns-token-inflation");
