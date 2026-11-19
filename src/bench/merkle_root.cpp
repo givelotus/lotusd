@@ -20,7 +20,7 @@ static void MerkleRoot(benchmark::Bench &bench) {
         item = rng.rand256();
     }
 
-    const uint256 expected_root{uint256S(
+    const uint256 expected_root{NumericUint256S(
         "d8d4dfd014a533bc3941b8663fa6e7f3a8707af124f713164d75b0c3179ecb08")};
     for (bool mutate : {false, true}) {
         bench.name(mutate ? "MerkleRootWithMutation" : "MerkleRoot")

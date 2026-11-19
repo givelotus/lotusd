@@ -701,7 +701,7 @@ static RPCHelpMan getblockheader() {
                     result.pushKV("nonce", hdr->header.nNonce);
                     result.pushKV("bits", strprintf("%08x", hdr->header.nBits));
                     result.pushKV("difficulty", hdr->difficulty);
-                    result.pushKV("chainwork", hdr->chainwork.GetHex());
+                    result.pushKV("chainwork", hdr->chainwork.GetNumericHex());
                     result.pushKV("nTx", tx_count);
                     if (hdr->height > 0) {
                         if (const auto *prev_hdr =
@@ -1609,7 +1609,7 @@ RPCHelpMan getblockchaininfo() {
             obj.pushKV("mediantime", snap.mediantime);
             obj.pushKV("verificationprogress", snap.verification_progress);
             obj.pushKV("initialblockdownload", snap.initial_block_download);
-            obj.pushKV("chainwork", snap.chainwork.GetHex());
+            obj.pushKV("chainwork", snap.chainwork.GetNumericHex());
             obj.pushKV("size_on_disk", snap.size_on_disk);
             obj.pushKV("pruned", snap.pruned);
 

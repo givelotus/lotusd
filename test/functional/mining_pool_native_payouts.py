@@ -42,7 +42,7 @@ def solve_pool_job(node, job, worker):
     target = int(job["network_target"], 16)
     for local_nonce in range(1, 10_000):
         header.nNonce = (job["nonce_prefix"] << 40) | local_nonce
-        if header.hash_int <= target:
+        if header.pow_int <= target:
             result = node.submitminingshare(job["job_id"], worker, header.nNonce)
             assert result["accepted"] and result["block_found"], result
             return result["block_hash"]

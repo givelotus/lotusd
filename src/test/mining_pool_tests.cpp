@@ -371,9 +371,9 @@ BOOST_AUTO_TEST_CASE(job_generation_nonce_prefix_and_vardiff) {
     // 3. Test automatic vardiff tightening on rapid share arrivals (< target_spacing)
     const uint64_t job1_id = job1.find_value("job_id_num").getInt<uint64_t>();
     const uint256 initial_target =
-        uint256S(job1.find_value("share_target").get_str());
+        NumericUint256S(job1.find_value("share_target").get_str());
     const uint256 net_target =
-        uint256S(job1.find_value("network_target").get_str());
+        NumericUint256S(job1.find_value("network_target").get_str());
 
     uint64_t local_cursor = 1;
     uint256 current_target = initial_target;
@@ -431,9 +431,9 @@ BOOST_AUTO_TEST_CASE(share_validation_accept_duplicate_and_high_hash) {
     const uint32_t prefix =
         job.find_value("nonce_prefix").getInt<uint32_t>();
     const uint256 share_target =
-        uint256S(job.find_value("share_target").get_str());
+        NumericUint256S(job.find_value("share_target").get_str());
     const uint256 net_target =
-        uint256S(job.find_value("network_target").get_str());
+        NumericUint256S(job.find_value("network_target").get_str());
 
     CBlockHeader hdr;
     BOOST_REQUIRE(
@@ -467,7 +467,7 @@ BOOST_AUTO_TEST_CASE(share_validation_accept_duplicate_and_high_hash) {
 
     // 3. High-hash share -> rejected with "high-hash"
     const uint256 updated_target =
-        uint256S(res_valid.find_value("share_target").get_str());
+        NumericUint256S(res_valid.find_value("share_target").get_str());
     const uint64_t high_hash_nonce =
         FindHighHashNonce(hdr, prefix, updated_target, 5000);
 
@@ -554,9 +554,9 @@ BOOST_AUTO_TEST_CASE(newsletter_subscriber_worker_credits_and_routing) {
     const uint32_t prefix =
         job.find_value("nonce_prefix").getInt<uint32_t>();
     const uint256 share_target =
-        uint256S(job.find_value("share_target").get_str());
+        NumericUint256S(job.find_value("share_target").get_str());
     const uint256 net_target =
-        uint256S(job.find_value("network_target").get_str());
+        NumericUint256S(job.find_value("network_target").get_str());
 
     // Verify that sub:alice's coinbase payout is routed to -pooladdress
     const UniValue &cb_outs = job.find_value("coinbase_outputs");
@@ -626,9 +626,9 @@ BOOST_AUTO_TEST_CASE(pplns_multi_worker_coinbase_splitting_and_block_discovery) 
     const uint32_t prefixA = jobA.find_value("nonce_prefix").getInt<uint32_t>();
     const uint32_t prefixB = jobB.find_value("nonce_prefix").getInt<uint32_t>();
     const uint256 share_target =
-        uint256S(jobA.find_value("share_target").get_str());
+        NumericUint256S(jobA.find_value("share_target").get_str());
     const uint256 net_target =
-        uint256S(jobA.find_value("network_target").get_str());
+        NumericUint256S(jobA.find_value("network_target").get_str());
 
     CBlockHeader hdrA, hdrB;
     BOOST_REQUIRE(
@@ -694,9 +694,9 @@ BOOST_AUTO_TEST_CASE(pplns_multi_worker_coinbase_splitting_and_block_discovery) 
     const uint64_t split_job_id =
         split_job.find_value("job_id_num").getInt<uint64_t>();
     const uint256 split_share_target =
-        uint256S(split_job.find_value("share_target").get_str());
+        NumericUint256S(split_job.find_value("share_target").get_str());
     const uint256 split_net_target =
-        uint256S(split_job.find_value("network_target").get_str());
+        NumericUint256S(split_job.find_value("network_target").get_str());
 
     const uint64_t block_nonce =
         FindShareNonce(split_hdr, prefixA, split_share_target, split_net_target,
@@ -783,7 +783,7 @@ BOOST_AUTO_TEST_CASE(node_owned_runtime_activation_and_isolation) {
     BOOST_REQUIRE(pa);
     BOOST_REQUIRE(pb);
     BOOST_CHECK(pa != pb);
-    pa->SetWorkerShareTarget("isolated", uint256S("1234"), config);
+    pa->SetWorkerShareTarget("isolated", NumericUint256S("1234"), config);
     pa->SetPPLNSWindowSize(9);
     BOOST_CHECK_EQUAL(
         pa->GetPoolInfoJSON().find_value("active_workers").getInt<int>(), 1);
@@ -824,9 +824,9 @@ BOOST_AUTO_TEST_CASE(concurrent_jobs_shares_configuration_and_stats) {
     BOOST_REQUIRE(
         DecodeHexBlockHeader(header, job.find_value("header_hex").get_str()));
     const auto share_target =
-        uint256S(job.find_value("share_target").get_str());
+        NumericUint256S(job.find_value("share_target").get_str());
     const auto net_target =
-        uint256S(job.find_value("network_target").get_str());
+        NumericUint256S(job.find_value("network_target").get_str());
     const auto nonce = FindShareNonce(
         header, job.find_value("nonce_prefix").getInt<uint32_t>(), share_target,
         net_target, true);
@@ -914,9 +914,9 @@ BOOST_AUTO_TEST_CASE(concurrent_block_candidates_claim_submission_once) {
     BOOST_REQUIRE(
         DecodeHexBlockHeader(header, job.find_value("header_hex").get_str()));
     const auto share_target =
-        uint256S(job.find_value("share_target").get_str());
+        NumericUint256S(job.find_value("share_target").get_str());
     const auto net_target =
-        uint256S(job.find_value("network_target").get_str());
+        NumericUint256S(job.find_value("network_target").get_str());
     const auto prefix = job.find_value("nonce_prefix").getInt<uint32_t>();
     const auto first_nonce =
         FindShareNonce(header, prefix, share_target, net_target, false);
@@ -1032,9 +1032,9 @@ BOOST_AUTO_TEST_CASE(share_judged_against_its_job_target) {
     CBlockHeader header;
     BOOST_REQUIRE(
         DecodeHexBlockHeader(header, job.find_value("header_hex").get_str()));
-    const auto job_target = uint256S(job.find_value("share_target").get_str());
+    const auto job_target = NumericUint256S(job.find_value("share_target").get_str());
     const auto net_target =
-        uint256S(job.find_value("network_target").get_str());
+        NumericUint256S(job.find_value("network_target").get_str());
     const auto prefix = job.find_value("nonce_prefix").getInt<uint32_t>();
     const auto job_id = job.find_value("job_id_num").getInt<uint64_t>();
 
@@ -1056,7 +1056,7 @@ BOOST_AUTO_TEST_CASE(share_judged_against_its_job_target) {
 
     // The next job carries the worker's new target.
     const auto next = pool->GetMiningJobJSON(config, m_node, "job-target");
-    BOOST_CHECK(UintToArith256(uint256S(
+    BOOST_CHECK(UintToArith256(NumericUint256S(
                     next.find_value("share_target").get_str())) <=
                 UintToArith256(tighter));
 }
@@ -1069,7 +1069,7 @@ BOOST_AUTO_TEST_CASE(share_target_never_harder_than_network_target) {
     auto pool = node::GetMiningPool(m_node);
     const auto first = pool->GetMiningJobJSON(config, m_node, "hard-worker");
     const auto net_target =
-        uint256S(first.find_value("network_target").get_str());
+        NumericUint256S(first.find_value("network_target").get_str());
     const uint256 harder =
         ArithToUint256(UintToArith256(net_target) >> 4);
 
@@ -1078,9 +1078,9 @@ BOOST_AUTO_TEST_CASE(share_target_never_harder_than_network_target) {
     pool->SetWorkerShareTarget("hard-worker", harder, config);
     const auto job = pool->GetMiningJobJSON(config, m_node, "hard-worker");
     BOOST_CHECK_EQUAL(job.find_value("network_target").get_str(),
-                      net_target.GetHex());
+                      net_target.GetNumericHex());
     BOOST_CHECK(
-        UintToArith256(uint256S(job.find_value("share_target").get_str())) >=
+        UintToArith256(NumericUint256S(job.find_value("share_target").get_str())) >=
         UintToArith256(net_target));
 
     // Even when the worker's target is made harder after the job was

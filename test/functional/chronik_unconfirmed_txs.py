@@ -82,13 +82,13 @@ class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
             mempool_txs.append(tx)
             mempool_proto_txs.append(
                 pb.Tx(
-                    txid=bytes.fromhex(txid)[::-1],
+                    txid=bytes.fromhex(txid),
                     version=1,
                     inputs=[
                         pb.TxInput(
                             is_legacy=True,
                             prev_out=pb.OutPoint(
-                                txid=bytes.fromhex(cointxid)[::-1],
+                                txid=bytes.fromhex(cointxid),
                                 out_idx=0,
                             ),
                             input_script=bytes(SCRIPTSIG_OP_TRUE),
@@ -134,7 +134,7 @@ class ChronikUnconfirmedTxsTest(BitcoinTestFramework):
         ):
             conflict_tx.nLockTime = 2
             mine_txs.append(conflict_tx)
-            conflict_proto_tx.txid = bytes.fromhex(conflict_tx.txid_hex)[::-1]
+            conflict_proto_tx.txid = bytes.fromhex(conflict_tx.txid_hex)
             conflict_proto_tx.lock_time = 2
             mine_proto_txs.append(conflict_proto_tx)
 

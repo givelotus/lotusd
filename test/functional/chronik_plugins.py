@@ -51,7 +51,7 @@ class ChronikPlugins(BitcoinTestFramework):
             return pb.WsMsg(
                 tx=pb.MsgTx(
                     msg_type=msg_type,
-                    txid=bytes.fromhex(txid)[::-1],
+                    txid=bytes.fromhex(txid),
                 )
             )
 

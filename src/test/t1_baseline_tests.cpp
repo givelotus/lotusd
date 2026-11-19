@@ -46,7 +46,7 @@ CMutableTransaction LegacyFixture() {
     CMutableTransaction mtx;
     mtx.nVersion = 2;
     mtx.vin.emplace_back(
-        COutPoint(TxId(uint256S("0000000000000000000000000000000000000000000"
+        COutPoint(TxId(NumericUint256S("0000000000000000000000000000000000000000000"
                                 "000000000000000000001")),
                   1),
         CScript() << std::vector<uint8_t>(72, 0x30)
@@ -92,16 +92,16 @@ BOOST_AUTO_TEST_CASE(regtest_genesis) {
                                           << genesis.hashMerkleRoot.GetHex());
     // The coinbase is a version 7 transaction whose only output is a burn
     // over the classic genesis script.
-    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "1974af31d01f0a6fdc73ce1d3cd26074a3581bf5fdb137bcff96739339917afe");
-    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "d86beda111bd93324dfc040250695a631a1f4c58bcfc2b6cfc9e0e63e4cf156b");
+    BOOST_CHECK_EQUAL(genesis.GetHash().GetHex(), "fe7a9139937396ffbc37b1fdf51b58a37460d23c1dce73dc6f0a1fd031af7419");
+    BOOST_CHECK_EQUAL(genesis.hashMerkleRoot.GetHex(), "6b15cfe4630e9efc6c2bfcbc584c1f1a635a69500204fc4d3293bd11a1ed6bd8");
 }
 
 BOOST_AUTO_TEST_CASE(pure_v7_identities) {
     const CTransaction tx(CMutableTransaction::FromV2Transaction(PureV7Fixture()));
     BOOST_TEST_MESSAGE("v7 txid " << tx.GetId().GetHex() << " txhash "
                                   << tx.GetHash().GetHex());
-    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "de22c4a6b33f539a56a5f6c4edfa74ccc6a56f0639e8f8b520be511b61f9e442");
-    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "8c9ea1119c2f9cb5d80c99647d4589124fd4bf6bdf7461629f4777f3c52c348c");
+    BOOST_CHECK_EQUAL(tx.GetId().GetHex(), "42e4f9611b51be20b5f8e839066fa5c6cc74faedc4f6a5569a533fb3a6c422de");
+    BOOST_CHECK_EQUAL(tx.GetHash().GetHex(), "8c342cc5f377479f626174df6bbfd44f1289457d64990cd8b59c2f9c11a19e8c");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_serialization_and_sha256d) {
@@ -115,7 +115,7 @@ BOOST_AUTO_TEST_CASE(legacy_serialization_and_sha256d) {
     DataStream node_bytes{};
     node_bytes << mtx;
     BOOST_CHECK_EQUAL(HexStr(node_bytes), kLegacyBytes);
-    BOOST_CHECK_EQUAL(sha256d.GetHex(), "1a9706df1ec40d24c122884a6b651d541a247a71f150691ad2dda1ddd532c368");
+    BOOST_CHECK_EQUAL(sha256d.GetHex(), "68c332d5dda1ddd21a6950f1717a241a541d656b4a8822c1240dc41edf06971a");
 }
 
 BOOST_AUTO_TEST_CASE(legacy_state_coin_encoding) {

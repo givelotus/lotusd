@@ -21,7 +21,7 @@ from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
-from test_framework.util import assert_equal, iter_chunks
+from test_framework.util import assert_equal, hash_numeric_sort_key, iter_chunks
 
 
 class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
@@ -147,13 +147,13 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
                 for tx_idx, entry in enumerate(page_txs):
                     script_tx = script_history.txs[tx_idx]
                     if "txid" in entry:
-                        assert_equal(script_tx.txid[::-1].hex(), entry["txid"])
+                        assert_equal(script_tx.txid.hex(), entry["txid"])
                     if "block" in entry:
                         block_height, block_hash = entry["block"]
                         assert_equal(
                             script_tx.block,
                             pb.BlockMetadata(
-                                hash=bytes.fromhex(block_hash)[::-1],
+                                hash=bytes.fromhex(block_hash),
                                 height=block_height,
                                 timestamp=script_tx.block.timestamp,
                             ),
@@ -220,7 +220,7 @@ class ChronikScriptConfirmedTxsTest(BitcoinTestFramework):
         txs.append({"block": (1002, newblockhash)})
         txs += [
             {"block": (1002, newblockhash), "txid": txid}
-            for txid in sorted(mempool_txids)
+            for txid in sorted(mempool_txids, key=hash_numeric_sort_key)
         ]
         for page_size in page_sizes:
             check_confirmed_txs(txs, page_size=page_size)
