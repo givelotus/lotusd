@@ -11,6 +11,8 @@ std::string ScriptErrorString(const ScriptError serror) {
     switch (serror) {
         case ScriptError::OK:
             return "No error";
+        case ScriptError::WITNESS_FAILED:
+            return "Witness program failed";
         case ScriptError::EVAL_FALSE:
             return "Script evaluated without error but finished with a "
                    "false/empty top stack element";
