@@ -10,6 +10,7 @@
 #include <bench/bench.h>
 
 #include <hash.h>
+#include <net_websocket_bridge.h>
 #include <net_websocket_codec.h>
 #include <net_zstd_dict.h>
 #include <net_zstd_independent.h>
@@ -27,6 +28,8 @@
 #include <vector>
 
 namespace {
+using p2pws::MAX_BRIDGE_CHUNK;
+
 /**
  * A block of about `bytes` serialized bytes of P2PKH-shaped transactions:
  * one input with random 71-byte signature and 33-byte key pushes, two
@@ -143,6 +146,40 @@ void BenchStreamDecompress(benchmark::Bench &bench, size_t bytes) {
     });
 }
 
+/**
+ * p2p-zstd-v1: the WebSocket bridge's receive decode (PumpWebSocketToLocal):
+ * the message arrives in reads of MAX_BRIDGE_CHUNK, each decoded in 64-byte
+ * slices (DECOMPRESS_SLICE) whose output is collected and written in turn.
+ */
+void BenchBridgeDecompress(benchmark::Bench &bench, size_t bytes) {
+    const auto &f{GetFixture(bytes)};
+    std::vector<uint8_t> wire;
+    P2PZstdSession{true}.CompressFrame(f.message, wire);
+    Setup(bench, f);
+    std::vector<uint8_t> plain;
+    bench.run([&] {
+        P2PZstdSession session{true};
+        const Span<const uint8_t> all{wire};
+        size_t total{0};
+        for (size_t at{0}; at < all.size(); at += MAX_BRIDGE_CHUNK) {
+            const auto got{
+                all.subspan(at, std::min(MAX_BRIDGE_CHUNK, all.size() - at))};
+            for (size_t off{0}; off < got.size();) {
+                const size_t take{std::min<size_t>(64, got.size() - off)};
+                plain.clear();
+                session.DecompressFrame(got.subspan(off, take),
+                                        [&](Span<const uint8_t> c) {
+                                            plain.insert(plain.end(),
+                                                         c.begin(), c.end());
+                                        });
+                total += plain.size();
+                off += take;
+            }
+        }
+        assert(total == f.message.size());
+    });
+}
+
 /** independent frames: the one compression of a block for all peers */
 void BenchIndependentCompress(benchmark::Bench &bench, size_t bytes) {
     const auto &f{GetFixture(bytes)};
@@ -220,6 +257,7 @@ WS_SERVE_BENCH(BlockSerialize, BenchSerialize)
 WS_SERVE_BENCH(BlockChecksum, BenchChecksum)
 WS_SERVE_BENCH(StreamCompress, BenchStreamCompress)
 WS_SERVE_BENCH(StreamDecompress, BenchStreamDecompress)
+WS_SERVE_BENCH(BridgeDecompress, BenchBridgeDecompress)
 WS_SERVE_BENCH(IndependentCompress, BenchIndependentCompress)
 WS_SERVE_BENCH(IndependentPerPeer, BenchIndependentPerPeer)
 WS_SERVE_BENCH(StreamPerPeer, BenchStreamPerPeer)
