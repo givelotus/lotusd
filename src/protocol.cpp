@@ -8,9 +8,7 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <common/system.h>
-#include <config.h>
 #include <logging.h>
-#include <lotus_v2/fee_hysteresis.h>
 
 #include <algorithm>
 #include <atomic>
@@ -77,16 +75,6 @@ const char *UTXOSHARD = "utxoshard";
 const char *GETBLOCKUNDO = "getblockundo";
 const char *BLOCKUNDO = "blockundo";
 
-bool IsBlockLike(const std::string &strCommand) {
-    return strCommand == NetMsgType::BLOCK ||
-           strCommand == NetMsgType::CMPCTBLOCK ||
-           strCommand == NetMsgType::BLOCKTXN ||
-           strCommand == NetMsgType::MINEDHEADER ||
-           strCommand == NetMsgType::SEALEDHEADER ||
-           strCommand == NetMsgType::SEALEDBLOCK ||
-           strCommand == NetMsgType::UTXOSHARD ||
-           strCommand == NetMsgType::BLOCKUNDO;
-}
 }; // namespace NetMsgType
 
 /**
@@ -179,28 +167,6 @@ bool CMessageHeader::IsMessageTypeValid() const {
     }
 
     return true;
-}
-
-uint64_t lotus::v2::GetBlockPayloadLimit(const Config &config) {
-    uint64_t capacity = config.GetMaxBlockSize();
-    if (!gArgs.IsArgSet("-excessiveblocksize") && gArgs.GetBoolArg("-adaptiveblocksize", true)) {
-        capacity = std::max(capacity, GetGlobalFeeHysteresisController().GetAdaptiveMaxBlockSize());
-    }
-    constexpr uint64_t margin = 256 * 1024;
-    return capacity > std::numeric_limits<uint64_t>::max() - margin
-               ? std::numeric_limits<uint64_t>::max() : capacity + margin;
-}
-
-uint64_t CMessageHeader::GetMaxPayloadSize(const Config &config,
-                                           const std::string &msg_type) {
-    if (NetMsgType::IsBlockLike(msg_type)) {
-        return lotus::v2::GetBlockPayloadLimit(config);
-    }
-    return MAX_PROTOCOL_MESSAGE_LENGTH;
-}
-
-bool CMessageHeader::IsOversized(const Config &config) const {
-    return nMessageSize > GetMaxPayloadSize(config, GetMessageType());
 }
 
 ServiceFlags GetDesirableServiceFlags(ServiceFlags services) {

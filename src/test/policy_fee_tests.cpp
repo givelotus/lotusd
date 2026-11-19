@@ -728,18 +728,6 @@ BOOST_AUTO_TEST_CASE(adaptive_ancestry_size_survives_pruned_index_roundtrip) {
     BOOST_CHECK_THROW(future >> legacy_loaded, std::ios_base::failure);
 }
 
-BOOST_AUTO_TEST_CASE(adaptive_block_message_bound_tracks_current_capacity) {
-    GlobalConfig config;
-    auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
-    controller.Reset(0);
-    const auto size = controller.GetAdaptiveMaxBlockSize() + 256 * 1024 + 1;
-    CMessageHeader header(config.GetChainParams().NetMagic(), NetMsgType::BLOCK, size);
-    BOOST_CHECK(header.IsOversized(config));
-    for (int i = 0; i < 32; ++i) controller.RecordConnectedBlock(64'000'000, i);
-    BOOST_CHECK(!header.IsOversized(config));
-    controller.Reset(0);
-}
-
 BOOST_AUTO_TEST_CASE(adaptive_policy_native_capacity_hook) {
     GlobalConfig config;
     auto &controller = lotus::v2::GetGlobalFeeHysteresisController();
@@ -750,8 +738,6 @@ BOOST_AUTO_TEST_CASE(adaptive_policy_native_capacity_hook) {
     // This is a V2-only consensus/config hook. The shared eCash owner tests
     // the opposite invariant: local adaptive policy never expands ABC validity.
     BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), controller.GetAdaptiveMaxBlockSize());
-    BOOST_CHECK_EQUAL(lotus::v2::GetBlockPayloadLimit(config),
-                      config.GetMaxBlockSize() + 256 * 1024);
     controller.Reset(0);
     BOOST_CHECK_EQUAL(config.GetMaxBlockSize(), DEFAULT_MAX_BLOCK_SIZE);
 }

@@ -197,7 +197,6 @@ static const unsigned int MAX_GETDATA_SZ = 1000;
 /**
  * Number of blocks that can be requested at any given time from a single peer.
  */
-static const int MAX_BLOCKS_IN_TRANSIT_PER_PEER = 16;
 /**
  * Default time during which a peer must stall block download progress before
  * being disconnected. The actual timeout is increased temporarily if peers are
@@ -1760,6 +1759,13 @@ private:
     BlockHash m_most_recent_block_hash GUARDED_BY(m_most_recent_block_mutex);
     std::unique_ptr<const std::map<TxId, CTransactionRef>>
         m_most_recent_block_txs GUARDED_BY(m_most_recent_block_mutex);
+    //! Whether the most recent block's compact block and sealed header fit
+    //! an unsolicited message (MAX_PROTOCOL_MESSAGE_LENGTH), decided once
+    //! per block for every peer.
+    bool m_most_recent_compact_block_fits
+        GUARDED_BY(m_most_recent_block_mutex){false};
+    bool m_most_recent_sealed_header_fits
+        GUARDED_BY(m_most_recent_block_mutex){false};
 
     // Data about the low-work headers synchronization, aggregated from all
     // peers' HeadersSyncStates.
@@ -1809,6 +1815,17 @@ private:
     void RemoveBlockRequest(const BlockHash &hash,
                             std::optional<NodeId> from_peer)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /**
+     * How long one block may stay first in a peer's download queue before
+     * the peer is dropped: block_interval * (1 + 0.5 * N), N the other peers
+     * we are downloading validated blocks from.
+     */
+    std::chrono::microseconds BlockDownloadTimeout() const
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+        return BlockDownloadTimeout(m_peers_downloading_from);
+    }
+    std::chrono::microseconds BlockDownloadTimeout(int downloading) const;
 
     /**
      * Mark a block as in flight
@@ -1925,6 +1942,11 @@ private:
 
     /** Number of peers from which we're downloading blocks. */
     int m_peers_downloading_from GUARDED_BY(cs_main) = 0;
+    /**
+     * m_peers_downloading_from as last written, for SendMessages' grant
+     * lifetime, which must not take cs_main on every pass.
+     */
+    std::atomic<int> m_peers_downloading_from_hint{0};
 
     void AddToCompactExtraTransactions(const CTransactionRef &tx)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
@@ -2227,11 +2249,22 @@ void PeerManagerImpl::RemoveBlockRequest(const BlockHash &hash,
         if (state.vBlocksInFlight.empty()) {
             // Last validated block on the queue for this peer was received.
             m_peers_downloading_from--;
+            m_peers_downloading_from_hint = m_peers_downloading_from;
         }
         state.m_stalling_since = 0us;
 
         range.first = mapBlocksInFlight.erase(range.first);
     }
+}
+
+std::chrono::microseconds
+PeerManagerImpl::BlockDownloadTimeout(int downloading) const {
+    const int others{std::max(0, downloading - 1)};
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::seconds{
+            m_chainparams.GetConsensus().nPowTargetSpacing} *
+        (BLOCK_DOWNLOAD_TIMEOUT_BASE +
+         BLOCK_DOWNLOAD_TIMEOUT_PER_PEER * others));
 }
 
 bool PeerManagerImpl::BlockRequested(const Config &config, NodeId nodeid,
@@ -2267,10 +2300,18 @@ bool PeerManagerImpl::BlockRequested(const Config &config, NodeId nodeid,
         // We're starting a block download (batch) from this peer.
         state->m_downloading_since = GetTime<std::chrono::microseconds>();
         m_peers_downloading_from++;
+        m_peers_downloading_from_hint = m_peers_downloading_from;
     }
 
     auto itInFlight = mapBlocksInFlight.insert(
         std::make_pair(hash, std::make_pair(nodeid, it)));
+
+    // Requests for the block from this peer admit replies up to what the
+    // block's header commits to.
+    m_connman.ForNode(nodeid, [&](CNode *pnode) {
+        pnode->m_solicited.SetBlockSize(uint256{hash}, block.nSize);
+        return true;
+    });
 
     if (pit) {
         *pit = &itInFlight->second.second;
@@ -2966,6 +3007,7 @@ void PeerManagerImpl::FinalizeNode(const Config &config, const CNode &node) {
         m_num_preferred_download_peers -= state->fPreferredDownload;
         m_peers_downloading_from -= (!state->vBlocksInFlight.empty());
         assert(m_peers_downloading_from >= 0);
+        m_peers_downloading_from_hint = m_peers_downloading_from;
         m_outbound_peers_with_protect_from_disconnect -=
             state->m_chain_sync.m_protect;
         assert(m_outbound_peers_with_protect_from_disconnect >= 0);
@@ -3663,17 +3705,27 @@ void PeerManagerImpl::NewPoWValidBlock(
             return NetMsg::Make(NetMsgType::SEALEDHEADER, SealedHeader(*pblock));
         })};
 
+    // An unsolicited message must fit the peer's unsolicited bound. A block
+    // whose compact block or sealed header (which carries the coinbase) is
+    // larger is announced another way, and the peer asks for it.
+    const bool compact_fits{GetSerializeSize(*pcmpctblock) <=
+                            MAX_PROTOCOL_MESSAGE_LENGTH};
+    const bool sealed_fits{is_v2_sealed_candidate &&
+                           GetSerializeSize(SealedHeader(*pblock)) <=
+                               MAX_PROTOCOL_MESSAGE_LENGTH};
     {
         LOCK(m_most_recent_block_mutex);
         m_most_recent_block_hash = hashBlock;
         m_most_recent_block = pblock;
         m_most_recent_compact_block = pcmpctblock;
         m_most_recent_block_txs.reset();
+        m_most_recent_compact_block_fits = compact_fits;
+        m_most_recent_sealed_header_fits = sealed_fits;
     }
 
     const auto announce_views{m_v2_protocol_handler.GetPeerAnnounceViews()};
     m_connman.ForEachNode(
-        [this, pindex, &lazy_ser, &lazy_sealed_ser, is_v2_sealed_candidate,
+        [this, pindex, &lazy_ser, &lazy_sealed_ser, sealed_fits, compact_fits,
          &hashBlock, &announce_views](CNode *pnode)
             EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
                 AssertLockHeld(::cs_main);
@@ -3692,7 +3744,7 @@ void PeerManagerImpl::NewPoWValidBlock(
                 }
                 ProcessBlockAvailability(pnode->GetId());
                 CNodeState &state = *State(pnode->GetId());
-                if (is_v2_sealed_candidate &&
+                if (sealed_fits &&
                     view.sealed_header &&
                     !PeerHasHeader(&state, pindex) &&
                     (PeerHasHeader(&state, pindex->pprev) ||
@@ -3710,7 +3762,7 @@ void PeerManagerImpl::NewPoWValidBlock(
                 // If the peer has, or we announced to them the previous block
                 // already, but we don't think they have this one, go ahead and
                 // announce it.
-                if (state.m_requested_hb_cmpctblocks &&
+                if (compact_fits && state.m_requested_hb_cmpctblocks &&
                     !PeerHasHeader(&state, pindex) &&
                     PeerHasHeader(&state, pindex->pprev)) {
                     LogDebug(BCLog::NET,
@@ -4632,6 +4684,19 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
                      __func__, pfrom.GetId());
             return;
         }
+        // A block the u32 message length cannot frame is not served whole,
+        // and its compact form cannot be completed by blocktxn: say so
+        // rather than send a truncated length.
+        if (!CanFrameBlock(pindex->nSize) && !inv.IsMsgSealedHeader()) {
+            LogDebug(BCLog::NET,
+                     "%s: block %s of %u bytes is too large for one message, "
+                     "notfound to peer=%i\n",
+                     __func__, hash.ToString(), pindex->nSize,
+                     pfrom.GetId());
+            MakeAndPushMessage(pfrom, NetMsgType::NOTFOUND,
+                               std::vector<CInv>{inv});
+            return;
+        }
         // Disconnect node in case we have reached the outbound limit for
         // serving historical blocks.
         if (m_connman.OutboundTargetReached(true) &&
@@ -4764,8 +4829,15 @@ void PeerManagerImpl::ProcessGetBlockData(const Config &config, CNode &pfrom,
             // else
             // no response
         } else if (inv.IsMsgSealedHeader()) {
-            MakeAndPushMessage(pfrom, NetMsgType::SEALEDHEADER,
-                               SealedHeader(*pblock));
+            // A sealed header is not a reply the peer can admit above the
+            // unsolicited bound: for a larger coinbase it fetches the block.
+            const SealedHeader sealed{*pblock};
+            if (GetSerializeSize(sealed) > MAX_PROTOCOL_MESSAGE_LENGTH) {
+                MakeAndPushMessage(pfrom, NetMsgType::NOTFOUND,
+                                   std::vector<CInv>{inv});
+            } else {
+                MakeAndPushMessage(pfrom, NetMsgType::SEALEDHEADER, sealed);
+            }
         } else if (inv.IsMsgCmpctBlk()) {
             // If a peer is asking for old blocks, we're almost guaranteed they
             // won't have a useful mempool to match against a compact block, and
@@ -11009,6 +11081,15 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
     const auto current_time{GetTime<std::chrono::microseconds>()};
     m_v2_protocol_handler.CheckFastSyncTimeouts(pto->GetId(), current_time);
 
+    // A request is answered within the time the peer may take to deliver
+    // the blocks in flight from it, one download timeout each, before it is
+    // dropped; past it the grant ends and the peer is bounded again by
+    // MAX_PROTOCOL_MESSAGE_LENGTH. (The peer count is read without
+    // cs_main: SendMessages takes it only when there is work.)
+    pto->m_solicited.SetDownloadTimeout(
+        BlockDownloadTimeout(m_peers_downloading_from_hint.load()));
+    pto->m_solicited.Expire(current_time);
+
     if (pto->IsAddrFetchConn() &&
         now - pto->m_connected > 10 * AVG_ADDRESS_BROADCAST_INTERVAL) {
         LogDebug(BCLog::NET,
@@ -11201,18 +11282,26 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                     vHeaders.front().nHeaderVersion ==
                         lotus::v2::kHeaderVersion) {
                     std::optional<CSerializedNetMsg> cached_sealed_msg;
+                    // A sealed header above the unsolicited bound (a large
+                    // coinbase) is not sent; the header is.
+                    bool sealed_known_large{false};
                     {
                         LOCK(m_most_recent_block_mutex);
                         if (m_most_recent_block_hash ==
                                 pBestIndex->GetBlockHash() &&
                             m_most_recent_block &&
                             !m_most_recent_block->vtx.empty()) {
-                            cached_sealed_msg = NetMsg::Make(
-                                NetMsgType::SEALEDHEADER,
-                                SealedHeader(*m_most_recent_block));
+                            if (m_most_recent_sealed_header_fits) {
+                                cached_sealed_msg = NetMsg::Make(
+                                    NetMsgType::SEALEDHEADER,
+                                    SealedHeader(*m_most_recent_block));
+                            } else {
+                                sealed_known_large = true;
+                            }
                         }
                     }
-                    if (!cached_sealed_msg.has_value()) {
+                    if (!cached_sealed_msg.has_value() &&
+                        !sealed_known_large) {
                         CBlock block;
                         if (m_chainman.m_blockman.ReadBlock(block,
                                                             *pBestIndex) &&
@@ -11220,6 +11309,10 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                             cached_sealed_msg =
                                 NetMsg::Make(NetMsgType::SEALEDHEADER,
                                              SealedHeader(block));
+                            if (cached_sealed_msg->data.size() >
+                                MAX_PROTOCOL_MESSAGE_LENGTH) {
+                                cached_sealed_msg.reset();
+                            }
                         }
                     }
                     if (cached_sealed_msg.has_value()) {
@@ -11247,28 +11340,43 @@ bool PeerManagerImpl::SendMessages(const Config &config, CNode *pto) {
                              __func__, vHeaders.front().GetHash().ToString(),
                              pto->GetId());
 
-                    std::optional<CSerializedNetMsg> cached_cmpctblock_msg;
+                    std::optional<CSerializedNetMsg> cmpctblock_msg;
+                    // Decided once per block (NewPoWValidBlock): a compact
+                    // block known too large is not built again per peer.
+                    bool cmpctblock_known_large{false};
                     {
                         LOCK(m_most_recent_block_mutex);
                         if (m_most_recent_block_hash ==
                             pBestIndex->GetBlockHash()) {
-                            cached_cmpctblock_msg =
-                                NetMsg::Make(NetMsgType::CMPCTBLOCK,
-                                             *m_most_recent_compact_block);
+                            if (m_most_recent_compact_block_fits) {
+                                cmpctblock_msg =
+                                    NetMsg::Make(NetMsgType::CMPCTBLOCK,
+                                                 *m_most_recent_compact_block);
+                            } else {
+                                cmpctblock_known_large = true;
+                            }
                         }
                     }
-                    if (cached_cmpctblock_msg.has_value()) {
-                        PushMessage(*pto,
-                                    std::move(cached_cmpctblock_msg.value()));
-                    } else {
+                    if (!cmpctblock_msg.has_value() &&
+                        !cmpctblock_known_large) {
                         CBlock block;
                         const bool ret{m_chainman.m_blockman.ReadBlock(
                             block, *pBestIndex)};
                         assert(ret);
                         CBlockHeaderAndShortTxIDs cmpctblock(
                             block, FastRandomContext().rand64());
-                        MakeAndPushMessage(*pto, NetMsgType::CMPCTBLOCK,
-                                           cmpctblock);
+                        cmpctblock_msg =
+                            NetMsg::Make(NetMsgType::CMPCTBLOCK, cmpctblock);
+                    }
+                    if (cmpctblock_msg.has_value() &&
+                        cmpctblock_msg->data.size() <=
+                            MAX_PROTOCOL_MESSAGE_LENGTH) {
+                        PushMessage(*pto, std::move(*cmpctblock_msg));
+                    } else {
+                        // Too large to send unsolicited: announce the header,
+                        // and the peer asks for the block.
+                        MakeAndPushMessage(*pto, NetMsgType::HEADERS,
+                                           vHeaders);
                     }
                     state.pindexBestHeaderSent = pBestIndex;
                 } else if (peer->m_prefers_headers) {

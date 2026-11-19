@@ -5,6 +5,10 @@
 #include <boost/test/unit_test.hpp>
 #include <crypto/common.h>
 #include <net_quic/quic_peer_sock.h>
+#include <net_websocket.h>
+#include <net_receive_budget.h>
+#include <net_zstd_dict.h>
+#include <net_zstd_independent.h>
 #include <protocol.h>
 #include <test/util/setup_common.h>
 
@@ -76,11 +80,11 @@ BOOST_AUTO_TEST_CASE(large_frame_followed_by_fragmented_frame) {
     bytes.insert(bytes.end(), tail.begin(), tail.begin() + 2);
     FrameReassembler reassembler;
     std::vector<FrameReassembler::Frame> frames;
-    BOOST_REQUIRE(reassembler.Feed(bytes, frames));
+    BOOST_REQUIRE(reassembler.Feed(bytes, frames, quic_frame::MaxFrameLength()));
     BOOST_REQUIRE_EQUAL(frames.size(), 1U);
     BOOST_CHECK(frames[0].body == first);
     BOOST_CHECK_EQUAL(reassembler.Buffered(), 2U);
-    BOOST_REQUIRE(reassembler.Feed(Span{tail}.subspan(2), frames));
+    BOOST_REQUIRE(reassembler.Feed(Span{tail}.subspan(2), frames, quic_frame::MaxFrameLength()));
     BOOST_REQUIRE_EQUAL(frames.size(), 2U);
     BOOST_CHECK(frames[1].body == second);
     BOOST_CHECK_EQUAL(reassembler.Buffered(), 0U);
@@ -96,7 +100,7 @@ BOOST_AUTO_TEST_CASE(frame_roundtrips_and_fragmentation) {
             FrameReassembler reassembler;
             std::vector<FrameReassembler::Frame> frames;
             for (const auto byte : encoded) {
-                BOOST_REQUIRE(reassembler.Feed({&byte, 1}, frames));
+                BOOST_REQUIRE(reassembler.Feed({&byte, 1}, frames, quic_frame::MaxFrameLength()));
             }
             BOOST_REQUIRE_EQUAL(frames.size(), 1);
             BOOST_CHECK_EQUAL(reassembler.Buffered(), 0);
@@ -108,7 +112,7 @@ BOOST_AUTO_TEST_CASE(frame_roundtrips_and_fragmentation) {
             std::vector<uint8_t> output;
             std::string error;
             BOOST_REQUIRE(decoder.Decode(cls, frames[0].flags, frames[0].body,
-                                         output, error));
+                                         output, error, GetP2PMessageFramingLimit()));
             BOOST_CHECK(output == input);
         }
     }
@@ -118,16 +122,151 @@ BOOST_AUTO_TEST_CASE(reject_invalid_frames) {
     FrameReassembler reassembler;
     std::vector<FrameReassembler::Frame> frames;
     uint8_t length[4]{};
-    BOOST_CHECK(!reassembler.Feed(length, frames));
+    BOOST_CHECK(!reassembler.Feed(length, frames, quic_frame::MaxFrameLength()));
     FrameReassembler oversized;
     WriteLE32(length, static_cast<uint32_t>(quic_frame::MaxFrameLength() + 1));
-    BOOST_CHECK(!oversized.Feed(length, frames));
+    BOOST_CHECK(!oversized.Feed(length, frames, quic_frame::MaxFrameLength()));
     StreamFramer decoder;
     std::vector<uint8_t> output;
     std::string error;
-    BOOST_CHECK(!decoder.Decode(StreamClass::CONTROL, 3, {}, output, error));
+    BOOST_CHECK(!decoder.Decode(StreamClass::CONTROL, 3, {}, output, error, GetP2PMessageFramingLimit()));
     BOOST_CHECK(!decoder.Decode(
-        StreamClass::CONTROL, quic_frame::FLAG_INDEPENDENT, {}, output, error));
+        StreamClass::CONTROL, quic_frame::FLAG_INDEPENDENT, {}, output, error, GetP2PMessageFramingLimit()));
+}
+
+// Frames and decoded messages are bounded by the peer's own budget, and a
+// frame's declared size is never allocated ahead of its content.
+BOOST_AUTO_TEST_CASE(frames_follow_the_peer_budget) {
+    const uint64_t unsolicited{MAX_PROTOCOL_MESSAGE_LENGTH +
+                               CMessageHeader::HEADER_SIZE};
+    // A frame length over the peer's bound is refused when it is read.
+    {
+        FrameReassembler reassembler;
+        std::vector<FrameReassembler::Frame> frames;
+        uint8_t length[4];
+        WriteLE32(length, uint32_t(quic_frame::MaxFrameLength(unsolicited) + 1));
+        BOOST_CHECK(!reassembler.Feed(length, frames,
+                                      quic_frame::MaxFrameLength(unsolicited)));
+        FrameReassembler granted;
+        BOOST_CHECK(granted.Feed(length, frames, quic_frame::MaxFrameLength()));
+    }
+    // RLE bomb: a zstd stream frame decoding past the bound is refused.
+    {
+        // The encoder sends large messages as independent frames; a peer
+        // can still put one on the class's stream context.
+        P2PZstdSession sender{/*use_dict=*/true};
+        std::vector<uint8_t> body;
+        sender.CompressFrame(std::vector<uint8_t>(unsolicited + 1, 0), body);
+        BOOST_CHECK_LT(body.size(), 100000U);
+        StreamFramer decoder;
+        std::vector<uint8_t> output;
+        std::string error;
+        BOOST_CHECK(!decoder.Decode(StreamClass::BLOCK, quic_frame::FLAG_STREAM,
+                                    body, output, error, unsolicited));
+        BOOST_CHECK_LE(output.size(), unsolicited);
+    }
+    // An independent frame declaring more than it carries.
+    {
+        const uint32_t declared{MAX_PROTOCOL_MESSAGE_LENGTH};
+        std::vector<uint8_t> body{0x28, 0xB5, 0x2F, 0xFD, 0x80, 0x50};
+        for (int i = 0; i < 4; ++i) {
+            body.push_back(uint8_t(declared >> (8 * i)));
+        }
+        body.insert(body.end(), {0x09, 0x00, 0x00, 0x42});
+        StreamFramer decoder;
+        std::vector<uint8_t> output;
+        std::string error;
+        BOOST_CHECK(!decoder.Decode(StreamClass::BLOCK,
+                                    quic_frame::FLAG_INDEPENDENT, body, output,
+                                    error, unsolicited));
+        BOOST_CHECK_LT(output.capacity(), declared / 2);
+    }
+}
+
+// Review R7: a frame is admitted once, as its length arrives. A grant that
+// ends while its body is in flight (a smaller bound in a later Feed) does
+// not close the session, and the frame keeps the limit it was admitted at.
+BOOST_AUTO_TEST_CASE(frame_keeps_the_limit_it_was_admitted_at) {
+    const uint64_t unsolicited{MAX_PROTOCOL_MESSAGE_LENGTH +
+                               CMessageHeader::HEADER_SIZE};
+    const uint64_t granted{4 * unsolicited};
+    const uint32_t len{uint32_t(quic_frame::MaxFrameLength(unsolicited) + 1)};
+    std::vector<uint8_t> frame(4 + size_t{len}, 0);
+    WriteLE32(frame.data(), len);
+    frame[4] = quic_frame::FLAG_RAW;
+
+    P2PReceiveBudget budget;
+    FrameReassembler reassembler;
+    std::vector<FrameReassembler::Frame> frames;
+    const Span<const uint8_t> bytes{frame};
+    BOOST_REQUIRE(reassembler.Feed(bytes.first(100), frames,
+                                   quic_frame::MaxFrameLength(granted),
+                                   granted, &budget));
+    BOOST_CHECK_EQUAL(reassembler.PendingFrameLength(), len);
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 1U);
+    // The grant ended: the bound is the unsolicited one now.
+    BOOST_REQUIRE(reassembler.Feed(bytes.subspan(100), frames,
+                                   quic_frame::MaxFrameLength(unsolicited),
+                                   unsolicited, &budget));
+    BOOST_REQUIRE_EQUAL(frames.size(), 1U);
+    BOOST_CHECK_EQUAL(frames[0].message_limit, granted);
+    BOOST_CHECK(frames[0].large);
+    BOOST_CHECK_EQUAL(reassembler.PendingFrameLength(), 0U);
+    // Counted once, until the decoder hands it on.
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 1U);
+    // A new frame of that length is checked against the bound now.
+    FrameReassembler later;
+    BOOST_CHECK(!later.Feed(bytes.first(4), frames,
+                            quic_frame::MaxFrameLength(unsolicited),
+                            unsolicited, &budget));
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 1U);
+}
+
+// Review R5: independent frames are held to the stream window, as on
+// WebSocket: the declared window before any output, and the decoder's limit.
+BOOST_AUTO_TEST_CASE(independent_frame_window_is_limited) {
+    StreamFramer framer;
+    const std::vector<uint8_t> msg(quic_frame::INDEPENDENT_MIN + 1000, 0x5a);
+    const std::vector<uint8_t> frame{framer.Encode(StreamClass::BLOCK, msg)};
+    BOOST_REQUIRE_EQUAL(frame[4], quic_frame::FLAG_INDEPENDENT);
+    std::vector<uint8_t> body(frame.begin() + quic_frame::HEADER_SIZE,
+                              frame.end());
+    BOOST_CHECK(P2PZstdFrameWindowWithinLimit(body));
+    StreamFramer decoder;
+    std::vector<uint8_t> output;
+    std::string error;
+    BOOST_REQUIRE(decoder.Decode(StreamClass::BLOCK,
+                                 quic_frame::FLAG_INDEPENDENT, body, output,
+                                 error, msg.size()));
+    BOOST_CHECK(output == msg);
+
+    // A peer's frame of 2 MiB compressed with a 2^26 window: zstd marks it
+    // single-segment, so its window is its 2 MiB content, above 2^20. It
+    // decodes, but is refused before any output.
+    const std::vector<uint8_t> big(2 << 20, 0x5a);
+    std::vector<uint8_t> wide(ZSTD_compressBound(big.size()));
+    {
+        ZSTD_CCtx *cctx{ZSTD_createCCtx()};
+        BOOST_REQUIRE(cctx);
+        BOOST_REQUIRE(!ZSTD_isError(ZSTD_CCtx_refCDict(cctx, GetP2PZstdCDict())));
+        BOOST_REQUIRE(!ZSTD_isError(
+            ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, 26)));
+        const size_t n{ZSTD_compress2(cctx, wide.data(), wide.size(),
+                                      big.data(), big.size())};
+        ZSTD_freeCCtx(cctx);
+        BOOST_REQUIRE(!ZSTD_isError(n));
+        wide.resize(n);
+    }
+    BOOST_CHECK(!P2PZstdFrameWindowWithinLimit(wide));
+    output.clear();
+    BOOST_CHECK(!decoder.Decode(StreamClass::BLOCK,
+                                quic_frame::FLAG_INDEPENDENT, wide, output,
+                                error, big.size()));
+    BOOST_CHECK(output.empty());
+    // Our own frames of that size keep the stream window.
+    const std::vector<uint8_t> ours{framer.Encode(StreamClass::BLOCK, big)};
+    BOOST_CHECK(P2PZstdFrameWindowWithinLimit(
+        Span{ours}.subspan(quic_frame::HEADER_SIZE)));
 }
 
 BOOST_AUTO_TEST_CASE(handshake_order_and_eof) {

@@ -1006,7 +1006,6 @@ bool ImportVerifiedFastSyncPivotToDisk(
 
 namespace {
 
-constexpr size_t kMaxBlockUndoCoins = 1000000;
 
 class InMemoryBlockStateTx final : public BlockStateTransaction {
 public:

@@ -125,6 +125,14 @@ struct ShortTxResponse {
     }
 };
 
+/**
+ * Keep a shorttx reply within MAX_PROTOCOL_MESSAGE_LENGTH, which is all a
+ * requester admits (a getshorttx grants nothing larger, as its ids are the
+ * other peer's to choose): leave out the largest transactions until it fits.
+ * The requester fetches what is left out by getdata.
+ */
+void FitShortTxReply(ShortTxResponse &resp);
+
 /** Decode bounded SHORTTX bodies in wire order, warming transaction caches.
  * Leaves any trailing message bytes unread, like ShortTxResponse deserialization.
  */
@@ -579,6 +587,9 @@ private:
         uint64_t blocks_peeled{0};
         uint64_t max_peel_blocks{DEFAULT_MAX_PEEL_BLOCKS};
         BlockHash undo_in_flight_hash{};
+        //! The size undo_in_flight_hash's header commits to
+        uint64_t undo_in_flight_size{0};
+        std::optional<uint64_t> undo_in_flight_spent;
         NodeId undo_in_flight_peer{-1};
         std::optional<lotus::v2::BlockUndoMessage> pending_undo_for_block{};
         NodeId pending_undo_peer{-1};
@@ -595,9 +606,24 @@ private:
     void HandleSwarmPeerFailureLocked(NodeId peer_id,
                                       std::optional<ShardKey> failed_shard)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    bool RequestNextReversePeelBlockLocked(int target_height,
-                                           const BlockHash &target_hash)
+    /** target_size: the size target_hash's header commits to, which bounds
+     * the undo and block replies (0 if unknown); spent_coins: the coins its
+     * inputs spend, when its body is at hand, which bounds the undo more
+     * tightly. */
+    bool RequestNextReversePeelBlockLocked(
+        int target_height, const BlockHash &target_hash, uint64_t target_size,
+        std::optional<uint64_t> spent_coins) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Note, for a peer this node asks about the block, the size its header
+     * commits to (and the coins it spends, if known): they bound the replies
+     * (SolicitedReplies). */
+    void NoteBlockSizeLocked(NodeId peer_id, const BlockHash &hash,
+                             uint64_t size,
+                             std::optional<uint64_t> spent_coins = std::nullopt)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** The coins a stored block's inputs spend (an upper bound: every
+     * non-coinbase input), or nothing if it cannot be read. */
+    std::optional<uint64_t> SpentCoinsOf(const CBlockIndex &pindex)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     ChainstateManager &m_chainman;
     CTxMemPool &m_mempool;

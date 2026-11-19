@@ -5,6 +5,7 @@
 #include <net.h>
 
 #include <addrman.h>
+#include <arith_uint256.h>
 #include <avalanche/avalanche.h>
 #include <avalanche/processor.h>
 #include <avalanche/statistics.h>
@@ -15,16 +16,25 @@
 #include <crypto/sha256.h>
 #include <hash.h>
 #include <init.h>
+#include <lotus_v2/fast_sync.h>
+#include <lotus_v2/header.h>
+#include <lotus_v2/sparse_state.h>
+#include <net/v2_protocol_handler.h>
+#include <policy/policy.h>
 #include <net_block_message_cache.h>
 #include <net_processing.h>
 #include <net_websocket.h>
 #include <net_websocket_bridge.h>
+#include <net_websocket_codec.h>
 #include <net_websocket_dialer.h>
 #include <net_zstd_dict.h>
 #include <netaddress.h>
 #include <netbase.h>
 #include <netmessagemaker.h>
 #include <node/protocol_version.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
@@ -1706,6 +1716,77 @@ BOOST_AUTO_TEST_CASE(initial_advertise_from_version_message) {
     TestOnlyResetTimeData();
 }
 
+// A block the u32 message length cannot frame is answered notfound, never
+// with a truncated length (constants audit, large-block review M3).
+BOOST_FIXTURE_TEST_CASE(unframeable_block_is_answered_notfound,
+                        TestChain100Setup) {
+    m_node.connman->SetCaptureMessages(true);
+    in_addr peer_in_addr;
+    peer_in_addr.s_addr = htonl(0x01020304);
+    CNode peer{/*id=*/0,
+               /*sock=*/nullptr,
+               /*addrIn=*/CAddress{CService{peer_in_addr, 8333}, NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0,
+               /*nLocalHostNonceIn=*/0,
+               /*nLocalExtraEntropyIn=*/0,
+               /*addrBindIn=*/CAddress{},
+               /*addrNameIn=*/std::string{},
+               /*conn_type_in=*/ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false};
+    const Config &config = m_node.chainman->GetConfig();
+    m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+    std::atomic<bool> interrupt_dummy{false};
+    const auto process{[&](CSerializedNetMsg msg) {
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, msg.m_type, stream,
+                                       std::chrono::microseconds{0},
+                                       interrupt_dummy);
+    }};
+    const int64_t time{Params().GenesisBlock().GetBlockTime()};
+    process(NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION,
+                         ServiceFlags{NODE_NETWORK}, time,
+                         ServiceFlags{NODE_NETWORK},
+                         WithParams(CAddress::V1_NETWORK, CService{})));
+    process(NetMsg::Make(NetMsgType::VERACK));
+
+    CBlockIndex *block{WITH_LOCK(
+        cs_main, return m_node.chainman->ActiveChain().Tip())};
+    const uint64_t real_size{block->nSize};
+    WITH_LOCK(cs_main, block->nSize = MAX_SOLICITED_PAYLOAD_LENGTH + 1);
+
+    std::vector<std::string> sent;
+    std::vector<CInv> notfound;
+    const auto CaptureMessageOrig = CaptureMessage;
+    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
+                         Span<const uint8_t> data, bool is_incoming) {
+        if (is_incoming) {
+            return;
+        }
+        sent.push_back(msg_type);
+        if (msg_type == NetMsgType::NOTFOUND) {
+            SpanReader{data} >> notfound;
+        }
+    };
+    sent.clear();
+    // The handshake replies wait in the send queue of this socketless peer.
+    peer.fPauseSend = false;
+    const CInv inv{MSG_BLOCK, block->GetBlockHash()};
+    process(NetMsg::Make(NetMsgType::GETDATA, std::vector<CInv>{inv}));
+    CaptureMessage = CaptureMessageOrig;
+    WITH_LOCK(cs_main, block->nSize = real_size);
+
+    BOOST_CHECK(peer.fSuccessfullyConnected);
+    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCK) ==
+                sent.end());
+    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
+    BOOST_CHECK(notfound[0].type == inv.type && notfound[0].hash == inv.hash);
+    BOOST_CHECK(!peer.fDisconnect);
+
+    m_node.peerman->FinalizeNode(config, peer);
+    m_node.connman->SetCaptureMessages(false);
+    TestOnlyResetTimeData();
+}
+
 BOOST_AUTO_TEST_CASE(already_connected_to_address) {
     CConnmanTest connman(m_node.chainman->GetConfig(), 0x1337, 0x1337,
                          *m_node.addrman);
@@ -2582,6 +2663,729 @@ BOOST_AUTO_TEST_CASE(sock_send_blocked_by_transport) {
 
     connman.ClearTestNodes();
     close(sv[1]);
+}
+
+namespace {
+//! A block message payload of payload_bytes that names this block.
+std::vector<uint8_t> BlockReplyPayload(const CBlockHeader &header,
+                                       size_t payload_bytes) {
+    DataStream ss{};
+    ss << header;
+    std::vector<uint8_t> out(UCharCast(ss.data()),
+                             UCharCast(ss.data()) + ss.size());
+    out.resize(payload_bytes, 0x00);
+    return out;
+}
+
+std::vector<uint8_t> GetDataPayload(const std::vector<CInv> &invs) {
+    DataStream ss{};
+    ss << invs;
+    return {UCharCast(ss.data()), UCharCast(ss.data()) + ss.size()};
+}
+} // namespace
+
+namespace {
+//! A getshorttx payload asking for n short ids.
+std::vector<uint8_t> GetShortTxPayload(size_t n) {
+    lotus::v2::net::ShortTxRequest req;
+    for (size_t i = 0; i < n; ++i) {
+        req.short_ids.push_back(i + 1);
+    }
+    DataStream ss{};
+    ss << req;
+    return {UCharCast(ss.data()), UCharCast(ss.data()) + ss.size()};
+}
+
+//! A 32-byte payload naming this block (getblockundo; the start of a
+//! blockundo reply).
+std::vector<uint8_t> BlockIdPayload(const uint256 &id, size_t payload_bytes) {
+    std::vector<uint8_t> out(id.begin(), id.end());
+    out.resize(std::max<size_t>(payload_bytes, 32), 0);
+    return out;
+}
+
+CBlockHeader SizedHeader(uint64_t size, uint32_t time) {
+    CBlockHeader header;
+    header.nHeaderVersion = lotus::v2::kHeaderVersion;
+    header.SetBlockTime(time);
+    header.SetSize(size);
+    return header;
+}
+
+} // namespace
+
+// Large-block transfer design 6.3 and 8: only a reply to a request may exceed
+// MAX_PROTOCOL_MESSAGE_LENGTH, and no message's bound follows a block size or
+// a node setting.
+BOOST_AUTO_TEST_CASE(solicited_replies_bound_large_messages) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + uint64_t{1}};
+    SetMockTime(1'000'000);
+    SolicitedReplies replies;
+
+    // Unsolicited: the fixed bound, for every type.
+    BOOST_CHECK(replies.Admits(NetMsgType::BLOCK, MAX_PROTOCOL_MESSAGE_LENGTH));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK(!replies.Admits(NetMsgType::CMPCTBLOCK, big));
+    BOOST_CHECK(!replies.Admits(NetMsgType::UTXOSHARD, big));
+    BOOST_CHECK(!replies.Admits(NetMsgType::TX, big));
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+
+    CBlockHeader header;
+    header.nHeaderVersion = lotus::v2::kHeaderVersion;
+    header.SetBlockTime(1234);
+    header.SetSize(3 * MAX_PROTOCOL_MESSAGE_LENGTH);
+    const BlockHash hash{header.GetHash()};
+    CBlockHeader other{header};
+    other.SetBlockTime(5678);
+    const uint64_t bound{MaxBlockReplyBytes(header.GetSize())};
+    const auto deadline{GetTime<std::chrono::microseconds>() + 60s};
+    // A committed size near 2^64 does not wrap the bound.
+    BOOST_CHECK_EQUAL(MaxBlockReplyBytes(std::numeric_limits<uint64_t>::max()),
+                      MAX_SOLICITED_PAYLOAD_LENGTH);
+
+    const auto getdata{GetDataPayload({CInv{MSG_BLOCK, hash}})};
+    const auto getcmpct{GetDataPayload({CInv{MSG_CMPCT_BLOCK, hash}})};
+    const auto blocktxn{[&](uint64_t payload_bytes) {
+        DataStream ss{};
+        ss << hash;
+        std::vector<uint8_t> payload(UCharCast(ss.data()),
+                                     UCharCast(ss.data()) + ss.size());
+        payload.resize(payload_bytes, 0);
+        return payload;
+    }};
+
+    // A request for a block whose size is unknown admits nothing large
+    // (unknown_block_size_grants_nothing_large), but counts its reply.
+    replies.OnSend(NetMsgType::GETDATA, getcmpct);
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK(replies.OnReceived(NetMsgType::BLOCK,
+                                   BlockReplyPayload(header, 1000)));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+
+    // Once the block is in flight, requests are bounded by its header.
+    replies.SetBlockSize(uint256{hash}, header.GetSize());
+    replies.OnSend(NetMsgType::GETDATA, getdata);
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(), bound);
+    BOOST_CHECK(replies.Admits(NetMsgType::BLOCK, bound));
+    // A getdata for the block is answered by the block, not a blocktxn.
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCKTXN, big));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, bound + 1));
+    BOOST_CHECK(!replies.Admits(NetMsgType::TX, big));
+    BOOST_CHECK(!replies.Admits(NetMsgType::UTXOSHARD, big));
+
+    // A large block message about another block answers nothing.
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCK,
+                                    BlockReplyPayload(other, big)));
+    // A small one need not answer anything (announcements are
+    // unsolicited); a compact block does not answer a getdata for the block.
+    BOOST_CHECK(replies.OnReceived(NetMsgType::CMPCTBLOCK,
+                                   BlockReplyPayload(other, 1000)));
+    BOOST_CHECK(replies.OnReceived(NetMsgType::CMPCTBLOCK,
+                                   BlockReplyPayload(header, 1000)));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 1U);
+    // A reply above the bound is refused.
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCK,
+                                    BlockReplyPayload(header, bound + 1)));
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCKTXN, blocktxn(bound + 1)));
+
+    // Each request admits one reply: getdata for the compact block and the
+    // block, then getblocktxn, may all be answered large.
+    replies.OnSend(NetMsgType::GETDATA, getcmpct);
+    {
+        DataStream ss{};
+        ss << hash << std::vector<uint8_t>(3, 0);
+        replies.OnSend(NetMsgType::GETBLOCKTXN, MakeUCharSpan(ss));
+    }
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 3U);
+    BOOST_CHECK(replies.OnReceived(NetMsgType::CMPCTBLOCK,
+                                   BlockReplyPayload(header, big)));
+    BOOST_CHECK(replies.OnReceived(NetMsgType::BLOCK,
+                                   BlockReplyPayload(header, big)));
+    BOOST_CHECK(replies.OnReceived(NetMsgType::BLOCKTXN, blocktxn(big)));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+    // A fourth is not.
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCKTXN, blocktxn(big)));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+
+    // notfound releases the grant it answers.
+    replies.OnSend(NetMsgType::GETDATA, getdata);
+    BOOST_CHECK(replies.OnReceived(NetMsgType::NOTFOUND, getdata));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+
+    // A grant ends at its deadline.
+    replies.Grant(SolicitedReplyKind::BLOCK, uint256{hash}, bound, deadline);
+    SetMockTime(1'000'000 + 61);
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCK,
+                                    BlockReplyPayload(header, big)));
+    replies.Expire(GetTime<std::chrono::microseconds>());
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+    // As do the grants OnSend makes, once a download timeout is set: they
+    // last one per block that may be in flight.
+    replies.SetDownloadTimeout(5s);
+    replies.OnSend(NetMsgType::GETDATA, getdata);
+    SetMockTime(1'000'000 + 61 + 5 * MAX_BLOCKS_IN_TRANSIT_PER_PEER - 1);
+    replies.Expire(GetTime<std::chrono::microseconds>());
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 1U);
+    SetMockTime(1'000'000 + 61 + 5 * MAX_BLOCKS_IN_TRANSIT_PER_PEER);
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    replies.Expire(GetTime<std::chrono::microseconds>());
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+
+    // Fast-sync requests grant one reply each, bounded by the reply
+    // (fast_sync_grants_follow_the_commitment), and that reply consumes it.
+    replies.OnSend(NetMsgType::GETUTXOSHARD, std::vector<uint8_t>(40, 0));
+    BOOST_CHECK(replies.Admits(NetMsgType::UTXOSHARD, big));
+    BOOST_CHECK(
+        !replies.Admits(NetMsgType::UTXOSHARD, MaxUtxoShardReplyBytes() + 1));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK(replies.OnReceived(NetMsgType::UTXOSHARD,
+                                   std::vector<uint8_t>(big, 0)));
+    BOOST_CHECK(!replies.Admits(NetMsgType::UTXOSHARD, big));
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCKUNDO,
+                                    std::vector<uint8_t>(big, 0)));
+    SetMockTime(1'000'000 + 200);
+    replies.OnSend(NetMsgType::GETUTXOSHARD, std::vector<uint8_t>(40, 0));
+    SetMockTime(1'000'000 + 200 + 5 * MAX_BLOCKS_IN_TRANSIT_PER_PEER);
+    BOOST_CHECK(!replies.Admits(NetMsgType::UTXOSHARD, big));
+    replies.Expire(GetTime<std::chrono::microseconds>());
+
+    // Grants are bounded per peer and kind.
+    const size_t block_cap{SolicitedReplies::MaxGrants(SolicitedReplyKind::BLOCK)};
+    std::vector<CInv> many;
+    for (size_t i = 0; i < block_cap + 10; ++i) {
+        many.emplace_back(MSG_BLOCK, ArithToUint256(arith_uint256{i + 1}));
+    }
+    replies.OnSend(NetMsgType::GETDATA, GetDataPayload(many));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), block_cap);
+    replies.OnSend(NetMsgType::GETBLOCKUNDO, BlockIdPayload(uint256::ONE, 32));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), block_cap + 1);
+    SetMockTime(0);
+}
+
+
+// Final pass F1: a getshorttx grants nothing. Its ids are the peer's to
+// choose (its reconciliation summary or announcements), so a grant sized by
+// them let any relay peer make this node accept a 400 MB message. A shorttx
+// reply is never above MAX_PROTOCOL_MESSAGE_LENGTH (FitShortTxReply), and the
+// requester fetches what it leaves out.
+BOOST_AUTO_TEST_CASE(shorttx_is_never_granted) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + uint64_t{1}};
+    SolicitedReplies replies;
+    replies.OnSend(
+        NetMsgType::GETSHORTTX,
+        GetShortTxPayload(lotus::v2::net::ShortTxRequest::MAX_SHORT_IDS));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+    BOOST_CHECK(!replies.Admits(NetMsgType::SHORTTX, big));
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::SHORTTX,
+                                    std::vector<uint8_t>(big, 0)));
+}
+
+// Final pass F1: whatever the ids, the server trims its reply to the
+// unsolicited bound, dropping the largest transactions first.
+BOOST_AUTO_TEST_CASE(shorttx_replies_fit_the_unsolicited_bound) {
+    lotus::v2::net::ShortTxResponse resp;
+    for (size_t i = 0; i < 3; ++i) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(TxId{ArithToUint256(arith_uint256{i + 1})}, 0);
+        tx.vout.emplace_back(
+            Amount::zero(),
+            CScript() << OP_RETURN
+                      << std::vector<uint8_t>(MAX_PROTOCOL_MESSAGE_LENGTH / 2,
+                                              uint8_t(i)));
+        resp.txs.push_back(MakeTransactionRef(std::move(tx)));
+    }
+    CMutableTransaction small;
+    small.vin.emplace_back(TxId{uint256::ONE}, 1);
+    small.vout.emplace_back(Amount::zero(), CScript() << OP_RETURN);
+    resp.txs.push_back(MakeTransactionRef(std::move(small)));
+    BOOST_REQUIRE_GT(::GetSerializeSize(resp), MAX_PROTOCOL_MESSAGE_LENGTH);
+    FitShortTxReply(resp);
+    BOOST_CHECK_LE(::GetSerializeSize(resp), MAX_PROTOCOL_MESSAGE_LENGTH);
+    // The small transaction stays; only the largest go.
+    BOOST_CHECK_EQUAL(resp.txs.size(), 2U);
+}
+
+// Final pass F4: a blockundo reply spends a coin per input, and no input is
+// smaller than the smallest input a V2 block can hold: a legacy input with
+// an empty scriptSig (an outpoint, a one-byte length and the sequence; a V2
+// spend is larger). Each swept coin also carries its fee share.
+BOOST_AUTO_TEST_CASE(undo_bound_counts_inputs_and_sweep_fees) {
+    const uint64_t min_input{::GetSerializeSize(CTxIn{})};
+    BOOST_CHECK_EQUAL(min_input, 41U);
+    const uint64_t coin{9 + lotus::v2::MAX_COIN_BYTES};
+    const uint64_t swept{coin + 9};
+    // The bound allows the larger of the two monetary records.
+    const uint64_t fixed{32 + lotus::v2::MOVING_REFERENCE_MONETARY_BYTES + 9 +
+                         9};
+    BOOST_CHECK_EQUAL(
+        MaxBlockUndoReplyBytes(min_input * 1000),
+        fixed + 1000 * coin +
+            lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK * swept);
+}
+
+// Final pass F5: a grant a message holds outlives its deadline by at most
+// the download timeout, so a peer that trickles a large message cannot keep
+// its grants (and its budget) forever.
+BOOST_AUTO_TEST_CASE(held_grant_is_bounded_by_the_download_timeout) {
+    const Config &config{GetConfig()};
+    SetMockTime(1'000'000);
+    SolicitedReplies replies;
+    replies.SetDownloadTimeout(10s);
+    const CBlockHeader header{SizedHeader(3 * MAX_PROTOCOL_MESSAGE_LENGTH, 11)};
+    const BlockHash hash{header.GetHash()};
+    const uint64_t bound{MaxBlockReplyBytes(header.GetSize())};
+    replies.SetBlockSize(uint256{hash}, header.GetSize());
+    replies.OnSend(NetMsgType::GETDATA, GetDataPayload({CInv{MSG_BLOCK, hash}}));
+    V1TransportDeserializer des{config, 0, &replies};
+    CMessageHeader hdr{config.GetChainParams().NetMagic(), NetMsgType::BLOCK,
+                       uint32_t(bound)};
+    DataStream ss{};
+    ss << hdr;
+    Span<const uint8_t> span{UCharCast(ss.data()), ss.size()};
+    BOOST_CHECK_GT(des.Read(config, span), 0);
+
+    SetMockTime(1'000'000 + 3600);
+    replies.Expire(GetTime<std::chrono::microseconds>());
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCK,
+                                    BlockReplyPayload(header, bound)));
+    SetMockTime(0);
+}
+
+// Final pass F5: a large frame in transit (QUIC) defers expiry for at most
+// the download timeout from its start.
+BOOST_AUTO_TEST_CASE(in_transit_frame_defers_expiry_for_a_bounded_time) {
+    SetMockTime(1'000'000);
+    SolicitedReplies replies;
+    replies.SetDownloadTimeout(10s);
+    replies.OnSend(NetMsgType::GETUTXOSHARD, BlockIdPayload(uint256::ONE, 35));
+    replies.Budget()->LargeMessageStarted();
+    SetMockTime(1'000'000 + 3600);
+    replies.Expire(GetTime<std::chrono::microseconds>());
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+    SetMockTime(0);
+}
+
+// Review R1: a utxoshard reply is bounded by the shard's structure, a
+// blockundo reply by the undo the requested block can have, from the size its
+// header commits to; neither by the frame, and neither admits the other.
+BOOST_AUTO_TEST_CASE(fast_sync_grants_follow_the_commitment) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + uint64_t{1}};
+    const uint64_t coin{9 + lotus::v2::MAX_COIN_BYTES};
+    SolicitedReplies replies;
+
+    const uint64_t shard{32 + 1 + 2 + 8 * 32 + 9 +
+                         lotus::v2::kMaxUtxoShardLeaves * coin};
+    replies.OnSend(NetMsgType::GETUTXOSHARD, BlockIdPayload(uint256::ONE, 35));
+    BOOST_CHECK(replies.Admits(NetMsgType::UTXOSHARD, shard));
+    BOOST_CHECK(!replies.Admits(NetMsgType::UTXOSHARD, shard + 1));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCKUNDO, big));
+    BOOST_CHECK(replies.OnReceived(NetMsgType::UTXOSHARD,
+                                   std::vector<uint8_t>(big, 0)));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+
+    // Undo for a block whose size this node has not noted: nothing large.
+    const uint256 unknown{uint256S("0x0f")};
+    replies.OnSend(NetMsgType::GETBLOCKUNDO, BlockIdPayload(unknown, 32));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCKUNDO, big));
+
+    // A 1 MB block spends at most 1e6 / 41 coins (the smallest input), and
+    // its undo carries at most the swept coins, each with its fee share,
+    // besides.
+    const uint256 id{uint256S("0x0e")};
+    const uint64_t size{1'000'000};
+    const uint64_t undo{32 + lotus::v2::MOVING_REFERENCE_MONETARY_BYTES + 9 +
+                        (size / 41) * coin + 9 +
+                        lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK * (coin + 9)};
+    replies.SetBlockSize(id, size);
+    replies.OnSend(NetMsgType::GETBLOCKUNDO, BlockIdPayload(id, 32));
+    BOOST_CHECK(replies.Admits(NetMsgType::BLOCKUNDO, undo));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCKUNDO, undo + 1));
+    // It answers its own block only.
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCKUNDO,
+                                    BlockIdPayload(unknown, big)));
+    BOOST_CHECK(
+        replies.OnReceived(NetMsgType::BLOCKUNDO, BlockIdPayload(id, big)));
+}
+
+// Review R2: a block request whose header size this node has not noted grants
+// nothing above the unsolicited bound. A block or compact block reply notes
+// its header's size for the requests that follow (getblocktxn).
+BOOST_AUTO_TEST_CASE(unknown_block_size_grants_nothing_large) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + uint64_t{1}};
+    SolicitedReplies replies;
+    const CBlockHeader header{SizedHeader(3 * MAX_PROTOCOL_MESSAGE_LENGTH, 7)};
+    const BlockHash hash{header.GetHash()};
+    replies.OnSend(NetMsgType::GETDATA,
+                   GetDataPayload({CInv{MSG_CMPCT_BLOCK, hash}}));
+    BOOST_CHECK(!replies.Admits(NetMsgType::CMPCTBLOCK, big));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+
+    BOOST_CHECK(replies.OnReceived(NetMsgType::CMPCTBLOCK,
+                                   BlockReplyPayload(header, 1000)));
+    DataStream ss{};
+    ss << hash << std::vector<uint8_t>(3, 0);
+    replies.OnSend(NetMsgType::GETBLOCKTXN, MakeUCharSpan(ss));
+    const uint64_t bound{MaxBlockReplyBytes(header.GetSize())};
+    BOOST_CHECK(replies.Admits(NetMsgType::BLOCKTXN, bound));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCKTXN, bound + 1));
+}
+
+// Review R3: a reply consumes the grant it answers whatever its size, and the
+// grants of one kind cannot push out another's.
+BOOST_AUTO_TEST_CASE(small_replies_consume_their_grant) {
+    SolicitedReplies replies;
+    const CBlockHeader header{SizedHeader(3 * MAX_PROTOCOL_MESSAGE_LENGTH, 8)};
+    const BlockHash hash{header.GetHash()};
+    const uint64_t bound{MaxBlockReplyBytes(header.GetSize())};
+    replies.SetBlockSize(uint256{hash}, header.GetSize());
+    replies.OnSend(NetMsgType::GETDATA, GetDataPayload({CInv{MSG_BLOCK, hash}}));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 1U);
+    // (A real block of that size is large; any reply naming it counts.)
+    BOOST_CHECK(
+        replies.OnReceived(NetMsgType::BLOCK, BlockReplyPayload(header, 1000)));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), 0U);
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+    // So a second, large copy is not admitted.
+    BOOST_CHECK(!replies.OnReceived(NetMsgType::BLOCK,
+                                    BlockReplyPayload(header, bound)));
+
+    // A block grant outlives any number of shard grants.
+    replies.OnSend(NetMsgType::GETDATA, GetDataPayload({CInv{MSG_BLOCK, hash}}));
+    for (size_t i = 0;
+         i < 2 * SolicitedReplies::MaxGrants(SolicitedReplyKind::UTXO_SHARD);
+         ++i) {
+        replies.OnSend(NetMsgType::GETUTXOSHARD,
+                       BlockIdPayload(uint256::ONE, 35));
+    }
+    BOOST_CHECK(
+        replies.OnReceived(NetMsgType::BLOCK, BlockReplyPayload(header, bound)));
+}
+
+// Review R7: a reply admitted when its header arrived is not refused because
+// its grant's deadline passes while its body is still arriving.
+BOOST_AUTO_TEST_CASE(admitted_reply_survives_its_deadline) {
+    const Config &config{GetConfig()};
+    SetMockTime(1'000'000);
+    SolicitedReplies replies;
+    // Grants last 16 * 5 s; a message holds one 5 s more from its header.
+    replies.SetDownloadTimeout(5s);
+    const CBlockHeader header{SizedHeader(3 * MAX_PROTOCOL_MESSAGE_LENGTH, 9)};
+    const BlockHash hash{header.GetHash()};
+    const uint64_t bound{MaxBlockReplyBytes(header.GetSize())};
+    replies.SetBlockSize(uint256{hash}, header.GetSize());
+    replies.OnSend(NetMsgType::GETDATA, GetDataPayload({CInv{MSG_BLOCK, hash}}));
+
+    SetMockTime(1'000'000 + 79);
+    V1TransportDeserializer des{config, 0, &replies};
+    CMessageHeader hdr{config.GetChainParams().NetMagic(), NetMsgType::BLOCK,
+                       uint32_t(bound)};
+    DataStream ss{};
+    ss << hdr;
+    Span<const uint8_t> span{UCharCast(ss.data()), ss.size()};
+    BOOST_CHECK_GT(des.Read(config, span), 0);
+
+    SetMockTime(1'000'000 + 82);
+    replies.Expire(GetTime<std::chrono::microseconds>());
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(), bound);
+    BOOST_CHECK(
+        replies.OnReceived(NetMsgType::BLOCK, BlockReplyPayload(header, bound)));
+    SetMockTime(0);
+}
+
+// Review R6: notfound releases grants by lookup; a notfound full of other
+// invs still releases the one it names.
+BOOST_AUTO_TEST_CASE(notfound_releases_by_hash) {
+    SolicitedReplies replies;
+    const CBlockHeader header{SizedHeader(3 * MAX_PROTOCOL_MESSAGE_LENGTH, 10)};
+    const BlockHash hash{header.GetHash()};
+    replies.SetBlockSize(uint256{hash}, header.GetSize());
+    std::vector<CInv> many;
+    for (size_t i = 0;
+         i < SolicitedReplies::MaxGrants(SolicitedReplyKind::BLOCK) - 2; ++i) {
+        many.emplace_back(MSG_BLOCK, ArithToUint256(arith_uint256{i + 1}));
+    }
+    replies.OnSend(NetMsgType::GETDATA, GetDataPayload(many));
+    replies.OnSend(NetMsgType::GETDATA, GetDataPayload({CInv{MSG_BLOCK, hash}}));
+    std::vector<CInv> notfound;
+    for (size_t i = 0; i < 50'000; ++i) {
+        notfound.emplace_back(MSG_TX, ArithToUint256(arith_uint256{i + 7}));
+    }
+    notfound.emplace_back(MSG_BLOCK, hash);
+    const size_t before{replies.Outstanding()};
+    BOOST_CHECK(replies.OnReceived(NetMsgType::NOTFOUND, GetDataPayload(notfound)));
+    BOOST_CHECK_EQUAL(replies.Outstanding(), before - 1);
+    BOOST_CHECK_EQUAL(replies.Budget()->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+}
+
+// A grant raises only its own peer's bound, in the deserializer and in the
+// transport: an unsolicited peer cannot send a large message, or make its
+// transport keep large buffers, while another peer has a block in flight.
+BOOST_AUTO_TEST_CASE(solicited_grants_are_per_peer) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + uint64_t{1}};
+    SolicitedReplies granted;
+    SolicitedReplies unsolicited;
+    auto info{std::make_shared<WebSocketTransportInfo>()};
+    unsolicited.UseBudget(info->receive_budget);
+    WebSocketCodec codec{WebSocketCodec::Role::SERVER,
+                         P2PWebSocketCompression::NONE, info->receive_budget};
+    const uint64_t wire_before{codec.MaxWireMessageSize()};
+
+    CBlockHeader header;
+    header.nHeaderVersion = lotus::v2::kHeaderVersion;
+    granted.Grant(SolicitedReplyKind::BLOCK, uint256{header.GetHash()},
+                  MAX_SOLICITED_PAYLOAD_LENGTH,
+                  std::chrono::microseconds::max());
+    granted.OnSend(NetMsgType::GETUTXOSHARD, std::vector<uint8_t>(40, 0));
+    BOOST_CHECK(granted.Admits(NetMsgType::BLOCK, big));
+
+    BOOST_CHECK(!unsolicited.Admits(NetMsgType::BLOCK, big));
+    BOOST_CHECK(!unsolicited.Admits(NetMsgType::UTXOSHARD, big));
+    BOOST_CHECK_EQUAL(info->receive_budget->PayloadLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH);
+    BOOST_CHECK_EQUAL(codec.PlainMessageLimit(),
+                      MAX_PROTOCOL_MESSAGE_LENGTH +
+                          CMessageHeader::HEADER_SIZE);
+    BOOST_CHECK_EQUAL(codec.MaxWireMessageSize(), wire_before);
+
+    // Its own grant raises it.
+    unsolicited.Grant(SolicitedReplyKind::BLOCK, uint256{header.GetHash()},
+                      2 * MAX_PROTOCOL_MESSAGE_LENGTH,
+                      std::chrono::microseconds::max());
+    BOOST_CHECK_EQUAL(codec.PlainMessageLimit(),
+                      2 * MAX_PROTOCOL_MESSAGE_LENGTH +
+                          CMessageHeader::HEADER_SIZE);
+    BOOST_CHECK_GT(codec.MaxWireMessageSize(), wire_before);
+}
+
+// The deserializers bound each message by the peer's outstanding requests,
+// before reading its body.
+BOOST_AUTO_TEST_CASE(deserializer_admits_large_messages_only_when_solicited) {
+    const Config &config{GetConfig()};
+    const uint32_t big{MAX_PROTOCOL_MESSAGE_LENGTH + 1};
+    const auto header_bytes = [&](const char *type, uint32_t size) {
+        CMessageHeader hdr{config.GetChainParams().NetMagic(), type, size};
+        DataStream ss{};
+        ss << hdr;
+        return std::vector<uint8_t>(UCharCast(ss.data()),
+                                    UCharCast(ss.data()) + ss.size());
+    };
+    SolicitedReplies replies;
+    {
+        V1TransportDeserializer des{config, 0, &replies};
+        const auto bytes{header_bytes(NetMsgType::BLOCK, big)};
+        Span<const uint8_t> span{bytes};
+        BOOST_CHECK_LT(des.Read(config, span), 0);
+    }
+    {
+        V1TransportDeserializer des{config, 0, &replies};
+        const auto bytes{header_bytes(NetMsgType::BLOCK,
+                                      MAX_PROTOCOL_MESSAGE_LENGTH)};
+        Span<const uint8_t> span{bytes};
+        BOOST_CHECK_GT(des.Read(config, span), 0);
+    }
+    CBlockHeader header;
+    header.nHeaderVersion = lotus::v2::kHeaderVersion;
+    replies.SetBlockSize(uint256{header.GetHash()},
+                         MAX_SOLICITED_PAYLOAD_LENGTH);
+    replies.OnSend(NetMsgType::GETDATA,
+                   GetDataPayload({CInv{MSG_BLOCK, header.GetHash()}}));
+    {
+        V1TransportDeserializer des{config, 0, &replies};
+        const auto bytes{header_bytes(NetMsgType::BLOCK, big)};
+        Span<const uint8_t> span{bytes};
+        BOOST_CHECK_GT(des.Read(config, span), 0);
+    }
+    {
+        V1TransportDeserializer des{config, 0, &replies};
+        const auto bytes{header_bytes(NetMsgType::TX, big)};
+        Span<const uint8_t> span{bytes};
+        BOOST_CHECK_LT(des.Read(config, span), 0);
+    }
+
+    // A grant's bound is checked as soon as the header arrives.
+    SolicitedReplies bounded;
+    CBlockHeader sized;
+    sized.nHeaderVersion = lotus::v2::kHeaderVersion;
+    sized.SetSize(2 * MAX_PROTOCOL_MESSAGE_LENGTH);
+    const uint64_t bound{MaxBlockReplyBytes(sized.GetSize())};
+    bounded.Grant(SolicitedReplyKind::BLOCK, uint256{sized.GetHash()}, bound,
+                  std::chrono::microseconds::max());
+    {
+        V1TransportDeserializer des{config, 0, &bounded};
+        const auto bytes{header_bytes(NetMsgType::BLOCK, uint32_t(bound))};
+        Span<const uint8_t> span{bytes};
+        BOOST_CHECK_GT(des.Read(config, span), 0);
+    }
+    {
+        V1TransportDeserializer des{config, 0, &bounded};
+        const auto bytes{header_bytes(NetMsgType::BLOCK, uint32_t(bound + 1))};
+        Span<const uint8_t> span{bytes};
+        BOOST_CHECK_LT(des.Read(config, span), 0);
+    }
+}
+
+// The V1 receive buffer grows a socket read ahead of the copy, never past the
+// message. Near 2^32 the sum must not wrap: a wrapped size would shrink the
+// buffer below the bytes about to be copied.
+BOOST_AUTO_TEST_CASE(receive_buffer_growth_does_not_wrap_near_u32) {
+    const uint64_t size{MAX_SOLICITED_PAYLOAD_LENGTH};
+    BOOST_CHECK_EQUAL(NextReceiveBufferSize(1000, 0, 10), 1000U);
+    constexpr uint64_t ahead{SOCKET_RECEIVE_CHUNK};
+    BOOST_CHECK_EQUAL(NextReceiveBufferSize(size, 0, 10), 10U + ahead);
+    for (const uint64_t received :
+         {size - ahead - 100, size - ahead, size - ahead + 1,
+          uint64_t{0xFFFFFFFF} - ahead, size - 4096, size - 1}) {
+        const uint64_t incoming{std::min<uint64_t>(4096, size - received)};
+        const uint64_t grown{NextReceiveBufferSize(size, received, incoming)};
+        BOOST_CHECK_GE(grown, received + incoming);
+        BOOST_CHECK_LE(grown, size);
+    }
+}
+
+// Final pass: grants per kind are the requests of that kind this node keeps
+// in flight to one peer.
+BOOST_AUTO_TEST_CASE(grant_caps_follow_the_in_flight_caps) {
+    using K = SolicitedReplyKind;
+    BOOST_CHECK_EQUAL(SolicitedReplies::MaxGrants(K::BLOCK),
+                      size_t(MAX_BLOCKS_IN_TRANSIT_PER_PEER) + 1);
+    BOOST_CHECK_EQUAL(SolicitedReplies::MaxGrants(K::CMPCT_BLOCK),
+                      size_t(MAX_BLOCKS_IN_TRANSIT_PER_PEER) + 1);
+    BOOST_CHECK_EQUAL(SolicitedReplies::MaxGrants(K::BLOCK_TXN),
+                      SolicitedReplies::MaxGrants(K::CMPCT_BLOCK));
+    BOOST_CHECK_EQUAL(SolicitedReplies::MaxGrants(K::UTXO_SHARD),
+                      lotus::v2::kFastSyncShardCount);
+    BOOST_CHECK_EQUAL(SolicitedReplies::MaxGrants(K::BLOCK_UNDO), 1U);
+    BOOST_CHECK_EQUAL(SolicitedReplies::MAX_BLOCK_SIZES,
+                      SolicitedReplies::MaxGrants(K::BLOCK) +
+                          SolicitedReplies::MaxGrants(K::CMPCT_BLOCK));
+
+    SolicitedReplies replies;
+    for (size_t i = 0; i < 2 * lotus::v2::kFastSyncShardCount; ++i) {
+        replies.OnSend(NetMsgType::GETUTXOSHARD,
+                       BlockIdPayload(uint256::ONE, 35));
+    }
+    BOOST_CHECK_EQUAL(replies.Outstanding(), lotus::v2::kFastSyncShardCount);
+    replies.OnSend(NetMsgType::GETBLOCKUNDO, BlockIdPayload(uint256::ONE, 32));
+    replies.OnSend(NetMsgType::GETBLOCKUNDO, BlockIdPayload(uint256S("0x02"), 32));
+    BOOST_CHECK_EQUAL(replies.Outstanding(),
+                      lotus::v2::kFastSyncShardCount + 1);
+
+    // Committed sizes are kept for as many blocks as grants can name.
+    for (size_t i = 0; i <= SolicitedReplies::MAX_BLOCK_SIZES; ++i) {
+        replies.SetBlockSize(ArithToUint256(arith_uint256{i + 1}), 1000 + i);
+    }
+    BOOST_CHECK(!replies.KnownBlockSize(ArithToUint256(arith_uint256{1})));
+    BOOST_CHECK_EQUAL(*replies.KnownBlockSize(ArithToUint256(arith_uint256{2})),
+                      1001U);
+}
+
+// Final pass F4: with the block's body at hand, its undo is bounded by the
+// coins its inputs spend rather than by its size.
+BOOST_AUTO_TEST_CASE(undo_bound_uses_known_spent_coins) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + uint64_t{1}};
+    SolicitedReplies replies;
+    const uint256 id{uint256S("0x0d")};
+    const uint64_t size{100'000'000};
+    replies.SetBlockSize(id, size, /*spent_coins=*/10);
+    BOOST_CHECK_EQUAL(*replies.KnownSpentCoins(id), 10U);
+    const uint64_t undo{MaxBlockUndoReplyBytesForCoins(10)};
+    BOOST_CHECK_LT(undo, MaxBlockUndoReplyBytes(size));
+    replies.OnSend(NetMsgType::GETBLOCKUNDO, BlockIdPayload(id, 32));
+    BOOST_CHECK(replies.Admits(NetMsgType::BLOCKUNDO, undo));
+    BOOST_CHECK(!replies.Admits(NetMsgType::BLOCKUNDO, std::max(undo + 1, big)));
+    // Noting the size alone keeps the count; a different size drops it.
+    replies.SetBlockSize(id, size);
+    BOOST_CHECK_EQUAL(*replies.KnownSpentCoins(id), 10U);
+    replies.SetBlockSize(id, size + 1);
+    BOOST_CHECK(!replies.KnownSpentCoins(id));
+    // The count saturates at the undo codec's limit.
+    BOOST_CHECK_EQUAL(
+        MaxBlockUndoReplyBytesForCoins(std::numeric_limits<uint64_t>::max()),
+        MaxBlockUndoReplyBytesForCoins(lotus::v2::kMaxBlockUndoCoins));
+}
+
+// Final pass constants: the bounds' fixed parts are what the encoders write
+// (a count's CompactSize taken at its widest), and the smallest input is
+// what a default input serializes to.
+BOOST_AUTO_TEST_CASE(reply_bounds_match_the_encoders) {
+    BOOST_CHECK_EQUAL(MIN_SPENDING_INPUT_BYTES, ::GetSerializeSize(CTxIn{}));
+
+    lotus::v2::UtxoShardMessage shard;
+    shard.prefix_depth = lotus::v2::kMaxUtxoShardPrefixDepth;
+    shard.boundary_siblings.resize(lotus::v2::kMaxUtxoShardPrefixDepth -
+                                   lotus::v2::kMinUtxoShardPrefixDepth);
+    std::vector<uint8_t> out;
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(lotus::v2::EncodeUtxoShardMessage(shard, out, error),
+                          error);
+    const uint64_t coin{9 + lotus::v2::MAX_COIN_BYTES};
+    // One-byte coin count as encoded; nine at most.
+    BOOST_CHECK_EQUAL(MaxUtxoShardReplyBytes(),
+                      out.size() - 1 + 9 +
+                          lotus::v2::kMaxUtxoShardLeaves * coin);
+
+    lotus::v2::BlockUndoMessage undo;
+    out.clear();
+    BOOST_REQUIRE_MESSAGE(lotus::v2::EncodeBlockUndoMessage(undo, out, error),
+                          error);
+    // One-byte spent count; the swept count is left out when there are
+    // none, and nine bytes at most otherwise.
+    BOOST_CHECK_EQUAL(out.size(), 32U + 56 + 1);
+    // The bound allows the larger of the two monetary records.
+    BOOST_CHECK_EQUAL(MaxBlockUndoReplyBytesForCoins(0),
+                      32 + lotus::v2::MOVING_REFERENCE_MONETARY_BYTES + 9 + 9 +
+                          lotus::v2::MAX_EXPIRY_SWEEPS_PER_BLOCK * (coin + 9));
+}
+
+// Final pass F3: a block is requested only if one message can carry it.
+BOOST_AUTO_TEST_CASE(only_frameable_blocks_are_requested) {
+    BOOST_CHECK(CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH));
+    BOOST_CHECK(!CanFrameBlock(MAX_SOLICITED_PAYLOAD_LENGTH + 1));
+    BOOST_CHECK(!CanFrameBlock(std::numeric_limits<uint64_t>::max()));
+}
+
+// Final pass F5: a transport's in-transit count follows the messages the
+// deserializer will hold a grant for, whatever the frames looked like.
+BOOST_AUTO_TEST_CASE(frame_decoding_keeps_in_transit_balanced) {
+    const uint64_t big{MAX_PROTOCOL_MESSAGE_LENGTH + uint64_t{1}};
+    P2PReceiveBudget budget;
+    // Counted and large: stays counted until its header is read.
+    budget.LargeMessageStarted();
+    budget.FrameDecoded(/*counted=*/true, big);
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 1U);
+    budget.LargeMessageHeaderRead();
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 0U);
+    // Counted, decoded small: no header read will come.
+    budget.LargeMessageStarted();
+    budget.FrameDecoded(/*counted=*/true, 1000);
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 0U);
+    // Not counted (compressed), decoded large: counted now, so its header
+    // read does not take another message's count.
+    budget.FrameDecoded(/*counted=*/false, big);
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 1U);
+    budget.LargeMessageHeaderRead();
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 0U);
+    // Not counted, small: nothing.
+    budget.FrameDecoded(/*counted=*/false, 1000);
+    BOOST_CHECK_EQUAL(budget.LargeMessagesInTransit(), 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
