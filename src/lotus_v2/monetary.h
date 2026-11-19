@@ -31,7 +31,7 @@ struct MonetaryProfile {
 
 // The largest valid native amount, 2^62 atoms. It limits amounts, not
 // supply.
-inline constexpr uint64_t MAX_NATIVE_AMOUNT = uint64_t{1} << 62;
+inline constexpr uint64_t MAX_NATIVE_AMOUNT = MAX_AMOUNT;
 
 struct MonetaryOrdinaryTx {
     MonetaryInteger native_inputs{}; // independently resolved u128 aggregate
