@@ -13,11 +13,17 @@ reports.
 C14c: a spendable native output below DUST_LIMIT (546 atoms) is invalid, in
 the mempool and in a block; a burn output may hold zero and a token output
 one atom.
+
+C16a: every output amount, native or token, is at most MAX_MONEY = 2^62. An
+amount above it is refused with the range reason bad-txns-vout-toolarge,
+also from 2^63, which the node cannot hold as a signed amount and so cannot
+decode.
 """
 
 import struct
 
 from test_framework.messages import XEC, lotus_v2_branch_leaf, ser_compact_size
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.v7tx import regtest_native_address
@@ -70,6 +76,7 @@ class V2RejectReasonsTest(BitcoinTestFramework):
         self.mine(110)
         self.test_vm_failure_reason()
         self.test_native_output_minimum()
+        self.test_amount_range()
 
     def test_vm_failure_reason(self):
         self.log.info("A failing witness program is refused with its VM error")
@@ -125,7 +132,36 @@ class V2RejectReasonsTest(BitcoinTestFramework):
         node.sendrawtransaction(pay((DUST_LIMIT, 0), (0, IS_BURN)))
         self.mine()
 
+    def test_amount_range(self):
+        self.log.info("C16a: an amount above 2^62 fails with a range reason")
+        node = self.nodes[0]
+        txid, value = self.coinbase(21)
+        token_id = lotus_v2_branch_leaf(b"\x79\x4e")
+        for atoms in (MAX_MONEY + 1, 2**63 - 1, 2**63, 2**64 - 1):
+            for flags in (0, HAS_TOKEN):
+                out = struct.pack("<BQ", flags, atoms)
+                if flags:
+                    out += token_id
+                out += ser_compact_size(1) + self.root
+                out += ser_compact_size(1) + ser_compact_size(1) + ser_compact_size(0)
+                tx = v7(
+                    [spend_input(txid, 0, OP_TRUE)],
+                    [output(value - FEE, self.root), out],
+                )
+                assert_raises_rpc_error(
+                    -26, "bad-txns-vout-toolarge", node.sendrawtransaction, tx
+                )
+                try:
+                    [accept] = node.testmempoolaccept([tx])
+                    reason = accept["reject-reason"]
+                except JSONRPCException as e:
+                    assert_equal(e.error["code"], -26)
+                    reason = e.error["message"]
+                assert_equal(reason, "bad-txns-vout-toolarge")
 
+
+MAX_MONEY = 2**62
+HAS_TOKEN = 0x01
 DUST_LIMIT = 546
 IS_BURN = 0x02
 
