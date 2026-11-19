@@ -822,8 +822,8 @@ void SetupServerArgs(NodeContext &node) {
         strprintf(
             "Minimum work assumed to exist on a valid chain in hex "
             "(default: %s, testnet: %s)",
-            defaultChainParams->GetConsensus().nMinimumChainWork.GetHex(),
-            testnetChainParams->GetConsensus().nMinimumChainWork.GetHex()),
+            defaultChainParams->GetConsensus().nMinimumChainWork.GetNumericHex(),
+            testnetChainParams->GetConsensus().nMinimumChainWork.GetNumericHex()),
         ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY,
         OptionsCategory::OPTIONS);
     argsman.AddArg(

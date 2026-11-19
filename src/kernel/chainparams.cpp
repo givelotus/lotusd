@@ -97,7 +97,7 @@ static CBlock CreateGenesisBlock(uint64_t nTime, uint64_t nNonce,
  * both chains; nodes warn at startup while they are in use.
  *
  * - The coinbase answers Bitcoin's genesis headline and records the genesis
- *   block hash of the Lotus V1 network of the same type.
+ *   block hash of the Lotus V1 network of the same type, in digest order.
  * - A second transaction spends Bitcoin's genesis coinbase output
  *   (4a5e1e4b...a33b:0) and pays the 50 coins back to Satoshi's genesis key.
  *   Genesis transactions are never validated or added to the coin set, so it
@@ -131,8 +131,8 @@ static CBlock CreateLotusV2GenesisBlock(const char *pszTimestamp,
     returnToSender.nVersion = 1;
     returnToSender.vin.resize(1);
     returnToSender.vin[0].prevout =
-        COutPoint(TxId(uint256S("4a5e1e4baab89f3a32518a88c31bc87f618f76673e2c"
-                                "c77ab2127b7afdeda33b")),
+        COutPoint(TxId(uint256S("3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a"
+                                "51323a9fb8aa4b1e5e4a")),
                   0);
     returnToSender.vin[0].scriptSig =
         CScript() << MessageBytes(
@@ -207,7 +207,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = NumericUint256S(
             "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -263,7 +263,7 @@ public:
             // 2026-10-19T00:00:00Z
             genesis = CreateLotusV2GenesisBlock(
                 "19/Oct/2026 Chancellor on brink of second Lotus",
-                "000000000abc0cde58ee7e919d3d4de183e6844add1fd5d14b4eac89d958f470",
+                "70f458d989ac4e4bd1d51fdd4a84e683e14d3d9d917eee58de0cbc0a00000000",
                 1792368000, MAINNET_GENESIS_NONCE, V2_GENESIS_BITS);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
@@ -310,7 +310,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = NumericUint256S(
             "00007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -362,7 +362,7 @@ public:
             // 2026-10-19T00:00:00Z
             genesis = CreateLotusV2GenesisBlock(
                 "19/Oct/2026 testnet: Chancellor on brink of second Lotus",
-                "00000000080a6c9633aae9d24b9acda10d7e6b028e7aa714069798d18ca7bad1",
+                "d1baa78cd198970614a77a8e026b7e0da1cd9a4bd2e9aa33966c0a0800000000",
                 1792368000, TESTNET_GENESIS_NONCE, V2_GENESIS_BITS);
             consensus.hashGenesisBlock = genesis.GetHash();
         }
@@ -406,7 +406,7 @@ public:
         consensus.BIP65Height = 0;
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
-        consensus.powLimit = uint256S(
+        consensus.powLimit = NumericUint256S(
             "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         // two weeks
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60;
@@ -426,7 +426,7 @@ public:
         consensus.defaultTreasuryOutputs = RegtestDefaultTreasuryOutputs();
 
         // The best chain should have at least this much work.
-        consensus.nMinimumChainWork = uint256S("0x00");
+        consensus.nMinimumChainWork = NumericUint256S("0x00");
 
         // By default assume that the signatures in ancestors of this block are
         // valid.
@@ -461,11 +461,11 @@ public:
             consensus.hashGenesisBlock = genesis.GetHash();
         }
         assert(consensus.hashGenesisBlock ==
-               uint256S("0x1974af31d01f0a6fdc73ce1d3cd26074a3581bf5fdb137bcff9"
-                        "6739339917afe"));
+               uint256S("0xfe7a9139937396ffbc37b1fdf51b58a37460d23c1dce73dc6f0"
+                        "a1fd031af7419"));
         assert(genesis.hashMerkleRoot ==
-               uint256S("0xd86beda111bd93324dfc040250695a631a1f4c58bcfc2b6cfc9e"
-                        "0e63e4cf156b"));
+               uint256S("0x6b15cfe4630e9efc6c2bfcbc584c1f1a635a69500204fc4d3293"
+                        "bd11a1ed6bd8"));
 
         //! Regtest mode doesn't have any fixed seeds.
         vFixedSeeds.clear();
@@ -482,20 +482,20 @@ public:
         m_assumeutxo_data = {
             {.height = 110,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0x9f41ce5346967a32a7f973fe7251a9b1c91bcab34ce946ab544f5a15b846b96b")},
+                 AssumeutxoHash{uint256S("0x6bb946b8155a4f54ab46e94cb3ca1bc9b1a95172fe73f9a7327a964653ce419f")},
              .m_chain_tx_count = 111,
              .blockhash =
-                 BlockHash{uint256S("0x63c7c0802e933c874f5c395cb7b1784e5afd917808418aa17ab4affd3d3725b4")},
+                 BlockHash{uint256S("0xb425373dfdafb47aa18a41087891fd5a4e78b1b75c395c4f873c932e80c0c763")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 5'000'000'000, lotus::v2::Hash{2}, 58912}},
             {// For use by test/functional/feature_assumeutxo.py
              .height = 299,
              .hash_serialized =
-                 AssumeutxoHash{uint256S("0xe3592bbdfc2553ff452de159b71ea0b7967f"
-                                         "592f743f96abc7112af58da4ec5d")},
+                 AssumeutxoHash{uint256S("0x5deca48df52a11c7ab963f742f597f96b7a0"
+                                         "1eb759e12d45ff5325fcbd2b59e3")},
              .m_chain_tx_count = 334,
              .blockhash =
-                 BlockHash{uint256S("0x70b402cfa26aa48c092adf6e46b0cf24864f"
-                                    "d291e75c739c0ebc08b682227bd1")},
+                 BlockHash{uint256S("0xd17b2282b608bc0e9c735ce791d24f8624cf"
+                                    "b0466edf2a098ca46aa2cf02b470")},
              .native_monetary_state = lotus::v2::MonetaryState{0, 5'000'000'000, lotus::v2::Hash{2}, 49064}},
         };
 

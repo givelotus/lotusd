@@ -96,7 +96,7 @@ class ChronikQueueBackpressureTest(BitcoinTestFramework):
         node.syncwithvalidationinterfacequeue()
         unconfirmed = chronik.unconfirmed_txs().ok()
         assert_equal(
-            sorted(tx.txid[::-1].hex() for tx in unconfirmed.txs),
+            sorted(tx.txid.hex() for tx in unconfirmed.txs),
             sorted(tx.txid_hex for tx in txs),
         )
         for tx in txs:
