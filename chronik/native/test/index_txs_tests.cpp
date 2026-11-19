@@ -166,4 +166,38 @@ BOOST_AUTO_TEST_CASE(test_insert_txs) {
     BOOST_CHECK_EQUAL(mem_data.stats.n_total, 7U);
 }
 
+// A V2 block file can pass 4 GiB: transaction and undo positions are u64
+// (they were u32, and a position past 4 GiB read back truncated).
+BOOST_AUTO_TEST_CASE(positions_above_u32_roundtrip) {
+    TestDb db("wide-txs");
+    const TxWriter writer(*db);
+    TxsMemData mem;
+    std::vector<TxEntry> entries(2);
+    entries[0].txid = TxIdNum(1);
+    entries[0].data_pos = (uint64_t{1} << 33) + 5;
+    entries[0].is_coinbase = true;
+    entries[1].txid = TxIdNum(2);
+    entries[1].data_pos = (uint64_t{1} << 40) + 7;
+    entries[1].undo_pos = (uint64_t{1} << 36) + 9;
+    auto txn = db->BeginWrite();
+    writer.Insert(*txn, BlockTxs{entries, 0}, mem);
+    txn->Commit();
+    auto read = db->BeginRead();
+    const TxReader reader(*db, *read);
+    // Compared with the constants: a narrow field truncates both sides.
+    const uint64_t data_pos[] = {(uint64_t{1} << 33) + 5,
+                                 (uint64_t{1} << 40) + 7};
+    const uint64_t undo_pos[] = {0, (uint64_t{1} << 36) + 9};
+    for (size_t i = 0; i < entries.size(); ++i) {
+        auto found = reader.TxByTxNum(i);
+        BOOST_REQUIRE(found);
+        BOOST_CHECK_EQUAL(found->entry.data_pos, data_pos[i]);
+        BOOST_CHECK_EQUAL(found->entry.undo_pos, undo_pos[i]);
+        BOOST_CHECK(!found->entry.is_coinbase == (i == 1));
+    }
+    BOOST_CHECK_EQUAL(
+        DeserializeSerTx(SerializeSerTx(ToSerTx(entries[1]))).undo_pos,
+        undo_pos[1]);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
