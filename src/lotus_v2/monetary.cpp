@@ -28,10 +28,14 @@ uint64_t AsU64(const Int &value, const char *name) {
 Int WorkInteger(const Hash &work);
 void ValidateProfile(const MonetaryProfile &p) {
     Require(WorkInteger(p.genesis_work) != 0, "zero genesis work anchor");
-    Require(p.genesis_tail >= p.tail_min && p.genesis_tail <= p.tail_max, "genesis tail anchor bounds");
-    Require(p.tail_min > 0 && p.tail_min <= p.tail_max, "tail bounds");
+    // P06: W_g < 2^128, so P05's subsidy-index radicands fit u384. (Not
+    // against U128: profiles are validated during static initialization,
+    // possibly before this file's constants are.)
+    Require((WorkInteger(p.genesis_work) >> 128) == 0,
+            "genesis work anchor width");
+    Require(p.genesis_tail > 0, "zero genesis tail anchor");
+    Require(p.genesis_tail <= MAX_NATIVE_AMOUNT, "genesis tail above MAX_MONEY");
     Require(p.min_fee_per_kb > 0, "byte fee rate");
-    Require(p.tail_max <= MAX_NATIVE_AMOUNT, "tail maximum above MAX_MONEY");
 }
 Int WorkInteger(const Hash &work) {
     Int value = 0;
@@ -86,18 +90,21 @@ uint64_t AbsoluteTail(const MonetaryProfile &profile, const MonetaryInteger &wor
     ValidateProfile(profile);
     Range(work, U256, "work width");
     Require(work != 0, "zero work");
+    // T_g < 2^63 and W < 2^256, so the numerator fits 382 bits.
     Int numerator = Int(profile.genesis_tail) * profile.genesis_tail * work;
     Range(numerator, U384, "tail numerator width");
-    Int raw = Isqrt(numerator / WorkInteger(profile.genesis_work));
-    return AsU64(std::min(Int(profile.tail_max), std::max(Int(profile.tail_min), raw)), "tail width");
+    const Int tail = Isqrt(numerator / WorkInteger(profile.genesis_work));
+    // TODO(constants audit X16): the spec does not yet say what happens when
+    // T(W) exceeds u64 (W above about 2.4e21 W_g on Set A). This throws, so
+    // such a parent has no valid child. A tail above MAX_MONEY (W above about
+    // 1.5e20 W_g) already makes BlockSubsidy throw.
+    return AsU64(tail, "tail width");
 }
 
 uint64_t BlockSubsidy(const MonetaryProfile &profile,
                       const MonetaryState &parent) {
     ValidateProfile(profile);
     ValidateState(parent);
-    Require(parent.tail_subsidy >= profile.tail_min &&
-            parent.tail_subsidy <= profile.tail_max, "parent tail bounds");
     const uint64_t paid_tail =
         AbsoluteTail(profile, WorkInteger(parent.prev_work));
     Require(parent.tail_subsidy == paid_tail, "parent cached tail mismatch");
@@ -111,24 +118,20 @@ uint64_t BlockSubsidy(const MonetaryProfile &profile,
     return subsidy.convert_to<uint64_t>();
 }
 
-bool WithinIssuanceBound(const MonetaryProfile &profile,
-                         uint64_t initial_reserve) {
-    return Int(initial_reserve) +
-               Int(ISSUANCE_BOUND_BLOCKS) * profile.tail_max <
-           MAX_NATIVE_AMOUNT;
-}
-
 MonetaryState InitializeMonetaryGenesis(const MonetaryProfile &profile,
                                          const MonetaryState &initial,
                                          uint64_t coinbase_native_value) {
     ValidateProfile(profile);
     ValidateState(initial);
     Require(coinbase_native_value == 0, "genesis native issuance");
-    Require(WithinIssuanceBound(profile, initial.bootstrap_reserve),
-            "issuance bound reaches MAX_MONEY");
-    Require(initial.tail_subsidy >= profile.tail_min &&
-            initial.tail_subsidy <= profile.tail_max, "initial tail bounds");
     Require(initial.tail_subsidy == profile.genesis_tail && initial.prev_work == profile.genesis_work, "genesis anchor mismatch");
+    // P06 (C16a): max(1, R_0 >> k_boot) + T_g <= MAX_MONEY, so block 1's
+    // subsidy is in MoneyRange.
+    Require(Int(std::max<uint64_t>(1, ShiftU64(initial.bootstrap_reserve,
+                                                profile.boot_shift))) +
+                    profile.genesis_tail <=
+                MAX_NATIVE_AMOUNT,
+            "genesis subsidy above MAX_MONEY");
     return initial; // Genesis does not advance R, T, W or E.
 }
 

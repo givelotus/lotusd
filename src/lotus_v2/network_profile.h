@@ -18,7 +18,7 @@ namespace lotus::v2 {
  * place a network's values are written down; the node, the mempool and block
  * building all read them from here.
  *
- * Issuance: R_0, k_boot, T_g, T_min, T_max and W_g. Resources:
+ * Issuance: R_0, k_boot, T_g and W_g. Resources:
  * S_tx_knee, w, E_0, E_min, S_linear, S_quad, the cu weights and C_envelope.
  *
  * A field that is std::nullopt is a constant the specification hasn't fixed
@@ -31,8 +31,6 @@ struct NetworkMonetaryConstants {
     uint64_t bootstrap_reserve; // R_0, atoms
     uint32_t boot_shift;        // k_boot
     uint64_t genesis_tail;      // T_g, atoms
-    uint64_t tail_min;          // T_min, atoms
-    uint64_t tail_max;          // T_max, atoms
     Hash genesis_work;          // W_g, little-endian
 
     std::optional<uint32_t> tx_knee_shift; // S_tx_knee
@@ -70,15 +68,9 @@ constexpr Hash WorkFromU64(uint64_t work) {
 }
 
 /**
- * T_max as a multiple of T_g. The cap is still under discussion with the
- * owner; removing it changes this constant and the tests that pin it.
- */
-inline constexpr uint64_t SET_A_TAIL_MAX_MULTIPLE = 32;
-
-/**
  * Set A, the launch issuance (issuance calibration note), approved by the
- * owner except for the T_max cap above. S_tx_knee = 17 and w = 10 are the
- * specification's candidates. The fee floor and dust limit are the owner's:
+ * owner. The tail follows work with no clip: there is no T_min or T_max.
+ * S_tx_knee = 17 and w = 10 are the specification's candidates. The fee floor and dust limit are the owner's:
  * the specification's original 1000 atoms/kB and 546 atoms, as on regtest.
  * The stake dust and quorum are the owner's 100,000 and 10,000,000 XPI.
  * E_0 = E_min = 2^34 cu and the 2,000-atom cleaning-crew reward are the
@@ -89,8 +81,6 @@ inline constexpr NetworkMonetaryConstants MainnetMonetaryConstants{
     /*bootstrap_reserve=*/157'286'400'000'000'000, // 157,286,400,000 XPI
     /*boot_shift=*/20,
     /*genesis_tail=*/378'000'000,                 // 378 XPI
-    /*tail_min=*/94'500'000,                      // 94.5 XPI
-    /*tail_max=*/SET_A_TAIL_MAX_MULTIPLE * 378'000'000, // 12,096 XPI
     /*genesis_work=*/WorkFromU64(1'800'000'641'450'944), // bits 0x1a280830
     /*tx_knee_shift=*/17, // candidate
     /*ema_shift=*/10,     // candidate
@@ -117,16 +107,16 @@ inline constexpr NetworkMonetaryConstants TestnetMonetaryConstants = [] {
  * The regtest variant of the development profile, stated in
  * docs/lotus-v2/development-profile.md ("Regtest variant"). It keeps the
  * development knee, EMA and burn shifts and its fee and dust floors, has no
- * bootstrap reserve, and pays a flat tail of 5,000 XPI, the 5,000,000,000
- * atoms regtest blocks have always paid. Its cost model is the stand-ins.
+ * bootstrap reserve, and pays a tail of 5,000 XPI, the 5,000,000,000 atoms
+ * regtest blocks have always paid: regtest does not retarget, so its work,
+ * and with it the tail, stays at the genesis anchor. Its cost model is the
+ * stand-ins.
  */
 inline constexpr NetworkMonetaryConstants RegtestMonetaryConstants{
     "regtest",
     /*bootstrap_reserve=*/0,
     /*boot_shift=*/20,
     /*genesis_tail=*/5'000'000'000,
-    /*tail_min=*/5'000'000'000,
-    /*tail_max=*/5'000'000'000,
     /*genesis_work=*/WorkFromU64(2), // bits 0x207fffff
     /*tx_knee_shift=*/17,
     /*ema_shift=*/10,
@@ -177,8 +167,6 @@ ResolveMonetaryProfile(const NetworkMonetaryConstants &c) {
                             *c.ema_min,
                             *c.linear_shift,
                             *c.quad_shift,
-                            c.tail_min,
-                            c.tail_max,
                             c.dust_limit,
                             c.min_fee_per_kb,
                             c.genesis_tail,
