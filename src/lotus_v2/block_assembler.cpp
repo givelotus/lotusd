@@ -90,7 +90,12 @@ LocalBlockBuildResult BuildLocalDiskBlockTemplate(
                         [](const auto &path) { return path.size() > MAX_OUTPUT_BRANCHES; })) {
             error = "local coinbase destination shape"; return Result::InvalidTransactions;
         }
-        Output destination = supplied_destination; destination.value = 0;
+        // The quote claims DUST_LIMIT, the least a spendable coinbase output
+        // may hold (C14c); the final claim adds what the quote leaves.
+        if (request.max_claim < op.dust_limit) {
+            error = "local coinbase claim below dust limit"; return Result::InvalidTransactions;
+        }
+        Output destination = supplied_destination; destination.value = op.dust_limit;
         if (destination.HasToken() || destination.IsBurn()) {
             error = "local coinbase destination must be native and spendable"; return Result::InvalidTransactions;
         }
@@ -129,11 +134,13 @@ LocalBlockBuildResult BuildLocalDiskBlockTemplate(
             error = "local quote framing mismatch"; return Result::Inconclusive;
         }
         // AdvanceMonetary already checked all entitlement, token/fee burn and
-        // cost arithmetic. With zero coinbase outputs actual_underclaim is the
-        // complete entitlement; explicit policy may claim less than available.
+        // cost arithmetic. With a coinbase output of DUST_LIMIT,
+        // actual_underclaim is the entitlement less DUST_LIMIT; explicit
+        // policy may claim less than available.
         const MonetaryInteger available = quote.monetary.actual_underclaim - quote.monetary.required_underclaim;
         if (available < 0) { error = "local monetary quote inconsistent"; return Result::Inconclusive; }
-        const MonetaryInteger capped = std::min(available, MonetaryInteger(request.max_claim));
+        const MonetaryInteger capped =
+            std::min(MonetaryInteger(available + op.dust_limit), MonetaryInteger(request.max_claim));
         if (capped < 0 || capped > std::numeric_limits<uint64_t>::max()) {
             error = "local coinbase claim width"; return Result::Inconclusive;
         }
@@ -146,7 +153,7 @@ LocalBlockBuildResult BuildLocalDiskBlockTemplate(
         if (!SameParent(quote, final) || store.Metadata() != before || store.Root() != parent_root) {
             error = "local parent changed between previews"; return Result::StaleParent;
         }
-        if (!SameQuoteShape(quote, final, claim)) {
+        if (!SameQuoteShape(quote, final, claim - op.dust_limit)) {
             error = "local coinbase claim changed cost or monetary quote"; return Result::Inconclusive;
         }
         LocalBlockTemplate built; built.preview = std::move(final);
