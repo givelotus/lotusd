@@ -506,7 +506,7 @@ private:
             if (!Value(value, depth)) {
                 return false;
             }
-            node.obj.emplace_back(std::move(key), std::move(value));
+            node.obj.push_back({std::move(key), std::move(value)});
             SkipWs();
             if (AtEnd()) {
                 return false;
