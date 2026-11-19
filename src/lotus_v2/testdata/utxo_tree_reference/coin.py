@@ -27,9 +27,11 @@ UTXO_MAX_LIFESPAN_BLOCKS = 21024000
 UTXO_RENT_ATOMS_PER_BLOCK = 1
 U64_MAX = (1 << 64) - 1
 OUTPUT_PROFILE = Profile(16, 16, 844, 8192)
-# 868 bytes without the 17-byte version and provenance suffix; 900 with HAS_STATE.
-MAX_COIN_BYTES = 885
-MAX_COIN_BYTES_WITH_STATE = 917
+# P05's native coin bounds (MAX_NATIVE_COIN_BYTES in sparse_state.h): 917,
+# and 885 without a state root. P02's MAX_COIN_BYTES (10,085) also covers
+# coins holding a legacy output, which this reference does not encode.
+MAX_NATIVE_STATELESS_COIN_BYTES = 885
+MAX_NATIVE_COIN_BYTES = 917
 
 
 def fee_per_output(fee: int, spendable_outputs: int) -> int:
@@ -86,8 +88,8 @@ class CoinRecord:
             + self.fee_per_output.to_bytes(8, "little")
             + self.expiration_height.to_bytes(8, "little")
         )
-        if len(record) > (MAX_COIN_BYTES_WITH_STATE if self.output.flags & 4 else MAX_COIN_BYTES):
-            raise ValueError("coin encoding exceeds MAX_COIN_BYTES")
+        if len(record) > (MAX_NATIVE_COIN_BYTES if self.output.flags & 4 else MAX_NATIVE_STATELESS_COIN_BYTES):
+            raise ValueError("coin encoding exceeds MAX_NATIVE_COIN_BYTES")
         return record
 
 
