@@ -264,7 +264,9 @@ void ChecksigSpendConnectsAndMutationRestoresParent(bool keyhash_template = fals
     std::string error;
     Check(!Connect(world, mutated, profile, discarded, error),
           "mutated CHECKSIG signature was accepted");
-    Check(error == "witness VM invalid/unsupported: CHECKSIG NULLFAIL",
+    // P01: a failing signature pushes false, so the spend ends on a false
+    // final stack.
+    Check(error == "witness VM invalid/unsupported: unclean final stack",
           "mutated CHECKSIG rejection: " + error);
     ExpectParent(world, parent, "mutated signature");
 
