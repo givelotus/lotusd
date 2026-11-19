@@ -3474,9 +3474,6 @@ static RPCHelpMan setfastsyncpivot() {
             Chainstate &active_chainstate = chainman.ActiveChainstate();
 
             const BlockHash block_hash(ParseHashV(request.params[0], "blockhash"));
-            // The most coins the block's inputs can spend; the peel checks
-            // the exact count.
-            uint64_t max_spent{0};
             {
                 LOCK(cs_main);
                 const CBlockIndex *pindex =
