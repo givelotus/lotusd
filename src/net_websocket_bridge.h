@@ -130,7 +130,10 @@ void ConfigureP2PWebSocket(WS &ws, beast::role_type role,
     ws.set_option(timeout);
     ws.binary(true);
     ws.auto_fragment(false);
-    ws.read_message_max(P2PZstdMaxWireSize(GetP2PWebSocketMessageSizeLimit()));
+    // Wire bytes up to what one P2P message can frame. The bridge reads a
+    // message in chunks and bounds it by the peer's own receive budget
+    // (PumpWebSocketToLocal); the deserializer checks it exactly.
+    ws.read_message_max(P2PZstdMaxWireSize(GetP2PMessageFramingLimit()));
     websocket::permessage_deflate pmd;
     pmd.server_enable =
         enable_permessage_deflate && role == beast::role_type::server;
@@ -213,65 +216,101 @@ PumpLocalToWebSocket(LocalSocket &local, WS &ws, P2PZstdSession *zstd,
     }
 }
 
-/** peer -> CConnman: receive messages, (decompress,) write P2P bytes */
+/**
+ * peer -> CConnman: receive messages, (decompress,) write P2P bytes.
+ *
+ * Bytes are forwarded as they arrive, never buffered as a whole message, and
+ * each message is bounded, on the wire and decompressed, by the peer's
+ * P2PReceiveBudget as it stands when the message starts: what this node has
+ * asked this peer for, not any other peer (large-block transfer design §6.3).
+ * The deserializer then checks the exact size against the peer's grants.
+ */
 template <typename WS>
 asio::awaitable<void>
 PumpWebSocketToLocal(WS &ws, LocalSocket &local, P2PZstdSession *zstd,
                      WebSocketTransportInfo &info, bool masked) {
-    beast::flat_buffer buffer;
-    std::vector<std::vector<uint8_t>> chunks;
+    // Compressed input is decoded in slices, and each slice's output written
+    // before the next is decoded. A zstd block (at most ZSTD_BLOCKSIZE_MAX
+    // out) takes at least its 3-byte header and a byte in, so a slice this
+    // size never expands past what any peer may send unasked.
+    constexpr size_t ZSTD_MIN_BLOCK_BYTES{3 + 1};
+    constexpr size_t DECOMPRESS_SLICE{
+        MAX_PROTOCOL_MESSAGE_LENGTH / ZSTD_BLOCKSIZE_MAX * ZSTD_MIN_BLOCK_BYTES};
+    static_assert(DECOMPRESS_SLICE / ZSTD_MIN_BLOCK_BYTES * ZSTD_BLOCKSIZE_MAX <=
+                  MAX_PROTOCOL_MESSAGE_LENGTH);
+    std::vector<uint8_t> in(MAX_BRIDGE_CHUNK);
+    std::vector<uint8_t> plain;
+    bool message_start{true};
+    uint64_t plain_limit{0};
+    uint64_t wire_limit{0};
+    uint64_t wire{0};
+    uint64_t payload_size{0};
     while (true) {
-        // Existing peers follow a changed/adaptive block limit on each read.
-        const uint64_t plain_limit{GetP2PWebSocketMessageSizeLimit()};
-        ws.read_message_max(P2PZstdMaxWireSize(plain_limit));
-        auto [rec, n] =
-            co_await ws.async_read(buffer, asio::as_tuple(asio::use_awaitable));
+        auto [rec, n] = co_await ws.async_read_some(
+            asio::buffer(in), asio::as_tuple(asio::use_awaitable));
         if (rec) {
             co_return;
         }
-        const auto data{buffer.cdata()};
-        const Span<const uint8_t> message{
-            static_cast<const uint8_t *>(data.data()), data.size()};
-        size_t payload_size{0};
+        if (message_start) {
+            plain_limit = info.receive_budget->MessageLimit();
+            wire_limit = zstd ? P2PZstdMaxWireSize(plain_limit) : plain_limit;
+            wire = 0;
+            payload_size = 0;
+            message_start = false;
+        }
+        wire += n;
+        if (wire > wire_limit) {
+            LogDebug(BCLog::NET, "P2P WebSocket message too large\n");
+            co_return;
+        }
+        const Span<const uint8_t> got{in.data(), n};
         if (zstd) {
-            chunks.clear();
-            try {
-                zstd->DecompressFrame(message, [&](Span<const uint8_t> c) {
-                    if (c.size() > plain_limit - payload_size) {
-                        throw std::runtime_error("decompressed message too large");
-                    }
-                    payload_size += c.size();
-                    chunks.emplace_back(c.begin(), c.end());
-                });
-            } catch (const std::exception &e) {
-                LogDebug(BCLog::NET, "P2P WebSocket zstd error: %s\n",
-                         e.what());
-                co_return;
-            }
-            for (const auto &chunk : chunks) {
-                auto [wec, wn] = co_await asio::async_write(
-                    local, asio::buffer(chunk),
-                    asio::as_tuple(asio::use_awaitable));
-                if (wec) {
+            for (size_t off{0}; off < n;) {
+                const size_t take{std::min(DECOMPRESS_SLICE, n - off)};
+                plain.clear();
+                bool bad{false};
+                try {
+                    zstd->DecompressFrame(
+                        got.subspan(off, take), [&](Span<const uint8_t> c) {
+                            if (c.size() > plain_limit - payload_size) {
+                                throw std::runtime_error(
+                                    "decompressed message too large");
+                            }
+                            payload_size += c.size();
+                            plain.insert(plain.end(), c.begin(), c.end());
+                        });
+                } catch (const std::exception &e) {
+                    LogDebug(BCLog::NET, "P2P WebSocket zstd error: %s\n",
+                             e.what());
+                    bad = true;
+                }
+                if (bad) {
                     co_return;
+                }
+                off += take;
+                if (!plain.empty()) {
+                    auto [wec, wn] = co_await asio::async_write(
+                        local, asio::buffer(plain),
+                        asio::as_tuple(asio::use_awaitable));
+                    if (wec) {
+                        co_return;
+                    }
                 }
             }
         } else {
-            if (data.size() > plain_limit) {
-                LogDebug(BCLog::NET, "P2P WebSocket message too large\n");
-                co_return;
-            }
+            payload_size += n;
             auto [wec, wn] = co_await asio::async_write(
-                local, asio::buffer(data), asio::as_tuple(asio::use_awaitable));
+                local, asio::buffer(got.data(), got.size()),
+                asio::as_tuple(asio::use_awaitable));
             if (wec) {
                 co_return;
             }
-            payload_size = data.size();
         }
-        CountRecv(info, payload_size,
-                  message.size() +
-                      WebSocketFrameHeaderSize(message.size(), masked));
-        buffer.consume(buffer.size());
+        if (ws.is_message_done()) {
+            CountRecv(info, payload_size,
+                      wire + WebSocketFrameHeaderSize(wire, masked));
+            message_start = true;
+        }
     }
 }
 
