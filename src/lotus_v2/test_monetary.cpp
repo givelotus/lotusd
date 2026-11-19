@@ -274,6 +274,27 @@ void MixedTokenBurnAdapter() {
     Check(result.spendable_supply_delta == -1017,
           "token burn does not destroy native token units");
 }
+void StateOnlyRecurrence() {
+    auto parent = State(9, 200, 9, 4);
+    parent.history_root[0] = 0x7a;
+
+    // Cost 128 yields a 576-atom burn requirement. This is affordable by the
+    // actual block's 900-atom fee, but the subsidy alone is only 202 atoms.
+    const auto validated = Step(parent, {{1000, 100, 1, 0, 0}},
+                                0, 0, 128, 128, 36);
+    const MonetaryState expected = State(7, 400, 36, 35);
+    Check(validated.state == expected, "validated high-cost recurrence");
+    Check(AdvanceMonetaryRecord(P, parent, 36, 128) == expected,
+          "state-only recurrence has no artificial fee or coinbase");
+    Reject([&] { AdvanceMonetaryRecord(P, parent, 0, 128); },
+           "state-only recurrence rejects zero work");
+    Reject([&] { AdvanceMonetaryRecord(P, parent, 36, Int(1) << 129); },
+           "state-only recurrence rejects oversized cost");
+    --parent.tail_subsidy;
+    Reject([&] { AdvanceMonetaryRecord(P, parent, 36, 128); },
+           "state-only recurrence rejects inconsistent authenticated parent");
+}
+
 void IndexedFees() {
     const FeeIndex raised{450, Hash{9}}; // I = 9/4.
     const FeeIndex reduced{200, Hash{36}}; // I = 1/4.
@@ -419,6 +440,7 @@ int main(int argc, char **argv) {
         ShareBasisAndBounty();
         NativeTransactionAdapter();
         MixedTokenBurnAdapter();
+        StateOnlyRecurrence();
         IndexedFees();
         std::cout << "monetary arithmetic checks passed\n";
     } catch (const std::exception &e) {
