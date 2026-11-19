@@ -1648,6 +1648,72 @@ BOOST_AUTO_TEST_CASE(smt_node_pure_v7_and_legacy_adapter) {
     BOOST_CHECK(looked_up->vBranches == v7_cb.vout[0].vBranches);
 }
 
+BOOST_AUTO_TEST_CASE(lookup_v2_smt_coin_follows_split_depths) {
+    // The UTXO tree is a Patricia tree: an interior node branches on the key
+    // bit at its own split depth, not at its distance from the root.
+    // LookupV2SmtCoin (gettxout's snapshot read) must find every coin
+    // SmtFind finds, in a tree that skips depths.
+    lotus::v2::Output output;
+    output.value = 5000;
+    output.branches.emplace_back();
+    output.branches[0].fill(0x11);
+    output.paths = {{0}};
+    std::shared_ptr<const lotus::v2::SmtNode> root;
+    std::vector<COutPoint> outpoints;
+    std::mt19937_64 rng(0x5eed);
+    for (uint32_t i = 0; i < 64; ++i) {
+        lotus::v2::Hash txid{};
+        for (size_t b = 0; b < txid.size(); b += 8) {
+            const uint64_t word = rng();
+            std::memcpy(txid.data() + b, &word, 8);
+        }
+        BOOST_REQUIRE(lotus::v2::SmtInsert(
+            root, lotus::v2::Coin{{txid, i % 3}, output, 100 + i, 1700000000,
+                                  i % 2 == 0}));
+        uint256 id;
+        std::memcpy(id.begin(), txid.data(), 32);
+        outpoints.emplace_back(TxId(id), i % 3);
+    }
+
+    // The tree must skip at least one depth, or the walk is not exercised.
+    size_t skipped = 0;
+    std::vector<std::pair<const lotus::v2::SmtNode *, unsigned>> stack{
+        {root.get(), 0}};
+    while (!stack.empty()) {
+        const auto [node, expected] = stack.back();
+        stack.pop_back();
+        if (!node || node->IsLeaf()) continue;
+        skipped += node->depth != expected;
+        for (const auto &c : node->child) {
+            stack.emplace_back(c.get(), node->depth + 1);
+        }
+    }
+    BOOST_REQUIRE_GT(skipped, 0U);
+
+    size_t missed = 0;
+    for (size_t i = 0; i < outpoints.size(); ++i) {
+        lotus::v2::Outpoint op{};
+        std::memcpy(op.tx_id.data(), outpoints[i].GetTxId().begin(), 32);
+        op.index = outpoints[i].GetN();
+        BOOST_REQUIRE(lotus::v2::SmtFind(root, op));
+        uint32_t height = 0;
+        bool coinbase = false;
+        const auto found =
+            LookupV2SmtCoin(root, outpoints[i], &height, &coinbase);
+        if (!found) {
+            ++missed;
+            continue;
+        }
+        BOOST_CHECK_EQUAL(height, 100 + i);
+        BOOST_CHECK_EQUAL(coinbase, i % 2 == 0);
+        BOOST_CHECK_EQUAL(found->nValue, 5000 * SATOSHI);
+    }
+    BOOST_CHECK_EQUAL(missed, 0U);
+    // An absent outpoint whose txid is a present one's stays absent.
+    BOOST_CHECK(!LookupV2SmtCoin(root, COutPoint(outpoints[0].GetTxId(), 5),
+                                 nullptr, nullptr));
+}
+
 BOOST_FIXTURE_TEST_CASE(mempool_overlay_tracks_admission_removal_and_tip, TestingSetup) {
     auto &pool = *Assert(m_node.mempool);
     LOCK2(cs_main, pool.cs);
