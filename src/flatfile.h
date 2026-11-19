@@ -13,7 +13,9 @@
 
 struct FlatFilePos {
     int nFile{-1};
-    unsigned int nPos{0};
+    //! Byte offset in the file. 64-bit: a file holding one large block can
+    //! pass 4 GiB.
+    uint64_t nPos{0};
 
     SERIALIZE_METHODS(FlatFilePos, obj) {
         READWRITE(VARINT_MODE(obj.nFile, VarIntMode::NONNEGATIVE_SIGNED),
@@ -22,7 +24,7 @@ struct FlatFilePos {
 
     FlatFilePos() = default;
 
-    FlatFilePos(int nFileIn, unsigned int nPosIn)
+    FlatFilePos(int nFileIn, uint64_t nPosIn)
         : nFile(nFileIn), nPos(nPosIn) {}
 
     friend bool operator==(const FlatFilePos &a, const FlatFilePos &b) {

@@ -18,7 +18,7 @@ FlatFileSeq::FlatFileSeq(fs::path dir, const char *prefix, size_t chunk_size)
 }
 
 std::string FlatFilePos::ToString() const {
-    return strprintf("FlatFilePos(nFile=%i, nPos=%i)", nFile, nPos);
+    return strprintf("FlatFilePos(nFile=%i, nPos=%u)", nFile, nPos);
 }
 
 fs::path FlatFileSeq::FileName(const FlatFilePos &pos) const {
@@ -58,8 +58,8 @@ size_t FlatFileSeq::Allocate(const FlatFilePos &pos, size_t add_size,
                              bool &out_of_space) {
     out_of_space = false;
 
-    unsigned int n_old_chunks = (pos.nPos + m_chunk_size - 1) / m_chunk_size;
-    unsigned int n_new_chunks =
+    uint64_t n_old_chunks = (pos.nPos + m_chunk_size - 1) / m_chunk_size;
+    uint64_t n_new_chunks =
         (pos.nPos + add_size + m_chunk_size - 1) / m_chunk_size;
     if (n_new_chunks > n_old_chunks) {
         size_t old_size = pos.nPos;
