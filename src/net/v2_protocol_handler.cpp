@@ -1856,7 +1856,9 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
     std::memcpy(req.block_id.data(), target_hash.begin(), 32);
     const std::vector<uint8_t> payload =
         lotus::v2::EncodeGetBlockUndoRequest(req);
-    while (!m_swarm.healthy_peers.empty()) {
+    // Each healthy peer at most once.
+    for (size_t tries{m_swarm.healthy_peers.size()};
+         tries > 0 && !m_swarm.healthy_peers.empty(); --tries) {
         const size_t idx = m_swarm.rr_cursor % m_swarm.healthy_peers.size();
         const NodeId peer_id = m_swarm.healthy_peers[idx];
         ++m_swarm.rr_cursor;
@@ -1889,6 +1891,7 @@ bool V2PeerProtocolHandler::RequestNextReversePeelBlockLocked(
         m_swarm.healthy_peers.erase(m_swarm.healthy_peers.begin() +
                                     static_cast<std::ptrdiff_t>(idx));
     }
+    // No peer left to ask: every one failed.
     m_swarm.undo_in_flight_hash = BlockHash{};
     m_swarm.undo_in_flight_peer = -1;
     m_swarm.state = FastSyncSwarmState::FAILED;
@@ -2696,12 +2699,14 @@ void V2PeerProtocolHandler::HandleGetBlockUndo(
     }
     if (payload.size() > MAX_SOLICITED_PAYLOAD_LENGTH) {
         // Its coins are larger than the smallest, and together they do not
-        // fit one message: not served, as a block no frame can carry is not.
+        // fit one message: answered notfound, as a block no frame can carry
+        // is.
         // TODO: send such an undo in pieces, as planned for blocks.
         LogDebug(BCLog::NET,
                  "blockundo for %s of %u bytes is too large for one message, "
-                 "not sent to peer=%d\n",
+                 "notfound to peer=%d\n",
                  block_hash.ToString(), payload.size(), pfrom.GetId());
+        not_framed();
         return;
     }
     KeepServedReply(NetMsgType::BLOCKUNDO, block_hash, payload);
