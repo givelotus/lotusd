@@ -73,8 +73,8 @@ Bytes SerializeSerTx(const SerTx &tx) {
     Bytes out;
     postcard::Writer w(out);
     w.Raw(tx.txid);
-    w.U32(tx.data_pos);
-    w.U32(tx.undo_pos);
+    w.U64(tx.data_pos);
+    w.U64(tx.undo_pos);
     w.I64(tx.time_first_seen);
     w.Bool(tx.is_legacy);
     return out;
@@ -85,8 +85,8 @@ SerTx DeserializeSerTx(ByteView bytes) {
                                    [](postcard::Reader &r) {
                                        SerTx tx;
                                        tx.txid = r.Array<32>();
-                                       tx.data_pos = r.U32();
-                                       tx.undo_pos = r.U32();
+                                       tx.data_pos = r.U64();
+                                       tx.undo_pos = r.U64();
                                        tx.time_first_seen = r.I64();
                                        tx.is_legacy = r.Bool();
                                        return tx;
