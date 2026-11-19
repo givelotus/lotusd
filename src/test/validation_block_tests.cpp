@@ -414,6 +414,9 @@ BOOST_AUTO_TEST_CASE(avalanche_finalization_bad_state) {
     const auto snapshot = m_node.snapshot_publisher->Load();
     BOOST_REQUIRE(snapshot);
     BOOST_CHECK_EQUAL(snapshot->best_block_hash, pindex->pprev->GetBlockHash());
+    BOOST_REQUIRE(snapshot->avalanche_finalized_height);
+    BOOST_CHECK_EQUAL(*snapshot->avalanche_finalized_height,
+                      uint64_t(pindex->pprev->nHeight));
 
     m_node.validation_signals->SyncWithValidationInterfaceQueue();
 }
