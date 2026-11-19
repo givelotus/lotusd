@@ -77,7 +77,7 @@ private:
  */
 template <typename T>
 bool ReadCached(hosts::FlatFileReadCache &cache, hosts::FlatFileKind kind,
-                uint32_t file_num, uint32_t pos, T &obj) {
+                uint32_t file_num, uint64_t pos, T &obj) {
     std::shared_ptr<const hosts::CachedFlatFile> file =
         cache.Acquire(kind, file_num);
     if (!file) {
@@ -372,8 +372,8 @@ Block ConvertBlock(const CBlock &block, const CBlockUndo &block_undo,
         const size_t tx_size = ::GetSerializeSize(tx);
         // Each transaction's bytes follow its frame length.
         data_pos += GetSizeOfCompactSize(tx_size);
-        btx.data_pos = uint32_t(data_pos);
-        btx.undo_pos = uint32_t(is_coinbase ? 0 : undo_pos);
+        btx.data_pos = data_pos;
+        btx.undo_pos = is_coinbase ? 0 : undo_pos;
         out.txs.push_back(std::move(btx));
 
         data_pos += tx_size;
@@ -544,8 +544,8 @@ Block AbcHost::LoadBlock(const BlockInfo &info) const {
     return ConvertBlock(block, *undo, *pindex);
 }
 
-Tx AbcHost::LoadTx(uint32_t file_num, uint32_t data_pos,
-                   uint32_t undo_pos) const {
+Tx AbcHost::LoadTx(uint32_t file_num, uint64_t data_pos,
+                   uint64_t undo_pos) const {
     CMutableTransaction tx;
     CTxUndo txundo{};
     const bool is_coinbase = undo_pos == 0;
@@ -566,7 +566,7 @@ Tx AbcHost::LoadTx(uint32_t file_num, uint32_t data_pos,
     return ConvertTx(is_coinbase, CTransaction(std::move(tx)), txundo.vprevout);
 }
 
-Bytes AbcHost::LoadRawTx(uint32_t file_num, uint32_t data_pos) const {
+Bytes AbcHost::LoadRawTx(uint32_t file_num, uint64_t data_pos) const {
     CMutableTransaction tx;
     if (!ReadCached(*m_file_cache, hosts::FlatFileKind::BLOCK, file_num,
                     data_pos, tx) &&
