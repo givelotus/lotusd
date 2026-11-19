@@ -1,0 +1,29 @@
+// Copyright (c) 2026 The Lotus developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_NODE_V2_FEE_CONTEXT_H
+#define BITCOIN_NODE_V2_FEE_CONTEXT_H
+
+#include <lotus_v2/monetary.h>
+
+#include <cstdint>
+
+class CBlockIndex;
+
+namespace node {
+struct V2FeeContext {
+    lotus::v2::FeeIndex candidate_index;
+    lotus::v2::FeeIndex byte_index;
+    uint64_t ema_block_cost;
+    uint64_t byte_fee_state_height;
+};
+
+// The caller authenticates parent_state to this parent and supplies its fully
+// indexed ancestry. Only that branch's headers are needed for the lagged fee.
+V2FeeContext GetV2FeeContext(const CBlockIndex &parent,
+                            const lotus::v2::MonetaryState &parent_state,
+                            uint64_t coinbase_maturity);
+} // namespace node
+
+#endif // BITCOIN_NODE_V2_FEE_CONTEXT_H
