@@ -11,7 +11,7 @@ See https://github.com/bitcoin/bitcoin/pull/27981
 import threading
 
 from test_framework.blocktools import create_block
-from test_framework.messages import ToHex
+from test_framework.messages import MAX_PROTOCOL_MESSAGE_LENGTH, ToHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.txtools import pad_tx
 from test_framework.util import assert_greater_than
@@ -29,14 +29,17 @@ class NetDeadlockTest(BitcoinTestFramework):
         wallet = MiniWallet(node0)
         wallet.rescan_utxos()
 
-        txs = [wallet.create_self_transfer()["tx"] for _ in range(4)]
+        # The block is sent unsolicited, so it stays within
+        # MAX_PROTOCOL_MESSAGE_LENGTH, still far above the socket buffers.
+        txs = [wallet.create_self_transfer()["tx"] for _ in range(2)]
         for tx in txs:
             pad_tx(tx, 999_990)
 
         block = create_block(tmpl=node0.getblocktemplate(), txlist=txs)
         block.solve()
         hex_block = ToHex(block)
-        assert_greater_than(len(hex_block) // 2, 4_000_000)
+        assert_greater_than(len(hex_block) // 2, 1_500_000)
+        assert_greater_than(MAX_PROTOCOL_MESSAGE_LENGTH, len(hex_block) // 2)
 
         self.log.info("Simultaneously send a large message on both sides")
 
