@@ -166,9 +166,9 @@ void DirectoryCommit(const fs::path &dirname) {
 #endif
 }
 
-bool TruncateFile(FILE *file, unsigned int length) {
+bool TruncateFile(FILE *file, uint64_t length) {
 #if defined(WIN32)
-    return _chsize(_fileno(file), length) == 0;
+    return _chsize_s(_fileno(file), length) == 0;
 #else
     return ftruncate(fileno(file), length) == 0;
 #endif
@@ -205,7 +205,7 @@ int RaiseFileDescriptorLimit(int nMinFD) {
  * (corresponding to disk space) it is advisory, and the range specified in the
  * arguments will never contain live data.
  */
-void AllocateFileRange(FILE *file, unsigned int offset, unsigned int length) {
+void AllocateFileRange(FILE *file, uint64_t offset, uint64_t length) {
 #if defined(WIN32)
     // Windows-specific version.
     HANDLE hFile = (HANDLE)_get_osfhandle(_fileno(file));
@@ -231,7 +231,7 @@ void AllocateFileRange(FILE *file, unsigned int offset, unsigned int length) {
         fst.fst_flags = F_ALLOCATEALL;
         fcntl(fileno(file), F_PREALLOCATE, &fst);
     }
-    ftruncate(fileno(file), static_cast<off_t>(offset) + length);
+    ftruncate(fileno(file), static_cast<off_t>(offset + length));
 #elif defined(HAVE_POSIX_FALLOCATE)
     // Version using posix_fallocate
     off_t nEndPos = (off_t)offset + length;
@@ -244,7 +244,7 @@ void AllocateFileRange(FILE *file, unsigned int offset, unsigned int length) {
         return;
     }
     while (length > 0) {
-        unsigned int now = 65536;
+        uint64_t now = 65536;
         if (length < now) {
             now = length;
         }
