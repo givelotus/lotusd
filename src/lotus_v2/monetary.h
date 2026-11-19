@@ -90,6 +90,28 @@ MonetaryInteger OrdinaryFeeFloor(uint64_t serialized_bytes,
                                  uint32_t token_outputs,
                                  const MonetaryProfile &profile);
 
+// The pricing block's subsidy and its parent's per-block work (little-endian).
+// Ordinary byte fees use a lagged index. Block burn and the wallet's
+// resource-cost share use the candidate block's own index.
+struct FeeIndex {
+    uint64_t subsidy{};
+    Hash parent_work{};
+};
+
+// Round up the square root after flooring the radicand.
+uint64_t IndexedByteFee(uint64_t serialized_bytes, const FeeIndex &byte_index,
+                        const MonetaryProfile &profile);
+MonetaryInteger IndexedOrdinaryFeeFloor(uint64_t serialized_bytes,
+                                       uint32_t token_outputs,
+                                       const FeeIndex &byte_index,
+                                       const MonetaryProfile &profile);
+
+// own_cost is the coinbase-only cost including its envelope. block_cost adds
+// all ordinary transaction costs and their framing, and must fit u64.
+MonetaryInteger IndexedRequiredBlockBurn(
+    const MonetaryInteger &own_cost, const MonetaryInteger &block_cost,
+    uint64_t ema, const FeeIndex &cu_index, const MonetaryProfile &profile);
+
 // This adapter derives output counts and explicit burn values from the native
 // transaction. effects must come from a successful CheckOrdinaryCandidate;
 // this function does not repeat authorization or UTXO resolution.
