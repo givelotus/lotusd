@@ -22,6 +22,14 @@ inline constexpr size_t kFastSyncShardCount = 256;
 inline constexpr uint8_t kMinUtxoShardPrefixDepth = 8;
 inline constexpr uint8_t kMaxUtxoShardPrefixDepth = 16;
 inline constexpr size_t kMaxUtxoShardLeaves = 4096;
+// Spent coins one blockundo message may carry.
+// TODO (open item, review final pass F4): this fixed cap is not derived from
+// the block. The undo encoder and decoder refuse a block spending more, so
+// fast sync cannot reverse-peel a block with more than 1e6 inputs: any block
+// of about 41 MB or more made of minimal inputs. Bound the undo by bytes (the
+// u32 frame, and the block's own input count) instead, with a decoder that
+// does not reserve by the declared count.
+inline constexpr size_t kMaxBlockUndoCoins = 1000000;
 inline constexpr uint64_t kFastSyncMinBuriedBlocks = 100;
 inline constexpr size_t kFastSyncMinNetgroupConfirmations = 3;
 inline constexpr uint64_t kFastSyncPivotSafetyCushion = 10;
