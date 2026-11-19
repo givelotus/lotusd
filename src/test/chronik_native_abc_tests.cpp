@@ -305,10 +305,10 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
     expectedGenesisTx.wire_size =
         uint32_t(::GetSerializeSize(*genesisBlock.vtx[0]));
 
-    // 8 magic bytes in block file, +header, +4-byte transaction count, +the
-    // coinbase's CompactSize frame length
+    // The block record header (magic and u64 length), +header, +4-byte
+    // transaction count, +the coinbase's CompactSize frame length
     const uint32_t genesisTxDataPos =
-        8 + HeaderSize() + 4 +
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 4 +
         GetSizeOfCompactSize(::GetSerializeSize(*genesisBlock.vtx[0]));
     cn::Block expectedGenesisBlock;
     expectedGenesisBlock.info = {
@@ -318,7 +318,7 @@ BOOST_FIXTURE_TEST_CASE(test_bridge_genesis, TestChain100Setup) {
         .n_bits = 0x207fffff,
         .timestamp = 1296688602,
         .file_num = 0,
-        .data_pos = 8,
+        .data_pos = node::BLOCK_SERIALIZATION_HEADER_SIZE,
         .undo_pos = 0, // genesis has no undo data
         .size = ::GetSerializeSize(genesisBlock),
     };
@@ -648,12 +648,12 @@ BOOST_FIXTURE_TEST_CASE(test_load_tx_bad, TestChain100Setup) {
                       "Reading tx data from disk failed");
     CheckRuntimeError([&] { host.LoadTx(0, 0x7fffffff, 0); },
                       "Reading tx data from disk failed");
-    // 8 magic bytes, the header, the 4-byte transaction count and the
-    // coinbase's CompactSize frame length
+    // The block record header (magic and u64 length), the header, the
+    // 4-byte transaction count and the coinbase's CompactSize frame length
     const CTransaction &genesisCb =
         *m_node.chainman->GetParams().GenesisBlock().vtx[0];
     const uint32_t genesisCbDataPos =
-        8 + HeaderSize() + 4 +
+        node::BLOCK_SERIALIZATION_HEADER_SIZE + HeaderSize() + 4 +
         GetSizeOfCompactSize(::GetSerializeSize(genesisCb));
     CheckRuntimeError([&] { host.LoadTx(0, genesisCbDataPos, 0x7fffffff); },
                       "Reading tx undo data from disk failed");
@@ -965,7 +965,7 @@ BOOST_FIXTURE_TEST_CASE(test_get_block_info, TestChain100Setup) {
         .n_bits = genesis.nBits,
         .timestamp = genesis.GetBlockTime(),
         .file_num = 0,
-        .data_pos = 8,
+        .data_pos = node::BLOCK_SERIALIZATION_HEADER_SIZE,
         .undo_pos = 0,
         .size = 0, // not known from the index alone
     };
