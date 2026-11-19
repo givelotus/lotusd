@@ -1,5 +1,7 @@
 #include "monetary.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -295,6 +297,47 @@ void StateOnlyRecurrence() {
            "state-only recurrence rejects inconsistent authenticated parent");
 }
 
+void FeeIndexContextInputs() {
+    Check(FeeIndexAncestorHeight(1, 100) == 0 &&
+              FeeIndexAncestorHeight(101, 100) == 0 &&
+              FeeIndexAncestorHeight(102, 100) == 1,
+          "first maturity-lagged fee index uses genesis");
+    const uint64_t last = std::numeric_limits<uint64_t>::max();
+    Check(FeeIndexAncestorHeight(8, 0) == 7 &&
+              FeeIndexAncestorHeight(8, last) == 0,
+          "fee lag clamps without unsigned underflow");
+    Reject([&] { FeeIndexAncestorHeight(0, 100); },
+           "genesis has no priced ordinary transactions");
+
+    const auto live = SubsidyFeeIndex(P, State(9, 200, 9, 4));
+    Check(live.subsidy == 202 && live.parent_work == Hash{9},
+          "candidate fee index uses its authenticated parent's state");
+    const auto archived = SubsidyFeeIndex(P, 1, Hash{36});
+    Check(archived.subsidy == 401 && archived.parent_work == Hash{36},
+          "historical fee index uses reserve and authenticated header work");
+    Reject([&] { SubsidyFeeIndex(P, 1, Hash{}); },
+           "fee index rejects zero header work");
+
+    // Compare run-skipping to the one-block reserve recurrence, including
+    // shifts outside the word width and disappearance of the last atom.
+    const std::array<uint64_t, 5> reserves{0, 1, 11, 1001, last};
+    for (const auto shift : {0U, 1U, 2U, 7U, 63U, 64U, 100U}) {
+        for (const uint64_t initial : reserves) {
+            uint64_t expected = initial;
+            for (uint64_t steps = 0; steps <= 64; ++steps) {
+                Check(BootstrapReserveAfter(initial, shift, steps) == expected,
+                      "jumped bootstrap reserve matches a one-block step");
+                if (expected != 0) {
+                    expected -= std::max<uint64_t>(
+                        1, shift < 64 ? (expected >> shift) : 0);
+                }
+            }
+        }
+    }
+    Check(BootstrapReserveAfter(last, 64, last - 7) == 7,
+          "the one-atom tail jumps across large heights exactly");
+}
+
 void IndexedFees() {
     const FeeIndex raised{450, Hash{9}}; // I = 9/4.
     const FeeIndex reduced{200, Hash{36}}; // I = 1/4.
@@ -441,6 +484,7 @@ int main(int argc, char **argv) {
         NativeTransactionAdapter();
         MixedTokenBurnAdapter();
         StateOnlyRecurrence();
+        FeeIndexContextInputs();
         IndexedFees();
         std::cout << "monetary arithmetic checks passed\n";
     } catch (const std::exception &e) {
