@@ -2119,6 +2119,26 @@ static asio::awaitable<void> ServeHTTP(Stream &stream,
                 stream, buffer, parser, asio::as_tuple(asio::use_awaitable));
             if (body_ec) {
                 if (body_ec == http::error::body_limit) {
+                    if (credentials) {
+                        // A body with no declared length (chunked) found
+                        // over the limit its credentials allow: answered as
+                        // a declared one is above, after the brute-force
+                        // delay and with the RPC server's 401 for a wrong
+                        // password, so the limit is no password oracle.
+                        asio::steady_timer delay{
+                            co_await asio::this_coro::executor,
+                            HTTP_AUTH_FAILURE_DELAY};
+                        co_await delay.async_wait(
+                            asio::as_tuple(asio::use_awaitable));
+                        if (!credentials->has_value()) {
+                            LogRPCAuthFailure(
+                                ForwardedClient(header, conn).value_or(conn));
+                            BeastResponse res{
+                                RPCUnauthorized(header.version())};
+                            co_await WriteResponse(stream, res);
+                            co_return;
+                        }
+                    }
                     BeastResponse res{MakeSimpleResponse(
                         413 /* Payload Too Large */, header.version())};
                     res.keep_alive(false);
