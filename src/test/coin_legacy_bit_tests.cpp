@@ -23,6 +23,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+
 BOOST_FIXTURE_TEST_SUITE(coin_legacy_bit_tests, BasicTestingSetup)
 
 namespace {
@@ -248,6 +250,38 @@ BOOST_AUTO_TEST_CASE(legacy_coin_wire_is_canonical) {
     bad = {0x80, 1, 0, 0, 0, 0, 0, 0, 0, 253, 0x11, 0x27};
     bad.resize(bad.size() + 10001, 0x51);
     BOOST_CHECK(!lotus::v2::DecodeCoinOutput(bad, out, error));
+}
+
+// P01 "Spending a legacy coin": a legacy coin's value is in MoneyRange
+// (C16a, MAX_MONEY = 2^62). The codec rejects any other value.
+BOOST_AUTO_TEST_CASE(legacy_coin_value_is_in_money_range) {
+    const uint64_t max_money = uint64_t(MAX_MONEY / SATOSHI);
+    auto wire_for = [](uint64_t value) {
+        std::vector<uint8_t> wire{0x80};
+        for (unsigned i = 0; i < 8; ++i) {
+            wire.push_back(uint8_t(value >> (8 * i)));
+        }
+        wire.insert(wire.end(), {1, 0x51});
+        return wire;
+    };
+    lotus::v2::Output out;
+    std::string error;
+    BOOST_CHECK(lotus::v2::DecodeCoinOutput(wire_for(max_money), out, error));
+    BOOST_CHECK_EQUAL(out.value, max_money);
+    for (const uint64_t value :
+         {max_money + 1, uint64_t(std::numeric_limits<int64_t>::max()),
+          std::numeric_limits<uint64_t>::max()}) {
+        BOOST_CHECK(!lotus::v2::DecodeCoinOutput(wire_for(value), out, error));
+
+        lotus::v2::Output coin;
+        coin.value = value;
+        coin.legacy_script = std::vector<uint8_t>{0x51};
+        std::vector<uint8_t> encoded;
+        BOOST_CHECK(!lotus::v2::EncodeCoinOutput(coin, encoded, error));
+        size_t size = 0;
+        BOOST_CHECK(
+            !lotus::v2::ComputeCoinOutputSerializedSize(coin, size, error));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(resolved_legacy_coin_cost_uses_coin_wire) {
