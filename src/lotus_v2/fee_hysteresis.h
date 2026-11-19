@@ -146,10 +146,6 @@ private:
 
 FeeHysteresisController &GetGlobalFeeHysteresisController();
 
-/** Resource bound for block-bearing messages and raw disk payloads, with 256
- * KiB headroom. */
-uint64_t GetBlockPayloadLimit(const Config &config);
-
 } // namespace lotus::v2
 
 #endif // LOTUS_V2_FEE_HYSTERESIS_H
