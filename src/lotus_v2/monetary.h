@@ -98,6 +98,21 @@ struct FeeIndex {
     Hash parent_work{};
 };
 
+// Bootstrap issuance is a deterministic function of the genesis reserve and
+// the number of already-connected post-genesis blocks.
+uint64_t BootstrapPayment(uint64_t reserve, uint32_t boot_shift);
+uint64_t BootstrapReserveAfter(uint64_t reserve, uint32_t boot_shift,
+                               uint64_t block_count);
+
+// The byte fee for candidate height h uses the state one block before
+// max(1,h-maturity).
+uint64_t FeeIndexAncestorHeight(uint64_t candidate_height,
+                                uint64_t coinbase_maturity);
+FeeIndex SubsidyFeeIndex(const MonetaryProfile &profile,
+                         const MonetaryState &parent);
+FeeIndex SubsidyFeeIndex(const MonetaryProfile &profile,
+                         uint64_t bootstrap_reserve, const Hash &parent_work);
+
 struct WalletFeeQuote {
     uint64_t byte_fee{};
     MonetaryInteger token_burn{};
