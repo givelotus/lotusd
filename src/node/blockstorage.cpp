@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/blockstorage.h>
-#include <lotus_v2/fee_hysteresis.h>
 
 #include <avalanche/processor.h>
 #include <blockindexcomparators.h>
@@ -939,16 +938,13 @@ FlatFilePos BlockManager::FindNextBlockPos(unsigned int nAddSize,
     // the possibility of having a block not fit into the block file.
     if (m_opts.fast_prune) {
         max_blockfile_size = 0x10000; // 64kiB
-        if (nAddSize >= max_blockfile_size) {
-            // dynamically adjust the blockfile size to be larger than the
-            // added size
-            max_blockfile_size = nAddSize + 1;
-        }
     }
-    // TODO: we will also need to dynamically adjust the blockfile size
-    //   or raise MAX_BLOCKFILE_SIZE when we reach block sizes larger than
-    //   128 MiB
-    assert(nAddSize < max_blockfile_size);
+    // A block larger than a block file is valid: consensus does not cap block
+    // size. It gets a file of its own, which may exceed the usual maximum, and
+    // the next block starts a new file.
+    if (nAddSize >= max_blockfile_size) {
+        max_blockfile_size = nAddSize + 1;
+    }
 
     while (m_blockfile_info[nFile].nSize + nAddSize >= max_blockfile_size) {
         // when the undo file is keeping up with the block file, we want to
@@ -1388,12 +1384,15 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
             return false;
         }
 
-        const uint64_t max_blk_size =
-            lotus::v2::GetBlockPayloadLimit(GetConfig());
-        if (blk_size > max_blk_size) {
-            LogError("%s: Block data is larger than maximum deserialization "
-                     "size for %s: %s versus %s\n",
-                     __func__, pos.ToString(), blk_size, max_blk_size);
+        // The record must fit in its file. This bounds the allocation below
+        // by what is on disk, not by any block-size setting.
+        std::error_code ec;
+        const uint64_t file_size{
+            fs::file_size(GetBlockPosFilename(pos), ec)};
+        if (ec || pos.nPos > file_size || blk_size > file_size - pos.nPos) {
+            LogError("%s: Block data of %s bytes does not fit in its file "
+                     "for %s\n",
+                     __func__, blk_size, pos.ToString());
             return false;
         }
 
