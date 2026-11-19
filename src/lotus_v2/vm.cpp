@@ -1991,18 +1991,12 @@ namespace {
                         if (!context)
                             throw VmFailure(
                                 "CHECKSIG needs authenticated context", true);
-                        if (signature.empty()) {
-                            secp256k1_xonly_pubkey parsed;
-                            if (key.size() != 32 ||
-                                !secp256k1_xonly_pubkey_parse(
-                                    secp256k1_context_static, &parsed,
-                                    key.data()))
-                                throw VmFailure("CHECKSIG wire encoding");
-                            if (op == 0xbc)
-                                throw VmFailure("CHECKSIGVERIFY false");
-                            Push(Number(0));
-                            break;
-                        }
+                        // P01: the operand is exactly 64 bytes (mode 00) or
+                        // 65 bytes ending in mode 01 or 02, which only a
+                        // spend may use, and mode 02 needs the paired
+                        // output. Every other operand, the empty one
+                        // included, is a script error, as is a key that is
+                        // not a 32-byte x-only point.
                         const uint8_t mode =
                             signature.size() == 65 ? signature.back() : 0;
                         const bool mint =
@@ -2015,6 +2009,11 @@ namespace {
                             (mode == 2 && context->input_index >=
                                               context->tx.outputs.size()))
                             throw VmFailure("CHECKSIG wire encoding");
+                        secp256k1_xonly_pubkey parsed;
+                        if (key.size() != 32 ||
+                            !secp256k1_xonly_pubkey_parse(
+                                secp256k1_context_static, &parsed, key.data()))
+                            throw VmFailure("CHECKSIG wire encoding");
                         Hash message;
                         std::string error;
                         if (!SigningMessage(*prepared_signing,
@@ -2025,18 +2024,19 @@ namespace {
                             throw VmFailure("CHECKSIG message unavailable",
                                             VmStatus::OperationalError);
                         if (simulation && simulation->AssumeSignatures()) {
-                            secp256k1_xonly_pubkey parsed;
-                            if (key.size() != 32 ||
-                                !secp256k1_xonly_pubkey_parse(
-                                    secp256k1_context_static, &parsed,
-                                    key.data()))
-                                throw VmFailure("CHECKSIG wire encoding");
                             simulation->SigningRequest(false, mode, key,
                                                        message);
                             if (op == 0xbb) Push(Number(1));
                             break;
                         }
-                        if (batch_sigs) {
+                        // A failing signature pushes false, which a script
+                        // may observe. Deferring the check to the batch is
+                        // exact only where false rejects anyway: in
+                        // CHECKSIGVERIFY, and in a CHECKSIG that is the
+                        // script's last instruction, whose result is the
+                        // final stack.
+                        if (batch_sigs &&
+                            (op == 0xbc || i + 1 == code.size())) {
                             if (!batch_sigs->Add(key, signature, message))
                                 throw VmFailure("CHECKSIG wire encoding");
                             if (op == 0xbb) Push(Number(1));
@@ -2051,9 +2051,12 @@ namespace {
                         if (verified == SignatureStatus::InvalidEncoding ||
                             verified == SignatureStatus::InvalidPublicKey)
                             throw VmFailure("CHECKSIG wire encoding");
-                        if (verified != SignatureStatus::Valid)
-                            throw VmFailure("CHECKSIG NULLFAIL");
-                        if (op == 0xbb) Push(Number(1));
+                        const bool valid = verified == SignatureStatus::Valid;
+                        if (op == 0xbc) {
+                            if (!valid) throw VmFailure("CHECKSIGVERIFY false");
+                        } else {
+                            Push(Number(valid ? 1 : 0));
+                        }
                         break;
                     }
                     case 0xc3: { // STATEHASH: item_1..item_k N(k) -> Hash32
