@@ -5,6 +5,7 @@
 #include <net.h>
 
 #include <addrman.h>
+#include <blockencodings.h>
 #include <arith_uint256.h>
 #include <avalanche/avalanche.h>
 #include <avalanche/processor.h>
@@ -1739,7 +1740,7 @@ BOOST_FIXTURE_TEST_CASE(unframeable_block_is_answered_notfound,
     const auto process{[&](CSerializedNetMsg msg) {
         DataStream stream{msg.data};
         m_node.peerman->ProcessMessage(config, peer, msg.m_type, stream,
-                                       std::chrono::microseconds{0},
+                                       NodeClock::time_point{},
                                        interrupt_dummy);
     }};
     const int64_t time{Params().GenesisBlock().GetBlockTime()};
@@ -1780,6 +1781,121 @@ BOOST_FIXTURE_TEST_CASE(unframeable_block_is_answered_notfound,
                 sent.end());
     BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
     BOOST_CHECK(notfound[0].type == inv.type && notfound[0].hash == inv.hash);
+    BOOST_CHECK(!peer.fDisconnect);
+
+    m_node.peerman->FinalizeNode(config, peer);
+    m_node.connman->SetCaptureMessages(false);
+    TestOnlyResetTimeData();
+}
+
+// Neither is a getblocktxn for such a block: its transactions are not sent
+// as a blocktxn no frame may carry.
+BOOST_FIXTURE_TEST_CASE(unframeable_block_txn_is_answered_notfound,
+                        TestChain100Setup) {
+    m_node.connman->SetCaptureMessages(true);
+    in_addr peer_in_addr;
+    peer_in_addr.s_addr = htonl(0x01020305);
+    CNode peer{/*id=*/0,
+               /*sock=*/nullptr,
+               /*addrIn=*/CAddress{CService{peer_in_addr, 8333}, NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0,
+               /*nLocalHostNonceIn=*/0,
+               /*nLocalExtraEntropyIn=*/0,
+               /*addrBindIn=*/CAddress{},
+               /*addrNameIn=*/std::string{},
+               /*conn_type_in=*/ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false};
+    const Config &config = m_node.chainman->GetConfig();
+    m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+    std::atomic<bool> interrupt_dummy{false};
+    const auto process{[&](CSerializedNetMsg msg) {
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, msg.m_type, stream,
+                                       NodeClock::time_point{},
+                                       interrupt_dummy);
+    }};
+    const int64_t time{Params().GenesisBlock().GetBlockTime()};
+    process(NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION,
+                         ServiceFlags{NODE_NETWORK}, time,
+                         ServiceFlags{NODE_NETWORK},
+                         WithParams(CAddress::V1_NETWORK, CService{})));
+    process(NetMsg::Make(NetMsgType::VERACK));
+
+    // Not the tip: that one is answered from memory.
+    CBlockIndex *block{WITH_LOCK(
+        cs_main, return m_node.chainman->ActiveChain().Tip()->pprev)};
+    const uint64_t real_size{block->nSize};
+    WITH_LOCK(cs_main, block->nSize = MAX_SOLICITED_PAYLOAD_LENGTH + 1);
+
+    std::vector<std::string> sent;
+    std::vector<CInv> notfound;
+    const auto CaptureMessageOrig = CaptureMessage;
+    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
+                         Span<const uint8_t> data, bool is_incoming) {
+        if (is_incoming) {
+            return;
+        }
+        sent.push_back(msg_type);
+        if (msg_type == NetMsgType::NOTFOUND) {
+            SpanReader{data} >> notfound;
+        }
+    };
+    sent.clear();
+    peer.fPauseSend = false;
+    BlockTransactionsRequest req;
+    req.blockhash = block->GetBlockHash();
+    req.indices = {0};
+    process(NetMsg::Make(NetMsgType::GETBLOCKTXN, req));
+    CaptureMessage = CaptureMessageOrig;
+    WITH_LOCK(cs_main, block->nSize = real_size);
+
+    BOOST_CHECK(peer.fSuccessfullyConnected);
+    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCKTXN) ==
+                sent.end());
+    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCK) ==
+                sent.end());
+    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
+    BOOST_CHECK(notfound[0].type == MSG_BLOCK &&
+                notfound[0].hash == block->GetBlockHash());
+    BOOST_CHECK(!peer.fDisconnect);
+
+    // The same for the most recent block, answered from memory: its header
+    // commits to an unframeable size.
+    auto recent{std::make_shared<CBlock>()};
+    {
+        CBlockIndex *tip{WITH_LOCK(
+            cs_main, return m_node.chainman->ActiveChain().Tip())};
+        BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(*recent, *tip));
+    }
+    recent->SetSize(MAX_SOLICITED_PAYLOAD_LENGTH + 1);
+    CBlockIndex recent_index{*recent};
+    recent_index.nHeight = std::numeric_limits<int>::max();
+    // The test setup does not subscribe the peer manager to validation.
+    m_node.validation_signals->RegisterValidationInterface(
+        m_node.peerman.get());
+    m_node.validation_signals->NewPoWValidBlock(&recent_index, recent);
+    m_node.validation_signals->UnregisterValidationInterface(
+        m_node.peerman.get());
+    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
+                         Span<const uint8_t> data, bool is_incoming) {
+        if (is_incoming) {
+            return;
+        }
+        sent.push_back(msg_type);
+        if (msg_type == NetMsgType::NOTFOUND) {
+            SpanReader{data} >> notfound;
+        }
+    };
+    sent.clear();
+    notfound.clear();
+    req.blockhash = recent->GetHash();
+    process(NetMsg::Make(NetMsgType::GETBLOCKTXN, req));
+    CaptureMessage = CaptureMessageOrig;
+    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCKTXN) ==
+                sent.end());
+    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
+    BOOST_CHECK(notfound[0].type == MSG_BLOCK &&
+                notfound[0].hash == recent->GetHash());
     BOOST_CHECK(!peer.fDisconnect);
 
     m_node.peerman->FinalizeNode(config, peer);
