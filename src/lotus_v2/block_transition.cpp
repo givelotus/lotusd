@@ -321,6 +321,10 @@ namespace {
             OrdinaryCandidateEffects effects;
             if (!CheckCoinbaseContext(tx, parent_id, claimed.height, error))
                 return Result::Invalid;
+            if (AnyBelowNativeMinimum(tx.outputs, op.dust_limit)) {
+                error = "native output below dust limit";
+                return Result::Invalid;
+            }
             IdentityDigests computed_ids;
             const IdentityDigests *ids = nullptr;
             if (has_precomputed) {

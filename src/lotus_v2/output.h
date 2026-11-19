@@ -48,6 +48,20 @@ struct Output {
     bool operator==(const Output &) const = default;
 };
 
+// C14c: a spendable native output (no HAS_TOKEN, no IS_BURN), in an ordinary
+// transaction or a coinbase, holds at least DUST_LIMIT. Burn outputs, whose
+// value is destroyed, and token outputs (C14a prices those) are exempt.
+inline bool BelowNativeMinimum(const Output &output, uint64_t dust_limit) {
+    return !output.HasToken() && !output.IsBurn() && output.value < dust_limit;
+}
+inline bool AnyBelowNativeMinimum(const std::vector<Output> &outputs,
+                                  uint64_t dust_limit) {
+    for (const Output &output : outputs) {
+        if (BelowNativeMinimum(output, dust_limit)) return true;
+    }
+    return false;
+}
+
 // Decode consumes exactly one output frame; any trailing byte is invalid.
 // On failure, result is unchanged and error gives a stable category string.
 bool DecodeOutput(const std::vector<uint8_t> &frame, Output &result,
