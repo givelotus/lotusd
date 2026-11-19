@@ -266,6 +266,11 @@ class V2VmOpcodesTest(BitcoinTestFramework):
         self.mine()
         coin = self.node.gettxout(create_txid, 0)
         assert_equal(coin["stateRoot"], state0.hex())
+        assert_equal(coin["v2"]["flags"], 4)
+        assert_equal(coin["v2"]["has_state"], True)
+        assert_equal(coin["v2"]["state_root"], state0.hex())
+        assert_equal(coin["v2"]["value"], vault_value)
+        assert_equal(coin["v2"]["branches"], [VAULT_ROOT.hex()])
         self.check_chronik_state(create_txid, state0)
         return create_txid, vault_value, 0
 
