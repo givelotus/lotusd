@@ -211,7 +211,9 @@ public:
         vtx.reserve(std::min<uint32_t>(count, 1 << 16));
         std::vector<uint8_t> frame;
         for (uint32_t i = 0; i < count; ++i) {
-            const uint64_t len = ReadCompactSize(s);
+            // No MAX_SIZE range check: V2 has no transaction size limit, so a
+            // frame may exceed 32 MiB. The stream bounds it instead.
+            const uint64_t len = ReadCompactSize(s, /*range_check=*/false);
             if constexpr (ContiguousReadStream<Stream>) {
                 if (len > s.size()) {
                     throw std::ios_base::failure("block transaction frame");
@@ -220,8 +222,16 @@ public:
                     {UCharCast(s.data()), size_t(len)}));
                 s.ignore(len);
             } else {
-                frame.resize(len);
-                s.read(MakeWritableByteSpan(frame));
+                // Grow the buffer as bytes arrive, so a false length fails at
+                // the end of the stream instead of allocating that length.
+                constexpr uint64_t CHUNK{uint64_t{1} << 20};
+                frame.clear();
+                for (uint64_t done = 0; done < len;) {
+                    const size_t n = size_t(std::min(len - done, CHUNK));
+                    frame.resize(size_t(done) + n);
+                    s.read(MakeWritableByteSpan(frame).subspan(size_t(done)));
+                    done += n;
+                }
                 vtx.push_back(UnserializeFramedTransaction(frame));
             }
         }
