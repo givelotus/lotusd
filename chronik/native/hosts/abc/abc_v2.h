@@ -49,7 +49,7 @@ lotus_v2::ffi::NativeBlock ConvertV2NativeBlock(const CBlock &block,
 lotus_v2::ffi::NativeTx ConvertV2NativeTx(const CTransaction &ctx,
                                           bool coinbase, uint32_t n,
                                           uint32_t file_num,
-                                          uint32_t data_pos);
+                                          uint64_t data_pos);
 
 /**
  * The native V2 service of a Lotus V2 node (port of the V2 parts of
