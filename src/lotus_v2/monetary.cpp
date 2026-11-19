@@ -61,6 +61,17 @@ void ValidateState(const MonetaryState &s) {
 uint64_t ShiftU64(uint64_t value, uint32_t shift) {
     return shift >= 64 ? 0 : value >> shift;
 }
+MonetaryState NextMonetaryRecord(const MonetaryProfile &profile,
+                                 const MonetaryState &parent, const Int &work,
+                                 const Int &account_block_cost,
+                                 uint64_t bootstrap) {
+    const uint64_t tail = AbsoluteTail(profile, work);
+    const uint64_t ema = AsU64(Int(parent.ema_block_cost) -
+        ShiftU64(parent.ema_block_cost, profile.ema_shift) +
+        (account_block_cost >> profile.ema_shift), "next EMA width");
+    // The caller appends the block to the header history frontier.
+    return {parent.bootstrap_reserve - bootstrap, tail, WorkBytes(work), ema};
+}
 uint64_t ByteFee(uint64_t bytes, const MonetaryProfile &p) {
     return AsU64((Int(bytes) * p.min_fee_per_kb + 999) / 1000,
                  "byte fee width");
@@ -368,7 +379,6 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
         std::min({uncapped_bounty, half_fee, raw_burned_fees});
     Int burned_fees = raw_burned_fees - cleaning_crew_bounty;
     const uint64_t bootstrap = subsidy - parent.tail_subsidy;
-    uint64_t reserve = parent.bootstrap_reserve - bootstrap;
     Int entitlement = Int(subsidy) + remaining / 2 + cleaning_crew_bounty;
     Range(entitlement, U128, "coinbase entitlement width");
     uint64_t overhead = AsU64(Int(134) + 4 + tx_frame_prefix_bytes, "overhead width");
@@ -384,19 +394,15 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             "coinbase explicit burn exceeds outputs");
     Require(coinbase_native_outputs <= entitlement - required, "coinbase overclaim");
     Int underclaim = entitlement - coinbase_native_outputs;
-    uint64_t tail = AbsoluteTail(profile, work);
-    uint64_t ema = AsU64(Int(parent.ema_block_cost) -
-        ShiftU64(parent.ema_block_cost, profile.ema_shift) +
-        (account_block_cost >> profile.ema_shift), "next EMA width");
+    const auto record =
+        NextMonetaryRecord(profile, parent, work, account_block_cost, bootstrap);
     explicit_burns.insert(explicit_burns.begin(), coinbase_native_burn);
     Int explicit_burn = Sum(explicit_burns, U128, "total explicit burn width");
     Int burned_total =
         token_burn + burned_fees + explicit_burn + expired_burned_atoms;
     Int delta = Int(subsidy) - token_burn - burned_fees - underclaim -
                 explicit_burn - expired_burned_atoms;
-    // history_root stays zero: only the caller holds the block's history frontier
-    // and must set it. Copying the parent's root would hide a forgotten update.
-    return {{reserve, tail, WorkBytes(work), ema},
+    return {record,
             bootstrap,
             subsidy,
             fee,
@@ -409,6 +415,17 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
             expired_burned_atoms,
             cleaning_crew_bounty,
             burned_total};
+}
+
+MonetaryState AdvanceMonetaryRecord(
+    const MonetaryProfile &profile, const MonetaryState &parent,
+    const MonetaryInteger &work, const MonetaryInteger &account_block_cost) {
+    Range(work, U256, "work width");
+    Require(work != 0, "zero work");
+    Range(account_block_cost, U128, "account block cost width");
+    const uint64_t subsidy = BlockSubsidy(profile, parent);
+    return NextMonetaryRecord(profile, parent, work, account_block_cost,
+                              subsidy - parent.tail_subsidy);
 }
 
 MonetaryInteger CoinbaseClaimLimit(const MonetaryTransition &transition) {

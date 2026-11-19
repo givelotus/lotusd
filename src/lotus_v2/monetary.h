@@ -149,6 +149,13 @@ MonetaryTransition AdvanceMonetary(const MonetaryProfile &profile,
     size_t expired_swept_count = 0,
     const MonetaryInteger &expired_burned_atoms = 0);
 
+// Advance issuance and the accounting EMA from the authenticated parent.
+// The caller performs any coinbase and fee validation on the real block and
+// supplies the next header-history root.
+MonetaryState AdvanceMonetaryRecord(
+    const MonetaryProfile &profile, const MonetaryState &parent,
+    const MonetaryInteger &work, const MonetaryInteger &account_block_cost);
+
 // The most a block's coinbase may claim: its entitlement S_n + floor(G/2)
 // plus the cleaning-crew bounty, less the required underclaim.
 MonetaryInteger CoinbaseClaimLimit(const MonetaryTransition &transition);
