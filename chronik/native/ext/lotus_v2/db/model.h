@@ -244,7 +244,7 @@ struct TxMeta {
     uint32_t input_count = 0;
     uint32_t output_count = 0;
     uint32_t file_num = 0;
-    uint32_t data_pos = 0;
+    uint64_t data_pos = 0;
     uint64_t wire_size = 0;
     uint64_t wire_checksum = 0;
     bool operator==(const TxMeta &) const = default;
@@ -309,7 +309,7 @@ struct TxPos {
     /** Block file number (blkNNNNN.dat). */
     uint32_t file_num = 0;
     /** Byte offset of the serialized transaction in that file. */
-    uint32_t data_pos = 0;
+    uint64_t data_pos = 0;
     auto operator<=>(const TxPos &) const = default;
 };
 
