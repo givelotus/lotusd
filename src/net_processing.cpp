@@ -5450,9 +5450,12 @@ void PeerManagerImpl::SendBlockTransactions(
         }
         resp.txn[i] = block.vtx[req.indices[i]];
     }
-    if (!CanFrameBlock(::GetSerializeSize(resp))) {
-        // The transactions asked for do not fit one message: say so rather
-        // than drop the reply (the requester would stall on it).
+    if (!CanFrameBlock(block.GetSize()) ||
+        !CanFrameBlock(::GetSerializeSize(resp))) {
+        // A block not served whole (its header commits to an unframeable
+        // size; the stored path checks the same before reading it), or
+        // transactions that do not fit one message: say so rather than drop
+        // the reply (the requester would stall on it).
         MakeAndPushMessage(pfrom, NetMsgType::NOTFOUND,
                            std::vector<CInv>{CInv{MSG_BLOCK, req.blockhash}});
         return;

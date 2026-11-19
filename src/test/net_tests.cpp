@@ -1859,6 +1859,45 @@ BOOST_FIXTURE_TEST_CASE(unframeable_block_txn_is_answered_notfound,
                 notfound[0].hash == block->GetBlockHash());
     BOOST_CHECK(!peer.fDisconnect);
 
+    // The same for the most recent block, answered from memory: its header
+    // commits to an unframeable size.
+    auto recent{std::make_shared<CBlock>()};
+    {
+        CBlockIndex *tip{WITH_LOCK(
+            cs_main, return m_node.chainman->ActiveChain().Tip())};
+        BOOST_REQUIRE(m_node.chainman->m_blockman.ReadBlock(*recent, *tip));
+    }
+    recent->SetSize(MAX_SOLICITED_PAYLOAD_LENGTH + 1);
+    CBlockIndex recent_index{*recent};
+    recent_index.nHeight = std::numeric_limits<int>::max();
+    // The test setup does not subscribe the peer manager to validation.
+    m_node.validation_signals->RegisterValidationInterface(
+        m_node.peerman.get());
+    m_node.validation_signals->NewPoWValidBlock(&recent_index, recent);
+    m_node.validation_signals->UnregisterValidationInterface(
+        m_node.peerman.get());
+    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
+                         Span<const uint8_t> data, bool is_incoming) {
+        if (is_incoming) {
+            return;
+        }
+        sent.push_back(msg_type);
+        if (msg_type == NetMsgType::NOTFOUND) {
+            SpanReader{data} >> notfound;
+        }
+    };
+    sent.clear();
+    notfound.clear();
+    req.blockhash = recent->GetHash();
+    process(NetMsg::Make(NetMsgType::GETBLOCKTXN, req));
+    CaptureMessage = CaptureMessageOrig;
+    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCKTXN) ==
+                sent.end());
+    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
+    BOOST_CHECK(notfound[0].type == MSG_BLOCK &&
+                notfound[0].hash == recent->GetHash());
+    BOOST_CHECK(!peer.fDisconnect);
+
     m_node.peerman->FinalizeNode(config, peer);
     m_node.args->ForceSetArg("-capturemessages", "0");
     TestOnlyResetTimeData();
