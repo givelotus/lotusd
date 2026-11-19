@@ -10504,6 +10504,11 @@ void PeerManagerImpl::ProcessMessage(
                     m_txrequest.ReceivedResponse(pfrom.GetId(), TxId(inv.hash));
                     continue;
                 }
+                if (inv.IsMsgBlockUndo()) {
+                    m_v2_protocol_handler.BlockUndoNotFound(
+                        pfrom, BlockHash{inv.hash});
+                    continue;
+                }
                 if (inv.IsMsgProof()) {
                     if (!m_avalanche) {
                         continue;
