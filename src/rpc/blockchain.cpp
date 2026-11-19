@@ -1430,7 +1430,7 @@ RPCHelpMan gettxout() {
                 }
                 ret.pushKV("value", snap_coin->GetTxOut().nValue);
                 UniValue o(UniValue::VOBJ);
-                ScriptPubKeyToUniv(snap_coin->GetTxOut().scriptPubKey, o, true);
+                ScriptPubKeyToUniv(snap_coin->GetTxOut(), o, true);
                 ret.pushKV("scriptPubKey", std::move(o));
                 if (const auto v2out = snap_coin->GetTxOut().ToV2Output();
                     v2out.HasState()) {
@@ -1472,7 +1472,7 @@ RPCHelpMan gettxout() {
             }
             ret.pushKV("value", coin->GetTxOut().nValue);
             UniValue o(UniValue::VOBJ);
-            ScriptPubKeyToUniv(coin->GetTxOut().scriptPubKey, o, true);
+            ScriptPubKeyToUniv(coin->GetTxOut(), o, true);
             ret.pushKV("scriptPubKey", std::move(o));
             if (const auto v2out = coin->GetTxOut().ToV2Output();
                 v2out.HasState()) {
