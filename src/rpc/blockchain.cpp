@@ -3632,6 +3632,9 @@ static RPCHelpMan peelfastsyncblock() {
             }
 
             const BlockHash block_hash(ParseHashV(request.params[0], "blockhash"));
+            // The most coins the block's inputs can spend; the peel checks
+            // the exact count.
+            uint64_t max_spent{0};
             {
                 LOCK(cs_main);
                 const CBlockIndex *pindex =
@@ -3649,6 +3652,7 @@ static RPCHelpMan peelfastsyncblock() {
                                   pindex->nHeight,
                                   active_chainstate.GetEarliestVerifiedHeight()));
                 }
+                max_spent = pindex->nSize / MIN_SPENDING_INPUT_BYTES;
             }
 
             if (!IsHex(request.params[1].get_str())) {
@@ -3659,7 +3663,8 @@ static RPCHelpMan peelfastsyncblock() {
                 ParseHex(request.params[1].get_str());
             lotus::v2::BlockUndoMessage undo_msg{};
             std::string err;
-            if (!lotus::v2::DecodeBlockUndoMessage(undo_bytes, undo_msg, err)) {
+            if (!lotus::v2::DecodeBlockUndoMessage(undo_bytes, max_spent,
+                                                   undo_msg, err)) {
                 throw JSONRPCError(
                     RPC_DESERIALIZATION_ERROR,
                     strprintf("Invalid BLOCKUNDO payload: %s", err));
