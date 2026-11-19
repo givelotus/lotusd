@@ -245,7 +245,7 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         # We do have one such unconfirmed tx.
         proto = self.chronik.script("scripthash", scripthash_hex).unconfirmed_txs().ok()
         assert_equal(proto.num_txs, 1)
-        assert_equal(proto.txs[0].txid, bytes.fromhex(txid)[::-1])
+        assert_equal(proto.txs[0].txid, bytes.fromhex(txid))
 
         proto = self.chronik.script("scripthash", scripthash_hex).utxos().ok()
         assert_equal(len(proto.utxos), 1)
@@ -293,11 +293,11 @@ class ChronikScriptHashTest(BitcoinTestFramework):
         self.generate(self.node, 1)
 
         def is_txid_in_history(txid: str, history_page) -> bool:
-            return any(tx.txid[::-1].hex() == txid for tx in history_page.txs)
+            return any(tx.txid.hex() == txid for tx in history_page.txs)
 
         def is_utxo_in_utxos(utxo: dict, script_utxos) -> bool:
             return any(
-                txo.outpoint.txid[::-1].hex() == utxo["txid"]
+                txo.outpoint.txid.hex() == utxo["txid"]
                 and txo.outpoint.out_idx == utxo["vout"]
                 for txo in script_utxos.utxos
             )
