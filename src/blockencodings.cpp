@@ -61,8 +61,11 @@ ReadStatus PartiallyDownloadedBlock::InitData(
         (cmpctblock.shorttxids.empty() && cmpctblock.prefilledtxn.empty())) {
         return READ_STATUS_INVALID;
     }
+    // Each transaction takes at least MIN_TRANSACTION_SIZE of the size the
+    // header commits to; no node setting bounds the count (constants audit
+    // X1).
     if (cmpctblock.shorttxids.size() + cmpctblock.prefilledtxn.size() >
-        config->GetMaxBlockSize() / MIN_TRANSACTION_SIZE) {
+        cmpctblock.header.GetSize() / MIN_TRANSACTION_SIZE) {
         return READ_STATUS_INVALID;
     }
 
