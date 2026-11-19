@@ -10,6 +10,7 @@
 #include <common/system.h>
 #include <config.h>
 #include <consensus/validation.h>
+#include <crypto/common.h>
 #include <flatfile.h>
 #include <hash.h>
 #include <kernel/chain.h>
@@ -24,6 +25,7 @@
 #include <util/signalinterrupt.h>
 #include <validation.h>
 
+#include <array>
 #include <map>
 #include <unordered_map>
 
@@ -369,9 +371,59 @@ void BlockManager::WriteBlockIndexDB() {
     m_block_tree_db->WriteBatchSync(vFiles, max_blockfile, vBlocks);
 }
 
+bool BlockManager::HasOldBlockRecords() const {
+    const fs::path path{GetBlockPosFilename(FlatFilePos{0, 0})};
+    AutoFile file{fsbridge::fopen(path, "rb")};
+    if (file.IsNull()) {
+        return false;
+    }
+    std::FILE *f{file.Get()};
+    if (std::fseek(f, 0, SEEK_END) != 0) {
+        return false;
+    }
+    const long end{std::ftell(f)};
+    std::array<uint8_t, 12> head{};
+    if (end < long(head.size()) || std::fseek(f, 0, SEEK_SET) != 0 ||
+        std::fread(head.data(), 1, head.size(), f) != head.size()) {
+        return false;
+    }
+    const auto &magic{GetParams().DiskMagic()};
+    if (!std::equal(magic.begin(), magic.end(), head.begin())) {
+        return false;
+    }
+    const uint64_t size{uint64_t(end)};
+    // A record ends at the end of the file, at the next record's magic, or
+    // where the file's zero-filled preallocation begins.
+    const auto ends_at{[&](uint64_t pos) {
+        if (pos == size) {
+            return true;
+        }
+        std::array<uint8_t, 4> next{};
+        if (pos > size - next.size() || std::fseek(f, long(pos), SEEK_SET) != 0 ||
+            std::fread(next.data(), 1, next.size(), f) != next.size()) {
+            return false;
+        }
+        return std::equal(magic.begin(), magic.end(), next.begin()) ||
+               next == std::array<uint8_t, 4>{};
+    }};
+    const uint64_t length64{ReadLE64(head.data() + 4)};
+    const uint64_t length32{ReadLE32(head.data() + 4)};
+    const bool current{length64 <= size - BLOCK_SERIALIZATION_HEADER_SIZE &&
+                       ends_at(BLOCK_SERIALIZATION_HEADER_SIZE + length64)};
+    const bool old{length32 <= size - 8 && ends_at(8 + length32)};
+    return old && !current;
+}
+
 bool BlockManager::LoadBlockIndexDB(
     const std::optional<BlockHash> &snapshot_blockhash) {
     if (!LoadBlockIndex(snapshot_blockhash)) {
+        return false;
+    }
+    if (HasOldBlockRecords()) {
+        LogError("%s: the block files use the old 8-byte record header, "
+                 "which this version does not read. Remove the blocks "
+                 "directory and sync again.\n",
+                 __func__);
         return false;
     }
     int max_blockfile_num{0};
@@ -937,8 +989,7 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo &blockundo,
         DataStream undo_stream{};
         undo_stream.reserve(blockundo.vtxundo.size() * 64 + 32);
         undo_stream << blockundo;
-        const unsigned int blockundo_size{
-            static_cast<unsigned int>(undo_stream.size())};
+        const uint64_t blockundo_size{undo_stream.size()};
         if (!FindUndoPos(state, block.nFile, pos,
                          blockundo_size + UNDO_DATA_DISK_OVERHEAD)) {
             LogErrorEvent(BCLog::ALL, "undo_position_failed",
@@ -1045,13 +1096,14 @@ bool BlockManager::ReadBlock(CBlock &block, const CBlockIndex &index) const {
 bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
                                 const FlatFilePos &pos) const {
     FlatFilePos hpos = pos;
-    // If nPos is less than 8 the pos is null and we don't have the block data
-    // Return early to prevent undefined behavior of unsigned int underflow
-    if (hpos.nPos < 8) {
+    // A position inside the record header is null: there is no block data.
+    // Return early to prevent unsigned underflow.
+    if (hpos.nPos < BLOCK_SERIALIZATION_HEADER_SIZE) {
         LogError("%s: OpenBlockFile failed for %s\n", __func__, pos.ToString());
         return false;
     }
-    hpos.nPos -= 8; // Seek back 8 bytes for meta header
+    // Seek back to the record header.
+    hpos.nPos -= BLOCK_SERIALIZATION_HEADER_SIZE;
     AutoFile filein{OpenBlockFile(hpos, true)};
     if (filein.IsNull()) {
         LogError("%s: OpenBlockFile failed for %s\n", __func__, pos.ToString());
@@ -1060,7 +1112,7 @@ bool BlockManager::ReadRawBlock(std::vector<uint8_t> &block,
 
     try {
         CMessageHeader::MessageMagic blk_start;
-        unsigned int blk_size;
+        uint64_t blk_size;
 
         filein >> blk_start >> blk_size;
 
@@ -1142,8 +1194,7 @@ bool BlockManager::ReadTxUndoFromDisk(CTxUndo &tx_undo,
 }
 
 FlatFilePos BlockManager::WriteBlock(const CBlock &block, int nHeight) {
-    const unsigned int block_size{
-        static_cast<unsigned int>(GetSerializeSize(block))};
+    const uint64_t block_size{GetSerializeSize(block)};
     FlatFilePos pos{
         FindNextBlockPos(block_size + BLOCK_SERIALIZATION_HEADER_SIZE, nHeight,
                          block.GetBlockTime())};
@@ -1193,6 +1244,13 @@ void ImportBlocks(ChainstateManager &chainman,
 
         // -reindex
         if (!chainman.m_blockman.m_blockfiles_indexed) {
+            if (chainman.m_blockman.HasOldBlockRecords()) {
+                chainman.GetNotifications().fatalError(
+                    "The block files use the old 8-byte record header, which "
+                    "this version does not read. Remove the blocks directory "
+                    "and sync again.");
+                return;
+            }
             int nFile = 0;
             // Map of disk positions for blocks with unknown parent (only used
             // for reindex);  parent hash -> child disk position, multiple
