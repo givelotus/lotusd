@@ -5829,7 +5829,12 @@ void Chainstate::InvalidChainFound(CBlockIndex *pindexNew) {
     // If the invalid chain found is supposed to be finalized, we need to move
     // back the finalization point.
     if (IsBlockAvalancheFinalized(pindexNew)) {
-        SetAvalancheFinalizedBlock(pindexNew->pprev, /*announce=*/false);
+        // Publish the new boundary with the active chain's view: no tip
+        // change follows that would, when the invalid block never became
+        // the tip.
+        SetAvalancheFinalizedBlock(
+            pindexNew->pprev,
+            /*announce=*/this == &m_chainman.ActiveChainstate());
     }
     {
         // A block voted final that this block would have to precede can no
