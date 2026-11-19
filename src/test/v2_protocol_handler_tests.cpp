@@ -2575,7 +2575,12 @@ BOOST_AUTO_TEST_CASE(tachyon_avalanche_snapsync_reverse_peel_and_opt_out) {
             block1_cb_txid = block->vtx[0]->GetId();
             funding_value = block->vtx[0]->GetValueOut();
         } else if (height == 101) {
-            auto tx = spend(COutPoint(block1_cb_txid, 0), funding_value - 10000 * SATOSHI);
+            CMutableTransaction split(*spend(COutPoint(block1_cb_txid, 0), funding_value - 10000 * SATOSHI));
+            // Outputs 1 and 2 stay unspent: two sibling coins share their
+            // transaction ID's leading bits, so one adaptive shard must hold both.
+            const CTxOut sibling = spend(COutPoint(block1_cb_txid, 0), 2000 * SATOSHI)->vout[0];
+            split.vout.push_back(sibling); split.vout.push_back(sibling);
+            auto tx = MakeTransactionRef(std::move(split));
             block101_txid = tx->GetId(); block->vtx.push_back(tx);
         } else if (height == 102) {
             auto parent = spend(COutPoint(block101_txid, 0), funding_value - 20000 * SATOSHI);
@@ -4382,8 +4387,8 @@ BOOST_AUTO_TEST_CASE(
     //    GETUTXOROOTS is automatically re-sent to peer_bad_shard (202).
     {
         std::vector<uint8_t> tampered_roots = valid_roots_wire;
-        tampered_roots[96 + split_shard * 33] =
-            (tampered_roots[96 + split_shard * 33] == 1) ? 2 : 1;
+        // The shard's digest; its tag alone is not committed by the root.
+        tampered_roots[96 + split_shard * 33 + 1] ^= 0x01;
         DataStream ss{tampered_roots};
         cur_time += std::chrono::milliseconds{10};
         BOOST_CHECK(v2_handler->TryHandleMessage(
