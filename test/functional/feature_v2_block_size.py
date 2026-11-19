@@ -56,6 +56,7 @@ class V2BlockSizeTest(BitcoinTestFramework):
         assert_equal(node.submitblock(ToHex(block)), None)
         assert_equal(node.getbestblockhash(), block.hash_hex)
         assert_equal(node.getblock(block.hash_hex)["size"], size)
+        large_hash, large_size = block.hash_hex, size
 
         self.log.info("-excessiveblocksize does not make a V2 block invalid")
         self.restart_node(0, extra_args=self.extra_args[0] + ["-excessiveblocksize=2000000", "-blockmaxsize=2000000"])
@@ -64,6 +65,16 @@ class V2BlockSizeTest(BitcoinTestFramework):
         assert len(block.serialize()) > 2_000_000
         assert_equal(node.submitblock(ToHex(block)), None)
         assert_equal(node.getbestblockhash(), block.hash_hex)
+
+        self.log.info("-reindex reads the large blocks back from the block files")
+        tip = node.getbestblockhash()
+        height = node.getblockcount()
+        with node.wait_for_debug_log([b"Reindexing finished"], timeout=600):
+            self.restart_node(0, extra_args=self.extra_args[0] + ["-reindex"])
+        self.wait_until(lambda: node.getblockcount() >= height)
+        assert_equal(node.getblockcount(), height)
+        assert_equal(node.getbestblockhash(), tip)
+        assert_equal(node.getblock(large_hash)["size"], large_size)
 
 
 if __name__ == "__main__":
