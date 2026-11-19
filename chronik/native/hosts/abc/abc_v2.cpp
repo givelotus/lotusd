@@ -19,6 +19,7 @@
 #include <lotus_v2/transaction.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
+#include <node/snapshot.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <sync.h>
@@ -505,6 +506,31 @@ void AbcV2ServiceExtension::SetService(
     m_service = std::move(service);
 }
 
+/**
+ * The node's Avalanche finality boundary, read from the published chain
+ * snapshot without a lock. Empty for a node that does not run Avalanche.
+ */
+static std::function<std::optional<lotus_v2::http::ChainFinality>()>
+ChainFinalitySource(const node::NodeContext &node) {
+    if (!node.avalanche || !node.snapshot_publisher) {
+        return nullptr;
+    }
+    return [publisher = node.snapshot_publisher,
+            chainman = node.chainman.get()]()
+               -> std::optional<lotus_v2::http::ChainFinality> {
+        const auto snapshot = publisher->Load();
+        if (!snapshot || !snapshot->chain_valid ||
+            snapshot->chainman_ptr != chainman || snapshot->height < 0) {
+            return std::nullopt;
+        }
+        return lotus_v2::http::ChainFinality{
+            .tip = {HashArray(snapshot->best_block_hash),
+                    uint64_t(snapshot->height)},
+            .finalized_height = snapshot->avalanche_finalized_height,
+        };
+    };
+}
+
 void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
     // Each request takes the current service: while it is closed every route
     // answers index_unavailable.
@@ -568,6 +594,7 @@ void AbcV2ServiceExtension::RegisterRoutes(Router &router) {
                             }
                             return m_host.CoinExpiryHeights(outpoints);
                         },
+                    .chain_finality = ChainFinalitySource(m_node),
                 });
         });
 }
