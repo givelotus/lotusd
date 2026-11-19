@@ -1220,9 +1220,13 @@ bool EncodeBlockUndoMessage(const BlockUndoMessage &msg,
                             uint64_t max_prior_spent_coins,
                             std::vector<uint8_t> &out,
                             std::string &error) {
-    if (msg.prior_spent_coins.size() > kMaxBlockUndoCoins ||
-        msg.prior_spent_coins.size() > max_prior_spent_coins) {
-        error = "blockundo prior_spent_coins exceeds limit";
+    if (msg.prior_spent_coins.size() > max_prior_spent_coins) {
+        error = "blockundo prior_spent_coins exceeds the block's";
+        return false;
+    }
+    if (msg.prior_spent_coins.size() > std::numeric_limits<uint32_t>::max()) {
+        // WriteCompactSize writes at most four bytes; no frame holds more.
+        error = "blockundo prior_spent_coins cannot be counted";
         return false;
     }
     std::vector<uint8_t> buf;
@@ -1264,6 +1268,11 @@ bool DecodeBlockUndoMessage(const std::vector<uint8_t> &bytes,
         error = "invalid blockundo coin count";
         return false;
     }
+    if (count > (bytes.size() - offset) / kMinBlockUndoCoinRecordBytes) {
+        error = "blockundo coin count exceeds its payload";
+        return false;
+    }
+    // Bounded by the payload now, not by the declared count alone.
     parsed.prior_spent_coins.resize(static_cast<size_t>(count));
     for (size_t i = 0; i < parsed.prior_spent_coins.size(); ++i) {
         uint64_t coin_len = 0;
