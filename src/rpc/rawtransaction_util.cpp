@@ -345,6 +345,45 @@ void SignTransactionResultToJSON(CMutableTransaction &mtx, bool complete,
     }
 }
 
+RPCResult V2OutputDoc(bool optional) {
+    return {RPCResult::Type::OBJ,
+            "v2",
+            optional,
+            "The V2 output (version 7 transactions; every coin for gettxout)",
+            {
+                {RPCResult::Type::BOOL, "is_legacy", /*optional=*/true,
+                 "A legacy coin (only present if true)"},
+                {RPCResult::Type::NUM, "flags", /*optional=*/true,
+                 "The output flags (not for a legacy coin)"},
+                {RPCResult::Type::NUM, "value", "The value in atoms"},
+                {RPCResult::Type::STR_HEX, "legacy_script", /*optional=*/true,
+                 "A legacy coin's script"},
+                {RPCResult::Type::BOOL, "has_token", /*optional=*/true,
+                 "HAS_TOKEN"},
+                {RPCResult::Type::STR_HEX, "token_id", /*optional=*/true,
+                 "The token id (only with HAS_TOKEN)"},
+                {RPCResult::Type::BOOL, "is_burn", /*optional=*/true,
+                 "IS_BURN"},
+                {RPCResult::Type::BOOL, "has_state", /*optional=*/true,
+                 "HAS_STATE"},
+                {RPCResult::Type::STR_HEX, "state_root", /*optional=*/true,
+                 "The state root (only with HAS_STATE)"},
+                {RPCResult::Type::ARR,
+                 "branches",
+                 /*optional=*/true,
+                 "The branch roots",
+                 {{RPCResult::Type::STR_HEX, "", "A branch root"}}},
+                {RPCResult::Type::ARR,
+                 "paths",
+                 /*optional=*/true,
+                 "The spending paths, each a list of branch indices",
+                 {{RPCResult::Type::ARR,
+                   "",
+                   "",
+                   {{RPCResult::Type::NUM, "", "A branch index"}}}}},
+            }};
+}
+
 std::vector<RPCResult> DecodeTxDoc(const std::string &txid_field_doc,
                                    bool wallet) {
     return {
@@ -412,6 +451,7 @@ std::vector<RPCResult> DecodeTxDoc(const std::string &txid_field_doc,
                       {RPCResult::Type::STR_HEX, "stateRoot",
                        /*optional=*/true,
                        "V2 HAS_STATE output state root (only if present)"},
+                      V2OutputDoc(/*optional=*/true),
                   },
                   wallet
                       ? std::vector<RPCResult>{{RPCResult::Type::BOOL,
