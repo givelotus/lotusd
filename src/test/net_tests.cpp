@@ -5,6 +5,7 @@
 #include <net.h>
 
 #include <addrman.h>
+#include <arith_uint256.h>
 #include <avalanche/avalanche.h>
 #include <avalanche/processor.h>
 #include <avalanche/statistics.h>
@@ -15,16 +16,25 @@
 #include <crypto/sha256.h>
 #include <hash.h>
 #include <init.h>
+#include <lotus_v2/fast_sync.h>
+#include <lotus_v2/header.h>
+#include <lotus_v2/sparse_state.h>
+#include <net/v2_protocol_handler.h>
+#include <policy/policy.h>
 #include <net_block_message_cache.h>
 #include <net_processing.h>
 #include <net_websocket.h>
 #include <net_websocket_bridge.h>
+#include <net_websocket_codec.h>
 #include <net_websocket_dialer.h>
 #include <net_zstd_dict.h>
 #include <netaddress.h>
 #include <netbase.h>
 #include <netmessagemaker.h>
 #include <node/protocol_version.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
@@ -1703,6 +1713,77 @@ BOOST_AUTO_TEST_CASE(initial_advertise_from_version_message) {
     // internal state in timedata.cpp and later confuses the test
     // "timedata_tests/addtimedata". Thus reset that state as it was before our
     // test was run.
+    TestOnlyResetTimeData();
+}
+
+// A block the u32 message length cannot frame is answered notfound, never
+// with a truncated length (constants audit, large-block review M3).
+BOOST_FIXTURE_TEST_CASE(unframeable_block_is_answered_notfound,
+                        TestChain100Setup) {
+    m_node.connman->SetCaptureMessages(true);
+    in_addr peer_in_addr;
+    peer_in_addr.s_addr = htonl(0x01020304);
+    CNode peer{/*id=*/0,
+               /*sock=*/nullptr,
+               /*addrIn=*/CAddress{CService{peer_in_addr, 8333}, NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0,
+               /*nLocalHostNonceIn=*/0,
+               /*nLocalExtraEntropyIn=*/0,
+               /*addrBindIn=*/CAddress{},
+               /*addrNameIn=*/std::string{},
+               /*conn_type_in=*/ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false};
+    const Config &config = m_node.chainman->GetConfig();
+    m_node.peerman->InitializeNode(config, peer, NODE_NETWORK);
+    std::atomic<bool> interrupt_dummy{false};
+    const auto process{[&](CSerializedNetMsg msg) {
+        DataStream stream{msg.data};
+        m_node.peerman->ProcessMessage(config, peer, msg.m_type, stream,
+                                       std::chrono::microseconds{0},
+                                       interrupt_dummy);
+    }};
+    const int64_t time{Params().GenesisBlock().GetBlockTime()};
+    process(NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION,
+                         ServiceFlags{NODE_NETWORK}, time,
+                         ServiceFlags{NODE_NETWORK},
+                         WithParams(CAddress::V1_NETWORK, CService{})));
+    process(NetMsg::Make(NetMsgType::VERACK));
+
+    CBlockIndex *block{WITH_LOCK(
+        cs_main, return m_node.chainman->ActiveChain().Tip())};
+    const uint64_t real_size{block->nSize};
+    WITH_LOCK(cs_main, block->nSize = MAX_SOLICITED_PAYLOAD_LENGTH + 1);
+
+    std::vector<std::string> sent;
+    std::vector<CInv> notfound;
+    const auto CaptureMessageOrig = CaptureMessage;
+    CaptureMessage = [&](const CAddress &, const std::string &msg_type,
+                         Span<const uint8_t> data, bool is_incoming) {
+        if (is_incoming) {
+            return;
+        }
+        sent.push_back(msg_type);
+        if (msg_type == NetMsgType::NOTFOUND) {
+            SpanReader{data} >> notfound;
+        }
+    };
+    sent.clear();
+    // The handshake replies wait in the send queue of this socketless peer.
+    peer.fPauseSend = false;
+    const CInv inv{MSG_BLOCK, block->GetBlockHash()};
+    process(NetMsg::Make(NetMsgType::GETDATA, std::vector<CInv>{inv}));
+    CaptureMessage = CaptureMessageOrig;
+    WITH_LOCK(cs_main, block->nSize = real_size);
+
+    BOOST_CHECK(peer.fSuccessfullyConnected);
+    BOOST_CHECK(std::find(sent.begin(), sent.end(), NetMsgType::BLOCK) ==
+                sent.end());
+    BOOST_REQUIRE_EQUAL(notfound.size(), 1U);
+    BOOST_CHECK(notfound[0].type == inv.type && notfound[0].hash == inv.hash);
+    BOOST_CHECK(!peer.fDisconnect);
+
+    m_node.peerman->FinalizeNode(config, peer);
+    m_node.connman->SetCaptureMessages(false);
     TestOnlyResetTimeData();
 }
 
